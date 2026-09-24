@@ -1,0 +1,26 @@
+no of systems up 
+no of rdp servers up 
+no of systems up on each rdp server
+netwrok usage of every pc 
+configuration of each pc and server 
+grpup pc on basis of rooom or group 
+type of system like pc or server or rdp connected pc 
+direct button to connect remote desktop connection of every pc / one click connect to pc or server or rdp connected pc 
+no of ips and what all ips are there on each pc or server
+connection with each rdp server 
+firewall stats 
+internet connection status of devices connected to lan doestnt mean that it is connected to internet it maybe on local network itslef 
+open ports of pc or server or rdp connected pc 
+up time and last used time of pc or server or rdp connected pc 
+add remove deivces manually otherwise should add up automatcally when connects to netwrok 
+2 admin and they can add staff with each staff having designations and limited rights selected by admin 
+full access to pc from dashbaord we are building 
+button to take ss of the pc so that admin can see whats going on 
+grpup pc on basis of rooom or group there is one head office that have rooms divison on basis of that and now the rdp servers on head office connect to brach offices so which pc of which room of which branch sofwtare is operated on head branch
+Hardware change alert: koi RAM ya hard disk nikale to pata chal jayega
+Naya software install hone pe alert (AnyDesk, TeamViewer, torrent, games)
+Login history: kaun kis PC pe kab login hua
+Windows update aur antivirus ka status
+Monthly lease line uptime report
+USB, download aur copy-paste block aur bhi cheez block
+ isme network swtiches aur braodband connection bhi add ho skte hain?

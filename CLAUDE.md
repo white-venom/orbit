@@ -1,0 +1,204 @@
+# Orbit
+
+A custom dashboard to monitor and control an office network. Planning finished on 2026-09-24 and **no code has been written yet**. Code is written on this PC (`WIN-OBU4J742GQC`). For now the live system also runs on this PC, inside a headless VirtualBox VM (not Hyper-V). It moves to the Xeon server later if this PC gets slow.
+
+The project was called **FlashControl** in the early planning chat. It is now **Orbit** everywhere. Use Orbit for the folder, code, VM and installer names.
+
+## Working with the user
+- The user writes in Hinglish. Reply in simple Hinglish with short lists and no long explanations.
+- Relate every answer to the dashboard. Keep side topics (security etc.) to one line. The user dislikes tangents.
+- Never answer "not possible". Say how it will be done, what the issue is, and the workaround.
+- Don't start building until the user says "start".
+- The user leaves technical "how" decisions to Claude ("tum dekho vo kya kaise karna hai"). Decide, then tell them briefly.
+
+## Environment
+- A head office divided into rooms, plus branch offices.
+- About 150 Windows PCs and 20 Windows RDP servers. The RDP servers are at the head office.
+- Branch PCs use the head office RDP servers through Remote Desktop Connection (mstsc).
+- 3 lease lines with 5 static IPs each (15 public IPs), plus broadband connections.
+- 4 firewalls, a mix of FortiGate 40F and Sophos. The count of each and the Sophos model are still unknown.
+  - If the Sophos is SG / UTM 9, it has been end of life since 2026-06-30 and should be replaced.
+- Managed and unmanaged network switches.
+
+## Hosting (decided 2026-09-24)
+**Now: this PC.** The user chose to run Orbit here and move it only if it gets slow.
+- `WIN-OBU4J742GQC`: Windows Server 2022 Standard, i5-14600K (14 cores / 20 threads, VT on), 32 GB RAM, C: 244 GB (182 free), E: 222 GB (141 free), WORKGROUP.
+- It is **also an RDP server in use** (administrator, pankaj, sujeet were logged in). Keep VM RAM modest and do reboots/network changes after office hours.
+- Tools: Python 3.12 present. **Git and Node.js still need installing.** No Docker on Windows (not needed).
+- Board: Gigabyte B760M H, BIOS F7 (Dec 2023). 2 Realtek 1 GbE NICs, both up.
+
+- NICs are on **two different LANs**, both with fixed IPs: `Ethernet` 192.168.5.67/24 (Private, has internet) and `Ethernet 2` 192.168.72.67/24 (Public profile, LAN only). Neither NIC is free.
+- The user's account `sujeet` is a **standard user** (Users + Remote Desktop Users), not an admin. The admins are non-coders. An admin password can be had, but keep admin use to a minimum.
+- Windows Firewall is on for all profiles, and inbound traffic is blocked by default. WSL isn't installed. There's no VirtualBox, VMware, Docker, PostgreSQL or Node.
+- This is a powerful PC, so it's handed to heavy users. **Never do anything that risks a reboot, a boot failure or a network drop for them.**
+
+**Networks (checked 2026-09-24):** the office has many subnets and IP ranges. Bringing them together in one view is the point of the dashboard. This PC is just one member on 2 of them; no PCs hang off it.
+- `Ethernet` 192.168.5.67 uses gateway **192.168.5.1**, probably a firewall. All other subnets are reached through it, and it's the default route.
+- `Ethernet 2` 192.168.72.67 has no gateway, so it only reaches 192.168.72.x directly. RDP users come in on both (e.g. 192.168.72.5 and 192.168.5.68).
+- DNS is 8.8.8.8 / 4.2.2.2, so there's no internal DNS server (another hint there's no AD).
+- **How every subnet reaches Orbit:**
+  - Agents only connect *out* to this PC's IP.
+  - Routing between subnets already happens at the firewalls. Add one allow rule per firewall: agent subnets → 192.168.5.67, TCP 443 + 10051. This goes in the same firewall-prep step as the SNMP/API accounts.
+  - 192.168.72.x agents use 192.168.72.67 directly.
+  - The Orbit installer detects its subnet and writes the right address for `orbit` into the PC's hosts file.
+  - Zabbix `ServerActive` can list both host IPs with `;` for failover.
+- A subnet with no route at all: add a port-forward or VPN on its firewall, or run a Zabbix proxy / relay inside it.
+- The full subnet list comes **automatically** from the firewall APIs (interfaces + routes). Orbit shows every network, even if nobody knows the list.
+- The Windows Firewall rules must cover the **Public** profile too, because `Ethernet 2` is on Public.
+
+**Constraints from the user (2026-09-24):** no boot-failure risk (no one can fix it at the console), **no BIOS changes**, and as little admin use as possible.
+
+**Decision: no Hyper-V. Use VirtualBox (headless) on this PC.**
+- Hyper-V was dropped. On Server 2022 with a P/E-core CPU, many reports say the host won't boot after the role is added, and recovery needs WinRE or BIOS at the console.
+- VirtualBox uses VT-x only while a VM runs. It never starts a hypervisor at boot, so it has no boot-loader or reboot risk. It installs without a reboot.
+- Install it **without the bridged and host-only network drivers**, so the NICs aren't rebound and RDP users see no drop.
+  - The VM uses NAT with port forwarding. Host ports 443, 10051 and 514/udp go to the VM, so agents reach Orbit at the host's IPs on both LANs.
+- The VM gets fixed RAM (`orbit-test` 8 GB, `orbit-live` 10 GB later). Store it on `E:\Orbit-VM\`.
+- VirtualBox base is GPLv3 and free. Don't install the Extension Pack (PUEL licence).
+- The performance note on hybrid CPUs: turn off power throttling for `VBoxHeadless.exe`, or Windows schedules it on the E-cores.
+
+**One-time admin step:** about 10 minutes, no reboot, and users aren't affected. Claude writes one script and an admin runs it once. It:
+1. installs VirtualBox (app only, no network drivers)
+2. adds Windows Firewall inbound rules for the forwarded ports
+3. creates a local service account `orbitsvc` and an "at startup" scheduled task that starts the VM headless, so Orbit runs after a reboot without anyone logging in
+4. turns off power throttling for VBoxHeadless
+
+Everything after that (VM, Ubuntu, Docker, the code) runs as a normal user or inside the VM, with no admin.
+- Zero-admin fallback was looked at and not chosen. The default `http://+:80/Temporary_Listen_Addresses/` http.sys reservation plus the IIS port 80 firewall rule would let a user process receive traffic. But it doesn't start after a reboot, it's HTTP only, and MeshCentral can't use it.
+- If VirtualBox ever misbehaves, the fallback is a native Windows stack with no drivers: Orbit (FastAPI) + portable PostgreSQL + MeshCentral (Node) as services, with our own Orbit agent instead of Zabbix. It costs about 1–2 more weeks in phase 1.
+
+**CPU risk (can't be fixed, since there's no BIOS change):** the i5-14600K is on Intel's Vmin-shift instability list. The running microcode is 0x11D, and the fix (0x12F+) ships only in the BIOS. Windows doesn't deliver it.
+- Mitigation: Orbit watches this host for WHEA errors and crashes (early warning).
+- The VM is backed up every night to another machine, so it can be restored elsewhere in about an hour.
+- Intel's extended warranty (5 years) covers a degraded CPU.
+- Tell the PC's owner once. Don't raise it again.
+
+**Feature checks from research:**
+- Screenshots: MeshCentral has no screenshot API (GitHub issue #6884, closed as a duplicate of #2289). The **Orbit session helper** (already planned for idle time) takes the screenshot and uploads it. This also gives one screenshot per RDP session.
+- RDP sessions with CLIENTNAME: proven with Zabbix Agent 2 and the WTS API (e.g. the `rrrmib/zabbix-rds-active` template for Zabbix 7.0).
+- Use **Zabbix 7.0 LTS**: full support until 2027-06-30, security fixes until 2029-06-30. 8.0 LTS isn't out yet.
+
+**Setup on this PC:**
+- VM `orbit-test`: Ubuntu Server 24.04, 4 vCPU, 8 GB RAM, 100 GB disk. Shut it down when not testing.
+- VM `orbit-live`: create it at the department rollout stage. 6 vCPU, 10 GB RAM, 150 GB disk.
+  - Only one VM can own the forwarded ports at a time. Test uses other host ports, or runs only while live is off.
+- Inside each VM: Docker Compose runs Zabbix, MeshCentral, PostgreSQL, the Orbit app, Caddy and later n8n.
+- Why a VM and not WSL2 or Docker on Windows:
+  - Docker Desktop isn't supported on Windows Server.
+  - WSL2 needs the Windows hypervisor, which brings back the boot risk.
+  - The Zabbix server runs only on Linux.
+  - A VM can be moved to another machine in one piece.
+
+**Later: move to the Xeon server** (its OS is Windows; edition unknown).
+- Export the VM as an OVA, then import it on the Xeon (VirtualBox, Hyper-V or Proxmox all take it).
+- Agents point to a **name** (`orbit` in each PC's hosts file, or in the firewall's DNS), not a raw IP.
+- When moving, push the new address to all agents with one MeshCentral script. No reinstall.
+- When to move: Zabbix monitors this PC too. If its CPU or RAM stays above ~80% or RDP users complain, move.
+
+## Requirements (final list from the user, all confirmed 2026-09-24)
+1. Number of systems up
+2. Number of RDP servers up
+3. Number of users/systems connected to each RDP server
+4. Network usage of every PC
+5. Hardware and software configuration of each PC and server
+6. Device type: PC, server, or RDP-connected PC
+7. One-click remote connect to any PC, server or RDP-connected PC
+8. All IPs on each PC or server
+9. Connections on each RDP server, live and history
+10. Firewall stats
+11. Real internet status. Being on the LAN does not mean having internet.
+12. Open ports on each PC or server
+13. Uptime and last-used time
+14. Devices add themselves automatically when they join the network, plus manual add/remove
+15. 2 super admins, who create staff accounts with a designation and admin-selected limited rights
+16. Full remote access to a PC from the dashboard
+17. Screenshot button to see what is on a PC's screen
+18. Grouping by Branch → Room → PC
+19. Which PC in which room of which branch is running which software on the head office RDP servers
+20. Network switches and broadband connections included
+21. Restart and shutdown
+22. Hardware change alert (RAM or disk removed)
+23. New software install alert (AnyDesk, TeamViewer, torrent, games)
+24. Login history: who logged in on which PC and when
+25. Windows Update and antivirus status
+26. Monthly lease line uptime report
+27. Block USB, downloads and copy-paste, "and other things". Ask which other blocks before phase 3.
+28. Extras from the chat, also confirmed ("sab krne hain"): alerts by Telegram/email/WhatsApp, bulk software install and scripts, scheduled shutdown and wake-on-LAN, disk health warnings
+
+## Architecture (agreed)
+- **Host:** see Hosting above. VirtualBox VMs with Ubuntu Server 24.04, run with Docker Compose.
+- **Zabbix:** server, Agent 2 on Windows machines, and auto-registration. Handles monitoring, ping, SNMP and alerts.
+- **MeshCentral:** remote desktop, terminal, files, power actions, screenshots and scripts. Called through its API.
+- **Orbit app:**
+  - Python FastAPI backend, React frontend and PostgreSQL
+  - Caddy for HTTPS
+  - The app is the single user interface on top of Zabbix and MeshCentral
+- **External probe:** a small cloud VM running a *passive* Zabbix proxy that checks the 15 static IPs from outside. The server connects out to it, so no inbound port is opened.
+- **Firewall connectors:** one per brand, with the same buttons in the UI (block IP, toggle rule, reboot, back up config).
+  - FortiGate: FortiOS REST API with an API token
+  - Sophos: SFOS XML API at `/webconsole/APIController`, using the official Python SDK `sophos/sophos-firewall-sdk`
+  - Both brands also use SNMPv3 and syslog
+- **Access:** only from the office LAN or VPN. Two-factor login and an audit log of every action.
+
+## Design decisions
+- **Device identity:** the BIOS serial number, not the IP address.
+- **New devices:** a device with the agent lands in a **Pending** list. An admin approves it and assigns a group.
+  - Devices without an agent are found by a network scan and appear as "Unknown device".
+- **Hierarchy:** Branch → Room → Device. Devices get placed by a naming rule (e.g. `BR1-R2-PC05`), by IP range, or by CSV import.
+- **RDP session view:** needs agents on the RDP servers only.
+  - Each session gives the client PC name (CLIENTNAME) and IP, which are matched to a branch and room.
+  - The view also lists the processes running in each session.
+- **Internet status:** the agent checks and reports one of 3 states: Offline, LAN only, or Internet OK.
+- **Remote access:**
+  - PCs use MeshCentral, because RDP to a client PC logs off the person sitting at it.
+  - Servers get an "Open RDP" button.
+- **Last used:** a small helper runs in the user's session to read keyboard/mouse idle time. The service alone cannot read it.
+- **Unmanaged switches:** if all PCs in one room go offline together, show a "Room switch down?" alert.
+- **Agents:** they only connect outward, so no inbound ports are needed on PCs.
+- **Rollout:** one Orbit installer that sets up both agents. It can be deployed through Group Policy, a remote push script, or a manual double-click.
+- **Change detection (req 22–25):** Zabbix collects the data from phase 1 (hardware inventory, installed software list, logon events 4624/4634, Windows Update and Defender/antivirus state). The views come in phase 2. The alerts go out in phase 5.
+
+## Ports
+| From → To | Port |
+|---|---|
+| PCs/servers → Orbit VM | TCP 10051 (Zabbix), TCP 443 (MeshCentral) |
+| Orbit VM → firewalls | UDP 161 (SNMP), TCP 443 (API) |
+| Firewalls → Orbit VM | UDP 514 (syslog) |
+| Orbit VM → cloud probe | TCP 10051 |
+| Admin browser (LAN/VPN) → Orbit VM | TCP 443 |
+
+## Build phases
+The user agreed to this plan on 2026-09-24 and is committing it to their head/boss. Each phase ends with a demo. Keep each phase to its scope and timeline, and finish one phase before starting the next.
+
+| Phase | Scope | Rough time |
+|---|---|---|
+| 1 | Monitoring: VirtualBox + VM setup on this PC, Zabbix, agents, lines, firewalls, read-only dashboard (up/down counts, RDP sessions, line and firewall stats). The agents also start collecting data for req 22–25. | 3–4 weeks |
+| 2 | Control: remote access, screenshots, restart/shutdown/wake-on-LAN, scheduled shutdown, bulk install/scripts, staff roles and permissions, audit log. Views for login history, Windows Update/antivirus status and disk health. | 3–4 weeks (may need +1 week for the added items) |
+| 3 | Restrictions: USB, downloads, copy-paste (RDP clipboard reliable; in-PC copy-paste is weak) and the other blocks per group, with a compliance view | 2–3 weeks |
+| 4 | Firewall control | 2 weeks |
+| 5 | n8n automations: alerts to Telegram/WhatsApp/email with escalation to admin 2, hardware-change and new-software alerts, auto email to the ISP when a line is down, daily reports and the monthly lease line report, nightly firewall config backups, Google Sheets inventory sync | 1–2 weeks |
+
+n8n runs as one more container on the Orbit server. Orbit and Zabbix send it events by webhook. n8n handles automations **only**. Monitoring, control, screenshots and firewall actions stay in the Orbit backend, and Orbit must keep working if n8n is down.
+
+Phases 1–4 take about 3 months, and about 3–3.5 months with phase 5. It depends on how much time the user can give and how quickly server and firewall access is available. Zabbix and MeshCentral work on their own as soon as the server is set up, so they are the fallback while the dashboard is being built.
+
+Build steps:
+- Test first on the test VM with 2–3 PCs.
+- Then roll out to one department.
+- Then roll out to everyone.
+
+## Open questions
+- **Needed before phase 1:**
+  - An admin to run the one-time setup script once (10 min, no reboot)
+  - Login access to the firewalls (at least 192.168.5.1) for the allow rule, SNMP and the API account. The subnet list gets read from there.
+- Is there an Active Directory domain? This PC is in WORKGROUP, which hints there is none.
+- Are staff local admins on their PCs? If so, admin rights must be removed so they can't uninstall agents.
+- How many firewalls are FortiGate and how many Sophos? Which Sophos model?
+- Which lease line goes to which firewall?
+- Branch to head office connection:
+  - Is it a VPN, or RDP exposed on a static IP?
+  - Branch agents need to reach the head office server.
+  - Raise this briefly at setup time.
+- Do branches have their own firewall? Static IP or broadband?
+- Before phase 3: which blocks besides USB, downloads and copy-paste?
+- Only when moving: the Xeon's Windows edition (Server / Pro / Home).

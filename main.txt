@@ -1,0 +1,5 @@
+the office have some rdp servers and some individiuals pc and 3 lease lines connecttions with 5 static ips each connections and 4 firewalls 
+
+we want to build a dashbaord where we can montiot and contorl the devices 
+
+is it possible ?

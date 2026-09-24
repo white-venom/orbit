@@ -1,0 +1,2 @@
+- [Orbit project scope](orbit-project-scope.md) — office network dashboard: 150 PCs/20 RDP servers/3 lines/4 firewalls, agreed stack, dev PC vs Xeon server, open questions
+- [Stay on topic](feedback-stay-on-topic.md) — relate answers to the dashboard; no long tangents; short and simple, Hinglish if the user uses it
