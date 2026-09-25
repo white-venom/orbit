@@ -93,18 +93,27 @@ Invoke-Native 'scp' ($ScpArgs + @($srcTgz, 'orbit@127.0.0.1:~/orbit-src.tgz'))
 if (-not $SkipUiBuild) { Invoke-Native 'scp' ($ScpArgs + @($distTgz, 'orbit@127.0.0.1:~/orbit-dist.tgz')) }
 
 Step "4. Install in the VM (bootstrap.sh --skip-ui-build)"
+# The steps go to the VM as a script file (LF line endings): passing a multi-line command through
+# ssh on Windows mangles the quotes.
 $remote = @(
-    'set -e',
+    '#!/bin/bash',
+    'set -euo pipefail',
     'rm -rf ~/orbit-src && mkdir ~/orbit-src && tar -xzf ~/orbit-src.tgz -C ~/orbit-src --strip-components=1',
-    'read -r PW',
-    'if [ -f ~/orbit-dist.tgz ]; then printf "%s\n" "$PW" | sudo -S -p "" sh -c "mkdir -p /opt/orbit/src/frontend && rm -rf /opt/orbit/src/frontend/dist && tar -xzf ~orbit/orbit-dist.tgz -C /opt/orbit/src/frontend"; fi',
+    'IFS= read -r PW',
+    'if [ -f ~/orbit-dist.tgz ]; then',
+    '  printf "%s\n" "$PW" | sudo -S -p "" sh -c "mkdir -p /opt/orbit/src/frontend && rm -rf /opt/orbit/src/frontend/dist && tar -xzf /home/orbit/orbit-dist.tgz -C /opt/orbit/src/frontend"',
+    'fi',
     'printf "%s\n" "$PW" | sudo -S -p "" bash ~/orbit-src/infra/vm/bootstrap.sh --skip-ui-build',
-    'rm -f ~/orbit-dist.tgz'
+    'unset PW',
+    'rm -f ~/orbit-dist.tgz ~/orbit-update.sh'
 ) -join "`n"
+$remoteFile = Join-Path $Work 'orbit-update.sh'
+[IO.File]::WriteAllText($remoteFile, $remote + "`n", (New-Object Text.UTF8Encoding $false))
+Invoke-Native 'scp' ($ScpArgs + @($remoteFile, 'orbit@127.0.0.1:~/orbit-update.sh'))
 $pw = Read-GuestPassword
 try {
     # The password goes to the remote 'read' on stdin only.
-    $pw | & ssh @SshArgs orbit@127.0.0.1 "bash -c '$($remote.Replace("'", "'\''"))'"
+    $pw | & ssh @SshArgs orbit@127.0.0.1 'bash ~/orbit-update.sh'
     if ($LASTEXITCODE -ne 0) { throw "Remote install failed (exit $LASTEXITCODE)." }
 } finally { $pw = $null; [GC]::Collect() }
 
