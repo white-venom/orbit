@@ -15,6 +15,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { DeviceTypeIcon, Mono } from '@/components/domain'
 import { HierarchyTree } from '@/components/hierarchy-tree'
+import { SplitView } from '@/components/layout/resizable'
 import { AddDeviceDialog } from './add-device-dialog'
 
 const TYPES: DeviceType[] = ['pc', 'server', 'rdp_server', 'rdp_client', 'switch', 'printer', 'firewall', 'other', 'unknown']
@@ -134,9 +135,11 @@ export function DevicesPage() {
           </>
         }
       />
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
-        <Card className="h-fit p-2 lg:sticky lg:top-0">
-          {tree.data ? (
+      <SplitView
+        storageKey="devices-tree"
+        panelTitle="Branches and rooms"
+        panel={
+          tree.data ? (
             <HierarchyTree
               branches={tree.data}
               value={{ branchId, roomId }}
@@ -155,9 +158,9 @@ export function DevicesPage() {
                 <Skeleton key={i} />
               ))}
             </div>
-          )}
-        </Card>
-
+          )
+        }
+      >
         <Card className="min-w-0">
           <div className="flex flex-wrap items-center gap-2 border-b border-border p-3">
             <div className="relative min-w-[200px] flex-1">
@@ -207,7 +210,7 @@ export function DevicesPage() {
             />
           )}
         </Card>
-      </div>
+      </SplitView>
       <AddDeviceDialog open={addOpen} onOpenChange={setAddOpen} branches={tree.data ?? []} />
     </div>
   )

@@ -2,6 +2,8 @@ import { useEffect, useState, type ComponentType } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import {
+  PanelLeftClose,
+  PanelLeftOpen,
   Cable,
   Inbox,
   LayoutDashboard,
@@ -28,6 +30,8 @@ import { usePending } from '@/lib/queries'
 import type { Permission } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
+import { useMedia } from '@/lib/use-media'
+import { ResizeHandle, usePanel } from './resizable'
 
 interface NavItem {
   to: string
@@ -188,21 +192,12 @@ function UserMenu() {
   )
 }
 
-function useMedia(query: string) {
-  const [match, setMatch] = useState(() => matchMedia(query).matches)
-  useEffect(() => {
-    const mq = matchMedia(query)
-    const fn = () => setMatch(mq.matches)
-    mq.addEventListener('change', fn)
-    return () => mq.removeEventListener('change', fn)
-  }, [query])
-  return match
-}
-
 export function AppShell() {
   const { theme, toggle } = useTheme()
   const isMobile = useMedia('(max-width: 767px)')
   const isNarrow = useMedia('(max-width: 1279px)')
+  // Sidebar: drag the right edge to resize; the button collapses it to icons. Both are remembered.
+  const side = usePanel('sidebar', { defaultWidth: 232, min: 180, max: 360 })
   const [drawer, setDrawer] = useState(false)
   // The drawer closes itself when a nav link is clicked (Sidebar onNavigate), and on Esc.
   useEffect(() => {
@@ -214,22 +209,47 @@ export function AppShell() {
     return () => window.removeEventListener('keydown', onKey)
   }, [drawer])
 
-  const collapsed = !isMobile && isNarrow
+  // Until the user picks, the sidebar collapses by itself on narrower screens.
+  const collapsed = !isMobile && (side.collapsedChoice ?? isNarrow)
+  const collapseLabel = collapsed ? 'Expand sidebar' : 'Collapse sidebar'
 
   return (
     <div className="flex h-full">
       {!isMobile ? (
         <aside
-          className={cn(
-            'flex shrink-0 flex-col border-r border-border bg-surface',
-            collapsed ? 'w-14' : 'w-[232px]',
-          )}
+          className="relative flex shrink-0 flex-col border-r border-border bg-surface"
+          style={{ width: collapsed ? 56 : side.width }}
         >
           <div className={cn('flex h-[52px] items-center gap-2 border-b border-border px-4', collapsed && 'justify-center px-0')}>
             <OrbitMark className="size-6 shrink-0" />
             {!collapsed ? <span className="text-md font-semibold tracking-[-0.01em]">Orbit</span> : null}
           </div>
           <Sidebar collapsed={collapsed} />
+          <div className={cn('border-t border-border p-2', collapsed && 'flex justify-center')}>
+            <Tooltip content={collapseLabel} side="right">
+              <Button
+                variant="ghost"
+                size={collapsed ? 'icon' : 'sm'}
+                className={collapsed ? undefined : 'w-full justify-start'}
+                aria-label={collapseLabel}
+                aria-expanded={!collapsed}
+                onClick={() => side.setCollapsed(!collapsed)}
+                icon={collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+              >
+                {collapsed ? null : 'Collapse'}
+              </Button>
+            </Tooltip>
+          </div>
+          {!collapsed ? (
+            <ResizeHandle
+              width={side.width}
+              min={side.min}
+              max={side.max}
+              onResize={side.setWidth}
+              onReset={side.resetWidth}
+              label="Resize sidebar"
+            />
+          ) : null}
         </aside>
       ) : null}
 

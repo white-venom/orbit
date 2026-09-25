@@ -32,6 +32,7 @@ import { StatusBadge, StatusText } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { DeviceTypeIcon, Mono } from '@/components/domain'
 import { HierarchyTree, type TreeSelection } from '@/components/hierarchy-tree'
+import { SplitView } from '@/components/layout/resizable'
 import {
   BranchDialog,
   ChangeTypeDialog,
@@ -271,9 +272,12 @@ export function LocationsPage() {
         }
       />
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
-        <Card className="h-fit p-2 lg:sticky lg:top-0">
-          {tree.data ? (
+      <SplitView
+        storageKey="locations-tree"
+        panelTitle="Branches and rooms"
+        defaultWidth={280}
+        panel={
+          tree.data ? (
             branches.length === 0 && !allScope ? (
               <p className="p-2 text-sm text-muted">No branches in your access.</p>
             ) : (
@@ -293,9 +297,9 @@ export function LocationsPage() {
                 <Skeleton key={i} />
               ))}
             </div>
-          )}
-        </Card>
-
+          )
+        }
+      >
         <div className="flex min-w-0 flex-col gap-4">
           {/* Details of the selected branch / room */}
           {branch && room ? (
@@ -494,7 +498,7 @@ export function LocationsPage() {
             )}
           </Card>
         </div>
-      </div>
+      </SplitView>
 
       {open?.kind === 'branch' ? (
         <BranchDialog
