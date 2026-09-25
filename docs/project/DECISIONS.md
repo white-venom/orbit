@@ -2,6 +2,14 @@
 
 *Newest first. Each entry records what was decided, why, and what else was considered.*
 
+### 2026-09-25 · Check every script parameter before an admin runs anything
+- **What happened:** the first real run of `Setup-OrbitHost.ps1` stopped twice.
+  - A user-account description was longer than Windows' 48-character limit.
+  - `Set-LocalUser` was given `-UserMayNotChangePassword`, a parameter that only `New-LocalUser` has.
+  - The `-DryRun` didn't catch either, because it only prints the steps; the commands inside them never run.
+- **What:** `infra/tools/Test-ScriptParameters.ps1` parses every `.ps1` in `infra/` and `agent/` and checks each cmdlet parameter against the real cmdlet, plus the 48-character limit. Run it, and get zero problems, before any script is handed to an admin.
+- **Limit:** it catches wrong names, not wrong logic. Steps that need admin rights are only truly tested on the first real run, and every script is written to be safe to re-run.
+
 ### 2026-09-25 · 2-step verification: optional, super admins only
 - **What:**
   - The Settings card for 2-step verification shows only for super admins, and for anyone who still has it on so they can turn it off.
