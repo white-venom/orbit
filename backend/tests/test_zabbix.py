@@ -485,6 +485,13 @@ def test_sync_hosts_creates_pending_and_updates(db: Session, zclient: ZabbixClie
     assert db.query(Device).count() == 2
     assert db.query(Device).filter_by(zabbix_host_id="10101").one().state == "approved"
 
+    # The admin says this approved machine is a shared PC, not an RDP server: sync must keep it.
+    server = db.query(Device).filter_by(zabbix_host_id="10101").one()
+    server.type = "pc"
+    db.commit()
+    sync_hosts(db, zclient)
+    assert db.query(Device).filter_by(zabbix_host_id="10101").one().type == "pc"
+
 
 def test_sync_matches_existing_device_by_key_after_zabbix_host_change(db: Session, zclient: ZabbixClient) -> None:
     db.add(

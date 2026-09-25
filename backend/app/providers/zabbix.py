@@ -1463,7 +1463,9 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
             result.created += 1
         else:
             result.updated += 1
-            if device.type in ("pc", "unknown") and KEY_SESSIONS in host_items:
+            # Guess only while the device is still pending. After approval the admin's type is final:
+            # a shared PC with several RDP users reports sessions too, but it isn't an RDP server.
+            if device.state == "pending" and device.type in ("pc", "unknown") and KEY_SESSIONS in host_items:
                 device.type = "rdp_server"
         device.zabbix_host_id = hid
         if device.discovered_by == "scan":
