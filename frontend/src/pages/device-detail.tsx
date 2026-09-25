@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Camera, Download, MonitorPlay, Search, Trash2 } from 'lucide-react'
@@ -41,6 +41,17 @@ export function DeviceDetailPage() {
   const deviceId = Number(id)
   const q = useDevice(deviceId)
   const d = q.data
+  // Height of the pinned header + tabs, so cards can stick just below it.
+  const stickyRef = useRef<HTMLDivElement>(null)
+  const [stickyH, setStickyH] = useState(0)
+  const hasData = !!d
+  useLayoutEffect(() => {
+    const el = stickyRef.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setStickyH(el.offsetHeight))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [hasData])
 
   if (q.isError && !d)
     return (
@@ -61,11 +72,15 @@ export function DeviceDetailPage() {
           <Skeleton className="mt-4 h-80 w-full" />
         </div>
       ) : (
-        <>
-          <Header d={d} asOf={q.dataUpdatedAt ? new Date(q.dataUpdatedAt).toISOString() : null} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />
-          <Tabs defaultValue="overview" className="mt-4">
-            {/* Tabs stay pinned at the top of the page while the tab content scrolls. */}
-            <TabsList className="sticky -top-4 z-20 -mx-4 bg-bg px-4 pt-2 md:-top-6 md:-mx-6 md:px-6">
+        <Tabs
+          defaultValue="overview"
+          // Cards below use this to stay in view just under the pinned header.
+          style={{ '--detail-top': `${Math.max(0, stickyH - 12)}px` } as CSSProperties}
+        >
+          {/* The device header and the tabs stay pinned together while the tab content scrolls. */}
+          <div ref={stickyRef} className="sticky -top-4 z-20 -mx-4 bg-bg px-4 pt-4 md:-top-6 md:-mx-6 md:px-6 md:pt-6">
+            <Header d={d} asOf={q.dataUpdatedAt ? new Date(q.dataUpdatedAt).toISOString() : null} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />
+            <TabsList className="mt-3">
               <TabsTrigger value="overview">Overview</TabsTrigger>
               <TabsTrigger value="network">
                 Network <span className="text-xs text-subtle">{d.ips.length}</span>
@@ -83,6 +98,7 @@ export function DeviceDetailPage() {
               ) : null}
               <TabsTrigger value="logins">Logins</TabsTrigger>
             </TabsList>
+          </div>
             <TabsContent value="overview" className="mt-4">
               <OverviewTab d={d} />
             </TabsContent>
@@ -105,8 +121,7 @@ export function DeviceDetailPage() {
                 <LogonHistory deviceId={d.id} />
               </Card>
             </TabsContent>
-          </Tabs>
-        </>
+        </Tabs>
       )}
     </div>
   )
@@ -214,7 +229,7 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
     // items-start: each column keeps its own height (no empty stretched card).
     // The Usage card stays in view under the pinned tabs while the right-hand cards scroll.
     <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-3">
-      <Card className="xl:sticky xl:top-10 xl:col-span-2">
+      <Card className="xl:sticky xl:top-[var(--detail-top,40px)] xl:col-span-2">
         <CardHeader title="Usage" actions={<RangePicker value={range} onChange={setRange} />} />
         <CardBody className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <div>

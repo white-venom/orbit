@@ -13,9 +13,13 @@ test('device detail tabs have no inner scrollbar and stay pinned while scrolling
   const inner = await tabs.evaluate((el) => ({ sh: el.scrollHeight, ch: el.clientHeight }))
   expect(inner.sh).toBeLessThanOrEqual(inner.ch)
 
-  // Scrolling the page keeps the tab bar at the top.
+  // Scrolling the page keeps the device header (name + buttons) and the tab bar at the top.
   await page.locator('main').evaluate((m) => m.scrollTo(0, 600))
-  await expect.poll(async () => (await tabs.boundingBox())!.y).toBeLessThan(80)
+  const title = page.getByRole('heading', { level: 1 })
+  await expect.poll(async () => (await title.boundingBox())!.y).toBeLessThan(120)
+  await expect(title).toBeInViewport()
+  await expect(tabs).toBeInViewport()
+  expect((await tabs.boundingBox())!.y).toBeLessThan(220)
   const mainTop = (await page.locator('main').boundingBox())!.y
   expect((await tabs.boundingBox())!.y).toBeGreaterThanOrEqual(mainTop - 1)
 })
@@ -35,8 +39,14 @@ test('overview tab: usage card keeps its own height and stays in view on wide sc
 
   // Scroll far down: the usage card is still on screen under the tabs.
   await page.locator('main').evaluate((m) => m.scrollTo(0, m.scrollHeight))
-  await expect.poll(async () => (await usage.boundingBox())!.y).toBeLessThan(160)
+  // The usage card sits just below the pinned header + tabs, not under them.
+  const tabsBottom = async () => {
+    const b = (await page.getByRole('tablist').boundingBox())!
+    return b.y + b.height
+  }
+  await expect.poll(async () => (await usage.boundingBox())!.y).toBeLessThan((await tabsBottom()) + 40)
   const after = (await usage.boundingBox())!
-  expect(after.y + after.height).toBeGreaterThan(200)
+  expect(after.y).toBeGreaterThanOrEqual((await tabsBottom()) - 1)
+  await expect(page.getByRole('heading', { level: 1 })).toBeInViewport()
   await page.screenshot({ path: 'e2e/screenshots/device-detail-scrolled-1440.png' })
 })
