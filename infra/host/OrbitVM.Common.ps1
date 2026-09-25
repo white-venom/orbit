@@ -6,10 +6,11 @@
 Set-StrictMode -Version 2.0
 
 # Host ports forwarded into the VM (guest ports are always 443/10051/514/162/22).
+# Host 443 is NOT used: IIS on this PC serves RD Web Access / RD Gateway on 443 (http.sys). Orbit uses 8443.
 # Only ONE VM may own a port set at a time.
 $script:OrbitPortSets = @{
-    Main = [ordered]@{ https = 443;  zabbix = 10051; syslog = 514;  traps = 162;  ssh = 2222 }
-    Alt  = [ordered]@{ https = 8443; zabbix = 20051; syslog = 5514; traps = 5162; ssh = 2223 }
+    Main = [ordered]@{ https = 8443; zabbix = 10051; syslog = 514;  traps = 162;  ssh = 2222 }
+    Alt  = [ordered]@{ https = 9443; zabbix = 20051; syslog = 5514; traps = 5162; ssh = 2223 }
 }
 $script:OrbitGuestPorts = [ordered]@{ https = 443; zabbix = 10051; syslog = 514; traps = 162; ssh = 22 }
 $script:OrbitRuleProto  = [ordered]@{ https = 'tcp'; zabbix = 'tcp'; syslog = 'udp'; traps = 'udp'; ssh = 'tcp' }

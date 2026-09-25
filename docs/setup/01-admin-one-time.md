@@ -7,7 +7,7 @@ This step is done **only once**, and it needs an **admin**. After this, all work
 
 ## What the script does
 1. Installs VirtualBox, **core app only**. It does not add the bridged/host-only network drivers, USB or Python. So the NIC is not touched.
-2. Creates "Orbit - ..." rules in Windows Firewall. Ports: 443, 10051, 514/udp, 162/udp, and for testing 8443, 20051, 5514/udp, 5162/udp.
+2. Creates "Orbit - ..." rules in Windows Firewall. Ports: 8443, 10051, 514/udp, 162/udp, and for testing 9443, 20051, 5514/udp, 5162/udp. (Port 443 is not used: IIS on this PC serves RD Web Access there.)
    - The rules apply only to private IPs (10.x, 172.16-31.x, 192.168.x).
    - They cover all three profiles: Domain, Private and Public. `Ethernet 2` is on the Public profile, so Public is required.
 3. Creates the local user `orbitsvc`. It is a normal user, not an admin. It cannot use RDP or log in.

@@ -30,9 +30,9 @@ This step comes after `01`. You do it from your normal account (`sujeet`).
 ## Ports (set automatically)
 | VM | Host ports | SSH |
 |---|---|---|
-| `orbit-test` (until `orbit-live` exists) | 443, 10051, 514/udp, 162/udp | 127.0.0.1:2222 |
-| `orbit-live` | 443, 10051, 514/udp, 162/udp | 127.0.0.1:2222 |
-| `orbit-test` (when `orbit-live` also exists) | 8443, 20051, 5514/udp, 5162/udp | 127.0.0.1:2223 |
+| `orbit-test` (until `orbit-live` exists) | 8443, 10051, 514/udp, 162/udp | 127.0.0.1:2222 |
+| `orbit-live` | 8443, 10051, 514/udp, 162/udp | 127.0.0.1:2222 |
+| `orbit-test` (when `orbit-live` also exists) | 9443, 20051, 5514/udp, 5162/udp | 127.0.0.1:2223 |
 
 - Only one VM can use a port set at a time.
 - To move the test VM to the alt ports:

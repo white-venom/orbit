@@ -4,7 +4,7 @@ This package covers the endpoint side of Orbit, installed on every Windows PC an
 - **Zabbix Agent 2**, for monitoring. It uses active checks only, so the agent connects out to the Orbit VM on TCP 10051.
 - **Orbit collectors**, small PowerShell scripts that Zabbix runs, which report inventory, IPs, software, ports, internet state, RDP sessions, idle time and security state.
 - **Orbit session helper**, which runs hidden in each user's session and reports keyboard/mouse idle time and window titles.
-- **MeshCentral agent**, for remote desktop and power actions (phase 2). It connects out to the Orbit VM on TCP 443.
+- **MeshCentral agent**, for remote desktop and power actions (phase 2). It connects out to the Orbit VM on TCP 8443.
 
 No inbound port is opened on the PCs. Everything works with Windows PowerShell 5.1 (Windows 10/11, Server 2016+) and needs no extra modules.
 

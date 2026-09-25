@@ -11,7 +11,7 @@ Goal: 2–3 PCs appear in the **Pending** list on the dashboard, get approved, a
 1. **Network check** (PowerShell):
    ```
    Test-NetConnection 192.168.5.67 -Port 10051
-   Test-NetConnection 192.168.5.67 -Port 443
+   Test-NetConnection 192.168.5.67 -Port 8443
    ```
    - Both should show `TcpTestSucceeded : True`.
    - If you get `False`:
@@ -41,7 +41,7 @@ Goal: 2–3 PCs appear in the **Pending** list on the dashboard, get approved, a
      - To see the BIOS serial: `(Get-CimInstance Win32_BIOS).SerialNumber`
    - Restart the service: `Restart-Service "Zabbix Agent 2"`
    - **MeshCentral agent**: https://mesh.orbit → *Add Device Group* (for example `Test`) → *Add Agent* → download the Windows installer and run it on the PC.
-5. **If the test VM is on the alt ports** (8443/20051), write `ServerActive=orbit:20051`. The MeshCentral agent link uses 8443 by itself.
+5. **If the test VM is on the alt ports** (9443/20051), write `ServerActive=orbit:20051`. The MeshCentral agent link uses 9443 by itself.
 
 ## Check (within 5 minutes)
 1. Zabbix → *Monitoring → Hosts*: the PC appears in the `Orbit/Pending` group, and values appear in *Latest data*.

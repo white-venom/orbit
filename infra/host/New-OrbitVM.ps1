@@ -8,8 +8,8 @@
       Create   : VBoxManage createvm/modifyvm/createmedium under <VmRoot>\VMs (operator's own VirtualBox registry).
                  Ubuntu 64-bit, KVM paravirt, VRDE off, audio off, USB off, clipboard/drag-drop off,
                  NIC 1 = NAT (virtio) on a non-default NAT subnet, with port forwards (see OrbitVM.Common.ps1):
-                   Main set: host 443->443, 10051->10051, 514/udp->514, 162/udp->162, 127.0.0.1:2222->22
-                   Alt  set: host 8443, 20051, 5514/udp, 5162/udp, 127.0.0.1:2223->22   (for orbit-test while orbit-live runs)
+                   Main set: host 8443->443, 10051->10051, 514/udp->514, 162/udp->162, 127.0.0.1:2222->22
+                   Alt  set: host 9443->443, 20051, 5514/udp, 5162/udp, 127.0.0.1:2223->22   (for orbit-test while orbit-live runs)
       Install  : 'VBoxManage unattended install' with OUR autoinstall template
                  (host\unattended\ubuntu-autoinstall-user-data.template), no Guest Additions (avoids the
                  VirtualBox vboxpostinstall.sh problem with the Ubuntu 24.04 Subiquity installer), SSH key login.

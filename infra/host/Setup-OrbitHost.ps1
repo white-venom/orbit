@@ -97,12 +97,13 @@ $SidAdmins     = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-
 $SidSystem     = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
 
 # Ports VirtualBox NAT forwards into the VM (must match OrbitVM.Common.ps1).
+# Not 443: IIS on this host already serves RD Web Access / RD Gateway there.
 $FirewallPorts = @(
-    @{ Name = 'Orbit - HTTPS dashboard + MeshCentral (TCP 443)'; Proto = 'TCP'; Port = 443;   Test = $false },
+    @{ Name = 'Orbit - HTTPS dashboard + MeshCentral (TCP 8443)'; Proto = 'TCP'; Port = 8443; Test = $false },
     @{ Name = 'Orbit - Zabbix agents (TCP 10051)';               Proto = 'TCP'; Port = 10051; Test = $false },
     @{ Name = 'Orbit - Syslog from firewalls (UDP 514)';         Proto = 'UDP'; Port = 514;   Test = $false },
     @{ Name = 'Orbit - SNMP traps (UDP 162)';                    Proto = 'UDP'; Port = 162;   Test = $false },
-    @{ Name = 'Orbit - test VM HTTPS (TCP 8443)';                Proto = 'TCP'; Port = 8443;  Test = $true },
+    @{ Name = 'Orbit - test VM HTTPS (TCP 9443)';                Proto = 'TCP'; Port = 9443;  Test = $true },
     @{ Name = 'Orbit - test VM Zabbix agents (TCP 20051)';       Proto = 'TCP'; Port = 20051; Test = $true },
     @{ Name = 'Orbit - test VM Syslog (UDP 5514)';               Proto = 'UDP'; Port = 5514;  Test = $true },
     @{ Name = 'Orbit - test VM SNMP traps (UDP 5162)';           Proto = 'UDP'; Port = 5162;  Test = $true }

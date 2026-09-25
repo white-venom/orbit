@@ -39,7 +39,7 @@ The project was called **FlashControl** in the early planning chat. It is now **
 - DNS is 8.8.8.8 / 4.2.2.2, so there's no internal DNS server (another hint there's no AD).
 - **How every subnet reaches Orbit:**
   - Agents only connect *out* to this PC's IP.
-  - Routing between subnets already happens at the firewalls. Add one allow rule per firewall: agent subnets → 192.168.5.67, TCP 443 + 10051. This goes in the same firewall-prep step as the SNMP/API accounts.
+  - Routing between subnets already happens at the firewalls. Add one allow rule per firewall: agent subnets → 192.168.5.67, TCP 8443 + 10051. This goes in the same firewall-prep step as the SNMP/API accounts.
   - 192.168.72.x agents use 192.168.72.67 directly.
   - The Orbit installer detects its subnet and writes the right address for `orbit` into the PC's hosts file.
   - Zabbix `ServerActive` can list both host IPs with `;` for failover.
@@ -53,7 +53,7 @@ The project was called **FlashControl** in the early planning chat. It is now **
 - Hyper-V was dropped. On Server 2022 with a P/E-core CPU, many reports say the host won't boot after the role is added, and recovery needs WinRE or BIOS at the console.
 - VirtualBox uses VT-x only while a VM runs. It never starts a hypervisor at boot, so it has no boot-loader or reboot risk. It installs without a reboot.
 - Install it **without the bridged and host-only network drivers**, so the NICs aren't rebound and RDP users see no drop.
-  - The VM uses NAT with port forwarding. Host ports 443, 10051 and 514/udp go to the VM, so agents reach Orbit at the host's IPs on both LANs.
+  - The VM uses NAT with port forwarding. Host ports 8443, 10051 and 514/udp go to the VM (host 443 is taken by IIS: RD Web Access / RD Gateway, don't touch it), so agents reach Orbit at the host's IPs on both LANs.
 - The VM gets fixed RAM (`orbit-test` 8 GB, `orbit-live` 10 GB later). Store it on `E:\Orbit-VM\`.
 - VirtualBox base is GPLv3 and free. Don't install the Extension Pack (PUEL licence).
 - The performance note on hybrid CPUs: turn off power throttling for `VBoxHeadless.exe`, or Windows schedules it on the E-cores.
@@ -162,11 +162,11 @@ Everything after that (VM, Ubuntu, Docker, the code) runs as a normal user or in
 ## Ports
 | From → To | Port |
 |---|---|
-| PCs/servers → Orbit VM | TCP 10051 (Zabbix), TCP 443 (MeshCentral) |
+| PCs/servers → Orbit VM | TCP 10051 (Zabbix), TCP 8443 (MeshCentral) |
 | Orbit VM → firewalls | UDP 161 (SNMP), TCP 443 (API) |
 | Firewalls → Orbit VM | UDP 514 (syslog) |
 | Orbit VM → cloud probe | TCP 10051 |
-| Admin browser (LAN/VPN) → Orbit VM | TCP 443 |
+| Admin browser (LAN/VPN) → Orbit VM | TCP 8443 (`https://orbit:8443`) |
 
 ## Build phases
 The user agreed to this plan on 2026-09-24 and is committing it to their head/boss. Each phase ends with a demo. Keep each phase to its scope and timeline, and finish one phase before starting the next.

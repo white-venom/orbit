@@ -23,7 +23,7 @@ ssh -p 2222 -i $HOME\.ssh\orbit_ed25519 orbit@127.0.0.1
 sudo bash ~/orbit-src/infra/vm/bootstrap.sh
 ```
 - `sudo` password = the guest password (from step 02).
-- If the test VM is on the alt ports (8443), run this: `sudo bash ~/orbit-src/infra/vm/bootstrap.sh --port-set alt`
+- If the test VM is on the alt ports (9443), run this: `sudo bash ~/orbit-src/infra/vm/bootstrap.sh --port-set alt`
 - The script sets up:
   - Updates
   - Docker

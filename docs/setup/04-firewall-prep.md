@@ -4,7 +4,7 @@ Each firewall needs 5 tasks. The Orbit host IP is **192.168.5.67**. The firewall
 
 | # | Task | Why |
 |---|---|---|
-| 1 | Allow rule: agent subnets → 192.168.5.67, TCP 443 + 10051 | So the PC agents can reach Orbit |
+| 1 | Allow rule: agent subnets → 192.168.5.67, TCP 8443 + 10051 | So the PC agents can reach Orbit |
 | 2 | SNMPv3 read-only, only from 192.168.5.67 | CPU, sessions, WAN stats (req 10) |
 | 3 | API account read-only, trusted host 192.168.5.67 | Interfaces, routes, subnet list |
 | 4 | API account control (in phase 4) | Block IP, rule toggle, backup |

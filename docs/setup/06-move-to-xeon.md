@@ -34,7 +34,7 @@
    .\New-OrbitVM.ps1 -Name orbit-live -Step Handover
    ```
    - The NAT port forwards come with the OVA.
-   - Check: `.\Invoke-OrbitVMControl.ps1 -Action status` should show the ports 443/10051/514/162.
+   - Check: `.\Invoke-OrbitVMControl.ps1 -Action status` should show the ports 8443/10051/514/162.
 5. **Give the agents the new address.** Agents connect to the name `orbit`, not to an IP. So:
    - From MeshCentral, run a script on all PCs that writes the Xeon's IP in front of `orbit mesh.orbit zabbix.orbit n8n.orbit` in the hosts file.
    - If there is a DNS entry in the firewall, change the IP of `orbit` there too.

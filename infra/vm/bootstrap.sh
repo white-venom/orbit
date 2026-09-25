@@ -16,7 +16,7 @@
 # Options:
 #   --source DIR       repo to copy from (default: the repo that contains this script)
 #   --git URL          clone/pull from git instead of copying
-#   --port-set main|alt  alt = this VM is reached on host port 8443 (test VM while orbit-live runs)
+#   --port-set main|alt  alt = this VM is reached on host port 9443 (test VM while orbit-live runs)
 #   --docker-pool CIDR default 10.254.128.0/17 (split into /24 networks)
 #   --docker-bip CIDR  default 10.254.127.1/24
 #   --timezone TZ      default Asia/Kolkata
@@ -198,13 +198,13 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     printf '%s=%s\n' "$key" "$val" >> "$ENV_FILE"
 done < "$INFRA_DIR/.env.example"
 env_set TZ "$TZ_NAME"
-if [[ "$PORT_SET" == "alt" ]]; then env_set ORBIT_PUBLIC_HTTPS_PORT 8443; else env_set ORBIT_PUBLIC_HTTPS_PORT 443; fi
+if [[ "$PORT_SET" == "alt" ]]; then env_set ORBIT_PUBLIC_HTTPS_PORT 9443; else env_set ORBIT_PUBLIC_HTTPS_PORT 8443; fi
 chown root:root "$ENV_FILE"; chmod 0600 "$ENV_FILE"
 
 # ---------------------------------------------------------------- 6. config + UI
 log "6. MeshCentral config and dashboard files"
 mesh_host="$(env_get MESH_SITE_NAME)"; mesh_host="${mesh_host:-mesh.orbit}"
-https_port="$(env_get ORBIT_PUBLIC_HTTPS_PORT)"; https_port="${https_port:-443}"
+https_port="$(env_get ORBIT_PUBLIC_HTTPS_PORT)"; https_port="${https_port:-8443}"
 jq --arg host "$mesh_host" --argjson port "$https_port" \
    '.settings.cert = $host | .settings.aliasPort = $port' \
    "$INFRA_DIR/meshcentral/config.json" > "$ORBIT_HOME/meshcentral/config.json.new"

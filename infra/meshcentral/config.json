@@ -4,7 +4,7 @@
   "settings": {
     "cert": "mesh.orbit",
     "port": 4430,
-    "aliasPort": 443,
+    "aliasPort": 8443,
     "redirPort": 0,
     "tlsOffload": true,
     "_tlsOffloadNote": "Caddy's internal CA rotates its short-lived leaf certificate often, so agents must not pin the TLS cert hash. ignoreAgentHashCheck makes MeshCentral skip that check. To confirm in the test phase: agents stay connected across Caddy certificate renewals (fallback: settings.certUrl pointing at Caddy).",
