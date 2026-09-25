@@ -173,6 +173,17 @@ zabbix_export:
           tags:
             - tag: component
               value: security
+        - uuid: b7e4c2a19d3f4e6a8c5b1f0d2e7a9c34
+          name: 'Orbit: logon events (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.logons
+          delay: 5m
+          history: 7d
+          value_type: TEXT
+          description: 'New Security-log logon/logoff/failed/lock/unlock events since the previous run (req 24). Each value holds only new events; the Orbit backend reads the history and keeps the long-term login history.'
+          tags:
+            - tag: component
+              value: security
       discovery_rules:
         - uuid: 794852969e044d90abdabbe559fe800b
           name: 'Network interfaces discovery'

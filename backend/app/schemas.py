@@ -112,6 +112,8 @@ class UserPatchIn(BaseModel):
 
 class ResetPasswordIn(BaseModel):
     new_password: str = Field(min_length=10, max_length=256)
+    # The acting admin proves who they are again before resetting someone else's password.
+    admin_password: str
 
 
 class PermissionOut(BaseModel):
@@ -305,6 +307,8 @@ class DeviceSummary(BaseModel):
     rx_bps: float | None
     tx_bps: float | None
     sessions_count: int | None
+    # Scan-found devices only: printer | windows | camera | network_device | linux | web_device | unknown
+    guessed_kind: str | None = None
 
 
 class DiskOut(BaseModel):
@@ -371,9 +375,101 @@ class SecurityOut(BaseModel):
     windows_update: WindowsUpdateOut | None = None
 
 
+RiskSeverity = Literal["critical", "warning", "info"]
+SecurityIssueKind = Literal["antivirus_off", "antivirus_outdated", "updates_pending", "risky_port", "disk_low"]
+
+
+class RiskyPortOut(BaseModel):
+    proto: Literal["tcp", "udp"]
+    port: int
+    address: str
+    process: str
+    name: str
+    severity: RiskSeverity
+    reason: str
+    fix: str
+
+
+class SecurityIssueOut(BaseModel):
+    kind: SecurityIssueKind
+    severity: RiskSeverity
+    title: str
+    detail: str
+    port: int | None = None
+
+
+# Fleet view: GET /security
+class SecurityTotals(BaseModel):
+    devices: int
+    with_issues: int
+    critical: int
+    warning: int
+
+
+class AntivirusCount(BaseModel):
+    ok: int
+    off: int
+    outdated: int
+    unknown: int
+
+
+class UpdatesCount(BaseModel):
+    up_to_date: int
+    pending: int
+    unknown: int
+
+
+class RiskyPortGroupOut(BaseModel):
+    port: int
+    proto: Literal["tcp", "udp"]
+    name: str
+    severity: RiskSeverity
+    device_count: int
+
+
+class FleetIssueOut(SecurityIssueOut):
+    device_id: int
+    hostname: str
+    branch_name: str | None
+    room_name: str | None
+
+
+class SecurityFleetOut(BaseModel):
+    as_of: Ts
+    totals: SecurityTotals
+    antivirus: AntivirusCount
+    updates: UpdatesCount
+    risky_ports: list[RiskyPortGroupOut]
+    issues: list[FleetIssueOut]
+
+
 class RemoteOut(BaseModel):
     mesh_node_id: str | None
     rdp_address: str | None
+
+
+LogonEventKind = Literal["logon", "logoff", "failed", "lock", "unlock"]
+
+
+class LogonEventOut(BaseModel):
+    id: int
+    at: Ts
+    event: LogonEventKind
+    username: str
+    domain: str | None
+    logon_type: int | None
+    logon_type_label: str | None
+    source_ip: str | None
+    source_host: str | None
+    device_id: int
+    hostname: str
+    branch_name: str | None
+    room_name: str | None
+
+
+class LogonList(BaseModel):
+    items: list[LogonEventOut]
+    total: int
 
 
 class DeviceDetail(DeviceSummary):
@@ -383,7 +479,10 @@ class DeviceDetail(DeviceSummary):
     open_ports: list[PortOut]
     software: list[SoftwareOut]
     security: SecurityOut
+    risky_ports: list[RiskyPortOut] = Field(default_factory=list)
+    security_issues: list[SecurityIssueOut] = Field(default_factory=list)
     sessions: list[RdpSessionOut]
+    last_logons: list[LogonEventOut] = Field(default_factory=list)
     remote: RemoteOut
     zabbix_host_id: str | None
     agent_version: str | None

@@ -5,7 +5,7 @@
 ## Right now
 - **Phase 1 (Monitoring)** is in progress. All the software runs on **demo data** (preview at http://localhost:5173 on the host PC, user `admin`).
 - **Blocked:** the admin one-time host script is waiting for the admin password.
-- **Being built:** the Security view (risky ports, antivirus, updates, disk), Login history, and the Network scan for agentless devices.
+- **Just finished:** the Security page, Login history, Network scan and the safer password forms. All are in the preview.
 
 ## Next steps
 1. The admin runs `infra/host/Setup-OrbitHost.ps1` (steps in `docs/setup/01-admin-one-time.md`). The run command is ready in `C:\Users\SUJEET\Downloads\Orbit-installers\run-setup.ps1`.
@@ -44,9 +44,9 @@ Status key:
 | 9 | RDP connections, live and history | ✅ |
 | 10 | Firewall stats | ✅ screen · needs firewall access to go live |
 | 11 | Real internet status | ✅ (collector tested with real data) |
-| 12 | Open ports | ✅ · risky-port flags 🔨 |
+| 12 | Open ports | ✅ with risky-port flags (reason + fix) |
 | 13 | Uptime and last used | ✅ |
-| 14 | Auto-add + manual add/remove | ✅ · network scan for agentless devices 🔨 |
+| 14 | Auto-add + manual add/remove | ✅ agent devices, manual add, and a network scan for agentless devices (switched on inside the VM) |
 | 15 | 2 super admins + staff rights | ✅ |
 | 16 | Full remote access | ⏳ phase 2 |
 | 17 | Screenshot button | ⏳ phase 2 |
@@ -56,15 +56,17 @@ Status key:
 | 21 | Restart and shutdown | ⏳ phase 2 |
 | 22 | Hardware change alert | ✅ data collected · ⏳ alert (phase 5) |
 | 23 | New software alert | ✅ data collected · ⏳ alert (phase 5) |
-| 24 | Login history | 🔨 |
-| 25 | Windows Update and antivirus status | ✅ per device · 🔨 fleet view |
+| 24 | Login history | ✅ page + per-device tab (the agent part needs a check on a real PC as admin) |
+| 25 | Windows Update and antivirus status | ✅ per device and on the Security page |
 | 26 | Monthly lease line report | ⏳ phase 5 |
 | 27 | Block USB, downloads, copy-paste | ⏳ phase 3 |
-| 28 | Alerts, bulk install, scheduled shutdown, disk health | ⏳ phases 2/5 · 🔨 low-disk warning |
+| 28 | Alerts, bulk install, scheduled shutdown, disk health | ✅ low-disk warning · ⏳ the rest in phases 2/5 |
 
 ## Log (newest first)
 | Date | Done |
 |---|---|
+| 2026-09-25 | Security page (risky ports, antivirus, updates, low disk), Login history (agent collector, API, page, device tab), Network scan for agentless devices (off until the VM is up). 151 backend tests, 16 frontend tests, all 9 agent collectors OK. |
+| 2026-09-25 | Password safety: admin reset of another user's password now needs the admin's own password and a confirm field, is blocked for your own account, and is audited when refused. (No extra 2FA step on password forms, per the user.) Fixed the "current password is wrong" message not showing. |
 | 2026-09-25 | Added these project documents (overview, phases, progress, decisions, repo map) |
 | 2026-09-25 | Moved Orbit to host port 8443, because IIS uses 443 for RD Web Access. Dry run of the admin script passed. VirtualBox 7.2.20 and VC++ downloaded and verified. |
 | 2026-09-25 | Code pushed to the private GitHub repo white-venom/orbit |

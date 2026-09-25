@@ -20,7 +20,7 @@ Orbit/
 ├── frontend/              Dashboard (React + TypeScript + Vite + Tailwind)
 │   └── src/
 │       ├── pages/         One file per screen (overview, devices, device-detail, pending, rdp,
-│       │                  lines, firewalls, networks, staff, audit, settings, login)
+│       │                  security, logins, lines, firewalls, networks, staff, audit, settings, login)
 │       ├── components/    ui/ (buttons, tables, dialogs, badges…), layout/ (sidebar, top bar),
 │       │                  charts, hierarchy tree
 │       ├── lib/           API client, types (mirror the contract), auth, formatting, status mapping
@@ -32,7 +32,10 @@ Orbit/
 │   │   ├── providers/     demo.py (fake data), zabbix.py (real data), base.py (interface)
 │   │   ├── models.py      Database tables · schemas.py response shapes
 │   │   ├── security.py    Passwords, sessions, 2FA · permissions.py, scope.py rights
-│   │   └── live.py        Session history and online/offline events
+│   │   ├── live.py        Session history and online/offline events
+│   │   ├── risk.py        Risky-port rules and security issues
+│   │   ├── logons.py      Login history storage · demo_logons.py demo history
+│   │   └── discovery.py   Network scan for devices without the agent
 │   ├── alembic/           Database migrations
 │   └── tests/             pytest
 │

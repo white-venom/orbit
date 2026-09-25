@@ -196,3 +196,25 @@ class Event(Base):
     line_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     firewall_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     room_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class LogonEvent(Base):
+    """Windows logon history from orbit.logons (req 24). logon_id is "" when unknown so de-dup works."""
+
+    __tablename__ = "logon_events"
+    __table_args__ = (
+        UniqueConstraint("device_id", "at", "event", "username", "logon_id", name="uq_logon_events_dedup"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    event: Mapped[str] = mapped_column(String(16))  # logon | logoff | failed | lock | unlock
+    username: Mapped[str] = mapped_column(String(128), index=True)
+    domain: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    logon_type: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_host: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    logon_id: Mapped[str] = mapped_column(String(32), default="")
+
+    device: Mapped[Device] = relationship()

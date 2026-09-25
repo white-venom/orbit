@@ -2,6 +2,16 @@
 
 *Newest first. Each entry records what was decided, why, and what else was considered.*
 
+### 2026-09-25 · Two password forms, both equally strict
+- **What:** "Change password" (Settings) is for yourself. "Reset password" (Staff) is for another person who forgot theirs.
+  - Both need the acting person's password, plus a confirm field.
+  - No 2FA code is asked on these forms; the user decided it isn't needed.
+  - Both log the target out of other sessions.
+  - Reset can't be used on your own account.
+- **Why:** reset used to need nothing but a new password. That let an unattended admin session take over any account, including the other super admin's.
+- **Alternative:** a single form. It was rejected because admins still need a way to help staff who forgot their password.
+- **Later (small):** make a reset password temporary, so the user must change it on the next login. This needs a DB column, which will be added after the current migrations land.
+
 ### 2026-09-25 · Orbit uses host port 8443, not 443
 - **Why:** IIS on the host PC already serves RD Web Access and RD Gateway on port 443 (`/RDWEB`, `/RPC`). Staff may depend on it, so it must not be touched.
 - **What:** VirtualBox forwards host 8443 to the VM's 443. The test VM uses 9443. The dashboard is at `https://orbit:8443`.

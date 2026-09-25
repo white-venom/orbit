@@ -1,0 +1,54 @@
+"""Login history: who logged in on which PC and when (req 24)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy import func, select
+
+from ..deps import DbDep, ScopeDep, require_permission
+from ..live import ensure_fresh
+from ..logons import logon_out, logon_query
+from ..models import Device, LogonEvent, User
+from ..schemas import LogonList
+
+router = APIRouter(prefix="/logons", tags=["logons"])
+ViewDep = Annotated[User, Depends(require_permission("devices.view"))]
+
+
+@router.get("", response_model=LogonList)
+def list_logons(
+    request: Request,
+    db: DbDep,
+    scope: ScopeDep,
+    _: ViewDep,
+    device_id: int | None = None,
+    username: str | None = None,
+    event: Literal["logon", "logoff", "failed", "lock", "unlock"] | None = None,
+    from_: Annotated[datetime | None, Query(alias="from")] = None,
+    to: datetime | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> LogonList:
+    ensure_fresh(request, db)
+    conds: list[Any] = []
+    scope_cond = scope.device_filter()
+    if scope_cond is not None:
+        conds.append(LogonEvent.device_id.in_(select(Device.id).where(scope_cond)))
+    if device_id is not None:
+        conds.append(LogonEvent.device_id == device_id)
+    if username and username.strip():
+        conds.append(func.lower(LogonEvent.username).like(f"%{username.strip().lower()}%"))
+    if event is not None:
+        conds.append(LogonEvent.event == event)
+    if from_ is not None:
+        conds.append(LogonEvent.at >= from_)
+    if to is not None:
+        conds.append(LogonEvent.at <= to)
+    total = db.scalar(select(func.count(LogonEvent.id)).where(*conds)) or 0
+    rows = db.scalars(
+        logon_query().where(*conds).order_by(LogonEvent.at.desc(), LogonEvent.id.desc()).limit(limit).offset(offset)
+    ).all()
+    return LogonList(items=[logon_out(r) for r in rows], total=int(total))

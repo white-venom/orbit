@@ -40,6 +40,17 @@ class Settings(BaseSettings):
     auto_seed: bool = True
     # Seconds between live refreshes (session sync, online/offline events).
     refresh_seconds: int = 30
+    # Network discovery of devices without the agent (see app/discovery.py). Off by default:
+    # enable it only inside the Orbit VM.
+    discovery_enabled: bool = False
+    discovery_interval_minutes: int = 30
+    # Comma separated CIDRs to scan. Empty = every network on the Networks page.
+    discovery_subnets: str = ""
+    # Networks of /16 or larger are skipped unless this is true. At most max_hosts IPs per run.
+    discovery_allow_large: bool = False
+    discovery_max_hosts: int = 4096
+    discovery_timeout_ms: int = 600
+    discovery_concurrency: int = 64
 
     @property
     def cors_origin_list(self) -> list[str]:

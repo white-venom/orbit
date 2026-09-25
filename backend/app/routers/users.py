@@ -11,7 +11,7 @@ from ..errors import ApiError, not_found
 from ..models import Branch, Room, User
 from ..permissions import CATALOG, MAX_SUPER_ADMINS
 from ..schemas import PermissionOut, ResetPasswordIn, ScopeModel, UserCreateIn, UserList, UserOut, UserPatchIn
-from ..security import hash_password
+from ..security import hash_password, verify_password
 from .auth import user_out
 
 router = APIRouter(tags=["users"])
@@ -131,8 +131,15 @@ def reset_password(user_id: int, body: ResetPasswordIn, request: Request, db: Db
     user = db.get(User, user_id)
     if user is None:
         raise not_found("User")
+    if user.id == admin.id:
+        # Your own password is changed in Settings, which asks for the current password.
+        raise ApiError(409, "cannot_modify_self", "Use Settings > Change password to change your own password")
+    # Step-up check: the admin must re-enter their own password.
+    if not verify_password(admin.password_hash, body.admin_password):
+        audit.record(db, request, admin, "user.reset_password_denied", "user", user.id, {"reason": "wrong_password"})
+        raise ApiError(400, "wrong_password", "Your password is wrong")
     user.password_hash = hash_password(body.new_password)
-    user.session_version += 1
+    user.session_version += 1  # logs the user out everywhere
     audit.record(db, request, admin, "user.reset_password", "user", user.id, commit=False)
     db.commit()
     return Response(status_code=204)

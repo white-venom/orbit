@@ -3,6 +3,8 @@ from __future__ import annotations
 from conftest import login, make_staff, new_client, staff_client
 from fastapi.testclient import TestClient
 
+from app.bootstrap import DEV_ADMIN_PASSWORD
+
 
 def test_permission_catalog(admin: TestClient) -> None:
     cat = admin.get("/api/permissions").json()
@@ -66,14 +68,40 @@ def test_reset_password_and_deactivate(admin: TestClient) -> None:
     u = make_staff(admin, "meena", ["devices.view"], {"all": True})
     c = new_client(admin)
     assert login(c, "meena", "staff-password-1").status_code == 200
-    assert (
-        admin.post(f"/api/users/{u['id']}/reset-password", json={"new_password": "another-pass-99"}).status_code == 204
-    )
+    body = {"new_password": "another-pass-99", "admin_password": DEV_ADMIN_PASSWORD}
+    assert admin.post(f"/api/users/{u['id']}/reset-password", json=body).status_code == 204
     assert c.get("/api/auth/me").status_code == 401  # old session ended
     assert login(c, "meena", "another-pass-99").status_code == 200
     assert admin.patch(f"/api/users/{u['id']}", json={"is_active": False}).status_code == 200
     assert c.get("/api/auth/me").status_code == 401
     assert login(c, "meena", "another-pass-99").json()["code"] == "invalid_credentials"
+
+
+def test_reset_password_needs_admin_reauth_and_not_self(admin: TestClient) -> None:
+    u = make_staff(admin, "kiran", ["devices.view"], {"all": True})
+    url = f"/api/users/{u['id']}/reset-password"
+
+    # The admin's own password is required.
+    r = admin.post(url, json={"new_password": "another-pass-99"})
+    assert r.status_code == 422
+    r = admin.post(url, json={"new_password": "another-pass-99", "admin_password": "not-my-password"})
+    assert r.status_code == 400
+    assert r.json()["code"] == "wrong_password"
+    c = new_client(admin)
+    assert login(c, "kiran", "staff-password-1").status_code == 200  # unchanged
+
+    # Nobody resets their own password here; that goes through change-password.
+    me = admin.get("/api/auth/me").json()
+    r = admin.post(
+        f"/api/users/{me['id']}/reset-password",
+        json={"new_password": "another-pass-99", "admin_password": DEV_ADMIN_PASSWORD},
+    )
+    assert r.status_code == 409
+    assert r.json()["code"] == "cannot_modify_self"
+
+    # Failed attempts are audited.
+    denied = admin.get("/api/audit", params={"action": "user.reset_password_denied"}).json()
+    assert denied["total"] >= 1
 
 
 def test_super_admin_limit(admin: TestClient) -> None:

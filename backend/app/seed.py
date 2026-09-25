@@ -8,16 +8,18 @@ import sys
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, insert, select
 from sqlalchemy.orm import Session
 
-from .models import AuditLog, Branch, Device, Event, Firewall, Line, Network, RdpSession, Room
+from .demo_logons import demo_logon_rows
+from .models import AuditLog, Branch, Device, Event, Firewall, Line, LogonEvent, Network, RdpSession, Room
 from .providers.demo import (
     BRANCH_SUBNET,
     DEGRADED_LINE_NAME,
     LAYOUT,
     RDP_SERVER_COUNT,
     WARNING_FIREWALL_NAME,
+    _h,
     branch_clients,
     rdp_server_name,
     user_for,
@@ -53,6 +55,69 @@ def _serial(rng: random.Random, prefix: str = "") -> str:
 
 def _mac(rng: random.Random) -> str:
     return "-".join(f"{rng.randrange(256):02X}" for _ in range(6))
+
+
+# Security variety for the demo (see app.risk). Keyed by hostname and hashed, never drawn from the seed RNG,
+# so the rest of the demo data stays the same.
+_EXTRA_PORTS: dict[str, list[tuple[str, int, str, str]]] = {
+    # hostname: [(proto, port, address, process)]
+    "HO-R2-PC07": [("tcp", 5938, "0.0.0.0", "TeamViewer_Service.exe")],
+    "BR2-R2-PC11": [("tcp", 5938, "0.0.0.0", "TeamViewer_Service.exe")],
+    "BR3-R1-PC05": [("tcp", 5938, "0.0.0.0", "TeamViewer_Service.exe")],
+    "BR1-R1-PC04": [("tcp", 5900, "0.0.0.0", "tvnserver.exe")],
+    "HO-R3-PC09": [("tcp", 5900, "0.0.0.0", "winvnc.exe"), ("tcp", 5800, "0.0.0.0", "winvnc.exe")],
+    "HO-R3-PC02": [("tcp", 3389, "0.0.0.0", "svchost.exe"), ("udp", 3389, "0.0.0.0", "svchost.exe")],
+    "HO-R1-PC14": [("tcp", 3389, "0.0.0.0", "svchost.exe")],
+    "HO-R3-PC05": [("tcp", 8080, "0.0.0.0", "java.exe"), ("tcp", 3306, "0.0.0.0", "mysqld.exe")],
+    "HO-R3-PC06": [("tcp", 5432, "127.0.0.1", "postgres.exe"), ("tcp", 8000, "0.0.0.0", "python.exe")],
+    "BR2-R1-PC03": [("tcp", 23, "0.0.0.0", "tlntsvr.exe")],
+    "HO-R1-PC20": [("udp", 161, "0.0.0.0", "snmp.exe")],
+    "HO-R2-PC03": [("udp", 1900, "0.0.0.0", "svchost.exe")],
+    "HO-SR-FS01": [("tcp", 21, "0.0.0.0", "filezilla-server.exe")],
+    "HO-SR-APP01": [
+        ("tcp", 1433, "0.0.0.0", "sqlservr.exe"),
+        ("tcp", 6379, "0.0.0.0", "redis-server.exe"),
+        ("tcp", 8080, "0.0.0.0", "tomcat9.exe"),
+    ],
+}
+_EXTRA_SOFTWARE: dict[str, tuple[str, str, str]] = {
+    "HO-R2-PC07": ("TeamViewer", "15.58.4", "TeamViewer Germany GmbH"),
+    "BR2-R2-PC11": ("TeamViewer", "15.58.4", "TeamViewer Germany GmbH"),
+    "BR3-R1-PC05": ("TeamViewer", "15.58.4", "TeamViewer Germany GmbH"),
+    "BR1-R1-PC04": ("TightVNC", "2.8.85", "GlavSoft LLC."),
+    "HO-R3-PC09": ("UltraVNC", "1.4.3.6", "uvnc bvba"),
+}
+_DEFENDER_OFF = {"BR1-R2-PC08", "HO-R2-PC15"}
+_DISK_FREE_OVERRIDE = {"BR2-R1-PC09": 0.03, "HO-R1-PC11": 0.11}
+_MANY_UPDATES = {"BR3-R1-PC12": 14}
+
+
+def _security_variety(
+    hostname: str,
+    software: list[dict[str, Any]],
+    ports: list[dict[str, Any]],
+    security: dict[str, Any],
+    disks: list[dict[str, Any]],
+) -> None:
+    now = utcnow()
+    for proto, port, address, process in _EXTRA_PORTS.get(hostname, []):
+        ports.append({"proto": proto, "port": port, "address": address, "process": process})
+    if hostname in _EXTRA_SOFTWARE:
+        n, v, p = _EXTRA_SOFTWARE[hostname]
+        installed = (now - timedelta(days=2 + int(_h(hostname, "swd") * 20))).strftime("%Y-%m-%d")
+        software.append({"name": n, "version": v, "publisher": p, "installed_on": installed})
+    if hostname in _DEFENDER_OFF:
+        security["antivirus"]["enabled"] = False
+    wu = security["windows_update"]
+    if hostname in _MANY_UPDATES:
+        wu["pending_count"] = _MANY_UPDATES[hostname]
+    elif wu["pending_count"] and _h(hostname, "wu") < 0.8:
+        # Most PCs with pending updates still installed something recently.
+        wu["last_installed_at"] = (now - timedelta(days=3 + int(_h(hostname, "wud") * 18))).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+    if hostname in _DISK_FREE_OVERRIDE and disks:
+        disks[0]["free_gb"] = round(disks[0]["size_gb"] * _DISK_FREE_OVERRIDE[hostname], 1)
 
 
 def _inventory(rng: random.Random, hostname: str, dtype: str, ip: str, gateway: str, serial: str) -> dict[str, Any]:
@@ -116,9 +181,13 @@ def _inventory(rng: random.Random, hostname: str, dtype: str, ip: str, gateway: 
             )
     ports = [
         {"proto": "tcp", "port": 135, "address": "0.0.0.0", "process": "svchost.exe"},
-        {"proto": "tcp", "port": 445, "address": "0.0.0.0", "process": "System"},
         {"proto": "udp", "port": 5353, "address": "0.0.0.0", "process": "svchost.exe"},
     ]
+    if server or _h(hostname, "smb") < 0.12:  # file sharing turned on
+        ports += [
+            {"proto": "tcp", "port": 139, "address": ip, "process": "System"},
+            {"proto": "tcp", "port": 445, "address": "0.0.0.0", "process": "System"},
+        ]
     if server:
         ports += [
             {"proto": "tcp", "port": 3389, "address": "0.0.0.0", "process": "svchost.exe"},
@@ -137,6 +206,7 @@ def _inventory(rng: random.Random, hostname: str, dtype: str, ip: str, gateway: 
             "last_installed_at": (now - timedelta(days=rng.randrange(1, 45))).strftime("%Y-%m-%dT%H:%M:%SZ"),
         },
     }
+    _security_variety(hostname, software, ports, security, disks)
     return {
         "hardware": {
             "manufacturer": manu,
@@ -370,10 +440,10 @@ def seed_demo(db: Session) -> None:
         )
 
     # Unknown devices from the network scan (no agent)
-    for ip, mac in (
-        ("192.168.5.201", "3C-52-82-1A-7F-02"),
-        ("192.168.5.202", "B8-27-EB-44-10-9C"),
-        ("10.10.2.180", "F4-8E-38-C2-11-AB"),
+    for ip, mac, kind in (
+        ("192.168.5.201", "3C-52-82-1A-7F-02", "printer"),
+        ("192.168.5.202", "B8-27-EB-44-10-9C", "linux"),
+        ("10.10.2.180", "F4-8E-38-C2-11-AB", "unknown"),
     ):
         d = Device(
             device_key=f"SCAN-{mac}",
@@ -384,6 +454,7 @@ def seed_demo(db: Session) -> None:
             discovered_by="scan",
             primary_ip=ip,
             ips=[{"interface": "scan", "ip": ip, "prefix": 24, "mac": mac, "gateway": None, "dhcp": True}],
+            hardware={"discovery": {"kind": kind}},
             created_at=now - timedelta(hours=rng.randrange(1, 30)),
             last_seen_at=now - timedelta(minutes=rng.randrange(1, 90)),
             notes="Found by network scan",
@@ -469,6 +540,10 @@ def seed_demo(db: Session) -> None:
                 room_id=rooms[("BR3", "R1")].id if kind == "room_switch_suspect" else None,
             )
         )
+    # Login history (last 14 days)
+    logon_rows = demo_logon_rows(devices, now)
+    if logon_rows:
+        db.execute(insert(LogonEvent), logon_rows)
     db.commit()
 
 
@@ -477,7 +552,7 @@ def is_empty(db: Session) -> bool:
 
 
 def wipe_inventory(db: Session) -> None:
-    for model in (RdpSession, Event, Device, Line, Network, Firewall, Room, Branch):
+    for model in (LogonEvent, RdpSession, Event, Device, Line, Network, Firewall, Room, Branch):
         db.execute(delete(model))
     db.execute(delete(AuditLog).where(AuditLog.action.like("seed.%")))
     db.commit()

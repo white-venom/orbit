@@ -2,7 +2,7 @@
 
 This package covers the endpoint side of Orbit, installed on every Windows PC and server (about 170 machines). It installs:
 - **Zabbix Agent 2**, for monitoring. It uses active checks only, so the agent connects out to the Orbit VM on TCP 10051.
-- **Orbit collectors**, small PowerShell scripts that Zabbix runs, which report inventory, IPs, software, ports, internet state, RDP sessions, idle time and security state.
+- **Orbit collectors**, small PowerShell scripts that Zabbix runs, which report inventory, IPs, software, ports, internet state, RDP sessions, idle time, security state and login history.
 - **Orbit session helper**, which runs hidden in each user's session and reports keyboard/mouse idle time and window titles.
 - **MeshCentral agent**, for remote desktop and power actions (phase 2). It connects out to the Orbit VM on TCP 8443.
 
@@ -20,6 +20,7 @@ No inbound port is opened on the PCs. Everything works with Windows PowerShell 5
 | `collectors/sessions.ps1` | `orbit.sessions`: RDP sessions (user, CLIENTNAME, client IP, state, idle, apps) through the WTS API |
 | `collectors/idle.ps1` | `orbit.idle`: last keyboard/mouse input per session, from the helper files |
 | `collectors/security.ps1` | `orbit.security`: antivirus and Windows Update state. `-WuScan` is the slow update search run by a scheduled task |
+| `collectors/logons.ps1` | `orbit.logons`: new logon, logoff, failed logon, lock and unlock events from the Security log since the last run (login history) |
 | `helper/OrbitSessionHelper.ps1` | Runs in each user session and writes `C:\ProgramData\Orbit\idle\<session>.json` every 30 s. Has a TODO hook for phase-2 screenshots |
 | `helper/OrbitSessionHelper.vbs` | Starts the helper without a window flash |
 | `zabbix/zabbix_agent2.conf.template` | Agent config: active checks, auto-registration metadata, timeouts, persistent buffer |
@@ -116,6 +117,7 @@ Add these if the antivirus flags PowerShell running from these folders or blocks
 - **Placeholder serials:** some boards report a placeholder BIOS serial. This dev PC's Gigabyte B760M H returns `Default string`. Use `device_key` from `orbit.inventory` as the identity.
 - **Per-user software:** installs of users who are logged off are not visible (their HKCU isn't loaded). They appear once the user logs on.
 - **Proxy:** `orbit.internet` checks the direct route without a proxy. Proxy-only PCs report `lan_only`.
+- **Login history:** `orbit.logons` needs LocalSystem or admin to read the Security log. Run by hand as a normal user it prints `[]` plus a note on stderr, and the test runner marks that as expected. Lock/unlock events (4800/4801) only appear when the "Audit Other Logon/Logoff Events" policy is on (it is off by default); logon, logoff and failed logons are audited by default.
 - **Helper start:** users who are already logged on during the install get the helper at their next logon. The installer also tries to start it right away.
 - **VBScript:** the hidden launcher uses wscript. If a future Windows removes VBScript, the installer falls back to hidden PowerShell, which may flash a window once at logon.
 - **Screenshots (phase 2)** belong in the session helper, where the TODO hook is. Only code running inside the user's session can capture it.

@@ -16,10 +16,26 @@ from . import __version__
 from .bootstrap import ensure_admin, warn_insecure
 from .config import Settings, get_settings
 from .db import Base, make_engine, make_sessionmaker, run_migrations
+from .discovery import build_runner, discovery_loop
 from .errors import install_error_handlers
 from .live import LiveState
 from .providers import build_provider
-from .routers import audit, auth, devices, firewalls, health, lines, networks, overview, rdp, tree, users
+from .routers import (
+    audit,
+    auth,
+    devices,
+    firewalls,
+    fleet_security,
+    health,
+    lines,
+    networks,
+    overview,
+    rdp,
+    tree,
+    users,
+)
+from .routers import discovery as discovery_routes
+from .routers import logons as logons_routes
 from .security import LoginLimiter, SecretBox
 
 log = logging.getLogger("orbit")
@@ -71,13 +87,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         task = None
         if settings.data_source == "zabbix":
             task = asyncio.create_task(_zabbix_sync_loop(app))
+        disc_task = asyncio.create_task(discovery_loop(app.state.discovery)) if settings.discovery_enabled else None
         try:
             yield
         finally:
-            if task:
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
+            for t in (task, disc_task):
+                if t:
+                    t.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await t
             app.state.engine.dispose()
 
     app = FastAPI(
@@ -96,6 +114,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.login_limiter = LoginLimiter()
     app.state.secret_box = SecretBox(settings.fernet_key)
     app.state.live_state = LiveState(settings.refresh_seconds)
+    app.state.discovery = build_runner(settings, app.state.sessionmaker, app.state.provider)
 
     if settings.cors_origin_list:
         app.add_middleware(
@@ -108,6 +127,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_error_handlers(app)
     for r in (health, auth, users, overview, tree, devices, rdp, lines, firewalls, networks, audit):
         app.include_router(r.router, prefix="/api")
+    app.include_router(fleet_security.router, prefix="/api")
+    app.include_router(discovery_routes.router, prefix="/api")
+    app.include_router(logons_routes.router, prefix="/api")
     return app
 
 

@@ -12,6 +12,7 @@ from fastapi import Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .logons import sync_logons
 from .models import Device, Event, Line, RdpSession, Room
 from .providers.base import DeviceLive, Provider
 from .timeutil import utcnow
@@ -45,6 +46,7 @@ def refresh(db: Session, provider: Provider, state: LiveState, force: bool = Fal
             return False
         live = update_devices(db, provider)
         sync_sessions(db, provider, live)
+        sync_logons(db, provider)
         update_lines(db, provider)
         db.commit()
         state.last = time.monotonic()

@@ -37,7 +37,7 @@ permission      = "devices.view" | "devices.manage" | "rdp.view" | "lines.view" 
 | POST | `/auth/login` | `{username, password, totp_code?}` | `200 {user: User}` and sets the cookie. If 2FA is on and no code was sent: `401 {code:"totp_required"}`. Bad login: `401 {code:"invalid_credentials"}`. |
 | POST | `/auth/logout` | – | `204` |
 | GET | `/auth/me` | – | `User` |
-| POST | `/auth/change-password` | `{current_password, new_password}` | `204` |
+| POST | `/auth/change-password` | `{current_password, new_password}` | `204`. Wrong current password: 400 `wrong_password`. Other sessions are logged out. |
 | POST | `/auth/totp/setup` | – | `{secret, otpauth_uri}` (not active until verified) |
 | POST | `/auth/totp/enable` | `{code}` | `204` |
 | POST | `/auth/totp/disable` | `{password}` | `204` |
@@ -57,7 +57,7 @@ User = {
 | GET | `/users` | – | `{items: User[], total}` |
 | POST | `/users` | `{username, full_name, designation, role, password, permissions, scope}` | `201 User` |
 | PATCH | `/users/{id}` | any of `{full_name, designation, role, permissions, scope, is_active}` | `User` |
-| POST | `/users/{id}/reset-password` | `{new_password}` | `204` |
+| POST | `/users/{id}/reset-password` | `{new_password, admin_password}` | `204`. The acting admin re-enters **their own** password (400 `wrong_password`; failed attempts are audited as `user.reset_password_denied`). You can't reset your own password here: 409 `cannot_modify_self`, so use change-password. The target user is logged out everywhere. |
 | GET | `/permissions` | – | `[{key: permission, label, group, phase}]` (the catalog for the UI checkboxes) |
 
 Rules:
@@ -102,7 +102,8 @@ DeviceSummary = {
   primary_ip|null, os_name|null, logged_in_user|null,
   uptime_seconds|null, last_seen_at|null, last_input_at|null,
   rx_bps|null, tx_bps|null,          // current network usage
-  sessions_count|null                // rdp_server only
+  sessions_count|null,               // rdp_server only
+  guessed_kind|null                  // scan-found devices only: printer|windows|camera|network_device|linux|web_device|unknown
 }
 
 DeviceDetail = DeviceSummary + {
@@ -112,7 +113,10 @@ DeviceDetail = DeviceSummary + {
   open_ports: [{ proto: "tcp"|"udp", port, address, process }],
   software: [{ name, version, publisher, installed_on|null }],
   security: { antivirus: {name, enabled, up_to_date}|null, windows_update: {pending_count, last_installed_at|null}|null },
+  risky_ports: RiskyPort[],          // open_ports entries that match a risk rule (see Security)
+  security_issues: SecurityIssue[],  // most severe first
   sessions: RdpSession[],            // rdp_server: its sessions; rdp_client: sessions it opened
+  last_logons: LogonEvent[],         // latest 10 logon events of this device (see Login history)
   remote: { mesh_node_id|null, rdp_address|null },
   zabbix_host_id|null, agent_version|null, notes|null
 }
@@ -131,6 +135,33 @@ DeviceDetail = DeviceSummary + {
 
 Naming rule: `^(?<branch>[A-Z0-9]+)-(?<room>[A-Z0-9]+)-` maps to branch code and room code, e.g. `BR1-R2-PC05`, `HO-R3-PC12`.
 
+## Security
+Computed from the cached inventory (`open_ports`, `security`, `hardware.disks`), so it works the same in demo and Zabbix mode. The rule table is in `backend/app/risk.py`.
+```
+risk_severity = "critical" | "warning" | "info"
+RiskyPort     = { proto, port, address, process, name, severity: risk_severity, reason, fix }
+SecurityIssue = { kind, severity: risk_severity, title, detail, port|null }   // port only for kind risky_port
+```
+- Issue kinds:
+  - `antivirus_off` (critical), `antivirus_outdated` (warning, only when antivirus is on)
+  - `updates_pending`: warning when `pending_count > 0`; critical when `pending_count >= 10` or the last install was more than 30 days ago
+  - `risky_port`: one per port and service; severity from the rule table
+  - `disk_low`: warning below 15% free, critical below 5% free
+- Port rules depend on the device type (`server`/`rdp_server` expect RDP, SMB and databases) and ignore ports that listen only on loopback (127.0.0.0/8, ::1). AnyDesk, TeamViewer and VNC are also matched by program name.
+
+`GET /security` (needs `devices.view`, scope-filtered like `/devices`; approved `pc`, `server`, `rdp_server`, `rdp_client` only) →
+```
+{
+  as_of,
+  totals:    { devices, with_issues, critical, warning },   // with_issues = devices with a warning or critical issue;
+                                                            // critical/warning = devices by their worst issue
+  antivirus: { ok, off, outdated, unknown },
+  updates:   { up_to_date, pending, unknown },
+  risky_ports: [{ port, proto, name, severity, device_count }],   // one row per port + service, worst severity first
+  issues: [SecurityIssue + { device_id, hostname, branch_name|null, room_name|null }]   // most severe first
+}
+```
+
 ## RDP
 ```
 RdpSession = {
@@ -144,6 +175,23 @@ RdpSession = {
 - `GET /rdp/sessions?server_id=&branch_id=&q=` → `{items: RdpSession[], total, as_of}` (live only)
 - `GET /rdp/history?server_id=&username=&client_name=&from=&to=&limit=&offset=` → `{items: RdpSession[], total}` (ended sessions)
 - `GET /rdp/servers` → `{items: [DeviceSummary + {sessions_active, sessions_idle, sessions_disconnected, cpu_pct, ram_pct}], as_of}`
+
+## Login history
+Who logged in on which PC and when (req 24). Source: the agent item `orbit.logons` (Windows Security log).
+```
+logon_event = "logon" | "logoff" | "failed" | "lock" | "unlock"
+LogonEvent = {
+  id, at, event: logon_event, username, domain|null,
+  logon_type|null,                   // Windows logon type: 2, 7, 10, 11 (null for logoff via 4647, lock, unlock)
+  logon_type_label|null,             // "Console" (2), "Unlock" (7), "Remote Desktop" (10), "Cached" (11), else "Type N"
+  source_ip|null, source_host|null,  // Remote Desktop: the client PC's IP and name
+  device_id, hostname, branch_name|null, room_name|null   // the PC/server where the event happened
+}
+```
+- `GET /logons?device_id=&username=&event=&from=&to=&limit=&offset=` → `{items: LogonEvent[], total}`
+  - Needs `devices.view`. Scope-filtered by the device where the event happened (out-of-scope rows are left out).
+  - `username` is a case-insensitive substring match. `from`/`to` filter `at` (inclusive). Newest first.
+- Rows are de-duplicated on `(device_id, at, event, username, logon_id)`, so repeated pulls from Zabbix are safe.
 
 ## Lines
 ```
@@ -183,6 +231,21 @@ Network = { id, cidr, name|null, source: "firewall"|"manual"|"agent", firewall_i
 ```
 - `GET /networks` → `{items: Network[]}`
 - `POST /networks` · `PATCH /networks/{id}` · `DELETE /networks/{id}`
+
+## Discovery (network scan for devices without the agent)
+```
+DiscoveryRun = { id, trigger: "schedule"|"manual", started_at, finished_at|null, duration_seconds|null,
+                 targets: string[], hosts_probed, found, new, known, retired, errors: string[] }
+DiscoveryStatus = { enabled, running, interval_minutes, sources: ("probe"|"zabbix")[], next_run_at|null,
+                    current_run: {id, trigger, started_at}|null, last_run: DiscoveryRun|null }
+```
+- `GET /discovery/status` → `DiscoveryStatus` (needs `devices.view`). Status lives in memory, so `last_run` is null after a restart until the next run.
+- `POST /discovery/run` → 202 `{run_id, started: bool}` (needs `devices.manage`, audited as `discovery.run`).
+  - `started: false` means a run was already going; `run_id` is that run. Runs never overlap.
+  - 409 `discovery_disabled` when `ORBIT_DISCOVERY_ENABLED=false` (the default).
+- Finds land in `/devices/pending` as `type: "unknown"`, `state: "pending"`, `discovered_by: "scan"`, key `SCAN-<ip>`, with `guessed_kind`, `open_ports` and `last_seen_at`. A `new_device` event is raised the first time an IP appears.
+- An IP that belongs to a known device only updates that device's `last_seen_at`.
+- Pending unknown devices not seen for 7 days are retired automatically (and come back as new if seen again). One removed by an admin (`DELETE /devices/{id}`) stays hidden.
 
 ## Audit
 - `GET /audit?user_id=&action=&from=&to=&limit=&offset=` → `{items: [{id, at, user_id, username, action, target_type|null, target_id|null, detail: object, ip}], total}` (needs `audit.view`)

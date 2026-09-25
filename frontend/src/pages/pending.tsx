@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Check, Inbox, Wand2 } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Check, Inbox, Radar, Wand2 } from 'lucide-react'
 import { usePending, useTree } from '@/lib/queries'
 import { api } from '@/lib/api'
+import { useAuth } from '@/lib/auth'
 import { relativeTime, absoluteTime, DASH } from '@/lib/format'
 import { deviceTypeLabel } from '@/lib/status'
 import type { DeviceSummary } from '@/lib/types'
@@ -17,6 +18,74 @@ import { useToast } from '@/components/ui/toast'
 import { DeviceTypeIcon, Mono } from '@/components/domain'
 
 const NAMING_RE = /^([A-Z0-9]+)-([A-Z0-9]+)-/i
+
+const KIND_LABEL: Record<string, string> = {
+  printer: 'Printer',
+  windows: 'Windows device',
+  camera: 'Camera / DVR',
+  network_device: 'Network device',
+  linux: 'Linux / SSH device',
+  web_device: 'Web device',
+  unknown: 'Unknown',
+}
+
+/** "Scan now" button + last scan line for the Unknown devices card. */
+function ScanControls() {
+  const { can } = useAuth()
+  const qc = useQueryClient()
+  const toast = useToast()
+  const status = useQuery({
+    queryKey: ['discovery-status'],
+    queryFn: api.discoveryStatus,
+    refetchInterval: (q) => (q.state.data?.running ? 3000 : 60000),
+  })
+  const running = status.data?.running ?? false
+  const wasRunning = useRef(false)
+  useEffect(() => {
+    if (wasRunning.current && !running) {
+      void qc.invalidateQueries({ queryKey: ['pending'] })
+      void qc.invalidateQueries({ queryKey: ['overview'] })
+    }
+    wasRunning.current = running
+  }, [running, qc])
+
+  const scan = useMutation({
+    mutationFn: api.runDiscovery,
+    onSuccess: (r) => {
+      toast.success(r.started ? 'Network scan started' : 'A scan is already running')
+      void qc.invalidateQueries({ queryKey: ['discovery-status'] })
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not start the scan'),
+  })
+
+  const s = status.data
+  if (!s) return null
+  const last = s.last_run
+  let line: string
+  if (!s.enabled) line = 'Network scan is off'
+  else if (running) line = 'Scanning…'
+  else if (last) line = `Last scan: ${relativeTime(last.finished_at ?? last.started_at)} · ${last.found} found · ${last.new} new`
+  else line = 'No scan yet'
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {last && last.errors.length > 0 && !running ? (
+        <Tooltip content={last.errors.slice(0, 5).join('\n')}>
+          <span className="text-sm text-muted">
+            {line} · {last.errors.length} {last.errors.length === 1 ? 'note' : 'notes'}
+          </span>
+        </Tooltip>
+      ) : (
+        <span className="text-sm text-muted">{line}</span>
+      )}
+      {s.enabled && can('devices.manage') ? (
+        <Button size="sm" icon={<Radar />} loading={scan.isPending || running} onClick={() => scan.mutate()}>
+          Scan now
+        </Button>
+      ) : null}
+    </div>
+  )
+}
 
 export function PendingPage() {
   const pending = usePending()
@@ -129,7 +198,18 @@ export function PendingPage() {
 
   const unknownCols: Column<DeviceSummary>[] = [
     { key: 'ip', header: 'IP', mono: true, sort: (d) => d.primary_ip, cell: (d) => d.primary_ip ?? DASH },
-    { key: 'host', header: 'Name (if known)', mono: true, cell: (d) => d.hostname || DASH },
+    {
+      key: 'host',
+      header: 'Name (if known)',
+      mono: true,
+      cell: (d) => (d.hostname && d.hostname !== d.primary_ip ? d.hostname : DASH),
+    },
+    {
+      key: 'kind',
+      header: 'Looks like',
+      sort: (d) => d.guessed_kind ?? '',
+      cell: (d) => (d.guessed_kind ? (KIND_LABEL[d.guessed_kind] ?? d.guessed_kind) : DASH),
+    },
     { key: 'where', header: 'Network', cell: (d) => d.branch_name ?? DASH },
     { key: 'seen', header: 'Last seen', align: 'right', cell: (d) => relativeTime(d.last_seen_at) },
   ]
@@ -207,6 +287,7 @@ export function PendingPage() {
                 </span>
               }
               description="Found by the network scan but without an agent (phones, laptops, printers)"
+              actions={<ScanControls />}
             />
             <DataTable
               rows={pending.data ? unknown : undefined}

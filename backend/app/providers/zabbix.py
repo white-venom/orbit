@@ -23,6 +23,7 @@ from .base import (
     FirewallLive,
     FirewallTest,
     LineLive,
+    LiveLogon,
     LiveProcess,
     LiveSession,
     Points,
@@ -48,6 +49,11 @@ KEY_INTERNET = "orbit.internet"
 KEY_IDLE = "orbit.idle"
 KEY_SESSIONS = "orbit.sessions"
 KEY_SECURITY = "orbit.security"
+KEY_LOGONS = "orbit.logons"
+VALUE_TYPE_TEXT = 4
+LOGON_FIRST_LOOKBACK = 24 * 3600  # first pull after a backend start (Zabbix keeps 7 days)
+LOGON_PULL_SECONDS = 120
+LOGON_EVENT_KINDS = {"logon", "logoff", "failed", "lock", "unlock"}
 # Simple checks on a line host (inside view) and on the probe host (outside view, per static IP).
 KEY_ICMP = "icmpping"
 KEY_ICMP_SEC = "icmppingsec"
@@ -418,6 +424,40 @@ def map_sessions(value: Any) -> list[LiveSession]:
     return out
 
 
+def map_logons(value: Any) -> list[LiveLogon]:
+    """orbit.logons: [{at, event, user, domain, logon_type, source_ip, source_host, logon_id}]."""
+    data = parse_json_value(value)
+    if not isinstance(data, list):
+        return []
+    out: list[LiveLogon] = []
+    for e in data:
+        if not isinstance(e, dict):
+            continue
+        at = parse_ts(e.get("at"))
+        event = str(e.get("event") or "").lower()
+        user = str(e.get("user") or "").strip()
+        if at is None or event not in LOGON_EVENT_KINDS or not user:
+            continue
+        lt = e.get("logon_type")
+        try:
+            logon_type = int(lt) if lt is not None else None
+        except (TypeError, ValueError):
+            logon_type = None
+        out.append(
+            LiveLogon(
+                at=at,
+                event=event,
+                username=user,
+                domain=_str_or_none(e.get("domain")),
+                logon_type=logon_type,
+                source_ip=_str_or_none(e.get("source_ip")),
+                source_host=_str_or_none(e.get("source_host")),
+                logon_id=str(e.get("logon_id") or ""),
+            )
+        )
+    return out
+
+
 def map_line_live(line: Line, items: dict[str, dict[str, Any]], probe_items: dict[str, dict[str, Any]]) -> LineLive:
     lv = LineLive()
     ping = items.get(KEY_ICMP)
@@ -553,6 +593,8 @@ class ZabbixProvider(Provider):
         self.cache_seconds = cache_seconds
         self._cache: dict[str, tuple[float, Any]] = {}
         self._lock = threading.Lock()
+        self._logons_since: int | None = None  # Zabbix clock of the last logon history pull
+        self._logons_pulled = 0.0
 
     def _cached(self, key: str, fn: Any) -> Any:
         with self._lock:
@@ -638,6 +680,39 @@ class ZabbixProvider(Provider):
             if clock is None or (now - clock).total_seconds() > AGENT_STALE_SECONDS:
                 continue
             out[s.id] = map_sessions(it.get("lastvalue"))
+        return out
+
+    def logon_events(self, devices: list[Device]) -> dict[int, list[LiveLogon]]:
+        """Reads orbit.logons history values since the previous pull (at most every 2 minutes).
+        Each value holds only the events that are new since the agent's previous run."""
+        if time.monotonic() - self._logons_pulled < LOGON_PULL_SECONDS:
+            return {}
+        by_host = {d.zabbix_host_id: d.id for d in devices if d.zabbix_host_id}
+        if not by_host:
+            return {}
+        now = int(time.time())
+        since = self._logons_since if self._logons_since is not None else now - LOGON_FIRST_LOOKBACK
+        try:
+            items = self._items(list(by_host))
+            item_host: dict[str, str] = {}
+            for hid, host_items in items.items():
+                it = host_items.get(KEY_LOGONS)
+                if it is None:
+                    continue
+                last = _clock(it)
+                if last is not None and int(last.timestamp()) >= since:
+                    item_host[str(it["itemid"])] = hid
+            rows = self.client.history_get(list(item_host), VALUE_TYPE_TEXT, since, now) if item_host else []
+        except ZabbixError:
+            return {}
+        self._logons_pulled = time.monotonic()
+        self._logons_since = now - 60  # small overlap; duplicates are dropped when storing
+        out: dict[int, list[LiveLogon]] = {}
+        for r in rows:
+            hid = item_host.get(str(r.get("itemid")))
+            if hid is None:
+                continue
+            out.setdefault(by_host[hid], []).extend(map_logons(r.get("value")))
         return out
 
     def _probe_items(self) -> dict[str, dict[str, Any]]:
@@ -855,3 +930,65 @@ def primary_ip_from(ips: list[dict[str, Any]]) -> str | None:
         if isinstance(i, dict) and i.get("ip"):
             return str(i["ip"])
     return None
+
+
+# ---- Network discovery (drule / dhost / dservice) --------------------------------------------
+
+DSERVICE_ICMP = 12  # Zabbix discovery check type "ICMP ping"
+DSTATUS_UP = "0"
+
+
+@dataclass
+class ZabbixDiscoveredHost:
+    ip: str
+    dns: str = ""
+    ports: set[int] | None = None
+    icmp: bool = False
+    rule: str = ""
+    last_up: datetime | None = None
+
+
+def map_discovery(rules: list[dict[str, Any]], dhosts: list[dict[str, Any]]) -> list[ZabbixDiscoveredHost]:
+    """Up hosts from Zabbix network discovery. One entry per IP; ports from the up TCP-type services."""
+    names = {str(r.get("druleid")): str(r.get("name") or "") for r in rules}
+    out: dict[str, ZabbixDiscoveredHost] = {}
+    for h in dhosts:
+        if str(h.get("status")) != DSTATUS_UP:
+            continue
+        for s in h.get("dservices") or []:
+            if not isinstance(s, dict) or str(s.get("status")) != DSTATUS_UP or not s.get("ip"):
+                continue
+            ip = str(s["ip"])
+            found = out.setdefault(
+                ip, ZabbixDiscoveredHost(ip=ip, ports=set(), rule=names.get(str(h.get("druleid")), ""))
+            )
+            if s.get("dns") and not found.dns:
+                found.dns = str(s["dns"])
+            try:
+                stype, port = int(s.get("type") or 0), int(s.get("port") or 0)
+            except (TypeError, ValueError):
+                continue
+            if stype == DSERVICE_ICMP:
+                found.icmp = True
+            elif port > 0 and found.ports is not None:
+                found.ports.add(port)
+            seen = _clock({"lastclock": s.get("lastup")})
+            if seen and (found.last_up is None or seen > found.last_up):
+                found.last_up = seen
+    return list(out.values())
+
+
+def read_discovery(client: ZabbixClient) -> list[ZabbixDiscoveredHost]:
+    """Read enabled discovery rules and their discovered hosts/services. Empty when no rule exists."""
+    rules = client.call("drule.get", {"output": ["druleid", "name", "iprange", "status"], "filter": {"status": 0}})
+    if not rules:
+        return []
+    dhosts = client.call(
+        "dhost.get",
+        {
+            "output": ["dhostid", "druleid", "status", "lastup"],
+            "druleids": [str(r["druleid"]) for r in rules],
+            "selectDServices": ["ip", "dns", "port", "type", "status", "lastup"],
+        },
+    )
+    return map_discovery(list(rules), list(dhosts or []))

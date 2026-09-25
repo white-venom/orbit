@@ -18,6 +18,7 @@ Change detection (req 22–25) compares the latest value with the previous one.
 | `orbit.sessions` | 60s | 10s | **RDP servers only** | JSON array | `RdpSession` (live + history via backend diff), `DeviceSummary.sessions_count`, `/rdp/servers` counts, req 3, 9, 19 |
 | `orbit.idle` | 60s | 5s | all Windows | JSON array | `DeviceSummary.last_input_at` (newest entry), req 13 |
 | `orbit.security` | 1h | 15s | all Windows | JSON object | `DeviceDetail.security`, req 25 |
+| `orbit.logons` | 5m | 10s | all Windows | JSON array | `LogonEvent` rows (`GET /logons`, `DeviceDetail.last_logons`), req 24 |
 | `orbit.internet.detail` | – (on demand / test) | 5s | – | JSON object | troubleshooting only |
 
 The agent-wide `Timeout=10` in `zabbix_agent2.conf` covers the items that don't set their own timeout.
@@ -27,7 +28,7 @@ Auto-registration: `HostMetadata=orbit;<role>`, where role is `pc`, `server` or 
 - metadata contains `orbit;` → add the host and link the "Orbit Windows" template
 - metadata contains `orbit;rdp_server` → also link "Orbit RDP server" (this one holds `orbit.sessions`)
 
-Standard Zabbix Windows items stay in use for CPU, RAM, network traffic per NIC (`net.if.in/out` → `rx_bps/tx_bps`), uptime (`system.uptime`), logon events (eventlog 4624/4634) and ping. The Orbit items only add what Zabbix doesn't have out of the box.
+Standard Zabbix Windows items stay in use for CPU, RAM, network traffic per NIC (`net.if.in/out` → `rx_bps/tx_bps`), uptime (`system.uptime`) and ping. Logon events come from `orbit.logons` (not a Zabbix `eventlog[]` item, which would send every raw event). The Orbit items only add what Zabbix doesn't have out of the box.
 
 ---
 
@@ -150,6 +151,30 @@ Because the agent sends this value only when it can reach the Orbit server, an `
 
 ---
 
+## orbit.logons (5m)
+```json
+[{"at":"2026-09-25T03:41:07Z","event":"logon","user":"pankaj","domain":"WIN-OBU4J742GQC","logon_type":10,
+  "source_ip":"10.10.1.100","source_host":"BR1-R1-PC01","logon_id":"0x3e1a2f"},
+ {"at":"2026-09-25T07:32:10Z","event":"lock","user":"pankaj","domain":"WIN-OBU4J742GQC","logon_type":null,
+  "source_ip":null,"source_host":null,"logon_id":"0x3e1a2f"}]
+```
+- Reads the **Security** log for events newer than the previous run, oldest first:
+
+  | Event ID | `event` | Kept when |
+  |---|---|---|
+  | 4624 | `logon` | LogonType 2 (Console), 7 (Unlock), 10 (Remote Desktop), 11 (Cached) |
+  | 4625 | `failed` | LogonType 2 or 10 |
+  | 4647 | `logoff` | always (user-initiated logoff) |
+  | 4634 | `logoff` | LogonType 2, 10 or 11, and no 4647 for the same logon id in the same run |
+  | 4800 / 4801 | `lock` / `unlock` | always (needs the "Other Logon/Logoff Events" audit policy; off by default) |
+
+- Skipped users: machine accounts (`...$`), SYSTEM, LOCAL SERVICE, NETWORK SERVICE, ANONYMOUS LOGON, `DWM-*`, `UMFD-*`. For an admin's linked logon pair (two 4624s, filtered + elevated token) only the first is kept.
+- `source_ip` / `source_host` come from 4624/4625 `IpAddress` / `WorkstationName`. `-`, loopback and empty values become `null`. `logon_type` is `null` for 4647, 4800 and 4801. `logon_id` is the hex `TargetLogonId` (`null` for 4625).
+- **Cursor:** `cache\logons-cursor.json` holds the time and record id of the last event read. The first run looks back 24 h; a cursor older than 7 days is ignored. At most 200 events are printed per run (the rest come next run), and reading stops after 3 s, so the item never hangs.
+- The query is a structured XPath query (`EventLogReader`), which filters the logon type inside the event log service. `Get-WinEvent -FilterHashtable` can't filter on `LogonType` in PowerShell 5.1 and has no read timeout.
+- **Rights:** the Security log needs LocalSystem (the agent) or admin. As a normal user the output is `[]` and a note goes to stderr.
+- Backend: pulls the item's text history (not only the last value, because each value holds only the new events) every 2 min and stores `LogonEvent` rows, de-duplicated on `(device, at, event, username, logon_id)`. After a backend restart it re-reads the last 24 h.
+
 ## Measured on the dev PC (Server 2022, i5-14600K, run as a **normal user**, 2026-09-25)
 | Key | Result | Cold ms | Warm ms | Output bytes |
 |---|---|---|---|---|
@@ -161,5 +186,6 @@ Because the agent sends this value only when it can reach the Orbit server, an `
 | orbit.sessions | ok | 1031 | 1042 | 3661 |
 | orbit.idle | ok | 174 | 175 | 109 |
 | orbit.security | ok | 547 | 502 | 288 |
+| orbit.logons | ok (empty: not admin) | 162 | 136 | 2 |
 
 The times include powershell.exe start-up. As SYSTEM, inventory also reads the physical-disk media type, sessions reads the CPU of every user's processes, and the QFE fallback returns data.

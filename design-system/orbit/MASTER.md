@@ -138,6 +138,7 @@ The base is 14 px, not 16, because this is a dense desktop admin tool. Nothing m
   | Devices | `MonitorCheck` |
   | Pending | `Inbox` |
   | RDP sessions | `Users` |
+  | Login history | `LogIn` |
   | Lines | `Cable` |
   | Firewalls | `ShieldCheck` |
   | Networks | `Waypoints` |

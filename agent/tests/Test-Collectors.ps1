@@ -40,7 +40,8 @@ function Invoke-Collector {
     $out = & powershell.exe @a 2>&1
     $sw.Stop()
     $text = (@($out | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { "STDERR: $_" } else { [string]$_ } }) -join "`n")
-    return [pscustomobject]@{ Text = $text; Ms = [int]$sw.ElapsedMilliseconds; Exit = $LASTEXITCODE }
+    $stdout = (@($out | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ }) -join "`n")
+    return [pscustomobject]@{ Text = $text; StdOut = $stdout; Ms = [int]$sw.ElapsedMilliseconds; Exit = $LASTEXITCODE }
 }
 
 function Test-Fields {
@@ -69,7 +70,11 @@ $specs = @(
        ItemFields = @('session_id','username','state','client_name','client_ip','logon_at','idle_seconds','processes') }
     @{ Key = 'orbit.idle'; Script = 'idle.ps1'; Kind = 'array'; Args = @('-IdleDir', $idleDir); Fields = @(); ItemFields = @('user','last_input_at','session_id') }
     @{ Key = 'orbit.security'; Script = 'security.ps1'; Kind = 'object'; Fields = @('antivirus','windows_update'); ItemFields = @() }
+    # The Security log needs admin/SYSTEM: as a normal user the expected result is [] plus a stderr note.
+    @{ Key = 'orbit.logons'; Script = 'logons.ps1'; Kind = 'array'; Fields = @(); AdminOnly = $true
+       ItemFields = @('at','event','user','domain','logon_type','source_ip','source_host','logon_id') }
 )
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
 # ---------- 2. session helper, one pass into the temp idle folder ----------
 Write-Host "`n== Session helper (-Once, temp folder) =="
@@ -92,7 +97,9 @@ foreach ($s in $specs) {
     $problems = @()
     $summary = ''
     $text = $warm.Text
-    if ($text -match 'STDERR:') { $problems += 'stderr output' }
+    $expectedEmpty = ($s.ContainsKey('AdminOnly') -and -not $isAdmin -and $text -match 'STDERR:' -and $warm.StdOut -eq '[]')
+    if ($expectedEmpty) { $text = $warm.StdOut }
+    elseif ($text -match 'STDERR:') { $problems += 'stderr output' }
     if ($s.Kind -eq 'state') {
         if (@('internet_ok', 'lan_only', 'offline') -notcontains $text) { $problems += "bad value '$text'" } else { $summary = $text }
     } else {
@@ -105,6 +112,7 @@ foreach ($s in $specs) {
                 $i = 0
                 foreach ($it in $items) { $problems += Test-Fields $it $s.ItemFields "[$i]."; $i++ }
                 $summary = "{0} items" -f $items.Count
+                if ($expectedEmpty) { $summary = '0 items (expected: not admin)' }
             } else {
                 $problems += Test-Fields $obj $s.Fields ''
             }

@@ -20,6 +20,9 @@ import { ConfirmDialog } from '@/components/ui/dialog'
 import { useToast } from '@/components/ui/toast'
 import { DeviceTypeIcon, Mono } from '@/components/domain'
 import { MetricChart, RangePicker } from '@/components/metric-chart'
+import { RiskBadge, SecurityIssueList } from '@/components/security'
+import { riskByPortRow, riskyPortSummary, SEVERITY_ORDER } from '@/lib/security'
+import { LogonHistory } from './logins'
 
 /** Builds a .rdp file so "Open RDP" works with the built-in Windows client (mstsc). */
 function downloadRdp(address: string, name: string) {
@@ -77,6 +80,7 @@ export function DeviceDetailPage() {
                   RDP sessions <span className="text-xs text-subtle">{d.sessions.length}</span>
                 </TabsTrigger>
               ) : null}
+              <TabsTrigger value="logins">Logins</TabsTrigger>
             </TabsList>
             <TabsContent value="overview" className="mt-4">
               <OverviewTab d={d} />
@@ -93,6 +97,11 @@ export function DeviceDetailPage() {
             <TabsContent value="sessions" className="mt-4">
               <Card>
                 <SessionsTable sessions={d.sessions} showServer={d.type !== 'rdp_server'} />
+              </Card>
+            </TabsContent>
+            <TabsContent value="logins" className="mt-4">
+              <Card>
+                <LogonHistory deviceId={d.id} />
               </Card>
             </TabsContent>
           </Tabs>
@@ -147,7 +156,7 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
       <div className="flex flex-wrap items-center gap-2">
         <Freshness asOf={asOf} onRefresh={onRefresh} refreshing={refreshing} />
         {isServer && rdpAddress && can('remote.connect') ? (
-          <Tooltip content="Windows Remote Desktop (mstsc) file download karega">
+          <Tooltip content="Downloads a Remote Desktop (mstsc) file for this server">
             <Button icon={<Download />} onClick={() => downloadRdp(rdpAddress, d.hostname)}>
               Open RDP
             </Button>
@@ -273,6 +282,15 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
           </CardBody>
         </Card>
         <Card>
+          <CardHeader
+            title="Security issues"
+            description={d.security_issues.length > 0 ? `${d.security_issues.length} found` : undefined}
+          />
+          <CardBody>
+            <SecurityIssueList issues={d.security_issues} />
+          </CardBody>
+        </Card>
+        <Card>
           <CardHeader title="Software & security" />
           <CardBody>
             <KeyValue
@@ -350,15 +368,44 @@ function NetworkTab({ d }: { d: DeviceDetail }) {
 }
 
 function PortsTab({ d }: { d: DeviceDetail }) {
+  const riskOf = riskByPortRow(d)
+  const summary = riskyPortSummary(d.risky_ports)
   const cols: Column<DeviceDetail['open_ports'][number]>[] = [
     { key: 'proto', header: 'Protocol', sort: (r) => r.proto, cell: (r) => r.proto.toUpperCase() },
     { key: 'port', header: 'Port', align: 'right', mono: true, sort: (r) => r.port, cell: (r) => r.port },
     { key: 'addr', header: 'Listening on', mono: true, cell: (r) => r.address },
     { key: 'proc', header: 'Program', sort: (r) => r.process, cell: (r) => r.process ?? DASH },
+    {
+      key: 'risk',
+      header: 'Risk',
+      sort: (r) => {
+        const risk = riskOf(r)
+        return risk ? SEVERITY_ORDER[risk.severity] : null
+      },
+      cell: (r) => {
+        const risk = riskOf(r)
+        return risk ? <RiskBadge risk={risk} /> : <span className="text-subtle">{DASH}</span>
+      },
+    },
   ]
   return (
     <Card>
       <CardHeader title="Open ports" description="Listening ports and the program that owns each one" />
+      <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2 text-sm">
+        {summary.total === 0 ? (
+          <span className="text-muted">No risky ports</span>
+        ) : (
+          <>
+            <span className="font-medium text-text">
+              {summary.total} risky {summary.total === 1 ? 'port' : 'ports'}
+            </span>
+            {summary.critical > 0 ? <StatusBadge status={{ kind: 'crit', label: `${summary.critical} critical` }} /> : null}
+            {summary.warning > 0 ? <StatusBadge status={{ kind: 'warn', label: `${summary.warning} warning` }} /> : null}
+            {summary.info > 0 ? <StatusBadge status={{ kind: 'info', label: `${summary.info} info` }} /> : null}
+            <span className="text-xs text-subtle">Hover a badge to see why and how to fix it.</span>
+          </>
+        )}
+      </div>
       <DataTable
         rows={d.open_ports}
         columns={cols}

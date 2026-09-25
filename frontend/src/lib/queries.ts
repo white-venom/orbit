@@ -16,6 +16,9 @@ export const usePending = () => useQuery({ queryKey: ['pending'], queryFn: api.p
 export const useRdpSessions = (q: Q) => useQuery({ queryKey: ['rdp-sessions', q], queryFn: () => api.rdpSessions(q), ...LIVE })
 export const useRdpHistory = (q: Q) => useQuery({ queryKey: ['rdp-history', q], queryFn: () => api.rdpHistory(q) })
 export const useRdpServers = () => useQuery({ queryKey: ['rdp-servers'], queryFn: api.rdpServers, ...LIVE })
+// Agents send logon events every 5 min, so a slower refresh is enough.
+export const useLogons = (q: Q) =>
+  useQuery({ queryKey: ['logons', q], queryFn: () => api.logons(q), refetchInterval: 60_000, staleTime: 30_000 })
 export const useLines = () => useQuery({ queryKey: ['lines'], queryFn: api.lines, ...LIVE })
 export const useLineMetrics = (id: number, metric: MetricKey, range: MetricRange) =>
   useQuery({ queryKey: ['line-metrics', id, metric, range], queryFn: () => api.lineMetrics(id, metric, range), ...LIVE })
@@ -24,3 +27,4 @@ export const useNetworks = () => useQuery({ queryKey: ['networks'], queryFn: api
 export const useUsers = () => useQuery({ queryKey: ['users'], queryFn: api.users })
 export const usePermissionCatalog = () => useQuery({ queryKey: ['permissions'], queryFn: api.permissions, staleTime: Infinity })
 export const useAudit = (q: Q) => useQuery({ queryKey: ['audit', q], queryFn: () => api.audit(q) })
+export const useSecurity = () => useQuery({ queryKey: ['security'], queryFn: api.security, ...LIVE })

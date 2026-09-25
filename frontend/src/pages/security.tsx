@@ -1,0 +1,306 @@
+import { useMemo, useRef } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Plug, RefreshCw, Search, ShieldAlert, ShieldCheck, X } from 'lucide-react'
+import { useSecurity } from '@/lib/queries'
+import {
+  filterIssues,
+  issueKindLabel,
+  securityTiles,
+  severityFilterLabel,
+  SEVERITY_ORDER,
+  type KindFilter,
+  type SeverityFilter,
+} from '@/lib/security'
+import type { FleetIssue, SecurityFleet, SecurityIssueKind } from '@/lib/types'
+import { Card, CardHeader } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { DataTable, type Column } from '@/components/ui/data-table'
+import { EmptyState, ErrorState, Freshness, PageHeader } from '@/components/ui/feedback'
+import { Input, NativeSelect } from '@/components/ui/form'
+import { StatTile } from '@/components/ui/stat-tile'
+import { Tooltip } from '@/components/ui/tooltip'
+import { Mono } from '@/components/domain'
+import { SeverityBadge } from '@/components/security'
+
+type PortGroup = SecurityFleet['risky_ports'][number]
+
+const SEVERITIES: SeverityFilter[] = ['actionable', 'all', 'critical', 'warning', 'info']
+const KINDS: SecurityIssueKind[] = ['antivirus_off', 'antivirus_outdated', 'updates_pending', 'risky_port', 'disk_low']
+
+function readSeverity(v: string | null): SeverityFilter {
+  return SEVERITIES.includes(v as SeverityFilter) ? (v as SeverityFilter) : 'actionable'
+}
+
+function readKind(v: string | null): KindFilter {
+  return v === 'antivirus' || KINDS.includes(v as SecurityIssueKind) ? (v as KindFilter) : ''
+}
+
+export function SecurityPage() {
+  const q = useSecurity()
+  const data = q.data
+  const navigate = useNavigate()
+  const [params, setParams] = useSearchParams()
+  const issuesRef = useRef<HTMLDivElement>(null)
+
+  const severity = readSeverity(params.get('severity'))
+  const kind = readKind(params.get('kind'))
+  const portParam = Number(params.get('port'))
+  const port = Number.isInteger(portParam) && portParam > 0 ? portParam : null
+  const search = params.get('q') ?? ''
+
+  function update(next: Record<string, string | null>) {
+    const p = new URLSearchParams(params)
+    for (const [k, v] of Object.entries(next)) {
+      if (v === null || v === '') p.delete(k)
+      else p.set(k, v)
+    }
+    setParams(p, { replace: true })
+  }
+
+  const tiles = data ? securityTiles(data) : null
+  const issues = useMemo(
+    () => (data ? filterIssues(data.issues, { severity, kind, port, q: search }) : undefined),
+    [data, severity, kind, port, search],
+  )
+  const portName = port !== null ? data?.risky_ports.find((g) => g.port === port)?.name : undefined
+
+  function showPort(g: PortGroup) {
+    update({ port: String(g.port), kind: 'risky_port', severity: 'all' })
+    issuesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  const portCols: Column<PortGroup>[] = [
+    { key: 'port', header: 'Port', align: 'right', mono: true, sort: (g) => g.port, cell: (g) => g.port },
+    { key: 'proto', header: 'Protocol', cell: (g) => g.proto.toUpperCase(), hideBelow: 'sm' },
+    { key: 'name', header: 'Service', sort: (g) => g.name, cell: (g) => <span className="text-text">{g.name}</span> },
+    {
+      key: 'sev',
+      header: 'Severity',
+      sort: (g) => SEVERITY_ORDER[g.severity],
+      cell: (g) => <SeverityBadge severity={g.severity} />,
+    },
+    { key: 'count', header: 'Devices', align: 'right', sort: (g) => g.device_count, cell: (g) => g.device_count },
+  ]
+
+  const issueCols: Column<FleetIssue>[] = [
+    {
+      key: 'host',
+      header: 'Device',
+      mono: true,
+      sort: (i) => i.hostname,
+      cell: (i) => <span className="font-medium text-text">{i.hostname}</span>,
+    },
+    {
+      key: 'where',
+      header: 'Branch → Room',
+      sort: (i) => `${i.branch_name ?? ''} ${i.room_name ?? ''}`,
+      hideBelow: 'md',
+      cell: (i) =>
+        i.branch_name ? (
+          <span className="text-muted">
+            {i.branch_name}
+            {i.room_name ? <span className="text-subtle"> → </span> : null}
+            {i.room_name}
+          </span>
+        ) : (
+          <span className="text-subtle">Not placed</span>
+        ),
+    },
+    {
+      key: 'sev',
+      header: 'Severity',
+      sort: (i) => SEVERITY_ORDER[i.severity],
+      cell: (i) => <SeverityBadge severity={i.severity} />,
+    },
+    { key: 'title', header: 'Issue', sort: (i) => i.title, cell: (i) => <span className="text-text">{i.title}</span> },
+    {
+      key: 'detail',
+      header: 'Detail',
+      hideBelow: 'lg',
+      className: 'max-w-[480px]',
+      cell: (i) => (
+        <Tooltip content={i.detail}>
+          <span className="block truncate text-muted">{i.detail}</span>
+        </Tooltip>
+      ),
+    },
+  ]
+
+  return (
+    <div className="mx-auto max-w-[1600px]">
+      <PageHeader
+        title="Security"
+        description="Antivirus, Windows Update, risky open ports and low disk space on every PC and server."
+        actions={<Freshness asOf={data?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />}
+      />
+
+      {q.isError && !data ? (
+        <Card>
+          <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+        </Card>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <StatTile
+              label="Devices with issues"
+              icon={<ShieldAlert />}
+              loading={!tiles}
+              value={tiles?.withIssues}
+              of={tiles?.devices}
+              to="/security?severity=actionable"
+              parts={
+                tiles
+                  ? [
+                      { kind: 'crit', label: 'critical', value: tiles.critical },
+                      { kind: 'warn', label: 'warning', value: tiles.warning },
+                    ]
+                  : undefined
+              }
+            />
+            <StatTile
+              label="Antivirus off or outdated"
+              icon={<ShieldCheck />}
+              loading={!tiles}
+              value={tiles?.antivirusBad}
+              to="/security?kind=antivirus"
+              parts={
+                tiles
+                  ? [
+                      { kind: 'crit', label: 'off', value: tiles.antivirusOff },
+                      { kind: 'warn', label: 'outdated', value: tiles.antivirusOutdated },
+                      { kind: 'unknown', label: 'no data', value: tiles.antivirusUnknown },
+                    ]
+                  : undefined
+              }
+            />
+            <StatTile
+              label="Updates pending"
+              icon={<RefreshCw />}
+              loading={!tiles}
+              value={tiles?.updatesPending}
+              of={tiles?.devices}
+              to="/security?kind=updates_pending"
+              parts={
+                tiles
+                  ? [
+                      { kind: 'ok', label: 'up to date', value: tiles.updatesUpToDate },
+                      { kind: 'unknown', label: 'no data', value: tiles.updatesUnknown },
+                    ]
+                  : undefined
+              }
+            />
+            <StatTile
+              label="Devices with risky ports"
+              icon={<Plug />}
+              loading={!tiles}
+              value={tiles?.riskyPortDevices}
+              to="/security?kind=risky_port"
+              parts={
+                tiles
+                  ? [
+                      { kind: 'crit', label: 'critical', value: tiles.riskyPortCritical },
+                      { kind: 'warn', label: 'warning', value: tiles.riskyPortWarning },
+                    ]
+                  : undefined
+              }
+            />
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,2.2fr)]">
+            <Card className="self-start">
+              <CardHeader title="Risky ports" description="Open ports that other machines can reach. Click a row to see the devices." />
+              <DataTable
+                caption="Risky ports"
+                rows={data?.risky_ports}
+                loading={q.isLoading}
+                columns={portCols}
+                rowKey={(g) => `${g.port}-${g.name}`}
+                selectedKey={port !== null && portName ? `${port}-${portName}` : null}
+                onRowClick={showPort}
+                initialSort={{ key: 'sev', dir: 'asc' }}
+                empty={<EmptyState icon={<ShieldCheck />} title="No risky ports found" />}
+              />
+            </Card>
+
+            <div ref={issuesRef} className="scroll-mt-4">
+              <Card>
+                <CardHeader
+                  title="Issues"
+                  description={issues ? `${issues.length} shown of ${data?.issues.length ?? 0}` : undefined}
+                />
+                <div className="flex flex-wrap items-center gap-2 border-b border-border p-3">
+                  <div className="relative min-w-[180px] flex-1">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
+                    <Input
+                      aria-label="Search issues"
+                      placeholder="Device or issue…"
+                      className="pl-8"
+                      value={search}
+                      onChange={(e) => update({ q: e.target.value })}
+                    />
+                  </div>
+                  <NativeSelect
+                    aria-label="Severity"
+                    className="w-48"
+                    value={severity}
+                    onChange={(e) => update({ severity: e.target.value === 'actionable' ? null : e.target.value })}
+                  >
+                    {SEVERITIES.map((s) => (
+                      <option key={s} value={s}>
+                        {severityFilterLabel[s]}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                  <NativeSelect
+                    aria-label="Issue type"
+                    className="w-52"
+                    value={kind}
+                    onChange={(e) => update({ kind: e.target.value, port: e.target.value === 'risky_port' ? String(port ?? '') : null })}
+                  >
+                    <option value="">All issue types</option>
+                    <option value="antivirus">Antivirus (off or outdated)</option>
+                    {KINDS.map((k) => (
+                      <option key={k} value={k}>
+                        {issueKindLabel[k]}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                  {port !== null ? (
+                    <Button size="sm" variant="secondary" icon={<X />} onClick={() => update({ port: null })}>
+                      <span className="sr-only">Clear filter: </span>
+                      Port {port}
+                      {portName ? ` · ${portName}` : ''}
+                    </Button>
+                  ) : null}
+                </div>
+                <DataTable
+                  caption="Security issues"
+                  rows={issues}
+                  loading={q.isLoading}
+                  columns={issueCols}
+                  rowKey={(i) => `${i.device_id}-${i.kind}-${i.port ?? ''}-${i.title}`}
+                  onRowClick={(i) => navigate(`/devices/${i.device_id}`)}
+                  initialSort={{ key: 'sev', dir: 'asc' }}
+                  empty={
+                    data && data.issues.length === 0 ? (
+                      <EmptyState icon={<ShieldCheck />} title="No security issues found">
+                        Every PC and server passed the antivirus, update, port and disk checks.
+                      </EmptyState>
+                    ) : (
+                      <EmptyState title="No issues match these filters">Try a different severity or issue type.</EmptyState>
+                    )
+                  }
+                />
+              </Card>
+            </div>
+          </div>
+          {data ? (
+            <p className="mt-3 text-xs text-subtle">
+              Checked {data.totals.devices} PCs and servers. <Mono>127.0.0.1</Mono> and <Mono>::1</Mono> listeners are not counted as risky.
+            </p>
+          ) : null}
+        </>
+      )}
+    </div>
+  )
+}

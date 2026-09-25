@@ -201,7 +201,13 @@ services:
       ORBIT_ZABBIX_TOKEN: ${ORBIT_ZABBIX_TOKEN:-}
       ORBIT_BOOTSTRAP_ADMIN_USER: ${ORBIT_BOOTSTRAP_ADMIN_USER:-admin}
       ORBIT_BOOTSTRAP_ADMIN_PASSWORD: ${ORBIT_BOOTSTRAP_ADMIN_PASSWORD:?set in /opt/orbit/.env}
+      ORBIT_DISCOVERY_ENABLED: ${ORBIT_DISCOVERY_ENABLED:-false}
+      ORBIT_DISCOVERY_INTERVAL_MINUTES: ${ORBIT_DISCOVERY_INTERVAL_MINUTES:-30}
+      ORBIT_DISCOVERY_SUBNETS: ${ORBIT_DISCOVERY_SUBNETS:-}
       TZ: ${TZ:-Asia/Kolkata}
+    # Unprivileged ICMP echo for the network scan (the container runs as a non-root user).
+    sysctls:
+      net.ipv4.ping_group_range: "0 2147483647"
     expose:
       - "8000"
     volumes:

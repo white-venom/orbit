@@ -16,6 +16,8 @@ const DevicesPage = lazy(() => import('@/pages/devices').then((m) => ({ default:
 const DeviceDetailPage = lazy(() => import('@/pages/device-detail').then((m) => ({ default: m.DeviceDetailPage })))
 const PendingPage = lazy(() => import('@/pages/pending').then((m) => ({ default: m.PendingPage })))
 const RdpPage = lazy(() => import('@/pages/rdp').then((m) => ({ default: m.RdpPage })))
+const LoginsPage = lazy(() => import('@/pages/logins').then((m) => ({ default: m.LoginsPage })))
+const SecurityPage = lazy(() => import('@/pages/security').then((m) => ({ default: m.SecurityPage })))
 const LinesPage = lazy(() => import('@/pages/lines').then((m) => ({ default: m.LinesPage })))
 const FirewallsPage = lazy(() => import('@/pages/firewalls').then((m) => ({ default: m.FirewallsPage })))
 const NetworksPage = lazy(() => import('@/pages/networks').then((m) => ({ default: m.NetworksPage })))
@@ -103,6 +105,26 @@ function Routed() {
             <Suspense fallback={<PageFallback />}>
               <Gate perm="rdp.view">
                 <RdpPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="logins"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate perm="devices.view">
+                <LoginsPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="security"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate perm="devices.view">
+                <SecurityPage />
               </Gate>
             </Suspense>
           }

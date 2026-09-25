@@ -8,7 +8,9 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from .models import Device, Firewall, Line, RdpSession, Room
+from . import risk
+from .logons import logon_out, logon_query
+from .models import Device, Firewall, Line, LogonEvent, RdpSession, Room
 from .providers.base import DeviceLive, FirewallLive, LineLive, Provider
 from .schemas import (
     DeviceDetail,
@@ -22,6 +24,8 @@ from .schemas import (
     ProcessOut,
     RdpSessionOut,
     RemoteOut,
+    RiskyPortOut,
+    SecurityIssueOut,
     SecurityOut,
     SoftwareOut,
     StaticIpCheckOut,
@@ -29,6 +33,7 @@ from .schemas import (
     WanOut,
 )
 from .scope import Scope
+from .timeutil import utcnow
 
 
 def device_query() -> Any:
@@ -74,7 +79,17 @@ def device_summary(d: Device, lv: DeviceLive, sessions_count: int | None) -> Dev
         rx_bps=lv.rx_bps,
         tx_bps=lv.tx_bps,
         sessions_count=sessions_count,
+        guessed_kind=_guessed_kind(d),
     )
+
+
+def _guessed_kind(d: Device) -> str | None:
+    """Kind guessed by the network scan (stored in hardware["discovery"])."""
+    if d.discovered_by != "scan" or not isinstance(d.hardware, dict):
+        return None
+    info = d.hardware.get("discovery")
+    kind = info.get("kind") if isinstance(info, dict) else None
+    return str(kind) if kind else None
 
 
 def summaries(db: Session, provider: Provider, devices: list[Device]) -> list[tuple[Device, DeviceLive, DeviceSummary]]:
@@ -158,15 +173,31 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
     rdp_address = d.rdp_address
     if rdp_address is None and d.type in ("server", "rdp_server"):
         rdp_address = d.primary_ip
+    open_ports = _safe_list(PortOut, d.open_ports)
+    port_dicts = [p.model_dump() for p in open_ports]
     return DeviceDetail(
         **summary.model_dump(),
         hardware=hardware,
         os=os_,
         ips=_safe_list(IpOut, d.ips),
-        open_ports=_safe_list(PortOut, d.open_ports),
+        open_ports=open_ports,
         software=_safe_list(SoftwareOut, d.software),
         security=security,
+        risky_ports=_safe_list(RiskyPortOut, risk.risky_ports(port_dicts, d.type)),
+        security_issues=_safe_list(
+            SecurityIssueOut,
+            risk.security_issues(d.type, port_dicts, security.model_dump(), hardware.model_dump(), utcnow()),
+        ),
         sessions=[session_out(r) for r in rows],
+        last_logons=[
+            logon_out(r)
+            for r in db.scalars(
+                logon_query()
+                .where(LogonEvent.device_id == d.id)
+                .order_by(LogonEvent.at.desc(), LogonEvent.id.desc())
+                .limit(10)
+            ).all()
+        ],
         remote=RemoteOut(mesh_node_id=d.mesh_node_id, rdp_address=rdp_address),
         zabbix_host_id=d.zabbix_host_id,
         agent_version=d.agent_version,

@@ -1,0 +1,140 @@
+"""Security view for the whole fleet: antivirus, Windows Update, risky open ports and low disks.
+
+Computed from the cached device inventory (demo seed or the Zabbix orbit.* items), scope-filtered like /devices.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends
+from pydantic import ValidationError
+
+from .. import risk
+from ..deps import DbDep, ScopeDep, require_permission
+from ..models import Device, User
+from ..schemas import (
+    AntivirusCount,
+    FleetIssueOut,
+    HardwareOut,
+    PortOut,
+    RiskyPortGroupOut,
+    SecurityFleetOut,
+    SecurityOut,
+    SecurityTotals,
+    UpdatesCount,
+)
+from ..timeutil import utcnow
+from ..views import device_query
+
+router = APIRouter(tags=["security"])
+ViewDep = Annotated[User, Depends(require_permission("devices.view"))]
+
+
+def _ports(d: Device) -> list[dict[str, Any]]:
+    out = []
+    for p in d.open_ports or []:
+        try:
+            out.append(PortOut.model_validate(p).model_dump())
+        except ValidationError:
+            continue
+    return out
+
+
+def _security(d: Device) -> SecurityOut:
+    try:
+        return SecurityOut.model_validate(d.security or {})
+    except ValidationError:
+        return SecurityOut()
+
+
+def _hardware(d: Device) -> dict[str, Any]:
+    try:
+        return HardwareOut.model_validate(d.hardware or {}).model_dump()
+    except ValidationError:
+        return {}
+
+
+@router.get("/security", response_model=SecurityFleetOut)
+def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetOut:
+    now = utcnow()
+    q = device_query().where(Device.state == "approved", Device.type.in_(risk.AGENT_TYPES))
+    cond = scope.device_filter()
+    if cond is not None:
+        q = q.where(cond)
+    devices = list(db.scalars(q.order_by(Device.hostname)).unique().all())
+
+    av = {"ok": 0, "off": 0, "outdated": 0, "unknown": 0}
+    upd = {"up_to_date": 0, "pending": 0, "unknown": 0}
+    groups: dict[tuple[int, str], dict[str, Any]] = {}
+    issues: list[FleetIssueOut] = []
+    with_issues = critical = warning = 0
+
+    for d in devices:
+        sec = _security(d)
+        if sec.antivirus is None:
+            av["unknown"] += 1
+        elif not sec.antivirus.enabled:
+            av["off"] += 1
+        elif not sec.antivirus.up_to_date:
+            av["outdated"] += 1
+        else:
+            av["ok"] += 1
+        wu = sec.windows_update
+        if wu is None or wu.pending_count is None:
+            upd["unknown"] += 1
+        elif wu.pending_count > 0:
+            upd["pending"] += 1
+        else:
+            upd["up_to_date"] += 1
+
+        ports = _ports(d)
+        for r in risk.risky_ports(ports, d.type):
+            g = groups.setdefault(
+                (r["port"], r["name"]),
+                {"port": r["port"], "proto": r["proto"], "name": r["name"], "severity": r["severity"], "ids": set()},
+            )
+            g["ids"].add(d.id)
+            if r["proto"] == "tcp":
+                g["proto"] = "tcp"
+            if risk.SEVERITY_ORDER[r["severity"]] < risk.SEVERITY_ORDER[g["severity"]]:
+                g["severity"] = r["severity"]
+
+        dev_issues = risk.security_issues(d.type, ports, sec.model_dump(), _hardware(d), now)
+        sevs = {i["severity"] for i in dev_issues}
+        if "critical" in sevs:
+            critical += 1
+        elif "warning" in sevs:
+            warning += 1
+        if sevs & {"critical", "warning"}:
+            with_issues += 1
+        room = d.room
+        for i in dev_issues:
+            issues.append(
+                FleetIssueOut(
+                    **i,
+                    device_id=d.id,
+                    hostname=d.hostname,
+                    branch_name=room.branch.name if room else None,
+                    room_name=room.name if room else None,
+                )
+            )
+
+    issues.sort(key=lambda i: (risk.SEVERITY_ORDER[i.severity], i.kind, i.hostname))
+    port_rows = sorted(
+        (
+            RiskyPortGroupOut(
+                port=g["port"], proto=g["proto"], name=g["name"], severity=g["severity"], device_count=len(g["ids"])
+            )
+            for g in groups.values()
+        ),
+        key=lambda g: (risk.SEVERITY_ORDER[g.severity], -g.device_count, g.port),
+    )
+    return SecurityFleetOut(
+        as_of=now,
+        totals=SecurityTotals(devices=len(devices), with_issues=with_issues, critical=critical, warning=warning),
+        antivirus=AntivirusCount(**av),
+        updates=UpdatesCount(**upd),
+        risky_ports=port_rows,
+        issues=issues,
+    )

@@ -58,6 +58,20 @@ class LiveSession:
 
 
 @dataclass
+class LiveLogon:
+    """One Windows logon event from orbit.logons (see docs/zabbix-items.md)."""
+
+    at: datetime
+    event: str  # logon | logoff | failed | lock | unlock
+    username: str
+    domain: str | None = None
+    logon_type: int | None = None
+    source_ip: str | None = None
+    source_host: str | None = None
+    logon_id: str = ""
+
+
+@dataclass
 class StaticIpCheck:
     ip: str
     outside_ok: bool | None = None
@@ -122,6 +136,11 @@ class Provider(ABC):
     @abstractmethod
     def sessions(self, servers: list[Device]) -> dict[int, list[LiveSession]]:
         """Current RDP sessions per RDP server id. Servers without data are left out."""
+
+    def logon_events(self, devices: list[Device]) -> dict[int, list[LiveLogon]]:
+        """New logon events per device id since the provider's last call (duplicates are fine,
+        the caller de-duplicates). The demo provider has none: its history is seeded."""
+        return {}
 
     @abstractmethod
     def line_live(self, lines: list[Line]) -> dict[int, LineLive]: ...

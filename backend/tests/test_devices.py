@@ -25,6 +25,7 @@ SUMMARY_KEYS = {
     "rx_bps",
     "tx_bps",
     "sessions_count",
+    "guessed_kind",
 }
 DETAIL_KEYS = SUMMARY_KEYS | {
     "hardware",
@@ -33,7 +34,10 @@ DETAIL_KEYS = SUMMARY_KEYS | {
     "open_ports",
     "software",
     "security",
+    "risky_ports",
+    "security_issues",
     "sessions",
+    "last_logons",
     "remote",
     "zabbix_host_id",
     "agent_version",

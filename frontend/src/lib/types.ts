@@ -139,6 +139,8 @@ export interface DeviceSummary {
   rx_bps: number | null
   tx_bps: number | null
   sessions_count: number | null
+  /** Scan-found devices only: printer | windows | camera | network_device | linux | web_device | unknown */
+  guessed_kind?: string | null
 }
 
 export interface Process {
@@ -166,6 +168,24 @@ export interface RdpSession {
   processes: Process[]
 }
 
+export type LogonEventKind = 'logon' | 'logoff' | 'failed' | 'lock' | 'unlock'
+
+export interface LogonEvent {
+  id: number
+  at: Ts
+  event: LogonEventKind
+  username: string
+  domain: string | null
+  logon_type: number | null
+  logon_type_label: string | null
+  source_ip: string | null
+  source_host: string | null
+  device_id: number
+  hostname: string
+  branch_name: string | null
+  room_name: string | null
+}
+
 export interface DeviceDetail extends DeviceSummary {
   hardware: {
     manufacturer: string | null
@@ -190,7 +210,10 @@ export interface DeviceDetail extends DeviceSummary {
     antivirus: { name: string; enabled: boolean; up_to_date: boolean } | null
     windows_update: { pending_count: number; last_installed_at: Ts | null } | null
   }
+  risky_ports: RiskyPort[]
+  security_issues: SecurityIssue[]
   sessions: RdpSession[]
+  last_logons: LogonEvent[]
   remote: { mesh_node_id: string | null; rdp_address: string | null }
   zabbix_host_id: string | null
   agent_version: string | null
@@ -287,9 +310,72 @@ export interface AuditEntry {
   ip: string | null
 }
 
+export type RiskSeverity = 'critical' | 'warning' | 'info'
+export type SecurityIssueKind = 'antivirus_off' | 'antivirus_outdated' | 'updates_pending' | 'risky_port' | 'disk_low'
+
+export interface RiskyPort {
+  proto: 'tcp' | 'udp'
+  port: number
+  address: string
+  process: string
+  name: string
+  severity: RiskSeverity
+  reason: string
+  fix: string
+}
+
+export interface SecurityIssue {
+  kind: SecurityIssueKind
+  severity: RiskSeverity
+  title: string
+  detail: string
+  port: number | null
+}
+
+export interface FleetIssue extends SecurityIssue {
+  device_id: number
+  hostname: string
+  branch_name: string | null
+  room_name: string | null
+}
+
+export interface SecurityFleet {
+  as_of: Ts
+  totals: { devices: number; with_issues: number; critical: number; warning: number }
+  antivirus: { ok: number; off: number; outdated: number; unknown: number }
+  updates: { up_to_date: number; pending: number; unknown: number }
+  risky_ports: { port: number; proto: 'tcp' | 'udp'; name: string; severity: RiskSeverity; device_count: number }[]
+  issues: FleetIssue[]
+}
+
 export interface HealthInfo {
   status: string
   version: string
   data_source: 'demo' | 'zabbix'
   db: string
+}
+
+export interface DiscoveryRun {
+  id: string
+  trigger: 'schedule' | 'manual'
+  started_at: Ts
+  finished_at: Ts | null
+  duration_seconds: number | null
+  targets: string[]
+  hosts_probed: number
+  found: number
+  new: number
+  known: number
+  retired: number
+  errors: string[]
+}
+
+export interface DiscoveryStatus {
+  enabled: boolean
+  running: boolean
+  interval_minutes: number
+  sources: ('probe' | 'zabbix')[]
+  next_run_at: Ts | null
+  current_run: { id: string; trigger: 'schedule' | 'manual'; started_at: Ts } | null
+  last_run: DiscoveryRun | null
 }

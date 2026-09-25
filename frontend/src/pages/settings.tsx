@@ -60,16 +60,20 @@ function PasswordCard() {
   const m = useMutation({
     mutationFn: () => api.changePassword({ current_password: current, new_password: next }),
     onSuccess: () => {
-      toast.success('Password changed')
+      toast.success('Password changed. Other browsers have been logged out.')
       setCurrent('')
       setNext('')
       setConfirm('')
       setTouched(false)
       setErr(null)
     },
-    onError: (e) => setErr(e instanceof ApiError && e.status === 401 ? 'Current password is wrong' : e instanceof Error ? e.message : 'Something went wrong'),
+    onError: (e) => {
+      if (e instanceof ApiError && e.code === 'wrong_password') setErr('Current password is wrong')
+      else setErr(e instanceof Error ? e.message : 'Something went wrong')
+    },
   })
   const errors = {
+    current: touched && !current ? 'Enter your current password' : null,
     next: touched && next.length < 10 ? 'At least 10 characters' : null,
     confirm: touched && confirm !== next ? 'Passwords do not match' : null,
   }
@@ -82,10 +86,11 @@ function PasswordCard() {
           onSubmit={(e) => {
             e.preventDefault()
             setTouched(true)
+            setErr(null)
             if (next.length >= 10 && confirm === next && current) m.mutate()
           }}
         >
-          <Field label="Current password">
+          <Field label="Current password" error={errors.current}>
             {(p) => <Input {...p} type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />}
           </Field>
           <Field label="New password" error={errors.next}>

@@ -51,6 +51,13 @@ All of them use the `ORBIT_` prefix. They can also go in `backend/.env`.
 | `ORBIT_AUTO_MIGRATE` | `true` | Run the Alembic migrations on start-up |
 | `ORBIT_AUTO_SEED` | `true` | Seed the demo data into an empty DB in demo mode |
 | `ORBIT_REFRESH_SECONDS` | `30` | The minimum gap between live refreshes (session sync, online/offline events) |
+| `ORBIT_DISCOVERY_ENABLED` | `false` | Network scan for devices without the agent. Turn it on **only inside the Orbit VM**. |
+| `ORBIT_DISCOVERY_INTERVAL_MINUTES` | `30` | Gap between scheduled scans (minimum 5). The first run starts 1 minute after start-up. |
+| `ORBIT_DISCOVERY_SUBNETS` | empty | Comma-separated CIDRs to scan, e.g. `192.168.5.0/24,10.10.2.0/24`. Empty = every network on the Networks page. |
+| `ORBIT_DISCOVERY_ALLOW_LARGE` | `false` | Networks of /16 or larger are skipped unless this is `true` |
+| `ORBIT_DISCOVERY_MAX_HOSTS` | `4096` | Most IPs probed in one run (across all networks) |
+| `ORBIT_DISCOVERY_TIMEOUT_MS` | `600` | Timeout for each ICMP / TCP / NetBIOS probe |
+| `ORBIT_DISCOVERY_CONCURRENCY` | `64` | Probes in flight at the same time |
 
 Generate the keys:
 ```powershell
@@ -136,3 +143,9 @@ The container runs as a non-root user. Caddy terminates HTTPS in front of it.
   - Live values are read with `item.get` (30 s cache), `trigger.get`, `history.get` and `trend.get`.
   - Lines are linked through `lines.zabbix_host_id` (items `icmpping`, `icmppingsec`, `icmppingloss`). The outside checks come from the probe host (`icmpping[<ip>]`).
   - Firewalls are linked through `firewalls.zabbix_host_id` (SNMP interface availability plus `system.cpu.util`, `vm.memory.util`, `fw.sessions`, `fw.threats.24h`, `vpn.tunnel.status[<name>]`).
+- **Network discovery** (`app/discovery.py`, off by default):
+  - The VM is behind NAT, so ARP/MAC addresses of the office LANs are not visible. Discovery uses routed probes: ICMP echo (`icmplib`, unprivileged; skipped if the OS does not allow it), TCP connect on 22, 23, 80, 135, 139, 443, 445, 515, 554, 631, 3389, 8080, 9100, then reverse DNS and a NetBIOS name query (UDP 137) for hosts that answered.
+  - In Zabbix mode it also reads Zabbix network discovery (`drule.get`, `dhost.get` with services) when an enabled discovery rule exists.
+  - A new IP becomes a pending `unknown` device (`SCAN-<ip>`) with a guessed kind (printer, windows, camera, network_device, linux, web_device, unknown) and a `new_device` event. Known IPs only update `last_seen_at`. Pending unknown devices unseen for 7 days are retired; one whose IP now belongs to an agent device is retired at once.
+  - A background loop runs it every `ORBIT_DISCOVERY_INTERVAL_MINUTES`; `POST /api/discovery/run` starts one by hand. Only one run at a time.
+  - Tests use a fake prober. The only real socket test connects to a listener on 127.0.0.1.

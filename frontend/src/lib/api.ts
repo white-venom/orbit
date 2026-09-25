@@ -3,8 +3,10 @@ import type {
   Branch,
   DeviceDetail,
   DeviceSummary,
+  DiscoveryStatus,
   Firewall,
   Line,
+  LogonEvent,
   MetricKey,
   MetricRange,
   MetricSeries,
@@ -14,6 +16,7 @@ import type {
   PermissionInfo,
   RdpServer,
   RdpSession,
+  SecurityFleet,
   User,
 } from './types'
 
@@ -88,7 +91,8 @@ export const api = {
   users: () => get<Paged<User>>('/users'),
   createUser: (b: Partial<User> & { password: string }) => post<User>('/users', b),
   updateUser: (id: number, b: Partial<User>) => patch<User>(`/users/${id}`, b),
-  resetPassword: (id: number, new_password: string) => post<void>(`/users/${id}/reset-password`, { new_password }),
+  resetPassword: (id: number, b: { new_password: string; admin_password: string }) =>
+    post<void>(`/users/${id}/reset-password`, b),
   permissions: () => get<PermissionInfo[]>('/permissions'),
 
   // overview + hierarchy
@@ -116,11 +120,16 @@ export const api = {
   updateDevice: (id: number, b: Partial<{ hostname: string; type: string; room_id: number; notes: string }>) =>
     patch<DeviceSummary>(`/devices/${id}`, b),
   retireDevice: (id: number) => del<void>(`/devices/${id}`),
+  discoveryStatus: () => get<DiscoveryStatus>('/discovery/status'),
+  runDiscovery: () => post<{ run_id: string; started: boolean }>('/discovery/run'),
 
   // rdp
   rdpSessions: (q?: Query) => get<Paged<RdpSession>>('/rdp/sessions', q),
   rdpHistory: (q?: Query) => get<Paged<RdpSession>>('/rdp/history', q),
   rdpServers: () => get<{ items: RdpServer[]; as_of: string }>('/rdp/servers'),
+
+  // login history
+  logons: (q?: Query) => get<Paged<LogonEvent>>('/logons', q),
 
   // lines, firewalls, networks
   lines: () => get<{ items: Line[]; as_of: string }>('/lines'),
@@ -133,4 +142,7 @@ export const api = {
 
   // audit
   audit: (q?: Query) => get<Paged<AuditEntry>>('/audit', q),
+
+  // security
+  security: () => get<SecurityFleet>('/security'),
 }

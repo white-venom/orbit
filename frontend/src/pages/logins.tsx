@@ -1,0 +1,252 @@
+import { useMemo, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { ChevronLeft, ChevronRight, LogIn, Search } from 'lucide-react'
+import { useLogons } from '@/lib/queries'
+import { absoluteTime, DASH, formatNumber, relativeTime } from '@/lib/format'
+import {
+  LOGON_EVENT_KINDS,
+  LOGON_RANGES,
+  logonEventStatus,
+  logonRangeStart,
+  logonTypeLabel,
+  type LogonRange,
+} from '@/lib/logons'
+import type { LogonEvent, LogonEventKind } from '@/lib/types'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { DataTable, type Column } from '@/components/ui/data-table'
+import { EmptyState, ErrorState, PageHeader } from '@/components/ui/feedback'
+import { Input, NativeSelect } from '@/components/ui/form'
+import { StatusBadge } from '@/components/ui/status'
+import { Tooltip } from '@/components/ui/tooltip'
+
+const PAGE_SIZE = 100
+
+function RangePicks({ value, onChange }: { value: LogonRange; onChange: (v: LogonRange) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Date range" className="inline-flex h-8 items-center rounded-md border border-border-strong p-0.5">
+      {LOGON_RANGES.map((r) => (
+        <button
+          key={r.value}
+          type="button"
+          role="radio"
+          aria-checked={value === r.value}
+          onClick={() => onChange(r.value)}
+          className={
+            value === r.value
+              ? 'h-6 rounded-sm bg-surface-3 px-2.5 text-xs font-medium text-text'
+              : 'h-6 rounded-sm px-2.5 text-xs text-muted hover:text-text'
+          }
+        >
+          {r.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function SourceCell({ e }: { e: LogonEvent }) {
+  if (!e.source_host && !e.source_ip) return <span className="text-subtle">{DASH}</span>
+  return (
+    <span className="font-mono text-[12.5px]">
+      {e.source_host ?? e.source_ip}
+      {e.source_host && e.source_ip ? <span className="text-subtle"> ({e.source_ip})</span> : null}
+    </span>
+  )
+}
+
+export function LogonsTable({
+  rows,
+  loading,
+  showDevice = true,
+}: {
+  rows: LogonEvent[] | undefined
+  loading?: boolean
+  showDevice?: boolean
+}) {
+  const navigate = useNavigate()
+  const cols: Column<LogonEvent>[] = [
+    {
+      key: 'at',
+      header: 'Time',
+      cell: (e) => (
+        <Tooltip content={relativeTime(e.at)}>
+          <span className="tabular-nums text-muted">{absoluteTime(e.at)}</span>
+        </Tooltip>
+      ),
+    },
+    {
+      key: 'user',
+      header: 'User',
+      cell: (e) => (
+        <span>
+          <span className="font-medium">{e.username}</span>
+          {e.domain ? <span className="text-subtle max-lg:hidden"> · {e.domain}</span> : null}
+        </span>
+      ),
+    },
+    { key: 'event', header: 'Event', cell: (e) => <StatusBadge status={logonEventStatus[e.event]} /> },
+    ...(showDevice
+      ? [
+          {
+            key: 'pc',
+            header: 'PC',
+            mono: true,
+            cell: (e: LogonEvent) => (
+              <Link to={`/devices/${e.device_id}`} onClick={(ev) => ev.stopPropagation()} className="text-link hover:underline">
+                {e.hostname}
+              </Link>
+            ),
+          },
+          {
+            key: 'where',
+            header: 'Branch → Room',
+            hideBelow: 'md' as const,
+            cell: (e: LogonEvent) =>
+              e.branch_name ? (
+                <span className="text-muted">
+                  {e.branch_name}
+                  {e.room_name ? <span className="text-subtle"> → </span> : null}
+                  {e.room_name}
+                </span>
+              ) : (
+                <span className="text-subtle">{DASH}</span>
+              ),
+          },
+        ]
+      : []),
+    {
+      key: 'type',
+      header: 'Logon type',
+      hideBelow: 'lg',
+      cell: (e) =>
+        e.logon_type !== null ? (
+          <Tooltip content={`Windows logon type ${e.logon_type}`}>
+            <span>{logonTypeLabel(e)}</span>
+          </Tooltip>
+        ) : (
+          <span className="text-subtle">{DASH}</span>
+        ),
+    },
+    { key: 'source', header: 'Source', hideBelow: 'lg', cell: (e) => <SourceCell e={e} /> },
+  ]
+  return (
+    <DataTable
+      caption="Login history"
+      rows={rows}
+      loading={loading}
+      columns={cols}
+      rowKey={(e) => e.id}
+      pageSize={PAGE_SIZE}
+      onRowClick={showDevice ? (e) => navigate(`/devices/${e.device_id}`) : undefined}
+      empty={
+        <EmptyState icon={<LogIn />} title="No logins found">
+          Try a longer date range or clear the filters.
+        </EmptyState>
+      }
+    />
+  )
+}
+
+/** Filters + server-paged table. Used by the Login history page and the device "Logins" tab. */
+export function LogonHistory({ deviceId }: { deviceId?: number }) {
+  const [user, setUser] = useState('')
+  const [event, setEvent] = useState<LogonEventKind | ''>('')
+  const [range, setRange] = useState<LogonRange>('7d')
+  const [page, setPage] = useState(0)
+  const from = useMemo(() => logonRangeStart(range), [range])
+  const q = useLogons({
+    device_id: deviceId,
+    username: user.trim(),
+    event,
+    from,
+    limit: PAGE_SIZE,
+    offset: page * PAGE_SIZE,
+  })
+  const total = q.data?.total ?? 0
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2 border-b border-border p-3">
+        <div className="relative min-w-[200px] max-w-sm flex-1">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
+          <Input
+            aria-label="Search by user"
+            placeholder="Username…"
+            className="pl-8"
+            value={user}
+            onChange={(e) => {
+              setUser(e.target.value)
+              setPage(0)
+            }}
+          />
+        </div>
+        <NativeSelect
+          aria-label="Event type"
+          className="w-40"
+          value={event}
+          onChange={(e) => {
+            setEvent(e.target.value as LogonEventKind | '')
+            setPage(0)
+          }}
+        >
+          <option value="">All events</option>
+          {LOGON_EVENT_KINDS.map((k) => (
+            <option key={k} value={k}>
+              {logonEventStatus[k].label}
+            </option>
+          ))}
+        </NativeSelect>
+        <RangePicks
+          value={range}
+          onChange={(v) => {
+            setRange(v)
+            setPage(0)
+          }}
+        />
+        <span className="ml-auto text-xs text-subtle">{q.data ? `${formatNumber(total)} events` : null}</span>
+      </div>
+      {q.isError && !q.data ? (
+        <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+      ) : (
+        <LogonsTable rows={q.data?.items} loading={q.isLoading} showDevice={deviceId === undefined} />
+      )}
+      {total > PAGE_SIZE ? (
+        <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-2 text-xs text-muted">
+          <span className="tabular-nums">
+            {formatNumber(page * PAGE_SIZE + 1)}–{formatNumber(Math.min(total, (page + 1) * PAGE_SIZE))} of {formatNumber(total)}
+          </span>
+          <div className="flex gap-1">
+            <Button size="icon-sm" variant="ghost" aria-label="Newer events" disabled={page === 0} onClick={() => setPage(page - 1)}>
+              <ChevronLeft />
+            </Button>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label="Older events"
+              disabled={page >= pages - 1}
+              onClick={() => setPage(page + 1)}
+            >
+              <ChevronRight />
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </>
+  )
+}
+
+export function LoginsPage() {
+  return (
+    <div className="mx-auto max-w-[1600px]">
+      <PageHeader
+        title="Login history"
+        description="Who logged in on which PC or server, and when. Includes logoffs, failed logons and screen locks."
+      />
+      <Card>
+        <LogonHistory />
+      </Card>
+    </div>
+  )
+}

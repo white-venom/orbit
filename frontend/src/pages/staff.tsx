@@ -100,7 +100,14 @@ export function StaffPage() {
       key: 'actions',
       header: <span className="sr-only">Actions</span>,
       align: 'right',
-      cell: (u) => (
+      cell: (u) =>
+        u.id === me?.id ? (
+          <Tooltip content="Change your own password in Settings">
+            <span className="inline-flex size-7 items-center justify-center text-subtle" aria-label="Change your own password in Settings">
+              <KeyRound className="size-4 opacity-40" />
+            </span>
+          </Tooltip>
+        ) : (
         <Tooltip content="Reset password">
           <Button
             size="icon-sm"
@@ -114,7 +121,7 @@ export function StaffPage() {
             <KeyRound />
           </Button>
         </Tooltip>
-      ),
+        ),
     },
   ]
 
@@ -400,44 +407,82 @@ function UserDialog({
   )
 }
 
+/**
+ * Resetting someone else's password is as strict as changing your own:
+ * the admin re-enters their own password, the new password is typed twice,
+ * and the user is logged out everywhere. Your own password is changed in Settings instead.
+ */
 function ResetPasswordDialog({ user, onClose }: { user: User; onClose: () => void }) {
   const [pw, setPw] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [adminPw, setAdminPw] = useState('')
   const [touched, setTouched] = useState(false)
+  const [serverError, setServerError] = useState<string | null>(null)
   const toast = useToast()
   const m = useMutation({
-    mutationFn: () => api.resetPassword(user.id, pw),
+    mutationFn: () => api.resetPassword(user.id, { new_password: pw, admin_password: adminPw }),
     onSuccess: () => {
-      toast.success(`Password reset for ${user.full_name}`)
+      toast.success(`Password reset for ${user.full_name}. They have been logged out everywhere.`)
       onClose()
     },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not reset the password'),
+    onError: (e) => {
+      if (e instanceof ApiError && e.code === 'wrong_password') setServerError('Your password is wrong.')
+      else setServerError(e instanceof Error ? e.message : 'Could not reset the password')
+    },
   })
-  const error = touched && pw.length < 10 ? 'At least 10 characters' : null
+  const errors = {
+    pw: touched && pw.length < 10 ? 'At least 10 characters' : null,
+    confirm: touched && confirm !== pw ? 'Passwords do not match' : null,
+    adminPw: touched && !adminPw ? 'Enter your own password to confirm it is you' : null,
+  }
+  const valid = pw.length >= 10 && confirm === pw && !!adminPw
+  function submit() {
+    setTouched(true)
+    setServerError(null)
+    if (valid) m.mutate()
+  }
   return (
     <Dialog
       open
       onOpenChange={(v) => !v && onClose()}
       title={`Reset password for ${user.full_name}?`}
-      description="Set a temporary password and ask the user to change it after logging in."
+      description="Set a temporary password and ask the user to change it after logging in. They will be logged out everywhere."
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button
-            variant="primary"
-            loading={m.isPending}
-            onClick={() => {
-              setTouched(true)
-              if (pw.length >= 10) m.mutate()
-            }}
-          >
+          <Button variant="primary" loading={m.isPending} onClick={submit}>
             Reset password
           </Button>
         </>
       }
     >
-      <Field label="New password" error={error}>
-        {(p) => <Input {...p} type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus />}
-      </Field>
+      <form
+        className="flex flex-col gap-4"
+        onSubmit={(e) => {
+          e.preventDefault()
+          submit()
+        }}
+      >
+        <Field label="New password" error={errors.pw}>
+          {(p) => <Input {...p} type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus />}
+        </Field>
+        <Field label="Confirm new password" error={errors.confirm}>
+          {(p) => <Input {...p} type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />}
+        </Field>
+        <div className="border-t border-border pt-4">
+          <p className="mb-3 text-sm text-muted">Confirm it's you</p>
+          <Field label="Your password" error={errors.adminPw}>
+            {(p) => (
+              <Input {...p} type="password" autoComplete="current-password" value={adminPw} onChange={(e) => setAdminPw(e.target.value)} />
+            )}
+          </Field>
+        </div>
+        {serverError ? (
+          <p role="alert" className="rounded-md bg-crit-soft px-3 py-2 text-sm text-crit">
+            {serverError}
+          </p>
+        ) : null}
+      </form>
     </Dialog>
   )
 }
