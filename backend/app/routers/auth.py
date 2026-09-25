@@ -181,6 +181,9 @@ def change_password(
 
 @router.post("/totp/setup", response_model=TotpSetupOut)
 def totp_setup(request: Request, db: DbDep, user: UserDep) -> TotpSetupOut:
+    if user.role != "super_admin":
+        # 2-step verification is an optional extra for super admins only (decided 2026-09-25).
+        raise ApiError(403, "forbidden", "2-step verification is only available for super admins")
     if user.totp_enabled:
         # Replacing the secret would let a stolen session move 2FA to another phone without the password.
         raise ApiError(409, "totp_already_enabled", "2-step verification is already on. Turn it off first.")
@@ -193,6 +196,8 @@ def totp_setup(request: Request, db: DbDep, user: UserDep) -> TotpSetupOut:
 
 @router.post("/totp/enable", status_code=204)
 def totp_enable(body: TotpCodeIn, request: Request, db: DbDep, user: UserDep) -> Response:
+    if user.role != "super_admin":
+        raise ApiError(403, "forbidden", "2-step verification is only available for super admins")
     if not user.totp_pending_secret:
         raise ApiError(400, "totp_not_setup", "Start 2FA setup first")
     if totp_counter(user.totp_pending_secret, body.code) is None:

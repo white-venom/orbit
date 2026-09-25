@@ -2,6 +2,15 @@
 
 *Newest first. Each entry records what was decided, why, and what else was considered.*
 
+### 2026-09-25 · 2-step verification: optional, super admins only
+- **What:**
+  - The Settings card for 2-step verification shows only for super admins, and for anyone who still has it on so they can turn it off.
+  - The backend refuses setup and enable for staff.
+  - The "Required for admins" text was removed, because it was never enforced. It's now shown as optional.
+  - No 2FA code is asked on the password forms.
+- **Why:** the user's choice. Staff access is limited by rights and scope, and the dashboard is reachable only from the LAN or VPN.
+- **Alternatives:** required for admins, available for everyone, or removed completely.
+
 ### 2026-09-25 · PostgreSQL is the reference database for tests
 - **What:** the test suite also runs on PostgreSQL 16 (`ORBIT_TEST_DATABASE_URL`). Each test gets its own schema, which is dropped afterwards. SQLite stays the default for quick runs.
   - **Why:** production uses PostgreSQL, and SQLite hid real bugs: it doesn't enforce `VARCHAR` lengths or the `\` LIKE escape.

@@ -9,7 +9,6 @@ import jwt
 import pyotp
 import pytest
 from conftest import (
-    STAFF_PASSWORD,
     branch_id,
     db_url_for,
     login,
@@ -112,12 +111,20 @@ def test_totp_disable_and_reset_password_lock_out(admin: TestClient) -> None:
     body["admin_password"] = DEV_ADMIN_PASSWORD
     assert admin.post(f"/api/users/{u['id']}/reset-password", json=body).status_code == 429
 
+    # 2-step verification is for super admins only; staff can't set it up.
     c = staff_client(admin, "totpuser", ["devices.view"], {"all": True})
-    setup = c.post("/api/auth/totp/setup").json()
-    assert c.post("/api/auth/totp/enable", json={"code": pyotp.TOTP(setup["secret"]).now()}).status_code == 204
+    r = c.post("/api/auth/totp/setup")
+    assert r.status_code == 403
+    assert r.json()["code"] == "forbidden"
+    assert c.post("/api/auth/totp/enable", json={"code": "123456"}).status_code == 403
+
+
+def test_totp_disable_locks_out(admin: TestClient) -> None:
+    setup = admin.post("/api/auth/totp/setup").json()
+    assert admin.post("/api/auth/totp/enable", json={"code": pyotp.TOTP(setup["secret"]).now()}).status_code == 204
     for _ in range(5):
-        assert c.post("/api/auth/totp/disable", json={"password": "guess-guess-guess"}).status_code == 400
-    assert c.post("/api/auth/totp/disable", json={"password": STAFF_PASSWORD}).status_code == 429
+        assert admin.post("/api/auth/totp/disable", json={"password": "guess-guess-guess"}).status_code == 400
+    assert admin.post("/api/auth/totp/disable", json={"password": DEV_ADMIN_PASSWORD}).status_code == 429
 
 
 # ---- TOTP ---------------------------------------------------------------------------------------

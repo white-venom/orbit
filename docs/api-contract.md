@@ -44,7 +44,7 @@ permission      = "devices.view" | "devices.manage" | "rdp.view" | "lines.view" 
 | POST | `/auth/logout` | – | `204` (also allowed while `must_change_password`) |
 | GET | `/auth/me` | – | `User` (also allowed while `must_change_password`) |
 | POST | `/auth/change-password` | `{current_password, new_password}` | `204`. Wrong current password: 400 `wrong_password`. Same as the current one: 400 `same_password`. Clears `must_change_password`. Other sessions are logged out; this browser gets a fresh cookie. |
-| POST | `/auth/totp/setup` | – | `{secret, otpauth_uri}` (not active until verified). 409 `totp_already_enabled` when 2FA is on (turn it off first). |
+| POST | `/auth/totp/setup` | – | `{secret, otpauth_uri}` (not active until verified). **Super admins only** (403 `forbidden` for staff; `/auth/totp/enable` too). 409 `totp_already_enabled` when 2FA is on (turn it off first). Disable works for anyone who has it on. |
 | POST | `/auth/totp/enable` | `{code}` | `204` |
 | POST | `/auth/totp/disable` | `{password}` | `204`. Wrong password: 400 `wrong_password`. |
 

@@ -44,7 +44,8 @@ export function SettingsPage() {
           </CardBody>
         </Card>
         <PasswordCard />
-        <TotpCard />
+        {/* Optional 2-step verification is for super admins only. Anyone who still has it on can turn it off. */}
+        {user.role === 'super_admin' || user.totp_enabled ? <TotpCard /> : null}
       </div>
     </div>
   )
@@ -156,8 +157,8 @@ function TotpCard() {
       />
       <CardBody className="flex max-w-xl flex-col gap-3">
         <p className="text-sm text-muted">
-          At sign-in you'll enter a code from an authenticator app (Google Authenticator, Microsoft Authenticator) as well as your password.
-          Required for admins.
+          Optional extra protection for super admins. When it's on, sign-in asks for a code from an authenticator app
+          (Google Authenticator, Microsoft Authenticator) as well as your password.
         </p>
         {user.totp_enabled ? (
           <form

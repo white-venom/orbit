@@ -75,7 +75,15 @@ export function StaffPage() {
     {
       key: '2fa',
       header: '2FA',
-      cell: (u) => (u.totp_enabled ? <StatusBadge status={{ kind: 'ok', label: 'On' }} /> : <StatusBadge status={{ kind: 'warn', label: 'Off' }} />),
+      // Optional and super-admin only, so "Off" is neutral and staff rows show a dash.
+      cell: (u) =>
+        u.totp_enabled ? (
+          <StatusBadge status={{ kind: 'ok', label: 'On' }} />
+        ) : u.role === 'super_admin' ? (
+          <StatusBadge status={{ kind: 'unknown', label: 'Off' }} />
+        ) : (
+          <span className="text-subtle">—</span>
+        ),
       hideBelow: 'md',
     },
     {

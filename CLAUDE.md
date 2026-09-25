@@ -148,7 +148,7 @@ Everything after that (VM, Ubuntu, Docker, the code) runs as a normal user or in
   - FortiGate: FortiOS REST API with an API token
   - Sophos: SFOS XML API at `/webconsole/APIController`, using the official Python SDK `sophos/sophos-firewall-sdk`
   - Both brands also use SNMPv3 and syslog
-- **Access:** only from the office LAN or VPN. Two-factor login and an audit log of every action.
+- **Access:** only from the office LAN or VPN, with an audit log of every action. 2-step verification (TOTP) is **optional and for super admins only**; staff don't see it (decided 2026-09-25).
 
 ## Design decisions
 - **Device identity:** `device_key`, never the IP address. It is the first real value of BIOS serial → system UUID → baseboard serial → first physical NIC MAC, and the agent's `orbit.inventory` sends it. Cheap boards (like this Gigabyte PC) report the BIOS serial as "Default string", which is why the BIOS serial alone isn't enough.
