@@ -211,8 +211,10 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
   const wu = d.security.windows_update
 
   return (
-    <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-      <Card className="xl:col-span-2">
+    // items-start: each column keeps its own height (no empty stretched card).
+    // The Usage card stays in view under the pinned tabs while the right-hand cards scroll.
+    <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-3">
+      <Card className="xl:sticky xl:top-10 xl:col-span-2">
         <CardHeader title="Usage" actions={<RangePicker value={range} onChange={setRange} />} />
         <CardBody className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <div>
