@@ -1,7 +1,6 @@
 import { Link, useNavigate } from 'react-router-dom'
 import { AlertTriangle, ArrowRight, Cable, CircleAlert, Globe, HelpCircle, Inbox, Info, Monitor, ServerCog, ShieldCheck, Users } from 'lucide-react'
 import { useOverview } from '@/lib/queries'
-import type { Permission } from '@/lib/types'
 import { useAuth } from '@/lib/auth'
 import { absoluteTime, relativeTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -30,9 +29,6 @@ export function OverviewPage() {
   const q = useOverview()
   const { can, user } = useAuth()
   const navigate = useNavigate()
-  // Tiles for pages the user can't open show a lock and say why, instead of silently not clicking.
-  const locked = (perm: Permission, page: string) =>
-    can(perm) ? undefined : `You don't have access to ${page}. Ask a super admin to give you this right.`
   const d = q.data
 
   return (
@@ -76,7 +72,7 @@ export function OverviewPage() {
               value={d?.systems.online}
               of={d?.systems.total}
               to={can('devices.view') ? '/devices' : undefined}
-              lockedReason={locked('devices.view', 'devices')}
+              locked={!can('devices.view')}
               parts={d ? [{ kind: 'crit', label: 'offline', value: d.systems.offline }] : undefined}
             />
             <StatTile
@@ -86,7 +82,7 @@ export function OverviewPage() {
               value={d?.rdp_servers.online}
               of={d?.rdp_servers.total}
               to={can('rdp.view') ? '/rdp' : undefined}
-              lockedReason={locked('rdp.view', 'RDP sessions')}
+              locked={!can('rdp.view')}
               parts={d ? [{ kind: 'crit', label: 'offline', value: d.rdp_servers.offline }] : undefined}
             />
             <StatTile
@@ -95,7 +91,7 @@ export function OverviewPage() {
               loading={!d}
               value={d ? d.rdp_servers.sessions_active + d.rdp_servers.sessions_idle + d.rdp_servers.sessions_disconnected : undefined}
               to={can('rdp.view') ? '/rdp' : undefined}
-              lockedReason={locked('rdp.view', 'RDP sessions')}
+              locked={!can('rdp.view')}
               parts={
                 d
                   ? [
@@ -113,7 +109,7 @@ export function OverviewPage() {
               value={d?.internet.internet_ok}
               of={d ? d.internet.internet_ok + d.internet.lan_only + d.internet.offline + d.internet.unknown : undefined}
               to={can('devices.view') ? '/devices?internet=lan_only' : undefined}
-              lockedReason={locked('devices.view', 'devices')}
+              locked={!can('devices.view')}
               parts={
                 d
                   ? [
@@ -130,7 +126,7 @@ export function OverviewPage() {
               value={d?.lines.up}
               of={d?.lines.total}
               to={can('lines.view') ? '/lines' : undefined}
-              lockedReason={locked('lines.view', 'internet lines')}
+              locked={!can('lines.view')}
               parts={
                 d
                   ? [
@@ -147,7 +143,7 @@ export function OverviewPage() {
               value={d?.firewalls.ok}
               of={d?.firewalls.total}
               to={can('firewalls.view') ? '/firewalls' : undefined}
-              lockedReason={locked('firewalls.view', 'firewall stats')}
+              locked={!can('firewalls.view')}
               parts={
                 d
                   ? [

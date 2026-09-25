@@ -1,7 +1,5 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { Lock } from 'lucide-react'
-import { Tooltip } from './tooltip'
 import { cn } from '@/lib/utils'
 import { DASH, formatNumber } from '@/lib/format'
 import type { StatusKind } from '@/lib/status'
@@ -21,7 +19,7 @@ export function StatTile({
   to,
   icon,
   loading,
-  lockedReason,
+  locked,
 }: {
   label: string
   value: number | null | undefined
@@ -30,17 +28,14 @@ export function StatTile({
   to?: string
   icon?: ReactNode
   loading?: boolean
-  /** Set when the tile would link to a page the user has no right to open. */
-  lockedReason?: string
+  /** The tile would link to a page the user has no right to open: shown lightly greyed out. */
+  locked?: boolean
 }) {
   const body = (
     <>
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium uppercase tracking-[0.04em] text-muted">{label}</span>
-        <span className="flex items-center gap-1.5 text-subtle [&_svg]:size-4">
-          {lockedReason ? <Lock aria-hidden /> : null}
-          {icon}
-        </span>
+        {icon ? <span className="text-subtle [&_svg]:size-4">{icon}</span> : null}
       </div>
       {loading ? (
         <div className="skeleton mt-2 h-9 w-24" />
@@ -68,14 +63,12 @@ export function StatTile({
         {body}
       </Link>
     )
-  if (lockedReason)
+  // Muted surface and text (not opacity), so the numbers still meet contrast rules.
+  if (locked)
     return (
-      <Tooltip content={lockedReason}>
-        {/* Focusable so keyboard users can read why the tile doesn't open. */}
-        <div className={cn(cls, 'cursor-not-allowed')} tabIndex={0} aria-label={`${label}. ${lockedReason}`}>
-          {body}
-        </div>
-      </Tooltip>
+      <div className={cn(cls, 'bg-surface-2 text-muted')} data-locked="true">
+        {body}
+      </div>
     )
   return <div className={cls}>{body}</div>
 }
