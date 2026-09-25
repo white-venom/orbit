@@ -75,6 +75,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.inventory
           delay: 1h
+          timeout: 15s
           history: 30d
           value_type: TEXT
           description: 'Hardware + OS: manufacturer, model, BIOS serial, CPU, RAM, disks, OS build. Used for req 5 and hardware-change alerts (req 22).'
@@ -86,6 +87,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.ips
           delay: 10m
+          timeout: 5s
           history: 14d
           value_type: TEXT
           description: 'All interfaces with IP, prefix, MAC, gateway, DHCP flag (req 8).'
@@ -97,6 +99,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.software
           delay: 6h
+          timeout: 15s
           history: 30d
           value_type: TEXT
           description: 'Installed programs (name, version, publisher, install date). New-software alerts (req 23).'
@@ -108,6 +111,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.ports
           delay: 10m
+          timeout: 10s
           history: 7d
           value_type: TEXT
           description: 'Listening TCP/UDP ports with process name (req 12).'
@@ -115,36 +119,20 @@ zabbix_export:
             - tag: component
               value: network
         - uuid: 08ce49cad2f149c6833497b71536a1f2
-          name: 'Orbit: internet status (JSON)'
+          name: 'Orbit: internet state'
           type: ZABBIX_ACTIVE
           key: orbit.internet
           delay: 60s
-          history: 7d
-          value_type: TEXT
-          description: 'Expected: {"state":"internet_ok|lan_only|offline", ...} (req 11).'
-          tags:
-            - tag: component
-              value: network
-        - uuid: 89a25171e3a542bca4ff803239173de6
-          name: 'Orbit: internet state'
-          type: DEPENDENT
-          key: orbit.internet.state
+          timeout: 5s
           history: 30d
           value_type: CHAR
-          preprocessing:
-            - type: JSONPATH
-              parameters:
-                - $.state
-              error_handler: CUSTOM_VALUE
-              error_handler_params: unknown
-          master_item:
-            key: orbit.internet
+          description: 'Plain text, one of: internet_ok | lan_only | offline (req 11). Not JSON.'
           tags:
             - tag: component
               value: network
           triggers:
             - uuid: e766beb894dc4e4db900015df766d26d
-              expression: 'count(/Orbit Windows/orbit.internet.state,5m,"eq","lan_only")>0 and count(/Orbit Windows/orbit.internet.state,5m,"ne","lan_only")=0'
+              expression: 'count(/Orbit Windows/orbit.internet,5m,"eq","lan_only")>0 and count(/Orbit Windows/orbit.internet,5m,"ne","lan_only")=0'
               name: '{HOST.NAME}: LAN only, no internet for 5 minutes'
               priority: WARNING
               description: 'The PC reaches the office LAN but not the internet (DNS/gateway/line problem).'
@@ -156,6 +144,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.idle
           delay: 60s
+          timeout: 5s
           history: 7d
           value_type: TEXT
           description: 'From the Orbit session helper: seconds since last keyboard/mouse input per session (req 13).'
@@ -167,6 +156,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.security
           delay: 1h
+          timeout: 15s
           history: 30d
           value_type: TEXT
           description: 'Antivirus/Defender state and Windows Update status (req 25).'
@@ -178,6 +168,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.logons
           delay: 5m
+          timeout: 10s
           history: 7d
           value_type: TEXT
           description: 'New Security-log logon/logoff/failed/lock/unlock events since the previous run (req 24). Each value holds only new events; the Orbit backend reads the history and keeps the long-term login history.'
@@ -259,7 +250,7 @@ zabbix_export:
       name: 'Orbit RDP Server'
       description: |
         Orbit: extra items for the head-office RDP servers (link together with "Orbit Windows").
-        orbit.sessions returns {"sessions":[{session_id, username, state, client_name, client_ip, logon_at, idle_seconds, processes:[...]}]}.
+        orbit.sessions returns a JSON array: [{session_id, username, state, client_name, client_ip, logon_at, idle_seconds, processes:[...]}].
       vendor:
         name: Orbit
         version: 7.0-1
@@ -271,6 +262,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.sessions
           delay: 60s
+          timeout: 10s
           history: 7d
           value_type: TEXT
           description: 'Live RDP sessions with CLIENTNAME, client IP and processes (req 3, 9, 19). The Orbit backend keeps the long history.'
@@ -285,7 +277,7 @@ zabbix_export:
           preprocessing:
             - type: JSONPATH
               parameters:
-                - '$.sessions.length()'
+                - '$.length()'
               error_handler: CUSTOM_VALUE
               error_handler_params: '0'
           master_item:

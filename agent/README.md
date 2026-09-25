@@ -4,7 +4,10 @@ This package covers the endpoint side of Orbit, installed on every Windows PC an
 - **Zabbix Agent 2**, for monitoring. It uses active checks only, so the agent connects out to the Orbit VM on TCP 10051.
 - **Orbit collectors**, small PowerShell scripts that Zabbix runs, which report inventory, IPs, software, ports, internet state, RDP sessions, idle time, security state and login history.
 - **Orbit session helper**, which runs hidden in each user's session and reports keyboard/mouse idle time and window titles.
-- **MeshCentral agent**, for remote desktop and power actions (phase 2). It connects out to the Orbit VM on TCP 8443.
+- **MeshCentral agent**, for remote desktop and power actions (phase 2). It connects out to `wss://mesh.orbit:8443`.
+- **The Orbit root CA** (Caddy's local CA) in the Local Computer trusted roots, and a hosts-file line for `orbit mesh.orbit zabbix.orbit n8n.orbit`.
+
+The Orbit VM runs behind VirtualBox NAT on the host `WIN-OBU4J742GQC`. PCs reach it at the host's IPs, `192.168.5.67` (main LAN) or `192.168.72.67` (directly attached LAN), on host ports 10051 (Zabbix) and 8443 (HTTPS). The test VM on the Alt port set uses 20051 and 9443 (`-PortSet Alt`). Host port 443 belongs to IIS and is never used.
 
 No inbound port is opened on the PCs. Everything works with Windows PowerShell 5.1 (Windows 10/11, Server 2016+) and needs no extra modules.
 
@@ -34,10 +37,11 @@ No inbound port is opened on the PCs. Everything works with Windows PowerShell 5
 The item keys, intervals, sample output and contract mapping are in `../docs/zabbix-items.md`.
 
 ## Preparing the package (once)
-1. Put these files in `installer\bin\`:
-   - `zabbix_agent2-7.0.x-windows-amd64-openssl.msi`, from zabbix.com (7.0 LTS).
-   - The MeshCentral agent exe. In MeshCentral, open the device group, choose "Add Agent", then Windows x64 "background service". This exe already carries the server address and group.
-2. Copy `installer\Install-Orbit.settings.example.psd1` to `installer\Install-Orbit.settings.psd1`. Set `OrbitServer` to the Orbit VM's fixed IP(s), with the head office LAN IP first and the VPN IP second.
+1. Put these files in `installer\bin\` (details and sources in `installer\bin\README.md`):
+   - `zabbix_agent2-7.0.31-windows-amd64-openssl.msi` (already there). The installer checks that it's signed by Zabbix SIA.
+   - `orbit-root-ca.crt`, copied from the VM (`/opt/orbit/orbit-root-ca.crt`).
+   - The MeshCentral agent exe, e.g. `meshagent64-Orbit.exe`. In MeshCentral (`https://mesh.orbit:8443`), open the device group **Orbit**, choose "Add Agent", then Windows x64 "background service". This exe already carries the server address and group.
+2. Optional: copy `installer\Install-Orbit.settings.example.psd1` to `installer\Install-Orbit.settings.psd1`. The defaults (both host IPs, Main port set, files from `bin\`) need no settings file. Use it for `PortSet = 'Alt'`, other IPs or a fixed role.
 3. Put the whole `agent` folder on a share, for example `\\fileserver\orbit$\agent`. Give read access to Domain Computers, or to Everyone in a workgroup.
 
 ## What the installer does
@@ -47,24 +51,27 @@ It runs as Administrator or SYSTEM, and it is idempotent, so a re-run upgrades i
    - Server with RD Session Host → `rdp_server`
    - Other servers → `server`
    - Override with `-Role`.
-2. **Server address:** tries each `OrbitServer` candidate on TCP 10051, with a 1.5 s timeout, and takes the first that answers. This covers different subnets and branches. It contacts only the listed addresses and doesn't scan.
-   - It writes `<ip> orbit # orbit-agent` to the hosts file.
-   - Zabbix gets `ServerActive=orbit;<other candidates>`. The `;` means failover to the same server.
+2. **Server address:** the candidates (`-OrbitServer`, default `192.168.5.67,192.168.72.67`) on the PC's own subnet are tried first, then the others in order. Each gets a TCP test on the Zabbix port (10051, or 20051 with `-PortSet Alt`) with a 1.5 s timeout, and the first that answers wins. It contacts only the listed addresses and doesn't scan.
+   - It writes one hosts line `<ip>  orbit mesh.orbit zabbix.orbit n8n.orbit  # orbit-agent ...`. Re-runs replace it, and older hand-made lines with only these names are removed.
+   - Zabbix gets `ServerActive=orbit:10051` (one entry).
+   - `HostInterface` = the PC's own IPv4 that routes to that address. It's required because Zabbix sees every agent behind the VM's NAT as the NAT gateway.
 3. **Data folder:** creates `C:\ProgramData\Orbit` with its own ACLs.
    - Only SYSTEM and Administrators can read or write it.
    - In `idle\`, users can create files and change only the files they created. They can't list or read other users' files.
-4. **Files:** copies the collectors and helper to `C:\Program Files\Orbit`.
-5. **Zabbix Agent 2:**
+4. **Root CA:** imports `bin\orbit-root-ca.crt` into Local Computer → Trusted Root Certification Authorities. It is skipped with a warning if the file is missing. The thumbprint is recorded only when the installer added it.
+5. **Files:** copies the collectors and helper to `C:\Program Files\Orbit`.
+6. **Zabbix Agent 2:**
+   - Uses the newest `bin\zabbix_agent2-*-windows-amd64-openssl.msi`, and refuses it unless it's signed by Zabbix SIA.
    - Installs or upgrades the agent silently (`SKIP=fw`, so no firewall rule is added).
-   - Writes `zabbix_agent2.conf` from the template (the MSI's copy is kept once as `.orig`) and `zabbix_agent2.d\orbit.conf`.
+   - Writes `zabbix_agent2.conf` from the template (the MSI's copy is kept once as `.orig`) and `zabbix_agent2.d\orbit.conf`. The metadata is `HostMetadata=orbit;<role>;key=<device_key>`, where `device_key` comes from `inventory.ps1`.
    - Restarts the service when the config changes.
-6. **Scheduled tasks** in folder `\Orbit\`:
+7. **Scheduled tasks** in folder `\Orbit\`:
    - `Orbit Session Helper` runs at logon of any user, in that user's session, hidden, with one instance per session.
    - `Orbit WU Scan` runs as SYSTEM every 6 h and 15 min after boot, and counts pending Windows updates.
-7. **MeshCentral agent:** runs `meshagent.exe -fullinstall`. This is skipped if the "Mesh Agent" service already exists; `-ForceMesh` reinstalls it.
-8. **Log:** everything is logged to `C:\ProgramData\Orbit\install.log`.
+8. **MeshCentral agent:** runs `meshagent.exe -fullinstall` with the only `bin\meshagent*.exe` (or `-MeshAgentPath`, or a download from `-MeshInstallUrl` such as `https://mesh.orbit:8443/meshagents?id=4&meshid=...&installflags=0`). This is skipped if the "Mesh Agent" service already exists; `-ForceMesh` reinstalls it.
+9. **Log:** everything is logged to `C:\ProgramData\Orbit\install.log`. `installed.json` records the chosen IP, port set, metadata and interface.
 
-Uninstall: `Install-Orbit.cmd -Uninstall` removes the tasks, Mesh agent, Zabbix agent, `C:\Program Files\Orbit`, the hosts entry and the data folder. It keeps `install.log`.
+Uninstall: `Install-Orbit.cmd -Uninstall` removes the tasks, Mesh agent, Zabbix agent, `C:\Program Files\Orbit`, the hosts entry, the root CA (only if the installer added it) and the data folder. It keeps `install.log`.
 
 ## Deployment options
 **Admin rights needed on the target:** local Administrator, or SYSTEM, for every method.
@@ -109,7 +116,7 @@ Add these if the antivirus flags PowerShell running from these folders or blocks
 4. Run the full check: `powershell -ExecutionPolicy Bypass -File <package>\agent\tests\Test-Collectors.ps1`, which should end with `Result: ALL OK`.
 5. Log off and on again. Within 30 s, `C:\ProgramData\Orbit\idle\<session>.json` should appear.
 6. Check the Zabbix frontend:
-   - The host appears through auto-registration (metadata `orbit;pc`).
+   - The host appears through auto-registration (metadata `orbit;pc;key=<device_key>`), with the PC's own IP as its interface.
    - Monitoring → Latest data shows the `orbit.*` items with values.
 7. In MeshCentral, the PC shows up in its device group.
 

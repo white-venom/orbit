@@ -36,7 +36,8 @@
    - The NAT port forwards come with the OVA.
    - Check: `.\Invoke-OrbitVMControl.ps1 -Action status` should show the ports 8443/10051/514/162.
 5. **Give the agents the new address.** Agents connect to the name `orbit`, not to an IP. So:
-   - From MeshCentral, run a script on all PCs that writes the Xeon's IP in front of `orbit mesh.orbit zabbix.orbit n8n.orbit` in the hosts file.
+   - From MeshCentral, run a script on all PCs that writes the Xeon's IP in front of `orbit mesh.orbit zabbix.orbit n8n.orbit` in the hosts file. Keep the `# orbit-agent` tag on that line so the installer can find it later.
+   - Or re-run the installer with the new address: `Install-Orbit.ps1 -OrbitServer <Xeon IP>` (also set it in `Install-Orbit.settings.psd1`). It replaces the tagged line and the `HostInterface`.
    - If there is a DNS entry in the firewall, change the IP of `orbit` there too.
    - No reinstall is needed.
 6. **Update the firewalls:** in the allow rule, SNMP host, API trusted host and syslog server, replace 192.168.5.67 with the Xeon's IP (step `04`).

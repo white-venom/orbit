@@ -24,9 +24,11 @@ Change detection (req 22–25) compares the latest value with the previous one.
 The agent-wide `Timeout=10` in `zabbix_agent2.conf` covers the items that don't set their own timeout.
 The typical runtime on the dev PC is below 1.5 s per item, including about 0.2 s for powershell.exe to start (see "Measured").
 
-Auto-registration: `HostMetadata=orbit;<role>`, where role is `pc`, `server` or `rdp_server`. The actions are:
-- metadata contains `orbit;` → add the host and link the "Orbit Windows" template
-- metadata contains `orbit;rdp_server` → also link "Orbit RDP server" (this one holds `orbit.sessions`)
+The item timeouts above are set on the items in `infra/zabbix/orbit-windows-template.yaml`. In Zabbix 7.0 the server sends them to the agent; without them the global default of 3s applies.
+
+Auto-registration: `HostMetadata=orbit;<role>;key=<device_key>`, where role is `pc`, `server` or `rdp_server` and `device_key` is the same value as in `orbit.inventory`. `HostInterface` is the PC's own IPv4 towards Orbit (required behind the VM's NAT). The actions (`infra/zabbix/README.md`) are:
+- metadata contains `orbit;pc` or `orbit;server` → add the host to `Orbit/Pending` and link the "Orbit Windows" template
+- metadata contains `orbit;rdp_server` → link "Orbit Windows" and "Orbit RDP Server" (this one holds `orbit.sessions`)
 
 Standard Zabbix Windows items stay in use for CPU, RAM, network traffic per NIC (`net.if.in/out` → `rx_bps/tx_bps`), uptime (`system.uptime`) and ping. Logon events come from `orbit.logons` (not a Zabbix `eventlog[]` item, which would send every raw event). The Orbit items only add what Zabbix doesn't have out of the box.
 

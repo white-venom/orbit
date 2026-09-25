@@ -10,41 +10,63 @@
       - Push-OrbitInstall.ps1 (WinRM or scheduled task over the admin share),
       - a double-click on Install-Orbit.cmd (asks for elevation).
 
+    The Orbit VM runs behind VirtualBox NAT on the host WIN-OBU4J742GQC. PCs reach it at the host's
+    IPs (192.168.5.67 on the main LAN, 192.168.72.67 on the directly attached LAN) on these host ports:
+        Main port set: Zabbix 10051, HTTPS 8443   (orbit-live, or orbit-test while orbit-live does not exist)
+        Alt port set : Zabbix 20051, HTTPS 9443   (orbit-test while orbit-live also runs)
+    Caddy serves every site on that one HTTPS port by host name: orbit, mesh.orbit, zabbix.orbit, n8n.orbit.
+
     Steps:
       1. Detect role (pc / server / rdp_server) unless -Role is given.
-      2. Pick the first Orbit server address that answers on TCP 10051 (1.5 s timeout each,
-         candidates only - no scanning) and write a hosts entry "orbit" -> that IP.
+      2. Pick the Orbit server address: candidates on this PC's own subnet first, then the others in
+         the given order; the first that answers on the Zabbix port (1.5 s timeout each, candidates
+         only - no scanning) wins. Write one hosts line "<ip> orbit mesh.orbit zabbix.orbit n8n.orbit".
       3. Create C:\ProgramData\Orbit with ACLs (users may only create/replace their own idle file).
-      4. Copy collectors + helper to C:\Program Files\Orbit.
-      5. Install/upgrade Zabbix Agent 2 (MSI, silent), write our zabbix_agent2.conf + orbit.conf.
-      6. Register scheduled tasks: session helper (at logon of any user, in the user's session)
+      4. Import bin\orbit-root-ca.crt (Caddy's local root CA) into LocalMachine\Root, if present.
+      5. Copy collectors + helper to C:\Program Files\Orbit.
+      6. Install/upgrade Zabbix Agent 2 (MSI, silent, Authenticode signer checked), write our
+         zabbix_agent2.conf (ServerActive=orbit:<port>, HostMetadata=orbit;<role>;key=<device_key>,
+         HostInterface=<this PC's IP towards Orbit>) + orbit.conf.
+      7. Register scheduled tasks: session helper (at logon of any user, in the user's session)
          and the Windows Update scan (SYSTEM, every 6 h).
-      7. Install the MeshCentral agent (skipped if already installed, unless -ForceMesh).
+      8. Install the MeshCentral agent (skipped if already installed, unless -ForceMesh).
     Everything is logged to C:\ProgramData\Orbit\install.log.
 
 .PARAMETER OrbitServer
-    Candidate addresses of the Orbit VM, in order of preference (e.g. LAN IP first, VPN IP second).
+    Candidate IPs of the Orbit host. Default: 192.168.5.67, 192.168.72.67.
+.PARAMETER PortSet
+    Main (Zabbix 10051, HTTPS 8443, default) or Alt (Zabbix 20051, HTTPS 9443: the test VM while
+    orbit-live also runs).
 .PARAMETER MeshAgentPath
     Path to the MeshCentral agent .exe downloaded from MeshCentral ("Add Agent", Windows x64,
     installed as a background service). It carries the server URL and group. Preferred for GPO.
+    Default: the only bin\meshagent*.exe, if there is exactly one.
 .PARAMETER MeshInstallUrl
-    Alternative: URL to download that same .exe from (needs a certificate trusted by the PC).
+    Alternative: URL to download that same .exe from, e.g.
+    https://mesh.orbit:8443/meshagents?id=4&meshid=<id>&installflags=0 (needs the root CA, step 4).
 .PARAMETER ZabbixMsiPath
-    Path to zabbix_agent2-7.0.x-windows-amd64-openssl.msi.
+    Path to the Zabbix Agent 2 MSI. Default: the newest bin\zabbix_agent2-*-windows-amd64-openssl.msi.
+.PARAMETER RootCaPath
+    Orbit root CA certificate. Default: bin\orbit-root-ca.crt (skipped with a warning if missing).
 .PARAMETER Role
     auto | pc | server | rdp_server
 .PARAMETER Uninstall
     Removes everything this installer added.
 
 .EXAMPLE
-    .\Install-Orbit.ps1 -OrbitServer 192.168.10.50,10.8.0.50 -ZabbixMsiPath .\bin\zabbix_agent2.msi -MeshAgentPath .\bin\meshagent64-Orbit.exe
+    .\Install-Orbit.ps1
+    (defaults: both host IPs, Main ports, files from bin\)
+.EXAMPLE
+    .\Install-Orbit.ps1 -PortSet Alt -Role rdp_server
 #>
 [CmdletBinding()]
 param(
     [string[]]$OrbitServer,
+    [ValidateSet('Main', 'Alt')][string]$PortSet = 'Main',
     [string]$MeshInstallUrl,
     [string]$MeshAgentPath,
     [string]$ZabbixMsiPath,
+    [string]$RootCaPath,
     [ValidateSet('auto', 'pc', 'server', 'rdp_server')][string]$Role = 'auto',
     [string]$SourceDir,
     [switch]$ForceMesh,
@@ -54,8 +76,22 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
+$BoundParams = $PSBoundParameters
 
 $OrbitVersion   = '0.1.0'
+$DefaultServers = @('192.168.5.67', '192.168.72.67')
+# Host ports of the VirtualBox NAT forwards (infra/host/OrbitVM.Common.ps1, $OrbitPortSets).
+$PortSets       = @{
+    Main = @{ Zabbix = 10051; Https = 8443 }
+    Alt  = @{ Zabbix = 20051; Https = 9443 }
+}
+# Caddy site names (infra/.env.example). All of them point at the same host IP.
+$OrbitHostNames = @('orbit', 'mesh.orbit', 'zabbix.orbit', 'n8n.orbit')
+# Official Zabbix MSIs whose SHA256 is known. Used only when Windows cannot build the signer's
+# certificate chain (offline PC without the root in its store); the signer name is still checked.
+$KnownZabbixMsi = @{
+    'DD85C5448EDF81BC1DAE551D50BD486DFD9A226CF4A80DB4F6945201DE494FA9' = 'zabbix_agent2-7.0.31-windows-amd64-openssl.msi'
+}
 $ProgramDir     = Join-Path $env:ProgramFiles 'Orbit'
 $DataDir        = Join-Path $env:ProgramData 'Orbit'
 $IdleDir        = Join-Path $DataDir 'idle'
@@ -63,6 +99,7 @@ $CacheDir       = Join-Path $DataDir 'cache'
 $LogFile        = Join-Path $DataDir 'install.log'
 $HostsFile      = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
 $HostsTag       = '# orbit-agent'
+$CaStateFile    = Join-Path $DataDir 'root-ca-added.txt'   # thumbprints this installer added to LocalMachine\Root
 $TaskPath       = '\Orbit\'
 $HelperTaskName = 'Orbit Session Helper'
 $WuTaskName     = 'Orbit WU Scan'
@@ -111,9 +148,14 @@ function Import-Settings {
     $s = Import-PowerShellDataFile -LiteralPath $f
     Write-Log "Loaded settings from $f"
     if (-not $script:OrbitServer -and $s.ContainsKey('OrbitServer')) { $script:OrbitServer = @($s.OrbitServer) }
+    if (-not $script:BoundParams.ContainsKey('PortSet') -and $s.ContainsKey('PortSet')) {
+        if (@('Main', 'Alt') -notcontains [string]$s.PortSet) { throw "Settings: PortSet must be Main or Alt, not '$($s.PortSet)'" }
+        $script:PortSet = [string]$s.PortSet
+    }
     if (-not $script:MeshInstallUrl -and $s.ContainsKey('MeshInstallUrl')) { $script:MeshInstallUrl = $s.MeshInstallUrl }
     if (-not $script:MeshAgentPath -and $s.ContainsKey('MeshAgentPath')) { $script:MeshAgentPath = $s.MeshAgentPath }
     if (-not $script:ZabbixMsiPath -and $s.ContainsKey('ZabbixMsiPath')) { $script:ZabbixMsiPath = $s.ZabbixMsiPath }
+    if (-not $script:RootCaPath -and $s.ContainsKey('RootCaPath')) { $script:RootCaPath = $s.RootCaPath }
     if ($script:Role -eq 'auto' -and $s.ContainsKey('Role')) { $script:Role = $s.Role }
 }
 
@@ -144,30 +186,151 @@ function Get-DeviceRole {
 }
 
 # ---------------------------------------------------------------- server + hosts
-function Select-OrbitServer {
-    param([string[]]$Candidates)
-    foreach ($c in $Candidates) {
-        if (Test-TcpPort -HostName $c -Port 10051 -TimeoutMs 1500) { Write-Log "Orbit server reachable: $c"; return $c }
-        Write-Log "Orbit server not reachable on TCP 10051: $c" 'WARN'
+function ConvertTo-UInt32Ip {
+    param([Net.IPAddress]$Ip)
+    $b = $Ip.GetAddressBytes(); [Array]::Reverse($b)
+    return [BitConverter]::ToUInt32($b, 0)
+}
+
+function Get-LocalIPv4 {
+    # Up, non-loopback IPv4 addresses of this PC with their mask and whether the NIC has a default gateway.
+    $list = @()
+    foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ($n.OperationalStatus -ne 'Up' -or $n.NetworkInterfaceType -eq 'Loopback') { continue }
+        $p = $n.GetIPProperties()
+        $hasGw = @($p.GatewayAddresses | Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' -and -not $_.Address.Equals([Net.IPAddress]::Any) }).Count -gt 0
+        foreach ($u in $p.UnicastAddresses) {
+            if ($u.Address.AddressFamily -ne 'InterNetwork') { continue }
+            $ip = $u.Address.ToString()
+            if ($ip.StartsWith('169.254.') -or $ip.StartsWith('127.')) { continue }
+            $mask = $u.IPv4Mask
+            if (-not $mask -or $mask.Equals([Net.IPAddress]::Any)) { continue }
+            $list += [pscustomobject]@{ Ip = $u.Address; Mask = $mask; HasGateway = $hasGw }
+        }
     }
-    Write-Log "No candidate answered now; using the first one ($($Candidates[0])). The agent retries on its own." 'WARN'
-    return $Candidates[0]
+    return $list
+}
+
+function Test-OnLocalSubnet {
+    param([string]$Candidate, [object[]]$Local)
+    $c = $null
+    if (-not [Net.IPAddress]::TryParse($Candidate, [ref]$c) -or $c.AddressFamily -ne 'InterNetwork') { return $false }
+    $ci = ConvertTo-UInt32Ip $c
+    foreach ($l in $Local) {
+        $m = ConvertTo-UInt32Ip $l.Mask
+        if (((ConvertTo-UInt32Ip $l.Ip) -band $m) -eq ($ci -band $m)) { return $true }
+    }
+    return $false
+}
+
+function Select-OrbitServer {
+    # Candidates on this PC's own subnet first (e.g. 192.168.72.67 for a PC on 192.168.72.x, which has
+    # no route to 192.168.5.67), then the rest in the given order. First one answering on the Zabbix port wins.
+    param([string[]]$Candidates, [int]$Port)
+    $local = @(Get-LocalIPv4)
+    $near = @($Candidates | Where-Object { Test-OnLocalSubnet -Candidate $_ -Local $local })
+    $ordered = @($near) + @($Candidates | Where-Object { $near -notcontains $_ })
+    Write-Log ("Server candidates in test order: {0} (TCP {1})" -f ($ordered -join ', '), $Port)
+    foreach ($c in $ordered) {
+        if (Test-TcpPort -HostName $c -Port $Port -TimeoutMs 1500) { Write-Log "Orbit server reachable: ${c}:$Port"; return $c }
+        Write-Log "Orbit server not reachable on TCP ${Port}: $c" 'WARN'
+    }
+    Write-Log "No candidate answered now; using $($ordered[0]). The agent retries on its own." 'WARN'
+    return $ordered[0]
+}
+
+function Get-SourceIPv4 {
+    # The local IPv4 this PC uses to reach $Target (routing table lookup; a UDP "connect" sends nothing).
+    # This is what Zabbix should show as the host interface, because behind VirtualBox NAT the server only
+    # sees the NAT gateway. Fallback: the first IPv4 on a NIC with a default gateway.
+    param([string]$Target, [int]$Port)
+    $u = New-Object Net.Sockets.UdpClient
+    try {
+        $u.Connect($Target, $Port)
+        $ip = ([Net.IPEndPoint]$u.Client.LocalEndPoint).Address.ToString()
+        if ($ip -and $ip -ne '0.0.0.0' -and -not $ip.StartsWith('127.')) { return $ip }
+    } catch { } finally { $u.Close() }
+    $gw = @(Get-LocalIPv4 | Where-Object { $_.HasGateway }) | Select-Object -First 1
+    if ($gw) { return $gw.Ip.ToString() }
+    return $null
 }
 
 function Set-HostsEntry {
+    # Writes ONE line "<ip>  orbit mesh.orbit zabbix.orbit n8n.orbit  # orbit-agent ..." and removes
+    # older Orbit lines: lines with our tag, and untagged lines that map only Orbit names (e.g. added
+    # by hand from the setup guide). Idempotent: the file is rewritten only when it would change.
     param([string]$Ip)  # $null = remove our entry
     $lines = @()
-    if (Test-Path -LiteralPath $HostsFile) { $lines = @(Get-Content -LiteralPath $HostsFile -Encoding ASCII) }
-    $keep = @($lines | Where-Object { $_ -notmatch [regex]::Escape($HostsTag) })
-    if ($Ip) { $keep += ("{0}`torbit`t{1}" -f $Ip, $HostsTag) }
+    if (Test-Path -LiteralPath $HostsFile) { $lines = @([IO.File]::ReadAllLines($HostsFile)) }
+    $keep = @()
+    foreach ($l in $lines) {
+        if ($l -match [regex]::Escape($HostsTag)) { continue }
+        $body = ($l -replace '#.*$', '').Trim()
+        if ($body) {
+            $tok = @($body -split '\s+')
+            if ($tok.Count -ge 2) {
+                $names = @($tok[1..($tok.Count - 1)])
+                if (@($names | Where-Object { $OrbitHostNames -notcontains $_.ToLowerInvariant() }).Count -eq 0) {
+                    Write-Log "hosts: replacing old untagged line '$l'"
+                    continue
+                }
+            }
+        }
+        $keep += $l
+    }
+    while ($keep.Count -gt 0 -and -not $keep[$keep.Count - 1].Trim()) { $keep = @($keep | Select-Object -First ($keep.Count - 1)) }
+    if ($Ip) { $keep += ("{0}`t{1}`t{2} (added by the Orbit installer)" -f $Ip, ($OrbitHostNames -join ' '), $HostsTag) }
     $new = ($keep -join "`r`n") + "`r`n"
     $old = ''; if (Test-Path -LiteralPath $HostsFile) { $old = [IO.File]::ReadAllText($HostsFile) }
     if ($new -ne $old) {
-        $attr = (Get-Item -LiteralPath $HostsFile -Force).Attributes
-        if ($attr -band [IO.FileAttributes]::ReadOnly) { Set-ItemProperty -LiteralPath $HostsFile -Name Attributes -Value ($attr -bxor [IO.FileAttributes]::ReadOnly) }
+        if (Test-Path -LiteralPath $HostsFile) {
+            $attr = (Get-Item -LiteralPath $HostsFile -Force).Attributes
+            if ($attr -band [IO.FileAttributes]::ReadOnly) { Set-ItemProperty -LiteralPath $HostsFile -Name Attributes -Value ($attr -bxor [IO.FileAttributes]::ReadOnly) }
+        }
         [IO.File]::WriteAllText($HostsFile, $new, [Text.Encoding]::ASCII)
-        Write-Log $(if ($Ip) { "hosts: orbit -> $Ip" } else { 'hosts: orbit entry removed' })
+        try { Clear-DnsClientCache -ErrorAction Stop } catch { }
+        Write-Log $(if ($Ip) { "hosts: $($OrbitHostNames -join ' ') -> $Ip" } else { 'hosts: Orbit entry removed' })
+    } else {
+        Write-Log $(if ($Ip) { "hosts: already $($OrbitHostNames -join ' ') -> $Ip" } else { 'hosts: no Orbit entry' })
     }
+}
+
+# ---------------------------------------------------------------- root CA
+function Install-OrbitRootCa {
+    # Caddy's local root CA (tls internal). Needed so https://mesh.orbit:<port> (agent download) and the
+    # dashboard are trusted. Recorded in $CaStateFile only when THIS installer added it.
+    $p = Resolve-PackagePath $(if ($RootCaPath) { $RootCaPath } else { 'bin\orbit-root-ca.crt' })
+    if (-not $p -or -not (Test-Path -LiteralPath $p)) {
+        Write-Log "Root CA not found ($p): HTTPS to Orbit will show a certificate warning until it is imported" 'WARN'
+        return
+    }
+    $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2($p)
+    if ($cert.Subject -ne $cert.Issuer) { Write-Log "Root CA skipped: $p is not a self-signed root ($($cert.Subject))" 'WARN'; return }
+    $store = New-Object Security.Cryptography.X509Certificates.X509Store('Root', 'LocalMachine')
+    $store.Open('ReadWrite')
+    try {
+        $found = $store.Certificates.Find('FindByThumbprint', $cert.Thumbprint, $false)
+        if ($found.Count -gt 0) {
+            Write-Log "Root CA already trusted: $($cert.Subject) ($($cert.Thumbprint))"
+        } else {
+            $store.Add($cert)
+            Add-Content -LiteralPath $CaStateFile -Value $cert.Thumbprint -Encoding ASCII
+            Write-Log "Root CA added to LocalMachine\Root: $($cert.Subject) ($($cert.Thumbprint))"
+        }
+    } finally { $store.Close() }
+}
+
+function Uninstall-OrbitRootCa {
+    if (-not (Test-Path -LiteralPath $CaStateFile)) { Write-Log 'Root CA: none added by this installer'; return }
+    $thumbs = @(Get-Content -LiteralPath $CaStateFile | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $store = New-Object Security.Cryptography.X509Certificates.X509Store('Root', 'LocalMachine')
+    $store.Open('ReadWrite')
+    try {
+        foreach ($t in $thumbs) {
+            foreach ($c in @($store.Certificates.Find('FindByThumbprint', $t, $false))) { $store.Remove($c); Write-Log "Root CA removed: $($c.Subject) ($t)" }
+        }
+    } finally { $store.Close() }
+    Remove-Item -LiteralPath $CaStateFile -Force -ErrorAction SilentlyContinue
 }
 
 # ---------------------------------------------------------------- folders + ACLs
@@ -260,13 +423,61 @@ function Get-ZabbixDir {
     return (Join-Path $env:ProgramFiles 'Zabbix Agent 2')
 }
 
+function Resolve-ZabbixMsi {
+    # -ZabbixMsiPath / settings, else the newest bin\zabbix_agent2-<version>-windows-amd64-openssl.msi.
+    if ($ZabbixMsiPath) { return (Resolve-PackagePath $ZabbixMsiPath) }
+    $bin = Join-Path $PSScriptRoot 'bin'
+    if (-not (Test-Path -LiteralPath $bin)) { return $null }
+    $best = $null; $bestV = $null
+    foreach ($f in Get-ChildItem -LiteralPath $bin -Filter 'zabbix_agent2-*-windows-amd64-openssl.msi' -File) {
+        $m = [regex]::Match($f.Name, '^zabbix_agent2-(\d+(\.\d+){1,3})-windows-amd64-openssl\.msi$')
+        if (-not $m.Success) { continue }
+        $v = [version]$m.Groups[1].Value
+        if (-not $bestV -or $v -gt $bestV) { $best = $f.FullName; $bestV = $v }
+    }
+    return $best
+}
+
+function Assert-ZabbixMsiSignature {
+    # The MSI must carry a valid Authenticode signature from Zabbix SIA. If Windows cannot verify the chain
+    # (offline PC), the signer name must still be Zabbix SIA AND the file hash must be one we know.
+    param([string]$Path)
+    $sig = Get-AuthenticodeSignature -LiteralPath $Path
+    $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' }
+    $isZabbix = $subject -match '(^|,\s*)CN=Zabbix SIA(,|$)' -and $subject -match '(^|,\s*)O=Zabbix SIA(,|$)'
+    if (-not $isZabbix) { throw "Zabbix MSI signer is not Zabbix SIA (status $($sig.Status), signer '$subject'): $Path" }
+    if ($sig.Status -eq 'Valid') { Write-Log "Zabbix MSI signature OK: $subject"; return }
+    $hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    if ($KnownZabbixMsi.ContainsKey($hash)) {
+        Write-Log "Zabbix MSI signature status is $($sig.Status) (chain not verifiable here), but signer is Zabbix SIA and SHA256 matches $($KnownZabbixMsi[$hash])" 'WARN'
+        return
+    }
+    throw "Zabbix MSI signature status is $($sig.Status) and its SHA256 $hash is not a known release: $Path"
+}
+
+function Get-DeviceKey {
+    # Same identity the backend uses: orbit.inventory.device_key (BIOS serial > SMBIOS UUID > baseboard serial > MAC).
+    $inv = Join-Path $ProgramDir 'collectors\inventory.ps1'
+    try {
+        # PS 5.1 turns native stderr into error records; with 'Stop' that would abort, so relax it here.
+        $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try { $out = @(& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $inv 2>$null) } finally { $ErrorActionPreference = $old }
+        $j = (@($out | Where-Object { $_ -is [string] }) -join "`n") | ConvertFrom-Json
+        $k = [string]$j.device_key
+        # Only characters that are safe inside HostMetadata (';' separates fields).
+        $k = ($k -replace '[^A-Za-z0-9._:-]', '')
+        if ($k) { return $k }
+    } catch { Write-Log "device_key: inventory.ps1 failed ($($_.Exception.Message))" 'WARN' }
+    return $null
+}
+
 function Install-ZabbixAgent {
-    param([string]$ServerActive, [string]$DeviceRole)
+    param([string]$ServerActive, [string]$HostMetadata, [string]$HostInterface)
     $installed = Get-InstalledProduct 'Zabbix Agent 2*'
-    $msi = Resolve-PackagePath $ZabbixMsiPath
+    $msi = Resolve-ZabbixMsi
     $needMsi = $false
     if (-not $installed) {
-        if (-not $msi -or -not (Test-Path -LiteralPath $msi)) { throw "Zabbix Agent 2 is not installed and -ZabbixMsiPath was not found: $msi" }
+        if (-not $msi -or -not (Test-Path -LiteralPath $msi)) { throw "Zabbix Agent 2 is not installed and no MSI was found (bin\zabbix_agent2-*-windows-amd64-openssl.msi or -ZabbixMsiPath): $msi" }
         $needMsi = $true
     } elseif ($msi -and (Test-Path -LiteralPath $msi)) {
         $newV = Get-MsiVersion $msi
@@ -274,6 +485,7 @@ function Install-ZabbixAgent {
     }
 
     if ($needMsi) {
+        Assert-ZabbixMsiSignature -Path $msi
         $msiLog = Join-Path $DataDir 'zabbix_msi.log'
         # SKIP=fw: do not open an inbound firewall rule (active checks only). Our config replaces the MSI one.
         $msiArgs = @('/i', "`"$msi`"", '/qn', '/norestart', "/l*v `"$msiLog`"",
@@ -291,7 +503,12 @@ function Install-ZabbixAgent {
     if (-not (Test-Path -LiteralPath $confDir)) { New-Item -ItemType Directory -Path $confDir -Force | Out-Null }
 
     $tpl = [IO.File]::ReadAllText((Join-Path $SourceDir 'zabbix\zabbix_agent2.conf.template'))
-    $conf = $tpl.Replace('{{ORBIT_SERVER}}', $ServerActive).Replace('{{DEVICE_ROLE}}', $DeviceRole).Replace('{{INSTALL_DIR}}', $zdir).Replace('{{DATA_DIR}}', $DataDir)
+    if (-not $HostInterface) {
+        # Without it Zabbix would register the NAT gateway address; comment the line out rather than leave it empty.
+        $tpl = [regex]::Replace($tpl, '(?m)^HostInterface=\{\{HOST_INTERFACE\}\}', '# HostInterface= (not detected by the installer)')
+    }
+    $conf = $tpl.Replace('{{SERVER_ACTIVE}}', $ServerActive).Replace('{{HOST_METADATA}}', $HostMetadata).Replace('{{HOST_INTERFACE}}', $HostInterface).Replace('{{INSTALL_DIR}}', $zdir).Replace('{{DATA_DIR}}', $DataDir)
+    if ($conf -match '\{\{[A-Z_]+\}\}') { throw "zabbix_agent2.conf.template has an unknown placeholder: $($Matches[0])" }
     $confPath = Join-Path $zdir 'zabbix_agent2.conf'
     $orbitConfSrc = Join-Path $SourceDir 'zabbix\zabbix_agent2.d\orbit.conf'
     $orbitConfDst = Join-Path $confDir 'orbit.conf'
@@ -311,7 +528,7 @@ function Install-ZabbixAgent {
     Set-Service -Name $ZabbixService -StartupType Automatic
     if ($changed -or $svc.Status -ne 'Running') {
         Restart-Service -Name $ZabbixService -Force
-        Write-Log "Zabbix Agent 2 restarted with new config (ServerActive=$ServerActive, HostMetadata=orbit;$DeviceRole)"
+        Write-Log "Zabbix Agent 2 restarted with new config (ServerActive=$ServerActive, HostMetadata=$HostMetadata, HostInterface=$HostInterface)"
     }
 }
 
@@ -353,14 +570,32 @@ function Register-OrbitTasks {
 }
 
 # ---------------------------------------------------------------- MeshCentral
+function Resolve-MeshAgent {
+    if ($MeshAgentPath) { return (Resolve-PackagePath $MeshAgentPath) }
+    $bin = Join-Path $PSScriptRoot 'bin'
+    if (-not (Test-Path -LiteralPath $bin)) { return $null }
+    $found = @(Get-ChildItem -LiteralPath $bin -Filter 'meshagent*.exe' -File)
+    if ($found.Count -eq 1) { return $found[0].FullName }
+    if ($found.Count -gt 1) { Write-Log "Several bin\meshagent*.exe files; set MeshAgentPath to pick one" 'WARN' }
+    return $null
+}
+
 function Install-MeshAgent {
+    param([string]$ServerIp, [int]$HttpsPort)
     if ($SkipMesh) { Write-Log 'MeshCentral agent skipped (-SkipMesh)'; return }
     $svc = Get-Service -Name $MeshService -ErrorAction SilentlyContinue
     if ($svc -and -not $ForceMesh) { Write-Log 'MeshCentral agent already installed; skipped (use -ForceMesh to reinstall)'; return }
 
-    $exe = Resolve-PackagePath $MeshAgentPath
+    # The agent (and a download) connect to wss://mesh.orbit:<HttpsPort>, never to 443 on this host.
+    if (-not (Test-TcpPort -HostName $ServerIp -Port $HttpsPort -TimeoutMs 1500)) {
+        Write-Log "MeshCentral: ${ServerIp}:$HttpsPort does not answer now; the agent keeps retrying once installed" 'WARN'
+    }
+    $exe = Resolve-MeshAgent
     if (-not $exe -or -not (Test-Path -LiteralPath $exe)) {
-        if (-not $MeshInstallUrl) { Write-Log 'No MeshCentral agent given (-MeshAgentPath / -MeshInstallUrl); skipped' 'WARN'; return }
+        if (-not $MeshInstallUrl) { Write-Log 'No MeshCentral agent given (bin\meshagent*.exe / -MeshAgentPath / -MeshInstallUrl); skipped' 'WARN'; return }
+        if ($MeshInstallUrl -notmatch "^https://mesh\.orbit:$HttpsPort/") {
+            Write-Log "MeshInstallUrl does not start with https://mesh.orbit:$HttpsPort/ ($MeshInstallUrl); check the port set" 'WARN'
+        }
         $exe = Join-Path $env:TEMP 'orbit-meshagent.exe'
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         Write-Log "Downloading MeshCentral agent from $MeshInstallUrl"
@@ -404,6 +639,7 @@ function Invoke-Uninstall {
 
     if (Test-Path -LiteralPath $ProgramDir) { Remove-Item -LiteralPath $ProgramDir -Recurse -Force; Write-Log "Removed $ProgramDir" }
     try { Set-HostsEntry -Ip $null } catch { Write-Log "hosts cleanup failed: $($_.Exception.Message)" 'WARN' }
+    try { Uninstall-OrbitRootCa } catch { Write-Log "Root CA cleanup failed: $($_.Exception.Message)" 'WARN' }
     # Keep install.log for the record; remove the rest of the data folder.
     Get-ChildItem -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'install.log' } |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
@@ -418,29 +654,40 @@ try {
 
     Write-Log "=== Orbit install $OrbitVersion started on $env:COMPUTERNAME as $([Security.Principal.WindowsIdentity]::GetCurrent().Name) ==="
     Import-Settings
-    if (-not $OrbitServer -or $OrbitServer.Count -eq 0) { throw 'No -OrbitServer given (and no Install-Orbit.settings.psd1).' }
+    if (-not $OrbitServer -or $OrbitServer.Count -eq 0) { $OrbitServer = $DefaultServers }
+    foreach ($s in $OrbitServer) { if (-not (Test-IsIp $s)) { throw "OrbitServer must be IP addresses (the installer maps the Orbit names to them): '$s'" } }
+    $zabbixPort = $PortSets[$PortSet].Zabbix
+    $httpsPort  = $PortSets[$PortSet].Https
+    Write-Log "Port set: $PortSet (Zabbix $zabbixPort, HTTPS $httpsPort)"
 
     $deviceRole = if ($Role -eq 'auto') { Get-DeviceRole } else { $Role }
     Write-Log "Role: $deviceRole"
 
     New-OrbitDataDir
 
-    $picked = Select-OrbitServer -Candidates $OrbitServer
-    $first = $picked
-    if (Test-IsIp $picked) {
-        try { Set-HostsEntry -Ip $picked; $first = 'orbit' }
-        catch { Write-Log "Could not write hosts file ($($_.Exception.Message)); using the IP directly" 'WARN' }
-    }
-    # Failover list: picked address first, then the other candidates. ';' = same server, try next.
-    $serverActive = (@($first) + @($OrbitServer | Where-Object { $_ -ne $picked })) -join ';'
+    $picked = Select-OrbitServer -Candidates $OrbitServer -Port $zabbixPort
+    $serverName = $picked
+    try { Set-HostsEntry -Ip $picked; $serverName = 'orbit' }
+    catch { Write-Log "Could not write hosts file ($($_.Exception.Message)); Zabbix uses the IP directly" 'WARN' }
+    # One entry only: both host IPs lead to the same VM, and the name keeps a later move a hosts-file change.
+    $serverActive = '{0}:{1}' -f $serverName, $zabbixPort
+    $hostInterface = Get-SourceIPv4 -Target $picked -Port $zabbixPort
+    if (-not $hostInterface) { Write-Log 'Could not find this PC''s IPv4 towards Orbit; HostInterface not set' 'WARN' }
+
+    try { Install-OrbitRootCa } catch { Write-Log "Root CA: $($_.Exception.Message)" 'WARN' }
 
     Copy-OrbitFiles
-    Install-ZabbixAgent -ServerActive $serverActive -DeviceRole $deviceRole
+    $deviceKey = Get-DeviceKey
+    $hostMetadata = "orbit;$deviceRole"
+    if ($deviceKey) { $hostMetadata += ";key=$deviceKey" } else { Write-Log 'device_key not available; HostMetadata without key' 'WARN' }
+    Install-ZabbixAgent -ServerActive $serverActive -HostMetadata $hostMetadata -HostInterface $hostInterface
     Register-OrbitTasks
-    try { Install-MeshAgent } catch { Write-Log "MeshCentral agent: $($_.Exception.Message)" 'ERROR' }
+    try { Install-MeshAgent -ServerIp $picked -HttpsPort $httpsPort } catch { Write-Log "MeshCentral agent: $($_.Exception.Message)" 'ERROR' }
 
     $state = [ordered]@{
-        version = $OrbitVersion; role = $deviceRole; server_active = $serverActive
+        version = $OrbitVersion; role = $deviceRole; port_set = $PortSet; server_ip = $picked
+        server_active = $serverActive; host_metadata = $hostMetadata; host_interface = $hostInterface
+        dashboard = ('https://orbit:{0}' -f $httpsPort)
         installed_at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     }
     Write-TextNoBom -Path (Join-Path $DataDir 'installed.json') -Text (ConvertTo-Json -InputObject $state -Compress)

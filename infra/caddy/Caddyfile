@@ -1,4 +1,5 @@
-# Orbit Caddy config. One HTTPS port (443), routed by host name:
+# Orbit Caddy config. One HTTPS port (443 in the VM = host port 8443, or 9443 for the Alt port set),
+# routed by host name:
 #   {$ORBIT_SITE_NAME}  (orbit)         React build + /api -> orbit-backend:8000
 #   {$MESH_SITE_NAME}   (mesh.orbit)    MeshCentral (TLS ends here, MeshCentral runs plain HTTP on 4430)
 #   {$ZABBIX_SITE_NAME} (zabbix.orbit)  Zabbix web UI (admins only)
@@ -7,12 +8,12 @@
 # There is no public domain, so certificates come from Caddy's own local CA ("tls internal").
 # The root certificate (valid 10 years) is at /data/caddy/pki/authorities/local/root.crt in the
 # caddy-data volume. bootstrap.sh copies it to /opt/orbit/orbit-root-ca.crt. The Orbit installer
-# (or a GPO) puts it into "Trusted Root Certification Authorities" on every PC:
-#   certutil -addstore -f Root orbit-root-ca.crt
+# (agent/installer/bin/orbit-root-ca.crt), or a GPO, puts it into the Local Computer store
+# "Trusted Root Certification Authorities" on every PC.
 # Leaf certificates are short-lived and renewed by Caddy on its own; clients only need the root.
 #
 # Browsers do not send a host name (SNI) for https://<IP>, so default_sni picks the "orbit" certificate.
-# Always use https://orbit (hosts file entry), not the IP.
+# Always use https://orbit:8443 (hosts file entry written by the installer), not the IP.
 
 {
 	skip_install_trust

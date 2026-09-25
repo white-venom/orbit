@@ -65,6 +65,7 @@ Status key:
 ## Log (newest first)
 | Date | Done |
 |---|---|
+| 2026-09-25 | Agent installer aligned with the server setup:<br>• host IPs 192.168.5.67 / 192.168.72.67, picked by subnet<br>• ports 10051/8443, or `-PortSet Alt` for 20051/9443<br>• hosts line for all 4 names<br>• root CA import<br>• `HostMetadata=orbit;<role>;key=<device_key>` and `HostInterface` (needed behind NAT)<br>• Zabbix MSI auto-detected and checked for the Zabbix SIA signature<br>Zabbix template fixed: `orbit.internet` is plain text, `orbit.sessions` is an array, items have their own timeouts. Setup guide 05 now uses the installer. |
 | 2026-09-25 | Security page (risky ports, antivirus, updates, low disk), Login history (agent collector, API, page, device tab), Network scan for agentless devices (off until the VM is up). 151 backend tests, 16 frontend tests, all 9 agent collectors OK. |
 | 2026-09-25 | Password safety: admin reset of another user's password now needs the admin's own password and a confirm field, is blocked for your own account, and is audited when refused. (No extra 2FA step on password forms, per the user.) Fixed the "current password is wrong" message not showing. |
 | 2026-09-25 | Added these project documents (overview, phases, progress, decisions, repo map) |

@@ -2,6 +2,21 @@
 
 *Newest first. Each entry records what was decided, why, and what else was considered.*
 
+### 2026-09-25 · How a PC finds and registers with Orbit behind NAT
+- **Server address:** the installer tries the candidates `192.168.5.67` and `192.168.72.67`, with those on the PC's own subnet first. The first that answers on the Zabbix port wins. It writes one tagged hosts line: `<IP> orbit mesh.orbit zabbix.orbit n8n.orbit  # orbit-agent`.
+- **ServerActive:** `orbit:10051` (Alt port set: `orbit:20051`), with one entry only.
+  - Both host IPs lead to the same VM.
+  - Using the name means a move to the Xeon is only a hosts change.
+  - Rejected: a `;` failover list of IPs, which adds nothing for a single VM, and raw IPs, which would need a reinstall on a move.
+- **HostMetadata:** `orbit;<role>;key=<device_key>`, where `device_key` comes from `inventory.ps1`. It replaces the earlier `serial=<BIOS serial>` idea, because the BIOS serial is often a placeholder. The auto-registration actions still match `orbit;<role>`.
+- **HostInterface:** the PC's own IPv4 that routes to the chosen Orbit IP, fixed at install time. The backend takes live IPs from `orbit.ips`, so a DHCP change only makes the Zabbix interface stale.
+- **Template follows the collectors and backend:**
+  - `orbit.internet` is a plain Character value, not JSON.
+  - `orbit.sessions` is a bare JSON array.
+  - Items carry their own timeouts, because in Zabbix 7.0 the server's 3s default would otherwise apply.
+- **MSI trust:** the Zabbix MSI must have a valid Authenticode signature from Zabbix SIA. On a PC that can't build the chain (offline), the signer name must still be Zabbix SIA and the SHA256 must be a known release.
+- **Root CA:** imported into LocalMachine\Root from `bin\orbit-root-ca.crt`. Uninstall removes it only if the installer added it.
+
 ### 2026-09-25 · Two password forms, both equally strict
 - **What:** "Change password" (Settings) is for yourself. "Reset password" (Staff) is for another person who forgot theirs.
   - Both need the acting person's password, plus a confirm field.

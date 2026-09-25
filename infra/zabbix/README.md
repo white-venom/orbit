@@ -4,33 +4,39 @@
 - `orbit-windows-template.yaml`: import it in Zabbix (*Data collection → Templates → Import*). It contains two templates in the group `Templates/Orbit`:
   - **Orbit Windows** (every PC and server): agent.ping, system.uptime, system.cpu.util, vm.memory.util, network interface discovery (bits in/out) and the Orbit JSON keys:
 
-    | Key | Interval | What |
-    |---|---|---|
-    | `orbit.inventory` | 1h | hardware + OS, BIOS serial |
-    | `orbit.ips` | 10m | all IPs, MACs, gateways |
-    | `orbit.software` | 6h | installed programs |
-    | `orbit.ports` | 10m | listening ports + process |
-    | `orbit.internet` | 60s | `{"state":"internet_ok|lan_only|offline"}` |
-    | `orbit.idle` | 60s | last keyboard/mouse input (session helper) |
-    | `orbit.security` | 1h | antivirus + Windows Update |
+    | Key | Interval | Timeout | What |
+    |---|---|---|---|
+    | `orbit.inventory` | 1h | 15s | hardware + OS, BIOS serial, `device_key` |
+    | `orbit.ips` | 10m | 5s | all IPs, MACs, gateways |
+    | `orbit.software` | 6h | 15s | installed programs |
+    | `orbit.ports` | 10m | 10s | listening ports + process |
+    | `orbit.internet` | 60s | 5s | plain text `internet_ok`, `lan_only` or `offline` (Character, not JSON) |
+    | `orbit.idle` | 60s | 5s | last keyboard/mouse input (session helper) |
+    | `orbit.security` | 1h | 15s | antivirus + Windows Update |
+    | `orbit.logons` | 5m | 10s | new logon/logoff/failed/lock/unlock events |
 
     Triggers: *host unavailable* (no `agent.ping` data for `{$ORBIT.NODATA}` = 3m), *LAN only for 5 minutes*.
-  - **Orbit RDP Server**: `orbit.sessions` (60s) plus the dependent item `orbit.sessions.count`.
-- All `orbit.*` values are JSON stored as Zabbix **text**. The Orbit backend reads them through the Zabbix API and parses them. Keep the JSON shapes in the item descriptions in sync with the installer's UserParameters.
+  - **Orbit RDP Server**: `orbit.sessions` (60s, timeout 10s, a JSON array) plus the dependent item `orbit.sessions.count` (`$.length()`).
+- The `orbit.*` values except `orbit.internet` are JSON stored as Zabbix **text**. The Orbit backend reads them through the Zabbix API and parses them. The shapes are in `docs/zabbix-items.md`; keep the item descriptions in sync with the installer's UserParameters.
+- The item timeouts matter: in Zabbix 7.0 the server sends each active item's timeout to the agent, and the global default is only 3s.
 
 ## Agent settings written by the Orbit installer (`zabbix_agent2.conf`)
+Source: `agent/zabbix/zabbix_agent2.conf.template`, filled in by `agent/installer/Install-Orbit.ps1`.
 ```
-Server=                                   # passive checks off (agents only connect out)
-ServerActive=orbit:10051                  # "orbit" comes from the hosts file; test VM on alt ports: orbit:20051
-Hostname=<COMPUTERNAME>
-HostMetadata=orbit;pc;serial=<BIOS serial>        # role = pc | server | rdp_server
-HostInterface=<primary IPv4 of the PC>            # REQUIRED, see "NAT" below
+Server=127.0.0.1                          # passive checks only from the PC itself
+ListenIP=127.0.0.1                        # nothing on the network can connect in
+ServerActive=orbit:10051                  # "orbit" = hosts entry; test VM on the Alt port set: orbit:20051
+HostnameItem=system.hostname              # = the computer name
+HostMetadata=orbit;<role>;key=<device_key>        # role = pc | server | rdp_server
+HostInterface=<the PC's IPv4 towards Orbit>       # REQUIRED, see "NAT" below
 Timeout=10
 ```
-Also possible: `ServerActive=192.168.5.67:10051;192.168.72.67:10051`. The `;` separates entries that get the **same** data (both lead to the same VM). Use the `orbit` name so a move to the Xeon needs only a hosts-file change.
+- The installer writes one hosts line per PC: `<IP> orbit mesh.orbit zabbix.orbit n8n.orbit  # orbit-agent`. The IP is 192.168.5.67 or 192.168.72.67: candidates on the PC's own subnet are tried first, and the first that answers on the Zabbix port wins.
+- `ServerActive` has one entry only. Both host IPs lead to the same VM, and using the `orbit` name means a move to the Xeon needs only a hosts-file change. If the hosts file can't be written, the installer falls back to `<IP>:<port>`.
+- `device_key` is `orbit.inventory.device_key` (BIOS serial → SMBIOS UUID → baseboard serial → NIC MAC), limited to `A-Z a-z 0-9 . _ : -`. It's there so an admin can match a Zabbix host to an Orbit device. The backend itself reads `device_key` from `orbit.inventory`.
 
 ### NAT: why `HostInterface` is required
-VirtualBox NAT port forwarding rewrites the source address. Zabbix sees every agent, syslog packet and trap as coming from the NAT gateway (`10.254.2.2` with the default NAT network). Without `HostInterface`, auto-registration would give every host that gateway IP. The installer writes the PC's real primary IP (the one with the default gateway) into `HostInterface`. The Orbit backend also takes the IP list from `orbit.ips`, so a changed DHCP address is still shown correctly.
+VirtualBox NAT port forwarding rewrites the source address. Zabbix sees every agent, syslog packet and trap as coming from the NAT gateway (`10.254.2.2`, from `New-OrbitVM.ps1 -NatNetwork 10.254.2.0/24`). Without `HostInterface`, auto-registration would give every host that gateway IP. The installer writes the PC's own IPv4 that routes to the chosen Orbit IP (the address Windows would use as the source), falling back to the IP on the NIC with a default gateway. The Orbit backend also takes the IP list from `orbit.ips`, so a changed DHCP address is still shown correctly.
 
 ## Auto-registration actions (create them once, *Alerts → Actions → Autoregistration actions*)
 They can't be exported inside a template, so create them by hand (or later through the API from the backend):
@@ -42,9 +48,10 @@ They can't be exported inside a template, so create them by hand (or later throu
 | 3 | Orbit – PCs | contains `orbit;pc` | Add host · group `Orbit/Pending` · link `Orbit Windows` · inventory *Automatic* |
 | 4 | Orbit – VM itself | contains `orbit;orbit_vm` | Add host · group `Orbit/Infrastructure` · link `Linux by Zabbix agent active` |
 
-- Condition type: *Host metadata* → *contains*. The order doesn't matter, because none of the role strings is part of another.
+- Condition type: *Host metadata* → *contains*. The order doesn't matter, because none of the role strings is part of another (`orbit;server` is not inside `orbit;rdp_server`), and the `key=` part can't contain `;`.
+- The agent metadata looks like `orbit;pc;key=03FF0210-04E0-0506-9E06-850700080009`.
 - `Orbit/Pending` matches the dashboard's **Pending** list. When an admin approves a device in Orbit, the backend moves it to `Orbit/<Branch>/<Room>` through the API.
-- Security: in *Administration → General → Autoregistration*, turn on PSK encryption later (phase 2). The installer then writes `TLSConnect=psk` and `TLSAccept=psk`, with a PSK identity and file.
+- Security: in *Administration → General → Autoregistration*, turn on PSK encryption later (phase 2). The installer will then also need to write `TLSConnect=psk` and `TLSAccept=psk`, with a PSK identity and file (not done yet).
 
 ## Orbit backend access
 1. *Users → Users*: create `orbit-api` (role: *Admin role* with read and write on the Orbit host groups; super admin isn't needed).

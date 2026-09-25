@@ -1,31 +1,38 @@
 # zabbix_agent2.conf - Orbit template. Install-Orbit.ps1 replaces the {{...}} placeholders and
 # writes the result to C:\Program Files\Zabbix Agent 2\zabbix_agent2.conf.
+# Keep in sync with infra/zabbix/README.md ("Agent settings written by the Orbit installer").
 #
-# Placeholders:
-#   {{ORBIT_SERVER}}  active server list. ';' separates addresses of the SAME server (failover:
-#                     the agent tries the next one when the current one is unreachable).
-#                     Example: orbit;192.168.10.50;10.8.0.50   ("orbit" = hosts entry set by the installer)
-#                     Do NOT use ',' - that would send every value to several independent servers.
-#   {{DEVICE_ROLE}}   pc | server | rdp_server
-#   {{INSTALL_DIR}}   Zabbix Agent 2 folder, e.g. C:\Program Files\Zabbix Agent 2
-#   {{DATA_DIR}}      C:\ProgramData\Orbit
+# Placeholders (in double curly braces in the settings below; named here without braces on purpose):
+#   SERVER_ACTIVE   orbit:10051 (Main port set) or orbit:20051 (Alt port set, test VM).
+#                   "orbit" is the hosts-file entry the installer writes (192.168.5.67 or
+#                   192.168.72.67, whichever this PC reaches). Falls back to <IP>:<port> only if
+#                   the hosts file could not be written.
+#   HOST_METADATA   orbit;<role>;key=<device_key>   role = pc | server | rdp_server,
+#                   device_key = orbit.inventory.device_key. Auto-registration matches "orbit;<role>".
+#   HOST_INTERFACE  this PC's own IPv4 towards Orbit. REQUIRED: the Orbit VM is behind VirtualBox
+#                   NAT, so the server sees every agent as the NAT gateway.
+#   INSTALL_DIR     Zabbix Agent 2 folder, e.g. C:\Program Files\Zabbix Agent 2
+#   DATA_DIR        C:\ProgramData\Orbit
 
-### Connection: active checks only, the agent connects out to TCP 10051. No inbound port.
+### Connection: active checks only, the agent connects out to the Zabbix port. No inbound port.
 # Passive checks are limited to this machine itself: the agent listens on 127.0.0.1:10050 only
 # (handy for local testing with zabbix_get), so nothing on the network can connect in.
 Server=127.0.0.1
 ListenIP=127.0.0.1
-ServerActive={{ORBIT_SERVER}}
+ServerActive={{SERVER_ACTIVE}}
 RefreshActiveChecks=60
 
 ### Identity and auto-registration
-# Hostname comes from the computer name. Orbit identifies devices by BIOS serial (orbit.inventory),
+# Host name = the computer name (NetBIOS). Orbit identifies devices by device_key (orbit.inventory),
 # so a duplicate or renamed hostname does not break the device record.
 HostnameItem=system.hostname
-# Auto-registration action on the server matches "orbit;" and links templates by role.
-HostMetadata=orbit;{{DEVICE_ROLE}}
+# Auto-registration actions on the server match "orbit;pc", "orbit;server" or "orbit;rdp_server".
+HostMetadata={{HOST_METADATA}}
+HostInterface={{HOST_INTERFACE}}
 
 ### Timeouts and buffering
+# Zabbix 7.0 servers send each active item's own timeout (set in the Orbit template); this value is
+# used for server communication and as the fallback.
 Timeout=10
 BufferSend=5
 BufferSize=1000
