@@ -1,0 +1,189 @@
+import { useMemo, useState, type ReactNode } from 'react'
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import { Button } from './button'
+import { EmptyState } from './feedback'
+
+export interface Column<T> {
+  key: string
+  header: ReactNode
+  cell: (row: T) => ReactNode
+  /** Value used for sorting; omit to make the column unsortable. */
+  sort?: (row: T) => string | number | null | undefined
+  align?: 'left' | 'right'
+  mono?: boolean
+  className?: string
+  /** Hide below this breakpoint to keep small screens readable. */
+  hideBelow?: 'sm' | 'md' | 'lg' | 'xl'
+}
+
+const hideCls = { sm: 'max-sm:hidden', md: 'max-md:hidden', lg: 'max-lg:hidden', xl: 'max-xl:hidden' } as const
+
+export function DataTable<T>({
+  rows,
+  columns,
+  rowKey,
+  onRowClick,
+  loading,
+  empty,
+  pageSize = 50,
+  initialSort,
+  selectedKey,
+  caption,
+}: {
+  rows: T[] | undefined
+  columns: Column<T>[]
+  rowKey: (row: T) => string | number
+  onRowClick?: (row: T) => void
+  loading?: boolean
+  empty?: ReactNode
+  pageSize?: number
+  initialSort?: { key: string; dir: 'asc' | 'desc' }
+  selectedKey?: string | number | null
+  caption?: string
+}) {
+  const [sort, setSort] = useState(initialSort ?? null)
+  const [page, setPage] = useState(0)
+
+  const sorted = useMemo(() => {
+    if (!rows) return []
+    if (!sort) return rows
+    const col = columns.find((c) => c.key === sort.key)
+    if (!col?.sort) return rows
+    const get = col.sort
+    const dir = sort.dir === 'asc' ? 1 : -1
+    return [...rows].sort((a, b) => {
+      const va = get(a)
+      const vb = get(b)
+      if (va === vb) return 0
+      if (va === null || va === undefined) return 1
+      if (vb === null || vb === undefined) return -1
+      if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir
+      return String(va).localeCompare(String(vb), undefined, { numeric: true }) * dir
+    })
+  }, [rows, sort, columns])
+
+  const pages = Math.max(1, Math.ceil(sorted.length / pageSize))
+  const safePage = Math.min(page, pages - 1)
+  const visible = sorted.slice(safePage * pageSize, safePage * pageSize + pageSize)
+
+  function toggleSort(key: string) {
+    setPage(0)
+    setSort((s) => (s?.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }))
+  }
+
+  return (
+    <div className="min-w-0">
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse text-sm">
+          {caption ? <caption className="sr-only">{caption}</caption> : null}
+          <thead>
+            <tr className="border-b border-border bg-surface-2">
+              {columns.map((c) => {
+                const active = sort?.key === c.key
+                const Icon = !c.sort ? null : !active ? ChevronsUpDown : sort.dir === 'asc' ? ChevronUp : ChevronDown
+                return (
+                  <th
+                    key={c.key}
+                    scope="col"
+                    aria-sort={active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined}
+                    className={cn(
+                      'sticky top-0 h-9 whitespace-nowrap bg-surface-2 px-3 text-left text-xs font-medium text-muted',
+                      c.align === 'right' && 'text-right',
+                      c.hideBelow && hideCls[c.hideBelow],
+                    )}
+                  >
+                    {c.sort ? (
+                      <button
+                        type="button"
+                        onClick={() => toggleSort(c.key)}
+                        className={cn('inline-flex items-center gap-1 hover:text-text', active && 'text-text')}
+                      >
+                        {c.header}
+                        {Icon ? <Icon className="size-3.5" aria-hidden /> : null}
+                      </button>
+                    ) : (
+                      c.header
+                    )}
+                  </th>
+                )
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {loading && !rows
+              ? Array.from({ length: 8 }).map((_, i) => (
+                  <tr key={i} className="h-9 border-b border-border">
+                    {columns.map((c) => (
+                      <td key={c.key} className={cn('px-3', c.hideBelow && hideCls[c.hideBelow])}>
+                        <div className="skeleton h-3.5 w-3/4" />
+                      </td>
+                    ))}
+                  </tr>
+                ))
+              : visible.map((row) => {
+                  const k = rowKey(row)
+                  const selected = selectedKey !== undefined && selectedKey === k
+                  return (
+                    <tr
+                      key={k}
+                      onClick={onRowClick ? () => onRowClick(row) : undefined}
+                      onKeyDown={
+                        onRowClick
+                          ? (e) => {
+                              if (e.key === 'Enter') onRowClick(row)
+                            }
+                          : undefined
+                      }
+                      tabIndex={onRowClick ? 0 : undefined}
+                      className={cn(
+                        'h-9 border-b border-border transition-colors duration-[120ms]',
+                        onRowClick && 'cursor-pointer hover:bg-surface-2',
+                        selected && 'bg-surface-3 shadow-[inset_2px_0_0_var(--primary)]',
+                      )}
+                    >
+                      {columns.map((c) => (
+                        <td
+                          key={c.key}
+                          className={cn(
+                            'whitespace-nowrap px-3 py-1.5',
+                            c.align === 'right' && 'text-right',
+                            c.mono && 'font-mono text-[12.5px]',
+                            c.hideBelow && hideCls[c.hideBelow],
+                            c.className,
+                          )}
+                        >
+                          {c.cell(row)}
+                        </td>
+                      ))}
+                    </tr>
+                  )
+                })}
+          </tbody>
+        </table>
+      </div>
+      {!loading && rows && rows.length === 0 ? (empty ?? <EmptyState title="Kuch nahi mila" />) : null}
+      {sorted.length > pageSize ? (
+        <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-2 text-xs text-muted">
+          <span>
+            {safePage * pageSize + 1}–{Math.min(sorted.length, (safePage + 1) * pageSize)} of {sorted.length}
+          </span>
+          <div className="flex gap-1">
+            <Button size="icon-sm" variant="ghost" aria-label="Previous page" disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>
+              <ChevronLeft />
+            </Button>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label="Next page"
+              disabled={safePage >= pages - 1}
+              onClick={() => setPage(safePage + 1)}
+            >
+              <ChevronRight />
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}

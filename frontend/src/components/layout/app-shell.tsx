@@ -1,0 +1,266 @@
+import { useEffect, useState, type ComponentType } from 'react'
+import { NavLink, Outlet } from 'react-router-dom'
+import * as Dropdown from '@radix-ui/react-dropdown-menu'
+import {
+  Cable,
+  Inbox,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  MonitorCheck,
+  Moon,
+  ScrollText,
+  Settings,
+  ShieldCheck,
+  Sun,
+  UserCog,
+  Users,
+  Waypoints,
+  X,
+} from 'lucide-react'
+import { cn } from '@/lib/utils'
+import { useAuth } from '@/lib/auth'
+import { useTheme } from '@/lib/theme'
+import { usePending } from '@/lib/queries'
+import type { Permission } from '@/lib/types'
+import { Button } from '@/components/ui/button'
+import { Tooltip } from '@/components/ui/tooltip'
+
+interface NavItem {
+  to: string
+  label: string
+  icon: ComponentType<{ className?: string }>
+  perm?: Permission
+  superOnly?: boolean
+  badge?: 'pending'
+}
+
+const NAV: { section?: string; items: NavItem[] }[] = [
+  {
+    items: [
+      { to: '/', label: 'Overview', icon: LayoutDashboard },
+      { to: '/devices', label: 'Devices', icon: MonitorCheck, perm: 'devices.view' },
+      { to: '/pending', label: 'Pending', icon: Inbox, perm: 'devices.manage', badge: 'pending' },
+      { to: '/rdp', label: 'RDP sessions', icon: Users, perm: 'rdp.view' },
+    ],
+  },
+  {
+    section: 'Network',
+    items: [
+      { to: '/lines', label: 'Lines', icon: Cable, perm: 'lines.view' },
+      { to: '/firewalls', label: 'Firewalls', icon: ShieldCheck, perm: 'firewalls.view' },
+      { to: '/networks', label: 'Networks', icon: Waypoints, perm: 'networks.view' },
+    ],
+  },
+  {
+    section: 'Admin',
+    items: [
+      { to: '/admin/staff', label: 'Staff', icon: UserCog, superOnly: true },
+      { to: '/admin/audit', label: 'Audit log', icon: ScrollText, perm: 'audit.view' },
+      { to: '/settings', label: 'Settings', icon: Settings },
+    ],
+  },
+]
+
+function OrbitMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 32 32" className={className} aria-hidden>
+      <rect width="32" height="32" rx="7" fill="var(--primary)" />
+      <circle cx="16" cy="16" r="5" fill="#fff" />
+      <ellipse cx="16" cy="16" rx="11" ry="5.5" fill="none" stroke="#fff" strokeWidth="1.8" transform="rotate(-30 16 16)" />
+    </svg>
+  )
+}
+
+function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: () => void }) {
+  const { can, isSuperAdmin } = useAuth()
+  const pending = usePending()
+  const pendingCount = can('devices.manage') ? (pending.data?.total ?? 0) : 0
+
+  return (
+    <nav aria-label="Main" className="flex flex-1 flex-col gap-4 overflow-y-auto px-2 py-3">
+      {NAV.map((group, gi) => {
+        const items = group.items.filter((i) => (i.superOnly ? isSuperAdmin : !i.perm || can(i.perm)))
+        if (items.length === 0) return null
+        return (
+          <div key={gi} className="flex flex-col gap-0.5">
+            {group.section && !collapsed ? (
+              <div className="px-2.5 pb-1 text-xs font-medium uppercase tracking-[0.04em] text-subtle">{group.section}</div>
+            ) : null}
+            {items.map((item) => {
+              const Icon = item.icon
+              const count = item.badge === 'pending' ? pendingCount : 0
+              const link = (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.to === '/'}
+                  onClick={onNavigate}
+                  className={({ isActive }) =>
+                    cn(
+                      'relative flex h-9 items-center gap-2.5 rounded-md px-2.5 text-base text-muted transition-colors duration-[120ms] hover:bg-surface-2 hover:text-text',
+                      isActive && 'bg-surface-2 font-medium text-text before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-primary',
+                      collapsed && 'justify-center px-0',
+                    )
+                  }
+                >
+                  <Icon className="size-[18px] shrink-0" />
+                  {!collapsed ? <span className="flex-1 truncate">{item.label}</span> : <span className="sr-only">{item.label}</span>}
+                  {count > 0 ? (
+                    <span
+                      className={cn(
+                        'rounded-sm bg-warn-soft px-1.5 text-xs font-medium text-warn',
+                        collapsed && 'absolute -right-0.5 -top-0.5 px-1',
+                      )}
+                      aria-label={`${count} pending`}
+                    >
+                      {count}
+                    </span>
+                  ) : null}
+                </NavLink>
+              )
+              return collapsed ? (
+                <Tooltip key={item.to} content={item.label} side="right">
+                  {link}
+                </Tooltip>
+              ) : (
+                link
+              )
+            })}
+          </div>
+        )
+      })}
+    </nav>
+  )
+}
+
+function UserMenu() {
+  const { user, logout } = useAuth()
+  if (!user) return null
+  const initials = (user.full_name || user.username)
+    .split(/\s+/)
+    .map((p) => p[0])
+    .slice(0, 2)
+    .join('')
+    .toUpperCase()
+  return (
+    <Dropdown.Root>
+      <Dropdown.Trigger asChild>
+        <button
+          className="flex items-center gap-2 rounded-md px-1.5 py-1 hover:bg-surface-2"
+          aria-label={`Account menu for ${user.full_name || user.username}`}
+        >
+          <span className="flex size-7 items-center justify-center rounded-full bg-surface-3 text-xs font-semibold">{initials}</span>
+          <span className="hidden text-left leading-tight md:block">
+            <span className="block text-sm font-medium">{user.full_name || user.username}</span>
+            <span className="block text-xs text-subtle">{user.role === 'super_admin' ? 'Super admin' : user.designation || 'Staff'}</span>
+          </span>
+        </button>
+      </Dropdown.Trigger>
+      <Dropdown.Portal>
+        <Dropdown.Content
+          align="end"
+          sideOffset={6}
+          className="z-50 min-w-48 rounded-md border border-border bg-surface p-1 text-base shadow-pop"
+        >
+          <Dropdown.Item asChild>
+            <NavLink to="/settings" className="flex h-8 items-center gap-2 rounded-sm px-2 outline-none data-[highlighted]:bg-surface-2">
+              <Settings className="size-4 text-subtle" /> Settings
+            </NavLink>
+          </Dropdown.Item>
+          <Dropdown.Separator className="my-1 h-px bg-border" />
+          <Dropdown.Item
+            onSelect={() => void logout()}
+            className="flex h-8 cursor-pointer items-center gap-2 rounded-sm px-2 text-crit outline-none data-[highlighted]:bg-crit-soft"
+          >
+            <LogOut className="size-4" /> Log out
+          </Dropdown.Item>
+        </Dropdown.Content>
+      </Dropdown.Portal>
+    </Dropdown.Root>
+  )
+}
+
+function useMedia(query: string) {
+  const [match, setMatch] = useState(() => matchMedia(query).matches)
+  useEffect(() => {
+    const mq = matchMedia(query)
+    const fn = () => setMatch(mq.matches)
+    mq.addEventListener('change', fn)
+    return () => mq.removeEventListener('change', fn)
+  }, [query])
+  return match
+}
+
+export function AppShell() {
+  const { theme, toggle } = useTheme()
+  const isMobile = useMedia('(max-width: 767px)')
+  const isNarrow = useMedia('(max-width: 1279px)')
+  const [drawer, setDrawer] = useState(false)
+  // The drawer closes itself when a nav link is clicked (Sidebar onNavigate).
+
+  const collapsed = !isMobile && isNarrow
+
+  return (
+    <div className="flex h-full">
+      {!isMobile ? (
+        <aside
+          className={cn(
+            'flex shrink-0 flex-col border-r border-border bg-surface',
+            collapsed ? 'w-14' : 'w-[232px]',
+          )}
+        >
+          <div className={cn('flex h-[52px] items-center gap-2 border-b border-border px-4', collapsed && 'justify-center px-0')}>
+            <OrbitMark className="size-6 shrink-0" />
+            {!collapsed ? <span className="text-md font-semibold tracking-[-0.01em]">Orbit</span> : null}
+          </div>
+          <Sidebar collapsed={collapsed} />
+        </aside>
+      ) : null}
+
+      {isMobile && drawer ? (
+        <div className="fixed inset-0 z-40 flex">
+          <div className="absolute inset-0 bg-overlay" onClick={() => setDrawer(false)} aria-hidden />
+          <aside className="relative flex w-[260px] flex-col border-r border-border bg-surface" aria-label="Menu">
+            <div className="flex h-[52px] items-center justify-between border-b border-border px-4">
+              <span className="flex items-center gap-2">
+                <OrbitMark className="size-6" />
+                <span className="text-md font-semibold">Orbit</span>
+              </span>
+              <Button variant="ghost" size="icon" aria-label="Close menu" onClick={() => setDrawer(false)}>
+                <X />
+              </Button>
+            </div>
+            <Sidebar collapsed={false} onNavigate={() => setDrawer(false)} />
+          </aside>
+        </div>
+      ) : null}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-border bg-surface px-4 md:px-6">
+          <div className="flex items-center gap-2">
+            {isMobile ? (
+              <>
+                <Button variant="ghost" size="icon" aria-label="Open menu" onClick={() => setDrawer(true)}>
+                  <Menu />
+                </Button>
+                <OrbitMark className="size-6" />
+              </>
+            ) : null}
+          </div>
+          <div className="flex items-center gap-1">
+            <Tooltip content={theme === 'dark' ? 'Light theme' : 'Dark theme'}>
+              <Button variant="ghost" size="icon" aria-label="Toggle theme" onClick={toggle}>
+                {theme === 'dark' ? <Sun /> : <Moon />}
+              </Button>
+            </Tooltip>
+            <UserMenu />
+          </div>
+        </header>
+        <main className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
+          <Outlet />
+        </main>
+      </div>
+    </div>
+  )
+}

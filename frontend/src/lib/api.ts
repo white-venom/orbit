@@ -1,0 +1,136 @@
+import type {
+  AuditEntry,
+  Branch,
+  DeviceDetail,
+  DeviceSummary,
+  Firewall,
+  Line,
+  MetricKey,
+  MetricRange,
+  MetricSeries,
+  Network,
+  Overview,
+  Paged,
+  PermissionInfo,
+  RdpServer,
+  RdpSession,
+  User,
+} from './types'
+
+export class ApiError extends Error {
+  status: number
+  code: string | undefined
+  constructor(status: number, message: string, code?: string) {
+    super(message)
+    this.status = status
+    this.code = code
+  }
+}
+
+type Query = Record<string, string | number | boolean | null | undefined>
+
+function qs(q?: Query): string {
+  if (!q) return ''
+  const p = new URLSearchParams()
+  for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== null && v !== '') p.set(k, String(v))
+  const s = p.toString()
+  return s ? `?${s}` : ''
+}
+
+let onUnauthorized: (() => void) | null = null
+export function setUnauthorizedHandler(fn: () => void) {
+  onUnauthorized = fn
+}
+
+async function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
+  const res = await fetch(`/api${path}${qs(query)}`, {
+    method,
+    credentials: 'same-origin',
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  })
+  if (res.status === 204) return undefined as T
+  let data: unknown = null
+  const text = await res.text()
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      data = { detail: text }
+    }
+  }
+  if (!res.ok) {
+    const d = (data ?? {}) as { detail?: unknown; code?: string }
+    const msg = typeof d.detail === 'string' ? d.detail : `Request failed (${res.status})`
+    const err = new ApiError(res.status, msg, d.code)
+    if (res.status === 401 && path !== '/auth/login' && path !== '/auth/me') onUnauthorized?.()
+    throw err
+  }
+  return data as T
+}
+
+const get = <T>(p: string, q?: Query) => request<T>('GET', p, undefined, q)
+const post = <T>(p: string, b?: unknown) => request<T>('POST', p, b ?? {})
+const patch = <T>(p: string, b: unknown) => request<T>('PATCH', p, b)
+const del = <T>(p: string) => request<T>('DELETE', p)
+
+export const api = {
+  // auth
+  login: (b: { username: string; password: string; totp_code?: string }) => post<{ user: User }>('/auth/login', b),
+  logout: () => post<void>('/auth/logout'),
+  me: () => get<User>('/auth/me'),
+  changePassword: (b: { current_password: string; new_password: string }) => post<void>('/auth/change-password', b),
+  totpSetup: () => post<{ secret: string; otpauth_uri: string }>('/auth/totp/setup'),
+  totpEnable: (code: string) => post<void>('/auth/totp/enable', { code }),
+  totpDisable: (password: string) => post<void>('/auth/totp/disable', { password }),
+
+  // users
+  users: () => get<Paged<User>>('/users'),
+  createUser: (b: Partial<User> & { password: string }) => post<User>('/users', b),
+  updateUser: (id: number, b: Partial<User>) => patch<User>(`/users/${id}`, b),
+  resetPassword: (id: number, new_password: string) => post<void>(`/users/${id}/reset-password`, { new_password }),
+  permissions: () => get<PermissionInfo[]>('/permissions'),
+
+  // overview + hierarchy
+  overview: () => get<Overview>('/overview'),
+  tree: () => get<Branch[]>('/tree'),
+  createBranch: (b: { name: string; code: string; is_head_office: boolean }) => post<Branch>('/branches', b),
+  updateBranch: (id: number, b: Partial<{ name: string; code: string; is_head_office: boolean }>) =>
+    patch<Branch>(`/branches/${id}`, b),
+  deleteBranch: (id: number) => del<void>(`/branches/${id}`),
+  createRoom: (b: { branch_id: number; name: string; code: string }) => post<unknown>('/rooms', b),
+  updateRoom: (id: number, b: Partial<{ name: string; code: string }>) => patch<unknown>(`/rooms/${id}`, b),
+  deleteRoom: (id: number) => del<void>(`/rooms/${id}`),
+
+  // devices
+  devices: (q?: Query) => get<Paged<DeviceSummary>>('/devices', q),
+  device: (id: number) => get<DeviceDetail>(`/devices/${id}`),
+  deviceMetrics: (id: number, metric: MetricKey, range: MetricRange) =>
+    get<MetricSeries>(`/devices/${id}/metrics`, { metric, range }),
+  pending: () => get<Paged<DeviceSummary>>('/devices/pending'),
+  approve: (id: number, b: { room_id: number; type?: string }) => post<DeviceSummary>(`/devices/${id}/approve`, b),
+  approveBulk: (b: { ids: number[]; room_id?: number; use_naming_rule: boolean }) =>
+    post<{ approved: number; skipped: { id: number; reason: string }[] }>('/devices/approve-bulk', b),
+  addDevice: (b: { hostname: string; type: string; ip: string; room_id: number; serial?: string; notes?: string }) =>
+    post<DeviceSummary>('/devices', b),
+  updateDevice: (id: number, b: Partial<{ hostname: string; type: string; room_id: number; notes: string }>) =>
+    patch<DeviceSummary>(`/devices/${id}`, b),
+  retireDevice: (id: number) => del<void>(`/devices/${id}`),
+
+  // rdp
+  rdpSessions: (q?: Query) => get<Paged<RdpSession>>('/rdp/sessions', q),
+  rdpHistory: (q?: Query) => get<Paged<RdpSession>>('/rdp/history', q),
+  rdpServers: () => get<{ items: RdpServer[]; as_of: string }>('/rdp/servers'),
+
+  // lines, firewalls, networks
+  lines: () => get<{ items: Line[]; as_of: string }>('/lines'),
+  line: (id: number) => get<Line>(`/lines/${id}`),
+  lineMetrics: (id: number, metric: MetricKey, range: MetricRange) =>
+    get<MetricSeries>(`/lines/${id}/metrics`, { metric, range }),
+  firewalls: () => get<{ items: Firewall[]; as_of: string }>('/firewalls'),
+  firewall: (id: number) => get<Firewall>(`/firewalls/${id}`),
+  networks: () => get<{ items: Network[] }>('/networks'),
+
+  // audit
+  audit: (q?: Query) => get<Paged<AuditEntry>>('/audit', q),
+}

@@ -1,0 +1,223 @@
+import { useMemo, useState } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Check, Inbox, Wand2 } from 'lucide-react'
+import { usePending, useTree } from '@/lib/queries'
+import { api } from '@/lib/api'
+import { relativeTime, absoluteTime, DASH } from '@/lib/format'
+import { deviceTypeLabel } from '@/lib/status'
+import type { DeviceSummary } from '@/lib/types'
+import { Card, CardHeader } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { NativeSelect } from '@/components/ui/form'
+import { EmptyState, ErrorState, Freshness, PageHeader } from '@/components/ui/feedback'
+import { DataTable, type Column } from '@/components/ui/data-table'
+import { StatusBadge } from '@/components/ui/status'
+import { Tooltip } from '@/components/ui/tooltip'
+import { useToast } from '@/components/ui/toast'
+import { DeviceTypeIcon, Mono } from '@/components/domain'
+
+const NAMING_RE = /^([A-Z0-9]+)-([A-Z0-9]+)-/i
+
+export function PendingPage() {
+  const pending = usePending()
+  const tree = useTree()
+  const qc = useQueryClient()
+  const toast = useToast()
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [roomId, setRoomId] = useState('')
+
+  const items = pending.data?.items
+  const agentDevices = useMemo(() => items?.filter((d) => d.type !== 'unknown') ?? [], [items])
+  const unknown = useMemo(() => items?.filter((d) => d.type === 'unknown') ?? [], [items])
+
+  const refresh = () => {
+    setSelected(new Set())
+    void qc.invalidateQueries({ queryKey: ['pending'] })
+    void qc.invalidateQueries({ queryKey: ['devices'] })
+    void qc.invalidateQueries({ queryKey: ['tree'] })
+    void qc.invalidateQueries({ queryKey: ['overview'] })
+  }
+
+  const bulk = useMutation({
+    mutationFn: (useNaming: boolean) =>
+      api.approveBulk({ ids: [...selected], room_id: roomId ? Number(roomId) : undefined, use_naming_rule: useNaming }),
+    onSuccess: (r) => {
+      if (r.skipped.length > 0)
+        toast.error(`${r.approved} approve hue, ${r.skipped.length} skip: ${r.skipped.map((s) => s.reason).slice(0, 2).join('; ')}`)
+      else toast.success(`${r.approved} devices approve ho gaye`)
+      refresh()
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : 'Approve nahi hua'),
+  })
+
+  const toggle = (id: number) =>
+    setSelected((s) => {
+      const n = new Set(s)
+      if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
+    })
+  const allSelected = agentDevices.length > 0 && agentDevices.every((d) => selected.has(d.id))
+
+  const cols: Column<DeviceSummary>[] = [
+    {
+      key: 'sel',
+      header: (
+        <input
+          type="checkbox"
+          aria-label="Select all"
+          className="size-4 accent-[var(--primary)]"
+          checked={allSelected}
+          onChange={() => setSelected(allSelected ? new Set() : new Set(agentDevices.map((d) => d.id)))}
+        />
+      ),
+      cell: (d) => (
+        <input
+          type="checkbox"
+          aria-label={`Select ${d.hostname}`}
+          className="size-4 accent-[var(--primary)]"
+          checked={selected.has(d.id)}
+          onChange={() => toggle(d.id)}
+          onClick={(e) => e.stopPropagation()}
+        />
+      ),
+    },
+    {
+      key: 'host',
+      header: 'Hostname',
+      sort: (d) => d.hostname,
+      cell: (d) => (
+        <span className="flex items-center gap-2">
+          <DeviceTypeIcon type={d.type} />
+          <Mono className="font-medium">{d.hostname}</Mono>
+        </span>
+      ),
+    },
+    {
+      key: 'rule',
+      header: 'Naming rule',
+      cell: (d) => {
+        const m = NAMING_RE.exec(d.hostname)
+        return m ? (
+          <span className="font-mono text-xs text-muted">
+            {m[1].toUpperCase()} → {m[2].toUpperCase()}
+          </span>
+        ) : (
+          <Tooltip content="Naam BR1-R2-PC05 jaisa nahi hai, room manually chuno">
+            <span className="text-xs text-subtle">No match</span>
+          </Tooltip>
+        )
+      },
+    },
+    { key: 'type', header: 'Type', sort: (d) => d.type, cell: (d) => deviceTypeLabel[d.type] },
+    { key: 'ip', header: 'IP', mono: true, sort: (d) => d.primary_ip, cell: (d) => d.primary_ip ?? DASH },
+    { key: 'serial', header: 'Serial', mono: true, cell: (d) => d.serial ?? DASH, hideBelow: 'lg' },
+    { key: 'os', header: 'Windows', cell: (d) => d.os_name ?? DASH, hideBelow: 'xl' },
+    { key: 'user', header: 'User', cell: (d) => d.logged_in_user ?? DASH, hideBelow: 'lg' },
+    {
+      key: 'seen',
+      header: 'First seen',
+      align: 'right',
+      sort: (d) => (d.last_seen_at ? Date.parse(d.last_seen_at) : null),
+      cell: (d) => (
+        <Tooltip content={absoluteTime(d.last_seen_at)}>
+          <span className="text-muted">{relativeTime(d.last_seen_at)}</span>
+        </Tooltip>
+      ),
+    },
+  ]
+
+  const unknownCols: Column<DeviceSummary>[] = [
+    { key: 'ip', header: 'IP', mono: true, sort: (d) => d.primary_ip, cell: (d) => d.primary_ip ?? DASH },
+    { key: 'host', header: 'Name (if known)', mono: true, cell: (d) => d.hostname || DASH },
+    { key: 'where', header: 'Network', cell: (d) => d.branch_name ?? DASH },
+    { key: 'seen', header: 'Last seen', align: 'right', cell: (d) => relativeTime(d.last_seen_at) },
+  ]
+
+  return (
+    <div className="mx-auto max-w-[1600px]">
+      <PageHeader
+        title="Pending devices"
+        description="Agent install hone ke baad naye PCs yahan aate hain. Approve karke room assign karo."
+        actions={<Freshness asOf={pending.data?.as_of} onRefresh={() => void pending.refetch()} refreshing={pending.isFetching} />}
+      />
+      {pending.isError && !pending.data ? (
+        <Card>
+          <ErrorState error={pending.error} onRetry={() => void pending.refetch()} />
+        </Card>
+      ) : (
+        <div className="flex flex-col gap-4">
+          <Card>
+            <CardHeader
+              title="Waiting for approval"
+              description={`${agentDevices.length} devices`}
+              actions={
+                selected.size > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm text-muted">{selected.size} selected</span>
+                    <Button size="sm" icon={<Wand2 />} loading={bulk.isPending && bulk.variables} onClick={() => bulk.mutate(true)}>
+                      Approve by name
+                    </Button>
+                    <NativeSelect aria-label="Room" className="h-7 w-52 text-sm" value={roomId} onChange={(e) => setRoomId(e.target.value)}>
+                      <option value="">Choose room…</option>
+                      {(tree.data ?? []).map((b) => (
+                        <optgroup key={b.id} label={b.name}>
+                          {b.rooms.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {b.name} → {r.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </NativeSelect>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      icon={<Check />}
+                      disabled={!roomId}
+                      loading={bulk.isPending && !bulk.variables}
+                      onClick={() => bulk.mutate(false)}
+                    >
+                      Approve to room
+                    </Button>
+                  </div>
+                ) : null
+              }
+            />
+            <DataTable
+              caption="Pending devices"
+              rows={pending.data ? agentDevices : undefined}
+              loading={pending.isLoading}
+              columns={cols}
+              rowKey={(d) => d.id}
+              onRowClick={(d) => toggle(d.id)}
+              empty={
+                <EmptyState icon={<Inbox />} title="Koi pending device nahi">
+                  Naye PC pe Orbit installer chalao, wo 1–2 minute mein yahan dikh jayega.
+                </EmptyState>
+              }
+            />
+          </Card>
+
+          <Card>
+            <CardHeader
+              title={
+                <span className="flex items-center gap-2">
+                  Unknown devices <StatusBadge status={{ kind: 'unknown', label: `${unknown.length}` }} />
+                </span>
+              }
+              description="Network scan mein mile, par in pe agent nahi hai (mobile, laptop, printer…)"
+            />
+            <DataTable
+              rows={pending.data ? unknown : undefined}
+              loading={pending.isLoading}
+              columns={unknownCols}
+              rowKey={(d) => d.id}
+              empty={<EmptyState title="Koi unknown device nahi" />}
+            />
+          </Card>
+        </div>
+      )}
+    </div>
+  )
+}
