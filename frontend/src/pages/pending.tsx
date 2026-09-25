@@ -275,6 +275,11 @@ export function PendingPage() {
                       <option value="">Choose room…</option>
                       {(tree.data ?? []).map((b) => (
                         <optgroup key={b.id} label={b.name}>
+                          {b.rooms.length === 0 ? (
+                            <option disabled value="">
+                              No rooms yet. Add one in Locations
+                            </option>
+                          ) : null}
                           {b.rooms.map((r) => (
                             <option key={r.id} value={r.id}>
                               {b.name} → {r.name}

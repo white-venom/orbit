@@ -67,6 +67,11 @@ function RoomSelect({
         if (rooms.length === 0) return null
         return (
           <optgroup key={b.id} label={b.name}>
+            {rooms.length === 0 ? (
+              <option disabled value="">
+                No rooms yet. Add one first
+              </option>
+            ) : null}
             {rooms.map((r) => (
               <option key={r.id} value={r.id}>
                 {b.name} → {r.name} ({r.code})
