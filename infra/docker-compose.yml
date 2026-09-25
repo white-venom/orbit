@@ -1,0 +1,313 @@
+# Orbit stack (runs inside the Ubuntu 24.04 VM). Start/stop with the wrapper that bootstrap.sh installs:
+#   orbit-compose up -d            orbit-compose ps            orbit-compose logs -f caddy
+#   orbit-compose --profile automation up -d n8n          (phase 5)
+#   orbit-compose --profile snmptraps up -d zabbix-snmptraps
+# The wrapper passes --env-file /opt/orbit/.env (secrets are never in the repo).
+#
+# Published ports (VirtualBox NAT forwards the host's ports to these):
+#   443/tcp   caddy            dashboard, /api, MeshCentral (mesh.orbit), Zabbix UI (zabbix.orbit), n8n (n8n.orbit)
+#   10051/tcp zabbix-server    active Zabbix agents
+#   514/udp   syslog           firewall syslog  (source IP is lost by VirtualBox NAT: identify by devname in the message)
+#   162/udp   zabbix-snmptraps SNMP traps (profile "snmptraps")
+# Memory limits add up to about 5.4 GB (6.6 GB with snmptraps + n8n), which fits orbit-test (8 GB) and orbit-live (10 GB).
+
+name: orbit
+
+x-logging: &logging
+  driver: local
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+x-zabbix-db: &zabbix-db
+  DB_SERVER_HOST: postgres
+  DB_SERVER_PORT: "5432"
+  POSTGRES_USER: zabbix
+  POSTGRES_PASSWORD: ${ZABBIX_DB_PASSWORD:?set in /opt/orbit/.env}
+  POSTGRES_DB: zabbix
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set in /opt/orbit/.env}
+      POSTGRES_DB: postgres
+      ZABBIX_DB_PASSWORD: ${ZABBIX_DB_PASSWORD:?set in /opt/orbit/.env}
+      ORBIT_DB_PASSWORD: ${ORBIT_DB_PASSWORD:?set in /opt/orbit/.env}
+      TZ: ${TZ:-Asia/Kolkata}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - effective_cache_size=1536MB
+      - -c
+      - work_mem=8MB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - max_connections=200
+      - -c
+      - wal_compression=on
+      - -c
+      - checkpoint_completion_target=0.9
+    shm_size: 256mb
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+    networks: [orbit]
+    logging: *logging
+
+  zabbix-server:
+    image: zabbix/zabbix-server-pgsql:${ZABBIX_TAG:-alpine-7.0-latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *zabbix-db
+      TZ: ${TZ:-Asia/Kolkata}
+      ZBX_CACHESIZE: 256M
+      ZBX_HISTORYCACHESIZE: 64M
+      ZBX_TRENDCACHESIZE: 32M
+      ZBX_VALUECACHESIZE: 256M
+      ZBX_STARTPOLLERS: "10"
+      ZBX_STARTPINGERS: "5"
+      ZBX_STARTTRAPPERS: "10"
+      ZBX_STARTDISCOVERERS: "3"
+      ZBX_STARTPROXYPOLLERS: "2"
+      ZBX_PROXYCONFIGFREQUENCY: "300"
+      ZBX_TIMEOUT: "10"
+      ZBX_ENABLE_SNMP_TRAPS: "true"
+    ports:
+      - "10051:10051"
+    volumes:
+      - snmptraps:/var/lib/zabbix/snmptraps:ro
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+    networks: [orbit]
+    logging: *logging
+
+  zabbix-web:
+    image: zabbix/zabbix-web-nginx-pgsql:${ZABBIX_TAG:-alpine-7.0-latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      zabbix-server:
+        condition: service_started
+    environment:
+      <<: *zabbix-db
+      ZBX_SERVER_HOST: zabbix-server
+      ZBX_SERVER_NAME: Orbit
+      PHP_TZ: ${TZ:-Asia/Kolkata}
+    expose:
+      - "8080"
+    deploy:
+      resources:
+        limits:
+          memory: 384m
+    networks: [orbit]
+    logging: *logging
+
+  zabbix-snmptraps:
+    image: zabbix/zabbix-snmptraps:${ZABBIX_TAG:-alpine-7.0-latest}
+    profiles: [snmptraps]
+    restart: unless-stopped
+    ports:
+      - "162:1162/udp"
+    volumes:
+      - snmptraps:/var/lib/zabbix/snmptraps
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    networks: [orbit]
+    logging: *logging
+
+  # The in-VM agent: monitors the VM itself (host "orbit-vm") and reads the firewall syslog files.
+  zabbix-agent:
+    image: zabbix/zabbix-agent2:${ZABBIX_TAG:-alpine-7.0-latest}
+    restart: unless-stopped
+    depends_on:
+      zabbix-server:
+        condition: service_started
+    environment:
+      ZBX_HOSTNAME: orbit-vm
+      ZBX_SERVER_HOST: zabbix-server
+      ZBX_ACTIVESERVERS: zabbix-server:10051
+      ZBX_METADATA: "orbit;orbit_vm"
+      TZ: ${TZ:-Asia/Kolkata}
+    volumes:
+      - syslog-data:/var/log/orbit-syslog:ro
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    networks: [orbit]
+    logging: *logging
+
+  meshcentral:
+    image: ${MESHCENTRAL_IMAGE:-ghcr.io/ylianst/meshcentral:latest}
+    restart: unless-stopped
+    environment:
+      DYNAMIC_CONFIG: "false"
+      NODE_ENV: production
+      TZ: ${TZ:-Asia/Kolkata}
+    expose:
+      - "4430"
+    volumes:
+      - meshcentral-data:/opt/meshcentral/meshcentral-data
+      - meshcentral-files:/opt/meshcentral/meshcentral-files
+      - meshcentral-backups:/opt/meshcentral/meshcentral-backups
+      # Rendered by bootstrap.sh from infra/meshcentral/config.json
+      - ${ORBIT_STATE_DIR:-/opt/orbit}/meshcentral/config.json:/opt/meshcentral/meshcentral-data/config.json:ro
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+    networks: [orbit]
+    logging: *logging
+
+  orbit-backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    image: orbit-backend:local
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ORBIT_DATABASE_URL: postgresql+psycopg://orbit:${ORBIT_DB_PASSWORD}@postgres:5432/orbit
+      ORBIT_SECRET_KEY: ${ORBIT_SECRET_KEY:?set in /opt/orbit/.env}
+      ORBIT_COOKIE_SECURE: "true"
+      ORBIT_DATA_SOURCE: ${ORBIT_DATA_SOURCE:-demo}
+      ORBIT_ZABBIX_URL: http://zabbix-web:8080/api_jsonrpc.php
+      ORBIT_ZABBIX_TOKEN: ${ORBIT_ZABBIX_TOKEN:-}
+      ORBIT_BOOTSTRAP_ADMIN_USER: ${ORBIT_BOOTSTRAP_ADMIN_USER:-admin}
+      ORBIT_BOOTSTRAP_ADMIN_PASSWORD: ${ORBIT_BOOTSTRAP_ADMIN_PASSWORD:?set in /opt/orbit/.env}
+      TZ: ${TZ:-Asia/Kolkata}
+    expose:
+      - "8000"
+    volumes:
+      - syslog-data:/var/log/orbit-syslog:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+    networks: [orbit]
+    logging: *logging
+
+  caddy:
+    image: ${CADDY_IMAGE:-caddy:2-alpine}
+    restart: unless-stopped
+    depends_on:
+      orbit-backend:
+        condition: service_started
+      meshcentral:
+        condition: service_started
+      zabbix-web:
+        condition: service_started
+    environment:
+      ORBIT_SITE_NAME: ${ORBIT_SITE_NAME:-orbit}
+      MESH_SITE_NAME: ${MESH_SITE_NAME:-mesh.orbit}
+      ZABBIX_SITE_NAME: ${ZABBIX_SITE_NAME:-zabbix.orbit}
+      N8N_SITE_NAME: ${N8N_SITE_NAME:-n8n.orbit}
+    ports:
+      - "443:443"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${ORBIT_UI_DIST:-/opt/orbit/src/frontend/dist}:/srv/orbit-ui:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 192m
+    networks: [orbit]
+    logging: *logging
+
+  # Firewall syslog -> daily files /var/log/orbit-syslog/fw-YYYY-MM-DD.log (read by zabbix-agent and orbit-backend)
+  syslog:
+    image: ${SYSLOG_IMAGE:-balabit/syslog-ng:latest}
+    restart: unless-stopped
+    ports:
+      - "514:514/udp"
+    volumes:
+      - ./syslog/syslog-ng.conf:/etc/syslog-ng/syslog-ng.conf:ro
+      - syslog-data:/var/log/orbit-syslog
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    networks: [orbit]
+    logging: *logging
+
+  # Phase 5 only. Not started by default:  orbit-compose --profile automation up -d n8n
+  n8n:
+    image: ${N8N_IMAGE:-docker.n8n.io/n8nio/n8n:latest}
+    profiles: [automation]
+    restart: unless-stopped
+    environment:
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?set in /opt/orbit/.env}
+      N8N_HOST: ${N8N_SITE_NAME:-n8n.orbit}
+      N8N_PROTOCOL: https
+      N8N_PORT: "5678"
+      WEBHOOK_URL: https://${N8N_SITE_NAME:-n8n.orbit}:${ORBIT_PUBLIC_HTTPS_PORT:-443}/
+      N8N_SECURE_COOKIE: "true"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      GENERIC_TIMEZONE: ${TZ:-Asia/Kolkata}
+      TZ: ${TZ:-Asia/Kolkata}
+    expose:
+      - "5678"
+    volumes:
+      - n8n-data:/home/node/.n8n
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+    networks: [orbit]
+    logging: *logging
+
+networks:
+  orbit:
+    name: orbit
+    driver: bridge
+
+volumes:
+  pgdata:
+  snmptraps:
+  syslog-data:
+  meshcentral-data:
+  meshcentral-files:
+  meshcentral-backups:
+  caddy-data:
+  caddy-config:
+  n8n-data:

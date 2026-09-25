@@ -1,0 +1,12 @@
+[Unit]
+Description=Orbit nightly backup (PostgreSQL, MeshCentral, Caddy CA, secrets)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/orbit-backup
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=2h

@@ -1,0 +1,73 @@
+# Orbit Caddy config. One HTTPS port (443), routed by host name:
+#   {$ORBIT_SITE_NAME}  (orbit)         React build + /api -> orbit-backend:8000
+#   {$MESH_SITE_NAME}   (mesh.orbit)    MeshCentral (TLS ends here, MeshCentral runs plain HTTP on 4430)
+#   {$ZABBIX_SITE_NAME} (zabbix.orbit)  Zabbix web UI (admins only)
+#   {$N8N_SITE_NAME}    (n8n.orbit)     n8n (phase 5; 502 until the "automation" profile runs)
+#
+# There is no public domain, so certificates come from Caddy's own local CA ("tls internal").
+# The root certificate (valid 10 years) is at /data/caddy/pki/authorities/local/root.crt in the
+# caddy-data volume. bootstrap.sh copies it to /opt/orbit/orbit-root-ca.crt. The Orbit installer
+# (or a GPO) puts it into "Trusted Root Certification Authorities" on every PC:
+#   certutil -addstore -f Root orbit-root-ca.crt
+# Leaf certificates are short-lived and renewed by Caddy on its own; clients only need the root.
+#
+# Browsers do not send a host name (SNI) for https://<IP>, so default_sni picks the "orbit" certificate.
+# Always use https://orbit (hosts file entry), not the IP.
+
+{
+	skip_install_trust
+	default_sni {$ORBIT_SITE_NAME}
+	servers {
+		protocols h1 h2
+	}
+}
+
+(orbit_common) {
+	tls internal
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+	log {
+		output stdout
+		format console
+	}
+}
+
+{$ORBIT_SITE_NAME} {
+	import orbit_common
+	header X-Frame-Options "SAMEORIGIN"
+
+	handle /api/* {
+		reverse_proxy orbit-backend:8000
+	}
+
+	handle {
+		root * /srv/orbit-ui
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+{$MESH_SITE_NAME} {
+	import orbit_common
+	# MeshCentral agents and the web UI use WebSockets; Caddy proxies them automatically.
+	reverse_proxy meshcentral:4430 {
+		flush_interval -1
+	}
+}
+
+{$ZABBIX_SITE_NAME} {
+	import orbit_common
+	reverse_proxy zabbix-web:8080
+}
+
+{$N8N_SITE_NAME} {
+	import orbit_common
+	reverse_proxy n8n:5678 {
+		flush_interval -1
+	}
+}

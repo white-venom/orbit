@@ -1,0 +1,289 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: c8cc10bdc7924314bbfe54b691bd2a1b
+      name: Templates/Orbit
+  templates:
+    - uuid: 51308b25f0fd4d8193b56efaf7c7f931
+      template: 'Orbit Windows'
+      name: 'Orbit Windows'
+      description: |
+        Orbit: every Windows PC and server with Zabbix Agent 2 (active checks only; agents connect out to Orbit).
+        The orbit.* keys are UserParameters shipped by the Orbit installer; each returns one JSON document.
+        JSON items are stored as text; the Orbit backend parses them. See infra/zabbix/README.md.
+      vendor:
+        name: Orbit
+        version: 7.0-1
+      groups:
+        - name: Templates/Orbit
+      items:
+        - uuid: 95a32170ebda4ea08c98e08e29f59c46
+          name: 'Agent ping'
+          type: ZABBIX_ACTIVE
+          key: agent.ping
+          delay: 1m
+          history: 7d
+          description: 'Returns 1 while the active agent is sending data.'
+          valuemap:
+            name: 'Orbit agent ping'
+          tags:
+            - tag: component
+              value: availability
+          triggers:
+            - uuid: d5ec89d4f38642b089bf187908977925
+              expression: 'nodata(/Orbit Windows/agent.ping,{$ORBIT.NODATA})=1'
+              name: '{HOST.NAME} is unavailable (no data for {$ORBIT.NODATA})'
+              priority: AVERAGE
+              description: 'The agent has sent nothing for 3 minutes: PC off, network down or agent stopped.'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: 3c2e3f145de949ea978dca907ec5bdd7
+          name: 'System uptime'
+          type: ZABBIX_ACTIVE
+          key: system.uptime
+          delay: 5m
+          history: 30d
+          units: uptime
+          tags:
+            - tag: component
+              value: system
+        - uuid: 80f0c7305a0548bda59270c35e013002
+          name: 'CPU utilization'
+          type: ZABBIX_ACTIVE
+          key: system.cpu.util
+          delay: 1m
+          history: 7d
+          value_type: FLOAT
+          units: '%'
+          tags:
+            - tag: component
+              value: cpu
+        - uuid: d95764c87cdb43cc9765d44060062f08
+          name: 'Memory utilization'
+          type: ZABBIX_ACTIVE
+          key: vm.memory.util
+          delay: 1m
+          history: 7d
+          value_type: FLOAT
+          units: '%'
+          tags:
+            - tag: component
+              value: memory
+        - uuid: 0880cee454bd4b769af099424cf859bf
+          name: 'Orbit: inventory (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.inventory
+          delay: 1h
+          history: 30d
+          value_type: TEXT
+          description: 'Hardware + OS: manufacturer, model, BIOS serial, CPU, RAM, disks, OS build. Used for req 5 and hardware-change alerts (req 22).'
+          tags:
+            - tag: component
+              value: inventory
+        - uuid: c73aeafd3cbc4d22b9cbb878719920fa
+          name: 'Orbit: IP addresses (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.ips
+          delay: 10m
+          history: 14d
+          value_type: TEXT
+          description: 'All interfaces with IP, prefix, MAC, gateway, DHCP flag (req 8).'
+          tags:
+            - tag: component
+              value: network
+        - uuid: 3d1f5a0474264395bc46aee1011f1fe0
+          name: 'Orbit: installed software (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.software
+          delay: 6h
+          history: 30d
+          value_type: TEXT
+          description: 'Installed programs (name, version, publisher, install date). New-software alerts (req 23).'
+          tags:
+            - tag: component
+              value: inventory
+        - uuid: cf1991d331284621955073b361910ee6
+          name: 'Orbit: open ports (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.ports
+          delay: 10m
+          history: 7d
+          value_type: TEXT
+          description: 'Listening TCP/UDP ports with process name (req 12).'
+          tags:
+            - tag: component
+              value: network
+        - uuid: 08ce49cad2f149c6833497b71536a1f2
+          name: 'Orbit: internet status (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.internet
+          delay: 60s
+          history: 7d
+          value_type: TEXT
+          description: 'Expected: {"state":"internet_ok|lan_only|offline", ...} (req 11).'
+          tags:
+            - tag: component
+              value: network
+        - uuid: 89a25171e3a542bca4ff803239173de6
+          name: 'Orbit: internet state'
+          type: DEPENDENT
+          key: orbit.internet.state
+          history: 30d
+          value_type: CHAR
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.state
+              error_handler: CUSTOM_VALUE
+              error_handler_params: unknown
+          master_item:
+            key: orbit.internet
+          tags:
+            - tag: component
+              value: network
+          triggers:
+            - uuid: e766beb894dc4e4db900015df766d26d
+              expression: 'count(/Orbit Windows/orbit.internet.state,5m,"eq","lan_only")>0 and count(/Orbit Windows/orbit.internet.state,5m,"ne","lan_only")=0'
+              name: '{HOST.NAME}: LAN only, no internet for 5 minutes'
+              priority: WARNING
+              description: 'The PC reaches the office LAN but not the internet (DNS/gateway/line problem).'
+              tags:
+                - tag: scope
+                  value: internet
+        - uuid: ec59b569a82c42e59905563eccddab79
+          name: 'Orbit: idle / last input (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.idle
+          delay: 60s
+          history: 7d
+          value_type: TEXT
+          description: 'From the Orbit session helper: seconds since last keyboard/mouse input per session (req 13).'
+          tags:
+            - tag: component
+              value: usage
+        - uuid: 026da7f3c0cc42aba4ff664cf27dc915
+          name: 'Orbit: security status (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.security
+          delay: 1h
+          history: 30d
+          value_type: TEXT
+          description: 'Antivirus/Defender state and Windows Update status (req 25).'
+          tags:
+            - tag: component
+              value: security
+      discovery_rules:
+        - uuid: 794852969e044d90abdabbe559fe800b
+          name: 'Network interfaces discovery'
+          type: ZABBIX_ACTIVE
+          key: net.if.discovery
+          delay: 1h
+          filter:
+            conditions:
+              - macro: '{#IFDESCR}'
+                value: '{$ORBIT.NET.IF.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+                formulaid: A
+          lifetime: 7d
+          item_prototypes:
+            - uuid: 31def4a1f13a490c8f34f97e8e4f1fa4
+              name: 'Interface {#IFNAME}: bits received'
+              type: ZABBIX_ACTIVE
+              key: 'net.if.in["{#IFGUID}"]'
+              delay: 1m
+              history: 7d
+              units: bps
+              preprocessing:
+                - type: CHANGE_PER_SECOND
+                  parameters:
+                    - ''
+                - type: MULTIPLIER
+                  parameters:
+                    - '8'
+              tags:
+                - tag: component
+                  value: network
+                - tag: interface
+                  value: '{#IFNAME}'
+            - uuid: 928c1bbc05654bef88905be23adbc3e2
+              name: 'Interface {#IFNAME}: bits sent'
+              type: ZABBIX_ACTIVE
+              key: 'net.if.out["{#IFGUID}"]'
+              delay: 1m
+              history: 7d
+              units: bps
+              preprocessing:
+                - type: CHANGE_PER_SECOND
+                  parameters:
+                    - ''
+                - type: MULTIPLIER
+                  parameters:
+                    - '8'
+              tags:
+                - tag: component
+                  value: network
+                - tag: interface
+                  value: '{#IFNAME}'
+      tags:
+        - tag: class
+          value: os
+        - tag: target
+          value: windows
+      macros:
+        - macro: '{$ORBIT.NODATA}'
+          value: 3m
+          description: 'No data for this long = host unavailable.'
+        - macro: '{$ORBIT.NET.IF.NOT_MATCHES}'
+          value: '(Loopback|Pseudo|WAN Miniport|Teredo|isatap|6to4|Kernel Debug|Filter|Scheduler|Npcap|Bluetooth|Hyper-V Virtual Ethernet Adapter #\d+ - Filter)'
+          description: 'Interface descriptions to skip in discovery.'
+      valuemaps:
+        - uuid: e2e3d988699945acb0a48ad54954d0df
+          name: 'Orbit agent ping'
+          mappings:
+            - value: '1'
+              newvalue: Up
+    - uuid: 5df6f529dca341539d7375247d193788
+      template: 'Orbit RDP Server'
+      name: 'Orbit RDP Server'
+      description: |
+        Orbit: extra items for the head-office RDP servers (link together with "Orbit Windows").
+        orbit.sessions returns {"sessions":[{session_id, username, state, client_name, client_ip, logon_at, idle_seconds, processes:[...]}]}.
+      vendor:
+        name: Orbit
+        version: 7.0-1
+      groups:
+        - name: Templates/Orbit
+      items:
+        - uuid: 92c7540bb33a43a294e54bc9bb0f564b
+          name: 'Orbit: RDP sessions (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.sessions
+          delay: 60s
+          history: 7d
+          value_type: TEXT
+          description: 'Live RDP sessions with CLIENTNAME, client IP and processes (req 3, 9, 19). The Orbit backend keeps the long history.'
+          tags:
+            - tag: component
+              value: rdp
+        - uuid: d4369cf0aac847f098ee0e39d231bb8d
+          name: 'Orbit: RDP session count'
+          type: DEPENDENT
+          key: orbit.sessions.count
+          history: 30d
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.sessions.length()'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+          master_item:
+            key: orbit.sessions
+          tags:
+            - tag: component
+              value: rdp
+      tags:
+        - tag: class
+          value: os
+        - tag: target
+          value: windows

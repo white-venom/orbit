@@ -1,0 +1,40 @@
+#cloud-config
+# Orbit autoinstall template for "VBoxManage unattended install --script-template=<file>".
+# Based on VirtualBox's own template src/VBox/Main/UnattendedTemplates/ubuntu_autoinstall_user_data.
+# @@VBOX_INSERT_...@@ placeholders are filled by VirtualBox.
+# __ORBIT_SSH_PUBKEY__ and __ORBIT_TIMEZONE__ are filled by New-OrbitVM.ps1.
+# Differences from the VirtualBox template:
+#   - does NOT run vboxpostinstall.sh (no Guest Additions; that script breaks on 24.04 Subiquity, Launchpad #2090834)
+#   - OpenSSH server with key-only login, LVM using the whole disk, security updates during install
+#   - powers OFF at the end, so New-OrbitVM.ps1 can tell the install finished
+autoinstall:
+  version: 1
+  apt:
+    fallback: offline-install
+  locale: @@VBOX_INSERT_LOCALE@@
+  keyboard:
+    layout: us
+  timezone: __ORBIT_TIMEZONE__
+  shutdown: poweroff
+  storage:
+    layout:
+      name: lvm
+      sizing-policy: all
+  identity:
+    hostname: '@@VBOX_INSERT_HOSTNAME_WITHOUT_DOMAIN@@'
+    username: '@@VBOX_INSERT_USER_LOGIN@@'
+    realname: '@@VBOX_INSERT_USER_FULL_NAME@@'
+    password: '@@VBOX_INSERT_USER_PASSWORD_SHACRYPT512@@'
+  ssh:
+    install-server: true
+    allow-pw: false
+    authorized-keys:
+      - '__ORBIT_SSH_PUBKEY__'
+  packages:
+    - chrony
+    - curl
+    - jq
+    - rsync
+  updates: security
+  late-commands:
+    - curtin in-target --target=/target -- systemctl enable ssh

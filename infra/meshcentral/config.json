@@ -1,0 +1,32 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Ylianst/MeshCentral/master/meshcentral-config-schema.json",
+  "__comment__": "Orbit MeshCentral config TEMPLATE. bootstrap.sh renders it with jq into /opt/orbit/meshcentral/config.json (settings.cert <- MESH_SITE_NAME, settings.aliasPort <- ORBIT_PUBLIC_HTTPS_PORT). Caddy terminates TLS on 443 and forwards plain HTTP to port 4430. Keys starting with _ are ignored by MeshCentral.",
+  "settings": {
+    "cert": "mesh.orbit",
+    "port": 4430,
+    "aliasPort": 443,
+    "redirPort": 0,
+    "tlsOffload": true,
+    "_tlsOffloadNote": "Caddy's internal CA rotates its short-lived leaf certificate often, so agents must not pin the TLS cert hash. ignoreAgentHashCheck makes MeshCentral skip that check. To confirm in the test phase: agents stay connected across Caddy certificate renewals (fallback: settings.certUrl pointing at Caddy).",
+    "ignoreAgentHashCheck": true,
+    "WANonly": true,
+    "selfUpdate": false,
+    "agentPong": 300,
+    "allowFraming": false,
+    "cookieIpCheck": false,
+    "autoBackup": {
+      "backupIntervalHours": 24,
+      "keepLastDaysBackup": 7,
+      "backupPath": "/opt/meshcentral/meshcentral-backups"
+    }
+  },
+  "domains": {
+    "": {
+      "title": "Orbit Remote",
+      "title2": "Orbit",
+      "newAccounts": false,
+      "minify": true,
+      "_newAccountsNote": "With newAccounts false MeshCentral still lets the FIRST account be created; create the admin account right after the first start."
+    }
+  }
+}

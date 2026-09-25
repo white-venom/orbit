@@ -1,0 +1,44 @@
+# Orbit external probe: a PASSIVE Zabbix 7.0 proxy on a small cloud VPS.
+# It checks the office's 15 static IPs from the internet (ping, TCP ports) so Orbit knows whether a
+# lease line is really reachable from outside. The Orbit Zabbix server connects OUT to this proxy
+# on TCP 10051 (passive mode), so nothing is opened inbound at the office.
+#
+#   cp .env.example .env   (fill it in)
+#   mkdir -p enc && openssl rand -hex 32 > enc/orbit-probe.psk && chmod 600 enc/orbit-probe.psk
+#   docker compose up -d
+
+name: orbit-probe
+
+services:
+  zabbix-proxy:
+    image: zabbix/zabbix-proxy-sqlite3:${ZABBIX_TAG:-alpine-7.0-latest}
+    restart: unless-stopped
+    environment:
+      ZBX_PROXYMODE: "1"                       # 1 = passive: the server connects to us
+      ZBX_HOSTNAME: ${PROBE_NAME:-orbit-probe} # must equal the proxy name in the Zabbix UI
+      ZBX_SERVER_HOST: ${ORBIT_OFFICE_IPS:?list the office public IPs, comma separated}  # only these may connect
+      ZBX_STARTPINGERS: "3"
+      ZBX_STARTPOLLERS: "5"
+      ZBX_PROXYOFFLINEBUFFER: "24"             # keep 24 h of data if the office can't reach us
+      ZBX_TIMEOUT: "10"
+      ZBX_TLSACCEPT: psk
+      ZBX_TLSPSKIDENTITY: ${PROBE_PSK_IDENTITY:-orbit-probe-psk}
+      ZBX_TLSPSKFILE: orbit-probe.psk          # file in /var/lib/zabbix/enc
+      TZ: ${TZ:-Asia/Kolkata}
+    ports:
+      - "10051:10051"
+    volumes:
+      - ./enc:/var/lib/zabbix/enc:ro
+      - proxy-db:/var/lib/zabbix/db_data
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  proxy-db:
