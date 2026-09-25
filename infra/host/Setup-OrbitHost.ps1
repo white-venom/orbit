@@ -527,7 +527,7 @@ function Invoke-Main {
     Invoke-Step "Set ACL on $VmRoot : Administrators+SYSTEM Full, $OperatorUser Modify, $ServiceUser Modify (inherited)" {
         # The service account must exist before its ACE can be added; it is created in step c if missing.
         if (-not (Get-LocalUser -Name $ServiceUser -ErrorAction SilentlyContinue)) {
-            New-LocalUser -Name $ServiceUser -NoPassword -Description 'Orbit: runs the Orbit VM (VirtualBox). No interactive logon.' | Out-Null
+            New-LocalUser -Name $ServiceUser -NoPassword -Description 'Orbit: runs the Orbit VM. No interactive logon.' | Out-Null
             Disable-LocalUser -Name $ServiceUser   # enabled with a password in step c
         }
         $inh = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
@@ -579,7 +579,7 @@ function Invoke-Main {
         $u = Get-LocalUser -Name $ServiceUser -ErrorAction SilentlyContinue
         if (-not $u) {
             New-LocalUser -Name $ServiceUser -Password $sec -PasswordNeverExpires -UserMayNotChangePassword -AccountNeverExpires `
-                -Description 'Orbit: runs the Orbit VM (VirtualBox). No interactive logon.' | Out-Null
+                -Description 'Orbit: runs the Orbit VM. No interactive logon.' | Out-Null
         } else {
             Set-LocalUser -Name $ServiceUser -Password $sec -PasswordNeverExpires $true -UserMayNotChangePassword $true -AccountNeverExpires
             Enable-LocalUser -Name $ServiceUser
