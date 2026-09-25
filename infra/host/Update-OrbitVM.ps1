@@ -1,0 +1,121 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Deploy the last commit of the Orbit repo to the Orbit VM (operator 'sujeet', no admin).
+
+.DESCRIPTION
+    Automates docs\setup\03-inside-vm.md step 1 + 3 for updates:
+      1. git archive HEAD (only committed, tested code) -> orbit-src.tgz
+      2. build the dashboard on Windows (tsc + vite) -> orbit-dist.tgz
+      3. copy both to the VM over SSH (127.0.0.1:2222, key ~\.ssh\orbit_ed25519)
+      4. in the VM: unpack, put the dashboard in /opt/orbit/src/frontend/dist and run
+         'bootstrap.sh --skip-ui-build' (safe to re-run; keeps /opt/orbit/.env and data)
+      5. check https://orbit:8443/api/health through the host IP
+    sudo in the VM needs the guest password. It is read from the DPAPI file in <VmRoot>\secrets
+    (only readable by the operator) and sent to 'sudo -S' on stdin; it is never printed or written.
+
+.EXAMPLE
+    .\Update-OrbitVM.ps1
+    .\Update-OrbitVM.ps1 -SkipUiBuild      # backend/infra only; keeps the dashboard currently deployed
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('orbit-test', 'orbit-live')][string]$Name = 'orbit-test',
+    [int]$SshPort = 0,
+    [string]$VmRoot = 'E:\Orbit-VM',
+    [string]$SshKey,
+    [string]$HostIp = '192.168.5.67',
+    [int]$HttpsPort = 8443,
+    [switch]$SkipUiBuild
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2.0
+# $PSScriptRoot is empty inside param() defaults under 'powershell.exe -File' (PS 5.1): set defaults here.
+$Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+if (-not $SshKey) { $SshKey = Join-Path $env:USERPROFILE '.ssh\orbit_ed25519' }
+if ($SshPort -eq 0) { $SshPort = 2222 }
+$Git = 'C:\Users\SUJEET\tools\git\cmd\git.exe'
+if (-not (Test-Path $Git)) { $Git = 'git' }
+$NodeDir = 'C:\Users\SUJEET\tools\node-v24.21.0-win-x64'
+$Work = Join-Path $env:TEMP 'orbit-update'
+$SshArgs = @('-o', 'BatchMode=yes', '-p', "$SshPort", '-i', $SshKey)
+$ScpArgs = @('-o', 'BatchMode=yes', '-P', "$SshPort", '-i', $SshKey)
+
+function Step([string]$m) { Write-Host "== $m" -ForegroundColor White }
+
+function Invoke-Native([string]$exe, [string[]]$argv) {
+    & $exe @argv
+    if ($LASTEXITCODE -ne 0) { throw "$exe exited with $LASTEXITCODE" }
+}
+
+function Read-GuestPassword {
+    $f = Join-Path $VmRoot "secrets\$Name-guest-password.dpapi"
+    if (-not (Test-Path -LiteralPath $f)) { throw "Guest password file not found: $f" }
+    # Written by New-OrbitVM.ps1 with ConvertFrom-SecureString (DPAPI, current user).
+    $sec = ConvertTo-SecureString -String (Get-Content -LiteralPath $f -Raw).Trim()
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+    try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+}
+
+New-Item -ItemType Directory -Force -Path $Work | Out-Null
+
+Step "1. Package the last commit"
+$status = & $Git -C $Repo status --porcelain
+if ($status) { Write-Host "   Note: uncommitted changes are NOT deployed (only HEAD is)." -ForegroundColor Yellow }
+$head = (& $Git -C $Repo log -1 --format='%h %s')
+Write-Host "   HEAD: $head"
+$srcTgz = Join-Path $Work 'orbit-src.tgz'
+Invoke-Native $Git @('-C', $Repo, 'archive', '--format=tar.gz', '--prefix=Orbit/', '-o', $srcTgz, 'HEAD')
+
+$distTgz = Join-Path $Work 'orbit-dist.tgz'
+if (-not $SkipUiBuild) {
+    Step "2. Build the dashboard from the same commit"
+    $build = Join-Path $Work 'build'
+    if (Test-Path -LiteralPath $build) { Remove-Item -LiteralPath $build -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $build | Out-Null
+    Invoke-Native 'tar.exe' @('-xzf', $srcTgz, '-C', $build)
+    $fe = Join-Path $build 'Orbit\frontend'
+    # Reuse the repo's installed node_modules (same package-lock) instead of a fresh install.
+    New-Item -ItemType Junction -Path (Join-Path $fe 'node_modules') -Target (Join-Path $Repo 'frontend\node_modules') | Out-Null
+    $env:Path = "$NodeDir;$env:Path"
+    Push-Location $fe
+    try {
+        Invoke-Native (Join-Path $fe 'node_modules\.bin\tsc.cmd') @('-b', '--noEmit')
+        Invoke-Native (Join-Path $fe 'node_modules\.bin\vite.cmd') @('build', '--outDir', (Join-Path $Work 'dist'), '--emptyOutDir')
+    } finally { Pop-Location }
+    Invoke-Native 'tar.exe' @('-czf', $distTgz, '-C', $Work, 'dist')
+}
+
+Step "3. Copy to the VM"
+Invoke-Native 'scp' ($ScpArgs + @($srcTgz, 'orbit@127.0.0.1:~/orbit-src.tgz'))
+if (-not $SkipUiBuild) { Invoke-Native 'scp' ($ScpArgs + @($distTgz, 'orbit@127.0.0.1:~/orbit-dist.tgz')) }
+
+Step "4. Install in the VM (bootstrap.sh --skip-ui-build)"
+$remote = @(
+    'set -e',
+    'rm -rf ~/orbit-src && mkdir ~/orbit-src && tar -xzf ~/orbit-src.tgz -C ~/orbit-src --strip-components=1',
+    'read -r PW',
+    'if [ -f ~/orbit-dist.tgz ]; then printf "%s\n" "$PW" | sudo -S -p "" sh -c "mkdir -p /opt/orbit/src/frontend && rm -rf /opt/orbit/src/frontend/dist && tar -xzf ~orbit/orbit-dist.tgz -C /opt/orbit/src/frontend"; fi',
+    'printf "%s\n" "$PW" | sudo -S -p "" bash ~/orbit-src/infra/vm/bootstrap.sh --skip-ui-build',
+    'rm -f ~/orbit-dist.tgz'
+) -join "`n"
+$pw = Read-GuestPassword
+try {
+    # The password goes to the remote 'read' on stdin only.
+    $pw | & ssh @SshArgs orbit@127.0.0.1 "bash -c '$($remote.Replace("'", "'\''"))'"
+    if ($LASTEXITCODE -ne 0) { throw "Remote install failed (exit $LASTEXITCODE)." }
+} finally { $pw = $null; [GC]::Collect() }
+
+Step "5. Check"
+$deadline = (Get-Date).AddMinutes(4); $health = $null
+while (-not $health -and (Get-Date) -lt $deadline) {
+    Start-Sleep -Seconds 10
+    $health = & curl.exe -sk --max-time 5 "https://${HostIp}:${HttpsPort}/api/health" 2>$null
+}
+Write-Host "   https://${HostIp}:${HttpsPort}/api/health -> $health"
+$page = & curl.exe -sk --max-time 5 "https://${HostIp}:${HttpsPort}/" 2>$null
+if (($page -join '') -match '<div id="root">') { Write-Host "   Dashboard page served on the IP: OK" -ForegroundColor Green }
+else { Write-Host "   Dashboard page NOT served on the IP" -ForegroundColor Red; exit 1 }
+Write-Host "Deployed: $head" -ForegroundColor Green
