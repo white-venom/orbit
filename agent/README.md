@@ -1,0 +1,121 @@
+# Orbit Windows agent package
+
+This package covers the endpoint side of Orbit, installed on every Windows PC and server (about 170 machines). It installs:
+- **Zabbix Agent 2**, for monitoring. It uses active checks only, so the agent connects out to the Orbit VM on TCP 10051.
+- **Orbit collectors**, small PowerShell scripts that Zabbix runs, which report inventory, IPs, software, ports, internet state, RDP sessions, idle time and security state.
+- **Orbit session helper**, which runs hidden in each user's session and reports keyboard/mouse idle time and window titles.
+- **MeshCentral agent**, for remote desktop and power actions (phase 2). It connects out to the Orbit VM on TCP 443.
+
+No inbound port is opened on the PCs. Everything works with Windows PowerShell 5.1 (Windows 10/11, Server 2016+) and needs no extra modules.
+
+## Files
+| Path | What it does |
+|---|---|
+| `collectors/OrbitCommon.ps1` | Shared helpers: JSON output, UTC timestamps, data folder, cached C# compile, reading helper files |
+| `collectors/inventory.ps1` | `orbit.inventory`: hardware, OS, BIOS serial / device key, RAM modules, disks, domain, console user |
+| `collectors/ips.ps1` | `orbit.ips`: every IPv4/IPv6 address per interface with prefix, MAC, gateway, DHCP |
+| `collectors/software.ps1` | `orbit.software`: installed programs (HKLM 64/32-bit + loaded user hives) |
+| `collectors/ports.ps1` | `orbit.ports`: listening TCP and bound UDP ports with process |
+| `collectors/internet.ps1` | `orbit.internet`: prints `internet_ok`, `lan_only` or `offline` |
+| `collectors/sessions.ps1` | `orbit.sessions`: RDP sessions (user, CLIENTNAME, client IP, state, idle, apps) through the WTS API |
+| `collectors/idle.ps1` | `orbit.idle`: last keyboard/mouse input per session, from the helper files |
+| `collectors/security.ps1` | `orbit.security`: antivirus and Windows Update state. `-WuScan` is the slow update search run by a scheduled task |
+| `helper/OrbitSessionHelper.ps1` | Runs in each user session and writes `C:\ProgramData\Orbit\idle\<session>.json` every 30 s. Has a TODO hook for phase-2 screenshots |
+| `helper/OrbitSessionHelper.vbs` | Starts the helper without a window flash |
+| `zabbix/zabbix_agent2.conf.template` | Agent config: active checks, auto-registration metadata, timeouts, persistent buffer |
+| `zabbix/zabbix_agent2.d/orbit.conf` | The `UserParameter` lines for all `orbit.*` keys |
+| `installer/Install-Orbit.ps1` | The one installer (install / upgrade / `-Uninstall`) |
+| `installer/Install-Orbit.cmd` | Wrapper for double-click and GPO. It asks for admin rights when needed |
+| `installer/Install-Orbit.settings.example.psd1` | Copy it to `Install-Orbit.settings.psd1` to set the server, MSI and Mesh paths once |
+| `installer/Push-OrbitInstall.ps1` | Pushes the install to a list of PCs over the admin share + scheduled task, or over WinRM |
+| `tests/Test-Collectors.ps1` | Read-only test: syntax check, runs every collector, validates the JSON, measures time |
+
+The item keys, intervals, sample output and contract mapping are in `../docs/zabbix-items.md`.
+
+## Preparing the package (once)
+1. Put these files in `installer\bin\`:
+   - `zabbix_agent2-7.0.x-windows-amd64-openssl.msi`, from zabbix.com (7.0 LTS).
+   - The MeshCentral agent exe. In MeshCentral, open the device group, choose "Add Agent", then Windows x64 "background service". This exe already carries the server address and group.
+2. Copy `installer\Install-Orbit.settings.example.psd1` to `installer\Install-Orbit.settings.psd1`. Set `OrbitServer` to the Orbit VM's fixed IP(s), with the head office LAN IP first and the VPN IP second.
+3. Put the whole `agent` folder on a share, for example `\\fileserver\orbit$\agent`. Give read access to Domain Computers, or to Everyone in a workgroup.
+
+## What the installer does
+It runs as Administrator or SYSTEM, and it is idempotent, so a re-run upgrades in place.
+1. **Role:**
+   - Workstation OS → `pc`
+   - Server with RD Session Host → `rdp_server`
+   - Other servers → `server`
+   - Override with `-Role`.
+2. **Server address:** tries each `OrbitServer` candidate on TCP 10051, with a 1.5 s timeout, and takes the first that answers. This covers different subnets and branches. It contacts only the listed addresses and doesn't scan.
+   - It writes `<ip> orbit # orbit-agent` to the hosts file.
+   - Zabbix gets `ServerActive=orbit;<other candidates>`. The `;` means failover to the same server.
+3. **Data folder:** creates `C:\ProgramData\Orbit` with its own ACLs.
+   - Only SYSTEM and Administrators can read or write it.
+   - In `idle\`, users can create files and change only the files they created. They can't list or read other users' files.
+4. **Files:** copies the collectors and helper to `C:\Program Files\Orbit`.
+5. **Zabbix Agent 2:**
+   - Installs or upgrades the agent silently (`SKIP=fw`, so no firewall rule is added).
+   - Writes `zabbix_agent2.conf` from the template (the MSI's copy is kept once as `.orig`) and `zabbix_agent2.d\orbit.conf`.
+   - Restarts the service when the config changes.
+6. **Scheduled tasks** in folder `\Orbit\`:
+   - `Orbit Session Helper` runs at logon of any user, in that user's session, hidden, with one instance per session.
+   - `Orbit WU Scan` runs as SYSTEM every 6 h and 15 min after boot, and counts pending Windows updates.
+7. **MeshCentral agent:** runs `meshagent.exe -fullinstall`. This is skipped if the "Mesh Agent" service already exists; `-ForceMesh` reinstalls it.
+8. **Log:** everything is logged to `C:\ProgramData\Orbit\install.log`.
+
+Uninstall: `Install-Orbit.cmd -Uninstall` removes the tasks, Mesh agent, Zabbix agent, `C:\Program Files\Orbit`, the hosts entry and the data folder. It keeps `install.log`.
+
+## Deployment options
+**Admin rights needed on the target:** local Administrator, or SYSTEM, for every method.
+
+### 1. Double-click (test PC, a few machines)
+Run `installer\Install-Orbit.cmd` from the share and accept the UAC prompt. It reads `Install-Orbit.settings.psd1`.
+
+### 2. GPO computer startup script (only if there is an AD domain)
+- Go to Computer Configuration → Policies → Windows Settings → Scripts → Startup, and add `\\fileserver\orbit$\agent\installer\Install-Orbit.cmd`.
+- It runs as SYSTEM at boot. Re-runs are cheap, because nothing changes when everything is already current.
+- The share must be readable by the computer accounts (Domain Computers).
+
+### 3. Remote push (workgroup, today's setup)
+Run this from an admin PC:
+```powershell
+$cred = Get-Credential .\Administrator
+.\installer\Push-OrbitInstall.ps1 -ComputerListFile .\pcs.txt -Credential $cred             # admin share + scheduled task
+.\installer\Push-OrbitInstall.ps1 -ComputerName HO-R1-PC01 -Credential $cred -Method WinRM  # if WinRM is enabled
+```
+Prerequisites on the targets for the default Task method:
+- File and Printer Sharing is allowed, so `ADMIN$` is reachable on TCP 445.
+- The "Remote Scheduled Tasks Management" firewall rule is enabled.
+- A local admin account is available.
+  - In a workgroup, a local admin other than the built-in Administrator is filtered by remote UAC unless `LocalAccountTokenFilterPolicy=1` is set. The built-in Administrator works without it.
+
+Results are saved to `installer\Push-Results-<time>.csv`.
+
+## Antivirus whitelist
+Add these if the antivirus flags PowerShell running from these folders or blocks the agents:
+- `C:\Program Files\Orbit\` (collectors, helper)
+- `C:\ProgramData\Orbit\` (cache DLLs, idle files, logs, Zabbix buffer)
+- `C:\Program Files\Zabbix Agent 2\`, including the process `zabbix_agent2.exe`
+- `C:\Program Files\Mesh Agent\`, including the process `MeshAgent.exe`
+- `%LOCALAPPDATA%\Orbit\` (the helper's compiled DLL, per user)
+- `%TEMP%\orbit-*.dll`: the first compile of the WTS and internet-check code
+
+## Verify on one test PC
+1. Install, either by double-click or by push. Then open `C:\ProgramData\Orbit\install.log`, whose last line should be `Orbit install finished OK`.
+2. `Get-Service "Zabbix Agent 2","Mesh Agent"` should show both running.
+3. Run the collectors by hand, as admin:
+   `powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\Orbit\collectors\internet.ps1" -Detail`
+4. Run the full check: `powershell -ExecutionPolicy Bypass -File <package>\agent\tests\Test-Collectors.ps1`, which should end with `Result: ALL OK`.
+5. Log off and on again. Within 30 s, `C:\ProgramData\Orbit\idle\<session>.json` should appear.
+6. Check the Zabbix frontend:
+   - The host appears through auto-registration (metadata `orbit;pc`).
+   - Monitoring → Latest data shows the `orbit.*` items with values.
+7. In MeshCentral, the PC shows up in its device group.
+
+## Limits and notes
+- **Placeholder serials:** some boards report a placeholder BIOS serial. This dev PC's Gigabyte B760M H returns `Default string`. Use `device_key` from `orbit.inventory` as the identity.
+- **Per-user software:** installs of users who are logged off are not visible (their HKCU isn't loaded). They appear once the user logs on.
+- **Proxy:** `orbit.internet` checks the direct route without a proxy. Proxy-only PCs report `lan_only`.
+- **Helper start:** users who are already logged on during the install get the helper at their next logon. The installer also tries to start it right away.
+- **VBScript:** the hidden launcher uses wscript. If a future Windows removes VBScript, the installer falls back to hidden PowerShell, which may flash a window once at logon.
+- **Screenshots (phase 2)** belong in the session helper, where the TODO hook is. Only code running inside the user's session can capture it.

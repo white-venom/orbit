@@ -6,3 +6,5 @@
 *.png binary
 *.ico binary
 *.woff2 binary
+*.psd1 text eol=crlf
+*.vbs text eol=crlf

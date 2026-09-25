@@ -1,0 +1,177 @@
+﻿# inventory.ps1 - Zabbix key orbit.inventory (every 1h)
+# Hardware + OS inventory as one JSON object. Feeds DeviceDetail.hardware, .os,
+# DeviceSummary.hostname/serial/os_name/logged_in_user/uptime_seconds, agent_version.
+# Read-only. Windows PowerShell 5.1.
+
+. (Join-Path $PSScriptRoot 'OrbitCommon.ps1')
+
+function Get-Cim1 { param([string]$Class, [string]$Ns = 'root/cimv2', [string]$Filter)
+    try {
+        if ($Filter) { return @(Get-CimInstance -Namespace $Ns -ClassName $Class -Filter $Filter -OperationTimeoutSec 5 -ErrorAction Stop) }
+        return @(Get-CimInstance -Namespace $Ns -ClassName $Class -OperationTimeoutSec 5 -ErrorAction Stop)
+    } catch { return @() }
+}
+function Get-Trim { param($s) if ($null -eq $s) { return $null }; $t = ([string]$s).Trim(); if ($t) { return $t } else { return $null } }
+function Get-Gb { param($bytes) if ($null -eq $bytes) { return $null }; return [math]::Round(([double]$bytes) / 1GB, 1) }
+
+$cs   = Get-Cim1 'Win32_ComputerSystem' | Select-Object -First 1
+$bios = Get-Cim1 'Win32_BIOS' | Select-Object -First 1
+$os   = Get-Cim1 'Win32_OperatingSystem' | Select-Object -First 1
+$cpus = @(Get-Cim1 'Win32_Processor')
+$mem  = @(Get-Cim1 'Win32_PhysicalMemory')
+$ldisks = @(Get-Cim1 'Win32_LogicalDisk' -Filter 'DriveType=3')
+
+# Physical disks (media type). Needs admin/SYSTEM; returns nothing for normal users.
+$pdisks = @(Get-Cim1 'MSFT_PhysicalDisk' 'root/Microsoft/Windows/Storage')
+$parts  = @()
+if ($pdisks.Count -gt 0) { $parts = @(Get-Cim1 'MSFT_Partition' 'root/Microsoft/Windows/Storage') }
+
+function Get-MediaName { param($pd)
+    if ($null -eq $pd) { return 'unknown' }
+    if ([int]$pd.BusType -eq 7) { return 'usb' }
+    if ([int]$pd.BusType -eq 17) { return 'nvme' }
+    switch ([int]$pd.MediaType) { 3 { return 'hdd' } 4 { return 'ssd' } 5 { return 'scm' } }
+    if ($pd.FriendlyName -match 'Virtual') { return 'virtual' }
+    return 'unknown'
+}
+
+$pdByNum = @{}
+foreach ($p in $pdisks) { $pdByNum[[string]$p.DeviceId] = $p }
+$diskNumByLetter = @{}
+foreach ($p in $parts) { if ($p.DriveLetter -and [int][char]$p.DriveLetter -ne 0) { $diskNumByLetter[([string]$p.DriveLetter).ToUpper()] = [string]$p.DiskNumber } }
+
+$disks = @(foreach ($d in $ldisks) {
+    $letter = ([string]$d.DeviceID).TrimEnd(':').ToUpper()
+    $pd = $null
+    if ($diskNumByLetter.ContainsKey($letter)) { $pd = $pdByNum[$diskNumByLetter[$letter]] }
+    [ordered]@{
+        name    = [string]$d.DeviceID
+        size_gb = Get-Gb $d.Size
+        free_gb = Get-Gb $d.FreeSpace
+        media   = Get-MediaName $pd
+    }
+})
+
+$physicalDisks = @(foreach ($p in $pdisks) {
+    [ordered]@{
+        model   = Get-Trim $p.FriendlyName
+        serial  = Get-Trim $p.SerialNumber
+        size_gb = Get-Gb $p.Size
+        media   = Get-MediaName $p
+    }
+})
+if ($physicalDisks.Count -eq 0) {
+    # Fallback that works without admin (no media type).
+    $physicalDisks = @(foreach ($p in (Get-Cim1 'Win32_DiskDrive')) {
+        [ordered]@{ model = Get-Trim $p.Model; serial = Get-Trim $p.SerialNumber; size_gb = Get-Gb $p.Size; media = 'unknown' }
+    })
+}
+
+$modules = @(foreach ($m in $mem) {
+    [ordered]@{
+        slot         = Get-Trim $m.DeviceLocator
+        size_gb      = Get-Gb $m.Capacity
+        speed_mhz    = $m.Speed
+        manufacturer = Get-Trim $m.Manufacturer
+        serial       = Get-Trim $m.SerialNumber
+    }
+})
+
+# RAM: prefer installed modules, fall back to what the OS sees.
+$ramGb = $null
+if ($modules.Count -gt 0) { $ramGb = [math]::Round((($mem | Measure-Object -Property Capacity -Sum).Sum) / 1GB, 1) }
+elseif ($cs) { $ramGb = Get-Gb $cs.TotalPhysicalMemory }
+
+# OS version details from the registry (display version like 22H2, build + UBR).
+$displayVersion = $null; $build = $null
+try {
+    $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+    $displayVersion = if ($cv.PSObject.Properties['DisplayVersion']) { $cv.DisplayVersion } elseif ($cv.PSObject.Properties['ReleaseId']) { $cv.ReleaseId } else { $null }
+    $build = [string]$cv.CurrentBuild
+    if ($cv.PSObject.Properties['UBR']) { $build = '{0}.{1}' -f $cv.CurrentBuild, $cv.UBR }
+} catch { if ($os) { $build = [string]$os.BuildNumber } }
+
+$lastBoot = $null; $uptime = $null
+if ($os -and $os.LastBootUpTime) {
+    $lastBoot = ConvertTo-OrbitIso $os.LastBootUpTime
+    $uptime = [int64]([datetime]::Now - [datetime]$os.LastBootUpTime).TotalSeconds
+}
+
+$domain = $null; $workgroup = $null; $partOfDomain = $false
+if ($cs) {
+    $partOfDomain = [bool]$cs.PartOfDomain
+    if ($partOfDomain) { $domain = Get-Trim $cs.Domain } else { $workgroup = Get-Trim $cs.Workgroup; if (-not $workgroup) { $workgroup = Get-Trim $cs.Domain } }
+}
+
+$productType = if ($os) { [int]$os.ProductType } else { 0 }   # 1 workstation, 2 DC, 3 server
+
+# ---- Device identity ----
+# Many boards (e.g. Gigabyte desktop boards) ship with a placeholder BIOS serial such as
+# "Default string" or "To be filled by O.E.M.". Then bios_serial is NOT unique, so we also send
+# the SMBIOS UUID, the baseboard serial and a device_key = the first real value of
+# bios_serial > system_uuid > baseboard_serial > MAC of the first physical NIC.
+$placeholder = '^(|default string|to be filled by o\.e\.m\.?|system serial number|chassis serial number|base board serial number|serialnumber|none|n/?a|not specified|not applicable|invalid|oem|o\.e\.m\.?|0+|1234567890|123456789|x+|\.+)$'
+function Test-RealId { param($v) if ($null -eq $v) { return $false }; return -not (([string]$v).Trim().ToLowerInvariant() -match $placeholder) }
+$csp = @(Get-Cim1 'Win32_ComputerSystemProduct') | Select-Object -First 1
+$bb  = @(Get-Cim1 'Win32_BaseBoard') | Select-Object -First 1
+$uuid = if ($csp) { Get-Trim $csp.UUID } else { $null }
+if ($uuid -and ($uuid -match '^[0F-]+$' -or $uuid -eq '03000200-0400-0500-0006-000700080009')) { $uuid = $null }
+$bbSerial = if ($bb) { Get-Trim $bb.SerialNumber } else { $null }
+$biosSerial = if ($bios) { Get-Trim $bios.SerialNumber } else { $null }
+$firstMac = $null
+try {
+    foreach ($n in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ($n.NetworkInterfaceType -eq 'Ethernet' -or $n.NetworkInterfaceType -eq 'Wireless80211') {
+            $b = $n.GetPhysicalAddress().GetAddressBytes()
+            if ($b.Length -eq 6 -and $n.Description -notmatch 'Virtual|Hyper-V|VPN|TAP|Loopback|Bluetooth') { $firstMac = (($b | ForEach-Object { $_.ToString('X2') }) -join ':'); break }
+        }
+    }
+} catch { }
+$deviceKey = $null; $deviceKeySource = $null
+if (Test-RealId $biosSerial) { $deviceKey = $biosSerial; $deviceKeySource = 'bios_serial' }
+elseif ($uuid) { $deviceKey = $uuid; $deviceKeySource = 'system_uuid' }
+elseif (Test-RealId $bbSerial) { $deviceKey = $bbSerial; $deviceKeySource = 'baseboard_serial' }
+elseif ($firstMac) { $deviceKey = $firstMac; $deviceKeySource = 'mac' }
+
+$cpuName = $null; $cores = 0; $threads = 0
+foreach ($c in $cpus) { if (-not $cpuName) { $cpuName = (Get-Trim $c.Name) -replace '\s+', ' ' }; $cores += [int]$c.NumberOfCores; $threads += [int]$c.NumberOfLogicalProcessors }
+
+$result = [ordered]@{
+    hostname        = $env:COMPUTERNAME
+    fqdn            = $(try { $g = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties(); if ($g.DomainName) { '{0}.{1}' -f $g.HostName, $g.DomainName } else { $g.HostName } } catch { $null })
+    domain          = $domain
+    workgroup       = $workgroup
+    part_of_domain  = $partOfDomain
+    logged_in_user  = if ($cs) { Get-Trim $cs.UserName } else { $null }
+    manufacturer    = if ($cs) { Get-Trim $cs.Manufacturer } else { $null }
+    model           = if ($cs) { Get-Trim $cs.Model } else { $null }
+    bios_serial     = $biosSerial
+    bios_serial_is_placeholder = -not (Test-RealId $biosSerial)
+    system_uuid     = $uuid
+    baseboard_serial = $bbSerial
+    device_key      = $deviceKey
+    device_key_source = $deviceKeySource
+    bios_version    = if ($bios) { Get-Trim $bios.SMBIOSBIOSVersion } else { $null }
+    cpu             = $cpuName
+    cpu_cores       = $cores
+    cpu_threads     = $threads
+    ram_gb          = $ramGb
+    memory_modules  = $modules
+    disks           = $disks
+    physical_disks  = $physicalDisks
+    os              = [ordered]@{
+        name            = if ($os) { Get-Trim $os.Caption } else { $null }
+        version         = if ($os) { [string]$os.Version } else { $null }
+        display_version = $displayVersion
+        build           = $build
+        architecture    = if ($os) { Get-Trim $os.OSArchitecture } else { $null }
+        product_type    = switch ($productType) { 1 { 'workstation' } 2 { 'domain_controller' } 3 { 'server' } default { 'unknown' } }
+        install_date    = if ($os) { ConvertTo-OrbitIso $os.InstallDate } else { $null }
+        last_boot_at    = $lastBoot
+    }
+    uptime_seconds  = $uptime
+    agent_version   = $script:OrbitVersion
+    collected_at    = Get-OrbitNowIso
+}
+
+Write-OrbitJson $result

@@ -69,7 +69,11 @@ Primitive → semantic → component. All pairs below are checked for WCAG AA co
 
 ### Charts
 - A single series uses `--chart-1` (= primary).
-- Multi-series uses `--chart-1..5`: `#2563EB`, `#0D9488`, `#7C3AED`, `#DB2777`, `#CA8A04` (dark: `#60A5FA`, `#2DD4BF`, `#A78BFA`, `#F472B6`, `#FACC15`).
+- Multi-series uses `--chart-1..5` in **fixed order, never cycled**:
+  - light: `#2563EB`, `#0D9488`, `#7C3AED`, `#DB2777`, `#A16207`
+  - dark: `#3B82F6`, `#0D9488`, `#8B5CF6`, `#DB2777`, `#B7791F`
+  - Both sets pass the dataviz validator (lightness band, chroma, CVD ΔE ≥ 10, contrast ≥ 3:1 on the surface).
+- One y-axis per chart, never dual-axis. Lines are 2 px. Every line/area chart gets a crosshair tooltip. With 2 or more series, show a legend. Text is never drawn in the series colour.
 - Status colours are **not** used for chart series unless the series *is* a status.
 - Gridlines use `--border`. Axis text uses `--text-subtle` at 12 px.
 

@@ -141,7 +141,7 @@ Everything after that (VM, Ubuntu, Docker, the code) runs as a normal user or in
 - **Access:** only from the office LAN or VPN. Two-factor login and an audit log of every action.
 
 ## Design decisions
-- **Device identity:** the BIOS serial number, not the IP address.
+- **Device identity:** `device_key`, never the IP address. It is the first real value of BIOS serial → system UUID → baseboard serial → first physical NIC MAC, and the agent's `orbit.inventory` sends it. Cheap boards (like this Gigabyte PC) report the BIOS serial as "Default string", which is why the BIOS serial alone isn't enough.
 - **New devices:** a device with the agent lands in a **Pending** list. An admin approves it and assigns a group.
   - Devices without an agent are found by a network scan and appear as "Unknown device".
 - **Hierarchy:** Branch → Room → Device. Devices get placed by a naming rule (e.g. `BR1-R2-PC05`), by IP range, or by CSV import.

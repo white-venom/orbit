@@ -20,6 +20,12 @@ coverage/
 *.key
 secrets/
 
+# Agent installer local files (site settings, push results, vendor binaries)
+agent/installer/Install-Orbit.settings.psd1
+agent/installer/Push-Results-*.csv
+agent/installer/bin/*
+!agent/installer/bin/README.md
+
 # Runtime data
 *.db
 *.sqlite

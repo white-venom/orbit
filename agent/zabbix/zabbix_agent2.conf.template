@@ -1,0 +1,52 @@
+# zabbix_agent2.conf - Orbit template. Install-Orbit.ps1 replaces the {{...}} placeholders and
+# writes the result to C:\Program Files\Zabbix Agent 2\zabbix_agent2.conf.
+#
+# Placeholders:
+#   {{ORBIT_SERVER}}  active server list. ';' separates addresses of the SAME server (failover:
+#                     the agent tries the next one when the current one is unreachable).
+#                     Example: orbit;192.168.10.50;10.8.0.50   ("orbit" = hosts entry set by the installer)
+#                     Do NOT use ',' - that would send every value to several independent servers.
+#   {{DEVICE_ROLE}}   pc | server | rdp_server
+#   {{INSTALL_DIR}}   Zabbix Agent 2 folder, e.g. C:\Program Files\Zabbix Agent 2
+#   {{DATA_DIR}}      C:\ProgramData\Orbit
+
+### Connection: active checks only, the agent connects out to TCP 10051. No inbound port.
+# Passive checks are limited to this machine itself: the agent listens on 127.0.0.1:10050 only
+# (handy for local testing with zabbix_get), so nothing on the network can connect in.
+Server=127.0.0.1
+ListenIP=127.0.0.1
+ServerActive={{ORBIT_SERVER}}
+RefreshActiveChecks=60
+
+### Identity and auto-registration
+# Hostname comes from the computer name. Orbit identifies devices by BIOS serial (orbit.inventory),
+# so a duplicate or renamed hostname does not break the device record.
+HostnameItem=system.hostname
+# Auto-registration action on the server matches "orbit;" and links templates by role.
+HostMetadata=orbit;{{DEVICE_ROLE}}
+
+### Timeouts and buffering
+Timeout=10
+BufferSend=5
+BufferSize=1000
+# Keep values in a local file while the server is unreachable (e.g. branch VPN down), send later.
+EnablePersistentBuffer=1
+PersistentBufferFile={{DATA_DIR}}\zabbix_agent2.buffer.db
+PersistentBufferPeriod=24h
+
+### Logging
+LogType=file
+LogFile={{INSTALL_DIR}}\zabbix_agent2.log
+LogFileSize=5
+DebugLevel=3
+
+### Security: no remote commands. Rules are checked in order; the first match wins.
+# Everything else (built-in keys + orbit.*) stays allowed, which is the Agent 2 default.
+DenyKey=system.run[*]
+
+### Includes
+Include={{INSTALL_DIR}}\zabbix_agent2.d\*.conf
+Include={{INSTALL_DIR}}\zabbix_agent2.d\plugins.d\*.conf
+
+### Windows specifics
+ControlSocket=\\.\pipe\agent.sock

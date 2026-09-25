@@ -1,0 +1,133 @@
+# Test-Collectors.ps1 - plain PowerShell test runner (no Pester needed). Read-only.
+# 1. Parses every .ps1 under agent\ with the PowerShell parser (syntax check).
+# 2. Runs each collector the way Zabbix Agent 2 does (new powershell.exe -File), twice:
+#    "cold" (first run, may compile C#) and "warm" (normal every-minute cost).
+# 3. Checks that the output parses as JSON (or is a valid internet_state) with the required fields.
+# All cache/idle files go to a temp folder (ORBIT_DATA_DIR), never to C:\ProgramData.
+#
+# Usage:  powershell -NoProfile -ExecutionPolicy Bypass -File .\Test-Collectors.ps1 [-SkipSlow]
+
+param([switch]$SkipParse)
+
+$ErrorActionPreference = 'Stop'
+$agentDir = Split-Path -Parent $PSScriptRoot
+$colDir = Join-Path $agentDir 'collectors'
+$testData = Join-Path $env:TEMP ('orbit-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$idleDir = Join-Path $testData 'idle'
+New-Item -ItemType Directory -Path $idleDir -Force | Out-Null
+$env:ORBIT_DATA_DIR = $testData
+
+$failures = 0
+
+# ---------- 1. parse check ----------
+if (-not $SkipParse) {
+    Write-Host "== Parse check =="
+    foreach ($f in Get-ChildItem -LiteralPath $agentDir -Recurse -Filter *.ps1) {
+        $tokens = $null; $errors = $null
+        [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors)
+        $n = @($errors).Count
+        if ($n -gt 0) { $failures++; Write-Host ("FAIL  {0}  ({1} errors: {2})" -f $f.FullName.Substring($agentDir.Length + 1), $n, $errors[0].Message) -ForegroundColor Red }
+        else { Write-Host ("ok    {0}" -f $f.FullName.Substring($agentDir.Length + 1)) }
+    }
+}
+
+# ---------- helpers ----------
+function Invoke-Collector {
+    param([string]$Script, [string[]]$ExtraArgs = @())
+    $a = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $colDir $Script)) + $ExtraArgs
+    $ErrorActionPreference = 'Continue'   # stderr from the child must not stop the runner
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $out = & powershell.exe @a 2>&1
+    $sw.Stop()
+    $text = (@($out | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { "STDERR: $_" } else { [string]$_ } }) -join "`n")
+    return [pscustomobject]@{ Text = $text; Ms = [int]$sw.ElapsedMilliseconds; Exit = $LASTEXITCODE }
+}
+
+function Test-Fields {
+    param($Obj, [string[]]$Fields, [string]$Where)
+    $missing = @()
+    foreach ($f in $Fields) {
+        $parts = $f -split '\.'
+        $cur = $Obj
+        foreach ($p in $parts) {
+            if ($null -eq $cur -or -not $cur.PSObject.Properties[$p]) { $missing += "$Where$f"; $cur = $null; break }
+            $cur = $cur.$p
+        }
+    }
+    return $missing
+}
+
+$specs = @(
+    @{ Key = 'orbit.inventory'; Script = 'inventory.ps1'; Kind = 'object'
+       Fields = @('hostname','manufacturer','model','bios_serial','cpu','cpu_cores','ram_gb','disks','domain','workgroup','logged_in_user',
+                  'os.name','os.version','os.build','os.install_date','os.last_boot_at'); ItemFields = @() }
+    @{ Key = 'orbit.ips'; Script = 'ips.ps1'; Kind = 'array'; Fields = @(); ItemFields = @('interface','ip','prefix','mac','gateway','dhcp') }
+    @{ Key = 'orbit.software'; Script = 'software.ps1'; Kind = 'array'; Fields = @(); ItemFields = @('name','version','publisher','installed_on') }
+    @{ Key = 'orbit.ports'; Script = 'ports.ps1'; Kind = 'array'; Fields = @(); ItemFields = @('proto','port','address','process') }
+    @{ Key = 'orbit.internet'; Script = 'internet.ps1'; Kind = 'state'; Fields = @(); ItemFields = @() }
+    @{ Key = 'orbit.sessions'; Script = 'sessions.ps1'; Kind = 'array'; Args = @('-IdleDir', $idleDir); Fields = @()
+       ItemFields = @('session_id','username','state','client_name','client_ip','logon_at','idle_seconds','processes') }
+    @{ Key = 'orbit.idle'; Script = 'idle.ps1'; Kind = 'array'; Args = @('-IdleDir', $idleDir); Fields = @(); ItemFields = @('user','last_input_at','session_id') }
+    @{ Key = 'orbit.security'; Script = 'security.ps1'; Kind = 'object'; Fields = @('antivirus','windows_update'); ItemFields = @() }
+)
+
+# ---------- 2. session helper, one pass into the temp idle folder ----------
+Write-Host "`n== Session helper (-Once, temp folder) =="
+$sw = [Diagnostics.Stopwatch]::StartNew()
+& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $agentDir 'helper\OrbitSessionHelper.ps1') -Once -OutputDir $idleDir
+$sw.Stop()
+$hf = @(Get-ChildItem -LiteralPath $idleDir -Filter *.json)
+if ($hf.Count -ge 1) {
+    $h = [IO.File]::ReadAllText($hf[0].FullName) | ConvertFrom-Json
+    Write-Host ("ok    helper wrote {0} in {1} ms: user={2} session={3} idle={4}s windows={5}" -f $hf[0].Name, $sw.ElapsedMilliseconds, $h.user, $h.session_id, $h.idle_seconds, @($h.windows).Count)
+} else { $failures++; Write-Host "FAIL  helper wrote no file" -ForegroundColor Red }
+
+# ---------- 3. collectors ----------
+Write-Host "`n== Collectors =="
+$rows = New-Object System.Collections.ArrayList
+foreach ($s in $specs) {
+    $extra = @(); if ($s.ContainsKey('Args')) { $extra = $s.Args }
+    $cold = Invoke-Collector -Script $s.Script -ExtraArgs $extra
+    $warm = Invoke-Collector -Script $s.Script -ExtraArgs $extra
+    $problems = @()
+    $summary = ''
+    $text = $warm.Text
+    if ($text -match 'STDERR:') { $problems += 'stderr output' }
+    if ($s.Kind -eq 'state') {
+        if (@('internet_ok', 'lan_only', 'offline') -notcontains $text) { $problems += "bad value '$text'" } else { $summary = $text }
+    } else {
+        $obj = $null
+        try { $obj = ConvertFrom-Json -InputObject $text } catch { $problems += "not JSON: $($_.Exception.Message)" }
+        if ($problems.Count -eq 0) {
+            if ($s.Kind -eq 'array') {
+                if (-not $text.StartsWith('[')) { $problems += 'expected a JSON array' }
+                $items = @($obj)
+                $i = 0
+                foreach ($it in $items) { $problems += Test-Fields $it $s.ItemFields "[$i]."; $i++ }
+                $summary = "{0} items" -f $items.Count
+            } else {
+                $problems += Test-Fields $obj $s.Fields ''
+            }
+        }
+    }
+    if ($warm.Ms -gt 3000) { $problems += "slow: $($warm.Ms) ms" }
+    $ok = ($problems.Count -eq 0)
+    if (-not $ok) { $failures++ }
+    [void]$rows.Add([pscustomobject]@{ Key = $s.Key; Result = $(if ($ok) { 'ok' } else { 'FAIL' }); ColdMs = $cold.Ms; WarmMs = $warm.Ms; Bytes = $text.Length; Summary = $summary; Problems = ($problems | Select-Object -First 3) -join '; ' })
+}
+$rows | Format-Table -AutoSize | Out-String -Width 220 | Write-Host
+
+# Short samples for the report (first 300 chars).
+Write-Host "== Output samples =="
+foreach ($s in $specs) {
+    $extra = @(); if ($s.ContainsKey('Args')) { $extra = $s.Args }
+    $r = Invoke-Collector -Script $s.Script -ExtraArgs $extra
+    $t = $r.Text; if ($t.Length -gt 300) { $t = $t.Substring(0, 300) + '...' }
+    Write-Host ("{0}: {1}" -f $s.Key, $t)
+}
+$d = Invoke-Collector -Script 'internet.ps1' -ExtraArgs @('-Detail')
+Write-Host ("orbit.internet.detail: {0} ({1} ms)" -f $d.Text, $d.Ms)
+
+try { Remove-Item -LiteralPath $testData -Recurse -Force } catch { }
+Write-Host ("`nResult: {0}" -f $(if ($failures -eq 0) { 'ALL OK' } else { "$failures failure(s)" }))
+exit $failures
