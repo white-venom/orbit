@@ -21,6 +21,7 @@ from app.providers.zabbix import (
     map_device_live,
     map_inventory,
     map_line_live,
+    map_outside,
     map_sessions,
     sync_hosts,
 )
@@ -338,6 +339,105 @@ def test_map_line_live() -> None:
     probe_down = {k: item("9", k, "0") for k in ("icmpping[203.0.113.10]", "icmpping[203.0.113.11]")}
     assert map_line_live(line, down_inside, probe_down).state == "down"
     assert map_line_live(line, {}, {}).state == "unknown"
+
+
+OUTSIDE = {
+    "checked_at": "2026-09-25T07:00:00Z",
+    "source_public_ip": "198.51.100.7",
+    "targets": [
+        # ping OK
+        {"ip": "203.0.113.10", "ping_ok": True, "ping_ms": 14, "ports": [{"port": 443, "open": True}]},
+        # ping dropped by the firewall, but a port answers -> still reachable, no latency
+        {"ip": "203.0.113.11", "ping_ok": False, "ping_ms": None, "ports": [{"port": 443, "open": True}]},
+        # nothing answers
+        {"ip": "203.0.113.20", "ping_ok": False, "ping_ms": None, "ports": [{"port": 443, "open": False}]},
+        {"ip": "203.0.113.21", "ping_ok": False, "ping_ms": None, "ports": []},
+    ],
+}
+
+
+def test_map_outside() -> None:
+    now = datetime.fromtimestamp(NOW, UTC)
+    got = map_outside([item("10103", "orbit.outside", OUTSIDE)], now)
+    assert got["203.0.113.10"].outside_ok is True and got["203.0.113.10"].latency_ms == 14.0
+    assert got["203.0.113.11"].outside_ok is True and got["203.0.113.11"].latency_ms is None
+    assert got["203.0.113.20"].outside_ok is False and got["203.0.113.21"].outside_ok is False
+
+    # Older than 10 minutes -> ignored; broken values -> ignored.
+    assert map_outside([item("10103", "orbit.outside", OUTSIDE, clock=NOW - 601)], now) == {}
+    assert map_outside([item("10103", "orbit.outside", "not json")], now) == {}
+    assert map_outside([item("10103", "orbit.outside", {"targets": [], "error": "no targets file"})], now) == {}
+
+    # Two checkers: the newer value wins per IP.
+    newer = {"targets": [{"ip": "203.0.113.10", "ping_ok": False, "ping_ms": None, "ports": []}]}
+    both = map_outside(
+        [
+            item("10104", "orbit.outside", newer, clock=NOW - 10),
+            item("10103", "orbit.outside", OUTSIDE, clock=NOW - 60),
+        ],
+        now,
+    )
+    assert both["203.0.113.10"].outside_ok is False and both["203.0.113.11"].outside_ok is True
+
+
+def test_map_line_live_with_outside_checker() -> None:
+    now = datetime.fromtimestamp(NOW, UTC)
+    outside = map_outside([item("10103", "orbit.outside", OUTSIDE)], now)
+    inside = {"icmpping": item("1", "icmpping", "1"), "icmppingsec": item("1", "icmppingsec", "0.012")}
+
+    ok_line = Line(id=1, name="Airtel", kind="leased", static_ips=["203.0.113.10", "203.0.113.11"])
+    lv = map_line_live(ok_line, inside, {}, outside)
+    assert [(c.ip, c.outside_ok, c.latency_ms) for c in lv.static_ip_checks] == [
+        ("203.0.113.10", True, 14.0),
+        ("203.0.113.11", True, None),
+    ]
+    assert lv.outside_ok is True and lv.state == "up"
+
+    # One of its IPs answers -> the line is reachable from outside (but degraded).
+    half = Line(id=2, name="Jio", kind="leased", static_ips=["203.0.113.20", "203.0.113.10"])
+    lv = map_line_live(half, inside, {}, outside)
+    assert lv.outside_ok is True and lv.state == "degraded"
+
+    dead = Line(id=3, name="BSNL", kind="leased", static_ips=["203.0.113.20", "203.0.113.21"])
+    lv = map_line_live(dead, {}, {}, outside)
+    assert lv.outside_ok is False and [c.outside_ok for c in lv.static_ip_checks] == [False, False]
+
+    # IP not covered by the checker, no probe -> unknown.
+    other = Line(id=4, name="Other", kind="leased", static_ips=["203.0.113.99"])
+    lv = map_line_live(other, {}, {}, outside)
+    assert lv.outside_ok is None and lv.static_ip_checks[0].outside_ok is None and lv.state == "unknown"
+
+
+def test_provider_line_live_reads_outside_checker(calls: list[dict[str, Any]]) -> None:
+    fresh = [item("10103", "orbit.outside", OUTSIDE, clock=NOW - 30)]
+    stale = [item("10103", "orbit.outside", OUTSIDE, clock=NOW - 3600)]
+    current = {"items": fresh}
+
+    def item_get(p: dict[str, Any]) -> list[dict[str, Any]]:
+        if p.get("filter", {}).get("key_") == "orbit.outside":
+            return current["items"]
+        return []
+
+    handlers = {**default_handlers(), "item.get": item_get, "host.get": lambda p: []}
+    client = ZabbixClient("http://z", "t", transport=make_transport(handlers, calls))
+    provider = ZabbixProvider(client, cache_seconds=0)
+    lines = [
+        Line(id=1, name="Airtel", kind="leased", static_ips=["203.0.113.10", "203.0.113.20"]),
+        Line(id=2, name="Jio", kind="leased", static_ips=["203.0.113.20", "203.0.113.21"]),
+        Line(id=3, name="Broadband", kind="broadband", static_ips=[]),
+    ]
+    live = provider.line_live(lines)
+    assert live[1].outside_ok is True
+    assert [(c.outside_ok, c.latency_ms) for c in live[1].static_ip_checks] == [(True, 14.0), (False, None)]
+    assert live[2].outside_ok is False
+    assert live[3].outside_ok is None and live[3].static_ip_checks == []
+    sent = [c["body"]["params"] for c in calls if c["body"]["method"] == "item.get"]
+    assert {"key_": "orbit.outside"} in [s.get("filter") for s in sent]
+
+    current["items"] = stale  # no data within 10 minutes -> unknown
+    live = provider.line_live(lines)
+    assert live[1].outside_ok is None and all(c.outside_ok is None for c in live[1].static_ip_checks)
+    assert live[1].state == "unknown"
 
 
 def test_provider_device_live_and_sessions(zclient: ZabbixClient) -> None:

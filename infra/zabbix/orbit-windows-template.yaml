@@ -290,3 +290,47 @@ zabbix_export:
           value: os
         - tag: target
           value: windows
+    - uuid: a384f48e215d4d779f1da113b317cad9
+      template: 'Orbit Outside Checker'
+      name: 'Orbit Outside Checker'
+      description: |
+        Orbit: link ONLY to the one branch PC (own broadband) that checks the head office's static IPs from outside
+        (link together with "Orbit Windows"; auto-registration does it for metadata containing ";outside_checker").
+        orbit.outside returns {checked_at, source_public_ip|null, targets:[{ip, ping_ok, ping_ms|null, ports:[{port, open}]}]}.
+        Targets come from C:\ProgramData\Orbit\outside-targets.json (Install-Orbit.ps1 -OutsideChecker -OutsideTargets ...).
+      vendor:
+        name: Orbit
+        version: 7.0-1
+      groups:
+        - name: Templates/Orbit
+      items:
+        - uuid: 51c7676d1ad04c7fb4936136d6207110
+          name: 'Orbit: outside check of the static IPs (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.outside
+          delay: 2m
+          timeout: 15s
+          history: 7d
+          value_type: TEXT
+          description: 'Ping + TCP port checks of the head-office static IPs from a branch broadband line (req 11, 26). The Orbit backend maps it onto each line''s static_ip_checks and outside_ok.'
+          tags:
+            - tag: component
+              value: lines
+          triggers:
+            - uuid: 17ad48eb774d4c14b5b2a3c9e747263f
+              expression: 'nodata(/Orbit Outside Checker/orbit.outside,{$ORBIT.OUTSIDE.NODATA})=1'
+              name: '{HOST.NAME}: outside checker sent no data for {$ORBIT.OUTSIDE.NODATA}'
+              priority: WARNING
+              description: 'The branch PC that checks the static IPs from outside is off or has lost its connection. The Lines page shows "outside" as unknown meanwhile.'
+              tags:
+                - tag: scope
+                  value: availability
+      tags:
+        - tag: class
+          value: os
+        - tag: target
+          value: windows
+      macros:
+        - macro: '{$ORBIT.OUTSIDE.NODATA}'
+          value: 10m
+          description: 'No orbit.outside data for this long = outside view unknown (same limit as the Orbit backend).'

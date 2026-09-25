@@ -19,6 +19,7 @@ Change detection (req 22–25) compares the latest value with the previous one.
 | `orbit.idle` | 60s | 5s | all Windows | JSON array | `DeviceSummary.last_input_at` (newest entry), req 13 |
 | `orbit.security` | 1h | 15s | all Windows | JSON object | `DeviceDetail.security`, req 25 |
 | `orbit.logons` | 5m | 10s | all Windows | JSON array | `LogonEvent` rows (`GET /logons`, `DeviceDetail.last_logons`), req 24 |
+| `orbit.outside` | 2m | 15s | **outside-checker PC only** | JSON object | `Line.static_ip_checks[].outside_ok / latency_ms`, `Line.outside_ok`, req 11, 26 |
 | `orbit.internet.detail` | – (on demand / test) | 5s | – | JSON object | troubleshooting only |
 
 The agent-wide `Timeout=10` in `zabbix_agent2.conf` covers the items that don't set their own timeout.
@@ -29,6 +30,7 @@ The item timeouts above are set on the items in `infra/zabbix/orbit-windows-temp
 Auto-registration: `HostMetadata=orbit;<role>;key=<device_key>`, where role is `pc`, `server` or `rdp_server` and `device_key` is the same value as in `orbit.inventory`. `HostInterface` is the PC's own IPv4 towards Orbit (required behind the VM's NAT). The actions (`infra/zabbix/README.md`) are:
 - metadata contains `orbit;pc` or `orbit;server` → add the host to `Orbit/Pending` and link the "Orbit Windows" template
 - metadata contains `orbit;rdp_server` → link "Orbit Windows" and "Orbit RDP Server" (this one holds `orbit.sessions`)
+- metadata contains `;outside_checker` (e.g. `orbit;pc;outside_checker;key=...`) → also link "Orbit Outside Checker" (holds `orbit.outside`)
 
 Standard Zabbix Windows items stay in use for CPU, RAM, network traffic per NIC (`net.if.in/out` → `rx_bps/tx_bps`), uptime (`system.uptime`) and ping. Logon events come from `orbit.logons` (not a Zabbix `eventlog[]` item, which would send every raw event). The Orbit items only add what Zabbix doesn't have out of the box.
 
@@ -177,6 +179,20 @@ Because the agent sends this value only when it can reach the Orbit server, an `
 - **Rights:** the Security log needs LocalSystem (the agent) or admin. As a normal user the output is `[]` and a note goes to stderr.
 - Backend: pulls the item's text history (not only the last value, because each value holds only the new events) every 2 min and stores `LogonEvent` rows, de-duplicated on `(device, at, event, username, logon_id)`. After a backend restart it re-reads the last 24 h.
 
+## orbit.outside (2m, outside-checker PC only)
+```json
+{"checked_at":"2026-09-25T07:14:35Z","source_public_ip":"198.51.100.7",
+ "targets":[{"ip":"203.0.113.10","ping_ok":true,"ping_ms":14,"ports":[{"port":443,"open":true},{"port":3389,"open":false}]},
+            {"ip":"203.0.113.11","ping_ok":false,"ping_ms":null,"ports":[{"port":443,"open":true},{"port":3389,"open":false}]}]}
+```
+- One branch PC on its **own broadband** checks the head office's static IPs from outside (decision 2026-09-25: no cloud server). It reports through its normal agent connection.
+- Targets: `C:\ProgramData\Orbit\outside-targets.json`, written by `Install-Orbit.ps1 -OutsideChecker -OutsideTargets <IPs> [-OutsidePorts 443,3389]`: `[{"ip":"203.0.113.10","ports":[443,3389]}]`. The list can change without touching the script (re-run the installer or edit the file). At most 32 IPs and 8 ports per IP; invalid entries are skipped.
+- Per IP, all in parallel: ICMP echo (2 tries, 800 ms each) and a TCP connect to each port (1 s). Hard total limit about 7 s (`-TotalMs`), so the item never hangs. No admin rights needed.
+- `source_public_ip`: best effort, one HTTPS GET to `https://api.ipify.org` (2 s), `null` when it fails. It shows which line the checker used (it must **not** be one of the head-office lines).
+- No targets file → `{"checked_at":..,"source_public_ip":null,"targets":[],"error":"no targets file"}`, with no network traffic.
+- Backend: finds the `orbit.outside` item by key on any host (no setting). An IP counts as answering when the ping works **or** any listed port is open (firewalls often drop ping on the WAN). `latency_ms` is the ping time. `Line.outside_ok` is true when at least one of the line's static IPs answers, false when none does, and `null` when there's no value from the last 10 minutes. IPs not in the checker's list fall back to the optional cloud probe (`icmpping[<ip>]` on host `orbit-probe`), else `null`.
+- Trigger: *outside checker sent no data for 10m* (`{$ORBIT.OUTSIDE.NODATA}`).
+
 ## Measured on the dev PC (Server 2022, i5-14600K, run as a **normal user**, 2026-09-25)
 | Key | Result | Cold ms | Warm ms | Output bytes |
 |---|---|---|---|---|
@@ -189,5 +205,7 @@ Because the agent sends this value only when it can reach the Orbit server, an `
 | orbit.idle | ok | 174 | 175 | 109 |
 | orbit.security | ok | 547 | 502 | 288 |
 | orbit.logons | ok (empty: not admin) | 162 | 136 | 2 |
+| orbit.outside | ok (no targets file) | 140 | 129 | 100 |
+| orbit.outside (test targets 192.0.2.1 + 127.0.0.1) | ok | 1211 | 1202 | 264 |
 
 The times include powershell.exe start-up. As SYSTEM, inventory also reads the physical-disk media type, sessions reads the CPU of every user's processes, and the QFE fallback returns data.

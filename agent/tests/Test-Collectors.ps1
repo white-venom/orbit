@@ -19,6 +19,12 @@ $env:ORBIT_DATA_DIR = $testData
 
 $failures = 0
 
+# orbit.outside test targets: only a TEST-NET-1 address (never answers) and this PC itself.
+# 135 (RPC endpoint mapper) always listens on Windows; port 1 is closed.
+$outsideTargets = Join-Path $testData 'outside-targets-test.json'
+[IO.File]::WriteAllText($outsideTargets, '[{"ip":"192.0.2.1","ports":[443]},{"ip":"127.0.0.1","ports":[135,1]}]')
+$outsideExpect = @{ '192.0.2.1' = @{ ping = $false; ports = @{ 443 = $false } }; '127.0.0.1' = @{ ping = $true; ports = @{ 135 = $true; 1 = $false } } }
+
 # ---------- 1. parse check ----------
 if (-not $SkipParse) {
     Write-Host "== Parse check =="
@@ -73,6 +79,12 @@ $specs = @(
     # The Security log needs admin/SYSTEM: as a normal user the expected result is [] plus a stderr note.
     @{ Key = 'orbit.logons'; Script = 'logons.ps1'; Kind = 'array'; Fields = @(); AdminOnly = $true
        ItemFields = @('at','event','user','domain','logon_type','source_ip','source_host','logon_id') }
+    # No targets file (ORBIT_DATA_DIR is the temp folder): expected {"targets":[]} with no network traffic.
+    @{ Key = 'orbit.outside'; Script = 'outside.ps1'; Kind = 'outside'; Fields = @('checked_at','source_public_ip','targets'); ItemFields = @()
+       ExpectEmpty = $true }
+    # Temp targets file; -SkipPublicIp so only the one sample run below does the public-IP lookup.
+    @{ Key = 'orbit.outside (test targets)'; Script = 'outside.ps1'; Kind = 'outside'; Args = @('-TargetsFile', $outsideTargets, '-SkipPublicIp')
+       Fields = @('checked_at','source_public_ip','targets'); ItemFields = @('ip','ping_ok','ping_ms','ports') }
 )
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
@@ -113,6 +125,30 @@ foreach ($s in $specs) {
                 foreach ($it in $items) { $problems += Test-Fields $it $s.ItemFields "[$i]."; $i++ }
                 $summary = "{0} items" -f $items.Count
                 if ($expectedEmpty) { $summary = '0 items (expected: not admin)' }
+            } elseif ($s.Kind -eq 'outside') {
+                $problems += Test-Fields $obj $s.Fields ''
+                $tg = @(); if ($obj.PSObject.Properties['targets']) { $tg = @($obj.targets) }
+                if ($s.ContainsKey('ExpectEmpty')) {
+                    if ($tg.Count -ne 0) { $problems += "expected no targets, got $($tg.Count)" }
+                    $summary = '0 targets (expected: no targets file)'
+                } else {
+                    $i = 0
+                    foreach ($t in $tg) {
+                        $problems += Test-Fields $t $s.ItemFields "targets[$i]."
+                        foreach ($p in @($t.ports)) { $problems += Test-Fields $p @('port', 'open') "targets[$i].ports." }
+                        $exp = $outsideExpect[[string]$t.ip]
+                        if (-not $exp) { $problems += "unexpected target $($t.ip)" }
+                        else {
+                            if ([bool]$t.ping_ok -ne $exp.ping) { $problems += "$($t.ip) ping_ok=$($t.ping_ok), expected $($exp.ping)" }
+                            foreach ($p in @($t.ports)) {
+                                if ($exp.ports.ContainsKey([int]$p.port) -and [bool]$p.open -ne $exp.ports[[int]$p.port]) { $problems += "$($t.ip):$($p.port) open=$($p.open), expected $($exp.ports[[int]$p.port])" }
+                            }
+                        }
+                        $i++
+                    }
+                    if ($tg.Count -ne $outsideExpect.Count) { $problems += "expected $($outsideExpect.Count) targets, got $($tg.Count)" }
+                    $summary = '{0} targets' -f $tg.Count
+                }
             } else {
                 $problems += Test-Fields $obj $s.Fields ''
             }
@@ -135,6 +171,11 @@ foreach ($s in $specs) {
 }
 $d = Invoke-Collector -Script 'internet.ps1' -ExtraArgs @('-Detail')
 Write-Host ("orbit.internet.detail: {0} ({1} ms)" -f $d.Text, $d.Ms)
+# The one run with the best-effort public-IP lookup (https://api.ipify.org); null is fine when it is unreachable.
+$o = Invoke-Collector -Script 'outside.ps1' -ExtraArgs @('-TargetsFile', $outsideTargets)
+Write-Host ("orbit.outside (with public IP lookup): {0} ({1} ms)" -f $o.Text, $o.Ms)
+try { if ($null -eq (ConvertFrom-Json -InputObject $o.Text).targets) { throw 'no targets field' } }
+catch { $failures++; Write-Host "FAIL  orbit.outside with public IP lookup: $($_.Exception.Message)" -ForegroundColor Red }
 
 try { Remove-Item -LiteralPath $testData -Recurse -Force } catch { }
 Write-Host ("`nResult: {0}" -f $(if ($failures -eq 0) { 'ALL OK' } else { "$failures failure(s)" }))

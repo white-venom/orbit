@@ -26,7 +26,8 @@
       5. Copy collectors + helper to C:\Program Files\Orbit.
       6. Install/upgrade Zabbix Agent 2 (MSI, silent, Authenticode signer checked), write our
          zabbix_agent2.conf (ServerActive=orbit:<port>, HostMetadata=orbit;<role>;key=<device_key>,
-         HostInterface=<this PC's IP towards Orbit>) + orbit.conf.
+         HostInterface=<this PC's IP towards Orbit>) + orbit.conf. The outside-checker PC gets
+         HostMetadata=orbit;<role>;outside_checker;key=<device_key> and outside-targets.json.
       7. Register scheduled tasks: session helper (at logon of any user, in the user's session)
          and the Windows Update scan (SYSTEM, every 6 h).
       8. Install the MeshCentral agent (skipped if already installed, unless -ForceMesh).
@@ -50,6 +51,18 @@
     Orbit root CA certificate. Default: bin\orbit-root-ca.crt (skipped with a warning if missing).
 .PARAMETER Role
     auto | pc | server | rdp_server
+.PARAMETER OutsideChecker
+    Makes this PC the outside checker: a branch PC on its own broadband that checks the head office's
+    static IPs from outside (collector outside.ps1, Zabbix key orbit.outside). Needs -OutsideTargets.
+    Writes C:\ProgramData\Orbit\outside-targets.json and adds ";outside_checker" to HostMetadata, so
+    auto-registration also links the "Orbit Outside Checker" template. Use it on ONE PC only.
+    Later re-runs without this switch keep the role as long as the targets file exists.
+.PARAMETER OutsideTargets
+    The static IPs to check, e.g. -OutsideTargets 203.0.113.10,203.0.113.11 (commas or spaces).
+.PARAMETER OutsidePorts
+    TCP ports to test on every target IP, e.g. -OutsidePorts 443,3389. Default: 443. Ping is always done.
+.PARAMETER RemoveOutsideChecker
+    Turns the outside-checker role off again (deletes the targets file, removes the metadata suffix).
 .PARAMETER Uninstall
     Removes everything this installer added.
 
@@ -58,6 +71,9 @@
     (defaults: both host IPs, Main ports, files from bin\)
 .EXAMPLE
     .\Install-Orbit.ps1 -PortSet Alt -Role rdp_server
+.EXAMPLE
+    .\Install-Orbit.ps1 -OutsideChecker -OutsideTargets 203.0.113.10,203.0.113.11 -OutsidePorts 443,3389
+    (on the one branch PC with its own broadband)
 #>
 [CmdletBinding()]
 param(
@@ -71,6 +87,10 @@ param(
     [string]$SourceDir,
     [switch]$ForceMesh,
     [switch]$SkipMesh,
+    [switch]$OutsideChecker,
+    [string[]]$OutsideTargets,
+    [string[]]$OutsidePorts,
+    [switch]$RemoveOutsideChecker,
     [switch]$Uninstall
 )
 
@@ -100,6 +120,8 @@ $LogFile        = Join-Path $DataDir 'install.log'
 $HostsFile      = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
 $HostsTag       = '# orbit-agent'
 $CaStateFile    = Join-Path $DataDir 'root-ca-added.txt'   # thumbprints this installer added to LocalMachine\Root
+$OutsideFile    = Join-Path $DataDir 'outside-targets.json' # read by collectors\outside.ps1 (orbit.outside)
+$OutsideDefaultPorts = @(443)
 $TaskPath       = '\Orbit\'
 $HelperTaskName = 'Orbit Session Helper'
 $WuTaskName     = 'Orbit WU Scan'
@@ -619,6 +641,60 @@ function Uninstall-MeshAgent {
     Write-Log 'MeshCentral agent not found; nothing to remove'
 }
 
+# ---------------------------------------------------------------- outside checker
+function Split-ListArg {
+    # "-X a,b" arrives as one string through Install-Orbit.cmd / powershell -File: split on commas and spaces.
+    param([string[]]$Values)
+    return @($Values | ForEach-Object { "$_" -split '[,;\s]+' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+
+function Set-OutsideChecker {
+    # Returns $true when this PC is the outside checker after this run.
+    if ($RemoveOutsideChecker) {
+        if (Test-Path -LiteralPath $OutsideFile) { Remove-Item -LiteralPath $OutsideFile -Force; Write-Log "Outside checker: role removed ($OutsideFile deleted)" }
+        else { Write-Log 'Outside checker: not set on this PC; nothing to remove' }
+        Write-Log 'Outside checker: unlink the "Orbit Outside Checker" template from this host in Zabbix by hand' 'WARN'
+        return $false
+    }
+    if (-not $OutsideChecker) {
+        if ($BoundParams.ContainsKey('OutsideTargets') -or $BoundParams.ContainsKey('OutsidePorts')) {
+            throw '-OutsideTargets / -OutsidePorts need -OutsideChecker'
+        }
+        if (Test-Path -LiteralPath $OutsideFile) { Write-Log "Outside checker: role kept (existing $OutsideFile)"; return $true }
+        return $false
+    }
+
+    $ips = @()
+    foreach ($t in (Split-ListArg $OutsideTargets)) {
+        $a = $null
+        if (-not [Net.IPAddress]::TryParse($t, [ref]$a)) { throw "-OutsideTargets: '$t' is not an IP address" }
+        $ip = $a.ToString()
+        if ($ips -notcontains $ip) { $ips += $ip }
+    }
+    if ($ips.Count -eq 0) { throw '-OutsideChecker needs -OutsideTargets <static IPs>, e.g. -OutsideTargets 203.0.113.10,203.0.113.11' }
+    if ($ips.Count -gt 32) { throw "-OutsideTargets: at most 32 IPs (got $($ips.Count))" }
+
+    $ports = @()
+    $portArgs = if ($OutsidePorts) { Split-ListArg $OutsidePorts } else { $OutsideDefaultPorts }
+    foreach ($p in $portArgs) {
+        $n = 0
+        if (-not [int]::TryParse([string]$p, [ref]$n) -or $n -lt 1 -or $n -gt 65535) { throw "-OutsidePorts: '$p' is not a port number (1-65535)" }
+        if ($ports -notcontains $n) { $ports += $n }
+    }
+    if ($ports.Count -gt 8) { throw "-OutsidePorts: at most 8 ports (got $($ports.Count))" }
+
+    # Built by hand (validated IPs and ints only): PS 5.1 ConvertTo-Json mangles one-element arrays.
+    $portJson = '[' + ($ports -join ',') + ']'
+    $json = '[' + (($ips | ForEach-Object { '{{"ip":"{0}","ports":{1}}}' -f $_, $portJson }) -join ',') + ']'
+    $old = if (Test-Path -LiteralPath $OutsideFile) { [IO.File]::ReadAllText($OutsideFile) } else { '' }
+    if ($old -ne $json) { Write-TextNoBom -Path $OutsideFile -Text $json }
+    Write-Log ("Outside checker: {0} target IP(s), ports {1} -> {2}" -f $ips.Count, ($ports -join ','), $OutsideFile)
+    foreach ($ip in $ips) {
+        if ($ip -match '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)') { Write-Log "Outside checker: $ip is a private address; the checker is meant for the public static IPs" 'WARN' }
+    }
+    return $true
+}
+
 # ---------------------------------------------------------------- uninstall
 function Invoke-Uninstall {
     Write-Log '=== Orbit uninstall started ==='
@@ -664,6 +740,7 @@ try {
     Write-Log "Role: $deviceRole"
 
     New-OrbitDataDir
+    $isOutsideChecker = Set-OutsideChecker
 
     $picked = Select-OrbitServer -Candidates $OrbitServer -Port $zabbixPort
     $serverName = $picked
@@ -679,6 +756,8 @@ try {
     Copy-OrbitFiles
     $deviceKey = Get-DeviceKey
     $hostMetadata = "orbit;$deviceRole"
+    # Extra role: auto-registration links "Orbit Outside Checker" when the metadata contains ";outside_checker".
+    if ($isOutsideChecker) { $hostMetadata += ';outside_checker' }
     if ($deviceKey) { $hostMetadata += ";key=$deviceKey" } else { Write-Log 'device_key not available; HostMetadata without key' 'WARN' }
     Install-ZabbixAgent -ServerActive $serverActive -HostMetadata $hostMetadata -HostInterface $hostInterface
     Register-OrbitTasks
@@ -687,6 +766,7 @@ try {
     $state = [ordered]@{
         version = $OrbitVersion; role = $deviceRole; port_set = $PortSet; server_ip = $picked
         server_active = $serverActive; host_metadata = $hostMetadata; host_interface = $hostInterface
+        outside_checker = [bool]$isOutsideChecker
         dashboard = ('https://orbit:{0}' -f $httpsPort)
         installed_at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     }

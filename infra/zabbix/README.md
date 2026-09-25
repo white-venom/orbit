@@ -17,6 +17,7 @@
 
     Triggers: *host unavailable* (no `agent.ping` data for `{$ORBIT.NODATA}` = 3m), *LAN only for 5 minutes*.
   - **Orbit RDP Server**: `orbit.sessions` (60s, timeout 10s, a JSON array) plus the dependent item `orbit.sessions.count` (`$.length()`).
+  - **Orbit Outside Checker** (the one branch PC that checks the static IPs from outside): `orbit.outside` (2m, timeout 15s, a JSON object, 7d history) and the trigger *outside checker sent no data for `{$ORBIT.OUTSIDE.NODATA}`* (10m).
 - The `orbit.*` values except `orbit.internet` are JSON stored as Zabbix **text**. The Orbit backend reads them through the Zabbix API and parses them. The shapes are in `docs/zabbix-items.md`; keep the item descriptions in sync with the installer's UserParameters.
 - The item timeouts matter: in Zabbix 7.0 the server sends each active item's timeout to the agent, and the global default is only 3s.
 
@@ -28,6 +29,7 @@ ListenIP=127.0.0.1                        # nothing on the network can connect i
 ServerActive=orbit:10051                  # "orbit" = hosts entry; test VM on the Alt port set: orbit:20051
 HostnameItem=system.hostname              # = the computer name
 HostMetadata=orbit;<role>;key=<device_key>        # role = pc | server | rdp_server
+                                                  # outside checker: orbit;<role>;outside_checker;key=<device_key>
 HostInterface=<the PC's IPv4 towards Orbit>       # REQUIRED, see "NAT" below
 Timeout=10
 ```
@@ -47,9 +49,12 @@ They can't be exported inside a template, so create them by hand (or later throu
 | 2 | Orbit – servers | contains `orbit;server` | Add host · group `Orbit/Pending` · link `Orbit Windows` · inventory *Automatic* |
 | 3 | Orbit – PCs | contains `orbit;pc` | Add host · group `Orbit/Pending` · link `Orbit Windows` · inventory *Automatic* |
 | 4 | Orbit – VM itself | contains `orbit;orbit_vm` | Add host · group `Orbit/Infrastructure` · link `Linux by Zabbix agent active` |
+| 5 | Orbit – outside checker | contains `;outside_checker` | Add host · Link template `Orbit Outside Checker` |
 
 - Condition type: *Host metadata* → *contains*. The order doesn't matter, because none of the role strings is part of another (`orbit;server` is not inside `orbit;rdp_server`), and the `key=` part can't contain `;`.
-- The agent metadata looks like `orbit;pc;key=03FF0210-04E0-0506-9E06-850700080009`.
+- Zabbix runs **every** matching action, so the outside-checker PC gets action 3 (or 1/2) **and** action 5: "Orbit Windows" plus "Orbit Outside Checker".
+- The agent metadata looks like `orbit;pc;key=03FF0210-04E0-0506-9E06-850700080009`, or `orbit;pc;outside_checker;key=...` on the outside checker.
+- A metadata change (e.g. a re-run with `-OutsideChecker` on an already registered PC) makes the agent register again, so action 5 also runs for existing hosts. Removing the role (`-RemoveOutsideChecker`) does not unlink the template: unlink it by hand.
 - `Orbit/Pending` matches the dashboard's **Pending** list. When an admin approves a device in Orbit, the backend moves it to `Orbit/<Branch>/<Room>` through the API.
 - Security: in *Administration → General → Autoregistration*, turn on PSK encryption later (phase 2). The installer will then also need to write `TLSConnect=psk` and `TLSAccept=psk`, with a PSK identity and file (not done yet).
 
@@ -70,4 +75,8 @@ They can't be exported inside a template, so create them by hand (or later throu
 - Traps (UDP 162) need the `snmptraps` profile: `orbit-compose --profile snmptraps up -d zabbix-snmptraps`.
 
 ## External probe (lease-line checks from outside)
-See `../probe/README.md`. In Zabbix: *Administration → Proxies → Create proxy* `orbit-probe`, mode **Passive**, address `<VPS IP>`, port 10051, encryption PSK. Then create hosts `line-<public IP>`, monitored by proxy `orbit-probe`, using the template `ICMP Ping`, plus `net.tcp.service` checks for open services.
+The plan is a branch PC running the outside-checker collector; no cloud server is needed.
+- Install on that PC: `Install-Orbit.ps1 -OutsideChecker -OutsideTargets <the 15 static IPs> [-OutsidePorts 443,3389]`. It writes `C:\ProgramData\Orbit\outside-targets.json` and the `;outside_checker` metadata (action 5 above).
+- The backend finds the checker by its `orbit.outside` item (any host), maps each static IP onto its line, and treats data older than 10 minutes as unknown. Nothing to configure in Orbit.
+
+The optional cloud fallback is in `../probe/README.md`. In Zabbix: *Administration → Proxies → Create proxy* `orbit-probe`, mode **Passive**, address `<VPS IP>`, port 10051, encryption PSK. Then create hosts `line-<public IP>`, monitored by proxy `orbit-probe`, using the template `ICMP Ping`, plus `net.tcp.service` checks for open services.

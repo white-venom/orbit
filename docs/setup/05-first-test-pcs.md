@@ -39,6 +39,9 @@ Goal: 2–3 PCs appear in the **Pending** list on the dashboard, get approved, a
    | `-MeshInstallUrl` | none | `https://mesh.orbit:8443/meshagents?id=4&meshid=<id>&installflags=0` instead of the exe |
    | `-RootCaPath` | `bin\orbit-root-ca.crt` | |
    | `-SkipMesh` / `-ForceMesh` | off | Skip, or reinstall, the MeshCentral agent |
+   | `-OutsideChecker` + `-OutsideTargets` | off | One branch PC only: check the static IPs from outside (see below) |
+   | `-OutsidePorts` | `443` | TCP ports tested on every target IP (ping is always done) |
+   | `-RemoveOutsideChecker` | off | Turns the outside-checker role off again |
    | `-Uninstall` | off | Removes everything the installer added |
 
    The same keys (except the switches) can go in `installer\Install-Orbit.settings.psd1` (copy the `.example` file).
@@ -66,6 +69,19 @@ Orbit can scan the office subnets and list printers, phones, cameras and other d
 4. Orbit → **Pending** → *Unknown devices* → **Scan now**. The line "Last scan: … · N found" updates when the run ends. After that it runs every 30 minutes (`ORBIT_DISCOVERY_INTERVAL_MINUTES`).
 - Behind NAT there are no MAC addresses, so a device is identified by its IP. A DHCP device that changes IP shows up again under the new IP; the old entry is removed after 7 days unseen.
 - If a Zabbix discovery rule exists (Zabbix → *Data collection → Discovery*), Orbit also reads its results.
+
+## Outside checker (branch PC)
+One branch PC checks the head office's 15 static IPs "from outside" and reports through its normal agent. No cloud server is needed. It's not needed for the Phase 1 demo.
+1. Pick a branch PC that stays on in office hours and whose internet goes out through the **branch's own broadband** (not through a head-office line or VPN). Check it with `(Invoke-RestMethod https://api.ipify.org)`: the answer must **not** be one of the head-office static IPs.
+2. Install (or re-run) the agent on it with the extra switches, as admin:
+   ```
+   powershell -ExecutionPolicy Bypass -File .\agent\installer\Install-Orbit.ps1 -OutsideChecker -OutsideTargets 203.0.113.10,203.0.113.11,... -OutsidePorts 443
+   ```
+   - Use the real static IPs. Add ports that are meant to be open from outside (e.g. the VPN port). Ping alone is often blocked by the firewall.
+   - The log shows `Outside checker: N target IP(s)`, and `installed.json` shows `"outside_checker":true` and metadata `orbit;pc;outside_checker;key=...`.
+3. Zabbix: auto-registration action 5 (`infra/zabbix/README.md`) links **Orbit Outside Checker** to that host. Within 5 minutes *Latest data* shows `orbit.outside`.
+4. Orbit → **Lines**: each static IP shows "outside" OK/failed. A line is reachable from outside when at least one of its IPs answers. No data for 10 minutes = unknown.
+- To change the IP list later, re-run step 2 with the new list. To stop: `-RemoveOutsideChecker`, then unlink the template in Zabbix.
 
 ## If something goes wrong
 - Installer log: `C:\ProgramData\Orbit\install.log`

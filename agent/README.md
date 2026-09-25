@@ -2,7 +2,7 @@
 
 This package covers the endpoint side of Orbit, installed on every Windows PC and server (about 170 machines). It installs:
 - **Zabbix Agent 2**, for monitoring. It uses active checks only, so the agent connects out to the Orbit VM on TCP 10051.
-- **Orbit collectors**, small PowerShell scripts that Zabbix runs, which report inventory, IPs, software, ports, internet state, RDP sessions, idle time, security state and login history.
+- **Orbit collectors**, small PowerShell scripts that Zabbix runs, which report inventory, IPs, software, ports, internet state, RDP sessions, idle time, security state and login history (plus, on one branch PC, the outside check of the static IPs).
 - **Orbit session helper**, which runs hidden in each user's session and reports keyboard/mouse idle time and window titles.
 - **MeshCentral agent**, for remote desktop and power actions (phase 2). It connects out to `wss://mesh.orbit:8443`.
 - **The Orbit root CA** (Caddy's local CA) in the Local Computer trusted roots, and a hosts-file line for `orbit mesh.orbit zabbix.orbit n8n.orbit`.
@@ -24,6 +24,7 @@ No inbound port is opened on the PCs. Everything works with Windows PowerShell 5
 | `collectors/idle.ps1` | `orbit.idle`: last keyboard/mouse input per session, from the helper files |
 | `collectors/security.ps1` | `orbit.security`: antivirus and Windows Update state. `-WuScan` is the slow update search run by a scheduled task |
 | `collectors/logons.ps1` | `orbit.logons`: new logon, logoff, failed logon, lock and unlock events from the Security log since the last run (login history) |
+| `collectors/outside.ps1` | `orbit.outside`: **outside-checker PC only**. Pings and TCP-checks the head office's static IPs from a branch broadband line; targets in `C:\ProgramData\Orbit\outside-targets.json` |
 | `helper/OrbitSessionHelper.ps1` | Runs in each user session and writes `C:\ProgramData\Orbit\idle\<session>.json` every 30 s. Has a TODO hook for phase-2 screenshots |
 | `helper/OrbitSessionHelper.vbs` | Starts the helper without a window flash |
 | `zabbix/zabbix_agent2.conf.template` | Agent config: active checks, auto-registration metadata, timeouts, persistent buffer |
@@ -70,6 +71,11 @@ It runs as Administrator or SYSTEM, and it is idempotent, so a re-run upgrades i
    - `Orbit WU Scan` runs as SYSTEM every 6 h and 15 min after boot, and counts pending Windows updates.
 8. **MeshCentral agent:** runs `meshagent.exe -fullinstall` with the only `bin\meshagent*.exe` (or `-MeshAgentPath`, or a download from `-MeshInstallUrl` such as `https://mesh.orbit:8443/meshagents?id=4&meshid=...&installflags=0`). This is skipped if the "Mesh Agent" service already exists; `-ForceMesh` reinstalls it.
 9. **Log:** everything is logged to `C:\ProgramData\Orbit\install.log`. `installed.json` records the chosen IP, port set, metadata and interface.
+
+**Outside checker (one branch PC only):** `Install-Orbit.ps1 -OutsideChecker -OutsideTargets 203.0.113.10,203.0.113.11 [-OutsidePorts 443,3389]`
+- Writes `C:\ProgramData\Orbit\outside-targets.json` (`[{"ip":..,"ports":[..]}]`, default port 443) and adds `;outside_checker` to the metadata (`orbit;pc;outside_checker;key=...`). Auto-registration then also links the "Orbit Outside Checker" template (`orbit.outside`, every 2 min).
+- Pick a branch PC whose internet goes out through its **own broadband**, not through a head-office line, or the check is not "from outside".
+- Re-runs without the switch (GPO, push) keep the role while the targets file exists. `-RemoveOutsideChecker` turns it off; unlink the template in Zabbix by hand.
 
 Uninstall: `Install-Orbit.cmd -Uninstall` removes the tasks, Mesh agent, Zabbix agent, `C:\Program Files\Orbit`, the hosts entry, the root CA (only if the installer added it) and the data folder. It keeps `install.log`.
 
@@ -125,6 +131,7 @@ Add these if the antivirus flags PowerShell running from these folders or blocks
 - **Per-user software:** installs of users who are logged off are not visible (their HKCU isn't loaded). They appear once the user logs on.
 - **Proxy:** `orbit.internet` checks the direct route without a proxy. Proxy-only PCs report `lan_only`.
 - **Login history:** `orbit.logons` needs LocalSystem or admin to read the Security log. Run by hand as a normal user it prints `[]` plus a note on stderr, and the test runner marks that as expected. Lock/unlock events (4800/4801) only appear when the "Audit Other Logon/Logoff Events" policy is on (it is off by default); logon, logoff and failed logons are audited by default.
+- **Outside checker:** `orbit.outside` makes one HTTPS call to `https://api.ipify.org` per run to learn the checker's public IP (best effort, `null` if blocked). The test runner probes only `192.0.2.1` (TEST-NET, never answers) and `127.0.0.1`.
 - **Helper start:** users who are already logged on during the install get the helper at their next logon. The installer also tries to start it right away.
 - **VBScript:** the hidden launcher uses wscript. If a future Windows removes VBScript, the installer falls back to hidden PowerShell, which may flash a window once at logon.
 - **Screenshots (phase 2)** belong in the session helper, where the TODO hook is. Only code running inside the user's session can capture it.

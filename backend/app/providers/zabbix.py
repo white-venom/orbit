@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import itertools
 import json
 import threading
@@ -50,6 +51,9 @@ KEY_IDLE = "orbit.idle"
 KEY_SESSIONS = "orbit.sessions"
 KEY_SECURITY = "orbit.security"
 KEY_LOGONS = "orbit.logons"
+# Outside view of the static IPs from the branch-PC outside checker (template "Orbit Outside Checker").
+KEY_OUTSIDE = "orbit.outside"
+OUTSIDE_STALE_SECONDS = 600
 VALUE_TYPE_TEXT = 4
 LOGON_FIRST_LOOKBACK = 24 * 3600  # first pull after a backend start (Zabbix keeps 7 days)
 LOGON_PULL_SECONDS = 120
@@ -459,7 +463,53 @@ def map_logons(value: Any) -> list[LiveLogon]:
     return out
 
 
-def map_line_live(line: Line, items: dict[str, dict[str, Any]], probe_items: dict[str, dict[str, Any]]) -> LineLive:
+def _norm_ip(value: Any) -> str:
+    text = str(value or "").strip()
+    try:
+        return ipaddress.ip_address(text).compressed
+    except ValueError:
+        return text
+
+
+def map_outside(items: Iterable[dict[str, Any]], now: datetime) -> dict[str, StaticIpCheck]:
+    """orbit.outside items (normally one, from the outside-checker PC) -> normalized IP -> StaticIpCheck.
+
+    Value: {checked_at, source_public_ip, targets:[{ip, ping_ok, ping_ms, ports:[{port, open}]}]}.
+    An IP counts as answering when the ping works or any listed TCP port is open (many firewalls drop
+    ping on the WAN side). latency_ms is the ping time. Values older than OUTSIDE_STALE_SECONDS are
+    ignored; with several checkers the newest value wins per IP."""
+    fresh: list[tuple[datetime, dict[str, Any]]] = []
+    for it in items:
+        clock = _clock(it)
+        if clock is None or (now - clock).total_seconds() > OUTSIDE_STALE_SECONDS:
+            continue
+        fresh.append((clock, it))
+    out: dict[str, StaticIpCheck] = {}
+    for _, it in sorted(fresh, key=lambda x: x[0]):
+        data = parse_json_value(it.get("lastvalue"))
+        targets = data.get("targets") if isinstance(data, dict) else None
+        for t in targets if isinstance(targets, list) else []:
+            if not isinstance(t, dict) or not t.get("ip"):
+                continue
+            ping_ok = t.get("ping_ok") is True
+            ports = t.get("ports") if isinstance(t.get("ports"), list) else []
+            port_open = any(isinstance(p, dict) and p.get("open") is True for p in ports)
+            ms = _float(t.get("ping_ms")) if ping_ok else None
+            ip = _norm_ip(t["ip"])
+            out[ip] = StaticIpCheck(
+                ip=ip, outside_ok=ping_ok or port_open, latency_ms=round(ms, 1) if ms is not None else None
+            )
+    return out
+
+
+def map_line_live(
+    line: Line,
+    items: dict[str, dict[str, Any]],
+    probe_items: dict[str, dict[str, Any]],
+    outside: dict[str, StaticIpCheck] | None = None,
+) -> LineLive:
+    """Inside view from the line host's simple checks; outside view per static IP from the outside checker
+    (orbit.outside, see map_outside), else from the optional cloud probe host's icmpping[<ip>] items."""
     lv = LineLive()
     ping = items.get(KEY_ICMP)
     if ping is not None:
@@ -476,6 +526,10 @@ def map_line_live(line: Line, items: dict[str, dict[str, Any]], probe_items: dic
     lv.tx_bps = sum(v for v in tx if v is not None) if tx else None
 
     for ip in line.static_ips or []:
+        seen = (outside or {}).get(_norm_ip(ip))
+        if seen is not None:
+            lv.static_ip_checks.append(StaticIpCheck(ip=ip, outside_ok=seen.outside_ok, latency_ms=seen.latency_ms))
+            continue
         p = probe_items.get(f"{KEY_ICMP}[{ip}]")
         s = probe_items.get(f"{KEY_ICMP_SEC}[{ip}]")
         ok = None if p is None else str(p.get("lastvalue")) == "1"
@@ -726,16 +780,23 @@ class ZabbixProvider(Provider):
 
         return self._cached("probe", load)  # type: ignore[no-any-return]
 
+    def _outside_items(self) -> list[dict[str, Any]]:
+        """orbit.outside items of whichever host runs the outside checker (found by key, no setting needed)."""
+        return self._cached(  # type: ignore[no-any-return]
+            "outside", lambda: self.client.item_get(filter={"key_": KEY_OUTSIDE}, monitored=True)
+        )
+
     def line_live(self, lines: list[Line]) -> dict[int, LineLive]:
         hostids = [ln.zabbix_host_id for ln in lines if ln.zabbix_host_id]
         try:
             items = self._items(hostids)
             probe = self._probe_items()
+            outside = map_outside(self._outside_items(), utcnow())
         except ZabbixError:
             return {ln.id: LineLive() for ln in lines}
         out: dict[int, LineLive] = {}
         for ln in lines:
-            lv = map_line_live(ln, items.get(ln.zabbix_host_id or "", {}), probe)
+            lv = map_line_live(ln, items.get(ln.zabbix_host_id or "", {}), probe, outside)
             ping = items.get(ln.zabbix_host_id or "", {}).get(KEY_ICMP)
             if ping is not None:
                 lv.uptime_pct_30d = self._uptime_30d(str(ping["itemid"]))

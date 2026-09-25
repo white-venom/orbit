@@ -38,12 +38,14 @@ param(
     [string]$ComputerListFile,
     [System.Management.Automation.PSCredential]$Credential,
     [ValidateSet('Task', 'WinRM')][string]$Method = 'Task',
-    [string]$PackagePath = (Split-Path -Parent $PSScriptRoot),   # the agent folder (collectors, helper, zabbix, installer)
+    [string]$PackagePath,                                        # default: the agent folder (collectors, helper, zabbix, installer)
     [string]$InstallArguments = '',                              # extra args for Install-Orbit.ps1
     [int]$TimeoutMinutes = 10
 )
 
 $ErrorActionPreference = 'Stop'
+# PS 5.1 leaves $PSScriptRoot empty in param() defaults under 'powershell.exe -File', so the default is set here.
+if (-not $PackagePath) { $PackagePath = Split-Path -Parent $PSScriptRoot }
 
 $targets = @()
 if ($ComputerName) { $targets += $ComputerName }
