@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it } from 'vitest'
+import { cleanup, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { TooltipProvider } from './tooltip'
 import { StatTile } from './stat-tile'
@@ -15,6 +15,8 @@ function renderTile(props: Parameters<typeof StatTile>[0]) {
 }
 
 describe('StatTile', () => {
+  afterEach(cleanup)
+
   it('is a link when the user can open the page', () => {
     renderTile({ label: 'Lines up', value: 4, of: 5, to: '/lines' })
     expect(screen.getByRole('link')).toHaveAttribute('href', '/lines')
