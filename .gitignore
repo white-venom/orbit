@@ -40,3 +40,11 @@ Thumbs.db
 
 # Local validation tools
 infra/.venv/
+
+# Playwright e2e artifacts (frontend)
+frontend/test-results/
+frontend/playwright-report/
+frontend/e2e/screenshots/
+frontend/blob-report/
+frontend/playwright/.cache/
+

@@ -128,9 +128,12 @@ def parse_cidr_list(raw: str) -> list[str]:
     return [c.strip() for c in raw.replace(";", ",").split(",") if c.strip()]
 
 
-def expand_targets(cidrs: Iterable[str], max_hosts: int, allow_large: bool) -> tuple[list[str], list[str], list[str]]:
+def expand_targets(
+    cidrs: Iterable[str], max_hosts: int, allow_large: bool, private_only: bool = False
+) -> tuple[list[str], list[str], list[str]]:
     """Return (host IPs, networks used, errors). IPv4 only; /16 or larger is skipped unless allowed;
-    at most max_hosts addresses in total (overlapping networks are counted once)."""
+    at most max_hosts addresses in total (overlapping networks are counted once).
+    private_only skips public ranges (used for networks typed on the Networks page)."""
     ips: list[str] = []
     seen: set[str] = set()
     used: list[str] = []
@@ -150,6 +153,9 @@ def expand_targets(cidrs: Iterable[str], max_hosts: int, allow_large: bool) -> t
             continue
         if net.is_loopback or net.is_multicast or net.is_unspecified or net.is_link_local:
             errors.append(f"{net}: not a LAN range, skipped")
+            continue
+        if private_only and not net.is_private:
+            errors.append(f"{net}: public range, skipped (list it in ORBIT_DISCOVERY_SUBNETS to scan it)")
             continue
         if capped:
             errors.append(f"{net}: skipped, host limit of {max_hosts} reached")
@@ -407,7 +413,7 @@ def _new_device_event(db: Session, d: Device, f: HostFind) -> None:
             at=utcnow(),
             severity="info",
             kind="new_device",
-            title=f"Unknown device found on the network: {label}",
+            title=f"Unknown device found on the network: {label}"[:255],  # DNS names can be long
             device_id=d.id,
         )
     )
@@ -533,7 +539,12 @@ class DiscoveryRunner:
     def _run(self, stats: RunStats) -> None:
         with self.factory() as db:
             ips, used, errors = expand_targets(
-                self.target_cidrs(db), max(1, self.settings.discovery_max_hosts), self.settings.discovery_allow_large
+                self.target_cidrs(db),
+                max(1, self.settings.discovery_max_hosts),
+                self.settings.discovery_allow_large,
+                # Only an operator-set ORBIT_DISCOVERY_SUBNETS may include public ranges; networks added in
+                # the UI can't point the scanner at the internet.
+                private_only=not parse_cidr_list(self.settings.discovery_subnets),
             )
             stats.targets, stats.errors = used, list(errors)
             finds: dict[str, HostFind] = {}

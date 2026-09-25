@@ -12,7 +12,7 @@ export const useDevices = (q: Q) => useQuery({ queryKey: ['devices', q], queryFn
 export const useDevice = (id: number) => useQuery({ queryKey: ['device', id], queryFn: () => api.device(id), ...LIVE })
 export const useDeviceMetrics = (id: number, metric: MetricKey, range: MetricRange) =>
   useQuery({ queryKey: ['device-metrics', id, metric, range], queryFn: () => api.deviceMetrics(id, metric, range), ...LIVE })
-export const usePending = () => useQuery({ queryKey: ['pending'], queryFn: api.pending, ...LIVE })
+export const usePending = (enabled = true) => useQuery({ queryKey: ['pending'], queryFn: api.pending, enabled, ...LIVE })
 export const useRdpSessions = (q: Q) => useQuery({ queryKey: ['rdp-sessions', q], queryFn: () => api.rdpSessions(q), ...LIVE })
 export const useRdpHistory = (q: Q) => useQuery({ queryKey: ['rdp-history', q], queryFn: () => api.rdpHistory(q) })
 export const useRdpServers = () => useQuery({ queryKey: ['rdp-servers'], queryFn: api.rdpServers, ...LIVE })

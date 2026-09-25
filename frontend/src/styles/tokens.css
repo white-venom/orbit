@@ -59,8 +59,9 @@
   --text: #e6eaf0;
   --text-muted: #a6b0bf;
   --text-subtle: #8a96a8;
-  --primary: #3b82f6;
-  --primary-hover: #2563eb;
+  /* #2563eb keeps white button text at 5.2:1; #3b82f6 was only 3.7:1. */
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
   --on-primary: #ffffff;
   --link: #60a5fa;
   --ring: #60a5fa;

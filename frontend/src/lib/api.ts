@@ -45,6 +45,12 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn
 }
 
+// Called when the server says the user still has a temporary password (403 password_change_required).
+let onPasswordChangeRequired: (() => void) | null = null
+export function setPasswordChangeHandler(fn: () => void) {
+  onPasswordChangeRequired = fn
+}
+
 async function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
   const res = await fetch(`/api${path}${qs(query)}`, {
     method,
@@ -67,6 +73,7 @@ async function request<T>(method: string, path: string, body?: unknown, query?: 
     const msg = typeof d.detail === 'string' ? d.detail : `Request failed (${res.status})`
     const err = new ApiError(res.status, msg, d.code)
     if (res.status === 401 && path !== '/auth/login' && path !== '/auth/me') onUnauthorized?.()
+    if (res.status === 403 && d.code === 'password_change_required') onPasswordChangeRequired?.()
     throw err
   }
   return data as T

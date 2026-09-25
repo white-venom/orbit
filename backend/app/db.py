@@ -24,6 +24,21 @@ class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING)
 
 
+# Escape character for LIKE patterns built from user input. PostgreSQL treats "\" as the LIKE escape by
+# default (a trailing "\" is an error there), SQLite has none, so always escape and pass escape=LIKE_ESCAPE.
+LIKE_ESCAPE = "\\"
+
+
+def like_escape(value: str) -> str:
+    """Make user text literal inside a LIKE pattern: %, _ and \\ lose their special meaning."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def contains_pattern(value: str) -> str:
+    """Case-insensitive 'contains' pattern (compare against func.lower(column)), use with escape=LIKE_ESCAPE."""
+    return f"%{like_escape(value.strip().lower())}%"
+
+
 def make_engine(url: str) -> Engine:
     if url.startswith("sqlite"):
         engine = create_engine(url, connect_args={"check_same_thread": False})
@@ -49,7 +64,8 @@ def run_migrations(url: str) -> None:
 
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    cfg.set_main_option("sqlalchemy.url", url)
+    # Alembic's config is a ConfigParser: "%" must be doubled (URL-encoded passwords, ?options=-c...%3D...).
+    cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
     cfg.attributes["configure_logger"] = False
     command.upgrade(cfg, "head")
 

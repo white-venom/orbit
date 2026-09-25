@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from conftest import login, make_settings
+from conftest import db_url_for, login, make_settings
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select
 
@@ -15,7 +15,7 @@ from app.providers.demo import DemoProvider
 
 
 def test_alembic_migration_matches_models(tmp_path: Path) -> None:
-    url = f"sqlite:///{(tmp_path / 'm.db').as_posix()}"
+    url = db_url_for(tmp_path, "m.db")
     run_migrations(url)
     tables = set(inspect(make_engine(url)).get_table_names())
     assert set(Base.metadata.tables) <= tables

@@ -29,6 +29,14 @@ const KIND_LABEL: Record<string, string> = {
   unknown: 'Unknown',
 }
 
+// Plain-English text for the bulk-approve skip codes (docs/api-contract.md).
+const SKIP_REASON: Record<string, string> = {
+  naming_rule_no_match: 'name does not match a branch and room, choose a room',
+  no_room: 'choose a room',
+  not_pending: 'already approved',
+  not_found: 'no longer exists',
+}
+
 /** "Scan now" button + last scan line for the Unknown devices card. */
 function ScanControls() {
   const { can } = useAuth()
@@ -111,9 +119,14 @@ export function PendingPage() {
     mutationFn: (useNaming: boolean) =>
       api.approveBulk({ ids: [...selected], room_id: roomId ? Number(roomId) : undefined, use_naming_rule: useNaming }),
     onSuccess: (r) => {
-      if (r.skipped.length > 0)
-        toast.error(`${r.approved} approved, ${r.skipped.length} skipped: ${r.skipped.map((s) => s.reason).slice(0, 2).join('; ')}`)
-      else toast.success(`${r.approved} devices approved`)
+      if (r.skipped.length > 0) {
+        const why = r.skipped
+          .slice(0, 2)
+          .map((s) => `${items?.find((d) => d.id === s.id)?.hostname ?? `#${s.id}`} (${SKIP_REASON[s.reason] ?? s.reason})`)
+          .join('; ')
+        const more = r.skipped.length > 2 ? ` and ${r.skipped.length - 2} more` : ''
+        toast.error(`${r.approved} approved, ${r.skipped.length} skipped: ${why}${more}`)
+      } else toast.success(`${r.approved} devices approved`)
       refresh()
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not approve'),

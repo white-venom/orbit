@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import threading
 import time
@@ -51,7 +52,9 @@ def make_session_token(settings: Settings, user_id: int, session_version: int) -
 
 def read_session_token(settings: Settings, token: str) -> dict[str, Any] | None:
     try:
-        return jwt.decode(token, settings.secret_key, algorithms=[JWT_ALG])
+        return jwt.decode(
+            token, settings.secret_key, algorithms=[JWT_ALG], options={"require": ["exp", "iat", "sub", "sv"]}
+        )
     except jwt.PyJWTError:
         return None
 
@@ -67,11 +70,36 @@ def totp_uri(secret: str, username: str) -> str:
     return pyotp.TOTP(secret).provisioning_uri(name=username, issuer_name="Orbit")
 
 
-def verify_totp(secret: str, code: str) -> bool:
+def totp_counter(secret: str, code: str) -> int | None:
+    """The TOTP time step the code belongs to (current step +/- 1), or None if it is wrong."""
     code = (code or "").strip().replace(" ", "")
-    if not code.isdigit():
-        return False
-    return pyotp.TOTP(secret).verify(code, valid_window=1)
+    if not code.isdigit() or len(code) != 6:
+        return None
+    totp = pyotp.TOTP(secret)
+    base = totp.timecode(utcnow())
+    for step in (base - 1, base, base + 1):
+        if hmac.compare_digest(totp.generate_otp(step), code):
+            return step
+    return None
+
+
+def verify_totp(secret: str, code: str) -> bool:
+    return totp_counter(secret, code) is not None
+
+
+class TotpReplayGuard:
+    """Remembers the last accepted TOTP step per user, so a code can't be used twice (in-memory)."""
+
+    def __init__(self) -> None:
+        self._last: dict[int, int] = {}
+        self._lock = threading.Lock()
+
+    def accept(self, user_id: int, step: int) -> bool:
+        with self._lock:
+            if step <= self._last.get(user_id, -1):
+                return False
+            self._last[user_id] = step
+            return True
 
 
 # ---- Secret encryption ------------------------------------------------------

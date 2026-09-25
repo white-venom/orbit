@@ -11,8 +11,8 @@ from ..errors import ApiError, not_found
 from ..models import Branch, Room, User
 from ..permissions import CATALOG, MAX_SUPER_ADMINS
 from ..schemas import PermissionOut, ResetPasswordIn, ScopeModel, UserCreateIn, UserList, UserOut, UserPatchIn
-from ..security import hash_password, verify_password
-from .auth import user_out
+from ..security import hash_password
+from .auth import check_own_password, user_out
 
 router = APIRouter(tags=["users"])
 
@@ -66,6 +66,7 @@ def create_user(body: UserCreateIn, request: Request, db: DbDep, admin: SuperAdm
         permissions=sorted(set(body.permissions)),
         scope=_check_scope(db, body.scope),
         is_active=True,
+        must_change_password=True,  # the admin chose it; the user replaces it at first login
     )
     db.add(user)
     db.flush()
@@ -134,11 +135,12 @@ def reset_password(user_id: int, body: ResetPasswordIn, request: Request, db: Db
     if user.id == admin.id:
         # Your own password is changed in Settings, which asks for the current password.
         raise ApiError(409, "cannot_modify_self", "Use Settings > Change password to change your own password")
-    # Step-up check: the admin must re-enter their own password.
-    if not verify_password(admin.password_hash, body.admin_password):
+    # Step-up check: the admin must re-enter their own password (shares the login lockout).
+    if not check_own_password(request, db, admin, body.admin_password, "user.reset_password"):
         audit.record(db, request, admin, "user.reset_password_denied", "user", user.id, {"reason": "wrong_password"})
         raise ApiError(400, "wrong_password", "Your password is wrong")
     user.password_hash = hash_password(body.new_password)
+    user.must_change_password = True  # the admin knows it, so it is only temporary
     user.session_version += 1  # logs the user out everywhere
     audit.record(db, request, admin, "user.reset_password", "user", user.id, commit=False)
     db.commit()

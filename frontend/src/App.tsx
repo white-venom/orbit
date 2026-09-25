@@ -10,6 +10,7 @@ import { ToastProvider } from '@/components/ui/toast'
 import { EmptyState, Skeleton } from '@/components/ui/feedback'
 import { AppShell } from '@/components/layout/app-shell'
 import { LoginPage } from '@/pages/login'
+import { SetPasswordPage } from '@/pages/set-password'
 import { OverviewPage } from '@/pages/overview'
 
 const DevicesPage = lazy(() => import('@/pages/devices').then((m) => ({ default: m.DevicesPage })))
@@ -65,6 +66,7 @@ function Routed() {
       </div>
     )
   if (!user) return <LoginPage />
+  if (user.must_change_password) return <SetPasswordPage />
   return (
     <Routes>
       <Route element={<AppShell />}>

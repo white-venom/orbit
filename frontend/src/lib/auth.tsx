@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, ApiError, setUnauthorizedHandler } from './api'
+import { api, ApiError, setPasswordChangeHandler, setUnauthorizedHandler } from './api'
 import type { Permission, User } from './types'
 
 interface AuthState {
@@ -36,6 +36,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [qc])
 
   useEffect(() => setUnauthorizedHandler(clear), [clear])
+  useEffect(
+    () =>
+      setPasswordChangeHandler(() => {
+        void qc.invalidateQueries({ queryKey: ['me'] })
+      }),
+    [qc],
+  )
 
   const user = me.data ?? null
   const isSuperAdmin = user?.role === 'super_admin'

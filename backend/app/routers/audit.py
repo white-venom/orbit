@@ -8,6 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 
+from ..db import LIKE_ESCAPE, like_escape
 from ..deps import DbDep, require_permission
 from ..models import AuditLog, User
 from ..schemas import AuditList, AuditOut
@@ -32,7 +33,7 @@ def list_audit(
         q = q.where(AuditLog.user_id == user_id)
     if action:
         # "device" matches device.approve, device.create, ...
-        q = q.where((AuditLog.action == action) | AuditLog.action.like(f"{action}.%"))
+        q = q.where((AuditLog.action == action) | AuditLog.action.like(f"{like_escape(action)}.%", escape=LIKE_ESCAPE))
     if from_ is not None:
         q = q.where(AuditLog.at >= from_)
     if to is not None:

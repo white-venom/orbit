@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request, Response
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from .. import audit
-from ..deps import DbDep, SettingsDep, UserDep
+from ..config import Settings
+from ..deps import DbDep, SessionUserDep, SettingsDep, UserDep
 from ..errors import ApiError
 from ..models import User
 from ..permissions import effective_permissions, effective_scope
@@ -14,12 +16,14 @@ from ..schemas import ChangePasswordIn, LoginIn, LoginOut, PasswordIn, TotpCodeI
 from ..security import (
     COOKIE_NAME,
     DUMMY_HASH,
+    LoginLimiter,
+    TotpReplayGuard,
     hash_password,
     make_session_token,
     new_totp_secret,
+    totp_counter,
     totp_uri,
     verify_password,
-    verify_totp,
 )
 from ..timeutil import utcnow
 
@@ -35,6 +39,7 @@ def user_out(user: User) -> UserOut:
         role=user.role,  # type: ignore[arg-type]
         is_active=user.is_active,
         totp_enabled=user.totp_enabled,
+        must_change_password=bool(user.must_change_password),
         permissions=effective_permissions(user),  # type: ignore[arg-type]
         scope=effective_scope(user),  # type: ignore[arg-type]
         last_login_at=user.last_login_at,
@@ -42,9 +47,56 @@ def user_out(user: User) -> UserOut:
     )
 
 
+def _limiter(request: Request) -> LoginLimiter:
+    return request.app.state.login_limiter  # type: ignore[no-any-return]
+
+
+def _totp_guard(request: Request) -> TotpReplayGuard:
+    return request.app.state.totp_guard  # type: ignore[no-any-return]
+
+
+def _locked_error(wait: int) -> ApiError:
+    return ApiError(
+        429,
+        "too_many_attempts",
+        f"Too many failed attempts. Try again in {wait} seconds.",
+        {"Retry-After": str(wait)},
+    )
+
+
+def check_own_password(request: Request, db: Session, user: User, password: str, action: str) -> bool:
+    """Step-up check of the acting user's own password (change-password, 2FA off, reset-password).
+
+    Shares the login lockout: wrong passwords here count as failed logins for this username and IP,
+    so a stolen session can't be used to guess the password. Raises 429 while locked.
+    """
+    limiter = _limiter(request)
+    ip = audit.client_ip(request)
+    wait = limiter.locked_for(user.username, ip)
+    if wait:
+        audit.record(db, request, user, f"{action}_locked", "user", user.id)
+        raise _locked_error(wait)
+    if verify_password(user.password_hash, password):
+        return True
+    limiter.failure(user.username, ip)
+    return False
+
+
+def _set_session_cookie(response: Response, settings: Settings, user: User) -> None:
+    response.set_cookie(
+        COOKIE_NAME,
+        make_session_token(settings, user.id, user.session_version),
+        max_age=settings.session_hours * 3600,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="strict",
+        path="/",
+    )
+
+
 @router.post("/login", response_model=LoginOut)
 def login(body: LoginIn, request: Request, response: Response, db: DbDep, settings: SettingsDep) -> LoginOut:
-    limiter = request.app.state.login_limiter
+    limiter = _limiter(request)
     ip = audit.client_ip(request)
     wait = limiter.locked_for(body.username, ip)
     if wait:
@@ -73,30 +125,24 @@ def login(body: LoginIn, request: Request, response: Response, db: DbDep, settin
     if user.totp_enabled and user.totp_secret:
         if not body.totp_code:
             raise ApiError(401, "totp_required", "Enter the 6-digit code from your authenticator app")
-        if not verify_totp(user.totp_secret, body.totp_code):
+        step = totp_counter(user.totp_secret, body.totp_code)
+        # A code is accepted once: a replayed (e.g. shoulder-surfed) code is refused like a wrong one.
+        if step is None or not _totp_guard(request).accept(user.id, step):
             limiter.failure(body.username, ip)
-            audit.record(db, request, user, "auth.login_failed", "user", user.id, {"reason": "invalid_totp"})
+            reason = "invalid_totp" if step is None else "totp_reused"
+            audit.record(db, request, user, "auth.login_failed", "user", user.id, {"reason": reason})
             raise ApiError(401, "invalid_totp", "The 2FA code is wrong or expired")
 
     limiter.success(body.username, ip)
     user.last_login_at = utcnow()
     audit.record(db, request, user, "auth.login", "user", user.id, commit=False)
     db.commit()
-    token = make_session_token(settings, user.id, user.session_version)
-    response.set_cookie(
-        COOKIE_NAME,
-        token,
-        max_age=settings.session_hours * 3600,
-        httponly=True,
-        secure=settings.cookie_secure,
-        samesite="strict",
-        path="/",
-    )
+    _set_session_cookie(response, settings, user)
     return LoginOut(user=user_out(user))
 
 
 @router.post("/logout", status_code=204)
-def logout(request: Request, db: DbDep, user: UserDep, settings: SettingsDep) -> Response:
+def logout(request: Request, db: DbDep, user: SessionUserDep, settings: SettingsDep) -> Response:
     user.session_version += 1  # invalidates this user's session cookies
     audit.record(db, request, user, "auth.logout", "user", user.id, commit=False)
     db.commit()
@@ -106,36 +152,38 @@ def logout(request: Request, db: DbDep, user: UserDep, settings: SettingsDep) ->
 
 
 @router.get("/me", response_model=UserOut)
-def me(user: UserDep) -> UserOut:
+def me(user: SessionUserDep) -> UserOut:
     return user_out(user)
 
 
 @router.post("/change-password", status_code=204)
 def change_password(
-    body: ChangePasswordIn, request: Request, db: DbDep, user: UserDep, settings: SettingsDep
+    body: ChangePasswordIn, request: Request, db: DbDep, user: SessionUserDep, settings: SettingsDep
 ) -> Response:
-    if not verify_password(user.password_hash, body.current_password):
+    if not check_own_password(request, db, user, body.current_password, "auth.change_password"):
+        audit.record(db, request, user, "auth.change_password_denied", "user", user.id, {"reason": "wrong_password"})
         raise ApiError(400, "wrong_password", "Current password is wrong")
+    if body.new_password == body.current_password:
+        raise ApiError(400, "same_password", "The new password must be different from the current one")
+    was_temporary = bool(user.must_change_password)
     user.password_hash = hash_password(body.new_password)
+    user.must_change_password = False
     user.session_version += 1
-    audit.record(db, request, user, "auth.change_password", "user", user.id, commit=False)
+    audit.record(
+        db, request, user, "auth.change_password", "user", user.id, {"was_temporary": was_temporary}, commit=False
+    )
     db.commit()
     # Keep this browser logged in with a fresh cookie; other sessions are logged out.
     resp = Response(status_code=204)
-    resp.set_cookie(
-        COOKIE_NAME,
-        make_session_token(settings, user.id, user.session_version),
-        max_age=settings.session_hours * 3600,
-        httponly=True,
-        secure=settings.cookie_secure,
-        samesite="strict",
-        path="/",
-    )
+    _set_session_cookie(resp, settings, user)
     return resp
 
 
 @router.post("/totp/setup", response_model=TotpSetupOut)
 def totp_setup(request: Request, db: DbDep, user: UserDep) -> TotpSetupOut:
+    if user.totp_enabled:
+        # Replacing the secret would let a stolen session move 2FA to another phone without the password.
+        raise ApiError(409, "totp_already_enabled", "2-step verification is already on. Turn it off first.")
     secret = new_totp_secret()
     user.totp_pending_secret = secret
     audit.record(db, request, user, "auth.totp_setup", "user", user.id, commit=False)
@@ -147,7 +195,7 @@ def totp_setup(request: Request, db: DbDep, user: UserDep) -> TotpSetupOut:
 def totp_enable(body: TotpCodeIn, request: Request, db: DbDep, user: UserDep) -> Response:
     if not user.totp_pending_secret:
         raise ApiError(400, "totp_not_setup", "Start 2FA setup first")
-    if not verify_totp(user.totp_pending_secret, body.code):
+    if totp_counter(user.totp_pending_secret, body.code) is None:
         raise ApiError(400, "invalid_totp", "The 2FA code is wrong or expired")
     user.totp_secret = user.totp_pending_secret
     user.totp_pending_secret = None
@@ -159,7 +207,8 @@ def totp_enable(body: TotpCodeIn, request: Request, db: DbDep, user: UserDep) ->
 
 @router.post("/totp/disable", status_code=204)
 def totp_disable(body: PasswordIn, request: Request, db: DbDep, user: UserDep) -> Response:
-    if not verify_password(user.password_hash, body.password):
+    if not check_own_password(request, db, user, body.password, "auth.totp_disable"):
+        audit.record(db, request, user, "auth.totp_disable_denied", "user", user.id, {"reason": "wrong_password"})
         raise ApiError(400, "wrong_password", "Password is wrong")
     user.totp_enabled = False
     user.totp_secret = None

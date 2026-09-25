@@ -82,7 +82,8 @@ export function MetricChart({ series, height = 180, range }: { series: SeriesSpe
               minTickGap={40}
             />
             <YAxis
-              width={64}
+              // "60.0 Mbps" needs more room than "100%"; 64px cut the first digit off.
+              width={unit === 'bps' ? 80 : 64}
               tickFormatter={(v: number) => formatValue(unit, v)}
               tick={{ fill: 'var(--text-subtle)', fontSize: 12 }}
               tickLine={false}

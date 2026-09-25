@@ -19,6 +19,7 @@ from .db import Base, make_engine, make_sessionmaker, run_migrations
 from .discovery import build_runner, discovery_loop
 from .errors import install_error_handlers
 from .live import LiveState
+from .middleware import ApiHardeningMiddleware
 from .providers import build_provider
 from .routers import (
     audit,
@@ -36,7 +37,7 @@ from .routers import (
 )
 from .routers import discovery as discovery_routes
 from .routers import logons as logons_routes
-from .security import LoginLimiter, SecretBox
+from .security import LoginLimiter, SecretBox, TotpReplayGuard
 
 log = logging.getLogger("orbit")
 
@@ -102,8 +103,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title="Orbit API",
         version=__version__,
         lifespan=lifespan,
-        docs_url="/api/docs",
-        openapi_url="/api/openapi.json",
+        # The interactive API docs are for development; prod doesn't publish the schema.
+        docs_url="/api/docs" if settings.env != "prod" else None,
+        openapi_url="/api/openapi.json" if settings.env != "prod" else None,
         redoc_url=None,
     )
     engine = make_engine(settings.database_url)
@@ -112,6 +114,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.sessionmaker = make_sessionmaker(engine)
     app.state.provider = build_provider(settings)
     app.state.login_limiter = LoginLimiter()
+    app.state.totp_guard = TotpReplayGuard()
     app.state.secret_box = SecretBox(settings.fernet_key)
     app.state.live_state = LiveState(settings.refresh_seconds)
     app.state.discovery = build_runner(settings, app.state.sessionmaker, app.state.provider)
@@ -124,6 +127,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             allow_methods=["GET", "POST", "PATCH", "DELETE"],
             allow_headers=["Content-Type"],
         )
+    app.add_middleware(ApiHardeningMiddleware, allowed_origins=settings.allowed_origin_list)
     install_error_handlers(app)
     for r in (health, auth, users, overview, tree, devices, rdp, lines, firewalls, networks, audit):
         app.include_router(r.router, prefix="/api")

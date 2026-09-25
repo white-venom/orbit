@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
-from conftest import login, make_settings, staff_client
+from conftest import db_url_for, login, make_settings, staff_client
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -57,7 +57,7 @@ class FakeProber:
 
 @pytest.fixture
 def factory(tmp_path: Path) -> Iterator[sessionmaker[Session]]:
-    engine = make_engine(f"sqlite:///{(tmp_path / 'disc.db').as_posix()}")
+    engine = make_engine(db_url_for(tmp_path, "disc.db"))
     Base.metadata.create_all(engine)
     yield make_sessionmaker(engine)
     engine.dispose()

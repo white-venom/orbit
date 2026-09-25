@@ -16,6 +16,7 @@ DEFAULT_CODES = {
     404: "not_found",
     405: "method_not_allowed",
     409: "conflict",
+    415: "unsupported_media_type",
     422: "validation_error",
     429: "too_many_attempts",
     500: "server_error",
@@ -57,6 +58,11 @@ def install_error_handlers(app: FastAPI) -> None:
         code = DEFAULT_CODES.get(exc.status_code, "error")
         detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
         return JSONResponse(_body(detail, code), status_code=exc.status_code, headers=getattr(exc, "headers", None))
+
+    @app.exception_handler(Exception)
+    async def _unhandled(_: Request, exc: Exception) -> JSONResponse:
+        # The client gets a generic message; Starlette re-raises exc so the traceback reaches the server log.
+        return JSONResponse(_body("Something went wrong on the server", "server_error"), status_code=500)
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:

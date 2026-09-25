@@ -95,6 +95,44 @@ To start over completely, stop the server and delete `orbit-dev.db`.
 
 Each test uses its own temporary SQLite database. The Zabbix client is tested with mocked HTTP responses (`httpx.MockTransport`).
 
+### Tests on PostgreSQL
+
+Production runs PostgreSQL 16, so run the suite on it before a release. Set `ORBIT_TEST_DATABASE_URL` to an empty database that the user owns. Each test then gets a fresh schema, dropped after the test. Without the variable, the tests use SQLite as before.
+
+```powershell
+$env:ORBIT_TEST_DATABASE_URL = "postgresql+psycopg://orbit:<password>@127.0.0.1:55432/orbit_test"
+.\.venv\Scripts\python.exe -m pytest -q
+Remove-Item Env:ORBIT_TEST_DATABASE_URL
+```
+
+A PostgreSQL without admin rights on Windows (what was used on the dev PC):
+- Get the EnterpriseDB "binaries" zip for 16.x (get.enterprisedb.com) and extract its `pgsql` folder to `C:\Users\<you>\tools\pgsql16`. It needs the VC++ 2015-2022 runtime. If that runtime isn't installed, copy Microsoft-signed `msvcp140.dll`, `vcruntime140.dll` and `vcruntime140_1.dll` into `pgsql16\bin`.
+- `initdb -D <dir>\data -U postgres --pwfile=<file> --auth=scram-sha-256 --encoding=UTF8`
+- In `postgresql.conf` set `listen_addresses = '127.0.0.1'` and `port = 55432`. Allow only `127.0.0.1/32` in `pg_hba.conf`.
+- `pg_ctl -D <dir>\data -l <dir>\server.log start`, then create the role `orbit` and the databases `orbit` and `orbit_test` owned by it.
+- Stop it with `pg_ctl -D <dir>\data stop` when you are done.
+
+Things that behave differently on PostgreSQL, and are handled in the code:
+- `VARCHAR(n)` lengths are enforced. The API schemas have `max_length` values that match the columns, and agent/Zabbix strings are clipped.
+- `\` is the default LIKE escape. Search text is always escaped (`app.db.contains_pattern`, `escape=LIKE_ESCAPE`), so `%`, `_` and `\` are matched literally.
+- Alembic's config treats `%` specially, so `run_migrations` doubles it in the database URL (for passwords with URL-encoded characters).
+
+### Load test
+
+`tests/load/loadtest.py` simulates 10 dashboard users for 2 minutes. Each user polls overview, devices, RDP sessions and servers, security, lines and firewalls every 6 s (the UI polls every 30 s, so this compresses about 10 minutes of use). Users also open device pages (detail, metrics, logons) and the RDP and login history. It prints p50/p95/max per endpoint.
+
+```powershell
+# a server on the demo data, on its own port
+$env:ORBIT_DATABASE_URL = "postgresql+psycopg://orbit:<password>@127.0.0.1:55432/orbit"
+.\.venv\Scripts\python.exe -m app.seed --force
+.\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8060
+# in a second window
+.\.venv\Scripts\python.exe tests\load\loadtest.py --check   # every GET endpoint once, all must be 200
+.\.venv\Scripts\python.exe tests\load\loadtest.py           # --users, --duration, --interval to change the load
+```
+
+Result on 2026-09-25 (PostgreSQL 16.15, demo data with 188 devices and ~7,700 logon events, one uvicorn worker, run on the shared host): about 20 requests/s, 0 errors, and every endpoint had a p95 under 250 ms. The busiest endpoints (overview, devices, security) run 2 to 8 SQL queries each, with no N+1, so no extra indexes were needed.
+
 ## Migrations
 
 ```powershell

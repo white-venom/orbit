@@ -36,7 +36,9 @@ def _not_authenticated() -> ApiError:
     return ApiError(401, "not_authenticated", "Please log in")
 
 
-def current_user(request: Request, db: DbDep, settings: SettingsDep) -> User:
+def session_user(request: Request, db: DbDep, settings: SettingsDep) -> User:
+    """The logged-in user, even one who still has to replace a temporary password.
+    Only /auth/me, /auth/logout and /auth/change-password use this directly."""
     token = request.cookies.get(COOKIE_NAME)
     if not token:
         raise _not_authenticated()
@@ -50,6 +52,15 @@ def current_user(request: Request, db: DbDep, settings: SettingsDep) -> User:
     user = db.get(User, user_id)
     if user is None or not user.is_active or payload.get("sv") != user.session_version:
         raise _not_authenticated()
+    return user
+
+
+SessionUserDep = Annotated[User, Depends(session_user)]
+
+
+def current_user(user: SessionUserDep) -> User:
+    if user.must_change_password:
+        raise ApiError(403, "password_change_required", "Set a new password before using Orbit")
     return user
 
 

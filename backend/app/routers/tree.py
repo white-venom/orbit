@@ -13,6 +13,7 @@ from ..errors import ApiError, not_found
 from ..models import Branch, Device, Firewall, Line, Network, Room, User
 from ..providers.base import DeviceLive
 from ..schemas import BranchIn, BranchOut, BranchPatch, RoomIn, RoomOut, RoomPatch
+from ..scope import require_all_scope, require_branch
 
 router = APIRouter(tags=["tree"])
 ManageDep = Annotated[User, Depends(require_permission("devices.manage"))]
@@ -77,7 +78,8 @@ def _code_taken(db: DbDep, code: str, exclude: int | None = None) -> bool:
 
 
 @router.post("/branches", response_model=BranchOut, status_code=201)
-def create_branch(body: BranchIn, request: Request, db: DbDep, user: ManageDep) -> BranchOut:
+def create_branch(body: BranchIn, request: Request, db: DbDep, scope: ScopeDep, user: ManageDep) -> BranchOut:
+    require_all_scope(scope)
     if _code_taken(db, body.code):
         raise ApiError(409, "code_exists", "A branch with this code already exists")
     b = Branch(name=body.name, code=body.code.upper(), is_head_office=body.is_head_office)
@@ -89,10 +91,13 @@ def create_branch(body: BranchIn, request: Request, db: DbDep, user: ManageDep) 
 
 
 @router.patch("/branches/{branch_id}", response_model=BranchOut)
-def update_branch(branch_id: int, body: BranchPatch, request: Request, db: DbDep, user: ManageDep) -> BranchOut:
+def update_branch(
+    branch_id: int, body: BranchPatch, request: Request, db: DbDep, scope: ScopeDep, user: ManageDep
+) -> BranchOut:
     b = db.get(Branch, branch_id)
-    if b is None:
+    if b is None or not scope.sees_branch(b.id):
         raise not_found("Branch")
+    require_all_scope(scope)
     changes = body.model_dump(exclude_unset=True, exclude_none=True)
     if "code" in changes:
         if _code_taken(db, changes["code"], exclude=b.id):
@@ -106,10 +111,11 @@ def update_branch(branch_id: int, body: BranchPatch, request: Request, db: DbDep
 
 
 @router.delete("/branches/{branch_id}", status_code=204)
-def delete_branch(branch_id: int, request: Request, db: DbDep, user: ManageDep) -> Response:
+def delete_branch(branch_id: int, request: Request, db: DbDep, scope: ScopeDep, user: ManageDep) -> Response:
     b = db.get(Branch, branch_id)
-    if b is None:
+    if b is None or not scope.sees_branch(b.id):
         raise not_found("Branch")
+    require_all_scope(scope)
     if b.rooms:
         raise ApiError(409, "not_empty", "Remove the rooms in this branch first")
     for model in (Line, Firewall, Network):
@@ -128,9 +134,10 @@ def _room_code_taken(db: DbDep, branch_id: int, code: str, exclude: int | None =
 
 
 @router.post("/rooms", response_model=RoomOut, status_code=201)
-def create_room(body: RoomIn, request: Request, db: DbDep, user: ManageDep) -> RoomOut:
-    if db.get(Branch, body.branch_id) is None:
+def create_room(body: RoomIn, request: Request, db: DbDep, scope: ScopeDep, user: ManageDep) -> RoomOut:
+    if db.get(Branch, body.branch_id) is None or not scope.sees_branch(body.branch_id):
         raise not_found("Branch")
+    require_branch(scope, body.branch_id)
     if _room_code_taken(db, body.branch_id, body.code):
         raise ApiError(409, "code_exists", "A room with this code already exists in the branch")
     r = Room(branch_id=body.branch_id, name=body.name, code=body.code.upper())
@@ -142,14 +149,20 @@ def create_room(body: RoomIn, request: Request, db: DbDep, user: ManageDep) -> R
 
 
 @router.patch("/rooms/{room_id}", response_model=RoomOut)
-def update_room(room_id: int, body: RoomPatch, request: Request, db: DbDep, user: ManageDep) -> RoomOut:
+def update_room(
+    room_id: int, body: RoomPatch, request: Request, db: DbDep, scope: ScopeDep, user: ManageDep
+) -> RoomOut:
     r = db.get(Room, room_id)
-    if r is None:
+    if r is None or not scope.sees_room(r.id, r.branch_id):
         raise not_found("Room")
+    # Both the room's branch and a new branch must be fully in scope: moving another branch's room into
+    # your own branch would otherwise hand you its devices.
+    require_branch(scope, r.branch_id)
     changes = body.model_dump(exclude_unset=True, exclude_none=True)
     branch_id = changes.get("branch_id", r.branch_id)
-    if "branch_id" in changes and db.get(Branch, branch_id) is None:
+    if "branch_id" in changes and (db.get(Branch, branch_id) is None or not scope.sees_branch(branch_id)):
         raise not_found("Branch")
+    require_branch(scope, branch_id)
     code = changes.get("code", r.code)
     if ("code" in changes or "branch_id" in changes) and _room_code_taken(db, branch_id, code, exclude=r.id):
         raise ApiError(409, "code_exists", "A room with this code already exists in the branch")
@@ -163,10 +176,11 @@ def update_room(room_id: int, body: RoomPatch, request: Request, db: DbDep, user
 
 
 @router.delete("/rooms/{room_id}", status_code=204)
-def delete_room(room_id: int, request: Request, db: DbDep, user: ManageDep) -> Response:
+def delete_room(room_id: int, request: Request, db: DbDep, scope: ScopeDep, user: ManageDep) -> Response:
     r = db.get(Room, room_id)
-    if r is None:
+    if r is None or not scope.sees_room(r.id, r.branch_id):
         raise not_found("Room")
+    require_branch(scope, r.branch_id)
     in_use = db.scalar(
         select(func.count()).select_from(Device).where(Device.room_id == r.id, Device.state != "retired")
     )

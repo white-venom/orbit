@@ -78,7 +78,8 @@ function OrbitMark({ className }: { className?: string }) {
 
 function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: () => void }) {
   const { can, isSuperAdmin } = useAuth()
-  const pending = usePending()
+  // Only ask for the pending count when the user may see it; otherwise every page load is a 403.
+  const pending = usePending(can('devices.manage'))
   const pendingCount = can('devices.manage') ? (pending.data?.total ?? 0) : 0
 
   return (
@@ -201,7 +202,15 @@ export function AppShell() {
   const isMobile = useMedia('(max-width: 767px)')
   const isNarrow = useMedia('(max-width: 1279px)')
   const [drawer, setDrawer] = useState(false)
-  // The drawer closes itself when a nav link is clicked (Sidebar onNavigate).
+  // The drawer closes itself when a nav link is clicked (Sidebar onNavigate), and on Esc.
+  useEffect(() => {
+    if (!drawer) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawer(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [drawer])
 
   const collapsed = !isMobile && isNarrow
 

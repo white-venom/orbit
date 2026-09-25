@@ -8,10 +8,11 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from pydantic import BaseModel
 
 from .. import audit
-from ..deps import DbDep, require_permission
+from ..deps import DbDep, ScopeDep, require_permission
 from ..discovery import DiscoveryRunner
 from ..errors import ApiError
 from ..models import User
+from ..scope import require_all_scope
 from ..timeutil import Ts
 
 router = APIRouter(prefix="/discovery", tags=["discovery"])
@@ -70,7 +71,11 @@ def discovery_status(request: Request, _: ViewDep) -> DiscoveryStatusOut:
 
 
 @router.post("/run", response_model=DiscoveryStartOut, status_code=202)
-def discovery_run(request: Request, background: BackgroundTasks, db: DbDep, user: ManageDep) -> DiscoveryStartOut:
+def discovery_run(
+    request: Request, background: BackgroundTasks, db: DbDep, scope: ScopeDep, user: ManageDep
+) -> DiscoveryStartOut:
+    # A scan covers every network, so a branch-limited manager can't start one.
+    require_all_scope(scope)
     runner = _runner(request)
     if not runner.enabled:
         raise ApiError(409, "discovery_disabled", "Network discovery is turned off (ORBIT_DISCOVERY_ENABLED=false)")

@@ -42,9 +42,9 @@ Primitive → semantic → component. All pairs below are checked for WCAG AA co
 | `--text` | `#0F172A` | `#E6EAF0` | Primary text (17.8 / 14.6 : 1) |
 | `--text-muted` | `#475569` | `#A6B0BF` | Secondary text (7.6 / 8.0 : 1) |
 | `--text-subtle` | `#5B6A7E` | `#8A96A8` | Captions, meta (5.5 / 5.9 : 1) |
-| `--primary` | `#2563EB` | `#3B82F6` | Primary buttons, selected nav, links (light) |
-| `--primary-hover` | `#1D4ED8` | `#2563EB` | |
-| `--on-primary` | `#FFFFFF` | `#FFFFFF` | Text on primary (5.2 : 1) |
+| `--primary` | `#2563EB` | `#2563EB` | Primary buttons, selected nav, links (light). Dark was `#3B82F6`, but white text on it is only 3.7 : 1 (changed 2026-09-25 after the axe scan). |
+| `--primary-hover` | `#1D4ED8` | `#1D4ED8` | |
+| `--on-primary` | `#FFFFFF` | `#FFFFFF` | Text on primary (5.2 : 1 in both themes) |
 | `--link` | `#1D4ED8` | `#60A5FA` | Inline links |
 | `--ring` | `#2563EB` | `#60A5FA` | Focus ring (2 px + 2 px offset) |
 

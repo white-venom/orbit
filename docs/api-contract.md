@@ -12,6 +12,12 @@ This contract is shared by the backend (`backend/`) and the frontend (`frontend/
   - Query params `limit` (default 100, max 500) and `offset`.
 - **Freshness:** every live-data response carries `"as_of": "<timestamp>"`. The UI shows it and marks data stale after 3 minutes.
 - **Permissions:** a missing permission gives `403` with code `forbidden`. When a staff user has a scope, out-of-scope objects are simply left out of lists, and `GET` by id returns `404`.
+- **Temporary passwords:** while the user's `must_change_password` is true, every route except `GET /auth/me`, `POST /auth/logout` and `POST /auth/change-password` returns `403 {code:"password_change_required"}`.
+- **Writes from browsers (CSRF):**
+  - `POST`/`PATCH`/`PUT`/`DELETE` with an `Origin` header must come from the request's own host (for example `https://orbit:8443` or `https://<host-ip>:8443`) or from `ORBIT_ALLOWED_ORIGINS` / `ORBIT_CORS_ORIGINS`. Otherwise: `403 {code:"bad_origin"}`. A request without `Origin` is refused the same way when `Sec-Fetch-Site` is `cross-site` or `same-site`.
+  - A request body must be JSON (`Content-Type: application/json`), otherwise `415 {code:"unsupported_media_type"}`.
+- **Response headers on `/api`:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` and a `Content-Security-Policy` of `default-src 'none'; frame-ancestors 'none'`. Unexpected server errors return `500 {code:"server_error"}` with no details.
+- **API docs:** `/api/docs` and `/api/openapi.json` exist only when `ORBIT_ENV` is not `prod`.
 
 ## Enums
 ```
@@ -35,16 +41,20 @@ permission      = "devices.view" | "devices.manage" | "rdp.view" | "lines.view" 
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | POST | `/auth/login` | `{username, password, totp_code?}` | `200 {user: User}` and sets the cookie. If 2FA is on and no code was sent: `401 {code:"totp_required"}`. Bad login: `401 {code:"invalid_credentials"}`. |
-| POST | `/auth/logout` | – | `204` |
-| GET | `/auth/me` | – | `User` |
-| POST | `/auth/change-password` | `{current_password, new_password}` | `204`. Wrong current password: 400 `wrong_password`. Other sessions are logged out. |
-| POST | `/auth/totp/setup` | – | `{secret, otpauth_uri}` (not active until verified) |
+| POST | `/auth/logout` | – | `204` (also allowed while `must_change_password`) |
+| GET | `/auth/me` | – | `User` (also allowed while `must_change_password`) |
+| POST | `/auth/change-password` | `{current_password, new_password}` | `204`. Wrong current password: 400 `wrong_password`. Same as the current one: 400 `same_password`. Clears `must_change_password`. Other sessions are logged out; this browser gets a fresh cookie. |
+| POST | `/auth/totp/setup` | – | `{secret, otpauth_uri}` (not active until verified). 409 `totp_already_enabled` when 2FA is on (turn it off first). |
 | POST | `/auth/totp/enable` | `{code}` | `204` |
-| POST | `/auth/totp/disable` | `{password}` | `204` |
+| POST | `/auth/totp/disable` | `{password}` | `204`. Wrong password: 400 `wrong_password`. |
+
+- **Lockout:** 5 failures for the same username and IP within 5 minutes lock it for 5 minutes (`429 too_many_attempts` with `Retry-After`). Wrong passwords on `change-password`, `totp/disable` and `users/{id}/reset-password` (the admin's own password) count towards the same lock.
+- **2FA codes:** a code is accepted at most once. Reusing a code that already logged someone in gives 401 `invalid_totp`.
 
 ```
 User = {
   id, username, full_name, designation, role, is_active, totp_enabled,
+  must_change_password: bool,         // true after an admin set the password (new account or reset)
   permissions: permission[],          // effective (super_admin → all)
   scope: { all: bool, branch_ids: int[], room_ids: int[] },
   last_login_at: ts|null, created_at: ts
@@ -62,6 +72,8 @@ User = {
 
 Rules:
 - Passwords must be at least 10 characters.
+- The password given in `POST /users` and in `reset-password` is temporary: the user gets `must_change_password: true` and must choose a new one at the next sign-in.
+- The first super admin created at start-up (`ORBIT_BOOTSTRAP_ADMIN_*` or the dev default) also gets `must_change_password: true`, except when `ORBIT_DATA_SOURCE=demo`.
 - A user can't deactivate or demote themselves.
 - Creating a 3rd active super admin gives `409 {code:"super_admin_limit"}`.
 
@@ -91,6 +103,7 @@ Event kinds: `device_offline`, `device_online`, `line_down`, `line_up`, `room_sw
 - `POST /branches {name, code, is_head_office}` · `PATCH /branches/{id}` · `DELETE /branches/{id}` (409 if it isn't empty)
 - `POST /rooms {branch_id, name, code}` · `PATCH /rooms/{id}` · `DELETE /rooms/{id}` (409 if it isn't empty)
 - These routes need `devices.manage`.
+- Scope: branch writes need the "all branches" scope (403 `forbidden` otherwise). Room writes need the room's branch, and the target branch when moving a room, to be fully in the user's scope (`branch_ids`); a branch or room the user can't see gives 404.
 
 ## Devices
 `GET /devices?branch_id=&room_id=&type=&online=&internet=&state=approved&q=&limit=&offset=` → `{items: DeviceSummary[], total, as_of}`
@@ -222,6 +235,8 @@ Firewall = {
 - `GET /firewalls` → `{items: Firewall[], as_of}`
 - `GET /firewalls/{id}` → `Firewall`
 - `POST /firewalls {name, brand, mgmt_ip, branch_id, snmp: {...}, api_token?}` → the secrets are stored encrypted and never returned
+  - `mgmt_ip` can't be a loopback, link-local (169.254.x.x), multicast, unspecified or reserved address (422).
+  - Changing `mgmt_ip` without sending new `snmp` / `api_token` in the same `PATCH` deletes the saved ones, so saved credentials are only ever sent to the address they were entered for. The audit entry then has `saved_credentials_cleared: true`.
 - `POST /firewalls/{id}/test` → `{snmp_ok, api_ok, message}`
 
 ## Networks
@@ -229,7 +244,7 @@ Firewall = {
 Network = { id, cidr, name|null, source: "firewall"|"manual"|"agent", firewall_id|null, branch_id|null, room_id|null,
             gateway|null, vlan|null, devices_total, devices_online }
 ```
-- `GET /networks` → `{items: Network[]}`
+- `GET /networks` → `{items: Network[]}` (`devices_total` / `devices_online` count only devices in the user's scope)
 - `POST /networks` · `PATCH /networks/{id}` · `DELETE /networks/{id}`
 
 ## Discovery (network scan for devices without the agent)
@@ -240,7 +255,8 @@ DiscoveryStatus = { enabled, running, interval_minutes, sources: ("probe"|"zabbi
                     current_run: {id, trigger, started_at}|null, last_run: DiscoveryRun|null }
 ```
 - `GET /discovery/status` → `DiscoveryStatus` (needs `devices.view`). Status lives in memory, so `last_run` is null after a restart until the next run.
-- `POST /discovery/run` → 202 `{run_id, started: bool}` (needs `devices.manage`, audited as `discovery.run`).
+- `POST /discovery/run` → 202 `{run_id, started: bool}` (needs `devices.manage` and the "all branches" scope, else 403 `forbidden`; audited as `discovery.run`).
+  - Networks from the Networks page are scanned only when they are private ranges. Public ranges are scanned only if listed in `ORBIT_DISCOVERY_SUBNETS`.
   - `started: false` means a run was already going; `run_id` is that run. Runs never overlap.
   - 409 `discovery_disabled` when `ORBIT_DISCOVERY_ENABLED=false` (the default).
 - Finds land in `/devices/pending` as `type: "unknown"`, `state: "pending"`, `discovered_by: "scan"`, key `SCAN-<ip>`, with `guessed_kind`, `open_ports` and `last_seen_at`. A `new_device` event is raised the first time an IP appears.
@@ -257,7 +273,10 @@ DiscoveryStatus = { enabled, running, interval_minutes, sources: ("probe"|"zabbi
     - 401 `invalid_totp` for a wrong 2FA code
     - 429 `too_many_attempts` (with `Retry-After`) for the login lockout
     - 400 `wrong_password` for change-password and totp-disable
-    - `totp_not_setup`
+    - 400 `same_password` for change-password
+    - 403 `password_change_required` (temporary password not replaced yet)
+    - `totp_not_setup`, 409 `totp_already_enabled`
+  - Requests: 403 `bad_origin`, 415 `unsupported_media_type` (see Conventions)
   - Create/edit:
     - `username_taken`
     - `cannot_modify_self`
@@ -272,6 +291,7 @@ DiscoveryStatus = { enabled, running, interval_minutes, sources: ("probe"|"zabbi
   - Skip reasons are `not_found`, `not_pending`, `naming_rule_no_match` and `no_room`.
 - **Permissions:**
   - Branch, room, line and network writes need `devices.manage`, as do firewall add, edit, delete and test.
+  - Scoped staff can only write lines and firewalls of branches fully in their scope, and networks on such a branch or on a room in their scope. An object with no branch needs the "all branches" scope. Otherwise 403 `forbidden` (404 when the branch/room/firewall isn't visible at all).
   - `/overview` and `/tree` need only a login, and their results are scope-filtered.
 - **Firewall routes:** `PATCH` and `DELETE /firewalls/{id}` exist.
 - **Manual add and edit:** `POST /devices` and `PATCH /devices/{id}` return `DeviceDetail`.

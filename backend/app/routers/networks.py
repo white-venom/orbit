@@ -15,7 +15,7 @@ from ..errors import ApiError, not_found
 from ..models import Branch, Device, Firewall, Network, Room, User
 from ..providers.base import DeviceLive
 from ..schemas import NetworkIn, NetworkList, NetworkOut, NetworkPatch
-from ..scope import Scope
+from ..scope import Scope, outside_scope, require_branch
 
 router = APIRouter(prefix="/networks", tags=["networks"])
 ViewDep = Annotated[User, Depends(require_permission("networks.view"))]
@@ -50,8 +50,12 @@ def _device_ips(d: Device) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address
     return out
 
 
-def _outs(db: Session, provider: ProviderDep, nets: list[Network]) -> list[NetworkOut]:
-    devices = list(db.scalars(select(Device).where(Device.state == "approved")).all())
+def _outs(db: Session, provider: ProviderDep, nets: list[Network], scope: Scope) -> list[NetworkOut]:
+    q = select(Device).where(Device.state == "approved")
+    cond = scope.device_filter()
+    if cond is not None:
+        q = q.where(cond)  # device counts include only devices this user may see
+    devices = list(db.scalars(q).all())
     live = provider.device_live(devices)
     dev_ips = [(d, _device_ips(d)) for d in devices]
     out = []
@@ -76,13 +80,33 @@ def _outs(db: Session, provider: ProviderDep, nets: list[Network]) -> list[Netwo
     return out
 
 
-def _validate(db: Session, data: dict[str, Any]) -> None:
-    if data.get("branch_id") is not None and db.get(Branch, data["branch_id"]) is None:
+def _require_manage(db: Session, scope: Scope, branch_id: int | None, room_id: int | None) -> None:
+    """A network can be placed on (or edited in) a room in scope or a whole branch in scope."""
+    if scope.all:
+        return
+    if room_id is None and branch_id is None:
+        raise outside_scope()
+    if room_id is not None:
+        room = db.get(Room, room_id)
+        if room is None or not scope.sees_room(room.id, room.branch_id):
+            raise outside_scope()
+    if branch_id is not None:
+        require_branch(scope, branch_id)
+
+
+def _validate(db: Session, data: dict[str, Any], scope: Scope) -> None:
+    if data.get("branch_id") is not None and (
+        db.get(Branch, data["branch_id"]) is None or not scope.sees_branch(data["branch_id"])
+    ):
         raise not_found("Branch")
-    if data.get("room_id") is not None and db.get(Room, data["room_id"]) is None:
-        raise not_found("Room")
-    if data.get("firewall_id") is not None and db.get(Firewall, data["firewall_id"]) is None:
-        raise not_found("Firewall")
+    if data.get("room_id") is not None:
+        room = db.get(Room, data["room_id"])
+        if room is None or not scope.sees_room(room.id, room.branch_id):
+            raise not_found("Room")
+    if data.get("firewall_id") is not None:
+        fw = db.get(Firewall, data["firewall_id"])
+        if fw is None or not scope.sees_branch(fw.branch_id):
+            raise not_found("Firewall")
     if data.get("gateway"):
         try:
             ipaddress.ip_address(data["gateway"])
@@ -100,14 +124,17 @@ def _cidr_taken(db: Session, cidr: str, exclude: int | None = None) -> bool:
 @router.get("", response_model=NetworkList)
 def list_networks(db: DbDep, provider: ProviderDep, scope: ScopeDep, _: ViewDep) -> NetworkList:
     nets = [n for n in db.scalars(select(Network).order_by(Network.id)).all() if _sees(scope, n)]
-    return NetworkList(items=_outs(db, provider, nets))
+    return NetworkList(items=_outs(db, provider, nets, scope))
 
 
 @router.post("", response_model=NetworkOut, status_code=201)
-def create_network(body: NetworkIn, request: Request, db: DbDep, provider: ProviderDep, user: ManageDep) -> NetworkOut:
+def create_network(
+    body: NetworkIn, request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep, user: ManageDep
+) -> NetworkOut:
     data = body.model_dump()
     data["cidr"] = _normalize(body.cidr)
-    _validate(db, data)
+    _validate(db, data, scope)
+    _require_manage(db, scope, data.get("branch_id"), data.get("room_id"))
     if _cidr_taken(db, data["cidr"]):
         raise ApiError(409, "cidr_exists", "This network already exists")
     n = Network(**data)
@@ -115,7 +142,7 @@ def create_network(body: NetworkIn, request: Request, db: DbDep, provider: Provi
     db.flush()
     audit.record(db, request, user, "network.create", "network", n.id, data, commit=False)
     db.commit()
-    return _outs(db, provider, [n])[0]
+    return _outs(db, provider, [n], scope)[0]
 
 
 @router.patch("/{network_id}", response_model=NetworkOut)
@@ -131,6 +158,7 @@ def update_network(
     n = db.get(Network, network_id)
     if n is None or not _sees(scope, n):
         raise not_found("Network")
+    _require_manage(db, scope, n.branch_id, n.room_id)
     changes = body.model_dump(exclude_unset=True)
     if changes.get("cidr"):
         changes["cidr"] = _normalize(changes["cidr"])
@@ -138,12 +166,13 @@ def update_network(
             raise ApiError(409, "cidr_exists", "This network already exists")
     elif "cidr" in changes:
         changes.pop("cidr")
-    _validate(db, changes)
+    _validate(db, changes, scope)
+    _require_manage(db, scope, changes.get("branch_id", n.branch_id), changes.get("room_id", n.room_id))
     for k, v in changes.items():
         setattr(n, k, v)
     audit.record(db, request, user, "network.update", "network", n.id, changes, commit=False)
     db.commit()
-    return _outs(db, provider, [n])[0]
+    return _outs(db, provider, [n], scope)[0]
 
 
 @router.delete("/{network_id}", status_code=204)
@@ -151,6 +180,7 @@ def delete_network(network_id: int, request: Request, db: DbDep, scope: ScopeDep
     n = db.get(Network, network_id)
     if n is None or not _sees(scope, n):
         raise not_found("Network")
+    _require_manage(db, scope, n.branch_id, n.room_id)
     audit.record(db, request, user, "network.delete", "network", n.id, {"cidr": n.cidr}, commit=False)
     db.delete(n)
     db.commit()

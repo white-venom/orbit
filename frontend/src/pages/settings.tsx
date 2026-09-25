@@ -69,6 +69,8 @@ function PasswordCard() {
     },
     onError: (e) => {
       if (e instanceof ApiError && e.code === 'wrong_password') setErr('Current password is wrong')
+      else if (e instanceof ApiError && e.code === 'same_password') setErr('The new password must be different from the current one')
+      else if (e instanceof ApiError && e.code === 'too_many_attempts') setErr('Too many wrong attempts. Try again in 5 minutes.')
       else setErr(e instanceof Error ? e.message : 'Something went wrong')
     },
   })
@@ -141,7 +143,8 @@ function TotpCard() {
       setPassword('')
       await refresh()
     },
-    onError: () => setErr('Wrong password'),
+    onError: (e) =>
+      setErr(e instanceof ApiError && e.code === 'too_many_attempts' ? 'Too many wrong attempts. Try again in 5 minutes.' : 'Wrong password'),
   })
 
   if (!user) return null

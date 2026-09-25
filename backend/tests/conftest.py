@@ -1,20 +1,70 @@
 from __future__ import annotations
 
+import os
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import Engine, create_engine, make_url, text
+from sqlalchemy.pool import NullPool
 
 from app.bootstrap import DEV_ADMIN_PASSWORD, DEV_ADMIN_USER
 from app.config import Settings
 from app.main import create_app
 
+# Set ORBIT_TEST_DATABASE_URL (e.g. postgresql+psycopg://orbit:pw@127.0.0.1:55432/orbit_test) to run the
+# suite on PostgreSQL. Each test database is then a fresh schema, dropped after the test. Default: SQLite files.
+PG_TEST_URL = os.environ.get("ORBIT_TEST_DATABASE_URL", "").strip()
+_pg_admin: Engine | None = None
+_pg_schemas: dict[str, str] = {}  # "<tmp_path>/<name>" -> schema
+
+
+def _admin_engine() -> Engine:
+    global _pg_admin
+    if _pg_admin is None:
+        _pg_admin = create_engine(PG_TEST_URL, poolclass=NullPool, isolation_level="AUTOCOMMIT")
+    return _pg_admin
+
+
+def db_url_for(tmp_path: Path, name: str = "test.db") -> str:
+    """Database URL for one test database. The same (tmp_path, name) gives the same database."""
+    if not PG_TEST_URL:
+        return f"sqlite:///{(tmp_path / name).as_posix()}"
+    key = f"{tmp_path.as_posix()}/{name}"
+    schema = _pg_schemas.get(key)
+    if schema is None:
+        schema = f"t_{uuid.uuid4().hex[:16]}"
+        with _admin_engine().connect() as conn:
+            conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        _pg_schemas[key] = schema
+    url = make_url(PG_TEST_URL).update_query_dict({"options": f"-csearch_path={schema}"})
+    return url.render_as_string(hide_password=False)
+
+
+@pytest.fixture(autouse=True)
+def _drop_pg_schemas() -> Iterator[None]:
+    yield
+    if not _pg_schemas:
+        return
+    with _admin_engine().connect() as conn:
+        # Close connections the test left open (e.g. a session never closed), so DROP SCHEMA cannot block.
+        conn.execute(
+            text(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND usename = current_user AND pid <> pg_backend_pid()"
+            )
+        )
+        for schema in _pg_schemas.values():
+            conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+    _pg_schemas.clear()
+
 
 def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
     values: dict[str, Any] = {
-        "database_url": f"sqlite:///{(tmp_path / 'test.db').as_posix()}",
+        "database_url": db_url_for(tmp_path),
         "secret_key": "test-secret-key-that-is-long-enough-123456",
         "auto_migrate": False,
         "auto_seed": True,
@@ -80,7 +130,15 @@ def staff_client(admin_client: TestClient, username: str, permissions: list[str]
     c = new_client(admin_client)
     r = login(c, username, "staff-password-1")
     assert r.status_code == 200, r.text
+    if r.json()["user"].get("must_change_password"):
+        # New accounts get a temporary password; replace it so the client can use the API.
+        body = {"current_password": "staff-password-1", "new_password": STAFF_PASSWORD}
+        assert c.post("/api/auth/change-password", json=body).status_code == 204
     return c
+
+
+# The password staff_client users have after replacing their temporary one.
+STAFF_PASSWORD = "staff-password-2"
 
 
 def branch_id(c: TestClient, code: str) -> int:

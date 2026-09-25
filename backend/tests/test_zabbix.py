@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from conftest import db_url_for
 from sqlalchemy.orm import Session
 
 from app.db import Base, make_engine, make_sessionmaker
@@ -223,10 +224,13 @@ def zclient(calls: list[dict[str, Any]]) -> ZabbixClient:
 
 
 @pytest.fixture
-def db(tmp_path: Path) -> Session:
-    engine = make_engine(f"sqlite:///{(tmp_path / 'z.db').as_posix()}")
+def db(tmp_path: Path) -> Iterator[Session]:
+    engine = make_engine(db_url_for(tmp_path, "z.db"))
     Base.metadata.create_all(engine)
-    return make_sessionmaker(engine)()
+    session = make_sessionmaker(engine)()
+    yield session
+    session.close()
+    engine.dispose()
 
 
 def test_client_bearer_auth_and_url(zclient: ZabbixClient, calls: list[dict[str, Any]]) -> None:

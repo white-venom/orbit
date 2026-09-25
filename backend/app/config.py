@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     zabbix_sync_seconds: int = 300
     # Comma separated list, e.g. "http://localhost:5173,https://orbit.office.lan"
     cors_origins: str = ""
+    # Extra browser origins allowed to send POST/PATCH/DELETE (CSRF check), comma separated,
+    # e.g. "https://orbit:8443,https://192.168.5.67:8443". A request whose Origin matches its own
+    # Host header is always allowed, so this is only needed behind proxies that rewrite Host.
+    allowed_origins: str = ""
     session_hours: int = 12
     # Fernet key for firewall secrets. Empty = derived from secret_key (fine for dev only).
     encryption_key: str = ""
@@ -55,6 +59,11 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def allowed_origin_list(self) -> list[str]:
+        raw = [o.strip().rstrip("/").lower() for o in self.allowed_origins.split(",") if o.strip()]
+        return raw + [o.rstrip("/").lower() for o in self.cors_origin_list]
 
     @property
     def fernet_key(self) -> bytes:

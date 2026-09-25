@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import func, or_, select
 
 from .. import audit
+from ..db import LIKE_ESCAPE, contains_pattern
 from ..deps import DbDep, ProviderDep, ScopeDep, require_permission
 from ..errors import ApiError, not_found
 from ..live import ensure_fresh
@@ -95,13 +96,13 @@ def list_devices(
     if type is not None:
         query = query.where(Device.type == type)
     if q:
-        like = f"%{q.strip().lower()}%"
+        like = contains_pattern(q)
         query = query.where(
             or_(
-                func.lower(Device.hostname).like(like),
-                func.lower(Device.serial).like(like),
-                func.lower(Device.device_key).like(like),
-                func.lower(func.coalesce(Device.primary_ip, "")).like(like),
+                func.lower(Device.hostname).like(like, escape=LIKE_ESCAPE),
+                func.lower(Device.serial).like(like, escape=LIKE_ESCAPE),
+                func.lower(Device.device_key).like(like, escape=LIKE_ESCAPE),
+                func.lower(func.coalesce(Device.primary_ip, "")).like(like, escape=LIKE_ESCAPE),
             )
         )
     devices = list(db.scalars(query.order_by(Device.hostname)).unique().all())
@@ -258,6 +259,8 @@ def approve_device(
     if d.state != "pending":
         raise ApiError(409, "not_pending", "This device is not waiting for approval")
     room = _room_or_404(db, body.room_id)
+    if not scope.sees_room(room.id, room.branch_id):
+        raise ApiError(404, "room_not_found", "Room not found")
     d.state = "approved"
     d.room_id = room.id
     d.approved_at = utcnow()

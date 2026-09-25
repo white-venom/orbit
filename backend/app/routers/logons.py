@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, select
 
+from ..db import LIKE_ESCAPE, contains_pattern
 from ..deps import DbDep, ScopeDep, require_permission
 from ..live import ensure_fresh
 from ..logons import logon_out, logon_query
@@ -40,7 +41,7 @@ def list_logons(
     if device_id is not None:
         conds.append(LogonEvent.device_id == device_id)
     if username and username.strip():
-        conds.append(func.lower(LogonEvent.username).like(f"%{username.strip().lower()}%"))
+        conds.append(func.lower(LogonEvent.username).like(contains_pattern(username), escape=LIKE_ESCAPE))
     if event is not None:
         conds.append(LogonEvent.event == event)
     if from_ is not None:

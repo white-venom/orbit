@@ -49,7 +49,8 @@ export function SecurityPage() {
   const search = params.get('q') ?? ''
 
   function update(next: Record<string, string | null>) {
-    const p = new URLSearchParams(params)
+    // Live URL, not `params` from the last render, so quick successive filter changes don't undo each other.
+    const p = new URLSearchParams(window.location.search)
     for (const [k, v] of Object.entries(next)) {
       if (v === null || v === '') p.delete(k)
       else p.set(k, v)

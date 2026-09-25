@@ -2,6 +2,27 @@
 
 *Newest first. Each entry records what was decided, why, and what else was considered.*
 
+### 2026-09-25 · PostgreSQL is the reference database for tests
+- **What:** the test suite also runs on PostgreSQL 16 (`ORBIT_TEST_DATABASE_URL`). Each test gets its own schema, which is dropped afterwards. SQLite stays the default for quick runs.
+  - **Why:** production uses PostgreSQL, and SQLite hid real bugs: it doesn't enforce `VARCHAR` lengths or the `\` LIKE escape.
+  - Rejected: truncating all tables between tests (slower, and it leaves sequences and the Alembic state behind), and a separate database per test (much slower to create).
+- **Search text is literal:** `%`, `_` and `\` typed in a search box match those characters. They are not wildcards.
+- **Input sizes follow the columns:** the API returns 422 for text longer than its column, instead of storing it (SQLite) or failing with a 500 (PostgreSQL).
+
+### 2026-09-25 · Security review: temporary passwords and access rules
+- **Temporary passwords:** a password typed by an admin (new account, reset) is temporary. The user must choose a new one at the next sign-in; until then the API allows only `/auth/me`, `/auth/logout` and `/auth/change-password`. The start-up super admin is also flagged, except in demo mode (so previews stay one-click).
+  - The new password must differ from the temporary one.
+  - Rejected: a per-account "temporary" checkbox. An admin-known password should never stay in use.
+- **Scope on writes:** a branch-limited manager can only change what sits in branches fully in their scope. Branches themselves, network scans, and objects with no branch need the "all branches" scope.
+  - **Why:** before this, a branch manager could move another branch's room into their own branch and so see its PCs.
+- **Step-up passwords share the login lock:** wrong passwords on change-password, 2FA-off and reset-password count as failed logins for that user. A stolen session can't be used to guess the password.
+- **2FA codes are single-use** (remembered in memory; a restart forgets them, which only reopens the same 90-second window).
+- **Firewall logins follow the address:** changing a firewall's IP without re-entering its logins deletes the saved ones, so they can't be redirected to another machine. Loopback and link-local addresses are refused.
+- **CSRF:** SameSite=Strict cookies, plus an Origin check on every write and JSON-only bodies. The Origin must match the address the browser used (`https://orbit:8443`, `https://<host-ip>:8443`, the Vite proxy), or `ORBIT_ALLOWED_ORIGINS`. Needed because mesh.orbit, zabbix.orbit and n8n.orbit count as the same "site" as orbit.
+- **Headers:** the API sends nosniff, `X-Frame-Options: DENY`, no-referrer, no-store and a deny-all CSP. Caddy sends a strict CSP for the dashboard. The theme script moved from inline to `/theme-init.js` so no inline script is allowed.
+- **Prod start-up:** Orbit refuses to start with `ORBIT_ENV=prod` and a default or short (<32 characters) `ORBIT_SECRET_KEY`, because anyone who knows the key can forge an admin session. The API docs are off in prod.
+- **Not done (known limits):** with VirtualBox NAT, every client reaches the VM from one address, so the lockout is effectively per username and audit IPs all show the NAT address. A per-IP lockout was not added, because it would lock out the whole office. Sessions have a fixed 12-hour life with no idle timeout.
+
 ### 2026-09-25 · How a PC finds and registers with Orbit behind NAT
 - **Server address:** the installer tries the candidates `192.168.5.67` and `192.168.72.67`, with those on the PC's own subnet first. The first that answers on the Zabbix port wins. It writes one tagged hosts line: `<IP> orbit mesh.orbit zabbix.orbit n8n.orbit  # orbit-agent`.
 - **ServerActive:** `orbit:10051` (Alt port set: `orbit:20051`), with one entry only.

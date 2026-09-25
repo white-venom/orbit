@@ -11,8 +11,9 @@ export interface TreeSelection {
 function Count({ online, total }: { online: number; total: number }) {
   const down = total - online
   return (
-    <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-subtle">
-      {down > 0 ? <span className="size-1.5 rounded-full bg-crit-dot" aria-label={`${down} offline`} /> : null}
+    // text-muted, not text-subtle: subtle falls just under 4.5:1 on the selected row (surface-3).
+    <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-muted">
+      {down > 0 ? <span role="img" className="size-1.5 rounded-full bg-crit-dot" aria-label={`${down} offline`} /> : null}
       {online}/{total}
     </span>
   )
@@ -49,6 +50,12 @@ export function HierarchyTree({
     } else if (e.key === 'End') {
       e.preventDefault()
       items[items.length - 1]?.focus()
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      // Right opens a branch, left closes it (WAI-ARIA tree pattern).
+      const id = Number((document.activeElement as HTMLElement | null)?.dataset.branchId)
+      if (!id) return
+      e.preventDefault()
+      setOpen((o) => ({ ...o, [id]: e.key === 'ArrowRight' }))
     }
   }
 
@@ -72,19 +79,20 @@ export function HierarchyTree({
       {branches.map((b) => {
         const isOpen = !!open[b.id]
         return (
-          <div key={b.id} role="group">
+          <div key={b.id}>
             <div className="flex items-center">
-              <button
-                type="button"
-                aria-label={isOpen ? `Collapse ${b.name}` : `Expand ${b.name}`}
-                aria-expanded={isOpen}
+              {/* Mouse shortcut only; keyboard users open and close a branch with the arrow keys. */}
+              <span
+                aria-hidden
+                title={isOpen ? `Collapse ${b.name}` : `Expand ${b.name}`}
                 onClick={() => setOpen((o) => ({ ...o, [b.id]: !isOpen }))}
-                className="flex size-7 shrink-0 items-center justify-center rounded-md text-subtle hover:bg-surface-2"
+                className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-subtle hover:bg-surface-2"
               >
                 <ChevronRight className={cn('size-3.5 transition-transform duration-[120ms]', isOpen && 'rotate-90')} />
-              </button>
+              </span>
               <button
                 data-tree-item
+                data-branch-id={b.id}
                 role="treeitem"
                 aria-selected={value.branchId === b.id && !value.roomId}
                 aria-expanded={isOpen}
@@ -99,8 +107,9 @@ export function HierarchyTree({
                 <Count online={b.online} total={b.total} />
               </button>
             </div>
-            {isOpen
-              ? b.rooms.map((r) => (
+            {isOpen ? (
+              <div role="group" aria-label={b.name}>
+                {b.rooms.map((r) => (
                   <button
                     key={r.id}
                     data-tree-item
@@ -113,8 +122,9 @@ export function HierarchyTree({
                     <span className="truncate">{r.name}</span>
                     <Count online={r.online} total={r.total} />
                   </button>
-                ))
-              : null}
+                ))}
+              </div>
+            ) : null}
           </div>
         )
       })}

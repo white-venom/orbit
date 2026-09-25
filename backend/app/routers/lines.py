@@ -15,7 +15,7 @@ from ..errors import ApiError, not_found
 from ..models import Branch, Event, Firewall, Line, User
 from ..providers.base import METRIC_UNITS
 from ..schemas import LineIn, LineList, LineMetric, LineOut, LinePatch, MetricsOut, Range
-from ..scope import Scope
+from ..scope import Scope, require_branch
 from ..timeutil import utcnow
 from ..views import line_out
 
@@ -31,11 +31,17 @@ def _visible(db: Session, scope: Scope, line_id: int) -> Line:
     return ln
 
 
-def _validate(db: Session, data: dict[str, Any]) -> None:
-    if data.get("branch_id") is not None and db.get(Branch, data["branch_id"]) is None:
+def _validate(db: Session, data: dict[str, Any], scope: Scope) -> None:
+    if data.get("branch_id") is not None and (
+        db.get(Branch, data["branch_id"]) is None or not scope.sees_branch(data["branch_id"])
+    ):
         raise not_found("Branch")
-    if data.get("firewall_id") is not None and db.get(Firewall, data["firewall_id"]) is None:
-        raise not_found("Firewall")
+    if "branch_id" in data:
+        require_branch(scope, data["branch_id"])
+    if data.get("firewall_id") is not None:
+        fw = db.get(Firewall, data["firewall_id"])
+        if fw is None or not scope.sees_branch(fw.branch_id):
+            raise not_found("Firewall")
     for field_name in ("gateway_ip",):
         if data.get(field_name):
             try:
@@ -81,9 +87,11 @@ def line_metrics(
 
 
 @router.post("", response_model=LineOut, status_code=201)
-def create_line(body: LineIn, request: Request, db: DbDep, provider: ProviderDep, user: ManageDep) -> LineOut:
+def create_line(
+    body: LineIn, request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep, user: ManageDep
+) -> LineOut:
     data = body.model_dump()
-    _validate(db, data)
+    _validate(db, data, scope)
     ln = Line(**data)
     db.add(ln)
     db.flush()
@@ -97,11 +105,12 @@ def update_line(
     line_id: int, body: LinePatch, request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep, user: ManageDep
 ) -> LineOut:
     ln = _visible(db, scope, line_id)
+    require_branch(scope, ln.branch_id)
     changes = body.model_dump(exclude_unset=True)
     for required in ("name", "kind"):
         if required in changes and changes[required] is None:
             changes.pop(required)
-    _validate(db, changes)
+    _validate(db, changes, scope)
     for k, v in changes.items():
         setattr(ln, k, v if not (k == "static_ips" and v is None) else [])
     audit.record(db, request, user, "line.update", "line", ln.id, changes, commit=False)
@@ -113,6 +122,7 @@ def update_line(
 @router.delete("/{line_id}", status_code=204)
 def delete_line(line_id: int, request: Request, db: DbDep, scope: ScopeDep, user: ManageDep) -> Response:
     ln = _visible(db, scope, line_id)
+    require_branch(scope, ln.branch_id)
     db.execute(update(Event).where(Event.line_id == ln.id).values(line_id=None))
     audit.record(db, request, user, "line.delete", "line", ln.id, {"name": ln.name}, commit=False)
     db.delete(ln)

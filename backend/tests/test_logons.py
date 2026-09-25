@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from conftest import branch_id, make_settings, staff_client
+from conftest import branch_id, db_url_for, make_settings, staff_client
 from fastapi.testclient import TestClient
 from sqlalchemy import func, inspect, select
 
@@ -163,7 +163,7 @@ def test_refresh_pulls_logons_without_duplicates(tmp_path: Path) -> None:
 
 
 def test_migration_creates_logon_events(tmp_path: Path) -> None:
-    url = f"sqlite:///{(tmp_path / 'fresh.db').as_posix()}"
+    url = db_url_for(tmp_path, "fresh.db")
     run_migrations(url)
     insp = inspect(make_engine(url))
     assert "logon_events" in insp.get_table_names()

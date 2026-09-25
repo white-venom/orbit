@@ -50,13 +50,30 @@ def ensure_admin(db: Session, settings: Settings) -> User | None:
         password_hash=hash_password(password),
         permissions=[],
         scope={"all": True, "branch_ids": [], "room_ids": []},
+        # With real data the start-up password (the well-known dev default, or the one in the .env file)
+        # must be replaced at first login. Demo mode keeps it so previews stay one-click.
+        must_change_password=settings.data_source != "demo",
     )
     db.add(user)
     db.commit()
     return user
 
 
+MIN_SECRET_LENGTH = 32
+
+
+class InsecureConfigError(RuntimeError):
+    pass
+
+
 def warn_insecure(settings: Settings) -> None:
+    """Log weak settings; in prod refuse to start with a known or short session secret
+    (anyone who knows it can forge a super admin session cookie)."""
+    if settings.env == "prod" and (settings.secret_key == DEV_SECRET or len(settings.secret_key) < MIN_SECRET_LENGTH):
+        raise InsecureConfigError(
+            f"ORBIT_SECRET_KEY must be a random value of at least {MIN_SECRET_LENGTH} characters in prod "
+            "(bootstrap.sh generates one)."
+        )
     if settings.secret_key == DEV_SECRET:
         log.warning("ORBIT_SECRET_KEY is the dev default. Set a long random value before going live.")
     if settings.env == "prod" and not settings.cookie_secure:

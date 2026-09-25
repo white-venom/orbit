@@ -32,8 +32,12 @@ export function DevicesPage() {
   const internet = params.get('internet') ?? ''
   const q = params.get('q') ?? ''
 
+  // Start from the live URL, not `params` from the last render: two quick changes (clear the search,
+  // then pick a type) would otherwise bring back the old value, because the router re-renders later.
+  const latest = () => new URLSearchParams(window.location.search)
+
   function set(key: string, value: string | number | null) {
-    const next = new URLSearchParams(params)
+    const next = latest()
     if (value === null || value === '') next.delete(key)
     else next.set(key, String(value))
     setParams(next, { replace: true })
@@ -137,7 +141,7 @@ export function DevicesPage() {
               branches={tree.data}
               value={{ branchId, roomId }}
               onChange={(v) => {
-                const next = new URLSearchParams(params)
+                const next = latest()
                 if (v.branchId) next.set('branch_id', String(v.branchId))
                 else next.delete('branch_id')
                 if (v.roomId) next.set('room_id', String(v.roomId))

@@ -8,6 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, or_, select
 
+from ..db import LIKE_ESCAPE, contains_pattern
 from ..deps import DbDep, ProviderDep, ScopeDep, require_permission
 from ..live import ensure_fresh
 from ..models import Device, RdpSession, Room, User
@@ -76,9 +77,9 @@ def history(
     if server_id is not None:
         query = query.where(RdpSession.server_id == server_id)
     if username:
-        query = query.where(func.lower(RdpSession.username).like(f"%{username.strip().lower()}%"))
+        query = query.where(func.lower(RdpSession.username).like(contains_pattern(username), escape=LIKE_ESCAPE))
     if client_name:
-        query = query.where(func.lower(RdpSession.client_name).like(f"%{client_name.strip().lower()}%"))
+        query = query.where(func.lower(RdpSession.client_name).like(contains_pattern(client_name), escape=LIKE_ESCAPE))
     if from_ is not None:
         query = query.where(or_(RdpSession.ended_at >= from_, RdpSession.logon_at >= from_))
     if to is not None:

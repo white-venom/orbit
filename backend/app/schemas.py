@@ -57,6 +57,9 @@ class UserOut(Out):
     role: Role
     is_active: bool
     totp_enabled: bool
+    # True after an admin set this user's password: every API except /auth/me, /auth/logout and
+    # /auth/change-password answers 403 password_change_required until the user picks a new one.
+    must_change_password: bool = False
     permissions: list[Permission]
     scope: ScopeModel
     last_login_at: Ts | None
@@ -66,7 +69,7 @@ class UserOut(Out):
 class LoginIn(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
-    totp_code: str | None = None
+    totp_code: str | None = Field(default=None, max_length=16)
 
 
 class LoginOut(BaseModel):
@@ -74,7 +77,7 @@ class LoginOut(BaseModel):
 
 
 class ChangePasswordIn(BaseModel):
-    current_password: str
+    current_password: str = Field(max_length=256)
     new_password: str = Field(min_length=10, max_length=256)
 
 
@@ -84,17 +87,17 @@ class TotpSetupOut(BaseModel):
 
 
 class TotpCodeIn(BaseModel):
-    code: str
+    code: str = Field(max_length=16)
 
 
 class PasswordIn(BaseModel):
-    password: str
+    password: str = Field(max_length=256)
 
 
 class UserCreateIn(BaseModel):
     username: str = Field(min_length=2, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
-    full_name: str = ""
-    designation: str = ""
+    full_name: str = Field(default="", max_length=120)
+    designation: str = Field(default="", max_length=120)
     role: Role = "staff"
     password: str = Field(min_length=10, max_length=256)
     permissions: list[Permission] = Field(default_factory=list)
@@ -102,8 +105,8 @@ class UserCreateIn(BaseModel):
 
 
 class UserPatchIn(BaseModel):
-    full_name: str | None = None
-    designation: str | None = None
+    full_name: str | None = Field(default=None, max_length=120)
+    designation: str | None = Field(default=None, max_length=120)
     role: Role | None = None
     permissions: list[Permission] | None = None
     scope: ScopeModel | None = None
@@ -113,7 +116,7 @@ class UserPatchIn(BaseModel):
 class ResetPasswordIn(BaseModel):
     new_password: str = Field(min_length=10, max_length=256)
     # The acting admin proves who they are again before resetting someone else's password.
-    admin_password: str
+    admin_password: str = Field(max_length=256)
 
 
 class PermissionOut(BaseModel):
@@ -599,29 +602,29 @@ class LineList(BaseModel):
 class LineIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     kind: LineKind
-    isp: str = ""
-    circuit_id: str | None = None
+    isp: str = Field(default="", max_length=120)
+    circuit_id: str | None = Field(default=None, max_length=120)
     speed_mbps: int | None = Field(default=None, ge=0)
     branch_id: int | None = None
-    gateway_ip: str | None = None
+    gateway_ip: str | None = Field(default=None, max_length=64)
     static_ips: list[str] = Field(default_factory=list)
     firewall_id: int | None = None
-    firewall_port: str | None = None
-    support_phone: str | None = None
+    firewall_port: str | None = Field(default=None, max_length=40)
+    support_phone: str | None = Field(default=None, max_length=40)
 
 
 class LinePatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     kind: LineKind | None = None
-    isp: str | None = None
-    circuit_id: str | None = None
+    isp: str | None = Field(default=None, max_length=120)
+    circuit_id: str | None = Field(default=None, max_length=120)
     speed_mbps: int | None = Field(default=None, ge=0)
     branch_id: int | None = None
-    gateway_ip: str | None = None
+    gateway_ip: str | None = Field(default=None, max_length=64)
     static_ips: list[str] | None = None
     firewall_id: int | None = None
-    firewall_port: str | None = None
-    support_phone: str | None = None
+    firewall_port: str | None = Field(default=None, max_length=40)
+    support_phone: str | None = Field(default=None, max_length=40)
 
 
 # ---- Firewalls ----------------------------------------------------------------------------------
@@ -670,7 +673,7 @@ class FirewallList(BaseModel):
 class FirewallIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     brand: FirewallBrand
-    model: str | None = None
+    model: str | None = Field(default=None, max_length=80)
     mgmt_ip: str = Field(min_length=1, max_length=64)
     branch_id: int | None = None
     snmp: dict[str, Any] = Field(default_factory=dict)
@@ -679,8 +682,8 @@ class FirewallIn(BaseModel):
 
 class FirewallPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
-    model: str | None = None
-    mgmt_ip: str | None = None
+    model: str | None = Field(default=None, max_length=80)
+    mgmt_ip: str | None = Field(default=None, min_length=1, max_length=64)
     branch_id: int | None = None
     snmp: dict[str, Any] | None = None
     api_token: str | None = None
@@ -714,23 +717,23 @@ class NetworkList(BaseModel):
 
 
 class NetworkIn(BaseModel):
-    cidr: str
-    name: str | None = None
+    cidr: str = Field(max_length=64)
+    name: str | None = Field(default=None, max_length=120)
     source: Literal["firewall", "manual", "agent"] = "manual"
     firewall_id: int | None = None
     branch_id: int | None = None
     room_id: int | None = None
-    gateway: str | None = None
+    gateway: str | None = Field(default=None, max_length=64)
     vlan: int | None = Field(default=None, ge=1, le=4094)
 
 
 class NetworkPatch(BaseModel):
-    cidr: str | None = None
-    name: str | None = None
+    cidr: str | None = Field(default=None, max_length=64)
+    name: str | None = Field(default=None, max_length=120)
     firewall_id: int | None = None
     branch_id: int | None = None
     room_id: int | None = None
-    gateway: str | None = None
+    gateway: str | None = Field(default=None, max_length=64)
     vlan: int | None = Field(default=None, ge=1, le=4094)
 
 

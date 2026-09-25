@@ -313,16 +313,17 @@ def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
             "last_boot_at": _str_or_none(os_.get("last_boot_at")),
         }
         out["os_product_type"] = str(os_.get("product_type") or "")
+        # Clip agent strings to the column sizes: PostgreSQL rejects longer values (SQLite would not).
         if device_key:
-            out["device_key"] = device_key
+            out["device_key"] = device_key[:128]
         if bios_serial and not placeholder:
-            out["serial"] = bios_serial
+            out["serial"] = bios_serial[:128]
         elif device_key:
-            out["serial"] = device_key
+            out["serial"] = device_key[:128]
         if inv.get("agent_version"):
-            out["agent_version"] = str(inv["agent_version"])
+            out["agent_version"] = str(inv["agent_version"])[:32]
         if inv.get("mesh_node_id"):
-            out["mesh_node_id"] = str(inv["mesh_node_id"])
+            out["mesh_node_id"] = str(inv["mesh_node_id"])[:128]
 
     ips = parse_json_value(items[KEY_IPS].get("lastvalue")) if KEY_IPS in items else None
     if isinstance(ips, list):
@@ -403,11 +404,11 @@ def map_sessions(value: Any) -> list[LiveSession]:
         out.append(
             LiveSession(
                 session_id=int(s["session_id"]),
-                username=str(s.get("username") or ""),
+                username=str(s.get("username") or "")[:128],
                 state=state if state in SESSION_STATES else "active",
                 logon_at=logon,
-                client_name=s.get("client_name") or None,
-                client_ip=s.get("client_ip") or None,
+                client_name=str(s.get("client_name"))[:128] if s.get("client_name") else None,
+                client_ip=str(s.get("client_ip"))[:64] if s.get("client_ip") else None,
                 idle_seconds=int(s["idle_seconds"]) if s.get("idle_seconds") is not None else None,
                 processes=[
                     LiveProcess(
@@ -865,8 +866,8 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
         if hid in linked or (KEY_INVENTORY not in host_items and KEY_PING not in host_items):
             continue  # not an agent host (line / firewall / probe)
         inv = map_inventory(host_items)
-        host_name = str(h.get("host") or h.get("name"))
-        device_key = inv.get("device_key") or f"ZABBIX-{host_name}"
+        host_name = str(h.get("host") or h.get("name"))[:128]
+        device_key = (inv.get("device_key") or f"ZABBIX-{host_name}")[:128]
         device = db.scalar(select(Device).where(Device.device_key == device_key))
         if device is None:
             device = db.scalar(select(Device).where(Device.zabbix_host_id == hid))

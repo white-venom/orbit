@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from sqlalchemy import ColumnElement, false, or_, select
 from sqlalchemy.orm import Session
 
+from .errors import ApiError, forbidden
 from .models import Device, Room, User
 from .permissions import effective_scope
 
@@ -41,6 +42,13 @@ class Scope:
             return False
         return room_id in self.room_ids or (branch_id is not None and branch_id in self.branch_ids)
 
+    def owns_branch(self, branch_id: int | None) -> bool:
+        """The whole branch is in scope. Needed to add, move or change branch-level objects
+        (rooms, lines, firewalls, networks). Objects with no branch need the "all" scope."""
+        if self.all:
+            return True
+        return branch_id is not None and branch_id in self.branch_ids
+
     def sees_device(self, device: Device) -> bool:
         if self.all:
             return True
@@ -63,3 +71,17 @@ class Scope:
 
 
 FULL_SCOPE = Scope(True, frozenset(), frozenset(), frozenset())
+
+
+def outside_scope() -> ApiError:
+    return forbidden("This is outside the branches and rooms you can manage")
+
+
+def require_all_scope(scope: Scope) -> None:
+    if not scope.all:
+        raise forbidden("Only users who can see all branches can do this")
+
+
+def require_branch(scope: Scope, branch_id: int | None) -> None:
+    if not scope.owns_branch(branch_id):
+        raise outside_scope()

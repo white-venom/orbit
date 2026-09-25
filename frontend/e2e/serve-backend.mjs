@@ -1,0 +1,44 @@
+// Starts a throw-away Orbit backend for the e2e tests.
+// Fresh SQLite file in the OS temp folder, demo data, fixed dev admin login.
+// Used by playwright.config.ts (webServer); it never touches the normal dev database.
+import { spawn } from 'node:child_process'
+import { mkdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const backend = resolve(here, '../../backend')
+const port = process.env.ORBIT_E2E_API_PORT ?? '8050'
+const dir = join(tmpdir(), 'orbit-e2e')
+mkdirSync(dir, { recursive: true })
+const db = join(dir, 'orbit-e2e.db')
+for (const f of [db, `${db}-journal`, `${db}-wal`, `${db}-shm`]) rmSync(f, { force: true })
+
+const python =
+  process.platform === 'win32' ? join(backend, '.venv', 'Scripts', 'python.exe') : join(backend, '.venv', 'bin', 'python')
+
+const child = spawn(python, ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', port], {
+  cwd: backend,
+  stdio: 'inherit',
+  env: {
+    ...process.env,
+    ORBIT_ENV: 'dev',
+    ORBIT_DATABASE_URL: `sqlite:///${db.replace(/\\/g, '/')}`,
+    ORBIT_DATA_SOURCE: 'demo',
+    ORBIT_AUTO_MIGRATE: 'true',
+    ORBIT_AUTO_SEED: 'true',
+    ORBIT_COOKIE_SECURE: 'false',
+    ORBIT_DISCOVERY_ENABLED: 'false',
+    ORBIT_BOOTSTRAP_ADMIN_USER: 'admin',
+    ORBIT_BOOTSTRAP_ADMIN_PASSWORD: 'orbit-admin-123',
+  },
+})
+
+const stop = () => {
+  if (!child.killed) child.kill()
+}
+process.on('SIGINT', stop)
+process.on('SIGTERM', stop)
+process.on('exit', stop)
+child.on('exit', (code) => process.exit(code ?? 0))

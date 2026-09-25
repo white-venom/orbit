@@ -6,16 +6,8 @@
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/svg+xml" href="/orbit.svg" />
     <title>Orbit</title>
-    <script>
-      // Apply the saved or system theme before first paint to avoid a flash.
-      try {
-        var t = localStorage.getItem('orbit-theme')
-        if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-        document.documentElement.dataset.theme = t
-      } catch (e) {
-        document.documentElement.dataset.theme = 'light'
-      }
-    </script>
+    <!-- Sets the theme before first paint. A file, not inline, for the CSP in infra/caddy/Caddyfile. -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

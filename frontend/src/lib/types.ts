@@ -54,6 +54,8 @@ export interface User {
   role: Role
   is_active: boolean
   totp_enabled: boolean
+  /** An admin set this password; the user must pick a new one before using Orbit. */
+  must_change_password: boolean
   permissions: Permission[]
   scope: Scope
   last_login_at: Ts | null

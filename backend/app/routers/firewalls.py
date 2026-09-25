@@ -14,7 +14,7 @@ from ..deps import DbDep, ProviderDep, ScopeDep, require_permission
 from ..errors import ApiError, not_found
 from ..models import Branch, Event, Firewall, Line, Network, User
 from ..schemas import FirewallIn, FirewallList, FirewallOut, FirewallPatch, FirewallTestOut
-from ..scope import Scope
+from ..scope import Scope, require_branch
 from ..security import SecretBox
 from ..timeutil import utcnow
 from ..views import firewall_out
@@ -43,10 +43,14 @@ def _one_out(db: Session, provider: ProviderDep, fw: Firewall) -> FirewallOut:
 
 
 def _check_ip(value: str) -> None:
+    """A firewall's management address. Orbit connects to it (connection test, later the REST API),
+    so addresses that point at the Orbit server itself or at special ranges are refused."""
     try:
-        ipaddress.ip_address(value)
+        ip = ipaddress.ip_address(value)
     except ValueError as exc:
         raise ApiError(422, "validation_error", "mgmt_ip: not a valid IP address") from exc
+    if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
+        raise ApiError(422, "validation_error", "mgmt_ip: use the firewall's LAN or WAN address")
 
 
 def _redacted_snmp(snmp: dict[str, object] | None) -> dict[str, object]:
@@ -68,11 +72,12 @@ def get_firewall(fw_id: int, db: DbDep, provider: ProviderDep, scope: ScopeDep, 
 
 @router.post("", response_model=FirewallOut, status_code=201)
 def create_firewall(
-    body: FirewallIn, request: Request, db: DbDep, provider: ProviderDep, user: ManageDep
+    body: FirewallIn, request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep, user: ManageDep
 ) -> FirewallOut:
     _check_ip(body.mgmt_ip)
-    if body.branch_id is not None and db.get(Branch, body.branch_id) is None:
+    if body.branch_id is not None and (db.get(Branch, body.branch_id) is None or not scope.sees_branch(body.branch_id)):
         raise not_found("Branch")
+    require_branch(scope, body.branch_id)
     box = _box(request)
     fw = Firewall(
         name=body.name,
@@ -117,14 +122,28 @@ def update_firewall(
     user: ManageDep,
 ) -> FirewallOut:
     fw = _visible(db, scope, fw_id)
+    require_branch(scope, fw.branch_id)
     changes = body.model_dump(exclude_unset=True)
     box = _box(request)
+    secrets_dropped = False
     if changes.get("mgmt_ip"):
         _check_ip(changes["mgmt_ip"])
+        if changes["mgmt_ip"] != fw.mgmt_ip:
+            # Saved credentials only ever go to the address they were entered for. A new address without
+            # new credentials drops them, so a changed IP can't be used to send the token elsewhere.
+            if "snmp" not in changes and fw.snmp_secret:
+                fw.snmp_secret = None
+                secrets_dropped = True
+            if "api_token" not in changes and fw.api_token_secret:
+                fw.api_token_secret = None
+                secrets_dropped = True
         fw.mgmt_ip = changes["mgmt_ip"]
     if "branch_id" in changes:
-        if changes["branch_id"] is not None and db.get(Branch, changes["branch_id"]) is None:
+        if changes["branch_id"] is not None and (
+            db.get(Branch, changes["branch_id"]) is None or not scope.sees_branch(changes["branch_id"])
+        ):
             raise not_found("Branch")
+        require_branch(scope, changes["branch_id"])
         fw.branch_id = changes["branch_id"]
     if changes.get("name"):
         fw.name = changes["name"]
@@ -139,6 +158,8 @@ def update_firewall(
         detail["snmp"] = _redacted_snmp(changes["snmp"])
     if "api_token" in changes:
         detail["api_token_set"] = bool(changes["api_token"])
+    if secrets_dropped:
+        detail["saved_credentials_cleared"] = True
     audit.record(db, request, user, "firewall.update", "firewall", fw.id, detail, commit=False)
     db.commit()
     db.refresh(fw)
@@ -148,6 +169,7 @@ def update_firewall(
 @router.delete("/{fw_id}", status_code=204)
 def delete_firewall(fw_id: int, request: Request, db: DbDep, scope: ScopeDep, user: ManageDep) -> Response:
     fw = _visible(db, scope, fw_id)
+    require_branch(scope, fw.branch_id)
     db.execute(update(Line).where(Line.firewall_id == fw.id).values(firewall_id=None))
     db.execute(update(Network).where(Network.firewall_id == fw.id).values(firewall_id=None))
     db.execute(update(Event).where(Event.firewall_id == fw.id).values(firewall_id=None))

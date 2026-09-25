@@ -103,7 +103,7 @@ export function StaffPage() {
       cell: (u) =>
         u.id === me?.id ? (
           <Tooltip content="Change your own password in Settings">
-            <span className="inline-flex size-7 items-center justify-center text-subtle" aria-label="Change your own password in Settings">
+            <span role="img" className="inline-flex size-7 items-center justify-center text-subtle" aria-label="Change your own password in Settings">
               <KeyRound className="size-4 opacity-40" />
             </span>
           </Tooltip>
@@ -288,7 +288,7 @@ function UserDialog({
             )}
           </Field>
           {isNew ? (
-            <Field label="Temporary password" error={errors.password} help="At least 10 characters. Ask them to change it after first login.">
+            <Field label="Temporary password" error={errors.password} help="At least 10 characters. They must choose their own at first sign-in.">
               {(p) => <Input {...p} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />}
             </Field>
           ) : (
@@ -427,6 +427,7 @@ function ResetPasswordDialog({ user, onClose }: { user: User; onClose: () => voi
     },
     onError: (e) => {
       if (e instanceof ApiError && e.code === 'wrong_password') setServerError('Your password is wrong.')
+      else if (e instanceof ApiError && e.code === 'too_many_attempts') setServerError('Too many wrong attempts. Try again in 5 minutes.')
       else setServerError(e instanceof Error ? e.message : 'Could not reset the password')
     },
   })
@@ -446,7 +447,7 @@ function ResetPasswordDialog({ user, onClose }: { user: User; onClose: () => voi
       open
       onOpenChange={(v) => !v && onClose()}
       title={`Reset password for ${user.full_name}?`}
-      description="Set a temporary password and ask the user to change it after logging in. They will be logged out everywhere."
+      description="Set a temporary password. The user is logged out everywhere and must choose a new password at next sign-in."
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>

@@ -40,7 +40,16 @@
 
 {$ORBIT_SITE_NAME} {
 	import orbit_common
-	header X-Frame-Options "SAMEORIGIN"
+	# The dashboard is never framed (clickjacking on restart/firewall buttons).
+	# CSP: everything from this origin only. The theme script is a file (/theme-init.js), not inline.
+	# style-src needs 'unsafe-inline' for the <style> tags the dialog/scroll-lock components add at run time.
+	# /api/* responses get their own stricter headers from the backend (app/middleware.py).
+	header {
+		X-Frame-Options "DENY"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		Cross-Origin-Opener-Policy "same-origin"
+	}
 
 	handle /api/* {
 		reverse_proxy orbit-backend:8000
