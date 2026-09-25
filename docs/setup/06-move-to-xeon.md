@@ -1,54 +1,54 @@
-# 06: Xeon server pe shift karna (jab ye PC slow ho)
+# 06: Move to the Xeon server (when this PC gets slow)
 
-**Kab shift karein:** Zabbix mein is PC (`WIN-OBU4J742GQC`) ka CPU ya RAM lagatar ~80% se upar rahe, ya RDP users complain karein.
+**When to move:** Zabbix shows this PC's (`WIN-OBU4J742GQC`) CPU or RAM staying above ~80%, or RDP users complain.
 
-## Pehle Xeon check karo
-1. Xeon pe Windows edition dekho: `winver`
-   - Server / Pro / Enterprise ho → VirtualBox chalega. Isi guide ke steps follow karo.
-   - Home ho → upgrade karo, ya Proxmox install karo (OVA Proxmox mein bhi import hota hai).
-2. VT-x on ho: Task Manager → Performance → CPU → "Virtualization: Enabled".
-3. RAM: VM ke liye 10 GB free ho. Disk: 200 GB free ho.
+## Check the Xeon first
+1. Check the Windows edition on the Xeon: `winver`
+   - Server / Pro / Enterprise → VirtualBox will work. Follow the steps in this guide.
+   - Home → upgrade it, or install Proxmox (Proxmox can also import the OVA).
+2. VT-x must be on: Task Manager → Performance → CPU → "Virtualization: Enabled".
+3. RAM: 10 GB free for the VM. Disk: 200 GB free.
 
-## Mahine ka OVA export (backup bhi hai, shift ki practice bhi)
-1. Kam traffic wale time pe (after office hours):
+## Monthly OVA export (it is a backup and also practice for the move)
+1. At a low-traffic time (after office hours):
    ```
    .\Invoke-OrbitVMControl.ps1 -Action stop -Name orbit-live
    .\Invoke-OrbitVMControl.ps1 -Action export -Name orbit-live -TimeoutSec 7200
    .\Invoke-OrbitVMControl.ps1 -Action start -Name orbit-live
    ```
-2. File yahan banti hai: `E:\Orbit-VM\export\orbit-live-<date>.ova`
-   - Isse dusri machine pe copy karo.
-   - Purane OVA delete karo, sirf last 2 rakho.
-3. Downtime about 10–20 min. Is time agents apna data buffer mein rakhte hain.
+2. The file is created here: `E:\Orbit-VM\export\orbit-live-<date>.ova`
+   - Copy it to another machine.
+   - Delete old OVAs. Keep only the last 2.
+3. Downtime is about 10–20 min. During this time the agents keep their data in a buffer.
 
-## Shift ke steps (after office hours, about 1 hour)
-1. **Xeon pe:** admin `01-admin-one-time.md` wala script chalaye. Wahan operator user ka naam do (`-OperatorUser <naam>`).
-2. **Is PC pe:** latest OVA export karo (upar wala step 1). Lekin VM ko **start mat karo**.
-3. OVA ko Xeon ke `E:\Orbit-VM\iso\` (ya kisi bhi folder) mein copy karo.
-4. **Xeon pe (operator):**
+## Move steps (after office hours, about 1 hour)
+1. **On the Xeon:** an admin runs the script from `01-admin-one-time.md`. Give the operator user's name there (`-OperatorUser <name>`).
+2. **On this PC:** export the latest OVA (step 1 above). But **do not start** the VM.
+3. Copy the OVA to `E:\Orbit-VM\iso\` (or any folder) on the Xeon.
+4. **On the Xeon (operator):**
    ```
    & "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" import E:\Orbit-VM\iso\orbit-live-<date>.ova --vsys 0 --vmname orbit-live --basefolder E:\Orbit-VM\VMs
    ```
-   Phir handover karo:
+   Then do the handover:
    ```
    .\New-OrbitVM.ps1 -Name orbit-live -Step Handover
    ```
-   - NAT port forwards OVA ke saath aa jaate hain.
-   - Check: `.\Invoke-OrbitVMControl.ps1 -Action status` mein ports 443/10051/514/162 dikhne chahiye.
-5. **Agents ko naya address do.** Agents IP pe nahi, `orbit` naam pe connect karte hain. Isliye:
-   - MeshCentral se sab PCs pe ek script chalao, jo hosts file mein `orbit mesh.orbit zabbix.orbit n8n.orbit` ke aage Xeon ki IP likh de.
-   - Agar firewall mein DNS entry hai, to wahan bhi `orbit` ki IP badlo.
-   - Koi reinstall nahi chahiye.
-6. **Firewalls update karo:** allow rule, SNMP host, API trusted host aur syslog server mein 192.168.5.67 ki jagah Xeon ki IP daalo (step `04`).
-7. **Probe:** agar Xeon ka traffic kisi aur public IP se bahar jaata hai, to VPS ke firewall aur probe `.env` ke `ORBIT_OFFICE_IPS` mein wo IP add karo.
-8. **Check:** dashboard pe devices online dikhein. Zabbix pe "Last seen" update ho.
-9. **Is PC pe** purana VM band rakho, delete mat karo:
+   - The NAT port forwards come with the OVA.
+   - Check: `.\Invoke-OrbitVMControl.ps1 -Action status` should show the ports 443/10051/514/162.
+5. **Give the agents the new address.** Agents connect to the name `orbit`, not to an IP. So:
+   - From MeshCentral, run a script on all PCs that writes the Xeon's IP in front of `orbit mesh.orbit zabbix.orbit n8n.orbit` in the hosts file.
+   - If there is a DNS entry in the firewall, change the IP of `orbit` there too.
+   - No reinstall is needed.
+6. **Update the firewalls:** in the allow rule, SNMP host, API trusted host and syslog server, replace 192.168.5.67 with the Xeon's IP (step `04`).
+7. **Probe:** if the Xeon's traffic goes out through a different public IP, add that IP to the VPS firewall and to `ORBIT_OFFICE_IPS` in the probe `.env`.
+8. **Check:** devices show online on the dashboard. "Last seen" updates in Zabbix.
+9. **On this PC**, keep the old VM stopped. Do not delete it:
    ```
    .\Invoke-OrbitVMControl.ps1 -Action stop -Name orbit-live
    ```
-   - 2 hafte sab theek chale, tab `-Action unregister` karo aur files hatao.
+   - If everything works well for 2 weeks, run `-Action unregister` and remove the files.
 
-## Rollback (agar Xeon pe problem ho)
-- Xeon wala VM stop karo.
-- Is PC pe `-Action start -Name orbit-live` chalao.
-- Hosts file / DNS mein wapas 192.168.5.67 kar do.
+## Rollback (if there is a problem on the Xeon)
+- Stop the VM on the Xeon.
+- On this PC, run `-Action start -Name orbit-live`.
+- Change the hosts file / DNS back to 192.168.5.67.

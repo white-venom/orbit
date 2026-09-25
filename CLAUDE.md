@@ -6,6 +6,7 @@ The project was called **FlashControl** in the early planning chat. It is now **
 
 ## Working with the user
 - The user writes in Hinglish. Reply in simple Hinglish with short lists and no long explanations.
+- **Everything in the repo is English only**: UI text, error messages, docs, setup guides, READMEs, comments and commit messages. Hinglish is only for chat replies.
 - Relate every answer to the dashboard. Keep side topics (security etc.) to one line. The user dislikes tangents.
 - Never answer "not possible". Say how it will be done, what the issue is, and the workaround.
 - Don't start building until the user says "start".

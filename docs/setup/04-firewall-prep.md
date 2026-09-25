@@ -1,22 +1,22 @@
 # 04: Firewall prep (FortiGate 40F + Sophos XGS)
 
-Har firewall pe 5 kaam hain. Orbit host ki IP **192.168.5.67** hai. Firewall ko VM ka traffic isi IP se aata dikhega (VirtualBox NAT).
+Each firewall needs 5 tasks. The Orbit host IP is **192.168.5.67**. The firewall will see the VM's traffic coming from this IP (VirtualBox NAT).
 
-| # | Kaam | Kyun |
+| # | Task | Why |
 |---|---|---|
-| 1 | Allow rule: agent subnets → 192.168.5.67, TCP 443 + 10051 | PCs ke agents Orbit tak pahunche |
-| 2 | SNMPv3 read-only, sirf 192.168.5.67 se | CPU, sessions, WAN stats (req 10) |
+| 1 | Allow rule: agent subnets → 192.168.5.67, TCP 443 + 10051 | So the PC agents can reach Orbit |
+| 2 | SNMPv3 read-only, only from 192.168.5.67 | CPU, sessions, WAN stats (req 10) |
 | 3 | API account read-only, trusted host 192.168.5.67 | Interfaces, routes, subnet list |
-| 4 | API account control (phase 4 mein) | Block IP, rule toggle, backup |
+| 4 | API account control (in phase 4) | Block IP, rule toggle, backup |
 | 5 | Syslog → 192.168.5.67 UDP 514 | Events, VPN up/down, threats |
 
-- Sab passwords/tokens password manager mein rakho. Ye baad mein Orbit dashboard mein daalne hain (*Firewalls → Add*), aur wahan encrypted store hote hain.
-- Neeche `<...>` wali jagah apni values daalo.
+- Keep all passwords/tokens in the password manager. You will enter them in the Orbit dashboard later (*Firewalls → Add*), where they are stored encrypted.
+- Below, replace each `<...>` with your own values.
 
 ---
 
 ## FortiGate 40F (FortiOS 7.x, CLI)
-Web UI → top-right **CLI console** kholo, ya SSH karo.
+Web UI → open **CLI console** at the top right, or use SSH.
 
 ### 1. Allow rule (agents → Orbit)
 ```
@@ -33,9 +33,9 @@ end
 config firewall policy
     edit 0
         set name "agents-to-orbit"
-        set srcintf "<PC wale interfaces/VLANs>"
-        set dstintf "<192.168.5.x wala interface>"
-        set srcaddr "<PC subnets ka address group>"
+        set srcintf "<PC interfaces/VLANs>"
+        set dstintf "<192.168.5.x interface>"
+        set srcaddr "<address group of PC subnets>"
         set dstaddr "orbit-host"
         set service "HTTPS" "orbit-zabbix"
         set schedule "always"
@@ -45,7 +45,7 @@ config firewall policy
     next
 end
 ```
-- Branch firewalls pe bhi yahi rule lagao (VPN interface → orbit-host).
+- Add the same rule on the branch firewalls too (VPN interface → orbit-host).
 
 ### 2. SNMPv3
 ```
@@ -63,12 +63,12 @@ config system snmp user
     next
 end
 config system interface
-    edit "<192.168.5.x wala interface>"
+    edit "<192.168.5.x interface>"
         append allowaccess snmp
     next
 end
 ```
-- WAN interface pe SNMP **mat** kholo.
+- Do **not** open SNMP on the WAN interface.
 
 ### 3. API read-only account
 ```
@@ -100,10 +100,10 @@ config system api-user
 end
 execute api-user generate-key orbit-ro
 ```
-- Jo key print ho, wo **sirf ek baar** dikhti hai. Turant copy karo.
+- The printed key is shown **only once**. Copy it right away.
 
-### 4. API control account (phase 4 mein banana)
-- Same tarike se `orbit-rw` banao. Profile mein `fwgrp read-write` aur `sysgrp read-write`, baaki read. Trusted host wahi 192.168.5.67.
+### 4. API control account (create in phase 4)
+- Create `orbit-rw` the same way. In its profile set `fwgrp read-write` and `sysgrp read-write`, the rest read. Same trusted host 192.168.5.67.
 
 ### 5. Syslog
 ```
@@ -120,39 +120,39 @@ config log syslogd filter
     set local-traffic disable
 end
 ```
-- `forward-traffic` baad mein on kar sakte hain. Ye bahut volume banata hai, isliye abhi off rakha hai.
-- Firewall ka `devname` yaad rakho (`get system status` → Hostname). Orbit syslog mein firewall ko isi naam se pehchanta hai.
+- `forward-traffic` can be turned on later. It creates a lot of volume, so it is off for now.
+- Note the firewall's `devname` (`get system status` → Hostname). Orbit identifies the firewall in syslog by this name.
 
 ---
 
 ## Sophos XGS (SFOS v20/v21, Web admin)
-> Agar model **SG / UTM 9** nikle to wo 30-06-2026 se end-of-life hai. Replace karna chahiye.
+> If the model turns out to be **SG / UTM 9**, it has been end-of-life since 30-06-2026. It should be replaced.
 
 ### 1. Allow rule
 1. *Rules and policies → Firewall rules → Add firewall rule*
 2. Name `agents-to-orbit`. Source zones: LAN (+ VPN). Source networks: PC subnets.
-3. Destination zone: jahan 192.168.5.67 hai. Destination network: naya host `orbit-host` = 192.168.5.67.
-4. Services: HTTPS + naya service `orbit-zabbix` (TCP 10051).
-5. Action: Accept. Log firewall traffic: on. **Linked NAT rule mat banao** (masquerade nahi).
+3. Destination zone: the zone where 192.168.5.67 is. Destination network: new host `orbit-host` = 192.168.5.67.
+4. Services: HTTPS + new service `orbit-zabbix` (TCP 10051).
+5. Action: Accept. Log firewall traffic: on. **Do not create a linked NAT rule** (no masquerade).
 
 ### 2. SNMPv3
-1. *Administration → SNMP* → Agent: enable. Name/location bharo.
+1. *Administration → SNMP* → Agent: enable. Fill in the name/location.
 2. *SNMPv3 user → Add*:
    - User `orbit`
-   - Authentication: SHA (jo sabse strong option ho)
+   - Authentication: SHA (the strongest option available)
    - Encryption: AES
-   - Dono passwords strong
+   - Strong passwords for both
    - Allowed hosts / trap host: 192.168.5.67
-3. *Administration → Device access*: SNMP sirf **LAN** zone pe tick karo.
+3. *Administration → Device access*: tick SNMP only on the **LAN** zone.
 
 ### 3. API read-only account
-1. *Profiles → Device access → Add*: `Orbit read-only`. Sab **Read-only**.
+1. *Profiles → Device access → Add*: `Orbit read-only`. Everything **Read-only**.
 2. *Authentication → Administrators → Add*: user `orbit-ro`, profile `Orbit read-only`, strong password.
-3. *Backup & firmware → API*: **API configuration enable** karo. Allowed IP address: **192.168.5.67**.
-4. Orbit official Python SDK (`sophos-firewall-sdk`) se isi user/password ke saath XML API `/webconsole/APIController` use karta hai.
+3. *Backup & firmware → API*: **enable API configuration**. Allowed IP address: **192.168.5.67**.
+4. Orbit uses the XML API `/webconsole/APIController` with this user/password, through the official Python SDK (`sophos-firewall-sdk`).
 
-### 4. API control account (phase 4 mein)
-- Same tarike se `orbit-rw` banao. Profile mein firewall rules + system ko read-write do.
+### 4. API control account (in phase 4)
+- Create `orbit-rw` the same way. Give its profile read-write on firewall rules + system.
 
 ### 5. Syslog
 1. *System services → Log settings → Add* (Syslog server):
@@ -161,14 +161,14 @@ end
    - Port 514, UDP
    - Facility `DAEMON`, severity `Information`
    - Format: *Device standard format*
-2. Log settings table mein `orbit` column ke liye tick karo: System events, Admin events, VPN, IPS/ATP, Firewall (sirf "denied").
+2. In the Log settings table, tick these for the `orbit` column: System events, Admin events, VPN, IPS/ATP, Firewall (only "denied").
 
 ---
 
-## Check (Orbit wala banda karega)
-- Zabbix: SNMPv3 host bana ke *Test* dabao. Firewall ki CPU/uptime aani chahiye.
-- VM mein syslog check:
+## Check (done by the Orbit person)
+- Zabbix: create an SNMPv3 host and click *Test*. The firewall's CPU/uptime should appear.
+- Check syslog in the VM:
   ```
   orbit-compose exec syslog tail -f /var/log/orbit-syslog/fw-$(date +%F).log
   ```
-- Test PC se: `Test-NetConnection 192.168.5.67 -Port 10051` → `TcpTestSucceeded : True`
+- From a test PC: `Test-NetConnection 192.168.5.67 -Port 10051` → `TcpTestSucceeded : True`

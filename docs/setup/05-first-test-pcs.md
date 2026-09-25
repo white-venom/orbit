@@ -1,58 +1,58 @@
-# 05: Pehle 2–3 test PCs pe agent
+# 05: Agent on the first 2–3 test PCs
 
-Goal: 2–3 PCs dashboard mein **Pending** list mein aayein, approve ho, aur data dikhe. Ek RDP server bhi lo.
+Goal: 2–3 PCs appear in the **Pending** list on the dashboard, get approved, and show data. Include one RDP server too.
 
-## Pehle ye ready ho
-- Step `03` complete ho: Zabbix mein template import aur auto-registration actions ban chuke hon.
-- Firewall allow rule ho (step `04`), agar test PC doosre subnet pe hai.
-- Test PC pe admin rights ho (agent install ke liye).
+## Have this ready first
+- Step `03` is complete: the template is imported in Zabbix and the auto-registration actions are created.
+- The firewall allow rule exists (step `04`), if the test PC is on a different subnet.
+- You have admin rights on the test PC (to install the agent).
 
-## Har test PC pe
+## On each test PC
 1. **Network check** (PowerShell):
    ```
    Test-NetConnection 192.168.5.67 -Port 10051
    Test-NetConnection 192.168.5.67 -Port 443
    ```
-   - Dono `TcpTestSucceeded : True` hone chahiye.
-   - `False` aaye to:
-     - Firewall rule check karo (step 04).
-     - Host pe Windows Firewall rule check karo (step 01).
-     - VM chal raha hai ya nahi: `Invoke-OrbitVMControl.ps1 -Action status`
+   - Both should show `TcpTestSucceeded : True`.
+   - If you get `False`:
+     - Check the firewall rule (step 04).
+     - Check the Windows Firewall rule on the host (step 01).
+     - Check whether the VM is running: `Invoke-OrbitVMControl.ps1 -Action status`
 2. **Hosts file** (admin):
    ```
    192.168.5.67  orbit mesh.orbit zabbix.orbit n8n.orbit
    ```
-   - 192.168.72.x wale PC ke liye `192.168.72.67` likho.
+   - For a PC on 192.168.72.x, use `192.168.72.67`.
 3. **Root certificate** (admin):
    ```
    certutil -addstore -f Root orbit-root-ca.crt
    ```
-4. **Orbit installer** chalao. Jab tak installer ready nahi hai, manually karo:
-   - Zabbix Agent 2 (7.0 LTS, MSI) install karo: https://www.zabbix.com/download_agents
-   - Agent config `C:\Program Files\Zabbix Agent 2\zabbix_agent2.conf` mein:
+4. Run the **Orbit installer**. Until the installer is ready, do it by hand:
+   - Install Zabbix Agent 2 (7.0 LTS, MSI): https://www.zabbix.com/download_agents
+   - In the agent config `C:\Program Files\Zabbix Agent 2\zabbix_agent2.conf`:
      ```
      Server=
      ServerActive=orbit:10051
-     Hostname=<PC ka naam>
+     Hostname=<PC name>
      HostMetadata=orbit;pc;serial=<BIOS serial>
-     HostInterface=<PC ki IP>
+     HostInterface=<PC IP>
      ```
-     - RDP server pe `orbit;rdp_server` likho.
-     - BIOS serial dekhne ke liye: `(Get-CimInstance Win32_BIOS).SerialNumber`
-   - Service restart karo: `Restart-Service "Zabbix Agent 2"`
-   - **MeshCentral agent**: https://mesh.orbit → *Add Device Group* (jaise `Test`) → *Add Agent* → Windows installer download karke PC pe chalao.
-5. **Test VM alt ports pe hai** (8443/20051) to `ServerActive=orbit:20051` likho. MeshCentral agent ka link khud 8443 use karega.
+     - On an RDP server, write `orbit;rdp_server`.
+     - To see the BIOS serial: `(Get-CimInstance Win32_BIOS).SerialNumber`
+   - Restart the service: `Restart-Service "Zabbix Agent 2"`
+   - **MeshCentral agent**: https://mesh.orbit → *Add Device Group* (for example `Test`) → *Add Agent* → download the Windows installer and run it on the PC.
+5. **If the test VM is on the alt ports** (8443/20051), write `ServerActive=orbit:20051`. The MeshCentral agent link uses 8443 by itself.
 
-## Check (5 minute ke andar)
-1. Zabbix → *Monitoring → Hosts*: PC `Orbit/Pending` group mein dikhe, aur *Latest data* mein values aayein.
-2. MeshCentral: device **online** dikhe. *Desktop* tab se screen dikhe.
-3. Orbit dashboard → **Pending**: PC dikhe. Approve karo → room choose karo → PC dashboard pe aa jaye.
-4. RDP server pe: kisi PC se RDP karo. Dashboard ke RDP view mein session aur CLIENTNAME dikhe.
-5. Internet test: PC ka internet (sirf gateway/DNS) band karo. 5 min mein "LAN only" dikhe.
-6. Offline test: PC band karo. 3 min mein "unavailable" dikhe.
+## Check (within 5 minutes)
+1. Zabbix → *Monitoring → Hosts*: the PC appears in the `Orbit/Pending` group, and values appear in *Latest data*.
+2. MeshCentral: the device shows **online**. The screen is visible from the *Desktop* tab.
+3. Orbit dashboard → **Pending**: the PC appears. Approve it → choose a room → the PC appears on the dashboard.
+4. On the RDP server: connect by RDP from some PC. The session and CLIENTNAME appear in the dashboard's RDP view.
+5. Internet test: cut the PC's internet (only the gateway/DNS). Within 5 min it should show "LAN only".
+6. Offline test: shut down the PC. Within 3 min it should show "unavailable".
 
-## Kuch galat ho to
+## If something goes wrong
 - Agent log: `C:\Program Files\Zabbix Agent 2\zabbix_agent2.log`
-- `cannot connect` error = network/firewall problem (step 1 dobara karo).
-- Host Zabbix mein aaya par IP `10.254.2.2` dikh rahi hai = `HostInterface` missing hai. Wo line add karo.
-- VM ke andar logs: `orbit-compose logs -f zabbix-server`
+- `cannot connect` error = network/firewall problem (repeat step 1).
+- Host appeared in Zabbix but shows the IP `10.254.2.2` = `HostInterface` is missing. Add that line.
+- Logs inside the VM: `orbit-compose logs -f zabbix-server`
