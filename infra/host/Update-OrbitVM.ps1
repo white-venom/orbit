@@ -100,6 +100,8 @@ $remote = @(
     'set -euo pipefail',
     'rm -rf ~/orbit-src && mkdir ~/orbit-src && tar -xzf ~/orbit-src.tgz -C ~/orbit-src --strip-components=1',
     'IFS= read -r PW',
+    # PowerShell pipes text with a Windows line ending; drop the trailing CR or sudo sees a wrong password.
+    'PW="${PW%$''\r''}"',
     'if [ -f ~/orbit-dist.tgz ]; then',
     '  printf "%s\n" "$PW" | sudo -S -p "" sh -c "mkdir -p /opt/orbit/src/frontend && rm -rf /opt/orbit/src/frontend/dist && tar -xzf /home/orbit/orbit-dist.tgz -C /opt/orbit/src/frontend"',
     'fi',
