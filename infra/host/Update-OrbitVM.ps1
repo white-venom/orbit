@@ -105,9 +105,13 @@ $remote = @(
     'PW="$(printf %s "$LINE" | tr -cd ''A-Za-z0-9+/='' | base64 -d)"',
     'unset LINE',
     'if [ -f ~/orbit-dist.tgz ]; then',
-    '  printf "%s\n" "$PW" | sudo -S -p "" sh -c "mkdir -p /opt/orbit/src/frontend && rm -rf /opt/orbit/src/frontend/dist && tar -xzf /home/orbit/orbit-dist.tgz -C /opt/orbit/src/frontend"',
+    # Empty dist/ in place, never delete the folder: Caddy bind-mounts it, and a re-created folder
+    # leaves the container pointing at the old, deleted one (404 until Caddy restarts).
+    '  printf "%s\n" "$PW" | sudo -S -p "" sh -c "mkdir -p /opt/orbit/src/frontend/dist && find /opt/orbit/src/frontend/dist -mindepth 1 -delete && tar -xzf /home/orbit/orbit-dist.tgz -C /opt/orbit/src/frontend"',
     'fi',
     'printf "%s\n" "$PW" | sudo -S -p "" bash ~/orbit-src/infra/vm/bootstrap.sh --skip-ui-build',
+    # Make sure Caddy serves the current files (also repairs a stale mount from an older update).
+    'printf "%s\n" "$PW" | sudo -S -p "" docker restart orbit-caddy-1 >/dev/null',
     'unset PW',
     'rm -f ~/orbit-dist.tgz ~/orbit-update.sh'
 ) -join "`n"

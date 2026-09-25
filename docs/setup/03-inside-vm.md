@@ -2,6 +2,16 @@
 
 The VM must be running (`Invoke-OrbitVMControl.ps1 -Action status` → `running`).
 
+## Updating an existing VM: one command
+From Windows (`sujeet`, no admin), deploy the last commit, including a fresh dashboard build:
+```
+cd C:\Users\SUJEET\Downloads\Orbit\infra\host
+powershell -ExecutionPolicy Bypass -File .\Update-OrbitVM.ps1
+```
+- It reads the VM guest password from `E:\Orbit-VM\secrets` for `sudo`, and never shows it.
+- It checks `/api/health` and that the dashboard page loads on `https://192.168.5.67:8443` at the end.
+- The manual steps below are the same thing, done by hand.
+
 ## 1. Send the code to the VM (Windows PowerShell, sujeet)
 Preferred: the last commit (what was tested), not the working folder with half-done edits:
 ```
