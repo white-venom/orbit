@@ -62,3 +62,27 @@ Output (all git-ignored):
 - `e2e/screenshots/`: every screen at 1440 px light and dark, and 375 px light
 - `test-results/`: traces and screenshots of failed tests
 - `playwright-report/`: HTML report
+
+Firefox is not installed yet: Playwright's Firefox needs the Microsoft VC++ runtime (`msvcp140_1.dll`), which arrives with the admin host setup. After that, run `npx playwright install firefox`.
+
+## Cross-check with Selenium (Chrome)
+
+`e2e-selenium/` has a quick Selenium + pytest smoke test: every screen loads with no console errors and no sideways scroll, a device detail opens, and the theme toggle works. It runs against an Orbit that is **already running** (the local preview by default) and uses the installed Google Chrome. Selenium Manager downloads the matching chromedriver automatically.
+
+First time only:
+
+```powershell
+python -m venv e2e-selenium\.venv
+e2e-selenium\.venv\Scripts\python.exe -m pip install -r e2e-selenium\requirements.txt
+```
+
+Run:
+
+```powershell
+cd e2e-selenium
+.\.venv\Scripts\python.exe -m pytest -q                      # headless, against http://127.0.0.1:5173
+$env:ORBIT_E2E_HEADLESS = "0"; .\.venv\Scripts\python.exe -m pytest -q   # watch the browser
+$env:ORBIT_E2E_URL = "https://orbit:8443"                    # point at another Orbit
+```
+
+Other settings: `ORBIT_E2E_USER` and `ORBIT_E2E_PASSWORD` (the defaults are the demo login).
