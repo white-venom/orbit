@@ -99,9 +99,11 @@ $remote = @(
     '#!/bin/bash',
     'set -euo pipefail',
     'rm -rf ~/orbit-src && mkdir ~/orbit-src && tar -xzf ~/orbit-src.tgz -C ~/orbit-src --strip-components=1',
-    'IFS= read -r PW',
-    # PowerShell pipes text with a Windows line ending; drop the trailing CR or sudo sees a wrong password.
-    'PW="${PW%$''\r''}"',
+    # The password arrives base64-encoded: PowerShell adds a BOM/CR when piping to a native program,
+    # so keep only base64 characters and decode.
+    'IFS= read -r LINE',
+    'PW="$(printf %s "$LINE" | tr -cd ''A-Za-z0-9+/='' | base64 -d)"',
+    'unset LINE',
     'if [ -f ~/orbit-dist.tgz ]; then',
     '  printf "%s\n" "$PW" | sudo -S -p "" sh -c "mkdir -p /opt/orbit/src/frontend && rm -rf /opt/orbit/src/frontend/dist && tar -xzf /home/orbit/orbit-dist.tgz -C /opt/orbit/src/frontend"',
     'fi',
@@ -114,8 +116,8 @@ $remoteFile = Join-Path $Work 'orbit-update.sh'
 Invoke-Native 'scp' ($ScpArgs + @($remoteFile, 'orbit@127.0.0.1:~/orbit-update.sh'))
 $pw = Read-GuestPassword
 try {
-    # The password goes to the remote 'read' on stdin only.
-    $pw | & ssh @SshArgs orbit@127.0.0.1 'bash ~/orbit-update.sh'
+    # The password goes to the remote 'read' on stdin only (base64, see the remote script).
+    [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pw)) | & ssh @SshArgs orbit@127.0.0.1 'bash ~/orbit-update.sh'
     if ($LASTEXITCODE -ne 0) { throw "Remote install failed (exit $LASTEXITCODE)." }
 } finally { $pw = $null; [GC]::Collect() }
 
