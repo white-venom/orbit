@@ -24,11 +24,16 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][ValidateSet('Watchdog', 'Request', 'Shutdown')][string]$Action,
-    [string]$VmRoot = (Split-Path -Parent $PSScriptRoot)
+    [string]$VmRoot
 )
 
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'OrbitVM.Common.ps1')
+# Windows PowerShell 5.1 leaves $PSScriptRoot EMPTY while it evaluates param() defaults when the script
+# is started with 'powershell.exe -File' (as the scheduled tasks do). So the default is set here instead.
+$ScriptDir = $PSScriptRoot
+if (-not $ScriptDir) { $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
+if (-not $VmRoot) { $VmRoot = Split-Path -Parent $ScriptDir }
+. (Join-Path $ScriptDir 'OrbitVM.Common.ps1')
 
 $env:VBOX_USER_HOME = Join-Path $VmRoot 'vbox-home'
 $ControlDir  = Join-Path $VmRoot 'control'

@@ -59,6 +59,10 @@
     Reverse steps b-e (firewall rules, tasks, orbitsvc, power throttling). VM files are kept unless -RemoveVmFolder.
 .PARAMETER UninstallVirtualBox
     With -Uninstall: also uninstall VirtualBox.
+.PARAMETER ComPermissionOnly
+    Only (re)apply the VirtualBox COM launch/access permission for the service account (step c2) and
+    copy the current control scripts to <VmRoot>\bin. Nothing else is touched (no pre-flight, no new password).
+    Needed once on hosts set up with v1.0.0 of this script (the control task failed with E_ACCESSDENIED).
 
 .EXAMPLE
     # 1) Preview (any user):
@@ -83,13 +87,14 @@ param(
     [switch]$DryRun,
     [switch]$Uninstall,
     [switch]$UninstallVirtualBox,
-    [switch]$RemoveVmFolder
+    [switch]$RemoveVmFolder,
+    [switch]$ComPermissionOnly
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 
-$ScriptVersion = '1.0.0'
+$ScriptVersion = '1.1.0'   # 1.1.0: COM launch permission for the service account (step c2)
 $TaskFolder    = '\Orbit\'
 $FwGroup       = 'Orbit'
 $PrivateRanges = @('LocalSubnet', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')
@@ -262,6 +267,60 @@ function Initialize-Lsa { if (-not ('OrbitSetup.LsaRights' -as [type])) { Add-Ty
 
 function Get-TaskService { $s = New-Object -ComObject 'Schedule.Service'; $s.Connect(); return $s }
 
+# ------------------------------------------------------------------ COM launch permission for orbitsvc
+# VBoxManage talks to VirtualBox through COM (VBoxSDS service, then a per-user VBoxSVC). The VirtualBox
+# AppIDs have no LaunchPermission of their own, so Windows uses the machine default: Administrators,
+# INTERACTIVE and SYSTEM. A scheduled task that runs "whether the user is logged on or not" gets a BATCH
+# logon token, which is NOT in INTERACTIVE, so VBoxManage fails with "Failed to create the VirtualBox
+# object ... E_ACCESSDENIED". Fix: add an ACE for the service account (local launch + local activation;
+# access for VBoxSDS) to the VirtualBox AppIDs. The existing/default entries are kept.
+$VBoxAppIdSds = '{EC0E78E8-FA43-43E8-AC0A-02C784C4A4FA}'   # VirtualBox System Service Application (VBoxSDS)
+$VBoxAppIdSvc = '{61FF179A-5F10-4077-81F4-060BEBA09DEC}'   # VirtualBox Application (VBoxSVC)
+$ComDefaultLaunchSddl = 'O:BAG:BAD:(A;;CCDCLCSWRP;;;BA)(A;;CCDCLCSWRP;;;IU)(A;;CCDCLCSWRP;;;SY)'
+$ComDefaultAccessSddl = 'O:BAG:BAD:(A;;CCDCLC;;;PS)(A;;CCDCLC;;;SY)(A;;CCDCLC;;;BA)(A;;CCDCLC;;;IU)'
+# COM rights: 1 = execute, 2 = execute/launch local, 4 = remote, 8 = activate local, 16 = activate remote.
+$ComLaunchMask = 1 + 2 + 8
+$ComAccessMask = 1 + 2
+
+function Get-ComSd([string]$AppId, [string]$ValueName, [string]$FallbackSddl) {
+    $key = "HKLM:\SOFTWARE\Classes\AppID\$AppId"
+    $raw = (Get-ItemProperty -Path $key -Name $ValueName -ErrorAction SilentlyContinue)
+    if ($raw -and $raw.$ValueName) { return (New-Object System.Security.AccessControl.RawSecurityDescriptor(([byte[]]$raw.$ValueName), 0)) }
+    $defName = @{ LaunchPermission = 'DefaultLaunchPermission'; AccessPermission = 'DefaultAccessPermission' }[$ValueName]
+    $def = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Ole' -Name $defName -ErrorAction SilentlyContinue)
+    if ($def -and $def.$defName) { return (New-Object System.Security.AccessControl.RawSecurityDescriptor(([byte[]]$def.$defName), 0)) }
+    return (New-Object System.Security.AccessControl.RawSecurityDescriptor($FallbackSddl))
+}
+
+function Set-ComAce([string]$AppId, [string]$ValueName, [string]$FallbackSddl, [string]$Sid, [int]$Mask, [switch]$Remove) {
+    $key = "HKLM:\SOFTWARE\Classes\AppID\$AppId"
+    if (-not (Test-Path -LiteralPath $key)) { throw "COM AppID $AppId not found. Is VirtualBox installed?" }
+    $sd = Get-ComSd -AppId $AppId -ValueName $ValueName -FallbackSddl $FallbackSddl
+    $sidObj = New-Object System.Security.Principal.SecurityIdentifier($Sid)
+    for ($i = $sd.DiscretionaryAcl.Count - 1; $i -ge 0; $i--) {
+        $ace = $sd.DiscretionaryAcl[$i]
+        if ($ace -is [System.Security.AccessControl.CommonAce] -and $ace.SecurityIdentifier -eq $sidObj) { $sd.DiscretionaryAcl.RemoveAce($i) }
+    }
+    if (-not $Remove) {
+        $newAce = New-Object System.Security.AccessControl.CommonAce([System.Security.AccessControl.AceFlags]::None,
+            [System.Security.AccessControl.AceQualifier]::AccessAllowed, $Mask, $sidObj, $false, $null)
+        $sd.DiscretionaryAcl.InsertAce($sd.DiscretionaryAcl.Count, $newAce)
+    }
+    $bytes = New-Object byte[] $sd.BinaryLength
+    $sd.GetBinaryForm($bytes, 0)
+    New-ItemProperty -Path $key -Name $ValueName -Value $bytes -PropertyType Binary -Force | Out-Null
+    return $sd.GetSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+}
+
+function Set-OrbitComPermission([string]$Sid, [switch]$Remove) {
+    $r1 = Set-ComAce -AppId $VBoxAppIdSds -ValueName 'LaunchPermission' -FallbackSddl $ComDefaultLaunchSddl -Sid $Sid -Mask $ComLaunchMask -Remove:$Remove
+    $r2 = Set-ComAce -AppId $VBoxAppIdSds -ValueName 'AccessPermission' -FallbackSddl $ComDefaultAccessSddl -Sid $Sid -Mask $ComAccessMask -Remove:$Remove
+    $r3 = Set-ComAce -AppId $VBoxAppIdSvc -ValueName 'LaunchPermission' -FallbackSddl $ComDefaultLaunchSddl -Sid $Sid -Mask $ComLaunchMask -Remove:$Remove
+    Write-Host "     VBoxSDS launch: $r1"
+    Write-Host "     VBoxSDS access: $r2"
+    Write-Host "     VBoxSVC launch: $r3"
+}
+
 function Get-VBoxProcessesRunning {
     return @(Get-Process -Name 'VBoxHeadless', 'VirtualBoxVM' -ErrorAction SilentlyContinue)
 }
@@ -283,6 +342,33 @@ function Invoke-Main {
 
     $opAccount  = "$env:COMPUTERNAME\$OperatorUser"
     $svcAccount = "$env:COMPUTERNAME\$ServiceUser"
+
+    # ============================================================== COM PERMISSION ONLY
+    if ($ComPermissionOnly) {
+        Write-Section "c2. VirtualBox COM launch permission for $ServiceUser (only this step)"
+        $u = Get-LocalUser -Name $ServiceUser -ErrorAction SilentlyContinue
+        if (-not $u) { throw "Local user $ServiceUser not found. Run the full setup first." }
+        $svcSid = $u.SID.Value
+        Invoke-Step "Grant $ServiceUser local launch/activation (and VBoxSDS access) on the VirtualBox COM AppIDs" {
+            Set-OrbitComPermission -Sid $svcSid
+        }
+        Invoke-Step "Copy Orbit-VMControl.ps1 + OrbitVM.Common.ps1 to $VmRoot\bin" {
+            foreach ($f in @('Orbit-VMControl.ps1', 'OrbitVM.Common.ps1')) {
+                Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $VmRoot "bin\$f") -Force
+            }
+        }
+        if (@(Get-VBoxProcessesRunning).Count -eq 0) {
+            Invoke-Step 'Restart the VBoxSDS service if it is running (so it reads the new access list now)' {
+                $svc = Get-Service -Name 'VBoxSDS' -ErrorAction SilentlyContinue
+                if ($svc -and $svc.Status -eq 'Running') { Stop-Service -Name 'VBoxSDS' -Force }
+            }
+        } else {
+            Add-Check 'VBoxSDS' 'INFO' 'A VM is running, so VBoxSDS was not restarted. It reads the new access list when it next starts (after all VMs stop).'
+        }
+        Write-Section 'Done'
+        Write-Host "Check as $OperatorUser (no admin):  infra\host\Invoke-OrbitVMControl.ps1 -Action status"
+        return
+    }
 
     # ============================================================== UNINSTALL
     if ($Uninstall) {
@@ -311,6 +397,9 @@ function Invoke-Main {
         $u = Get-LocalUser -Name $ServiceUser -ErrorAction SilentlyContinue
         if ($u) {
             $sid = $u.SID.Value
+            Invoke-Step "Remove $ServiceUser from the VirtualBox COM AppID permissions" {
+                try { Set-OrbitComPermission -Sid $sid -Remove } catch { Write-Host "     (skipped: $($_.Exception.Message))" }
+            }
             Invoke-Step "Remove user rights of $ServiceUser" {
                 Initialize-Lsa
                 foreach ($r in ($ServiceRightsGrant + $ServiceRightsDeny)) { [OrbitSetup.LsaRights]::Remove($sid, $r) }
@@ -635,6 +724,9 @@ function Invoke-Main {
         Register-ScheduledTask -TaskPath $TaskFolder -TaskName 'Orbit VM graceful stop' -Action (New-CtlAction 'Shutdown') -Trigger $trig `
             -Settings $set -User $svcAccount -Password $script:plain -RunLevel Limited -Force `
             -Description 'Orbit: best-effort ACPI shutdown / save state of the VM when Windows starts a shutdown or restart.' | Out-Null
+    }
+    Invoke-Step "c2. Grant $ServiceUser local launch/activation (and VBoxSDS access) on the VirtualBox COM AppIDs (batch logons are not INTERACTIVE)" {
+        Set-OrbitComPermission -Sid (Get-LocalUser -Name $ServiceUser).SID.Value
     }
     Invoke-Step "Allow $OperatorUser to run (not edit) '${TaskFolder}Orbit VM control'" {
         $opSid = (New-Object System.Security.Principal.NTAccount($opAccount)).Translate([System.Security.Principal.SecurityIdentifier]).Value

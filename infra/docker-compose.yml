@@ -9,7 +9,8 @@
 #   10051/tcp zabbix-server    active Zabbix agents
 #   514/udp   syslog           firewall syslog  (source IP is lost by VirtualBox NAT: identify by devname in the message)
 #   162/udp   zabbix-snmptraps SNMP traps (profile "snmptraps")
-# Memory limits add up to about 5.4 GB (6.6 GB with snmptraps + n8n), which fits orbit-test (8 GB) and orbit-live (10 GB).
+# Memory limits add up to about 5.4 GB (6.6 GB with snmptraps + n8n), which fits orbit-test (6 GB) and orbit-live (10 GB).
+# Limits are caps, not reservations: the idle stack uses far less (see docs/setup/03-inside-vm.md).
 
 name: orbit
 
@@ -148,8 +149,9 @@ services:
         condition: service_started
     environment:
       ZBX_HOSTNAME: orbit-vm
+      # The image puts ZBX_SERVER_HOST into both Server= and ServerActive=. Do not also set ZBX_ACTIVESERVERS
+      # to the same address: agent 2 refuses to start ("specified more than once").
       ZBX_SERVER_HOST: zabbix-server
-      ZBX_ACTIVESERVERS: zabbix-server:10051
       ZBX_METADATA: "orbit;orbit_vm"
       TZ: ${TZ:-Asia/Kolkata}
     volumes:

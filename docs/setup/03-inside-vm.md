@@ -3,13 +3,33 @@
 The VM must be running (`Invoke-OrbitVMControl.ps1 -Action status` → `running`).
 
 ## 1. Send the code to the VM (Windows PowerShell, sujeet)
+Preferred: the last commit (what was tested), not the working folder with half-done edits:
 ```
-cd C:\Users\SUJEET\Downloads
-tar -czf orbit-src.tgz --exclude=.venv --exclude=node_modules --exclude=chat-backup --exclude=.git --exclude=.env -C C:\Users\SUJEET\Downloads Orbit
-scp -P 2222 -i $HOME\.ssh\orbit_ed25519 orbit-src.tgz orbit@127.0.0.1:~/
+cd C:\Users\SUJEET\Downloads\Orbit
+C:\Users\SUJEET\tools\git\cmd\git.exe archive --format=tar.gz --prefix=Orbit/ -o ..\orbit-src.tgz HEAD
+scp -P 2222 -i $HOME\.ssh\orbit_ed25519 ..\orbit-src.tgz orbit@127.0.0.1:~/
 ssh -p 2222 -i $HOME\.ssh\orbit_ed25519 orbit@127.0.0.1 "rm -rf ~/orbit-src && mkdir ~/orbit-src && tar -xzf ~/orbit-src.tgz -C ~/orbit-src --strip-components=1"
 ```
-- `tar` is already part of Windows. Secrets (`.env`) and large folders are not included.
+- Without git: `tar -czf orbit-src.tgz --exclude=.venv --exclude=node_modules --exclude=chat-backup --exclude=.git --exclude=.env -C C:\Users\SUJEET\Downloads Orbit`
+- Secrets (`.env`) and large folders are not included.
+- `scp` with **two** remote files in one command fails on Windows OpenSSH ("filename does not match request"). Copy one file per command.
+
+### Dashboard build (on Windows, optional but faster)
+The VM can build the dashboard itself (bootstrap uses a `node:22-alpine` container). On 2026-09-25 it was built on Windows instead, into a scratch folder so the repo's `frontend\dist` and the live preview are not touched:
+```
+$env:Path = "C:\Users\SUJEET\tools\node-v24.21.0-win-x64;$env:Path"
+cd C:\Users\SUJEET\Downloads\Orbit\frontend
+.\node_modules\.bin\tsc.cmd -b --noEmit
+.\node_modules\.bin\vite.cmd build --outDir $env:TEMP\orbit-dist\dist --emptyOutDir
+tar -czf $env:TEMP\orbit-dist.tgz -C $env:TEMP\orbit-dist dist
+scp -P 2222 -i $HOME\.ssh\orbit_ed25519 $env:TEMP\orbit-dist.tgz orbit@127.0.0.1:~/
+```
+In the VM, unpack it to `/opt/orbit/src/frontend/dist` **before** the bootstrap and run the bootstrap with `--skip-ui-build`
+(its rsync excludes `frontend/dist/`, so the files stay; Caddy serves `ORBIT_UI_DIST` = `/opt/orbit/src/frontend/dist`):
+```
+sudo mkdir -p /opt/orbit/src/frontend && sudo rm -rf /opt/orbit/src/frontend/dist && sudo tar -xzf ~/orbit-dist.tgz -C /opt/orbit/src/frontend
+sudo bash ~/orbit-src/infra/vm/bootstrap.sh --skip-ui-build
+```
 - The first time, if it asks "Are you sure you want to continue connecting", type `yes`.
 - If the test VM is on the alt ports, use port `2223`.
 
@@ -22,7 +42,7 @@ ssh -p 2222 -i $HOME\.ssh\orbit_ed25519 orbit@127.0.0.1
 ```
 sudo bash ~/orbit-src/infra/vm/bootstrap.sh
 ```
-- `sudo` password = the guest password (from step 02).
+- `sudo` password = the guest password (from step 02; see there how to read the DPAPI copy).
 - If the test VM is on the alt ports (9443), run this: `sudo bash ~/orbit-src/infra/vm/bootstrap.sh --port-set alt`
 - The script sets up:
   - Updates
@@ -35,12 +55,23 @@ sudo bash ~/orbit-src/infra/vm/bootstrap.sh
   - Starts all containers
 - Running it again is safe. Use the same command to update the code: send the new code with step 1, then run this command.
 
+- On 2026-09-25 the first run took about 8 minutes (updates, Docker, image pulls, backend build).
+
 ## 4. Check
 ```
-orbit-compose ps
+sudo orbit-compose ps
 ```
-- All services should be `running` / `healthy`.
+- `sudo` is needed: the `orbit` user is not in the `docker` group (on purpose; that group equals root).
+- All services should be `running` / `healthy` (`zabbix-server`, `meshcentral` and `zabbix-agent` have no healthcheck, so they only show `Up`).
 - `orbit-backend` appears only when `backend/Dockerfile` is ready.
+- Memory measured on `orbit-test` (6 GB) right after the start, before any agents: postgres 198 MB, backend 85 MB, MeshCentral 79 MB, Zabbix server 61 MB, Zabbix web 27 MB, Caddy 13 MB, syslog 5 MB; the whole VM used about 1.1 GB. The compose memory limits are caps, not reservations.
+- From Windows (no hosts entry needed):
+  ```
+  curl.exe -sk --resolve orbit:8443:127.0.0.1 https://orbit:8443/api/health
+  curl.exe -sk -o NUL -w "%{http_code}" --resolve zabbix.orbit:8443:127.0.0.1 https://zabbix.orbit:8443/
+  curl.exe -sk -o NUL -w "%{http_code}" --resolve mesh.orbit:8443:127.0.0.1 https://mesh.orbit:8443/
+  ```
+  A TCP connect to port 10051 always succeeds (VirtualBox NAT answers even when Zabbix is down). To prove Zabbix itself answers, send an "active checks" request; an unknown host gets `{"response":"failed","info":"host [...] not found"}`.
 
 ## 5. Copy the root certificate to Windows (removes the HTTPS warning)
 - In Windows PowerShell:
@@ -61,17 +92,28 @@ orbit-compose ps
 
 ## 7. First login (do this first)
 All sites are on host port **8443** (9443 for the test VM on the Alt port set), never 443: IIS owns 443 on the host.
+Done for `orbit-test` on 2026-09-25 (all passwords are DPAPI files in `E:\Orbit-VM\secrets\`, readable only by `sujeet`).
 1. **MeshCentral**: https://mesh.orbit:8443. Create an account right away. The first account becomes the admin.
+   - Without the browser (what was done): in the VM,
+     `sudo docker exec -w /opt/meshcentral orbit-meshcentral-1 node meshcentral/meshcentral --createaccount orbitadmin --pass '<pw>' --email orbitadmin@orbit.lan`,
+     then `sudo docker restart orbit-meshcentral-1`. The first account is site admin by itself (`--adminaccount` only works while MeshCentral is stopped).
    - Create the device group **Orbit**. Then *Add Agent* → Windows x64 *background service*, and save the exe as `agent\installer\bin\meshagent64-Orbit.exe` for the installer.
+   - Without the browser: `meshctrl.js adddevicegroup --name Orbit` and `meshctrl.js agentdownload --type 4 --installflags 2 --id '<group id>'`.
+     `agentdownload` only works over https, so inside the MeshCentral container point it at Caddy:
+     add `<caddy container IP> mesh.orbit` to the container's `/etc/hosts` and use `--url wss://mesh.orbit:443`.
+     The exe is signed with MeshCentral's own code-signing certificate, so Windows shows the signature as not trusted.
 2. **Zabbix**: https://zabbix.orbit:8443. Log in with `Admin` / `zabbix`, and **change the password right away**.
+   - All of the following is done by `infra\zabbix\zabbix-api-setup.py` (run on Windows; see the top of the file). It also replaces the default Admin password:
    - Import `infra/zabbix/orbit-windows-template.yaml` (*Data collection → Templates → Import*).
    - Create the auto-registration actions (see `infra/zabbix/README.md`).
    - Create the user `orbit-api` + an API token.
 3. Put the token in `/opt/orbit/.env`:
    ```
    sudo nano /opt/orbit/.env      # ORBIT_ZABBIX_TOKEN=... and ORBIT_DATA_SOURCE=zabbix
-   orbit-compose up -d orbit-backend
+   sudo orbit-compose up -d orbit-backend
    ```
+   - Check: `/api/health` shows `"data_source":"zabbix"`, and the backend log shows `zabbix sync`.
+   - The VM's own agent registers as host `orbit-vm` in `Orbit/Infrastructure` within a minute of the actions existing.
 4. **Orbit dashboard**: https://orbit:8443. User `admin`. To see the password: `sudo grep BOOTSTRAP_ADMIN_PASSWORD /opt/orbit/.env`
    - Turn on 2FA.
 

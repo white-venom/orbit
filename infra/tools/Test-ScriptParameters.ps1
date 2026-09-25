@@ -7,7 +7,8 @@
     Parses each script (no code is run), finds every command call, and compares the -Parameter names
     against the real cmdlet on this machine. Catches mistakes like Set-LocalUser -UserMayNotChangePassword
     (that switch only exists on New-LocalUser) before an admin runs a script.
-    Also flags literal -Description values on New-LocalUser/Set-LocalUser longer than Windows' 48-character limit.
+    Also flags literal -Description values on New-LocalUser/Set-LocalUser longer than Windows' 48-character limit,
+    and parameter defaults that use $PSScriptRoot (empty under 'powershell.exe -File' in PS 5.1).
     Commands that aren't installed here (e.g. VBoxManage, functions defined in the script) are skipped.
 
 .EXAMPLE
@@ -35,6 +36,13 @@ foreach ($file in $Path) {
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors)
     foreach ($e in $errors) {
         $problems.Add([pscustomobject]@{ File = (Split-Path $file -Leaf); Line = $e.Extent.StartLineNumber; Problem = "Parse error: $($e.Message)" })
+    }
+    # PS 5.1 leaves $PSScriptRoot/$PSCommandPath empty in param() defaults under 'powershell.exe -File'.
+    $params = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ParameterAst] -and $n.DefaultValue }, $true)
+    foreach ($pa in $params) {
+        if ($pa.DefaultValue.Extent.Text -match '\$PSScriptRoot|\$PSCommandPath') {
+            $problems.Add([pscustomobject]@{ File = (Split-Path $file -Leaf); Line = $pa.Extent.StartLineNumber; Problem = "Parameter default uses `$PSScriptRoot/`$PSCommandPath (empty under PS 5.1 -File); set it after param()" })
+        }
     }
     $calls = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)
     foreach ($call in $calls) {

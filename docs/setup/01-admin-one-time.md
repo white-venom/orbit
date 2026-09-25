@@ -16,6 +16,7 @@ This step is done **only once**, and it needs an **admin**. After this, all work
    - **Orbit VM autostart**: starts the VM 2 min after boot, without anyone logging in. If the VM crashes, it starts it again.
    - **Orbit VM control**: lets `sujeet` start/stop/check the VM without admin rights.
    - **Orbit VM graceful stop**: tries to shut down the VM as soon as a Windows shutdown/restart begins (see the limitation below).
+   - Gives `orbitsvc` permission to start VirtualBox through COM (since v1.1.0). Without it, the tasks fail with `E_ACCESSDENIED`: Windows lets only INTERACTIVE users, admins and SYSTEM start VirtualBox by default, and a scheduled task runs as a *batch* logon.
 5. Turns off power throttling for the VirtualBox processes, so the VM does not run on E-cores.
 6. Creates the `E:\Orbit-VM\` folder. Both `sujeet` and `orbitsvc` get access.
 
@@ -54,6 +55,18 @@ cd C:\Users\SUJEET\Downloads\Orbit\infra\host
 .\Invoke-OrbitVMControl.ps1 -Action status
 ```
 - If the output is `OK: No VMs registered for orbitsvc.`, it is correct. The VM has not been created yet.
+- If it says `FAILED: VBoxManage cannot reach VirtualBox as orbitsvc (COM access denied)`, the host was set up with v1.0.0 of the script. See the next section.
+
+## Fix for hosts set up with v1.0.0 (admin, 1 min, no reboot)
+v1.0.0 did not give `orbitsvc` the COM permission, so the control task could not drive VirtualBox. Only this step is needed; nothing else is changed and the password of `orbitsvc` stays the same:
+```
+cd C:\Users\SUJEET\Downloads\Orbit\infra\host
+powershell -ExecutionPolicy Bypass -File .\Setup-OrbitHost.ps1 -ComPermissionOnly -DryRun
+powershell -ExecutionPolicy Bypass -File .\Setup-OrbitHost.ps1 -ComPermissionOnly
+```
+- It adds `orbitsvc` to the launch permission of the two VirtualBox COM AppIDs and to the access list of VBoxSDS. The existing entries (admins, INTERACTIVE, SYSTEM) stay.
+- It also copies the current control scripts to `E:\Orbit-VM\bin`.
+- If a VM is running, VBoxSDS picks up the new access list after all VMs stop. The handover in `02` stops the VM first, so this happens by itself.
 
 ## Limitations (short)
 - **Graceful stop is best-effort.** Tasks get little time during a Windows shutdown.

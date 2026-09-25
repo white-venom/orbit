@@ -1,7 +1,9 @@
 #cloud-config
 # Orbit autoinstall template for "VBoxManage unattended install --script-template=<file>".
 # Based on VirtualBox's own template src/VBox/Main/UnattendedTemplates/ubuntu_autoinstall_user_data.
-# @@VBOX_INSERT_...@@ placeholders are filled by VirtualBox.
+# The VBOX_INSERT_* placeholders (wrapped in double at-signs) are filled by VirtualBox.
+# Never write a double-at-sign placeholder in a comment: VirtualBox expands comments too and fails
+# with "Unknown variable" for anything it doesn't know.
 # __ORBIT_SSH_PUBKEY__ and __ORBIT_TIMEZONE__ are filled by New-OrbitVM.ps1.
 # Differences from the VirtualBox template:
 #   - does NOT run vboxpostinstall.sh (no Guest Additions; that script breaks on 24.04 Subiquity, Launchpad #2090834)

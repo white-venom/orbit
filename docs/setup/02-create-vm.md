@@ -19,13 +19,23 @@ This step comes after `01`. You do it from your normal account (`sujeet`).
    ```
 3. Real run (same command, without `-DryRun`).
 4. The script does all of this by itself:
-   - Creates the VM: `orbit-test` = 4 vCPU, 8 GB RAM, 100 GB disk (the disk grows slowly as needed).
-   - Installs Ubuntu **automatically** (unattended). It takes 15–20 min.
-   - Shows a **guest password** on screen. **Save it in the password manager.**
+   - Creates the VM: `orbit-test` = 4 vCPU, **6 GB RAM**, 100 GB disk (the disk grows slowly as needed).
+     - 6 GB, not 8: this PC is also an RDP server and had only ~9.5 GB free RAM. The stack fits in 6 GB.
+   - Installs Ubuntu **automatically** (unattended). On this PC it took about **5 min** (2026-09-25).
+   - Shows a **guest password** on screen. A DPAPI copy is saved in `E:\Orbit-VM\secrets\orbit-test-guest-password.dpapi` (only `sujeet` can read it).
    - Creates an SSH key: `C:\Users\SUJEET\.ssh\orbit_ed25519`
-   - Checks the first boot (whether SSH is running).
-   - **Hands over** the VM to `orbitsvc` and starts it.
+   - Checks the first boot: it retries a real SSH login for up to 10 min, then presses the power button until the VM is off.
+     (VirtualBox NAT accepts TCP on 2222 even before the guest is up, so a plain port check proves nothing.
+     The guest also ignores a power-button press that comes before it has finished booting.)
+   - **Hands over** the VM to `orbitsvc` and starts it. It first checks that `orbitsvc` can use VirtualBox at all; if not, it stops **before** the VM leaves your account, and gives the VM back to you if the register step fails.
 5. **Do not log off during the install.** After the handover, logging off is safe.
+
+To read the guest password later (PowerShell, as `sujeet`):
+```
+$f = 'E:\Orbit-VM\secrets\orbit-test-guest-password.dpapi'
+[Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR((Get-Content $f | ConvertTo-SecureString)))
+```
+- When you pipe it into `ssh ... sudo -S`, Windows PowerShell 5.1 puts a UTF-8 BOM (and a CR) in front of/after it, so sudo says "Sorry, try again". Type it by hand, or strip both on the Linux side.
 
 ## Ports (set automatically)
 | VM | Host ports | SSH |
@@ -49,6 +59,19 @@ This step comes after `01`. You do it from your normal account (`sujeet`).
 .\Invoke-OrbitVMControl.ps1 -Action start -Name orbit-test
 ```
 - Log: `E:\Orbit-VM\logs\vmcontrol.log`
+- Each command waits only as long as its action needs (status 60 s, start 180 s, stop 240 s, export 2 h; change with `-TimeoutSec`).
+  If `orbitsvc` has not picked the request up within 60 s, it stops with the task's last result and removes the request.
+- `FAILED: VBoxManage cannot reach VirtualBox as orbitsvc (COM access denied)`: an admin must run the one-minute fix in `01-admin-one-time.md` ("Fix for hosts set up with v1.0.0").
+
+## Until the handover works
+If the admin fix is not done yet, the VM can run under `sujeet` (it stops if `sujeet` **logs off**; disconnecting is fine):
+```
+& "C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" startvm orbit-test --type headless
+```
+After the admin fix: `ssh ... orbit@127.0.0.1 sudo poweroff`, wait until `VBoxManage list runningvms` is empty, then `.\New-OrbitVM.ps1 -Name orbit-test -Step Handover`.
+
+## If the install fails at once with "Unknown variable"
+VirtualBox expands every double-at-sign placeholder in the autoinstall template, **comments included**. Never write one in a comment of `infra\host\unattended\ubuntu-autoinstall-user-data.template`.
 
 ## If the install gets stuck
 1. Check the status: `.\Invoke-OrbitVMControl.ps1 -Action status`. Or look at the script output during the install.

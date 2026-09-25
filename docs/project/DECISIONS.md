@@ -2,6 +2,27 @@
 
 *Newest first. Each entry records what was decided, why, and what else was considered.*
 
+### 2026-09-25 · Give orbitsvc COM launch rights on VirtualBox (instead of changing the run model)
+- **What happened:** VBoxManage under `orbitsvc` (scheduled task, "run whether logged on or not") failed with "Failed to create the VirtualBox object ... E_ACCESSDENIED".
+  - The VirtualBox COM AppIDs (VBoxSDS, VBoxSVC) have no own launch permission, so Windows' default applies: Administrators, INTERACTIVE, SYSTEM.
+  - A task's batch logon is not INTERACTIVE.
+- **What:** `Setup-OrbitHost.ps1` v1.1.0 adds one ACE for `orbitsvc` (local launch and activation; access on VBoxSDS) and keeps the existing entries. `-ComPermissionOnly` applies just this on an already set-up host.
+- **Why:** it's the smallest change that keeps the agreed design (hidden account, VM survives RDP logoffs), and it's easy to undo (`-Uninstall` removes the ACE).
+- **Alternatives:**
+  - Run the VM as `sujeet`: it stops when `sujeet` logs off. Used only as the stop-gap until an admin applies the fix.
+  - Give orbitsvc interactive logon: weakens the account and still needs a logged-on session.
+  - Add BATCH or Everyone to the machine-wide COM defaults: too broad.
+  - VBoxAutostartSvc: needs admin setup too and has known Windows problems.
+
+### 2026-09-25 · orbit-test gets 6 GB RAM, not 8
+- **Why:** this PC is also an in-use RDP server and had only ~9.5 GB free. The whole stack used about 1.1 GB in the VM right after the start, and the compose limits are caps.
+- **Cost:** with the VM on, host free RAM dropped to about 3 GB. Watch it; stop the test VM when not testing (as planned).
+
+### 2026-09-25 · Configure Zabbix through its API with a script
+- **What:** `infra/zabbix/zabbix-api-setup.py` does the template import, host groups, the 4 auto-registration actions, the `orbit-api` user (Admin role, read-only on the Orbit groups) and its token, and replaces the default Admin password. It's safe to re-run.
+- **Why:** it's the same steps for orbit-test and orbit-live, with no clicking and no secrets on screen (the output goes into DPAPI files in `E:\Orbit-VM\secrets\`).
+- **Admin role, not User role:** the backend also calls `drule.get`/`dhost.get` (network discovery), which need Admin.
+
 ### 2026-09-25 · Outside line check from a branch PC, not a cloud server
 - **What:** one branch PC checks the 15 head-office static IPs "from outside". It has its own broadband and runs the Orbit agent with an extra collector. There's no cloud VPS.
 - **Why:** it's free, adds no outside server to maintain, and the results travel over the normal agent connection. It's not needed for the Phase 1 demo; the firewall already shows line status from inside.

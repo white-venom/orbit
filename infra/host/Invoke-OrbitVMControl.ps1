@@ -24,12 +24,23 @@ param(
     [string]$Action,
     [ValidateSet('orbit-test', 'orbit-live')][string]$Name,
     [ValidateSet('Main', 'Alt')][string]$PortSet,
-    [int]$TimeoutSec = 900,
+    [int]$TimeoutSec = 0,          # 0 = default per action (status 60 s, start 180 s, stop 240 s, export 7200 s)
+    [int]$PickupTimeoutSec = 60,   # fail fast if orbitsvc has not picked the request up by then
     [string]$VmRoot = 'E:\Orbit-VM',
     [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ($TimeoutSec -le 0) {
+    $TimeoutSec = switch ($Action) {
+        'start'    { 180 }
+        'stop'     { 240 }
+        'poweroff' { 120 }
+        'export'   { 7200 }
+        default    { 60 }
+    }
+}
 
 if ($Action -ne 'status' -and -not $Name) { throw "-Name is required for action '$Action'." }
 if ($Action -eq 'setports' -and -not $PortSet) { throw "-PortSet (Main or Alt) is required for 'setports'." }
@@ -80,8 +91,22 @@ if (-not $started) {
 
 Write-Host "Request $id ($Action $Name) sent. Waiting for orbitsvc..." -ForegroundColor Gray
 $resultFile = Join-Path $resultDir ("result-$id.json")
-$deadline = (Get-Date).AddSeconds($TimeoutSec)
+$sentAt = Get-Date
+$deadline = $sentAt.AddSeconds($TimeoutSec)
+$pickupDeadline = $sentAt.AddSeconds([Math]::Min($PickupTimeoutSec, $TimeoutSec))
 while ((Get-Date) -lt $deadline) {
+    # The task renames request-<id>.json to *.processing when it starts on it. If the file is still there
+    # after the pickup timeout, the task is not running the script (bad install, crash at start, ...).
+    if ((Get-Date) -gt $pickupDeadline -and (Test-Path -LiteralPath $final) -and -not (Test-Path -LiteralPath $resultFile)) {
+        $lastResult = ''
+        try {
+            $ti = Get-ScheduledTaskInfo -TaskPath '\Orbit\' -TaskName 'Orbit VM control' -ErrorAction Stop
+            $lastResult = (' Task last run {0}, last result 0x{1:X}.' -f $ti.LastRunTime, $ti.LastTaskResult)
+        } catch { }
+        Remove-Item -LiteralPath $final -Force -ErrorAction SilentlyContinue
+        throw ("orbitsvc did not pick up request $id within $PickupTimeoutSec s; the request was removed." + $lastResult +
+               " Check $VmRoot\logs\vmcontrol.log. If the log is empty, the control script failed before logging (compare $VmRoot\bin with infra\host).")
+    }
     if (Test-Path -LiteralPath $resultFile) {
         Start-Sleep -Milliseconds 300
         $res = Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json
@@ -94,4 +119,5 @@ while ((Get-Date) -lt $deadline) {
     }
     Start-Sleep -Seconds 2
 }
-throw "No answer within $TimeoutSec s. Check $VmRoot\logs\vmcontrol.log"
+Remove-Item -LiteralPath $final -Force -ErrorAction SilentlyContinue
+throw "No answer within $TimeoutSec s (the task may still be working; use -TimeoutSec for long actions). Check $VmRoot\logs\vmcontrol.log"

@@ -16,7 +16,8 @@ $script:OrbitGuestPorts = [ordered]@{ https = 443; zabbix = 10051; syslog = 514;
 $script:OrbitRuleProto  = [ordered]@{ https = 'tcp'; zabbix = 'tcp'; syslog = 'udp'; traps = 'udp'; ssh = 'tcp' }
 
 $script:OrbitVmDefaults = @{
-    'orbit-test' = @{ Cpus = 4; MemoryMB = 8192;  DiskGB = 100 }
+    # 6 GB, not 8: the host is also an RDP server and has only ~9.5 GB free (2026-09-25).
+    'orbit-test' = @{ Cpus = 4; MemoryMB = 6144;  DiskGB = 100 }
     'orbit-live' = @{ Cpus = 6; MemoryMB = 10240; DiskGB = 150 }
 }
 
@@ -65,6 +66,12 @@ function Invoke-OrbitVBox {
     }
     $text = (@($out) | ForEach-Object { "$_" }) -join "`n"
     $script:OrbitLastVBoxExit = $code
+    # COM could not reach VirtualBox at all. Never hide this behind -IgnoreExitCode: callers would read it
+    # as "no VMs" / "not registered". For orbitsvc it means the VirtualBox COM launch permission is missing
+    # (Setup-OrbitHost.ps1 step 'COM launch permission').
+    if ($code -ne 0 -and $text -match 'Failed to create the VirtualBox object|E_ACCESSDENIED') {
+        throw ("VBoxManage cannot reach VirtualBox as $env:USERNAME (COM access denied): $text")
+    }
     if ($code -ne 0 -and -not $IgnoreExitCode) {
         throw ("VBoxManage " + ($Arguments -join ' ') + " failed (exit $code): $text")
     }

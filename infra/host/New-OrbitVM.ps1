@@ -86,16 +86,6 @@ function Wait-State([string[]]$States, [int]$TimeoutSec, [string]$What) {
     throw "Timeout waiting for $What (last state: $last)."
 }
 
-function Test-TcpPort([string]$HostName, [int]$Port) {
-    $c = New-Object System.Net.Sockets.TcpClient
-    try {
-        $ar = $c.BeginConnect($HostName, $Port, $null, $null)
-        if (-not $ar.AsyncWaitHandle.WaitOne(3000)) { return $false }
-        $c.EndConnect($ar)
-        return $true
-    } catch { return $false } finally { $c.Close() }
-}
-
 function Assert-Operator {
     $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     if ($isAdmin) { Write-Host 'Note: running elevated is not needed. Run this as the operator user.' -ForegroundColor Yellow }
@@ -224,16 +214,29 @@ function Invoke-Verify {
     $state = Get-OrbitVmState -Name $Name
     if ($state -ne 'poweroff') { throw "VM must be powered off for $env:USERNAME (state: $state)." }
     VBox @('startvm', $Name, '--type=headless') | Out-Null
+    # VirtualBox NAT accepts TCP on the host port at once, even before the guest boots, so a TCP check
+    # proves nothing. Retry a real SSH login until it works (up to 10 minutes).
     $deadline = (Get-Date).AddMinutes(10)
-    while ((Get-Date) -lt $deadline -and -not (Test-TcpPort '127.0.0.1' $SshPort)) { Start-Sleep -Seconds 10 }
-    Start-Sleep -Seconds 10
-    $oldPref = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    $out = & $SshExe -i $SshKeyPath -p $SshPort -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -o BatchMode=yes "$GuestUser@127.0.0.1" 'hostname; lsb_release -ds; df -h / | tail -1' 2>&1
-    $code = $LASTEXITCODE
-    $ErrorActionPreference = $oldPref
+    $code = -1; $out = @()
+    while ((Get-Date) -lt $deadline) {
+        $oldPref = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        $out = & $SshExe -i $SshKeyPath -p $SshPort -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -o BatchMode=yes "$GuestUser@127.0.0.1" 'hostname; lsb_release -ds; df -h / | tail -1' 2>&1
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = $oldPref
+        if ($code -eq 0) { break }
+        Start-Sleep -Seconds 10
+    }
     ($out | ForEach-Object { "$_" }) | ForEach-Object { Say "  guest: $_" }
-    VBox @('controlvm', $Name, 'acpipowerbutton') | Out-Null
-    Wait-State -States @('poweroff', 'aborted') -TimeoutSec 180 -What 'the VM to power off' | Out-Null
+    # The guest ignores an ACPI press that arrives before systemd-logind runs, so press again every 30 s.
+    $offDeadline = (Get-Date).AddSeconds(240)
+    $s = ''
+    while ((Get-Date) -lt $offDeadline) {
+        VBox @('controlvm', $Name, 'acpipowerbutton') | Out-Null
+        try { $s = Wait-State -States @('poweroff', 'aborted') -TimeoutSec 30 -What 'the VM to power off'; break } catch { }
+    }
+    if (@('poweroff', 'aborted') -notcontains $s) {
+        throw "The VM did not power off after ACPI presses. Force it: & '$(Get-OrbitVBoxManage)' controlvm $Name poweroff"
+    }
     if ($code -ne 0) { throw "SSH check failed (exit $code). The VM is off; open it with -ShowConsole to look, or re-install." }
     Say 'SSH works. VM powered off.'
 }
@@ -242,12 +245,30 @@ function Invoke-Verify {
 function Invoke-Handover {
     Say "== Handover of $Name to orbitsvc"
     $ctl = Join-Path $PSScriptRoot 'Invoke-OrbitVMControl.ps1'
+    # Stop at the first failed request (a failed 'register' must not be followed by 'start').
+    function Invoke-Ctl([hashtable]$CtlArgs) {
+        $r = & $ctl @CtlArgs -VmRoot $VmRoot -DryRun:$DryRun
+        if (-not $DryRun -and ($null -eq $r -or -not $r.ok)) {
+            throw ("Handover stopped: '$($CtlArgs.Action)' failed (see the message above). The VM files are in $VmDir. " +
+                   "Fix the cause, then run: .\New-OrbitVM.ps1 -Name $Name -Step Handover")
+        }
+    }
+    # First prove that orbitsvc can drive VirtualBox at all, BEFORE the VM leaves the operator's registry.
+    # VBoxSDS reads its access list only when it starts, and it stops only some time after the last VirtualBox
+    # client of any user is gone, so a first failure right after a permission fix is retried a few times.
+    for ($try = 1; $try -le 5; $try++) {
+        try { Invoke-Ctl @{ Action = 'status' }; break } catch {
+            if ($try -eq 5 -or $DryRun) { throw }
+            Say "orbitsvc cannot use VirtualBox yet (try $try of 5). Waiting 30 s for VBoxSDS to restart..."
+            Start-Sleep -Seconds 30
+        }
+    }
     if (-not $DryRun) {
         $state = Get-OrbitVmState -Name $Name
         if ($state -eq 'notregistered') {
             Say "$Name is not registered for $env:USERNAME (already handed over?). Continuing with the orbitsvc side."
         } elseif (@('poweroff', 'aborted') -notcontains $state) {
-            throw "VM is '$state'. Power it off first."
+            throw "VM is '$state'. Power it off first (ssh in and run 'sudo poweroff', or VBoxManage controlvm $Name acpipowerbutton)."
         } else {
             VBox @('unregistervm', $Name) | Out-Null   # files stay in place
             Say "Unregistered from $env:USERNAME (files kept in $VmDir)."
@@ -255,11 +276,20 @@ function Invoke-Handover {
     } else {
         VBox @('unregistervm', $Name) | Out-Null
     }
-    & $ctl -Action register -Name $Name -VmRoot $VmRoot -DryRun:$DryRun | Out-Null
+    try {
+        Invoke-Ctl @{ Action = 'register'; Name = $Name }
+    } catch {
+        # Give the VM back to the operator so it is not left registered nowhere.
+        if (-not $DryRun -and (Get-OrbitVmState -Name $Name) -eq 'notregistered') {
+            VBox @('registervm', (Join-Path $VmDir "$Name.vbox")) | Out-Null
+            Say "orbitsvc could not register $Name; registered it back for $env:USERNAME."
+        }
+        throw
+    }
     $makeAutostart = ($Name -eq 'orbit-live') -or -not (Test-Path -LiteralPath (Join-Path $VmRoot 'VMs\orbit-live\orbit-live.vbox'))
-    if ($makeAutostart) { & $ctl -Action setautostart -Name $Name -VmRoot $VmRoot -DryRun:$DryRun | Out-Null }
-    & $ctl -Action start -Name $Name -VmRoot $VmRoot -DryRun:$DryRun | Out-Null
-    & $ctl -Action status -VmRoot $VmRoot -DryRun:$DryRun | Out-Null
+    if ($makeAutostart) { Invoke-Ctl @{ Action = 'setautostart'; Name = $Name } }
+    Invoke-Ctl @{ Action = 'start'; Name = $Name }
+    Invoke-Ctl @{ Action = 'status' }
     Say "Handover done. Next: docs\setup\03-inside-vm.md  (ssh -i $SshKeyPath -p $SshPort $GuestUser@127.0.0.1)"
 }
 
