@@ -581,7 +581,7 @@ function Invoke-Main {
             New-LocalUser -Name $ServiceUser -Password $sec -PasswordNeverExpires -UserMayNotChangePassword -AccountNeverExpires `
                 -Description 'Orbit: runs the Orbit VM. No interactive logon.' | Out-Null
         } else {
-            Set-LocalUser -Name $ServiceUser -Password $sec -PasswordNeverExpires $true -UserMayNotChangePassword $true -AccountNeverExpires
+            Set-LocalUser -Name $ServiceUser -Password $sec -PasswordNeverExpires $true -UserMayChangePassword $false -AccountNeverExpires
             Enable-LocalUser -Name $ServiceUser
         }
         # A plain member of Users; never in Administrators or Remote Desktop Users.
