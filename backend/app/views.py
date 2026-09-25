@@ -1,0 +1,230 @@
+"""Builders that turn ORM rows + live data into contract response models."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import ValidationError
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, joinedload, selectinload
+
+from .models import Device, Firewall, Line, RdpSession, Room
+from .providers.base import DeviceLive, FirewallLive, LineLive, Provider
+from .schemas import (
+    DeviceDetail,
+    DeviceSummary,
+    FirewallOut,
+    HardwareOut,
+    IpOut,
+    LineOut,
+    OsOut,
+    PortOut,
+    ProcessOut,
+    RdpSessionOut,
+    RemoteOut,
+    SecurityOut,
+    SoftwareOut,
+    StaticIpCheckOut,
+    VpnTunnelOut,
+    WanOut,
+)
+from .scope import Scope
+
+
+def device_query() -> Any:
+    return select(Device).options(joinedload(Device.room).joinedload(Room.branch))
+
+
+def open_session_counts(db: Session, server_ids: list[int]) -> dict[int, dict[str, int]]:
+    out: dict[int, dict[str, int]] = {}
+    if not server_ids:
+        return out
+    rows = db.execute(
+        select(RdpSession.server_id, RdpSession.state, func.count())
+        .where(RdpSession.ended_at.is_(None), RdpSession.server_id.in_(server_ids))
+        .group_by(RdpSession.server_id, RdpSession.state)
+    ).tuples()
+    for sid, state, n in rows:
+        out.setdefault(sid, {})[state] = n
+    return out
+
+
+def device_summary(d: Device, lv: DeviceLive, sessions_count: int | None) -> DeviceSummary:
+    room = d.room
+    branch = room.branch if room else None
+    return DeviceSummary(
+        id=d.id,
+        hostname=d.hostname,
+        serial=d.serial,
+        type=d.type,  # type: ignore[arg-type]
+        state=d.state,  # type: ignore[arg-type]
+        online=lv.online,  # type: ignore[arg-type]
+        internet=lv.internet,  # type: ignore[arg-type]
+        health=lv.health,  # type: ignore[arg-type]
+        branch_id=branch.id if branch else None,
+        room_id=room.id if room else None,
+        branch_name=branch.name if branch else None,
+        room_name=room.name if room else None,
+        primary_ip=d.primary_ip,
+        os_name=(d.os or {}).get("name") or None,
+        logged_in_user=lv.logged_in_user,
+        uptime_seconds=lv.uptime_seconds,
+        last_seen_at=lv.last_seen_at or d.last_seen_at,
+        last_input_at=lv.last_input_at,
+        rx_bps=lv.rx_bps,
+        tx_bps=lv.tx_bps,
+        sessions_count=sessions_count,
+    )
+
+
+def summaries(db: Session, provider: Provider, devices: list[Device]) -> list[tuple[Device, DeviceLive, DeviceSummary]]:
+    live = provider.device_live(devices)
+    counts = open_session_counts(db, [d.id for d in devices if d.type == "rdp_server"])
+    out = []
+    for d in devices:
+        lv = live.get(d.id, DeviceLive())
+        sc = sum(counts.get(d.id, {}).values()) if d.type == "rdp_server" else None
+        out.append((d, lv, device_summary(d, lv, sc)))
+    return out
+
+
+def session_out(row: RdpSession) -> RdpSessionOut:
+    client = row.client_device
+    room = client.room if client else None
+    return RdpSessionOut(
+        id=row.id,
+        server_id=row.server_id,
+        server_name=row.server.hostname if row.server else "",
+        session_id=row.session_id,
+        username=row.username,
+        state=row.state,  # type: ignore[arg-type]
+        client_name=row.client_name,
+        client_ip=row.client_ip,
+        client_device_id=row.client_device_id,
+        client_branch_name=room.branch.name if room else None,
+        client_room_name=room.name if room else None,
+        logon_at=row.logon_at,
+        idle_seconds=row.idle_seconds,
+        ended_at=row.ended_at,
+        processes=[ProcessOut(**p) for p in (row.processes or [])],
+    )
+
+
+def session_query() -> Any:
+    return select(RdpSession).options(
+        selectinload(RdpSession.server),
+        selectinload(RdpSession.client_device).joinedload(Device.room).joinedload(Room.branch),
+    )
+
+
+def session_scope_filter(scope: Scope) -> Any:
+    """A session is visible when its RDP server or its client PC is in scope."""
+    cond = scope.device_filter()
+    if cond is None:
+        return None
+    visible = select(Device.id).where(cond)
+    return RdpSession.server_id.in_(visible) | RdpSession.client_device_id.in_(visible)
+
+
+def _safe_list(model: Any, rows: Any) -> list[Any]:
+    out = []
+    for r in rows or []:
+        try:
+            out.append(model.model_validate(r))
+        except ValidationError:
+            continue
+    return out
+
+
+def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetail:
+    sq = session_query()
+    if d.type == "rdp_server":
+        sq = sq.where(RdpSession.server_id == d.id)
+    else:
+        sq = sq.where(RdpSession.client_device_id == d.id)
+    rows = db.scalars(sq.where(RdpSession.ended_at.is_(None)).order_by(RdpSession.logon_at.desc())).all()
+    try:
+        hardware = HardwareOut.model_validate(d.hardware or {})
+    except ValidationError:
+        hardware = HardwareOut()
+    try:
+        os_ = OsOut.model_validate(d.os or {})
+    except ValidationError:
+        os_ = OsOut()
+    try:
+        security = SecurityOut.model_validate(d.security or {})
+    except ValidationError:
+        security = SecurityOut()
+    rdp_address = d.rdp_address
+    if rdp_address is None and d.type in ("server", "rdp_server"):
+        rdp_address = d.primary_ip
+    return DeviceDetail(
+        **summary.model_dump(),
+        hardware=hardware,
+        os=os_,
+        ips=_safe_list(IpOut, d.ips),
+        open_ports=_safe_list(PortOut, d.open_ports),
+        software=_safe_list(SoftwareOut, d.software),
+        security=security,
+        sessions=[session_out(r) for r in rows],
+        remote=RemoteOut(mesh_node_id=d.mesh_node_id, rdp_address=rdp_address),
+        zabbix_host_id=d.zabbix_host_id,
+        agent_version=d.agent_version,
+        notes=d.notes,
+    )
+
+
+def line_out(ln: Line, lv: LineLive | None) -> LineOut:
+    lv = lv or LineLive()
+    return LineOut(
+        id=ln.id,
+        name=ln.name,
+        kind=ln.kind,  # type: ignore[arg-type]
+        isp=ln.isp,
+        circuit_id=ln.circuit_id,
+        speed_mbps=ln.speed_mbps,
+        branch_id=ln.branch_id,
+        branch_name=ln.branch.name if ln.branch else None,
+        gateway_ip=ln.gateway_ip,
+        static_ips=list(ln.static_ips or []),
+        firewall_id=ln.firewall_id,
+        firewall_port=ln.firewall_port,
+        support_phone=ln.support_phone,
+        state=lv.state,  # type: ignore[arg-type]
+        latency_ms=lv.latency_ms,
+        loss_pct=lv.loss_pct,
+        rx_bps=lv.rx_bps,
+        tx_bps=lv.tx_bps,
+        inside_ok=lv.inside_ok,
+        outside_ok=lv.outside_ok,
+        static_ip_checks=[
+            StaticIpCheckOut(ip=c.ip, outside_ok=c.outside_ok, latency_ms=c.latency_ms) for c in lv.static_ip_checks
+        ],
+        uptime_pct_30d=lv.uptime_pct_30d,
+        last_change_at=ln.last_change_at,
+    )
+
+
+def firewall_out(fw: Firewall, fl: FirewallLive | None) -> FirewallOut:
+    fl = fl or FirewallLive()
+    return FirewallOut(
+        id=fw.id,
+        name=fw.name,
+        brand=fw.brand,  # type: ignore[arg-type]
+        model=fw.model,
+        mgmt_ip=fw.mgmt_ip,
+        branch_id=fw.branch_id,
+        branch_name=fw.branch.name if fw.branch else None,
+        firmware=fl.firmware or fw.firmware,
+        health=fl.health,  # type: ignore[arg-type]
+        online=fl.online,  # type: ignore[arg-type]
+        cpu_pct=fl.cpu_pct,
+        mem_pct=fl.mem_pct,
+        sessions=fl.sessions,
+        uptime_seconds=fl.uptime_seconds,
+        wan=[WanOut(name=w.name, line_id=w.line_id, state=w.state, rx_bps=w.rx_bps, tx_bps=w.tx_bps) for w in fl.wan],  # type: ignore[arg-type]
+        vpn_tunnels=[VpnTunnelOut(name=str(t.get("name", "")), up=bool(t.get("up"))) for t in fl.vpn_tunnels],
+        threats_24h=fl.threats_24h,
+        api_connected=fl.api_connected,
+        snmp_connected=fl.snmp_connected,
+    )

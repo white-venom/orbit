@@ -1,0 +1,58 @@
+"""Application settings, read from environment variables with the ORBIT_ prefix."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+from functools import lru_cache
+from typing import Literal
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEV_SECRET = "orbit-dev-secret-change-me-before-going-live"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="ORBIT_", env_file=".env", extra="ignore")
+
+    env: Literal["dev", "prod"] = "dev"
+    database_url: str = "sqlite:///./orbit-dev.db"
+    secret_key: str = DEV_SECRET
+    cookie_secure: bool = False
+    data_source: Literal["demo", "zabbix"] = "demo"
+    zabbix_url: str = ""
+    zabbix_token: str = ""
+    zabbix_verify_tls: bool = True
+    # Zabbix host (monitored by the cloud proxy) that pings the static IPs from outside.
+    zabbix_probe_host: str = "orbit-probe"
+    # How often (seconds) Zabbix auto-registered hosts are copied into Orbit as pending devices.
+    zabbix_sync_seconds: int = 300
+    # Comma separated list, e.g. "http://localhost:5173,https://orbit.office.lan"
+    cors_origins: str = ""
+    session_hours: int = 12
+    # Fernet key for firewall secrets. Empty = derived from secret_key (fine for dev only).
+    encryption_key: str = ""
+    bootstrap_admin_user: str | None = None
+    bootstrap_admin_password: str | None = None
+    # Run Alembic migrations on start-up.
+    auto_migrate: bool = True
+    # Seed demo data when the database is empty and data_source is "demo".
+    auto_seed: bool = True
+    # Seconds between live refreshes (session sync, online/offline events).
+    refresh_seconds: int = 30
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def fernet_key(self) -> bytes:
+        if self.encryption_key:
+            return self.encryption_key.encode()
+        digest = hashlib.sha256(("orbit-fernet:" + self.secret_key).encode()).digest()
+        return base64.urlsafe_b64encode(digest)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

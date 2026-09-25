@@ -1,0 +1,114 @@
+"""Orbit FastAPI application."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session, sessionmaker
+
+from . import __version__
+from .bootstrap import ensure_admin, warn_insecure
+from .config import Settings, get_settings
+from .db import Base, make_engine, make_sessionmaker, run_migrations
+from .errors import install_error_handlers
+from .live import LiveState
+from .providers import build_provider
+from .routers import audit, auth, devices, firewalls, health, lines, networks, overview, rdp, tree, users
+from .security import LoginLimiter, SecretBox
+
+log = logging.getLogger("orbit")
+
+
+async def _zabbix_sync_loop(app: FastAPI) -> None:
+    from .providers.zabbix import ZabbixError, ZabbixProvider, sync_hosts
+
+    provider = app.state.provider
+    settings: Settings = app.state.settings
+    factory: sessionmaker[Session] = app.state.sessionmaker
+    if not isinstance(provider, ZabbixProvider):
+        return
+
+    def run_once() -> None:
+        with factory() as db:
+            result = sync_hosts(db, provider.client)
+            log.info("zabbix sync: %s created, %s updated", result.created, result.updated)
+
+    while True:
+        try:
+            await asyncio.to_thread(run_once)
+        except ZabbixError as exc:
+            log.warning("zabbix sync failed: %s", exc)
+        except Exception:
+            log.exception("zabbix sync crashed")
+        await asyncio.sleep(max(30, settings.zabbix_sync_seconds))
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        logging.basicConfig(level=logging.INFO)
+        if settings.auto_migrate:
+            run_migrations(settings.database_url)
+        else:
+            Base.metadata.create_all(app.state.engine)
+        warn_insecure(settings)
+        with app.state.sessionmaker() as db:
+            ensure_admin(db, settings)
+            if settings.data_source == "demo" and settings.auto_seed:
+                from .seed import is_empty, seed_demo
+
+                if is_empty(db):
+                    log.info("Empty database: seeding demo data")
+                    seed_demo(db)
+        task = None
+        if settings.data_source == "zabbix":
+            task = asyncio.create_task(_zabbix_sync_loop(app))
+        try:
+            yield
+        finally:
+            if task:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+            app.state.engine.dispose()
+
+    app = FastAPI(
+        title="Orbit API",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url="/api/docs",
+        openapi_url="/api/openapi.json",
+        redoc_url=None,
+    )
+    engine = make_engine(settings.database_url)
+    app.state.settings = settings
+    app.state.engine = engine
+    app.state.sessionmaker = make_sessionmaker(engine)
+    app.state.provider = build_provider(settings)
+    app.state.login_limiter = LoginLimiter()
+    app.state.secret_box = SecretBox(settings.fernet_key)
+    app.state.live_state = LiveState(settings.refresh_seconds)
+
+    if settings.cors_origin_list:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.cors_origin_list,
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "PATCH", "DELETE"],
+            allow_headers=["Content-Type"],
+        )
+    install_error_handlers(app)
+    for r in (health, auth, users, overview, tree, devices, rdp, lines, firewalls, networks, audit):
+        app.include_router(r.router, prefix="/api")
+    return app
+
+
+app = create_app()

@@ -188,5 +188,35 @@ Network = { id, cidr, name|null, source: "firewall"|"manual"|"agent", firewall_i
 - `GET /audit?user_id=&action=&from=&to=&limit=&offset=` → `{items: [{id, at, user_id, username, action, target_type|null, target_id|null, detail: object, ip}], total}` (needs `audit.view`)
 - Every write (POST/PATCH/DELETE), every login (success or fail) and every logout is audited.
 
+## Implementation notes (v0.1 backend)
+- **Extra error codes:**
+  - Auth:
+    - 401 `invalid_totp` for a wrong 2FA code
+    - 429 `too_many_attempts` (with `Retry-After`) for the login lockout
+    - 400 `wrong_password` for change-password and totp-disable
+    - `totp_not_setup`
+  - Create/edit:
+    - `username_taken`
+    - `cannot_modify_self`
+    - `code_exists`, `serial_exists`, `cidr_exists`
+    - `not_empty`
+    - `not_pending`
+    - 404 `room_not_found`
+  - Validation: 422 `validation_error`, with an `errors` list.
+- **Pending and unknown devices:** `/devices/pending` also lists scan-found `unknown` devices. Overview `pending_devices` counts only agent devices; `unknown_devices` counts the rest.
+- **Bulk approve:**
+  - The naming rule is tried first, then `room_id`.
+  - Skip reasons are `not_found`, `not_pending`, `naming_rule_no_match` and `no_room`.
+- **Permissions:**
+  - Branch, room, line and network writes need `devices.manage`, as do firewall add, edit, delete and test.
+  - `/overview` and `/tree` need only a login, and their results are scope-filtered.
+- **Firewall routes:** `PATCH` and `DELETE /firewalls/{id}` exist.
+- **Manual add and edit:** `POST /devices` and `PATCH /devices/{id}` return `DeviceDetail`.
+- **Device identity:** the unique identity is `device_key`. It is the first real value of BIOS serial → UUID → board serial → MAC. `serial` is display only.
+- **Counting:**
+  - "Systems" counts include `rdp_client`.
+  - Branch and room `online/total` count every approved device.
+- **Logout:** logout ends that user's sessions on every browser.
+
 ## Health
 `GET /health` → `{status: "ok", version, data_source: "demo"|"zabbix", db: "ok"}`

@@ -1,0 +1,508 @@
+"""Demo data seed. Run with `python -m app.seed` (add --force to wipe inventory tables first)."""
+
+from __future__ import annotations
+
+import argparse
+import random
+import sys
+from datetime import timedelta
+from typing import Any
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session
+
+from .models import AuditLog, Branch, Device, Event, Firewall, Line, Network, RdpSession, Room
+from .providers.demo import (
+    BRANCH_SUBNET,
+    DEGRADED_LINE_NAME,
+    LAYOUT,
+    RDP_SERVER_COUNT,
+    WARNING_FIREWALL_NAME,
+    branch_clients,
+    rdp_server_name,
+    user_for,
+)
+from .timeutil import utcnow
+
+PC_MODELS = [
+    ("Dell Inc.", "OptiPlex 3080", "Intel(R) Core(TM) i5-10500 CPU @ 3.10GHz", 6),
+    ("HP", "ProDesk 400 G7", "Intel(R) Core(TM) i3-10100 CPU @ 3.60GHz", 4),
+    ("LENOVO", "ThinkCentre M70s", "Intel(R) Core(TM) i5-10400 CPU @ 2.90GHz", 6),
+    ("Dell Inc.", "Vostro 3681", "Intel(R) Core(TM) i3-10100 CPU @ 3.60GHz", 4),
+]
+SERVER_MODEL = ("Gigabyte Technology Co., Ltd.", "B760M H", "Intel(R) Core(TM) i5-14600K", 14)
+BASE_SOFTWARE = [
+    ("Google Chrome", "129.0.6668.59", "Google LLC"),
+    ("Microsoft Office Professional Plus 2019", "16.0.10417.20007", "Microsoft Corporation"),
+    ("7-Zip 23.01 (x64)", "23.01", "Igor Pavlov"),
+    ("Adobe Acrobat Reader", "24.003.20112", "Adobe"),
+    ("Zabbix Agent 2 (64-bit)", "7.0.4.2400", "Zabbix SIA"),
+    ("Mesh Agent", "2024-09-15", "MeshCentral"),
+]
+EXTRA_SOFTWARE = [
+    ("TallyPrime", "5.0", "Tally Solutions Pvt. Ltd."),
+    ("AnyDesk", "8.1.0", "AnyDesk Software GmbH"),
+    ("WhatsApp", "2.2436.7", "WhatsApp Inc."),
+    ("VLC media player", "3.0.21", "VideoLAN"),
+]
+
+
+def _serial(rng: random.Random, prefix: str = "") -> str:
+    return prefix + "".join(rng.choice("ABCDEFGHJKLMNPQRSTUVWXYZ0123456789") for _ in range(7))
+
+
+def _mac(rng: random.Random) -> str:
+    return "-".join(f"{rng.randrange(256):02X}" for _ in range(6))
+
+
+def _inventory(rng: random.Random, hostname: str, dtype: str, ip: str, gateway: str, serial: str) -> dict[str, Any]:
+    now = utcnow()
+    server = dtype in ("server", "rdp_server")
+    manu, model, cpu, cores = SERVER_MODEL if server else rng.choice(PC_MODELS)
+    ram = rng.choice([32, 64]) if server else rng.choice([8, 8, 16])
+    size = rng.choice([476.9, 953.9]) if server else rng.choice([237.9, 476.9])
+    free_ratio = 0.05 if rng.random() < 0.04 else rng.uniform(0.2, 0.7)
+    disks = [{"name": "C:", "size_gb": size, "free_gb": round(size * free_ratio, 1), "media": "SSD"}]
+    if server:
+        disks.append(
+            {"name": "E:", "size_gb": 931.5, "free_gb": round(931.5 * rng.uniform(0.3, 0.6), 1), "media": "HDD"}
+        )
+    if server:
+        os_ = {
+            "name": "Windows Server 2022 Standard",
+            "version": "21H2",
+            "build": f"20348.{rng.choice([2655, 2700, 2762])}",
+        }
+    elif rng.random() < 0.3:
+        os_ = {"name": "Windows 11 Pro", "version": "23H2", "build": f"22631.{rng.choice([4037, 4169, 4249])}"}
+    else:
+        os_ = {"name": "Windows 10 Pro", "version": "22H2", "build": f"19045.{rng.choice([4780, 4842, 4894])}"}
+    os_["install_date"] = (now - timedelta(days=rng.randrange(200, 1500))).strftime("%Y-%m-%dT00:00:00Z")
+    os_["last_boot_at"] = None
+    prefix = 24
+    ips = [
+        {"interface": "Ethernet", "ip": ip, "prefix": prefix, "mac": _mac(rng), "gateway": gateway, "dhcp": not server}
+    ]
+    if server and dtype == "rdp_server" and rng.random() < 0.3:
+        ips.append(
+            {
+                "interface": "Ethernet 2",
+                "ip": ip.replace("192.168.72.", "192.168.10."),
+                "prefix": 24,
+                "mac": _mac(rng),
+                "gateway": None,
+                "dhcp": False,
+            }
+        )
+    software = [
+        {
+            "name": n,
+            "version": v,
+            "publisher": p,
+            "installed_on": (now - timedelta(days=rng.randrange(10, 400))).strftime("%Y-%m-%d"),
+        }
+        for n, v, p in BASE_SOFTWARE
+    ]
+    for n, v, p in EXTRA_SOFTWARE:
+        chance = 0.06 if n == "AnyDesk" else 0.4
+        if rng.random() < chance:
+            software.append(
+                {
+                    "name": n,
+                    "version": v,
+                    "publisher": p,
+                    "installed_on": (now - timedelta(days=rng.randrange(1, 60))).strftime("%Y-%m-%d"),
+                }
+            )
+    ports = [
+        {"proto": "tcp", "port": 135, "address": "0.0.0.0", "process": "svchost.exe"},
+        {"proto": "tcp", "port": 445, "address": "0.0.0.0", "process": "System"},
+        {"proto": "udp", "port": 5353, "address": "0.0.0.0", "process": "svchost.exe"},
+    ]
+    if server:
+        ports += [
+            {"proto": "tcp", "port": 3389, "address": "0.0.0.0", "process": "svchost.exe"},
+            {"proto": "udp", "port": 3389, "address": "0.0.0.0", "process": "svchost.exe"},
+        ]
+    if any(s["name"] == "AnyDesk" for s in software):
+        ports.append({"proto": "tcp", "port": 7070, "address": "0.0.0.0", "process": "AnyDesk.exe"})
+    security = {
+        "antivirus": {
+            "name": "Microsoft Defender Antivirus",
+            "enabled": rng.random() > 0.02,
+            "up_to_date": rng.random() > 0.08,
+        },
+        "windows_update": {
+            "pending_count": rng.choice([0, 0, 0, 1, 2, 5]),
+            "last_installed_at": (now - timedelta(days=rng.randrange(1, 45))).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        },
+    }
+    return {
+        "hardware": {
+            "manufacturer": manu,
+            "model": model,
+            "cpu": cpu,
+            "cpu_cores": cores,
+            "ram_gb": ram,
+            "disks": disks,
+            "bios_serial": serial,
+        },
+        "os": os_,
+        "ips": ips,
+        "software": software,
+        "open_ports": ports,
+        "security": security,
+    }
+
+
+def seed_demo(db: Session) -> None:
+    rng = random.Random(20260924)
+    now = utcnow()
+
+    branches: dict[str, Branch] = {}
+    rooms: dict[tuple[str, str], Room] = {}
+    for code, name, is_ho, room_defs in LAYOUT:
+        b = Branch(name=name, code=code, is_head_office=is_ho)
+        db.add(b)
+        db.flush()
+        branches[code] = b
+        for rcode, rname, _count in room_defs:
+            r = Room(branch_id=b.id, name=rname, code=rcode)
+            db.add(r)
+            db.flush()
+            rooms[(code, rcode)] = r
+
+    # Firewalls
+    fw_defs = [
+        ("HO-FGT-01", "fortigate", "FortiGate 40F", "192.168.10.1", "HO", "v7.2.8 build1639 (GA)"),
+        (WARNING_FIREWALL_NAME, "sophos", "XGS 116", "192.168.10.2", "HO", "SFOS 20.0.1 MR-1"),
+        ("BR1-FGT-01", "fortigate", "FortiGate 40F", "10.10.1.1", "BR1", "v7.2.8 build1639 (GA)"),
+        ("BR2-SOPHOS-01", "sophos", "XGS 116", "10.10.2.1", "BR2", "SFOS 20.0.1 MR-1"),
+    ]
+    fws: dict[str, Firewall] = {}
+    for name, brand, model, ip, bcode, firmware in fw_defs:
+        fw = Firewall(name=name, brand=brand, model=model, mgmt_ip=ip, branch_id=branches[bcode].id, firmware=firmware)
+        db.add(fw)
+        db.flush()
+        fws[name] = fw
+
+    # Networks
+    net_defs = [
+        ("192.168.5.0/24", "HO office LAN", "firewall", "HO-FGT-01", "HO", None, "192.168.5.1", 5),
+        ("192.168.72.0/24", "HO servers", "firewall", "HO-FGT-01", "HO", ("HO", "SR"), "192.168.72.1", 72),
+        ("192.168.10.0/24", "HO management", "manual", WARNING_FIREWALL_NAME, "HO", ("HO", "SR"), "192.168.10.1", 10),
+        ("10.10.1.0/24", "Branch 1 LAN", "firewall", "BR1-FGT-01", "BR1", None, "10.10.1.1", None),
+        ("10.10.2.0/24", "Branch 2 LAN", "firewall", "BR2-SOPHOS-01", "BR2", None, "10.10.2.1", None),
+        ("10.10.3.0/24", "Branch 3 LAN", "agent", None, "BR3", None, "10.10.3.1", None),
+    ]
+    for cidr, name, source, fwname, bcode, room_key, gw, vlan in net_defs:
+        db.add(
+            Network(
+                cidr=cidr,
+                name=name,
+                source=source,
+                firewall_id=fws[fwname].id if fwname else None,
+                branch_id=branches[bcode].id,
+                room_id=rooms[room_key].id if room_key else None,
+                gateway=gw,
+                vlan=vlan,
+            )
+        )
+
+    # Lines
+    line_defs = [
+        (
+            "Airtel Leased Line",
+            "leased",
+            "Airtel",
+            "AIR/LL/004512",
+            100,
+            "HO",
+            "203.0.113.9",
+            [f"203.0.113.{i}" for i in range(10, 15)],
+            "HO-FGT-01",
+            "wan1",
+            "1800-103-4444",
+        ),
+        (
+            DEGRADED_LINE_NAME,
+            "leased",
+            "Jio",
+            "JIO/ILL/88213",
+            100,
+            "HO",
+            "198.51.100.19",
+            [f"198.51.100.{i}" for i in range(20, 25)],
+            "HO-FGT-01",
+            "wan2",
+            "1800-889-9999",
+        ),
+        (
+            "Tata Leased Line",
+            "leased",
+            "Tata Communications",
+            "TCL/ILL/55120",
+            50,
+            "HO",
+            "192.0.2.29",
+            [f"192.0.2.{i}" for i in range(30, 35)],
+            WARNING_FIREWALL_NAME,
+            "Port2",
+            "1800-266-1800",
+        ),
+        ("BR1 Broadband", "broadband", "Airtel Xstream", None, 200, "BR1", None, [], "BR1-FGT-01", "wan1", "121"),
+        (
+            "BR2 Broadband",
+            "broadband",
+            "JioFiber",
+            None,
+            150,
+            "BR2",
+            None,
+            [],
+            "BR2-SOPHOS-01",
+            "Port2",
+            "1800-896-9999",
+        ),
+    ]
+    for name, kind, isp, circuit, speed, bcode, gw, ips, fwname, port, phone in line_defs:
+        db.add(
+            Line(
+                name=name,
+                kind=kind,
+                isp=isp,
+                circuit_id=circuit,
+                speed_mbps=speed,
+                branch_id=branches[bcode].id,
+                gateway_ip=gw,
+                static_ips=ips,
+                firewall_id=fws[fwname].id,
+                firewall_port=port,
+                support_phone=phone,
+                last_state="degraded" if name == DEGRADED_LINE_NAME else "up",
+                last_change_at=now - timedelta(hours=3 if name == DEGRADED_LINE_NAME else 24 * 9),
+            )
+        )
+
+    devices: list[Device] = []
+
+    def add_device(
+        hostname: str, dtype: str, room: Room | None, ip: str, gateway: str, state: str = "approved", agent: bool = True
+    ) -> Device:
+        serial = _serial(rng, "SGH" if dtype in ("server", "rdp_server") else "")
+        d = Device(
+            device_key=serial,
+            serial=serial,
+            hostname=hostname,
+            type=dtype,
+            state=state,
+            room_id=room.id if room else None,
+            discovered_by="agent" if agent else "manual",
+            primary_ip=ip,
+            approved_at=now - timedelta(days=30) if state == "approved" else None,
+            created_at=now - timedelta(days=30) if state == "approved" else now - timedelta(hours=rng.randrange(1, 40)),
+            last_seen_at=now - timedelta(minutes=rng.randrange(1, 600)),
+        )
+        if agent:
+            inv = _inventory(rng, hostname, dtype, ip, gateway, serial)
+            for k, v in inv.items():
+                setattr(d, k, v)
+            d.agent_version = "7.0.4"
+            d.mesh_node_id = "node//" + _serial(rng) + _serial(rng)
+            d.zabbix_host_id = None
+        else:
+            d.ips = [{"interface": "mgmt", "ip": ip, "prefix": 24, "mac": _mac(rng), "gateway": gateway, "dhcp": False}]
+        db.add(d)
+        devices.append(d)
+        return d
+
+    # PCs
+    for code, _name, is_ho, room_defs in LAYOUT:
+        if not is_ho:
+            continue
+        host_n = 20
+        for rcode, _rname, count in room_defs:
+            for i in range(1, count + 1):
+                add_device(
+                    f"{code}-{rcode}-PC{i:02d}", "pc", rooms[(code, rcode)], f"192.168.5.{host_n}", "192.168.5.1"
+                )
+                host_n += 1
+    for hostname, ip in branch_clients():
+        bcode, rcode = hostname.split("-")[:2]
+        add_device(hostname, "rdp_client", rooms[(bcode, rcode)], ip, f"{BRANCH_SUBNET[bcode]}.1")
+
+    sr = rooms[("HO", "SR")]
+    for n in range(1, RDP_SERVER_COUNT + 1):
+        add_device(rdp_server_name(n), "rdp_server", sr, f"192.168.72.{10 + n}", "192.168.72.1")
+    add_device("HO-SR-FS01", "server", sr, "192.168.72.5", "192.168.72.1")
+    add_device("HO-SR-APP01", "server", sr, "192.168.72.6", "192.168.72.1")
+
+    # Agentless (manual) devices
+    add_device("HO-SR-SW01", "switch", sr, "192.168.10.11", "192.168.10.1", agent=False)
+    add_device("HO-SR-SW02", "switch", sr, "192.168.10.12", "192.168.10.1", agent=False)
+    add_device("BR1-R1-SW01", "switch", rooms[("BR1", "R1")], "10.10.1.2", "10.10.1.1", agent=False)
+    add_device("BR2-R1-SW01", "switch", rooms[("BR2", "R1")], "10.10.2.2", "10.10.2.1", agent=False)
+    add_device("HO-R1-PRN01", "printer", rooms[("HO", "R1")], "192.168.5.240", "192.168.5.1", agent=False)
+    add_device("HO-R2-PRN01", "printer", rooms[("HO", "R2")], "192.168.5.241", "192.168.5.1", agent=False)
+    add_device("BR1-R2-PRN01", "printer", rooms[("BR1", "R2")], "10.10.1.240", "10.10.1.1", agent=False)
+
+    # Pending devices (agent installed, waiting for approval)
+    pending = [
+        ("HO-R2-PC26", "pc", "192.168.5.95"),
+        ("BR1-R2-PC19", "rdp_client", "10.10.1.150"),
+        ("BR3-R1-PC16", "rdp_client", "10.10.3.130"),
+        ("HO-R3-PC16", "pc", "192.168.5.96"),
+        ("DESKTOP-7GH2K1Q", "pc", "192.168.5.97"),
+        ("LAPTOP-SALES04", "pc", "192.168.5.98"),
+    ]
+    for hostname, dtype, ip in pending:
+        gw = ip.rsplit(".", 1)[0] + ".1"
+        d = add_device(hostname, dtype, None, ip, gw, state="pending")
+        db.flush()
+        db.add(
+            Event(
+                at=d.created_at,
+                severity="info",
+                kind="new_device",
+                title=f"New device waiting for approval: {hostname}",
+                device_id=d.id,
+            )
+        )
+
+    # Unknown devices from the network scan (no agent)
+    for ip, mac in (
+        ("192.168.5.201", "3C-52-82-1A-7F-02"),
+        ("192.168.5.202", "B8-27-EB-44-10-9C"),
+        ("10.10.2.180", "F4-8E-38-C2-11-AB"),
+    ):
+        d = Device(
+            device_key=f"SCAN-{mac}",
+            serial=f"SCAN-{mac}",
+            hostname=ip,
+            type="unknown",
+            state="pending",
+            discovered_by="scan",
+            primary_ip=ip,
+            ips=[{"interface": "scan", "ip": ip, "prefix": 24, "mac": mac, "gateway": None, "dhcp": True}],
+            created_at=now - timedelta(hours=rng.randrange(1, 30)),
+            last_seen_at=now - timedelta(minutes=rng.randrange(1, 90)),
+            notes="Found by network scan",
+        )
+        db.add(d)
+        db.flush()
+        db.add(
+            Event(
+                at=d.created_at,
+                severity="info",
+                kind="new_device",
+                title=f"Unknown device found on the network: {ip}",
+                device_id=d.id,
+            )
+        )
+
+    db.flush()
+
+    # RDP history (ended sessions over the last 7 days)
+    by_name = {d.hostname: d for d in devices}
+    clients = branch_clients()
+    procs = ["Tally.exe", "chrome.exe", "EXCEL.EXE", "WINWORD.EXE", "explorer.exe"]
+    for day in range(1, 8):
+        for k, (client, ip) in enumerate(clients):
+            if rng.random() < 0.15:
+                continue
+            server = by_name[rdp_server_name(k % RDP_SERVER_COUNT + 1)]
+            logon = (now - timedelta(days=day)).replace(hour=3, minute=30, second=0) + timedelta(
+                minutes=rng.randrange(0, 90)
+            )
+            ended = logon + timedelta(hours=rng.uniform(3, 9))
+            db.add(
+                RdpSession(
+                    server_id=server.id,
+                    session_id=rng.randrange(2, 250),
+                    username=user_for(client),
+                    state="disconnected",
+                    client_name=client,
+                    client_ip=ip,
+                    client_device_id=by_name[client].id,
+                    logon_at=logon,
+                    idle_seconds=None,
+                    ended_at=ended,
+                    processes=[
+                        {"name": p, "title": None, "cpu_pct": None, "mem_mb": None} for p in rng.sample(procs, 3)
+                    ],
+                    updated_at=ended,
+                )
+            )
+
+    # Recent events
+    sample_events = [
+        (26, "warning", "device_offline", "BR2-R2-PC07 is offline", by_name["BR2-R2-PC07"].id, None, None),
+        (25, "info", "device_online", "BR2-R2-PC07 is back online", by_name["BR2-R2-PC07"].id, None, None),
+        (20, "critical", "line_down", "Jio Leased Line is down", None, "line2", None),
+        (19, "info", "line_up", "Jio Leased Line is up again", None, "line2", None),
+        (14, "warning", "firewall_health", f"{WARNING_FIREWALL_NAME} CPU above 80%", None, None, WARNING_FIREWALL_NAME),
+        (
+            9,
+            "critical",
+            "room_switch_suspect",
+            "All 15 PCs in BR3-R1 Office are offline. Room switch down?",
+            None,
+            None,
+            None,
+        ),
+        (8, "info", "device_online", "BR3-R1-PC01 is back online", by_name["BR3-R1-PC01"].id, None, None),
+        (5, "warning", "device_offline", "HO-SR-RDP07 is offline", by_name["HO-SR-RDP07"].id, None, None),
+        (4, "info", "device_online", "HO-SR-RDP07 is back online", by_name["HO-SR-RDP07"].id, None, None),
+        (3, "warning", "line_down", "Jio Leased Line has high latency and packet loss", None, "line2", None),
+    ]
+    line2 = db.scalar(select(Line).where(Line.name == DEGRADED_LINE_NAME))
+    for hours, sev, kind, title, dev_id, line_key, fw_key in sample_events:
+        db.add(
+            Event(
+                at=now - timedelta(hours=hours),
+                severity=sev,
+                kind=kind,
+                title=title,
+                device_id=dev_id,
+                line_id=line2.id if line_key and line2 else None,
+                firewall_id=fws[fw_key].id if fw_key else None,
+                room_id=rooms[("BR3", "R1")].id if kind == "room_switch_suspect" else None,
+            )
+        )
+    db.commit()
+
+
+def is_empty(db: Session) -> bool:
+    return (db.scalar(select(func.count()).select_from(Branch)) or 0) == 0
+
+
+def wipe_inventory(db: Session) -> None:
+    for model in (RdpSession, Event, Device, Line, Network, Firewall, Room, Branch):
+        db.execute(delete(model))
+    db.execute(delete(AuditLog).where(AuditLog.action.like("seed.%")))
+    db.commit()
+
+
+def main(argv: list[str] | None = None) -> int:
+    from .config import get_settings
+    from .db import make_engine, make_sessionmaker, run_migrations
+
+    parser = argparse.ArgumentParser(description="Seed Orbit demo data")
+    parser.add_argument("--force", action="store_true", help="wipe inventory tables and seed again")
+    args = parser.parse_args(argv)
+    settings = get_settings()
+    run_migrations(settings.database_url)
+    engine = make_engine(settings.database_url)
+    with make_sessionmaker(engine)() as db:
+        if not is_empty(db):
+            if not args.force:
+                print("Database already has data. Use --force to wipe inventory and seed again.")
+                return 1
+            wipe_inventory(db)
+        seed_demo(db)
+        print("Demo data seeded.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
