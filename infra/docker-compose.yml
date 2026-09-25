@@ -239,6 +239,8 @@ services:
         condition: service_started
     environment:
       ORBIT_SITE_NAME: ${ORBIT_SITE_NAME:-orbit}
+      # Host LAN IPs the dashboard also answers on (comma-separated), e.g. https://192.168.5.67:8443
+      ORBIT_HOST_IPS: ${ORBIT_HOST_IPS:-192.168.5.67, 192.168.72.67}
       MESH_SITE_NAME: ${MESH_SITE_NAME:-mesh.orbit}
       ZABBIX_SITE_NAME: ${ZABBIX_SITE_NAME:-zabbix.orbit}
       N8N_SITE_NAME: ${N8N_SITE_NAME:-n8n.orbit}

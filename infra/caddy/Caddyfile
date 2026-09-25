@@ -12,8 +12,11 @@
 # "Trusted Root Certification Authorities" on every PC.
 # Leaf certificates are short-lived and renewed by Caddy on its own; clients only need the root.
 #
-# Browsers do not send a host name (SNI) for https://<IP>, so default_sni picks the "orbit" certificate.
-# Always use https://orbit:8443 (hosts file entry written by the installer), not the IP.
+# The dashboard also answers on the host's LAN IPs ({$ORBIT_HOST_IPS}), so https://192.168.5.67:8443
+# works on PCs that don't have the "orbit" hosts entry yet. Without this, Caddy answered those
+# requests with an empty 200 page. Browsers send no host name (SNI) for https://<IP>, so
+# default_sni picks the "orbit" certificate; the browser shows a name warning until the root CA is
+# installed and the name is used. Preferred: https://orbit:8443 (hosts entry written by the installer).
 
 {
 	skip_install_trust
@@ -38,7 +41,7 @@
 	}
 }
 
-{$ORBIT_SITE_NAME} {
+{$ORBIT_SITE_NAME}, {$ORBIT_HOST_IPS} {
 	import orbit_common
 	# The dashboard is never framed (clickjacking on restart/firewall buttons).
 	# CSP: everything from this origin only. The theme script is a file (/theme-init.js), not inline.
