@@ -8,7 +8,7 @@ Code lives in `frontend/src/styles/tokens.css` (tokens) and `frontend/src/compon
 
 ## 1. Principles
 1. **Calm by default, loud only when broken.** Most of the screen is neutral grey. Colour is spent almost entirely on status: green when things are fine, amber when they're degraded, red when they're down. If everything is green, the page should feel quiet.
-2. **Status is never colour alone.** Every status shows a dot or icon **plus** a text label ("Online", "Sirf LAN", "Offline"). This helps colour-blind users and printed screenshots.
+2. **Status is never colour alone.** Every status shows a dot or icon **plus** a text label ("Online", "LAN only", "Offline"). This helps colour-blind users and printed screenshots.
 3. **Dense but readable.** This is an operations tool for 170+ machines.
    - Tables are compact: 36 px rows and 13 px text.
    - Numbers use tabular figures.
@@ -18,7 +18,7 @@ Code lives in `frontend/src/styles/tokens.css` (tokens) and `frontend/src/compon
    - No gradients, glassmorphism, glow, neon or 3D.
    - No emoji icons and no decorative animation.
    - Shadows appear only on floating layers (menus, dialogs, toasts).
-6. **Non-coders use it.** Use plain labels instead of jargon ("Internet OK" rather than "WAN reachable"). Put a short tooltip on any technical term. Every destructive action gets a confirm dialog that names the target.
+6. **Non-coders use it.** Use plain English labels instead of jargon ("Internet OK" rather than "WAN reachable"). Put a short tooltip on any technical term. Every destructive action gets a confirm dialog that names the target.
 
 ## 2. Style
 - **Swiss / minimal.** Grid-based, flat surfaces separated by 1 px borders, a clear type hierarchy and generous alignment. It's derived from the ui-ux-pro-max "Minimalism & Swiss Style" recommendation for enterprise dashboards (dials: variance 3, motion 2, density 8).
@@ -61,7 +61,7 @@ Primitive → semantic → component. All pairs below are checked for WCAG AA co
 | API value | Label (UI) | Token |
 |---|---|---|
 | online_state `online` / `offline` / `unknown` | Online / Offline / Unknown | ok / crit / unknown |
-| internet_state `internet_ok` / `lan_only` / `offline` / `unknown` | Internet OK / Sirf LAN / Offline / Unknown | ok / warn / crit / unknown |
+| internet_state `internet_ok` / `lan_only` / `offline` / `unknown` | Internet OK / LAN only / Offline / Unknown | ok / warn / crit / unknown |
 | health `ok` / `warning` / `critical` / `unknown` | Healthy / Warning / Critical / Unknown | ok / warn / crit / unknown |
 | session_state `active` / `idle` / `disconnected` | Active / Idle / Disconnected | ok / warn / unknown |
 | line_state `up` / `degraded` / `down` / `unknown` | Up / Degraded / Down / Unknown | ok / warn / crit / unknown |
@@ -164,10 +164,10 @@ Each component has default, hover, focus-visible, active, disabled and loading s
 | **Toast** | Bottom-right, 4 s, `role="status"`; errors persist until dismissed. |
 | **FreshnessIndicator** | "Updated 12s ago" in text-subtle. It becomes a warn badge "Stale — 4m old" after 180 s, and has a manual refresh icon button. |
 | **EmptyState** | Icon 24 px, title, one-sentence help, optional primary action. |
-| **PermissionGate** | Hides actions the user can't do (no disabled-looking buttons for missing permissions). If a whole page isn't allowed, it shows an EmptyState saying "Aapke paas is page ka access nahi hai". |
+| **PermissionGate** | Hides actions the user can't do (no disabled-looking buttons for missing permissions). If a whole page isn't allowed, it shows an EmptyState saying "You don't have access to this page". |
 
 ## 9. Language & copy
-- The UI language is simple English with a few Hinglish status words the team already uses. The only one in tables is "Sirf LAN" ("LAN only").
+- **All UI text is plain, simple English. No Hindi or Hinglish words anywhere in the product**: labels, help, errors, toasts, empty states and tooltips all follow this rule. (Hinglish is only for talking with the project owner, never for the software.)
 - Labels are sentence case: "Pending devices", not "Pending Devices".
 - Time is relative in tables ("5m ago") with the absolute time in a tooltip. Detail pages show the absolute time as `24 Sep 2026, 10:15`, in 24h IST (`Asia/Kolkata`).
 - Bytes/bits use SI units: `12.4 Mbps`, `3.2 GB`.

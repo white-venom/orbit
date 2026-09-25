@@ -38,7 +38,7 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
   return (
     <EmptyState
       icon={<AlertTriangle className="text-crit" />}
-      title="Data load nahi hua"
+      title="Could not load data"
       action={
         onRetry ? (
           <Button size="sm" onClick={onRetry} icon={<RefreshCw />}>

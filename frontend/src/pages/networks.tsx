@@ -45,7 +45,7 @@ export function NetworksPage() {
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
         title="Networks"
-        description="Office ke saare subnets / IP ranges — firewalls aur agents se apne aap milte hain."
+        description="All office subnets and IP ranges, discovered automatically from firewalls and agents."
       />
       <Card>
         {q.isError && !q.data ? (
@@ -59,7 +59,7 @@ export function NetworksPage() {
             rowKey={(n) => n.id}
             onRowClick={(n) => navigate(`/devices?q=${encodeURIComponent(n.cidr.split('/')[0].split('.').slice(0, 3).join('.') + '.')}`)}
             initialSort={{ key: 'cidr', dir: 'asc' }}
-            empty={<EmptyState title="Abhi koi network nahi mila">Firewall connect hone ke baad saare subnets yahan aa jayenge.</EmptyState>}
+            empty={<EmptyState title="No networks found yet">Subnets appear here once a firewall is connected.</EmptyState>}
           />
         )}
       </Card>

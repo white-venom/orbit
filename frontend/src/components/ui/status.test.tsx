@@ -12,7 +12,7 @@ describe('status components', () => {
       </>,
     )
     expect(screen.getByText('Offline')).toBeInTheDocument()
-    expect(screen.getByText('Sirf LAN')).toBeInTheDocument()
+    expect(screen.getByText('LAN only')).toBeInTheDocument()
   })
 
   it('maps every API enum to a design-system kind', () => {

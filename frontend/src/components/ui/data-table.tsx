@@ -162,7 +162,7 @@ export function DataTable<T>({
           </tbody>
         </table>
       </div>
-      {!loading && rows && rows.length === 0 ? (empty ?? <EmptyState title="Kuch nahi mila" />) : null}
+      {!loading && rows && rows.length === 0 ? (empty ?? <EmptyState title="Nothing found" />) : null}
       {sorted.length > pageSize ? (
         <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-2 text-xs text-muted">
           <span>

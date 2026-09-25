@@ -30,15 +30,15 @@ export function AddDeviceDialog({
   const [notes, setNotes] = useState('')
   const [touched, setTouched] = useState(false)
 
-  const ipError = touched && !IP_RE.test(ip.trim()) ? 'Sahi IPv4 address daalo (jaise 192.168.5.20)' : null
-  const nameError = touched && !hostname.trim() ? 'Naam zaroori hai' : null
-  const roomError = touched && !roomId ? 'Room chuno' : null
+  const ipError = touched && !IP_RE.test(ip.trim()) ? 'Enter a valid IPv4 address (e.g. 192.168.5.20)' : null
+  const nameError = touched && !hostname.trim() ? 'Name is required' : null
+  const roomError = touched && !roomId ? 'Choose a room' : null
 
   const m = useMutation({
     mutationFn: () =>
       api.addDevice({ hostname: hostname.trim(), type, ip: ip.trim(), room_id: Number(roomId), notes: notes.trim() || undefined }),
     onSuccess: (d) => {
-      toast.success(`${d.hostname} add ho gaya`)
+      toast.success(`${d.hostname} added`)
       void qc.invalidateQueries({ queryKey: ['devices'] })
       void qc.invalidateQueries({ queryKey: ['tree'] })
       onOpenChange(false)
@@ -47,7 +47,7 @@ export function AddDeviceDialog({
       setNotes('')
       setTouched(false)
     },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Add nahi hua'),
+    onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not add the device'),
   })
 
   function submit() {
@@ -61,7 +61,7 @@ export function AddDeviceDialog({
       open={open}
       onOpenChange={onOpenChange}
       title="Add device"
-      description="Bina agent wale devices ke liye (switch, printer, CCTV…). PCs agent install hone pe khud aa jate hain."
+      description="For devices without an agent (switches, printers, CCTV). PCs add themselves once the agent is installed."
       footer={
         <>
           <Button onClick={() => onOpenChange(false)}>Cancel</Button>
@@ -113,7 +113,7 @@ export function AddDeviceDialog({
             </NativeSelect>
           )}
         </Field>
-        <Field label="Notes" help="Optional — model, location, etc.">
+        <Field label="Notes" help="Optional: model, location, etc.">
           {(p) => <Input {...p} value={notes} onChange={(e) => setNotes(e.target.value)} />}
         </Field>
       </form>

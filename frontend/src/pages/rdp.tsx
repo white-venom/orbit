@@ -58,7 +58,7 @@ export function RdpPage() {
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
         title="RDP sessions"
-        description="Kaunsa PC, kis branch ke kis room se, kis RDP server pe, kaunsa software chala raha hai."
+        description="Who is connected to which RDP server, from which branch and room, and what they are running."
         actions={<Freshness asOf={sessions.data?.as_of} onRefresh={() => void sessions.refetch()} refreshing={sessions.isFetching} />}
       />
 
@@ -98,7 +98,7 @@ export function RdpPage() {
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
                 <Input
                   aria-label="Search sessions"
-                  placeholder="User, PC ya software (jaise Tally)…"
+                  placeholder="User, PC or app (e.g. Tally)…"
                   className="pl-8"
                   value={q}
                   onChange={(e) => setQ(e.target.value)}
@@ -135,7 +135,7 @@ export function RdpPage() {
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
                 <Input aria-label="Search by user" placeholder="Username…" className="pl-8" value={hq} onChange={(e) => setHq(e.target.value)} />
               </div>
-              <span className="text-xs text-subtle">Khatam ho chuke sessions (latest 200)</span>
+              <span className="text-xs text-subtle">Ended sessions (latest 200)</span>
             </div>
             {history.isError && !history.data ? (
               <ErrorState error={history.error} onRetry={() => void history.refetch()} />

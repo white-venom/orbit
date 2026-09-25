@@ -122,7 +122,7 @@ export function StaffPage() {
     <div className="mx-auto max-w-[1400px]">
       <PageHeader
         title="Staff"
-        description={`Staff banao, designation do, aur tick karke rights do. Super admins: ${superCount}/${MAX_SUPER_ADMINS}.`}
+        description={`Create staff accounts, set their designation and choose their rights. Super admins: ${superCount}/${MAX_SUPER_ADMINS}.`}
         actions={
           <Button variant="primary" icon={<Plus />} onClick={() => setEditing('new')}>
             Add staff
@@ -141,7 +141,7 @@ export function StaffPage() {
             rowKey={(u) => u.id}
             onRowClick={(u) => setEditing(u)}
             initialSort={{ key: 'role', dir: 'desc' }}
-            empty={<EmptyState icon={<UserCog />} title="Abhi koi staff nahi" />}
+            empty={<EmptyState icon={<UserCog />} title="No staff yet" />}
           />
         )}
       </Card>
@@ -196,10 +196,10 @@ function UserDialog({
 
   const superLimitHit = role === 'super_admin' && user?.role !== 'super_admin' && superCount >= MAX_SUPER_ADMINS
   const errors = {
-    fullName: touched && !fullName.trim() ? 'Naam zaroori hai' : null,
-    username: touched && !/^[a-z0-9._-]{3,32}$/i.test(username.trim()) ? '3–32 letters/numbers, bina space' : null,
-    password: touched && isNew && password.length < 10 ? 'Kam se kam 10 characters' : null,
-    scope: touched && role === 'staff' && !scope.all && scope.branch_ids.length + scope.room_ids.length === 0 ? 'Kam se kam ek branch ya room chuno' : null,
+    fullName: touched && !fullName.trim() ? 'Name is required' : null,
+    username: touched && !/^[a-z0-9._-]{3,32}$/i.test(username.trim()) ? '3–32 letters or numbers, no spaces' : null,
+    password: touched && isNew && password.length < 10 ? 'At least 10 characters' : null,
+    scope: touched && role === 'staff' && !scope.all && scope.branch_ids.length + scope.room_ids.length === 0 ? 'Choose at least one branch or room' : null,
   }
   const valid = !Object.values(errors).some(Boolean) && fullName.trim() && /^[a-z0-9._-]{3,32}$/i.test(username.trim()) && (!isNew || password.length >= 10)
 
@@ -217,14 +217,14 @@ function UserDialog({
         : api.updateUser(user.id, { ...body, is_active: active })
     },
     onSuccess: (u) => {
-      toast.success(isNew ? `${u.full_name} ka account ban gaya` : `${u.full_name} update ho gaya`)
+      toast.success(isNew ? `Account created for ${u.full_name}` : `${u.full_name} updated`)
       void qc.invalidateQueries({ queryKey: ['users'] })
       if (isSelf) void qc.invalidateQueries({ queryKey: ['me'] })
       onClose()
     },
     onError: (e) => {
-      if (e instanceof ApiError && e.code === 'super_admin_limit') setServerError('Sirf 2 super admin ho sakte hain.')
-      else setServerError(e instanceof Error ? e.message : 'Save nahi hua')
+      if (e instanceof ApiError && e.code === 'super_admin_limit') setServerError('There can be at most 2 super admins.')
+      else setServerError(e instanceof Error ? e.message : 'Could not save')
     },
   })
 
@@ -248,7 +248,7 @@ function UserDialog({
       onOpenChange={(v) => !v && onClose()}
       size="detail"
       title={isNew ? 'Add staff' : `Edit ${user.full_name}`}
-      description={isNew ? 'Naya login banao aur sirf zaroori rights do.' : undefined}
+      description={isNew ? 'Create a login and give only the rights this person needs.' : undefined}
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
@@ -272,16 +272,16 @@ function UserDialog({
           <Field label="Full name" error={errors.fullName}>
             {(p) => <Input {...p} value={fullName} onChange={(e) => setFullName(e.target.value)} autoFocus={isNew} />}
           </Field>
-          <Field label="Designation" help="Jaise: IT Executive, Accounts Head">
+          <Field label="Designation" help="For example: IT Executive, Accounts Head">
             {(p) => <Input {...p} value={designation} onChange={(e) => setDesignation(e.target.value)} />}
           </Field>
-          <Field label="Username" error={errors.username} help={isNew ? undefined : 'Username badal nahi sakte'}>
+          <Field label="Username" error={errors.username} help={isNew ? undefined : 'Username cannot be changed'}>
             {(p) => (
               <Input {...p} className="font-mono" value={username} disabled={!isNew} onChange={(e) => setUsername(e.target.value)} autoComplete="off" />
             )}
           </Field>
           {isNew ? (
-            <Field label="Temporary password" error={errors.password} help="Min 10 characters. Pehle login pe badalne ko bolo.">
+            <Field label="Temporary password" error={errors.password} help="At least 10 characters. Ask them to change it after first login.">
               {(p) => <Input {...p} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />}
             </Field>
           ) : (
@@ -308,14 +308,14 @@ function UserDialog({
 
         {superLimitHit ? (
           <p className="rounded-md bg-warn-soft px-3 py-2 text-sm text-warn">
-            Pehle se {MAX_SUPER_ADMINS} super admin hain. Naya banane ke liye pehle kisi ek ko staff banao.
+            There are already {MAX_SUPER_ADMINS} super admins. Change one of them to staff first.
           </p>
         ) : null}
 
         {role === 'super_admin' ? (
           <div className="flex items-start gap-2 rounded-md bg-info-soft px-3 py-2 text-sm text-info">
             <ShieldCheck className="mt-0.5 size-4 shrink-0" aria-hidden />
-            Super admin ke paas saare rights aur saari branches ka access hota hai, aur wo staff manage kar sakta hai.
+            Super admins have every right, access to all branches, and can manage staff.
           </div>
         ) : (
           <>
@@ -334,7 +334,7 @@ function UserDialog({
                           checked={perms.has(p.key)}
                           onCheckedChange={(v) => togglePerm(p.key, v)}
                           label={p.label}
-                          description={p.phase > 1 ? `Phase ${p.phase} mein chalu hoga` : undefined}
+                          description={p.phase > 1 ? `Available from phase ${p.phase}` : undefined}
                         />
                       ))}
                     </div>
@@ -344,12 +344,12 @@ function UserDialog({
             </fieldset>
 
             <fieldset>
-              <legend className="mb-2 text-sm font-medium">Kaunsi branches / rooms dekh sakta hai</legend>
+              <legend className="mb-2 text-sm font-medium">Branches and rooms this person can see</legend>
               <Checkbox
                 checked={scope.all}
                 onCheckedChange={(v) => setScope((s) => ({ ...s, all: v }))}
                 label="All branches"
-                description="Naye branches bhi apne aap mil jayenge"
+                description="Includes branches added later"
               />
               {!scope.all ? (
                 <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -357,7 +357,7 @@ function UserDialog({
                     const whole = scope.branch_ids.includes(b.id)
                     return (
                       <div key={b.id} className="flex flex-col gap-1.5 rounded-md border border-border p-3">
-                        <Checkbox checked={whole} onCheckedChange={(v) => toggleScope('branch_ids', b.id, v)} label={<span className="font-medium">{b.name}</span>} description="Poori branch" />
+                        <Checkbox checked={whole} onCheckedChange={(v) => toggleScope('branch_ids', b.id, v)} label={<span className="font-medium">{b.name}</span>} description="Whole branch" />
                         {!whole ? (
                           <div className="ml-6 flex flex-col gap-1.5">
                             {b.rooms.map((r) => (
@@ -386,7 +386,7 @@ function UserDialog({
             disabled={isSelf}
             onCheckedChange={setActive}
             label="Account active"
-            description={isSelf ? 'Apna khud ka account disable nahi kar sakte' : 'Band karne pe ye user login nahi kar payega'}
+            description={isSelf ? 'You cannot disable your own account' : 'Disabled users cannot log in'}
           />
         ) : null}
 
@@ -407,18 +407,18 @@ function ResetPasswordDialog({ user, onClose }: { user: User; onClose: () => voi
   const m = useMutation({
     mutationFn: () => api.resetPassword(user.id, pw),
     onSuccess: () => {
-      toast.success(`${user.full_name} ka password reset ho gaya`)
+      toast.success(`Password reset for ${user.full_name}`)
       onClose()
     },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Reset nahi hua'),
+    onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not reset the password'),
   })
-  const error = touched && pw.length < 10 ? 'Kam se kam 10 characters' : null
+  const error = touched && pw.length < 10 ? 'At least 10 characters' : null
   return (
     <Dialog
       open
       onOpenChange={(v) => !v && onClose()}
       title={`Reset password for ${user.full_name}?`}
-      description="Naya temporary password do aur user ko bolo login karke badal le."
+      description="Set a temporary password and ask the user to change it after logging in."
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>

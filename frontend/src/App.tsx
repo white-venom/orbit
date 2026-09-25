@@ -37,8 +37,8 @@ function Gate({ perm, superOnly, children }: { perm?: Permission; superOnly?: bo
   const ok = superOnly ? isSuperAdmin : !perm || can(perm)
   if (!ok)
     return (
-      <EmptyState icon={<Lock />} title="Aapke paas is page ka access nahi hai">
-        Agar access chahiye to super admin se bolo.
+      <EmptyState icon={<Lock />} title="You don't have access to this page">
+        Ask a super admin if you need access.
       </EmptyState>
     )
   return <>{children}</>

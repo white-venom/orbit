@@ -15,7 +15,7 @@ export const onlineStatus: Record<OnlineState, StatusView> = {
 
 export const internetStatus: Record<InternetState, StatusView> = {
   internet_ok: { kind: 'ok', label: 'Internet OK' },
-  lan_only: { kind: 'warn', label: 'Sirf LAN' },
+  lan_only: { kind: 'warn', label: 'LAN only' },
   offline: { kind: 'crit', label: 'Offline' },
   unknown: { kind: 'unknown', label: 'Unknown' },
 }

@@ -43,11 +43,11 @@ export function PendingPage() {
       api.approveBulk({ ids: [...selected], room_id: roomId ? Number(roomId) : undefined, use_naming_rule: useNaming }),
     onSuccess: (r) => {
       if (r.skipped.length > 0)
-        toast.error(`${r.approved} approve hue, ${r.skipped.length} skip: ${r.skipped.map((s) => s.reason).slice(0, 2).join('; ')}`)
-      else toast.success(`${r.approved} devices approve ho gaye`)
+        toast.error(`${r.approved} approved, ${r.skipped.length} skipped: ${r.skipped.map((s) => s.reason).slice(0, 2).join('; ')}`)
+      else toast.success(`${r.approved} devices approved`)
       refresh()
     },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Approve nahi hua'),
+    onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not approve'),
   })
 
   const toggle = (id: number) =>
@@ -103,7 +103,7 @@ export function PendingPage() {
             {m[1].toUpperCase()} → {m[2].toUpperCase()}
           </span>
         ) : (
-          <Tooltip content="Naam BR1-R2-PC05 jaisa nahi hai, room manually chuno">
+          <Tooltip content="Name doesn't follow the BR1-R2-PC05 pattern; choose a room manually">
             <span className="text-xs text-subtle">No match</span>
           </Tooltip>
         )
@@ -138,7 +138,7 @@ export function PendingPage() {
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
         title="Pending devices"
-        description="Agent install hone ke baad naye PCs yahan aate hain. Approve karke room assign karo."
+        description="New PCs appear here after the agent is installed. Approve them and assign a room."
         actions={<Freshness asOf={pending.data?.as_of} onRefresh={() => void pending.refetch()} refreshing={pending.isFetching} />}
       />
       {pending.isError && !pending.data ? (
@@ -192,8 +192,8 @@ export function PendingPage() {
               rowKey={(d) => d.id}
               onRowClick={(d) => toggle(d.id)}
               empty={
-                <EmptyState icon={<Inbox />} title="Koi pending device nahi">
-                  Naye PC pe Orbit installer chalao, wo 1–2 minute mein yahan dikh jayega.
+                <EmptyState icon={<Inbox />} title="No pending devices">
+                  Run the Orbit installer on a new PC and it will appear here within 1–2 minutes.
                 </EmptyState>
               }
             />
@@ -206,14 +206,14 @@ export function PendingPage() {
                   Unknown devices <StatusBadge status={{ kind: 'unknown', label: `${unknown.length}` }} />
                 </span>
               }
-              description="Network scan mein mile, par in pe agent nahi hai (mobile, laptop, printer…)"
+              description="Found by the network scan but without an agent (phones, laptops, printers)"
             />
             <DataTable
               rows={pending.data ? unknown : undefined}
               loading={pending.isLoading}
               columns={unknownCols}
               rowKey={(d) => d.id}
-              empty={<EmptyState title="Koi unknown device nahi" />}
+              empty={<EmptyState title="No unknown devices" />}
             />
           </Card>
         </div>

@@ -26,16 +26,16 @@ export function LoginPage() {
         if (err.code === 'totp_required') {
           setNeedTotp(true)
         } else if (err.code === 'invalid_totp') {
-          setError('2FA code galat hai. Authenticator app mein naya code dekho.')
+          setError('That 2FA code is wrong. Check your authenticator app for a new code.')
         } else if (err.code === 'too_many_attempts') {
-          setError('Bahut galat attempts. 5 minute baad try karo.')
+          setError('Too many failed attempts. Try again in 5 minutes.')
         } else if (err.code === 'invalid_credentials') {
-          setError('Username ya password galat hai.')
+          setError('Wrong username or password.')
         } else {
           setError(err.message)
         }
       } else {
-        setError('Server se connect nahi ho paya. Network check karo.')
+        setError('Could not reach the server. Check your network connection.')
       }
     } finally {
       setBusy(false)
@@ -59,7 +59,7 @@ export function LoginPage() {
         <form onSubmit={submit} className="rounded-lg border border-border bg-surface p-6" noValidate>
           <h1 className="text-lg font-semibold">{needTotp ? '2-step verification' : 'Sign in'}</h1>
           <p className="mb-5 mt-0.5 text-sm text-muted">
-            {needTotp ? 'Authenticator app ka 6-digit code daalo.' : 'Apne Orbit account se login karo.'}
+            {needTotp ? 'Enter the 6-digit code from your authenticator app.' : 'Sign in with your Orbit account.'}
           </p>
           <div className="flex flex-col gap-4">
             {!needTotp ? (
@@ -135,7 +135,7 @@ export function LoginPage() {
             ) : null}
           </div>
         </form>
-        <p className="mt-4 text-center text-xs text-subtle">Sirf office LAN / VPN se access. Har action log hota hai.</p>
+        <p className="mt-4 text-center text-xs text-subtle">Access from the office LAN or VPN only. Every action is logged.</p>
       </div>
     </div>
   )

@@ -50,14 +50,14 @@ export function AuditPage() {
 
   return (
     <div className="mx-auto max-w-[1600px]">
-      <PageHeader title="Audit log" description="Kisne, kab, kya kiya — har login aur har change yahan record hota hai." />
+      <PageHeader title="Audit log" description="Who did what and when. Every sign-in and change is recorded here." />
       <Card>
         <div className="flex flex-wrap items-center gap-2 border-b border-border p-3">
           <div className="relative min-w-[200px] max-w-sm flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
             <Input
               aria-label="Filter by action"
-              placeholder="Action (jaise login, device.approve)…"
+              placeholder="Action (e.g. login, device.approve)…"
               className="pl-8"
               value={action}
               onChange={(e) => setAction(e.target.value)}
@@ -75,7 +75,7 @@ export function AuditPage() {
             columns={cols}
             rowKey={(e) => e.id}
             initialSort={{ key: 'at', dir: 'desc' }}
-            empty={<EmptyState title="Koi entry nahi mili" />}
+            empty={<EmptyState title="No entries found" />}
           />
         )}
       </Card>

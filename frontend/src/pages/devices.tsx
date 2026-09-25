@@ -118,7 +118,7 @@ export function DevicesPage() {
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
         title="Devices"
-        description="Saare PCs, servers aur network devices — Branch → Room ke hisaab se."
+        description="All PCs, servers and network devices, grouped by branch and room."
         actions={
           <>
             <Freshness asOf={devices.data?.as_of} onRefresh={() => void devices.refetch()} refreshing={devices.isFetching} />
@@ -160,7 +160,7 @@ export function DevicesPage() {
               <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
               <Input
                 aria-label="Search devices"
-                placeholder="Hostname, IP, serial ya user…"
+                placeholder="Hostname, IP, serial or user…"
                 className="pl-8"
                 value={q}
                 onChange={(e) => set('q', e.target.value)}
@@ -183,7 +183,7 @@ export function DevicesPage() {
             <NativeSelect aria-label="Internet" className="w-40" value={internet} onChange={(e) => set('internet', e.target.value)}>
               <option value="">Any internet</option>
               <option value="internet_ok">Internet OK</option>
-              <option value="lan_only">Sirf LAN</option>
+              <option value="lan_only">LAN only</option>
               <option value="offline">Offline</option>
             </NativeSelect>
             <span className="ml-auto text-xs text-subtle">{devices.data ? `${devices.data.total} devices` : null}</span>
@@ -199,7 +199,7 @@ export function DevicesPage() {
               rowKey={(d) => d.id}
               onRowClick={(d) => navigate(`/devices/${d.id}`)}
               initialSort={{ key: 'hostname', dir: 'asc' }}
-              empty={<EmptyState title="Koi device nahi mila">Filters badal ke dekho.</EmptyState>}
+              empty={<EmptyState title="No devices found">Try changing the filters.</EmptyState>}
             />
           )}
         </Card>

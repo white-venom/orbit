@@ -83,12 +83,12 @@ function LineCard({ l, selected, onSelect }: { l: Line; selected: boolean; onSel
         <UsageBar label="Upload" bps={l.tx_bps} speedMbps={l.speed_mbps} />
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-border pt-2">
-        <Tooltip content="Office ke andar se check">
+        <Tooltip content="Checked from inside the office">
           <span>
             <Check3 ok={l.inside_ok} label="Inside" />
           </span>
         </Tooltip>
-        <Tooltip content="Bahar ke cloud probe se check (internet se office reachable hai ya nahi)">
+        <Tooltip content="Checked from the outside cloud probe (is the office reachable from the internet?)">
           <span>
             <Check3 ok={l.outside_ok} label="Outside" />
           </span>
@@ -185,7 +185,7 @@ export function LinesPage() {
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
         title="Lines"
-        description="Lease lines aur broadband — andar aur bahar dono taraf se check."
+        description="Leased lines and broadband, checked from inside and outside."
         actions={<Freshness asOf={lines.data?.as_of} onRefresh={() => void lines.refetch()} refreshing={lines.isFetching} />}
       />
       {lines.isError && !lines.data ? (
@@ -200,7 +200,7 @@ export function LinesPage() {
         </div>
       ) : items.length === 0 ? (
         <Card>
-          <EmptyState title="Abhi koi line add nahi hai" />
+          <EmptyState title="No lines added yet" />
         </Card>
       ) : (
         <>

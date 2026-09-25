@@ -17,7 +17,7 @@ export function SettingsPage() {
   if (!user) return null
   return (
     <div className="mx-auto max-w-[900px]">
-      <PageHeader title="Settings" description="Aapka account, password, 2-step verification aur theme." />
+      <PageHeader title="Settings" description="Your account, password, 2-step verification and theme." />
       <div className="flex flex-col gap-4">
         <Card>
           <CardHeader title="Account" />
@@ -60,18 +60,18 @@ function PasswordCard() {
   const m = useMutation({
     mutationFn: () => api.changePassword({ current_password: current, new_password: next }),
     onSuccess: () => {
-      toast.success('Password badal gaya')
+      toast.success('Password changed')
       setCurrent('')
       setNext('')
       setConfirm('')
       setTouched(false)
       setErr(null)
     },
-    onError: (e) => setErr(e instanceof ApiError && e.status === 401 ? 'Current password galat hai' : e instanceof Error ? e.message : 'Nahi hua'),
+    onError: (e) => setErr(e instanceof ApiError && e.status === 401 ? 'Current password is wrong' : e instanceof Error ? e.message : 'Something went wrong'),
   })
   const errors = {
-    next: touched && next.length < 10 ? 'Kam se kam 10 characters' : null,
-    confirm: touched && confirm !== next ? 'Dono password match nahi kar rahe' : null,
+    next: touched && next.length < 10 ? 'At least 10 characters' : null,
+    confirm: touched && confirm !== next ? 'Passwords do not match' : null,
   }
   return (
     <Card>
@@ -118,25 +118,25 @@ function TotpCard() {
   const [password, setPassword] = useState('')
   const [err, setErr] = useState<string | null>(null)
 
-  const start = useMutation({ mutationFn: api.totpSetup, onSuccess: setSetup, onError: (e) => setErr(e instanceof Error ? e.message : 'Nahi hua') })
+  const start = useMutation({ mutationFn: api.totpSetup, onSuccess: setSetup, onError: (e) => setErr(e instanceof Error ? e.message : 'Something went wrong') })
   const enable = useMutation({
     mutationFn: () => api.totpEnable(code),
     onSuccess: async () => {
-      toast.success('2-step verification chalu ho gaya')
+      toast.success('2-step verification turned on')
       setSetup(null)
       setCode('')
       await refresh()
     },
-    onError: () => setErr('Code galat hai. App mein naya code dekh ke daalo.'),
+    onError: () => setErr('Wrong code. Enter the current code from the app.'),
   })
   const disable = useMutation({
     mutationFn: () => api.totpDisable(password),
     onSuccess: async () => {
-      toast.success('2-step verification band ho gaya')
+      toast.success('2-step verification turned off')
       setPassword('')
       await refresh()
     },
-    onError: () => setErr('Password galat hai'),
+    onError: () => setErr('Wrong password'),
   })
 
   if (!user) return null
@@ -148,8 +148,8 @@ function TotpCard() {
       />
       <CardBody className="flex max-w-xl flex-col gap-3">
         <p className="text-sm text-muted">
-          Login ke time password ke saath phone ke authenticator app (Google Authenticator, Microsoft Authenticator) ka code bhi lagega.
-          Admins ke liye zaroori hai.
+          At sign-in you'll enter a code from an authenticator app (Google Authenticator, Microsoft Authenticator) as well as your password.
+          Required for admins.
         </p>
         {user.totp_enabled ? (
           <form
@@ -160,7 +160,7 @@ function TotpCard() {
               disable.mutate()
             }}
           >
-            <Field label="Band karne ke liye password daalo" className="min-w-64 flex-1">
+            <Field label="Enter your password to turn it off" className="min-w-64 flex-1">
               {(p) => <Input {...p} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />}
             </Field>
             <Button type="submit" variant="danger" loading={disable.isPending} disabled={!password}>
@@ -170,11 +170,11 @@ function TotpCard() {
         ) : setup ? (
           <div className="flex flex-col gap-3">
             <ol className="list-decimal pl-5 text-sm text-muted">
-              <li>Authenticator app kholo → "Add account" → "Enter a setup key".</li>
+              <li>Open your authenticator app → "Add account" → "Enter a setup key".</li>
               <li>
-                Account: <span className="font-mono text-text">Orbit ({user.username})</span>, key neeche wali.
+                Account: <span className="font-mono text-text">Orbit ({user.username})</span>, key shown below.
               </li>
-              <li>App jo 6-digit code dikhaye wo yahan daalo.</li>
+              <li>Enter the 6-digit code the app shows.</li>
             </ol>
             <div className="rounded-md bg-surface-2 px-3 py-2 font-mono text-base tracking-wider break-all select-all">{setup.secret}</div>
             <form

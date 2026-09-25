@@ -35,7 +35,7 @@ export function OverviewPage() {
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
         title="Overview"
-        description={user ? `Namaste ${user.full_name.split(' ')[0] || user.username} — poore network ka haal ek nazar mein.` : undefined}
+        description={user ? `Welcome, ${user.full_name.split(' ')[0] || user.username}. Here's the whole network at a glance.` : undefined}
         actions={<Freshness asOf={d?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />}
       />
 
@@ -52,11 +52,11 @@ export function OverviewPage() {
             >
               <Inbox className="size-4 shrink-0" aria-hidden />
               <span className="flex-1">
-                <strong className="font-semibold">{d.pending_devices}</strong> naye devices approval ke liye wait kar rahe hain
+                <strong className="font-semibold">{d.pending_devices}</strong> new devices are waiting for approval
                 {d.unknown_devices > 0 ? (
                   <>
                     {' '}
-                    · <strong className="font-semibold">{d.unknown_devices}</strong> unknown devices network pe mile
+                    · <strong className="font-semibold">{d.unknown_devices}</strong> unknown devices found on the network
                   </>
                 ) : null}
               </span>
@@ -109,7 +109,7 @@ export function OverviewPage() {
               parts={
                 d
                   ? [
-                      { kind: 'warn', label: 'sirf LAN', value: d.internet.lan_only },
+                      { kind: 'warn', label: 'LAN only', value: d.internet.lan_only },
                       { kind: 'crit', label: 'offline', value: d.internet.offline },
                     ]
                   : undefined
@@ -186,8 +186,8 @@ export function OverviewPage() {
                   ))}
                 </div>
               ) : d.recent_events.length === 0 ? (
-                <EmptyState icon={<HelpCircle />} title="Sab shaant hai">
-                  Koi naya event nahi.
+                <EmptyState icon={<HelpCircle />} title="All quiet">
+                  No new events.
                 </EmptyState>
               ) : (
                 <ul className="max-h-[420px] overflow-y-auto">

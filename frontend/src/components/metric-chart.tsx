@@ -45,7 +45,7 @@ export function MetricChart({ series, height = 180, range }: { series: SeriesSpe
   if (rows.length === 0)
     return (
       <div className="flex items-center justify-center text-sm text-subtle" style={{ height }}>
-        Abhi data nahi hai
+        No data yet
       </div>
     )
 

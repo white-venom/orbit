@@ -111,12 +111,12 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
   const retire = useMutation({
     mutationFn: () => api.retireDevice(d.id),
     onSuccess: () => {
-      toast.success(`${d.hostname} retire ho gaya`)
+      toast.success(`${d.hostname} retired`)
       void qc.invalidateQueries({ queryKey: ['devices'] })
       void qc.invalidateQueries({ queryKey: ['tree'] })
       navigate('/devices')
     },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Retire nahi hua'),
+    onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not retire the device'),
   })
   const isServer = d.type === 'server' || d.type === 'rdp_server'
   const rdpAddress = d.remote.rdp_address ?? d.primary_ip
@@ -154,7 +154,7 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
           </Tooltip>
         ) : null}
         {can('remote.connect') ? (
-          <Tooltip content="MeshCentral remote control — Phase 2 mein aayega">
+          <Tooltip content="Remote control arrives in phase 2">
             <span>
               <Button icon={<MonitorPlay />} disabled>
                 Remote
@@ -163,7 +163,7 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
           </Tooltip>
         ) : null}
         {can('remote.screenshot') ? (
-          <Tooltip content="Screenshot — Phase 2 mein aayega">
+          <Tooltip content="Screenshots arrive in phase 2">
             <span>
               <Button icon={<Camera />} disabled>
                 Screenshot
@@ -181,7 +181,7 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
         open={confirm}
         onOpenChange={setConfirm}
         title={`Retire ${d.hostname}?`}
-        body="Device list se hat jayega. Purani history save rahegi. Agar agent chalu hai to device dobara Pending mein aa jayega."
+        body="The device is removed from the list and its history is kept. If its agent is still running it will reappear under Pending."
         confirmLabel="Retire device"
         loading={retire.isPending}
         onConfirm={() => retire.mutate()}
@@ -215,7 +215,7 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
           </div>
           <div className="lg:col-span-2">
             <h3 className="mb-2 text-sm font-medium text-muted">
-              Network — abhi {formatBps(d.rx_bps)} ↓ / {formatBps(d.tx_bps)} ↑
+              Network — now {formatBps(d.rx_bps)} ↓ / {formatBps(d.tx_bps)} ↑
             </h3>
             <MetricChart
               range={range}
@@ -343,8 +343,8 @@ function NetworkTab({ d }: { d: DeviceDetail }) {
   ]
   return (
     <Card>
-      <CardHeader title="IP addresses" description="Is device ke saare IPs" />
-      <DataTable rows={d.ips} columns={cols} rowKey={(r) => `${r.interface}-${r.ip}`} empty={<EmptyState title="Koi IP report nahi hua" />} />
+      <CardHeader title="IP addresses" description="Every address on this device" />
+      <DataTable rows={d.ips} columns={cols} rowKey={(r) => `${r.interface}-${r.ip}`} empty={<EmptyState title="No IP addresses reported" />} />
     </Card>
   )
 }
@@ -358,13 +358,13 @@ function PortsTab({ d }: { d: DeviceDetail }) {
   ]
   return (
     <Card>
-      <CardHeader title="Open ports" description="Kaunsa port khula hai aur kaunsa program use khol raha hai" />
+      <CardHeader title="Open ports" description="Listening ports and the program that owns each one" />
       <DataTable
         rows={d.open_ports}
         columns={cols}
         rowKey={(r) => `${r.proto}-${r.address}-${r.port}`}
         initialSort={{ key: 'port', dir: 'asc' }}
-        empty={<EmptyState title="Koi open port nahi" />}
+        empty={<EmptyState title="No open ports" />}
       />
     </Card>
   )
@@ -422,7 +422,7 @@ export function SessionsTable({ sessions, showServer = true, loading }: { sessio
     { key: 'state', header: 'State', sort: (s) => s.state, cell: (s) => <StatusText status={sessionStatus[s.state]} /> },
     {
       key: 'from',
-      header: 'Kis PC se',
+      header: 'Client PC',
       mono: true,
       sort: (s) => s.client_name,
       cell: (s) =>
@@ -455,14 +455,14 @@ export function SessionsTable({ sessions, showServer = true, loading }: { sessio
     },
     {
       key: 'apps',
-      header: 'Software chal raha',
+      header: 'Running apps',
       cell: (s) => <AppsCell session={s} />,
       className: 'max-w-[320px]',
     },
     { key: 'ip', header: 'Client IP', mono: true, sort: (s) => s.client_ip, cell: (s) => s.client_ip ?? DASH, hideBelow: 'xl' },
     {
       key: 'since',
-      header: 'Kab se',
+      header: 'Connected',
       align: 'right',
       sort: (s) => Date.parse(s.logon_at),
       cell: (s) => (
@@ -481,7 +481,7 @@ export function SessionsTable({ sessions, showServer = true, loading }: { sessio
       rowKey={(s) => s.id}
       onRowClick={showServer ? (s) => navigate(`/devices/${s.server_id}`) : undefined}
       initialSort={{ key: 'since', dir: 'asc' }}
-      empty={<EmptyState title="Koi session nahi" />}
+      empty={<EmptyState title="No sessions" />}
     />
   )
 }

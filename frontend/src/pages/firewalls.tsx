@@ -131,7 +131,7 @@ export function FirewallsPage() {
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
         title="Firewalls"
-        description="FortiGate aur Sophos — health, WAN links, VPN. Control (block IP, rules) Phase 4 mein."
+        description="FortiGate and Sophos health, WAN links and VPN. Control actions arrive in phase 4."
         actions={<Freshness asOf={q.data?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />}
       />
       {q.isError && !q.data ? (
@@ -146,7 +146,7 @@ export function FirewallsPage() {
         </div>
       ) : q.data.items.length === 0 ? (
         <Card>
-          <EmptyState title="Abhi koi firewall add nahi hai" />
+          <EmptyState title="No firewalls added yet" />
         </Card>
       ) : (
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
