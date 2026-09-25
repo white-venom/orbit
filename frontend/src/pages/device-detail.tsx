@@ -64,7 +64,8 @@ export function DeviceDetailPage() {
         <>
           <Header d={d} asOf={q.dataUpdatedAt ? new Date(q.dataUpdatedAt).toISOString() : null} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />
           <Tabs defaultValue="overview" className="mt-4">
-            <TabsList>
+            {/* Tabs stay pinned at the top of the page while the tab content scrolls. */}
+            <TabsList className="sticky -top-4 z-20 -mx-4 bg-bg px-4 pt-2 md:-top-6 md:-mx-6 md:px-6">
               <TabsTrigger value="overview">Overview</TabsTrigger>
               <TabsTrigger value="network">
                 Network <span className="text-xs text-subtle">{d.ips.length}</span>
