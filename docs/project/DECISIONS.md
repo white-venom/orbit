@@ -2,6 +2,11 @@
 
 *Newest first. Each entry records what was decided, why, and what else was considered.*
 
+### 2026-09-25 · Outside line check from a branch PC, not a cloud server
+- **What:** one branch PC checks the 15 head-office static IPs "from outside". It has its own broadband and runs the Orbit agent with an extra collector. There's no cloud VPS.
+- **Why:** it's free, adds no outside server to maintain, and the results travel over the normal agent connection. It's not needed for the Phase 1 demo; the firewall already shows line status from inside.
+- **Alternative:** a passive Zabbix proxy on a small VPS (about ₹400/month). It stays in `infra/probe/` as an optional fallback.
+
 ### 2026-09-25 · Check every script parameter before an admin runs anything
 - **What happened:** the first real run of `Setup-OrbitHost.ps1` stopped twice.
   - A user-account description was longer than Windows' 48-character limit.

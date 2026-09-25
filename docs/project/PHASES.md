@@ -28,7 +28,7 @@ This plan was agreed on 2026-09-24 and committed to management. Each phase ends 
 | Create the VM, then install Zabbix + Orbit | ⏳ |
 | Agent on 2–3 test PCs → one department → everyone | ⏳ |
 | Firewall prep (SNMP, API accounts, allow rule) | ⏳ needs firewall access |
-| Cloud probe for the static IPs | ⏳ needs a small VPS |
+| Outside check of the 15 static IPs (from a branch PC, no cloud) | ⏳ after the Phase 1 demo |
 | **Phase 1 demo** | ⏳ |
 
 ## Build steps for every rollout

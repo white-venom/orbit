@@ -52,7 +52,7 @@ Orbit/
     ├── vm/bootstrap.sh    Run once inside the Ubuntu VM
     ├── docker-compose.yml The stack: Postgres, Zabbix, MeshCentral, backend, Caddy, n8n (later)
     ├── caddy/ meshcentral/ postgres/ syslog/ zabbix/ backup/   Config for each service
-    └── probe/             Outside cloud probe for the 15 static IPs
+    └── probe/             Optional fallback only: cloud Zabbix proxy (the plan uses a branch PC instead)
 ```
 
 ## Outside the repo

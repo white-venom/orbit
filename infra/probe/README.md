@@ -1,4 +1,6 @@
-# Orbit external probe (cloud VPS)
+# Orbit external probe (cloud VPS), OPTIONAL FALLBACK
+
+> **Not part of the current plan (2026-09-25).** The outside check of the 15 static IPs is done by one branch PC that has its own broadband and runs the Orbit agent's outside-checker collector. There's no cloud server. Use this folder only if no branch PC can do it.
 
 Purpose: check the office's 15 static IPs **from outside (the internet)**. This shows whether a lease line really works. Showing "up" from inside the office is not enough.
 

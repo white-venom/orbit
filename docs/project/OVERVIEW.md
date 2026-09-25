@@ -43,7 +43,7 @@ It is built on proven free tools. **Zabbix** does the monitoring and **MeshCentr
           │ Orbit installer = Zabbix agent +  │     │ switches,     │
           │ MeshCentral agent + session helper│     │ lines         │
           └───────────────────────────────────┘     └───────────────┘
-   + a small cloud probe that checks the 15 static IPs from outside
+   + one branch PC (own broadband) checks the 15 static IPs "from outside"
 ```
 - Agents only connect **out** to Orbit, so no ports are opened on the PCs.
 - Devices are identified by `device_key` (BIOS serial → UUID → board serial → MAC), not by IP.

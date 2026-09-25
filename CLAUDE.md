@@ -143,7 +143,11 @@ Everything after that (VM, Ubuntu, Docker, the code) runs as a normal user or in
   - Python FastAPI backend, React frontend and PostgreSQL
   - Caddy for HTTPS
   - The app is the single user interface on top of Zabbix and MeshCentral
-- **External probe:** a small cloud VM running a *passive* Zabbix proxy that checks the 15 static IPs from outside. The server connects out to it, so no inbound port is opened.
+- **Outside line check (decided 2026-09-25):** no cloud server.
+  - One **branch PC** (the branch has its own broadband) runs the Orbit agent with an extra "outside checker" collector.
+  - The collector pings the 15 head-office static IPs and TCP-tests their open services, then reports through the normal agent connection.
+  - It's not needed for the Phase 1 demo.
+  - `infra/probe/` (a passive Zabbix proxy on a VPS) is kept only as an optional fallback.
 - **Firewall connectors:** one per brand, with the same buttons in the UI (block IP, toggle rule, reboot, back up config).
   - FortiGate: FortiOS REST API with an API token
   - Sophos: SFOS XML API at `/webconsole/APIController`, using the official Python SDK `sophos/sophos-firewall-sdk`
@@ -174,7 +178,6 @@ Everything after that (VM, Ubuntu, Docker, the code) runs as a normal user or in
 | PCs/servers → Orbit VM | TCP 10051 (Zabbix), TCP 8443 (MeshCentral) |
 | Orbit VM → firewalls | UDP 161 (SNMP), TCP 443 (API) |
 | Firewalls → Orbit VM | UDP 514 (syslog) |
-| Orbit VM → cloud probe | TCP 10051 |
 | Admin browser (LAN/VPN) → Orbit VM | TCP 8443 (`https://orbit:8443`) |
 
 ## Build phases

@@ -41,7 +41,7 @@
    - If there is a DNS entry in the firewall, change the IP of `orbit` there too.
    - No reinstall is needed.
 6. **Update the firewalls:** in the allow rule, SNMP host, API trusted host and syslog server, replace 192.168.5.67 with the Xeon's IP (step `04`).
-7. **Probe:** if the Xeon's traffic goes out through a different public IP, add that IP to the VPS firewall and to `ORBIT_OFFICE_IPS` in the probe `.env`.
+7. **Outside checker:** nothing to change. The branch PC reports through its normal agent connection. (Only if the optional cloud probe in `infra/probe/` is used: add the Xeon's public IP to the VPS firewall and to `ORBIT_OFFICE_IPS`.)
 8. **Check:** devices show online on the dashboard. "Last seen" updates in Zabbix.
 9. **On this PC**, keep the old VM stopped. Do not delete it:
    ```

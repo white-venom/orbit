@@ -20,7 +20,7 @@
 |---|---|
 | Admin password for the one-time script | Everything real |
 | Firewall logins; FortiGate vs Sophos count; Sophos model; which line goes to which firewall | Firewall stats, the network list |
-| A small cloud VPS and the office public IPs | The outside line check |
+| One branch PC with the agent, plus the list of the 15 office static IPs | The outside line check (after the demo; no cloud server needed) |
 | Is there Active Directory? Are staff local admins? | Agent rollout, and phase 3 |
 | Branch → head-office connection (VPN or RDP over a static IP) | Branch PC agents |
 | Which "other things" to block in phase 3 | Phase 3 |
@@ -65,6 +65,7 @@ Status key:
 ## Log (newest first)
 | Date | Done |
 |---|---|
+| 2026-09-25 | Admin host setup completed: VirtualBox 7.2.20 with no network drivers, 8 firewall rules, `orbitsvc` account, auto-start tasks, `E:\Orbit-VM`. No reboot. Plan change: the outside line check uses a branch PC instead of a cloud server. |
 | 2026-09-25 | 2-step verification is now optional and for super admins only: hidden from staff, refused by the backend for staff, and the misleading "Required for admins" text is gone. |
 | 2026-09-25 | Test tools ready for every run: Playwright 1.63 (Chromium; Firefox after the VC++ runtime arrives with the admin setup) with 33 browser tests, and Selenium 4.49 + Chrome with 14 smoke tests (`frontend/e2e-selenium/`). Ubuntu 24.04.5 ISO and the Zabbix 7.0.31 agent MSI downloaded and verified. |
 | 2026-09-25 | Browser end-to-end tests (Playwright + axe, Chromium, `npm run test:e2e`): 33 tests cover sign-in/out, every screen, pending approval, staff rights and scope, password reset, audit, settings; checks console errors, failed requests, overflow at 375/1440 px, axe in light and dark, English-only text, screenshots. Fixed: dark-theme primary buttons failed contrast (token now `#2563EB`), device tree ARIA and count contrast, theme toggle out of sync with Settings, Esc did not close the phone menu, staff users got a 403 on every page (pending count), quick filter changes undid each other on Devices/Security, raw skip codes in the bulk-approve toast, clipped Mbps labels on charts, an aria-label on a plain span on Staff. |
