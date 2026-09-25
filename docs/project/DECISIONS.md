@@ -1,0 +1,39 @@
+# Orbit — decision log
+
+*Newest first. Each entry records what was decided, why, and what else was considered.*
+
+### 2026-09-25 · Orbit uses host port 8443, not 443
+- **Why:** IIS on the host PC already serves RD Web Access and RD Gateway on port 443 (`/RDWEB`, `/RPC`). Staff may depend on it, so it must not be touched.
+- **What:** VirtualBox forwards host 8443 to the VM's 443. The test VM uses 9443. The dashboard is at `https://orbit:8443`.
+
+### 2026-09-25 · English everywhere
+- **What:** all product text, docs and commits are in plain English. Chat is in English too.
+- **Why:** the user asked for it.
+
+### 2026-09-25 · Device identity is `device_key`
+- **What:** `device_key` is the first real value of: BIOS serial → system UUID → baseboard serial → first physical NIC MAC.
+- **Why:** the host PC's Gigabyte board reports its BIOS serial as "Default string", so the BIOS serial alone isn't unique.
+
+### 2026-09-25 · VirtualBox instead of Hyper-V
+- **Why:** on Server 2022 with a hybrid P/E-core CPU, many people report the host won't boot after Hyper-V is enabled. Recovery needs someone at the console, and this PC is a shared RDP server.
+- **Constraints from the user:** no BIOS changes and minimal admin use.
+- **What:** VirtualBox installs without a reboot and without network drivers. The VM uses NAT with port forwarding. It runs as a hidden `orbitsvc` account, so a user logging off can't stop it.
+- **Alternatives:**
+  - Hyper-V: boot risk.
+  - WSL2: uses the same hypervisor.
+  - Native Windows stack with no Zabbix: kept as plan B, about +1–2 weeks.
+
+### 2026-09-25 · Run Orbit on this PC for now
+- **What:** the host is `WIN-OBU4J742GQC` (i5-14600K, 32 GB).
+- **Why:** the user chose this. It moves to the Xeon server if it gets slow; Zabbix will show when.
+- **Known risk:** the i5-14600K is on Intel's instability list (microcode 0x11D, and the fix needs a BIOS update, which isn't allowed). Mitigations: nightly VM backups, and watching the host for errors.
+
+### 2026-09-24 · Build on free tools, with a custom dashboard on top
+- **What:** Zabbix for monitoring, MeshCentral for remote control, and the Orbit app as the single screen.
+- **Why:** these are proven and free, and only the dashboard is custom work. Zabbix and MeshCentral also work on their own as a fallback.
+
+### 2026-09-24 · Phase-wise delivery with a demo after each phase
+- **Why:** it's safer to commit to management this way than to promise one big deadline.
+
+### 2026-09-24 · n8n only for automations (phase 5)
+- **Why:** alerts, reports and backups are easy to change there. Core control stays in Orbit, so Orbit keeps working if n8n is down.

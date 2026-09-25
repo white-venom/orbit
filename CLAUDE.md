@@ -5,8 +5,17 @@ A custom dashboard to monitor and control an office network. Planning finished o
 The project was called **FlashControl** in the early planning chat. It is now **Orbit** everywhere. Use Orbit for the folder, code, VM and installer names.
 
 ## Working with the user
-- The user writes in Hinglish. Reply in simple Hinglish with short lists and no long explanations.
-- **Everything in the repo is English only**: UI text, error messages, docs, setup guides, READMEs, comments and commit messages. Hinglish is only for chat replies.
+- The user may write in Hinglish, but **reply in simple English** (user asked on 2026-09-25). Use short lists and no long explanations.
+- **Everything in the repo is English only**: UI text, error messages, docs, setup guides, READMEs, comments and commit messages.
+- **Project documents live in `docs/project/`**: OVERVIEW, PHASES, PROGRESS, DECISIONS and REPO-MAP.
+  - Start a new session by reading `docs/project/PROGRESS.md` ("Right now" and "Next steps").
+  - **After every completed piece of work**, update them before committing:
+    - PROGRESS: status, next steps, a dated log line
+    - PHASES: if a phase's status changed
+    - DECISIONS: if a real choice was made
+    - REPO-MAP: if the layout changed
+  - Then commit and push.
+- Commit messages: plain human language, and never mention Claude, including a co-author line. Push to the private repo `white-venom/orbit` after every commit.
 - Relate every answer to the dashboard. Keep side topics (security etc.) to one line. The user dislikes tangents.
 - Never answer "not possible". Say how it will be done, what the issue is, and the workaround.
 - Don't start building until the user says "start".

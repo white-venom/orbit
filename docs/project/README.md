@@ -1,0 +1,21 @@
+# Orbit project documents
+
+These are living documents. They are updated every time a piece of work is completed, so anyone, in any session, can see where the project stands and carry on.
+
+| File | What it answers |
+|---|---|
+| [OVERVIEW.md](OVERVIEW.md) | What Orbit is, why it exists, the office it runs in, and how the parts fit together |
+| [PHASES.md](PHASES.md) | The phase plan agreed with management, and the status of each phase |
+| [PROGRESS.md](PROGRESS.md) | Every requirement with its status, what's being worked on, what's next, what's blocked, and a dated log of completed work |
+| [DECISIONS.md](DECISIONS.md) | Important decisions, and why they were made |
+| [REPO-MAP.md](REPO-MAP.md) | The folder tree, and what lives where |
+
+**Start a new session here:** read `PROGRESS.md` → "Right now" and "Next steps", then `CLAUDE.md` in the repo root, which holds the full working context.
+
+## Update rule
+When something is finished:
+1. Update **PROGRESS.md**: the requirement status, "Right now", "Next steps", and a new line in the log with the date.
+2. Update **PHASES.md** if a phase's status changed.
+3. Add to **DECISIONS.md** if a real choice was made (what, why, and the alternatives).
+4. Update **REPO-MAP.md** if folders or important files were added or moved.
+5. Commit the docs with the work, and push.
