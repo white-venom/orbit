@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   LogIn,
   LogOut,
+  MapPin,
   Menu,
   MonitorCheck,
   Moon,
@@ -59,6 +60,7 @@ const NAV: { section?: string; items: NavItem[] }[] = [
   {
     section: 'Admin',
     items: [
+      { to: '/admin/locations', label: 'Locations', icon: MapPin, perm: 'devices.manage' },
       { to: '/admin/staff', label: 'Staff', icon: UserCog, superOnly: true },
       { to: '/admin/audit', label: 'Audit log', icon: ScrollText, perm: 'audit.view' },
       { to: '/settings', label: 'Settings', icon: Settings },

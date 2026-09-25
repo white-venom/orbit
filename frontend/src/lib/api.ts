@@ -1,10 +1,13 @@
 import type {
   AuditEntry,
   Branch,
+  BulkUpdateResult,
   DeviceDetail,
   DeviceSummary,
+  DeviceType,
   DiscoveryStatus,
   Firewall,
+  ImportLayoutResult,
   Line,
   LogonEvent,
   MetricKey,
@@ -14,8 +17,10 @@ import type {
   Overview,
   Paged,
   PermissionInfo,
+  PlaceByNameResult,
   RdpServer,
   RdpSession,
+  Room,
   SecurityFleet,
   User,
 } from './types'
@@ -108,10 +113,19 @@ export const api = {
   createBranch: (b: { name: string; code: string; is_head_office: boolean }) => post<Branch>('/branches', b),
   updateBranch: (id: number, b: Partial<{ name: string; code: string; is_head_office: boolean }>) =>
     patch<Branch>(`/branches/${id}`, b),
-  deleteBranch: (id: number) => del<void>(`/branches/${id}`),
-  createRoom: (b: { branch_id: number; name: string; code: string }) => post<unknown>('/rooms', b),
-  updateRoom: (id: number, b: Partial<{ name: string; code: string }>) => patch<unknown>(`/rooms/${id}`, b),
+  /** With `withEmptyRooms`, the branch's rooms are deleted too (the server refuses if any room has devices). */
+  deleteBranch: (id: number, withEmptyRooms = false) =>
+    del<void>(`/branches/${id}${withEmptyRooms ? '?with_empty_rooms=true' : ''}`),
+  createRoom: (b: { branch_id: number; name: string; code: string }) => post<Room>('/rooms', b),
+  updateRoom: (id: number, b: Partial<{ name: string; code: string; branch_id: number }>) => patch<Room>(`/rooms/${id}`, b),
   deleteRoom: (id: number) => del<void>(`/rooms/${id}`),
+
+  // locations
+  bulkUpdateDevices: (b: { ids: number[]; room_id?: number; type?: DeviceType }) =>
+    post<BulkUpdateResult>('/devices/bulk-update', b),
+  placeByName: (b: { dry_run: boolean; ids?: number[] }) => post<PlaceByNameResult>('/devices/place-by-name', b),
+  importLayout: (b: { csv: string; dry_run: boolean }) => post<ImportLayoutResult>('/devices/import-layout', b),
+  exportLayoutUrl: '/api/devices/export-layout',
 
   // devices
   devices: (q?: Query) => get<Paged<DeviceSummary>>('/devices', q),
@@ -124,8 +138,8 @@ export const api = {
     post<{ approved: number; skipped: { id: number; reason: string }[] }>('/devices/approve-bulk', b),
   addDevice: (b: { hostname: string; type: string; ip: string; room_id: number; serial?: string; notes?: string }) =>
     post<DeviceSummary>('/devices', b),
-  updateDevice: (id: number, b: Partial<{ hostname: string; type: string; room_id: number; notes: string }>) =>
-    patch<DeviceSummary>(`/devices/${id}`, b),
+  updateDevice: (id: number, b: Partial<{ hostname: string; type: string; room_id: number; notes: string | null }>) =>
+    patch<DeviceDetail>(`/devices/${id}`, b),
   retireDevice: (id: number) => del<void>(`/devices/${id}`),
   discoveryStatus: () => get<DiscoveryStatus>('/discovery/status'),
   runDiscovery: () => post<{ run_id: string; started: boolean }>('/discovery/run'),

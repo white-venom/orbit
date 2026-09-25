@@ -145,6 +145,52 @@ export interface DeviceSummary {
   guessed_kind?: string | null
 }
 
+// ---- Locations (bulk moves, naming rule, CSV layout) ----
+export interface Skipped {
+  id: number
+  reason: string
+}
+
+export interface BulkUpdateResult {
+  updated: number
+  skipped: Skipped[]
+}
+
+export interface PlaceMove {
+  id: number
+  hostname: string
+  from_room_id: number | null
+  from_label: string | null
+  to_room_id: number
+  to_label: string
+}
+
+export interface PlaceByNameResult {
+  moves: PlaceMove[]
+  unmatched: { id: number; hostname: string; reason: string }[]
+  already_placed: number
+  applied: boolean
+}
+
+export type ImportAction = 'move' | 'update' | 'no_change' | 'error'
+
+export interface ImportRow {
+  line: number
+  hostname: string
+  device_id: number | null
+  action: ImportAction
+  from: string | null
+  to: string | null
+  type_change: { from: DeviceType; to: DeviceType } | null
+  notes_change: boolean
+  error: string | null
+}
+
+export interface ImportLayoutResult {
+  rows: ImportRow[]
+  applied: boolean
+}
+
 export interface Process {
   name: string
   title: string | null

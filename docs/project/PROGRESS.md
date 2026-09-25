@@ -50,7 +50,7 @@ Status key:
 | 15 | 2 super admins + staff rights | ✅ |
 | 16 | Full remote access | ⏳ phase 2 |
 | 17 | Screenshot button | ⏳ phase 2 |
-| 18 | Branch → Room → PC | ✅ |
+| 18 | Branch → Room → PC | ✅ Locations page: add/rename/move/delete branches and rooms, bulk move devices, naming rule, CSV import/export |
 | 19 | Which branch PC runs which software on RDP | ✅ |
 | 20 | Switches and broadband | ✅ lines, manual switches, "room switch down?" alert · ⏳ switch port stats |
 | 21 | Restart and shutdown | ⏳ phase 2 |
@@ -65,6 +65,8 @@ Status key:
 ## Log (newest first)
 | Date | Done |
 |---|---|
+| 2026-09-25 | Locations page (Admin → Locations): add, rename and delete branches and rooms (delete only when empty, with "move everything to…" first), move a room to another branch, bulk move devices and change their type, rename a device with notes, an "Unassigned" list, "Place devices by name" with a preview, and CSV layout download/import with a preview. New API: `devices/bulk-update`, `place-by-name`, `import-layout`, `export-layout`, `?unassigned=true`, `DELETE /branches/{id}?with_empty_rooms=true`. All scope-checked and audited. 14 new backend tests, 5 frontend unit tests, 3 Playwright tests. |
+| 2026-09-25 | Outside line check built: collector `outside.ps1` (`orbit.outside`: ping + TCP ports of the static IPs, every 2 min, from one branch PC), installer `-OutsideChecker -OutsideTargets <IPs> [-OutsidePorts]`, Zabbix template "Orbit Outside Checker" + auto-registration action 5, backend maps it onto each line's outside status. 3 new backend tests, all 10 agent collectors OK. Waiting only for the branch PC and the 15 static IPs. |
 | 2026-09-25 | Admin host setup completed: VirtualBox 7.2.20 with no network drivers, 8 firewall rules, `orbitsvc` account, auto-start tasks, `E:\Orbit-VM`. No reboot. Plan change: the outside line check uses a branch PC instead of a cloud server. |
 | 2026-09-25 | 2-step verification is now optional and for super admins only: hidden from staff, refused by the backend for staff, and the misleading "Required for admins" text is gone. |
 | 2026-09-25 | Test tools ready for every run: Playwright 1.63 (Chromium; Firefox after the VC++ runtime arrives with the admin setup) with 33 browser tests, and Selenium 4.49 + Chrome with 14 smoke tests (`frontend/e2e-selenium/`). Ubuntu 24.04.5 ISO and the Zabbix 7.0.31 agent MSI downloaded and verified. |

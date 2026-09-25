@@ -28,6 +28,7 @@ from .routers import (
     firewalls,
     fleet_security,
     health,
+    layout,
     lines,
     networks,
     overview,
@@ -129,7 +130,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
     app.add_middleware(ApiHardeningMiddleware, allowed_origins=settings.allowed_origin_list)
     install_error_handlers(app)
-    for r in (health, auth, users, overview, tree, devices, rdp, lines, firewalls, networks, audit):
+    for r in (health, auth, users, overview, tree, layout, devices, rdp, lines, firewalls, networks, audit):
         app.include_router(r.router, prefix="/api")
     app.include_router(fleet_security.router, prefix="/api")
     app.include_router(discovery_routes.router, prefix="/api")

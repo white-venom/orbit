@@ -142,6 +142,7 @@ The base is 14 px, not 16, because this is a dense desktop admin tool. Nothing m
   | Lines | `Cable` |
   | Firewalls | `ShieldCheck` |
   | Networks | `Waypoints` |
+  | Locations | `MapPin` |
   | Staff | `UserCog` |
   | Audit log | `ScrollText` |
   | Settings | `Settings` |

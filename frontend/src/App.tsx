@@ -22,6 +22,7 @@ const SecurityPage = lazy(() => import('@/pages/security').then((m) => ({ defaul
 const LinesPage = lazy(() => import('@/pages/lines').then((m) => ({ default: m.LinesPage })))
 const FirewallsPage = lazy(() => import('@/pages/firewalls').then((m) => ({ default: m.FirewallsPage })))
 const NetworksPage = lazy(() => import('@/pages/networks').then((m) => ({ default: m.NetworksPage })))
+const LocationsPage = lazy(() => import('@/pages/locations').then((m) => ({ default: m.LocationsPage })))
 const StaffPage = lazy(() => import('@/pages/staff').then((m) => ({ default: m.StaffPage })))
 const AuditPage = lazy(() => import('@/pages/audit').then((m) => ({ default: m.AuditPage })))
 const SettingsPage = lazy(() => import('@/pages/settings').then((m) => ({ default: m.SettingsPage })))
@@ -157,6 +158,16 @@ function Routed() {
             <Suspense fallback={<PageFallback />}>
               <Gate perm="networks.view">
                 <NetworksPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="admin/locations"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate perm="devices.manage">
+                <LocationsPage />
               </Gate>
             </Suspense>
           }

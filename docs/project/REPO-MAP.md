@@ -20,7 +20,7 @@ Orbit/
 ├── frontend/              Dashboard (React + TypeScript + Vite + Tailwind)
 │   └── src/
 │       ├── pages/         One file per screen (overview, devices, device-detail, pending, rdp,
-│       │                  security, logins, lines, firewalls, networks, staff, audit, settings, login)
+│       │                  security, logins, lines, firewalls, networks, locations, staff, audit, settings, login)
 │       ├── components/    ui/ (buttons, tables, dialogs, badges…), layout/ (sidebar, top bar),
 │       │                  charts, hierarchy tree
 │       ├── lib/           API client, types (mirror the contract), auth, formatting, status mapping

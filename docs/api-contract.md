@@ -100,13 +100,14 @@ Event kinds: `device_offline`, `device_online`, `line_down`, `line_up`, `room_sw
 - `GET /tree` → `[Branch]`, where
   - `Branch = {id, name, code, is_head_office, rooms: Room[], online, total}`
   - `Room = {id, branch_id, name, code, online, total}`
-- `POST /branches {name, code, is_head_office}` · `PATCH /branches/{id}` · `DELETE /branches/{id}` (409 if it isn't empty)
-- `POST /rooms {branch_id, name, code}` · `PATCH /rooms/{id}` · `DELETE /rooms/{id}` (409 if it isn't empty)
+- `POST /branches {name, code, is_head_office}` · `PATCH /branches/{id}` · `DELETE /branches/{id}[?with_empty_rooms=true]`
+  - 409 `not_empty` if the branch has rooms. With `with_empty_rooms=true` its rooms are deleted too, but only when none of them holds a device (pending or approved); the 409 detail then names the rooms and counts.
+- `POST /rooms {branch_id, name, code}` · `PATCH /rooms/{id} {name?, code?, branch_id?}` (a new `branch_id` moves the room and its devices; 409 `code_exists` if the code is taken there) · `DELETE /rooms/{id}` (409 `not_empty` while it holds devices)
 - These routes need `devices.manage`.
 - Scope: branch writes need the "all branches" scope (403 `forbidden` otherwise). Room writes need the room's branch, and the target branch when moving a room, to be fully in the user's scope (`branch_ids`); a branch or room the user can't see gives 404.
 
 ## Devices
-`GET /devices?branch_id=&room_id=&type=&online=&internet=&state=approved&q=&limit=&offset=` → `{items: DeviceSummary[], total, as_of}`
+`GET /devices?branch_id=&room_id=&type=&online=&internet=&state=approved&q=&unassigned=&limit=&offset=` (`unassigned=true`: devices with no room; only users with the "all branches" scope can see those) → `{items: DeviceSummary[], total, as_of}`
 
 ```
 DeviceSummary = {
@@ -147,6 +148,23 @@ DeviceDetail = DeviceSummary + {
 | DELETE | `/devices/{id}` | – | Retire (soft delete, history kept) |
 
 Naming rule: `^(?<branch>[A-Z0-9]+)-(?<room>[A-Z0-9]+)-` maps to branch code and room code, e.g. `BR1-R2-PC05`, `HO-R3-PC12`.
+
+### Locations (bulk moves, naming rule, CSV layout)
+All need `devices.manage` and are scope-checked per device and per target room (a device or room outside the scope counts as not found). Each write is audited once, with the full list. A dry run changes nothing and writes no audit entry.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| POST | `/devices/bulk-update` | `{ids: int[1..2000], room_id?, type?: device_type}` (at least one of room_id/type) | `{updated, skipped: [{id, reason}]}`. Reasons: `not_found`, `not_approved`, `no_change`. A target room outside the scope: 404 `room_not_found` for the whole call. Audit `device.bulk_update`. |
+| POST | `/devices/place-by-name` | `{dry_run: bool, ids?: int[]}` | `{moves: [{id, hostname, from_room_id, from_label, to_room_id, to_label}], unmatched: [{id, hostname, reason}], already_placed: int, applied: bool}`. Reasons: `no_pattern`, `unknown_branch`, `unknown_room`, `not_found`. Without `ids`: every approved device in scope. Audit `device.place_by_name`. |
+| POST | `/devices/import-layout` | `{csv: string (≤ 1 MB), dry_run: bool}` | `{rows: [{line, hostname, device_id\|null, action: "move"\|"update"\|"no_change"\|"error", from, to, type_change: {from, to}\|null, notes_change: bool, error\|null}], applied}`. Audit `device.import_layout`. |
+| GET | `/devices/export-layout` | – | `text/csv` download (UTF-8 with BOM), columns `hostname,branch_code,room_code,type,ip,notes`. Audit `device.export_layout`. |
+
+CSV rules:
+- The first non-empty line is the header. `hostname`, `branch_code` and `room_code` are required; `type`, `notes` and `ip` (ignored) are optional. Case and spaces in header names don't matter. Unknown or repeated columns: 422 `bad_header`. Broken quoting or no rows: 422 `bad_csv`. More than 2000 rows: 422 `too_many_rows`.
+- Rows match approved devices by hostname (case-insensitive). Row errors (unknown hostname, hostname on two rows, unknown branch/room code, bad type, wrong column count, empty codes) do not stop the file; applying skips them.
+- `type` accepts the enum values and labels such as "RDP server" or "RDP connected PC". An empty `type` keeps the type. When a `notes` column is present, its value (even empty) becomes the note.
+- `update` = same room, but the type or notes change.
+- Formula safety: on export a cell starting with `= + - @`, tab or CR gets a leading `'`; the import removes that quote again, so an exported file imports with no changes.
 
 ## Security
 Computed from the cached inventory (`open_ports`, `security`, `hardware.disks`), so it works the same in demo and Zabbix mode. The rule table is in `backend/app/risk.py`.
@@ -212,11 +230,12 @@ Line = {
   id, name, kind, isp, circuit_id|null, speed_mbps|null, branch_id|null, branch_name|null,
   gateway_ip|null, static_ips: string[], firewall_id|null, firewall_port|null, support_phone|null,
   state, latency_ms|null, loss_pct|null, rx_bps|null, tx_bps|null,
-  inside_ok: bool|null, outside_ok: bool|null,      // inside = from office, outside = from cloud probe
+  inside_ok: bool|null, outside_ok: bool|null,      // inside = from office, outside = from the branch-PC outside checker
   static_ip_checks: [{ ip, outside_ok: bool|null, latency_ms|null }],
   uptime_pct_30d|null, last_change_at|null
 }
 ```
+- Outside view (Zabbix mode, item `orbit.outside`, see `docs/zabbix-items.md`): a static IP's `outside_ok` is true when it answers ping or any checked TCP port; `latency_ms` is the ping time (null when ping fails). The line's `outside_ok` is true when at least one of its static IPs answers, false when none does, and null when the checker sent nothing in the last 10 minutes.
 - `GET /lines` → `{items: Line[], as_of}`
 - `GET /lines/{id}` → `Line`
 - `GET /lines/{id}/metrics?metric=latency|loss|rx|tx&range=` → as for devices

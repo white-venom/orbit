@@ -546,6 +546,74 @@ class DevicePatchIn(BaseModel):
     notes: str | None = None
 
 
+# ---- Locations: bulk moves, naming rule, CSV layout ----------------------------------------------
+
+
+class BulkUpdateIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=2000)
+    room_id: int | None = None
+    type: DeviceType | None = None
+
+
+class BulkUpdateOut(BaseModel):
+    updated: int
+    skipped: list[SkippedOut]
+
+
+class PlaceByNameIn(BaseModel):
+    dry_run: bool = True
+    ids: list[int] | None = Field(default=None, max_length=5000)
+
+
+class PlaceMove(BaseModel):
+    id: int
+    hostname: str
+    from_room_id: int | None
+    from_label: str | None
+    to_room_id: int
+    to_label: str
+
+
+class PlaceUnmatched(BaseModel):
+    id: int
+    hostname: str
+    reason: str
+
+
+class PlaceByNameOut(BaseModel):
+    moves: list[PlaceMove]
+    unmatched: list[PlaceUnmatched]
+    already_placed: int
+    applied: bool
+
+
+class ImportLayoutIn(BaseModel):
+    csv: str = Field(max_length=1_000_000)
+    dry_run: bool = True
+
+
+class TypeChange(BaseModel):
+    from_type: DeviceType = Field(serialization_alias="from")
+    to_type: DeviceType = Field(serialization_alias="to")
+
+
+class ImportRowOut(BaseModel):
+    line: int
+    hostname: str
+    device_id: int | None
+    action: Literal["move", "update", "no_change", "error"]
+    from_label: str | None = Field(default=None, serialization_alias="from")
+    to_label: str | None = Field(default=None, serialization_alias="to")
+    type_change: TypeChange | None = None
+    notes_change: bool = False
+    error: str | None = None
+
+
+class ImportLayoutOut(BaseModel):
+    rows: list[ImportRowOut]
+    applied: bool
+
+
 class RdpServerOut(DeviceSummary):
     sessions_active: int
     sessions_idle: int

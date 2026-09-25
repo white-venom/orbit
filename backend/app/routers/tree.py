@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import func, select, update
 
 from .. import audit
@@ -110,17 +110,52 @@ def update_branch(
     return _branch_out(b)
 
 
+def _devices_in_rooms(db: DbDep, room_ids: list[int]) -> dict[int, int]:
+    """Non-retired devices per room (pending and approved both block a delete)."""
+    if not room_ids:
+        return {}
+    rows = db.execute(
+        select(Device.room_id, func.count())
+        .where(Device.room_id.in_(room_ids), Device.state != "retired")
+        .group_by(Device.room_id)
+    ).tuples()
+    return {rid: n for rid, n in rows if rid is not None}
+
+
 @router.delete("/branches/{branch_id}", status_code=204)
-def delete_branch(branch_id: int, request: Request, db: DbDep, scope: ScopeDep, user: ManageDep) -> Response:
+def delete_branch(
+    branch_id: int,
+    request: Request,
+    db: DbDep,
+    scope: ScopeDep,
+    user: ManageDep,
+    with_empty_rooms: Annotated[bool, Query()] = False,
+) -> Response:
+    """Delete a branch. With `with_empty_rooms=true` its rooms go too, but only if none of them has devices."""
     b = db.get(Branch, branch_id)
     if b is None or not scope.sees_branch(b.id):
         raise not_found("Branch")
     require_all_scope(scope)
-    if b.rooms:
-        raise ApiError(409, "not_empty", "Remove the rooms in this branch first")
+    rooms = list(b.rooms)
+    if rooms:
+        used = _devices_in_rooms(db, [r.id for r in rooms])
+        if used:
+            busy = ", ".join(f"{r.name} ({used[r.id]})" for r in rooms if r.id in used)
+            total = sum(used.values())
+            raise ApiError(409, "not_empty", f"This branch still has {total} devices in: {busy}. Move them first.")
+        if not with_empty_rooms:
+            raise ApiError(409, "not_empty", f"This branch still has {len(rooms)} rooms. Delete them first.")
+    room_ids = [r.id for r in rooms]
+    if room_ids:
+        db.execute(update(Device).where(Device.room_id.in_(room_ids)).values(room_id=None))
+        db.execute(update(Network).where(Network.room_id.in_(room_ids)).values(room_id=None))
     for model in (Line, Firewall, Network):
         db.execute(update(model).where(model.branch_id == b.id).values(branch_id=None))
-    audit.record(db, request, user, "branch.delete", "branch", b.id, {"code": b.code, "name": b.name}, commit=False)
+    detail = {"code": b.code, "name": b.name, "rooms": [{"id": r.id, "code": r.code, "name": r.name} for r in rooms]}
+    audit.record(db, request, user, "branch.delete", "branch", b.id, detail, commit=False)
+    for r in rooms:
+        db.delete(r)
+    db.flush()
     db.delete(b)
     db.commit()
     return Response(status_code=204)
@@ -181,11 +216,9 @@ def delete_room(room_id: int, request: Request, db: DbDep, scope: ScopeDep, user
     if r is None or not scope.sees_room(r.id, r.branch_id):
         raise not_found("Room")
     require_branch(scope, r.branch_id)
-    in_use = db.scalar(
-        select(func.count()).select_from(Device).where(Device.room_id == r.id, Device.state != "retired")
-    )
+    in_use = _devices_in_rooms(db, [r.id]).get(r.id, 0)
     if in_use:
-        raise ApiError(409, "not_empty", "Move or retire the devices in this room first")
+        raise ApiError(409, "not_empty", f"This room still has {in_use} devices. Move or retire them first.")
     db.execute(update(Device).where(Device.room_id == r.id).values(room_id=None))
     db.execute(update(Network).where(Network.room_id == r.id).values(room_id=None))
     audit.record(db, request, user, "room.delete", "room", r.id, {"code": r.code, "name": r.name}, commit=False)

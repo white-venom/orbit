@@ -84,11 +84,14 @@ def list_devices(
     internet: InternetState | None = None,
     state: DeviceState = "approved",
     q: str | None = None,
+    unassigned: bool = False,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> DeviceList:
     ensure_fresh(request, db)
     query = _scoped(device_query().where(Device.state == state), scope)
+    if unassigned:
+        query = query.where(Device.room_id.is_(None))
     if room_id is not None:
         query = query.where(Device.room_id == room_id)
     if branch_id is not None:

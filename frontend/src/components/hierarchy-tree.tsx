@@ -1,11 +1,17 @@
 import { useState, type KeyboardEvent } from 'react'
-import { Building2, ChevronRight, DoorOpen, Layers } from 'lucide-react'
+import { Building2, ChevronRight, DoorOpen, Inbox, Layers } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { Branch } from '@/lib/types'
 
 export interface TreeSelection {
   branchId: number | null
   roomId: number | null
+  /** Approved devices with no room (Locations page only). */
+  unassigned?: boolean
+}
+
+function Code({ code }: { code: string }) {
+  return <span className="shrink-0 font-mono text-xs text-muted">{code}</span>
 }
 
 function Count({ online, total }: { online: number; total: number }) {
@@ -24,14 +30,21 @@ export function HierarchyTree({
   branches,
   value,
   onChange,
+  showCodes = false,
+  unassignedCount = null,
 }: {
   branches: Branch[]
   value: TreeSelection
   onChange: (v: TreeSelection) => void
+  /** Show branch and room codes (BR1, R2) next to the names. */
+  showCodes?: boolean
+  /** When a number, an "Unassigned" node is shown at the end. */
+  unassignedCount?: number | null
 }) {
-  const [open, setOpen] = useState<Record<number, boolean>>(() =>
-    Object.fromEntries(branches.map((b) => [b.id, b.is_head_office || b.id === value.branchId])),
-  )
+  // Only branches the user opened or closed are stored; others default to open for the
+  // head office and for the branch holding the selection (so a newly selected room is visible).
+  const [open, setOpen] = useState<Record<number, boolean>>({})
+  const isAll = !value.branchId && !value.roomId && !value.unassigned
   const allOnline = branches.reduce((s, b) => s + b.online, 0)
   const allTotal = branches.reduce((s, b) => s + b.total, 0)
 
@@ -68,8 +81,8 @@ export function HierarchyTree({
       <button
         data-tree-item
         role="treeitem"
-        aria-selected={!value.branchId && !value.roomId}
-        className={cn(row, 'pl-2', !value.branchId && !value.roomId ? sel : 'text-muted')}
+        aria-selected={isAll}
+        className={cn(row, 'pl-2', isAll ? sel : 'text-muted')}
         onClick={() => onChange({ branchId: null, roomId: null })}
       >
         <Layers className="size-4 shrink-0 text-subtle" aria-hidden />
@@ -77,7 +90,7 @@ export function HierarchyTree({
         <Count online={allOnline} total={allTotal} />
       </button>
       {branches.map((b) => {
-        const isOpen = !!open[b.id]
+        const isOpen = open[b.id] ?? (b.is_head_office || b.id === value.branchId)
         return (
           <div key={b.id}>
             <div className="flex items-center">
@@ -104,6 +117,7 @@ export function HierarchyTree({
               >
                 <Building2 className="size-4 shrink-0 text-subtle" aria-hidden />
                 <span className="truncate">{b.name}</span>
+                {showCodes ? <Code code={b.code} /> : null}
                 <Count online={b.online} total={b.total} />
               </button>
             </div>
@@ -120,6 +134,7 @@ export function HierarchyTree({
                   >
                     <DoorOpen className="size-3.5 shrink-0 text-subtle" aria-hidden />
                     <span className="truncate">{r.name}</span>
+                    {showCodes ? <Code code={r.code} /> : null}
                     <Count online={r.online} total={r.total} />
                   </button>
                 ))}
@@ -128,6 +143,19 @@ export function HierarchyTree({
           </div>
         )
       })}
+      {unassignedCount !== null ? (
+        <button
+          data-tree-item
+          role="treeitem"
+          aria-selected={!!value.unassigned}
+          className={cn(row, 'pl-2', value.unassigned ? sel : 'text-muted')}
+          onClick={() => onChange({ branchId: null, roomId: null, unassigned: true })}
+        >
+          <Inbox className="size-4 shrink-0 text-subtle" aria-hidden />
+          Unassigned
+          <span className="ml-auto shrink-0 text-xs tabular-nums text-muted">{unassignedCount}</span>
+        </button>
+      ) : null}
     </div>
   )
 }
