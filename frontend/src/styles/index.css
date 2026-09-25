@@ -34,6 +34,7 @@
   --color-crit: var(--crit-text);
   --color-crit-dot: var(--crit-dot);
   --color-crit-soft: var(--crit-soft);
+  --color-danger: var(--danger);
   --color-info: var(--info-text);
   --color-info-dot: var(--info-dot);
   --color-info-soft: var(--info-soft);

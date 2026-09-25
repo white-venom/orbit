@@ -6,9 +6,12 @@ import socket
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..models import Device, Firewall, Line
+
+if TYPE_CHECKING:
+    from ..firewalls.credentials import ApiCredentials
 
 METRIC_UNITS: dict[str, str] = {
     "cpu": "%",
@@ -35,6 +38,7 @@ class DeviceLive:
     logged_in_user: str | None = None
     last_input_at: datetime | None = None
     last_seen_at: datetime | None = None
+    users_count: int | None = None  # logged-in user sessions now (orbit.users); None = unknown
 
 
 @dataclass
@@ -55,6 +59,74 @@ class LiveSession:
     client_ip: str | None = None
     idle_seconds: int | None = None
     processes: list[LiveProcess] = field(default_factory=list)
+
+
+@dataclass
+class LiveApp:
+    """One program name in a user's session, summed over its processes."""
+
+    name: str
+    count: int = 1
+    cpu_pct: float | None = None
+    mem_mb: float | None = None
+
+
+@dataclass
+class LiveUser:
+    """One logged-in user session with its resource use (orbit.users, see docs/zabbix-items.md).
+    cpu_pct is a share of the whole machine; connections counts established TCP connections
+    (a network-activity proxy: Windows has no per-user byte counter)."""
+
+    session_id: int
+    username: str
+    state: str  # session_state
+    logon_at: datetime | None = None
+    domain: str | None = None
+    client_name: str | None = None
+    client_ip: str | None = None
+    idle_seconds: int | None = None
+    cpu_pct: float | None = None
+    mem_mb: float | None = None
+    process_count: int | None = None
+    disk_read_bps: float | None = None
+    disk_write_bps: float | None = None
+    gpu_pct: float | None = None
+    connections: int | None = None
+    top_apps: list[LiveApp] = field(default_factory=list)
+    processes: list[LiveProcess] = field(default_factory=list)  # running apps with window titles (RDP view)
+
+
+@dataclass
+class LiveUsers:
+    """Everything orbit.users says about one machine. An empty `users` list = no one logged in."""
+
+    cpu_count: int | None = None
+    mem_total_mb: float | None = None
+    gpu_available: bool | None = None
+    collected_at: datetime | None = None
+    users: list[LiveUser] = field(default_factory=list)
+
+
+def users_to_sessions(lu: LiveUsers) -> list[LiveSession]:
+    """RDP session view of the same data (sessions without a logon time are left out)."""
+    out: list[LiveSession] = []
+    for u in lu.users:
+        if u.logon_at is None:
+            continue
+        procs = u.processes or [LiveProcess(name=a.name, cpu_pct=a.cpu_pct, mem_mb=a.mem_mb) for a in u.top_apps]
+        out.append(
+            LiveSession(
+                session_id=u.session_id,
+                username=u.username,
+                state=u.state,
+                logon_at=u.logon_at,
+                client_name=u.client_name,
+                client_ip=u.client_ip,
+                idle_seconds=u.idle_seconds,
+                processes=procs,
+            )
+        )
+    return out
 
 
 @dataclass
@@ -121,6 +193,35 @@ class FirewallTest:
     snmp_ok: bool
     api_ok: bool
     message: str
+    # Read from the firewall's API during the test (None when the API wasn't reached).
+    firmware: str | None = None
+    model: str | None = None
+
+
+@dataclass
+class SwitchPortLive:
+    """One physical port of a managed switch (IF-MIB + BRIDGE-MIB + LLDP-MIB, see app/switches.py)."""
+
+    index: int  # ifIndex
+    name: str
+    alias: str = ""
+    admin_up: bool = True
+    oper_up: bool = False
+    speed_mbps: int | None = None
+    rx_bps: float | None = None  # traffic into the switch on this port
+    tx_bps: float | None = None
+    errors_in: float | None = None  # errors per second (Zabbix "change per second")
+    errors_out: float | None = None
+    macs: list[str] = field(default_factory=list)  # learned MACs (forwarding table)
+    neighbor: str | None = None  # LLDP neighbour system name
+    neighbor_is_switch: bool = False  # LLDP neighbour advertises the bridge capability
+
+
+@dataclass
+class SwitchLive:
+    model: str | None = None
+    uptime_seconds: int | None = None
+    ports: list[SwitchPortLive] = field(default_factory=list)
 
 
 Points = list[tuple[datetime, float]]
@@ -142,6 +243,11 @@ class Provider(ABC):
         the caller de-duplicates). The demo provider has none: its history is seeded."""
         return {}
 
+    def users(self, devices: list[Device]) -> dict[int, LiveUsers]:
+        """Logged-in users and their resource use per device id (orbit.users). Devices without
+        fresh data are left out (unknown), which is different from an empty user list."""
+        return {}
+
     @abstractmethod
     def line_live(self, lines: list[Line]) -> dict[int, LineLive]: ...
 
@@ -155,7 +261,19 @@ class Provider(ABC):
     def line_metrics(self, line: Line, metric: str, range_: str) -> Points: ...
 
     @abstractmethod
-    def test_firewall(self, firewall: Firewall, snmp: dict[str, Any] | None, api_token: str | None) -> FirewallTest: ...
+    def test_firewall(
+        self, firewall: Firewall, snmp: dict[str, Any] | None, api: ApiCredentials | None
+    ) -> FirewallTest: ...
+
+    def switch_live(self, switches: list[Device], known: list[Device]) -> dict[int, SwitchLive]:
+        """Port table per managed switch id. `known` is every live device (the demo builds its
+        forwarding tables from their MACs; real providers ignore it). Switches without data are left out."""
+        return {}
+
+    def link_switch(self, hostname: str, ip: str, snmp: dict[str, Any] | None) -> str | None:
+        """Create or find the monitoring host for a manually added switch. Returns the host id,
+        or None when the provider has no such host (demo). Raises on a provider error."""
+        return None
 
 
 def tcp_reachable(host: str, port: int, timeout: float = 3.0) -> bool:

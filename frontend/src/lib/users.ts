@@ -1,0 +1,100 @@
+// Helpers for the logged-in users view (agent item orbit.users): formatting and the stacked
+// per-user bars on the RDP page. Unknown values render as an em dash, never as 0.
+import { DASH } from './format'
+import { isRdpOnly } from './status'
+import type { DeviceType, DiscoveredBy, DeviceUser, UserApp, UserLoad } from './types'
+
+const USER_TYPES: DeviceType[] = ['pc', 'server', 'rdp_server', 'rdp_client']
+
+/** Windows machines with the Orbit agent report who is logged in; agentless and network devices don't. */
+export function hasUsersView(d: { type: DeviceType; discovered_by?: DiscoveredBy }): boolean {
+  return USER_TYPES.includes(d.type) && !isRdpOnly(d)
+}
+
+/** Memory in MB (as Windows counts it) → "812 MB" / "3.2 GB". */
+export function formatMemMb(mb: number | null | undefined): string {
+  if (mb === null || mb === undefined) return DASH
+  if (mb < 1000) return `${Math.round(mb)} MB`
+  const gb = mb / 1024
+  return `${gb >= 100 ? Math.round(gb) : gb.toFixed(1)} GB`
+}
+
+/** Bytes per second → "0 B/s", "340 KB/s", "1.2 MB/s". */
+export function formatBytesRate(bps: number | null | undefined): string {
+  if (bps === null || bps === undefined) return DASH
+  const units = ['B/s', 'KB/s', 'MB/s', 'GB/s']
+  let v = Math.max(0, bps)
+  let i = 0
+  while (v >= 1000 && i < units.length - 1) {
+    v /= 1000
+    i++
+  }
+  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`
+}
+
+/** "12.5%" for small shares, "45%" for big ones, em dash when unknown. */
+export function formatShare(v: number | null | undefined): string {
+  if (v === null || v === undefined) return DASH
+  return v < 10 ? `${v.toFixed(1)}%` : `${Math.round(v)}%`
+}
+
+/** Busiest CPU first, then memory; stable by session id. */
+export function sortUsersByCpu<T extends Pick<DeviceUser, 'cpu_pct' | 'mem_mb' | 'session_id'>>(users: T[]): T[] {
+  return [...users].sort(
+    (a, b) => (b.cpu_pct ?? -1) - (a.cpu_pct ?? -1) || (b.mem_mb ?? -1) - (a.mem_mb ?? -1) || a.session_id - b.session_id,
+  )
+}
+
+/** Program names without ".exe": the first few, plus how many more. */
+export function appsSummary(apps: UserApp[], shown = 3): { names: string[]; rest: number } {
+  const names = apps.slice(0, shown).map((a) => appName(a.name))
+  return { names, rest: Math.max(0, apps.length - names.length) }
+}
+
+export function appName(name: string): string {
+  return name.replace(/\.exe$/i, '')
+}
+
+export type ChartSlot = 1 | 2 | 3 | 4 | 5
+
+export interface StackSegment {
+  key: string
+  label: string
+  /** Percent of the whole machine. */
+  value: number
+  /** Chart colour slot, in fixed order: users 1..4, "others" always 5. */
+  slot: ChartSlot
+}
+
+/**
+ * Stacked-bar segments for one metric. Users are ranked by CPU (then RAM) for both bars, so a user
+ * keeps the same colour in the CPU and the RAM bar: the top `named` users get slots 1..named, the
+ * rest share one "others" segment (slot 5). Zero values are left out.
+ */
+export function stackSegments(loads: UserLoad[], metric: 'cpu' | 'ram', named = 4): StackSegment[] {
+  const value = (l: UserLoad) => Math.max(0, (metric === 'cpu' ? l.cpu_pct : l.mem_pct) ?? 0)
+  const ranked = [...loads].sort(
+    (a, b) => (b.cpu_pct ?? 0) - (a.cpu_pct ?? 0) || (b.mem_pct ?? 0) - (a.mem_pct ?? 0) || a.session_id - b.session_id,
+  )
+  const segs: StackSegment[] = ranked
+    .slice(0, named)
+    // The rank keeps keys unique even if two entries share a session id.
+    .map((l, i) => ({ key: `s${l.session_id}-${i}`, label: l.username, value: value(l), slot: (i + 1) as ChartSlot }))
+    .filter((s) => s.value > 0)
+  const rest = ranked.slice(named)
+  const restValue = rest.reduce((s, l) => s + value(l), 0)
+  if (restValue > 0) {
+    segs.push({
+      key: 'others',
+      label: rest.length === 1 ? '1 other user' : `${rest.length} other users`,
+      value: restValue,
+      slot: 5,
+    })
+  }
+  return segs
+}
+
+/** Sum of the segments, capped at 100. */
+export function stackTotal(segs: StackSegment[]): number {
+  return Math.min(100, segs.reduce((s, x) => s + x.value, 0))
+}

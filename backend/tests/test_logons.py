@@ -91,7 +91,9 @@ def test_logons_scope_and_permission(admin: TestClient) -> None:
     br1 = branch_id(admin, "BR1")
     c = staff_client(admin, "br1logons", ["devices.view"], {"all": False, "branch_ids": [br1], "room_ids": []})
     items = c.get("/api/logons?limit=500").json()["items"]
-    assert items and all(i["branch_name"] == "Branch 1" for i in items)
+    # Branch 1 devices, plus the head office RDP servers that serve Branch 1 (read-only).
+    served = {d["id"] for d in c.get("/api/devices?type=rdp_server").json()["items"]}
+    assert items and all(i["branch_name"] == "Branch 1" or i["device_id"] in served for i in items)
     # HO device history is hidden (filtered out, not an error).
     ho = admin.get("/api/devices?q=HO-R1-PC01").json()["items"][0]
     assert c.get(f"/api/logons?device_id={ho['id']}").json() == {"items": [], "total": 0}

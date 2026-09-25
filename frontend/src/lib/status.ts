@@ -1,5 +1,5 @@
 // Maps API enums to design-system status kinds and labels (MASTER.md §3).
-import type { DeviceType, Health, InternetState, LineState, OnlineState, SessionState } from './types'
+import type { DeviceType, DiscoveredBy, Health, InternetState, LineState, OnlineState, SessionState } from './types'
 
 export type StatusKind = 'ok' | 'warn' | 'crit' | 'info' | 'unknown'
 export interface StatusView {
@@ -39,6 +39,14 @@ export const lineStatus: Record<LineState, StatusView> = {
   down: { kind: 'crit', label: 'Down' },
   unknown: { kind: 'unknown', label: 'Unknown' },
 }
+
+/** A PC Orbit knows only from RDP session data (no Orbit agent installed). */
+export function isRdpOnly(d: { discovered_by?: DiscoveredBy }): boolean {
+  return d.discovered_by === 'rdp'
+}
+
+export const noAgentStatus: StatusView = { kind: 'info', label: 'No agent · seen via RDP' }
+export const NO_AGENT_HINT = 'Install the Orbit agent on this PC to see hardware, software and screenshots.'
 
 export const deviceTypeLabel: Record<DeviceType, string> = {
   pc: 'PC',

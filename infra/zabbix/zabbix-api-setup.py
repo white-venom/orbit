@@ -78,7 +78,7 @@ def main():
     api.token = api.call("user.login", {"username": "Admin", "password": admin_pw}, auth=False)
 
     groups = {}
-    for name in ["Orbit", "Orbit/Pending", "Orbit/Infrastructure"]:
+    for name in ["Orbit", "Orbit/Pending", "Orbit/Infrastructure", "Orbit/Firewalls"]:
         g = api.call("hostgroup.get", {"filter": {"name": [name]}})
         groups[name] = g[0]["groupid"] if g else api.call("hostgroup.create", {"name": name})["groupids"][0]
     log("host groups", groups)
@@ -92,7 +92,13 @@ def main():
         "discoveryRules": dict(upd, deleteMissing=False), "templateLinkage": {"createMissing": True},
     }
     api.call("configuration.import", {"format": "yaml", "source": src, "rules": rules})
-    names = ["Orbit Windows", "Orbit RDP Server", "Linux by Zabbix agent active"]
+    # Sophos firewall template (FortiGate uses Zabbix's own "FortiGate by SNMP"); see README "Firewalls".
+    sophos_tpl = os.path.join(HERE, "orbit-sophos-sfos-snmp.yaml")
+    if os.path.exists(sophos_tpl):
+        with open(sophos_tpl, encoding="utf-8") as f:
+            api.call("configuration.import", {"format": "yaml", "source": f.read(), "rules": rules})
+        log("imported", os.path.basename(sophos_tpl))
+    names =["Orbit Windows", "Orbit RDP Server", "Linux by Zabbix agent active"]
     tpls = {t["host"]: t["templateid"] for t in api.call("template.get", {"output": ["host"], "filter": {"host": names}})}
     missing = [n for n in names if n not in tpls]
     if missing:

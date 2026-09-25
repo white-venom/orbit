@@ -1,0 +1,234 @@
+"""Agentless RDP-connected PCs: created from RDP session data, presence, merge with agent devices."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import login, make_settings
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.db import make_sessionmaker
+from app.main import create_app
+from app.models import Device, Event, RdpSession
+from app.providers.base import LiveSession
+from app.providers.demo import DemoProvider
+from app.rdp_clients import PENDING_NOTE, device_key_for
+from app.timeutil import utcnow
+
+
+class ExtraSessionsProvider(DemoProvider):
+    """Demo provider plus extra sessions (client name, client IP, state) on the first RDP server with data."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.extra: list[tuple[str, str | None, str]] = []
+        self.ids: dict[str, int] = {}  # one stable session id per client name
+
+    def sessions(self, servers: list[Device]) -> dict[int, list[LiveSession]]:
+        out = super().sessions(servers)
+        if self.extra and out:
+            sid = min(out)
+            logon = utcnow().replace(minute=0, second=0) - timedelta(hours=1)
+            for n, (name, ip, state) in enumerate(self.extra):
+                out[sid].append(
+                    LiveSession(
+                        session_id=self.ids.setdefault(name, 900 + len(self.ids)),
+                        username=f"user{n}",
+                        state=state,
+                        logon_at=logon,
+                        client_name=name,
+                        client_ip=ip,
+                        idle_seconds=30,
+                    )
+                )
+        return out
+
+
+@pytest.fixture
+def env(tmp_path: Path) -> Iterator[tuple[TestClient, ExtraSessionsProvider, Any]]:
+    app = create_app(make_settings(tmp_path))
+    with TestClient(app, base_url="http://testserver") as c:
+        provider = ExtraSessionsProvider()
+        app.state.provider = provider  # every refresh (API or direct) sees the extra sessions
+        assert login(c).status_code == 200
+        yield c, provider, make_sessionmaker(app.state.engine)
+
+
+def _named(db: Session, *names: str) -> list[Device]:
+    return list(db.scalars(select(Device).where(Device.hostname.in_(names), Device.state != "retired")).all())
+
+
+def test_demo_has_agentless_rdp_clients(admin: TestClient) -> None:
+    items = admin.get("/api/devices?type=rdp_client&limit=500").json()["items"]
+    agentless = [d for d in items if d["discovered_by"] == "rdp"]
+    with_agent = [d for d in items if d["discovered_by"] == "agent"]
+    assert agentless and with_agent
+    assert all(d["online"] in ("online", "unknown") and d["internet"] == "unknown" for d in agentless)
+    assert any(d["online"] == "online" for d in agentless)
+    offline = admin.get("/api/devices?online=offline&limit=500").json()["items"]
+    assert not [d for d in offline if d["discovered_by"] == "rdp"]  # never counted as offline
+
+    d = admin.get(f"/api/devices/{agentless[0]['id']}").json()
+    assert d["serial"] == device_key_for(d["hostname"])
+    assert d["software"] == [] and d["open_ports"] == [] and d["agent_version"] is None
+    assert d["hardware"]["manufacturer"] == "" and d["security_issues"] == []
+    assert d["ips"] and d["ips"][0]["ip"] == d["primary_ip"]
+    assert d["session_history"] and all(s["client_device_id"] == d["id"] for s in d["session_history"])
+    assert all(s["ended_at"] for s in d["session_history"])
+
+    ids = {x["id"] for x in agentless}
+    assert all(i["device_id"] not in ids for i in admin.get("/api/security").json()["issues"])
+    assert admin.get("/api/overview").json()["systems"]["total"] == 172
+
+
+def test_sessions_create_devices_once(env: tuple[TestClient, ExtraSessionsProvider, Any]) -> None:
+    c, provider, factory = env
+    with factory() as db:
+        agent_pc = db.scalar(select(Device).where(Device.hostname == "HO-R1-PC01"))
+        assert agent_pc is not None and agent_pc.primary_ip
+        agent_pc.last_seen_at = utcnow()
+        agent_id, agent_ip = agent_pc.id, agent_pc.primary_ip
+        # History from before the PC was known (no device link yet).
+        db.add(
+            RdpSession(
+                server_id=db.scalar(select(Device.id).where(Device.hostname == "HO-SR-RDP01")),
+                session_id=5,
+                username="old.user",
+                state="disconnected",
+                client_name="br3-r1-pc99",
+                client_ip="10.10.3.199",
+                logon_at=utcnow() - timedelta(days=2),
+                ended_at=utcnow() - timedelta(days=2) + timedelta(hours=4),
+            )
+        )
+        db.commit()
+
+    provider.extra = [
+        ("BR3-R1-PC99", "10.10.3.199", "active"),  # naming rule -> approved in BR3 / R1
+        ("RECEPTION-LAPTOP", "10.10.9.5", "idle"),  # no naming rule -> pending
+        ("SOMEPC", agent_ip, "active"),  # unknown name, recent agent IP -> that agent device
+        ("NAT-A", "10.10.8.8", "active"),  # two names behind one IP: never matched by IP
+        ("NAT-B", "10.10.8.8", "active"),
+        ("", "10.10.3.50", "active"),  # console session: nothing to identify
+    ]
+    c.get("/api/rdp/sessions")  # triggers the live refresh
+    c.get("/api/rdp/sessions")  # a second refresh must not duplicate anything
+
+    with factory() as db:
+        [pc99] = _named(db, "BR3-R1-PC99")
+        assert pc99.type == "rdp_client" and pc99.discovered_by == "rdp" and pc99.state == "approved"
+        assert pc99.room is not None and pc99.room.code == "R1" and pc99.room.branch.code == "BR3"
+        assert pc99.primary_ip == "10.10.3.199" and pc99.device_key == "RDP-BR3-R1-PC99"
+        old = db.scalar(select(RdpSession).where(RdpSession.username == "old.user"))
+        assert old is not None and old.client_device_id == pc99.id  # history back-linked
+
+        [lap] = _named(db, "RECEPTION-LAPTOP")
+        assert lap.state == "pending" and lap.room_id is None
+        # The server serves a branch in the demo (no default room, no "General" room) -> pending with a hint.
+        srv = db.scalar(select(Device).where(Device.hostname == lap.hardware["discovery"]["last_server"]))
+        assert srv is not None
+        if srv.serves_branch_id is None:
+            assert lap.notes == PENDING_NOTE
+        else:
+            assert lap.notes == f"Connects to {srv.hostname} (serves {srv.serves_branch.name}) — choose a room"
+
+        assert not _named(db, "SOMEPC")
+        some = db.scalar(select(RdpSession).where(RdpSession.client_name == "SOMEPC"))
+        assert some is not None and some.client_device_id == agent_id
+        assert len(_named(db, "NAT-A")) == 1 and len(_named(db, "NAT-B")) == 1
+        console = db.scalar(select(RdpSession).where(RdpSession.client_ip == "10.10.3.50"))
+        assert console is not None and console.client_device_id is None
+
+        events = db.scalars(select(Event).where(Event.kind == "new_device", Event.device_id == pc99.id)).all()
+        assert len(events) == 1 and "BR3-R1-PC99" in events[0].title and events[0].room_id == pc99.room_id
+        pc99_id, lap_id = pc99.id, lap.id
+
+    body = c.get(f"/api/devices/{pc99_id}").json()
+    assert body["discovered_by"] == "rdp" and body["online"] == "online" and body["internet"] == "unknown"
+    assert body["logged_in_user"] == "user0" and body["last_input_at"] is not None
+    assert any(s["client_name"] == "BR3-R1-PC99" for s in body["sessions"])
+    pend = {d["hostname"]: d for d in c.get("/api/devices/pending").json()["items"]}
+    assert pend["RECEPTION-LAPTOP"]["discovered_by"] == "rdp"
+    assert pend["RECEPTION-LAPTOP"]["online"] == "online"  # idle session counts as present
+
+    # Session over -> "unknown", never "offline", and no offline event.
+    provider.extra = [("RECEPTION-LAPTOP", "10.10.9.5", "active")]
+    c.get("/api/rdp/sessions")
+    body = c.get(f"/api/devices/{pc99_id}").json()
+    assert body["online"] == "unknown"
+    assert body["session_history"] and body["session_history"][0]["client_name"] == "BR3-R1-PC99"
+    with factory() as db:
+        assert not db.scalars(select(Event).where(Event.kind == "device_offline", Event.device_id == pc99_id)).all()
+
+    # Retired by an admin: stays hidden even though it keeps connecting.
+    assert c.delete(f"/api/devices/{lap_id}").status_code == 204
+    c.get("/api/rdp/sessions")
+    with factory() as db:
+        assert not _named(db, "RECEPTION-LAPTOP")
+        s = db.scalar(
+            select(RdpSession)
+            .where(RdpSession.client_name == "RECEPTION-LAPTOP", RdpSession.ended_at.is_(None))
+            .order_by(RdpSession.id.desc())
+        )
+        assert s is not None and s.client_device_id is None
+
+
+def test_agent_device_takes_over(env: tuple[TestClient, ExtraSessionsProvider, Any]) -> None:
+    c, provider, factory = env
+    provider.extra = [("BR3-R1-PC99", "10.10.3.199", "active")]
+    c.get("/api/rdp/sessions")
+    with factory() as db:
+        [rdp_only] = _named(db, "BR3-R1-PC99")
+        rdp_id = rdp_only.id
+        # The Orbit agent is installed on that PC and registers (same name, other case).
+        agent = Device(
+            device_key="BIOS-SERIAL-99",
+            serial="BIOS-SERIAL-99",
+            hostname="br3-r1-pc99",
+            type="rdp_client",
+            state="pending",
+            discovered_by="agent",
+        )
+        db.add(agent)
+        db.commit()
+        agent_id = agent.id
+
+    c.get("/api/rdp/sessions")
+    c.get("/api/rdp/sessions")
+    with factory() as db:
+        old = db.get(Device, rdp_id)
+        assert old is not None and old.state == "retired" and old.retired_at is not None
+        assert old.hardware is not None and old.hardware["discovery"]["superseded_by"] == agent_id
+        rows = db.scalars(select(RdpSession).where(RdpSession.client_name == "BR3-R1-PC99")).all()
+        assert rows and {r.client_device_id for r in rows} == {agent_id}
+        assert [d.id for d in _named(db, "BR3-R1-PC99", "br3-r1-pc99")] == [agent_id]
+        assert db.query(Event).filter_by(kind="new_device", device_id=rdp_id).count() == 1
+    assert c.get(f"/api/devices/{rdp_id}").json()["state"] == "retired"
+
+
+def test_netbios_truncated_client_name_matches(env: tuple[TestClient, ExtraSessionsProvider, Any]) -> None:
+    c, provider, factory = env
+    with factory() as db:
+        long_pc = Device(
+            device_key="LONG-1",
+            serial="LONG-1",
+            hostname="ACCOUNTS-DESKTOP-042",
+            type="pc",
+            state="approved",
+            discovered_by="agent",
+        )
+        db.add(long_pc)
+        db.commit()
+        long_id = long_pc.id
+    provider.extra = [("ACCOUNTS-DESKTO", "172.16.0.9", "active")]  # CLIENTNAME keeps only 15 characters
+    c.get("/api/rdp/sessions")
+    with factory() as db:
+        s = db.scalar(select(RdpSession).where(RdpSession.client_name == "ACCOUNTS-DESKTO"))
+        assert s is not None and s.client_device_id == long_id
+        assert not _named(db, "ACCOUNTS-DESKTO")

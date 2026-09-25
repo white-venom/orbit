@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import random
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import delete, func, insert, select
@@ -24,7 +24,8 @@ from .providers.demo import (
     rdp_server_name,
     user_for,
 )
-from .timeutil import utcnow
+from .rdp_clients import RDP_SOURCE, device_key_for
+from .timeutil import iso, utcnow
 
 PC_MODELS = [
     ("Dell Inc.", "OptiPlex 3080", "Intel(R) Core(TM) i5-10500 CPU @ 3.10GHz", 6),
@@ -90,6 +91,46 @@ _EXTRA_SOFTWARE: dict[str, tuple[str, str, str]] = {
 _DEFENDER_OFF = {"BR1-R2-PC08", "HO-R2-PC15"}
 _DISK_FREE_OVERRIDE = {"BR2-R1-PC09": 0.03, "HO-R1-PC11": 0.11}
 _MANY_UPDATES = {"BR3-R1-PC12": 14}
+
+# Agentless branch PCs: the agent rollout has not reached these rooms fully, so Orbit knows them only
+# from the RDP servers' session data (discovered_by="rdp"). Hash-picked, never PCs with special demo data.
+_AGENTLESS_ROOMS = {("BR1", "R2"), ("BR2", "R2")}
+_KEEP_AGENT = {"BR2-R2-PC07"} | set(_EXTRA_PORTS) | set(_EXTRA_SOFTWARE) | _DEFENDER_OFF | set(_DISK_FREE_OVERRIDE)
+
+
+def demo_serves_branch(n: int) -> str | None:
+    """Branch code served by demo RDP server n: 01-05 Branch 1, 06-10 Branch 2, 11-13 Branch 3, rest head office."""
+    if n <= 5:
+        return "BR1"
+    if n <= 10:
+        return "BR2"
+    if n <= 13:
+        return "BR3"
+    return None
+
+
+def demo_agentless(hostname: str) -> bool:
+    bcode, rcode = hostname.split("-")[:2]
+    return (bcode, rcode) in _AGENTLESS_ROOMS and hostname not in _KEEP_AGENT and _h(hostname, "agentless") < 0.45
+
+
+def _make_rdp_only(d: Device, ip: str, server_name: str, first_seen: datetime) -> None:
+    """Turn a seeded branch PC into an agentless RDP client (same shape the live refresh creates)."""
+    key = device_key_for(d.hostname)
+    d.device_key = key
+    d.serial = key
+    d.discovered_by = RDP_SOURCE
+    d.hardware = {
+        "discovery": {
+            "source": RDP_SOURCE,
+            "first_seen_at": iso(first_seen),
+            "last_client_ip": ip,
+            "last_server": server_name,
+        }
+    }
+    d.ips = [{"interface": "RDP client", "ip": ip, "prefix": 32, "mac": "", "gateway": None, "dhcp": False}]
+    d.os = d.software = d.open_ports = d.security = None
+    d.agent_version = d.mesh_node_id = None
 
 
 def _security_variety(
@@ -397,13 +438,21 @@ def seed_demo(db: Session) -> None:
                     f"{code}-{rcode}-PC{i:02d}", "pc", rooms[(code, rcode)], f"192.168.5.{host_n}", "192.168.5.1"
                 )
                 host_n += 1
-    for hostname, ip in branch_clients():
+    agentless: list[Device] = []
+    for k, (hostname, ip) in enumerate(branch_clients()):
         bcode, rcode = hostname.split("-")[:2]
-        add_device(hostname, "rdp_client", rooms[(bcode, rcode)], ip, f"{BRANCH_SUBNET[bcode]}.1")
+        # add_device runs in full either way, so the random draws (and all other demo data) stay the same.
+        d = add_device(hostname, "rdp_client", rooms[(bcode, rcode)], ip, f"{BRANCH_SUBNET[bcode]}.1")
+        if demo_agentless(hostname):
+            _make_rdp_only(d, ip, rdp_server_name(k % RDP_SERVER_COUNT + 1), now - timedelta(days=30))
+            agentless.append(d)
 
     sr = rooms[("HO", "SR")]
     for n in range(1, RDP_SERVER_COUNT + 1):
-        add_device(rdp_server_name(n), "rdp_server", sr, f"192.168.72.{10 + n}", "192.168.72.1")
+        server = add_device(rdp_server_name(n), "rdp_server", sr, f"192.168.72.{10 + n}", "192.168.72.1")
+        served = demo_serves_branch(n)
+        if served:
+            server.serves_branch_id = branches[served].id
     add_device("HO-SR-FS01", "server", sr, "192.168.72.5", "192.168.72.1")
     add_device("HO-SR-APP01", "server", sr, "192.168.72.6", "192.168.72.1")
 
@@ -538,6 +587,20 @@ def seed_demo(db: Session) -> None:
                 line_id=line2.id if line_key and line2 else None,
                 firewall_id=fws[fw_key].id if fw_key else None,
                 room_id=rooms[("BR3", "R1")].id if kind == "room_switch_suspect" else None,
+            )
+        )
+    if agentless:
+        first = agentless[0]
+        bcode, rcode = first.hostname.split("-")[:2]
+        db.add(
+            Event(
+                at=now - timedelta(hours=2),
+                severity="info",
+                kind="new_device",
+                title=f"New PC seen as an RDP client: {first.hostname} ({first.primary_ip})"
+                f" in {branches[bcode].name} → {rooms[(bcode, rcode)].name}",
+                device_id=first.id,
+                room_id=first.room_id,
             )
         )
     # Login history (last 14 days)

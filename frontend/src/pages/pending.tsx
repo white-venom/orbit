@@ -5,17 +5,18 @@ import { usePending, useTree } from '@/lib/queries'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { relativeTime, absoluteTime, DASH } from '@/lib/format'
-import { deviceTypeLabel } from '@/lib/status'
+import { deviceTypeLabel, isRdpOnly } from '@/lib/status'
 import type { DeviceSummary } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { NativeSelect } from '@/components/ui/form'
+import { Checkbox, NativeSelect } from '@/components/ui/form'
+import { onlyMultiBranch } from '@/lib/serves'
 import { EmptyState, ErrorState, Freshness, PageHeader } from '@/components/ui/feedback'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
-import { DeviceTypeIcon, Mono } from '@/components/domain'
+import { DeviceTypeIcon, Mono, NoAgentBadge } from '@/components/domain'
 
 const NAMING_RE = /^([A-Z0-9]+)-([A-Z0-9]+)-/i
 
@@ -102,9 +103,12 @@ export function PendingPage() {
   const toast = useToast()
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [roomId, setRoomId] = useState('')
+  const [multiOnly, setMultiOnly] = useState(false)
 
   const items = pending.data?.items
-  const agentDevices = useMemo(() => items?.filter((d) => d.type !== 'unknown') ?? [], [items])
+  const allAgentDevices = useMemo(() => items?.filter((d) => d.type !== 'unknown') ?? [], [items])
+  const multiCount = allAgentDevices.filter((d) => d.rdp_multi_branch).length
+  const agentDevices = useMemo(() => onlyMultiBranch(allAgentDevices, multiOnly), [allAgentDevices, multiOnly])
   const unknown = useMemo(() => items?.filter((d) => d.type === 'unknown') ?? [], [items])
 
   const refresh = () => {
@@ -172,6 +176,7 @@ export function PendingPage() {
         <span className="flex items-center gap-2">
           <DeviceTypeIcon type={d.type} />
           <Mono className="font-medium">{d.hostname}</Mono>
+          {isRdpOnly(d) ? <NoAgentBadge /> : null}
         </span>
       ),
     },
@@ -190,6 +195,21 @@ export function PendingPage() {
           </Tooltip>
         )
       },
+    },
+    {
+      key: 'note',
+      header: 'Placement note',
+      cell: (d) =>
+        d.placement_note ? (
+          <span className="flex flex-wrap items-center gap-1.5">
+            {d.rdp_multi_branch ? <StatusBadge status={{ kind: 'warn', label: 'Several branches' }} /> : null}
+            <span className="text-xs text-muted">{d.placement_note}</span>
+          </span>
+        ) : (
+          <span className="text-subtle">{DASH}</span>
+        ),
+      className: 'max-w-[320px]',
+      hideBelow: 'md',
     },
     { key: 'type', header: 'Type', sort: (d) => d.type, cell: (d) => deviceTypeLabel[d.type] },
     { key: 'ip', header: 'IP', mono: true, sort: (d) => d.primary_ip, cell: (d) => d.primary_ip ?? DASH },
@@ -231,7 +251,7 @@ export function PendingPage() {
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
         title="Pending devices"
-        description="New PCs appear here after the agent is installed. Approve them and assign a room."
+        description="New PCs appear here after the agent is installed, or when they first connect to an RDP server. Approve them and assign a room."
         actions={<Freshness asOf={pending.data?.as_of} onRefresh={() => void pending.refetch()} refreshing={pending.isFetching} />}
       />
       {pending.isError && !pending.data ? (
@@ -277,6 +297,16 @@ export function PendingPage() {
                 ) : null
               }
             />
+            <div className="flex flex-wrap items-center gap-3 border-b border-border px-4 py-2">
+              <Checkbox
+                checked={multiOnly}
+                onCheckedChange={(v) => {
+                  setMultiOnly(v)
+                  setSelected(new Set())
+                }}
+                label={`Only PCs that use RDP servers of several branches (${multiCount})`}
+              />
+            </div>
             <DataTable
               caption="Pending devices"
               rows={pending.data ? agentDevices : undefined}
@@ -285,9 +315,13 @@ export function PendingPage() {
               rowKey={(d) => d.id}
               onRowClick={(d) => toggle(d.id)}
               empty={
-                <EmptyState icon={<Inbox />} title="No pending devices">
-                  Run the Orbit installer on a new PC and it will appear here within 1–2 minutes.
-                </EmptyState>
+                multiOnly ? (
+                  <EmptyState icon={<Inbox />} title="No pending PC uses servers of several branches" />
+                ) : (
+                  <EmptyState icon={<Inbox />} title="No pending devices">
+                    Run the Orbit installer on a new PC and it will appear here within 1–2 minutes.
+                  </EmptyState>
+                )
               }
             />
           </Card>

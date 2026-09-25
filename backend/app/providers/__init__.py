@@ -11,7 +11,13 @@ def build_provider(settings: Settings) -> Provider:
         from .zabbix import ZabbixClient, ZabbixProvider
 
         client = ZabbixClient(settings.zabbix_url, settings.zabbix_token, verify=settings.zabbix_verify_tls)
-        return ZabbixProvider(client, probe_host=settings.zabbix_probe_host)
+        return ZabbixProvider(
+            client,
+            probe_host=settings.zabbix_probe_host,
+            switch_templates=[t.strip() for t in settings.zabbix_switch_templates.split(",") if t.strip()],
+            switch_group=settings.zabbix_switch_group,
+            syslog_dir=settings.syslog_dir or None,
+        )
     from .demo import DemoProvider
 
     return DemoProvider()

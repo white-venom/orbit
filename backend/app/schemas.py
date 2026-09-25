@@ -10,6 +10,7 @@ from .timeutil import Ts
 
 DeviceType = Literal["pc", "server", "rdp_server", "rdp_client", "firewall", "switch", "printer", "other", "unknown"]
 DeviceState = Literal["pending", "approved", "retired"]
+DiscoveredBy = Literal["agent", "scan", "manual", "rdp"]
 OnlineState = Literal["online", "offline", "unknown"]
 InternetState = Literal["internet_ok", "lan_only", "offline", "unknown"]
 Health = Literal["ok", "warning", "critical", "unknown"]
@@ -285,6 +286,63 @@ class RdpHistoryList(BaseModel):
     total: int
 
 
+# ---- Logged-in users and their resources (orbit.users) -----------------------------------------
+
+
+class UserAppOut(BaseModel):
+    name: str
+    count: int = 1
+    cpu_pct: float | None = None
+    mem_mb: float | None = None
+
+
+class DeviceUserOut(BaseModel):
+    """One logged-in user session on a device. cpu_pct / mem_pct are shares of the whole machine.
+    connections = established TCP connections of the user's programs: a network-activity proxy,
+    not bytes (Windows has no reliable per-user network counter)."""
+
+    session_id: int
+    username: str
+    domain: str | None = None
+    state: SessionState
+    logon_at: Ts | None = None
+    idle_seconds: int | None = None
+    client_name: str | None = None
+    client_ip: str | None = None
+    client_device_id: int | None = None
+    client_branch_name: str | None = None
+    client_room_name: str | None = None
+    cpu_pct: float | None = None
+    mem_mb: float | None = None
+    mem_pct: float | None = None
+    process_count: int | None = None
+    disk_read_bps: float | None = None
+    disk_write_bps: float | None = None
+    gpu_pct: float | None = None
+    connections: int | None = None
+    top_apps: list[UserAppOut] = Field(default_factory=list)
+
+
+class UsersTotalsOut(BaseModel):
+    """Machine totals from the same sample, so shares can be shown. null in DeviceDetail = no fresh data."""
+
+    cpu_count: int | None = None
+    mem_total_mb: float | None = None
+    gpu_available: bool | None = None
+    collected_at: Ts | None = None
+
+
+class UserLoadOut(BaseModel):
+    """Per-user slice of an RDP server's CPU and RAM (the stacked bars on the RDP page)."""
+
+    session_id: int
+    username: str
+    state: SessionState
+    cpu_pct: float | None = None
+    mem_mb: float | None = None
+    mem_pct: float | None = None
+
+
 # ---- Devices ------------------------------------------------------------------------------------
 
 
@@ -310,8 +368,20 @@ class DeviceSummary(BaseModel):
     rx_bps: float | None
     tx_bps: float | None
     sessions_count: int | None
+    # Logged-in user sessions now (orbit.users, every Windows machine); null = unknown / no agent data.
+    users_count: int | None = None
     # Scan-found devices only: printer | windows | camera | network_device | linux | web_device | unknown
     guessed_kind: str | None = None
+    # How Orbit learned about the device. "rdp" = agentless PC seen only as an RDP client.
+    discovered_by: DiscoveredBy = "agent"
+    # server / rdp_server only: the branch whose PCs use it, and the default room for its new clients.
+    serves_branch_id: int | None = None
+    serves_branch_name: str | None = None
+    serves_room_id: int | None = None
+    serves_room_name: str | None = None
+    # RDP clients: uses servers of two or more branches (flag), and why the placement rule left it where it is.
+    rdp_multi_branch: bool = False
+    placement_note: str | None = None
 
 
 class DiskOut(BaseModel):
@@ -475,6 +545,40 @@ class LogonList(BaseModel):
     total: int
 
 
+class DeviceRefOut(BaseModel):
+    id: int
+    hostname: str
+
+
+class SwitchPortOut(BaseModel):
+    index: int
+    name: str
+    alias: str
+    admin_up: bool
+    oper_up: bool
+    speed_mbps: int | None
+    rx_bps: float | None
+    tx_bps: float | None
+    errors_in: float | None  # errors per second
+    errors_out: float | None
+    macs: list[str]
+    uplink: bool  # > 3 MACs, or an LLDP neighbour that is a switch
+    neighbor: str | None  # LLDP neighbour system name
+    connected_device: DeviceRefOut | None
+
+
+class SwitchOut(BaseModel):
+    model: str | None
+    uptime_seconds: int | None
+    ports: list[SwitchPortOut]
+
+
+class SwitchPortRefOut(BaseModel):
+    switch_id: int
+    switch_name: str
+    port_name: str
+
+
 class DeviceDetail(DeviceSummary):
     hardware: HardwareOut
     os: OsOut
@@ -485,11 +589,20 @@ class DeviceDetail(DeviceSummary):
     risky_ports: list[RiskyPortOut] = Field(default_factory=list)
     security_issues: list[SecurityIssueOut] = Field(default_factory=list)
     sessions: list[RdpSessionOut]
+    # Latest ended RDP sessions this PC opened (empty for rdp_server).
+    session_history: list[RdpSessionOut] = Field(default_factory=list)
+    # Everyone logged in on this machine now, busiest first (orbit.users). users_totals null = no fresh data.
+    users: list[DeviceUserOut] = Field(default_factory=list)
+    users_totals: UsersTotalsOut | None = None
     last_logons: list[LogonEventOut] = Field(default_factory=list)
     remote: RemoteOut
     zabbix_host_id: str | None
     agent_version: str | None
     notes: str | None
+    switch: SwitchOut | None = None  # type=switch only
+    connected_switch_port: SwitchPortRefOut | None = None  # the managed switch port this device is plugged into
+    # True when the user sees this server only because it serves one of their branches (read-only).
+    view_only: bool = False
 
 
 class DeviceList(BaseModel):
@@ -530,6 +643,23 @@ class ApproveBulkOut(BaseModel):
     skipped: list[SkippedOut]
 
 
+class SwitchSnmpIn(BaseModel):
+    """SNMP settings for a switch added from Orbit (zabbix mode). Secrets go to Zabbix as secret
+    host macros and are never stored in Orbit's database or audit log. Empty fields fall back to
+    the template macros ({$SNMP_COMMUNITY} etc.)."""
+
+    version: Literal["2c", "3"] = "2c"
+    community: str | None = Field(default=None, max_length=64)
+    security_name: str | None = Field(default=None, max_length=64)
+    auth_protocol: Literal["md5", "sha1", "sha224", "sha256", "sha384", "sha512"] = "sha256"
+    auth_passphrase: str | None = Field(default=None, max_length=128)
+    priv_protocol: Literal["des", "aes128", "aes192", "aes256"] = "aes128"
+    priv_passphrase: str | None = Field(default=None, max_length=128)
+    port: int = Field(default=161, ge=1, le=65535)
+    # Optional vendor template, e.g. "Cisco IOS by SNMP". Replaces the generic one.
+    vendor_template: str | None = Field(default=None, max_length=128)
+
+
 class DeviceCreateIn(BaseModel):
     hostname: str = Field(min_length=1, max_length=128)
     type: DeviceType
@@ -537,6 +667,7 @@ class DeviceCreateIn(BaseModel):
     room_id: int
     serial: str | None = Field(default=None, max_length=128)
     notes: str | None = None
+    snmp: SwitchSnmpIn | None = None  # type=switch only
 
 
 class DevicePatchIn(BaseModel):
@@ -544,6 +675,36 @@ class DevicePatchIn(BaseModel):
     type: DeviceType | None = None
     room_id: int | None = None
     notes: str | None = None
+    # server / rdp_server only. null clears; a new branch without serves_room_id clears the room.
+    serves_branch_id: int | None = None
+    serves_room_id: int | None = None
+
+
+class ServesRuleIn(BaseModel):
+    dry_run: bool = True
+
+
+class ServesRuleMove(BaseModel):
+    id: int
+    hostname: str
+    from_label: str | None
+    to_room_id: int
+    to_label: str
+    rule: Literal["naming", "server", "general"]
+    multi_branch: bool
+
+
+class ServesRuleStay(BaseModel):
+    id: int
+    hostname: str
+    reason: str  # the note shown to the admin, e.g. "Connects to S1 (serves Branch 1) — choose a room"
+    multi_branch: bool
+
+
+class ServesRuleOut(BaseModel):
+    moves: list[ServesRuleMove]
+    stay_pending: list[ServesRuleStay]
+    applied: bool
 
 
 # ---- Locations: bulk moves, naming rule, CSV layout ----------------------------------------------
@@ -620,6 +781,9 @@ class RdpServerOut(DeviceSummary):
     sessions_disconnected: int
     cpu_pct: float | None
     ram_pct: float | None
+    # Per-user share of CPU and RAM, busiest CPU first (empty without fresh orbit.users data).
+    user_loads: list[UserLoadOut] = Field(default_factory=list)
+    mem_total_mb: float | None = None
 
 
 class RdpServerList(BaseModel):
@@ -731,6 +895,9 @@ class FirewallOut(BaseModel):
     threats_24h: int | None
     api_connected: bool
     snmp_connected: bool
+    # Whether SNMP settings / an API login are saved. The values themselves are never returned.
+    snmp_saved: bool = False
+    api_saved: bool = False
 
 
 class FirewallList(BaseModel):
@@ -745,7 +912,12 @@ class FirewallIn(BaseModel):
     mgmt_ip: str = Field(min_length=1, max_length=64)
     branch_id: int | None = None
     snmp: dict[str, Any] = Field(default_factory=dict)
-    api_token: str | None = None
+    # Read-only API login: FortiGate REST API token, or the Sophos API admin's password (+ api_username).
+    api_token: str | None = Field(default=None, max_length=512)
+    api_username: str | None = Field(default=None, max_length=64)
+    api_port: int | None = Field(default=None, ge=1, le=65535)
+    # SHA-256 fingerprint of a self-signed HTTPS certificate to pin (hex, colons allowed).
+    api_cert_sha256: str | None = Field(default=None, max_length=128)
 
 
 class FirewallPatch(BaseModel):
@@ -754,13 +926,18 @@ class FirewallPatch(BaseModel):
     mgmt_ip: str | None = Field(default=None, min_length=1, max_length=64)
     branch_id: int | None = None
     snmp: dict[str, Any] | None = None
-    api_token: str | None = None
+    api_token: str | None = Field(default=None, max_length=512)
+    api_username: str | None = Field(default=None, max_length=64)
+    api_port: int | None = Field(default=None, ge=1, le=65535)
+    api_cert_sha256: str | None = Field(default=None, max_length=128)
 
 
 class FirewallTestOut(BaseModel):
     snmp_ok: bool
     api_ok: bool
     message: str
+    firmware: str | None = None
+    model: str | None = None
 
 
 # ---- Networks ----------------------------------------------------------------------------------

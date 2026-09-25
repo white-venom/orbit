@@ -1,12 +1,12 @@
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Camera, Download, MonitorPlay, Search, Trash2 } from 'lucide-react'
+import { ArrowLeft, Camera, Download, Info, MonitorPlay, Search, Trash2 } from 'lucide-react'
 import { useDevice, useDeviceMetrics } from '@/lib/queries'
 import { useAuth } from '@/lib/auth'
 import { api } from '@/lib/api'
 import { absoluteTime, formatBps, formatBytesGb, formatDuration, relativeTime, DASH } from '@/lib/format'
-import { deviceTypeLabel, healthStatus, internetStatus, onlineStatus, sessionStatus } from '@/lib/status'
+import { deviceTypeLabel, healthStatus, internetStatus, isRdpOnly, NO_AGENT_HINT, onlineStatus, sessionStatus } from '@/lib/status'
 import type { DeviceDetail, MetricRange, RdpSession } from '@/lib/types'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -18,11 +18,15 @@ import { Input } from '@/components/ui/form'
 import { Tooltip } from '@/components/ui/tooltip'
 import { ConfirmDialog } from '@/components/ui/dialog'
 import { useToast } from '@/components/ui/toast'
-import { DeviceTypeIcon, Mono } from '@/components/domain'
+import { DeviceTypeIcon, Mono, NoAgentBadge } from '@/components/domain'
 import { MetricChart, RangePicker } from '@/components/metric-chart'
 import { RiskBadge, SecurityIssueList } from '@/components/security'
 import { riskByPortRow, riskyPortSummary, SEVERITY_ORDER } from '@/lib/security'
+import { ServesBranchCard } from '@/components/serves-branch'
+import { hasUsersView } from '@/lib/users'
+import { UsersTab } from './device-users'
 import { LogonHistory } from './logins'
+import { SwitchPortLink, SwitchPortsTab } from './switch-ports'
 
 /** Builds a .rdp file so "Open RDP" works with the built-in Windows client (mstsc). */
 function downloadRdp(address: string, name: string) {
@@ -41,6 +45,11 @@ export function DeviceDetailPage() {
   const deviceId = Number(id)
   const q = useDevice(deviceId)
   const d = q.data
+  const agentless = d ? isRdpOnly(d) : false
+  // ?tab=users opens the Users tab (link from the RDP page's server tiles).
+  const [params] = useSearchParams()
+  const showUsers = d ? hasUsersView(d) : false
+  const initialTab = params.get('tab') === 'users' && showUsers ? 'users' : 'overview'
   // Height of the pinned header + tabs, so cards can stick just below it.
   const stickyRef = useRef<HTMLDivElement>(null)
   const [stickyH, setStickyH] = useState(0)
@@ -73,7 +82,7 @@ export function DeviceDetailPage() {
         </div>
       ) : (
         <Tabs
-          defaultValue="overview"
+          defaultValue={initialTab}
           // Cards below use this to stay in view just under the pinned header.
           style={{ '--detail-top': `${Math.max(0, stickyH - 12)}px` } as CSSProperties}
         >
@@ -82,6 +91,16 @@ export function DeviceDetailPage() {
             <Header d={d} asOf={q.dataUpdatedAt ? new Date(q.dataUpdatedAt).toISOString() : null} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />
             <TabsList className="mt-3">
               <TabsTrigger value="overview">Overview</TabsTrigger>
+              {showUsers ? (
+                <TabsTrigger value="users">
+                  Users <span className="text-xs text-subtle">{d.users_totals ? (d.users?.length ?? 0) : DASH}</span>
+                </TabsTrigger>
+              ) : null}
+              {d.type === 'switch' ? (
+                <TabsTrigger value="switch-ports">
+                  Ports <span className="text-xs text-subtle">{d.switch?.ports.length ?? 0}</span>
+                </TabsTrigger>
+              ) : null}
               <TabsTrigger value="network">
                 Network <span className="text-xs text-subtle">{d.ips.length}</span>
               </TabsTrigger>
@@ -91,36 +110,53 @@ export function DeviceDetailPage() {
               <TabsTrigger value="software">
                 Software <span className="text-xs text-subtle">{d.software.length}</span>
               </TabsTrigger>
-              {d.type === 'rdp_server' || d.sessions.length > 0 ? (
+              {d.type === 'rdp_server' || d.sessions.length > 0 || (d.session_history?.length ?? 0) > 0 || agentless ? (
                 <TabsTrigger value="sessions">
                   RDP sessions <span className="text-xs text-subtle">{d.sessions.length}</span>
                 </TabsTrigger>
               ) : null}
-              <TabsTrigger value="logins">Logins</TabsTrigger>
+              {/* Windows logon history comes from the agent. */}
+              {agentless ? null : <TabsTrigger value="logins">Logins</TabsTrigger>}
             </TabsList>
           </div>
             <TabsContent value="overview" className="mt-4">
-              <OverviewTab d={d} />
+              {agentless ? <AgentlessOverview d={d} /> : <OverviewTab d={d} />}
             </TabsContent>
+            {showUsers ? (
+              <TabsContent value="users" className="mt-4">
+                <UsersTab d={d} />
+              </TabsContent>
+            ) : null}
+            {d.type === 'switch' ? (
+              <TabsContent value="switch-ports" className="mt-4">
+                <SwitchPortsTab d={d} />
+              </TabsContent>
+            ) : null}
             <TabsContent value="network" className="mt-4">
               <NetworkTab d={d} />
             </TabsContent>
             <TabsContent value="ports" className="mt-4">
-              <PortsTab d={d} />
+              {agentless ? <NoAgentCard title="Open ports" /> : <PortsTab d={d} />}
             </TabsContent>
             <TabsContent value="software" className="mt-4">
-              <SoftwareTab d={d} />
+              {agentless ? <NoAgentCard title="Installed software" /> : <SoftwareTab d={d} />}
             </TabsContent>
             <TabsContent value="sessions" className="mt-4">
-              <Card>
-                <SessionsTable sessions={d.sessions} showServer={d.type !== 'rdp_server'} />
-              </Card>
+              <div className="flex flex-col gap-4">
+                <Card>
+                  {d.type !== 'rdp_server' ? <CardHeader title="Connected now" /> : null}
+                  <SessionsTable sessions={d.sessions} showServer={d.type !== 'rdp_server'} />
+                </Card>
+                {d.type !== 'rdp_server' ? <SessionHistoryCard sessions={d.session_history ?? []} /> : null}
+              </div>
             </TabsContent>
-            <TabsContent value="logins" className="mt-4">
-              <Card>
-                <LogonHistory deviceId={d.id} />
-              </Card>
-            </TabsContent>
+            {agentless ? null : (
+              <TabsContent value="logins" className="mt-4">
+                <Card>
+                  <LogonHistory deviceId={d.id} />
+                </Card>
+              </TabsContent>
+            )}
         </Tabs>
       )}
     </div>
@@ -153,13 +189,20 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
           <DeviceTypeIcon type={d.type} className="size-5" />
           <h1 className="font-mono text-xl font-semibold">{d.hostname}</h1>
           <StatusBadge status={onlineStatus[d.online]} />
-          <StatusBadge status={internetStatus[d.internet]} />
-          {d.health !== 'ok' ? <StatusBadge status={healthStatus[d.health]} /> : null}
+          {isRdpOnly(d) ? (
+            <NoAgentBadge />
+          ) : (
+            <>
+              <StatusBadge status={internetStatus[d.internet]} />
+              {d.health !== 'ok' ? <StatusBadge status={healthStatus[d.health]} /> : null}
+            </>
+          )}
         </div>
         <p className="mt-1 text-base text-muted">
           {deviceTypeLabel[d.type]}
           {d.branch_name ? ` · ${d.branch_name}` : ''}
           {d.room_name ? ` → ${d.room_name}` : ''}
+          {d.serves_branch_name ? ` · Serves ${d.serves_branch_name}` : ''}
           {d.primary_ip ? (
             <>
               {' · '}
@@ -167,6 +210,13 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
             </>
           ) : null}
           {d.logged_in_user ? ` · ${d.logged_in_user}` : ''}
+          {d.view_only ? (
+            <Tooltip content="You see this server because it serves your branch. You can't change it.">
+              <span className="ml-2 align-middle">
+                <StatusBadge status={{ kind: 'info', label: 'View only' }} />
+              </span>
+            </Tooltip>
+          ) : null}
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
@@ -196,7 +246,7 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
             </span>
           </Tooltip>
         ) : null}
-        {can('devices.manage') ? (
+        {can('devices.manage') && !d.view_only ? (
           <Button variant="danger" icon={<Trash2 />} onClick={() => setConfirm(true)}>
             Retire
           </Button>
@@ -256,13 +306,17 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
       </Card>
 
       <div className="flex flex-col gap-4">
+        <ServesBranchCard d={d} />
         <Card>
           <CardHeader title="Status" />
           <CardBody>
             <KeyValue
               items={[
-                ['Uptime', formatDuration(d.uptime_seconds)],
+                ['Uptime', formatDuration(d.uptime_seconds ?? d.switch?.uptime_seconds)],
                 ['Last boot', absoluteTime(d.os.last_boot_at)],
+                ...(d.connected_switch_port
+                  ? [['Switch port', <SwitchPortLink key="sw" portRef={d.connected_switch_port} />] as [string, React.ReactNode]]
+                  : []),
                 [
                   'Last used',
                   d.last_input_at ? (
@@ -285,7 +339,7 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
           <CardBody>
             <KeyValue
               items={[
-                ['Model', [hw.manufacturer, hw.model].filter(Boolean).join(' ') || DASH],
+                ['Model', [hw.manufacturer, hw.model].filter(Boolean).join(' ') || d.switch?.model || DASH],
                 ['CPU', hw.cpu ? `${hw.cpu}${hw.cpu_cores ? ` · ${hw.cpu_cores} cores` : ''}` : DASH],
                 ['RAM', hw.ram_gb ? formatBytesGb(hw.ram_gb) : DASH],
                 ['Serial', hw.bios_serial ?? d.serial ?? DASH, true],
@@ -349,6 +403,63 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
         </Card>
       </div>
     </div>
+  )
+}
+
+/** Overview for a PC Orbit knows only from RDP session data (no agent). */
+function AgentlessOverview({ d }: { d: DeviceDetail }) {
+  const last = d.sessions[0] ?? d.session_history?.[0]
+  return (
+    <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-3">
+      <div className="flex flex-col gap-4 xl:col-span-2">
+        <Card>
+          <CardHeader title="Seen via RDP" description="What the head office RDP servers report about this PC" />
+          <CardBody>
+            <KeyValue
+              items={[
+                ['Status', d.online === 'online' ? 'In an RDP session now' : 'No RDP session now (Orbit cannot tell if the PC is on)'],
+                ['Last client IP', d.primary_ip ? <Mono>{d.primary_ip}</Mono> : DASH],
+                [
+                  'Last seen',
+                  d.last_seen_at ? (
+                    <Tooltip content={absoluteTime(d.last_seen_at)}>
+                      <span>{relativeTime(d.last_seen_at)}</span>
+                    </Tooltip>
+                  ) : (
+                    DASH
+                  ),
+                ],
+                ['User', d.logged_in_user ?? last?.username ?? DASH],
+                ['RDP server', last?.server_name ?? DASH, true],
+                ['Notes', d.notes ?? DASH],
+              ]}
+            />
+          </CardBody>
+        </Card>
+        <SessionHistoryCard sessions={d.session_history ?? []} />
+      </div>
+      <NoAgentCard title="Hardware & software" />
+    </div>
+  )
+}
+
+function NoAgentCard({ title }: { title: string }) {
+  return (
+    <Card>
+      <CardHeader title={title} />
+      <EmptyState icon={<Info />} title="No Orbit agent on this PC">
+        {NO_AGENT_HINT} Until then Orbit knows it only from the RDP servers' session data.
+      </EmptyState>
+    </Card>
+  )
+}
+
+function SessionHistoryCard({ sessions }: { sessions: RdpSession[] }) {
+  return (
+    <Card>
+      <CardHeader title="Session history" description={sessions.length > 0 ? `Last ${sessions.length} ended sessions` : undefined} />
+      <SessionsTable sessions={sessions} />
+    </Card>
   )
 }
 

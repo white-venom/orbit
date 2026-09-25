@@ -1,0 +1,505 @@
+"""Agentless "RDP-connected PC" devices, built from the session data of the RDP servers.
+
+A branch PC that only uses the head office RDP servers does not need the Orbit agent to show up:
+every RDP session carries the client's CLIENTNAME and IP. The live refresh turns each client it
+cannot match to a known device into a Device with `type="rdp_client"` and `discovered_by="rdp"`.
+
+Matching order for a session's client:
+1. hostname, case-insensitive (also the first 15 characters, because CLIENTNAME is a NetBIOS name)
+2. the client's own earlier record (device key `RDP-<NAME>`)
+3. IP, only for agent/manual devices seen in the last 24 h, only for private IPs, and only when the
+   IP is not shared by several client names in the same refresh (NAT would merge different PCs)
+
+Where a new client goes is decided by `decide_placement` (naming rule first, then the "server
+serves a branch" rule; see its docstring). Otherwise it waits under Pending with a note.
+
+Presence: we can't know if such a PC is off, so it is "online" while it has an active or idle
+session and "unknown" otherwise, never "offline". Internet is always unknown.
+
+When the agent is installed later and a device with the same hostname appears, the agent device
+wins: session links move to it and the RDP-only record is retired (auto, so it may come back).
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import logging
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.orm import Session
+
+from .models import Branch, Device, Event, RdpSession, Room
+from .providers.base import DeviceLive, Provider
+from .timeutil import iso
+
+log = logging.getLogger("orbit.rdp_clients")
+
+RDP_SOURCE = "rdp"
+KEY_PREFIX = "RDP-"
+NAMING_RULE = re.compile(r"^(?P<branch>[A-Z0-9]+)-(?P<room>[A-Z0-9]+)-")
+IP_MATCH_WINDOW = timedelta(hours=24)
+NETBIOS_LEN = 15
+PRESENT_STATES = ("active", "idle")
+PENDING_NOTE = "Seen as an RDP client"
+SERVER_RULE_WINDOW = timedelta(days=30)
+GENERAL_ROOM_NAME = "general"
+MULTI_BRANCH_KEY = "rdp_multi_branch"
+
+
+def is_rdp_only(d: Device) -> bool:
+    return d.discovered_by == RDP_SOURCE
+
+
+def device_key_for(client_name: str) -> str:
+    return (KEY_PREFIX + client_name.strip().upper())[:128]
+
+
+def _info(d: Device) -> dict[str, Any]:
+    hw = d.hardware if isinstance(d.hardware, dict) else {}
+    info = hw.get("discovery")
+    return dict(info) if isinstance(info, dict) else {}
+
+
+def _set_info(d: Device, info: dict[str, Any]) -> None:
+    hw = dict(d.hardware) if isinstance(d.hardware, dict) else {}
+    hw["discovery"] = info
+    d.hardware = hw  # new object so SQLAlchemy sees the change
+
+
+def _ips_of(d: Device) -> set[str]:
+    out = {d.primary_ip} if d.primary_ip else set()
+    for i in d.ips or []:
+        if isinstance(i, dict) and i.get("ip"):
+            out.add(str(i["ip"]))
+    return out
+
+
+def _is_private(ip: str) -> bool:
+    try:
+        return ipaddress.ip_address(ip).is_private
+    except ValueError:
+        return False
+
+
+def _is_open_scan_unknown(d: Device) -> bool:
+    return d.discovered_by == "scan" and d.state == "pending"
+
+
+def _name_keys(hostname: str) -> list[str]:
+    up = hostname.strip().upper()
+    return [up, up[:NETBIOS_LEN]] if len(up) > NETBIOS_LEN else [up]
+
+
+def multi_branch(d: Device) -> bool:
+    return bool(_info(d).get(MULTI_BRANCH_KEY))
+
+
+def placement_note(d: Device) -> str | None:
+    note = _info(d).get("placement_note")
+    return str(note) if note else None
+
+
+# ---- Placement: naming rule, then "server serves a branch" -------------------------------------
+
+
+@dataclass
+class Placement:
+    room: Room | None  # approved in this room; None = stays pending
+    rule: str  # "naming" | "server" | "general" | "none"
+    note: str | None  # note for the device (pending reason, or the several-branches flag)
+    multi_branch: bool = False
+    branch_ids: list[int] = field(default_factory=list)  # branches of the servers it used, most used first
+    server: Device | None = None  # the server whose rule decided
+
+
+def rooms_by_code(db: Session) -> dict[tuple[str, str], Room]:
+    rows = db.execute(select(Room, Branch.code, Room.code).join(Branch)).tuples().all()
+    return {(b_code.upper(), r_code.upper()): r for r, b_code, r_code in rows}
+
+
+def _general_room(db: Session, branch_id: int) -> Room | None:
+    return db.scalar(
+        select(Room)
+        .where(Room.branch_id == branch_id, func.lower(Room.name) == GENERAL_ROOM_NAME)
+        .order_by(Room.code, Room.id)
+        .limit(1)
+    )
+
+
+def decide_placement(
+    db: Session,
+    name: str,
+    device_id: int | None,
+    now: datetime,
+    rooms: dict[tuple[str, str], Room] | None = None,
+) -> Placement:
+    """Where an RDP client that has no room yet goes. Rules, in this order:
+
+    1. **Naming rule**: the name looks like `BR1-R2-PC05` and branch BR1 has room R2 → approved there.
+    2. **Server rule**: the RDP servers it used in the last 30 days (sessions open or ended in that
+       window, matched by client name or device id) include servers that serve a branch
+       (`Device.serves_branch_id`).
+       - The branch with the most sessions wins; a tie goes to the branch used most recently.
+       - Room: the `serves_room_id` of that branch's most used server that has one; else the
+         branch's first room named "General"; else it stays **pending** with the note
+         "Connects to <server> (serves <branch>) — choose a room".
+       - Servers of two or more branches: flagged (`rdp_multi_branch` in hardware.discovery and a
+         note), and still placed by the rule above.
+    3. Nothing matches → pending, note "Seen as an RDP client".
+
+    The caller only runs this for a device that has no room yet (first placement, still pending or
+    unassigned). A device an admin has placed is never moved.
+    """
+    rooms = rooms if rooms is not None else rooms_by_code(db)
+    m = NAMING_RULE.match(name.strip().upper())
+    if m:
+        room = rooms.get((m.group("branch"), m.group("room")))
+        if room is not None:
+            return Placement(room=room, rule="naming", note=None)
+
+    db.flush()  # the session being processed right now counts too (the session factory has autoflush off)
+    since = now - SERVER_RULE_WINDOW
+    who = [func.upper(RdpSession.client_name) == name.strip().upper()]
+    if device_id is not None:
+        who.append(RdpSession.client_device_id == device_id)
+    usage = db.execute(
+        select(RdpSession.server_id, func.count(), func.max(RdpSession.logon_at))
+        .where(or_(*who), or_(RdpSession.ended_at.is_(None), RdpSession.ended_at >= since))
+        .group_by(RdpSession.server_id)
+    ).all()
+    per_server = {sid: (int(n), last) for sid, n, last in usage}
+    servers = (
+        list(
+            db.scalars(
+                select(Device).where(
+                    Device.id.in_(list(per_server)),
+                    Device.serves_branch_id.is_not(None),
+                    Device.state != "retired",
+                )
+            ).all()
+        )
+        if per_server
+        else []
+    )
+    if not servers:
+        return Placement(room=None, rule="none", note=PENDING_NOTE)
+
+    per_branch: dict[int, list[Device]] = {}
+    for s in servers:
+        assert s.serves_branch_id is not None
+        per_branch.setdefault(s.serves_branch_id, []).append(s)
+
+    def server_key(s: Device) -> tuple[int, datetime]:
+        n, last = per_server[s.id]
+        return (n, last)
+
+    def branch_key(bid: int) -> tuple[int, datetime]:
+        ss = per_branch[bid]
+        return (sum(per_server[s.id][0] for s in ss), max(per_server[s.id][1] for s in ss))
+
+    ranked = sorted(per_branch, key=branch_key, reverse=True)
+    chosen = ranked[0]
+    chosen_servers = sorted(per_branch[chosen], key=server_key, reverse=True)
+    top = chosen_servers[0]
+    branch = top.serves_branch
+    branch_name = branch.name if branch is not None else f"branch {chosen}"
+    multi = len(ranked) > 1
+    flag = None
+    if multi:
+        parts = []
+        for bid in ranked:
+            b = per_branch[bid][0].serves_branch
+            n = branch_key(bid)[0]
+            parts.append(f"{b.name if b else bid} ({n} {'session' if n == 1 else 'sessions'})")
+        flag = f"Uses RDP servers of several branches: {', '.join(parts)}"
+
+    room: Room | None = None
+    rule = "server"
+    for s in chosen_servers:
+        r = s.serves_room
+        if r is not None and r.branch_id == chosen:
+            room = r
+            break
+    if room is None:
+        room = _general_room(db, chosen)
+        rule = "general"
+    if room is not None:
+        note = f"{flag}; placed in {branch_name} (most used)" if flag else None
+        return Placement(room, rule, note, multi, ranked, top)
+    note = f"Connects to {top.hostname} (serves {branch_name}) — choose a room"
+    if flag:
+        note = f"{note}. {flag}"
+    return Placement(None, "server", note, multi, ranked, top)
+
+
+def serves_rule_candidates(db: Session, server: Device, now: datetime) -> list[Device]:
+    """RDP clients of `server` (last 30 days) that have no room yet: pending, or approved without a room."""
+    used = select(RdpSession.client_device_id).where(
+        RdpSession.server_id == server.id,
+        RdpSession.client_device_id.is_not(None),
+        or_(RdpSession.ended_at.is_(None), RdpSession.ended_at >= now - SERVER_RULE_WINDOW),
+    )
+    return list(
+        db.scalars(
+            select(Device)
+            .where(
+                Device.id.in_(used),
+                Device.type == "rdp_client",
+                Device.state != "retired",
+                or_(Device.state == "pending", Device.room_id.is_(None)),
+            )
+            .order_by(Device.hostname, Device.id)
+        ).all()
+    )
+
+
+def place_client(d: Device, p: Placement, now: datetime) -> None:
+    """Apply a placement to a client that has no room yet. Never call it for a device already placed."""
+    auto_note = d.notes in (None, PENDING_NOTE) or d.notes == placement_note(d)
+    if p.room is not None:
+        d.state = "approved"
+        d.room_id = p.room.id
+        d.approved_at = d.approved_at or now
+    if auto_note:
+        d.notes = p.note
+    apply_flags(d, p)
+
+
+def apply_flags(d: Device, p: Placement) -> None:
+    """Store the rule's result in hardware.discovery (branches used, several-branches flag, note)."""
+    info = _info(d)
+    info["rdp_branch_ids"] = list(p.branch_ids)
+    info[MULTI_BRANCH_KEY] = p.multi_branch
+    info["placement_note"] = p.note
+    if p.server is not None:
+        info["placed_via_server"] = p.server.hostname
+    _set_info(d, info)
+
+
+# ---- Presence --------------------------------------------------------------------------------
+
+
+def apply_presence(db: Session, devices: list[Device], live: dict[int, DeviceLive]) -> dict[int, DeviceLive]:
+    """Replace the provider's live state of RDP-only devices with what their open sessions say."""
+    rdp_ids = [d.id for d in devices if is_rdp_only(d) and d.id is not None]
+    if not rdp_ids:
+        return live
+    best: dict[int, RdpSession] = {}
+    for i in range(0, len(rdp_ids), 500):
+        rows = db.scalars(
+            select(RdpSession).where(
+                RdpSession.ended_at.is_(None),
+                RdpSession.client_device_id.in_(rdp_ids[i : i + 500]),
+                RdpSession.state.in_(PRESENT_STATES),
+            )
+        ).all()
+        for r in rows:
+            assert r.client_device_id is not None
+            cur = best.get(r.client_device_id)
+            if cur is None or (r.state == "active", r.logon_at) > (cur.state == "active", cur.logon_at):
+                best[r.client_device_id] = r
+    for d in devices:
+        if not is_rdp_only(d):
+            continue
+        s = best.get(d.id)
+        if s is None or d.state == "retired":
+            live[d.id] = DeviceLive()  # unknown, never offline: we can't tell
+            continue
+        last_input = s.updated_at - timedelta(seconds=s.idle_seconds) if s.idle_seconds is not None else None
+        live[d.id] = DeviceLive(
+            online="online",
+            internet="unknown",
+            health="unknown",
+            logged_in_user=s.username,
+            last_input_at=last_input,
+            last_seen_at=d.last_seen_at,
+        )
+    return live
+
+
+def fleet_live(db: Session, provider: Provider, devices: list[Device]) -> dict[int, DeviceLive]:
+    """provider.device_live plus the RDP presence of agentless RDP clients. Use this everywhere."""
+    return apply_presence(db, devices, provider.device_live(devices))
+
+
+# ---- Merge with agent devices ------------------------------------------------------------------
+
+
+def merge_into_agents(db: Session, now: datetime) -> int:
+    """Retire RDP-only records whose PC now has a real (agent/manual) device with the same name."""
+    rdp_devices = list(
+        db.scalars(select(Device).where(Device.discovered_by == RDP_SOURCE, Device.state != "retired")).all()
+    )
+    if not rdp_devices:
+        return 0
+    targets: dict[str, Device] = {}
+    for d in db.scalars(
+        select(Device).where(Device.discovered_by != RDP_SOURCE, Device.state != "retired").order_by(Device.id)
+    ).all():
+        if _is_open_scan_unknown(d):
+            continue
+        for k in _name_keys(d.hostname):
+            targets.setdefault(k, d)
+    merged = 0
+    for r in rdp_devices:
+        target = targets.get(r.hostname.strip().upper())
+        if target is None:
+            continue
+        db.execute(update(RdpSession).where(RdpSession.client_device_id == r.id).values(client_device_id=target.id))
+        info = _info(r)
+        info.update({"superseded_by": target.id, "auto_retired": True})
+        _set_info(r, info)
+        r.state = "retired"
+        r.retired_at = now
+        merged += 1
+        log.info("RDP-only device %s merged into device %s", r.hostname, target.id)
+    return merged
+
+
+# ---- Resolving session clients -------------------------------------------------------------------
+
+
+class ClientResolver:
+    """Maps a session's (client_name, client_ip) to a device, creating RDP-only devices as needed."""
+
+    def __init__(self, db: Session, now: datetime, shared_ips: set[str]) -> None:
+        self.db = db
+        self.now = now
+        self.shared_ips = shared_ips
+        self.by_name: dict[str, Device] = {}
+        self.by_ip: dict[str, Device] = {}
+        self.blocked: set[str] = set()  # client names whose RDP record an admin retired
+        self.created: list[Device] = []
+        devices = list(db.scalars(select(Device).where(Device.state != "retired").order_by(Device.id)).all())
+        # Agent/manual devices first, so they win over RDP-only records with the same name.
+        for d in sorted(devices, key=lambda x: (is_rdp_only(x), x.id)):
+            if _is_open_scan_unknown(d):
+                continue
+            for k in _name_keys(d.hostname):
+                self.by_name.setdefault(k, d)
+            if is_rdp_only(d):
+                continue  # an RDP-only record's IP is only what a session said, not proof of identity
+            if d.last_seen_at is not None and d.last_seen_at >= now - IP_MATCH_WINDOW:
+                for ip in _ips_of(d):
+                    self.by_ip.setdefault(ip, d)
+        self.rooms = rooms_by_code(db)
+
+    def resolve(self, client_name: str | None, client_ip: str | None, server: Device) -> Device | None:
+        name = (client_name or "").strip()
+        ip = (client_ip or "").strip() or None
+        if not name:
+            return None  # console session or no client data: nothing to identify
+        key = name.upper()
+        found = self.by_name.get(key)
+        if found is not None:
+            return found
+        if key in self.blocked:
+            return None
+        existing = self.db.scalar(select(Device).where(Device.device_key == device_key_for(name)))
+        if existing is not None and existing.state != "retired":
+            self.by_name[key] = existing
+            return existing
+        if ip and _is_private(ip) and ip not in self.shared_ips and ip in self.by_ip:
+            return self.by_ip[ip]
+        if existing is not None and not _info(existing).get("auto_retired"):
+            self.blocked.add(key)  # removed by an admin: stays hidden
+            return None
+        return self._create(name, ip, server, existing)
+
+    def _create(self, name: str, ip: str | None, server: Device, revive: Device | None) -> Device:
+        placement = decide_placement(self.db, name, revive.id if revive else None, self.now, self.rooms)
+        room = placement.room
+        d = revive or Device(
+            device_key=device_key_for(name),
+            serial=device_key_for(name),
+            hostname=name[:128],
+            type="rdp_client",
+            discovered_by=RDP_SOURCE,
+            created_at=self.now,
+        )
+        d.hostname = name[:128]
+        d.state = "approved" if room is not None else "pending"
+        d.room_id = room.id if room is not None else None
+        d.approved_at = self.now if room is not None else None
+        d.retired_at = None
+        d.notes = placement.note
+        d.last_seen_at = self.now
+        d.primary_ip = ip
+        d.ips = _rdp_ips(ip)
+        info = {k: v for k, v in _info(d).items() if k not in ("auto_retired", "superseded_by")}
+        info.update({"source": RDP_SOURCE, "first_seen_at": iso(self.now), "last_server": server.hostname})
+        if ip:
+            info["last_client_ip"] = ip
+        _set_info(d, info)
+        apply_flags(d, placement)
+        if revive is None:
+            self.db.add(d)
+        self.db.flush()
+        # Earlier sessions from this client (history, before it had a device) now point to it.
+        self.db.execute(
+            update(RdpSession)
+            .where(RdpSession.client_device_id.is_(None), func.upper(RdpSession.client_name) == name.upper())
+            .values(client_device_id=d.id)
+        )
+        where = f" in {room.branch.name} → {room.name}" if room is not None else ", waiting for approval"
+        if room is not None and placement.rule != "naming" and placement.server is not None:
+            where += f" (via {placement.server.hostname})"
+        label = f"{name} ({ip})" if ip else name
+        self.db.add(
+            Event(
+                at=self.now,
+                severity="info",
+                kind="new_device",
+                title=f"New PC seen as an RDP client: {label}{where}"[:255],
+                device_id=d.id,
+                room_id=d.room_id,
+            )
+        )
+        self.by_name[name.upper()] = d
+        self.created.append(d)
+        log.info("RDP client %s added as a device (%s)", name, d.state)
+        return d
+
+
+def _rdp_ips(ip: str | None) -> list[dict[str, Any]]:
+    if not ip:
+        return []
+    prefix = 32 if ":" not in ip else 128
+    return [{"interface": "RDP client", "ip": ip, "prefix": prefix, "mac": "", "gateway": None, "dhcp": False}]
+
+
+def note_session(d: Device, state: str, client_ip: str | None, server: Device, now: datetime) -> None:
+    """Keep an RDP-only device's last seen time and last client IP up to date."""
+    if not is_rdp_only(d) or state not in PRESENT_STATES:
+        return
+    d.last_seen_at = now
+    ip = (client_ip or "").strip() or None
+    info = _info(d)
+    if ip and ip != d.primary_ip:
+        d.primary_ip = ip
+        d.ips = _rdp_ips(ip)
+    changed = False
+    if ip and info.get("last_client_ip") != ip:
+        info["last_client_ip"] = ip
+        changed = True
+    if info.get("last_server") != server.hostname:
+        info["last_server"] = server.hostname
+        changed = True
+    if server.serves_branch_id is not None:
+        branches = [int(b) for b in info.get("rdp_branch_ids") or []]
+        if server.serves_branch_id not in branches:
+            info["rdp_branch_ids"] = [*branches, server.serves_branch_id]
+            changed = True
+            if branches and not info.get(MULTI_BRANCH_KEY):
+                info[MULTI_BRANCH_KEY] = True  # flag only; a placed device is never moved
+                auto_note = d.notes in (None, PENDING_NOTE) or d.notes == info.get("placement_note")
+                if d.state == "pending" and d.room_id is None and auto_note:
+                    note = "Uses RDP servers of several branches — choose a room"
+                    info["placement_note"] = note
+                    d.notes = note
+    if changed:
+        _set_info(d, info)

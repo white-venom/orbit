@@ -220,26 +220,39 @@ export function AppShell() {
           className="relative flex shrink-0 flex-col border-r border-border bg-surface"
           style={{ width: collapsed ? 56 : side.width }}
         >
-          <div className={cn('flex h-[52px] items-center gap-2 border-b border-border px-4', collapsed && 'justify-center px-0')}>
-            <OrbitMark className="size-6 shrink-0" />
-            {!collapsed ? <span className="text-md font-semibold tracking-[-0.01em]">Orbit</span> : null}
+          <div className={cn('flex h-[52px] items-center gap-2 border-b border-border pl-4 pr-2', collapsed && 'justify-center px-0')}>
+            {collapsed ? (
+              // Collapsed: the logo turns into the expand icon on hover.
+              <Tooltip content={collapseLabel} side="right">
+                <button
+                  className="group flex size-8 items-center justify-center rounded-md hover:bg-surface-2"
+                  aria-label={collapseLabel}
+                  aria-expanded={false}
+                  onClick={() => side.setCollapsed(false)}
+                >
+                  <OrbitMark className="size-6 shrink-0 group-hover:hidden group-focus-visible:hidden" />
+                  <PanelLeftOpen className="hidden size-4 text-subtle group-hover:block group-focus-visible:block" />
+                </button>
+              </Tooltip>
+            ) : (
+              <>
+                <OrbitMark className="size-6 shrink-0" />
+                <span className="text-md font-semibold tracking-[-0.01em]">Orbit</span>
+                <Tooltip content={collapseLabel} side="right">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="ml-auto"
+                    aria-label={collapseLabel}
+                    aria-expanded
+                    onClick={() => side.setCollapsed(true)}
+                    icon={<PanelLeftClose />}
+                  />
+                </Tooltip>
+              </>
+            )}
           </div>
           <Sidebar collapsed={collapsed} />
-          <div className={cn('border-t border-border p-2', collapsed && 'flex justify-center')}>
-            <Tooltip content={collapseLabel} side="right">
-              <Button
-                variant="ghost"
-                size={collapsed ? 'icon' : 'sm'}
-                className={collapsed ? undefined : 'w-full justify-start'}
-                aria-label={collapseLabel}
-                aria-expanded={!collapsed}
-                onClick={() => side.setCollapsed(!collapsed)}
-                icon={collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
-              >
-                {collapsed ? null : 'Collapse'}
-              </Button>
-            </Tooltip>
-          </div>
           {!collapsed ? (
             <ResizeHandle
               width={side.width}

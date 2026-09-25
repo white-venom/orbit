@@ -2,7 +2,7 @@
 
 This package covers the endpoint side of Orbit, installed on every Windows PC and server (about 170 machines). It installs:
 - **Zabbix Agent 2**, for monitoring. It uses active checks only, so the agent connects out to the Orbit VM on TCP 10051.
-- **Orbit collectors**, small PowerShell scripts that Zabbix runs, which report inventory, IPs, software, ports, internet state, RDP sessions, idle time, security state and login history (plus, on one branch PC, the outside check of the static IPs).
+- **Orbit collectors**, small PowerShell scripts that Zabbix runs, which report inventory, IPs, software, ports, internet state, logged-in users and their resource use, RDP sessions, idle time, security state and login history (plus, on one branch PC, the outside check of the static IPs).
 - **Orbit session helper**, which runs hidden in each user's session and reports keyboard/mouse idle time and window titles.
 - **MeshCentral agent**, for remote desktop and power actions (phase 2). It connects out to `wss://mesh.orbit:8443`.
 - **The Orbit root CA** (Caddy's local CA) in the Local Computer trusted roots, and a hosts-file line for `orbit mesh.orbit zabbix.orbit n8n.orbit`.
@@ -20,7 +20,7 @@ No inbound port is opened on the PCs. Everything works with Windows PowerShell 5
 | `collectors/software.ps1` | `orbit.software`: installed programs (HKLM 64/32-bit + loaded user hives) |
 | `collectors/ports.ps1` | `orbit.ports`: listening TCP and bound UDP ports with process |
 | `collectors/internet.ps1` | `orbit.internet`: prints `internet_ok`, `lan_only` or `offline` |
-| `collectors/sessions.ps1` | `orbit.sessions`: RDP sessions (user, CLIENTNAME, client IP, state, idle, apps) through the WTS API |
+| `collectors/sessions.ps1` | `orbit.users` (`-Users`, every machine): logged-in users with state, idle, CLIENTNAME, client IP and per-user CPU %, RAM, process I/O, GPU %, open TCP connections, top apps, plus machine CPU count and RAM. `orbit.sessions` (RDP servers): the same user list as a bare array, reusing a fresh `orbit.users` result |
 | `collectors/idle.ps1` | `orbit.idle`: last keyboard/mouse input per session, from the helper files |
 | `collectors/security.ps1` | `orbit.security`: antivirus and Windows Update state. `-WuScan` is the slow update search run by a scheduled task |
 | `collectors/logons.ps1` | `orbit.logons`: new logon, logoff, failed logon, lock and unlock events from the Security log since the last run (login history) |
@@ -131,6 +131,7 @@ Add these if the antivirus flags PowerShell running from these folders or blocks
 - **Per-user software:** installs of users who are logged off are not visible (their HKCU isn't loaded). They appear once the user logs on.
 - **Proxy:** `orbit.internet` checks the direct route without a proxy. Proxy-only PCs report `lan_only`.
 - **Login history:** `orbit.logons` needs LocalSystem or admin to read the Security log. Run by hand as a normal user it prints `[]` plus a note on stderr, and the test runner marks that as expected. Lock/unlock events (4800/4801) only appear when the "Audit Other Logon/Logoff Events" policy is on (it is off by default); logon, logoff and failed logons are audited by default.
+- **Per-user resources (`orbit.users`):** CPU and I/O are averages since the previous run (about 60 s), so the first run after a restart shows them empty. The I/O numbers are the Windows per-process I/O counters (files, disks, devices and some network I/O), not pure disk. GPU is empty on machines without "GPU Engine" counters. There is **no per-user network speed**: Windows has no reliable per-user byte counter, so Orbit shows the number of open TCP connections per user as an activity hint and keeps the machine's traffic from the NIC counters. Run as a normal user, only your own processes have CPU and I/O values; the agent runs as SYSTEM and sees all users.
 - **Outside checker:** `orbit.outside` makes one HTTPS call to `https://api.ipify.org` per run to learn the checker's public IP (best effort, `null` if blocked). The test runner probes only `192.0.2.1` (TEST-NET, never answers) and `127.0.0.1`.
 - **Helper start:** users who are already logged on during the install get the helper at their next logon. The installer also tries to start it right away.
 - **VBScript:** the hidden launcher uses wscript. If a future Windows removes VBScript, the installer falls back to hidden PowerShell, which may flash a window once at logon.

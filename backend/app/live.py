@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from .logons import sync_logons
 from .models import Device, Event, Line, RdpSession, Room
 from .providers.base import DeviceLive, Provider
+from .rdp_clients import ClientResolver, fleet_live, is_rdp_only, merge_into_agents, note_session
 from .timeutil import utcnow
 
 log = logging.getLogger("orbit.live")
@@ -63,7 +64,7 @@ def refresh(db: Session, provider: Provider, state: LiveState, force: bool = Fal
 def update_devices(db: Session, provider: Provider) -> dict[int, DeviceLive]:
     now = utcnow()
     devices = list(db.scalars(select(Device).where(Device.state != "retired")).all())
-    live = provider.device_live(devices)
+    live = fleet_live(db, provider, devices)
     rooms_before: dict[int, list[str | None]] = {}
     rooms_after: dict[int, list[str]] = {}
     for d in devices:
@@ -88,7 +89,8 @@ def update_devices(db: Session, provider: Provider) -> dict[int, DeviceLive]:
                     room_id=d.room_id,
                 )
             )
-        if d.state == "approved" and d.room_id and d.type in ROOM_EVENT_TYPES:
+        # Agentless RDP clients are never "offline" (we can't know), so they don't count for the room check.
+        if d.state == "approved" and d.room_id and d.type in ROOM_EVENT_TYPES and not is_rdp_only(d):
             rooms_before.setdefault(d.room_id, []).append(prev)
             rooms_after.setdefault(d.room_id, []).append(lv.online)
         d.last_online_state = lv.online
@@ -121,14 +123,19 @@ def update_devices(db: Session, provider: Provider) -> dict[int, DeviceLive]:
 
 def sync_sessions(db: Session, provider: Provider, device_live: dict[int, DeviceLive]) -> None:
     now = utcnow()
+    merge_into_agents(db, now)  # an agent installed on an RDP-only PC takes over its record
     servers = list(db.scalars(select(Device).where(Device.type == "rdp_server", Device.state == "approved")).all())
     if not servers:
         return
     live = provider.sessions(servers)
-    host_map = {
-        h.upper(): i
-        for i, h in db.execute(select(Device.id, Device.hostname).where(Device.state != "retired")).tuples().all()
-    }
+    # An IP used by several client names in this refresh is NAT or reuse: never match by it.
+    names_by_ip: dict[str, set[str]] = {}
+    for sessions in live.values():
+        for s in sessions:
+            if s.client_ip and s.client_name:
+                names_by_ip.setdefault(s.client_ip.strip(), set()).add(s.client_name.strip().upper())
+    shared_ips = {ip for ip, names in names_by_ip.items() if len(names) > 1}
+    resolver = ClientResolver(db, now, shared_ips)
     for server in servers:
         open_rows = list(
             db.scalars(select(RdpSession).where(RdpSession.server_id == server.id, RdpSession.ended_at.is_(None))).all()
@@ -153,7 +160,10 @@ def sync_sessions(db: Session, provider: Provider, device_live: dict[int, Device
             row.state = s.state
             row.client_name = s.client_name
             row.client_ip = s.client_ip
-            row.client_device_id = host_map.get((s.client_name or "").upper())
+            client = resolver.resolve(s.client_name, s.client_ip, server)
+            row.client_device_id = client.id if client is not None else None
+            if client is not None:
+                note_session(client, s.state, s.client_ip, server, now)
             row.idle_seconds = s.idle_seconds
             row.processes = [
                 {"name": p.name, "title": p.title, "cpu_pct": p.cpu_pct, "mem_mb": p.mem_mb} for p in s.processes

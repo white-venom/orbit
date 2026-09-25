@@ -1,8 +1,10 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
-import type { Branch } from '@/lib/types'
+import type { Branch, SwitchSnmp } from '@/lib/types'
 import { deviceTypeLabel } from '@/lib/status'
+import { emptySnmpV3, snmpV3Body, type SnmpV3Value } from '@/lib/snmp'
+import { SnmpV3Fields } from '@/components/snmp-fields'
 import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Field, Input, NativeSelect } from '@/components/ui/form'
@@ -29,6 +31,19 @@ export function AddDeviceDialog({
   const [roomId, setRoomId] = useState<string>('')
   const [notes, setNotes] = useState('')
   const [touched, setTouched] = useState(false)
+  // SNMP for switches (used when Orbit runs on Zabbix; secrets go only to Zabbix).
+  const [snmpVersion, setSnmpVersion] = useState<'2c' | '3'>('2c')
+  const [community, setCommunity] = useState('')
+  const [v3, setV3] = useState<SnmpV3Value>(() => emptySnmpV3())
+  const [vendorTemplate, setVendorTemplate] = useState('')
+
+  function snmpBody(): SwitchSnmp | undefined {
+    if (type !== 'switch') return undefined
+    const vendor = vendorTemplate.trim() || undefined
+    if (snmpVersion === '3') return { ...snmpV3Body(v3), version: '3', vendor_template: vendor }
+    if (!community && !vendor) return undefined
+    return { version: '2c', community: community || undefined, vendor_template: vendor }
+  }
 
   const ipError = touched && !IP_RE.test(ip.trim()) ? 'Enter a valid IPv4 address (e.g. 192.168.5.20)' : null
   const nameError = touched && !hostname.trim() ? 'Name is required' : null
@@ -36,7 +51,14 @@ export function AddDeviceDialog({
 
   const m = useMutation({
     mutationFn: () =>
-      api.addDevice({ hostname: hostname.trim(), type, ip: ip.trim(), room_id: Number(roomId), notes: notes.trim() || undefined }),
+      api.addDevice({
+        hostname: hostname.trim(),
+        type,
+        ip: ip.trim(),
+        room_id: Number(roomId),
+        notes: notes.trim() || undefined,
+        snmp: snmpBody(),
+      }),
     onSuccess: (d) => {
       toast.success(`${d.hostname} added`)
       void qc.invalidateQueries({ queryKey: ['devices'] })
@@ -45,6 +67,8 @@ export function AddDeviceDialog({
       setHostname('')
       setIp('')
       setNotes('')
+      setCommunity('')
+      setV3((v) => ({ ...v, authPass: '', privPass: '' }))
       setTouched(false)
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not add the device'),
@@ -113,6 +137,34 @@ export function AddDeviceDialog({
             </NativeSelect>
           )}
         </Field>
+        {type === 'switch' ? (
+          <fieldset className="flex flex-col gap-3 rounded-md border border-border p-3">
+            <legend className="px-1 text-sm font-medium text-text">SNMP for port monitoring</legend>
+            <p className="text-xs text-subtle">
+              Orbit adds the switch to Zabbix with these settings. Leave them empty to use the Zabbix defaults. Passwords are
+              kept only in Zabbix.
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="SNMP version">
+                {(p) => (
+                  <NativeSelect {...p} value={snmpVersion} onChange={(e) => setSnmpVersion(e.target.value as '2c' | '3')}>
+                    <option value="2c">v2c</option>
+                    <option value="3">v3 (recommended)</option>
+                  </NativeSelect>
+                )}
+              </Field>
+              {snmpVersion === '2c' ? (
+                <Field label="Community">
+                  {(p) => <Input {...p} type="password" autoComplete="off" value={community} onChange={(e) => setCommunity(e.target.value)} />}
+                </Field>
+              ) : null}
+            </div>
+            {snmpVersion === '3' ? <SnmpV3Fields value={v3} onChange={(patch) => setV3((v) => ({ ...v, ...patch }))} /> : null}
+            <Field label="Zabbix template" help="Optional vendor template, e.g. Cisco IOS by SNMP. Default: the generic one.">
+              {(p) => <Input {...p} value={vendorTemplate} onChange={(e) => setVendorTemplate(e.target.value)} />}
+            </Field>
+          </fieldset>
+        ) : null}
         <Field label="Notes" help="Optional: model, location, etc.">
           {(p) => <Input {...p} value={notes} onChange={(e) => setNotes(e.target.value)} />}
         </Field>

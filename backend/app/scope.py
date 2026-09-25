@@ -1,15 +1,30 @@
-"""Staff scope: which branches and rooms a user may see."""
+"""Staff scope: which branches and rooms a user may see.
+
+Two levels for devices:
+- **manage** (`manages_device`, `manage_filter`): the device's own room is in scope. Needed for every
+  write (approve, edit, move, retire, place, import/export).
+- **see** (`sees_device`, `device_filter`): everything the user manages, plus servers that *serve* one
+  of the user's branches (`Device.serves_branch_id`), read-only. Such a server usually sits in the
+  head office server room, but the staff of the branch it serves see it, its sessions and its users
+  in lists, detail pages, RDP views and overview counts.
+
+A serving server is seen when its `serves_branch_id` is one of the user's `branch_ids`, or its
+`serves_room_id` (the default room for its clients) is one of the user's `room_ids`.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy import ColumnElement, false, or_, select
+from sqlalchemy import ColumnElement, and_, false, or_, select
 from sqlalchemy.orm import Session
 
 from .errors import ApiError, forbidden
 from .models import Device, Room, User
 from .permissions import effective_scope
+
+# Device types that can serve a branch.
+SERVING_TYPES = ("rdp_server", "server")
 
 
 @dataclass(frozen=True)
@@ -49,15 +64,33 @@ class Scope:
             return True
         return branch_id is not None and branch_id in self.branch_ids
 
-    def sees_device(self, device: Device) -> bool:
+    def manages_device(self, device: Device) -> bool:
+        """The device's own room is in scope: the user may change it (with devices.manage)."""
         if self.all:
             return True
         if device.room is None:
             return False
         return self.sees_room(device.room_id, device.room.branch_id)
 
-    def device_filter(self) -> ColumnElement[bool] | None:
-        """SQL condition on Device for this scope, or None for everything."""
+    def sees_served(self, device: Device) -> bool:
+        """The device is a server that serves one of the user's branches (or default rooms)."""
+        if self.all:
+            return True
+        if device.type not in SERVING_TYPES or device.serves_branch_id is None:
+            return False
+        return device.serves_branch_id in self.branch_ids or (
+            device.serves_room_id is not None and device.serves_room_id in self.room_ids
+        )
+
+    def sees_device(self, device: Device) -> bool:
+        return self.manages_device(device) or self.sees_served(device)
+
+    def view_only(self, device: Device) -> bool:
+        """Seen only because the server serves one of the user's branches: no changes allowed."""
+        return not self.manages_device(device) and self.sees_served(device)
+
+    def manage_filter(self) -> ColumnElement[bool] | None:
+        """SQL condition on Device for the devices this user manages, or None for everything."""
         if self.all:
             return None
         conds: list[ColumnElement[bool]] = []
@@ -68,6 +101,21 @@ class Scope:
         if not conds:
             return false()
         return or_(*conds)
+
+    def device_filter(self) -> ColumnElement[bool] | None:
+        """SQL condition on Device for the devices this user sees (read), or None for everything."""
+        if self.all:
+            return None
+        manage = self.manage_filter()
+        served: list[ColumnElement[bool]] = []
+        if self.branch_ids:
+            served.append(Device.serves_branch_id.in_(self.branch_ids))
+        if self.room_ids:
+            served.append(Device.serves_room_id.in_(self.room_ids))
+        if not served:
+            return manage
+        serving = and_(Device.type.in_(SERVING_TYPES), or_(*served))
+        return or_(manage, serving) if manage is not None else serving
 
 
 FULL_SCOPE = Scope(True, frozenset(), frozenset(), frozenset())
@@ -85,3 +133,9 @@ def require_all_scope(scope: Scope) -> None:
 def require_branch(scope: Scope, branch_id: int | None) -> None:
     if not scope.owns_branch(branch_id):
         raise outside_scope()
+
+
+def require_manage(scope: Scope, device: Device) -> None:
+    """403 for a device the user sees only read-only (a server serving one of their branches)."""
+    if not scope.manages_device(device):
+        raise forbidden("You can view this server because it serves your branch, but you can't change it")

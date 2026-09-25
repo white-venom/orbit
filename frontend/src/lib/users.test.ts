@@ -1,0 +1,101 @@
+import { describe, expect, it } from 'vitest'
+import {
+  appsSummary,
+  formatBytesRate,
+  formatMemMb,
+  formatShare,
+  hasUsersView,
+  sortUsersByCpu,
+  stackSegments,
+  stackTotal,
+} from './users'
+import type { UserLoad } from './types'
+
+function load(session_id: number, cpu_pct: number | null, mem_pct: number | null = null): UserLoad {
+  return { session_id, username: `user${session_id}`, state: 'active', cpu_pct, mem_mb: null, mem_pct }
+}
+
+describe('users view helpers', () => {
+  it('shows the tab only for Windows machines with the agent', () => {
+    expect(hasUsersView({ type: 'pc', discovered_by: 'agent' })).toBe(true)
+    expect(hasUsersView({ type: 'rdp_server' })).toBe(true)
+    expect(hasUsersView({ type: 'server', discovered_by: 'agent' })).toBe(true)
+    expect(hasUsersView({ type: 'rdp_client', discovered_by: 'agent' })).toBe(true)
+    expect(hasUsersView({ type: 'rdp_client', discovered_by: 'rdp' })).toBe(false)
+    expect(hasUsersView({ type: 'switch', discovered_by: 'manual' })).toBe(false)
+    expect(hasUsersView({ type: 'printer' })).toBe(false)
+  })
+
+  it('formats memory, I/O rates and shares', () => {
+    expect(formatMemMb(null)).toBe('—')
+    expect(formatMemMb(812.4)).toBe('812 MB')
+    expect(formatMemMb(3276.8)).toBe('3.2 GB')
+    expect(formatMemMb(131072)).toBe('128 GB')
+    expect(formatBytesRate(undefined)).toBe('—')
+    expect(formatBytesRate(0)).toBe('0 B/s')
+    expect(formatBytesRate(340_000)).toBe('340 KB/s')
+    expect(formatBytesRate(1_234_567)).toBe('1.2 MB/s')
+    expect(formatBytesRate(-5)).toBe('0 B/s')
+    expect(formatShare(null)).toBe('—')
+    expect(formatShare(0)).toBe('0.0%')
+    expect(formatShare(3.25)).toBe('3.3%')
+    expect(formatShare(45.4)).toBe('45%')
+  })
+
+  it('sorts users busiest first, unknown CPU last', () => {
+    const users = [
+      { session_id: 3, cpu_pct: null, mem_mb: 900 },
+      { session_id: 2, cpu_pct: 5, mem_mb: 100 },
+      { session_id: 1, cpu_pct: 5, mem_mb: 300 },
+      { session_id: 4, cpu_pct: 20, mem_mb: 50 },
+    ]
+    expect(sortUsersByCpu(users).map((u) => u.session_id)).toEqual([4, 1, 2, 3])
+    expect(users[0].session_id).toBe(3) // input untouched
+  })
+
+  it('summarises apps without .exe', () => {
+    const apps = ['chrome.exe', 'EXCEL.EXE', 'Tally.exe', 'explorer'].map((name) => ({ name, count: 1, cpu_pct: 1, mem_mb: 10 }))
+    expect(appsSummary(apps)).toEqual({ names: ['chrome', 'EXCEL', 'Tally'], rest: 1 })
+    expect(appsSummary([])).toEqual({ names: [], rest: 0 })
+  })
+
+  it('builds stacked segments: top 4 users in fixed slots, then others', () => {
+    const loads = [load(1, 2), load(2, 30), load(3, 0), load(4, 8), load(5, 5), load(6, null), load(7, 4), load(8, 1)]
+    const segs = stackSegments(loads, 'cpu')
+    expect(segs.map((s) => [s.label, s.value, s.slot])).toEqual([
+      ['user2', 30, 1],
+      ['user4', 8, 2],
+      ['user5', 5, 3],
+      ['user7', 4, 4],
+      ['4 other users', 3, 5],
+    ])
+    expect(stackTotal(segs)).toBe(50)
+  })
+
+  it('keeps each user in the same colour slot in the CPU and RAM bars', () => {
+    const loads = [load(1, 10, 5), load(2, 2, 40), load(3, 0, 0)]
+    const cpu = stackSegments(loads, 'cpu')
+    const ram = stackSegments(loads, 'ram')
+    expect(cpu.map((s) => [s.label, s.slot])).toEqual([
+      ['user1', 1],
+      ['user2', 2],
+    ])
+    expect(ram.map((s) => [s.label, s.slot, s.value])).toEqual([
+      ['user1', 1, 5],
+      ['user2', 2, 40],
+    ])
+  })
+
+  it('uses the RAM share for the RAM bar and caps the total at 100', () => {
+    const segs = stackSegments([load(1, 1, 70), load(2, 1, 50)], 'ram')
+    expect(segs.map((s) => s.label)).toEqual(['user1', 'user2'])
+    expect(stackTotal(segs)).toBe(100)
+    expect(stackSegments([load(1, 1, 10), load(2, 1, 5)], 'ram', 1).at(-1)).toEqual({
+      key: 'others',
+      label: '1 other user',
+      value: 5,
+      slot: 5,
+    })
+    expect(stackSegments([], 'cpu')).toEqual([])
+  })
+})

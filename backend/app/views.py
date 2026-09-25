@@ -12,6 +12,7 @@ from . import risk
 from .logons import logon_out, logon_query
 from .models import Device, Firewall, Line, LogonEvent, RdpSession, Room
 from .providers.base import DeviceLive, FirewallLive, LineLive, Provider
+from .rdp_clients import fleet_live, multi_branch, placement_note
 from .schemas import (
     DeviceDetail,
     DeviceSummary,
@@ -34,6 +35,9 @@ from .schemas import (
 )
 from .scope import Scope
 from .timeutil import utcnow
+
+DISCOVERED_BY = ("agent", "scan", "manual", "rdp")
+SESSION_HISTORY_LIMIT = 20
 
 
 def device_query() -> Any:
@@ -79,8 +83,30 @@ def device_summary(d: Device, lv: DeviceLive, sessions_count: int | None) -> Dev
         rx_bps=lv.rx_bps,
         tx_bps=lv.tx_bps,
         sessions_count=sessions_count,
+        # orbit.users count; an RDP server without it (older agent) falls back to its open RDP sessions.
+        users_count=(
+            sessions_count
+            if lv.users_count is None and d.type == "rdp_server" and lv.online == "online"
+            else lv.users_count
+        ),
         guessed_kind=_guessed_kind(d),
+        discovered_by=d.discovered_by if d.discovered_by in DISCOVERED_BY else "agent",  # type: ignore[arg-type]
+        **_serves_fields(d),
     )
+
+
+def _serves_fields(d: Device) -> dict[str, Any]:
+    """Fields for "server serves a branch", plus the RDP-client placement flags (see rdp_clients.py)."""
+    out: dict[str, Any] = {"rdp_multi_branch": multi_branch(d), "placement_note": placement_note(d)}
+    if d.serves_branch_id is not None:
+        sb, sr = d.serves_branch, d.serves_room
+        out.update(
+            serves_branch_id=d.serves_branch_id,
+            serves_branch_name=sb.name if sb else None,
+            serves_room_id=d.serves_room_id,
+            serves_room_name=sr.name if sr else None,
+        )
+    return out
 
 
 def _guessed_kind(d: Device) -> str | None:
@@ -93,7 +119,7 @@ def _guessed_kind(d: Device) -> str | None:
 
 
 def summaries(db: Session, provider: Provider, devices: list[Device]) -> list[tuple[Device, DeviceLive, DeviceSummary]]:
-    live = provider.device_live(devices)
+    live = fleet_live(db, provider, devices)
     counts = open_session_counts(db, [d.id for d in devices if d.type == "rdp_server"])
     out = []
     for d in devices:
@@ -158,6 +184,16 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
     else:
         sq = sq.where(RdpSession.client_device_id == d.id)
     rows = db.scalars(sq.where(RdpSession.ended_at.is_(None)).order_by(RdpSession.logon_at.desc())).all()
+    history: list[RdpSession] = []
+    if d.type != "rdp_server":
+        history = list(
+            db.scalars(
+                session_query()
+                .where(RdpSession.client_device_id == d.id, RdpSession.ended_at.is_not(None))
+                .order_by(RdpSession.ended_at.desc(), RdpSession.id.desc())
+                .limit(SESSION_HISTORY_LIMIT)
+            ).all()
+        )
     try:
         hardware = HardwareOut.model_validate(d.hardware or {})
     except ValidationError:
@@ -189,6 +225,7 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
             risk.security_issues(d.type, port_dicts, security.model_dump(), hardware.model_dump(), utcnow()),
         ),
         sessions=[session_out(r) for r in rows],
+        session_history=[session_out(r) for r in history],
         last_logons=[
             logon_out(r)
             for r in db.scalars(
@@ -258,4 +295,6 @@ def firewall_out(fw: Firewall, fl: FirewallLive | None) -> FirewallOut:
         threats_24h=fl.threats_24h,
         api_connected=fl.api_connected,
         snmp_connected=fl.snmp_connected,
+        snmp_saved=fw.snmp_secret is not None,
+        api_saved=fw.api_token_secret is not None,
     )

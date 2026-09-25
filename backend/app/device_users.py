@@ -1,0 +1,142 @@
+"""Logged-in users of a device and what each one uses (orbit.users, see docs/zabbix-items.md).
+
+Feeds DeviceDetail.users / users_totals and the per-user bars of GET /rdp/servers. The client PC of a
+remote session is matched like RDP sessions: on an RDP server through the open RdpSession row (which the
+live refresh already resolved), elsewhere by host name (also the first 15 characters, a NetBIOS name).
+Network use per user is not measured (Windows has no reliable per-user byte counter): `connections`
+counts the user's established TCP connections as an activity hint.
+"""
+
+from __future__ import annotations
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, joinedload
+
+from .models import Device, RdpSession, Room
+from .providers.base import LiveUser, LiveUsers, Provider
+from .rdp_clients import NETBIOS_LEN, is_rdp_only
+from .schemas import DeviceUserOut, UserAppOut, UserLoadOut, UsersTotalsOut
+
+# Device types that run Windows with the Orbit agent (and so can report logged-in users).
+USER_DEVICE_TYPES = ("pc", "server", "rdp_server", "rdp_client")
+
+
+def has_users(d: Device) -> bool:
+    return d.type in USER_DEVICE_TYPES and not is_rdp_only(d)
+
+
+def mem_pct(mem_mb: float | None, total_mb: float | None) -> float | None:
+    if mem_mb is None or not total_mb:
+        return None
+    return round(min(100.0, mem_mb / total_mb * 100), 1)
+
+
+def busiest_first(users: list[LiveUser]) -> list[LiveUser]:
+    return sorted(users, key=lambda u: (-(u.cpu_pct or 0.0), -(u.mem_mb or 0.0), u.session_id))
+
+
+def _client_devices(db: Session, d: Device, lu: LiveUsers) -> dict[int, Device]:
+    """session_id -> the client PC's device, where one is known."""
+    out: dict[int, Device] = {}
+    if d.type == "rdp_server":
+        rows = db.scalars(
+            select(RdpSession)
+            .options(joinedload(RdpSession.client_device).joinedload(Device.room).joinedload(Room.branch))
+            .where(RdpSession.server_id == d.id, RdpSession.ended_at.is_(None))
+        ).all()
+        for r in rows:
+            if r.client_device is not None and r.client_device.state != "retired":
+                out[r.session_id] = r.client_device
+    wanted = {
+        u.client_name.strip().upper(): u.session_id
+        for u in lu.users
+        if u.session_id not in out and u.client_name and u.client_name.strip()
+    }
+    if not wanted:
+        return out
+    keys = list(wanted)
+    candidates = db.scalars(
+        select(Device)
+        .options(joinedload(Device.room).joinedload(Room.branch))
+        .where(
+            Device.state != "retired",
+            func.upper(Device.hostname).in_(keys) | func.upper(func.substr(Device.hostname, 1, NETBIOS_LEN)).in_(keys),
+        )
+    ).all()
+    by_name: dict[str, Device] = {}
+    # Agent/manual devices win over RDP-only records with the same name (as in rdp_clients.ClientResolver).
+    for c in sorted(candidates, key=lambda x: (is_rdp_only(x), x.id)):
+        up = c.hostname.strip().upper()
+        by_name.setdefault(up, c)
+        by_name.setdefault(up[:NETBIOS_LEN], c)
+    for name, sid in wanted.items():
+        found = by_name.get(name)
+        if found is not None and found.id != d.id:
+            out[sid] = found
+    return out
+
+
+def user_out(u: LiveUser, total_mb: float | None, client: Device | None) -> DeviceUserOut:
+    room = client.room if client is not None else None
+    return DeviceUserOut(
+        session_id=u.session_id,
+        username=u.username,
+        domain=u.domain,
+        state=u.state,  # type: ignore[arg-type]
+        logon_at=u.logon_at,
+        idle_seconds=u.idle_seconds,
+        client_name=u.client_name,
+        client_ip=u.client_ip,
+        client_device_id=client.id if client is not None else None,
+        client_branch_name=room.branch.name if room is not None else None,
+        client_room_name=room.name if room is not None else None,
+        cpu_pct=u.cpu_pct,
+        mem_mb=u.mem_mb,
+        mem_pct=mem_pct(u.mem_mb, total_mb),
+        process_count=u.process_count,
+        disk_read_bps=u.disk_read_bps,
+        disk_write_bps=u.disk_write_bps,
+        gpu_pct=u.gpu_pct,
+        connections=u.connections,
+        top_apps=[UserAppOut(name=a.name, count=a.count, cpu_pct=a.cpu_pct, mem_mb=a.mem_mb) for a in u.top_apps],
+    )
+
+
+def totals_out(lu: LiveUsers) -> UsersTotalsOut:
+    return UsersTotalsOut(
+        cpu_count=lu.cpu_count,
+        mem_total_mb=lu.mem_total_mb,
+        gpu_available=lu.gpu_available,
+        collected_at=lu.collected_at,
+    )
+
+
+def users_info(db: Session, provider: Provider, d: Device) -> tuple[list[DeviceUserOut], UsersTotalsOut | None]:
+    """(users busiest first, machine totals). ([], None) when there is no fresh data or no agent."""
+    if not has_users(d) or d.state == "retired":
+        return [], None
+    lu = provider.users([d]).get(d.id)
+    if lu is None:
+        return [], None
+    clients = _client_devices(db, d, lu)
+    users = [user_out(u, lu.mem_total_mb, clients.get(u.session_id)) for u in busiest_first(lu.users)]
+    return users, totals_out(lu)
+
+
+def server_loads(provider: Provider, servers: list[Device]) -> dict[int, tuple[list[UserLoadOut], float | None]]:
+    """RDP server id -> (per-user CPU/RAM slices busiest first, total RAM MB). Servers without data are left out."""
+    out: dict[int, tuple[list[UserLoadOut], float | None]] = {}
+    for sid, lu in provider.users(servers).items():
+        loads = [
+            UserLoadOut(
+                session_id=u.session_id,
+                username=u.username,
+                state=u.state,  # type: ignore[arg-type]
+                cpu_pct=u.cpu_pct,
+                mem_mb=u.mem_mb,
+                mem_pct=mem_pct(u.mem_mb, lu.mem_total_mb),
+            )
+            for u in busiest_first(lu.users)
+        ]
+        out[sid] = (loads, lu.mem_total_mb)
+    return out

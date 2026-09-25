@@ -5,18 +5,21 @@ Each firewall needs 5 tasks. The Orbit host IP is **192.168.5.67**. The firewall
 | # | Task | Why |
 |---|---|---|
 | 1 | Allow rule: agent subnets → 192.168.5.67, TCP 8443 + 10051 | So the PC agents can reach Orbit |
-| 2 | SNMPv3 read-only, only from 192.168.5.67 | CPU, sessions, WAN stats (req 10) |
-| 3 | API account read-only, trusted host 192.168.5.67 | Interfaces, routes, subnet list |
-| 4 | API account control (in phase 4) | Block IP, rule toggle, backup |
-| 5 | Syslog → 192.168.5.67 UDP 514 | Events, VPN up/down, threats |
+| 2 | SNMPv3 read-only (authPriv), queries only from 192.168.5.67 | CPU, memory, sessions, uptime, WAN traffic, VPN tunnels (req 10). **This alone gives the Phase 1 stats.** |
+| 3 | API admin with a read-only profile, trusted host 192.168.5.67 | Optional in Phase 1: the *Test* button checks the login and reads model/firmware |
+| 4 | API control account (in phase 4) | Block IP, rule toggle, backup |
+| 5 | Syslog → 192.168.5.67 UDP 514 | "Threats blocked 24h", VPN up/down and admin events |
 
-- Keep all passwords/tokens in the password manager. You will enter them in the Orbit dashboard later (*Firewalls → Add*), where they are stored encrypted.
+- Keep all passwords/tokens in the password manager.
+  - SNMPv3 user and passwords go into **Zabbix** (host macros, see `infra/zabbix/README.md` → "Firewalls").
+  - The API login goes into **Orbit** (*Firewalls → Add/Edit*), where it is stored encrypted and never shown again.
 - Below, replace each `<...>` with your own values.
+- Nothing here is opened on the WAN side.
 
 ---
 
 ## FortiGate 40F (FortiOS 7.x, CLI)
-Web UI → open **CLI console** at the top right, or use SSH.
+Web UI → open **CLI console** at the top right, or use SSH. Note the hostname first: `get system status` → `Hostname` (this is the `devname` in syslog and a good Zabbix host name).
 
 ### 1. Allow rule (agents → Orbit)
 ```
@@ -29,6 +32,9 @@ config firewall service custom
     edit "orbit-zabbix"
         set tcp-portrange 10051
     next
+    edit "orbit-https"
+        set tcp-portrange 8443
+    next
 end
 config firewall policy
     edit 0
@@ -37,7 +43,7 @@ config firewall policy
         set dstintf "<192.168.5.x interface>"
         set srcaddr "<address group of PC subnets>"
         set dstaddr "orbit-host"
-        set service "HTTPS" "orbit-zabbix"
+        set service "orbit-https" "orbit-zabbix"
         set schedule "always"
         set action accept
         set nat disable
@@ -47,30 +53,57 @@ end
 ```
 - Add the same rule on the branch firewalls too (VPN interface → orbit-host).
 
-### 2. SNMPv3
+### 2. SNMPv3 (read-only, authPriv)
 ```
 config system snmp sysinfo
     set status enable
+    set description "<site>"
+    set location "<room/rack>"
 end
 config system snmp user
     edit "orbit"
-        set notify-hosts 192.168.5.67
+        set status enable
+        set queries enable
+        set query-port 161
+        set trap-status disable
         set security-level auth-priv
         set auth-proto sha256
-        set auth-pwd <strong password 1>
+        set auth-pwd <strong password 1, 8+ chars>
         set priv-proto aes256
-        set priv-pwd <strong password 2>
+        set priv-pwd <strong password 2, 8+ chars>
     next
 end
 config system interface
-    edit "<192.168.5.x interface>"
+    edit "<LAN interface facing 192.168.5.x>"
         append allowaccess snmp
     next
 end
 ```
-- Do **not** open SNMP on the WAN interface.
+**Trusted host for SNMP.** An SNMPv3 user has no source-IP list, so allow UDP 161 on the LAN interface only from Orbit with a local-in policy:
+```
+config firewall local-in-policy
+    edit 0
+        set intf "<LAN interface facing 192.168.5.x>"
+        set srcaddr "orbit-host"
+        set dstaddr "all"
+        set service "SNMP"
+        set schedule "always"
+        set action accept
+    next
+    edit 0
+        set intf "<LAN interface facing 192.168.5.x>"
+        set srcaddr "all"
+        set dstaddr "all"
+        set service "SNMP"
+        set schedule "always"
+        set action deny
+    next
+end
+```
+- Do **not** add `snmp` to `allowaccess` on a WAN interface.
+- In Zabbix: SNMPv3, security name `orbit`, authPriv, **SHA256** / **AES256**, template **FortiGate by SNMP**.
 
-### 3. API read-only account
+### 3. API admin, read-only (optional in Phase 1)
 ```
 config system accprofile
     edit "orbit_readonly"
@@ -89,6 +122,7 @@ config system accprofile
 end
 config system api-user
     edit "orbit-ro"
+        set comments "Orbit dashboard, read-only"
         set accprofile "orbit_readonly"
         set vdom "root"
         config trusthost
@@ -101,6 +135,11 @@ end
 execute api-user generate-key orbit-ro
 ```
 - The printed key is shown **only once**. Copy it right away.
+- Orbit calls only these read endpoints with `Authorization: Bearer <key>`: `GET /api/v2/monitor/system/status`, `/monitor/system/resource/usage`, `/monitor/vpn/ipsec`, `/monitor/system/interface`.
+- HTTPS admin port: 443 by default (`get system global | grep admin-sport`). If it was changed, enter it as **API port** in Orbit.
+- Certificate: the 40F uses its self-signed `Fortinet_GUI_Server` certificate, which fails normal verification. Open `https://<firewall IP>` from a LAN PC, view the certificate, copy its **SHA-256 fingerprint** and paste it as **API certificate SHA-256** in Orbit (it is pinned). The *Test* button also shows the fingerprint it saw, so you can compare. Installing a certificate from your own CA instead also works (no pin needed).
+
+In Orbit (*Firewalls → Add*): brand `fortigate`, `mgmt_ip` = the LAN IP, **API token** = the key, API username empty.
 
 ### 4. API control account (create in phase 4)
 - Create `orbit-rw` the same way. In its profile set `fwgrp read-write` and `sysgrp read-write`, the rest read. Same trusted host 192.168.5.67.
@@ -113,43 +152,53 @@ config log syslogd setting
     set port 514
     set mode udp
     set facility local7
+    set format default
+    set source-ip <the firewall's LAN IP facing 192.168.5.x>
 end
 config log syslogd filter
     set severity information
     set forward-traffic disable
     set local-traffic disable
+    set multicast-traffic disable
+    set sniffer-traffic disable
+    set anomaly enable
 end
 ```
-- `forward-traffic` can be turned on later. It creates a lot of volume, so it is off for now.
-- Note the firewall's `devname` (`get system status` → Hostname). Orbit identifies the firewall in syslog by this name.
+- `format default` gives the `key="value"` lines Orbit parses (`devname=`, `devid=`, `type=traffic|utm|event`, `subtype=`, `action=`).
+- UTM logs (IPS, antivirus, anomaly) are only written when the firewall policies use those security profiles **with logging on** (policy → *Log allowed traffic: Security events*).
+- `forward-traffic` stays off: it creates a lot of volume and Orbit doesn't need it.
 
 ---
 
 ## Sophos XGS (SFOS v20/v21, Web admin)
-> If the model turns out to be **SG / UTM 9**, it has been end-of-life since 30-06-2026. It should be replaced.
+> If the model turns out to be **SG / UTM 9**, it has been end-of-life since 30-06-2026. It should be replaced (UTM 9 has a different MIB and API; the template below won't work).
 
 ### 1. Allow rule
 1. *Rules and policies → Firewall rules → Add firewall rule*
 2. Name `agents-to-orbit`. Source zones: LAN (+ VPN). Source networks: PC subnets.
 3. Destination zone: the zone where 192.168.5.67 is. Destination network: new host `orbit-host` = 192.168.5.67.
-4. Services: HTTPS + new service `orbit-zabbix` (TCP 10051).
+4. Services: new services `orbit-https` (TCP 8443) and `orbit-zabbix` (TCP 10051).
 5. Action: Accept. Log firewall traffic: on. **Do not create a linked NAT rule** (no masquerade).
 
 ### 2. SNMPv3
-1. *Administration → SNMP* → Agent: enable. Fill in the name/location.
+1. *Administration → SNMP* → **SNMP agent**: enable, fill in name/location/contact. Download the MIB from the same page if you want to browse it.
 2. *SNMPv3 user → Add*:
-   - User `orbit`
-   - Authentication: SHA (the strongest option available)
-   - Encryption: AES
-   - Strong passwords for both
-   - Allowed hosts / trap host: 192.168.5.67
-3. *Administration → Device access*: tick SNMP only on the **LAN** zone.
+   - Username `orbit`
+   - **Accept queries from the hosts:** 192.168.5.67 (this is the trusted host)
+   - Send traps to the hosts: empty (Orbit doesn't use traps yet)
+   - Authorization algorithm: the strongest listed (**SHA256**, else SHA), password 1
+   - Encryption algorithm: **AES**, password 2
+3. *Administration → Device access*: tick **SNMP** only for the **LAN** zone (the zone that reaches 192.168.5.67). Also tick **Ping/Ping6** for LAN, so Zabbix's ICMP check works.
+- In Zabbix: SNMPv3, security name `orbit`, authPriv, the same algorithms (Sophos "AES" = AES128), template **Orbit Sophos SFOS by SNMP** (`infra/zabbix/orbit-sophos-sfos-snmp.yaml`).
 
-### 3. API read-only account
-1. *Profiles → Device access → Add*: `Orbit read-only`. Everything **Read-only**.
-2. *Authentication → Administrators → Add*: user `orbit-ro`, profile `Orbit read-only`, strong password.
-3. *Backup & firmware → API*: **enable API configuration**. Allowed IP address: **192.168.5.67**.
-4. Orbit uses the XML API `/webconsole/APIController` with this user/password, through the official Python SDK (`sophos-firewall-sdk`).
+### 3. API admin, read-only (optional in Phase 1)
+1. *Profiles → Device access → Add*: `Orbit read-only`. Set every area to **Read-only**.
+2. *Authentication → Users → Add*: user type **Administrator**, username `orbit-ro`, profile `Orbit read-only`, strong password.
+3. *Backup & firmware → API*: **API configuration: enable**. **Allowed IP address: 192.168.5.67** (the trusted host). Save.
+4. Orbit sends only a `<Login>` request to `https://<firewall IP>:4444/webconsole/APIController` (read-only; the reply's API version shows the SFOS release).
+5. Certificate: the admin console uses the self-signed `ApplianceCertificate`. Open `https://<firewall IP>:4444` from a LAN PC, copy the certificate's **SHA-256 fingerprint** and paste it as **API certificate SHA-256** in Orbit.
+
+In Orbit (*Firewalls → Add*): brand `sophos`, `mgmt_ip` = the LAN IP, **API username** `orbit-ro`, **API token** = its password, API port empty (4444) unless the admin port was changed.
 
 ### 4. API control account (in phase 4)
 - Create `orbit-rw` the same way. Give its profile read-write on firewall rules + system.
@@ -158,17 +207,20 @@ end
 1. *System services → Log settings → Add* (Syslog server):
    - Name `orbit`
    - IP 192.168.5.67
-   - Port 514, UDP
+   - Port 514, UDP (no TLS)
    - Facility `DAEMON`, severity `Information`
-   - Format: *Device standard format*
-2. In the Log settings table, tick these for the `orbit` column: System events, Admin events, VPN, IPS/ATP, Firewall (only "denied").
+   - Format: **Device standard format** (the `key="value"` lines Orbit parses: `device_name=`, `device_serial_id=`, `log_type=`, `log_subtype=`)
+2. In the Log settings table, tick these for the `orbit` column: System events, Admin events, VPN, **IPS**, **ATP**, **Anti-virus**, Firewall (only "denied").
 
 ---
 
 ## Check (done by the Orbit person)
-- Zabbix: create an SNMPv3 host and click *Test*. The firewall's CPU/uptime should appear.
+- Zabbix: create the SNMPv3 host (see `infra/zabbix/README.md` → "Firewalls") and click *Test* on the interface. The firewall's CPU/uptime should appear. After 5–10 minutes *Latest data* shows the interfaces (tag `interface`) and VPN tunnels.
+- Orbit: *Firewalls → the firewall → Test*. Expected: "SNMP OK." and, if an API login is saved, "FortiOS API OK: FortiGate 40F, v7.x…" / "SFOS API OK: login accepted…".
+- In Orbit (*Firewalls → Edit → WAN ports*), link each line and set its **port** to the interface name Zabbix shows (e.g. `wan1`, `Port2`). The line then gets its traffic from that port.
 - Check syslog in the VM:
   ```
   orbit-compose exec syslog tail -f /var/log/orbit-syslog/fw-$(date +%F).log
+  orbit-compose exec syslog ls /var/log/orbit-syslog/by-firewall/
   ```
 - From a test PC: `Test-NetConnection 192.168.5.67 -Port 10051` → `TcpTestSucceeded : True`

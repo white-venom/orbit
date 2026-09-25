@@ -151,6 +151,34 @@ zabbix_export:
           tags:
             - tag: component
               value: usage
+        - uuid: 53ab3117948c434fb80001169b4b9c4e
+          name: 'Orbit: logged-in users and their resources (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.users
+          delay: 60s
+          timeout: 10s
+          history: 7d
+          value_type: TEXT
+          description: 'Every user session on the machine with state, idle time and per-user CPU %, RAM, process I/O, GPU %, open TCP connections and top apps, plus machine totals {cpu_count, mem_total_mb}. On RDP servers the Orbit backend also builds the RDP session list from it (req 3, 9, 19).'
+          tags:
+            - tag: component
+              value: usage
+        - uuid: 4884da0110e742149e95ae6a60506092
+          name: 'Orbit: logged-in user count'
+          type: DEPENDENT
+          key: orbit.users.count
+          history: 30d
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.users.length()'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+          master_item:
+            key: orbit.users
+          tags:
+            - tag: component
+              value: usage
         - uuid: 026da7f3c0cc42aba4ff664cf27dc915
           name: 'Orbit: security status (JSON)'
           type: ZABBIX_ACTIVE
@@ -251,6 +279,9 @@ zabbix_export:
       description: |
         Orbit: extra items for the head-office RDP servers (link together with "Orbit Windows").
         orbit.sessions returns a JSON array: [{session_id, username, state, client_name, client_ip, logon_at, idle_seconds, processes:[...]}].
+        It is the same user list as orbit.users (from "Orbit Windows"); the agent reuses the last orbit.users result, so
+        polling both costs no second measurement. The Orbit backend prefers orbit.users and also uses this item to
+        recognise a host as an RDP server.
       vendor:
         name: Orbit
         version: 7.0-1

@@ -84,8 +84,14 @@ class Device(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     approved_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     retired_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    # Servers / RDP servers only: the branch whose PCs use this server ("S1 serves Branch 1"), and the
+    # default room (in that branch) for new RDP clients placed by the server rule. See rdp_clients.py.
+    serves_branch_id: Mapped[int | None] = mapped_column(ForeignKey("branches.id"), nullable=True, index=True)
+    serves_room_id: Mapped[int | None] = mapped_column(ForeignKey("rooms.id"), nullable=True)
 
-    room: Mapped[Room | None] = relationship()
+    room: Mapped[Room | None] = relationship(foreign_keys=[room_id])
+    serves_branch: Mapped[Branch | None] = relationship(foreign_keys=[serves_branch_id])
+    serves_room: Mapped[Room | None] = relationship(foreign_keys=[serves_room_id])
 
 
 class RdpSession(Base):

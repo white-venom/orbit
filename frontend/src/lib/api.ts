@@ -7,6 +7,8 @@ import type {
   DeviceType,
   DiscoveryStatus,
   Firewall,
+  FirewallInput,
+  FirewallTestResult,
   ImportLayoutResult,
   Line,
   LogonEvent,
@@ -22,6 +24,8 @@ import type {
   RdpSession,
   Room,
   SecurityFleet,
+  ServesRuleResult,
+  SwitchSnmp,
   User,
 } from './types'
 
@@ -136,10 +140,23 @@ export const api = {
   approve: (id: number, b: { room_id: number; type?: string }) => post<DeviceSummary>(`/devices/${id}/approve`, b),
   approveBulk: (b: { ids: number[]; room_id?: number; use_naming_rule: boolean }) =>
     post<{ approved: number; skipped: { id: number; reason: string }[] }>('/devices/approve-bulk', b),
-  addDevice: (b: { hostname: string; type: string; ip: string; room_id: number; serial?: string; notes?: string }) =>
+  addDevice: (b: {
+    hostname: string
+    type: string
+    ip: string
+    room_id: number
+    serial?: string
+    notes?: string
+    snmp?: SwitchSnmp
+  }) =>
     post<DeviceSummary>('/devices', b),
   updateDevice: (id: number, b: Partial<{ hostname: string; type: string; room_id: number; notes: string | null }>) =>
     patch<DeviceDetail>(`/devices/${id}`, b),
+  /** Which branch a server serves (null clears), and the default room for its new RDP clients. */
+  setServesBranch: (id: number, b: { serves_branch_id: number | null; serves_room_id?: number | null }) =>
+    patch<DeviceDetail>(`/devices/${id}`, b),
+  /** Re-apply the placement rules to this server's RDP clients that have no room yet. */
+  applyServesRule: (id: number, dryRun: boolean) => post<ServesRuleResult>(`/devices/${id}/serves-rule`, { dry_run: dryRun }),
   retireDevice: (id: number) => del<void>(`/devices/${id}`),
   discoveryStatus: () => get<DiscoveryStatus>('/discovery/status'),
   runDiscovery: () => post<{ run_id: string; started: boolean }>('/discovery/run'),
@@ -159,6 +176,11 @@ export const api = {
     get<MetricSeries>(`/lines/${id}/metrics`, { metric, range }),
   firewalls: () => get<{ items: Firewall[]; as_of: string }>('/firewalls'),
   firewall: (id: number) => get<Firewall>(`/firewalls/${id}`),
+  createFirewall: (b: FirewallInput) => post<Firewall>('/firewalls', b),
+  updateFirewall: (id: number, b: FirewallInput) => patch<Firewall>(`/firewalls/${id}`, b),
+  deleteFirewall: (id: number) => del<void>(`/firewalls/${id}`),
+  testFirewall: (id: number) => post<FirewallTestResult>(`/firewalls/${id}/test`),
+  updateLine: (id: number, b: Partial<Pick<Line, 'firewall_id' | 'firewall_port'>>) => patch<Line>(`/lines/${id}`, b),
   networks: () => get<{ items: Network[] }>('/networks'),
 
   // audit

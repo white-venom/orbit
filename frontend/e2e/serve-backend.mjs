@@ -12,7 +12,8 @@ const backend = resolve(here, '../../backend')
 const port = process.env.ORBIT_E2E_API_PORT ?? '8050'
 const dir = join(tmpdir(), 'orbit-e2e')
 mkdirSync(dir, { recursive: true })
-const db = join(dir, 'orbit-e2e.db')
+// One file per API port, so two e2e runs on different ports never share a database.
+const db = join(dir, port === '8050' ? 'orbit-e2e.db' : `orbit-e2e-${port}.db`)
 for (const f of [db, `${db}-journal`, `${db}-wal`, `${db}-shm`]) rmSync(f, { force: true })
 
 const python =

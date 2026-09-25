@@ -4,7 +4,7 @@ import { Plus, Search } from 'lucide-react'
 import { useDevices, useTree } from '@/lib/queries'
 import { useAuth } from '@/lib/auth'
 import { formatBps, formatDuration, relativeTime, absoluteTime } from '@/lib/format'
-import { internetStatus, onlineStatus, deviceTypeLabel } from '@/lib/status'
+import { internetStatus, isRdpOnly, onlineStatus, deviceTypeLabel } from '@/lib/status'
 import type { DeviceSummary, DeviceType } from '@/lib/types'
 import { Card } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -13,7 +13,7 @@ import { Input, NativeSelect } from '@/components/ui/form'
 import { StatusText } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
-import { DeviceTypeIcon, Mono } from '@/components/domain'
+import { DeviceTypeIcon, Mono, NoAgentBadge } from '@/components/domain'
 import { HierarchyTree } from '@/components/hierarchy-tree'
 import { SplitView } from '@/components/layout/resizable'
 import { AddDeviceDialog } from './add-device-dialog'
@@ -57,6 +57,7 @@ export function DevicesPage() {
           <span className="flex items-center gap-2">
             <DeviceTypeIcon type={d.type} />
             <Mono className="font-medium text-text">{d.hostname}</Mono>
+            {isRdpOnly(d) ? <NoAgentBadge /> : null}
           </span>
         ),
       },
@@ -83,6 +84,14 @@ export function DevicesPage() {
       },
       { key: 'ip', header: 'IP', mono: true, sort: (d) => ipSortKey(d.primary_ip), cell: (d) => d.primary_ip ?? '—' },
       { key: 'user', header: 'User', sort: (d) => d.logged_in_user, cell: (d) => d.logged_in_user ?? '—', hideBelow: 'xl' },
+      {
+        key: 'users',
+        header: 'Users',
+        align: 'right',
+        sort: (d) => d.users_count,
+        cell: (d) => <span className="text-muted">{d.users_count ?? '—'}</span>,
+        hideBelow: 'lg',
+      },
       {
         key: 'net',
         header: 'Network ↓ / ↑',

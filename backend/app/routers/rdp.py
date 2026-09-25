@@ -10,6 +10,7 @@ from sqlalchemy import func, or_, select
 
 from ..db import LIKE_ESCAPE, contains_pattern
 from ..deps import DbDep, ProviderDep, ScopeDep, require_permission
+from ..device_users import server_loads
 from ..live import ensure_fresh
 from ..models import Device, RdpSession, Room, User
 from ..schemas import RdpHistoryList, RdpServerList, RdpServerOut, RdpSessionList
@@ -100,9 +101,11 @@ def servers(request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep,
         query = query.where(cond)
     devices = list(db.scalars(query.order_by(Device.hostname)).unique().all())
     counts = open_session_counts(db, [d.id for d in devices])
+    loads = server_loads(provider, devices)
     items = []
     for d, lv, summary in summaries(db, provider, devices):
         c = counts.get(d.id, {})
+        user_loads, mem_total = loads.get(d.id, ([], None)) if lv.online == "online" else ([], None)
         items.append(
             RdpServerOut(
                 **summary.model_dump(),
@@ -111,6 +114,8 @@ def servers(request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep,
                 sessions_disconnected=c.get("disconnected", 0),
                 cpu_pct=lv.cpu_pct,
                 ram_pct=lv.ram_pct,
+                user_loads=user_loads,
+                mem_total_mb=mem_total,
             )
         )
     return RdpServerList(items=items, as_of=utcnow())

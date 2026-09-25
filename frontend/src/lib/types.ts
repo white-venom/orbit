@@ -11,6 +11,7 @@ export type DeviceType =
   | 'other'
   | 'unknown'
 export type DeviceState = 'pending' | 'approved' | 'retired'
+export type DiscoveredBy = 'agent' | 'scan' | 'manual' | 'rdp'
 export type OnlineState = 'online' | 'offline' | 'unknown'
 export type InternetState = 'internet_ok' | 'lan_only' | 'offline' | 'unknown'
 export type Health = 'ok' | 'warning' | 'critical' | 'unknown'
@@ -141,8 +142,37 @@ export interface DeviceSummary {
   rx_bps: number | null
   tx_bps: number | null
   sessions_count: number | null
+  /** Logged-in user sessions now (agent item orbit.users); null = unknown / no agent data. */
+  users_count?: number | null
   /** Scan-found devices only: printer | windows | camera | network_device | linux | web_device | unknown */
   guessed_kind?: string | null
+  /** How Orbit learned about the device. "rdp" = agentless PC seen only as an RDP client. */
+  discovered_by?: DiscoveredBy
+  /** server / rdp_server only: the branch whose PCs use it, and the default room for its new clients. */
+  serves_branch_id?: number | null
+  serves_branch_name?: string | null
+  serves_room_id?: number | null
+  serves_room_name?: string | null
+  /** RDP clients: uses servers of two or more branches. */
+  rdp_multi_branch?: boolean
+  /** Why the placement rule left an RDP client where it is (e.g. "Connects to S1 (serves Branch 1) — choose a room"). */
+  placement_note?: string | null
+}
+
+export interface ServesRuleMove {
+  id: number
+  hostname: string
+  from_label: string | null
+  to_room_id: number
+  to_label: string
+  rule: 'naming' | 'server' | 'general'
+  multi_branch: boolean
+}
+
+export interface ServesRuleResult {
+  moves: ServesRuleMove[]
+  stay_pending: { id: number; hostname: string; reason: string; multi_branch: boolean }[]
+  applied: boolean
 }
 
 // ---- Locations (bulk moves, naming rule, CSV layout) ----
@@ -261,11 +291,64 @@ export interface DeviceDetail extends DeviceSummary {
   risky_ports: RiskyPort[]
   security_issues: SecurityIssue[]
   sessions: RdpSession[]
+  /** Latest ended RDP sessions this PC opened (empty for rdp_server). */
+  session_history?: RdpSession[]
+  /** Everyone logged in on this machine now, busiest CPU first. */
+  users?: DeviceUser[]
+  /** null = no fresh orbit.users data (no agent, offline, older agent). */
+  users_totals?: UsersTotals | null
   last_logons: LogonEvent[]
   remote: { mesh_node_id: string | null; rdp_address: string | null }
   zabbix_host_id: string | null
   agent_version: string | null
   notes: string | null
+  /** type=switch with port data, else null */
+  switch?: SwitchInfo | null
+  /** The managed switch port this device's MAC is on */
+  connected_switch_port?: SwitchPortRef | null
+  /** Seen only because this server serves one of the user's branches: read-only. */
+  view_only?: boolean
+}
+
+export interface SwitchPort {
+  index: number
+  name: string
+  alias: string
+  admin_up: boolean
+  oper_up: boolean
+  speed_mbps: number | null
+  rx_bps: number | null
+  tx_bps: number | null
+  /** errors per second */
+  errors_in: number | null
+  errors_out: number | null
+  macs: string[]
+  uplink: boolean
+  neighbor: string | null
+  connected_device: { id: number; hostname: string } | null
+}
+
+export interface SwitchInfo {
+  model: string | null
+  uptime_seconds: number | null
+  ports: SwitchPort[]
+}
+
+export interface SwitchPortRef {
+  switch_id: number
+  switch_name: string
+  port_name: string
+}
+
+export interface SwitchSnmp {
+  version: '2c' | '3'
+  community?: string
+  security_name?: string
+  auth_protocol?: 'md5' | 'sha1' | 'sha224' | 'sha256' | 'sha384' | 'sha512'
+  auth_passphrase?: string
+  priv_protocol?: 'des' | 'aes128' | 'aes192' | 'aes256'
+  priv_passphrase?: string
+  vendor_template?: string
 }
 
 export type MetricKey = 'cpu' | 'ram' | 'rx' | 'tx' | 'latency' | 'loss'
@@ -282,6 +365,60 @@ export interface RdpServer extends DeviceSummary {
   sessions_disconnected: number
   cpu_pct: number | null
   ram_pct: number | null
+  /** Each user's slice of the server's CPU and RAM, busiest CPU first. Empty without fresh data. */
+  user_loads?: UserLoad[]
+  mem_total_mb?: number | null
+}
+
+// ---- Logged-in users and their resources (agent item orbit.users) ----
+export interface UserApp {
+  name: string
+  count: number
+  cpu_pct: number | null
+  mem_mb: number | null
+}
+
+export interface DeviceUser {
+  session_id: number
+  username: string
+  domain: string | null
+  state: SessionState
+  logon_at: Ts | null
+  idle_seconds: number | null
+  client_name: string | null
+  client_ip: string | null
+  client_device_id: number | null
+  client_branch_name: string | null
+  client_room_name: string | null
+  /** Share of the whole machine (all cores), average over the last ~60 s. */
+  cpu_pct: number | null
+  mem_mb: number | null
+  /** Share of the machine's RAM. */
+  mem_pct: number | null
+  process_count: number | null
+  /** Bytes per second from the process I/O counters (file, disk and device I/O). */
+  disk_read_bps: number | null
+  disk_write_bps: number | null
+  gpu_pct: number | null
+  /** Established TCP connections of the user's programs: a network-activity hint, not bytes. */
+  connections: number | null
+  top_apps: UserApp[]
+}
+
+export interface UsersTotals {
+  cpu_count: number | null
+  mem_total_mb: number | null
+  gpu_available: boolean | null
+  collected_at: Ts | null
+}
+
+export interface UserLoad {
+  session_id: number
+  username: string
+  state: SessionState
+  cpu_pct: number | null
+  mem_mb: number | null
+  mem_pct: number | null
 }
 
 export interface Line {
@@ -330,6 +467,31 @@ export interface Firewall {
   threats_24h: number | null
   api_connected: boolean
   snmp_connected: boolean
+  /** Only whether SNMP settings / an API login are saved; the values are never returned. */
+  snmp_saved: boolean
+  api_saved: boolean
+}
+
+/** Body of POST /firewalls and PATCH /firewalls/{id}. Secrets are write-only. */
+export interface FirewallInput {
+  name?: string
+  brand?: FirewallBrand
+  model?: string | null
+  mgmt_ip?: string
+  branch_id?: number | null
+  snmp?: Partial<SwitchSnmp> | null
+  api_token?: string | null
+  api_username?: string | null
+  api_port?: number | null
+  api_cert_sha256?: string | null
+}
+
+export interface FirewallTestResult {
+  snmp_ok: boolean
+  api_ok: boolean
+  message: string
+  firmware: string | null
+  model: string | null
 }
 
 export interface Network {

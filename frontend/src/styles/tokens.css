@@ -30,6 +30,7 @@
   --crit-text: #b91c1c;
   --crit-dot: #dc2626;
   --crit-soft: #fef1f1;
+  --danger: #dc2626;
   --info-text: #1d4ed8;
   --info-dot: #2563eb;
   --info-soft: #eef4ff;
@@ -75,6 +76,8 @@
   --crit-text: #f87171;
   --crit-dot: #ef4444;
   --crit-soft: #2e1719;
+  /* Filled confirm buttons: #dc2626 keeps white text at 4.8:1; the dark crit dot #ef4444 is only 3.8:1. */
+  --danger: #dc2626;
   --info-text: #60a5fa;
   --info-dot: #3b82f6;
   --info-soft: #15233d;

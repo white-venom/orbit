@@ -12,12 +12,14 @@
     | `orbit.ports` | 10m | 10s | listening ports + process |
     | `orbit.internet` | 60s | 5s | plain text `internet_ok`, `lan_only` or `offline` (Character, not JSON) |
     | `orbit.idle` | 60s | 5s | last keyboard/mouse input (session helper) |
+    | `orbit.users` | 60s | 10s | logged-in users with per-user CPU, RAM, I/O, GPU, TCP connections, top apps (+ dependent `orbit.users.count`) |
     | `orbit.security` | 1h | 15s | antivirus + Windows Update |
     | `orbit.logons` | 5m | 10s | new logon/logoff/failed/lock/unlock events |
 
     Triggers: *host unavailable* (no `agent.ping` data for `{$ORBIT.NODATA}` = 3m), *LAN only for 5 minutes*.
-  - **Orbit RDP Server**: `orbit.sessions` (60s, timeout 10s, a JSON array) plus the dependent item `orbit.sessions.count` (`$.length()`).
+  - **Orbit RDP Server**: `orbit.sessions` (60s, timeout 10s, a JSON array) plus the dependent item `orbit.sessions.count` (`$.length()`). It is the same user list as `orbit.users`; the agent reuses the last `orbit.users` result, and the backend uses the item to recognise RDP servers.
   - **Orbit Outside Checker** (the one branch PC that checks the static IPs from outside): `orbit.outside` (2m, timeout 15s, a JSON object, 7d history) and the trigger *outside checker sent no data for `{$ORBIT.OUTSIDE.NODATA}`* (10m).
+- `orbit-sophos-sfos-snmp.yaml`: template **Orbit Sophos SFOS by SNMP** for the Sophos firewalls (Zabbix 7.0 has none). FortiGates use Zabbix's own **FortiGate by SNMP**. See "Firewalls" below.
 - The `orbit.*` values except `orbit.internet` are JSON stored as Zabbix **text**. The Orbit backend reads them through the Zabbix API and parses them. The shapes are in `docs/zabbix-items.md`; keep the item descriptions in sync with the installer's UserParameters.
 - The item timeouts matter: in Zabbix 7.0 the server sends each active item's timeout to the agent, and the global default is only 3s.
 
@@ -64,7 +66,8 @@ They can't be exported inside a template, so create them by hand (or later throu
 3. The backend reaches the API inside Docker at `http://zabbix-web:8080/api_jsonrpc.php`.
 
 ## Firewall syslog → Zabbix
-- The `syslog` container writes the raw messages to `/var/log/orbit-syslog/fw-YYYY-MM-DD.log`.
+- The `syslog` container writes the raw messages to `/var/log/orbit-syslog/fw-YYYY-MM-DD.log`, plus a copy per firewall in `/var/log/orbit-syslog/by-firewall/fortigate-<devname>/` and `.../sophos-<serial>/` (`infra/syslog/syslog-ng.conf`). The backend counts "threats blocked 24h" from the daily files (see "Firewalls").
+- After changing `syslog-ng.conf`, check it inside the VM: `orbit-compose exec syslog syslog-ng --syntax-only`.
 - The in-VM agent (host `orbit-vm`) can read them with a log item, for example:
   - key: `logrt["/var/log/orbit-syslog/fw-.*\.log","devname=\"FGT-HO\".*(level=\"(alert|critical|error)\")",,,skip]`
   - type: *Zabbix agent (active)*, value type *Log*
@@ -73,6 +76,90 @@ They can't be exported inside a template, so create them by hand (or later throu
 ## SNMP (firewalls, managed switches)
 - The Zabbix server polls SNMPv3 **outward** from the VM, so no host port is needed. The firewall sees the source as **192.168.5.67** (the host). Allow that IP in the firewall's SNMP settings.
 - Traps (UDP 162) need the `snmptraps` profile: `orbit-compose --profile snmptraps up -d zabbix-snmptraps`.
+
+## Firewalls (req 10, Phase 1 read-only)
+Firewall prep (SNMPv3 user, API admin, syslog) is in `docs/setup/04-firewall-prep.md`.
+
+**Templates to link** (one per firewall host):
+
+| Brand | Template | Source |
+|---|---|---|
+| FortiGate 40F (FortiOS 7.x) | **FortiGate by SNMP** (ships with Zabbix 7.0, `templates/net/fortinet/fortigate_snmp/template_net_fortigate_snmp.yaml`) | [zabbix/zabbix release/7.0](https://github.com/zabbix/zabbix/tree/release/7.0/templates/net/fortinet/fortigate_snmp) — tested by Zabbix on FortiGate v7.2.5. Do **not** use "FortiGate by HTTP" as well: it needs the API token inside Zabbix. |
+| Sophos XG/XGS (SFOS 18–21) | **Orbit Sophos SFOS by SNMP** (import `orbit-sophos-sfos-snmp.yaml`) | Zabbix 7.0 has no Sophos template. OIDs from SFOS-FIREWALL-MIB and HOST-RESOURCES-MIB; sources are listed at the top of the file. |
+
+**Create the host** (*Data collection → Hosts → Create host*), once per firewall:
+1. Host name: the firewall's hostname (FortiGate: `get system status` → Hostname; this is also the `devname` in its syslog). Host group `Orbit/Firewalls`.
+2. Interface: **SNMP**, IP = the firewall's LAN management IP (the same `mgmt_ip` you type in Orbit), port 161, SNMP version **SNMPv3**, "Use combined requests" on.
+   - Context name: empty. Security name: `{$ORBIT.SNMPV3.USER}`. Security level: **authPriv**.
+   - Authentication protocol **SHA256** (Sophos: SHA-256 or SHA-1, whichever the firewall offers), passphrase `{$ORBIT.SNMPV3.AUTH}`.
+   - Privacy protocol **AES256** (FortiGate) / **AES128** (Sophos "AES"), passphrase `{$ORBIT.SNMPV3.PRIV}`.
+   - Host macros: `{$ORBIT.SNMPV3.USER}` = `orbit` (text), `{$ORBIT.SNMPV3.AUTH}` and `{$ORBIT.SNMPV3.PRIV}` as **Secret text**. (The same macro names as the switches.) `{$SNMP_COMMUNITY}` is **not** used: the firewalls only get SNMPv3.
+3. Templates: see the table. Click *Test* on the interface: CPU/uptime should come back.
+4. Optional per-host macros: `{$IFCONTROL:"<ifName>"}=0` for unused ports (no link-down alarms), `{$VPN.STATE.CONTROL:"<tunnel>"}=0` for tunnels that are allowed to be down.
+
+**Link to Orbit:** nothing to type. The backend finds the firewall's Zabbix host by its SNMP interface IP = Orbit's `mgmt_ip` (else by host name = Orbit name). *Firewalls → Test* says which one it found.
+
+**What Orbit reads** (mapping in `backend/app/providers/zabbix_firewall.py`):
+
+| Orbit field | FortiGate by SNMP key | Orbit Sophos SFOS key |
+|---|---|---|
+| `online` / `snmp_connected` | SNMP interface availability (fallback `zabbix[host,snmp,available]`) | same |
+| `cpu_pct` | `system.cpu.util[fgSysCpuUsage.0]` | `system.cpu.util[hrProcessorLoad]` (average of cores) |
+| `mem_pct` | `vm.memory.util[memoryUsedPercentage.0]` | `vm.memory.util[sfosMemoryPercentUsage.0]` |
+| `sessions` | `net.ipv4.sessions[fgSysSesCount.0]` | — (SFOS has no session-count OID) → `null` |
+| `uptime_seconds` | `system.uptime[fgSysUpTime.0]` | `system.uptime[sfosUpTime.0]` |
+| `firmware` | `system.hw.firmware` | `system.hw.firmware` (sfosDeviceFWVersion) |
+| `vpn_tunnels[]` | `vpn.tunnel.status[fgVpnTunEntStatus.N]` (2 = up), name from tag `tunnel` | `vpn.tunnel.status[sfosIPSecVpnConnStatus.N]` (1/2 = up); tunnels with `vpn.tunnel.activated[...]`=0 are left out |
+| `wan[]` rx/tx/state | `net.if.in[ifHCInOctets.N]`, `net.if.out[ifHCOutOctets.N]`, `net.if.status[ifOperStatus.N]` of the interface whose tag `interface` = the line's `firewall_port` | same keys and tag |
+| `threats_24h` | syslog count; else `ips.blocked[fgIpsIntrusionsBlocked.0]` (per second) integrated over 24 h | syslog count only; else `null` |
+| syslog matching | `system.name` (= devname), `system.hw.serialnumber` (= devid) | `system.name`, `system.hw.serialnumber` (sfosDeviceAppKey) |
+
+**WAN interfaces → lines:** in Orbit, each line's **Firewall port** (`Line.firewall_port`) is the interface name as the firewall's SNMP `ifName` reports it (FortiGate: `wan1`, `wan2`, `a`…; Sophos: `Port2`, `PortB`…; see *Latest data* → tag `interface`). The interface alias (`ifAlias`) is also accepted. The line then gets its rx/tx from that interface, and a down interface makes the line "down" (or "degraded" when pings still answer).
+
+**Health rules** (same for both brands):
+- *unknown*: no Zabbix host found, or SNMP availability not known yet.
+- *critical*: SNMP unavailable; CPU or memory above 90 % in every sample of the last 5 minutes (at least 3 samples); or an active Zabbix problem of severity High/Disaster on the host (e.g. "Unavailable by ICMP ping").
+- *warning*: CPU or memory above 75 % now; a WAN interface mapped to a line is down; or an enabled VPN tunnel is down.
+- *ok*: otherwise.
+
+## Managed switches (req 20)
+Orbit shows each managed switch's ports (status, speed, traffic, errors), the MACs learned on each port and which PC sits there. Unmanaged switches have no SNMP; Orbit infers them ("Room switch down?" when a whole room goes offline, and a port with many MACs shows as an uplink).
+
+**Templates to link per switch** (both are needed: a base template + `Orbit Switch SNMP`):
+
+| Brand | Base template (ships with Zabbix 7.0) | Notes |
+|---|---|---|
+| Any / unknown | `Network Generic Device by SNMP` | Default. ICMP ping, uptime, interface discovery (traffic, errors, status, speed). |
+| Cisco (IOS / IOS-XE, Catalyst, CBS) | `Cisco IOS by SNMP` | CBS/SG small-business models work with the generic one too. Older IOS keeps BRIDGE-MIB per VLAN: MACs then need community indexing (`community@vlan`) — use the Q-BRIDGE result if the model supports it, else accept MACs from VLAN 1 only. |
+| HP / Aruba (ProCurve, Aruba-OS switch) | `HP Enterprise Switch by SNMP` | Aruba CX: generic. |
+| HPE Comware (1920/1950/5130) | `HPE Comware by SNMP` | |
+| TP-Link (JetStream / Omada) | `Network Generic Device by SNMP` | No official template; the generic one is correct. |
+| D-Link (DGS/DES) | `D-Link DES_DGS Switch by SNMP` | Generic also works. |
+
+The vendor template adds CPU/memory/temperature/fans; the port data Orbit shows comes from the standard MIBs and is the same for all brands.
+
+**Import** `orbit-switch-snmp.yaml` once (*Data collection → Templates → Import*). It adds the template **Orbit Switch SNMP** with four SNMP `walk[]` items, each turned into JSON by a JavaScript preprocessing step:
+
+| Key | Every | MIB objects (OIDs) | JSON |
+|---|---|---|---|
+| `orbit.switch.ports` | 5m | IF-MIB `ifName` 1.3.6.1.2.1.31.1.1.1.1, `ifAlias` .18, `ifHighSpeed` .15, `ifDescr` 1.3.6.1.2.1.2.2.1.2, `ifType` .3, `ifAdminStatus` .7, `ifOperStatus` .8 | `[{index, name, descr, alias, type, admin, oper, speed_mbps}]` |
+| `orbit.switch.fdb` | 5m | BRIDGE-MIB `dot1dBasePortIfIndex` 1.3.6.1.2.1.17.1.4.1.2, `dot1dTpFdbPort`/`Status` 1.3.6.1.2.1.17.4.3.1.2/.3; Q-BRIDGE-MIB `dot1qTpFdbPort`/`Status` 1.3.6.1.2.1.17.7.1.2.2.1.2/.3 | `{base_ports: {bridgePort: ifIndex}, fdb: [{mac, port, vlan}]}` |
+| `orbit.switch.lldp` | 15m | LLDP-MIB `lldpLocPortId`/`Desc` 1.0.8802.1.1.2.1.3.7.1.3/.4, `lldpRemChassisId` 1.0.8802.1.1.2.1.4.1.1.5, `lldpRemPortId` .7, `lldpRemPortDesc` .8, `lldpRemSysName` .9, `lldpRemSysCapEnabled` .12 | `{local_ports: {num: {id, desc}}, neighbors: [{local_port, sys_name, port_id, port_desc, chassis_id, caps}]}` |
+| `orbit.switch.model` | 1h | ENTITY-MIB `entPhysicalModelName` 1.3.6.1.2.1.47.1.1.1.1.13 | plain text |
+
+The backend joins these with the base template's `net.if.in[ifHCInOctets.<ifIndex>]`, `net.if.out[...]`, `net.if.in.errors[ifInErrors.<ifIndex>]`, `net.if.out.errors[...]` and `net.if.status[...]` items on ifIndex. Port MACs are matched to the MACs in each PC's `orbit.ips`. A port with more than 3 MACs, or whose LLDP neighbour is a bridge (not a phone), is an uplink and gets no single "connected PC". Errors are per second (the template's "change per second" step). If `orbit.switch.ports` is older than 30 minutes, every port is shown as down.
+
+**Add a switch — from Orbit (preferred):** *Devices → Add device*, type **Switch**, name, IP, room, and SNMP settings. With `ORBIT_DATA_SOURCE=zabbix` the backend calls `host.create` (or links an existing host with the same name):
+- one SNMP interface (UDP 161 by default, bulk on), host group `Orbit/Switches` (created if missing; `ORBIT_ZABBIX_SWITCH_GROUP`),
+- templates from `ORBIT_ZABBIX_SWITCH_TEMPLATES` (default `Network Generic Device by SNMP,Orbit Switch SNMP`); a vendor template name typed in the form replaces the generic one,
+- SNMPv2c: interface community `{$SNMP_COMMUNITY}`; a typed community is saved as a **secret** host macro `{$SNMP_COMMUNITY}`. Left empty, the template/global macro value is used.
+- SNMPv3: security name `{$ORBIT.SNMPV3.USER}` (text macro), auth/priv passphrases in secret macros `{$ORBIT.SNMPV3.AUTH}` / `{$ORBIT.SNMPV3.PRIV}`; level authPriv when both are given, authNoPriv with auth only. Protocols: SHA1/SHA224/SHA256/SHA384/SHA512/MD5 and AES128/AES192/AES256/DES.
+- Secrets go only to Zabbix: they are not stored in Orbit's database and not written to the audit log. If Zabbix refuses (e.g. template not imported), the add fails with `502 zabbix_error` and nothing is created.
+- The `orbit-api` user needs write access to the `Orbit/Switches` group and read access to the templates.
+
+**Add a switch — in Zabbix by hand:** create the host with an SNMP interface (macros as above), link the two templates, then add the switch in Orbit with the same name: the backend links it by host name.
+
+**On the switch:** enable SNMPv2c read-only (or better SNMPv3 authPriv) for the Zabbix source address (192.168.5.67, see "SNMP" below), and enable LLDP if you want neighbour detection.
 
 ## External probe (lease-line checks from outside)
 The plan is a branch PC running the outside-checker collector; no cloud server is needed.

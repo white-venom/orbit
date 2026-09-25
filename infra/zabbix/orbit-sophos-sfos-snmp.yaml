@@ -1,0 +1,977 @@
+# Orbit: Sophos Firewall (SFOS v18-v21, XG / XGS) by SNMP, for Zabbix 7.0 LTS.
+# Zabbix 7.0 ships no Sophos template (checked: templates/net in the zabbix/zabbix repo, branch release/7.0 and
+# master, has fortinet/ but no sophos/), so Orbit brings its own. Key names follow Zabbix's official
+# "FortiGate by SNMP" template, so the Orbit backend maps both brands with one table
+# (backend/app/providers/zabbix_firewall.py).
+#
+# OID sources:
+# - SFOS-FIREWALL-MIB (enterprise 2604, sfosXGMIB = 1.3.6.1.4.1.2604.5), download on the firewall under
+#   Administration > SNMP, copy: https://github.com/librenms/librenms/blob/master/mibs/sophos/SFOS-FIREWALL-MIB
+#   and https://mibs.observium.org/mib/SFOS-FIREWALL-MIB/
+#   sfosDeviceType .1.1.2.0, sfosDeviceFWVersion .1.1.3.0, sfosDeviceAppKey .1.1.4.0, sfosUpTime .1.2.2.0 (TimeTicks),
+#   sfosDiskCapacity .1.2.4.1.0 (MB), sfosDiskPercentUsage .1.2.4.2.0, sfosMemoryCapacity .1.2.5.1.0 (MB),
+#   sfosMemoryPercentUsage .1.2.5.2.0, sfosSwapPercentUsage .1.2.5.4.0, sfosLiveUsersCount .1.2.6.0,
+#   sfosXGServiceStatus .1.3.<n>.0 (ServiceStatsType), sfosHAStatus .1.4.1.0, sfosDeviceCurrentHAState .1.4.4.0,
+#   sfosDevicePeerHAState .1.4.5.0, sfosIPSecVpnTunnelTable .1.6.1.1.1 (ConnName .1.2, ConnStatus .1.9, Activated .1.10)
+# - CPU: SFOS-FIREWALL-MIB has no CPU object; Sophos documents HOST-RESOURCES-MIB hrProcessorLoad
+#   1.3.6.1.2.1.25.3.3.1.2 (Sophos KB "Read the CPU percentage OID", KBA-000009668), as does Datadog's
+#   sophos-xgs-firewall SNMP profile.
+# - Connections: no SFOS OID gives the firewall's session count; TCP-MIB tcpCurrEstab (1.3.6.1.2.1.6.9.0) is only
+#   the appliance's OWN TCP connections, so Orbit does not show it as "sessions".
+# - Interfaces: IF-MIB, same OIDs, keys and `interface` tag as the official FortiGate template.
+# Verify on the real XGS (Zabbix > host > Latest data) the first time; see infra/zabbix/README.md.
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: c8cc10bdc7924314bbfe54b691bd2a1b
+      name: Templates/Orbit
+  templates:
+    - uuid: c186d05a77db470f814a9f4971eb4e97
+      template: 'Orbit Sophos SFOS by SNMP'
+      name: 'Orbit Sophos SFOS by SNMP'
+      description: |
+        Orbit: Sophos Firewall (SFOS XG/XGS) over SNMPv3. CPU (HOST-RESOURCES-MIB), memory, disk, live users,
+        HA, service status, IPsec tunnels (SFOS-FIREWALL-MIB) and interface traffic (IF-MIB).
+        Item keys match the official "FortiGate by SNMP" template where the meaning is the same.
+        See infra/zabbix/README.md in the Orbit repo.
+      vendor:
+        name: Orbit
+        version: 7.0-1
+      groups:
+        - name: Templates/Orbit
+      items:
+        - uuid: 94f22df9c0ee42e4a7a10ded0228ffdd
+          name: 'SNMP agent availability'
+          type: INTERNAL
+          key: 'zabbix[host,snmp,available]'
+          description: 'Availability of SNMP checks on the host: 0 not available, 1 available, 2 unknown.'
+          valuemap:
+            name: 'Host availability status'
+          tags:
+            - tag: component
+              value: health
+          triggers:
+            - uuid: 7a5fb36bc78142bd9119e4126934ecc2
+              expression: 'max(/Orbit Sophos SFOS by SNMP/zabbix[host,snmp,available],{$SNMP.TIMEOUT})=0'
+              name: 'Sophos: No SNMP data collection'
+              opdata: 'Current state: {ITEM.LASTVALUE1}'
+              priority: WARNING
+              description: 'SNMP is not available for polling. Check the SNMPv3 user, the allowed host and device access.'
+              dependencies:
+                - name: 'Sophos: Unavailable by ICMP ping'
+                  expression: 'max(/Orbit Sophos SFOS by SNMP/icmpping,#3)=0'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: 9b19d30da82546a6b93d947c75aee4a5
+          name: 'ICMP ping'
+          type: SIMPLE
+          key: icmpping
+          history: 7d
+          valuemap:
+            name: 'Service state'
+          tags:
+            - tag: component
+              value: health
+          triggers:
+            - uuid: 3b1f8d8f2a81430587b080ec07150aed
+              expression: 'max(/Orbit Sophos SFOS by SNMP/icmpping,#3)=0'
+              name: 'Sophos: Unavailable by ICMP ping'
+              priority: HIGH
+              description: 'Last three attempts returned timeout. Ping must be allowed on the LAN zone (Device access).'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: db67f32b60654ab5b141ca0c6dccd756
+          name: 'System name'
+          type: SNMP_AGENT
+          snmp_oid: 'get[1.3.6.1.2.1.1.5.0]'
+          key: system.name
+          delay: 15m
+          history: 7d
+          value_type: CHAR
+          trends: '0'
+          description: 'MIB: SNMPv2-MIB sysName. Orbit also uses it to match the firewall''s syslog lines.'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 12h
+          tags:
+            - tag: component
+              value: system
+        - uuid: 7e287e0959db4ffab4c8d2cd6e8e8b8a
+          name: 'Hardware model'
+          type: SNMP_AGENT
+          snmp_oid: 'get[1.3.6.1.4.1.2604.5.1.1.2.0]'
+          key: system.hw.model
+          delay: 1h
+          history: 7d
+          value_type: CHAR
+          trends: '0'
+          description: 'MIB: SFOS-FIREWALL-MIB sfosDeviceType (e.g. XGS2100).'
+          inventory_link: MODEL
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          tags:
+            - tag: component
+              value: system
+        - uuid: 11e735f4f7a649f2b2a3426d80fc7290
+          name: 'Firmware version'
+          type: SNMP_AGENT
+          snmp_oid: 'get[1.3.6.1.4.1.2604.5.1.1.3.0]'
+          key: system.hw.firmware
+          delay: 1h
+          history: 7d
+          value_type: CHAR
+          trends: '0'
+          description: 'MIB: SFOS-FIREWALL-MIB sfosDeviceFWVersion.'
+          inventory_link: OS
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          tags:
+            - tag: component
+              value: system
+          triggers:
+            - uuid: f42b6e6c59524f87b969518bdf62385f
+              expression: 'last(/Orbit Sophos SFOS by SNMP/system.hw.firmware,#1)<>last(/Orbit Sophos SFOS by SNMP/system.hw.firmware,#2) and length(last(/Orbit Sophos SFOS by SNMP/system.hw.firmware))>0'
+              name: 'Sophos: Firmware has changed'
+              event_name: 'Sophos: Firmware has changed (new version: {ITEM.VALUE})'
+              priority: INFO
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: notice
+        - uuid: 04951b4774824a5880e52968578811e7
+          name: 'Appliance key (serial)'
+          type: SNMP_AGENT
+          snmp_oid: 'get[1.3.6.1.4.1.2604.5.1.1.4.0]'
+          key: system.hw.serialnumber
+          delay: 1h
+          history: 7d
+          value_type: CHAR
+          trends: '0'
+          description: 'MIB: SFOS-FIREWALL-MIB sfosDeviceAppKey. Orbit also uses it to match syslog lines (device_id).'
+          inventory_link: SERIALNO_A
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          tags:
+            - tag: component
+              value: system
+        - uuid: 8505320c94ac4cabad3e538c5654037b
+          name: 'System uptime'
+          type: SNMP_AGENT
+          snmp_oid: 'get[1.3.6.1.4.1.2604.5.1.2.2.0]'
+          key: 'system.uptime[sfosUpTime.0]'
+          delay: 5m
+          history: 30d
+          units: uptime
+          description: 'MIB: SFOS-FIREWALL-MIB sfosUpTime (TimeTicks, 1/100 s).'
+          preprocessing:
+            - type: MULTIPLIER
+              parameters:
+                - '0.01'
+          tags:
+            - tag: component
+              value: system
+          triggers:
+            - uuid: d8286e11f86b45ababbd80eb9cb13a53
+              expression: 'last(/Orbit Sophos SFOS by SNMP/system.uptime[sfosUpTime.0])<10m'
+              name: 'Sophos: Device has been restarted'
+              event_name: 'Sophos: {HOST.NAME} has been restarted (uptime < 10m)'
+              priority: INFO
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: notice
+        - uuid: ea8938b53c3d4206b8498e90a7de854f
+          name: 'SNMP walk CPU load'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.2.1.25.3.3.1.2]'
+          key: hr.cpu.walk
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          description: 'MIB: HOST-RESOURCES-MIB hrProcessorLoad, one value per core (Sophos KBA-000009668).'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 15953c72a7fe4fe3995aea73613313c1
+          name: 'CPU utilization'
+          type: DEPENDENT
+          key: 'system.cpu.util[hrProcessorLoad]'
+          delay: '0'
+          history: 7d
+          value_type: FLOAT
+          units: '%'
+          description: 'Average of hrProcessorLoad over all cores (1-minute average per core, per HOST-RESOURCES-MIB).'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var vals = value.split('\n').map(function (line) {
+                      var m = line.match(/=\s*[A-Za-z0-9]+:\s*(-?\d+)/);
+                      return m ? parseInt(m[1], 10) : null;
+                  }).filter(function (v) { return v !== null; });
+                  if (vals.length === 0) {
+                      throw 'No hrProcessorLoad values in the walk.';
+                  }
+                  return vals.reduce(function (a, b) { return a + b; }, 0) / vals.length;
+          master_item:
+            key: hr.cpu.walk
+          tags:
+            - tag: component
+              value: cpu
+          triggers:
+            - uuid: 1c1b6ed7c1a34de9b5476cc842bb1bc3
+              expression: 'min(/Orbit Sophos SFOS by SNMP/system.cpu.util[hrProcessorLoad],5m)>{$CPU.UTIL.CRIT}'
+              name: 'Sophos: High CPU utilization'
+              event_name: 'Sophos: High CPU utilization (over {$CPU.UTIL.CRIT}% for 5m)'
+              opdata: 'Current utilization: {ITEM.LASTVALUE1}'
+              priority: WARNING
+              tags:
+                - tag: scope
+                  value: performance
+        - uuid: 12b1fc6e71f848439549308db167b028
+          name: 'Memory utilization'
+          type: SNMP_AGENT
+          snmp_oid: 'get[1.3.6.1.4.1.2604.5.1.2.5.2.0]'
+          key: 'vm.memory.util[sfosMemoryPercentUsage.0]'
+          history: 7d
+          value_type: FLOAT
+          units: '%'
+          description: 'MIB: SFOS-FIREWALL-MIB sfosMemoryPercentUsage.'
+          tags:
+            - tag: component
+              value: memory
+          triggers:
+            - uuid: 25a28ad4df574cc0a2854da7129f23a1
+              expression: 'min(/Orbit Sophos SFOS by SNMP/vm.memory.util[sfosMemoryPercentUsage.0],5m)>{$MEMORY.UTIL.MAX}'
+              name: 'Sophos: High memory utilization'
+              event_name: 'Sophos: High memory utilization (>{$MEMORY.UTIL.MAX}% for 5m)'
+              priority: AVERAGE
+              tags:
+                - tag: scope
+                  value: capacity
+        - uuid: dff80d755c8042248c3fef962d85e4d8
+          name: 'Total memory'
+          type: SNMP_AGENT
+          snmp_oid: 'get[1.3.6.1.4.1.2604.5.1.2.5.1.0]'
+          key: 'vm.memory.total[sfosMemoryCapacity.0]'
+          delay: 1h
+          history: 7d
+          units: B
+          description: 'MIB: SFOS-FIREWALL-MIB sfosMemoryCapacity (MB).'
+          preprocessing:
+            - type: MULTIPLIER
+              parameters:
+                - '1048576'
+          tags:
+            - tag: component
+              value: memory
+        - uuid: 4c8a22ebf40c4affbfc5e8a96d1a890e
+          name: 'Swap utilization'
+          type: SNMP_AGENT
+          snmp_oid: 'get[1.3.6.1.4.1.2604.5.1.2.5.4.0]'
+          key: 'sfos.swap.pused[sfosSwapPercentUsage.0]'
+          delay: 5m
+          history: 7d
+          value_type: FLOAT
+          units: '%'
+          description: 'MIB: SFOS-FIREWALL-MIB sfosSwapPercentUsage.'
+          tags:
+            - tag: component
+              value: memory
+        - uuid: d1506ec729e446f9a189cd143d0f39dd
+          name: 'Disk utilization'
+          type: SNMP_AGENT
+          snmp_oid: 'get[1.3.6.1.4.1.2604.5.1.2.4.2.0]'
+          key: 'vfs.fs.pused[sfosDiskPercentUsage.0]'
+          delay: 5m
+          history: 7d
+          value_type: FLOAT
+          units: '%'
+          description: 'MIB: SFOS-FIREWALL-MIB sfosDiskPercentUsage.'
+          tags:
+            - tag: component
+              value: storage
+          triggers:
+            - uuid: 33da2510c83d4ad9a01b162a5552b8fa
+              expression: 'last(/Orbit Sophos SFOS by SNMP/vfs.fs.pused[sfosDiskPercentUsage.0])>{$DISK.PUSED.MAX.WARN}'
+              name: 'Sophos: Disk space is low'
+              event_name: 'Sophos: Disk space is low (used > {$DISK.PUSED.MAX.WARN}%)'
+              priority: WARNING
+              tags:
+                - tag: scope
+                  value: capacity
+        - uuid: b013ea2f58264f3da78bd1d523f6a582
+          name: 'Total disk space'
+          type: SNMP_AGENT
+          snmp_oid: 'get[1.3.6.1.4.1.2604.5.1.2.4.1.0]'
+          key: 'vfs.fs.total[sfosDiskCapacity.0]'
+          delay: 1h
+          history: 7d
+          units: B
+          description: 'MIB: SFOS-FIREWALL-MIB sfosDiskCapacity (MB).'
+          preprocessing:
+            - type: MULTIPLIER
+              parameters:
+                - '1048576'
+          tags:
+            - tag: component
+              value: storage
+        - uuid: 79f7aa68472548ae8680f879b51908a8
+          name: 'Live users'
+          type: SNMP_AGENT
+          snmp_oid: 'get[1.3.6.1.4.1.2604.5.1.2.6.0]'
+          key: 'sfos.users.live[sfosLiveUsersCount.0]'
+          delay: 5m
+          history: 7d
+          description: 'MIB: SFOS-FIREWALL-MIB sfosLiveUsersCount (users logged in through the captive portal/clients).'
+          tags:
+            - tag: component
+              value: users
+        - uuid: 64daa8de318f4983b800d4a78372f072
+          name: 'Appliance TCP connections'
+          type: SNMP_AGENT
+          snmp_oid: 'get[1.3.6.1.2.1.6.9.0]'
+          key: 'net.tcp.established[tcpCurrEstab.0]'
+          delay: 5m
+          history: 7d
+          description: |
+            MIB: TCP-MIB tcpCurrEstab. TCP connections that end on the firewall itself (admin, VPN, proxy),
+            NOT the forwarded sessions: SFOS has no SNMP object for its session table.
+          tags:
+            - tag: component
+              value: network
+        - uuid: a5c74f0ad8b24d1c9c7937b172a922b0
+          name: 'HA status'
+          type: SNMP_AGENT
+          snmp_oid: 'get[1.3.6.1.4.1.2604.5.1.4.1.0]'
+          key: 'sfos.ha.status[sfosHAStatus.0]'
+          delay: 5m
+          history: 7d
+          description: 'MIB: SFOS-FIREWALL-MIB sfosHAStatus: 0 disabled, 1 enabled.'
+          valuemap:
+            name: 'SFOS HA status'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          tags:
+            - tag: component
+              value: ha
+        - uuid: cfdaf76f2e7748249377c5e5d54de7b8
+          name: 'HA state of this device'
+          type: SNMP_AGENT
+          snmp_oid: 'get[1.3.6.1.4.1.2604.5.1.4.4.0]'
+          key: 'sfos.ha.state[sfosDeviceCurrentHAState.0]'
+          delay: 5m
+          history: 7d
+          description: 'MIB: SFOS-FIREWALL-MIB sfosDeviceCurrentHAState.'
+          valuemap:
+            name: 'SFOS HA state'
+          tags:
+            - tag: component
+              value: ha
+        - uuid: cfa0ee6bb2294d99aef71a7e2bab3bb0
+          name: 'HA state of the peer'
+          type: SNMP_AGENT
+          snmp_oid: 'get[1.3.6.1.4.1.2604.5.1.4.5.0]'
+          key: 'sfos.ha.peer_state[sfosDevicePeerHAState.0]'
+          delay: 5m
+          history: 7d
+          description: 'MIB: SFOS-FIREWALL-MIB sfosDevicePeerHAState.'
+          valuemap:
+            name: 'SFOS HA state'
+          tags:
+            - tag: component
+              value: ha
+        - uuid: d68e44753a98456cb3f4d565ac3cfcff
+          name: 'SNMP walk service status'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.4.1.2604.5.1.3]'
+          key: sfos.service.walk
+          delay: 5m
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          description: 'MIB: SFOS-FIREWALL-MIB sfosXGServiceStatus (all services, ServiceStatsType).'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 1ed0c10202ba4e628e57e0fe72030554
+          name: 'Service Anti-Virus: status'
+          type: DEPENDENT
+          key: 'sfos.service.state[sfosAVService.0]'
+          delay: '0'
+          history: 7d
+          valuemap:
+            name: 'SFOS service state'
+          preprocessing:
+            - type: SNMP_WALK_VALUE
+              parameters:
+                - 1.3.6.1.4.1.2604.5.1.3.6.0
+                - '0'
+          master_item:
+            key: sfos.service.walk
+          tags:
+            - tag: component
+              value: service
+            - tag: service
+              value: anti-virus
+        - uuid: 85f2820397464630985482d38129c029
+          name: 'Service DNS: status'
+          type: DEPENDENT
+          key: 'sfos.service.state[sfosDNSService.0]'
+          delay: '0'
+          history: 7d
+          valuemap:
+            name: 'SFOS service state'
+          preprocessing:
+            - type: SNMP_WALK_VALUE
+              parameters:
+                - 1.3.6.1.4.1.2604.5.1.3.8.0
+                - '0'
+          master_item:
+            key: sfos.service.walk
+          tags:
+            - tag: component
+              value: service
+            - tag: service
+              value: dns
+        - uuid: 2c3a7efbf71547a2aeb965a386b94ea4
+          name: 'Service IPS: status'
+          type: DEPENDENT
+          key: 'sfos.service.state[sfosIPSService.0]'
+          delay: '0'
+          history: 7d
+          valuemap:
+            name: 'SFOS service state'
+          preprocessing:
+            - type: SNMP_WALK_VALUE
+              parameters:
+                - 1.3.6.1.4.1.2604.5.1.3.10.0
+                - '0'
+          master_item:
+            key: sfos.service.walk
+          tags:
+            - tag: component
+              value: service
+            - tag: service
+              value: ips
+        - uuid: 6baa3939f2a6469192755801ac2a53f5
+          name: 'Service SSL VPN: status'
+          type: DEPENDENT
+          key: 'sfos.service.state[sfosSSLVpnService.0]'
+          delay: '0'
+          history: 7d
+          valuemap:
+            name: 'SFOS service state'
+          preprocessing:
+            - type: SNMP_WALK_VALUE
+              parameters:
+                - 1.3.6.1.4.1.2604.5.1.3.14.0
+                - '0'
+          master_item:
+            key: sfos.service.walk
+          tags:
+            - tag: component
+              value: service
+            - tag: service
+              value: ssl-vpn
+        - uuid: bd019c1393b747a795c0abb8e5dd46af
+          name: 'Service IPsec VPN: status'
+          type: DEPENDENT
+          key: 'sfos.service.state[sfosIPSecVpnService.0]'
+          delay: '0'
+          history: 7d
+          valuemap:
+            name: 'SFOS service state'
+          preprocessing:
+            - type: SNMP_WALK_VALUE
+              parameters:
+                - 1.3.6.1.4.1.2604.5.1.3.15.0
+                - '0'
+          master_item:
+            key: sfos.service.walk
+          tags:
+            - tag: component
+              value: service
+            - tag: service
+              value: ipsec-vpn
+        - uuid: 7dfa7cfea2ef4d37b045ed038b62c6ed
+          name: 'Service Network: status'
+          type: DEPENDENT
+          key: 'sfos.service.state[sfosNetworkService.0]'
+          delay: '0'
+          history: 7d
+          valuemap:
+            name: 'SFOS service state'
+          preprocessing:
+            - type: SNMP_WALK_VALUE
+              parameters:
+                - 1.3.6.1.4.1.2604.5.1.3.17.0
+                - '0'
+          master_item:
+            key: sfos.service.walk
+          tags:
+            - tag: component
+              value: service
+            - tag: service
+              value: network
+        - uuid: 7197b49a1bed4463b35c850c11b3d977
+          name: 'Service Garner (logging): status'
+          type: DEPENDENT
+          key: 'sfos.service.state[sfosGarnerService.0]'
+          delay: '0'
+          history: 7d
+          valuemap:
+            name: 'SFOS service state'
+          preprocessing:
+            - type: SNMP_WALK_VALUE
+              parameters:
+                - 1.3.6.1.4.1.2604.5.1.3.18.0
+                - '0'
+          master_item:
+            key: sfos.service.walk
+          tags:
+            - tag: component
+              value: service
+            - tag: service
+              value: garner
+        - uuid: 0ce091c793734208a948f573a043bd02
+          name: 'SNMP walk IPsec tunnels'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.4.1.2604.5.1.6.1.1.1.1.2,1.3.6.1.4.1.2604.5.1.6.1.1.1.1.9,1.3.6.1.4.1.2604.5.1.6.1.1.1.1.10]'
+          key: vpn.tunnel.walk
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          description: 'MIB: SFOS-FIREWALL-MIB sfosIPSecVpnTunnelTable: ConnName, ConnStatus, Activated.'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: a58962c0dc5d449f97a1360e1bc23b94
+          name: 'SNMP walk network interfaces'
+          type: SNMP_AGENT
+          snmp_oid: 'walk[1.3.6.1.2.1.2.2.1.8,1.3.6.1.2.1.2.2.1.7,1.3.6.1.2.1.31.1.1.1.18,1.3.6.1.2.1.31.1.1.1.1,1.3.6.1.2.1.2.2.1.2,1.3.6.1.2.1.2.2.1.3,1.3.6.1.2.1.31.1.1.1.6,1.3.6.1.2.1.31.1.1.1.10,1.3.6.1.2.1.31.1.1.1.15]'
+          key: net.if.walk
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          description: 'IF-MIB: ifOperStatus, ifAdminStatus, ifAlias, ifName, ifDescr, ifType, ifHCInOctets, ifHCOutOctets, ifHighSpeed.'
+          tags:
+            - tag: component
+              value: raw
+      discovery_rules:
+        - uuid: 8d33c101bb8b4b899abe39d52da02acc
+          name: 'IPsec tunnel discovery'
+          type: DEPENDENT
+          key: vpn.tunnel.discovery
+          delay: '0'
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#VPN.NAME}'
+                value: '{$VPN.NAME.MATCHES}'
+                formulaid: A
+              - macro: '{#VPN.NAME}'
+                value: '{$VPN.NAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+                formulaid: B
+          description: 'IPsec connections from SFOS-FIREWALL-MIB sfosIPSecVpnTunnelTable.'
+          item_prototypes:
+            - uuid: 93c8af3a64a7400bbb81011326c00546
+              name: 'VPN {#VPN.NAME}: Tunnel status'
+              type: DEPENDENT
+              key: 'vpn.tunnel.status[sfosIPSecVpnConnStatus.{#SNMPINDEX}]'
+              delay: '0'
+              history: 7d
+              description: 'MIB: SFOS-FIREWALL-MIB sfosIPSecVpnConnStatus: 0 inactive, 1 active, 2 partially active.'
+              valuemap:
+                name: 'SFOS IPsec status'
+              preprocessing:
+                - type: SNMP_WALK_VALUE
+                  parameters:
+                    - '1.3.6.1.4.1.2604.5.1.6.1.1.1.1.9.{#SNMPINDEX}'
+                    - '0'
+              master_item:
+                key: vpn.tunnel.walk
+              tags:
+                - tag: component
+                  value: vpn
+                - tag: tunnel
+                  value: '{#VPN.NAME}'
+            - uuid: 172a326e9ee445d095d64f649940e19a
+              name: 'VPN {#VPN.NAME}: Activated'
+              type: DEPENDENT
+              key: 'vpn.tunnel.activated[sfosIPSecVpnActivated.{#SNMPINDEX}]'
+              delay: '0'
+              history: 7d
+              description: 'MIB: SFOS-FIREWALL-MIB sfosIPSecVpnActivated: 0 inactive (switched off), 1 active.'
+              valuemap:
+                name: 'SFOS IPsec activation'
+              preprocessing:
+                - type: SNMP_WALK_VALUE
+                  parameters:
+                    - '1.3.6.1.4.1.2604.5.1.6.1.1.1.1.10.{#SNMPINDEX}'
+                    - '0'
+              master_item:
+                key: vpn.tunnel.walk
+              tags:
+                - tag: component
+                  value: vpn
+                - tag: tunnel
+                  value: '{#VPN.NAME}'
+          trigger_prototypes:
+            - uuid: 6f3d1a688b854f1c91aea9268fbc9bd8
+              expression: '{$VPN.STATE.CONTROL:"{#VPN.NAME}"}=1 and last(/Orbit Sophos SFOS by SNMP/vpn.tunnel.activated[sfosIPSecVpnActivated.{#SNMPINDEX}])=1 and last(/Orbit Sophos SFOS by SNMP/vpn.tunnel.status[sfosIPSecVpnConnStatus.{#SNMPINDEX}])=0'
+              name: 'Sophos: VPN {#VPN.NAME}: Tunnel down'
+              opdata: 'Current status: {ITEM.LASTVALUE2}'
+              priority: AVERAGE
+              description: 'The IPsec connection is switched on but not connected. Set {$VPN.STATE.CONTROL:"<name>"} to 0 to ignore a tunnel.'
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: availability
+          master_item:
+            key: vpn.tunnel.walk
+          preprocessing:
+            - type: SNMP_WALK_TO_JSON
+              parameters:
+                - '{#VPN.NAME}'
+                - 1.3.6.1.4.1.2604.5.1.6.1.1.1.1.2
+                - '0'
+              error_handler: DISCARD_VALUE
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+        - uuid: 177f40588b9a4c4ea091d766ec094756
+          name: 'Network interface discovery'
+          type: DEPENDENT
+          key: net.if.discovery
+          delay: '0'
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#IFADMINSTATUS}'
+                value: '{$NET.IF.IFADMINSTATUS.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+                formulaid: A
+              - macro: '{#IFNAME}'
+                value: '{$NET.IF.IFNAME.MATCHES}'
+                formulaid: B
+              - macro: '{#IFNAME}'
+                value: '{$NET.IF.IFNAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+                formulaid: C
+              - macro: '{#IFOPERSTATUS}'
+                value: '{$NET.IF.IFOPERSTATUS.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+                formulaid: D
+          description: 'Interfaces from IF-MIB (same keys and tags as the official "FortiGate by SNMP" template).'
+          item_prototypes:
+            - uuid: 143db1896ca94272abc75835adc682cb
+              name: 'Interface {#IFNAME}({#IFALIAS}): Bits received'
+              type: DEPENDENT
+              key: 'net.if.in[ifHCInOctets.{#SNMPINDEX}]'
+              delay: '0'
+              history: 7d
+              units: bps
+              description: 'MIB: IF-MIB ifHCInOctets, as bits per second.'
+              preprocessing:
+                - type: SNMP_WALK_VALUE
+                  parameters:
+                    - '1.3.6.1.2.1.31.1.1.1.6.{#SNMPINDEX}'
+                    - '0'
+                - type: CHANGE_PER_SECOND
+                  parameters:
+                    - ''
+                - type: MULTIPLIER
+                  parameters:
+                    - '8'
+              master_item:
+                key: net.if.walk
+              tags:
+                - tag: component
+                  value: network
+                - tag: description
+                  value: '{#IFALIAS}'
+                - tag: interface
+                  value: '{#IFNAME}'
+            - uuid: 8e84ee6817554035b7d89c6674011164
+              name: 'Interface {#IFNAME}({#IFALIAS}): Bits sent'
+              type: DEPENDENT
+              key: 'net.if.out[ifHCOutOctets.{#SNMPINDEX}]'
+              delay: '0'
+              history: 7d
+              units: bps
+              description: 'MIB: IF-MIB ifHCOutOctets, as bits per second.'
+              preprocessing:
+                - type: SNMP_WALK_VALUE
+                  parameters:
+                    - '1.3.6.1.2.1.31.1.1.1.10.{#SNMPINDEX}'
+                    - '0'
+                - type: CHANGE_PER_SECOND
+                  parameters:
+                    - ''
+                - type: MULTIPLIER
+                  parameters:
+                    - '8'
+              master_item:
+                key: net.if.walk
+              tags:
+                - tag: component
+                  value: network
+                - tag: description
+                  value: '{#IFALIAS}'
+                - tag: interface
+                  value: '{#IFNAME}'
+            - uuid: 461714baae7a488580708e1eafc959c5
+              name: 'Interface {#IFNAME}({#IFALIAS}): Speed'
+              type: DEPENDENT
+              key: 'net.if.speed[ifHighSpeed.{#SNMPINDEX}]'
+              delay: '0'
+              history: 7d
+              units: bps
+              description: 'MIB: IF-MIB ifHighSpeed (Mbps), as bits per second.'
+              preprocessing:
+                - type: SNMP_WALK_VALUE
+                  parameters:
+                    - '1.3.6.1.2.1.31.1.1.1.15.{#SNMPINDEX}'
+                    - '0'
+                - type: MULTIPLIER
+                  parameters:
+                    - '1000000'
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: net.if.walk
+              tags:
+                - tag: component
+                  value: network
+                - tag: description
+                  value: '{#IFALIAS}'
+                - tag: interface
+                  value: '{#IFNAME}'
+            - uuid: 73f461e42267499f8f0363f1582d90af
+              name: 'Interface {#IFNAME}({#IFALIAS}): Operational status'
+              type: DEPENDENT
+              key: 'net.if.status[ifOperStatus.{#SNMPINDEX}]'
+              delay: '0'
+              history: 7d
+              description: 'MIB: IF-MIB ifOperStatus: 1 up, 2 down, 3 testing, 5 dormant, 6 notPresent, 7 lowerLayerDown.'
+              valuemap:
+                name: 'Interface status'
+              preprocessing:
+                - type: SNMP_WALK_VALUE
+                  parameters:
+                    - '1.3.6.1.2.1.2.2.1.8.{#SNMPINDEX}'
+                    - '0'
+              master_item:
+                key: net.if.walk
+              tags:
+                - tag: component
+                  value: network
+                - tag: description
+                  value: '{#IFALIAS}'
+                - tag: interface
+                  value: '{#IFNAME}'
+              trigger_prototypes:
+                - uuid: 5e7c2d1f0a4b4e8f9c3d2b1a0f9e8d7c
+                  expression: '{$IFCONTROL:"{#IFNAME}"}=1 and last(/Orbit Sophos SFOS by SNMP/net.if.status[ifOperStatus.{#SNMPINDEX}])=2 and (last(/Orbit Sophos SFOS by SNMP/net.if.status[ifOperStatus.{#SNMPINDEX}],#1)<>last(/Orbit Sophos SFOS by SNMP/net.if.status[ifOperStatus.{#SNMPINDEX}],#2))'
+                  recovery_mode: RECOVERY_EXPRESSION
+                  recovery_expression: 'last(/Orbit Sophos SFOS by SNMP/net.if.status[ifOperStatus.{#SNMPINDEX}])<>2 or {$IFCONTROL:"{#IFNAME}"}=0'
+                  name: 'Sophos: Interface {#IFNAME}({#IFALIAS}): Link down'
+                  opdata: 'Current state: {ITEM.LASTVALUE1}'
+                  priority: AVERAGE
+                  description: 'Fires when a port that was up goes down. Set {$IFCONTROL:"<ifName>"} to 0 for unused ports.'
+                  manual_close: 'YES'
+                  tags:
+                    - tag: scope
+                      value: availability
+          master_item:
+            key: net.if.walk
+          preprocessing:
+            - type: SNMP_WALK_TO_JSON
+              parameters:
+                - '{#IFOPERSTATUS}'
+                - 1.3.6.1.2.1.2.2.1.8
+                - '0'
+                - '{#IFADMINSTATUS}'
+                - 1.3.6.1.2.1.2.2.1.7
+                - '0'
+                - '{#IFALIAS}'
+                - 1.3.6.1.2.1.31.1.1.1.18
+                - '0'
+                - '{#IFNAME}'
+                - 1.3.6.1.2.1.31.1.1.1.1
+                - '0'
+                - '{#IFDESCR}'
+                - 1.3.6.1.2.1.2.2.1.2
+                - '0'
+                - '{#IFTYPE}'
+                - 1.3.6.1.2.1.2.2.1.3
+                - '0'
+              error_handler: DISCARD_VALUE
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+      tags:
+        - tag: class
+          value: network
+        - tag: target
+          value: sophos
+      macros:
+        - macro: '{$CPU.UTIL.CRIT}'
+          value: '90'
+          description: 'CPU utilization in % for the "High CPU" trigger (5 minutes).'
+        - macro: '{$DISK.PUSED.MAX.WARN}'
+          value: '80'
+          description: 'Disk utilization in % for the "Disk space is low" trigger.'
+        - macro: '{$IFCONTROL}'
+          value: '1'
+          description: 'Link-down trigger on/off. Use with the ifName as context, e.g. {$IFCONTROL:"Port8"}=0.'
+        - macro: '{$MEMORY.UTIL.MAX}'
+          value: '90'
+          description: 'Memory utilization in % for the "High memory" trigger (5 minutes).'
+        - macro: '{$NET.IF.IFADMINSTATUS.NOT_MATCHES}'
+          value: ^2$
+          description: 'Skip interfaces that are administratively down.'
+        - macro: '{$NET.IF.IFNAME.MATCHES}'
+          value: '.*'
+          description: 'Interfaces to discover (regex on ifName).'
+        - macro: '{$NET.IF.IFNAME.NOT_MATCHES}'
+          value: '(^[Ll]o[0-9.]*$|^ipsec|^gre|^tun|^xfrm|^dummy)'
+          description: 'Interfaces NOT to discover (regex on ifName).'
+        - macro: '{$NET.IF.IFOPERSTATUS.NOT_MATCHES}'
+          value: ^6$
+          description: 'Skip interfaces that are not present.'
+        - macro: '{$SNMP.TIMEOUT}'
+          value: 5m
+          description: 'The time interval for the SNMP availability trigger.'
+        - macro: '{$VPN.NAME.MATCHES}'
+          value: '.*'
+          description: 'IPsec connections to discover (regex).'
+        - macro: '{$VPN.NAME.NOT_MATCHES}'
+          value: CHANGE_IF_NEEDED
+          description: 'IPsec connections NOT to discover (regex).'
+        - macro: '{$VPN.STATE.CONTROL}'
+          value: '1'
+          description: 'Tunnel-down trigger on/off. Use with the connection name as context.'
+      valuemaps:
+        - uuid: 9c1d2e3f4a5b4c6d8e7f0a1b2c3d4e5f
+          name: 'Host availability status'
+          mappings:
+            - value: '0'
+              newvalue: 'not available'
+            - value: '1'
+              newvalue: available
+            - value: '2'
+              newvalue: unknown
+        - uuid: 0a1b2c3d4e5f46789a0b1c2d3e4f5a6b
+          name: 'Interface status'
+          mappings:
+            - value: '1'
+              newvalue: up
+            - value: '2'
+              newvalue: down
+            - value: '3'
+              newvalue: testing
+            - value: '4'
+              newvalue: unknown
+            - value: '5'
+              newvalue: dormant
+            - value: '6'
+              newvalue: notPresent
+            - value: '7'
+              newvalue: lowerLayerDown
+        - uuid: 1b2c3d4e5f6a47b89c0d1e2f3a4b5c6d
+          name: 'Service state'
+          mappings:
+            - value: '0'
+              newvalue: Down
+            - value: '1'
+              newvalue: Up
+        - uuid: 2c3d4e5f6a7b48c99d0e1f2a3b4c5d6e
+          name: 'SFOS HA state'
+          mappings:
+            - value: '0'
+              newvalue: notapplicable
+            - value: '1'
+              newvalue: auxiliary
+            - value: '2'
+              newvalue: standAlone
+            - value: '3'
+              newvalue: primary
+            - value: '4'
+              newvalue: faulty
+            - value: '5'
+              newvalue: ready
+        - uuid: 3d4e5f6a7b8c49d0ae1f2a3b4c5d6e7f
+          name: 'SFOS HA status'
+          mappings:
+            - value: '0'
+              newvalue: disabled
+            - value: '1'
+              newvalue: enabled
+        - uuid: 4e5f6a7b8c9d40e1bf2a3b4c5d6e7f80
+          name: 'SFOS IPsec activation'
+          mappings:
+            - value: '0'
+              newvalue: inactive
+            - value: '1'
+              newvalue: active
+        - uuid: 678c6141266040878b268472377834f9
+          name: 'SFOS IPsec status'
+          mappings:
+            - value: '0'
+              newvalue: inactive
+            - value: '1'
+              newvalue: active
+            - value: '2'
+              newvalue: 'partially active'
+        - uuid: 15d5522ae4824adfb97c48cb5e8a7985
+          name: 'SFOS service state'
+          mappings:
+            - value: '0'
+              newvalue: untouched
+            - value: '1'
+              newvalue: stopped
+            - value: '2'
+              newvalue: initializing
+            - value: '3'
+              newvalue: running
+            - value: '4'
+              newvalue: exiting
+            - value: '5'
+              newvalue: dead
+            - value: '6'
+              newvalue: frozen
+            - value: '7'
+              newvalue: unregistered
+  triggers:
+    - uuid: 7189893e506e410e81427bca68f8f866
+      expression: 'last(/Orbit Sophos SFOS by SNMP/sfos.ha.status[sfosHAStatus.0])=1 and (last(/Orbit Sophos SFOS by SNMP/sfos.ha.state[sfosDeviceCurrentHAState.0])=4 or last(/Orbit Sophos SFOS by SNMP/sfos.ha.peer_state[sfosDevicePeerHAState.0])=4)'
+      name: 'Sophos: HA member is faulty'
+      opdata: 'This device: {ITEM.LASTVALUE2}, peer: {ITEM.LASTVALUE3}'
+      priority: AVERAGE
+      description: 'HA is enabled and this device or its peer reports the "faulty" state.'
+      tags:
+        - tag: scope
+          value: availability
+    - uuid: 925f0144be8f453e87400640a23396a2
+      expression: 'last(/Orbit Sophos SFOS by SNMP/sfos.service.state[sfosAVService.0])>=5 or last(/Orbit Sophos SFOS by SNMP/sfos.service.state[sfosIPSService.0])>=5 or last(/Orbit Sophos SFOS by SNMP/sfos.service.state[sfosDNSService.0])>=5 or last(/Orbit Sophos SFOS by SNMP/sfos.service.state[sfosIPSecVpnService.0])>=5 or last(/Orbit Sophos SFOS by SNMP/sfos.service.state[sfosNetworkService.0])>=5 or last(/Orbit Sophos SFOS by SNMP/sfos.service.state[sfosGarnerService.0])>=5'
+      name: 'Sophos: A core service is dead, frozen or unregistered'
+      priority: WARNING
+      description: 'One of Anti-Virus, IPS, DNS, IPsec VPN, Network or Garner reports dead(5), frozen(6) or unregistered(7). See Latest data for which one.'
+      tags:
+        - tag: scope
+          value: availability

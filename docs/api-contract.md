@@ -82,7 +82,8 @@ Rules:
 ```
 {
   as_of,
-  systems:      { total, online, offline },          // pcs + servers + rdp_servers (approved)
+  systems:      { total, online, offline },          // pcs + servers + rdp_servers + rdp_clients (approved);
+                                                     // agentless RDP clients without a session are neither online nor offline
   rdp_servers:  { total, online, offline, sessions_active, sessions_idle, sessions_disconnected },
   internet:     { internet_ok, lan_only, offline, unknown },
   lines:        { total, up, degraded, down },
@@ -117,7 +118,13 @@ DeviceSummary = {
   uptime_seconds|null, last_seen_at|null, last_input_at|null,
   rx_bps|null, tx_bps|null,          // current network usage
   sessions_count|null,               // rdp_server only
-  guessed_kind|null                  // scan-found devices only: printer|windows|camera|network_device|linux|web_device|unknown
+  users_count|null,                  // logged-in user sessions now (agent item orbit.users); null = unknown / no agent data
+  guessed_kind|null,                 // scan-found devices only: printer|windows|camera|network_device|linux|web_device|unknown
+  discovered_by,                     // "agent" | "scan" | "manual" | "rdp" ("rdp" = agentless PC seen only as an RDP client)
+  serves_branch_id|null, serves_branch_name|null,   // server/rdp_server: the branch whose PCs use it
+  serves_room_id|null, serves_room_name|null,       // …and the default room for its new RDP clients
+  rdp_multi_branch: bool,            // RDP client that uses servers of two or more branches
+  placement_note|null                // why the placement rule left an RDP client where it is
 }
 
 DeviceDetail = DeviceSummary + {
@@ -130,11 +137,55 @@ DeviceDetail = DeviceSummary + {
   risky_ports: RiskyPort[],          // open_ports entries that match a risk rule (see Security)
   security_issues: SecurityIssue[],  // most severe first
   sessions: RdpSession[],            // rdp_server: its sessions; rdp_client: sessions it opened
+  session_history: RdpSession[],     // latest 20 ended sessions this PC opened (empty for rdp_server)
+  users: DeviceUser[],               // everyone logged in on this machine now, busiest CPU first (see below)
+  users_totals: UsersTotals|null,    // null = no fresh orbit.users data (no agent, offline, older agent)
   last_logons: LogonEvent[],         // latest 10 logon events of this device (see Login history)
   remote: { mesh_node_id|null, rdp_address|null },
-  zabbix_host_id|null, agent_version|null, notes|null
+  zabbix_host_id|null, agent_version|null, notes|null,
+  switch: Switch|null,               // type=switch with port data, else null
+  connected_switch_port: { switch_id, switch_name, port_name }|null,  // the managed switch port this device's MAC is on
+  view_only: bool                    // true when the user sees this server only because it serves one of their branches
+}
+
+Switch = {
+  model|null, uptime_seconds|null,
+  ports: [{
+    index,                           // ifIndex
+    name, alias,                     // ifName, ifAlias ("" when unset)
+    admin_up: bool,                  // false = disabled by the admin
+    oper_up: bool,                   // link up
+    speed_mbps|null,                 // null while the link is down
+    rx_bps|null, tx_bps|null,        // traffic into / out of the switch on this port
+    errors_in|null, errors_out|null, // errors per second
+    macs: string[],                  // learned MACs, "AA:BB:CC:DD:EE:FF"
+    uplink: bool,                    // > 3 MACs, or the LLDP neighbour is a switch (not a phone)
+    neighbor|null,                   // LLDP neighbour system name
+    connected_device: {id, hostname}|null   // the known device whose MAC is on this port; null on uplinks and outside the user's scope
+  }]
 }
 ```
+```
+DeviceUser = {
+  session_id, username, domain|null, state: session_state, logon_at|null, idle_seconds|null,
+  client_name|null, client_ip|null,                                   // remote sessions (CLIENTNAME + address)
+  client_device_id|null, client_branch_name|null, client_room_name|null,   // client PC matched like RDP sessions
+  cpu_pct|null,                      // share of the whole machine (all cores), average over the last ~60 s
+  mem_mb|null, mem_pct|null,         // working-set sum; mem_pct = share of users_totals.mem_total_mb
+  process_count|null,
+  disk_read_bps|null, disk_write_bps|null,   // bytes/s from the process I/O counters (file, disk and device I/O)
+  gpu_pct|null,                      // busiest GPU engine used by the session; null without GPU counters
+  connections|null,                  // established TCP connections of the user's programs: a network-activity
+                                     // proxy, NOT bytes (Windows has no reliable per-user network counter)
+  top_apps: [{ name, count, cpu_pct|null, mem_mb|null }]   // up to 8, busiest CPU first
+}
+UsersTotals = { cpu_count|null, mem_total_mb|null, gpu_available: bool|null, collected_at|null }
+```
+- `users` / `users_totals` / `users_count` come from the agent item `orbit.users` (every Windows machine, every 60 s; see `docs/zabbix-items.md`). Values older than 3 minutes count as no data (`users: []`, `users_totals: null`, `users_count: null`). `users: []` with `users_totals` set means no one is logged in.
+- Only `pc`, `server`, `rdp_server` and `rdp_client` devices with the agent have them; agentless (`discovered_by: "rdp"`) PCs, switches, printers etc. always get `[]` / `null`.
+- On an `rdp_server` the RDP session list (`sessions`, `/rdp/sessions`) is built from the same data, so both views agree. The client PC is taken from the open RDP session; elsewhere it is matched by host name.
+- Ports come from the provider (demo data, or Zabbix SNMP: see `infra/zabbix/README.md` "Managed switches"); MACs are matched against every device's `ips[].mac`.
+- `connected_switch_port` is null when the switch isn't visible in the user's scope, the port is an uplink, or the device's MAC isn't on any managed switch.
 
 | Method | Path | Body | Notes |
 |---|---|---|---|
@@ -143,11 +194,38 @@ DeviceDetail = DeviceSummary + {
 | GET | `/devices/pending` | – | `{items: DeviceSummary[], total}` |
 | POST | `/devices/{id}/approve` | `{room_id, type?}` | `DeviceSummary`. Needs `devices.manage`. |
 | POST | `/devices/approve-bulk` | `{ids: int[], room_id? , use_naming_rule: bool}` | `{approved: int, skipped: [{id, reason}]}` |
-| POST | `/devices` | `{hostname, type, ip, room_id, serial?, notes?}` | Manual add (agentless: switch, printer…) |
-| PATCH | `/devices/{id}` | `{hostname?, type?, room_id?, notes?}` | |
+| POST | `/devices` | `{hostname, type, ip, room_id, serial?, notes?, snmp?}` | Manual add (agentless: switch, printer…). `snmp` (type=switch only): `{version: "2c"\|"3", community?, security_name?, auth_protocol?: md5\|sha1\|sha224\|sha256\|sha384\|sha512, auth_passphrase?, priv_protocol?: des\|aes128\|aes192\|aes256, priv_passphrase?, port?: 161, vendor_template?}`. In zabbix mode a switch gets a Zabbix SNMP host (created, or linked by name) and `zabbix_host_id` is set; secrets go only to Zabbix (secret macros), never to Orbit's DB or audit log. Errors: 502 `zabbix_error` (nothing created), 409 `zabbix_host_linked`. |
+| PATCH | `/devices/{id}` | `{hostname?, type?, room_id?, notes?, serves_branch_id?, serves_room_id?}` | `serves_*`: see "RDP server serves a branch". 403 on a server the user sees only through its served branch. |
+| POST | `/devices/{id}/serves-rule` | `{dry_run: bool}` | Re-apply the placement rules to this server's RDP clients (last 30 days) that are pending or have no room → `{moves: [{id, hostname, from_label\|null, to_room_id, to_label, rule: "naming"\|"server"\|"general", multi_branch}], stay_pending: [{id, hostname, reason, multi_branch}], applied}`. 409 `not_serving` if the server serves no branch. Needs `devices.manage`, manage rights on the server and the served branch fully in scope. A target room outside the scope → listed in `stay_pending`. Audit `device.serves_rule` (not on dry runs). |
 | DELETE | `/devices/{id}` | – | Retire (soft delete, history kept) |
 
 Naming rule: `^(?<branch>[A-Z0-9]+)-(?<room>[A-Z0-9]+)-` maps to branch code and room code, e.g. `BR1-R2-PC05`, `HO-R3-PC12`.
+
+### Agentless RDP-connected PCs (`discovered_by: "rdp"`)
+PCs without the Orbit agent that connect to an RDP server are created from the session data (CLIENTNAME + client IP) during the live refresh. No agent is needed on them.
+- Matching a session's client to a device: hostname (case-insensitive; also the first 15 characters, since CLIENTNAME is a NetBIOS name) → the client's own earlier record (key `RDP-<NAME>`) → IP. IP matching only targets agent/manual devices seen in the last 24 h, only private IPs, and never an IP used by several client names in the same refresh (NAT). A session with no client name (console) is not linked.
+- A new client becomes `type: "rdp_client"`, `discovered_by: "rdp"`, `serial`/key `RDP-<NAME>`, `primary_ip` = last client IP, `ips` = one `"RDP client"` entry, empty hardware/software/ports/security.
+  - Placement follows "RDP server serves a branch" below: naming rule → server rule → `state: "pending"`, `notes: "Seen as an RDP client"`.
+  - One `new_device` event per new client (with `room_id` when placed; "(via <server>)" when the server rule placed it). Earlier sessions from the same client name with no device link are linked to it.
+- Every active/idle session updates `last_seen_at` and `primary_ip`.
+- `online` = `"online"` while the PC has an active or idle session, else `"unknown"` (never `"offline"`, so it never raises offline events). `internet` and `health` are `"unknown"`. `logged_in_user` and `last_input_at` come from the session.
+- They are left out of `/security` and of the "room switch down?" check. They count in Overview `systems.total` (and in `online` while in a session).
+- Merge: when a device with the same hostname (agent or manual) exists, it wins. Session links move to it and the RDP-only record is retired automatically (`hardware.discovery.superseded_by`). An RDP-only record retired by an admin stays hidden: its sessions are not linked and it is not recreated.
+
+### RDP server serves a branch
+A `server` or `rdp_server` can serve one branch (`serves_branch_id`), with an optional default room for its new clients (`serves_room_id`, must be in that branch). The server stays in its own room.
+- `PATCH /devices/{id}`:
+  - `serves_branch_id: null` clears both. A new branch without `serves_room_id` clears the old default room.
+  - 422 `not_a_server` (other types), 422 `room_not_in_branch`, 422 `validation_error` (room without a branch), 404 (unknown branch or room).
+  - Needs `devices.manage`, manage rights on the server, and the old and new branch fully in scope (403 otherwise). Audited as `device.update` with `serves_from: {branch_id, room_id}`.
+  - Changing the type to a non-server clears both fields. Deleting the branch or the room, or moving the room to another branch, clears them too.
+- **Placement of an RDP client with no room yet** (first placement, or `serves-rule`), in this order:
+  1. Naming rule, when the branch + room exist → approved there.
+  2. Server rule: the servers it used in the last 30 days (sessions open or ended in that window) that serve a branch. Most sessions wins; a tie goes to the most recent. Room: the default room of that branch's most used server that has one → else the branch's first room named "General" → else `pending` with `notes: "Connects to <server> (serves <branch>) — choose a room"`.
+  3. Otherwise `pending`, `notes: "Seen as an RDP client"`.
+  - Servers of two or more branches: placed by rule 2 and flagged (`rdp_multi_branch: true`, note "Uses RDP servers of several branches: …"). A pending client that later uses a second branch's server gets the flag and "Uses RDP servers of several branches — choose a room".
+  - A device already in a room is never moved by these rules.
+- **Scope ("see" vs "manage"):** a user sees a serving server when `serves_branch_id` is in their `branch_ids` or `serves_room_id` is in their `room_ids`. It then appears, read-only, in `/devices` (list, detail with `view_only: true`, metrics), `/rdp/servers`, `/rdp/sessions` and `/rdp/history` (all its sessions), `/logons`, `/security`, and the overview counts (`systems`, `rdp_servers`, sessions). Its own branch stays hidden in `/tree` and `overview.branches`. Every write (approve, PATCH, retire, bulk update, place by name, CSV import/export, serves-rule) only covers devices in the user's own rooms: 403 `forbidden` on a served server (bulk calls skip it as `not_found`).
 
 ### Locations (bulk moves, naming rule, CSV layout)
 All need `devices.manage` and are scope-checked per device and per target room (a device or room outside the scope counts as not found). Each write is audited once, with the full list. A dry run changes nothing and writes no audit entry.
@@ -180,7 +258,7 @@ SecurityIssue = { kind, severity: risk_severity, title, detail, port|null }   //
   - `disk_low`: warning below 15% free, critical below 5% free
 - Port rules depend on the device type (`server`/`rdp_server` expect RDP, SMB and databases) and ignore ports that listen only on loopback (127.0.0.0/8, ::1). AnyDesk, TeamViewer and VNC are also matched by program name.
 
-`GET /security` (needs `devices.view`, scope-filtered like `/devices`; approved `pc`, `server`, `rdp_server`, `rdp_client` only) →
+`GET /security` (needs `devices.view`, scope-filtered like `/devices`; approved `pc`, `server`, `rdp_server`, `rdp_client` only, without agentless `discovered_by: "rdp"` PCs) →
 ```
 {
   as_of,
@@ -205,7 +283,8 @@ RdpSession = {
 ```
 - `GET /rdp/sessions?server_id=&branch_id=&q=` → `{items: RdpSession[], total, as_of}` (live only)
 - `GET /rdp/history?server_id=&username=&client_name=&from=&to=&limit=&offset=` → `{items: RdpSession[], total}` (ended sessions)
-- `GET /rdp/servers` → `{items: [DeviceSummary + {sessions_active, sessions_idle, sessions_disconnected, cpu_pct, ram_pct}], as_of}`
+- `GET /rdp/servers` → `{items: [DeviceSummary + {sessions_active, sessions_idle, sessions_disconnected, cpu_pct, ram_pct, user_loads, mem_total_mb|null}], as_of}`
+  - `user_loads: [{ session_id, username, state, cpu_pct|null, mem_mb|null, mem_pct|null }]`: each user's slice of the server's CPU and RAM, busiest CPU first (for the stacked bars). Empty when the server is offline or has no fresh `orbit.users` data. The rest of `cpu_pct` / `ram_pct` is the system and services.
 
 ## Login history
 Who logged in on which PC and when (req 24). Source: the agent item `orbit.logons` (Windows Security log).
@@ -248,15 +327,28 @@ Firewall = {
   health, online, cpu_pct|null, mem_pct|null, sessions|null, uptime_seconds|null,
   wan: [{ name, line_id|null, state: line_state, rx_bps|null, tx_bps|null }],
   vpn_tunnels: [{ name, up: bool }],
-  threats_24h|null, api_connected: bool, snmp_connected: bool
+  threats_24h|null, api_connected: bool, snmp_connected: bool,
+  snmp_saved: bool, api_saved: bool   // only whether they are saved; the values are never returned
 }
 ```
 - `GET /firewalls` → `{items: Firewall[], as_of}`
 - `GET /firewalls/{id}` → `Firewall`
-- `POST /firewalls {name, brand, mgmt_ip, branch_id, snmp: {...}, api_token?}` → the secrets are stored encrypted and never returned
+- `POST /firewalls {name, brand, mgmt_ip, branch_id, snmp: {...}, api_token?, api_username?, api_port?, api_cert_sha256?}` → the secrets are stored encrypted and never returned
+  - Read-only API login (optional in Phase 1): FortiGate: `api_token` = REST API key. Sophos: `api_username` + `api_token` = the API admin's password. `api_port` only when the admin HTTPS port isn't the default (FortiGate 443, Sophos 4444). `api_cert_sha256` pins a self-signed HTTPS certificate (64 hex characters, colons allowed; 422 otherwise). All four are stored together in one encrypted value; the audit log only records `api_token_set`, `api_username_set`, `api_cert_pinned`.
+  - `PATCH` merges the `api_*` fields into the saved login (e.g. only `api_cert_sha256`); `api_token: null` or `""` deletes the whole login.
+  - `PATCH` merges `snmp` the same way: keys that are empty or missing keep their saved values (so the edit form can say "leave empty to keep"); `snmp: null` or `{}` deletes the saved SNMP settings. With a changed `mgmt_ip` nothing is merged.
+  - The dashboard uses the SNMPv3 keys of switches: `{version: "3", security_name, auth_protocol, auth_passphrase, priv_protocol, priv_passphrase}`.
   - `mgmt_ip` can't be a loopback, link-local (169.254.x.x), multicast, unspecified or reserved address (422).
-  - Changing `mgmt_ip` without sending new `snmp` / `api_token` in the same `PATCH` deletes the saved ones, so saved credentials are only ever sent to the address they were entered for. The audit entry then has `saved_credentials_cleared: true`.
-- `POST /firewalls/{id}/test` → `{snmp_ok, api_ok, message}`
+  - Changing `mgmt_ip` without sending new `snmp` / `api_token` in the same `PATCH` deletes the saved ones (the API login with its username, port and pin), so saved credentials are only ever sent to the address they were entered for. The audit entry then has `saved_credentials_cleared: true`.
+- `POST /firewalls/{id}/test` → `{snmp_ok, api_ok, message, firmware|null, model|null}`
+  - `snmp_ok`: the Zabbix host's SNMP interface is available. The host is the one saved on the firewall, else the Zabbix host whose SNMP interface IP is `mgmt_ip`, else the one whose host name is the firewall's name.
+  - `api_ok`: the saved login worked (FortiOS: `GET /api/v2/monitor/system/status`; SFOS: XML API `<Login>`), 5 s timeout, TLS verified or pinned. `firmware`/`model` come from the API; `firmware` (and `model` when empty) is saved on the firewall.
+- Field sources (Zabbix mode, mapping in `backend/app/providers/zabbix_firewall.py`, templates in `infra/zabbix/README.md` → "Firewalls"):
+  - `sessions` is null for Sophos (no SNMP object for it).
+  - `wan[]`: one entry per line with this `firewall_id`; `name` = the line's `firewall_port` (or `wanN`). rx/tx and link state come from the firewall interface whose SNMP `ifName` (or alias) equals `firewall_port`; otherwise from the line's own checks. The line itself (`GET /lines`) also takes rx/tx from that interface.
+  - `threats_24h`: blocked IPS/anomaly/antivirus events (FortiGate) or IDP/ATP drops and antivirus events (Sophos) counted from syslog in the last 24 h; FortiGate falls back to its SNMP blocked-intrusions rate; null when neither is available.
+  - `api_connected`: true for 24 h after a successful `POST /firewalls/{id}/test` with an API login.
+  - `health`: `critical` = SNMP unavailable, CPU or memory > 90 % in every sample of the last 5 min (≥ 3 samples), or a High/Disaster Zabbix problem; `warning` = CPU or memory > 75 %, a mapped WAN interface down, or an enabled VPN tunnel down; `unknown` = no Zabbix host / availability unknown; else `ok`.
 
 ## Networks
 ```
@@ -300,6 +392,7 @@ DiscoveryStatus = { enabled, running, interval_minutes, sources: ("probe"|"zabbi
     - `username_taken`
     - `cannot_modify_self`
     - `code_exists`, `serial_exists`, `cidr_exists`
+    - 502 `zabbix_error`, 409 `zabbix_host_linked` (adding a switch in zabbix mode)
     - `not_empty`
     - `not_pending`
     - 404 `room_not_found`

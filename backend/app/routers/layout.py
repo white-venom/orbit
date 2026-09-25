@@ -59,7 +59,7 @@ def room_label(room: Room | None) -> str | None:
 
 def _visible_approved(db: DbDep, scope: Scope, ids: list[int] | None = None) -> list[Device]:
     q = device_query().where(Device.state == "approved")
-    cond = scope.device_filter()
+    cond = scope.manage_filter()  # writes and the layout export: only devices the user manages
     if cond is not None:
         q = q.where(cond)
     if ids is not None:
@@ -93,7 +93,7 @@ def bulk_update(body: BulkUpdateIn, request: Request, db: DbDep, scope: ScopeDep
     skipped: list[SkippedOut] = []
     for device_id in dict.fromkeys(body.ids):
         d = db.get(Device, device_id)
-        if d is None or not scope.sees_device(d):
+        if d is None or not scope.manages_device(d):
             skipped.append(SkippedOut(id=device_id, reason="not_found"))
             continue
         if d.state != "approved":

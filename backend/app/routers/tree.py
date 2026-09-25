@@ -12,6 +12,7 @@ from ..deps import DbDep, ProviderDep, ScopeDep, UserDep, require_permission
 from ..errors import ApiError, not_found
 from ..models import Branch, Device, Firewall, Line, Network, Room, User
 from ..providers.base import DeviceLive
+from ..rdp_clients import fleet_live
 from ..schemas import BranchIn, BranchOut, BranchPatch, RoomIn, RoomOut, RoomPatch
 from ..scope import require_all_scope, require_branch
 
@@ -22,7 +23,7 @@ ManageDep = Annotated[User, Depends(require_permission("devices.manage"))]
 @router.get("/tree", response_model=list[BranchOut])
 def tree(db: DbDep, provider: ProviderDep, scope: ScopeDep, _: UserDep) -> list[BranchOut]:
     devices = list(db.scalars(select(Device).where(Device.state == "approved", Device.room_id.is_not(None))).all())
-    live = provider.device_live(devices)
+    live = fleet_live(db, provider, devices)
     per_room: dict[int, list[int]] = {}
     for d in devices:
         assert d.room_id is not None
@@ -146,8 +147,11 @@ def delete_branch(
         if not with_empty_rooms:
             raise ApiError(409, "not_empty", f"This branch still has {len(rooms)} rooms. Delete them first.")
     room_ids = [r.id for r in rooms]
+    # Servers that served this branch stop serving it.
+    db.execute(update(Device).where(Device.serves_branch_id == b.id).values(serves_branch_id=None, serves_room_id=None))
     if room_ids:
         db.execute(update(Device).where(Device.room_id.in_(room_ids)).values(room_id=None))
+        db.execute(update(Device).where(Device.serves_room_id.in_(room_ids)).values(serves_room_id=None))
         db.execute(update(Network).where(Network.room_id.in_(room_ids)).values(room_id=None))
     for model in (Line, Firewall, Network):
         db.execute(update(model).where(model.branch_id == b.id).values(branch_id=None))
@@ -203,6 +207,13 @@ def update_room(
         raise ApiError(409, "code_exists", "A room with this code already exists in the branch")
     if "code" in changes:
         changes["code"] = changes["code"].upper()
+    if branch_id != r.branch_id:
+        # A server's default room must be in the branch it serves: moving the room away clears it.
+        db.execute(
+            update(Device)
+            .where(Device.serves_room_id == r.id, Device.serves_branch_id != branch_id)
+            .values(serves_room_id=None)
+        )
     for k, v in changes.items():
         setattr(r, k, v)
     audit.record(db, request, user, "room.update", "room", r.id, changes, commit=False)
@@ -220,6 +231,7 @@ def delete_room(room_id: int, request: Request, db: DbDep, scope: ScopeDep, user
     if in_use:
         raise ApiError(409, "not_empty", f"This room still has {in_use} devices. Move or retire them first.")
     db.execute(update(Device).where(Device.room_id == r.id).values(room_id=None))
+    db.execute(update(Device).where(Device.serves_room_id == r.id).values(serves_room_id=None))
     db.execute(update(Network).where(Network.room_id == r.id).values(room_id=None))
     audit.record(db, request, user, "room.delete", "room", r.id, {"code": r.code, "name": r.name}, commit=False)
     db.delete(r)

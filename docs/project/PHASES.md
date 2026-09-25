@@ -21,14 +21,16 @@ This plan was agreed on 2026-09-24 and committed to management. Each phase ends 
 | Dashboard screens (overview, devices, device detail, pending, RDP, lines, firewalls, networks) | ✅ demo data |
 | Backend API with a demo data source and the Zabbix connector | ✅ |
 | Windows agent: collectors, installer, push script | ✅ tested on the host PC |
-| Server setup scripts (host, VM, Docker stack, backups, probe) | ✅ written, not yet run |
+| Server setup scripts (host, VM, Docker stack, backups) | ✅ run on the host |
 | Security view: risky ports, antivirus, updates, disk | ✅ |
 | Network scan for agentless devices | ✅ built; switched on inside the VM |
-| Admin one-time host script | ⏸️ waiting for the admin password |
-| Create the VM, then install Zabbix + Orbit | ⏳ |
+| RDP server serves a branch: branch staff see its servers read-only, new RDP clients placed in that branch (added 2026-09-25) | ✅ demo data |
+| Admin one-time host script (+ COM permission step) | ✅ done 2026-09-25 |
+| Create the VM, then install Zabbix + Orbit | ✅ `orbit-test` running under `orbitsvc`, live Zabbix data |
 | Agent on 2–3 test PCs → one department → everyone | ⏳ |
 | Firewall prep (SNMP, API accounts, allow rule) | ⏳ needs firewall access |
 | Outside check of the 15 static IPs (from a branch PC, no cloud) | ⏳ after the Phase 1 demo |
+| Per-user resources on every PC/server: logged-in users, CPU, RAM, disk, GPU, apps; network is only per PC (added 2026-09-25) | ✅ demo data; agent item `orbit.users` tested on the host PC (per-user network shown as open connections only) |
 | **Phase 1 demo** | ⏳ |
 
 ## Build steps for every rollout

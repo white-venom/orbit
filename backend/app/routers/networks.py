@@ -14,6 +14,7 @@ from ..deps import DbDep, ProviderDep, ScopeDep, require_permission
 from ..errors import ApiError, not_found
 from ..models import Branch, Device, Firewall, Network, Room, User
 from ..providers.base import DeviceLive
+from ..rdp_clients import fleet_live
 from ..schemas import NetworkIn, NetworkList, NetworkOut, NetworkPatch
 from ..scope import Scope, outside_scope, require_branch
 
@@ -56,7 +57,7 @@ def _outs(db: Session, provider: ProviderDep, nets: list[Network], scope: Scope)
     if cond is not None:
         q = q.where(cond)  # device counts include only devices this user may see
     devices = list(db.scalars(q).all())
-    live = provider.device_live(devices)
+    live = fleet_live(db, provider, devices)
     dev_ips = [(d, _device_ips(d)) for d in devices]
     out = []
     for n in nets:

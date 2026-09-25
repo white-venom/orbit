@@ -72,8 +72,13 @@ $specs = @(
     @{ Key = 'orbit.software'; Script = 'software.ps1'; Kind = 'array'; Fields = @(); ItemFields = @('name','version','publisher','installed_on') }
     @{ Key = 'orbit.ports'; Script = 'ports.ps1'; Kind = 'array'; Fields = @(); ItemFields = @('proto','port','address','process') }
     @{ Key = 'orbit.internet'; Script = 'internet.ps1'; Kind = 'state'; Fields = @(); ItemFields = @() }
-    @{ Key = 'orbit.sessions'; Script = 'sessions.ps1'; Kind = 'array'; Args = @('-IdleDir', $idleDir); Fields = @()
+    @{ Key = 'orbit.sessions'; Script = 'sessions.ps1'; Kind = 'array'; Args = @('-IdleDir', $idleDir, '-NoReuse'); Fields = @()
        ItemFields = @('session_id','username','state','client_name','client_ip','logon_at','idle_seconds','processes') }
+    # -NoReuse: measure every run (normally a result younger than 10 s is reused).
+    @{ Key = 'orbit.users'; Script = 'sessions.ps1'; Kind = 'users'; Args = @('-IdleDir', $idleDir, '-Users', '-NoReuse')
+       Fields = @('v','collected_at','cpu_count','mem_total_mb','gpu','users')
+       ItemFields = @('session_id','username','domain','state','client_name','client_ip','logon_at','idle_seconds','cpu_pct','mem_mb',
+                      'process_count','disk_read_bps','disk_write_bps','gpu_pct','connections','top_apps','processes') }
     @{ Key = 'orbit.idle'; Script = 'idle.ps1'; Kind = 'array'; Args = @('-IdleDir', $idleDir); Fields = @(); ItemFields = @('user','last_input_at','session_id') }
     @{ Key = 'orbit.security'; Script = 'security.ps1'; Kind = 'object'; Fields = @('antivirus','windows_update'); ItemFields = @() }
     # The Security log needs admin/SYSTEM: as a normal user the expected result is [] plus a stderr note.
@@ -125,6 +130,20 @@ foreach ($s in $specs) {
                 foreach ($it in $items) { $problems += Test-Fields $it $s.ItemFields "[$i]."; $i++ }
                 $summary = "{0} items" -f $items.Count
                 if ($expectedEmpty) { $summary = '0 items (expected: not admin)' }
+            } elseif ($s.Kind -eq 'users') {
+                $problems += Test-Fields $obj $s.Fields ''
+                if ([int]$obj.cpu_count -lt 1 -or [int]$obj.mem_total_mb -lt 1) { $problems += 'machine totals missing' }
+                $us = @(); if ($obj.PSObject.Properties['users']) { $us = @($obj.users) }
+                $i = 0
+                foreach ($u in $us) {
+                    $problems += Test-Fields $u $s.ItemFields "users[$i]."
+                    if (@('active', 'idle', 'disconnected') -notcontains [string]$u.state) { $problems += "users[$i].state '$($u.state)'" }
+                    if (@($u.top_apps).Count -gt 8) { $problems += "users[$i].top_apps has more than 8" }
+                    foreach ($a in @($u.top_apps)) { $problems += Test-Fields $a @('name', 'count', 'cpu_pct', 'mem_mb') "users[$i].top_apps." }
+                    $i++
+                }
+                if ($text.Length -gt 60000) { $problems += "output $($text.Length) bytes > 60000" }
+                $summary = '{0} users, {1} CPUs, {2} MB RAM, gpu={3}' -f $us.Count, $obj.cpu_count, $obj.mem_total_mb, $obj.gpu
             } elseif ($s.Kind -eq 'outside') {
                 $problems += Test-Fields $obj $s.Fields ''
                 $tg = @(); if ($obj.PSObject.Properties['targets']) { $tg = @($obj.targets) }
@@ -169,6 +188,16 @@ foreach ($s in $specs) {
     $t = $r.Text; if ($t.Length -gt 300) { $t = $t.Substring(0, 300) + '...' }
     Write-Host ("{0}: {1}" -f $s.Key, $t)
 }
+# orbit.sessions reuses a fresh orbit.users result (RDP servers poll both keys every minute).
+$u = Invoke-Collector -Script 'sessions.ps1' -ExtraArgs @('-IdleDir', $idleDir, '-Users')
+$r = Invoke-Collector -Script 'sessions.ps1' -ExtraArgs @('-IdleDir', $idleDir)
+try {
+    $uo = ConvertFrom-Json -InputObject $u.StdOut
+    $ro = @((ConvertFrom-Json -InputObject $r.StdOut) | ForEach-Object { $_ })   # PS 5.1 returns a JSON array as one object
+    if (-not $r.StdOut.StartsWith('[')) { throw 'orbit.sessions is not a JSON array' }
+    if ($ro.Count -ne @($uo.users).Count) { throw "orbit.sessions has $($ro.Count) sessions, orbit.users $(@($uo.users).Count)" }
+    Write-Host ("orbit.sessions reusing orbit.users: ok ({0} sessions, {1} ms)" -f $ro.Count, $r.Ms)
+} catch { $failures++; Write-Host "FAIL  orbit.sessions reuse: $($_.Exception.Message)" -ForegroundColor Red }
 $d = Invoke-Collector -Script 'internet.ps1' -ExtraArgs @('-Detail')
 Write-Host ("orbit.internet.detail: {0} ({1} ms)" -f $d.Text, $d.Ms)
 # The one run with the best-effort public-IP lookup (https://api.ipify.org); null is fine when it is unreachable.

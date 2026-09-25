@@ -27,6 +27,12 @@ class Settings(BaseSettings):
     zabbix_probe_host: str = "orbit-probe"
     # How often (seconds) Zabbix auto-registered hosts are copied into Orbit as pending devices.
     zabbix_sync_seconds: int = 300
+    # Switches added from Orbit's "Add device" get a Zabbix host with these templates (comma separated)
+    # in this host group. See infra/zabbix/README.md "Managed switches".
+    zabbix_switch_templates: str = "Network Generic Device by SNMP,Orbit Switch SNMP"
+    zabbix_switch_group: str = "Orbit/Switches"
+    # Firewall syslog files (infra/syslog/syslog-ng.conf), read for "threats blocked 24h". Empty = off.
+    syslog_dir: str = "/var/log/orbit-syslog"
     # Comma separated list, e.g. "http://localhost:5173,https://orbit.office.lan"
     cors_origins: str = ""
     # Extra browser origins allowed to send POST/PATCH/DELETE (CSRF check), comma separated,

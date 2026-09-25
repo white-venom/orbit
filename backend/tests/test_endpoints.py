@@ -39,7 +39,8 @@ def test_overview_shape(admin: TestClient) -> None:
     assert set(ov["firewalls"]) == {"total", "ok", "warning", "critical", "unknown"}
     s = ov["systems"]
     assert s["total"] == 150 + 20 + 2
-    assert s["online"] + s["offline"] == s["total"]
+    # Agentless RDP clients without a session are "unknown", never offline.
+    assert s["online"] + s["offline"] <= s["total"]
     assert s["online"] / s["total"] > 0.8
     assert ov["rdp_servers"]["total"] == 20
     assert ov["rdp_servers"]["sessions_active"] > 0
@@ -228,6 +229,8 @@ def test_firewalls_and_secrets(admin: TestClient) -> None:
         "threats_24h",
         "api_connected",
         "snmp_connected",
+        "snmp_saved",
+        "api_saved",
     }
     assert {f["brand"] for f in body["items"]} == {"fortigate", "sophos"}
     assert fw["wan"] and set(fw["wan"][0]) == {"name", "line_id", "state", "rx_bps", "tx_bps"}
@@ -264,7 +267,7 @@ def test_firewalls_and_secrets(admin: TestClient) -> None:
         assert box.decrypt(row.api_token_secret) == "tok-123456"
 
     t = admin.post(f"/api/firewalls/{new['id']}/test").json()
-    assert set(t) == {"snmp_ok", "api_ok", "message"}
+    assert set(t) == {"snmp_ok", "api_ok", "message", "firmware", "model"}
     assert admin.post("/api/firewalls", json={"name": "x", "brand": "cisco", "mgmt_ip": "10.0.0.1"}).status_code == 422
     assert admin.delete(f"/api/firewalls/{new['id']}").status_code == 204
 

@@ -12,6 +12,7 @@ from ..deps import DbDep, ProviderDep, ScopeDep, UserDep
 from ..live import ensure_fresh
 from ..models import Branch, Device, Event, Firewall, Line, RdpSession, Room
 from ..providers.base import DeviceLive
+from ..rdp_clients import fleet_live
 from ..schemas import (
     BranchCount,
     EventOut,
@@ -59,7 +60,7 @@ def overview(request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep
     if cond is not None:
         q = q.where(cond)
     devices = list(db.scalars(q).unique().all())
-    live = provider.device_live(devices)
+    live = fleet_live(db, provider, devices)  # agentless RDP clients: online in a session, else unknown
 
     approved = [d for d in devices if d.state == "approved"]
     systems = [d for d in approved if d.type in SYSTEM_TYPES]

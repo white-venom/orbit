@@ -2,6 +2,56 @@
 
 *Newest first. Each entry records what was decided, why, and what else was considered.*
 
+### 2026-09-25 · Per-user resources: no per-user network speed, open TCP connections instead
+- **What happened:** the user asked to show how many users are on each PC and how much each one uses. CPU, RAM, process I/O and GPU per user can be measured reliably (per-process counters summed per session); network bytes per user cannot.
+- **Decision:** Orbit does **not** show a per-user network speed. It shows `connections` = the established TCP connections (loopback excluded) owned by the user's processes, labelled "Open connections" with a tooltip and footnote saying it is a hint of activity, not a speed. The machine's real traffic stays per PC (`net.if.in/out`). Disk numbers are labelled as file/device I/O, because the Windows process I/O counters also count some network I/O.
+- **Why:** Windows has no per-process or per-user byte counter in the normal APIs. Getting one needs ETW kernel network tracing running all the time, a WFP/NDIS filter driver, or the SRUM database (per app, about an hour late). All are heavy, fragile or not live, and a wrong number is worse than none on a dashboard people trust.
+- **Other choices in the same feature:**
+  - New item `orbit.users` on every machine, from the same script as `orbit.sessions` (`-Users`). `orbit.sessions` stays on RDP servers for backward compatibility and to mark a host as an RDP server; it reuses the last `orbit.users` result (< 90 s) so RDP servers are measured once a minute, not twice. The backend prefers `orbit.users` for the RDP session list.
+  - GPU = the busiest GPU engine of the session (Task Manager style), `null` without "GPU Engine" counters.
+  - The TCP table is read with `GetExtendedTcpTable` (the same data as `Get-NetTCPConnection`, about 0.4 s faster), process CPU/I/O with one limited-access handle per process.
+- **Alternatives:** ETW network tracing in the session helper (needs admin rights in the user session and constant tracing), SRUM (hourly and per app, not per session), showing nothing about network per user (the user asked for as much as possible).
+
+### 2026-09-25 · RDP server serves a branch: placement rule order and read-only scope
+- **What happened:** the user asked that a server like S1, used by Branch 1, and everything related to it (the PCs connecting to it) go to Branch 1 automatically.
+- **Data:** `devices.serves_branch_id` and optional `serves_room_id` (a default room, which must be in that branch), only on `server`/`rdp_server`. Migration `0007`. The server itself stays in its own room (e.g. head office → server room).
+- **Placement rule order** (one function, `rdp_clients.decide_placement`), only for an RDP client with no room yet:
+  1. Naming rule (`BR1-R2-PC05` → BR1 / R2) when that branch + room exist.
+  2. Server rule: the servers it used in the last 30 days that serve a branch. The branch with the most sessions wins; a tie goes to the most recently used. Room = the default room of that branch's most used server that has one → else the branch's first room named "General" → else Pending with the note "Connects to <server> (serves <branch>) — choose a room".
+  3. Nothing matches → Pending, "Seen as an RDP client".
+  - Servers of two or more branches: still placed by rule 2, but flagged (`rdp_multi_branch` in `hardware.discovery` and a note). A client still pending gets the flag later too, when it first uses a second branch's server; the Pending page filters on it.
+  - A device an admin has placed is never moved. "Re-apply server rule" (dry run, then apply; audited `device.serves_rule`) only touches the server's clients that are pending or have no room.
+- **Scope:** two levels. *See* = own rooms + servers serving one of the user's branches (`branch_ids`) or default rooms (`room_ids`), read-only, including their sessions, logons and security issues and the overview counts. *Manage* = own rooms only; every write uses it (403 on a served server). Changing `serves_*` needs `devices.manage`, manage rights on the server, and the whole old and new branch in scope.
+- **Why:** branch staff need to watch the servers their users work on without being able to change head office servers; the rule order keeps the explicit naming rule on top and never undoes an admin's choice.
+- **Alternatives:** moving the server's room into the branch (wrong physical location, loses head-office scope); an "Unassigned (via S1)" room per server (clutters the tree); always sending several-branches PCs to Pending (the user asked for automatic placement).
+
+### 2026-09-25 · Firewall stats: SNMP through Zabbix first, the API only for a read-only check
+- **What:** Phase 1 firewall stats come from SNMPv3 polled by Zabbix. FortiGate uses Zabbix 7.0's official **FortiGate by SNMP** template unchanged; Sophos uses Orbit's **Orbit Sophos SFOS by SNMP**, because Zabbix ships no Sophos template. The Sophos template reuses the FortiGate key names, so the backend has one small per-brand key table. Threats blocked in 24 h are counted from syslog (both brands), with the FortiGate SNMP IPS counter as a fallback.
+- **API:** the FortiOS REST and SFOS XML API are only used by *Test* (read-only login, model/firmware). Orbit calls the SFOS API with httpx instead of the official `sophos-firewall-sdk`: the SDK is built on `requests`, so it would not share the 5 s timeouts, the certificate pinning or the httpx test mocks, and Orbit only needs one Login request.
+- **Self-signed certificates:** TLS is verified by default. An admin can pin the certificate's SHA-256; the pin is checked in a bare TLS handshake before the token/password is sent, and again on each response. The pin, API username and port are stored inside the existing encrypted API secret, so no migration was needed and a changed management IP drops them with the login.
+- **Linking:** a firewall is matched to its Zabbix host by SNMP interface IP (= `mgmt_ip`), else host name, so nothing extra has to be typed.
+- **Why:** SNMP works with a read-only user, has no session limits, and Zabbix keeps the history and alerts. The API adds little for read-only stats and is kept for phase 4 control.
+- **Alternatives:** "FortiGate by HTTP" (the token would live in Zabbix, and there's no Sophos equivalent); polling both APIs from the backend (more code, more secrets in use, no history).
+- **Known gaps:** Sophos has no session-count OID (`sessions` is null); the Sophos template and the syslog parsing need a check on the real devices.
+
+### 2026-09-25 · Managed switches: standard MIBs through Zabbix, MAC matching in Orbit
+- **What:** switch ports come from Zabbix SNMP. The stock "Network Generic Device by SNMP" template (or a vendor one) gives ping, uptime and per-port traffic/errors; a small Orbit template adds the full port list (IF-MIB, including disabled ports), the MAC forwarding table (BRIDGE-MIB + Q-BRIDGE-MIB) and LLDP neighbours as JSON items (`walk[]` + JavaScript). The backend joins them on ifIndex and matches port MACs to the MACs each PC reports in `orbit.ips`.
+- **Uplink rule:** a port with more than 3 MACs, or whose LLDP neighbour is a bridge (not an IP phone), or that carries a known switch/firewall MAC, is an uplink and gets no "connected PC". This also shows rooms behind an unmanaged switch.
+- **Adding a switch:** from Orbit's Add device. In zabbix mode the backend creates (or links by name) the Zabbix host with an SNMP interface and templates. SNMP secrets go only to Zabbix as secret macros; they are not stored in Orbit or the audit log. If Zabbix refuses, nothing is created (502).
+- **Why:** the MIBs are the same on Cisco, HP/Aruba, TP-Link and D-Link, so one code path covers every brand; vendor templates are optional extras (CPU, fans). No DB change: the port table is live data, not inventory.
+- **Alternatives:** Zabbix LLD item per port only (hides admin-down ports and has no MAC table), a separate SNMP poller in the backend (duplicates Zabbix, more open ports), storing FDB history in Orbit (not needed for Phase 1).
+
+### 2026-09-25 · Agentless RDP clients: branch PCs appear from RDP session data
+- **What happened:** the user asked why PCs that connect to the RDP servers don't show up on their own. Only PCs with the Orbit agent became devices, so agentless branch PCs were missing from counts, the tree and the device lists.
+- **What:** the live refresh turns every session client (CLIENTNAME + IP) that matches no device into a device with `type="rdp_client"`, `discovered_by="rdp"` and key `RDP-<NAME>`.
+  - Matching order: hostname (case-insensitive, also the first 15 characters because CLIENTNAME is a NetBIOS name), then the client's own earlier record, then IP. IP matching only targets agent/manual devices seen in the last 24 h, only private IPs, and never an IP that several client names share in one refresh (NAT).
+  - Placement: a name that fits the naming rule (`BR1-R2-PC05`) with an existing branch + room is approved there. Otherwise it goes to Pending with the note "Seen as an RDP client". One `new_device` event per new client.
+  - Status: "online" while the PC has an active or idle session, otherwise "unknown". Never "offline", because Orbit can't know. Internet is "unknown". These PCs don't count for the "room switch down?" check or the Security page.
+  - When the agent is installed later, the agent device (same hostname) wins: session links move to it and the RDP-only record is retired automatically. An RDP-only record that an admin retires stays hidden.
+- **Why:** no agent rollout is needed on branch PCs just to count and place them. The RDP servers already report who connects from where.
+- **Limits:** no hardware, software, screenshots or power state for these PCs until the agent is installed. A PC that never opens an RDP session is not seen. A branch behind NAT with RDP exposed on a public IP gives the NAT IP, so matching falls back to names only.
+- **Alternatives:** install the agent on every branch PC (more rollout work; still the way to get full data); a network scan of the branches (needs routing/VPN into each branch and gives no names behind NAT).
+
 ### 2026-09-25 · Give orbitsvc COM launch rights on VirtualBox (instead of changing the run model)
 - **What happened:** VBoxManage under `orbitsvc` (scheduled task, "run whether logged on or not") failed with "Failed to create the VirtualBox object ... E_ACCESSDENIED".
   - The VirtualBox COM AppIDs (VBoxSDS, VBoxSVC) have no own launch permission, so Windows' default applies: Administrators, INTERACTIVE, SYSTEM.

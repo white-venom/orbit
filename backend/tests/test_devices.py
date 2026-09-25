@@ -25,7 +25,15 @@ SUMMARY_KEYS = {
     "rx_bps",
     "tx_bps",
     "sessions_count",
+    "users_count",
     "guessed_kind",
+    "discovered_by",
+    "serves_branch_id",
+    "serves_branch_name",
+    "serves_room_id",
+    "serves_room_name",
+    "rdp_multi_branch",
+    "placement_note",
 }
 DETAIL_KEYS = SUMMARY_KEYS | {
     "hardware",
@@ -37,11 +45,17 @@ DETAIL_KEYS = SUMMARY_KEYS | {
     "risky_ports",
     "security_issues",
     "sessions",
+    "session_history",
+    "users",
+    "users_totals",
     "last_logons",
     "remote",
     "zabbix_host_id",
     "agent_version",
     "notes",
+    "switch",
+    "connected_switch_port",
+    "view_only",
 }
 
 

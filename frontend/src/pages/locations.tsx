@@ -32,6 +32,7 @@ import { StatusBadge, StatusText } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { DeviceTypeIcon, Mono } from '@/components/domain'
 import { HierarchyTree, type TreeSelection } from '@/components/hierarchy-tree'
+import { BranchServersSection } from '@/components/serves-branch'
 import { SplitView } from '@/components/layout/resizable'
 import {
   BranchDialog,
@@ -330,6 +331,7 @@ export function LocationsPage() {
               />
             </Card>
           ) : branch ? (
+            <>
             <Card>
               <DetailHeader
                 title={
@@ -405,6 +407,8 @@ export function LocationsPage() {
                 </ul>
               )}
             </Card>
+            <BranchServersSection branch={branch} />
+            </>
           ) : unassigned ? (
             <Card>
               <CardHeader

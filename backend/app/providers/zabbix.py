@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import itertools
 import json
+import re
 import threading
 import time
 from collections.abc import Iterable
@@ -14,24 +15,32 @@ from typing import Any
 
 import httpx
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
+from ..firewalls import ApiCredentials, probe_api
+from ..firewalls.syslog import SyslogThreatCounter
 from ..models import Device, Event, Firewall, Line
 from ..timeutil import parse_ts, utcnow
+from . import zabbix_firewall as fwmap
 from .base import (
     RANGE_SECONDS,
     DeviceLive,
     FirewallLive,
     FirewallTest,
     LineLive,
+    LiveApp,
     LiveLogon,
     LiveProcess,
     LiveSession,
+    LiveUser,
+    LiveUsers,
     Points,
     Provider,
     StaticIpCheck,
+    SwitchLive,
+    SwitchPortLive,
     WanLive,
-    tcp_reachable,
+    users_to_sessions,
 )
 
 # ---- Item keys --------------------------------------------------------------------
@@ -49,6 +58,9 @@ KEY_PORTS = "orbit.ports"
 KEY_INTERNET = "orbit.internet"
 KEY_IDLE = "orbit.idle"
 KEY_SESSIONS = "orbit.sessions"
+# Every Windows machine: logged-in users with per-user CPU/RAM/I/O/GPU/connections (template "Orbit Windows").
+KEY_USERS = "orbit.users"
+KEY_USERS_COUNT = "orbit.users.count"
 KEY_SECURITY = "orbit.security"
 KEY_LOGONS = "orbit.logons"
 # Outside view of the static IPs from the branch-PC outside checker (template "Orbit Outside Checker").
@@ -62,9 +74,24 @@ LOGON_EVENT_KINDS = {"logon", "logoff", "failed", "lock", "unlock"}
 KEY_ICMP = "icmpping"
 KEY_ICMP_SEC = "icmppingsec"
 KEY_ICMP_LOSS = "icmppingloss"
+# Managed switches: template "Orbit Switch SNMP" (infra/zabbix/orbit-switch-snmp.yaml) on top of
+# "Network Generic Device by SNMP" (or a vendor template), whose interface discovery gives
+# net.if.in[ifHCInOctets.<ifIndex>], net.if.in.errors[ifInErrors.<ifIndex>], net.if.status[...], ...
+KEY_SW_PORTS = "orbit.switch.ports"
+KEY_SW_FDB = "orbit.switch.fdb"
+KEY_SW_LLDP = "orbit.switch.lldp"
+KEY_SW_MODEL = "orbit.switch.model"
+SWITCH_STALE_SECONDS = 1800
+# IF-MIB ifType values of physical ports: ethernetCsmacd, iso88023Csmacd, fastEther, gigabitEthernet.
+PHYSICAL_IF_TYPES = {6, 7, 62, 69, 117}
+IF_ITEM_RE = re.compile(r'^net\.if\.(in|out|status|speed)(\.errors)?\["?[A-Za-z0-9]+\.(\d+)"?\]$')
+SWITCH_TEMPLATES_DEFAULT = ["Network Generic Device by SNMP", "Orbit Switch SNMP"]
+SNMP_AUTH_PROTOCOLS = {"md5": 0, "sha1": 1, "sha224": 2, "sha256": 3, "sha384": 4, "sha512": 5}
+SNMP_PRIV_PROTOCOLS = {"des": 0, "aes128": 1, "aes192": 2, "aes256": 3}
 
 ITEM_SEARCH_PREFIXES = ["agent.ping", "system.", "vm.memory", "net.if.", "orbit.", "icmpping", "vpn.", "fw."]
 AGENT_STALE_SECONDS = 180
+API_OK_SECONDS = 24 * 3600  # a firewall shows api_connected for a day after a successful API test
 VALUE_TYPE_FLOAT = 0
 VALUE_TYPE_UINT = 3
 
@@ -222,7 +249,8 @@ def map_device_live(
     items: dict[str, dict[str, Any]], now: datetime, problems: list[dict[str, Any]] | None = None
 ) -> DeviceLive:
     live = DeviceLive()
-    ping = items.get(KEY_PING)
+    # SNMP-only hosts (managed switches) have no agent.ping; their ICMP ping item stands in.
+    ping = items.get(KEY_PING) or items.get(KEY_ICMP)
     seen = _clock(ping) if ping else None
     fresh = seen is not None and (now - seen).total_seconds() <= AGENT_STALE_SECONDS
     if ping is None:
@@ -270,6 +298,7 @@ def map_device_live(
         inv = parse_json_value(items[KEY_INVENTORY].get("lastvalue"))
         if isinstance(inv, dict):
             live.logged_in_user = inv.get("logged_in_user") or None
+    live.users_count = users_count_from(items, now)
 
     live.health = health_from_problems(problems or [])
     if live.health == "ok" and ((live.cpu_pct or 0) > 90 or (live.ram_pct or 0) > 92):
@@ -429,6 +458,92 @@ def map_sessions(value: Any) -> list[LiveSession]:
     return out
 
 
+def _fresh(item: dict[str, Any] | None, now: datetime) -> bool:
+    clock = _clock(item) if item else None
+    return clock is not None and (now - clock).total_seconds() <= AGENT_STALE_SECONDS
+
+
+def _nonneg(value: Any, digits: int = 1) -> float | None:
+    v = _float(value)
+    return round(max(0.0, v), digits) if v is not None else None
+
+
+def map_users(value: Any) -> LiveUsers | None:
+    """orbit.users: {v, collected_at, cpu_count, mem_total_mb, gpu, users:[...]} (docs/zabbix-items.md).
+    None when the value is not such an object."""
+    data = parse_json_value(value)
+    if not isinstance(data, dict) or not isinstance(data.get("users"), list):
+        return None
+    users: list[LiveUser] = []
+    for u in data["users"]:
+        if not isinstance(u, dict) or _int(u.get("session_id")) is None:
+            continue
+        state = str(u.get("state") or "active").lower()
+        conns = _int(u.get("connections"))
+        users.append(
+            LiveUser(
+                session_id=int(u["session_id"]),
+                username=str(u.get("username") or "")[:128],
+                state=state if state in SESSION_STATES else "active",
+                logon_at=parse_ts(u.get("logon_at")),
+                domain=_str_or_none(u.get("domain")),
+                client_name=str(u.get("client_name"))[:128] if u.get("client_name") else None,
+                client_ip=str(u.get("client_ip"))[:64] if u.get("client_ip") else None,
+                idle_seconds=_int(u.get("idle_seconds")),
+                cpu_pct=_nonneg(u.get("cpu_pct")),
+                mem_mb=_nonneg(u.get("mem_mb")),
+                process_count=_int(u.get("process_count")),
+                disk_read_bps=_nonneg(u.get("disk_read_bps"), 0),
+                disk_write_bps=_nonneg(u.get("disk_write_bps"), 0),
+                gpu_pct=_nonneg(u.get("gpu_pct")),
+                connections=max(0, conns) if conns is not None else None,
+                top_apps=[
+                    LiveApp(
+                        name=str(a.get("name") or "")[:128],
+                        count=_int(a.get("count")) or 1,
+                        cpu_pct=_nonneg(a.get("cpu_pct")),
+                        mem_mb=_nonneg(a.get("mem_mb")),
+                    )
+                    for a in u.get("top_apps") or []
+                    if isinstance(a, dict) and a.get("name")
+                ][:8],
+                processes=[
+                    LiveProcess(
+                        name=str(p.get("name") or ""),
+                        title=p.get("title") or None,
+                        cpu_pct=_float(p.get("cpu_pct")),
+                        mem_mb=_float(p.get("mem_mb")),
+                    )
+                    for p in u.get("processes") or []
+                    if isinstance(p, dict)
+                ],
+            )
+        )
+    cpu_count = _int(data.get("cpu_count"))
+    mem = _float(data.get("mem_total_mb"))
+    gpu = data.get("gpu")
+    return LiveUsers(
+        cpu_count=cpu_count if cpu_count and cpu_count > 0 else None,
+        mem_total_mb=mem if mem and mem > 0 else None,
+        gpu_available=gpu if isinstance(gpu, bool) else None,
+        collected_at=parse_ts(data.get("collected_at")),
+        users=users,
+    )
+
+
+def users_count_from(items: dict[str, dict[str, Any]], now: datetime) -> int | None:
+    """Logged-in users now: the dependent orbit.users.count item, else the length of orbit.users.
+    None without a fresh value."""
+    count_item = items.get(KEY_USERS_COUNT)
+    if _fresh(count_item, now) and (n := _int(count_item.get("lastvalue") if count_item else None)) is not None:
+        return max(0, n)
+    users_item = items.get(KEY_USERS)
+    if _fresh(users_item, now) and users_item is not None:
+        lu = map_users(users_item.get("lastvalue"))
+        return len(lu.users) if lu is not None else None
+    return None
+
+
 def map_logons(value: Any) -> list[LiveLogon]:
     """orbit.logons: [{at, event, user, domain, logon_type, source_ip, source_host, logon_id}]."""
     data = parse_json_value(value)
@@ -564,47 +679,221 @@ def map_firewall_live(
     problems: list[dict[str, Any]],
     wans: list[WanLive],
 ) -> FirewallLive:
-    """Firewall SNMP items from the Orbit firewall template: system.cpu.util, vm.memory.util,
-    system.uptime, fw.sessions, fw.threats.24h, fw.firmware and vpn.tunnel.status[<name>]."""
-    fl = FirewallLive(wan=wans)
-    available = None
-    if host:
-        ifaces = host.get("interfaces") or []
-        snmp = [i for i in ifaces if str(i.get("type")) == "2"]
-        if snmp:
-            available = str(snmp[0].get("available"))
-    fl.snmp_connected = available == "1"
-    fl.online = "online" if available == "1" else ("offline" if available == "2" else "unknown")
+    """Firewall stats from the brand's SNMP template items (key -> item of one host). The per-brand key
+    table, WAN mapping and health rules are in zabbix_firewall.py."""
+    return fwmap.map_firewall(fw, fwmap.index_firewall_items(list(items.values())), host, problems, wans)
+
+
+def _int(value: Any) -> int | None:
+    f = _float(value)
+    return int(f) if f is not None else None
+
+
+def _lldp_is_switch(caps: Any) -> bool:
+    """LLDP system capabilities (names from lldpRemSysCapEnabled). IP phones also advertise
+    "bridge", so a telephone is not counted as a switch."""
+    names = {str(c).lower() for c in caps} if isinstance(caps, list) else set()
+    return "bridge" in names and "telephone" not in names
+
+
+def map_switch_live(items: dict[str, dict[str, Any]], now: datetime) -> SwitchLive | None:
+    """Port table of one switch host. Port list from orbit.switch.ports (IF-MIB, incl. disabled ports),
+    traffic/errors/status from the generic interface discovery items (joined on ifIndex), MACs from
+    orbit.switch.fdb (BRIDGE-MIB/Q-BRIDGE-MIB) and neighbours from orbit.switch.lldp (LLDP-MIB).
+    Shapes: docs/zabbix-items.md and infra/zabbix/orbit-switch-snmp.yaml. None when there is no data."""
+    by_index: dict[int, SwitchPortLive] = {}
+    descr: dict[int, str] = {}
+    port_item = items.get(KEY_SW_PORTS)
+    raw = parse_json_value(port_item.get("lastvalue")) if port_item else None
+    listed = isinstance(raw, list)
+    for p in raw if isinstance(raw, list) else []:
+        if not isinstance(p, dict) or (idx := _int(p.get("index"))) is None:
+            continue
+        if_type = _int(p.get("type")) or 0
+        if if_type and if_type not in PHYSICAL_IF_TYPES:
+            continue
+        oper = _int(p.get("oper")) == 1
+        speed = _int(p.get("speed_mbps"))
+        by_index[idx] = SwitchPortLive(
+            index=idx,
+            name=str(p.get("name") or p.get("descr") or f"Port {idx}")[:64],
+            alias=str(p.get("alias") or "")[:128],
+            admin_up=_int(p.get("admin")) != 2,
+            oper_up=oper,
+            speed_mbps=speed if oper and speed else None,
+        )
+        descr[idx] = str(p.get("descr") or "")
     for key, it in items.items():
-        v = it.get("lastvalue")
-        if key.startswith(KEY_CPU):
-            fl.cpu_pct = _float(v)
-        elif key.startswith(KEY_RAM):
-            fl.mem_pct = _float(v)
-        elif key.startswith("system.uptime") or key.startswith("system.net.uptime"):
-            f = _float(v)
-            fl.uptime_seconds = int(f) if f is not None else None
-        elif key == "fw.sessions":
-            f = _float(v)
-            fl.sessions = int(f) if f is not None else None
-        elif key == "fw.threats.24h":
-            f = _float(v)
-            fl.threats_24h = int(f) if f is not None else None
-        elif key == "fw.firmware":
-            fl.firmware = str(v) or None
-        elif key.startswith("vpn.tunnel.status[") and key.endswith("]"):
-            fl.vpn_tunnels.append({"name": key[len("vpn.tunnel.status[") : -1], "up": str(v) == "1"})
-    fl.firmware = fl.firmware or fw.firmware
-    fl.api_connected = False  # API connectors arrive in phase 4.
-    if fl.online == "offline":
-        fl.health = "critical"
-    elif fl.online == "unknown":
-        fl.health = "unknown"
+        m = IF_ITEM_RE.match(key)
+        if m is None:
+            continue
+        kind, is_err, idx = m.group(1), bool(m.group(2)), int(m.group(3))
+        port = by_index.get(idx)
+        if port is None:
+            if listed:
+                continue  # not a physical port (VLAN, LAG, CPU...)
+            port = by_index.setdefault(idx, SwitchPortLive(index=idx, name=f"Port {idx}"))
+        v = _float(it.get("lastvalue"))
+        if kind == "in":
+            port.errors_in, port.rx_bps = (v, port.rx_bps) if is_err else (port.errors_in, v)
+        elif kind == "out":
+            port.errors_out, port.tx_bps = (v, port.tx_bps) if is_err else (port.errors_out, v)
+        elif kind == "status" and not listed:
+            port.oper_up = v == 1
+        elif kind == "speed" and port.speed_mbps is None and v:
+            port.speed_mbps = int(v / 1_000_000) if v >= 1_000_000 else int(v)
+    for port in by_index.values():
+        if not port.oper_up:
+            port.speed_mbps = None
+
+    fdb_item = items.get(KEY_SW_FDB)
+    fdb = parse_json_value(fdb_item.get("lastvalue")) if fdb_item else None
+    base: dict[int, int] = {}
+    if isinstance(fdb, dict):
+        for k, v in (fdb.get("base_ports") or {}).items():
+            if (bk := _int(k)) is not None and (bv := _int(v)) is not None:
+                base[bk] = bv
+        for e in fdb.get("fdb") or []:
+            if not isinstance(e, dict) or not e.get("mac") or not (bp := _int(e.get("port"))):
+                continue
+            port = by_index.get(base.get(bp, bp))
+            if port is not None and str(e["mac"]).upper() not in port.macs:
+                port.macs.append(str(e["mac"]).upper())
+
+    lldp_item = items.get(KEY_SW_LLDP)
+    lldp = parse_json_value(lldp_item.get("lastvalue")) if lldp_item else None
+    if isinstance(lldp, dict):
+        local = {k2: v for k, v in (lldp.get("local_ports") or {}).items() if (k2 := _int(k)) is not None}
+        for n in lldp.get("neighbors") or []:
+            if not isinstance(n, dict) or (lp := _int(n.get("local_port"))) is None:
+                continue
+            port = _lldp_local_port(lp, local.get(lp), by_index, descr, base)
+            if port is None:
+                continue
+            port.neighbor = str(n.get("sys_name") or n.get("port_id") or "")[:128] or None
+            port.neighbor_is_switch = _lldp_is_switch(n.get("caps"))
+
+    model = None
+    for key in (KEY_SW_MODEL, "system.hw.model", "system.descr[sysDescr.0]"):
+        text = str((items.get(key) or {}).get("lastvalue") or "").strip()
+        if text:
+            model = text.splitlines()[0][:80]
+            break
+    uptime = None
+    for key in ("system.hw.uptime[hrSystemUptime.0]", "system.net.uptime[sysUpTime.0]", KEY_UPTIME):
+        if key in items and (u := _float(items[key].get("lastvalue"))) is not None and u > 0:
+            uptime = int(u)
+            break
+    if not by_index and model is None:
+        return None
+    clock = _clock(port_item) if port_item else None
+    if clock is not None and (now - clock).total_seconds() > SWITCH_STALE_SECONDS:
+        # The switch stopped answering: never show old link states as live.
+        for port in by_index.values():
+            port.oper_up, port.speed_mbps, port.rx_bps, port.tx_bps, port.macs = False, None, None, None, []
+        uptime = None
+    return SwitchLive(model=model, uptime_seconds=uptime, ports=sorted(by_index.values(), key=lambda p: p.index))
+
+
+def _lldp_local_port(
+    num: int,
+    info: Any,
+    by_index: dict[int, SwitchPortLive],
+    descr: dict[int, str],
+    base: dict[int, int],
+) -> SwitchPortLive | None:
+    """lldpRemLocalPortNum is not always the ifIndex: match the local port id/description to
+    ifName/ifDescr first, then try the number as ifIndex, then as a bridge port."""
+    if isinstance(info, dict):
+        wanted = {str(info.get(k) or "").strip().lower() for k in ("id", "desc")} - {""}
+        for idx, port in by_index.items():
+            if {port.name.lower(), descr.get(idx, "").lower()} & wanted:
+                return port
+    return by_index.get(num) or by_index.get(base.get(num, -1))
+
+
+def switch_host_payload(
+    hostname: str, ip: str, snmp: dict[str, Any], templateids: list[str], groupid: str
+) -> dict[str, Any]:
+    """host.create parameters for a switch: one SNMP interface, templates, secret macros."""
+    macros: list[dict[str, Any]] = []
+    if str(snmp.get("version") or "2c") == "3":
+        auth, priv = snmp.get("auth_passphrase"), snmp.get("priv_passphrase")
+        details: dict[str, Any] = {
+            "version": 3,
+            "bulk": 1,
+            "securityname": "{$ORBIT.SNMPV3.USER}",
+            "securitylevel": 2 if auth and priv else (1 if auth else 0),
+            "contextname": "",
+        }
+        macros.append({"macro": "{$ORBIT.SNMPV3.USER}", "value": str(snmp.get("security_name") or ""), "type": 0})
+        if auth:
+            details["authprotocol"] = SNMP_AUTH_PROTOCOLS.get(str(snmp.get("auth_protocol") or "sha256"), 3)
+            details["authpassphrase"] = "{$ORBIT.SNMPV3.AUTH}"
+            macros.append({"macro": "{$ORBIT.SNMPV3.AUTH}", "value": str(auth), "type": 1})
+        if auth and priv:
+            details["privprotocol"] = SNMP_PRIV_PROTOCOLS.get(str(snmp.get("priv_protocol") or "aes128"), 1)
+            details["privpassphrase"] = "{$ORBIT.SNMPV3.PRIV}"
+            macros.append({"macro": "{$ORBIT.SNMPV3.PRIV}", "value": str(priv), "type": 1})
     else:
-        fl.health = health_from_problems(problems)
-        if fl.health == "ok" and ((fl.cpu_pct or 0) > 85 or (fl.mem_pct or 0) > 90):
-            fl.health = "warning"
-    return fl
+        details = {"version": 2, "bulk": 1, "community": "{$SNMP_COMMUNITY}"}
+        if snmp.get("community"):
+            macros.append({"macro": "{$SNMP_COMMUNITY}", "value": str(snmp["community"]), "type": 1})
+    return {
+        "host": re.sub(r"[^0-9A-Za-z_. -]", "-", hostname).strip()[:128] or "switch",
+        "name": hostname[:128],
+        "groups": [{"groupid": groupid}],
+        "templates": [{"templateid": t} for t in templateids],
+        "interfaces": [
+            {
+                "type": 2,
+                "main": 1,
+                "useip": 1,
+                "ip": ip,
+                "dns": "",
+                "port": str(int(snmp.get("port") or 161)),
+                "details": details,
+            }
+        ],
+        "macros": macros,
+        "tags": [{"tag": "orbit", "value": "switch"}],
+    }
+
+
+def ensure_switch_host(
+    client: ZabbixClient,
+    hostname: str,
+    ip: str,
+    snmp: dict[str, Any] | None,
+    templates: list[str],
+    group: str,
+) -> str:
+    """Link to the Zabbix host with this name, or create it (SNMP interface + templates). Returns the host id."""
+    snmp = dict(snmp or {})
+    technical = re.sub(r"[^0-9A-Za-z_. -]", "-", hostname).strip()[:128]
+    existing = client.host_get(filter={"host": [technical]})
+    if existing:
+        return str(existing[0]["hostid"])
+    names = list(templates)
+    vendor = str(snmp.get("vendor_template") or "").strip()
+    if vendor:
+        names = [vendor] + [t for t in names if t != SWITCH_TEMPLATES_DEFAULT[0]]
+    found = client.call("template.get", {"output": ["templateid", "host"], "filter": {"host": names}}) or []
+    missing = [n for n in names if n not in {str(t.get("host")) for t in found}]
+    if missing:
+        raise ZabbixError(
+            "Template not found in Zabbix: "
+            + ", ".join(missing)
+            + ". Import infra/zabbix/orbit-switch-snmp.yaml (and the vendor template) first."
+        )
+    groups = client.call("hostgroup.get", {"output": ["groupid", "name"], "filter": {"name": [group]}}) or []
+    if groups:
+        groupid = str(groups[0]["groupid"])
+    else:
+        groupid = str(client.call("hostgroup.create", {"name": group})["groupids"][0])
+    payload = switch_host_payload(hostname, ip, snmp, [str(t["templateid"]) for t in found], groupid)
+    result = client.call("host.create", payload)
+    return str(result["hostids"][0])
 
 
 def points_from_history(rows: list[dict[str, Any]], scale: float = 1.0) -> Points:
@@ -642,10 +931,24 @@ def guess_type(host_items: dict[str, dict[str, Any]], inventory: dict[str, Any])
 class ZabbixProvider(Provider):
     name = "zabbix"
 
-    def __init__(self, client: ZabbixClient, probe_host: str = "orbit-probe", cache_seconds: float = 30.0) -> None:
+    def __init__(
+        self,
+        client: ZabbixClient,
+        probe_host: str = "orbit-probe",
+        cache_seconds: float = 30.0,
+        switch_templates: list[str] | None = None,
+        switch_group: str = "Orbit/Switches",
+        syslog_dir: str | None = None,
+        firewall_api_kwargs: dict[str, Any] | None = None,
+    ) -> None:
         self.client = client
         self.probe_host = probe_host
         self.cache_seconds = cache_seconds
+        self.switch_templates = switch_templates or list(SWITCH_TEMPLATES_DEFAULT)
+        self.switch_group = switch_group
+        self.syslog = SyslogThreatCounter(syslog_dir) if syslog_dir else None
+        self.firewall_api_kwargs = firewall_api_kwargs or {}  # tests inject transport / cert_fetcher
+        self._api_ok: dict[int, float] = {}  # firewall id -> monotonic time of the last good API test
         self._cache: dict[str, tuple[float, Any]] = {}
         self._lock = threading.Lock()
         self._logons_since: int | None = None  # Zabbix clock of the last logon history pull
@@ -728,13 +1031,35 @@ class ZabbixProvider(Provider):
         now = utcnow()
         out: dict[int, list[LiveSession]] = {}
         for s in servers:
-            it = items.get(s.zabbix_host_id or "", {}).get(KEY_SESSIONS)
-            if it is None:
-                continue
-            clock = _clock(it)
-            if clock is None or (now - clock).total_seconds() > AGENT_STALE_SECONDS:
+            host_items = items.get(s.zabbix_host_id or "", {})
+            # orbit.users (every machine) is preferred; orbit.sessions is the older array-only item.
+            users_item = host_items.get(KEY_USERS)
+            if _fresh(users_item, now) and users_item is not None:
+                lu = map_users(users_item.get("lastvalue"))
+                if lu is not None:
+                    out[s.id] = users_to_sessions(lu)
+                    continue
+            it = host_items.get(KEY_SESSIONS)
+            if it is None or not _fresh(it, now):
                 continue
             out[s.id] = map_sessions(it.get("lastvalue"))
+        return out
+
+    def users(self, devices: list[Device]) -> dict[int, LiveUsers]:
+        hostids = [d.zabbix_host_id for d in devices if d.zabbix_host_id]
+        try:
+            items = self._items(hostids)
+        except ZabbixError:
+            return {}
+        now = utcnow()
+        out: dict[int, LiveUsers] = {}
+        for d in devices:
+            it = items.get(d.zabbix_host_id or "", {}).get(KEY_USERS)
+            if d.state == "retired" or it is None or not _fresh(it, now):
+                continue
+            lu = map_users(it.get("lastvalue"))
+            if lu is not None:
+                out[d.id] = lu
         return out
 
     def logon_events(self, devices: list[Device]) -> dict[int, list[LiveLogon]]:
@@ -794,14 +1119,117 @@ class ZabbixProvider(Provider):
             outside = map_outside(self._outside_items(), utcnow())
         except ZabbixError:
             return {ln.id: LineLive() for ln in lines}
+        try:
+            line_ifaces = self._line_ifaces(lines)
+        except ZabbixError:
+            line_ifaces = {}
         out: dict[int, LineLive] = {}
         for ln in lines:
             lv = map_line_live(ln, items.get(ln.zabbix_host_id or "", {}), probe, outside)
             ping = items.get(ln.zabbix_host_id or "", {}).get(KEY_ICMP)
             if ping is not None:
                 lv.uptime_pct_30d = self._uptime_30d(str(ping["itemid"]))
-            out[ln.id] = lv
+            out[ln.id] = fwmap.apply_iface_to_line(lv, line_ifaces.get(ln.id))
         return out
+
+    # ---- firewalls (mapping in zabbix_firewall.py) ------------------------------------------
+
+    def _fw_items(self, hostids: list[str]) -> dict[str, fwmap.FirewallItems]:
+        """All monitored items of the firewall hosts, with names and tags (the interface tag names the port)."""
+        if not hostids:
+            return {}
+
+        def load() -> dict[str, fwmap.FirewallItems]:
+            rows = self.client.item_get(
+                hostids=hostids,
+                monitored=True,
+                output=["itemid", "hostid", "key_", "name", "lastvalue", "lastclock", "value_type", "units"],
+                selectTags=["tag", "value"],
+            )
+            by_host: dict[str, list[dict[str, Any]]] = {}
+            for r in rows:
+                by_host.setdefault(str(r.get("hostid")), []).append(r)
+            return {h: fwmap.index_firewall_items(v) for h, v in by_host.items()}
+
+        return self._cached("fwitems:" + ",".join(sorted(hostids)), load)  # type: ignore[no-any-return]
+
+    def _fw_hostids(self, firewalls: list[Firewall]) -> dict[int, str]:
+        """firewall id -> Zabbix host id. A firewall without a saved host id is matched to the Zabbix host
+        whose SNMP interface IP is its mgmt_ip, else whose technical host name equals its Orbit name."""
+        out = {f.id: f.zabbix_host_id for f in firewalls if f.zabbix_host_id}
+        need = [f for f in firewalls if not f.zabbix_host_id]
+        if not need:
+            return out
+
+        def load() -> tuple[dict[str, str], dict[str, str]]:
+            ips = sorted({f.mgmt_ip for f in need})
+            names = sorted({f.name for f in need})
+            by_ip: dict[str, str] = {}
+            for i in self.client.call(
+                "hostinterface.get", {"output": ["hostid", "ip"], "filter": {"ip": ips, "type": 2}}
+            ):
+                by_ip.setdefault(str(i.get("ip")), str(i.get("hostid")))
+            by_name = {
+                str(h.get("host")).lower(): str(h["hostid"]) for h in self.client.host_get(filter={"host": names})
+            }
+            return by_ip, by_name
+
+        key = "fwhosts:" + ",".join(sorted(f"{f.mgmt_ip}/{f.name}" for f in need))
+        by_ip, by_name = self._cached(key, load)
+        for f in need:
+            hid = by_ip.get(f.mgmt_ip) or by_name.get(f.name.lower())
+            if hid:
+                out[f.id] = hid
+        return out
+
+    def _line_ifaces(self, lines: list[Line]) -> dict[int, fwmap.IfaceStats]:
+        """line id -> its firewall interface (Line.firewall_port on the firewall's Zabbix host)."""
+        line_fw: dict[int, Firewall] = {}
+        for ln in lines:
+            if not (ln.firewall_id and ln.firewall_port):
+                continue
+            sess = object_session(ln)
+            fw = sess.get(Firewall, ln.firewall_id) if sess is not None else None
+            if fw is not None:
+                line_fw[ln.id] = fw
+        fw_hid = self._fw_hostids(list({f.id: f for f in line_fw.values()}.values())) if line_fw else {}
+        fw_host = {lid: fw_hid[f.id] for lid, f in line_fw.items() if f.id in fw_hid}
+        if not fw_host:
+            return {}
+        fw_items = self._fw_items(sorted(set(fw_host.values())))
+        out: dict[int, fwmap.IfaceStats] = {}
+        for ln in lines:
+            hid = fw_host.get(ln.id)
+            iface = fw_items[hid].iface(ln.firewall_port) if hid in fw_items else None
+            if iface is not None:
+                out[ln.id] = iface
+        return out
+
+    def _recent_rows(self, fi: fwmap.FirewallItems, key: str | None, seconds: int) -> list[dict[str, Any]]:
+        it = fi.by_key.get(key or "")
+        if it is None:
+            return []
+        itemid, vt = str(it["itemid"]), int(it.get("value_type", VALUE_TYPE_FLOAT))
+
+        def load() -> list[dict[str, Any]]:
+            now = int(time.time())
+            return self.client.history_get([itemid], vt, now - seconds, now)
+
+        return self._cached(f"hist:{itemid}:{seconds}", load)  # type: ignore[no-any-return]
+
+    def _threats_24h(self, fw: Firewall, fi: fwmap.FirewallItems, stats: Any) -> int | None:
+        """Syslog count first (both brands); FortiGate falls back to the SNMP blocked-intrusions rate."""
+        if stats is not None:
+            n = stats.threats_for(fwmap.syslog_ids(fw, fi))
+            if n is not None:
+                return int(n)
+        rate_key = fwmap.keys_for(fw.brand)["threat_rate"]
+        if not rate_key or rate_key not in fi.by_key:
+            return None
+        try:
+            return fwmap.integrate_rate(self._recent_rows(fi, rate_key, fwmap.THREATS_WINDOW_SECONDS))
+        except ZabbixError:
+            return None
 
     def _uptime_30d(self, itemid: str) -> float | None:
         def load() -> float | None:
@@ -817,10 +1245,11 @@ class ZabbixProvider(Provider):
             return None
 
     def firewall_live(self, firewalls: list[Firewall], lines: list[Line]) -> dict[int, FirewallLive]:
-        hostids = [f.zabbix_host_id for f in firewalls if f.zabbix_host_id]
         line_states = self.line_live(lines)
         try:
-            items = self._items(hostids)
+            fw_hid = self._fw_hostids(firewalls)
+            hostids = sorted(set(fw_hid.values()))
+            fw_items = self._fw_items(hostids)
             problems = self._problems(hostids)
             hosts = {
                 str(h["hostid"]): h
@@ -830,14 +1259,35 @@ class ZabbixProvider(Provider):
             }
         except ZabbixError:
             return {f.id: FirewallLive() for f in firewalls}
+        stats = self.syslog.stats() if self.syslog else None
         out: dict[int, FirewallLive] = {}
         for fw in firewalls:
-            wans = []
-            for n, ln in enumerate(sorted((x for x in lines if x.firewall_id == fw.id), key=lambda x: x.id), start=1):
-                lv = line_states.get(ln.id, LineLive())
-                wans.append(WanLive(ln.firewall_port or f"wan{n}", ln.id, lv.state, lv.rx_bps, lv.tx_bps))
-            hid = fw.zabbix_host_id or ""
-            out[fw.id] = map_firewall_live(fw, items.get(hid, {}), hosts.get(hid), problems.get(hid, []), wans)
+            hid = fw_hid.get(fw.id, "")
+            fi = fw_items.get(hid) or fwmap.FirewallItems()
+            fw_lines = sorted((x for x in lines if x.firewall_id == fw.id), key=lambda x: x.id)
+            wans = [
+                fwmap.wan_for_line(n, ln, line_states.get(ln.id, LineLive()), fi) for n, ln in enumerate(fw_lines, 1)
+            ]
+            keys = fwmap.keys_for(fw.brand)
+            rows: dict[str, list[dict[str, Any]]] = {}
+            for field_name in ("cpu_pct", "mem_pct"):
+                last = _float(fi.value(keys[field_name]))
+                # History is only read when the current value is already above the critical line.
+                try:
+                    rows[field_name] = (
+                        self._recent_rows(fi, keys[field_name], fwmap.SUSTAIN_SECONDS)
+                        if last is not None and last > fwmap.CRIT_PCT
+                        else []
+                    )
+                except ZabbixError:
+                    rows[field_name] = []
+            fl = fwmap.map_firewall(
+                fw, fi, hosts.get(hid), problems.get(hid, []), wans, rows["cpu_pct"], rows["mem_pct"]
+            )
+            fl.threats_24h = self._threats_24h(fw, fi, stats)
+            ok_at = self._api_ok.get(fw.id)
+            fl.api_connected = ok_at is not None and time.monotonic() - ok_at < API_OK_SECONDS
+            out[fw.id] = fl
         return out
 
     def _series(self, hostid: str | None, key_match: Any, range_: str, scale: float = 1.0) -> Points:
@@ -875,27 +1325,83 @@ class ZabbixProvider(Provider):
             "rx": lambda k: k.startswith(KEY_NET_IN),
             "tx": lambda k: k.startswith(KEY_NET_OUT),
         }
+        if metric in ("rx", "tx"):
+            # Traffic of a line comes from its firewall interface when one is mapped.
+            try:
+                iface = self._line_ifaces([line]).get(line.id)
+            except ZabbixError:
+                iface = None
+            itemid = (iface.rx_itemid if metric == "rx" else iface.tx_itemid) if iface else None
+            if itemid:
+                return self._item_series(itemid, VALUE_TYPE_FLOAT, range_)
         scale = 1000.0 if metric == "latency" else 1.0
         return self._series(line.zabbix_host_id, matchers[metric], range_, scale)
 
-    def test_firewall(self, firewall: Firewall, snmp: dict[str, Any] | None, api_token: str | None) -> FirewallTest:
-        api_ok = bool(api_token) and tcp_reachable(firewall.mgmt_ip, 443)
+    def _item_series(self, itemid: str, value_type: int, range_: str) -> Points:
+        try:
+            now = int(time.time())
+            start = now - RANGE_SECONDS[range_]
+            if range_ == "7d":
+                return points_from_trends(self.client.trend_get([itemid], start, now))
+            return points_from_history(self.client.history_get([itemid], value_type, start, now))
+        except ZabbixError:
+            return []
+
+    def switch_live(self, switches: list[Device], known: list[Device]) -> dict[int, SwitchLive]:
+        hostids = [s.zabbix_host_id for s in switches if s.zabbix_host_id]
+        try:
+            items = self._items(hostids)
+        except ZabbixError:
+            return {}
+        now = utcnow()
+        out: dict[int, SwitchLive] = {}
+        for s in switches:
+            if not s.zabbix_host_id:
+                continue
+            live = map_switch_live(items.get(s.zabbix_host_id, {}), now)
+            if live is not None:
+                out[s.id] = live
+        return out
+
+    def link_switch(self, hostname: str, ip: str, snmp: dict[str, Any] | None) -> str | None:
+        return ensure_switch_host(self.client, hostname, ip, snmp, self.switch_templates, self.switch_group)
+
+    def test_firewall(
+        self, firewall: Firewall, snmp: dict[str, Any] | None, api: ApiCredentials | None
+    ) -> FirewallTest:
         snmp_ok = False
         msgs = []
-        if firewall.zabbix_host_id:
-            try:
-                hosts = self.client.host_get(hostids=[firewall.zabbix_host_id], selectInterfaces=["type", "available"])
+        hid = None
+        try:
+            hid = self._fw_hostids([firewall]).get(firewall.id)
+            if hid:
+                hosts = self.client.host_get(hostids=[hid], selectInterfaces=["type", "available"])
                 ifaces = hosts[0].get("interfaces", []) if hosts else []
                 snmp_ok = any(str(i.get("type")) == "2" and str(i.get("available")) == "1" for i in ifaces)
-            except ZabbixError as exc:
-                msgs.append(str(exc))
+            else:
+                msgs.append(
+                    f"No Zabbix host with SNMP interface {firewall.mgmt_ip} (or host name {firewall.name!r}) yet, "
+                    "so SNMP could not be checked."
+                )
+        except ZabbixError as exc:
+            msgs.append(str(exc))
+        if snmp_ok:
+            msgs.insert(0, "SNMP OK.")
+        elif hid and not msgs:
+            msgs.append("SNMP not available in Zabbix (check the SNMPv3 user, trusted host and the host's macros).")
+        firmware = model = None
+        api_ok = False
+        if api is None or not api.secret:
+            msgs.append("No API login saved (optional: SNMP alone gives the Phase 1 stats).")
         else:
-            msgs.append("Firewall is not linked to a Zabbix host yet, so SNMP could not be checked.")
-        if not api_token:
-            msgs.append("No API token saved.")
-        elif not api_ok:
-            msgs.append(f"HTTPS port 443 on {firewall.mgmt_ip} is not reachable.")
-        return FirewallTest(snmp_ok=snmp_ok, api_ok=api_ok, message=" ".join(msgs) or "SNMP and API reachable.")
+            result = probe_api(firewall.brand, firewall.mgmt_ip, api, **self.firewall_api_kwargs)
+            api_ok, firmware, model = result.ok, result.firmware, result.model
+            msgs.append(result.message)
+            if api_ok:
+                self._api_ok[firewall.id] = time.monotonic()
+            else:
+                self._api_ok.pop(firewall.id, None)
+        return FirewallTest(snmp_ok=snmp_ok, api_ok=api_ok, message=" ".join(msgs), firmware=firmware, model=model)
 
 
 # ---- Host sync ------------------------------------------------------------------------------

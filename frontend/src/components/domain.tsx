@@ -12,8 +12,9 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { DeviceType } from '@/lib/types'
-import { deviceTypeLabel } from '@/lib/status'
+import { deviceTypeLabel, NO_AGENT_HINT, noAgentStatus } from '@/lib/status'
 import { Tooltip } from '@/components/ui/tooltip'
+import { StatusBadge } from '@/components/ui/status'
 
 const typeIcon: Record<DeviceType, ComponentType<{ className?: string }>> = {
   pc: Monitor,
@@ -59,6 +60,17 @@ export function UpBar({ online, total, className }: { online: number; total: num
         <span className="text-subtle">/{total}</span>
       </span>
     </div>
+  )
+}
+
+/** Small "No agent · seen via RDP" badge for PCs known only from RDP session data. */
+export function NoAgentBadge({ className }: { className?: string }) {
+  return (
+    <Tooltip content={`Orbit knows this PC only from the RDP servers' session data. ${NO_AGENT_HINT}`}>
+      <span className="inline-flex">
+        <StatusBadge status={noAgentStatus} className={className} />
+      </span>
+    </Tooltip>
   )
 }
 

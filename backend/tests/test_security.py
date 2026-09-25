@@ -152,7 +152,7 @@ def test_fleet_shape_and_demo_variety(admin: TestClient) -> None:
     assert body["as_of"].endswith("Z")
     t = body["totals"]
     assert set(t) == {"devices", "with_issues", "critical", "warning"}
-    assert t["devices"] >= 170
+    assert t["devices"] >= 140  # agentless RDP clients (seen only via RDP) are left out
     assert 0 < t["with_issues"] < t["devices"]
     assert t["critical"] + t["warning"] == t["with_issues"]
     assert sum(body["antivirus"].values()) == t["devices"]
@@ -204,11 +204,13 @@ def test_fleet_scope_and_permission(admin: TestClient) -> None:
     br1 = branch_id(admin, "BR1")
     c = staff_client(admin, "br1sec", ["devices.view"], {"all": False, "branch_ids": [br1], "room_ids": []})
     body = c.get("/api/security").json()
-    assert body["issues"] and all(i["branch_name"] == "Branch 1" for i in body["issues"])
+    # Branch 1 devices, plus the head office RDP servers that serve Branch 1 (read-only).
+    served = {d["id"] for d in c.get("/api/devices?type=rdp_server").json()["items"]}
+    assert body["issues"] and all(i["branch_name"] == "Branch 1" or i["device_id"] in served for i in body["issues"])
     br1_agents = [
         d
         for d in c.get("/api/devices?limit=500").json()["items"]
-        if d["type"] in ("pc", "server", "rdp_server", "rdp_client")
+        if d["type"] in ("pc", "server", "rdp_server", "rdp_client") and d["discovered_by"] != "rdp"
     ]
     assert body["totals"]["devices"] == len(br1_agents)
 

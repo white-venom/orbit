@@ -45,6 +45,7 @@ Primitive → semantic → component. All pairs below are checked for WCAG AA co
 | `--primary` | `#2563EB` | `#2563EB` | Primary buttons, selected nav, links (light). Dark was `#3B82F6`, but white text on it is only 3.7 : 1 (changed 2026-09-25 after the axe scan). |
 | `--primary-hover` | `#1D4ED8` | `#1D4ED8` | |
 | `--on-primary` | `#FFFFFF` | `#FFFFFF` | Text on primary (5.2 : 1 in both themes) |
+| `--danger` | `#DC2626` | `#DC2626` | Filled confirm button (`danger-solid`), white text 4.8 : 1. Dark used the crit dot `#EF4444`, only 3.8 : 1 (changed 2026-09-25 after the axe scan). |
 | `--link` | `#1D4ED8` | `#60A5FA` | Inline links |
 | `--ring` | `#2563EB` | `#60A5FA` | Focus ring (2 px + 2 px offset) |
 

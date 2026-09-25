@@ -58,7 +58,10 @@ def _hardware(d: Device) -> dict[str, Any]:
 @router.get("/security", response_model=SecurityFleetOut)
 def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetOut:
     now = utcnow()
-    q = device_query().where(Device.state == "approved", Device.type.in_(risk.AGENT_TYPES))
+    # Agentless RDP clients report nothing about antivirus or updates, so they are left out.
+    q = device_query().where(
+        Device.state == "approved", Device.type.in_(risk.AGENT_TYPES), Device.discovered_by != "rdp"
+    )
     cond = scope.device_filter()
     if cond is not None:
         q = q.where(cond)

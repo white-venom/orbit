@@ -15,7 +15,9 @@ Change detection (req 22–25) compares the latest value with the previous one.
 | `orbit.software` | 6h | 15s | all Windows | JSON array | `DeviceDetail.software`, req 5, 23 (new-software alert) |
 | `orbit.ports` | 10m | 10s | all Windows | JSON array | `DeviceDetail.open_ports`, req 12 |
 | `orbit.internet` | 60s | 5s | all Windows | `internet_ok` \| `lan_only` \| `offline` | `DeviceSummary.internet`, `overview.internet`, req 11 |
-| `orbit.sessions` | 60s | 10s | **RDP servers only** | JSON array | `RdpSession` (live + history via backend diff), `DeviceSummary.sessions_count`, `/rdp/servers` counts, req 3, 9, 19 |
+| `orbit.users` | 60s | 10s | all Windows | JSON object | `DeviceDetail.users`, `.users_totals`, `DeviceSummary.users_count`, `/rdp/servers` per-user bars; on RDP servers also `RdpSession` (live + history), req 3, 9, 19 |
+| `orbit.users.count` | dependent | – | all Windows | number | Zabbix graphs/triggers only (`$.users.length()`) |
+| `orbit.sessions` | 60s | 10s | **RDP servers only** | JSON array | fallback for `RdpSession` when `orbit.users` has no fresh value; marks the host as an RDP server |
 | `orbit.idle` | 60s | 5s | all Windows | JSON array | `DeviceSummary.last_input_at` (newest entry), req 13 |
 | `orbit.security` | 1h | 15s | all Windows | JSON object | `DeviceDetail.security`, req 25 |
 | `orbit.logons` | 5m | 10s | all Windows | JSON array | `LogonEvent` rows (`GET /logons`, `DeviceDetail.last_logons`), req 24 |
@@ -104,7 +106,35 @@ Because the agent sends this value only when it can reach the Orbit server, an `
 {"ip":"192.168.5.67","gateway":"192.168.5.1","checks":{"tcp_1_1_1_1":true,"tcp_8_8_8_8":true,"http_msft":true,"gateway_ping":true,"gateway_arp":true},"state":"internet_ok"}
 ```
 
+## orbit.users (60s, every PC and server)
+Same script as `orbit.sessions` (`sessions.ps1 -Users`). One JSON object: machine totals plus one entry per user session.
+```json
+{"v":1,"collected_at":"2026-09-25T08:51:03Z","cpu_count":20,"mem_total_mb":32535,"gpu":true,
+ "users":[{"session_id":5,"username":"SUJEET","domain":"WIN-OBU4J742GQC","state":"active","winstation":"RDP-Tcp#3",
+   "client_name":"DESKTOP-EGCKPSS","client_ip":"192.168.5.101","logon_at":"2026-09-25T03:10:02Z","connect_at":"2026-09-25T03:10:01Z",
+   "disconnect_at":null,"last_input_at":"2026-09-25T08:47:19Z","idle_seconds":224,
+   "cpu_pct":7.0,"mem_mb":8106.4,"process_count":76,"disk_read_bps":3042561,"disk_write_bps":2557724,"gpu_pct":0.0,"connections":12,
+   "top_apps":[{"name":"node","count":1,"cpu_pct":6.0,"mem_mb":692.6},{"name":"Code","count":19,"cpu_pct":0.0,"mem_mb":3875.4}],
+   "foreground":null,
+   "processes":[{"name":"Code","title":"sessions.ps1 - Orbit","cpu_pct":0.0,"mem_mb":3875.4,"count":19}]}]}
+```
+- Runs on **every** Windows machine (template "Orbit Windows"). A PC normally has one entry (the console user); fast user switching or an RDP session into the PC gives more. An empty `users` array means no one is logged in.
+- Per-user numbers cover **all** processes of the session (system ones like dwm and explorer included, the Orbit helper excluded from the app lists):
+  - `cpu_pct`: share of the **whole machine** since the previous run (like `orbit.sessions`), `null` on the first run or when the processes can't be opened.
+  - `mem_mb`: sum of the working sets.
+  - `process_count`: number of processes in the session.
+  - `disk_read_bps` / `disk_write_bps`: bytes per second from the per-process I/O counters (`GetProcessIoCounters`, the same numbers as the "IO Data Bytes" perf counter). Windows counts file, disk and device I/O here, and some network I/O too, so treat it as "I/O activity", not pure disk. `null` on the first run.
+  - `gpu_pct`: from the "GPU Engine" perf counters (`Utilization Percentage`, 100 ns timers, delta since the previous run). For each GPU engine the session's processes are added up; the value is the busiest engine, capped at 100 (what Task Manager shows). `null` when the PC has no such counters (`gpu:false`, e.g. no WDDM 2 driver) or on the first run.
+  - `connections`: established TCP connections (IPv4 + IPv6, loopback excluded) owned by the session's processes, read with `GetExtendedTcpTable` (the data behind `Get-NetTCPConnection -State Established`, about 400 ms faster). **This is a proxy for network activity, not bytes**: Windows has no reliable per-user or per-process byte counter without ETW tracing or a filter driver (decision in `docs/project/DECISIONS.md`). Machine-wide traffic stays in `net.if.in/out`.
+  - `top_apps`: the 8 busiest program names (CPU first, then memory), each `{name, count, cpu_pct, mem_mb}`.
+- `processes`, `foreground`, state, idle and the WTS fields are exactly as in `orbit.sessions` below. `idle_seconds` is `null` when no input time is known (a console session without the session helper).
+- Machine totals: `cpu_count` = logical processors (the `cpu_pct` base), `mem_total_mb` = physical RAM (`GlobalMemoryStatusEx`).
+- Cache: `cache\users-cpu.json` holds the previous CPU time, I/O bytes and GPU raw values per process. `cache\users-last.json` holds the last output; `orbit.sessions` reuses it when it is less than 90 s old, and `orbit.users` itself when it is less than 10 s old, so RDP servers that poll both keys measure only once. Both files are in the cache folder (SYSTEM + Administrators only), because they contain user names and window titles.
+- **Size guard** (Zabbix text limit 64 KB): above about 60 KB, in this order: titles and `foreground` are dropped, `processes` is cut to 8 per user, `processes` is dropped (the backend then shows `top_apps` in the RDP view), `top_apps` is cut to 3, then dropped. The per-user totals are never dropped.
+- Backend: `DeviceDetail.users` (with the client PC matched like RDP sessions), `DeviceDetail.users_totals`, `DeviceSummary.users_count`, and the per-user bars of `/rdp/servers`. Values older than 3 minutes count as no data. On RDP servers the RDP session list (`RdpSession`) is built from this item, and from `orbit.sessions` only when `orbit.users` has no fresh value.
+
 ## orbit.sessions (60s, RDP servers)
+The older, array-only form of `orbit.users` (same script, no `-Users`): the `users` array on its own. Its entries carry the per-user fields too, which older backends ignore. It reuses a fresh `orbit.users` result (see above) and only measures by itself (with its own `cache\sessions-cpu.json`) when `orbit.users` is not running.
 ```json
 [{"session_id":3,"username":"Pankaj","domain":"WIN-OBU4J742GQC","state":"active","winstation":"RDP-Tcp#12",
   "client_name":"DESKTOP-EGCKPSS","client_ip":"192.168.5.101",
@@ -193,6 +223,20 @@ Because the agent sends this value only when it can reach the Orbit server, an `
 - Backend: finds the `orbit.outside` item by key on any host (no setting). An IP counts as answering when the ping works **or** any listed port is open (firewalls often drop ping on the WAN). `latency_ms` is the ping time. `Line.outside_ok` is true when at least one of the line's static IPs answers, false when none does, and `null` when there's no value from the last 10 minutes. IPs not in the checker's list fall back to the optional cloud probe (`icmpping[<ip>]` on host `orbit-probe`), else `null`.
 - Trigger: *outside checker sent no data for 10m* (`{$ORBIT.OUTSIDE.NODATA}`).
 
+## orbit.switch.* (managed switches, SNMP, no agent)
+Not agent items: SNMP `walk[]` items of the template **Orbit Switch SNMP** (`infra/zabbix/orbit-switch-snmp.yaml`), turned into JSON by JavaScript preprocessing. OIDs and the template choice per brand are in `infra/zabbix/README.md` ("Managed switches").
+```json
+// orbit.switch.ports (5m)
+[{"index":10101,"name":"Gi1/0/1","descr":"GigabitEthernet1/0/1","alias":"Accounts 1","type":6,"admin":1,"oper":1,"speed_mbps":1000}]
+// orbit.switch.fdb (5m): bridge port -> ifIndex, learned MACs (self entries dropped); vlan is null for BRIDGE-MIB rows
+{"base_ports":{"1":10101},"fdb":[{"mac":"10:FF:E0:06:9E:85","port":1,"vlan":20}]}
+// orbit.switch.lldp (15m)
+{"local_ports":{"49":{"id":"Gi1/0/48","desc":"GigabitEthernet1/0/48"}},
+ "neighbors":[{"local_port":49,"sys_name":"CORE-SW","port_id":"Te1/1/1","port_desc":"","chassis_id":"00 11 22 33 44 55","caps":["bridge","router"]}]}
+// orbit.switch.model (1h): plain text, e.g. C9200L-48T-4G
+```
+- Backend (`map_switch_live` in `app/providers/zabbix.py`): keeps physical ports (ifType 6, 7, 62, 69, 117), joins traffic/errors from the base template's `net.if.*[<oid>.<ifIndex>]` items, maps bridge ports to ifIndex, and matches LLDP local ports by `lldpLocPortId`/`Desc` = `ifName`/`ifDescr` (else the number as ifIndex, then as bridge port). Switch hosts have no `agent.ping`; their `icmpping` item decides online/offline.
+
 ## Measured on the dev PC (Server 2022, i5-14600K, run as a **normal user**, 2026-09-25)
 | Key | Result | Cold ms | Warm ms | Output bytes |
 |---|---|---|---|---|
@@ -202,6 +246,8 @@ Because the agent sends this value only when it can reach the Orbit server, an `
 | orbit.ports | ok | 631 | 598 | 7195 |
 | orbit.internet | ok | 247 | 233 | 11 |
 | orbit.sessions | ok | 1031 | 1042 | 3661 |
+| orbit.users (3 users, re-measured 2026-09-25) | ok | 653 | 632 | 5888 |
+| orbit.sessions reusing a fresh orbit.users | ok | – | 155 | 5791 |
 | orbit.idle | ok | 174 | 175 | 109 |
 | orbit.security | ok | 547 | 502 | 288 |
 | orbit.logons | ok (empty: not admin) | 162 | 136 | 2 |

@@ -1,20 +1,50 @@
-# sessions.ps1 - Zabbix key orbit.sessions (every 60s, RDP servers only)
-# Lists user sessions via the WTS API (WTSEnumerateSessions + WTSQuerySessionInformation).
-# Feeds RdpSession (live), DeviceSummary.sessions_count, overview.rdp_servers counts, req 3, 9, 19.
-# Output: JSON array of
-#   {session_id, username, domain, state, client_name, client_ip, logon_at, connect_at,
-#    disconnect_at, last_input_at, idle_seconds, processes:[{name,title,cpu_pct,mem_mb,count}]}
+# sessions.ps1 - Zabbix keys orbit.users (every 60s, every Windows PC and server) and
+#                orbit.sessions (every 60s, RDP servers only; the older, array-only form).
+# Lists user sessions via the WTS API (WTSEnumerateSessions + WTSQuerySessionInformation) and what
+# each logged-in user is using: CPU, RAM, process I/O, GPU and open TCP connections.
+# Feeds DeviceDetail.users, DeviceSummary.users_count, RdpSession (live), /rdp/servers, req 3, 9, 19.
+#
+# -Users (orbit.users): one JSON object
+#   {v, collected_at, cpu_count, mem_total_mb, gpu, users:[
+#     {session_id, username, domain, state, winstation, client_name, client_ip, logon_at, connect_at,
+#      disconnect_at, last_input_at, idle_seconds, cpu_pct, mem_mb, process_count, disk_read_bps,
+#      disk_write_bps, gpu_pct, connections, top_apps:[{name,count,cpu_pct,mem_mb}], foreground,
+#      processes:[{name,title,cpu_pct,mem_mb,count}]}]}
+# no switch (orbit.sessions): the same user entries as a bare JSON array (backward compatible).
+#
 # state: active | idle (active but idle > 15 min) | disconnected.
 # Session 0 (services) and listener sessions are excluded, as are sessions with no user.
-# processes are grouped by name per session; system noise is skipped.
 # cpu_pct = average % of the whole machine since the previous run (null on the first run).
+# disk_*_bps = bytes/s from the process I/O counters (all file and device I/O, like the "IO Data Bytes"
+#   perf counter), since the previous run. gpu_pct = busiest GPU engine used by the session's processes
+#   ("GPU Engine" perf counters, Task Manager style), null when the PC has no such counters.
+# connections = established TCP connections owned by the session's processes (loopback excluded).
+#   It is a proxy for network activity: Windows has no reliable per-user byte counter.
 # Window titles come from the session helper file (a service in session 0 cannot read other
 # sessions' window titles). Runs as LocalSystem in production; as a normal user some fields
-# (CPU of other users' processes) can be empty. Read-only apart from its own cache file.
+# (CPU/I/O of other users' processes) can be empty. Read-only apart from its own cache files.
+# When orbit.users ran less than 90 s ago, orbit.sessions reuses that result instead of measuring again.
 
-param([int]$IdleThresholdSeconds = 900, [string]$IdleDir)
+param([int]$IdleThresholdSeconds = 900, [string]$IdleDir, [switch]$Users, [switch]$NoReuse)
 
 . (Join-Path $PSScriptRoot 'OrbitCommon.ps1')
+
+$MaxJson = 60000
+$lastFile = Join-Path (Get-OrbitCacheDir) 'users-last.json'
+
+# ---- Reuse a fresh orbit.users result (RDP servers poll both keys) ----------------------------
+if (-not $NoReuse) {
+    try {
+        $fi = New-Object IO.FileInfo($lastFile)
+        $maxAge = if ($Users) { 10 } else { 90 }
+        if ($fi.Exists -and ([datetime]::UtcNow - $fi.LastWriteTimeUtc).TotalSeconds -lt $maxAge) {
+            $txt = [IO.File]::ReadAllText($lastFile)
+            if ($Users) { [Console]::Out.Write($txt); exit 0 }
+            $i = $txt.IndexOf('"users":[')
+            if ($i -gt 0 -and $txt.EndsWith(']}')) { [Console]::Out.Write($txt.Substring($i + 8, $txt.Length - $i - 9)); exit 0 }
+        }
+    } catch { }
+}
 
 $src = @'
 using System;
@@ -30,7 +60,10 @@ public class WtsSession {
 }
 public class ProcInfo {
     public int Pid; public int SessionId; public string Name; public long WorkingSet; public double CpuMs = -1; public long StartTicks;
+    public long ReadBytes = -1; public long WriteBytes = -1;
 }
+public class GpuSample { public int Pid; public string Engine; public string Instance; public long Raw; }
+public class GpuRead { public long Ts; public GpuSample[] Samples; }
 public static class Wts {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct WTS_SESSION_INFO { public int SessionId; public IntPtr pWinStationName; public int State; }
@@ -48,14 +81,36 @@ public static class Wts {
     [StructLayout(LayoutKind.Sequential)]
     struct WTS_CLIENT_ADDRESS { public int AddressFamily; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 20)] public byte[] Address; }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct IO_COUNTERS { public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    class MEMORYSTATUSEX {
+        public uint dwLength = 64; public uint dwMemoryLoad;
+        public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual;
+    }
+
     [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool WTSEnumerateSessionsW(IntPtr hServer, int reserved, int version, out IntPtr ppSessionInfo, out int count);
     [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool WTSQuerySessionInformationW(IntPtr hServer, int sessionId, int infoClass, out IntPtr buffer, out int bytes);
     [DllImport("wtsapi32.dll")]
     static extern void WTSFreeMemory(IntPtr p);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")]
+    static extern bool GetProcessTimes(IntPtr h, out long creation, out long exit, out long kernel, out long user);
+    [DllImport("kernel32.dll")]
+    static extern bool GetProcessIoCounters(IntPtr h, out IO_COUNTERS io);
+    [DllImport("kernel32.dll")]
+    static extern bool GlobalMemoryStatusEx([In, Out] MEMORYSTATUSEX m);
+    [DllImport("iphlpapi.dll")]
+    static extern uint GetExtendedTcpTable(IntPtr table, ref int size, bool order, int af, int tableClass, int reserved);
 
     const int WTSUserName = 5, WTSDomainName = 7, WTSClientName = 10, WTSClientAddress = 14, WTSSessionInfo = 24;
+    const int PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 
     static string QStr(int sid, int cls) {
         IntPtr buf; int bytes;
@@ -112,6 +167,8 @@ public static class Wts {
         return list.ToArray();
     }
 
+    // CPU time, start time and I/O byte counters through one limited-access handle per process.
+    // Processes the caller may not open keep CpuMs = -1 / ReadBytes = -1.
     public static ProcInfo[] Processes() {
         var list = new List<ProcInfo>();
         foreach (var pr in Process.GetProcesses()) {
@@ -119,13 +176,99 @@ public static class Wts {
                 var pi = new ProcInfo();
                 pi.Pid = pr.Id; pi.SessionId = pr.SessionId; pi.Name = pr.ProcessName; pi.WorkingSet = pr.WorkingSet64;
                 if (pi.SessionId != 0) {
-                    try { pi.CpuMs = pr.TotalProcessorTime.TotalMilliseconds; pi.StartTicks = pr.StartTime.ToUniversalTime().Ticks; } catch { }
+                    IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pi.Pid);
+                    if (h != IntPtr.Zero) {
+                        try {
+                            long c, e, k, u;
+                            if (GetProcessTimes(h, out c, out e, out k, out u)) {
+                                pi.CpuMs = (k + u) / 10000.0;
+                                pi.StartTicks = c > 0 ? DateTime.FromFileTimeUtc(c).Ticks : 0;
+                            }
+                            IO_COUNTERS io;
+                            if (GetProcessIoCounters(h, out io)) { pi.ReadBytes = (long)io.ReadBytes; pi.WriteBytes = (long)io.WriteBytes; }
+                        } finally { CloseHandle(h); }
+                    }
                 }
                 list.Add(pi);
             } catch { }
             finally { pr.Dispose(); }
         }
         return list.ToArray();
+    }
+
+    public static long TotalMemoryMb() {
+        var m = new MEMORYSTATUSEX();
+        return GlobalMemoryStatusEx(m) ? (long)(m.ullTotalPhys / 1048576UL) : 0;
+    }
+
+    // Established TCP connections per owning PID (IPv4 + IPv6), loopback excluded. null on error.
+    public static Dictionary<int, int> EstablishedTcpByPid() {
+        var d = new Dictionary<int, int>();
+        if (!CountTcp(d, 2) || !CountTcp(d, 23)) return null;
+        return d;
+    }
+
+    static bool CountTcp(Dictionary<int, int> d, int af) {
+        const int TCP_TABLE_OWNER_PID_ALL = 5, ESTABLISHED = 5;
+        int size = 0;
+        GetExtendedTcpTable(IntPtr.Zero, ref size, false, af, TCP_TABLE_OWNER_PID_ALL, 0);
+        for (int attempt = 0; attempt < 4; attempt++) {
+            size += 4096;
+            IntPtr buf = Marshal.AllocHGlobal(size);
+            try {
+                uint r = GetExtendedTcpTable(buf, ref size, false, af, TCP_TABLE_OWNER_PID_ALL, 0);
+                if (r == 122) continue;                                         // ERROR_INSUFFICIENT_BUFFER: grew meanwhile
+                if (r != 0) return false;
+                int n = Marshal.ReadInt32(buf);
+                long b = buf.ToInt64() + 4;
+                for (int i = 0; i < n; i++) {
+                    int state, pid; bool loop;
+                    if (af == 2) {                                              // MIB_TCPROW_OWNER_PID, 24 bytes
+                        IntPtr row = new IntPtr(b + i * 24L);
+                        state = Marshal.ReadInt32(row);
+                        loop = Marshal.ReadByte(row, 12) == 127;
+                        pid = Marshal.ReadInt32(row, 20);
+                    } else {                                                    // MIB_TCP6ROW_OWNER_PID, 56 bytes
+                        IntPtr row = new IntPtr(b + i * 56L);
+                        var ra = new byte[16]; Marshal.Copy(new IntPtr(row.ToInt64() + 24), ra, 0, 16);
+                        state = Marshal.ReadInt32(row, 48);
+                        pid = Marshal.ReadInt32(row, 52);
+                        bool zero10 = true; for (int j = 0; j < 10; j++) { if (ra[j] != 0) { zero10 = false; break; } }
+                        bool v6loop = zero10 && ra[10] == 0 && ra[11] == 0 && ra[12] == 0 && ra[13] == 0 && ra[14] == 0 && ra[15] == 1;
+                        bool mapped127 = zero10 && ra[10] == 0xFF && ra[11] == 0xFF && ra[12] == 127;
+                        loop = v6loop || mapped127;
+                    }
+                    if (state != ESTABLISHED || loop || pid <= 4) continue;
+                    int c; d.TryGetValue(pid, out c); d[pid] = c + 1;
+                }
+                return true;
+            } finally { Marshal.FreeHGlobal(buf); }
+        }
+        return false;
+    }
+
+    // "GPU Engine" \ Utilization Percentage raw samples (100 ns timers). null when the counters are missing.
+    public static GpuRead Gpu() {
+        try {
+            var cat = new PerformanceCounterCategory("GPU Engine");
+            var data = cat.ReadCategory();
+            if (!data.Contains("utilization percentage")) return null;
+            var util = data["utilization percentage"];
+            var list = new List<GpuSample>();
+            long ts = 0;
+            foreach (InstanceData inst in util.Values) {
+                var name = inst.InstanceName;                                   // pid_1234_luid_0x0_0x0_phys_0_eng_0_engtype_3d
+                if (name == null || !name.StartsWith("pid_")) continue;
+                int us = name.IndexOf('_', 4);
+                if (us < 0) continue;
+                int pid;
+                if (!int.TryParse(name.Substring(4, us - 4), out pid)) continue;
+                var s = inst.Sample;
+                if (ts == 0) ts = s.TimeStamp100nSec;
+                list.Add(new GpuSample { Pid = pid, Engine = name.Substring(us + 1), Instance = name, Raw = s.RawValue });
+            }
+            return new GpuRead { Ts = ts, Samples = list.ToArray() };
+        } catch { return null; }
     }
 }
 }
@@ -142,50 +285,103 @@ foreach ($n in @('conhost','dwm','csrss','svchost','RuntimeBroker','ctfmon','sih
                  'Widgets','WidgetService','PhoneExperienceHost','GameBar','GameBarFTServer','unsecapp','wscript','MeshAgent')) { $noise[$n.ToLowerInvariant()] = $true }
 
 function Convert-FileTime { param([long]$ft) if ($ft -le 0) { return $null }; try { return [datetime]::FromFileTimeUtc($ft) } catch { return $null } }
+function Get-Rounded { param($v, [int]$d = 1) if ($null -eq $v) { return $null }; return [math]::Round([double]$v, $d) }
 
 $nowUtc = [datetime]::UtcNow
 $sessions = [OrbitAgent.Wts]::List()
 $procs = [OrbitAgent.Wts]::Processes()
 $helper = Read-OrbitHelperFiles -IdleDir (Get-OrbitIdleDir $IdleDir)
-
-# CPU: compare with the previous sample stored in the cache (keyed by pid + start time).
 $cores = [Environment]::ProcessorCount
-$cacheFile = Join-Path (Get-OrbitCacheDir) 'sessions-cpu.json'
-$prev = @{}; $prevAt = $null
+$memTotalMb = [OrbitAgent.Wts]::TotalMemoryMb()
+$tcp = $null
+$gpu = $null
+if ($sessions.Count -gt 0) {
+    $tcp = [OrbitAgent.Wts]::EstablishedTcpByPid()
+    $gpu = [OrbitAgent.Wts]::Gpu()
+}
+
+# ---- Previous sample (CPU ms, I/O bytes per pid+start time; GPU raw per instance) --------------
+# Each key has its own cache file so the two items never shorten each other's measuring window.
+$cacheFile = Join-Path (Get-OrbitCacheDir) $(if ($Users) { 'users-cpu.json' } else { 'sessions-cpu.json' })
+$prev = @{}; $prevAt = $null; $prevGpu = @{}; $prevGpuTs = 0
 try {
     $c = [IO.File]::ReadAllText($cacheFile) | ConvertFrom-Json
     $prevAt = [datetime]::FromBinary([int64]$c.at)
-    foreach ($pp in $c.p.PSObject.Properties) { $prev[$pp.Name] = [double]$pp.Value }
+    foreach ($pp in $c.p.PSObject.Properties) {
+        $v = $pp.Value
+        if ($v -is [array]) { $prev[$pp.Name] = @([double]$v[0], [double]$v[1], [double]$v[2]) }
+        else { $prev[$pp.Name] = @([double]$v, -1, -1) }                     # cache from an older version
+    }
+    if ($c.PSObject.Properties['g'] -and $c.PSObject.Properties['gts']) {
+        $prevGpuTs = [int64]$c.gts
+        foreach ($gp in $c.g.PSObject.Properties) { $prevGpu[$gp.Name] = [int64]$gp.Value }
+    }
 } catch { }
 $wallMs = if ($prevAt) { ($nowUtc - $prevAt).TotalMilliseconds } else { 0 }
-$useCpu = ($wallMs -gt 5000 -and $wallMs -lt 900000)
-$newCpu = @{}
+$useDelta = ($wallMs -gt 5000 -and $wallMs -lt 900000)
+$newCache = @{}
 
 $helperPids = @{}
 foreach ($h in $helper.Values) { if ($h.PSObject.Properties['helper_pid'] -and $h.helper_pid) { $helperPids[[int]$h.helper_pid] = $true } }
 
+# ---- Per-process rates, grouped by session ----------------------------------------------------
 $bySession = @{}
+$pidSession = @{}
 foreach ($p in $procs) {
     if ($p.SessionId -eq 0) { continue }
-    $cpuPct = $null
+    $pidSession[$p.Pid] = $p.SessionId
+    $cpuPct = $null; $rBps = $null; $wBps = $null
     if ($p.CpuMs -ge 0) {
         $k = '{0}|{1}' -f $p.Pid, $p.StartTicks
-        $newCpu[$k] = [math]::Round($p.CpuMs)
-        if ($useCpu -and $prev.ContainsKey($k)) {
-            $cpuPct = [math]::Max(0, ($p.CpuMs - $prev[$k]) / ($wallMs * $cores) * 100)
-        } elseif ($useCpu -and $p.StartTicks -gt $prevAt.Ticks) {
-            $cpuPct = [math]::Max(0, $p.CpuMs / ([math]::Max(1000, ($nowUtc.Ticks - $p.StartTicks) / 10000) * $cores) * 100)
+        $newCache[$k] = @([math]::Round($p.CpuMs), $p.ReadBytes, $p.WriteBytes)
+        if ($useDelta -and $prev.ContainsKey($k)) {
+            $o = $prev[$k]
+            $cpuPct = [math]::Max(0, ($p.CpuMs - $o[0]) / ($wallMs * $cores) * 100)
+            if ($p.ReadBytes -ge 0 -and $o[1] -ge 0) {
+                $rBps = [math]::Max(0, ($p.ReadBytes - $o[1]) / ($wallMs / 1000))
+                $wBps = [math]::Max(0, ($p.WriteBytes - $o[2]) / ($wallMs / 1000))
+            }
+        } elseif ($useDelta -and $p.StartTicks -gt $prevAt.Ticks) {
+            # Started since the previous run: average over its own lifetime.
+            $ageMs = [math]::Max(1000, ($nowUtc.Ticks - $p.StartTicks) / 10000)
+            $cpuPct = [math]::Max(0, $p.CpuMs / ($ageMs * $cores) * 100)
+            if ($p.ReadBytes -ge 0) { $rBps = $p.ReadBytes / ($ageMs / 1000); $wBps = $p.WriteBytes / ($ageMs / 1000) }
         }
     }
-    if ($noise.ContainsKey($p.Name.ToLowerInvariant()) -or $helperPids.ContainsKey($p.Pid)) { continue }
     if (-not $bySession.ContainsKey($p.SessionId)) { $bySession[$p.SessionId] = New-Object System.Collections.ArrayList }
-    [void]$bySession[$p.SessionId].Add([pscustomobject]@{ Pid = $p.Pid; Name = $p.Name; Mem = $p.WorkingSet; Cpu = $cpuPct })
+    [void]$bySession[$p.SessionId].Add([pscustomobject]@{
+        Pid = $p.Pid; Name = $p.Name; Mem = $p.WorkingSet; Cpu = $cpuPct; R = $rBps; W = $wBps
+        Helper = $helperPids.ContainsKey($p.Pid); Noise = $noise.ContainsKey($p.Name.ToLowerInvariant())
+    })
 }
 
-# Save the CPU sample for the next run (best effort).
+# GPU: per session, per engine the sum of its processes' utilization; the session value is the busiest engine.
+$gpuBySession = @{}
+$newGpu = @{}
+if ($null -ne $gpu) {
+    $gdt = if ($prevGpuTs -gt 0) { $gpu.Ts - $prevGpuTs } else { 0 }
+    $gpuOk = ($useDelta -and $gdt -gt 0)
+    foreach ($g in $gpu.Samples) {
+        if (-not $pidSession.ContainsKey($g.Pid)) { continue }
+        if ($g.Raw -gt 0) { $newGpu[$g.Instance] = $g.Raw }
+        if (-not $gpuOk) { continue }
+        $sid = $pidSession[$g.Pid]
+        $before = 0
+        if ($prevGpu.ContainsKey($g.Instance)) { $before = $prevGpu[$g.Instance] }
+        $pct = [math]::Max(0, ($g.Raw - $before) / $gdt * 100)
+        if (-not $gpuBySession.ContainsKey($sid)) { $gpuBySession[$sid] = @{} }
+        $eng = $gpuBySession[$sid]
+        if ($eng.ContainsKey($g.Engine)) { $eng[$g.Engine] += $pct } else { $eng[$g.Engine] = $pct }
+    }
+    if (-not $gpuOk) { $gpuBySession = $null }
+}
+
+# Save the sample for the next run (best effort).
 try {
+    $cache = [ordered]@{ at = $nowUtc.ToBinary(); p = $newCache }
+    if ($null -ne $gpu) { $cache.gts = $gpu.Ts; $cache.g = $newGpu }
     $tmp = $cacheFile + '.tmp'
-    [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject ([ordered]@{ at = $nowUtc.ToBinary(); p = $newCpu }) -Compress -Depth 3))
+    [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $cache -Compress -Depth 4))
     if (Test-Path -LiteralPath $cacheFile) { [IO.File]::Replace($tmp, $cacheFile, $null) } else { [IO.File]::Move($tmp, $cacheFile) }
 } catch { }
 
@@ -193,6 +389,23 @@ function Get-Title { param($h, [int[]]$Pids)
     if ($null -eq $h -or -not $h.PSObject.Properties['windows']) { return $null }
     foreach ($w in @($h.windows)) { if ($Pids -contains [int]$w.pid -and $w.title) { return [string]$w.title } }
     return $null
+}
+
+function Get-SumOrNull { param($Rows, [string]$Prop)
+    $sum = 0.0; $any = $false
+    foreach ($r in $Rows) { $v = $r.$Prop; if ($null -ne $v) { $sum += $v; $any = $true } }
+    if ($any) { return $sum } else { return $null }
+}
+
+# Groups a session's processes by name: @{ name -> [rows] } (hashtable, faster than Group-Object).
+function Group-ByName { param($Rows)
+    $g = [ordered]@{}
+    foreach ($r in $Rows) {
+        $k = $r.Name
+        if (-not $g.Contains($k)) { $g[$k] = New-Object System.Collections.ArrayList }
+        [void]$g[$k].Add($r)
+    }
+    return $g
 }
 
 $out = New-Object System.Collections.ArrayList
@@ -216,54 +429,115 @@ foreach ($s in $sessions) {
         if ($ref) { $idle = [int64][math]::Max(0, ($wtsNow - $ref).TotalSeconds) }
     } elseif ($lastInput) {
         $idle = [int64][math]::Max(0, ($wtsNow - $lastInput).TotalSeconds)
-    } else { $idle = 0 }
+    }   # else unknown (console session without the helper): null
 
     $state = if ($isDisc) { 'disconnected' } elseif ($idle -gt $IdleThresholdSeconds -or $s.State -eq 5) { 'idle' } else { 'active' }
 
-    $apps = @()
-    if ($bySession.ContainsKey($s.SessionId)) {
-        $apps = @($bySession[$s.SessionId] | Group-Object -Property Name | ForEach-Object {
-            $g = @($_.Group)
-            $cpuVals = @($g | Where-Object { $null -ne $_.Cpu } | ForEach-Object { $_.Cpu })
-            $title = Get-Title $h @($g | ForEach-Object { [int]$_.Pid })
-            if ($title -and $title.Length -gt 120) { $title = $title.Substring(0, 120) }
-            [ordered]@{
-                name    = $_.Name
-                title   = $title
-                cpu_pct = if ($cpuVals.Count -gt 0) { [math]::Round(($cpuVals | Measure-Object -Sum).Sum, 1) } else { $null }
-                mem_mb  = [math]::Round((($g | Measure-Object -Property Mem -Sum).Sum) / 1MB, 1)
-                count   = $g.Count
-            }
-        } | Sort-Object -Property @{ Expression = { $_.mem_mb }; Descending = $true })
+    $rows = @(); if ($bySession.ContainsKey($s.SessionId)) { $rows = @($bySession[$s.SessionId]) }
+    $mine = @($rows | Where-Object { -not $_.Helper })
+
+    # Running apps for the RDP view (system noise skipped), biggest memory first, with window titles.
+    $apps = New-Object System.Collections.ArrayList
+    $groups = Group-ByName @($mine | Where-Object { -not $_.Noise })
+    foreach ($name in $groups.Keys) {
+        $g = @($groups[$name])
+        $cpu = Get-SumOrNull $g 'Cpu'
+        $title = Get-Title $h @($g | ForEach-Object { [int]$_.Pid })
+        if ($title -and $title.Length -gt 120) { $title = $title.Substring(0, 120) }
+        [void]$apps.Add([ordered]@{
+            name = $name; title = $title; cpu_pct = (Get-Rounded $cpu)
+            mem_mb = [math]::Round((Get-SumOrNull $g 'Mem') / 1MB, 1); count = $g.Count
+        })
     }
+    $apps = @($apps | Sort-Object -Property @{ Expression = { $_.mem_mb }; Descending = $true })
+
+    # Top apps by resource use (every process of the session except the Orbit helper).
+    $top = New-Object System.Collections.ArrayList
+    $groups = Group-ByName $mine
+    foreach ($name in $groups.Keys) {
+        $g = @($groups[$name])
+        [void]$top.Add([ordered]@{
+            name = $name; count = $g.Count; cpu_pct = (Get-Rounded (Get-SumOrNull $g 'Cpu'))
+            mem_mb = [math]::Round((Get-SumOrNull $g 'Mem') / 1MB, 1)
+        })
+    }
+    $top = @($top | Sort-Object -Property @{ Expression = { if ($null -eq $_.cpu_pct) { -1 } else { $_.cpu_pct } }; Descending = $true }, @{ Expression = { $_.mem_mb }; Descending = $true } | Select-Object -First 8)
+
+    $conns = $null
+    if ($null -ne $tcp) {
+        $conns = 0
+        foreach ($r in $rows) { $n = 0; if ($tcp.TryGetValue([int]$r.Pid, [ref]$n)) { $conns += $n } }
+    }
+    $gpuPct = $null
+    if ($null -ne $gpuBySession) {
+        $gpuPct = 0.0
+        if ($gpuBySession.ContainsKey($s.SessionId)) {
+            foreach ($v in $gpuBySession[$s.SessionId].Values) { if ($v -gt $gpuPct) { $gpuPct = $v } }
+        }
+        $gpuPct = [math]::Round([math]::Min(100, $gpuPct), 1)
+    }
+    $memSum = Get-SumOrNull $rows 'Mem'
+    $rSum = Get-SumOrNull $rows 'R'
+    $wSum = Get-SumOrNull $rows 'W'
 
     [void]$out.Add([ordered]@{
-        session_id    = $s.SessionId
-        username      = $s.User
-        domain        = $s.Domain
-        state         = $state
-        winstation    = $s.WinStation
-        client_name   = $s.ClientName
-        client_ip     = $s.ClientIp
-        logon_at      = ConvertTo-OrbitIso $logon
-        connect_at    = ConvertTo-OrbitIso $connect
-        disconnect_at = if ($isDisc) { ConvertTo-OrbitIso $disc } else { $null }
-        last_input_at = ConvertTo-OrbitIso $lastInput
-        idle_seconds  = $idle
-        foreground    = if ($h -and $h.PSObject.Properties['foreground'] -and $h.foreground) { $h.foreground } else { $null }
-        processes     = $apps
+        session_id     = $s.SessionId
+        username       = $s.User
+        domain         = $s.Domain
+        state          = $state
+        winstation     = $s.WinStation
+        client_name    = $s.ClientName
+        client_ip      = $s.ClientIp
+        logon_at       = ConvertTo-OrbitIso $logon
+        connect_at     = ConvertTo-OrbitIso $connect
+        disconnect_at  = if ($isDisc) { ConvertTo-OrbitIso $disc } else { $null }
+        last_input_at  = ConvertTo-OrbitIso $lastInput
+        idle_seconds   = $idle
+        cpu_pct        = Get-Rounded (Get-SumOrNull $rows 'Cpu')
+        mem_mb         = if ($null -ne $memSum) { [math]::Round($memSum / 1MB, 1) } else { 0 }
+        process_count  = $rows.Count
+        disk_read_bps  = if ($null -ne $rSum) { [int64][math]::Round($rSum) } else { $null }
+        disk_write_bps = if ($null -ne $wSum) { [int64][math]::Round($wSum) } else { $null }
+        gpu_pct        = $gpuPct
+        connections    = $conns
+        top_apps       = $top
+        foreground     = if ($h -and $h.PSObject.Properties['foreground'] -and $h.foreground) { $h.foreground } else { $null }
+        processes      = $apps
     })
 }
 
 $arr = @($out | Sort-Object -Property @{ Expression = { $_.session_id } })
-$json = ConvertTo-Json -InputObject $arr -Depth 6 -Compress
-# Keep under the 64 KB Zabbix text limit on very busy servers: drop titles, then trim app lists.
-if ($json.Length -gt 60000) {
-    foreach ($s in $arr) { foreach ($a in $s.processes) { $a.title = $null }; $s.foreground = $null }
-    $json = ConvertTo-Json -InputObject $arr -Depth 6 -Compress
+$doc = [ordered]@{
+    v            = 1
+    collected_at = ConvertTo-OrbitIso $nowUtc
+    cpu_count    = $cores
+    mem_total_mb = $memTotalMb
+    gpu          = ($null -ne $gpu)
+    users        = $arr
 }
-if ($json.Length -gt 60000) {
-    foreach ($s in $arr) { $s.processes = @($s.processes | Select-Object -First 8) }
-    $json = ConvertTo-Json -InputObject $arr -Depth 6 -Compress
+$json = ConvertTo-Json -InputObject $doc -Depth 6 -Compress
+# Keep under the 64 KB Zabbix text limit on very busy servers: titles go first, then the app lists.
+$trims = @(
+    { foreach ($s in $arr) { foreach ($a in $s.processes) { $a.title = $null }; $s.foreground = $null } },
+    { foreach ($s in $arr) { $s.processes = @($s.processes | Select-Object -First 8) } },
+    { foreach ($s in $arr) { $s.processes = @() } },
+    { foreach ($s in $arr) { $s.top_apps = @($s.top_apps | Select-Object -First 3) } },
+    { foreach ($s in $arr) { $s.top_apps = @() } }
+)
+foreach ($t in $trims) {
+    if ($json.Length -le $MaxJson) { break }
+    & $t
+    $json = ConvertTo-Json -InputObject $doc -Depth 6 -Compress
 }
-[Console]::Out.Write($json)
+
+if ($Users) {
+    # Shared with orbit.sessions on RDP servers (cache folder: SYSTEM + Administrators only).
+    try {
+        $tmp = $lastFile + '.tmp'
+        [IO.File]::WriteAllText($tmp, $json)
+        if (Test-Path -LiteralPath $lastFile) { [IO.File]::Replace($tmp, $lastFile, $null) } else { [IO.File]::Move($tmp, $lastFile) }
+    } catch { }
+    [Console]::Out.Write($json)
+} else {
+    [Console]::Out.Write((ConvertTo-Json -InputObject $arr -Depth 6 -Compress))
+}
