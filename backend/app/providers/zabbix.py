@@ -48,7 +48,8 @@ from .base import (
 KEY_PING = "agent.ping"
 KEY_UPTIME = "system.uptime"
 KEY_CPU = "system.cpu.util"
-KEY_RAM = "vm.memory.util"
+KEY_RAM = "vm.memory.util"  # Linux agents
+KEY_RAM_WIN = "vm.memory.size[pused]"  # Windows agents have no vm.memory.util
 KEY_NET_IN = "net.if.in["
 KEY_NET_OUT = "net.if.out["
 KEY_INVENTORY = "orbit.inventory"
@@ -275,7 +276,7 @@ def map_device_live(
     live.uptime_seconds = int(uptime) if uptime is not None else None
     cpu = items.get(KEY_CPU)
     live.cpu_pct = round(v, 1) if cpu and (v := _float(cpu.get("lastvalue"))) is not None else None
-    ram = items.get(KEY_RAM)
+    ram = items.get(KEY_RAM_WIN) or items.get(KEY_RAM)
     live.ram_pct = round(v, 1) if ram and (v := _float(ram.get("lastvalue"))) is not None else None
 
     rx = [_float(it.get("lastvalue")) for k, it in items.items() if k.startswith(KEY_NET_IN)]
@@ -1310,7 +1311,7 @@ class ZabbixProvider(Provider):
     def device_metrics(self, device: Device, metric: str, range_: str) -> Points:
         matchers: dict[str, Any] = {
             "cpu": lambda k: k == KEY_CPU,
-            "ram": lambda k: k == KEY_RAM,
+            "ram": lambda k: k in (KEY_RAM_WIN, KEY_RAM),
             "rx": lambda k: k.startswith(KEY_NET_IN),
             "tx": lambda k: k.startswith(KEY_NET_OUT),
             "latency": lambda k: k.startswith(KEY_ICMP_SEC),

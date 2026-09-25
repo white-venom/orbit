@@ -62,8 +62,9 @@ zabbix_export:
         - uuid: d95764c87cdb43cc9765d44060062f08
           name: 'Memory utilization'
           type: ZABBIX_ACTIVE
-          key: vm.memory.util
+          key: 'vm.memory.size[pused]'
           delay: 1m
+          description: 'Windows agents have no vm.memory.util; vm.memory.size[pused] is the used-memory percentage.'
           history: 7d
           value_type: FLOAT
           units: '%'
@@ -74,11 +75,15 @@ zabbix_export:
           name: 'Orbit: inventory (JSON)'
           type: ZABBIX_ACTIVE
           key: orbit.inventory
-          delay: 1h
+          delay: 5m
           timeout: 15s
           history: 30d
           value_type: TEXT
           description: 'Hardware + OS: manufacturer, model, BIOS serial, CPU, RAM, disks, OS build. Used for req 5 and hardware-change alerts (req 22).'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
           tags:
             - tag: component
               value: inventory
@@ -86,11 +91,15 @@ zabbix_export:
           name: 'Orbit: IP addresses (JSON)'
           type: ZABBIX_ACTIVE
           key: orbit.ips
-          delay: 10m
+          delay: 2m
           timeout: 5s
           history: 14d
           value_type: TEXT
           description: 'All interfaces with IP, prefix, MAC, gateway, DHCP flag (req 8).'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '10m'
           tags:
             - tag: component
               value: network
@@ -98,11 +107,15 @@ zabbix_export:
           name: 'Orbit: installed software (JSON)'
           type: ZABBIX_ACTIVE
           key: orbit.software
-          delay: 6h
+          delay: 5m
           timeout: 15s
           history: 30d
           value_type: TEXT
           description: 'Installed programs (name, version, publisher, install date). New-software alerts (req 23).'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '6h'
           tags:
             - tag: component
               value: inventory
@@ -110,11 +123,15 @@ zabbix_export:
           name: 'Orbit: open ports (JSON)'
           type: ZABBIX_ACTIVE
           key: orbit.ports
-          delay: 10m
+          delay: 5m
           timeout: 10s
           history: 7d
           value_type: TEXT
           description: 'Listening TCP/UDP ports with process name (req 12).'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '10m'
           tags:
             - tag: component
               value: network
@@ -183,11 +200,15 @@ zabbix_export:
           name: 'Orbit: security status (JSON)'
           type: ZABBIX_ACTIVE
           key: orbit.security
-          delay: 1h
+          delay: 5m
           timeout: 15s
           history: 30d
           value_type: TEXT
           description: 'Antivirus/Defender state and Windows Update status (req 25).'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
           tags:
             - tag: component
               value: security
@@ -208,7 +229,7 @@ zabbix_export:
           name: 'Network interfaces discovery'
           type: ZABBIX_ACTIVE
           key: net.if.discovery
-          delay: 1h
+          delay: 10m
           filter:
             conditions:
               - macro: '{#IFDESCR}'
