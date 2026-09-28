@@ -22,6 +22,7 @@ import { useToast } from '@/components/ui/toast'
 import { DeviceTypeIcon, Mono, NoAgentBadge } from '@/components/domain'
 import { KIND_LABEL, unknownDisplayName } from '@/lib/unknown-devices'
 import { ApproveUnknownDialog, IgnoreButton, IgnoredDevicesCard } from './unknown-devices'
+import { InstallAgentButton } from './install-agent-dialog'
 
 // Plain-English text for the bulk-approve skip codes (docs/api-contract.md).
 const SKIP_REASON: Record<string, string> = {
@@ -107,7 +108,8 @@ export function PendingPage() {
   const qc = useQueryClient()
   const toast = useToast()
   const [selected, setSelected] = useState<Set<number>>(new Set())
-  const [roomId, setRoomId] = useState('')
+  // The room picked for "Approve to room"; null = not picked yet, so the suggested room (below) applies.
+  const [roomPick, setRoomPick] = useState<string | null>(null)
   const [multiOnly, setMultiOnly] = useState(false)
   // Type picked per device on this page; devices not listed use Orbit's guess (approveTypeDefault).
   const [types, setTypes] = useState<Record<number, DeviceType>>({})
@@ -122,6 +124,15 @@ export function PendingPage() {
   const agentDevices = useMemo(() => onlyMultiBranch(allAgentDevices, multiOnly), [allAgentDevices, multiOnly])
   const unknown = useMemo(() => items?.filter((d) => d.type === 'unknown') ?? [], [items])
   const roomCount = tree.data ? tree.data.reduce((s, b) => s + b.rooms.length, 0) : null
+  // PCs whose agent replaced an RDP-connected PC record keep that record's room as a suggestion: when every
+  // selected device suggests the same room (one the user can see), the room select starts on it.
+  const suggestedRoom = useMemo(() => {
+    const picked = new Set((items ?? []).filter((d) => selected.has(d.id)).map((d) => d.suggested_room_id ?? null))
+    const [only] = [...picked]
+    const visible = tree.data?.some((b) => b.rooms.some((r) => r.id === only))
+    return picked.size === 1 && only != null && visible ? String(only) : ''
+  }, [items, selected, tree.data])
+  const roomId = roomPick ?? suggestedRoom
 
   const refresh = (keep: number[] = []) => {
     setSelected(new Set(keep))
@@ -348,7 +359,12 @@ export function PendingPage() {
       <PageHeader
         title="Pending devices"
         description="New PCs appear here after the agent is installed, or when they first connect to an RDP server. Approve them and assign a room."
-        actions={<Freshness asOf={pending.data?.as_of} onRefresh={() => void pending.refetch()} refreshing={pending.isFetching} />}
+        actions={
+          <>
+            <Freshness asOf={pending.data?.as_of} onRefresh={() => void pending.refetch()} refreshing={pending.isFetching} />
+            <InstallAgentButton label="Install agent on a PC" />
+          </>
+        }
       />
       {pending.isError && !pending.data ? (
         <Card>
@@ -367,7 +383,7 @@ export function PendingPage() {
                     <Button size="sm" icon={<Wand2 />} loading={bulk.isPending && bulk.variables} onClick={() => bulk.mutate(true)}>
                       Approve by name
                     </Button>
-                    <NativeSelect aria-label="Room" className="h-7 w-52 text-sm" value={roomId} onChange={(e) => setRoomId(e.target.value)}>
+                    <NativeSelect aria-label="Room" className="h-7 w-52 text-sm" value={roomId} onChange={(e) => setRoomPick(e.target.value)}>
                       <option value="">Choose room…</option>
                       {(tree.data ?? []).map((b) => (
                         <optgroup key={b.id} label={b.name}>
@@ -384,6 +400,9 @@ export function PendingPage() {
                         </optgroup>
                       ))}
                     </NativeSelect>
+                    {roomPick === null && suggestedRoom ? (
+                      <span className="text-xs text-muted">Suggested: its room as an RDP-connected PC</span>
+                    ) : null}
                     {roomCount === 0 ? (
                       <Link to="/admin/locations" className="text-sm font-medium text-link hover:underline">
                         No rooms yet: add one in Locations

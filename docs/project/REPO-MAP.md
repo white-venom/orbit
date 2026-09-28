@@ -13,6 +13,7 @@ Orbit/
 │   │                      BEFORE-ROLLOUT.md (testing shortcuts to change before the rollout)
 │   ├── api-contract.md    The API shared by frontend and backend (change here first)
 │   ├── zabbix-items.md    The orbit.* agent items: interval, JSON shape, which fields they feed
+│   ├── security-review.md How safe the dashboard, network and PCs are; what is left; live steps
 │   └── setup/             Step-by-step guides: 01 admin one-time · 02 create VM · 03 inside VM ·
 │                          04 firewall prep · 05 first test PCs · 06 move to Xeon · 07 agent updates
 │
@@ -22,11 +23,15 @@ Orbit/
 │   └── src/
 │       ├── pages/         One file per screen (overview, devices, device-detail, pending, rdp,
 │       │                  security, logins, lines, firewalls, networks, locations, staff, audit, settings,
-│       │                  agent-updates, login) plus dialogs (line-dialog, network-dialog, firewall-dialog,
-│       │                  unknown-devices…)
+│       │                  agent-updates, internet-usage, login) plus dialogs (line-dialog, network-dialog, firewall-dialog,
+│       │                  unknown-devices, install-agent-dialog…; device-retired = banner on retired devices)
 │       ├── components/    ui/ (buttons, tables, dialogs, badges…), layout/ (sidebar, top bar),
-│       │                  charts, hierarchy tree
-│       ├── lib/           API client, types (mirror the contract), auth, formatting, status mapping
+│       │                  charts, hierarchy tree, column-chooser ("Columns" menu of a table),
+│       │                  data-usage (Data used / Sites cards, daily bar chart, Top data users)
+│       ├── lib/           API client, types (mirror the contract), auth, formatting, status mapping;
+│       │                  device-columns.ts (saved column choice, inventory/activation labels; the Devices
+│       │                  table's column registry itself is DEVICE_COLUMNS in pages/devices.tsx);
+│       │                  data-usage.ts (+ -queries.ts): bytes formatting, site names, help texts, hooks
 │       └── styles/        tokens.css (design tokens), index.css
 │
 ├── backend/               API (FastAPI)
@@ -36,16 +41,20 @@ Orbit/
 │   │   ├── models.py      Database tables · schemas.py response shapes
 │   │   ├── security.py    Passwords, sessions, 2FA · permissions.py, scope.py rights
 │   │   ├── live.py        Session history and online/offline events
-│   │   ├── risk.py        Risky-port rules and security issues
+│   │   ├── risk.py        Risky-port rules and security issues; antivirus state + Windows activation rules
 │   │   ├── logons.py      Login history storage · demo_logons.py demo history
 │   │   ├── discovery.py   Network scan for devices without the agent
 │   │   ├── rdp_clients.py Branch PCs seen only as RDP clients (no agent), placed by server / naming rule
 │   │   ├── exchange_lines.py  Trading line states, member groups, events · market_hours.py IST sessions
 │   │   ├── agent_networks.py  Networks listed from the IPs agents report · net_purpose.py trading/office…
 │   │   ├── type_guess.py  Device type guess on Pending (OS + chassis + users)
+│   │   ├── agent_installer.py  Installer zip download + 1-hour links for PCs without the agent ("Install agent")
+│   │   ├── data_usage.py  Data used per device + network card + IST day (Zabbix NIC counters), the usage loop
+│   │   ├── site_usage.py  Data used per site from firewall traffic / web filter logs (syslog reader, parsers)
+│   │   │                  · usage_schemas.py + routers/usage.py: /devices/{id}/data-usage, /sites, /usage/top
 │   │   └── agent_updates.py  Signed agent updates: package checks, rollouts (+ agent_update_cli.py)
 │   ├── alembic/           Database migrations
-│   └── tests/             pytest
+│   └── tests/             pytest (fixtures/: sample FortiGate + Sophos traffic logs, fake addresses only)
 │
 ├── agent/                 What gets installed on every Windows PC and server
 │   ├── collectors/        PowerShell scripts behind the orbit.* Zabbix items (linecheck.ps1 = trading
@@ -55,15 +64,17 @@ Orbit/
 │   ├── VERSION            Agent version (0.2.0)
 │   ├── zabbix/            Agent 2 config template + UserParameters
 │   ├── installer/         Install-Orbit.ps1 (+ .cmd), Push-OrbitInstall.ps1 (mass install)
-│   └── tests/             Test-Collectors.ps1 (read-only local test), Test-Updater.ps1 (temp folder only)
+│   └── tests/             Test-Collectors.ps1 (read-only local test), Test-Updater.ps1 (temp folder only),
+│                          Test-AgentHardening.ps1 (agent config allow-list, PSK, data-folder repair)
 │
 └── infra/                 Server side
     ├── host/              Windows host: Setup-OrbitHost.ps1 (admin, once), New-OrbitVM.ps1,
     │                      VM control, backup pull; live tools: Update-OrbitVM.ps1 (deploy HEAD),
     │                      Import-OrbitZabbixTemplates.ps1, Get-OrbitLiveStatus.ps1, Get-OrbitZabbixItems.ps1,
-    │                      Set-OrbitAdminPassword.ps1, Clear-OrbitDemoData.ps1
+    │                      Set-OrbitAdminPassword.ps1, Clear-OrbitDemoData.ps1, Set-OrbitZabbixPsk.ps1 (agent encryption)
     ├── vm/                bootstrap.sh (once inside the VM) and the helper scripts the host tools run there
-    ├── tools/             Test-ScriptParameters.ps1; New-OrbitInstallerZip.ps1 (zip for the PCs); agent update
+    ├── tools/             Test-ScriptParameters.ps1; New-OrbitInstallerZip.ps1 (zip for the PCs; -Upload puts it
+    │                      in the VM for the dashboard's "Install agent"); agent update
     │                      signing: New-OrbitAgentSigningKey.ps1, New-OrbitAgentPackage.ps1, Publish-OrbitAgentUpdate.ps1
     ├── docker-compose.yml The stack: Postgres, Zabbix, MeshCentral, backend, Caddy, n8n (later)
     ├── caddy/ meshcentral/ postgres/ syslog/ zabbix/ backup/   Config for each service

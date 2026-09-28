@@ -5,7 +5,7 @@ This package covers the endpoint side of Orbit, installed on every Windows PC an
 - **Orbit collectors**, small PowerShell scripts that Zabbix runs, which report inventory, IPs, software, ports, internet state, logged-in users and their resource use, RDP sessions, idle time, security state and login history (plus, on one branch PC, the outside check of the static IPs).
 - **Orbit session helper**, which runs hidden in each user's session and reports keyboard/mouse idle time and window titles.
 - **MeshCentral agent**, for remote desktop and power actions (phase 2). It connects out to `wss://mesh.orbit:8443`.
-- **The Orbit root CA** (Caddy's local CA) in the Local Computer trusted roots, and a hosts-file line for `orbit mesh.orbit zabbix.orbit n8n.orbit`.
+- A hosts-file line for `orbit mesh.orbit zabbix.orbit n8n.orbit`, and **only with `-TrustRootCa`** (the PCs of dashboard users) the Orbit root CA in the Local Computer trusted roots. The agent itself doesn't need it (security review 2026-09-28, `../docs/security-review.md`).
 
 The Orbit VM runs behind VirtualBox NAT on the host `WIN-OBU4J742GQC`. PCs reach it at the host's IPs, `192.168.5.67` (main LAN) or `192.168.72.67` (directly attached LAN), on host ports 10051 (Zabbix) and 8443 (HTTPS). The test VM on the Alt port set uses 20051 and 9443 (`-PortSet Alt`). Host port 443 belongs to IIS and is never used.
 
@@ -64,12 +64,15 @@ It runs as Administrator or SYSTEM, and it is idempotent, so a re-run upgrades i
 3. **Data folder:** creates `C:\ProgramData\Orbit` with its own ACLs.
    - Only SYSTEM and Administrators can read or write it.
    - In `idle\`, users can create files and change only the files they created. They can't list or read other users' files.
-4. **Root CA:** imports `bin\orbit-root-ca.crt` into Local Computer → Trusted Root Certification Authorities. It is skipped with a warning if the file is missing. The thumbprint is recorded only when the installer added it.
+   - After it is locked, links (junctions/symlinks) and files or folders not owned by SYSTEM/Administrators are removed (a user could have prepared them before the install). Link targets are never touched.
+4. **Root CA:** only with `-TrustRootCa` (or `TrustRootCa = $true` in the settings file) it imports `bin\orbit-root-ca.crt` into Local Computer → Trusted Root Certification Authorities, so browsers on that PC trust the dashboard. Use it on the PCs of people who open the dashboard. `-UntrustRootCa` removes it again. The thumbprint is recorded only when the installer added it. The updater always pins its own copy (step 7).
 5. **Files:** copies the collectors and helper to `C:\Program Files\Orbit`.
 6. **Zabbix Agent 2:**
    - Uses the newest `bin\zabbix_agent2-*-windows-amd64-openssl.msi`, and refuses it unless it's signed by Zabbix SIA.
    - Installs or upgrades the agent silently (`SKIP=fw`, so no firewall rule is added).
    - Writes `zabbix_agent2.conf` from the template (the MSI's copy is kept once as `.orig`) and `zabbix_agent2.d\orbit.conf`. The metadata is `HostMetadata=orbit;<role>;key=<device_key>`, where `device_key` comes from `inventory.ps1`.
+   - The agent listens on **no port** (`Server=` empty) and answers only the item keys the Orbit templates use (`AllowKey` list ending in `DenyKey=*`). Collectors run `powershell.exe` by its full path.
+   - With `bin\orbit-zabbix.psk` (or `-ZabbixPskPath`) the traffic is encrypted with that pre-shared key; the key is copied to `C:\ProgramData\Orbit\zabbix-agent.psk` and kept on upgrades. Never commit the file.
    - Restarts the service when the config changes.
 7. **Scheduled tasks** in folder `\Orbit\`:
    - `Orbit Session Helper` runs at logon of any user, in that user's session, hidden, with one instance per session.

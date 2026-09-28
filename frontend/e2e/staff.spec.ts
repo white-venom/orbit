@@ -122,7 +122,8 @@ test.describe('staff with limited rights', () => {
       await expect(nav.getByRole('link', { name: visible })).toBeVisible()
     for (const hidden of ['Pending', 'RDP sessions', 'Lines', 'Firewalls', 'Networks', 'Staff', 'Audit log'])
       await expect(nav.getByRole('link', { name: hidden })).toHaveCount(0)
-    await expect(page.getByText('Ravi Verma')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Account menu for Ravi Verma' })).toBeVisible()
+    await expect(page.getByText('Welcome, Ravi Verma.', { exact: false })).toBeVisible()
     await expect(page.getByText(STAFF.designation).first()).toBeVisible()
     // No approval banner without the manage right. (An event about a device that was approved into this
     // room earlier may still say "New device waiting for approval": that is history, not the banner.)

@@ -31,6 +31,7 @@ from .providers.demo import (
     rdp_server_name,
     user_for,
 )
+from .providers.zabbix import map_windows_activation
 from .rdp_clients import RDP_SOURCE, device_key_for
 from .timeutil import iso, utcnow
 from .type_guess import guess_device_type
@@ -99,6 +100,29 @@ _EXTRA_SOFTWARE: dict[str, tuple[str, str, str]] = {
 _DEFENDER_OFF = {"BR1-R2-PC08", "HO-R2-PC15"}
 _DISK_FREE_OVERRIDE = {"BR2-R1-PC09": 0.03, "HO-R1-PC11": 0.11}
 _MANY_UPDATES = {"BR3-R1-PC12": 14}
+# Windows activation: every other agent device is activated. Windows LicenseStatus codes: 0 unlicensed,
+# 2 grace period, 5 notification ("Activate Windows" notice, like the dev PC).
+_ACTIVATION_CODE = {"HO-R3-PC11": 0, "BR3-R1-PC03": 5, "HO-R2-PC19": 2, DEMO_SHARED_PC: 5}
+_PARTIAL_KEY_CHARS = "BCDFGHJKMPQRTVWXY2346789"
+
+
+def demo_activation(hostname: str, rack_server: bool, os_name: str) -> dict[str, Any]:
+    """orbit.inventory windows_activation for a demo device (hash-picked by hostname, no RNG draws)."""
+    if rack_server:
+        channel = "Volume MAK"
+    else:
+        channel = "Retail" if _h(hostname, "channel") < 0.15 else "OEM"
+    product = "ServerStandard" if "server" in os_name.lower() else "Professional"
+    key = "".join(_PARTIAL_KEY_CHARS[int(_h(hostname, "pk", i) * len(_PARTIAL_KEY_CHARS))] for i in range(5))
+    return map_windows_activation(
+        {
+            "status_code": _ACTIVATION_CODE.get(hostname, 1),
+            "channel": channel,
+            "product": f"Windows(R), {product} edition",
+            "partial_key": key,
+        }
+    )
+
 
 # Agentless branch PCs: the agent rollout has not reached these rooms fully, so Orbit knows them only
 # from the RDP servers' session data (discovered_by="rdp"). Hash-picked, never PCs with special demo data.
@@ -184,6 +208,7 @@ def _fixed_inventory(
         ram, os_ = 8, {"name": "Windows 10 Pro", "version": "22H2", "build": "19045.4894"}
     os_["install_date"] = (now - timedelta(days=400)).strftime("%Y-%m-%dT00:00:00Z")
     os_["last_boot_at"] = None
+    os_["windows_activation"] = demo_activation(hostname, False, os_["name"])
     ports = [{"proto": "tcp", "port": 135, "address": "0.0.0.0", "process": "svchost.exe"}]
     if server_os:
         ports += [
@@ -336,6 +361,7 @@ def _inventory(rng: random.Random, hostname: str, dtype: str, ip: str, gateway: 
         os_ = {"name": "Windows 10 Pro", "version": "22H2", "build": f"19045.{rng.choice([4780, 4842, 4894])}"}
     os_["install_date"] = (now - timedelta(days=rng.randrange(200, 1500))).strftime("%Y-%m-%dT00:00:00Z")
     os_["last_boot_at"] = None
+    os_["windows_activation"] = demo_activation(hostname, server, os_["name"])  # no RNG draw
     prefix = 24
     ips = [
         {"interface": "Ethernet", "ip": ip, "prefix": prefix, "mac": _mac(rng), "gateway": gateway, "dhcp": not server}
@@ -798,8 +824,9 @@ def seed_demo(db: Session) -> None:
     db.flush()
     ensure_agent_networks(db)
 
-    # Login history (last 14 days)
-    logon_rows = demo_logon_rows(devices, now)
+    # Login history (last 14 days), the shared PC too (its own RDP users, reconnects and linked logons)
+    shared = list(db.scalars(select(Device).where(Device.type == "shared_pc", Device.state == "approved")).all())
+    logon_rows = demo_logon_rows(devices + shared, now)
     if logon_rows:
         db.execute(insert(LogonEvent), logon_rows)
     db.commit()

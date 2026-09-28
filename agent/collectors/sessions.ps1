@@ -5,7 +5,7 @@
 # Feeds DeviceDetail.users, DeviceSummary.users_count, RdpSession (live), /rdp/servers, req 3, 9, 19.
 #
 # -Users (orbit.users): one JSON object
-#   {v, collected_at, cpu_count, mem_total_mb, gpu, users:[
+#   {v, collected_at, cpu_count, mem_total_mb, gpu, cpu_window_s, cpu_note, users:[
 #     {session_id, username, domain, state, winstation, client_name, client_ip, logon_at, connect_at,
 #      disconnect_at, last_input_at, idle_seconds, cpu_pct, mem_mb, process_count, disk_read_bps,
 #      disk_write_bps, gpu_pct, connections, top_apps:[{name,count,cpu_pct,mem_mb}], foreground,
@@ -14,9 +14,12 @@
 #
 # state: active | idle (active but idle > 15 min) | disconnected.
 # Session 0 (services) and listener sessions are excluded, as are sessions with no user.
-# cpu_pct = average % of the whole machine since the previous run (null on the first run).
+# cpu_pct = average % of the whole machine since the previous run (about 60 s). When the previous run left no
+#   usable sample (first run, cache file not readable / writable, runs < 5 s or > 15 min apart) the script
+#   samples twice -SampleMs apart (1.5 s) in the same run instead. cpu_window_s = the seconds measured over;
+#   cpu_note = why the previous run's sample was not used (null when it was), e.g. "sample not saved: ...".
 # disk_*_bps = bytes/s from the process I/O counters (all file and device I/O, like the "IO Data Bytes"
-#   perf counter), since the previous run. gpu_pct = busiest GPU engine used by the session's processes
+#   perf counter), over the same window. gpu_pct = busiest GPU engine used by the session's processes
 #   ("GPU Engine" perf counters, Task Manager style), null when the PC has no such counters.
 # connections = established TCP connections owned by the session's processes (loopback excluded).
 #   It is a proxy for network activity: Windows has no reliable per-user byte counter.
@@ -25,7 +28,7 @@
 # (CPU/I/O of other users' processes) can be empty. Read-only apart from its own cache files.
 # When orbit.users ran less than 90 s ago, orbit.sessions reuses that result instead of measuring again.
 
-param([int]$IdleThresholdSeconds = 900, [string]$IdleDir, [switch]$Users, [switch]$NoReuse)
+param([int]$IdleThresholdSeconds = 900, [string]$IdleDir, [switch]$Users, [switch]$NoReuse, [int]$SampleMs = 1500)
 
 . (Join-Path $PSScriptRoot 'OrbitCommon.ps1')
 
@@ -287,6 +290,24 @@ foreach ($n in @('conhost','dwm','csrss','svchost','RuntimeBroker','ctfmon','sih
 function Convert-FileTime { param([long]$ft) if ($ft -le 0) { return $null }; try { return [datetime]::FromFileTimeUtc($ft) } catch { return $null } }
 function Get-Rounded { param($v, [int]$d = 1) if ($null -eq $v) { return $null }; return [math]::Round([double]$v, $d) }
 
+# Writes a cache file: temp file (one per process, so two runs never share it) swapped in with File.Replace, else
+# an in-place overwrite. Returns $null, or the error message (at most 160 characters) when nothing could be written.
+function Save-CacheText { param([string]$Path, [string]$Text)
+    $tmp = '{0}.{1}.tmp' -f $Path, $PID
+    $err = $null
+    try {
+        [IO.File]::WriteAllText($tmp, $Text)
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, $null) } else { [IO.File]::Move($tmp, $Path) }
+    } catch {
+        $err = $_.Exception.Message
+        try { [IO.File]::WriteAllText($Path, $Text); $err = $null } catch { $err = "$err / $($_.Exception.Message)" }
+    } finally {
+        try { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } } catch { }
+    }
+    if ($err -and $err.Length -gt 160) { $err = $err.Substring(0, 160) }
+    return $err
+}
+
 $nowUtc = [datetime]::UtcNow
 $sessions = [OrbitAgent.Wts]::List()
 $procs = [OrbitAgent.Wts]::Processes()
@@ -304,21 +325,48 @@ if ($sessions.Count -gt 0) {
 # Each key has its own cache file so the two items never shorten each other's measuring window.
 $cacheFile = Join-Path (Get-OrbitCacheDir) $(if ($Users) { 'users-cpu.json' } else { 'sessions-cpu.json' })
 $prev = @{}; $prevAt = $null; $prevGpu = @{}; $prevGpuTs = 0
-try {
-    $c = [IO.File]::ReadAllText($cacheFile) | ConvertFrom-Json
-    $prevAt = [datetime]::FromBinary([int64]$c.at)
-    foreach ($pp in $c.p.PSObject.Properties) {
-        $v = $pp.Value
-        if ($v -is [array]) { $prev[$pp.Name] = @([double]$v[0], [double]$v[1], [double]$v[2]) }
-        else { $prev[$pp.Name] = @([double]$v, -1, -1) }                     # cache from an older version
-    }
-    if ($c.PSObject.Properties['g'] -and $c.PSObject.Properties['gts']) {
-        $prevGpuTs = [int64]$c.gts
-        foreach ($gp in $c.g.PSObject.Properties) { $prevGpu[$gp.Name] = [int64]$gp.Value }
-    }
-} catch { }
+$cpuNote = $null
+if (-not [IO.File]::Exists($cacheFile)) { $cpuNote = 'no sample from a previous run' }
+else {
+    try {
+        $c = [IO.File]::ReadAllText($cacheFile) | ConvertFrom-Json
+        $prevAt = [datetime]::FromBinary([int64]$c.at)
+        foreach ($pp in $c.p.PSObject.Properties) {
+            $v = $pp.Value
+            if ($v -is [array]) { $prev[$pp.Name] = @([double]$v[0], [double]$v[1], [double]$v[2]) }
+            else { $prev[$pp.Name] = @([double]$v, -1, -1) }                     # cache from an older version
+        }
+        if ($c.PSObject.Properties['g'] -and $c.PSObject.Properties['gts']) {
+            $prevGpuTs = [int64]$c.gts
+            foreach ($gp in $c.g.PSObject.Properties) { $prevGpu[$gp.Name] = [int64]$gp.Value }
+        }
+    } catch { $prevAt = $null; $prev = @{}; $cpuNote = "previous sample unreadable: $($_.Exception.Message)" }
+}
 $wallMs = if ($prevAt) { ($nowUtc - $prevAt).TotalMilliseconds } else { 0 }
 $useDelta = ($wallMs -gt 5000 -and $wallMs -lt 900000)
+if ($prevAt -and -not $useDelta) { $cpuNote = 'previous sample {0:N0} s old' -f ($wallMs / 1000) }
+
+# No usable sample from the previous run (first run, the cache file could not be read or written, or the runs
+# came less than 5 s / more than 15 min apart): measure over a short window now, so the per-user CPU, disk and
+# GPU values are never all empty. The next run uses this run's sample again (about 60 s).
+if (-not $useDelta -and $sessions.Count -gt 0 -and $SampleMs -gt 0) {
+    $prev = @{}
+    foreach ($p in $procs) {
+        if ($p.SessionId -ne 0 -and $p.CpuMs -ge 0) {
+            $prev['{0}|{1}' -f $p.Pid, $p.StartTicks] = @([double]$p.CpuMs, [double]$p.ReadBytes, [double]$p.WriteBytes)
+        }
+    }
+    $prevGpu = @{}; $prevGpuTs = 0
+    if ($null -ne $gpu) { foreach ($g in $gpu.Samples) { $prevGpu[$g.Instance] = $g.Raw }; $prevGpuTs = $gpu.Ts }
+    $prevAt = $nowUtc
+    Start-Sleep -Milliseconds $SampleMs
+    $nowUtc = [datetime]::UtcNow
+    $procs = [OrbitAgent.Wts]::Processes()
+    if ($null -ne $gpu) { $gpu = [OrbitAgent.Wts]::Gpu() }
+    $wallMs = ($nowUtc - $prevAt).TotalMilliseconds
+    $useDelta = ($wallMs -gt 0)
+}
+$cpuWindowS = if ($useDelta) { [math]::Round($wallMs / 1000, 1) } else { $null }
 $newCache = @{}
 
 $helperPids = @{}
@@ -376,14 +424,12 @@ if ($null -ne $gpu) {
     if (-not $gpuOk) { $gpuBySession = $null }
 }
 
-# Save the sample for the next run (best effort).
-try {
-    $cache = [ordered]@{ at = $nowUtc.ToBinary(); p = $newCache }
-    if ($null -ne $gpu) { $cache.gts = $gpu.Ts; $cache.g = $newGpu }
-    $tmp = $cacheFile + '.tmp'
-    [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $cache -Compress -Depth 4))
-    if (Test-Path -LiteralPath $cacheFile) { [IO.File]::Replace($tmp, $cacheFile, $null) } else { [IO.File]::Move($tmp, $cacheFile) }
-} catch { }
+# Save the sample for the next run (best effort). Written to a temp file and swapped in, so a reader never sees half
+# a file; when the swap is refused the file is overwritten in place. A failure is reported in cpu_note.
+$cache = [ordered]@{ at = $nowUtc.ToBinary(); p = $newCache }
+if ($null -ne $gpu) { $cache.gts = $gpu.Ts; $cache.g = $newGpu }
+$saveError = Save-CacheText -Path $cacheFile -Text (ConvertTo-Json -InputObject $cache -Compress -Depth 4)
+if ($saveError) { $cpuNote = (@($cpuNote, "sample not saved: $saveError") | Where-Object { $_ }) -join '; ' }
 
 function Get-Title { param($h, [int[]]$Pids)
     if ($null -eq $h -or -not $h.PSObject.Properties['windows']) { return $null }
@@ -513,7 +559,9 @@ $doc = [ordered]@{
     cpu_count    = $cores
     mem_total_mb = $memTotalMb
     gpu          = ($null -ne $gpu)
-    users        = $arr
+    cpu_window_s = $cpuWindowS
+    cpu_note     = $cpuNote
+    users        = $arr                                                     # last: orbit.sessions cuts it out
 }
 $json = ConvertTo-Json -InputObject $doc -Depth 6 -Compress
 # Keep under the 64 KB Zabbix text limit on very busy servers: titles go first, then the app lists.
@@ -532,11 +580,7 @@ foreach ($t in $trims) {
 
 if ($Users) {
     # Shared with orbit.sessions on RDP servers (cache folder: SYSTEM + Administrators only).
-    try {
-        $tmp = $lastFile + '.tmp'
-        [IO.File]::WriteAllText($tmp, $json)
-        if (Test-Path -LiteralPath $lastFile) { [IO.File]::Replace($tmp, $lastFile, $null) } else { [IO.File]::Move($tmp, $lastFile) }
-    } catch { }
+    [void](Save-CacheText -Path $lastFile -Text $json)
     [Console]::Out.Write($json)
 } else {
     [Console]::Out.Write((ConvertTo-Json -InputObject $arr -Depth 6 -Compress))

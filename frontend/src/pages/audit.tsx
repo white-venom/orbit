@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { Search } from 'lucide-react'
 import { useAudit } from '@/lib/queries'
 import { absoluteTime } from '@/lib/format'
-import { auditActionLabel, auditTargetLabel, auditValue } from '@/lib/audit'
+import { auditActionLabel, auditTarget, auditValue } from '@/lib/audit'
 import type { AuditEntry } from '@/lib/types'
 import { Card } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -18,16 +18,16 @@ function actionKind(a: string): string {
 }
 
 function Target({ e }: { e: AuditEntry }) {
-  if (!e.target_type) return <span className="text-subtle">—</span>
-  const label = `${auditTargetLabel(e.target_type)}${e.target_id !== null ? ` #${e.target_id}` : ''}`
+  const t = auditTarget(e)
+  if (!t) return <span className="text-subtle">—</span>
   // Devices open their page (a retired device shows "not found", which is also the truth).
-  if (e.target_type === 'device' && typeof e.target_id === 'number')
+  if (t.linkId !== null)
     return (
-      <Link to={`/devices/${e.target_id}`} className="text-link hover:underline">
-        {label}
+      <Link to={`/devices/${t.linkId}`} className="text-link hover:underline">
+        {t.text}
       </Link>
     )
-  return <span>{label}</span>
+  return <span>{t.text}</span>
 }
 
 export function AuditPage() {
@@ -60,7 +60,7 @@ export function AuditPage() {
           shown={0}
           noun={['detail', 'details']}
           title={`${auditActionLabel(e.action)} · ${absoluteTime(e.at)}`}
-          empty={<span className="text-subtle">None</span>}
+          empty={<span className="text-subtle">—</span>}
         />
       ),
       hideBelow: 'lg',

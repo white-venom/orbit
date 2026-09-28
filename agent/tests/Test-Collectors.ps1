@@ -70,7 +70,8 @@ function Test-Fields {
 $specs = @(
     @{ Key = 'orbit.inventory'; Script = 'inventory.ps1'; Kind = 'object'
        Fields = @('hostname','manufacturer','model','bios_serial','cpu','cpu_cores','ram_gb','disks','domain','workgroup','logged_in_user',
-                  'chassis','chassis_types','os.name','os.version','os.build','os.install_date','os.last_boot_at','os.product_type'); ItemFields = @() }
+                  'chassis','chassis_types','os.name','os.version','os.build','os.install_date','os.last_boot_at','os.product_type',
+                  'windows_activation.status','windows_activation.status_code','windows_activation.channel','windows_activation.partial_key'); ItemFields = @() }
     @{ Key = 'orbit.ips'; Script = 'ips.ps1'; Kind = 'array'; Fields = @(); ItemFields = @('interface','ip','prefix','mac','gateway','dhcp') }
     @{ Key = 'orbit.software'; Script = 'software.ps1'; Kind = 'array'; Fields = @(); ItemFields = @('name','version','publisher','installed_on') }
     @{ Key = 'orbit.ports'; Script = 'ports.ps1'; Kind = 'array'; Fields = @(); ItemFields = @('proto','port','address','process') }
@@ -79,7 +80,7 @@ $specs = @(
        ItemFields = @('session_id','username','state','client_name','client_ip','logon_at','idle_seconds','processes') }
     # -NoReuse: measure every run (normally a result younger than 10 s is reused).
     @{ Key = 'orbit.users'; Script = 'sessions.ps1'; Kind = 'users'; Args = @('-IdleDir', $idleDir, '-Users', '-NoReuse')
-       Fields = @('v','collected_at','cpu_count','mem_total_mb','gpu','users')
+       Fields = @('v','collected_at','cpu_count','mem_total_mb','gpu','cpu_window_s','cpu_note','users')
        ItemFields = @('session_id','username','domain','state','client_name','client_ip','logon_at','idle_seconds','cpu_pct','mem_mb',
                       'process_count','disk_read_bps','disk_write_bps','gpu_pct','connections','top_apps','processes') }
     @{ Key = 'orbit.idle'; Script = 'idle.ps1'; Kind = 'array'; Args = @('-IdleDir', $idleDir); Fields = @(); ItemFields = @('user','last_input_at','session_id') }
@@ -150,7 +151,12 @@ foreach ($s in $specs) {
                     $i++
                 }
                 if ($text.Length -gt 60000) { $problems += "output $($text.Length) bytes > 60000" }
-                $summary = '{0} users, {1} CPUs, {2} MB RAM, gpu={3}' -f $us.Count, $obj.cpu_count, $obj.mem_total_mb, $obj.gpu
+                # The warm run comes seconds after the cold one (no usable previous sample): the short in-run sample
+                # must still give the test user's own session a CPU value (other users' processes need SYSTEM).
+                $me = @($us | Where-Object { [string]$_.username -ieq $env:USERNAME -and [string]$_.state -ne 'disconnected' })
+                if ($me.Count -gt 0 -and $null -eq $me[0].cpu_pct) { $problems += "no CPU value for $env:USERNAME (cpu_note: $($obj.cpu_note))" }
+                if ($us.Count -gt 0 -and -not ([double]$obj.cpu_window_s -gt 0)) { $problems += 'cpu_window_s missing' }
+                $summary = '{0} users, {1} CPUs, {2} MB RAM, gpu={3}, CPU over {4} s' -f $us.Count, $obj.cpu_count, $obj.mem_total_mb, $obj.gpu, $obj.cpu_window_s
             } elseif ($s.Kind -eq 'outside') {
                 $problems += Test-Fields $obj $s.Fields ''
                 $tg = @(); if ($obj.PSObject.Properties['targets']) { $tg = @($obj.targets) }
@@ -181,6 +187,14 @@ foreach ($s in $specs) {
                     # Feeds the Pending-page type guess (backend app/type_guess.py).
                     if (@('rack', 'server', 'desktop', 'laptop', 'vm', 'other', 'unknown') -notcontains [string]$obj.chassis) { $problems += "bad chassis '$($obj.chassis)'" }
                     $summary = 'chassis={0} ({1}), os={2}' -f $obj.chassis, (@($obj.chassis_types) -join ','), $obj.os.product_type
+                }
+                if ($s.Key -eq 'orbit.inventory' -and $obj.PSObject.Properties['windows_activation']) {
+                    # Windows activation (backend map_windows_activation): only the 5-character partial key, never a full key.
+                    $wa = $obj.windows_activation
+                    if (@('licensed', 'unlicensed', 'grace', 'notification', 'unknown') -notcontains [string]$wa.status) { $problems += "bad windows_activation.status '$($wa.status)'" }
+                    if ($null -ne $wa.partial_key -and [string]$wa.partial_key -notmatch '^[A-Z0-9]{5}$') { $problems += 'windows_activation.partial_key is not 5 characters' }
+                    if ($text -match '[A-Z0-9]{5}(-[A-Z0-9]{5}){4}') { $problems += 'output contains a full product key' }
+                    $summary += ', activation={0} ({1})' -f $wa.status, $wa.channel
                 }
             }
         }

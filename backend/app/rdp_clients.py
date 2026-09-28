@@ -18,6 +18,8 @@ session and "unknown" otherwise, never "offline". Internet is always unknown.
 
 When the agent is installed later and a device with the same hostname appears, the agent device
 wins: session links move to it and the RDP-only record is retired (auto, so it may come back).
+While the agent device waits under Pending, the room the RDP-only record had is suggested
+(`carried_rooms`); an admin still approves it.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ from sqlalchemy.orm import Session
 
 from .models import Branch, Device, Event, RdpSession, Room
 from .providers.base import DeviceLive, Provider
-from .timeutil import iso
+from .timeutil import as_utc, iso
 
 log = logging.getLogger("orbit.rdp_clients")
 
@@ -283,12 +285,23 @@ def apply_flags(d: Device, p: Placement) -> None:
 # ---- Presence --------------------------------------------------------------------------------
 
 
+def _later(a: datetime | None, b: datetime | None) -> datetime | None:
+    if a is None or b is None:
+        return a or b
+    return a if as_utc(a) >= as_utc(b) else b
+
+
 def apply_presence(db: Session, devices: list[Device], live: dict[int, DeviceLive]) -> dict[int, DeviceLive]:
-    """Replace the provider's live state of RDP-only devices with what their open sessions say."""
+    """Replace the provider's live state of RDP-only devices with what their open sessions say.
+
+    last_seen_at is the latest update of any active/idle open session (never older than the stored value):
+    a session that goes on for days keeps the PC "last seen" now, not when the record was created. The live
+    refresh (live.update_devices) stores it for online devices."""
     rdp_ids = [d.id for d in devices if is_rdp_only(d) and d.id is not None]
     if not rdp_ids:
         return live
     best: dict[int, RdpSession] = {}
+    seen: dict[int, datetime] = {}
     for i in range(0, len(rdp_ids), 500):
         rows = db.scalars(
             select(RdpSession).where(
@@ -302,6 +315,9 @@ def apply_presence(db: Session, devices: list[Device], live: dict[int, DeviceLiv
             cur = best.get(r.client_device_id)
             if cur is None or (r.state == "active", r.logon_at) > (cur.state == "active", cur.logon_at):
                 best[r.client_device_id] = r
+            latest = _later(seen.get(r.client_device_id), r.updated_at)
+            if latest is not None:
+                seen[r.client_device_id] = latest
     for d in devices:
         if not is_rdp_only(d):
             continue
@@ -316,7 +332,7 @@ def apply_presence(db: Session, devices: list[Device], live: dict[int, DeviceLiv
             health="unknown",
             logged_in_user=s.username,
             last_input_at=last_input,
-            last_seen_at=d.last_seen_at,
+            last_seen_at=_later(d.last_seen_at, seen.get(d.id)),
         )
     return live
 
@@ -358,6 +374,93 @@ def merge_into_agents(db: Session, now: datetime) -> int:
         merged += 1
         log.info("RDP-only device %s merged into device %s", r.hostname, target.id)
     return merged
+
+
+def replaced_by(db: Session, device_ids: list[int]) -> dict[int, Device]:
+    """Retired RDP-only records that were merged into another device: record id -> the device that replaced it
+    (following superseded_by to the end, at most 5 steps). Links to the old record (e.g. its "New PC seen as an
+    RDP client" event) lead to that device instead; the old record's page names it."""
+    ids = sorted({i for i in device_ids if i is not None})
+    if not ids:
+        return {}
+    rows = db.scalars(
+        select(Device).where(Device.id.in_(ids), Device.discovered_by == RDP_SOURCE, Device.state == "retired")
+    ).all()
+    out: dict[int, Device] = {}
+    for r in rows:
+        cur, seen = r, {r.id}
+        for _ in range(5):
+            nxt = _info(cur).get("superseded_by")
+            target = db.get(Device, nxt) if isinstance(nxt, int) and nxt not in seen else None
+            if target is None:
+                break
+            seen.add(target.id)
+            cur = target
+            if target.state != "retired" or not is_rdp_only(target):
+                break
+        if cur is not r:
+            out[r.id] = cur
+    return out
+
+
+def is_pending_note(d: Device) -> bool:
+    """The device's notes are a placement rule's "waiting for a room" note (not an admin's own text)."""
+    note = d.notes
+    if not note or not (note == PENDING_NOTE or note == placement_note(d)):
+        return False
+    return note == PENDING_NOTE or "choose a room" in note
+
+
+def drop_pending_note(d: Device) -> None:
+    """Once an RDP-connected PC has a room, "Seen as an RDP client" / "… choose a room" is no longer true."""
+    if is_rdp_only(d) and d.room_id is not None and is_pending_note(d):
+        d.notes = None
+
+
+def drop_pending_notes(db: Session) -> int:
+    """drop_pending_note for every placed RDP-only device (the live refresh runs it; approvals call the one above)."""
+    rows = db.scalars(
+        select(Device).where(
+            Device.discovered_by == RDP_SOURCE,
+            Device.state == "approved",
+            Device.room_id.is_not(None),
+            Device.notes.is_not(None),
+        )
+    ).all()
+    n = 0
+    for d in rows:
+        if is_pending_note(d):
+            d.notes = None
+            n += 1
+    return n
+
+
+def carried_rooms(db: Session, devices: list[Device]) -> dict[int, tuple[int, str]]:
+    """Pending agent/manual devices that took over an RDP-only record an admin had placed in a room:
+    device id -> (that room's id, placement note). Pending suggests the room; approval stays manual.
+
+    The link is the retired record's `superseded_by` (set by merge_into_agents); the record keeps its room."""
+    wanted = {d.id: d for d in devices if d.state == "pending" and d.room_id is None and not is_rdp_only(d)}
+    if not wanted:
+        return {}
+    names = {k for d in wanted.values() for k in _name_keys(d.hostname)}
+    rows = db.scalars(
+        select(Device)
+        .where(
+            Device.discovered_by == RDP_SOURCE,
+            Device.state == "retired",
+            Device.room_id.is_not(None),
+            func.upper(Device.hostname).in_(names),
+        )
+        .order_by(Device.retired_at.desc(), Device.id.desc())
+    ).all()
+    out: dict[int, tuple[int, str]] = {}
+    for r in rows:
+        target = _info(r).get("superseded_by")
+        if not isinstance(target, int) or target not in wanted or target in out or r.room is None:
+            continue
+        out[target] = (r.room.id, f"Was in {r.room.branch.name} → {r.room.name} as an RDP-connected PC")
+    return out
 
 
 # ---- Resolving session clients -------------------------------------------------------------------
@@ -476,7 +579,7 @@ def note_session(d: Device, state: str, client_ip: str | None, server: Device, n
     """Keep an RDP-only device's last seen time and last client IP up to date."""
     if not is_rdp_only(d) or state not in PRESENT_STATES:
         return
-    d.last_seen_at = now
+    d.last_seen_at = _later(d.last_seen_at, now)  # never backwards
     ip = (client_ip or "").strip() or None
     info = _info(d)
     if ip and ip != d.primary_ip:

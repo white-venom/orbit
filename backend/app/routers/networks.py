@@ -13,7 +13,7 @@ from .. import audit
 from ..deps import DbDep, ProviderDep, ScopeDep, require_permission
 from ..errors import ApiError, not_found
 from ..models import Branch, Device, Firewall, Network, Room, User
-from ..net_purpose import AGENT_DEFAULT_PURPOSE, DEFAULT_PURPOSE, PURPOSES, device_ips
+from ..net_purpose import AGENT_DEFAULT_PURPOSE, DEFAULT_PURPOSE, PURPOSES, in_network
 from ..providers.base import DeviceLive
 from ..rdp_clients import fleet_live
 from ..schemas import NetworkIn, NetworkList, NetworkOut, NetworkPatch, PurposeUsageOut
@@ -49,11 +49,11 @@ def _members(
         q = q.where(cond)  # device counts include only devices this user may see
     devices = list(db.scalars(q).all())
     live = fleet_live(db, provider, devices)
-    dev_ips = [(d, device_ips(d)) for d in devices]
     members: dict[int, list[Device]] = {}
     for n in nets:
         net = ipaddress.ip_network(n.cidr, strict=False)
-        members[n.id] = [d for d, ips in dev_ips if any(ip.version == net.version and ip in net for ip in ips)]
+        # Same rule as GET /devices?network=<cidr>, which the row links to.
+        members[n.id] = [d for d in devices if in_network(d, net)]
     return members, live
 
 
@@ -135,11 +135,7 @@ def _validate(db: Session, data: dict[str, Any], scope: Scope) -> None:
 def _devices_in(db: Session, n: Network) -> int:
     """Approved devices (all branches, not only the user's) with an address in this network."""
     net = ipaddress.ip_network(n.cidr, strict=False)
-    return sum(
-        1
-        for d in db.scalars(select(Device).where(Device.state == "approved")).all()
-        if any(ip.version == net.version and ip in net for ip in device_ips(d))
-    )
+    return sum(1 for d in db.scalars(select(Device).where(Device.state == "approved")).all() if in_network(d, net))
 
 
 def _cidr_taken(db: Session, cidr: str, exclude: int | None = None) -> bool:

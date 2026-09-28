@@ -1,7 +1,8 @@
 import { useMemo } from 'react'
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip as RTooltip, XAxis, YAxis } from 'recharts'
 import type { MetricSeries } from '@/lib/types'
-import { clockTime, formatBps, DASH } from '@/lib/format'
+import { absoluteTime, clockTime, formatBps, shortDate, DASH } from '@/lib/format'
+import { mergeSeries } from '@/lib/chart'
 import { Skeleton } from '@/components/ui/feedback'
 
 export interface SeriesSpec {
@@ -28,18 +29,8 @@ export function MetricChart({ series, height = 180, range }: { series: SeriesSpe
   const unit = series.find((s) => s.data)?.data?.unit ?? ''
   const loading = series.some((s) => !s.data)
 
-  const rows = useMemo(() => {
-    const map = new Map<number, Record<string, number>>()
-    for (const s of series) {
-      for (const [ts, v] of s.data?.points ?? []) {
-        const t = Date.parse(ts)
-        const row = map.get(t) ?? { t }
-        row[s.key] = v
-        map.set(t, row)
-      }
-    }
-    return [...map.values()].sort((a, b) => a.t - b.t)
-  }, [series])
+  // Points of different series are a few seconds apart: mergeSeries lines them up (and keeps real gaps).
+  const rows = useMemo(() => mergeSeries(series.map((s) => ({ key: s.key, points: s.data?.points ?? [] }))), [series])
 
   if (loading) return <Skeleton className="w-full" />
   if (rows.length === 0)
@@ -50,7 +41,7 @@ export function MetricChart({ series, height = 180, range }: { series: SeriesSpe
     )
 
   const tickFmt = (t: number) => {
-    if (range === '7d') return new Date(t).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'Asia/Kolkata' })
+    if (range === '7d') return shortDate(t)
     return clockTime(t)
   }
 
@@ -96,7 +87,7 @@ export function MetricChart({ series, height = 180, range }: { series: SeriesSpe
                 if (!active || !payload?.length) return null
                 return (
                   <div className="rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs shadow-pop">
-                    <div className="mb-1 text-subtle">{new Date(Number(label)).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false })}</div>
+                    <div className="mb-1 text-subtle">{absoluteTime(Number(label))}</div>
                     {payload.map((p) => {
                       const spec = series.find((s) => s.key === p.dataKey)
                       return (

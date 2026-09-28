@@ -560,14 +560,17 @@ export function ChangeTypeDialog({
   devices,
   onClose,
   onDone,
+  initialType = '',
 }: {
   devices: DeviceSummary[]
   onClose: () => void
   /** Called with the ids that were skipped, so the page can keep them selected. */
   onDone: (skippedIds: number[]) => void
+  /** Pre-selected type (e.g. "shared_pc" from the device page's "Looks like a Shared PC" hint). */
+  initialType?: DeviceType | ''
 }) {
   const toast = useToast()
-  const [type, setType] = useState<DeviceType | ''>('')
+  const [type, setType] = useState<DeviceType | ''>(initialType)
   const [serverError, setServerError] = useState<string | null>(null)
   const m = useMutation({
     mutationFn: () => api.bulkUpdateDevices({ ids: devices.map((d) => d.id), type: type as DeviceType }),

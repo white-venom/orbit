@@ -118,11 +118,12 @@ test.describe('RDP server serves a branch', () => {
     await expect(page.getByText('Serves Branch 1').first()).toBeVisible()
     const filter = page.getByLabel('Servers of branch')
     await filter.selectOption({ label: 'Servers of Branch 2' })
-    const tiles = page.locator('a[href^="/devices/"]', { hasText: 'Serves Branch 2' })
+    const hostTiles = page.getByRole('group', { name: 'RDP host tiles' })
+    const tiles = hostTiles.locator('a[href^="/devices/"]', { hasText: 'Serves Branch 2' })
     await expect(tiles).toHaveCount(5)
     await expect(page.getByText('Serves Branch 1')).toHaveCount(0)
     await filter.selectOption({ label: 'Serving no branch' })
-    await expect(page.locator('a[href^="/devices/"]', { hasText: /^HO-SR-RDP/ })).toHaveCount(7)
+    await expect(hostTiles.locator('a[href^="/devices/"]', { hasText: /^HO-SR-RDP/ })).toHaveCount(7)
     await a11yBothThemes(page, 'rdp page serves filter')
     await expectNoOverflow(page, 'rdp page serves filter')
     await expectEnglishOnly(page, 'rdp page')
@@ -165,7 +166,7 @@ test.describe('RDP server serves a branch', () => {
 
     await page.goto('/rdp')
     await settle(page)
-    await expect(page.locator('a[href^="/devices/"]', { hasText: /^HO-SR-RDP0[1-5]/ })).toHaveCount(5)
+    await expect(page.getByRole('group', { name: 'RDP host tiles' }).locator('a[href^="/devices/"]', { hasText: /^HO-SR-RDP0[1-5]/ })).toHaveCount(5)
 
     await page.goto(`/devices/${srv.id}`)
     await expect(page.getByRole('heading', { level: 1, name: 'HO-SR-RDP03' })).toBeVisible()

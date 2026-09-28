@@ -75,7 +75,16 @@ export interface AgentUpdatesPage {
   versions: AgentVersion[]
   rollouts: AgentRollout[]
   devices: AgentDevice[]
-  totals: { devices: number; updated: number; pending: number; failed: number; not_checking_in: number; no_rollout: number }
+  totals: {
+    devices: number
+    updated: number
+    pending: number
+    failed: number
+    not_checking_in: number
+    no_rollout: number
+    /** Left out of `devices`: never reported an Orbit agent version and never checked in (older backends: missing). */
+    no_agent_version?: number
+  }
 }
 
 export interface AgentRolloutInput {
@@ -125,6 +134,25 @@ export const STATE_ORDER: AgentDeviceState[] = [
   'no_rollout',
   'not_checking_in',
 ]
+
+/** The first agent version with the updater (older agents never check in). */
+export const FIRST_UPDATER_VERSION = '0.2.0'
+
+/**
+ * Why a device is "Not checking in", in one short line. Agents older than 0.2.0 have no updater at all, so they
+ * can only be fixed by installing the current agent once more.
+ */
+export function notCheckingInHint(d: Pick<AgentDevice, 'state' | 'current_version'>): string | null {
+  if (d.state !== 'not_checking_in') return null
+  if (d.current_version && /^\d+\.\d+\.\d+$/.test(d.current_version) && compareVersions(d.current_version, FIRST_UPDATER_VERSION) < 0)
+    return `Agent ${d.current_version} has no updater — reinstall with the current installer`
+  return 'The updater has not contacted Orbit yet: the PC may be off, or its updater task is not running'
+}
+
+/** "Head Office → Accounts", "Head Office", or "No room". */
+export function locationLabel(d: Pick<AgentDevice, 'branch_name' | 'room_name'>): string {
+  return [d.branch_name, d.room_name].filter(Boolean).join(' → ') || 'No room'
+}
 
 /** -1 / 0 / 1 like a <=> b for "1.2.3" versions. */
 export function compareVersions(a: string, b: string): number {

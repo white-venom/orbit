@@ -53,6 +53,11 @@
     Optional SHA256 of vc_redist.x64.exe. If empty, the Microsoft Authenticode signature is checked instead.
 .PARAMETER OperatorUser
     Local non-admin user who manages the VM files and may run the control task (default: sujeet).
+.PARAMETER FirewallSources
+    Source IPs/CIDRs allowed to send syslog (UDP 514) and SNMP traps (UDP 162), i.e. the firewalls' and
+    switches' management IPs, e.g. -FirewallSources 192.168.5.1,10.10.1.1. Default: all private ranges.
+    Behind VirtualBox NAT the VM can't see who sent a UDP message, so this host rule is the only place
+    where forged or flooding syslog/trap senders can be kept out.
 .PARAMETER DryRun
     Show what would be done. Changes nothing.
 .PARAMETER Uninstall
@@ -77,6 +82,7 @@ param(
     [string]$VCRedistInstaller,
     [string]$VCRedistSha256,
     [string]$OperatorUser = 'sujeet',
+    [string[]]$FirewallSources,
     [string]$ServiceUser = 'orbitsvc',
     [string]$VmRoot = 'E:\Orbit-VM',
     [int]$MinFreeRamGB = 12,
@@ -103,16 +109,18 @@ $SidSystem     = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-
 
 # Ports VirtualBox NAT forwards into the VM (must match OrbitVM.Common.ps1).
 # Not 443: IIS on this host already serves RD Web Access / RD Gateway there.
+# Device = only from -FirewallSources (syslog and SNMP traps come from firewalls/switches, not from PCs).
 $FirewallPorts = @(
-    @{ Name = 'Orbit - HTTPS dashboard + MeshCentral (TCP 8443)'; Proto = 'TCP'; Port = 8443; Test = $false },
-    @{ Name = 'Orbit - Zabbix agents (TCP 10051)';               Proto = 'TCP'; Port = 10051; Test = $false },
-    @{ Name = 'Orbit - Syslog from firewalls (UDP 514)';         Proto = 'UDP'; Port = 514;   Test = $false },
-    @{ Name = 'Orbit - SNMP traps (UDP 162)';                    Proto = 'UDP'; Port = 162;   Test = $false },
-    @{ Name = 'Orbit - test VM HTTPS (TCP 9443)';                Proto = 'TCP'; Port = 9443;  Test = $true },
-    @{ Name = 'Orbit - test VM Zabbix agents (TCP 20051)';       Proto = 'TCP'; Port = 20051; Test = $true },
-    @{ Name = 'Orbit - test VM Syslog (UDP 5514)';               Proto = 'UDP'; Port = 5514;  Test = $true },
-    @{ Name = 'Orbit - test VM SNMP traps (UDP 5162)';           Proto = 'UDP'; Port = 5162;  Test = $true }
+    @{ Name = 'Orbit - HTTPS dashboard + MeshCentral (TCP 8443)'; Proto = 'TCP'; Port = 8443; Test = $false; Device = $false },
+    @{ Name = 'Orbit - Zabbix agents (TCP 10051)';               Proto = 'TCP'; Port = 10051; Test = $false; Device = $false },
+    @{ Name = 'Orbit - Syslog from firewalls (UDP 514)';         Proto = 'UDP'; Port = 514;   Test = $false; Device = $true },
+    @{ Name = 'Orbit - SNMP traps (UDP 162)';                    Proto = 'UDP'; Port = 162;   Test = $false; Device = $true },
+    @{ Name = 'Orbit - test VM HTTPS (TCP 9443)';                Proto = 'TCP'; Port = 9443;  Test = $true; Device = $false },
+    @{ Name = 'Orbit - test VM Zabbix agents (TCP 20051)';       Proto = 'TCP'; Port = 20051; Test = $true; Device = $false },
+    @{ Name = 'Orbit - test VM Syslog (UDP 5514)';               Proto = 'UDP'; Port = 5514;  Test = $true; Device = $true },
+    @{ Name = 'Orbit - test VM SNMP traps (UDP 5162)';           Proto = 'UDP'; Port = 5162;  Test = $true; Device = $true }
 )
+$DeviceSources = if ($FirewallSources) { @($FirewallSources | ForEach-Object { "$_" -split '[,;\s]+' } | Where-Object { $_ }) } else { $PrivateRanges }
 if ($NoTestPorts) { $FirewallPorts = @($FirewallPorts | Where-Object { -not $_.Test }) }
 
 # ------------------------------------------------------------------ logging / helpers
@@ -651,10 +659,11 @@ function Invoke-Main {
     Write-Section 'b. Windows Firewall inbound rules (Domain, Private, Public; private source IPs only)'
     foreach ($fp in $FirewallPorts) {
         $n = $fp.Name
-        Invoke-Step "Rule '$n' ($($fp.Proto) $($fp.Port) from $($PrivateRanges -join ','))" {
+        $from = if ($fp.Device) { $DeviceSources } else { $PrivateRanges }
+        Invoke-Step "Rule '$n' ($($fp.Proto) $($fp.Port) from $($from -join ','))" {
             Get-NetFirewallRule -DisplayName $n -ErrorAction SilentlyContinue | Remove-NetFirewallRule
             New-NetFirewallRule -DisplayName $n -Group $FwGroup -Direction Inbound -Action Allow -Enabled True `
-                -Protocol $fp.Proto -LocalPort $fp.Port -RemoteAddress $PrivateRanges -Profile Domain, Private, Public `
+                -Protocol $fp.Proto -LocalPort $fp.Port -RemoteAddress $from -Profile Domain, Private, Public `
                 -Description 'Orbit: port forwarded by VirtualBox NAT into the Orbit VM. Created by Setup-OrbitHost.ps1.' | Out-Null
         }
     }

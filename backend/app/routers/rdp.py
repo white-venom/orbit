@@ -15,7 +15,17 @@ from ..live import ensure_fresh
 from ..models import Device, RdpSession, Room, User
 from ..schemas import RdpHistoryList, RdpServerList, RdpServerOut, RdpSessionList
 from ..timeutil import utcnow
-from ..views import device_query, open_session_counts, session_out, session_query, session_scope_filter, summaries
+from ..views import (
+    HOSTING_TYPES,
+    SESSION_HOST_TYPES,
+    device_query,
+    hosting_server_ids,
+    open_session_counts,
+    session_out,
+    session_query,
+    session_scope_filter,
+    summaries,
+)
 
 router = APIRouter(prefix="/rdp", tags=["rdp"])
 RdpDep = Annotated[User, Depends(require_permission("rdp.view"))]
@@ -94,8 +104,13 @@ def history(
 
 @router.get("/servers", response_model=RdpServerList)
 def servers(request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep, _: RdpDep) -> RdpServerList:
+    """RDP hosts: rack RDP servers, shared PCs, and PCs / servers that host sessions from other machines now."""
     ensure_fresh(request, db)
-    query = device_query().where(Device.type == "rdp_server", Device.state == "approved")
+    hosting = hosting_server_ids(db)
+    query = device_query().where(
+        Device.state == "approved",
+        Device.type.in_(SESSION_HOST_TYPES) | (Device.type.in_(HOSTING_TYPES) & Device.id.in_(hosting)),
+    )
     cond = scope.device_filter()
     if cond is not None:
         query = query.where(cond)

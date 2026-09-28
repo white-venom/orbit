@@ -14,8 +14,17 @@ export const issueKindLabel: Record<SecurityIssueKind, string> = {
   antivirus_off: 'Antivirus off',
   antivirus_outdated: 'Antivirus out of date',
   updates_pending: 'Updates pending',
+  windows_not_activated: 'Windows not activated',
   risky_port: 'Risky port',
+  risky_software: 'Risky software',
   disk_low: 'Low disk space',
+}
+
+/** Risky-software categories (backend risk.SOFTWARE_CATEGORY_LABEL). */
+export const softwareCategoryLabel: Record<'remote_control' | 'torrent' | 'game', string> = {
+  remote_control: 'Remote-control tool',
+  torrent: 'Torrent program',
+  game: 'Game',
 }
 
 /** The device list behind a "not reported" number on the Security page. */
@@ -23,6 +32,12 @@ export const NOT_REPORTED_LINK: Record<NotReported, string> = {
   antivirus: '/devices?not_reported=antivirus',
   updates: '/devices?not_reported=updates',
 }
+
+/** Device lists behind the Security page's Windows activation numbers. */
+export const ACTIVATION_LINK = {
+  notActivated: '/devices?activation=not_licensed',
+  notReported: '/devices?activation=unknown',
+} as const
 
 /** Chip text on the Devices page, and the explanation above the list. */
 export const notReportedLabel: Record<NotReported, string> = {
@@ -83,6 +98,9 @@ export interface SecurityTiles {
   updatesPending: number
   updatesUpToDate: number
   updatesUnknown: number
+  activationBad: number
+  activationOk: number
+  activationUnknown: number
   riskyPortDevices: number
   riskyPortCritical: number
   riskyPortWarning: number
@@ -109,6 +127,10 @@ export function securityTiles(s: SecurityFleet): SecurityTiles {
     updatesPending: s.updates.pending,
     updatesUpToDate: s.updates.up_to_date,
     updatesUnknown: s.updates.unknown,
+    // An older backend sends no activation counts: everything is "not reported" then.
+    activationBad: s.activation?.not_licensed ?? 0,
+    activationOk: s.activation?.licensed ?? 0,
+    activationUnknown: s.activation?.unknown ?? s.totals.devices,
     riskyPortDevices: worst.size,
     riskyPortCritical: worstList.filter((v) => v === 'critical').length,
     riskyPortWarning: worstList.filter((v) => v === 'warning').length,

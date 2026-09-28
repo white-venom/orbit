@@ -26,14 +26,6 @@ const sourceLabel: Record<Network['source'], string> = {
   manual: 'Added manually',
 }
 
-/** Text that finds a subnet's devices in the device search: "192.168.5." for a /24, "10.20." for a /16. */
-function cidrSearchPrefix(cidr: string): string {
-  const [ip, bits] = cidr.split('/')
-  const n = Number(bits)
-  const octets = Number.isFinite(n) ? Math.max(1, Math.min(3, Math.floor(n / 8))) : 3
-  return `${ip.split('.').slice(0, octets).join('.')}.`
-}
-
 /** "Where networks are used": one small tile per purpose in use (networks and distinct devices). */
 function PurposeUsageCard({ usage, onPick, active }: { usage: PurposeUsage[]; onPick: (p: NetworkPurpose) => void; active: string }) {
   if (usage.length === 0) return null
@@ -43,15 +35,16 @@ function PurposeUsageCard({ usage, onPick, active }: { usage: PurposeUsage[]; on
         title="Where networks are used"
         description="Devices only on trading networks are not expected to reach the internet, so their “LAN only” is normal."
       />
-      <ul className="grid grid-cols-2 gap-px bg-border sm:grid-cols-3 xl:grid-cols-6" aria-label="Devices per network purpose">
+      {/* Tiles sit in a wrapping row: no empty grid cells after the last tile. */}
+      <ul className="flex flex-wrap gap-2 p-3" aria-label="Devices per network purpose">
         {usage.map((u) => (
-          <li key={u.purpose} className="bg-surface">
+          <li key={u.purpose} className="min-w-[152px] max-sm:flex-1">
             <button
               type="button"
               onClick={() => onPick(u.purpose)}
               aria-pressed={active === u.purpose}
               title={purposeHint[u.purpose]}
-              className="flex w-full flex-col items-start gap-1 px-4 py-3 text-left hover:bg-surface-2 aria-pressed:bg-surface-2"
+              className="flex w-full flex-col items-start gap-1 rounded-md border border-border px-4 py-3 text-left hover:bg-surface-2 aria-pressed:border-border-strong aria-pressed:bg-surface-2"
             >
               <StatusBadge status={purposeStatus(u.purpose)} />
               <span className="text-sm">
@@ -136,7 +129,7 @@ export function NetworksPage() {
               </Tooltip>
             )}
             {nudge ? (
-              <span className="flex max-w-[260px] items-start gap-1 whitespace-normal text-xs text-warn">
+              <span className="flex max-w-[200px] items-start gap-1 whitespace-normal text-xs text-warn">
                 <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden />
                 {nudge}
               </span>
@@ -159,7 +152,7 @@ export function NetworksPage() {
       key: 'devices',
       header: 'Devices online',
       sort: (n) => n.devices_total,
-      cell: (n) => <UpBar online={n.devices_online} total={n.devices_total} className="w-44" />,
+      cell: (n) => <UpBar online={n.devices_online} total={n.devices_total} className="w-32" />,
     },
     ...(canManage
       ? [
@@ -169,13 +162,18 @@ export function NetworksPage() {
             align: 'right' as const,
             cell: (n: Network) => (
               // Buttons sit inside a clickable row: keep their clicks and keys from opening the device list.
+              // Icon buttons (named, with a tooltip, like Locations) so the table fits its card at 1440 px.
               <span className="inline-flex gap-1" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-                <Button size="sm" variant="ghost" icon={<Pencil />} aria-label={`Edit ${n.cidr}`} onClick={() => setEditing(n)}>
-                  Edit
-                </Button>
-                <Button size="sm" variant="ghost" icon={<Trash2 />} aria-label={`Remove ${n.cidr}`} onClick={() => setRemoving(n)}>
-                  Remove
-                </Button>
+                <Tooltip content="Edit">
+                  <Button size="icon-sm" variant="ghost" aria-label={`Edit ${n.cidr}`} onClick={() => setEditing(n)}>
+                    <Pencil />
+                  </Button>
+                </Tooltip>
+                <Tooltip content="Remove">
+                  <Button size="icon-sm" variant="ghost" aria-label={`Remove ${n.cidr}`} onClick={() => setRemoving(n)}>
+                    <Trash2 />
+                  </Button>
+                </Tooltip>
               </span>
             ),
           },
@@ -222,7 +220,8 @@ export function NetworksPage() {
             loading={q.isLoading}
             columns={cols}
             rowKey={(n) => n.id}
-            onRowClick={(n) => navigate(`/devices?q=${encodeURIComponent(cidrSearchPrefix(n.cidr))}`)}
+            // Same rule as the "Devices online" count: any of a device's IPs in the network, not only its main one.
+            onRowClick={(n) => navigate(`/devices?network=${encodeURIComponent(n.cidr)}`)}
             initialSort={{ key: 'cidr', dir: 'asc' }}
             empty={
               purpose ? (

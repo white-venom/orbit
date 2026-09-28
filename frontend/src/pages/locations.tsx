@@ -201,7 +201,21 @@ export function LocationsPage() {
       hideBelow: 'lg',
     },
     { key: 'ip', header: 'IP', mono: true, sort: (d) => d.primary_ip, cell: (d) => d.primary_ip ?? DASH, hideBelow: 'md' },
-    { key: 'user', header: 'User', sort: (d) => d.logged_in_user, cell: (d) => d.logged_in_user ?? DASH, hideBelow: 'xl' },
+    {
+      key: 'user',
+      header: 'User',
+      sort: (d) => d.logged_in_user,
+      // "WIN-OBU4J742GQC\Pankaj" is long: cut with "…" (full name on hover) so the row actions stay in the card.
+      cell: (d) =>
+        d.logged_in_user ? (
+          <span className="block max-w-[150px] truncate" title={d.logged_in_user}>
+            {d.logged_in_user}
+          </span>
+        ) : (
+          DASH
+        ),
+      hideBelow: 'xl',
+    },
     {
       key: 'seen',
       header: 'Last seen',

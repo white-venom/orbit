@@ -98,7 +98,7 @@ test.describe('what is behind a number', () => {
     await page.goto(`/devices/${withPort.device_id}`)
     await page.getByRole('tab', { name: /^Open ports/ }).click()
     await settle(page)
-    await expect(page.getByText('Click a risk badge to see why and how to fix it.')).toBeVisible()
+    await expect(page.getByText('Click a count to show only those, or a risk badge for why and how to fix it.')).toBeVisible()
     await page.getByRole('button', { name: /Why and how to fix/ }).first().click()
     const pop = page.getByRole('dialog', { name: /^Port \d+: / })
     await expect(pop.getByText('How to fix:')).toBeVisible()
@@ -134,6 +134,10 @@ test.describe('what is behind a number', () => {
     // The device list "Users" number opens that device's Users tab.
     await page.goto('/devices?type=rdp_server')
     await settle(page)
+    // The Users column is picked in "Columns" (not in the compact default set).
+    await page.getByRole('button', { name: /^Columns/ }).click()
+    await page.getByRole('menuitemcheckbox', { name: 'Users', exact: true }).click()
+    await page.keyboard.press('Escape')
     const usersLink = page.getByRole('link', { name: /logged-in users? on / }).first()
     await usersLink.click()
     await expect(page).toHaveURL(/\/devices\/\d+\?tab=users$/)
@@ -309,7 +313,7 @@ test.describe('empty office', () => {
     await expect(page.getByRole('link', { name: 'Add branches and rooms in Locations' })).toBeVisible()
     await expect(page.getByText('No internet lines added yet')).toBeVisible()
     await expect(page.getByText('No firewalls added yet')).toBeVisible()
-    await expect(page.getByText('No RDP servers yet')).toBeVisible()
+    await expect(page.getByText('No RDP servers or shared PCs yet')).toBeVisible()
     for (const theme of ['light', 'dark'] as const) {
       await setTheme(page, theme)
       await settle(page)
@@ -325,7 +329,7 @@ test.describe('empty office', () => {
 
     await page.goto('/rdp')
     await settle(page)
-    await expect(page.getByText(/^No RDP servers yet\./).first()).toBeVisible()
+    await expect(page.getByText(/^No RDP servers or shared PCs yet\./).first()).toBeVisible()
 
     await page.goto('/security')
     await settle(page)

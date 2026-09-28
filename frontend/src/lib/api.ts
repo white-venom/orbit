@@ -35,6 +35,8 @@ import type {
   User,
 } from './types'
 import type { AgentRollout, AgentRolloutInput, AgentUpdatesPage } from './agent-updates'
+import type { AgentInstallerInfo, AgentInstallerLink } from './install-agent'
+import type { DeviceDataUsage, DeviceSites, FleetSites, SiteRange, TopUsers, UsageRange } from './data-usage'
 
 export class ApiError extends Error {
   status: number
@@ -215,4 +217,17 @@ export const api = {
   resumeAgentRollout: (id: number) => post<AgentRollout>(`/agent-updates/rollouts/${id}/resume`),
   setAgentRolloutPercent: (id: number, percent: number) => patch<AgentRollout>(`/agent-updates/rollouts/${id}`, { percent }),
   resetAgentIdentity: (deviceId: number) => post<void>(`/agent-updates/devices/${deviceId}/reset-identity`),
+
+  // agent installer for PCs without the agent (devices.manage)
+  agentInstaller: () => get<AgentInstallerInfo>('/agent-installer'),
+  /** A 1-hour download link that works on the PC without signing in (audited, like the download). */
+  agentInstallerLink: (deviceId?: number) => post<AgentInstallerLink>('/agent-installer/link', { device_id: deviceId ?? null }),
+  /** Direct download with the session (a normal link, so the browser saves the file). */
+  agentInstallerDownloadUrl: (deviceId?: number) => `/api/agent-installer/download${deviceId ? `?device_id=${deviceId}` : ''}`,
+
+  // data used (devices.view): per network card (agent counters), per site (firewall logs), top users
+  deviceDataUsage: (id: number, range: UsageRange) => get<DeviceDataUsage>(`/devices/${id}/data-usage`, { range }),
+  deviceSites: (id: number, range: SiteRange) => get<DeviceSites>(`/devices/${id}/sites`, { range }),
+  fleetSites: (range: SiteRange, limit = 25) => get<FleetSites>('/sites', { range, limit }),
+  topDataUsers: (q: { range?: SiteRange; limit?: number; kind?: 'pcs' | 'all' }) => get<TopUsers>('/usage/top', q),
 }

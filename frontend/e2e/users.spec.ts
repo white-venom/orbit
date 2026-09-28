@@ -24,6 +24,7 @@ interface Detail {
 interface Summary {
   id: number
   hostname: string
+  type?: string
   online: string
   users_count: number | null
   discovered_by: string
@@ -54,7 +55,10 @@ test.describe('logged-in users', () => {
 
   test('RDP page: per-user CPU and RAM bars, tile opens the Users tab', async ({ page }) => {
     const watch = watchPage(page)
-    const servers = (await list(page, '/api/rdp/servers')).filter((s) => s.online === 'online' && (s.user_loads?.length ?? 0) > 0)
+    // Rack RDP servers (the page lists every RDP host; the demo shared PC has two sessions of one user name).
+    const servers = (await list(page, '/api/rdp/servers')).filter(
+      (s) => s.type === 'rdp_server' && s.online === 'online' && (s.user_loads?.length ?? 0) > 0,
+    )
     expect(servers.length).toBeGreaterThan(0)
     await page.goto('/rdp')
     await settle(page)
@@ -117,7 +121,7 @@ test.describe('logged-in users', () => {
     await expect(table.getByRole('columnheader', { name: /CPU/ })).toHaveAttribute('aria-sort', 'descending')
     // Session state is a text label; the network column is labelled as a proxy.
     await expect(table.getByText(/^(Active|Idle|Disconnected)$/).first()).toBeVisible()
-    await table.getByText('Open connections', { exact: true }).hover()
+    await table.getByText('Connections', { exact: true }).hover()
     await expect(page.getByRole('tooltip').filter({ hasText: 'not a speed' })).toBeVisible()
     await page.mouse.move(0, 0)
     await expect(page.getByText(/Windows can.t measure network use per user/).first()).toBeVisible()
@@ -182,11 +186,15 @@ test.describe('logged-in users', () => {
     watch.expectClean()
   })
 
-  test('device list: Users column on wide screens only', async ({ page }) => {
+  test('device list: Users column (picked in Columns) sorts; no sideways page scroll at 375 px', async ({ page }) => {
     const watch = watchPage(page)
     await page.goto('/devices?type=rdp_server')
     await settle(page)
     const header = page.getByRole('columnheader', { name: 'Users', exact: true })
+    await expect(header).toHaveCount(0) // not in the compact default set
+    await page.getByRole('button', { name: /^Columns/ }).click()
+    await page.getByRole('menuitemcheckbox', { name: 'Users', exact: true }).click()
+    await page.keyboard.press('Escape')
     await expect(header).toBeVisible()
     await header.getByRole('button').click()
     await header.getByRole('button').click()
@@ -194,7 +202,7 @@ test.describe('logged-in users', () => {
     await expectA11y(page, 'device list users column')
     await page.setViewportSize({ width: 375, height: 812 })
     await settle(page)
-    await expect(header).toBeHidden()
+    // A picked column shows at every width: the table scrolls inside its card, the page does not.
     await expectNoOverflow(page, 'device list 375px')
     watch.expectClean()
   })

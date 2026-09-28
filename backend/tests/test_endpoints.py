@@ -33,7 +33,12 @@ def test_overview_shape(admin: TestClient) -> None:
         "sessions_active",
         "sessions_idle",
         "sessions_disconnected",
+        "hosts_by_type",
     }
+    # RDP hosts: the 20 rack RDP servers and the demo shared PC (a server while someone works on it over RDP).
+    by_type = ov["rdp_servers"]["hosts_by_type"]
+    assert by_type["rdp_server"] == 20 and by_type["shared_pc"] == 1
+    assert sum(by_type.values()) == ov["rdp_servers"]["total"]
     assert set(ov["internet"]) == {"internet_ok", "lan_only", "offline", "unknown", "lan_only_expected"}
     assert set(ov["lines"]) == {"total", "up", "degraded", "down", "exchange", "internet"}
     assert set(ov["firewalls"]) == {"total", "ok", "warning", "critical", "unknown"}
@@ -42,7 +47,8 @@ def test_overview_shape(admin: TestClient) -> None:
     # Agentless RDP clients without a session are "unknown", never offline.
     assert s["online"] + s["offline"] <= s["total"]
     assert s["online"] / s["total"] > 0.8
-    assert ov["rdp_servers"]["total"] == 20
+    # 20 RDP servers + the shared PC, + a demo server while the IT admin works on it over RDP.
+    assert ov["rdp_servers"]["total"] in (21, 22, 23)
     assert ov["rdp_servers"]["sessions_active"] > 0
     assert sum(ov["internet"].values()) == s["total"]
     # 5 trading lines (Member A + B over Tata/Airtel, a BSE colo line; Member A Airtel degraded)
@@ -63,7 +69,7 @@ def test_overview_shape(admin: TestClient) -> None:
     assert set(ov["branches"][0]) == {"id", "name", "code", "online", "total"}
     assert 0 < len(ov["recent_events"]) <= 20
     ev = ov["recent_events"][0]
-    assert set(ev) == {"id", "at", "severity", "kind", "title", "device_id", "line_id", "firewall_id"}
+    assert set(ev) == {"id", "at", "severity", "kind", "title", "device_id", "line_id", "firewall_id", "outcome"}
     ats = [e["at"] for e in ov["recent_events"]]
     assert ats == sorted(ats, reverse=True)
 
@@ -142,7 +148,8 @@ def test_rdp_endpoints(admin: TestClient) -> None:
 
     servers = admin.get("/api/rdp/servers").json()
     assert set(servers) == {"items", "as_of"}
-    assert len(servers["items"]) == 20
+    assert len([s for s in servers["items"] if s["type"] == "rdp_server"]) == 20
+    assert "shared_pc" in {s["type"] for s in servers["items"]}  # RDP hosts, not only rack servers
     srv = servers["items"][0]
     for key in (
         "sessions_active",
@@ -348,7 +355,8 @@ def test_audit_list(admin: TestClient) -> None:
     body = admin.get("/api/audit?limit=5").json()
     assert set(body) == {"items", "total"}
     item = body["items"][0]
-    assert set(item) == {"id", "at", "user_id", "username", "action", "target_type", "target_id", "detail", "ip"}
+    keys = {"id", "at", "user_id", "username", "action", "target_type", "target_id", "target_name", "detail", "ip"}
+    assert set(item) == keys
     assert item["action"] == "network.create"
     me = admin.get("/api/auth/me").json()
     assert admin.get(f"/api/audit?user_id={me['id']}").json()["total"] >= 2

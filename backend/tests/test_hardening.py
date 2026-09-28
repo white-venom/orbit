@@ -99,8 +99,10 @@ def test_change_password_wrong_current_locks_out(admin: TestClient) -> None:
     r = admin.post("/api/auth/change-password", json=right)
     assert r.status_code == 429 and r.json()["code"] == "too_many_attempts"
     assert "Retry-After" in r.headers
-    # The same lock also blocks password guessing at the login form.
-    assert login(new_client(admin)).status_code == 429
+    # The same lock also blocks password guessing at the login form of this browser...
+    assert login(admin).status_code == 429
+    # ...but not other browsers (their own counter; test_login_lockout.py).
+    assert login(new_client(admin)).status_code == 200
 
 
 def test_totp_disable_and_reset_password_lock_out(admin: TestClient) -> None:

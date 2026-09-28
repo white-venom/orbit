@@ -12,7 +12,8 @@
 #   n8n.tar.gz           n8n data (only if the n8n container exists)
 #   orbit-secrets.tar.gz /opt/orbit/.env + rendered configs  (SECRETS: the backup folder is root:orbit 0750)
 #   SHA256SUMS
-# Keeps ORBIT_BACKUP_KEEP_DAYS (14) days. Also deletes firewall syslog files older than ORBIT_SYSLOG_KEEP_DAYS (30).
+# Keeps ORBIT_BACKUP_KEEP_DAYS (14) days. Also deletes firewall syslog files older than ORBIT_SYSLOG_KEEP_DAYS (30),
+# and the traffic / web filter files (usage/) older than ORBIT_SYSLOG_USAGE_KEEP_DAYS (3).
 # Windows pulls the folders with infra/host/Pull-OrbitBackup.ps1 (scp over the 127.0.0.1:2222 forward).
 set -Eeuo pipefail
 
@@ -26,6 +27,7 @@ BACKUP_ROOT="$(env_get ORBIT_BACKUP_DIR)";          BACKUP_ROOT="${BACKUP_ROOT:-
 KEEP_DAYS="$(env_get ORBIT_BACKUP_KEEP_DAYS)";      KEEP_DAYS="${KEEP_DAYS:-14}"
 ZBX_HISTORY="$(env_get ORBIT_BACKUP_ZABBIX_HISTORY)"; ZBX_HISTORY="${ZBX_HISTORY:-no}"
 SYSLOG_DAYS="$(env_get ORBIT_SYSLOG_KEEP_DAYS)";    SYSLOG_DAYS="${SYSLOG_DAYS:-30}"
+USAGE_DAYS="$(env_get ORBIT_SYSLOG_USAGE_KEEP_DAYS)"; USAGE_DAYS="${USAGE_DAYS:-3}"
 GROUP="$(stat -c %G "$BACKUP_ROOT" 2>/dev/null || echo root)"
 
 [[ $EUID -eq 0 ]] || { echo "run as root" >&2; exit 1; }
@@ -90,3 +92,7 @@ echo "orbit-backup: done, $(du -sh "$final" | cut -f1)"
 find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +"$KEEP_DAYS" -print -exec rm -rf {} +
 find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name '*.partial' -mtime +1 -exec rm -rf {} +
 $COMPOSE exec -T syslog find /var/log/orbit-syslog -type f -name 'fw-*.log' -mtime +"$SYSLOG_DAYS" -delete || true
+# Per-firewall copies follow the same retention. Traffic / web filter logs (usage/) are only the raw input of
+# "data used per site", whose counts live in the Orbit database, so they are kept a few days only.
+$COMPOSE exec -T syslog find /var/log/orbit-syslog/by-firewall -type f -name '*.log' -mtime +"$SYSLOG_DAYS" -delete || true
+$COMPOSE exec -T syslog find /var/log/orbit-syslog/usage -type f -name 'usage-*.log' -mtime +"$USAGE_DAYS" -delete || true

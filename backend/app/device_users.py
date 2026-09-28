@@ -1,8 +1,8 @@
 """Logged-in users of a device and what each one uses (orbit.users, see docs/zabbix-items.md).
 
 Feeds DeviceDetail.users / users_totals and the per-user bars of GET /rdp/servers. The client PC of a
-remote session is matched like RDP sessions: on an RDP server through the open RdpSession row (which the
-live refresh already resolved), elsewhere by host name (also the first 15 characters, a NetBIOS name).
+remote session is matched like RDP sessions: on an RDP host through the open RdpSession row (which the
+live refresh already resolved), else by host name (also the first 15 characters, a NetBIOS name).
 Network use per user is not measured (Windows has no reliable per-user byte counter): `connections`
 counts the user's established TCP connections as an activity hint.
 """
@@ -38,15 +38,16 @@ def busiest_first(users: list[LiveUser]) -> list[LiveUser]:
 def _client_devices(db: Session, d: Device, lu: LiveUsers) -> dict[int, Device]:
     """session_id -> the client PC's device, where one is known."""
     out: dict[int, Device] = {}
-    if d.type == "rdp_server":
-        rows = db.scalars(
-            select(RdpSession)
-            .options(joinedload(RdpSession.client_device).joinedload(Device.room).joinedload(Room.branch))
-            .where(RdpSession.server_id == d.id, RdpSession.ended_at.is_(None))
-        ).all()
-        for r in rows:
-            if r.client_device is not None and r.client_device.state != "retired":
-                out[r.session_id] = r.client_device
+    # On an RDP host (RDP server, shared PC, a PC with remote sessions) the live refresh already resolved each
+    # session's client PC, so the Users tab and the RDP views name the same PC.
+    rows = db.scalars(
+        select(RdpSession)
+        .options(joinedload(RdpSession.client_device).joinedload(Device.room).joinedload(Room.branch))
+        .where(RdpSession.server_id == d.id, RdpSession.ended_at.is_(None))
+    ).all()
+    for r in rows:
+        if r.client_device is not None and r.client_device.state != "retired":
+            out[r.session_id] = r.client_device
     wanted = {
         u.client_name.strip().upper(): u.session_id
         for u in lu.users
@@ -108,6 +109,7 @@ def totals_out(lu: LiveUsers) -> UsersTotalsOut:
         mem_total_mb=lu.mem_total_mb,
         gpu_available=lu.gpu_available,
         collected_at=lu.collected_at,
+        cpu_window_s=lu.cpu_window_s,
     )
 
 

@@ -50,6 +50,8 @@ const ACTION_LABEL: Record<string, string> = {
   'agent_update.resume': 'Resumed an agent rollout',
   'agent_update.percent': 'Changed the share of an agent rollout',
   'agent_update.reset_identity': "Reset a PC's update identity",
+  'agent.installer_download': 'Downloaded the agent installer',
+  'agent.installer_link': 'Made a 1-hour installer download link',
 }
 
 /** "device.approve" → "Approved a device"; unknown keys become "Device: approve". */
@@ -75,6 +77,26 @@ const TARGET_LABEL: Record<string, string> = {
 
 export function auditTargetLabel(type: string): string {
   return TARGET_LABEL[type] ?? type.charAt(0).toUpperCase() + type.slice(1).replace(/_/g, ' ')
+}
+
+/**
+ * The Target column: "Staff account: admin", "Device: HO-R1-PC01", "Devices: A, B and 3 more" (a bulk approval),
+ * or "Branch #3" when the backend has no name (deleted since). `linkId` = the device page to open, if one.
+ */
+export function auditTarget(e: {
+  target_type: string | null
+  target_id: number | string | null
+  target_name?: string | null
+  detail?: Record<string, unknown> | null
+}): { text: string; linkId: number | null } | null {
+  if (!e.target_type) return null
+  const label = auditTargetLabel(e.target_type)
+  const ids = Array.isArray(e.detail?.approved_ids) ? (e.detail.approved_ids as unknown[]).filter((x): x is number => typeof x === 'number') : []
+  const bulk = e.target_type === 'device' && e.target_id === null && ids.length > 0
+  const linkId =
+    e.target_type === 'device' ? (typeof e.target_id === 'number' ? e.target_id : bulk && ids.length === 1 ? ids[0] : null) : null
+  if (e.target_name) return { text: `${bulk && ids.length > 1 ? 'Devices' : label}: ${e.target_name}`, linkId }
+  return { text: `${label}${e.target_id !== null ? ` #${e.target_id}` : ''}`, linkId }
 }
 
 /** Detail values as short text: lists joined, objects as "key: value" pairs. */

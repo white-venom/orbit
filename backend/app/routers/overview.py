@@ -13,7 +13,7 @@ from ..live import ensure_fresh
 from ..models import Branch, Device, Event, Firewall, Line, RdpSession, Room
 from ..net_purpose import effective_internet, expected_map
 from ..providers.base import DeviceLive, LineLive
-from ..rdp_clients import fleet_live
+from ..rdp_clients import fleet_live, replaced_by
 from ..schemas import (
     BranchCount,
     EventOut,
@@ -27,7 +27,7 @@ from ..schemas import (
 )
 from ..scope import Scope
 from ..timeutil import utcnow
-from ..views import device_query, session_scope_filter
+from ..views import device_query, hosting_server_ids, is_session_host, session_scope_filter
 
 router = APIRouter(tags=["overview"])
 
@@ -73,7 +73,9 @@ def overview(request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep
 
     approved = [d for d in devices if d.state == "approved"]
     systems = [d for d in approved if d.type in SYSTEM_TYPES]
-    rdp = [d for d in approved if d.type == "rdp_server"]
+    # RDP hosts: rack RDP servers, shared PCs, and PCs / servers that host sessions from other machines now.
+    hosting = hosting_server_ids(db)
+    rdp = [d for d in approved if is_session_host(d, hosting)]
 
     def online_count(ds: list[Device]) -> int:
         return sum(1 for d in ds if live.get(d.id, DeviceLive()).online == "online")
@@ -121,6 +123,7 @@ def overview(request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep
             sessions_active=sess.get("active", 0),
             sessions_idle=sess.get("idle", 0),
             sessions_disconnected=sess.get("disconnected", 0),
+            hosts_by_type=dict(Counter(d.type for d in rdp)),
         ),
         internet=InternetCount(
             internet_ok=inet.get("internet_ok", 0),
@@ -147,5 +150,25 @@ def overview(request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep
         pending_devices=sum(1 for d in pending if d.type != "unknown"),
         unknown_devices=sum(1 for d in pending if d.type == "unknown"),
         branches=branches,
-        recent_events=[EventOut.model_validate(e) for e in visible_events(db, scope)],
+        recent_events=events_out(db, scope, visible_events(db, scope)),
     )
+
+
+def events_out(db: Session, scope: Scope, events: list[Event]) -> list[EventOut]:
+    """Events of an RDP-connected PC record that its agent device replaced link to that device instead.
+    A "… waiting for approval" event whose device was approved (or retired) since gets that as its outcome;
+    the stored event itself is history and stays as it was."""
+    ids = [e.device_id for e in events if e.device_id is not None]
+    moved = replaced_by(db, ids)
+    states = dict(db.execute(select(Device.id, Device.state).where(Device.id.in_(ids))).tuples().all()) if ids else {}
+    out = []
+    for e in events:
+        item = EventOut.model_validate(e)
+        new = moved.get(e.device_id) if e.device_id is not None else None
+        if new is not None and new.state != "retired" and scope.sees_device(new):
+            item.device_id = new.id
+        if e.kind == "new_device" and "waiting for approval" in e.title and e.device_id is not None:
+            state = new.state if new is not None else states.get(e.device_id)
+            item.outcome = {"approved": "approved", "retired": "retired"}.get(state or "")
+        out.append(item)
+    return out

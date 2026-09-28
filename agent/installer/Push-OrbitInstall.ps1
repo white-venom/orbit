@@ -60,6 +60,25 @@ function Test-TcpPort {
     try { $t = $c.ConnectAsync($HostName, $Port); return ($t.Wait($TimeoutMs) -and $c.Connected) } catch { return $false } finally { $c.Dispose() }
 }
 
+function New-LockedStagingDir {
+    # C:\Windows\Temp lets every user create files in any sub-folder. A user of the target PC could otherwise
+    # drop e.g. installer\Install-Orbit.settings.psd1 (pointing MeshAgentPath at their own .exe) into the copy
+    # before the SYSTEM task runs it. So the staging folder is created fresh and locked to SYSTEM +
+    # Administrators BEFORE anything is copied into it. Works on a local path (WinRM) and on \\PC\ADMIN$.
+    param([string]$Path)
+    if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Recurse -Force }   # fails (Stop) if someone else's copy can't be removed
+    New-Item -ItemType Directory -Path $Path | Out-Null
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
+        $id = New-Object Security.Principal.SecurityIdentifier($sid)
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($id, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+    }
+    Set-Acl -LiteralPath $Path -AclObject $acl
+    # Anything that appeared between creating and locking the folder came from someone else: stop.
+    if (@(Get-ChildItem -LiteralPath $Path -Force).Count -gt 0) { throw "Staging folder $Path was changed by someone else before it was locked; not installing" }
+}
+
 function Invoke-Schtasks {
     param([string]$Computer, [string[]]$TaskArgs)
     $a = @('/S', $Computer)
@@ -79,16 +98,17 @@ function Push-ViaTask {
     if ($Credential) { $p.Credential = $Credential }
     New-PSDrive @p | Out-Null
     try {
-        $remoteDir = "$($drive):\Temp\OrbitSetup"
-        if (Test-Path -LiteralPath $remoteDir) { Remove-Item -LiteralPath $remoteDir -Recurse -Force }
-        New-Item -ItemType Directory -Path $remoteDir -Force | Out-Null
+        # The UNC path (not the PS drive) so Set-Acl talks to the target directly.
+        $remoteDir = Join-Path $root 'Temp\OrbitSetup'
+        New-LockedStagingDir -Path $remoteDir
         foreach ($sub in @('collectors', 'helper', 'updater', 'zabbix', 'installer', 'VERSION')) {
             if (-not (Test-Path -LiteralPath (Join-Path $PackagePath $sub))) { continue }
             Copy-Item -LiteralPath (Join-Path $PackagePath $sub) -Destination $remoteDir -Recurse -Force
         }
         # run.cmd keeps the schtasks /TR short (it is limited to 261 characters).
         $localDir = 'C:\Windows\Temp\OrbitSetup'
-        $cmd = "@echo off`r`npowershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$localDir\installer\Install-Orbit.ps1`" $InstallArguments > `"$localDir\run.log`" 2>&1`r`necho %ERRORLEVEL% > `"$localDir\result.txt`"`r`n"
+        # Full path: the task runs as SYSTEM, and a bare name is looked up in the current folder and PATH first.
+        $cmd = "@echo off`r`n`"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$localDir\installer\Install-Orbit.ps1`" $InstallArguments > `"$localDir\run.log`" 2>&1`r`necho %ERRORLEVEL% > `"$localDir\result.txt`"`r`n"
         [IO.File]::WriteAllText((Join-Path (Get-PSDrive $drive).Root 'Temp\OrbitSetup\run.cmd'), $cmd, [Text.Encoding]::ASCII)
 
         $task = 'OrbitInstall'
@@ -120,14 +140,14 @@ function Push-ViaWinRM {
     $s = New-PSSession @p
     try {
         $remoteDir = 'C:\Windows\Temp\OrbitSetup'
-        Invoke-Command -Session $s -ScriptBlock { param($d) if (Test-Path $d) { Remove-Item $d -Recurse -Force }; New-Item -ItemType Directory -Path $d -Force | Out-Null } -ArgumentList $remoteDir
+        Invoke-Command -Session $s -ScriptBlock ${function:New-LockedStagingDir} -ArgumentList $remoteDir
         foreach ($sub in @('collectors', 'helper', 'updater', 'zabbix', 'installer', 'VERSION')) {
             if (-not (Test-Path -LiteralPath (Join-Path $PackagePath $sub))) { continue }
             Copy-Item -LiteralPath (Join-Path $PackagePath $sub) -Destination $remoteDir -ToSession $s -Recurse -Force
         }
         $r = Invoke-Command -Session $s -ScriptBlock {
             param($d, $extra)
-            $out = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& '$d\installer\Install-Orbit.ps1' $extra; exit `$LASTEXITCODE" 2>&1
+            $out = & (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& '$d\installer\Install-Orbit.ps1' $extra; exit `$LASTEXITCODE" 2>&1
             $code = $LASTEXITCODE
             Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue
             [pscustomobject]@{ ExitCode = $code; Detail = (@($out | Select-Object -Last 3) -join ' | ') }

@@ -21,13 +21,19 @@
       2. Pick the Orbit server address: candidates on this PC's own subnet first, then the others in
          the given order; the first that answers on the Zabbix port (1.5 s timeout each, candidates
          only - no scanning) wins. Write one hosts line "<ip> orbit mesh.orbit zabbix.orbit n8n.orbit".
-      3. Create C:\ProgramData\Orbit with ACLs (users may only create/replace their own idle file).
-      4. Import bin\orbit-root-ca.crt (Caddy's local root CA) into LocalMachine\Root, if present.
+      3. Create C:\ProgramData\Orbit with ACLs (users may only create/replace their own idle file). A folder,
+         file or link that a normal user put there in advance (to swap files the SYSTEM tasks use) is removed.
+      4. Only with -TrustRootCa (or TrustRootCa = $true in the settings file): import bin\orbit-root-ca.crt
+         (Caddy's local root CA) into LocalMachine\Root, so browsers on this PC trust https://orbit:8443.
+         Meant for the PCs of dashboard users only. The agent itself does not need it (the updater pins the
+         CA file, the MeshCentral agent pins its server). A PC that already trusts it keeps it.
       5. Copy collectors + helper to C:\Program Files\Orbit.
       6. Install/upgrade Zabbix Agent 2 (MSI, silent, Authenticode signer checked), write our
          zabbix_agent2.conf (ServerActive=orbit:<port>, HostMetadata=orbit;<role>;key=<device_key>,
-         HostInterface=<this PC's IP towards Orbit>) + orbit.conf. The outside-checker PC gets
-         HostMetadata=orbit;<role>;outside_checker;key=<device_key> and outside-targets.json.
+         HostInterface=<this PC's IP towards Orbit>, no listening port, an allow-list of item keys) +
+         orbit.conf. The outside-checker PC gets HostMetadata=orbit;<role>;outside_checker;key=<device_key>
+         and outside-targets.json. With bin\orbit-zabbix.psk the agent encrypts its traffic with that
+         pre-shared key (C:\ProgramData\Orbit\zabbix-agent.psk, SYSTEM and Administrators only).
       7. Register scheduled tasks: session helper (at logon of any user, in the user's session),
          the Windows Update scan (SYSTEM, every 6 h) and Orbit Agent Update (SYSTEM, every 15 min and
          after start-up: updater\updater.ps1 installs signed updates rolled out on the dashboard).
@@ -48,11 +54,25 @@
     Default: the only bin\meshagent*.exe, if there is exactly one.
 .PARAMETER MeshInstallUrl
     Alternative: URL to download that same .exe from, e.g.
-    https://mesh.orbit:8443/meshagents?id=4&meshid=<id>&installflags=0 (needs the root CA, step 4).
+    https://mesh.orbit:8443/meshagents?id=4&meshid=<id>&installflags=0 (needs the root CA trusted on this
+    PC, step 4 / -TrustRootCa; the bin\meshagent*.exe way needs nothing).
 .PARAMETER ZabbixMsiPath
     Path to the Zabbix Agent 2 MSI. Default: the newest bin\zabbix_agent2-*-windows-amd64-openssl.msi.
 .PARAMETER RootCaPath
     Orbit root CA certificate. Default: bin\orbit-root-ca.crt (skipped with a warning if missing).
+    Always pinned for the updater; added to the Windows trust store only with -TrustRootCa.
+.PARAMETER TrustRootCa
+    Also add the Orbit root CA to LocalMachine\Root, so browsers trust the dashboard. Use it only on the
+    PCs of people who open the dashboard (admins): a trusted root CA on every PC means anyone who ever gets
+    its private key (it lives in the Orbit VM and its backups) could fake any website for every PC.
+.PARAMETER UntrustRootCa
+    Remove the Orbit root CA from LocalMachine\Root again (only the one this installer added).
+.PARAMETER ZabbixPskPath
+    Zabbix pre-shared key (hex, 32-512 digits) that encrypts and authenticates the agent's traffic.
+    Default: bin\orbit-zabbix.psk, if present. Without it the agent traffic is not encrypted.
+    Keep this file out of git and out of update packages; it goes only into the installer zip.
+.PARAMETER ZabbixPskIdentity
+    The PSK identity that Zabbix expects (Administration > General > Autoregistration). Default: orbit-agents.
 .PARAMETER Role
     auto | pc | server | rdp_server
 .PARAMETER OutsideChecker
@@ -91,6 +111,10 @@ param(
     [string]$MeshAgentPath,
     [string]$ZabbixMsiPath,
     [string]$RootCaPath,
+    [switch]$TrustRootCa,
+    [switch]$UntrustRootCa,
+    [string]$ZabbixPskPath,
+    [string]$ZabbixPskIdentity,
     [ValidateSet('auto', 'pc', 'server', 'rdp_server')][string]$Role = 'auto',
     [string]$SourceDir,
     [switch]$ForceMesh,
@@ -107,7 +131,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $BoundParams = $PSBoundParameters
 
-$OrbitVersion   = '0.2.1'   # replaced by ..\VERSION below
+$OrbitVersion   = '0.2.2'   # replaced by ..\VERSION below
 $DefaultServers = @('192.168.5.67', '192.168.72.67')
 # Host ports of the VirtualBox NAT forwards (infra/host/OrbitVM.Common.ps1, $OrbitPortSets).
 $PortSets       = @{
@@ -137,6 +161,11 @@ $WuTaskName     = 'Orbit WU Scan'
 $UpdateTaskName = 'Orbit Agent Update'
 $UpdateIdFile   = Join-Path $DataDir 'update-id.txt'   # random update identity, trusted on first use by the server
 $InstalledFile  = Join-Path $DataDir 'installed.json'
+$PskFile        = Join-Path $DataDir 'zabbix-agent.psk'   # Zabbix pre-shared key (SYSTEM + Administrators only)
+$DefaultPskIdentity = 'orbit-agents'
+$DefaultPskSource = 'bin\orbit-zabbix.psk'   # in the installer package (never in git or update packages)
+# Full path: the SYSTEM tasks must never pick up a powershell.exe from a user-writable PATH folder.
+$PowerShellExe  = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $ZabbixService  = 'Zabbix Agent 2'
 $MeshService    = 'Mesh Agent'
 
@@ -196,6 +225,9 @@ function Import-Settings {
     if (-not $script:MeshAgentPath -and $s.ContainsKey('MeshAgentPath')) { $script:MeshAgentPath = $s.MeshAgentPath }
     if (-not $script:ZabbixMsiPath -and $s.ContainsKey('ZabbixMsiPath')) { $script:ZabbixMsiPath = $s.ZabbixMsiPath }
     if (-not $script:RootCaPath -and $s.ContainsKey('RootCaPath')) { $script:RootCaPath = $s.RootCaPath }
+    if (-not $script:TrustRootCa -and -not $script:UntrustRootCa -and $s.ContainsKey('TrustRootCa') -and $s.TrustRootCa -eq $true) { $script:TrustRootCa = [switch]$true }
+    if (-not $script:ZabbixPskPath -and $s.ContainsKey('ZabbixPskPath')) { $script:ZabbixPskPath = $s.ZabbixPskPath }
+    if (-not $script:ZabbixPskIdentity -and $s.ContainsKey('ZabbixPskIdentity')) { $script:ZabbixPskIdentity = $s.ZabbixPskIdentity }
     if ($script:Role -eq 'auto' -and $s.ContainsKey('Role')) { $script:Role = $s.Role }
 }
 
@@ -337,26 +369,40 @@ function Set-HostsEntry {
 
 # ---------------------------------------------------------------- root CA
 function Install-OrbitRootCa {
-    # Caddy's local root CA (tls internal). Needed so https://mesh.orbit:<port> (agent download) and the
-    # dashboard are trusted. Recorded in $CaStateFile only when THIS installer added it.
+    # Caddy's local root CA (tls internal) in the Windows trust store, so browsers on this PC trust the
+    # dashboard (https://orbit:<port>). OPT-IN since the 2026-09-28 security review: the agent does not need
+    # it (the updater pins C:\Program Files\Orbit\orbit-root-ca.crt, the MeshCentral agent pins its server),
+    # and a root CA trusted by every PC lets whoever gets its key (VM disk, backups) fake ANY website there.
+    #   -TrustRootCa    add it (the PCs of dashboard users)
+    #   -UntrustRootCa  remove what this installer added
+    #   neither         keep what the PC has: where this installer added a root CA before (upgrades of 0.2.x),
+    #                   a renewed CA is added too; a new install adds nothing.
+    # Recorded in $CaStateFile only when THIS installer added it. Returns $true when the CA is trusted afterwards.
+    if ($UntrustRootCa) { Uninstall-OrbitRootCa; return $false }
+    $keep = (Test-Path -LiteralPath $CaStateFile) -and [bool](@(Get-Content -LiteralPath $CaStateFile | Where-Object { $_.Trim() }).Count)
     $p = Resolve-PackagePath $(if ($RootCaPath) { $RootCaPath } else { 'bin\orbit-root-ca.crt' })
     if (-not $p -or -not (Test-Path -LiteralPath $p)) {
-        Write-Log "Root CA not found ($p): HTTPS to Orbit will show a certificate warning until it is imported" 'WARN'
-        return
+        if ($TrustRootCa -or $keep) { Write-Log "Root CA not found ($p): browsers on this PC will show a certificate warning for Orbit" 'WARN' }
+        return $false
     }
     $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2($p)
-    if ($cert.Subject -ne $cert.Issuer) { Write-Log "Root CA skipped: $p is not a self-signed root ($($cert.Subject))" 'WARN'; return }
+    if ($cert.Subject -ne $cert.Issuer) { Write-Log "Root CA skipped: $p is not a self-signed root ($($cert.Subject))" 'WARN'; return $false }
     $store = New-Object Security.Cryptography.X509Certificates.X509Store('Root', 'LocalMachine')
     $store.Open('ReadWrite')
     try {
         $found = $store.Certificates.Find('FindByThumbprint', $cert.Thumbprint, $false)
         if ($found.Count -gt 0) {
             Write-Log "Root CA already trusted: $($cert.Subject) ($($cert.Thumbprint))"
-        } else {
-            $store.Add($cert)
-            Add-Content -LiteralPath $CaStateFile -Value $cert.Thumbprint -Encoding ASCII
-            Write-Log "Root CA added to LocalMachine\Root: $($cert.Subject) ($($cert.Thumbprint))"
+            return $true
         }
+        if (-not $TrustRootCa -and -not $keep) {
+            Write-Log 'Root CA not added to the Windows trust store (the agent does not need it). On PCs of dashboard users run the installer with -TrustRootCa.'
+            return $false
+        }
+        $store.Add($cert)
+        Add-Content -LiteralPath $CaStateFile -Value $cert.Thumbprint -Encoding ASCII
+        Write-Log "Root CA added to LocalMachine\Root: $($cert.Subject) ($($cert.Thumbprint))"
+        return $true
     } finally { $store.Close() }
 }
 
@@ -374,7 +420,86 @@ function Uninstall-OrbitRootCa {
 }
 
 # ---------------------------------------------------------------- folders + ACLs
+function Get-TrustedOwnerSids {
+    # Owners whose files in the data folder are trusted: SYSTEM, Administrators, TrustedInstaller, the account
+    # running this installer and the direct members of the local Administrators group (files an earlier
+    # install created as one of them).
+    $sids = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464',
+              [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+    try {
+        # The group name is localized, so it is looked up from its well-known SID.
+        $name = (New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')).Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]
+        $group = [ADSI]("WinNT://./{0},group" -f $name)
+        foreach ($m in @($group.psbase.Invoke('Members'))) {
+            $bytes = $m.GetType().InvokeMember('objectSid', 'GetProperty', $null, $m, $null)
+            if ($bytes) { $sids += (New-Object Security.Principal.SecurityIdentifier([byte[]]$bytes, 0)).Value }
+        }
+    } catch { Write-Log "Could not list the local Administrators group ($($_.Exception.Message)); trusting SYSTEM/Administrators/this account only" 'WARN' }
+    return @($sids | Select-Object -Unique)
+}
+
+function Remove-OrbitItemNoFollow {
+    # Deletes a file or folder without ever following a link: a junction or symbolic link is removed as a
+    # link and whatever it points to stays untouched.
+    param([IO.FileSystemInfo]$Item)
+    $isLink = [bool]($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    if ($Item -is [IO.DirectoryInfo]) {
+        if (-not $isLink) {
+            foreach ($c in $Item.GetFileSystemInfos()) { Remove-OrbitItemNoFollow $c }
+            $Item.Attributes = [IO.FileAttributes]::Normal
+        }
+        [IO.Directory]::Delete($Item.FullName, $false)
+    } else {
+        if (-not $isLink) { $Item.Attributes = [IO.FileAttributes]::Normal }
+        [IO.File]::Delete($Item.FullName)
+    }
+}
+
+function Repair-OrbitDataTree {
+    # Normal users can create folders in C:\ProgramData until the installer locks C:\ProgramData\Orbit. Someone
+    # could prepare it in advance (e.g. a "cache" junction to their own folder, where the SYSTEM collectors
+    # load compiled DLLs from) to get SYSTEM rights later. This removes every link (junction/symlink) and every
+    # file or folder whose owner is not in -TrustedSids. Files directly inside the -UserFileDirs folders
+    # (idle\: one file per user session, owned by that user) may belong to users. Links are never followed.
+    # Run it after the folder's ACL is locked, so nothing new can appear. Returns the removed paths.
+    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][string[]]$TrustedSids, [string[]]$UserFileDirs = @())
+    $removed = New-Object System.Collections.Generic.List[string]
+    $root = New-Object IO.DirectoryInfo($Path)
+    if (-not $root.Exists) { return }
+    $userDirs = @($UserFileDirs | ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') })
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($root)
+    while ($stack.Count -gt 0) {
+        $dir = $stack.Pop()
+        $inUserDir = @($userDirs | Where-Object { $_ -ieq $dir.FullName.TrimEnd('\') }).Count -gt 0
+        foreach ($item in $dir.GetFileSystemInfos()) {
+            $isLink = [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+            $ok = -not $isLink
+            if ($ok -and -not ($inUserDir -and $item -is [IO.FileInfo])) {
+                $owner = $null
+                try { $owner = $item.GetAccessControl([Security.AccessControl.AccessControlSections]::Owner).GetOwner([Security.Principal.SecurityIdentifier]).Value } catch { }
+                $ok = [bool]$owner -and ($TrustedSids -contains $owner)
+            }
+            if (-not $ok) {
+                Remove-OrbitItemNoFollow $item
+                $removed.Add($item.FullName)
+            } elseif ($item -is [IO.DirectoryInfo]) {
+                $stack.Push($item)
+            }
+        }
+    }
+    return $removed.ToArray()
+}
+
 function New-OrbitDataDir {
+    # A data folder that is itself a link (prepared by a user) is removed as a link and created fresh.
+    if (Test-Path -LiteralPath $DataDir) {
+        $di = Get-Item -LiteralPath $DataDir -Force
+        if (($di.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $di.PSIsContainer) {
+            Remove-OrbitItemNoFollow $di
+            Write-Log "$DataDir was a link or a file, not a folder: removed (the link target is untouched), folder created fresh" 'WARN'
+        }
+    }
     foreach ($d in @($DataDir, $IdleDir, $CacheDir)) { if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null } }
 
     $system = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
@@ -395,8 +520,16 @@ function New-OrbitDataDir {
     $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($admins, 'FullControl', $ci_oi, $noProp, $allow)))
     $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($users, 'Traverse, ReadAttributes, Synchronize', $none, $noProp, $allow)))
     Set-Acl -LiteralPath $DataDir -AclObject $acl
+    # Locked now: only SYSTEM and administrators can add anything. Remove what a user may have put here before.
+    foreach ($r in (Repair-OrbitDataTree -Path $DataDir -TrustedSids (Get-TrustedOwnerSids) -UserFileDirs @($IdleDir))) {
+        Write-Log "Removed from the data folder (a link, or not owned by SYSTEM/Administrators): $r" 'WARN'
+    }
+    foreach ($d in @($IdleDir, $CacheDir)) { if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null } }
     foreach ($d in @($CacheDir)) {
-        $a = Get-Acl -LiteralPath $d; $a.SetAccessRuleProtection($false, $false); Set-Acl -LiteralPath $d -AclObject $a
+        # Inherit the root's ACL only (no extra entries of its own).
+        $a = Get-Acl -LiteralPath $d
+        foreach ($rule in @($a.Access | Where-Object { -not $_.IsInherited })) { [void]$a.RemoveAccessRuleSpecific($rule) }
+        $a.SetAccessRuleProtection($false, $false); Set-Acl -LiteralPath $d -AclObject $a
     }
 
     # idle\: users can create files here and change/delete only files they created (CREATOR OWNER).
@@ -476,6 +609,49 @@ function Set-UpdateTrust {
     return $thumb
 }
 
+# ---------------------------------------------------------------- Zabbix PSK
+function Test-ZabbixPskText { param([string]$Text) return ($Text -cmatch '^[0-9a-fA-F]{32,512}$' -and ($Text.Length % 2) -eq 0) }
+function Test-ZabbixPskIdentity { param([string]$Text) return ($Text -cmatch '^[A-Za-z0-9._-]{1,64}$') }
+
+function Get-ZabbixTlsSettings {
+    # The TLS lines for zabbix_agent2.conf. With a pre-shared key the agent's traffic to Zabbix is encrypted and
+    # authenticated, so another device on the LAN can't send data in this PC's name or read what it reports.
+    # Source: -ZabbixPskPath / settings, else bin\orbit-zabbix.psk. Without one, an installed key is kept
+    # (upgrades: update packages never carry the key). No key at all = the comment line (unencrypted).
+    # The key file lives in C:\ProgramData\Orbit (SYSTEM + Administrators only; normal users can't read it).
+    param([string]$PreviousIdentity)
+    $identity = if ($ZabbixPskIdentity) { $ZabbixPskIdentity } elseif ($PreviousIdentity) { $PreviousIdentity } else { $DefaultPskIdentity }
+    if (-not (Test-ZabbixPskIdentity $identity)) { throw "ZabbixPskIdentity '$identity' is not valid (1-64 characters: letters, digits, . _ -)" }
+    $src = Resolve-PackagePath $(if ($ZabbixPskPath) { $ZabbixPskPath } else { $DefaultPskSource })
+    if ($src -and (Test-Path -LiteralPath $src)) {
+        $psk = ([IO.File]::ReadAllText($src)).Trim()
+        if (-not (Test-ZabbixPskText $psk)) { throw "$src is not a Zabbix PSK (an even number of 32-512 hex digits, e.g. from 'openssl rand -hex 32')" }
+        $old = if (Test-Path -LiteralPath $PskFile) { ([IO.File]::ReadAllText($PskFile)).Trim() } else { '' }
+        if ($old -ne $psk) { Write-TextNoBom -Path $PskFile -Text $psk; Write-Log "Zabbix PSK installed (identity $identity)" }
+        else { Write-Log "Zabbix PSK unchanged (identity $identity)" }
+    } elseif ($ZabbixPskPath) {
+        throw "ZabbixPskPath not found: $src"
+    } elseif (Test-Path -LiteralPath $PskFile) {
+        if (-not (Test-ZabbixPskText ([IO.File]::ReadAllText($PskFile)).Trim())) { throw "$PskFile is damaged (not a hex PSK)" }
+        Write-Log "Zabbix PSK kept (identity $identity)"
+    } else {
+        Write-Log 'No Zabbix PSK (bin\orbit-zabbix.psk): the agent talks to Zabbix unencrypted' 'WARN'
+        return [pscustomobject]@{ Identity = $null; Text = '# TLS: off. No Zabbix PSK in the installer package (bin\orbit-zabbix.psk); see docs\security-review.md.' }
+    }
+    $lines = @('### Encryption: pre-shared key (the key file is readable by SYSTEM and Administrators only)',
+               'TLSConnect=psk', 'TLSAccept=psk', "TLSPSKIdentity=$identity", "TLSPSKFile=$PskFile")
+    return [pscustomobject]@{ Identity = $identity; Text = ($lines -join "`r`n") }
+}
+
+function Set-OrbitConfPowerShellPath {
+    # orbit.conf calls C:\Windows\System32\...\powershell.exe by its full path; follow %SystemRoot% when Windows
+    # lives elsewhere (a path with spaces would need quotes, which the agent's cmd /C may strip: keep the default).
+    param([string]$Text, [string]$PowerShellPath)
+    $default = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+    if ($PowerShellPath -and $PowerShellPath -ne $default -and $PowerShellPath -notmatch '\s') { return $Text.Replace($default, $PowerShellPath) }
+    return $Text
+}
+
 # ---------------------------------------------------------------- Zabbix Agent 2
 function Get-InstalledProduct {
     param([string]$NamePattern)
@@ -549,7 +725,7 @@ function Get-DeviceKey {
     try {
         # PS 5.1 turns native stderr into error records; with 'Stop' that would abort, so relax it here.
         $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        try { $out = @(& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $inv 2>$null) } finally { $ErrorActionPreference = $old }
+        try { $out = @(& $PowerShellExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $inv 2>$null) } finally { $ErrorActionPreference = $old }
         $j = (@($out | Where-Object { $_ -is [string] }) -join "`n") | ConvertFrom-Json
         $k = [string]$j.device_key
         if ($k) { $script:RawDeviceKey = $k.Trim() }   # exact identity for the update check (installed.json)
@@ -560,8 +736,22 @@ function Get-DeviceKey {
     return $null
 }
 
+function ConvertTo-ZabbixAgentConf {
+    # zabbix_agent2.conf.template with its placeholders filled in.
+    param([string]$Template, [string]$ServerActive, [string]$HostMetadata, [string]$HostInterface, [string]$InstallDir, [string]$TlsSettings)
+    $tpl = $Template
+    if (-not $HostInterface) {
+        # Without it Zabbix would register the NAT gateway address; comment the line out rather than leave it empty.
+        $tpl = [regex]::Replace($tpl, '(?m)^HostInterface=\{\{HOST_INTERFACE\}\}', '# HostInterface= (not detected by the installer)')
+    }
+    if (-not $TlsSettings) { $TlsSettings = '# TLS: off' }
+    $conf = $tpl.Replace('{{SERVER_ACTIVE}}', $ServerActive).Replace('{{HOST_METADATA}}', $HostMetadata).Replace('{{HOST_INTERFACE}}', $HostInterface).Replace('{{INSTALL_DIR}}', $InstallDir).Replace('{{DATA_DIR}}', $DataDir).Replace('{{TLS_SETTINGS}}', $TlsSettings)
+    if ($conf -match '\{\{[A-Z_]+\}\}') { throw "zabbix_agent2.conf.template has an unknown placeholder: $($Matches[0])" }
+    return $conf
+}
+
 function Install-ZabbixAgent {
-    param([string]$ServerActive, [string]$HostMetadata, [string]$HostInterface)
+    param([string]$ServerActive, [string]$HostMetadata, [string]$HostInterface, [string]$TlsSettings)
     $installed = Get-InstalledProduct 'Zabbix Agent 2*'
     $msi = Resolve-ZabbixMsi
     $needMsi = $false
@@ -592,12 +782,8 @@ function Install-ZabbixAgent {
     if (-not (Test-Path -LiteralPath $confDir)) { New-Item -ItemType Directory -Path $confDir -Force | Out-Null }
 
     $tpl = [IO.File]::ReadAllText((Join-Path $SourceDir 'zabbix\zabbix_agent2.conf.template'))
-    if (-not $HostInterface) {
-        # Without it Zabbix would register the NAT gateway address; comment the line out rather than leave it empty.
-        $tpl = [regex]::Replace($tpl, '(?m)^HostInterface=\{\{HOST_INTERFACE\}\}', '# HostInterface= (not detected by the installer)')
-    }
-    $conf = $tpl.Replace('{{SERVER_ACTIVE}}', $ServerActive).Replace('{{HOST_METADATA}}', $HostMetadata).Replace('{{HOST_INTERFACE}}', $HostInterface).Replace('{{INSTALL_DIR}}', $zdir).Replace('{{DATA_DIR}}', $DataDir)
-    if ($conf -match '\{\{[A-Z_]+\}\}') { throw "zabbix_agent2.conf.template has an unknown placeholder: $($Matches[0])" }
+    $conf = ConvertTo-ZabbixAgentConf -Template $tpl -ServerActive $ServerActive -HostMetadata $HostMetadata `
+        -HostInterface $HostInterface -InstallDir $zdir -TlsSettings $TlsSettings
     $confPath = Join-Path $zdir 'zabbix_agent2.conf'
     $orbitConfSrc = Join-Path $SourceDir 'zabbix\zabbix_agent2.d\orbit.conf'
     $orbitConfDst = Join-Path $confDir 'orbit.conf'
@@ -608,7 +794,7 @@ function Install-ZabbixAgent {
         if ($oldConf -and -not (Test-Path -LiteralPath "$confPath.orig")) { Copy-Item -LiteralPath $confPath -Destination "$confPath.orig" }
         Write-TextNoBom -Path $confPath -Text $conf; $changed = $true
     }
-    $newOrbit = [IO.File]::ReadAllText($orbitConfSrc)
+    $newOrbit = Set-OrbitConfPowerShellPath -Text ([IO.File]::ReadAllText($orbitConfSrc)) -PowerShellPath $PowerShellExe
     $oldOrbit = if (Test-Path -LiteralPath $orbitConfDst) { [IO.File]::ReadAllText($orbitConfDst) } else { '' }
     if ($oldOrbit -ne $newOrbit) { Write-TextNoBom -Path $orbitConfDst -Text $newOrbit; $changed = $true }
 
@@ -630,7 +816,7 @@ function Register-OrbitTasks {
         $action = New-ScheduledTaskAction -Execute $wscript -Argument ('//B //Nologo "{0}"' -f $vbs)
     } else {
         # VBScript removed (future Windows): fall back to a hidden PowerShell (may flash briefly).
-        $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $ps1)
+        $action = New-ScheduledTaskAction -Execute $PowerShellExe -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $ps1)
     }
     $trigger = New-ScheduledTaskTrigger -AtLogOn        # any user
     # BUILTIN\Users, limited token: runs inside each user's own session as that user.
@@ -645,7 +831,7 @@ function Register-OrbitTasks {
 
     # Windows Update scan as SYSTEM, every 6 h (random start minute spreads load across PCs) + 15 min after boot.
     $sec = Join-Path $ProgramDir 'collectors\security.ps1'
-    $wuAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -WuScan' -f $sec)
+    $wuAction = New-ScheduledTaskAction -Execute $PowerShellExe -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -WuScan' -f $sec)
     $start = (Get-Date).Date.AddHours(1).AddMinutes((Get-Random -Minimum 0 -Maximum 360))
     $t1 = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Hours 6)
     $t2 = New-ScheduledTaskTrigger -AtStartup
@@ -667,7 +853,7 @@ function Register-OrbitTasks {
         Write-Log "Scheduled task kept: $TaskPath$UpdateTaskName"
         return
     }
-    $uAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $upd)
+    $uAction = New-ScheduledTaskAction -Execute $PowerShellExe -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $upd)
     $u1 = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes((Get-Random -Minimum 2 -Maximum 15))) -RepetitionInterval (New-TimeSpan -Minutes 15)
     $u2 = New-ScheduledTaskTrigger -AtStartup
     $u2.Delay = 'PT5M'
@@ -811,6 +997,8 @@ function Invoke-Uninstall {
 }
 
 # ---------------------------------------------------------------- main
+# Dot-sourced (agent\tests\Test-AgentHardening.ps1): define the functions only, change nothing.
+if ($MyInvocation.InvocationName -eq '.') { return }
 if (-not (Test-IsAdmin)) { Write-Error 'Run Install-Orbit.ps1 as Administrator (or SYSTEM).'; exit 5 }
 
 try {
@@ -818,6 +1006,14 @@ try {
 
     Write-Log "=== Orbit install $OrbitVersion started on $env:COMPUTERNAME as $([Security.Principal.WindowsIdentity]::GetCurrent().Name) ==="
     Import-Settings
+    if ($TrustRootCa -and $UntrustRootCa) { throw 'Use -TrustRootCa or -UntrustRootCa, not both' }
+    $prevPskIdentity = $null
+    if (Test-Path -LiteralPath $InstalledFile) {
+        try {
+            $pj = [IO.File]::ReadAllText($InstalledFile) | ConvertFrom-Json
+            if ($pj.PSObject.Properties['zabbix_psk_identity'] -and (Test-ZabbixPskIdentity ([string]$pj.zabbix_psk_identity))) { $prevPskIdentity = [string]$pj.zabbix_psk_identity }
+        } catch { }
+    }
     if ($Upgrade) {
         # Keep what the first install decided (the updater passes no other arguments).
         if (-not (Test-Path -LiteralPath $InstalledFile)) { throw 'Upgrade: Orbit is not installed here (no installed.json); run a normal install' }
@@ -851,7 +1047,8 @@ try {
     $hostInterface = Get-SourceIPv4 -Target $picked -Port $zabbixPort
     if (-not $hostInterface) { Write-Log 'Could not find this PC''s IPv4 towards Orbit; HostInterface not set' 'WARN' }
 
-    try { Install-OrbitRootCa } catch { Write-Log "Root CA: $($_.Exception.Message)" 'WARN' }
+    $caTrusted = $false
+    try { $caTrusted = [bool](Install-OrbitRootCa) } catch { Write-Log "Root CA: $($_.Exception.Message)" 'WARN' }
 
     Copy-OrbitFiles
     $deviceKey = Get-DeviceKey
@@ -859,7 +1056,8 @@ try {
     # Extra role: auto-registration links "Orbit Outside Checker" when the metadata contains ";outside_checker".
     if ($isOutsideChecker) { $hostMetadata += ';outside_checker' }
     if ($deviceKey) { $hostMetadata += ";key=$deviceKey" } else { Write-Log 'device_key not available; HostMetadata without key' 'WARN' }
-    Install-ZabbixAgent -ServerActive $serverActive -HostMetadata $hostMetadata -HostInterface $hostInterface
+    $tls = Get-ZabbixTlsSettings -PreviousIdentity $prevPskIdentity
+    Install-ZabbixAgent -ServerActive $serverActive -HostMetadata $hostMetadata -HostInterface $hostInterface -TlsSettings $tls.Text
     $caThumb = $null
     try { $caThumb = Set-UpdateTrust } catch { Write-Log "Auto-update setup: $($_.Exception.Message)" 'WARN' }
     Register-OrbitTasks
@@ -874,6 +1072,8 @@ try {
         dashboard = ('https://orbit:{0}' -f $httpsPort)
         device_key = $script:RawDeviceKey
         ca_thumbprint = $caThumb
+        root_ca_trusted = $caTrusted
+        zabbix_psk_identity = $tls.Identity
         auto_update = [bool]($caThumb -and (Test-Path -LiteralPath (Join-Path $ProgramDir 'update-pubkey.txt')) -and (Test-Path -LiteralPath (Join-Path $ProgramDir 'updater\updater.ps1')))
         installed_at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     }

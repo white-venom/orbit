@@ -24,6 +24,7 @@ from ..exchange_lines import ProbeResult
 from ..firewalls import ApiCredentials, probe_api
 from ..firewalls.syslog import SyslogThreatCounter
 from ..models import Device, Event, Firewall, Line, LogonEvent, RdpSession
+from ..risk import ACTIVATION_STATUSES
 from ..timeutil import parse_ts, utcnow
 from ..type_guess import TypeGuess, guess_device_type
 from . import zabbix_firewall as fwmap
@@ -326,6 +327,40 @@ def _text(value: Any) -> str:
     return str(value or "").replace("\x00", "").strip()
 
 
+# Windows LicenseStatus (SoftwareLicensingProduct): 0 unlicensed, 1 licensed, 2 OOB grace, 3 OOT grace,
+# 4 non-genuine grace, 5 notification, 6 extended grace.
+ACTIVATION_BY_CODE = {0: "unlicensed", 1: "licensed", 2: "grace", 3: "grace", 4: "grace", 5: "notification", 6: "grace"}
+_FULL_PRODUCT_KEY = re.compile(r"[A-Z0-9]{5}(?:-[A-Z0-9]{5}){4}", re.IGNORECASE)
+
+
+def map_windows_activation(raw: Any) -> dict[str, Any]:
+    """orbit.inventory windows_activation -> {status, status_code, channel, product, partial_key}.
+    The status code wins over the status text; anything unreadable is "unknown". Only a 5-character partial key
+    is kept, and anything that looks like a full product key is dropped."""
+    if not isinstance(raw, dict):
+        raw = {}
+    code = raw.get("status_code")
+    code = code if isinstance(code, int) and not isinstance(code, bool) and code in ACTIVATION_BY_CODE else None
+    status = _text(raw.get("status")).lower()
+    if code is not None:
+        status = ACTIVATION_BY_CODE[code]
+    elif status not in ACTIVATION_STATUSES:
+        status = "unknown"
+
+    def clean(value: Any, limit: int) -> str | None:
+        t = _FULL_PRODUCT_KEY.sub("", _text(value)).strip()[:limit]
+        return t or None
+
+    partial = _text(raw.get("partial_key")).upper()
+    return {
+        "status": status,
+        "status_code": code,
+        "channel": clean(raw.get("channel"), 40),
+        "product": clean(raw.get("product"), 120),
+        "partial_key": partial if re.fullmatch(r"[A-Z0-9]{5}", partial) else None,
+    }
+
+
 def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Cached inventory fields for a Device from the orbit.* JSON items (see docs/zabbix-items.md).
     Missing items are left out. Extra keys: device_key (identity) and serial (display)."""
@@ -362,6 +397,8 @@ def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
             "install_date": _str_or_none(os_.get("install_date")),
             "last_boot_at": _str_or_none(os_.get("last_boot_at")),
         }
+        if "windows_activation" in inv:  # agent 0.2.1+; older agents send nothing ("not reported")
+            out["os"]["windows_activation"] = map_windows_activation(inv.get("windows_activation"))
         out["os_product_type"] = str(os_.get("product_type") or "")
         # Clip agent strings to the column sizes: PostgreSQL rejects longer values (SQLite would not).
         if device_key:
@@ -543,12 +580,14 @@ def map_users(value: Any) -> LiveUsers | None:
     cpu_count = _int(data.get("cpu_count"))
     mem = _float(data.get("mem_total_mb"))
     gpu = data.get("gpu")
+    window = _float(data.get("cpu_window_s"))
     return LiveUsers(
         cpu_count=cpu_count if cpu_count and cpu_count > 0 else None,
         mem_total_mb=mem if mem and mem > 0 else None,
         gpu_available=gpu if isinstance(gpu, bool) else None,
         collected_at=parse_ts(data.get("collected_at")),
         users=users,
+        cpu_window_s=round(window, 1) if window is not None and window > 0 else None,
     )
 
 
@@ -1230,6 +1269,46 @@ def points_from_trends(rows: list[dict[str, Any]], scale: float = 1.0) -> Points
     return out
 
 
+def _step_seconds(points: Points) -> int:
+    """Typical gap between two samples of one item (median), in seconds; 60 when it can't be told."""
+    stamps = sorted(int(ts.timestamp()) for ts, _ in points)
+    gaps = sorted(b - a for a, b in itertools.pairwise(stamps) if b > a)
+    return max(1, gaps[len(gaps) // 2]) if gaps else 60
+
+
+def sum_series(series: list[Points]) -> Points:
+    """Adds the series of several items into one, e.g. the traffic of each network card of a PC.
+
+    Every item is collected at its own offset, so raw timestamps never match. Samples are grouped into buckets
+    of the slowest item's step; in each bucket every item counts once (its average there). An item with no
+    sample in a bucket uses its nearest sample up to 2 steps away (earlier first), so one late sample doesn't
+    dip the sum. Buckets where no item has data are left out, so a real gap stays a gap."""
+    items = [s for s in series if s]
+    if not items:
+        return []
+    if len(items) == 1:
+        return sorted(items[0])
+    step = max(_step_seconds(s) for s in items)
+    per_item: list[dict[int, float]] = []
+    for s in items:
+        acc: dict[int, list[float]] = {}
+        for ts, v in s:
+            acc.setdefault(int(ts.timestamp()) // step * step, []).append(v)
+        per_item.append({b: sum(vs) / len(vs) for b, vs in acc.items()})
+    out: Points = []
+    for b in sorted(set().union(*per_item)):
+        total = 0.0
+        for buckets in per_item:
+            if b in buckets:
+                total += buckets[b]
+                continue
+            near = next((buckets[n] for n in (b - step, b - 2 * step, b + step, b + 2 * step) if n in buckets), None)
+            if near is not None:
+                total += near
+        out.append((datetime.fromtimestamp(b, UTC), total))
+    return out
+
+
 def _users_now(host_items: dict[str, dict[str, Any]]) -> tuple[set[str], set[str]]:
     """(all user names, user names with a remote client) from orbit.users, else orbit.sessions."""
     users: set[str] = set()
@@ -1689,12 +1768,26 @@ class ZabbixProvider(Provider):
         except ZabbixError:
             return []
 
+    def _summed_series(self, hostid: str | None, prefix: str, range_: str) -> Points:
+        """All items whose key starts with `prefix` (one per network card), added up per time bucket: the same
+        total as the "now" value (DeviceLive.rx_bps / tx_bps sums every card's last value)."""
+        if not hostid:
+            return []
+        try:
+            host_items = self._items([hostid]).get(hostid, {})
+        except ZabbixError:
+            return []
+        items = [it for k, it in sorted(host_items.items()) if k.startswith(prefix)]
+        return sum_series(
+            [self._item_series(str(it["itemid"]), int(it.get("value_type", VALUE_TYPE_FLOAT)), range_) for it in items]
+        )
+
     def device_metrics(self, device: Device, metric: str, range_: str) -> Points:
+        if metric in ("rx", "tx"):
+            return self._summed_series(device.zabbix_host_id, KEY_NET_IN if metric == "rx" else KEY_NET_OUT, range_)
         matchers: dict[str, Any] = {
             "cpu": lambda k: k == KEY_CPU,
             "ram": lambda k: k in (KEY_RAM_WIN, KEY_RAM),
-            "rx": lambda k: k.startswith(KEY_NET_IN),
-            "tx": lambda k: k.startswith(KEY_NET_OUT),
             "latency": lambda k: k.startswith(KEY_ICMP_SEC),
         }
         scale = 1000.0 if metric == "latency" else 1.0

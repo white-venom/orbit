@@ -5,7 +5,7 @@ import { ArrowLeft, Camera, Download, Info, MonitorPlay, Pencil, Search, Trash2 
 import { useDevice, useDeviceMetrics } from '@/lib/queries'
 import { useAuth } from '@/lib/auth'
 import { api } from '@/lib/api'
-import { absoluteTime, formatBps, formatBytesGb, formatDuration, relativeTime, DASH } from '@/lib/format'
+import { absoluteTime, daysAgo, formatBps, formatBytesGb, formatDuration, relativeTime, softwareVersion, DASH } from '@/lib/format'
 import {
   deviceTypeLabel,
   healthStatus,
@@ -30,15 +30,22 @@ import { ConfirmDialog } from '@/components/ui/dialog'
 import { useToast } from '@/components/ui/toast'
 import { DeviceTypeIcon, Mono, NoAgentBadge } from '@/components/domain'
 import { MetricChart, RangePicker } from '@/components/metric-chart'
-import { RiskBadge, SecurityIssueList } from '@/components/security'
-import { riskByPortRow, riskyPortSummary, SEVERITY_ORDER } from '@/lib/security'
+import { RiskBadge, SecurityIssueList, SoftwareRiskBadge } from '@/components/security'
+import { SEVERITY_ORDER } from '@/lib/security'
+import { filterPortGroups, groupOpenPorts, portGroupSummary, reachLabel, riskRank, type PortGroup } from '@/lib/open-ports'
+import { ACTIVATION_FIX, activationStatus, activationText, isPlaceholderSerial } from '@/lib/device-columns'
 import { ServesBranchCard } from '@/components/serves-branch'
 import { hasUsersView, processItems } from '@/lib/users'
+import { clientPlaceText, noClientText, sharedPcHint, splitSessions } from '@/lib/rdp-hosts'
 import { OverflowList } from '@/components/overflow-list'
+import { DataUsageSection, DeviceSitesCard } from '@/components/data-usage'
 import { UsersTab } from './device-users'
 import { LogonHistory } from './logins'
 import { SwitchPortLink, SwitchPortsTab } from './switch-ports'
-import { RenameDeviceDialog } from './locations-dialogs'
+import { ChangeTypeDialog, RenameDeviceDialog } from './locations-dialogs'
+import { InstallAgentButton } from './install-agent-dialog'
+import { RetiredNotice } from './device-retired'
+import { needsAgent } from '@/lib/install-agent'
 
 const CHASSIS_LABEL: Record<string, string> = {
   rack: 'Rack server',
@@ -52,7 +59,9 @@ const CHASSIS_LABEL: Record<string, string> = {
 
 /** Builds a .rdp file so "Open RDP" works with the built-in Windows client (mstsc). */
 function downloadRdp(address: string, name: string) {
-  const content = [`full address:s:${address}`, 'prompt for credentials:i:1', 'administrative session:i:0', 'screen mode id:i:2'].join('\r\n')
+  // The address comes from the agent: keep one line, so it can't add its own settings (e.g. drive sharing).
+  const safe = address.split(/[\r\n]/)[0].trim()
+  const content = [`full address:s:${safe}`, 'prompt for credentials:i:1', 'administrative session:i:0', 'screen mode id:i:2'].join('\r\n')
   const blob = new Blob([content], { type: 'application/x-rdp' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
@@ -71,7 +80,11 @@ export function DeviceDetailPage() {
   // ?tab=users opens the Users tab (link from the RDP page's server tiles).
   const [params] = useSearchParams()
   const showUsers = d ? hasUsersView(d) : false
-  const initialTab = params.get('tab') === 'users' && showUsers ? 'users' : 'overview'
+  // ?tab=network opens the Network tab (links from "Top data users" and Internet usage: data used, sites).
+  const initialTab =
+    params.get('tab') === 'users' && showUsers ? 'users' : params.get('tab') === 'network' ? 'network' : 'overview'
+  // Controlled, so links inside a tab (e.g. "3 users" on the Overview) can switch tabs.
+  const [tab, setTab] = useState<string | null>(null)
   // Height of the pinned header + tabs, so cards can stick just below it.
   const stickyRef = useRef<HTMLDivElement>(null)
   const [stickyH, setStickyH] = useState(0)
@@ -104,7 +117,8 @@ export function DeviceDetailPage() {
         </div>
       ) : (
         <Tabs
-          defaultValue={initialTab}
+          value={tab ?? initialTab}
+          onValueChange={setTab}
           // Cards below use this to stay in view just under the pinned header.
           style={{ '--detail-top': `${Math.max(0, stickyH - 12)}px` } as CSSProperties}
         >
@@ -128,12 +142,13 @@ export function DeviceDetailPage() {
                 Network <TabCount n={d.ips.length || null} />
               </TabsTrigger>
               <TabsTrigger value="ports">
-                Open ports <TabCount n={agentless ? null : d.open_ports.length || null} />
+                {/* Services, not listeners: one port on IPv4, IPv6 and every network card counts once. */}
+                Open ports <TabCount n={agentless ? null : groupOpenPorts(d).length || null} />
               </TabsTrigger>
               <TabsTrigger value="software">
                 Software <TabCount n={agentless ? null : d.software.length || null} />
               </TabsTrigger>
-              {d.type === 'rdp_server' || d.sessions.length > 0 || (d.session_history?.length ?? 0) > 0 || agentless ? (
+              {d.type === 'rdp_server' || d.session_host || d.sessions.length > 0 || (d.session_history?.length ?? 0) > 0 || agentless ? (
                 <TabsTrigger value="sessions">
                   RDP sessions <span className="text-xs text-subtle">{d.sessions.length}</span>
                 </TabsTrigger>
@@ -143,7 +158,7 @@ export function DeviceDetailPage() {
             </TabsList>
           </div>
             <TabsContent value="overview" className="mt-4">
-              {agentless ? <AgentlessOverview d={d} /> : <OverviewTab d={d} />}
+              {agentless ? <AgentlessOverview d={d} /> : <OverviewTab d={d} onShowUsers={showUsers ? () => setTab('users') : undefined} />}
             </TabsContent>
             {showUsers ? (
               <TabsContent value="users" className="mt-4">
@@ -159,29 +174,13 @@ export function DeviceDetailPage() {
               <NetworkTab d={d} />
             </TabsContent>
             <TabsContent value="ports" className="mt-4">
-              {agentless ? <NoAgentCard title="Open ports" /> : <PortsTab d={d} />}
+              {agentless ? <NoAgentCard title="Open ports" d={d} /> : <PortsTab d={d} />}
             </TabsContent>
             <TabsContent value="software" className="mt-4">
-              {agentless ? <NoAgentCard title="Installed software" /> : <SoftwareTab d={d} />}
+              {agentless ? <NoAgentCard title="Installed software" d={d} /> : <SoftwareTab d={d} />}
             </TabsContent>
             <TabsContent value="sessions" className="mt-4">
-              <div className="flex flex-col gap-4">
-                <Card>
-                  {d.type !== 'rdp_server' ? <CardHeader title="Connected now" /> : null}
-                  <SessionsTable
-                    sessions={d.sessions}
-                    showServer={d.type !== 'rdp_server'}
-                    emptyHint={
-                      d.type === 'rdp_server'
-                        ? d.online === 'offline'
-                          ? 'The server is offline.'
-                          : 'No one is connected to this server right now.'
-                        : 'This PC has no open RDP session right now.'
-                    }
-                  />
-                </Card>
-                {d.type !== 'rdp_server' ? <SessionHistoryCard sessions={d.session_history ?? []} /> : null}
-              </div>
+              <SessionsTab d={d} />
             </TabsContent>
             {agentless ? null : (
               <TabsContent value="logins" className="mt-4">
@@ -226,9 +225,16 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
     onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not retire the device'),
   })
   // A shared PC runs Windows Server, so RDP doesn't log off the person at the desk: "Open RDP" is safe there too.
-  const isServer = d.type === 'server' || d.type === 'rdp_server' || d.type === 'shared_pc'
+  // So is a "PC" that runs Windows Server and hosts other people's sessions (the backend then sends its address).
+  const isServer =
+    d.type === 'server' || d.type === 'rdp_server' || d.type === 'shared_pc' || (!!d.session_host && !!d.remote.rdp_address)
   const rdpAddress = d.remote.rdp_address ?? d.primary_ip
+  // Several people logged in: one name would be an arbitrary pick that changes between reloads.
+  const userCount = d.users_totals ? (d.users?.length ?? 0) : 0
   const inet = internetView(d)
+  // A retired device (opened from an old event, audit entry or bookmark) is read-only here.
+  const retired = d.state === 'retired'
+  const canChange = can('devices.manage') && !d.view_only && !retired
 
   return (
     <div className="flex flex-wrap items-start justify-between gap-4">
@@ -265,7 +271,7 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
               <Mono>{d.primary_ip}</Mono>
             </>
           ) : null}
-          {d.logged_in_user ? ` · ${d.logged_in_user}` : ''}
+          {userCount > 1 ? ` · ${userCount} users logged in` : d.logged_in_user ? ` · ${d.logged_in_user}` : ''}
           {d.view_only ? (
             <Tooltip content="You see this server because it serves your branch. You can't change it.">
               <span className="ml-2 align-middle">
@@ -277,6 +283,8 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Freshness asOf={asOf} onRefresh={onRefresh} refreshing={refreshing} />
+        {/* PCs Orbit knows without the agent (RDP sessions, network scan, added by hand): help install it. */}
+        {needsAgent(d) && !d.view_only && !retired ? <InstallAgentButton target={d} /> : null}
         {isServer && rdpAddress && can('remote.connect') ? (
           <Tooltip content="Downloads a Remote Desktop (mstsc) file for this server">
             <Button icon={<Download />} onClick={() => downloadRdp(rdpAddress, d.hostname)}>
@@ -295,17 +303,18 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
             Screenshot (phase 2)
           </Button>
         ) : null}
-        {can('devices.manage') && !d.view_only ? (
+        {canChange ? (
           <Button icon={<Pencil />} onClick={() => setEditing(true)}>
             Edit
           </Button>
         ) : null}
-        {can('devices.manage') && !d.view_only ? (
+        {canChange ? (
           <Button variant="danger" icon={<Trash2 />} onClick={() => setConfirm(true)}>
             Retire
           </Button>
         ) : null}
       </div>
+      {retired ? <RetiredNotice d={d} /> : null}
       {editing ? (
         // Name shown in Orbit + notes; the same dialog as Locations → Rename (PATCH /devices/{id}).
         <RenameDeviceDialog
@@ -332,7 +341,60 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
   )
 }
 
-function OverviewTab({ d }: { d: DeviceDetail }) {
+/** "3 users" (opens the Users tab) when several people are logged in, else the one user, "No one" or why unknown. */
+function LoggedInValue({ d, onShowUsers, missing }: { d: DeviceDetail; onShowUsers?: () => void; missing: React.ReactNode }) {
+  const users = d.users_totals ? (d.users ?? []) : null
+  if (users && users.length > 1) {
+    const label = `${users.length} users`
+    return onShowUsers ? (
+      <button type="button" onClick={onShowUsers} className="text-link hover:underline">
+        {label}
+      </button>
+    ) : (
+      <span>{label}</span>
+    )
+  }
+  if (users && users.length === 1) return <span>{users[0].domain ? `${users[0].domain}\\${users[0].username}` : users[0].username}</span>
+  if (users && users.length === 0) return <Missing>No one</Missing>
+  return <>{d.logged_in_user ?? missing}</>
+}
+
+/**
+ * A "PC" that looks like a shared PC (Windows Server, desktop chassis, several users): says so and offers the type
+ * change (devices.manage only). Nothing changes by itself.
+ */
+function SharedPcHint({ d }: { d: DeviceDetail }) {
+  const { can } = useAuth()
+  const qc = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const reason = sharedPcHint(d)
+  if (!reason || !can('devices.manage') || d.view_only || d.state === 'retired') return null
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-info-soft px-4 py-2.5 text-sm text-info xl:col-span-3">
+      <Info className="size-4 shrink-0" aria-hidden />
+      <span className="min-w-0 flex-1">Looks like a Shared PC ({reason}).</span>
+      <Button size="sm" onClick={() => setOpen(true)}>
+        Change type
+      </Button>
+      {open ? (
+        <ChangeTypeDialog
+          devices={[d]}
+          initialType="shared_pc"
+          onClose={() => setOpen(false)}
+          onDone={() => {
+            void qc.invalidateQueries({ queryKey: ['device', d.id] })
+            void qc.invalidateQueries({ queryKey: ['devices'] })
+            void qc.invalidateQueries({ queryKey: ['overview'] })
+            void qc.invalidateQueries({ queryKey: ['rdp-servers'] })
+            void qc.invalidateQueries({ queryKey: ['security'] })
+          }}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => void }) {
   const [range, setRange] = useState<MetricRange>('24h')
   const cpu = useDeviceMetrics(d.id, 'cpu', range)
   const ram = useDeviceMetrics(d.id, 'ram', range)
@@ -349,6 +411,7 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
     // items-start: each column keeps its own height (no empty stretched card).
     // The Usage card stays in view under the pinned tabs while the right-hand cards scroll.
     <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-3">
+      <SharedPcHint d={d} />
       <Card className="xl:sticky xl:top-[var(--detail-top,40px)] xl:col-span-2">
         <CardHeader title="Usage" actions={<RangePicker value={range} onChange={setRange} />} />
         <CardBody className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -408,7 +471,7 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
                     <Missing>Never</Missing>
                   ),
                 ],
-                ['Logged in', d.logged_in_user ?? (nobody ? <Missing>No one</Missing> : miss)],
+                ['Logged in', <LoggedInValue key="li" d={d} onShowUsers={onShowUsers} missing={nobody ? <Missing>No one</Missing> : miss} />],
                 ['Agent', d.agent_version ?? <Missing>{d.discovered_by && d.discovered_by !== 'agent' ? 'No Orbit agent' : 'Version not reported yet'}</Missing>, !!d.agent_version],
               ]}
             />
@@ -419,10 +482,11 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
           <CardBody>
             <KeyValue
               items={[
-                ['Model', [hw.manufacturer, hw.model].filter(Boolean).join(' ') || d.switch?.model || miss],
+                ...(hw.manufacturer || d.type !== 'switch' ? [['Brand', hw.manufacturer || miss] as [string, React.ReactNode]] : []),
+                ['Model', hw.model || d.switch?.model || miss],
                 ['CPU', hw.cpu ? `${hw.cpu}${hw.cpu_cores ? ` · ${hw.cpu_cores} cores` : ''}` : miss],
                 ['RAM', hw.ram_gb ? formatBytesGb(hw.ram_gb) : miss],
-                ['Serial', hw.bios_serial ?? d.serial ?? miss, !!(hw.bios_serial ?? d.serial)],
+                ['Serial', <SerialValue key="serial" bios={hw.bios_serial} serial={d.serial} missing={miss} />],
                 ...(hw.chassis ? [['Chassis', CHASSIS_LABEL[hw.chassis] ?? hw.chassis] as [string, React.ReactNode]] : []),
                 ...(hw.disks.length === 0 && d.type !== 'switch' ? [['Disks', miss] as [string, React.ReactNode]] : []),
                 ...hw.disks.map(
@@ -456,6 +520,7 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
               items={[
                 ['OS', [d.os.name, d.os.version].filter(Boolean).join(' ') || miss],
                 ['Build', d.os.build ?? miss, !!d.os.build],
+                ['Windows activation', d.windows_activation ? <ActivationValue a={d.windows_activation} /> : miss],
                 [
                   'Antivirus',
                   av ? (
@@ -478,7 +543,12 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
                         <StatusBadge status={{ kind: 'ok', label: 'Up to date' }} />
                       )}
                       <span className="text-xs text-subtle">
-                        {wu.last_installed_at ? `last installed ${relativeTime(wu.last_installed_at)}` : 'last install date not reported'}
+                        {/* Same words as the "updates pending" issue: today / yesterday / N days ago. */}
+                        {wu.last_installed_at ? (
+                          <span title={absoluteTime(wu.last_installed_at)}>last installed {daysAgo(wu.last_installed_at)}</span>
+                        ) : (
+                          'last install date not reported'
+                        )}
                       </span>
                     </span>
                   ) : (
@@ -519,7 +589,17 @@ function AgentlessOverview({ d }: { d: DeviceDetail }) {
                   ),
                 ],
                 ['User', d.logged_in_user ?? last?.username ?? DASH],
-                ['RDP server', last?.server_name ?? DASH, true],
+                [
+                  'RDP host',
+                  last ? (
+                    <Link key="srv" to={`/devices/${last.server_id}`} className="text-link hover:underline">
+                      {last.server_name}
+                    </Link>
+                  ) : (
+                    DASH
+                  ),
+                  true,
+                ],
                 ['Notes', d.notes ?? DASH],
               ]}
             />
@@ -527,28 +607,122 @@ function AgentlessOverview({ d }: { d: DeviceDetail }) {
         </Card>
         <SessionHistoryCard sessions={d.session_history ?? []} />
       </div>
-      <NoAgentCard title="Hardware & software" />
+      <NoAgentCard title="Hardware & software" d={d} />
     </div>
   )
 }
 
-function NoAgentCard({ title }: { title: string }) {
+function NoAgentCard({ title, d }: { title: string; d: DeviceDetail }) {
   return (
     <Card>
       <CardHeader title={title} />
-      <EmptyState icon={<Info />} title="No Orbit agent on this PC">
+      <EmptyState
+        icon={<Info />}
+        title="No Orbit agent on this PC"
+        action={d.view_only || d.state === 'retired' ? undefined : <InstallAgentButton target={d} variant="primary" />}
+      >
         {NO_AGENT_HINT} Until then Orbit knows it only from the RDP servers' session data.
       </EmptyState>
     </Card>
   )
 }
 
-function SessionHistoryCard({ sessions }: { sessions: RdpSession[] }) {
+function SessionHistoryCard({
+  sessions,
+  deviceId,
+  emptyHint = 'No ended RDP sessions from this PC are recorded yet.',
+}: {
+  sessions: RdpSession[]
+  /** On an RDP host: its own sessions need no "RDP server" column (shown only when some ran elsewhere). */
+  deviceId?: number
+  emptyHint?: string
+}) {
+  const showServer = deviceId === undefined || sessions.some((s) => s.server_id !== deviceId)
   return (
     <Card>
       <CardHeader title="Session history" description={sessions.length > 0 ? `Last ${sessions.length} ended sessions` : undefined} />
-      <SessionsTable sessions={sessions} emptyHint="No ended RDP sessions from this PC are recorded yet." />
+      <SessionsTable sessions={sessions} showServer={showServer} emptyHint={emptyHint} />
     </Card>
+  )
+}
+
+/**
+ * The RDP sessions tab. On an RDP host (RDP server, shared PC, a PC others work on over Remote Desktop): the
+ * sessions on this machine, then the ones this PC opened elsewhere (if any), then the history of both.
+ * On any other PC: the sessions it opened on RDP servers, and their history.
+ */
+function SessionsTab({ d }: { d: DeviceDetail }) {
+  const host = d.type === 'rdp_server' || !!d.session_host
+  const { hosted, opened } = splitSessions(d.id, d.sessions)
+  const history = d.session_history ?? []
+  if (!host)
+    return (
+      <div className="flex flex-col gap-4">
+        <Card>
+          <CardHeader title="Connected now" />
+          <SessionsTable sessions={d.sessions} emptyHint="This PC has no open RDP session right now." />
+        </Card>
+        <SessionHistoryCard sessions={history} />
+      </div>
+    )
+  const what = d.type === 'rdp_server' ? 'this server' : 'this machine'
+  return (
+    <div className="flex flex-col gap-4">
+      <Card>
+        <CardHeader
+          title={`Sessions on ${what}`}
+          description={d.type === 'rdp_server' ? undefined : 'People working on this machine over Remote Desktop, and at its console'}
+        />
+        <SessionsTable
+          sessions={hosted}
+          showServer={false}
+          emptyHint={d.online === 'offline' ? `The ${d.type === 'rdp_server' ? 'server' : 'machine'} is offline.` : `No one is connected to ${what} right now.`}
+        />
+      </Card>
+      {opened.length > 0 ? (
+        <Card>
+          <CardHeader title="Opened from this machine" description="Its own sessions on other RDP hosts" />
+          <SessionsTable sessions={opened} />
+        </Card>
+      ) : null}
+      <SessionHistoryCard sessions={history} deviceId={d.id} emptyHint={`No ended RDP sessions on ${what} are recorded yet.`} />
+    </div>
+  )
+}
+
+/**
+ * The BIOS serial, or, when the maker left a filler such as "Default string", Orbit's device ID (system UUID or
+ * board serial) with a note, so the row never shows a meaningless value.
+ */
+function SerialValue({ bios, serial, missing }: { bios: string | null; serial: string | null; missing: React.ReactNode }) {
+  if (bios && !isPlaceholderSerial(bios)) return <Mono>{bios}</Mono>
+  if (serial && !isPlaceholderSerial(serial)) {
+    if (!bios) return <Mono>{serial}</Mono> // added by hand, or no inventory yet: the serial Orbit has
+    return (
+      <span className="flex flex-col">
+        <Mono>{serial}</Mono>
+        <span className="text-xs text-subtle">Serial number not set by the maker; this is the device ID Orbit uses instead.</span>
+      </span>
+    )
+  }
+  return bios ? <Missing>Not set by the maker</Missing> : <>{missing}</>
+}
+
+/** Windows activation on the device page: status (+ licence type), the key's last 5 characters, and a fix hint. */
+function ActivationValue({ a }: { a: NonNullable<DeviceDetail['windows_activation']> }) {
+  const notActivated = a.status === 'unlicensed' || a.status === 'notification' || a.status === 'grace'
+  return (
+    <span className="flex flex-col gap-1">
+      <span className="flex flex-wrap items-center gap-1.5">
+        <StatusBadge status={{ kind: activationStatus[a.status].kind, label: activationText(a) }} />
+        {a.status !== 'licensed' && a.channel ? <span className="text-xs text-subtle">{a.channel}</span> : null}
+        {a.partial_key ? <span className="text-xs text-subtle">key ends in <Mono>{a.partial_key}</Mono></span> : null}
+      </span>
+      {notActivated ? <span className="text-xs text-muted">{ACTIVATION_FIX}</span> : null}
+      {a.status === 'unknown' ? (
+        <span className="text-xs text-subtle">The agent could not read the licence status. It tries again every hour.</span>
+      ) : null}
+    </span>
   )
 }
 
@@ -578,15 +752,20 @@ function NetworkTab({ d }: { d: DeviceDetail }) {
     { key: 'dhcp', header: 'Assigned', cell: (r) => (r.dhcp ? 'DHCP' : 'Static') },
   ]
   return (
-    <Card>
-      <CardHeader title="IP addresses" description="Every address on this device" />
-      <DataTable
-        rows={d.ips}
-        columns={cols}
-        rowKey={(r) => `${r.interface}-${r.ip}`}
-        empty={<EmptyState title="No IP address list yet">{notReportedText(d, 'the list of IP addresses', '2 minutes')}</EmptyState>}
-      />
-    </Card>
+    <div className="flex flex-col gap-4">
+      <Card>
+        <CardHeader title="IP addresses" description="Every address on this device" />
+        <DataTable
+          rows={d.ips}
+          columns={cols}
+          rowKey={(r) => `${r.interface}-${r.ip}`}
+          empty={<EmptyState title="No IP address list yet">{notReportedText(d, 'the list of IP addresses', '2 minutes')}</EmptyState>}
+        />
+      </Card>
+      {/* Data used per network card (agent counters) and per site (firewall logs): components/data-usage.tsx */}
+      <DataUsageSection d={d} />
+      <DeviceSitesCard d={d} />
+    </div>
   )
 }
 
@@ -600,30 +779,53 @@ function notReportedText(d: DeviceDetail, what: string, every: string): string {
   return `Orbit does not collect ${what} for this kind of device.${known}`
 }
 
+const SEVERITY_CHIPS = [
+  { severity: 'critical', kind: 'crit' },
+  { severity: 'warning', kind: 'warn' },
+  { severity: 'info', kind: 'info' },
+] as const
+
+/** "0.0.0.0 and ::" → "All addresses"; a few NIC addresses are listed, more open a list. */
+function ReachCell({ g }: { g: PortGroup }) {
+  if (g.reach !== 'some') {
+    return (
+      <span className="text-muted" title={g.addresses.join(', ')}>
+        {reachLabel(g)}
+      </span>
+    )
+  }
+  return (
+    <OverflowList
+      items={g.addresses.map((a) => ({ key: a, label: a }))}
+      shown={2}
+      mono
+      noun={['address', 'addresses']}
+      title={`Port ${g.port} listens on`}
+    />
+  )
+}
+
 function PortsTab({ d }: { d: DeviceDetail }) {
-  const riskOf = riskByPortRow(d)
-  const summary = riskyPortSummary(d.risky_ports)
-  const cols: Column<DeviceDetail['open_ports'][number]>[] = [
-    { key: 'proto', header: 'Protocol', sort: (r) => r.proto, cell: (r) => r.proto.toUpperCase() },
-    { key: 'port', header: 'Port', align: 'right', mono: true, sort: (r) => r.port, cell: (r) => r.port },
-    { key: 'addr', header: 'Listening on', mono: true, cell: (r) => r.address },
-    { key: 'proc', header: 'Program', sort: (r) => r.process, cell: (r) => r.process ?? DASH },
+  const groups = useMemo(() => groupOpenPorts(d), [d])
+  const summary = portGroupSummary(groups)
+  const [severity, setSeverity] = useState<'critical' | 'warning' | 'info' | null>(null)
+  const rows = filterPortGroups(groups, severity)
+  const cols: Column<PortGroup>[] = [
+    { key: 'proto', header: 'Protocol', sort: (g) => g.proto, cell: (g) => g.proto.toUpperCase() },
+    { key: 'port', header: 'Port', align: 'right', mono: true, sort: (g) => g.port, cell: (g) => g.port },
+    { key: 'proc', header: 'Program', sort: (g) => g.process, cell: (g) => g.process ?? DASH },
+    { key: 'addr', header: 'Listening on', sort: (g) => reachLabel(g), cell: (g) => <ReachCell g={g} />, className: 'max-w-[320px]' },
     {
       key: 'risk',
       header: 'Risk',
-      sort: (r) => {
-        const risk = riskOf(r)
-        return risk ? SEVERITY_ORDER[risk.severity] : null
-      },
-      cell: (r) => {
-        const risk = riskOf(r)
-        return risk ? <RiskBadge risk={risk} /> : <span className="text-subtle">{DASH}</span>
-      },
+      // Risky first (critical → warning → info), then everything else; rows arrive sorted by port inside each.
+      sort: (g) => riskRank(g),
+      cell: (g) => (g.risk ? <RiskBadge risk={{ ...g.risk, address: reachLabel(g) }} /> : DASH),
     },
   ]
   return (
     <Card>
-      <CardHeader title="Open ports" description="Listening ports and the program that owns each one" />
+      <CardHeader title="Open ports" description="Listening services and the program that owns each one. One row per port and program, on every address it listens on." />
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2 text-sm">
         {d.open_ports.length === 0 ? (
           <span className="text-muted">Not checked yet</span>
@@ -634,33 +836,77 @@ function PortsTab({ d }: { d: DeviceDetail }) {
             <span className="font-medium text-text">
               {summary.total} risky {summary.total === 1 ? 'port' : 'ports'}
             </span>
-            {summary.critical > 0 ? <StatusBadge status={{ kind: 'crit', label: `${summary.critical} critical` }} /> : null}
-            {summary.warning > 0 ? <StatusBadge status={{ kind: 'warn', label: `${summary.warning} warning` }} /> : null}
-            {summary.info > 0 ? <StatusBadge status={{ kind: 'info', label: `${summary.info} info` }} /> : null}
-            <span className="text-xs text-subtle">Click a risk badge to see why and how to fix it.</span>
+            {/* Each count filters the list to that severity; click again to show all. */}
+            {SEVERITY_CHIPS.filter((c) => summary[c.severity] > 0).map((c) => (
+              <button
+                key={c.severity}
+                type="button"
+                aria-pressed={severity === c.severity}
+                onClick={() => setSeverity(severity === c.severity ? null : c.severity)}
+                className="rounded-sm outline-offset-2 aria-pressed:ring-2 aria-pressed:ring-[var(--ring)]"
+              >
+                <span className="sr-only">Show only </span>
+                <StatusBadge status={{ kind: c.kind, label: `${summary[c.severity]} ${c.severity}` }} />
+              </button>
+            ))}
+            {severity ? (
+              <Button size="sm" variant="ghost" onClick={() => setSeverity(null)}>
+                Show all {groups.length}
+              </Button>
+            ) : (
+              <span className="text-xs text-subtle">Click a count to show only those, or a risk badge for why and how to fix it.</span>
+            )}
           </>
         )}
       </div>
       <DataTable
-        rows={d.open_ports}
+        caption="Open ports"
+        rows={rows}
         columns={cols}
-        rowKey={(r) => `${r.proto}-${r.address}-${r.port}`}
-        initialSort={{ key: 'port', dir: 'asc' }}
+        rowKey={(g) => g.key}
+        initialSort={{ key: 'risk', dir: 'asc' }}
         empty={<EmptyState title="No open port list yet">{notReportedText(d, 'the list of open ports', '5 minutes')}</EmptyState>}
       />
     </Card>
   )
 }
 
+function VersionText({ v }: { v: string | null }) {
+  const ver = softwareVersion(v)
+  if (!ver.isDate) return <>{ver.text}</>
+  // Some installers (e.g. Mesh Agent) write a date-time as the version: show it as a date.
+  return (
+    <span className="font-sans" title={`Version as reported: ${v}`}>
+      {ver.text}
+    </span>
+  )
+}
+
 function SoftwareTab({ d }: { d: DeviceDetail }) {
   const [q, setQ] = useState('')
+  const risks = useMemo(() => new Map((d.risky_software ?? []).map((r) => [r.name, r])), [d.risky_software])
   const rows = useMemo(() => {
     const s = q.trim().toLowerCase()
-    return s ? d.software.filter((x) => `${x.name} ${x.publisher ?? ''}`.toLowerCase().includes(s)) : d.software
+    const list = s ? d.software.filter((x) => `${x.name} ${x.publisher ?? ''}`.toLowerCase().includes(s)) : d.software
+    // By name, so rows with the same risk rank stay alphabetical when the table sorts risky programs first.
+    return [...list].sort((a, b) => a.name.localeCompare(b.name))
   }, [d.software, q])
+  const riskySummary = d.risky_software ?? []
   const cols: Column<DeviceDetail['software'][number]>[] = [
     { key: 'name', header: 'Name', sort: (r) => r.name, cell: (r) => <span className="text-text">{r.name}</span> },
-    { key: 'ver', header: 'Version', mono: true, cell: (r) => r.version ?? DASH },
+    { key: 'ver', header: 'Version', mono: true, cell: (r) => <VersionText v={r.version} /> },
+    {
+      key: 'risk',
+      header: 'Risk',
+      sort: (r) => {
+        const risk = risks.get(r.name)
+        return risk ? SEVERITY_ORDER[risk.severity] : 3
+      },
+      cell: (r) => {
+        const risk = risks.get(r.name)
+        return risk ? <SoftwareRiskBadge risk={risk} /> : DASH
+      },
+    },
     { key: 'pub', header: 'Publisher', sort: (r) => r.publisher, cell: (r) => r.publisher ?? DASH, hideBelow: 'md' },
     {
       key: 'at',
@@ -681,11 +927,21 @@ function SoftwareTab({ d }: { d: DeviceDetail }) {
           </div>
         }
       />
+      {riskySummary.length > 0 ? (
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-4 py-2 text-sm">
+          <span className="font-medium text-text">
+            {riskySummary.length} risky {riskySummary.length === 1 ? 'program' : 'programs'}:
+          </span>
+          <span className="text-muted">{riskySummary.map((r) => r.rule).join(', ')}</span>
+          <span className="text-xs text-subtle">Listed first. Click a risk badge for why and how to fix it.</span>
+        </p>
+      ) : null}
       <DataTable
+        caption="Installed software"
         rows={rows}
         columns={cols}
         rowKey={(r) => `${r.name}-${r.version}`}
-        initialSort={{ key: 'name', dir: 'asc' }}
+        initialSort={{ key: 'risk', dir: 'asc' }}
         empty={
           d.software.length > 0 ? (
             <EmptyState title="No software matches">Try another name or publisher.</EmptyState>
@@ -716,10 +972,14 @@ export function SessionsTable({
       ? [
           {
             key: 'server',
-            header: 'RDP server',
+            header: 'RDP host',
             mono: true,
             sort: (s: RdpSession) => s.server_name,
-            cell: (s: RdpSession) => s.server_name,
+            cell: (s: RdpSession) => (
+              <Link to={`/devices/${s.server_id}`} onClick={(e) => e.stopPropagation()} className="text-link hover:underline">
+                {s.server_name}
+              </Link>
+            ),
           },
         ]
       : []),
@@ -742,8 +1002,8 @@ export function SessionsTable({
         ) : s.client_name ? (
           s.client_name
         ) : (
-          // Windows reports no client name for a session opened at the server itself (console).
-          <span className="font-sans text-subtle">At the server</span>
+          // No client name: the console of the host itself, or a disconnected session (Windows drops the name).
+          <span className="font-sans text-subtle">{noClientText(s)}</span>
         ),
     },
     {
@@ -758,7 +1018,7 @@ export function SessionsTable({
             {s.client_room_name ?? <span className="text-subtle"> (no room yet)</span>}
           </span>
         ) : (
-          <span className="text-subtle">{s.client_device_id ? 'No room yet' : s.client_name ? 'PC not known to Orbit' : DASH}</span>
+          <span className="text-subtle">{clientPlaceText(s) ?? DASH}</span>
         ),
     },
     {

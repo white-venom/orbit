@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, get_args
 
@@ -12,12 +13,14 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from . import exchange_lines as exl
 from . import market_hours as mhours
 from . import risk
-from .logons import logon_out, logon_query
+from .data_usage import attach_totals as attach_data_totals
+from .logons import logon_query, logons_out, visible_conditions
 from .models import Device, Firewall, Line, LogonEvent, RdpSession, Room
 from .net_purpose import internet_expected, load_index
 from .providers.base import DeviceLive, FirewallLive, LineLive, Provider
-from .rdp_clients import fleet_live, multi_branch, placement_note
+from .rdp_clients import carried_rooms, fleet_live, multi_branch, placement_note
 from .schemas import (
+    AntivirusBriefOut,
     DeviceDetail,
     DeviceSummary,
     DeviceType,
@@ -26,6 +29,7 @@ from .schemas import (
     IpOut,
     LineOut,
     LinePairOut,
+    LogonEventOut,
     MarketHoursModel,
     OsOut,
     PortOut,
@@ -34,15 +38,19 @@ from .schemas import (
     RdpSessionOut,
     RemoteOut,
     RiskyPortOut,
+    RiskySoftwareOut,
     SecurityIssueOut,
     SecurityOut,
     SoftwareOut,
     StaticIpCheckOut,
     VpnTunnelOut,
     WanOut,
+    WindowsActivationDetailOut,
+    WindowsActivationOut,
 )
 from .scope import Scope
 from .timeutil import utcnow
+from .type_guess import is_server_os
 
 DISCOVERED_BY = ("agent", "scan", "manual", "rdp")
 DEVICE_TYPES = frozenset(get_args(DeviceType))
@@ -65,6 +73,30 @@ def open_session_counts(db: Session, server_ids: list[int]) -> dict[int, dict[st
     for sid, state, n in rows:
         out.setdefault(sid, {})[state] = n
     return out
+
+
+# ---- RDP hosts: the machines people work on over Remote Desktop --------------------------------------------
+# Rack RDP servers and shared PCs always are; a PC or server is while someone from another machine is connected
+# to it (live.sync_sessions keeps its RDP session rows open only then).
+SESSION_HOST_TYPES = ("rdp_server", "shared_pc")
+HOSTING_TYPES = ("pc", "server")
+
+
+def hosting_server_ids(db: Session, ids: list[int] | None = None) -> set[int]:
+    """Devices that have open (live) RDP sessions on them; limited to `ids` when given."""
+    q = select(RdpSession.server_id).where(RdpSession.ended_at.is_(None)).distinct()
+    if ids is not None:
+        if not ids:
+            return set()
+        q = q.where(RdpSession.server_id.in_(ids))
+    return set(db.scalars(q).all())
+
+
+def is_session_host(d: Device, hosting: set[int]) -> bool:
+    """An approved RDP server or shared PC, or a PC / server that hosts sessions from other machines right now."""
+    if d.state != "approved":
+        return False
+    return d.type in SESSION_HOST_TYPES or (d.type in HOSTING_TYPES and d.id in hosting)
 
 
 def device_summary(
@@ -108,6 +140,7 @@ def device_summary(
         guessed_kind=_guessed_kind(d),
         discovered_by=d.discovered_by if d.discovered_by in DISCOVERED_BY else "agent",  # type: ignore[arg-type]
         **_serves_fields(d),
+        **_inventory_fields(d),
     )
 
 
@@ -134,15 +167,97 @@ def _guessed_kind(d: Device) -> str | None:
     return str(kind) if kind else None
 
 
+# Firmware filler values that mean "not set" (cheap boards), e.g. "To Be Filled By O.E.M.", "System Product Name".
+_HW_PLACEHOLDER = re.compile(
+    r"^(default string|to be filled by o\.?e\.?m\.?|system manufacturer|system product name|system version"
+    r"|not applicable|not specified|none|n/?a|o\.?e\.?m\.?|x+|\.+|0+|-+)$",
+    re.IGNORECASE,
+)
+
+
+def _clean_text(value: Any) -> str | None:
+    t = str(value or "").replace("\x00", "").strip()
+    return t[:160] or None
+
+
+def _hw_text(value: Any) -> str | None:
+    t = _clean_text(value)
+    return t if t and not _HW_PLACEHOLDER.match(t) else None
+
+
+def _num_or_none(value: Any) -> float | None:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return round(v, 1) if v > 0 else None
+
+
+def reports_windows_state(d: Device) -> bool:
+    """Windows devices that run the Orbit agent: they report antivirus and Windows activation (same device set as
+    the Security page, any state). Devices seen only via RDP, found by the scan or added by hand report nothing."""
+    return d.type in risk.AGENT_TYPES and d.discovered_by not in ("rdp", "scan", "manual")
+
+
+def activation_raw(d: Device) -> dict[str, Any] | None:
+    """The stored orbit.inventory windows_activation (Device.os["windows_activation"]), or None."""
+    raw = d.os.get("windows_activation") if isinstance(d.os, dict) else None
+    return raw if isinstance(raw, dict) else None
+
+
+def activation_detail(d: Device) -> WindowsActivationDetailOut | None:
+    raw = activation_raw(d)
+    if raw is None or not reports_windows_state(d):
+        return None
+    status = raw.get("status") if raw.get("status") in risk.ACTIVATION_STATUSES else "unknown"
+    code = raw.get("status_code")
+    return WindowsActivationDetailOut(
+        status=status,
+        channel=_clean_text(raw.get("channel")),
+        status_code=code if isinstance(code, int) and not isinstance(code, bool) else None,
+        product=_clean_text(raw.get("product")),
+        partial_key=raw.get("partial_key") if isinstance(raw.get("partial_key"), str) else None,
+    )
+
+
+def _inventory_fields(d: Device) -> dict[str, Any]:
+    """The device list's optional columns: brand, model, CPU, RAM, storage, antivirus, Windows activation."""
+    hw = d.hardware if isinstance(d.hardware, dict) else {}
+    disks = [x for x in hw.get("disks") or [] if isinstance(x, dict) and _num_or_none(x.get("size_gb"))]
+    out: dict[str, Any] = {
+        "manufacturer": _hw_text(hw.get("manufacturer")),
+        "model": _hw_text(hw.get("model")),
+        "cpu": _hw_text(hw.get("cpu")),
+        "ram_gb": _num_or_none(hw.get("ram_gb")),
+        "storage_total_gb": round(sum(float(x["size_gb"]) for x in disks), 1) if disks else None,
+        "storage_free_gb": round(sum(_num_or_none(x.get("free_gb")) or 0.0 for x in disks), 1) if disks else None,
+    }
+    if reports_windows_state(d):
+        av = d.security.get("antivirus") if isinstance(d.security, dict) else None
+        out["antivirus"] = AntivirusBriefOut(
+            state=risk.antivirus_state(d.security),
+            name=_clean_text(av.get("name")) if isinstance(av, dict) else None,
+        )
+        wa = activation_detail(d)
+        out["windows_activation"] = WindowsActivationOut(status=wa.status, channel=wa.channel) if wa else None
+    return out
+
+
 def summaries(db: Session, provider: Provider, devices: list[Device]) -> list[tuple[Device, DeviceLive, DeviceSummary]]:
     live = fleet_live(db, provider, devices)
-    counts = open_session_counts(db, [d.id for d in devices if d.type == "rdp_server"])
+    counts = open_session_counts(db, [d.id for d in devices if d.type in SESSION_HOST_TYPES + HOSTING_TYPES])
     index = load_index(db)
+    carried = carried_rooms(db, devices)  # pending agent PCs that replaced a placed RDP-only record
     out = []
     for d in devices:
         lv = live.get(d.id, DeviceLive())
-        sc = sum(counts.get(d.id, {}).values()) if d.type == "rdp_server" else None
-        out.append((d, lv, device_summary(d, lv, sc, internet_expected(d, index))))
+        # Open RDP sessions on it: RDP servers and shared PCs always (0 = none), a PC / server only while it hosts some.
+        sc = sum(counts.get(d.id, {}).values()) if is_session_host(d, set(counts)) else None
+        s = device_summary(d, lv, sc, internet_expected(d, index))
+        if d.id in carried:
+            s.suggested_room_id, s.placement_note = carried[d.id]
+        out.append((d, lv, s))
+    attach_data_totals(db, provider, out)  # data_today / data_7d / data_30d: stored daily totals, one query
     return out
 
 
@@ -194,23 +309,32 @@ def _safe_list(model: Any, rows: Any) -> list[Any]:
     return out
 
 
+def _last_logons(db: Session, device_id: int) -> list[LogonEventOut]:
+    conds = [LogonEvent.device_id == device_id]
+    rows = db.scalars(
+        logon_query()
+        .where(*conds, *visible_conditions(db, conds))
+        .order_by(LogonEvent.at.desc(), LogonEvent.id.desc())
+        .limit(10)
+    ).all()
+    return logons_out(db, rows)
+
+
 def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetail:
-    sq = session_query()
-    if d.type == "rdp_server":
-        sq = sq.where(RdpSession.server_id == d.id)
-    else:
-        sq = sq.where(RdpSession.client_device_id == d.id)
-    rows = db.scalars(sq.where(RdpSession.ended_at.is_(None)).order_by(RdpSession.logon_at.desc())).all()
-    history: list[RdpSession] = []
-    if d.type != "rdp_server":
-        history = list(
-            db.scalars(
-                session_query()
-                .where(RdpSession.client_device_id == d.id, RdpSession.ended_at.is_not(None))
-                .order_by(RdpSession.ended_at.desc(), RdpSession.id.desc())
-                .limit(SESSION_HISTORY_LIMIT)
-            ).all()
-        )
+    # Sessions on this machine (an RDP host) and sessions this PC opened on other machines, live and ended.
+    mine = (RdpSession.server_id == d.id) | (RdpSession.client_device_id == d.id)
+    rows = db.scalars(
+        session_query().where(mine, RdpSession.ended_at.is_(None)).order_by(RdpSession.logon_at.desc())
+    ).all()
+    history = list(
+        db.scalars(
+            session_query()
+            .where(mine, RdpSession.ended_at.is_not(None))
+            .order_by(RdpSession.ended_at.desc(), RdpSession.id.desc())
+            .limit(SESSION_HISTORY_LIMIT)
+        ).all()
+    )
+    session_host = is_session_host(d, {r.server_id for r in rows})
     try:
         hardware = HardwareOut.model_validate(d.hardware or {})
     except ValidationError:
@@ -224,35 +348,44 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
     except ValidationError:
         security = SecurityOut()
     rdp_address = d.rdp_address
-    # Windows Server desktops (shared_pc) take several RDP users, so RDP doesn't log anyone off there.
-    if rdp_address is None and d.type in ("server", "rdp_server", "shared_pc"):
+    # Windows Server desktops (shared_pc) take several RDP users, so RDP doesn't log anyone off there. The same holds
+    # for a "PC" that runs Windows Server and hosts other people's sessions (a shared PC not re-typed yet).
+    raw_os = d.os if isinstance(d.os, dict) else {}
+    server_os = is_server_os(str(raw_os.get("name") or ""), str(raw_os.get("product_type") or ""))
+    if rdp_address is None and (d.type in ("server", "rdp_server", "shared_pc") or (session_host and server_os)):
         rdp_address = d.primary_ip
     open_ports = _safe_list(PortOut, d.open_ports)
     port_dicts = [p.model_dump() for p in open_ports]
+    activation = activation_detail(d)
+    software = _safe_list(SoftwareOut, d.software)
+    software_dicts = [s.model_dump() for s in software]
     return DeviceDetail(
-        **summary.model_dump(),
+        **summary.model_dump(exclude={"windows_activation"}),
+        windows_activation=activation,
         hardware=hardware,
         os=os_,
         ips=_safe_list(IpOut, d.ips),
         open_ports=open_ports,
-        software=_safe_list(SoftwareOut, d.software),
+        software=software,
         security=security,
         risky_ports=_safe_list(RiskyPortOut, risk.risky_ports(port_dicts, d.type)),
+        risky_software=_safe_list(RiskySoftwareOut, risk.risky_software(software_dicts)),
         security_issues=_safe_list(
             SecurityIssueOut,
-            risk.security_issues(d.type, port_dicts, security.model_dump(), hardware.model_dump(), utcnow()),
+            risk.security_issues(
+                d.type,
+                port_dicts,
+                security.model_dump(),
+                hardware.model_dump(),
+                utcnow(),
+                activation.model_dump() if activation else None,
+                software=software_dicts,
+            ),
         ),
         sessions=[session_out(r) for r in rows],
         session_history=[session_out(r) for r in history],
-        last_logons=[
-            logon_out(r)
-            for r in db.scalars(
-                logon_query()
-                .where(LogonEvent.device_id == d.id)
-                .order_by(LogonEvent.at.desc(), LogonEvent.id.desc())
-                .limit(10)
-            ).all()
-        ],
+        session_host=session_host,
+        last_logons=_last_logons(db, d.id),
         remote=RemoteOut(mesh_node_id=d.mesh_node_id, rdp_address=rdp_address),
         zabbix_host_id=d.zabbix_host_id,
         agent_version=d.agent_version,

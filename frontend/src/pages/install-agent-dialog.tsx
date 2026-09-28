@@ -1,0 +1,280 @@
+import { useRef, useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { AlertTriangle, Check, Copy, Download, Link2, PackagePlus, RefreshCw } from 'lucide-react'
+import { api } from '@/lib/api'
+import { useAuth } from '@/lib/auth'
+import { formatSize } from '@/lib/agent-updates'
+import { clockTime } from '@/lib/format'
+import {
+  copyText,
+  INSTALL_OK_LINE,
+  installCommands,
+  installerFilename,
+  linkUrl,
+  networkCheckCommand,
+} from '@/lib/install-agent'
+import { isRdpOnly } from '@/lib/status'
+import type { DiscoveredBy } from '@/lib/types'
+import { Button, type ButtonProps } from '@/components/ui/button'
+import { Dialog } from '@/components/ui/dialog'
+import { Skeleton } from '@/components/ui/feedback'
+import { Input } from '@/components/ui/form'
+import { Mono } from '@/components/domain'
+
+/** The PC the dialog is for (a device without the agent). Without one it explains the steps for any PC. */
+export interface InstallTarget {
+  id: number
+  hostname: string
+  primary_ip: string | null
+  discovered_by?: DiscoveredBy
+  branch_name?: string | null
+  room_name?: string | null
+}
+
+/** A command in a box with a Copy button. The text wraps, so the dialog never scrolls sideways. */
+function CommandLine({ command, what }: { command: string; what: string }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const ref = useRef<HTMLDivElement>(null)
+  const copy = async () => {
+    const ok = await copyText(command, ref.current)
+    setState(ok ? 'copied' : 'failed')
+    if (ok) setTimeout(() => setState('idle'), 2000)
+  }
+  return (
+    <div ref={ref} className="flex flex-col gap-1">
+      <div className="flex items-start gap-2">
+        <code className="min-w-0 flex-1 whitespace-pre-wrap rounded-md border border-border bg-surface-2 px-2.5 py-1.5 font-mono text-[12.5px] leading-5 text-text [overflow-wrap:anywhere]">
+          {command}
+        </code>
+        <Button size="sm" icon={state === 'copied' ? <Check /> : <Copy />} aria-label={`Copy ${what}`} onClick={() => void copy()}>
+          {state === 'copied' ? 'Copied' : 'Copy'}
+        </Button>
+      </div>
+      {state === 'failed' ? (
+        <p role="alert" className="text-xs text-crit">
+          Could not copy. Select the text and copy it by hand.
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+function Step({ n, title, children }: { n: number; title: string; children: ReactNode }) {
+  return (
+    <li className="flex gap-3">
+      <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-sm bg-surface-3 text-xs font-semibold text-text">
+        {n}
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <h3 className="text-base font-medium text-text">
+          <span className="sr-only">Step {n}: </span>
+          {title}
+        </h3>
+        <div className="flex flex-col gap-2 text-sm text-muted">{children}</div>
+      </div>
+    </li>
+  )
+}
+
+/** Saves a file from a same-origin URL (the session cookie goes along), like "Open RDP" does. */
+function saveFrom(url: string, filename: string) {
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+}
+
+function InstallerStep({ target }: { target?: InstallTarget | null }) {
+  const info = useQuery({ queryKey: ['agent-installer'], queryFn: api.agentInstaller, staleTime: 30_000 })
+  const [link, setLink] = useState<{ url: string; expires: string; copied: boolean } | null>(null)
+  const box = useRef<HTMLDivElement>(null)
+  const make = useMutation({
+    mutationFn: () => api.agentInstallerLink(target?.id),
+    onSuccess: async (l) => {
+      const url = linkUrl(l.url, window.location, target?.primary_ip)
+      const copied = await copyText(url, box.current)
+      setLink({ url, expires: l.expires_at, copied })
+    },
+  })
+
+  if (info.isLoading) return <Skeleton className="h-8 w-64" />
+  if (info.isError || !info.data)
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-crit">
+          Could not check the installer: {info.error instanceof Error ? info.error.message : 'unknown error'}
+        </span>
+        <Button size="sm" icon={<RefreshCw />} onClick={() => void info.refetch()}>
+          Retry
+        </Button>
+      </div>
+    )
+  const d = info.data
+  if (!d.available || !d.version || !d.filename)
+    return (
+      <div className="flex flex-col gap-2 rounded-md border border-warn-dot bg-warn-soft px-3 py-2.5 text-text">
+        <p className="flex items-center gap-1.5 font-medium">
+          <AlertTriangle className="size-4 shrink-0 text-warn" aria-hidden />
+          No installer on the Orbit server yet
+        </p>
+        <p>
+          {d.reason ?? 'The operator uploads it from the host PC.'} On the host PC, in the Orbit folder, the operator runs:
+        </p>
+        <CommandLine command=".\infra\tools\New-OrbitInstallerZip.ps1 -Upload" what="the upload command" />
+        <p className="text-xs text-subtle">Until then, copy the zip to the PC by hand (USB stick or a shared folder).</p>
+      </div>
+    )
+
+  return (
+    <div ref={box} className="flex flex-col gap-2">
+      <div className="flex flex-wrap gap-2">
+        <Button
+          variant="primary"
+          icon={<Download />}
+          className="h-auto min-h-8 whitespace-normal py-1.5 text-left"
+          onClick={() => saveFrom(api.agentInstallerDownloadUrl(target?.id), d.filename ?? installerFilename(d.version))}
+        >
+          Download installer ({d.version}
+          {d.size_bytes ? `, ${formatSize(d.size_bytes)}` : ''})
+        </Button>
+        <Button icon={<Link2 />} loading={make.isPending} onClick={() => make.mutate()}>
+          Copy 1-hour link
+        </Button>
+      </div>
+      {make.isError ? (
+        <p role="alert" className="text-xs text-crit">
+          {make.error instanceof Error ? make.error.message : 'Could not make the link'}
+        </p>
+      ) : null}
+      {link ? (
+        <div className="flex flex-col gap-1">
+          <label htmlFor="install-agent-link" className="text-sm font-medium text-text">
+            Link for the PC
+          </label>
+          <Input
+            id="install-agent-link"
+            readOnly
+            value={link.url}
+            className="font-mono text-[12.5px]"
+            onFocus={(e) => e.currentTarget.select()}
+            aria-describedby="install-agent-link-help"
+          />
+          <p id="install-agent-link-help" aria-live="polite" className="text-xs text-subtle">
+            {link.copied ? 'Copied. ' : 'Select it and copy it by hand. '}
+            It works for 1 hour, until {clockTime(link.expires)}, without signing in.
+          </p>
+        </div>
+      ) : null}
+      <p>
+        Download it here and copy the zip into the Downloads folder on the PC, or open the 1-hour link in a browser on
+        the PC (it saves to Downloads there).
+      </p>
+      <p className="text-xs text-subtle">
+        The first time, the browser on the PC warns about the certificate, because the PC doesn't trust Orbit yet (the
+        installer adds that). Choose <span className="font-medium text-muted">Advanced → Continue</span>.
+      </p>
+    </div>
+  )
+}
+
+export function InstallAgentDialog({
+  open,
+  onOpenChange,
+  target,
+}: {
+  open: boolean
+  onOpenChange: (v: boolean) => void
+  target?: InstallTarget | null
+}) {
+  const info = useQuery({ queryKey: ['agent-installer'], queryFn: api.agentInstaller, staleTime: 30_000, enabled: open })
+  const filename = info.data?.filename ?? installerFilename(info.data?.version)
+  const httpsPort = window.location.port
+  const ip = target?.primary_ip ?? null
+  const rdpOnly = target ? isRdpOnly(target) : false
+  const placed = rdpOnly && target?.room_name ? `${target.branch_name ? `${target.branch_name} → ` : ''}${target.room_name}` : null
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      size="detail"
+      title={target ? `Install the Orbit agent on ${target.hostname}` : 'Install the Orbit agent on a PC'}
+      description="Four steps on that PC. You need a Windows administrator account there."
+      footer={<Button onClick={() => onOpenChange(false)}>Close</Button>}
+    >
+      <ol className="flex flex-col gap-5">
+        <Step n={1} title="Check the network">
+          <p>
+            On {target ? <Mono className="text-text">{target.hostname}</Mono> : 'the PC'}
+            {ip ? (
+              <>
+                {' '}
+                (last IP <Mono className="text-text">{ip}</Mono>)
+              </>
+            ) : null}
+            , open PowerShell and run:
+          </p>
+          <CommandLine command={networkCheckCommand(ip, httpsPort)} what="the network check command" />
+          <p className="text-xs text-subtle">
+            It must show <Mono>TcpTestSucceeded : True</Mono>.{' '}
+            {ip ? '' : 'A PC on the 192.168.72.x network uses 192.168.72.67 instead. '}
+            False means the PC can't reach Orbit yet: its firewall needs the allow rule (setup guide 04).
+          </p>
+        </Step>
+        <Step n={2} title="Get the installer">
+          <InstallerStep target={target} />
+        </Step>
+        <Step n={3} title="Install it as administrator">
+          <p>Right-click Start, open Terminal (Admin) or Windows PowerShell (Admin), and run these lines one at a time:</p>
+          {installCommands(filename).map((c, i) => (
+            <div key={c.label} className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-muted">
+                {i + 1}. {c.label}
+              </span>
+              <CommandLine command={c.command} what={`line ${i + 1}: ${c.label.toLowerCase()}`} />
+            </div>
+          ))}
+          <p>
+            The last line must be <Mono className="text-text">{INSTALL_OK_LINE}</Mono>. If the zip is not in the Downloads
+            folder of this Windows user, change the path in the first line.
+          </p>
+        </Step>
+        <Step n={4} title="Approve it on the dashboard">
+          <p>
+            Within about 2 minutes the PC appears under{' '}
+            <Link to="/pending" className="font-medium text-link hover:underline" onClick={() => onOpenChange(false)}>
+              Pending
+            </Link>
+            .{' '}
+            {rdpOnly
+              ? 'Approve it — it replaces this entry and keeps its RDP history.'
+              : target
+                ? 'Approve it into a room, then retire this old entry.'
+                : 'Approve it into a room.'}
+            {placed ? ` Pending suggests its room (${placed}).` : ''}
+          </p>
+        </Step>
+      </ol>
+    </Dialog>
+  )
+}
+
+/** "Install agent" button + dialog; only for users who may add and approve devices. */
+export function InstallAgentButton({
+  target,
+  label = 'Install agent',
+  ...props
+}: { target?: InstallTarget | null; label?: string } & Pick<ButtonProps, 'variant' | 'size' | 'className'>) {
+  const { can } = useAuth()
+  const [open, setOpen] = useState(false)
+  if (!can('devices.manage')) return null
+  return (
+    <>
+      <Button icon={<PackagePlus />} onClick={() => setOpen(true)} {...props}>
+        {label}
+      </Button>
+      {open ? <InstallAgentDialog open onOpenChange={setOpen} target={target} /> : null}
+    </>
+  )
+}

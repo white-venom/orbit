@@ -3,10 +3,11 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { Search } from 'lucide-react'
 import { useRdpHistory, useRdpServers, useRdpSessions, useTree } from '@/lib/queries'
 import { formatPct } from '@/lib/format'
-import { onlineStatus, sessionStatus } from '@/lib/status'
+import { deviceTypeLabel, onlineStatus, sessionStatus } from '@/lib/status'
 import { matchesServesFilter } from '@/lib/serves'
 import { cn } from '@/lib/utils'
 import { formatShare, stackSegments, stackTotal, type StackSegment } from '@/lib/users'
+import { countByType, hostKindsText, NO_RDP_HOSTS } from '@/lib/rdp-hosts'
 import type { RdpServer, SessionState } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
 import { ErrorState, Freshness, PageHeader, Skeleton } from '@/components/ui/feedback'
@@ -90,6 +91,8 @@ function ServerTile({ s }: { s: RdpServer }) {
         <StatusDot status={onlineStatus[s.online]} />
         <span className="truncate font-mono text-[12.5px] font-medium">{s.hostname}</span>
       </div>
+      {/* Not a rack RDP server: say what it is (a shared PC, or a PC / server someone works on over RDP now). */}
+      {s.type !== 'rdp_server' ? <div className="-mt-1 text-xs text-muted">{deviceTypeLabel[s.type]}</div> : null}
       {s.online === 'offline' ? (
         <div className="text-sm font-medium text-crit">Offline</div>
       ) : (
@@ -158,16 +161,18 @@ export function RdpPage() {
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
         title="RDP sessions"
-        description="Who is connected to which RDP server, from which branch and room, and what they are running."
+        description="Who is connected to which RDP server or shared PC, from which branch and room, and what they are running."
         actions={<Freshness asOf={sessions.data?.as_of} onRefresh={() => void sessions.refetch()} refreshing={sessions.isFetching} />}
       />
 
       <Card className="mb-4">
         <CardHeader
-          title="RDP servers"
+          title="RDP hosts"
           description={
             shownServers
-              ? `${shownServers.filter((s) => s.online === 'online').length} of ${shownServers.length} online`
+              ? [`${shownServers.filter((s) => s.online === 'online').length} of ${shownServers.length} online`, hostKindsText(countByType(shownServers))]
+                  .filter(Boolean)
+                  .join(' · ')
               : undefined
           }
           actions={
@@ -190,18 +195,14 @@ export function RdpPage() {
             </NativeSelect>
           }
         />
-        <div className="grid grid-cols-2 gap-2 p-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-10">
+        <div role="group" aria-label="RDP host tiles" className="grid grid-cols-2 gap-2 p-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-10">
           {servers.isError && !servers.data ? (
             <div className="col-span-full">
               <ErrorState error={servers.error} onRetry={() => void servers.refetch()} />
             </div>
           ) : shownServers ? (
             shownServers.length === 0 ? (
-              <p className="col-span-full px-1 py-4 text-sm text-muted">
-                {noServers
-                  ? 'No RDP servers yet. A server shows here once its Orbit agent reports and it is approved with the type RDP server (Locations → Change type).'
-                  : 'No RDP server matches this filter.'}
-              </p>
+              <p className="col-span-full px-1 py-4 text-sm text-muted">{noServers ? NO_RDP_HOSTS : 'No RDP host matches this filter.'}</p>
             ) : (
               shownServers.map((s) => <ServerTile key={s.id} s={s} />)
             )
@@ -231,8 +232,8 @@ export function RdpPage() {
                   onChange={(e) => setQ(e.target.value)}
                 />
               </div>
-              <NativeSelect aria-label="RDP server" className="w-48" value={serverId} onChange={(e) => setServerId(e.target.value)}>
-                <option value="">All servers</option>
+              <NativeSelect aria-label="RDP host" className="w-48" value={serverId} onChange={(e) => setServerId(e.target.value)}>
+                <option value="">All RDP hosts</option>
                 {shownServers?.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.hostname}
@@ -263,11 +264,7 @@ export function RdpPage() {
                 sessions={liveRows}
                 loading={sessions.isLoading}
                 emptyHint={
-                  liveFiltered
-                    ? 'No session matches these filters.'
-                    : noServers
-                      ? 'No RDP servers yet. They appear once their Orbit agent reports and they are approved with the type RDP server.'
-                      : 'No one is connected to an RDP server right now.'
+                  liveFiltered ? 'No session matches these filters.' : noServers ? NO_RDP_HOSTS : 'No one is connected to an RDP host right now.'
                 }
               />
             )}

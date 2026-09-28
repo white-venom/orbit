@@ -1,7 +1,7 @@
 // Security building blocks shared by the Security page and the device detail page.
 import { ShieldCheck } from 'lucide-react'
-import { riskStatus } from '@/lib/security'
-import type { RiskSeverity, RiskyPort, SecurityIssue } from '@/lib/types'
+import { riskStatus, softwareCategoryLabel } from '@/lib/security'
+import type { RiskSeverity, RiskyPort, RiskySoftware, SecurityIssue } from '@/lib/types'
 import { StatusBadge } from '@/components/ui/status'
 import { Popover } from '@/components/ui/popover'
 
@@ -34,6 +34,34 @@ export function RiskBadge({ risk }: { risk: RiskyPort }) {
         <p className="text-xs text-subtle">
           {risk.proto.toUpperCase()} {risk.port} on {risk.address}
           {risk.process ? `, program ${risk.process}` : ''}
+        </p>
+      </div>
+    </Popover>
+  )
+}
+
+/** Severity badge for a risky installed program (remote-control tool, torrent program, game) with why / how to fix. */
+export function SoftwareRiskBadge({ risk }: { risk: RiskySoftware }) {
+  const category = softwareCategoryLabel[risk.category]
+  return (
+    <Popover
+      title={`${risk.rule}: ${category.toLowerCase()}`}
+      trigger={
+        <button type="button" className="group relative inline-flex items-center gap-2 rounded-sm text-left">
+          <StatusBadge status={riskStatus[risk.severity]} />
+          <span className="text-muted decoration-dotted underline-offset-2 group-hover:underline">{category}</span>
+          <span className="sr-only">. Why and how to fix</span>
+        </button>
+      }
+    >
+      <div className="flex flex-col gap-2 px-3 py-2 text-sm">
+        <p>
+          <span className="font-medium">Why it is risky: </span>
+          {risk.reason}
+        </p>
+        <p>
+          <span className="font-medium">How to fix: </span>
+          {risk.fix}
         </p>
       </div>
     </Popover>

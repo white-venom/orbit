@@ -155,8 +155,8 @@ def _clamp(v: float, lo: float, hi: float) -> float:
 
 
 def _is_online(hostname: str, dtype: str, ts: float) -> bool:
-    if dtype in ("server", "shared_pc"):
-        return True
+    if dtype in ("server", "shared_pc") or hostname in DEMO_TRADING_ONLY:
+        return True  # the trading-LAN example must always show its "LAN only (expected)" state
     if dtype == "rdp_server":
         return _h(hostname, "off", _bucket(ts, 3600)) >= 0.03
     if dtype in ("switch", "printer", "firewall"):
@@ -264,8 +264,17 @@ class DemoProvider(Provider):
 
     # ---- RDP ----------------------------------------------------------------------
     def sessions(self, servers: list[Device]) -> dict[int, list[LiveSession]]:
-        # Same data as users(), like the real agent (orbit.users feeds the RDP session list).
-        return {sid: users_to_sessions(lu) for sid, lu in self._rdp_users(servers, self._now()).items()}
+        # Same data as users(), like the real agent (orbit.users feeds the RDP session list): the RDP servers,
+        # shared PCs, servers and PCs (live.session_hosts decides which sessions are RDP sessions).
+        rdp = [s for s in servers if s.type == "rdp_server"]
+        out = {sid: users_to_sessions(lu) for sid, lu in self._rdp_users(rdp, self._now()).items()}
+        types = {s.id: s.type for s in servers}
+        for sid, lu in self.users([s for s in servers if s.type in ("shared_pc", "server", "pc")]).items():
+            sessions = users_to_sessions(lu)
+            # Office PCs: only while someone works on them from another machine (the rest have their console user).
+            if types.get(sid) != "pc" or any(s.client_name for s in sessions):
+                out.setdefault(sid, sessions)
+        return out
 
     # ---- logged-in users and their resources ----------------------------------------
     def users(self, devices: list[Device]) -> dict[int, LiveUsers]:
@@ -711,7 +720,8 @@ def _pc_boot_ts(hostname: str, ts: float) -> float:
 
 
 def _pc_user_plan(hostname: str, dtype: str, ts: float) -> list[_PlannedSession]:
-    if dtype == "shared_pc":
+    # The demo shared PC keeps its users when an admin types it "PC" by mistake (as happened on the live office).
+    if dtype == "shared_pc" or hostname == DEMO_SHARED_PC:
         # A Windows Server desktop: the person at the desk plus two colleagues over RDP.
         day = _bucket(ts, 86400) * 86400 + 3 * 3600
         start = day if day < ts - 600 else day - 86400
@@ -894,7 +904,9 @@ def _rdp_server_users(server: Device, planned: list[_PlannedSession], now: datet
         users.append(_make_user(p, apps, key, ts, gpu=False, heavy=p is heavy))
     used_mb = _ram(server.hostname, "rdp_server", ts) / 100 * mem_total
     _fit(users, _cpu(server.hostname, "rdp_server", ts) * 0.9, used_mb * 0.85)
-    return LiveUsers(cpu_count=cores, mem_total_mb=mem_total, gpu_available=False, collected_at=now, users=users)
+    return LiveUsers(
+        cpu_count=cores, mem_total_mb=mem_total, gpu_available=False, collected_at=now, users=users, cpu_window_s=60.0
+    )
 
 
 def _pc_apps(hostname: str, dtype: str, ts: float) -> _Apps:
@@ -945,5 +957,10 @@ def _pc_users(d: Device, now: datetime) -> LiveUsers:
     used_mb = _ram(d.hostname, d.type, ts) / 100 * mem_total
     _fit(users, _cpu(d.hostname, d.type, ts) * 0.9, used_mb * 0.85)
     return LiveUsers(
-        cpu_count=cores, mem_total_mb=mem_total, gpu_available=not is_server, collected_at=now, users=users
+        cpu_count=cores,
+        mem_total_mb=mem_total,
+        gpu_available=not is_server,
+        collected_at=now,
+        users=users,
+        cpu_window_s=60.0,
     )

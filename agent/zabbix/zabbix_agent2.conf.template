@@ -13,12 +13,16 @@
 #                   NAT, so the server sees every agent as the NAT gateway.
 #   INSTALL_DIR     Zabbix Agent 2 folder, e.g. C:\Program Files\Zabbix Agent 2
 #   DATA_DIR        C:\ProgramData\Orbit
+#   TLS_SETTINGS    the PSK encryption lines (TLSConnect/TLSAccept/TLSPSKIdentity/TLSPSKFile) when the
+#                   installer package has a Zabbix PSK (bin\orbit-zabbix.psk), else a comment line.
 
 ### Connection: active checks only, the agent connects out to the Zabbix port. No inbound port.
-# Passive checks are limited to this machine itself: the agent listens on 127.0.0.1:10050 only
-# (handy for local testing with zabbix_get), so nothing on the network can connect in.
-Server=127.0.0.1
-ListenIP=127.0.0.1
+# Server is empty on purpose: passive checks are OFF and the agent does not listen on any TCP port,
+# not even on 127.0.0.1. (With Server=127.0.0.1 every local user of a shared PC or RDP server could ask
+# the agent, which runs as SYSTEM, for any file, registry value or WMI data. Security review 2026-09-28.)
+# To test an item by hand, run the collector itself as an administrator, e.g.
+#   powershell -File "C:\Program Files\Orbit\collectors\ips.ps1"   or   zabbix_agent2.exe -t orbit.ips
+Server=
 ServerActive={{SERVER_ACTIVE}}
 RefreshActiveChecks=60
 
@@ -47,9 +51,28 @@ LogFile={{INSTALL_DIR}}\zabbix_agent2.log
 LogFileSize=5
 DebugLevel=3
 
-### Security: no remote commands. Rules are checked in order; the first match wins.
-# Everything else (built-in keys + orbit.*) stays allowed, which is the Agent 2 default.
+### Security: an allow-list of item keys. Rules are checked in order; the first match wins.
+# Only the keys the Orbit templates use (infra/zabbix/orbit-windows-template.yaml) are allowed, so even
+# someone who controls the Zabbix server or its API can't make the agent (SYSTEM) read files
+# (vfs.file.*), the registry (registry.*), WMI (wmi.*), web pages or run commands (system.run).
+# A new built-in key in a template must be added here too: agent\tests\Test-AgentHardening.ps1 checks
+# that every template key is allowed. "orbit.*" = keys without parameters, "orbit.*[*]" = with.
+# (HostnameItem=system.hostname is not affected by these rules.)
 DenyKey=system.run[*]
+AllowKey=orbit.*
+AllowKey=orbit.*[*]
+AllowKey=agent.ping
+AllowKey=agent.hostname
+AllowKey=agent.version
+AllowKey=system.uptime
+AllowKey=system.cpu.util
+AllowKey=system.cpu.util[*]
+AllowKey=vm.memory.size[*]
+AllowKey=net.if.discovery
+AllowKey=net.if.in[*]
+AllowKey=net.if.out[*]
+DenyKey=*
+{{TLS_SETTINGS}}
 
 ### Includes
 Include={{INSTALL_DIR}}\zabbix_agent2.d\*.conf

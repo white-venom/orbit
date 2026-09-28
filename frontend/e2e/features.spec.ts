@@ -84,7 +84,8 @@ test.describe('screens', () => {
     await page.getByLabel('Search software').fill('')
     await expect(software).toHaveCount(before)
     await page.getByRole('tab', { name: /^RDP sessions/ }).click()
-    await expect(page.getByRole('tabpanel').getByRole('table', { name: 'RDP sessions' })).toBeVisible()
+    // Sessions on the server now, then its session history.
+    await expect(page.getByRole('tabpanel').getByRole('table', { name: 'RDP sessions' }).first()).toBeVisible()
     await page.getByRole('tab', { name: 'Logins' }).click()
     await settle(page)
     await expect(page.getByRole('tabpanel').getByRole('table', { name: 'Login history' })).toBeVisible()
@@ -160,10 +161,10 @@ test.describe('screens', () => {
     await expect(live.first()).toBeVisible()
     const total = await live.count()
 
-    await page.getByRole('combobox', { name: 'RDP server' }).selectOption({ label: 'HO-SR-RDP01' })
+    await page.getByRole('combobox', { name: 'RDP host' }).selectOption({ label: 'HO-SR-RDP01' })
     await settle(page)
     for (const t of await live.locator('td:first-child').allInnerTexts()) expect(t).toBe('HO-SR-RDP01')
-    await page.getByRole('combobox', { name: 'RDP server' }).selectOption('')
+    await page.getByRole('combobox', { name: 'RDP host' }).selectOption('')
     await settle(page)
     expect(await live.count()).toBe(total)
 
@@ -178,7 +179,7 @@ test.describe('screens', () => {
     await expect(history.first()).toBeVisible()
 
     // A server tile opens that server
-    await page.getByRole('link', { name: /HO-SR-RDP02/ }).click()
+    await page.getByRole('link', { name: /HO-SR-RDP02 \d+ sessions?/ }).click()
     await expect(page.getByRole('heading', { level: 1, name: 'HO-SR-RDP02' })).toBeVisible()
     watch.expectClean()
   })
@@ -208,7 +209,8 @@ test.describe('screens', () => {
 
     // Click a risky-port row
     const portRow = rows(page, 'Risky ports').first()
-    const port = (await portRow.locator('td:first-child').innerText()).trim()
+    // The cell reads "7070 TCP": the protocol sits next to the port.
+    const port = (await portRow.locator('td:first-child').innerText()).trim().match(/^\d+/)![0]
     await portRow.click()
     await expect(page).toHaveURL(new RegExp(`port=${port}`))
     await expect(page.getByRole('button', { name: new RegExp(`Port ${port}`) })).toBeVisible()
@@ -279,7 +281,7 @@ test.describe('screens', () => {
     await expect(nets.first()).toBeVisible()
     // Click the network's own cell: the Purpose cell holds a select that must not open the device list.
     await nets.first().getByRole('cell').first().click()
-    await expect(page).toHaveURL(/\/devices\?q=/)
+    await expect(page).toHaveURL(/\/devices\?network=/)
     watch.expectClean()
   })
 

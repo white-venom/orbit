@@ -83,6 +83,8 @@ export interface OrbitEvent {
   device_id: number | null
   line_id: number | null
   firewall_id: number | null
+  /** What happened since (the event itself is history): "approved" / "retired" on a "waiting for approval" event. */
+  outcome?: string | null
 }
 
 export interface LineCounts {
@@ -102,6 +104,8 @@ export interface Overview {
     sessions_active: number
     sessions_idle: number
     sessions_disconnected: number
+    /** RDP hosts by device type ({rdp_server: 12, shared_pc: 1, pc: 1}); the counts above cover all of them. */
+    hosts_by_type?: Partial<Record<DeviceType, number>>
   }
   /** lan_only = where internet is expected (a warning); lan_only_expected = on trading-LAN-only devices (normal). */
   internet: { internet_ok: number; lan_only: number; offline: number; unknown: number; lan_only_expected?: number }
@@ -173,11 +177,57 @@ export interface DeviceSummary {
   rdp_multi_branch?: boolean
   /** Why the placement rule left an RDP client where it is (e.g. "Connects to S1 (serves Branch 1) — choose a room"). */
   placement_note?: string | null
+  /** Pending agent PCs that replaced an RDP-connected PC record: that record's room (Pending pre-selects it). */
+  suggested_room_id?: number | null
   /** False when all the device's IPs are in trading networks: "LAN only" is then normal (neutral). */
   internet_expected?: boolean
   /** Agent devices: Orbit's type guess and why ("Rack chassis, 3 RDP users"). */
   type_guess?: DeviceType | null
   type_guess_reason?: string | null
+  // Optional device-list columns. null = not reported, or not collected for this kind of device
+  // (antivirus / windows_activation: Windows devices with the Orbit agent only).
+  manufacturer?: string | null
+  model?: string | null
+  cpu?: string | null
+  ram_gb?: number | null
+  /** Sum of the fixed disks. */
+  storage_total_gb?: number | null
+  storage_free_gb?: number | null
+  antivirus?: AntivirusBrief | null
+  windows_activation?: WindowsActivation | null
+  /** Data used (all traffic of the network cards, agent counters, IST days); null = no data. See lib/data-usage.ts. */
+  data_today?: DataTotals | null
+  data_7d?: DataTotals | null
+  data_30d?: DataTotals | null
+}
+
+/** Bytes received (download) and sent (upload) in a period. */
+export interface DataTotals {
+  rx_bytes: number
+  tx_bytes: number
+}
+
+/** ok / outdated / off; none = the agent found no antivirus product; not_reported = no security report yet. */
+export type AntivirusState = 'ok' | 'outdated' | 'off' | 'none' | 'not_reported'
+export interface AntivirusBrief {
+  state: AntivirusState
+  name: string | null
+}
+
+export type ActivationStatus = 'licensed' | 'unlicensed' | 'grace' | 'notification' | 'unknown'
+/** GET /devices?activation= */
+export type ActivationFilter = 'licensed' | 'not_licensed' | 'unknown'
+export interface WindowsActivation {
+  status: ActivationStatus
+  /** Retail | OEM | Volume KMS | Volume MAK | Volume KMS host | Evaluation | other */
+  channel: string | null
+}
+/** Device page: the list's fields plus the details. */
+export interface WindowsActivationDetail extends WindowsActivation {
+  status_code: number | null
+  product: string | null
+  /** Last 5 characters of the product key only. */
+  partial_key: string | null
 }
 
 export interface ServesRuleMove {
@@ -278,7 +328,12 @@ export interface LogonEvent {
   logon_type: number | null
   logon_type_label: string | null
   source_ip: string | null
+  /** The other machine the logon came from (never the device itself). */
   source_host: string | null
+  /** That machine's device, when Orbit knows it. */
+  source_device_id?: number | null
+  /** A Remote Desktop logon that only reconnected to an existing session. */
+  reconnect?: boolean
   device_id: number
   hostname: string
   branch_name: string | null
@@ -286,6 +341,7 @@ export interface LogonEvent {
 }
 
 export interface DeviceDetail extends DeviceSummary {
+  windows_activation?: WindowsActivationDetail | null
   hardware: {
     manufacturer: string | null
     model: string | null
@@ -312,10 +368,14 @@ export interface DeviceDetail extends DeviceSummary {
     windows_update: { pending_count: number; last_installed_at: Ts | null } | null
   }
   risky_ports: RiskyPort[]
+  /** Installed programs that match a risky-software rule (older backends: missing). */
+  risky_software?: RiskySoftware[]
   security_issues: SecurityIssue[]
   sessions: RdpSession[]
   /** Latest ended RDP sessions this PC opened (empty for rdp_server). */
   session_history?: RdpSession[]
+  /** An RDP host: RDP server, shared PC, or a PC / server that hosts sessions from other machines now. */
+  session_host?: boolean
   /** Everyone logged in on this machine now, busiest CPU first. */
   users?: DeviceUser[]
   /** null = no fresh orbit.users data (no agent, offline, older agent). */
@@ -331,6 +391,9 @@ export interface DeviceDetail extends DeviceSummary {
   connected_switch_port?: SwitchPortRef | null
   /** Seen only because this server serves one of the user's branches: read-only. */
   view_only?: boolean
+  /** Retired devices: when, and the device that replaced it (an RDP-connected PC record whose PC got the agent). */
+  retired_at?: Ts | null
+  replaced_by?: { id: number; hostname: string; discovered_by: DiscoveredBy } | null
 }
 
 export interface SwitchPort {
@@ -433,6 +496,8 @@ export interface UsersTotals {
   mem_total_mb: number | null
   gpu_available: boolean | null
   collected_at: Ts | null
+  /** Seconds the CPU / disk / GPU values are averaged over (about 60; a few seconds for a short sample). */
+  cpu_window_s?: number | null
 }
 
 export interface UserLoad {
@@ -661,12 +726,21 @@ export interface AuditEntry {
   action: string
   target_type: string | null
   target_id: number | string | null
+  /** The target's name now: a username, a device's host name, or the devices of a bulk approval. */
+  target_name?: string | null
   detail: Record<string, unknown>
   ip: string | null
 }
 
 export type RiskSeverity = 'critical' | 'warning' | 'info'
-export type SecurityIssueKind = 'antivirus_off' | 'antivirus_outdated' | 'updates_pending' | 'risky_port' | 'disk_low'
+export type SecurityIssueKind =
+  | 'antivirus_off'
+  | 'antivirus_outdated'
+  | 'updates_pending'
+  | 'windows_not_activated'
+  | 'risky_port'
+  | 'risky_software'
+  | 'disk_low'
 
 export interface RiskyPort {
   proto: 'tcp' | 'udp'
@@ -674,6 +748,19 @@ export interface RiskyPort {
   address: string
   process: string
   name: string
+  severity: RiskSeverity
+  reason: string
+  fix: string
+}
+
+/** An installed program that matches a risky-software rule (remote-control tool, torrent program, game). */
+export interface RiskySoftware {
+  /** As installed, e.g. "UltraViewer 6.6". */
+  name: string
+  version: string
+  /** The rule's name, e.g. "UltraViewer". */
+  rule: string
+  category: 'remote_control' | 'torrent' | 'game'
   severity: RiskSeverity
   reason: string
   fix: string
@@ -699,6 +786,8 @@ export interface SecurityFleet {
   totals: { devices: number; with_issues: number; critical: number; warning: number }
   antivirus: { ok: number; off: number; outdated: number; unknown: number }
   updates: { up_to_date: number; pending: number; unknown: number }
+  /** not_licensed = unlicensed, grace period or notification; unknown = not reported yet or the check failed. */
+  activation?: { licensed: number; not_licensed: number; unknown: number }
   risky_ports: { port: number; proto: 'tcp' | 'udp'; name: string; severity: RiskSeverity; device_count: number }[]
   issues: FleetIssue[]
 }

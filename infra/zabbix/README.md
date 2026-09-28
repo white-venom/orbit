@@ -27,15 +27,17 @@
 ## Agent settings written by the Orbit installer (`zabbix_agent2.conf`)
 Source: `agent/zabbix/zabbix_agent2.conf.template`, filled in by `agent/installer/Install-Orbit.ps1`.
 ```
-Server=127.0.0.1                          # passive checks only from the PC itself
-ListenIP=127.0.0.1                        # nothing on the network can connect in
+Server=                                   # empty: no passive checks, the agent listens on no port at all
 ServerActive=orbit:10051                  # "orbit" = hosts entry; test VM on the Alt port set: orbit:20051
 HostnameItem=system.hostname              # = the computer name
 HostMetadata=orbit;<role>;key=<device_key>        # role = pc | server | rdp_server
                                                   # outside checker: orbit;<role>;outside_checker;key=<device_key>
 HostInterface=<the PC's IPv4 towards Orbit>       # REQUIRED, see "NAT" below
 Timeout=10
+DenyKey=system.run[*]  AllowKey=orbit.* ... DenyKey=*   # allow-list: only the keys the Orbit templates use
+TLSConnect=psk / TLSAccept=psk / TLSPSKIdentity / TLSPSKFile # only when the installer zip has bin\orbit-zabbix.psk
 ```
+- A new built-in key in a template (e.g. `vfs.fs.size`) must also get an `AllowKey=` line in the template file; `agent\tests\Test-AgentHardening.ps1` fails until it has one. Security review 2026-09-28: `docs/security-review.md`.
 - The installer writes one hosts line per PC: `<IP> orbit mesh.orbit zabbix.orbit n8n.orbit  # orbit-agent`. The IP is 192.168.5.67 or 192.168.72.67: candidates on the PC's own subnet are tried first, and the first that answers on the Zabbix port wins.
 - `ServerActive` has one entry only. Both host IPs lead to the same VM, and using the `orbit` name means a move to the Xeon needs only a hosts-file change. If the hosts file can't be written, the installer falls back to `<IP>:<port>`.
 - `device_key` is `orbit.inventory.device_key` (BIOS serial → SMBIOS UUID → baseboard serial → NIC MAC), limited to `A-Z a-z 0-9 . _ : -`. It's there so an admin can match a Zabbix host to an Orbit device. The backend itself reads `device_key` from `orbit.inventory`.
@@ -59,7 +61,7 @@ They can't be exported inside a template, so create them by hand (or later throu
 - The agent metadata looks like `orbit;pc;key=03FF0210-04E0-0506-9E06-850700080009`, or `orbit;pc;outside_checker;key=...` on the outside checker.
 - A metadata change (e.g. a re-run with `-OutsideChecker` on an already registered PC) makes the agent register again, so action 5 also runs for existing hosts. Removing the role (`-RemoveOutsideChecker`) does not unlink the template: unlink it by hand.
 - `Orbit/Pending` matches the dashboard's **Pending** list. When an admin approves a device in Orbit, the backend moves it to `Orbit/<Branch>/<Room>` through the API.
-- Security: in *Administration → General → Autoregistration*, turn on PSK encryption later (phase 2). The installer will then also need to write `TLSConnect=psk` and `TLSAccept=psk`, with a PSK identity and file (not done yet).
+- Security: PSK encryption for autoregistration and the agents is set with `infra\host\Set-OrbitZabbixPsk.ps1` (`zabbix-psk-setup.py`): `-Mode both` first, reinstall the agents with `bin\orbit-zabbix.psk`, then `-Mode psk-only`. Steps: `docs/security-review.md` → "Zabbix encryption".
 
 ## Orbit backend access
 1. *Users → Users*: create `orbit-api` (role: *Admin role* with read and write on the Orbit host groups; super admin isn't needed).
@@ -68,6 +70,7 @@ They can't be exported inside a template, so create them by hand (or later throu
 
 ## Firewall syslog → Zabbix
 - The `syslog` container writes the raw messages to `/var/log/orbit-syslog/fw-YYYY-MM-DD.log`, plus a copy per firewall in `/var/log/orbit-syslog/by-firewall/fortigate-<devname>/` and `.../sophos-<serial>/` (`infra/syslog/syslog-ng.conf`). The backend counts "threats blocked 24h" from the daily files (see "Firewalls").
+- Traffic and web filter logs (FortiGate `type="traffic"` / `subtype="webfilter"`, Sophos `log_type="Firewall"` / `"Content Filtering"` + `HTTP`) go only to `/var/log/orbit-syslog/usage/usage-YYYY-MM-DD.log` (not to the daily or per-firewall files). The backend reads them every 5 minutes for "data used per site" (`backend/app/site_usage.py`); they are deleted after `ORBIT_SYSLOG_USAGE_KEEP_DAYS` (3) days.
 - After changing `syslog-ng.conf`, check it inside the VM: `orbit-compose exec syslog syslog-ng --syntax-only`.
 - The in-VM agent (host `orbit-vm`) can read them with a log item, for example:
   - key: `logrt["/var/log/orbit-syslog/fw-.*\.log","devname=\"FGT-HO\".*(level=\"(alert|critical|error)\")",,,skip]`

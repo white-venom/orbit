@@ -101,9 +101,10 @@ def _probe_ips(values: list[str]) -> list[str]:
     return out
 
 
-def _normalize(db: Session, data: dict[str, Any], kind: str, current: Line | None) -> None:
+def _normalize(db: Session, data: dict[str, Any], kind: str, current: Line | None, scope: Scope) -> None:
     """Trading-line fields in `data` checked and cleaned for a line of this kind (mutates `data`).
-    Other kinds never keep them."""
+    Other kinds never keep them. The checker device must be one the user manages: Orbit changes its
+    monitoring (template + ping targets) in Zabbix."""
     if kind != exl.KIND:
         for f in EXCHANGE_FIELDS:
             if f in data:
@@ -135,7 +136,8 @@ def _normalize(db: Session, data: dict[str, Any], kind: str, current: Line | Non
         data["check_device_id"] = None
     elif data.get("check_device_id") is not None:
         dev = db.get(Device, data["check_device_id"])
-        if dev is None or dev.state == "retired":
+        unchanged = current is not None and current.check_device_id == data["check_device_id"]
+        if dev is None or dev.state == "retired" or not (unchanged or scope.manages_device(dev)):
             raise not_found("Device")
         if dev.type not in CHECKER_TYPES or dev.discovered_by != "agent":
             raise _invalid("check_device_id: choose a PC or server that runs the Orbit agent")
@@ -216,7 +218,7 @@ def create_line(
 ) -> LineOut:
     data = body.model_dump()
     _validate(db, data, scope)
-    _normalize(db, data, data["kind"], None)
+    _normalize(db, data, data["kind"], None, scope)
     ln = Line(**data)
     db.add(ln)
     _sync_checks(db, provider, ln, set(), had_host=False)
@@ -244,7 +246,7 @@ def update_line(
     if kind != exl.KIND and was_exchange:
         # No longer a trading line: its trading settings go away.
         changes.update({f: ([] if f in LIST_FIELDS else None) for f in EXCHANGE_FIELDS})
-    _normalize(db, changes, kind, ln if was_exchange else None)
+    _normalize(db, changes, kind, ln if was_exchange else None, scope)
     for k, v in changes.items():
         setattr(ln, k, v if not (k in ("static_ips", *LIST_FIELDS) and v is None) else [])
     _sync_checks(db, provider, ln, old_devices, had_host)

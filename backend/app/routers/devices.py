@@ -10,16 +10,19 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import func, or_, select
 
-from .. import audit, rdp_clients
+from .. import audit, rdp_clients, risk
+from ..data_usage import DATA_SORTS, DeviceSort
+from ..data_usage import sort_value as data_sort_value
 from ..db import LIKE_ESCAPE, contains_pattern
 from ..deps import DbDep, ProviderDep, ScopeDep, require_permission
 from ..device_users import users_info
 from ..errors import ApiError, not_found
 from ..live import ensure_fresh
 from ..models import Branch, Device, Network, Room, User
-from ..net_purpose import effective_internet
+from ..net_purpose import IpNet, effective_internet, in_network
 from ..providers.base import METRIC_UNITS
 from ..providers.zabbix import ZabbixError
+from ..risk import AntivirusState
 from ..schemas import (
     ApproveBulkIn,
     ApproveBulkOut,
@@ -39,6 +42,7 @@ from ..schemas import (
     OnlineState,
     PendingList,
     Range,
+    ReplacedByOut,
     ServesRuleIn,
     ServesRuleMove,
     ServesRuleOut,
@@ -48,12 +52,13 @@ from ..schemas import (
 from ..scope import SERVING_TYPES, Scope, require_branch, require_manage
 from ..switches import switch_info
 from ..timeutil import iso, parse_ts, utcnow
-from ..views import device_detail, device_query, summaries
+from ..views import activation_detail, device_detail, device_query, reports_windows_state, summaries
 from .fleet_security import NotReported, security_devices_filter
 from .fleet_security import not_reported as security_not_reported
 
 router = APIRouter(prefix="/devices", tags=["devices"])
 InternetFilter = InternetState | Literal["lan_only_expected"]
+ActivationFilter = Literal["licensed", "not_licensed", "unknown"]
 ViewDep = Annotated[User, Depends(require_permission("devices.view"))]
 ManageDep = Annotated[User, Depends(require_permission("devices.manage"))]
 
@@ -83,11 +88,22 @@ def _summary(db: DbDep, provider: ProviderDep, d: Device) -> DeviceSummary:
     return summaries(db, provider, [d])[0][2]
 
 
+def _activation_group(d: Device) -> str:
+    """licensed / not_licensed / unknown for the list filter (unknown = not reported yet, or the check failed)."""
+    wa = activation_detail(d)
+    return risk.activation_group(wa.status if wa else None)
+
+
 def _detail(db: DbDep, provider: ProviderDep, scope: Scope, d: Device) -> DeviceDetail:
     detail = device_detail(db, d, _summary(db, provider, d))
     detail.switch, detail.connected_switch_port = switch_info(db, provider, scope, d)
     detail.users, detail.users_totals = users_info(db, provider, d)
     detail.view_only = scope.view_only(d)
+    if d.state == "retired":
+        detail.retired_at = d.retired_at
+        new = rdp_clients.replaced_by(db, [d.id]).get(d.id)
+        if new is not None and scope.sees_device(new):
+            detail.replaced_by = ReplacedByOut(id=new.id, hostname=new.hostname, discovered_by=new.discovered_by)  # type: ignore[arg-type]
     return detail
 
 
@@ -124,6 +140,16 @@ def _set_serves(db: DbDep, scope: Scope, d: Device, changes: dict[str, Any], dty
     return {"serves_from": {"branch_id": old_branch, "room_id": old_room}}
 
 
+def _network_param(value: str | None) -> IpNet | None:
+    """`network=192.168.72.0/24` (a host address is widened to its network); 422 when it isn't a network."""
+    if value is None or not value.strip():
+        return None
+    try:
+        return ipaddress.ip_network(value.strip(), strict=False)
+    except ValueError as exc:
+        raise ApiError(422, "validation_error", "network: not a valid network, e.g. 192.168.72.0/24") from exc
+
+
 @router.get("", response_model=DeviceList)
 def list_devices(
     request: Request,
@@ -140,10 +166,15 @@ def list_devices(
     q: str | None = None,
     unassigned: bool = False,
     not_reported: NotReported | None = None,
+    activation: ActivationFilter | None = None,
+    antivirus: AntivirusState | None = None,
+    network: str | None = None,
+    sort: DeviceSort | None = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> DeviceList:
     ensure_fresh(request, db)
+    net = _network_param(network)
     query = _scoped(device_query().where(Device.state == state), scope)
     if not_reported is not None:
         # The devices behind the Security page's "not reported" numbers (same device set and rule).
@@ -169,12 +200,23 @@ def list_devices(
     devices = list(db.scalars(query.order_by(Device.hostname)).unique().all())
     if not_reported is not None:
         devices = [d for d in devices if security_not_reported(d, not_reported)]
+    # Only Windows devices with the Orbit agent report these (switches, printers, agentless PCs never match).
+    if antivirus is not None:
+        devices = [d for d in devices if reports_windows_state(d) and risk.antivirus_state(d.security) == antivirus]
+    if activation is not None:
+        devices = [d for d in devices if reports_windows_state(d) and _activation_group(d) == activation]
+    if net is not None:
+        # Any of the device's addresses, not only the primary IP: the Networks page counts devices the same way.
+        devices = [d for d in devices if in_network(d, net)]
     rows = summaries(db, provider, devices)
     if online is not None:
         rows = [r for r in rows if r[1].online == online]
     if internet is not None:
         # lan_only = LAN only where internet is expected; lan_only_expected = on trading-only devices.
         rows = [r for r in rows if effective_internet(r[1].internet, r[2].internet_expected) == internet]
+    if sort in DATA_SORTS:
+        # Most data first (download + upload); devices without data last; hostname order within a tie.
+        rows.sort(key=lambda r: -data_sort_value(r[2], sort))
     return DeviceList(items=[r[2] for r in rows[offset : offset + limit]], total=len(rows), as_of=utcnow())
 
 
@@ -308,6 +350,7 @@ def approve_bulk(body: ApproveBulkIn, request: Request, db: DbDep, scope: ScopeD
         d.state = "approved"
         d.room_id = room.id
         d.approved_at = now
+        rdp_clients.drop_pending_note(d)
         if body.types and device_id in body.types:
             d.type = body.types[device_id]
         approved.append(d.id)
@@ -439,6 +482,7 @@ def approve_device(
     d.state = "approved"
     d.room_id = room.id
     d.approved_at = utcnow()
+    rdp_clients.drop_pending_note(d)
     if body.type is not None:
         d.type = body.type
     detail = body.model_dump(exclude_none=True)

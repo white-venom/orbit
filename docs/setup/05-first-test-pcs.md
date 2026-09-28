@@ -39,7 +39,9 @@ Goal: 2–3 PCs appear in the **Pending** list on the dashboard, get approved, a
    | `-ZabbixMsiPath` | newest `bin\zabbix_agent2-*-windows-amd64-openssl.msi` | Signer must be Zabbix SIA |
    | `-MeshAgentPath` | the only `bin\meshagent*.exe` | |
    | `-MeshInstallUrl` | none | `https://mesh.orbit:8443/meshagents?id=4&meshid=<id>&installflags=0` instead of the exe |
-   | `-RootCaPath` | `bin\orbit-root-ca.crt` | |
+   | `-RootCaPath` | `bin\orbit-root-ca.crt` | Always pinned for auto-updates |
+   | `-TrustRootCa` / `-UntrustRootCa` | off | Add (or remove) the Orbit root CA in the Windows trust store, so browsers trust the dashboard. Only on PCs of people who open the dashboard. |
+   | `-ZabbixPskPath` / `-ZabbixPskIdentity` | `bin\orbit-zabbix.psk` if present / `orbit-agents` | Encrypt the agent's traffic (`docs/security-review.md` → "Zabbix encryption") |
    | `-SkipMesh` / `-ForceMesh` | off | Skip, or reinstall, the MeshCentral agent |
    | `-OutsideChecker` + `-OutsideTargets` | off | One branch PC only: check the static IPs from outside (see below) |
    | `-OutsidePorts` | `443` | TCP ports tested on every target IP (ping is always done) |
@@ -54,6 +56,28 @@ Goal: 2–3 PCs appear in the **Pending** list on the dashboard, get approved, a
    - MeshCentral agent, scheduled tasks and collectors.
 5. Check `C:\ProgramData\Orbit\install.log`. The last line should be `=== Orbit install finished OK ===`. `C:\ProgramData\Orbit\installed.json` shows the chosen IP, port set, metadata and interface.
 6. Open `https://orbit:8443` in a browser on the PC. There should be no certificate warning.
+
+## Install from the dashboard
+PCs Orbit already knows without the agent (RDP-connected PCs, scan finds, PCs added by hand) show **Install agent** on their device page (header and the "No Orbit agent on this PC" card). The Pending page has **Install agent on a PC** for any other PC. Only users with "Add, approve, move and retire devices" see it.
+1. **Operator, once per agent version** (host PC, in the Orbit folder, needs the update key from `07-agent-updates.md`):
+   ```
+   .\infra\tools\New-OrbitInstallerZip.ps1 -Upload
+   ```
+   - It builds the zip (or reuses `Downloads\Orbit-Agent-Installer-<version>.zip`; `-Force` builds it again), copies it into the VM (`/opt/orbit/agent-installer/`) over SSH and checks the SHA-256. Only the newest 3 zips stay there. `-Name orbit-live` for the live VM.
+   - First time only: the backend needs the new read-only mount from `infra/docker-compose.yml`, so redeploy the VM (`Update-OrbitVM.ps1`) once.
+   - Until a zip is uploaded, the dialog says "No installer on the Orbit server yet" and shows this command.
+2. **On the dashboard**, open the PC's page → **Install agent**. The dialog shows the four steps with copy buttons:
+   1. Network check: `Test-NetConnection <host IP> -Port 10051` (192.168.72.67 for a PC on 192.168.72.x, else 192.168.5.67).
+   2. **Download installer** (saves the zip here), or **Copy 1-hour link** and open it in a browser on the PC (no sign-in needed; it works for 1 hour and at most 10 downloads). The first time, the PC's browser warns about the certificate: choose *Advanced → Continue* (only PCs installed with `-TrustRootCa`, meant for dashboard users, trust the Orbit certificate).
+   3. In an admin PowerShell on the PC, one line at a time:
+      ```
+      Expand-Archive -LiteralPath "$env:USERPROFILE\Downloads\Orbit-Agent-Installer-<version>.zip" -DestinationPath C:\Orbit-Agent -Force
+      & C:\Orbit-Agent\agent\installer\Install-Orbit.cmd
+      Get-Content C:\ProgramData\Orbit\install.log -Tail 1
+      ```
+      The last line must be `=== Orbit install finished OK ===`.
+   4. Within about 2 minutes the PC appears under **Pending**. Approve it. For an RDP-connected PC it replaces the old entry and keeps its RDP history; if the old entry had a room, Pending pre-selects that room ("Was in <branch> → <room> as an RDP-connected PC").
+- Every download and every link is in the audit log ("Downloaded the agent installer", "Made a 1-hour installer download link").
 
 ## Check (within 5 minutes)
 1. Zabbix → *Monitoring → Hosts*: the PC appears in the `Orbit/Pending` group with its own IP (not `10.254.2.2`), and values appear in *Latest data*.
@@ -90,5 +114,5 @@ One branch PC checks the head office's 15 static IPs "from outside" and reports 
 - Agent log: `C:\Program Files\Zabbix Agent 2\zabbix_agent2.log`
 - `cannot connect` error = network/firewall problem (repeat step 1).
 - Host appeared in Zabbix but shows the IP `10.254.2.2` = `HostInterface` is missing (the log says "HostInterface not set"). Check the PC's IP settings, then re-run the installer.
-- Certificate warning on `https://orbit:8443` = `bin\orbit-root-ca.crt` was missing or is from an older VM build. Copy the current one and re-run the installer.
+- Certificate warning on `https://orbit:8443` = normal on PCs installed without `-TrustRootCa`. On a dashboard user's PC: re-run the installer with `-TrustRootCa` (and check that `bin\orbit-root-ca.crt` is from the current VM build).
 - Logs inside the VM: `orbit-compose logs -f zabbix-server`

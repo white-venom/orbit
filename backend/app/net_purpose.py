@@ -55,6 +55,12 @@ def device_ips(d: Device) -> list[IpAddr]:
     return out
 
 
+def in_network(d: Device, net: IpNet) -> bool:
+    """True when any of the device's addresses (primary_ip or any orbit.ips entry) lies in `net`. One rule for the
+    Networks page's device counts and the device list's `network=` filter behind them."""
+    return any(ip.version == net.version and ip in net for ip in device_ips(d))
+
+
 @dataclass
 class NetIndex:
     """Known networks, most specific first, so an address maps to its smallest containing network."""

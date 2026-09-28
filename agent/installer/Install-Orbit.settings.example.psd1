@@ -18,9 +18,18 @@
     # MeshAgentPath = 'bin\meshagent64-Orbit.exe'
     # RootCaPath    = 'bin\orbit-root-ca.crt'
 
-    # Or download the MeshCentral agent instead of MeshAgentPath (needs the root CA above).
+    # Or download the MeshCentral agent instead of MeshAgentPath (needs TrustRootCa = $true below).
     # id=4 = Windows x64 background service. Use port 9443 with PortSet 'Alt'.
     # MeshInstallUrl = 'https://mesh.orbit:8443/meshagents?id=4&meshid=<meshid>&installflags=0'
+
+    # Add the Orbit root CA to this PC's Windows trust store, so browsers trust https://orbit:8443.
+    # ONLY on the PCs of people who open the dashboard (admins). The agent itself doesn't need it.
+    # TrustRootCa = $true
+
+    # Zabbix pre-shared key: encrypts the agent's traffic and stops other LAN devices from sending data in
+    # this PC's name. bin\orbit-zabbix.psk is used automatically when present (never commit it).
+    # ZabbixPskPath     = 'bin\orbit-zabbix.psk'
+    # ZabbixPskIdentity = 'orbit-agents'
 
     # auto | pc | server | rdp_server
     Role           = 'auto'

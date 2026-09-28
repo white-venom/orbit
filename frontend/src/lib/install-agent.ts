@@ -1,0 +1,125 @@
+// "Install agent" dialog: types for /api/agent-installer and the pure helpers behind its commands.
+import { isRdpOnly } from './status'
+import type { DeviceType, DiscoveredBy } from './types'
+
+export interface AgentInstallerInfo {
+  available: boolean
+  version: string | null
+  filename: string | null
+  size_bytes: number | null
+  sha256: string | null
+  built_at: string | null
+  /** Plain English, when `available` is false. */
+  reason: string | null
+}
+
+export interface AgentInstallerLink {
+  /** Relative (/api/agent-installer/download?token=…); linkUrl() adds an address the PC can reach. */
+  url: string
+  expires_at: string
+  version: string
+  filename: string
+}
+
+/** The Orbit host's LAN addresses, as in agent/installer/Install-Orbit.ps1 ($DefaultServers). */
+export const ORBIT_HOST_IPS = ['192.168.5.67', '192.168.72.67'] as const
+const MAIN_IP = ORBIT_HOST_IPS[0]
+const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
+
+const net24 = (ip: string) => ip.split('.').slice(0, 3).join('.')
+
+/**
+ * The Orbit address a PC should use: the host IP on the PC's own /24 (a PC on 192.168.72.x has no route
+ * to 192.168.5.67), else the main LAN address (other subnets are routed through the firewall).
+ */
+export function orbitAddressFor(pcIp?: string | null): string {
+  if (!pcIp || !IPV4.test(pcIp)) return MAIN_IP
+  return ORBIT_HOST_IPS.find((h) => net24(h) === net24(pcIp)) ?? MAIN_IP
+}
+
+/** The Zabbix port that goes with the dashboard's HTTPS port: the Alt port set (9443) uses 20051. */
+export function zabbixPortFor(httpsPort: string): number {
+  return httpsPort === '9443' ? 20051 : 10051
+}
+
+export function networkCheckCommand(pcIp: string | null | undefined, httpsPort: string): string {
+  return `Test-NetConnection ${orbitAddressFor(pcIp)} -Port ${zabbixPortFor(httpsPort)}`
+}
+
+export function installerFilename(version: string | null | undefined): string {
+  return `Orbit-Agent-Installer-${version ?? '<version>'}.zip`
+}
+
+export const INSTALL_OK_LINE = '=== Orbit install finished OK ==='
+
+/** The admin PowerShell lines, run one at a time on the PC (same as docs/setup/05-first-test-pcs.md). */
+export function installCommands(filename: string): { label: string; command: string }[] {
+  return [
+    {
+      label: 'Unpack the installer',
+      command: `Expand-Archive -LiteralPath "$env:USERPROFILE\\Downloads\\${filename}" -DestinationPath C:\\Orbit-Agent -Force`,
+    },
+    { label: 'Run the installer', command: '& C:\\Orbit-Agent\\agent\\installer\\Install-Orbit.cmd' },
+    { label: 'Check the result', command: 'Get-Content C:\\ProgramData\\Orbit\\install.log -Tail 1' },
+  ]
+}
+
+/**
+ * The full 1-hour link for a browser on the PC. When the dashboard is open on the name "orbit" or on a host IP,
+ * the link uses the host IP on the PC's own LAN instead: the PC gets the "orbit" hosts entry only from the
+ * installer, and a 192.168.72.x PC can't reach 192.168.5.67. Anywhere else (e.g. a test setup) it keeps the origin.
+ */
+export function linkUrl(path: string, loc: Pick<Location, 'protocol' | 'hostname' | 'port' | 'origin'>, pcIp?: string | null): string {
+  const host = loc.hostname.toLowerCase()
+  if (host === 'orbit' || (ORBIT_HOST_IPS as readonly string[]).includes(host)) {
+    return `${loc.protocol}//${orbitAddressFor(pcIp)}${loc.port ? `:${loc.port}` : ''}${path}`
+  }
+  return `${loc.origin}${path}`
+}
+
+/**
+ * Copies text to the clipboard. Falls back to a hidden textarea + execCommand where the Clipboard API is missing
+ * or refused; `host` is where the textarea goes (inside an open dialog, so its focus trap doesn't interfere).
+ */
+export async function copyText(text: string, host?: HTMLElement | null): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // fall back below
+  }
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.setAttribute('readonly', '')
+    ta.setAttribute('aria-hidden', 'true')
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    ;(host ?? document.body).appendChild(ta)
+    ta.select()
+    const ok = document.execCommand('copy')
+    ta.remove()
+    return ok
+  } catch {
+    return false
+  }
+}
+
+const AGENT_TYPES: DeviceType[] = ['pc', 'server', 'rdp_server', 'shared_pc', 'rdp_client']
+
+/**
+ * A Windows PC or server Orbit knows without the agent: seen via RDP, found by the network scan (a Windows
+ * machine, or given a PC/server type) or added by hand. Its page offers "Install agent".
+ */
+export function needsAgent(d: {
+  type: DeviceType
+  discovered_by?: DiscoveredBy
+  agent_version?: string | null
+  guessed_kind?: string | null
+}): boolean {
+  if (isRdpOnly(d)) return true
+  if (d.agent_version || (d.discovered_by !== 'scan' && d.discovered_by !== 'manual')) return false
+  return AGENT_TYPES.includes(d.type) || (d.type === 'unknown' && d.guessed_kind === 'windows')
+}

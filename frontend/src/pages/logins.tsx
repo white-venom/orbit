@@ -6,8 +6,11 @@ import { absoluteTime, DASH, formatNumber, relativeTime } from '@/lib/format'
 import {
   LOGON_EVENT_KINDS,
   LOGON_RANGES,
+  logonBadge,
+  logonDomain,
   logonEventStatus,
   logonRangeStart,
+  logonSource,
   logonTypeLabel,
   type LogonRange,
 } from '@/lib/logons'
@@ -46,13 +49,21 @@ function RangePicks({ value, onChange }: { value: LogonRange; onChange: (v: Logo
 }
 
 function SourceCell({ e }: { e: LogonEvent }) {
+  const src = logonSource(e)
   // Console logons and unlocks have no network source: the person was at the machine.
-  if (!e.source_host && !e.source_ip)
-    return <span className="text-subtle">{e.logon_type === 2 || e.logon_type === 7 || e.logon_type === 11 ? 'At the machine' : DASH}</span>
+  if (src.kind === 'local') return <span className="text-subtle">{src.text}</span>
+  const name = src.host ?? src.ip
+  // Name and IP on two lines, so a long name never pushes the IP out of the table.
   return (
-    <span className="font-mono text-[12.5px]">
-      {e.source_host ?? e.source_ip}
-      {e.source_host && e.source_ip ? <span className="text-subtle"> ({e.source_ip})</span> : null}
+    <span className="flex flex-col font-mono text-[12.5px] leading-tight">
+      {src.deviceId ? (
+        <Link to={`/devices/${src.deviceId}`} onClick={(ev) => ev.stopPropagation()} className="text-link hover:underline">
+          {name}
+        </Link>
+      ) : (
+        <span>{name}</span>
+      )}
+      {src.host && src.ip ? <span className="text-xs text-subtle">{src.ip}</span> : null}
     </span>
   )
 }
@@ -80,14 +91,30 @@ export function LogonsTable({
     {
       key: 'user',
       header: 'User',
-      cell: (e) => (
-        <span>
-          <span className="font-medium">{e.username}</span>
-          {e.domain ? <span className="text-subtle max-lg:hidden"> · {e.domain}</span> : null}
-        </span>
-      ),
+      cell: (e) => {
+        const domain = logonDomain(e)
+        return (
+          <span>
+            <span className="font-medium">{e.username}</span>
+            {domain ? <span className="text-subtle max-lg:hidden"> · {domain}</span> : null}
+          </span>
+        )
+      },
     },
-    { key: 'event', header: 'Event', cell: (e) => <StatusBadge status={logonEventStatus[e.event]} /> },
+    {
+      key: 'event',
+      header: 'Event',
+      cell: (e) =>
+        e.reconnect ? (
+          <Tooltip content="Went back into an existing Remote Desktop session (Windows checks the password with a short extra logon)">
+            <span className="inline-flex">
+              <StatusBadge status={logonBadge(e)} />
+            </span>
+          </Tooltip>
+        ) : (
+          <StatusBadge status={logonBadge(e)} />
+        ),
+    },
     ...(showDevice
       ? [
           {

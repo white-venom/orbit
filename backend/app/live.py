@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from fastapi import Request
 from sqlalchemy import select
@@ -15,9 +15,18 @@ from sqlalchemy.orm import Session
 from .exchange_lines import exchange_events, is_exchange
 from .logons import sync_logons
 from .models import Device, Event, Line, RdpSession, Room
-from .providers.base import DeviceLive, Provider
-from .rdp_clients import ClientResolver, fleet_live, is_rdp_only, merge_into_agents, note_session
+from .providers.base import DeviceLive, LiveSession, Provider
+from .rdp_clients import (
+    ClientResolver,
+    drop_pending_notes,
+    fleet_live,
+    is_rdp_only,
+    merge_into_agents,
+    note_session,
+)
 from .timeutil import utcnow
+from .views import HOSTING_TYPES
+from .views import SESSION_HOST_TYPES as ALWAYS_HOST_TYPES
 
 log = logging.getLogger("orbit.live")
 
@@ -122,35 +131,86 @@ def update_devices(db: Session, provider: Provider) -> dict[int, DeviceLive]:
     return live
 
 
+def _session_key(session_id: int, logon_at: datetime) -> tuple[int, int]:
+    return (session_id, int(logon_at.timestamp()))
+
+
+def session_hosts(
+    devices: list[Device], live: dict[int, list[LiveSession]], open_rows: dict[int, list[RdpSession]]
+) -> list[tuple[Device, list[LiveSession] | None]]:
+    """The RDP hosts of this refresh with the sessions to record (None = no fresh data for it).
+
+    Rack RDP servers and shared PCs record every session (a console session too). A PC or server records the
+    sessions opened from another machine (they carry a client name) plus the ones it already records (a
+    disconnected session has no client name any more); it is a host only while it has such sessions."""
+    out: list[tuple[Device, list[LiveSession] | None]] = []
+    for d in devices:
+        if d.state != "approved" or is_rdp_only(d) or d.type not in ALWAYS_HOST_TYPES + HOSTING_TYPES:
+            continue
+        rows = open_rows.get(d.id, [])
+        if d.id not in live:
+            if d.type in ALWAYS_HOST_TYPES or rows:
+                out.append((d, None))
+            continue
+        sessions = live[d.id]
+        if d.type not in ALWAYS_HOST_TYPES:
+            known = {_session_key(r.session_id, r.logon_at) for r in rows}
+            sessions = [
+                s for s in sessions if (s.client_name or "").strip() or _session_key(s.session_id, s.logon_at) in known
+            ]
+            if not sessions and not rows:
+                continue
+        out.append((d, sessions))
+    return out
+
+
 def sync_sessions(db: Session, provider: Provider, device_live: dict[int, DeviceLive]) -> None:
+    """Copies the live sessions of every RDP host into RdpSession rows (live + history).
+
+    Hosts are rack RDP servers, shared PCs, and PCs / servers while someone from another machine works on them
+    (see session_hosts). The sessions of a machine that is no longer a host (type changed, retired) end now."""
     now = utcnow()
     merge_into_agents(db, now)  # an agent installed on an RDP-only PC takes over its record
-    servers = list(db.scalars(select(Device).where(Device.type == "rdp_server", Device.state == "approved")).all())
-    if not servers:
+    drop_pending_notes(db)  # a placed RDP-only PC no longer shows "Seen as an RDP client" as its notes
+    # The same device list as update_devices, so the provider's item cache of this refresh is reused.
+    devices = list(db.scalars(select(Device).where(Device.state != "retired")).all())
+    open_by_server: dict[int, list[RdpSession]] = {}
+    for r in db.scalars(select(RdpSession).where(RdpSession.ended_at.is_(None))).all():
+        open_by_server.setdefault(r.server_id, []).append(r)
+    maybe_hosts = [
+        d
+        for d in devices
+        if d.state == "approved" and not is_rdp_only(d) and d.type in ALWAYS_HOST_TYPES + HOSTING_TYPES
+    ]
+    live = provider.sessions(devices) if maybe_hosts else {}
+    hosts = session_hosts(maybe_hosts, live, open_by_server)
+    host_ids = {d.id for d, _ in hosts}
+    for server_id, rows in open_by_server.items():
+        if server_id not in host_ids:
+            for r in rows:
+                r.ended_at = now
+    if not hosts:
         return
-    live = provider.sessions(servers)
     # An IP used by several client names in this refresh is NAT or reuse: never match by it.
     names_by_ip: dict[str, set[str]] = {}
-    for sessions in live.values():
-        for s in sessions:
+    for _, sessions in hosts:
+        for s in sessions or []:
             if s.client_ip and s.client_name:
                 names_by_ip.setdefault(s.client_ip.strip(), set()).add(s.client_name.strip().upper())
     shared_ips = {ip for ip, names in names_by_ip.items() if len(names) > 1}
     resolver = ClientResolver(db, now, shared_ips)
-    for server in servers:
-        open_rows = list(
-            db.scalars(select(RdpSession).where(RdpSession.server_id == server.id, RdpSession.ended_at.is_(None))).all()
-        )
-        by_key = {(r.session_id, int(r.logon_at.timestamp())): r for r in open_rows}
-        if server.id not in live:
+    for server, host_sessions in hosts:
+        open_rows = open_by_server.get(server.id, [])
+        by_key = {_session_key(r.session_id, r.logon_at): r for r in open_rows}
+        if host_sessions is None:
             # No data: end open sessions only when the server is known to be offline.
             if device_live.get(server.id, DeviceLive()).online == "offline":
                 for r in open_rows:
                     r.ended_at = now
             continue
         seen: set[tuple[int, int]] = set()
-        for s in live[server.id]:
-            key = (s.session_id, int(s.logon_at.timestamp()))
+        for s in host_sessions:
+            key = _session_key(s.session_id, s.logon_at)
             seen.add(key)
             row = by_key.get(key)
             if row is None:

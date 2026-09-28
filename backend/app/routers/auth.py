@@ -15,12 +15,17 @@ from ..permissions import effective_permissions, effective_scope
 from ..schemas import ChangePasswordIn, LoginIn, LoginOut, PasswordIn, TotpCodeIn, TotpSetupOut, UserOut
 from ..security import (
     COOKIE_NAME,
+    DEVICE_COOKIE,
+    DEVICE_COOKIE_PATH,
+    DEVICE_DAYS,
     DUMMY_HASH,
     LoginLimiter,
     TotpReplayGuard,
     hash_password,
+    make_device_token,
     make_session_token,
     new_totp_secret,
+    read_device_nonce,
     totp_counter,
     totp_uri,
     verify_password,
@@ -64,21 +69,45 @@ def _locked_error(wait: int) -> ApiError:
     )
 
 
+def _login_bucket(request: Request, username: str) -> str:
+    """Which failure counter a password attempt for `username` uses: the browser's own one when it has a valid
+    known-browser cookie for that username (security.py, "device cookie"), else the shared one of its IP.
+    Behind VirtualBox NAT every browser has the same IP, so without this anyone on the LAN could keep a
+    super admin locked out by sending wrong passwords."""
+    settings: Settings = request.app.state.settings
+    nonce = read_device_nonce(settings, request.cookies.get(DEVICE_COOKIE), username)
+    return f"device:{nonce}" if nonce else audit.client_ip(request)
+
+
+def _set_device_cookie(response: Response, request: Request, settings: Settings, user: User) -> None:
+    # Keeps the browser's nonce when it already had a cookie for this user (one counter per browser).
+    nonce = read_device_nonce(settings, request.cookies.get(DEVICE_COOKIE), user.username)
+    response.set_cookie(
+        DEVICE_COOKIE,
+        make_device_token(settings, user.username, nonce),
+        max_age=DEVICE_DAYS * 86400,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="strict",
+        path=DEVICE_COOKIE_PATH,
+    )
+
+
 def check_own_password(request: Request, db: Session, user: User, password: str, action: str) -> bool:
     """Step-up check of the acting user's own password (change-password, 2FA off, reset-password).
 
-    Shares the login lockout: wrong passwords here count as failed logins for this username and IP,
-    so a stolen session can't be used to guess the password. Raises 429 while locked.
+    Shares the login lockout: wrong passwords here count as failed logins for this username and browser
+    (or IP), so a stolen session can't be used to guess the password. Raises 429 while locked.
     """
     limiter = _limiter(request)
-    ip = audit.client_ip(request)
-    wait = limiter.locked_for(user.username, ip)
+    bucket = _login_bucket(request, user.username)
+    wait = limiter.locked_for(user.username, bucket)
     if wait:
         audit.record(db, request, user, f"{action}_locked", "user", user.id)
         raise _locked_error(wait)
     if verify_password(user.password_hash, password):
         return True
-    limiter.failure(user.username, ip)
+    limiter.failure(user.username, bucket)
     return False
 
 
@@ -97,10 +126,11 @@ def _set_session_cookie(response: Response, settings: Settings, user: User) -> N
 @router.post("/login", response_model=LoginOut)
 def login(body: LoginIn, request: Request, response: Response, db: DbDep, settings: SettingsDep) -> LoginOut:
     limiter = _limiter(request)
-    ip = audit.client_ip(request)
-    wait = limiter.locked_for(body.username, ip)
+    bucket = _login_bucket(request, body.username)
+    wait = limiter.locked_for(body.username, bucket)
     if wait:
-        audit.record(db, request, None, "auth.login_locked", detail={"username": body.username}, username=body.username)
+        detail = {"username": body.username, "known_browser": bucket.startswith("device:")}
+        audit.record(db, request, None, "auth.login_locked", detail=detail, username=body.username)
         raise ApiError(
             429,
             "too_many_attempts",
@@ -111,7 +141,7 @@ def login(body: LoginIn, request: Request, response: Response, db: DbDep, settin
     user = db.scalar(select(User).where(func.lower(User.username) == body.username.strip().lower()))
     ok = verify_password(user.password_hash if user else DUMMY_HASH, body.password)
     if not user or not ok or not user.is_active:
-        limiter.failure(body.username, ip)
+        limiter.failure(body.username, bucket)
         audit.record(
             db,
             request,
@@ -128,16 +158,17 @@ def login(body: LoginIn, request: Request, response: Response, db: DbDep, settin
         step = totp_counter(user.totp_secret, body.totp_code)
         # A code is accepted once: a replayed (e.g. shoulder-surfed) code is refused like a wrong one.
         if step is None or not _totp_guard(request).accept(user.id, step):
-            limiter.failure(body.username, ip)
+            limiter.failure(body.username, bucket)
             reason = "invalid_totp" if step is None else "totp_reused"
             audit.record(db, request, user, "auth.login_failed", "user", user.id, {"reason": reason})
             raise ApiError(401, "invalid_totp", "The 2FA code is wrong or expired")
 
-    limiter.success(body.username, ip)
+    limiter.success(body.username, bucket)
     user.last_login_at = utcnow()
     audit.record(db, request, user, "auth.login", "user", user.id, commit=False)
     db.commit()
     _set_session_cookie(response, settings, user)
+    _set_device_cookie(response, request, settings, user)  # kept on logout: it is not a session
     return LoginOut(user=user_out(user))
 
 

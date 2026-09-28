@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from ..db import LIKE_ESCAPE, contains_pattern
 from ..deps import DbDep, ScopeDep, require_permission
 from ..live import ensure_fresh
-from ..logons import logon_out, logon_query
+from ..logons import logon_query, logons_out, visible_conditions
 from ..models import Device, LogonEvent, User
 from ..schemas import LogonList
 
@@ -48,8 +48,10 @@ def list_logons(
         conds.append(LogonEvent.at >= from_)
     if to is not None:
         conds.append(LogonEvent.at <= to)
-    total = db.scalar(select(func.count(LogonEvent.id)).where(*conds)) or 0
+    # One row per linked-logon duplicate, and no check logoff of an RDP reconnect (see app/logons.py).
+    shown = [*conds, *visible_conditions(db, conds)]
+    total = db.scalar(select(func.count(LogonEvent.id)).where(*shown)) or 0
     rows = db.scalars(
-        logon_query().where(*conds).order_by(LogonEvent.at.desc(), LogonEvent.id.desc()).limit(limit).offset(offset)
+        logon_query().where(*shown).order_by(LogonEvent.at.desc(), LogonEvent.id.desc()).limit(limit).offset(offset)
     ).all()
-    return LogonList(items=[logon_out(r) for r in rows], total=int(total))
+    return LogonList(items=logons_out(db, rows), total=int(total))

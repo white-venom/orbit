@@ -9,6 +9,7 @@ import {
   Server,
   ServerCog,
   ShieldCheck,
+  Unplug,
   Users,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -65,13 +66,23 @@ export function UpBar({ online, total, className }: { online: number; total: num
   )
 }
 
-/** Small "No agent · seen via RDP" badge for PCs known only from RDP session data. */
-export function NoAgentBadge({ className }: { className?: string }) {
+/**
+ * Small "No agent · seen via RDP" badge for PCs known only from RDP session data. `compact` (dense tables such as
+ * the Devices list): an icon-only badge with the same tooltip; the text stays for screen readers.
+ */
+export function NoAgentBadge({ className, compact }: { className?: string; compact?: boolean }) {
   return (
     <Tooltip content={`Orbit knows this PC only from the RDP servers' session data. ${NO_AGENT_HINT}`}>
-      <span className="inline-flex">
-        <StatusBadge status={noAgentStatus} className={className} />
-      </span>
+      {compact ? (
+        <span className={cn('inline-flex h-5 shrink-0 items-center rounded-sm bg-info-soft px-1 text-info', className)}>
+          <Unplug className="size-3.5" aria-hidden />
+          <span className="sr-only">{noAgentStatus.label}</span>
+        </span>
+      ) : (
+        <span className="inline-flex">
+          <StatusBadge status={noAgentStatus} className={className} />
+        </span>
+      )}
     </Tooltip>
   )
 }

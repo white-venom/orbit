@@ -525,7 +525,8 @@ class DiscoveryRunner:
             self._run(stats)
         except Exception as exc:
             log.exception("discovery run failed")
-            stats.errors.append(f"Run failed: {exc}")
+            # The details (possibly SQL or file paths) stay in the server log; the page shows the error type.
+            stats.errors.append(f"Run failed ({type(exc).__name__}); details are in the Orbit server log")
         finally:
             stats.finished_at = utcnow()
             stats.duration_seconds = round((stats.finished_at - stats.started_at).total_seconds(), 2)
@@ -568,7 +569,7 @@ class DiscoveryRunner:
                         finds.setdefault(f.ip, HostFind(ip=f.ip)).merge(f)
                 except Exception as exc:
                     log.exception("discovery probe failed")
-                    stats.errors.append(f"Probe failed: {exc}")
+                    stats.errors.append(f"Probe failed ({type(exc).__name__}); details are in the Orbit server log")
             elif not used:
                 stats.errors.append(
                     "No networks to scan. Add networks on the Networks page or set ORBIT_DISCOVERY_SUBNETS."

@@ -1,11 +1,29 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Info, Plus, Search, X } from 'lucide-react'
 import { useDevices, useTree } from '@/lib/queries'
 import { useAuth } from '@/lib/auth'
-import { formatBps, formatDuration, relativeTime, absoluteTime } from '@/lib/format'
+import { cn } from '@/lib/utils'
+import { formatBps, formatBytesGb, formatDuration, relativeTime, absoluteTime, DASH } from '@/lib/format'
 import { internetView, isRdpOnly, LAN_ONLY_EXPECTED_HINT, onlineStatus, deviceTypeLabel } from '@/lib/status'
 import { notReportedHint, notReportedLabel, readNotReported } from '@/lib/security'
+import {
+  ACTIVATION_FILTERS,
+  ACTIVATION_RANK,
+  activationStatus,
+  ANTIVIRUS_FILTERS,
+  ANTIVIRUS_RANK,
+  antivirusStatus,
+  brandLabel,
+  columnChoice,
+  COLUMNS_STORAGE_KEY,
+  cpuLabel,
+  formatRam,
+  formatStorage,
+  readActivationFilter,
+  readAntivirusFilter,
+  type ColumnEntry,
+} from '@/lib/device-columns'
 import type { DeviceSummary, DeviceType } from '@/lib/types'
 import { Card } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -17,6 +35,9 @@ import { Button } from '@/components/ui/button'
 import { DeviceTypeIcon, Mono, NoAgentBadge } from '@/components/domain'
 import { HierarchyTree } from '@/components/hierarchy-tree'
 import { SplitView } from '@/components/layout/resizable'
+import { ColumnChooser } from '@/components/column-chooser'
+import { DownUp } from '@/components/data-usage'
+import { DATA_TODAY_HINT, DATA_SORT_LABEL, downUpLabel, readDataSort, totalBytes } from '@/lib/data-usage'
 import { AddDeviceDialog } from './add-device-dialog'
 
 const TYPES: DeviceType[] = ['pc', 'shared_pc', 'server', 'rdp_server', 'rdp_client', 'switch', 'printer', 'firewall', 'other', 'unknown']
@@ -35,7 +56,20 @@ export function DevicesPage() {
   const q = params.get('q') ?? ''
   // From the Security page's "not reported" numbers: devices whose agent hasn't sent antivirus / update status.
   const notReported = readNotReported(params.get('not_reported'))
-  const filtered = !!(branchId || roomId || type || online || internet || q || notReported)
+  const antivirus = readAntivirusFilter(params.get('antivirus'))
+  const activation = readActivationFilter(params.get('activation'))
+  // From a Networks page row: devices with any IP in this network (GET /devices?network=).
+  const network = params.get('network') ?? ''
+  // "Top data users" (Overview link): ?sort=data_today shows the Data today column, biggest first.
+  const dataSort = readDataSort(params.get('sort'))
+  const filtered = !!(branchId || roomId || type || online || internet || q || notReported || antivirus || activation || network)
+
+  // Optional columns: remembered per browser; the default is the compact set from the registry.
+  const [shownCols, setShownCols] = useState<string[]>(choice.load)
+  function chooseColumns(next: string[]) {
+    setShownCols(next)
+    choice.save(next)
+  }
 
   // Start from the live URL, not `params` from the last render: two quick changes (clear the search,
   // then pick a type) would otherwise bring back the old value, because the router re-renders later.
@@ -49,113 +83,31 @@ export function DevicesPage() {
   }
 
   const tree = useTree()
-  const devices = useDevices({ branch_id: branchId, room_id: roomId, type, online, internet, q, not_reported: notReported, limit: 500 })
+  const devices = useDevices({
+    branch_id: branchId,
+    room_id: roomId,
+    type,
+    online,
+    internet,
+    q,
+    not_reported: notReported,
+    antivirus,
+    activation,
+    network,
+    sort: dataSort,
+    limit: 500,
+  })
 
+  // Picked columns show at every width (the table scrolls sideways in its card, the hostname stays pinned);
+  // the default set hides its less important columns on small screens. Status always hides on phones,
+  // where the hostname cell shows it.
+  const custom = !choice.isDefault(shownCols)
   const columns = useMemo<Column<DeviceSummary>[]>(
-    () => [
-      {
-        key: 'hostname',
-        header: 'Hostname',
-        sort: (d) => d.hostname,
-        cell: (d) => (
-          <span className="flex items-center gap-2">
-            <DeviceTypeIcon type={d.type} />
-            <Mono className="font-medium text-text">{d.hostname}</Mono>
-            {isRdpOnly(d) ? <NoAgentBadge /> : null}
-          </span>
-        ),
-      },
-      { key: 'online', header: 'Status', sort: (d) => d.online, cell: (d) => <StatusText status={onlineStatus[d.online]} /> },
-      {
-        key: 'internet',
-        header: 'Internet',
-        sort: (d) => internetView(d).label,
-        cell: (d) =>
-          d.internet === 'lan_only' && d.internet_expected === false ? (
-            <Tooltip content={LAN_ONLY_EXPECTED_HINT}>
-              <span className="inline-flex">
-                <StatusText status={internetView(d)} />
-              </span>
-            </Tooltip>
-          ) : (
-            <StatusText status={internetView(d)} />
-          ),
-        hideBelow: 'md',
-      },
-      {
-        key: 'where',
-        header: 'Branch → Room',
-        sort: (d) => `${d.branch_name ?? ''} ${d.room_name ?? ''}`,
-        cell: (d) =>
-          d.branch_name ? (
-            <span className="text-muted">
-              {d.branch_name}
-              {d.room_name ? <span className="text-subtle"> → </span> : null}
-              {d.room_name}
-            </span>
-          ) : (
-            <span className="text-subtle">No room yet</span>
-          ),
-        hideBelow: 'lg',
-      },
-      { key: 'ip', header: 'IP', mono: true, sort: (d) => ipSortKey(d.primary_ip), cell: (d) => d.primary_ip ?? '—' },
-      { key: 'user', header: 'User', sort: (d) => d.logged_in_user, cell: (d) => d.logged_in_user ?? '—', hideBelow: 'xl' },
-      {
-        key: 'users',
-        header: 'Users',
-        align: 'right',
-        sort: (d) => d.users_count,
-        // The number opens the device's Users tab, where every logged-in user is listed.
-        cell: (d) =>
-          d.users_count != null && d.users_count > 0 ? (
-            <Link
-              to={`/devices/${d.id}?tab=users`}
-              onClick={(e) => e.stopPropagation()}
-              onKeyDown={(e) => e.stopPropagation()}
-              aria-label={`${d.users_count} logged-in ${d.users_count === 1 ? 'user' : 'users'} on ${d.hostname}`}
-              className="text-link hover:underline"
-            >
-              {d.users_count}
-            </Link>
-          ) : (
-            <span className="text-muted">{d.users_count ?? '—'}</span>
-          ),
-        hideBelow: 'lg',
-      },
-      {
-        key: 'net',
-        header: 'Network ↓ / ↑',
-        align: 'right',
-        sort: (d) => (d.rx_bps ?? 0) + (d.tx_bps ?? 0),
-        cell: (d) => (
-          <span className="text-muted">
-            {formatBps(d.rx_bps)} <span className="text-subtle">/</span> {formatBps(d.tx_bps)}
-          </span>
-        ),
-        hideBelow: 'lg',
-      },
-      {
-        key: 'uptime',
-        header: 'Uptime',
-        align: 'right',
-        sort: (d) => d.uptime_seconds,
-        cell: (d) => formatDuration(d.uptime_seconds),
-        hideBelow: 'xl',
-      },
-      {
-        key: 'used',
-        header: 'Last used',
-        align: 'right',
-        sort: (d) => (d.last_input_at ? Date.parse(d.last_input_at) : null),
-        cell: (d) => (
-          <Tooltip content={d.last_input_at ? absoluteTime(d.last_input_at) : 'No keyboard/mouse data'}>
-            <span className="text-muted">{relativeTime(d.last_input_at)}</span>
-          </Tooltip>
-        ),
-        hideBelow: 'md',
-      },
-    ],
-    [],
+    () =>
+      DEVICE_COLUMNS.filter((c) => c.always || shownCols.includes(c.key) || (dataSort && c.key === 'data')).map((c) =>
+        custom && !c.always ? { ...c, hideBelow: undefined } : c,
+      ),
+    [shownCols, custom, dataSort],
   )
 
   return (
@@ -234,13 +186,56 @@ export function DevicesPage() {
               <option value="offline">Offline</option>
               <option value="unknown">Unknown</option>
             </NativeSelect>
+            <NativeSelect aria-label="Antivirus" className="w-48" value={antivirus} onChange={(e) => set('antivirus', e.target.value)}>
+              <option value="">Any antivirus</option>
+              {ANTIVIRUS_FILTERS.map((f) => (
+                <option key={f.value} value={f.value}>
+                  {f.label}
+                </option>
+              ))}
+            </NativeSelect>
+            <NativeSelect
+              aria-label="Windows activation"
+              className="w-52"
+              value={activation}
+              onChange={(e) => set('activation', e.target.value)}
+            >
+              <option value="">Any Windows activation</option>
+              {ACTIVATION_FILTERS.map((f) => (
+                <option key={f.value} value={f.value}>
+                  {f.label}
+                </option>
+              ))}
+            </NativeSelect>
             {notReported ? (
               <Button size="sm" variant="secondary" icon={<X />} onClick={() => set('not_reported', null)}>
                 <span className="sr-only">Clear filter: </span>
                 {notReportedLabel[notReported]}
               </Button>
             ) : null}
-            <span className="ml-auto text-xs text-subtle">{devices.data ? `${devices.data.total} devices` : null}</span>
+            {network ? (
+              <Button size="sm" variant="secondary" icon={<X />} onClick={() => set('network', null)}>
+                <span className="sr-only">Clear filter: </span>
+                Network: <span className="font-mono text-[12.5px]">{network}</span>
+              </Button>
+            ) : null}
+            {dataSort ? (
+              <Button size="sm" variant="secondary" icon={<X />} onClick={() => set('sort', null)}>
+                <span className="sr-only">Clear sort: </span>
+                {DATA_SORT_LABEL}
+              </Button>
+            ) : null}
+            <div className="ml-auto flex items-center gap-2">
+              <span className="text-xs text-subtle">{devices.data ? `${devices.data.total} devices` : null}</span>
+              <ColumnChooser
+                columns={DEVICE_COLUMNS}
+                visible={shownCols}
+                isDefault={!custom}
+                onChange={(key, on) => chooseColumns(choice.toggle(shownCols, key, on))}
+                onShowAll={() => chooseColumns(choice.all)}
+                onReset={() => chooseColumns(choice.defaults)}
+              />
+            </div>
           </div>
           {notReported ? (
             <p className="flex items-start gap-2 border-b border-border px-3 py-2 text-sm text-muted">
@@ -253,17 +248,30 @@ export function DevicesPage() {
               </span>
             </p>
           ) : null}
+          {dataSort ? (
+            <p className="flex items-start gap-2 border-b border-border px-3 py-2 text-sm text-muted">
+              <Info className="mt-0.5 size-4 shrink-0 text-subtle" aria-hidden />
+              <span>
+                {DATA_TODAY_HINT} Per-site internet use:{' '}
+                <Link to="/usage" className="font-medium text-link hover:underline">
+                  Internet usage
+                </Link>
+              </span>
+            </p>
+          ) : null}
           {devices.isError && !devices.data ? (
             <ErrorState error={devices.error} onRetry={() => void devices.refetch()} />
           ) : (
             <DataTable
+              // A new sort preset from the URL starts the table on it (initialSort is read once).
+              key={dataSort || 'default'}
               caption="Devices"
               rows={devices.data?.items}
               loading={devices.isLoading}
               columns={columns}
               rowKey={(d) => d.id}
               onRowClick={(d) => navigate(`/devices/${d.id}`)}
-              initialSort={{ key: 'hostname', dir: 'asc' }}
+              initialSort={dataSort ? { key: 'data', dir: 'desc' } : { key: 'hostname', dir: 'asc' }}
               empty={
                 filtered ? (
                   <EmptyState title="No devices found">
@@ -288,6 +296,294 @@ export function DevicesPage() {
       </SplitView>
       <AddDeviceDialog open={addOpen} onOpenChange={setAddOpen} branches={tree.data ?? []} />
     </div>
+  )
+}
+
+/** One column of the Devices table: the table column plus what the "Columns" menu needs. */
+type DeviceColumn = Column<DeviceSummary> & ColumnEntry
+
+/**
+ * Column registry of the Devices table, in table order. The table, the "Columns" menu, the saved choice and
+ * sorting (in the browser) all come from it: to add a column, add one entry here.
+ * - `always`: can't be hidden (Hostname, Status).
+ * - `defaultVisible`: in the compact default set, which fits at 1440 px with the sidebar and the branch tree
+ *   open. Every other column is one tick away in "Columns".
+ * - `hideBelow` applies to the default set only; columns a user picks show at every width.
+ */
+const DEVICE_COLUMNS: DeviceColumn[] = [
+  {
+    key: 'hostname',
+    header: 'Hostname',
+    label: 'Hostname',
+    always: true,
+    sticky: true, // rows stay identifiable when the table scrolls sideways
+    sort: (d) => d.hostname,
+    cell: (d) => (
+      <span className="flex items-center gap-2">
+        <DeviceTypeIcon type={d.type} />
+        <Clip text={d.hostname} className="max-w-[13rem]">
+          <Mono className="font-medium text-text">{d.hostname}</Mono>
+        </Clip>
+        {/* Icon only here (the full badge is on the device page), so the default columns fit at 1440 px. */}
+        {isRdpOnly(d) ? <NoAgentBadge compact /> : null}
+        {/* Phones hide the Status column: the state shows next to the name instead. */}
+        <span className="sm:hidden">
+          <StatusText status={onlineStatus[d.online]} />
+        </span>
+      </span>
+    ),
+  },
+  {
+    key: 'online',
+    header: 'Status',
+    label: 'Status',
+    always: true,
+    sort: (d) => d.online,
+    cell: (d) => <StatusText status={onlineStatus[d.online]} />,
+    hideBelow: 'sm',
+  },
+  {
+    key: 'type',
+    header: 'Type',
+    label: 'Type',
+    defaultVisible: true,
+    sort: (d) => deviceTypeLabel[d.type],
+    cell: (d) => <span className="text-muted">{deviceTypeLabel[d.type]}</span>,
+    hideBelow: 'md',
+  },
+  {
+    key: 'where',
+    header: 'Branch → Room',
+    label: 'Branch → Room',
+    defaultVisible: true,
+    sort: (d) => `${d.branch_name ?? ''} ${d.room_name ?? ''}`,
+    cell: (d) =>
+      d.branch_name ? (
+        <Clip text={`${d.branch_name}${d.room_name ? ` → ${d.room_name}` : ''}`} className="max-w-[12rem] text-muted">
+          {d.branch_name}
+          {d.room_name ? <span className="text-subtle"> → </span> : null}
+          {d.room_name}
+        </Clip>
+      ) : (
+        <span className="text-subtle">No room yet</span>
+      ),
+    hideBelow: 'lg',
+  },
+  {
+    key: 'ip',
+    header: 'IP',
+    label: 'IP address',
+    defaultVisible: true,
+    mono: true,
+    sort: (d) => ipSortKey(d.primary_ip),
+    cell: (d) => d.primary_ip ?? DASH,
+  },
+  {
+    key: 'internet',
+    header: 'Internet',
+    label: 'Internet',
+    defaultVisible: true,
+    sort: (d) => internetView(d).label,
+    cell: (d) =>
+      d.internet === 'lan_only' && d.internet_expected === false ? (
+        <Tooltip content={LAN_ONLY_EXPECTED_HINT}>
+          <span className="inline-flex">
+            <StatusText status={internetView(d)} />
+          </span>
+        </Tooltip>
+      ) : (
+        <StatusText status={internetView(d)} />
+      ),
+    hideBelow: 'md',
+  },
+  {
+    key: 'used',
+    header: 'Last used',
+    label: 'Last used',
+    defaultVisible: true,
+    align: 'right',
+    sort: (d) => (d.last_input_at ? Date.parse(d.last_input_at) : null),
+    cell: (d) => (
+      <Tooltip content={d.last_input_at ? absoluteTime(d.last_input_at) : 'No keyboard/mouse data'}>
+        <span className="text-muted">{relativeTime(d.last_input_at)}</span>
+      </Tooltip>
+    ),
+    hideBelow: 'md',
+  },
+  {
+    key: 'user',
+    header: 'User',
+    label: 'Logged-in user',
+    sort: (d) => d.logged_in_user,
+    cell: (d) => (d.logged_in_user ? <Clip text={d.logged_in_user} className="max-w-[12rem]" /> : DASH),
+    hideBelow: 'xl',
+  },
+  {
+    key: 'users',
+    header: 'Users',
+    label: 'Users',
+    align: 'right',
+    sort: (d) => d.users_count,
+    // The number opens the device's Users tab, where every logged-in user is listed.
+    cell: (d) =>
+      d.users_count != null && d.users_count > 0 ? (
+        <Link
+          to={`/devices/${d.id}?tab=users`}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+          aria-label={`${d.users_count} logged-in ${d.users_count === 1 ? 'user' : 'users'} on ${d.hostname}`}
+          className="text-link hover:underline"
+        >
+          {d.users_count}
+        </Link>
+      ) : (
+        <span className="text-muted">{d.users_count ?? DASH}</span>
+      ),
+    hideBelow: 'lg',
+  },
+  {
+    key: 'net',
+    header: 'Network ↓ / ↑',
+    label: 'Network usage',
+    align: 'right',
+    sort: (d) => (d.rx_bps ?? 0) + (d.tx_bps ?? 0),
+    cell: (d) => (
+      <span className="text-muted">
+        {formatBps(d.rx_bps)} <span className="text-subtle">/</span> {formatBps(d.tx_bps)}
+      </span>
+    ),
+    hideBelow: 'lg',
+  },
+  {
+    // All traffic of the network cards today (IST), from the agent's counters (lib/data-usage.ts).
+    key: 'data',
+    header: 'Data today',
+    label: 'Data today',
+    align: 'right',
+    sortDescFirst: true, // biggest users first
+    sort: (d) => totalBytes(d.data_today),
+    cell: (d) => (
+      <span title={d.data_today ? `${downUpLabel(d.data_today)} today. ${DATA_TODAY_HINT}` : 'No data: needs the Orbit agent'}>
+        <DownUp t={d.data_today} />
+      </span>
+    ),
+  },
+  {
+    key: 'uptime',
+    header: 'Uptime',
+    label: 'Uptime',
+    align: 'right',
+    sort: (d) => d.uptime_seconds,
+    cell: (d) => formatDuration(d.uptime_seconds),
+    hideBelow: 'xl',
+  },
+  // Inventory columns (orbit.inventory / orbit.security).
+  {
+    key: 'brand',
+    header: 'Brand',
+    label: 'Brand',
+    sort: (d) => brandLabel(d.manufacturer),
+    cell: (d) =>
+      d.manufacturer ? (
+        <Clip text={d.manufacturer} className="max-w-[9rem]">
+          {brandLabel(d.manufacturer)}
+        </Clip>
+      ) : (
+        <Dash />
+      ),
+  },
+  {
+    key: 'model',
+    header: 'Model',
+    label: 'Model',
+    sort: (d) => d.model,
+    cell: (d) => (d.model ? <Clip text={d.model} className="max-w-[12rem]" /> : <Dash />),
+  },
+  {
+    key: 'cpu',
+    header: 'Processor',
+    label: 'Processor',
+    sort: (d) => cpuLabel(d.cpu),
+    cell: (d) =>
+      d.cpu ? (
+        <Clip text={d.cpu} className="max-w-[13rem]">
+          {cpuLabel(d.cpu)}
+        </Clip>
+      ) : (
+        <Dash />
+      ),
+  },
+  {
+    key: 'ram',
+    header: 'RAM',
+    label: 'RAM',
+    align: 'right',
+    sort: (d) => d.ram_gb,
+    cell: (d) => (d.ram_gb != null ? formatRam(d.ram_gb) : <Dash />),
+  },
+  {
+    key: 'storage',
+    header: 'Storage',
+    label: 'Storage',
+    align: 'right',
+    sort: (d) => d.storage_total_gb,
+    cell: (d) =>
+      d.storage_total_gb != null ? (
+        <span title={formatStorage(d.storage_total_gb, d.storage_free_gb)}>
+          {formatBytesGb(d.storage_total_gb)}
+          {d.storage_free_gb != null ? <span className="text-muted"> · {formatBytesGb(d.storage_free_gb)} free</span> : null}
+        </span>
+      ) : (
+        <Dash />
+      ),
+  },
+  {
+    key: 'antivirus',
+    header: 'Antivirus',
+    label: 'Antivirus',
+    sort: (d) => (d.antivirus ? ANTIVIRUS_RANK[d.antivirus.state] : null),
+    cell: (d) =>
+      d.antivirus ? (
+        <span className="inline-flex" title={d.antivirus.name ?? undefined}>
+          <StatusText status={antivirusStatus[d.antivirus.state]} />
+        </span>
+      ) : (
+        <Dash />
+      ),
+  },
+  {
+    key: 'activation',
+    header: 'Windows activation',
+    label: 'Windows activation',
+    sort: (d) => (d.windows_activation ? ACTIVATION_RANK[d.windows_activation.status] : null),
+    cell: (d) =>
+      d.windows_activation ? (
+        <span className="inline-flex items-center gap-1.5">
+          <StatusText status={activationStatus[d.windows_activation.status]} />
+          {d.windows_activation.channel ? <span className="text-subtle">· {d.windows_activation.channel}</span> : null}
+        </span>
+      ) : d.antivirus ? (
+        // A Windows PC with the agent (it has an antivirus state) whose agent predates the activation check.
+        <StatusText status={{ kind: 'unknown', label: 'Not reported' }} />
+      ) : (
+        <Dash />
+      ),
+  },
+]
+
+const choice = columnChoice(COLUMNS_STORAGE_KEY, DEVICE_COLUMNS)
+
+/** An empty cell: not reported, or not collected for this kind of device. */
+function Dash() {
+  return <span className="text-subtle">{DASH}</span>
+}
+
+/** Cuts long text with "…"; the full text is in the title (hover) and stays in the page for screen readers. */
+function Clip({ text, className, children }: { text: string; className?: string; children?: ReactNode }) {
+  return (
+    <span className={cn('block truncate', className)} title={text}>
+      {children ?? text}
+    </span>
   )
 }
 

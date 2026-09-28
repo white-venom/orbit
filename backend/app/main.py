@@ -17,6 +17,7 @@ from .agent_updates import RateLimiter
 from .agent_updates import seed_demo as seed_demo_agent_updates
 from .bootstrap import ensure_admin, warn_insecure
 from .config import Settings, get_settings
+from .data_usage import usage_loop
 from .db import Base, make_engine, make_sessionmaker, run_migrations
 from .discovery import build_runner, discovery_loop
 from .errors import install_error_handlers
@@ -24,6 +25,7 @@ from .live import LiveState
 from .middleware import ApiHardeningMiddleware
 from .providers import build_provider
 from .routers import (
+    agent_installer,
     agent_updates,
     audit,
     auth,
@@ -37,6 +39,7 @@ from .routers import (
     overview,
     rdp,
     tree,
+    usage,
     users,
 )
 from .routers import discovery as discovery_routes
@@ -95,14 +98,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     log.info("Empty database: seeding demo data")
                     seed_demo(db)
                 seed_demo_agent_updates(db)
-        task = None
+        task = usage_task = None
         if settings.data_source == "zabbix":
             task = asyncio.create_task(_zabbix_sync_loop(app))
+            usage_task = asyncio.create_task(usage_loop(app))  # data used per card (Zabbix) and per site (syslog)
         disc_task = asyncio.create_task(discovery_loop(app.state.discovery)) if settings.discovery_enabled else None
         try:
             yield
         finally:
-            for t in (task, disc_task):
+            for t in (task, usage_task, disc_task):
                 if t:
                     t.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
@@ -147,6 +151,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(logons_routes.router, prefix="/api")
     app.include_router(agent_updates.agent_router, prefix="/api")
     app.include_router(agent_updates.router, prefix="/api")
+    app.include_router(agent_installer.router, prefix="/api")
+    app.include_router(usage.router, prefix="/api")
     return app
 
 

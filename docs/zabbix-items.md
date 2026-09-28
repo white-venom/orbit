@@ -10,7 +10,7 @@ Change detection (req 22–25) compares the latest value with the previous one.
 
 | Key | Interval | Item timeout (7.0) | Templates | Output | Feeds (contract) |
 |---|---|---|---|---|---|
-| `orbit.inventory` | 1h | 15s | all Windows | JSON object | `DeviceDetail.hardware`, `.os`, `DeviceSummary.hostname / serial / os_name / logged_in_user / uptime_seconds`, `agent_version`, req 5, 13, 22 |
+| `orbit.inventory` | 1h | 15s | all Windows | JSON object | `DeviceDetail.hardware`, `.os`, `.windows_activation`, `DeviceSummary.hostname / serial / os_name / logged_in_user / uptime_seconds` and the list's brand / model / CPU / RAM / storage columns, `agent_version`, req 5, 13, 22, 25 |
 | `orbit.ips` | 10m | 5s | all Windows | JSON array | `DeviceDetail.ips`, `DeviceSummary.primary_ip` (item 0), `Network` source=agent, req 8 |
 | `orbit.software` | 6h | 15s | all Windows | JSON array | `DeviceDetail.software`, req 5, 23 (new-software alert) |
 | `orbit.ports` | 10m | 10s | all Windows | JSON array | `DeviceDetail.open_ports`, req 12 |
@@ -51,6 +51,8 @@ Standard Zabbix Windows items stay in use for CPU, RAM, network traffic per NIC 
  "physical_disks":[{"model":"...","serial":"...","size_gb":238.5,"media":"nvme"}],
  "os":{"name":"Microsoft Windows Server 2022 Standard","version":"10.0.20348","display_version":"21H2","build":"20348.xxxx",
        "architecture":"64-bit","product_type":"server","install_date":"2024-..Z","last_boot_at":"2026-09-22T..Z"},
+ "windows_activation":{"status":"notification","status_code":5,"channel":"Retail",
+                       "product":"Windows(R), ServerStandard edition","partial_key":"7VCXY"},
  "uptime_seconds":201234,"agent_version":"0.1.0","collected_at":"2026-09-25T04:53:49Z"}
 ```
 - Contract fields: `manufacturer, model, cpu, cpu_cores, ram_gb, disks[{name,size_gb,free_gb,media}], bios_serial` → `hardware`, and `os{name,version,build,install_date,last_boot_at}` → `os`.
@@ -67,6 +69,13 @@ Standard Zabbix Windows items stay in use for CPU, RAM, network traffic per NIC 
   - `other`: any other reported value except 2; `unknown`: nothing reported or only 2 ("Unknown")
   - A tower **server** reports 7 (tower) or 17, so it can come out as `desktop`; the admin confirms the type on approval anyway. This dev PC (Gigabyte B760M H, Server 2022, 3 users) reports `desktop` (3), so its guess is `shared_pc`.
 - Adding `chassis` needs a rebuilt installer package (the collector ships in the agent zip). Older agents send no `chassis`; the guess then falls back to OS + RDP role.
+- `windows_activation` (agent 0.2.1+; stored as `Device.os.windows_activation`, shown on the device page, the device list and the Security page):
+  - Read from CIM `SoftwareLicensingProduct`, filtered in WMI to Windows itself (`ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL`, so Office and other products are skipped), only the needed properties. The licensed row wins when there are several; add-ons (`LicenseIsAddon`, e.g. ESU) are skipped.
+  - `status` from `LicenseStatus`: 0 `unlicensed`, 1 `licensed`, 2 / 3 / 4 / 6 `grace` (out-of-box, out-of-tolerance, non-genuine, extended), 5 `notification` (the "Activate Windows" notice; this dev PC), anything else `unknown`. No Windows product key installed at all: `unlicensed`. Query failed or took too long: `unknown` with the other fields null.
+  - `channel` from `ProductKeyChannel` / `Description`: `Retail`, `OEM`, `Volume KMS` (GVLK), `Volume MAK`, `Volume KMS host`, `Evaluation`.
+  - `partial_key` is only the 5-character `PartialProductKey`; the full product key is never read or sent (the backend also drops anything that looks like a full key).
+  - Timing: the query runs on a second runspace while the rest of the inventory is read (cap 6 s, CIM timeout 5 s), because it can take 1–5 s when the Software Protection service has to start. On this PC it took 0.1 s and the item stayed at ~1.45 s (1.44 s before).
+  - Older agents send no `windows_activation`: the device list shows "Not reported" and `GET /devices?activation=unknown` lists them.
 
 ## orbit.ips (10m)
 ```json
@@ -122,6 +131,7 @@ Because the agent sends this value only when it can reach the Orbit server, an `
 Same script as `orbit.sessions` (`sessions.ps1 -Users`). One JSON object: machine totals plus one entry per user session.
 ```json
 {"v":1,"collected_at":"2026-09-25T08:51:03Z","cpu_count":20,"mem_total_mb":32535,"gpu":true,
+ "cpu_window_s":60.1,"cpu_note":null,
  "users":[{"session_id":5,"username":"SUJEET","domain":"WIN-OBU4J742GQC","state":"active","winstation":"RDP-Tcp#3",
    "client_name":"DESKTOP-EGCKPSS","client_ip":"192.168.5.101","logon_at":"2026-09-25T03:10:02Z","connect_at":"2026-09-25T03:10:01Z",
    "disconnect_at":null,"last_input_at":"2026-09-25T08:47:19Z","idle_seconds":224,
@@ -132,7 +142,7 @@ Same script as `orbit.sessions` (`sessions.ps1 -Users`). One JSON object: machin
 ```
 - Runs on **every** Windows machine (template "Orbit Windows"). A PC normally has one entry (the console user); fast user switching or an RDP session into the PC gives more. An empty `users` array means no one is logged in.
 - Per-user numbers cover **all** processes of the session (system ones like dwm and explorer included, the Orbit helper excluded from the app lists):
-  - `cpu_pct`: share of the **whole machine** since the previous run (like `orbit.sessions`), `null` on the first run or when the processes can't be opened.
+  - `cpu_pct`: share of the **whole machine** since the previous run (like `orbit.sessions`), `null` only when the session's processes can't be opened (a normal user testing by hand). When the previous run left no usable sample (first run, `users-cpu.json` missing / unreadable / not writable, or runs less than 5 s or more than 15 min apart) the script takes two samples 1.5 s apart (`-SampleMs`) in the same run instead, so the values are never all empty (agent 0.2.1; before, every value stayed `null` as long as the cache could not be used).
   - `mem_mb`: sum of the working sets.
   - `process_count`: number of processes in the session.
   - `disk_read_bps` / `disk_write_bps`: bytes per second from the per-process I/O counters (`GetProcessIoCounters`, the same numbers as the "IO Data Bytes" perf counter). Windows counts file, disk and device I/O here, and some network I/O too, so treat it as "I/O activity", not pure disk. `null` on the first run.
@@ -141,9 +151,10 @@ Same script as `orbit.sessions` (`sessions.ps1 -Users`). One JSON object: machin
   - `top_apps`: the 8 busiest program names (CPU first, then memory), each `{name, count, cpu_pct, mem_mb}`.
 - `processes`, `foreground`, state, idle and the WTS fields are exactly as in `orbit.sessions` below. `idle_seconds` is `null` when no input time is known (a console session without the session helper).
 - Machine totals: `cpu_count` = logical processors (the `cpu_pct` base), `mem_total_mb` = physical RAM (`GlobalMemoryStatusEx`).
+- `cpu_window_s`: seconds the CPU / I/O / GPU values are averaged over (about 60, or about 2 for the in-run sample); `null` when nothing was measured. `cpu_note`: why the previous run's sample was not used (`null` when it was), e.g. `"no sample from a previous run"`, `"previous sample 900 s old"`, `"previous sample unreadable: …"`, `"sample not saved: …"` (the cache write error, so a live PC shows what went wrong). `users` stays the last key: `orbit.sessions` cuts it out of the saved text.
 - Cache: `cache\users-cpu.json` holds the previous CPU time, I/O bytes and GPU raw values per process. `cache\users-last.json` holds the last output; `orbit.sessions` reuses it when it is less than 90 s old, and `orbit.users` itself when it is less than 10 s old, so RDP servers that poll both keys measure only once. Both files are in the cache folder (SYSTEM + Administrators only), because they contain user names and window titles.
 - **Size guard** (Zabbix text limit 64 KB): above about 60 KB, in this order: titles and `foreground` are dropped, `processes` is cut to 8 per user, `processes` is dropped (the backend then shows `top_apps` in the RDP view), `top_apps` is cut to 3, then dropped. The per-user totals are never dropped.
-- Backend: `DeviceDetail.users` (with the client PC matched like RDP sessions), `DeviceDetail.users_totals`, `DeviceSummary.users_count`, and the per-user bars of `/rdp/servers`. Values older than 3 minutes count as no data. On RDP servers the RDP session list (`RdpSession`) is built from this item, and from `orbit.sessions` only when `orbit.users` has no fresh value.
+- Backend: `DeviceDetail.users` (with the client PC matched like RDP sessions), `DeviceDetail.users_totals` (incl. `cpu_window_s`), `DeviceSummary.users_count`, and the per-user bars of `/rdp/servers`. Values older than 3 minutes count as no data. On RDP hosts (RDP servers, shared PCs, and PCs / servers with sessions from other machines) the RDP session list (`RdpSession`) is built from this item, and from `orbit.sessions` only when `orbit.users` has no fresh value.
 
 ## orbit.sessions (60s, RDP servers)
 The older, array-only form of `orbit.users` (same script, no `-Users`): the `users` array on its own. Its entries carry the per-user fields too, which older backends ignore. It reuses a fresh `orbit.users` result (see above) and only measures by itself (with its own `cache\sessions-cpu.json`) when `orbit.users` is not running.
@@ -163,7 +174,7 @@ The older, array-only form of `orbit.users` (same script, no `-Users`): the `use
   - otherwise `active`
 - `idle_seconds` uses the newer of WTS LastInputTime and the session helper's `last_input_at`. For disconnected sessions it is counted from the disconnect time.
 - `processes` are grouped by name for each session, sorted by memory, and `count` is the number of processes. Noise is skipped: conhost, dwm, csrss, svchost, RuntimeBroker, ctfmon, sihost, taskhostw, explorer, fontdrvhost, winlogon, rdpclip, ShellExperienceHost, SearchApp, StartMenuExperienceHost, TextInputHost, plus a few similar shell/system processes and the Orbit helper itself.
-- `cpu_pct`: average share of the **whole machine** since the previous run (about 60 s), based on process CPU times saved in `cache\sessions-cpu.json`. It is `null` on the first run.
+- `cpu_pct`: average share of the **whole machine** since the previous run (about 60 s), based on process CPU times saved in `cache\sessions-cpu.json`; without a usable previous sample, over a 1.5 s sample in the same run (see `orbit.users`).
 - `title`: taken from the session helper's window list, because a service in session 0 can't read window titles of other sessions. It is `null` if the helper isn't running in that session.
 - Contract mapping → `RdpSession{session_id, username, state, client_name, client_ip, logon_at, idle_seconds, processes[{name,title,cpu_pct,mem_mb}]}`.
   - The backend adds `id, server_id, server_name, client_device_id` and branch/room by matching `client_name` / `client_ip`.

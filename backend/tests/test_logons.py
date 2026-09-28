@@ -29,6 +29,8 @@ ITEM_KEYS = {
     "logon_type_label",
     "source_ip",
     "source_host",
+    "source_device_id",
+    "reconnect",
     "device_id",
     "hostname",
     "branch_name",
@@ -134,7 +136,9 @@ def test_store_logons_dedup(tmp_path: Path) -> None:
         db.commit()
         # The next pull overlaps the previous one: nothing is stored twice.
         assert store_logons(db, device.id, [_event(at), _event(at, event="failed", logon_id="")]) == 0
-        assert store_logons(db, device.id, [_event(at, logon_id="0x9999")]) == 1  # a different logon session
+        # The second of an admin's two linked logon sessions (same second, same user and type): stored once.
+        assert store_logons(db, device.id, [_event(at, logon_id="0x9999")]) == 0
+        assert store_logons(db, device.id, [_event(at, logon_type=10, logon_id="0x9999")]) == 1  # another logon type
         db.commit()
         n = db.scalar(select(func.count()).select_from(LogonEvent).where(LogonEvent.at >= at))
         assert n == 4

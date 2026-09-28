@@ -36,14 +36,21 @@ several people use) gets the PC column, except Remote Desktop (3389), which is e
 
 Remote-control tools (AnyDesk, TeamViewer, VNC) are also matched by program name, so they are flagged
 even when they listen on a non-default port.
+
+Risky software
+--------------
+Installed programs (orbit.software) are matched by name (SOFTWARE_RULES): remote-control tools (AnyDesk,
+TeamViewer, UltraViewer, VNC servers, RustDesk, Chrome Remote Desktop, Splashtop, Ammyy, Supremo…) are
+critical, torrent programs and games are warnings. One issue (`risky_software`) per rule and device.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import re
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Any, Literal
+from datetime import datetime, timedelta, timezone
+from typing import Any, Literal, get_args
 
 from .timeutil import parse_ts
 
@@ -60,6 +67,40 @@ UPDATES_CRITICAL_COUNT = 10
 UPDATES_CRITICAL_DAYS = 30
 DISK_WARNING_FREE = 0.15
 DISK_CRITICAL_FREE = 0.05
+
+# Antivirus state: one rule for the Security page, the device list column and its filter.
+AntivirusState = Literal["ok", "outdated", "off", "none", "not_reported"]
+
+
+def antivirus_state(security: dict[str, Any] | None) -> AntivirusState:
+    """ok / off / outdated from the agent's antivirus report (off wins over outdated). "none": the agent sent its
+    security report, but no antivirus product was found; "not_reported": no security report at all. The Security
+    page counts "none" and "not_reported" together as "not reported" (`antivirus.unknown`)."""
+    sec = security if isinstance(security, dict) else {}
+    av = sec.get("antivirus")
+    if not isinstance(av, dict):
+        return "none" if sec else "not_reported"
+    if not av.get("enabled"):
+        return "off"
+    if not av.get("up_to_date"):
+        return "outdated"
+    return "ok"
+
+
+# Windows activation (orbit.inventory windows_activation, stored in Device.os["windows_activation"]).
+ActivationStatus = Literal["licensed", "unlicensed", "grace", "notification", "unknown"]
+ACTIVATION_STATUSES: tuple[str, ...] = get_args(ActivationStatus)
+ACTIVATION_NOT_LICENSED = frozenset({"unlicensed", "grace", "notification"})
+ACTIVATION_FIX = "Activate Windows in Settings → System → Activation, or with the company's volume licence key."
+
+
+def activation_group(status: str | None) -> Literal["licensed", "not_licensed", "unknown"]:
+    """licensed / not_licensed (unlicensed, grace, notification) / unknown (not reported, or the check failed)."""
+    if status == "licensed":
+        return "licensed"
+    if status in ACTIVATION_NOT_LICENSED:
+        return "not_licensed"
+    return "unknown"
 
 
 @dataclass(frozen=True)
@@ -344,6 +385,144 @@ def risky_ports(open_ports: list[dict[str, Any]] | None, device_type: str) -> li
     return out
 
 
+def risky_services(open_ports: list[dict[str, Any]] | None, device_type: str) -> list[dict[str, Any]]:
+    """One entry per risky service (port + rule name) of a device, worst severity first: RDP on TCP and UDP, on
+    IPv4 and IPv6 and on every network card is one service. The device's security issues and the Security page's
+    "Risky ports" table both count with this rule. Each entry is the first (worst) risky_ports entry of the service
+    plus `protos` (e.g. ["tcp", "udp"])."""
+    out: dict[tuple[int, str], dict[str, Any]] = {}
+    for r in risky_ports(open_ports, device_type):  # already worst first
+        key = (r["port"], r["name"])
+        if key not in out:
+            out[key] = {**r, "protos": [r["proto"]]}
+        elif r["proto"] not in out[key]["protos"]:
+            out[key]["protos"].append(r["proto"])
+    return list(out.values())
+
+
+# ---- Risky software (installed programs, orbit.software) ----------------------------------------------------
+SoftwareCategory = Literal["remote_control", "torrent", "game"]
+
+SOFTWARE_CATEGORY_LABEL: dict[str, str] = {
+    "remote_control": "Remote-control tool",
+    "torrent": "Torrent program",
+    "game": "Game",
+}
+_SOFTWARE_REASON: dict[str, str] = {
+    "remote_control": "{name} lets someone outside the office see and control this machine without IT knowing. "
+    "Scammers often ask people to install it.",
+    "torrent": "Torrent programs download files from strangers (a common way malware gets in) and upload files "
+    "from this PC to others. They also use a lot of the office internet.",
+    "game": "Games are not work software: they use the office internet and disk space, and game launchers keep "
+    "running in the background.",
+}
+_SOFTWARE_FIX: dict[str, str] = {
+    "remote_control": "Uninstall {name} (Settings → Apps). Use Orbit remote access instead.",
+    "torrent": "Uninstall {name} (Settings → Apps) and block torrent traffic on the firewall.",
+    "game": "Uninstall {name} (Settings → Apps), unless it is allowed on this PC.",
+}
+_SOFTWARE_SEVERITY: dict[str, Severity] = {"remote_control": "critical", "torrent": "warning", "game": "warning"}
+
+
+@dataclass(frozen=True)
+class SoftwareRule:
+    name: str
+    category: SoftwareCategory
+    pattern: re.Pattern[str]  # searched in the installed program's name, case-insensitive
+    # The risky-port rule for the same tool: when that port is open, the port issue already covers it.
+    port_rule: str | None = None
+
+
+def _sw(name: str, category: SoftwareCategory, pattern: str, port_rule: str | None = None) -> SoftwareRule:
+    return SoftwareRule(name, category, re.compile(pattern, re.IGNORECASE), port_rule)
+
+
+# Requirement 23 (AnyDesk, TeamViewer, torrent, games). VNC *viewers* only connect out and are not listed; VNC
+# servers are (TightVNC and UltraVNC install their server by default). Orbit's own "Mesh Agent" never matches.
+SOFTWARE_RULES: tuple[SoftwareRule, ...] = (
+    _sw("AnyDesk", "remote_control", r"\banydesk\b", "AnyDesk"),
+    _sw("TeamViewer", "remote_control", r"\bteam\s?viewer\b", "TeamViewer"),
+    _sw("UltraViewer", "remote_control", r"\bultra\s?viewer\b"),
+    _sw("RealVNC Server", "remote_control", r"\b(real\s?vnc|vnc)\b.*\bserver\b", "VNC"),
+    _sw("TightVNC", "remote_control", r"\btight\s?vnc\b", "VNC"),
+    _sw("UltraVNC", "remote_control", r"\bultra\s?vnc\b", "VNC"),
+    _sw("RustDesk", "remote_control", r"\brust\s?desk\b"),
+    _sw("Chrome Remote Desktop", "remote_control", r"\bchrome remote desktop\b"),
+    _sw("Splashtop", "remote_control", r"\bsplashtop\b"),
+    _sw("Ammyy Admin", "remote_control", r"\bammyy\b"),
+    _sw("Supremo", "remote_control", r"\bsupremo\b"),
+    _sw("AeroAdmin", "remote_control", r"\baero\s?admin\b"),
+    _sw("LogMeIn", "remote_control", r"\blogmein\b"),
+    _sw("Radmin Server", "remote_control", r"\bradmin server\b"),
+    _sw("µTorrent", "torrent", r"(µ|\bu)torrent\b"),
+    _sw("BitTorrent", "torrent", r"\bbittorrent\b"),
+    _sw("qBittorrent", "torrent", r"\bqbittorrent\b"),
+    _sw("BitComet", "torrent", r"\bbitcomet\b"),
+    _sw("Vuze", "torrent", r"\bvuze\b"),
+    _sw("Deluge", "torrent", r"^deluge\b"),
+    _sw("Transmission", "torrent", r"^transmission\b"),
+    _sw("Tixati", "torrent", r"\btixati\b"),
+    _sw("FrostWire", "torrent", r"\bfrostwire\b"),
+    _sw("BiglyBT", "torrent", r"\bbiglybt\b"),
+    _sw("Steam", "game", r"^steam$"),
+    _sw("Epic Games Launcher", "game", r"\bepic games launcher\b"),
+    _sw("Riot Games", "game", r"\briot (client|vanguard)\b|\bleague of legends\b|\bvalorant\b"),
+    _sw("Battle.net", "game", r"\bbattle\.net\b"),
+    _sw("EA app", "game", r"^(ea app|origin)$"),
+    _sw("Ubisoft Connect", "game", r"\bubisoft connect\b|\buplay\b"),
+    _sw("GOG Galaxy", "game", r"\bgog galaxy\b"),
+    _sw("Roblox", "game", r"\broblox\b"),
+    _sw("Minecraft", "game", r"\bminecraft\b"),
+    _sw("PUBG", "game", r"\bpubg\b"),
+    _sw("Garena", "game", r"\bgarena\b"),
+    _sw("Counter-Strike", "game", r"\bcounter-strike\b"),
+    _sw("Dota 2", "game", r"\bdota 2\b"),
+    _sw("Grand Theft Auto", "game", r"\bgrand theft auto\b"),
+)
+
+
+def _software_rule(name: str) -> SoftwareRule | None:
+    n = name.replace("\x00", "").strip()
+    return next((r for r in SOFTWARE_RULES if r.pattern.search(n)), None) if n else None
+
+
+def risky_software(software: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Installed programs that match a risky-software rule, worst first, one entry per rule (TightVNC Server and
+    TightVNC Viewer are one finding): {name, version, rule, category, severity, reason, fix}."""
+    out: dict[str, dict[str, Any]] = {}
+    for s in software or []:
+        if not isinstance(s, dict):
+            continue
+        name = str(s.get("name") or "").replace("\x00", "").strip()
+        rule = _software_rule(name)
+        if rule is None or rule.name in out:
+            continue
+        out[rule.name] = {
+            "name": name,
+            "version": str(s.get("version") or "").replace("\x00", "").strip(),
+            "rule": rule.name,
+            "port_rule": rule.port_rule,
+            "category": rule.category,
+            "severity": _SOFTWARE_SEVERITY[rule.category],
+            "reason": _SOFTWARE_REASON[rule.category].format(name=rule.name),
+            "fix": _SOFTWARE_FIX[rule.category].format(name=rule.name),
+        }
+    return sorted(out.values(), key=lambda r: (SEVERITY_ORDER[r["severity"]], r["rule"].lower()))
+
+
+_IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def days_ago_text(then: datetime, now: datetime) -> str:
+    """Returns "today", "yesterday" or "3 days ago", by calendar day in India time (the dashboard says the same)."""
+    days = (now.astimezone(_IST).date() - then.astimezone(_IST).date()).days
+    if days <= 0:
+        return "today"
+    if days == 1:
+        return "yesterday"
+    return f"{days} days ago"
+
+
 def _issue(kind: str, severity: Severity, title: str, detail: str, port: int | None = None) -> dict[str, Any]:
     return {"kind": kind, "severity": severity, "title": title, "detail": detail, "port": port}
 
@@ -361,8 +540,11 @@ def security_issues(
     security: dict[str, Any] | None,
     hardware: dict[str, Any] | None,
     now: datetime,
+    activation: dict[str, Any] | None = None,
+    software: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """All security issues for one device, most severe first."""
+    """All security issues for one device, most severe first. `activation` = Device.os["windows_activation"],
+    `software` = Device.software (installed programs, for the risky-software rules)."""
     issues: list[dict[str, Any]] = []
     sec = security if isinstance(security, dict) else {}
 
@@ -398,17 +580,26 @@ def security_issues(
             severity: Severity = "critical" if pending >= UPDATES_CRITICAL_COUNT or old else "warning"
             noun = "update" if pending == 1 else "updates"
             detail = f"{pending} Windows {noun} waiting to install."
-            if days is not None:
-                ago = "1 day" if days == 1 else f"{days} days"
-                detail += f" Last update installed {ago} ago."
+            if last is not None:
+                detail += f" Last update installed {days_ago_text(last, now)}."
             issues.append(_issue("updates_pending", severity, f"{pending} Windows {noun} pending", detail))
 
-    seen_ports: set[tuple[int, str]] = set()
-    for r in risky_ports(open_ports, device_type):
-        key = (r["port"], r["name"])
-        if key in seen_ports:  # e.g. RDP on TCP and UDP, or on IPv4 and IPv6: one issue
-            continue
-        seen_ports.add(key)
+    act = activation if isinstance(activation, dict) else {}
+    status = act.get("status")
+    if status in ACTIVATION_NOT_LICENSED:
+        channel = str(act.get("channel") or "")
+        what = {
+            "unlicensed": "Windows has no valid licence on this machine.",
+            "notification": 'Windows is not activated and shows the "Activate Windows" notice.',
+            "grace": "Windows runs on a temporary grace period and stops being activated when it ends.",
+        }[str(status)]
+        key = f" Licence type: {channel}." if channel else ""
+        title = "Windows activation grace period" if status == "grace" else "Windows is not activated"
+        issues.append(_issue("windows_not_activated", "warning", title, f"{what}{key} Fix: {ACTIVATION_FIX}"))
+
+    # One issue per service: RDP on TCP and UDP, on IPv4 and IPv6 and on every network card is one issue.
+    services = risky_services(open_ports, device_type)
+    for r in services:
         prog = f" ({r['process']})" if r["process"] else ""
         issues.append(
             _issue(
@@ -418,6 +609,15 @@ def security_issues(
                 f"{r['reason']} Fix: {r['fix']}",
                 port=r["port"],
             )
+        )
+
+    open_services = {r["name"] for r in services}
+    for s in risky_software(software):
+        if s["port_rule"] in open_services:  # e.g. AnyDesk listening on 7070: that port issue already says it
+            continue
+        label = SOFTWARE_CATEGORY_LABEL[s["category"]]
+        issues.append(
+            _issue("risky_software", s["severity"], f"{s['rule']} installed", f"{label}. {s['reason']} Fix: {s['fix']}")
         )
 
     hw = hardware if isinstance(hardware, dict) else {}

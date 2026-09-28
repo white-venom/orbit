@@ -94,6 +94,29 @@ def _rdp_day(server: Device, client: str, ip: str, day: object, midnight: dateti
     return rows
 
 
+def _shared_pc_day(d: Device, client: Device | None, day: object, midnight: datetime) -> list[dict[str, Any]]:
+    """A shared PC (Windows Server desktop): what the real agent sends there. The console logon's WorkstationName is
+    the PC itself; an administrator's logon comes as two linked logon sessions (same second); a colleague works
+    over Remote Desktop and later reconnects (a check logon that is logged off in the same second)."""
+    h = d.hostname
+    user = user_for(h)
+    rows: list[dict[str, Any]] = []
+    logon = _at(midnight, (h, "in", day), 9 * 60, 30)
+    for n in range(2):  # linked logon sessions: filtered + elevated token
+        rows.append(_row(d, logon, "logon", user, logon_type=2, source_host=h, logon_id=_logon_id(h, day, n)))
+    if client is None:
+        return rows
+    src = {"source_ip": client.primary_ip, "source_host": h}
+    rdp_user = "pankaj.ho"
+    start = _at(midnight, (h, "rdp", day), 9 * 60 + 30, 30)
+    rows.append(_row(d, start, "logon", rdp_user, logon_type=10, logon_id=_logon_id(h, "rdp", day), **src))
+    back = _at(midnight, (h, "back", day), 14 * 60, 60)
+    check = _logon_id(h, "back", day)
+    rows.append(_row(d, back, "logon", rdp_user, logon_type=10, logon_id=check, **src))
+    rows.append(_row(d, back, "logoff", rdp_user, logon_type=10, logon_id=check))
+    return rows
+
+
 def demo_logon_rows(devices: list[Device], now: datetime, days: int = DAYS) -> list[dict[str, Any]]:
     by_name = {d.hostname: d for d in devices}
     agent = [d for d in devices if d.state == "approved" and d.discovered_by == "agent" and d.id is not None]
@@ -109,6 +132,8 @@ def demo_logon_rows(devices: list[Device], now: datetime, days: int = DAYS) -> l
         for d in agent:
             if d.type in ("pc", "rdp_client"):
                 rows.extend(_office_day(d, day, midnight))
+            elif d.type == "shared_pc":
+                rows.extend(_shared_pc_day(d, by_name.get("HO-R3-PC02"), day, midnight))
             elif d.type == "server" and _h(d.hostname, "admin", day) < 0.3:
                 # IT admin connects to a head office server over Remote Desktop.
                 src = {

@@ -8,7 +8,7 @@ Each firewall needs 5 tasks. The Orbit host IP is **192.168.5.67**. The firewall
 | 2 | SNMPv3 read-only (authPriv), queries only from 192.168.5.67 | CPU, memory, sessions, uptime, WAN traffic, VPN tunnels (req 10). **This alone gives the Phase 1 stats.** |
 | 3 | API admin with a read-only profile, trusted host 192.168.5.67 | Optional in Phase 1: the *Test* button checks the login and reads model/firmware |
 | 4 | API control account (in phase 4) | Block IP, rule toggle, backup |
-| 5 | Syslog → 192.168.5.67 UDP 514 | "Threats blocked 24h", VPN up/down and admin events |
+| 5 | Syslog → 192.168.5.67 UDP 514, **with traffic and web filter logs** | "Threats blocked 24h", VPN up/down and admin events, and **data used per site** (Devices → a PC → Network → Sites, and Network → Internet usage) |
 
 - Keep all passwords/tokens in the password manager.
   - SNMPv3 user and passwords go into **Zabbix** (host macros, see `infra/zabbix/README.md` → "Firewalls").
@@ -157,7 +157,7 @@ config log syslogd setting
 end
 config log syslogd filter
     set severity information
-    set forward-traffic disable
+    set forward-traffic enable
     set local-traffic disable
     set multicast-traffic disable
     set sniffer-traffic disable
@@ -166,7 +166,36 @@ end
 ```
 - `format default` gives the `key="value"` lines Orbit parses (`devname=`, `devid=`, `type=traffic|utm|event`, `subtype=`, `action=`).
 - UTM logs (IPS, antivirus, anomaly) are only written when the firewall policies use those security profiles **with logging on** (policy → *Log allowed traffic: Security events*).
-- `forward-traffic` stays off: it creates a lot of volume and Orbit doesn't need it.
+- `forward-traffic enable` sends the traffic logs (one line per finished session with `srcip`, `dstip`, `sentbyte`, `rcvdbyte`, and the site's `hostname` when a security profile inspects it). Orbit adds them up per device, day and site ("data used per site"). They go to their own files in the VM (`usage/`, kept 3 days); only the totals are kept in Orbit's database (90 days).
+
+#### 5a. Data used per site (traffic + web filter logs)
+Orbit needs, for the policies that let the office out to the internet (LAN → WAN, and branch LAN → WAN):
+1. **Log all sessions** on those policies (not only security events):
+   ```
+   config firewall policy
+       edit <id of each LAN-to-internet policy>
+           set logtraffic all
+       next
+   end
+   ```
+   GUI: *Policy & Objects → Firewall Policy → edit → Logging Options → Log Allowed Traffic: All Sessions*.
+2. **Site names.** A traffic log carries the site's host name only when the policy inspects the connection. Put a **web filter profile** (the `default` one is fine) and the **`certificate-inspection`** SSL profile on those policies, and let the web filter log every URL it allows:
+   ```
+   config webfilter profile
+       edit "default"
+           set log-all-url enable
+       next
+   end
+   ```
+   Orbit matches each web filter log to its session (`sessionid`), so every session gets its site name. Without a profile the site shows as the destination IP.
+3. **Long downloads** (optional, FortiOS 7.4.2+): interim logs every ~2 minutes with the bytes since the previous log, so a download that runs past midnight is split over both days:
+   ```
+   config log setting
+       set long-live-session-stat enable
+   end
+   ```
+- Volume: about one log line per connection. For ~150 PCs expect a few hundred MB of raw log per day inside the VM; the backend reads the new lines every 5 minutes.
+- Sources: FortiOS log message reference, traffic log fields `sentbyte` / `rcvdbyte` / `hostname` (https://docs.fortinet.com/document/fortigate/7.0.0/fortios-log-message-reference/357866/log-message-fields); session end vs. interim logs (https://community.fortinet.com/t5/FortiGate/Technical-Tip-Notes-on-Traffic-log-generation-and-logging/ta-p/189711, https://docs.fortinet.com/document/fortigate/7.4.4/administration-guide/285753/log-fields-for-long-live-sessions); web filter log fields (https://docs.fortinet.com/document/fortigate/6.2.0/fortios-log-message-reference/400992/webfilter-log-support-for-cef).
 
 ---
 
@@ -210,7 +239,12 @@ In Orbit (*Firewalls → Add*): brand `sophos`, `mgmt_ip` = the LAN IP, **API us
    - Port 514, UDP (no TLS)
    - Facility `DAEMON`, severity `Information`
    - Format: **Device standard format** (the `key="value"` lines Orbit parses: `device_name=`, `device_serial_id=`, `log_type=`, `log_subtype=`)
-2. In the Log settings table, tick these for the `orbit` column: System events, Admin events, VPN, **IPS**, **ATP**, **Anti-virus**, Firewall (only "denied").
+2. In the Log settings table, tick these for the `orbit` column: System events, Admin events, VPN, **IPS**, **ATP**, **Anti-virus**, **Firewall → Firewall rules** (allowed and denied: the allowed ones carry the bytes) and **Content filtering → Web filter**.
+3. **Data used per site:** on the firewall rules that let the office out to the internet (*Rules and policies → Firewall rules → edit*):
+   - tick **Log firewall traffic** (each connection is logged when it starts and, with `bytes_sent` / `bytes_received`, when it ends);
+   - set a **Web policy** (e.g. *Default workplace policy* or *Allow all*): the web filter logs name the site (`domain`) of each connection (`con_id`). Without it the site shows as the destination IP. Blocked requests carry no bytes.
+- Volume: about one log line per connection (two with the start log). The lines go to their own files in the VM (`usage/`, kept 3 days); only the totals are kept in Orbit's database (90 days).
+- Sources: SFOS syslog guide, Firewall and Web filter log fields (https://docs.sophos.com/nsg/sophos-firewall/21.0/syslog/index.html); Log settings (https://docs.sophos.com/nsg/sophos-firewall/22.0/help/en-us/webhelp/onlinehelp/AdministratorHelp/SystemServices/LogSettings/index.html); real sample lines of both formats (https://github.com/elastic/integrations/tree/main/packages/sophos/data_stream/xg/_dev/test/pipeline).
 
 ---
 
@@ -222,5 +256,8 @@ In Orbit (*Firewalls → Add*): brand `sophos`, `mgmt_ip` = the LAN IP, **API us
   ```
   orbit-compose exec syslog tail -f /var/log/orbit-syslog/fw-$(date +%F).log
   orbit-compose exec syslog ls /var/log/orbit-syslog/by-firewall/
+  orbit-compose exec syslog tail -n 5 /var/log/orbit-syslog/usage/usage-$(date +%F).log   # traffic + web filter logs
   ```
+- After a deploy that changed `infra/syslog/syslog-ng.conf`: `orbit-compose exec syslog syslog-ng --syntax-only`, then `orbit-compose restart syslog`.
+- Data used per site: within 5–10 minutes a PC's *Network → Sites* card lists sites, and *Network → Internet usage* shows the top sites and devices. "No firewall traffic logs yet" there means no traffic log line has been counted: check the policy logging (5a / Sophos step 3) and the `usage/` file above.
 - From a test PC: `Test-NetConnection 192.168.5.67 -Port 10051` → `TcpTestSucceeded : True`

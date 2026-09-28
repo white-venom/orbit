@@ -109,6 +109,7 @@ class LiveUsers:
     gpu_available: bool | None = None
     collected_at: datetime | None = None
     users: list[LiveUser] = field(default_factory=list)
+    cpu_window_s: float | None = None  # seconds the CPU / disk / GPU values cover (None: not sent)
 
 
 def users_to_sessions(lu: LiveUsers) -> list[LiveSession]:

@@ -67,6 +67,10 @@ class Settings(BaseSettings):
     # orbit-agent-<v>.zip, manifest.json, manifest.sig (+ rollback.json/.sig), plus update-pubkey.txt.
     # Written over SSH by infra/tools/Publish-OrbitAgentUpdate.ps1; the backend only reads it.
     agent_packages_dir: str = "./agent-packages"
+    # The installer zip for new PCs (Orbit-Agent-Installer-<version>.zip, app/agent_installer.py): built on the
+    # host by infra/tools/New-OrbitInstallerZip.ps1 and copied here over SSH with -Upload. The backend only
+    # reads it and offers the newest version on the device page ("Install agent").
+    agent_installer_dir: str = "./agent-installer"
 
     @property
     def cors_origin_list(self) -> list[str]:

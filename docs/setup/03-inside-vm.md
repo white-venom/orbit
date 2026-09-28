@@ -88,7 +88,7 @@ sudo orbit-compose ps
   ```
   scp -P 2222 -i $HOME\.ssh\orbit_ed25519 orbit@127.0.0.1:/opt/orbit/orbit-root-ca.crt C:\Users\SUJEET\Downloads\Orbit\agent\installer\bin\
   ```
-- The **Orbit installer** imports `agent\installer\bin\orbit-root-ca.crt` into *Local Computer → Trusted Root Certification Authorities* on every PC. If you have GPO, you can also push it with GPO.
+- The **Orbit installer** always pins `agent\installer\bin\orbit-root-ca.crt` for its auto-updates. It adds it to *Local Computer → Trusted Root Certification Authorities* only with `-TrustRootCa`: use that on the PCs of people who open the dashboard, not on every PC (a CA trusted everywhere could fake any website if its key ever leaked; `docs/security-review.md`). A GPO for the admin PCs works too.
 - To test on your own PC: double-click the file → *Install Certificate* → *Current User* → *Trusted Root Certification Authorities*. This does not need admin rights.
 - If the VM is ever rebuilt, Caddy makes a new root CA. Copy it again and re-run the installer on the PCs.
 

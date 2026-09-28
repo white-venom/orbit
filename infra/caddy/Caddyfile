@@ -3,7 +3,7 @@
 #   {$ORBIT_SITE_NAME}  (orbit)         React build + /api -> orbit-backend:8000
 #   {$MESH_SITE_NAME}   (mesh.orbit)    MeshCentral (TLS ends here, MeshCentral runs plain HTTP on 4430)
 #   {$ZABBIX_SITE_NAME} (zabbix.orbit)  Zabbix web UI (admins only)
-#   {$N8N_SITE_NAME}    (n8n.orbit)     n8n (phase 5; 502 until the "automation" profile runs)
+#   {$N8N_SITE_NAME}    (n8n.orbit)     n8n (phase 5; not published until its owner account exists, see below)
 #
 # There is no public domain, so certificates come from Caddy's own local CA ("tls internal").
 # The root certificate (valid 10 years) is at /data/caddy/pki/authorities/local/root.crt in the
@@ -78,9 +78,14 @@
 	reverse_proxy zabbix-web:8080
 }
 
-{$N8N_SITE_NAME} {
-	import orbit_common
-	reverse_proxy n8n:5678 {
-		flush_interval -1
-	}
-}
+# n8n (phase 5) is NOT published yet: the first person who opens a new n8n becomes its owner, and an n8n
+# owner can run code inside the Orbit VM. Orbit and Zabbix call n8n inside the VM (http://n8n:5678), so
+# only the editor needs this site. In phase 5: start n8n, create its owner account through an SSH tunnel
+# first (docs/security-review.md), then put this block back:
+#
+# {$N8N_SITE_NAME} {
+# 	import orbit_common
+# 	reverse_proxy n8n:5678 {
+# 		flush_interval -1
+# 	}
+# }

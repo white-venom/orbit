@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { DASH } from '@/lib/format'
 import { Button } from './button'
 import { EmptyState } from './feedback'
 
@@ -15,9 +16,20 @@ export interface Column<T> {
   className?: string
   /** Hide below this breakpoint to keep small screens readable. */
   hideBelow?: 'sm' | 'md' | 'lg' | 'xl'
+  /** Stays in view when the table scrolls sideways (use on the first column only). */
+  sticky?: boolean
+  /** The first click sorts biggest first (e.g. data used). */
+  sortDescFirst?: boolean
 }
 
 const hideCls = { sm: 'max-sm:hidden', md: 'max-md:hidden', lg: 'max-lg:hidden', xl: 'max-xl:hidden' } as const
+
+/** One look for "no value" in every table: the em dash in the normal font (a mono column made it look like "–"). */
+function emptyCell(v: ReactNode): ReactNode {
+  return v === DASH ? <span className="font-sans text-subtle">{DASH}</span> : v
+}
+// Pinned to the left edge of the scroll box, with a hairline on its right so scrolled cells pass under it.
+const stickyCls = 'sticky left-0 shadow-[inset_-1px_0_0_var(--border)]'
 
 export function DataTable<T>({
   rows,
@@ -44,6 +56,7 @@ export function DataTable<T>({
 }) {
   const [sort, setSort] = useState(initialSort ?? null)
   const [page, setPage] = useState(0)
+  const hasSticky = columns.some((c) => c.sticky)
 
   const sorted = useMemo(() => {
     if (!rows) return []
@@ -69,7 +82,8 @@ export function DataTable<T>({
 
   function toggleSort(key: string) {
     setPage(0)
-    setSort((s) => (s?.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }))
+    const first = columns.find((c) => c.key === key)?.sortDescFirst ? 'desc' : 'asc'
+    setSort((s) => (s?.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: first }))
   }
 
   return (
@@ -91,6 +105,8 @@ export function DataTable<T>({
                       'sticky top-0 h-9 whitespace-nowrap bg-surface-2 px-3 text-left text-xs font-medium text-muted',
                       c.align === 'right' && 'text-right',
                       c.hideBelow && hideCls[c.hideBelow],
+                      c.sticky && stickyCls,
+                      c.sticky && 'z-[2]',
                     )}
                   >
                     {c.sort ? (
@@ -138,6 +154,8 @@ export function DataTable<T>({
                       tabIndex={onRowClick ? 0 : undefined}
                       className={cn(
                         'h-9 border-b border-border transition-colors duration-[120ms]',
+                        // A sticky cell takes the row's colour (bg-inherit), so the row needs a solid one.
+                        hasSticky && 'bg-surface',
                         onRowClick && 'cursor-pointer hover:bg-surface-2',
                         selected && 'bg-surface-3 shadow-[inset_2px_0_0_var(--primary)]',
                       )}
@@ -150,10 +168,12 @@ export function DataTable<T>({
                             c.align === 'right' && 'text-right',
                             c.mono && 'font-mono text-[12.5px]',
                             c.hideBelow && hideCls[c.hideBelow],
+                            c.sticky && stickyCls,
+                            c.sticky && 'z-[1] bg-inherit',
                             c.className,
                           )}
                         >
-                          {c.cell(row)}
+                          {emptyCell(c.cell(row))}
                         </td>
                       ))}
                     </tr>

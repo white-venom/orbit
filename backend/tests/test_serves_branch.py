@@ -100,7 +100,8 @@ def _history(db: Session, server: str, client: str, n: int, days_ago: float) -> 
 
 def test_demo_serving_and_detail_fields(admin: TestClient) -> None:
     br1, br2, br3 = (branch_id(admin, c) for c in ("BR1", "BR2", "BR3"))
-    servers = {s["hostname"]: s for s in admin.get("/api/rdp/servers").json()["items"]}
+    # /rdp/servers lists every RDP host (the demo shared PC too); the 20 rack RDP servers are the ones serving branches.
+    servers = {s["hostname"]: s for s in admin.get("/api/rdp/servers").json()["items"] if s["type"] == "rdp_server"}
     assert len(servers) == 20
     for n in range(1, 21):
         s = servers[f"HO-SR-RDP{n:02d}"]
@@ -212,7 +213,8 @@ def test_branch_staff_see_serving_servers_read_only(admin: TestClient) -> None:
     assert "HO-SR-RDP01" not in c.get("/api/devices/export-layout").text
 
     # Lists and counts.
-    servers = c.get("/api/rdp/servers").json()["items"]
+    # /rdp/servers lists every RDP host; a branch PC hosting a demo session at this moment may join the RDP servers.
+    servers = [s for s in c.get("/api/rdp/servers").json()["items"] if s["type"] == "rdp_server"]
     assert sorted(s["hostname"] for s in servers) == [f"HO-SR-RDP0{n}" for n in range(1, 6)]
     rdp_list = c.get("/api/devices", params={"type": "rdp_server"}).json()
     assert rdp_list["total"] == 5

@@ -255,6 +255,9 @@ class AgentUpdatesTotals(BaseModel):
     failed: int  # failed + rejected + identity_mismatch
     not_checking_in: int
     no_rollout: int
+    # Devices left out of the list: no Orbit agent version was ever reported and no updater ever checked in
+    # (e.g. a Linux host from Zabbix that was approved by mistake). They have no Orbit agent to update.
+    no_agent_version: int = 0
 
 
 class AgentUpdatesOut(BaseModel):
@@ -268,7 +271,7 @@ class AgentUpdatesOut(BaseModel):
 
 def _names(db: DbDep) -> dict[str, dict[int, str]]:
     branches = {b.id: b.name for b in db.scalars(select(Branch))}
-    rooms = {r.id: f"{branches.get(r.branch_id, '?')} / {r.name}" for r in db.scalars(select(Room))}
+    rooms = {r.id: f"{branches.get(r.branch_id, '?')} → {r.name}" for r in db.scalars(select(Room))}
     devices = {d.id: d.hostname for d in db.scalars(select(Device))}
     return {"branches": branches, "rooms": rooms, "devices": devices}
 
@@ -289,10 +292,14 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
     rows: list[AgentDeviceOut] = []
     per_rollout: dict[int, list[str]] = {}
     on_version: dict[str, int] = {}
+    no_agent_version = 0
     for d in au.agent_devices(db):
         s = status.get(d.id)
-        r = au.governing_rollout(rollouts, d)
         current = (s.reported_version if s else None) or d.agent_version
+        if s is None and not current:
+            no_agent_version += 1  # nothing to update: it never reported an Orbit agent
+            continue
+        r = au.governing_rollout(rollouts, d)
         state, target = au.device_state(s, r, current)
         if current:
             on_version[current] = on_version.get(current, 0) + 1
@@ -373,6 +380,7 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
             failed=count("failed", "rejected", "identity_mismatch"),
             not_checking_in=count("not_checking_in"),
             no_rollout=count("no_rollout"),
+            no_agent_version=no_agent_version,
         ),
     )
 

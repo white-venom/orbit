@@ -16,6 +16,7 @@ import {
   Users,
 } from 'lucide-react'
 import { useOverview } from '@/lib/queries'
+import { hostKinds } from '@/lib/rdp-hosts'
 import { useAuth } from '@/lib/auth'
 import { absoluteTime, relativeTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -25,6 +26,7 @@ import { Card, CardHeader } from '@/components/ui/card'
 import { EmptyState, ErrorState, Freshness, PageHeader, Skeleton } from '@/components/ui/feedback'
 import { Tooltip } from '@/components/ui/tooltip'
 import { UpBar } from '@/components/domain'
+import { TopDataUsersCard } from '@/components/data-usage'
 
 const sevIcon = {
   critical: <CircleAlert className="size-4 text-crit" aria-label="Critical" />,
@@ -38,6 +40,12 @@ function eventLink(e: OrbitEvent): string | null {
   if (e.firewall_id) return '/firewalls'
   if (e.kind === 'new_device') return '/pending'
   return null
+}
+
+/** "Welcome, Neha Sharma." with the full name (a first word alone gives "Welcome, Super." for "Super Admin"). */
+function welcome(fullName: string | null | undefined): string {
+  const name = (fullName ?? '').trim()
+  return name ? `Welcome, ${name}.` : 'Welcome back.'
 }
 
 /** degraded / down / no data parts of a lines tile. */
@@ -62,7 +70,7 @@ export function OverviewPage() {
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
         title="Overview"
-        description={user ? `Welcome, ${user.full_name.split(' ')[0] || user.username}. Here's the whole network at a glance.` : undefined}
+        description={user ? `${welcome(user.full_name)} Here's the whole network at a glance.` : undefined}
         actions={<Freshness asOf={d?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />}
       />
 
@@ -137,24 +145,22 @@ export function OverviewPage() {
                   : undefined
               }
             />
+            {/* RDP hosts: rack RDP servers, shared PCs, and PCs / servers others work on over Remote Desktop now. */}
             <StatTile
-              label="RDP servers up"
+              label="RDP hosts up"
               icon={<ServerCog />}
               loading={!d}
               value={d?.rdp_servers.online}
               of={d?.rdp_servers.total}
               to={can('rdp.view') ? '/rdp' : undefined}
               locked={!can('rdp.view')}
-              emptyHint="No RDP servers yet"
+              emptyHint="No RDP servers or shared PCs yet"
               parts={
                 d
                   ? [
-                      {
-                        kind: 'crit',
-                        label: 'offline',
-                        value: d.rdp_servers.offline,
-                        to: can('devices.view') ? '/devices?type=rdp_server&online=offline' : undefined,
-                      },
+                      { kind: 'crit', label: 'offline', value: d.rdp_servers.offline, to: '/rdp' },
+                      // What the hosts are, e.g. "12 RDP servers · 1 shared PC" (grey, never a warning).
+                      ...hostKinds(d.rdp_servers.hosts_by_type).map((k) => ({ kind: 'unknown' as const, label: k.label, value: k.count })),
                     ]
                   : undefined
               }
@@ -318,7 +324,11 @@ export function OverviewPage() {
                     const inner = (
                       <>
                         <span className="mt-0.5 shrink-0">{sevIcon[e.severity]}</span>
-                        <span className="min-w-0 flex-1 text-base">{e.title}</span>
+                        <span className="min-w-0 flex-1 text-base">
+                          {e.title}
+                          {/* The event is history; what happened since is added, not written into it. */}
+                          {e.outcome ? <span className="text-sm text-subtle"> · {e.outcome}</span> : null}
+                        </span>
                         <Tooltip content={absoluteTime(e.at)}>
                           <span className="shrink-0 text-xs text-subtle">{relativeTime(e.at)}</span>
                         </Tooltip>
@@ -341,6 +351,8 @@ export function OverviewPage() {
               )}
             </Card>
           </div>
+          {/* PCs that used the most data today (all traffic of their network cards): components/data-usage.tsx */}
+          {can('devices.view') ? <TopDataUsersCard className="mt-4" /> : null}
         </>
       )}
     </div>

@@ -10,6 +10,7 @@ These are living documents. They are updated every time a piece of work is compl
 | [DECISIONS.md](DECISIONS.md) | Important decisions, and why they were made |
 | [REPO-MAP.md](REPO-MAP.md) | The folder tree, and what lives where |
 | [BEFORE-ROLLOUT.md](BEFORE-ROLLOUT.md) | Shortcuts taken for testing (simple passwords, test VM…) that must be changed before the rollout |
+| [../security-review.md](../security-review.md) | How safe the dashboard, the network and the PCs are: what is protected, what was fixed, what is left (review of 2026-09-28) |
 
 **Start a new session here:** read `PROGRESS.md` → "Right now" and "Next steps", then `CLAUDE.md` in the repo root, which holds the full working context.
 

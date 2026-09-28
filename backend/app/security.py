@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
+import re
+import secrets
 import threading
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import jwt
@@ -57,6 +60,78 @@ def read_session_token(settings: Settings, token: str) -> dict[str, Any] | None:
         )
     except jwt.PyJWTError:
         return None
+
+
+# ---- Single-purpose signed tokens (e.g. the 1-hour agent installer link) ----
+
+
+class TokenExpiredError(Exception):
+    """A purpose token that was valid but is past its expiry."""
+
+
+def _purpose_key(settings: Settings, purpose: str) -> bytes:
+    # Its own key per purpose (derived from the secret key): a purpose token can never pass as a session
+    # token or as a token of another purpose, and the other way round.
+    return hashlib.sha256(f"orbit-purpose:{purpose}:{settings.secret_key}".encode()).digest()
+
+
+def make_purpose_token(
+    settings: Settings, purpose: str, claims: dict[str, Any], ttl: timedelta, now: datetime | None = None
+) -> str:
+    now = now or utcnow()
+    payload = {**claims, "aud": f"orbit:{purpose}", "iat": int(now.timestamp()), "exp": int((now + ttl).timestamp())}
+    return jwt.encode(payload, _purpose_key(settings, purpose), algorithm=JWT_ALG)
+
+
+def read_purpose_token(settings: Settings, purpose: str, token: str, required: list[str]) -> dict[str, Any] | None:
+    """The claims of a valid token for `purpose`; None when it is broken, tampered or for something else.
+    Raises TokenExpiredError when the signature is right but the token has expired."""
+    try:
+        return jwt.decode(
+            token,
+            _purpose_key(settings, purpose),
+            algorithms=[JWT_ALG],
+            audience=f"orbit:{purpose}",
+            options={"require": ["exp", "iat", "aud", *required]},
+        )
+    except jwt.ExpiredSignatureError as exc:
+        raise TokenExpiredError from exc
+    except jwt.PyJWTError:
+        return None
+
+
+# ---- Known-browser ("device") cookie ------------------------------------------
+# Behind VirtualBox NAT every browser reaches Orbit from the same IP, so a lockout keyed on username + IP would
+# let anyone on the LAN lock a super admin out for good (5 wrong passwords every 5 minutes). A browser that
+# logged in successfully before gets a signed, long-lived cookie for that username; its login attempts are
+# counted on their own key, so failures from other devices don't block it (OWASP "device cookies"). The cookie
+# is not a session: it can't log anyone in, it only chooses which failure counter applies.
+
+DEVICE_COOKIE = "orbit_device"
+# "/api", not "/api/auth": the step-up password checks (e.g. /api/users/{id}/reset-password) use it too.
+DEVICE_COOKIE_PATH = "/api"
+DEVICE_PURPOSE = "trusted-device"
+DEVICE_DAYS = 180
+_NONCE_RE = re.compile(r"[0-9a-f]{32}")
+
+
+def make_device_token(settings: Settings, username: str, nonce: str | None = None) -> str:
+    claims = {"usr": username.strip().lower(), "nonce": nonce or secrets.token_hex(16)}
+    return make_purpose_token(settings, DEVICE_PURPOSE, claims, timedelta(days=DEVICE_DAYS))
+
+
+def read_device_nonce(settings: Settings, token: str | None, username: str) -> str | None:
+    """The browser's nonce when `token` is a valid known-browser cookie for `username`, else None."""
+    if not token:
+        return None
+    try:
+        claims = read_purpose_token(settings, DEVICE_PURPOSE, token, ["usr", "nonce"])
+    except TokenExpiredError:
+        return None
+    if not claims or claims.get("usr") != username.strip().lower():
+        return None
+    nonce = claims.get("nonce")
+    return nonce if isinstance(nonce, str) and _NONCE_RE.fullmatch(nonce) else None
 
 
 # ---- TOTP -----------------------------------------------------------------
@@ -130,7 +205,13 @@ class SecretBox:
 
 
 class LoginLimiter:
-    """In-memory lockout: 5 failures for the same username+IP locks it for 5 minutes."""
+    """In-memory lockout: 5 failures for the same username + bucket lock it for 5 minutes.
+
+    The bucket is the client IP, or "device:<nonce>" for a known browser (see the device cookie above)."""
+
+    # Above this many tracked keys, keys without a recent failure or a running lock are dropped, so a flood
+    # of random usernames can't grow the memory without end.
+    MAX_KEYS = 10_000
 
     def __init__(self, max_failures: int = 5, lock_seconds: int = 300) -> None:
         self.max_failures = max_failures
@@ -164,6 +245,16 @@ class LoginLimiter:
                 self._locked_until[key] = now + self.lock_seconds
                 recent = []
             self._failures[key] = recent
+            if len(self._failures) > self.MAX_KEYS:
+                self._prune(now)
+
+    def _prune(self, now: float) -> None:
+        # Caller holds the lock.
+        for k in [k for k, until in self._locked_until.items() if until <= now]:
+            del self._locked_until[k]
+        for k in [k for k, ts in self._failures.items() if not any(now - t < self.lock_seconds for t in ts)]:
+            if k not in self._locked_until:
+                del self._failures[k]
 
     def success(self, username: str, ip: str) -> None:
         key = self._key(username, ip)

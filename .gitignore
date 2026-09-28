@@ -18,6 +18,7 @@ coverage/
 !.env.example
 *.pem
 *.key
+*.psk
 secrets/
 
 # Agent installer local files (site settings, push results, vendor binaries)
@@ -31,6 +32,7 @@ agent/installer/bin/*
 *.sqlite
 *.log
 data/
+backend/agent-installer/
 
 # OS / editor
 Thumbs.db

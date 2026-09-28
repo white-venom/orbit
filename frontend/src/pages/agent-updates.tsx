@@ -12,6 +12,8 @@ import {
   agentStateStatus,
   canRollBackTo,
   formatSize,
+  locationLabel,
+  notCheckingInHint,
   PERCENT_OPTIONS,
   rolloutStatus,
   STATE_ORDER,
@@ -192,7 +194,7 @@ function RolloutDialog({
                       checked={ids.includes(d.device_id)}
                       onCheckedChange={(v) => toggle(d.device_id, v)}
                       label={<span className="font-mono text-[12.5px]">{d.hostname}</span>}
-                      description={[d.branch_name, d.room_name].filter(Boolean).join(' / ') || 'No room'}
+                      description={locationLabel(d)}
                     />
                   ))}
                 </div>
@@ -521,7 +523,7 @@ export function AgentUpdatesPage() {
       key: 'where',
       header: 'Location',
       sort: (d) => `${d.branch_name ?? ''} ${d.room_name ?? ''}`,
-      cell: (d) => <span className="text-muted">{[d.branch_name, d.room_name].filter(Boolean).join(' / ') || 'No room'}</span>,
+      cell: (d) => <span className="text-muted">{locationLabel(d)}</span>,
       hideBelow: 'lg',
     },
     {
@@ -539,7 +541,21 @@ export function AgentUpdatesPage() {
       cell: (d) => d.target_version ?? <span className="font-sans text-subtle">None</span>,
       hideBelow: 'md',
     },
-    { key: 'state', header: 'Status', sort: (d) => STATE_ORDER.indexOf(d.state), cell: (d) => <StateBadge d={d} /> },
+    {
+      key: 'state',
+      header: 'Status',
+      sort: (d) => STATE_ORDER.indexOf(d.state),
+      className: 'whitespace-normal',
+      cell: (d) => {
+        const hint = notCheckingInHint(d)
+        return (
+          <span className="flex flex-col items-start gap-0.5">
+            <StateBadge d={d} />
+            {hint ? <span className="max-w-[340px] text-xs text-muted">{hint}</span> : null}
+          </span>
+        )
+      },
+    },
     { key: 'check', header: 'Last check', sort: (d) => (d.last_check_at ? Date.parse(d.last_check_at) : null), cell: (d) => <When ts={d.last_check_at} />, hideBelow: 'md' },
     {
       key: 'actions',
@@ -572,16 +588,13 @@ export function AgentUpdatesPage() {
         actions={<Freshness asOf={page?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />}
       />
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      {/* One state per tile: "not checking in" and "no update planned" are different things. */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         <StatTile label="Up to date" value={t?.updated} of={t?.devices} loading={q.isLoading} icon={<ShieldCheck />} />
         <StatTile label="Waiting or installing" value={t?.pending} loading={q.isLoading} />
         <StatTile label="Failed or refused" value={t?.failed} loading={q.isLoading} />
-        <StatTile
-          label="Not checking in"
-          value={t?.not_checking_in}
-          loading={q.isLoading}
-          parts={t ? [{ kind: 'unknown', label: 'no update planned', value: t.no_rollout }] : undefined}
-        />
+        <StatTile label="Not checking in" value={t?.not_checking_in} loading={q.isLoading} />
+        <StatTile label="No update planned" value={t?.no_rollout} loading={q.isLoading} />
       </div>
 
       <Card>
@@ -639,6 +652,14 @@ export function AgentUpdatesPage() {
           </div>
           <span className="ml-auto text-xs text-subtle">{page ? `${devices.length} of ${page.devices.length} devices` : null}</span>
         </div>
+        {t?.no_agent_version ? (
+          <p className="flex items-start gap-2 border-b border-border px-3 py-2 text-sm text-muted">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-subtle" aria-hidden />
+            {t.no_agent_version === 1
+              ? '1 approved device has never reported an Orbit agent, so it is not listed here. If it is not a PC or server with the agent (for example the Orbit server itself), retire it on its device page.'
+              : `${t.no_agent_version} approved devices have never reported an Orbit agent, so they are not listed here. Retire any that are not PCs or servers with the agent.`}
+          </p>
+        ) : null}
         <DataTable
           caption="Agent update status per device"
           rows={page ? devices : undefined}

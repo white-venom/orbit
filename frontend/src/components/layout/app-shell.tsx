@@ -5,6 +5,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Cable,
+  Globe,
   Inbox,
   LayoutDashboard,
   LogIn,
@@ -60,6 +61,7 @@ const NAV: { section?: string; items: NavItem[] }[] = [
       { to: '/lines', label: 'Lines', icon: Cable, perm: 'lines.view' },
       { to: '/firewalls', label: 'Firewalls', icon: ShieldCheck, perm: 'firewalls.view' },
       { to: '/networks', label: 'Networks', icon: Waypoints, perm: 'networks.view' },
+      { to: '/usage', label: 'Internet usage', icon: Globe, perm: 'devices.view' },
     ],
   },
   {

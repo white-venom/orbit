@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom'
 import { Info, UserX } from 'lucide-react'
 import { absoluteTime, DASH, formatDuration, relativeTime } from '@/lib/format'
 import { sessionStatus } from '@/lib/status'
-import { appItems, formatBytesRate, formatMemMb, formatShare, sortUsersByCpu } from '@/lib/users'
+import { appItems, formatBytesRate, formatMemMb, formatShare, measuredOver, sortUsersByCpu, sumKnown } from '@/lib/users'
+import { clientPlaceText } from '@/lib/rdp-hosts'
 import type { DeviceDetail, DeviceUser } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -14,8 +15,6 @@ import { OverflowList } from '@/components/overflow-list'
 
 const CONNECTIONS_HINT =
   "Network connections this user's programs have open (TCP). A hint of network activity, not a speed: Windows can't measure network use per user."
-const DISK_HINT = 'Bytes per second read and written by this user\'s programs (files, disks and devices), average over the last minute.'
-const CPU_HINT = 'Share of the whole machine (all CPU cores), average over the last minute.'
 
 /** Column header with a dotted underline and a tooltip that explains the term. */
 function Hint({ label, hint }: { label: string; hint: string }) {
@@ -26,6 +25,16 @@ function Hint({ label, hint }: { label: string; hint: string }) {
   )
 }
 
+/** A value with a small second line under it (keeps the table narrow enough for a 1440 px screen). */
+function Stack({ main, sub }: { main: ReactNode; sub?: ReactNode }) {
+  return (
+    <span className="flex flex-col leading-tight">
+      <span>{main}</span>
+      {sub ? <span className="text-xs text-subtle">{sub}</span> : null}
+    </span>
+  )
+}
+
 function CpuCell({ u }: { u: DeviceUser }) {
   if (u.cpu_pct === null) return <span className="text-subtle">{DASH}</span>
   const pct = Math.min(100, Math.max(0, u.cpu_pct))
@@ -33,7 +42,7 @@ function CpuCell({ u }: { u: DeviceUser }) {
     <span className="inline-flex items-center justify-end gap-2">
       <span>{formatShare(u.cpu_pct)}</span>
       {/* Thin bar: the user's share of the whole machine. The number next to it carries the value. */}
-      <span className="h-1 w-14 overflow-hidden rounded-full bg-surface-3" aria-hidden>
+      <span className="h-1 w-10 overflow-hidden rounded-full bg-surface-3" aria-hidden>
         <span className="block h-full rounded-full bg-primary" style={{ width: `${pct}%` }} />
       </span>
     </span>
@@ -44,6 +53,7 @@ function AppsCell({ u }: { u: DeviceUser }) {
   return (
     <OverflowList
       items={appItems(u.top_apps)}
+      shown={2}
       noun={['app', 'apps']}
       title={`Top apps of ${u.username}`}
       empty={<span className="text-subtle">None reported</span>}
@@ -52,7 +62,8 @@ function AppsCell({ u }: { u: DeviceUser }) {
 }
 
 function FromCell({ u }: { u: DeviceUser }) {
-  if (!u.client_name) return <span className="text-subtle">At this machine</span>
+  // No client name: the console (someone at this machine), or a disconnected session that lost its client.
+  if (!u.client_name) return <span className="text-subtle">{u.state === 'disconnected' ? '— (disconnected)' : 'At this machine'}</span>
   const where = [u.client_branch_name, u.client_room_name].filter(Boolean).join(' → ')
   const name = u.client_device_id ? (
     <Link to={`/devices/${u.client_device_id}`} className="font-mono text-[12.5px] text-link hover:underline">
@@ -62,12 +73,7 @@ function FromCell({ u }: { u: DeviceUser }) {
     <span className="font-mono text-[12.5px]">{u.client_name}</span>
   )
   // Where the client PC sits is shown, not hidden in a tooltip; the IP stays an extra on hover.
-  return (
-    <span className="inline-flex items-baseline gap-1.5">
-      {u.client_ip ? <Tooltip content={u.client_ip}>{name}</Tooltip> : name}
-      <span className="text-xs text-subtle">{where || 'No room yet'}</span>
-    </span>
-  )
+  return <Stack main={u.client_ip ? <Tooltip content={u.client_ip}>{name}</Tooltip> : name} sub={where || clientPlaceText(u)} />
 }
 
 export function UsersTab({ d }: { d: DeviceDetail }) {
@@ -75,6 +81,7 @@ export function UsersTab({ d }: { d: DeviceDetail }) {
   const totals = d.users_totals ?? null
   const users = sortUsersByCpu(d.users ?? [])
   const showGpu = totals?.gpu_available === true
+  const over = measuredOver(totals?.cpu_window_s)
 
   const cols: Column<DeviceUser>[] = [
     {
@@ -82,39 +89,34 @@ export function UsersTab({ d }: { d: DeviceDetail }) {
       header: 'User',
       sort: (u) => u.username.toLowerCase(),
       cell: (u) => (
-        <Tooltip content={u.domain ? `${u.domain}\\${u.username} · session ${u.session_id}` : `Session ${u.session_id}`}>
-          <span className="font-medium">{u.username}</span>
-        </Tooltip>
+        <Stack
+          main={
+            <Tooltip content={u.domain ? `${u.domain}\\${u.username} · session ${u.session_id}` : `Session ${u.session_id}`}>
+              <span className="font-medium">{u.username}</span>
+            </Tooltip>
+          }
+          sub={
+            u.logon_at ? (
+              <Tooltip content={`Logged in ${absoluteTime(u.logon_at)}`}>
+                <span>since {formatDuration((now - Date.parse(u.logon_at)) / 1000)}</span>
+              </Tooltip>
+            ) : null
+          }
+        />
       ),
     },
-    { key: 'state', header: 'State', sort: (u) => u.state, cell: (u) => <StatusText status={sessionStatus[u.state]} /> },
+    {
+      key: 'state',
+      header: 'State',
+      sort: (u) => u.state,
+      cell: (u) => (
+        <Stack main={<StatusText status={sessionStatus[u.state]} />} sub={u.idle_seconds !== null ? `idle ${formatDuration(u.idle_seconds)}` : null} />
+      ),
+    },
     { key: 'from', header: 'From', sort: (u) => u.client_name ?? '', cell: (u) => <FromCell u={u} />, hideBelow: 'xl' },
     {
-      key: 'since',
-      header: 'Since',
-      align: 'right',
-      sort: (u) => (u.logon_at ? Date.parse(u.logon_at) : null),
-      cell: (u) =>
-        u.logon_at ? (
-          <Tooltip content={`Logged in ${absoluteTime(u.logon_at)}`}>
-            <span className="text-muted">{formatDuration((now - Date.parse(u.logon_at)) / 1000)}</span>
-          </Tooltip>
-        ) : (
-          DASH
-        ),
-      hideBelow: 'md',
-    },
-    {
-      key: 'idle',
-      header: 'Idle',
-      align: 'right',
-      sort: (u) => u.idle_seconds,
-      cell: (u) => <span className="text-muted">{formatDuration(u.idle_seconds)}</span>,
-      hideBelow: 'lg',
-    },
-    {
       key: 'cpu',
-      header: <Hint label="CPU" hint={CPU_HINT} />,
+      header: <Hint label="CPU" hint={`Share of the whole machine (all CPU cores), average over ${over}.`} />,
       align: 'right',
       sort: (u) => u.cpu_pct,
       cell: (u) => <CpuCell u={u} />,
@@ -124,23 +126,24 @@ export function UsersTab({ d }: { d: DeviceDetail }) {
       header: 'RAM',
       align: 'right',
       sort: (u) => u.mem_mb,
-      cell: (u) => (
-        <span>
-          {formatMemMb(u.mem_mb)}
-          {u.mem_pct !== null ? <span className="text-subtle"> · {formatShare(u.mem_pct)}</span> : null}
-        </span>
-      ),
+      cell: (u) => <Stack main={formatMemMb(u.mem_mb)} sub={u.mem_pct !== null ? formatShare(u.mem_pct) : null} />,
     },
     {
       key: 'disk',
-      header: <Hint label="Disk read / write" hint={DISK_HINT} />,
+      header: (
+        <Hint
+          label="Disk read / write"
+          hint={`Bytes per second read and written by this user's programs (files, disks and devices), average over ${over}.`}
+        />
+      ),
       align: 'right',
       sort: (u) => (u.disk_read_bps === null && u.disk_write_bps === null ? null : (u.disk_read_bps ?? 0) + (u.disk_write_bps ?? 0)),
-      cell: (u) => (
-        <span className="text-muted">
-          {formatBytesRate(u.disk_read_bps)} <span className="text-subtle">/</span> {formatBytesRate(u.disk_write_bps)}
-        </span>
-      ),
+      cell: (u) =>
+        u.disk_read_bps === null && u.disk_write_bps === null ? (
+          <span className="text-subtle">{DASH}</span>
+        ) : (
+          <Stack main={<span className="text-muted">{formatBytesRate(u.disk_read_bps)} read</span>} sub={`${formatBytesRate(u.disk_write_bps)} write`} />
+        ),
       hideBelow: 'xl',
     },
     ...(showGpu
@@ -157,13 +160,13 @@ export function UsersTab({ d }: { d: DeviceDetail }) {
       : []),
     {
       key: 'conns',
-      header: <Hint label="Open connections" hint={CONNECTIONS_HINT} />,
+      header: <Hint label="Connections" hint={CONNECTIONS_HINT} />,
       align: 'right',
       sort: (u) => u.connections,
       cell: (u) => <span className="text-muted">{u.connections ?? DASH}</span>,
       hideBelow: 'lg',
     },
-    { key: 'apps', header: 'Top apps', cell: (u) => <AppsCell u={u} />, className: 'max-w-[260px]', hideBelow: 'md' },
+    { key: 'apps', header: 'Top apps', cell: (u) => <AppsCell u={u} />, className: 'max-w-[200px]', hideBelow: 'md' },
   ]
 
   let body: ReactNode
@@ -186,15 +189,19 @@ export function UsersTab({ d }: { d: DeviceDetail }) {
       <>
         <DataTable caption="Logged-in users" rows={users} columns={cols} rowKey={(u) => u.session_id} initialSort={{ key: 'cpu', dir: 'desc' }} />
         <p className="border-t border-border px-4 py-2 text-xs text-subtle">
-          CPU and RAM are shares of the whole machine; CPU, disk and GPU are averages over the last minute. Open connections
-          is a hint of network activity, not a speed: Windows can&apos;t measure network use per user.
+          CPU and RAM are shares of the whole machine; CPU, disk and GPU are averages over {over}. Connections is a hint
+          of network activity, not a speed: Windows can&apos;t measure network use per user.
+          {users.every((u) => u.cpu_pct === null)
+            ? ' CPU, disk and GPU are not measured yet: the agent needs one more report (about a minute).'
+            : null}
         </p>
       </>
     )
   }
 
-  const sumCpu = users.reduce((s, u) => s + (u.cpu_pct ?? 0), 0)
-  const sumMem = users.reduce((s, u) => s + (u.mem_mb ?? 0), 0)
+  // Sum only what was measured: all "—" must not add up to "CPU 0.0%".
+  const sumCpu = sumKnown(users.map((u) => u.cpu_pct))
+  const sumMem = sumKnown(users.map((u) => u.mem_mb))
   const machine = totals
     ? [
         totals.cpu_count ? `${totals.cpu_count} CPUs` : null,
@@ -213,7 +220,8 @@ export function UsersTab({ d }: { d: DeviceDetail }) {
         actions={
           users.length > 0 ? (
             <span className="text-xs text-muted max-sm:hidden">
-              All users: CPU {formatShare(sumCpu)} · RAM {formatMemMb(sumMem)}
+              All users: {sumCpu !== null ? `CPU ${formatShare(sumCpu)}` : 'CPU not measured yet'}
+              {sumMem !== null ? ` · RAM ${formatMemMb(sumMem)}` : ''}
             </span>
           ) : undefined
         }

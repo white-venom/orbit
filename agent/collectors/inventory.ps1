@@ -1,5 +1,5 @@
 ﻿# inventory.ps1 - Zabbix key orbit.inventory (every 1h)
-# Hardware + OS inventory as one JSON object. Feeds DeviceDetail.hardware, .os,
+# Hardware + OS inventory as one JSON object. Feeds DeviceDetail.hardware, .os, windows_activation,
 # DeviceSummary.hostname/serial/os_name/logged_in_user/uptime_seconds, agent_version.
 # Read-only. Windows PowerShell 5.1.
 
@@ -13,6 +13,76 @@ function Get-Cim1 { param([string]$Class, [string]$Ns = 'root/cimv2', [string]$F
 }
 function Get-Trim { param($s) if ($null -eq $s) { return $null }; $t = ([string]$s).Trim(); if ($t) { return $t } else { return $null } }
 function Get-Gb { param($bytes) if ($null -eq $bytes) { return $null }; return [math]::Round(([double]$bytes) / 1GB, 1) }
+
+# ---- Windows activation: started first, collected at the end ----
+# SoftwareLicensingProduct can take 1-5 s when the Software Protection service (sppsvc) has to start, so the
+# query runs on a second runspace while the rest of the inventory is read (a fixed wait cap keeps the item
+# inside its timeout). Filtered in WMI to Windows itself (the Windows ApplicationID, not Office) with a product
+# key installed. Only the 5-character PartialProductKey is read: the full product key is never read or sent.
+$licAppId = '55c92734-d682-4d71-983e-d6ec3f16059f'
+$licWaitMs = 6000
+$licClock = [Diagnostics.Stopwatch]::StartNew()
+$licPs = $null; $licAsync = $null
+try {
+    $licPs = [powershell]::Create()
+    [void]$licPs.AddScript({
+        param($AppId)
+        $ProgressPreference = 'SilentlyContinue'
+        $f = "ApplicationID='$AppId' AND PartialProductKey IS NOT NULL"
+        $p = @('Name', 'Description', 'LicenseStatus', 'PartialProductKey', 'ProductKeyChannel')
+        # LicenseIsAddon (e.g. an ESU add-on) is missing on very old Windows builds: then ask without it.
+        try { @(Get-CimInstance -ClassName SoftwareLicensingProduct -Filter $f -Property ($p + 'LicenseIsAddon') -OperationTimeoutSec 5 -ErrorAction Stop) }
+        catch [Microsoft.Management.Infrastructure.CimException] {
+            if ($_.Exception.NativeErrorCode -ne 'InvalidQuery') { throw }
+            @(Get-CimInstance -ClassName SoftwareLicensingProduct -Filter $f -Property $p -OperationTimeoutSec 5 -ErrorAction Stop)
+        }
+    }.ToString()).AddArgument($licAppId)
+    $licAsync = $licPs.BeginInvoke()
+} catch { $licPs = $null }
+
+function Get-LicenseChannel { param($Channel, $Description)
+    # ProductKeyChannel ("Retail", "OEM:DM", "Volume:GVLK", "Volume:MAK", "Volume:CSVLK", "Retail:TB:Eval") or the
+    # Description ("Windows(R) Operating System, VOLUME_KMSCLIENT channel") -> a short, stable name.
+    $c = '{0} {1}' -f $Channel, $Description
+    if ($c -match 'Eval|TIMEBASED') { return 'Evaluation' }
+    if ($c -match 'GVLK|KMSCLIENT') { return 'Volume KMS' }
+    if ($c -match 'MAK') { return 'Volume MAK' }
+    if ($c -match 'CSVLK|VOLUME_KMS') { return 'Volume KMS host' }
+    if ($c -match 'OEM') { return 'OEM' }
+    if ($c -match 'Retail') { return 'Retail' }
+    $t = Get-Trim $Channel
+    if ($t -and $t.Length -le 40) { return $t }
+    return $null
+}
+
+function Get-WindowsActivation {
+    # {status, status_code, channel, product, partial_key}. LicenseStatus: 0 unlicensed, 1 licensed,
+    # 2 OOB grace, 3 OOT grace, 4 non-genuine grace, 5 notification, 6 extended grace.
+    $out = [ordered]@{ status = 'unknown'; status_code = $null; channel = $null; product = $null; partial_key = $null }
+    if ($null -eq $licPs -or $null -eq $licAsync) { return $out }
+    try {
+        $left = [math]::Max(0, $licWaitMs - [int]$licClock.ElapsedMilliseconds)
+        if (-not $licAsync.AsyncWaitHandle.WaitOne($left)) { [void]$licPs.BeginStop($null, $null); return $out }
+        $rows = @($licPs.EndInvoke($licAsync) | Where-Object { $null -ne $_ })
+    } catch { return $out }
+    if ($rows.Count -eq 0) { $out.status = 'unlicensed'; return $out }   # no product key installed at all
+    $main = @($rows | Where-Object { -not ($_.PSObject.Properties['LicenseIsAddon'] -and $_.LicenseIsAddon) })
+    if ($main.Count -eq 0) { $main = $rows }
+    $pick = @($main | Where-Object { $null -ne $_.LicenseStatus -and [int]$_.LicenseStatus -eq 1 } | Select-Object -First 1)
+    if ($pick.Count -eq 0) { $pick = @($main | Select-Object -First 1) }
+    $r = $pick[0]
+    if ($null -ne $r.LicenseStatus) {
+        $code = [int]$r.LicenseStatus
+        $out.status_code = $code
+        $out.status = switch ($code) { 0 { 'unlicensed' } 1 { 'licensed' } 5 { 'notification' } { @(2, 3, 4, 6) -contains $_ } { 'grace' } default { 'unknown' } }
+    }
+    $out.channel = Get-LicenseChannel $r.ProductKeyChannel $r.Description
+    $name = Get-Trim $r.Name
+    if ($name) { $out.product = $name.Substring(0, [math]::Min(100, $name.Length)) }
+    $pk = Get-Trim $r.PartialProductKey
+    if ($pk -and $pk -cmatch '^[A-Z0-9]{5}$') { $out.partial_key = $pk }
+    return $out
+}
 
 $cs   = Get-Cim1 'Win32_ComputerSystem' | Select-Object -First 1
 $bios = Get-Cim1 'Win32_BIOS' | Select-Object -First 1
@@ -196,6 +266,7 @@ $result = [ordered]@{
         install_date    = if ($os) { ConvertTo-OrbitIso $os.InstallDate } else { $null }
         last_boot_at    = $lastBoot
     }
+    windows_activation = Get-WindowsActivation   # collected last: the query ran in parallel
     uptime_seconds  = $uptime
     mesh_node_id    = $meshNodeId
     agent_version   = $script:OrbitVersion

@@ -334,7 +334,12 @@ export function FirewallsPage() {
       ) : q.data.items.length === 0 ? (
         <Card>
           <EmptyState icon={<ShieldCheck />} title="No firewalls added yet" action={addButton}>
-            {canManage ? 'Add each FortiGate and Sophos with its management IP. The firewall prep guide lists what to set up on it first.' : undefined}
+            {canManage ? (
+              <>
+                Add each FortiGate and Sophos with its management IP. First set up SNMPv3 (and, if you like, a read-only
+                API user) on the firewall: the steps are in <Mono>{CONNECT_GUIDE}</Mono> in the Orbit folder.
+              </>
+            ) : undefined}
           </EmptyState>
         </Card>
       ) : (

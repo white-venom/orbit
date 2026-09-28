@@ -52,26 +52,76 @@ export function relativeTime(ts: string | null | undefined, now: number = Date.n
   return `${Math.floor(diff / 86400)}d ago`
 }
 
-const dtf = new Intl.DateTimeFormat('en-IN', {
-  timeZone: TZ,
-  day: '2-digit',
-  month: 'short',
-  year: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-})
+// Fixed month names: the "en-IN" locale data says "Sept" in some browsers; the design spec is "24 Sep 2026, 10:15".
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const IST_OFFSET_MS = 5.5 * 3600_000 // India has no daylight saving time
+const pad2 = (n: number) => String(n).padStart(2, '0')
 
-export function absoluteTime(ts: string | null | undefined): string {
-  if (!ts) return DASH
-  const t = Date.parse(ts)
-  if (Number.isNaN(t)) return DASH
-  return dtf.format(t)
+/** Calendar parts of a moment in India time. */
+function istParts(t: number) {
+  const d = new Date(t + IST_OFFSET_MS)
+  return { y: d.getUTCFullYear(), m: d.getUTCMonth(), d: d.getUTCDate(), h: d.getUTCHours(), min: d.getUTCMinutes() }
+}
+
+function toMs(ts: string | number | null | undefined): number | null {
+  if (ts === null || ts === undefined || ts === '') return null
+  const t = typeof ts === 'number' ? ts : Date.parse(ts)
+  return Number.isNaN(t) ? null : t
+}
+
+/** "24 Sep 2026, 10:15" (24h, India time). */
+export function absoluteTime(ts: string | number | null | undefined): string {
+  const t = toMs(ts)
+  if (t === null) return DASH
+  const p = istParts(t)
+  return `${pad2(p.d)} ${MONTHS[p.m]} ${p.y}, ${pad2(p.h)}:${pad2(p.min)}`
+}
+
+/** "24 Sep 2026" (India time). */
+export function absoluteDate(ts: string | number | null | undefined): string {
+  const t = toMs(ts)
+  if (t === null) return DASH
+  const p = istParts(t)
+  return `${pad2(p.d)} ${MONTHS[p.m]} ${p.y}`
+}
+
+/** "24 Sep" for chart axes. */
+export function shortDate(ts: string | number): string {
+  const t = toMs(ts)
+  if (t === null) return DASH
+  const p = istParts(t)
+  return `${pad2(p.d)} ${MONTHS[p.m]}`
+}
+
+/** "today" / "yesterday" / "3 days ago" by calendar day in India time (same wording as the backend's issue text). */
+export function daysAgo(ts: string | null | undefined, now: number = Date.now()): string {
+  const t = toMs(ts)
+  if (t === null) return DASH
+  const day = (ms: number) => Math.floor((ms + IST_OFFSET_MS) / 86_400_000)
+  const days = day(now) - day(t)
+  if (days <= 0) return 'today'
+  if (days === 1) return 'yesterday'
+  return `${days} days ago`
 }
 
 const tf = new Intl.DateTimeFormat('en-IN', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false })
 export function clockTime(ts: string | number): string {
   return tf.format(typeof ts === 'number' ? ts : Date.parse(ts))
+}
+
+// "2026-02-16 06:13:44.000+05:30", "2026-02-16T06:13:44Z", "2026-02-16": some installers write a date as the version.
+const DATE_VERSION_RE = /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?)?\s*(Z|[+-]\d{2}:?\d{2})?$/
+
+/** A software version for display: a date-time "version" (Mesh Agent) shows as a date. */
+export function softwareVersion(v: string | null | undefined): { text: string; isDate: boolean } {
+  const s = (v ?? '').trim()
+  if (!s) return { text: DASH, isDate: false }
+  if (DATE_VERSION_RE.test(s)) {
+    const iso = s.replace(' ', 'T').replace(/([+-]\d{2})(\d{2})$/, '$1:$2')
+    const t = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T00:00:00+05:30` : iso)
+    if (!Number.isNaN(t)) return { text: absoluteDate(t), isDate: true }
+  }
+  return { text: s, isDate: false }
 }
 
 export function formatNumber(n: number | null | undefined): string {

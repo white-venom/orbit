@@ -15,6 +15,8 @@ mkdirSync(dir, { recursive: true })
 // One file per API port, so two e2e runs on different ports never share a database.
 const db = join(dir, port === '8050' ? 'orbit-e2e.db' : `orbit-e2e-${port}.db`)
 for (const f of [db, `${db}-journal`, `${db}-wal`, `${db}-shm`]) rmSync(f, { force: true })
+const installerDir = join(dir, `agent-installer-${port}`)
+rmSync(installerDir, { recursive: true, force: true })
 
 const python =
   process.platform === 'win32' ? join(backend, '.venv', 'Scripts', 'python.exe') : join(backend, '.venv', 'bin', 'python')
@@ -33,6 +35,8 @@ const child = spawn(python, ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0
     ORBIT_DISCOVERY_ENABLED: 'false',
     ORBIT_BOOTSTRAP_ADMIN_USER: 'admin',
     ORBIT_BOOTSTRAP_ADMIN_PASSWORD: 'orbit-admin-123',
+    // Installer zips for "Install agent" (empty unless a spec puts one there: install-agent.spec.ts).
+    ORBIT_AGENT_INSTALLER_DIR: installerDir,
   },
 })
 

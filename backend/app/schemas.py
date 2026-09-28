@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
+from .risk import ActivationStatus, AntivirusState
 from .timeutil import Ts
 
 DeviceType = Literal[
@@ -159,6 +160,9 @@ class EventOut(Out):
     device_id: int | None
     line_id: int | None
     firewall_id: int | None
+    # What happened since, shown next to an old event without changing it, e.g. "approved" on a
+    # "New device waiting for approval" event whose device was approved later.
+    outcome: str | None = None
 
 
 class SystemsCount(BaseModel):
@@ -168,9 +172,13 @@ class SystemsCount(BaseModel):
 
 
 class RdpCount(SystemsCount):
+    """RDP hosts: rack RDP servers, shared PCs, and PCs / servers that host sessions from other machines now."""
+
     sessions_active: int
     sessions_idle: int
     sessions_disconnected: int
+    # The hosts by device type, e.g. {"rdp_server": 12, "shared_pc": 1, "pc": 1}; sums to `total`.
+    hosts_by_type: dict[str, int] = Field(default_factory=dict)
 
 
 class InternetCount(BaseModel):
@@ -354,6 +362,9 @@ class UsersTotalsOut(BaseModel):
     mem_total_mb: float | None = None
     gpu_available: bool | None = None
     collected_at: Ts | None = None
+    # Seconds the CPU / disk / GPU values are averaged over (about 60 = since the previous run; a few seconds =
+    # a short sample taken in the same run). null = not sent (agents older than 0.2.1).
+    cpu_window_s: float | None = None
 
 
 class UserLoadOut(BaseModel):
@@ -368,6 +379,30 @@ class UserLoadOut(BaseModel):
 
 
 # ---- Devices ------------------------------------------------------------------------------------
+
+
+class AntivirusBriefOut(BaseModel):
+    # ok / outdated / off; none = the agent reported no antivirus product; not_reported = no security report yet.
+    state: AntivirusState
+    name: str | None = None
+
+
+class WindowsActivationOut(BaseModel):
+    status: ActivationStatus
+    channel: str | None = None  # Retail | OEM | Volume KMS | Volume MAK | Volume KMS host | Evaluation | other
+
+
+class WindowsActivationDetailOut(WindowsActivationOut):
+    status_code: int | None = None  # Windows LicenseStatus 0-6
+    product: str | None = None  # e.g. "Windows(R), Professional edition"
+    partial_key: str | None = None  # last 5 characters of the product key only
+
+
+class DataTotalsOut(BaseModel):
+    """Bytes received (download) and sent (upload) in a period (app/data_usage.py)."""
+
+    rx_bytes: int
+    tx_bytes: int
 
 
 class DeviceSummary(BaseModel):
@@ -406,11 +441,28 @@ class DeviceSummary(BaseModel):
     # RDP clients: uses servers of two or more branches (flag), and why the placement rule left it where it is.
     rdp_multi_branch: bool = False
     placement_note: str | None = None
+    # Pending agent devices that replaced an RDP-connected PC record: the room that record had (the Pending
+    # page pre-selects it; approval stays manual). See rdp_clients.carried_rooms.
+    suggested_room_id: int | None = None
     # False when every IP of the device is in a trading network: "LAN only" is then normal (neutral).
     internet_expected: bool = True
     # Agent devices: Orbit's type guess and why ("Rack chassis, 3 RDP users"). Shown on the Pending page.
     type_guess: DeviceType | None = None
     type_guess_reason: str | None = None
+    # Optional device-list columns (orbit.inventory / orbit.security). null = not reported, or not collected for
+    # this kind of device (antivirus and windows_activation: Windows devices with the Orbit agent only).
+    manufacturer: str | None = None  # brand, e.g. "Dell Inc."
+    model: str | None = None
+    cpu: str | None = None
+    ram_gb: float | None = None
+    storage_total_gb: float | None = None  # sum of the fixed disks
+    storage_free_gb: float | None = None
+    antivirus: AntivirusBriefOut | None = None
+    windows_activation: WindowsActivationOut | None = None
+    # Data used (all traffic of the network cards, agent counters, IST days; app/data_usage.py). null = no data.
+    data_today: DataTotalsOut | None = None
+    data_7d: DataTotalsOut | None = None  # the last 7 days including today
+    data_30d: DataTotalsOut | None = None  # the last 30 days including today
 
 
 class DiskOut(BaseModel):
@@ -480,7 +532,15 @@ class SecurityOut(BaseModel):
 
 
 RiskSeverity = Literal["critical", "warning", "info"]
-SecurityIssueKind = Literal["antivirus_off", "antivirus_outdated", "updates_pending", "risky_port", "disk_low"]
+SecurityIssueKind = Literal[
+    "antivirus_off",
+    "antivirus_outdated",
+    "updates_pending",
+    "windows_not_activated",
+    "risky_port",
+    "risky_software",
+    "disk_low",
+]
 
 
 class RiskyPortOut(BaseModel):
@@ -489,6 +549,18 @@ class RiskyPortOut(BaseModel):
     address: str
     process: str
     name: str
+    severity: RiskSeverity
+    reason: str
+    fix: str
+
+
+class RiskySoftwareOut(BaseModel):
+    """An installed program that matches a risky-software rule (risk.SOFTWARE_RULES)."""
+
+    name: str  # as installed, e.g. "UltraViewer 6.6"
+    version: str = ""
+    rule: str  # e.g. "UltraViewer"
+    category: Literal["remote_control", "torrent", "game"]
     severity: RiskSeverity
     reason: str
     fix: str
@@ -523,6 +595,12 @@ class UpdatesCount(BaseModel):
     unknown: int
 
 
+class ActivationCount(BaseModel):
+    licensed: int
+    not_licensed: int  # unlicensed, grace period or notification
+    unknown: int  # not reported yet (older agent) or the check failed
+
+
 class RiskyPortGroupOut(BaseModel):
     port: int
     proto: Literal["tcp", "udp"]
@@ -543,6 +621,7 @@ class SecurityFleetOut(BaseModel):
     totals: SecurityTotals
     antivirus: AntivirusCount
     updates: UpdatesCount
+    activation: ActivationCount
     risky_ports: list[RiskyPortGroupOut]
     issues: list[FleetIssueOut]
 
@@ -564,7 +643,11 @@ class LogonEventOut(BaseModel):
     logon_type: int | None
     logon_type_label: str | None
     source_ip: str | None
+    # The other machine the logon came from (never the device itself); source_device_id when Orbit knows it.
     source_host: str | None
+    source_device_id: int | None = None
+    # A Remote Desktop logon that only reconnected to an existing session (its check logon ended at once).
+    reconnect: bool = False
     device_id: int
     hostname: str
     branch_name: str | None
@@ -610,7 +693,14 @@ class SwitchPortRefOut(BaseModel):
     port_name: str
 
 
+class ReplacedByOut(BaseModel):
+    id: int
+    hostname: str
+    discovered_by: DiscoveredBy
+
+
 class DeviceDetail(DeviceSummary):
+    windows_activation: WindowsActivationDetailOut | None = None  # the list's {status, channel} plus the details
     hardware: HardwareOut
     os: OsOut
     ips: list[IpOut]
@@ -618,10 +708,14 @@ class DeviceDetail(DeviceSummary):
     software: list[SoftwareOut]
     security: SecurityOut
     risky_ports: list[RiskyPortOut] = Field(default_factory=list)
+    risky_software: list[RiskySoftwareOut] = Field(default_factory=list)
     security_issues: list[SecurityIssueOut] = Field(default_factory=list)
+    # Open RDP sessions on this machine and those it opened on other machines.
     sessions: list[RdpSessionOut]
-    # Latest ended RDP sessions this PC opened (empty for rdp_server).
+    # The latest 20 ended ones of both kinds.
     session_history: list[RdpSessionOut] = Field(default_factory=list)
+    # An RDP host: an RDP server or shared PC, or a PC / server that hosts sessions from other machines now.
+    session_host: bool = False
     # Everyone logged in on this machine now, busiest first (orbit.users). users_totals null = no fresh data.
     users: list[DeviceUserOut] = Field(default_factory=list)
     users_totals: UsersTotalsOut | None = None
@@ -634,6 +728,9 @@ class DeviceDetail(DeviceSummary):
     connected_switch_port: SwitchPortRefOut | None = None  # the managed switch port this device is plugged into
     # True when the user sees this server only because it serves one of their branches (read-only).
     view_only: bool = False
+    # Retired devices: when, and (an RDP-connected PC record whose PC got the agent) the device that replaced it.
+    retired_at: Ts | None = None
+    replaced_by: ReplacedByOut | None = None
 
 
 class DeviceList(BaseModel):
@@ -1129,6 +1226,8 @@ class AuditOut(Out):
     action: str
     target_type: str | None
     target_id: int | None
+    # The target's name now (a username, a device's host name; the approved devices of a bulk approval).
+    target_name: str | None = None
     detail: dict[str, Any]
     ip: str
 

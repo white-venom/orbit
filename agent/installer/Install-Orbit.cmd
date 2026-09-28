@@ -15,7 +15,8 @@ if errorlevel 1 (
     )
     exit /b
 )
-powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0Install-Orbit.ps1" %*
+rem Full path: this line runs elevated (or as SYSTEM from a GPO), so no PATH lookup.
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0Install-Orbit.ps1" %*
 set RC=%ERRORLEVEL%
 rem Keep the window open only when started interactively (double-click, no arguments).
 if "%~1"=="" if /i not "%USERNAME%"=="%COMPUTERNAME%$" pause

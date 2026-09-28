@@ -145,6 +145,7 @@ The base is 14 px, not 16, because this is a dense desktop admin tool. Nothing m
   | Lines (exchange + internet) | `Cable`; exchange lines use `Landmark` |
   | Firewalls | `ShieldCheck` |
   | Networks | `Waypoints` |
+  | Internet usage | `Globe` |
   | Locations | `MapPin` |
   | Staff | `UserCog` |
   | Audit log | `ScrollText` |

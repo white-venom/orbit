@@ -38,6 +38,21 @@ export function formatShare(v: number | null | undefined): string {
   return v < 10 ? `${v.toFixed(1)}%` : `${Math.round(v)}%`
 }
 
+/** Sum of the known values; null when none is known (never a made-up 0). */
+export function sumKnown(values: (number | null | undefined)[]): number | null {
+  const known = values.filter((v): v is number => v !== null && v !== undefined)
+  return known.length ? known.reduce((s, v) => s + v, 0) : null
+}
+
+/** What the CPU / disk / GPU values are an average over: "the last minute", "the last 3 minutes", "a 2-second sample". */
+export function measuredOver(windowS: number | null | undefined): string {
+  if (windowS === null || windowS === undefined || windowS >= 45) {
+    if (windowS && windowS >= 90) return `the last ${Math.round(windowS / 60)} minutes`
+    return 'the last minute'
+  }
+  return `a ${Math.max(1, Math.round(windowS))}-second sample`
+}
+
 /** Busiest CPU first, then memory; stable by session id. */
 export function sortUsersByCpu<T extends Pick<DeviceUser, 'cpu_pct' | 'mem_mb' | 'session_id'>>(users: T[]): T[] {
   return [...users].sort(

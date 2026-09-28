@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, ForeignKey, Integer, String, Text, UniqueConstraint, false
+from sqlalchemy import JSON, BigInteger, Boolean, Date, ForeignKey, Integer, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -320,3 +320,55 @@ class AgentUpdateStatus(Base):
     identity_mismatch_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     last_ip: Mapped[str] = mapped_column(String(64), default="")
     checks: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class DeviceDataUsage(Base):
+    """Bytes per device, network card and IST calendar day, from the agent's NIC counters (Zabbix
+    net.if.in/out, see app/data_usage.py). All traffic of the card, not only internet. Kept 400 days."""
+
+    __tablename__ = "device_data_usage"
+    __table_args__ = (UniqueConstraint("device_id", "day", "interface", name="uq_device_data_usage_day"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    day: Mapped[date] = mapped_column(Date, index=True)  # IST date
+    interface: Mapped[str] = mapped_column(String(128))  # e.g. "Ethernet 2" (orbit.ips name when matched)
+    ip: Mapped[str | None] = mapped_column(String(64), nullable=True)  # the card's IPv4 when known
+    cidr: Mapped[str | None] = mapped_column(String(64), nullable=True)  # the Orbit network it is in
+    purpose: Mapped[str | None] = mapped_column(String(20), nullable=True)  # that network's purpose
+    rx_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    tx_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class SiteUsage(Base):
+    """Bytes per source (a device, or an IP no device has), IST day and site, from the firewalls' traffic and
+    web filter logs (syslog, app/site_usage.py). device_id 0 = no known device with that IP. Kept 90 days."""
+
+    __tablename__ = "site_usage"
+    __table_args__ = (UniqueConstraint("day", "src_ip", "device_id", "site", name="uq_site_usage_day"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    day: Mapped[date] = mapped_column(Date, index=True)  # IST date the log arrived
+    device_id: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    src_ip: Mapped[str] = mapped_column(String(64))
+    site: Mapped[str] = mapped_column(String(255))  # registrable domain, a public IP, or "(internal)"
+    app: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    category: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    firewall: Mapped[str | None] = mapped_column(String(120), nullable=True)  # devname / device_name
+    rx_bytes: Mapped[int] = mapped_column(BigInteger, default=0)  # download (to the device)
+    tx_bytes: Mapped[int] = mapped_column(BigInteger, default=0)  # upload
+    sessions: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class SyslogCursor(Base):
+    """How far the site-usage reader got in each firewall syslog file (so a restart never counts twice)."""
+
+    __tablename__ = "syslog_cursors"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    path: Mapped[str] = mapped_column(String(255), unique=True)
+    inode: Mapped[str] = mapped_column(String(64), default="")
+    byte_offset: Mapped[int] = mapped_column(BigInteger, default=0)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)

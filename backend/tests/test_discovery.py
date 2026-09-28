@@ -329,7 +329,9 @@ def test_prober_crash_is_reported(tmp_path: Path, factory: sessionmaker[Session]
 
     runner = runner_for(tmp_path, factory, broken)
     stats = runner.run()
-    assert stats is not None and any("boom" in e for e in stats.errors)
+    # Reported by type only: the exception text (SQL, paths) stays in the server log.
+    assert stats is not None and any("Probe failed (RuntimeError)" in e for e in stats.errors)
+    assert not any("boom" in e for e in stats.errors)
     assert runner.try_start("manual") is not None  # slot released
 
 

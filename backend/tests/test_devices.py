@@ -34,9 +34,23 @@ SUMMARY_KEYS = {
     "serves_room_name",
     "rdp_multi_branch",
     "placement_note",
+    "suggested_room_id",  # room carried over from an RDP-connected PC record (test_rdp_clients_carryover.py)
     "internet_expected",
     "type_guess",
     "type_guess_reason",
+    # Optional device-list columns (test_device_columns.py)
+    "manufacturer",
+    "model",
+    "cpu",
+    "ram_gb",
+    "storage_total_gb",
+    "storage_free_gb",
+    "antivirus",
+    "windows_activation",
+    # Data used (test_data_usage.py)
+    "data_today",
+    "data_7d",
+    "data_30d",
 }
 DETAIL_KEYS = SUMMARY_KEYS | {
     "hardware",
@@ -46,9 +60,11 @@ DETAIL_KEYS = SUMMARY_KEYS | {
     "software",
     "security",
     "risky_ports",
+    "risky_software",
     "security_issues",
     "sessions",
     "session_history",
+    "session_host",
     "users",
     "users_totals",
     "last_logons",
@@ -59,6 +75,8 @@ DETAIL_KEYS = SUMMARY_KEYS | {
     "switch",
     "connected_switch_port",
     "view_only",
+    "retired_at",
+    "replaced_by",
 }
 
 

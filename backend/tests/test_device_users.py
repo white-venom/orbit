@@ -169,7 +169,7 @@ def test_zabbix_provider_prefers_orbit_users() -> None:
 
 
 def test_demo_rdp_server_users(admin: TestClient) -> None:
-    servers = admin.get("/api/rdp/servers").json()["items"]
+    servers = [s for s in admin.get("/api/rdp/servers").json()["items"] if s["type"] == "rdp_server"]
     online = [s for s in servers if s["online"] == "online"]
     assert online
     heavy_seen = 0

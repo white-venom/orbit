@@ -1,4 +1,4 @@
-"""Security view for the whole fleet: antivirus, Windows Update, risky open ports and low disks.
+"""Security view for the whole fleet: antivirus, Windows Update, Windows activation, risky open ports and low disks.
 
 Computed from the cached device inventory (demo seed or the Zabbix orbit.* items), scope-filtered like /devices.
 """
@@ -14,6 +14,7 @@ from .. import risk
 from ..deps import DbDep, ScopeDep, require_permission
 from ..models import Device, User
 from ..schemas import (
+    ActivationCount,
     AntivirusCount,
     FleetIssueOut,
     HardwareOut,
@@ -25,7 +26,7 @@ from ..schemas import (
     UpdatesCount,
 )
 from ..timeutil import utcnow
-from ..views import device_query
+from ..views import activation_raw, device_query
 
 router = APIRouter(tags=["security"])
 ViewDep = Annotated[User, Depends(require_permission("devices.view"))]
@@ -64,9 +65,9 @@ def security_devices_filter() -> Any:
 
 def not_reported(d: Device, what: NotReported) -> bool:
     """True when the device is counted as "not reported" for antivirus / updates on the Security page."""
-    sec = _security(d)
     if what == "antivirus":
-        return sec.antivirus is None
+        return risk.antivirus_state(d.security) in ("none", "not_reported")
+    sec = _security(d)
     return sec.windows_update is None or sec.windows_update.pending_count is None
 
 
@@ -89,20 +90,18 @@ def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetOut:
 
     av = {"ok": 0, "off": 0, "outdated": 0, "unknown": 0}
     upd = {"up_to_date": 0, "pending": 0, "unknown": 0}
+    act = {"licensed": 0, "not_licensed": 0, "unknown": 0}
     groups: dict[tuple[int, str], dict[str, Any]] = {}
     issues: list[FleetIssueOut] = []
     with_issues = critical = warning = 0
 
     for d in devices:
         sec = _security(d)
-        if sec.antivirus is None:
-            av["unknown"] += 1
-        elif not sec.antivirus.enabled:
-            av["off"] += 1
-        elif not sec.antivirus.up_to_date:
-            av["outdated"] += 1
-        else:
-            av["ok"] += 1
+        # Same rule as the device list's antivirus column; "none" + "not_reported" = "not reported" here.
+        state = risk.antivirus_state(d.security)
+        av["unknown" if state in ("none", "not_reported") else state] += 1
+        activation = activation_raw(d)
+        act[risk.activation_group(activation.get("status") if activation else None)] += 1
         wu = sec.windows_update
         if wu is None or wu.pending_count is None:
             upd["unknown"] += 1
@@ -112,18 +111,22 @@ def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetOut:
             upd["up_to_date"] += 1
 
         ports = _ports(d)
-        for r in risk.risky_ports(ports, d.type):
+        # Same per-device dedupe as the device's own issue list (port + service, any protocol / address).
+        for r in risk.risky_services(ports, d.type):
             g = groups.setdefault(
                 (r["port"], r["name"]),
                 {"port": r["port"], "proto": r["proto"], "name": r["name"], "severity": r["severity"], "ids": set()},
             )
             g["ids"].add(d.id)
-            if r["proto"] == "tcp":
+            if "tcp" in r["protos"]:
                 g["proto"] = "tcp"
             if risk.SEVERITY_ORDER[r["severity"]] < risk.SEVERITY_ORDER[g["severity"]]:
                 g["severity"] = r["severity"]
 
-        dev_issues = risk.security_issues(d.type, ports, sec.model_dump(), _hardware(d), now)
+        software = d.software if isinstance(d.software, list) else None
+        dev_issues = risk.security_issues(
+            d.type, ports, sec.model_dump(), _hardware(d), now, activation, software=software
+        )
         sevs = {i["severity"] for i in dev_issues}
         if "critical" in sevs:
             critical += 1
@@ -158,6 +161,7 @@ def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetOut:
         totals=SecurityTotals(devices=len(devices), with_issues=with_issues, critical=critical, warning=warning),
         antivirus=AntivirusCount(**av),
         updates=UpdatesCount(**upd),
+        activation=ActivationCount(**act),
         risky_ports=port_rows,
         issues=issues,
     )

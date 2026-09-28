@@ -1,8 +1,9 @@
 import { useMemo, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Plug, RefreshCw, Search, ShieldAlert, ShieldCheck, X } from 'lucide-react'
+import { KeyRound, Plug, RefreshCw, Search, ShieldAlert, ShieldCheck, X } from 'lucide-react'
 import { useSecurity } from '@/lib/queries'
 import {
+  ACTIVATION_LINK,
   filterIssues,
   issueKindLabel,
   NOT_REPORTED_LINK,
@@ -25,7 +26,15 @@ import { SeverityBadge } from '@/components/security'
 type PortGroup = SecurityFleet['risky_ports'][number]
 
 const SEVERITIES: SeverityFilter[] = ['actionable', 'all', 'critical', 'warning', 'info']
-const KINDS: SecurityIssueKind[] = ['antivirus_off', 'antivirus_outdated', 'updates_pending', 'risky_port', 'disk_low']
+const KINDS: SecurityIssueKind[] = [
+  'antivirus_off',
+  'antivirus_outdated',
+  'updates_pending',
+  'windows_not_activated',
+  'risky_port',
+  'risky_software',
+  'disk_low',
+]
 
 function readSeverity(v: string | null): SeverityFilter {
   return SEVERITIES.includes(v as SeverityFilter) ? (v as SeverityFilter) : 'actionable'
@@ -70,10 +79,28 @@ export function SecurityPage() {
     issuesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
+  // Narrow card: the protocol sits next to the port and long service names wrap, so the severity badge always fits.
   const portCols: Column<PortGroup>[] = [
-    { key: 'port', header: 'Port', align: 'right', mono: true, sort: (g) => g.port, cell: (g) => g.port },
-    { key: 'proto', header: 'Protocol', cell: (g) => g.proto.toUpperCase(), hideBelow: 'sm' },
-    { key: 'name', header: 'Service', sort: (g) => g.name, cell: (g) => <span className="text-text">{g.name}</span> },
+    {
+      key: 'port',
+      header: 'Port',
+      align: 'right',
+      mono: true,
+      sort: (g) => g.port,
+      cell: (g) => (
+        <span>
+          {g.port}
+          <span className="ml-1 font-sans text-xs text-subtle">{g.proto.toUpperCase()}</span>
+        </span>
+      ),
+    },
+    {
+      key: 'name',
+      header: 'Service',
+      sort: (g) => g.name,
+      className: 'min-w-[112px] whitespace-normal',
+      cell: (g) => <span className="text-text">{g.name}</span>,
+    },
     {
       key: 'sev',
       header: 'Severity',
@@ -113,14 +140,18 @@ export function SecurityPage() {
       sort: (i) => SEVERITY_ORDER[i.severity],
       cell: (i) => <SeverityBadge severity={i.severity} />,
     },
-    { key: 'title', header: 'Issue', sort: (i) => i.title, cell: (i) => <span className="text-text">{i.title}</span> },
     {
-      key: 'detail',
-      header: 'Detail',
-      hideBelow: 'lg',
-      // Wraps instead of cutting off: the full text is what the admin needs to act on.
-      className: 'min-w-[280px] max-w-[480px] whitespace-normal',
-      cell: (i) => <span className="text-muted">{i.detail}</span>,
+      key: 'title',
+      header: 'Issue',
+      sort: (i) => i.title,
+      // The detail (why + how to fix) sits under the title and wraps: a separate column was squeezed and cut off.
+      className: 'min-w-[240px] whitespace-normal',
+      cell: (i) => (
+        <span className="flex flex-col gap-0.5 py-0.5">
+          <span className="text-text">{i.title}</span>
+          <span className="text-xs text-muted">{i.detail}</span>
+        </span>
+      ),
     },
   ]
 
@@ -128,7 +159,7 @@ export function SecurityPage() {
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
         title="Security"
-        description="Antivirus, Windows Update, risky open ports and low disk space on every PC and server."
+        description="Antivirus, Windows Update, Windows activation, risky open ports, risky software and low disk space on every PC and server."
         actions={<Freshness asOf={data?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />}
       />
 
@@ -138,7 +169,7 @@ export function SecurityPage() {
         </Card>
       ) : (
         <>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
             <StatTile
               label="Devices with issues"
               icon={<ShieldAlert />}
@@ -160,6 +191,7 @@ export function SecurityPage() {
               icon={<ShieldCheck />}
               loading={!tiles}
               value={tiles?.antivirusBad}
+              of={tiles?.devices}
               to="/security?kind=antivirus"
               parts={
                 tiles
@@ -188,6 +220,22 @@ export function SecurityPage() {
               }
             />
             <StatTile
+              label="Windows not activated"
+              icon={<KeyRound />}
+              loading={!tiles}
+              value={tiles?.activationBad}
+              of={tiles?.devices}
+              to={ACTIVATION_LINK.notActivated}
+              parts={
+                tiles
+                  ? [
+                      { kind: 'ok', label: 'activated', value: tiles.activationOk },
+                      { kind: 'unknown', label: 'not reported', value: tiles.activationUnknown, to: ACTIVATION_LINK.notReported },
+                    ]
+                  : undefined
+              }
+            />
+            <StatTile
               label="Devices with risky ports"
               icon={<Plug />}
               loading={!tiles}
@@ -204,7 +252,7 @@ export function SecurityPage() {
             />
           </div>
 
-          <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,2.2fr)]">
+          <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
             <Card className="self-start">
               <CardHeader title="Risky ports" description="Open ports that other machines can reach. Click a row to see the devices." />
               <DataTable
@@ -293,7 +341,7 @@ export function SecurityPage() {
                       </EmptyState>
                     ) : data && data.issues.length === 0 ? (
                       <EmptyState icon={<ShieldCheck />} title="No security issues found">
-                        Every PC and server passed the antivirus, update, port and disk checks.
+                        Every PC and server passed the antivirus, update, activation, port, software and disk checks.
                       </EmptyState>
                     ) : (
                       <EmptyState title="No issues match these filters">Try a different severity or issue type.</EmptyState>

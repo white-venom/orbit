@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -164,10 +165,11 @@ def test_map_inventory_chassis_and_lan_only_health() -> None:
     inv = map_inventory({"orbit.inventory": item("1", "orbit.inventory", {**INVENTORY, "chassis": "desktop"})})
     assert inv["hardware"]["chassis"] == "desktop"
     items = {"agent.ping": item("1", "agent.ping", "1"), "orbit.internet": item("1", "orbit.internet", "lan_only")}
-    live = map_device_live(items, utcnow(), [{"severity": "2", "scope": "internet"}])
+    at = datetime.fromtimestamp(NOW, UTC)  # the fake items are stamped NOW (import time); judge freshness then
+    live = map_device_live(items, at, [{"severity": "2", "scope": "internet"}])
     assert live.health == "warning"  # the LAN-only trigger
     assert live.health_lan_ok == "ok"  # ...ignored where LAN only is normal
-    live = map_device_live(items, utcnow(), [{"severity": "4", "scope": "availability"}])
+    live = map_device_live(items, at, [{"severity": "4", "scope": "availability"}])
     assert live.health == live.health_lan_ok == "critical"
 
 
