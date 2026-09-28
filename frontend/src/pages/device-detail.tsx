@@ -323,7 +323,7 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
         open={confirm}
         onOpenChange={setConfirm}
         title={`Retire ${d.hostname}?`}
-        body="The device is removed from the list and its history is kept. If its agent is still running it will reappear under Pending."
+        body="The device is removed from the list and its history is kept. If its agent reports again after being offline (reinstalled, or the PC is switched on again), it comes back under Pending. To remove it for good, uninstall the agent first."
         confirmLabel="Retire device"
         loading={retire.isPending}
         onConfirm={() => retire.mutate()}

@@ -1910,6 +1910,11 @@ class SyncResult:
     created: int = 0
     updated: int = 0
     networks_created: int = 0
+    revived: int = 0
+
+
+# A retired device whose agent was quiet this long and then reports again comes back to Pending.
+REVIVE_AFTER_QUIET = timedelta(minutes=5)
 
 
 def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
@@ -1995,6 +2000,28 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
             device.primary_ip = primary_ip_from(inv["ips"]) or device.primary_ip
         ping = host_items.get(KEY_PING)
         seen = _clock(ping) if ping else None
+        # A retired device comes back to Pending when its agent was quiet and reports again (agent
+        # reinstalled, PC switched on again). One retired while its agent keeps reporting stays retired
+        # until then; uninstall the agent to remove a PC for good.
+        if (
+            device.state == "retired"
+            and seen is not None
+            and device.last_seen_at is not None
+            and seen - device.last_seen_at >= REVIVE_AFTER_QUIET
+        ):
+            device.state = "pending"
+            device.retired_at = None
+            device.room_id = None
+            device.approved_at = None
+            db.add(
+                Event(
+                    severity="info",
+                    kind="new_device",
+                    title=f"Retired device is reporting again, waiting for approval: {device.hostname}"[:255],
+                    device_id=device.id,
+                )
+            )
+            result.revived += 1
         if seen and (device.last_seen_at is None or seen > device.last_seen_at):
             device.last_seen_at = seen
     db.flush()

@@ -58,7 +58,12 @@ async def _zabbix_sync_loop(app: FastAPI) -> None:
     def run_once() -> None:
         with factory() as db:
             result = sync_hosts(db, provider.client)
-            log.info("zabbix sync: %s created, %s updated", result.created, result.updated)
+            log.info(
+                "zabbix sync: %s created, %s updated, %s back from retired",
+                result.created,
+                result.updated,
+                result.revived,
+            )
 
     while True:
         try:

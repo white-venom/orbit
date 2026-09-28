@@ -518,6 +518,32 @@ def test_sync_skips_hosts_without_orbit_items(db: Session, calls: list[dict[str,
     assert db.query(Device).filter_by(zabbix_host_id="10102").count() == 1
 
 
+def test_sync_brings_back_retired_device_only_after_a_quiet_gap(db: Session, zclient: ZabbixClient) -> None:
+    sync_hosts(db, zclient)
+    pc = db.query(Device).filter_by(zabbix_host_id="10102").one()  # its agent.ping is from NOW - 3600
+    pc.state, pc.room_id, pc.approved_at = "approved", None, datetime.now(UTC)
+    db.commit()
+    seen = pc.last_seen_at
+
+    # Retired while its agent keeps reporting (no gap): stays retired.
+    pc.state, pc.retired_at = "retired", datetime.now(UTC)
+    db.commit()
+    result = sync_hosts(db, zclient)
+    assert result.revived == 0
+    assert db.query(Device).filter_by(zabbix_host_id="10102").one().state == "retired"
+
+    # The agent was quiet (last seen 2 h ago) and now reports again (reinstalled): back to Pending.
+    pc = db.query(Device).filter_by(zabbix_host_id="10102").one()
+    pc.last_seen_at = seen - timedelta(hours=1)
+    db.commit()
+    result = sync_hosts(db, zclient)
+    assert result.revived == 1
+    pc = db.query(Device).filter_by(zabbix_host_id="10102").one()
+    assert (pc.state, pc.retired_at, pc.room_id, pc.approved_at) == ("pending", None, None, None)
+    assert pc.last_seen_at == seen
+    assert db.query(Event).filter(Event.title.like("Retired device is reporting again%")).count() == 1
+
+
 def test_sync_matches_existing_device_by_key_after_zabbix_host_change(db: Session, zclient: ZabbixClient) -> None:
     db.add(
         Device(
