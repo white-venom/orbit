@@ -20,7 +20,9 @@ PAGES = [
     ("/lines", "Lines"),
     ("/firewalls", "Firewalls"),
     ("/networks", "Networks"),
+    ("/admin/locations", "Locations"),
     ("/admin/staff", "Staff"),
+    ("/admin/agent-updates", "Agent updates"),
     ("/admin/audit", "Audit log"),
     ("/settings", "Settings"),
 ]
@@ -54,8 +56,9 @@ def test_device_detail_opens_from_list(logged_in) -> None:
 def test_theme_toggle(logged_in) -> None:
     d = logged_in
     d.get(BASE_URL + "/")
+    toggle = wait(d).until(EC.element_to_be_clickable((By.CSS_SELECTOR, "button[aria-label='Toggle theme']")))
     before = d.execute_script("return document.documentElement.dataset.theme")
-    d.find_element(By.CSS_SELECTOR, "button[aria-label='Toggle theme']").click()
+    toggle.click()
     after = d.execute_script("return document.documentElement.dataset.theme")
     assert before != after
     d.find_element(By.CSS_SELECTOR, "button[aria-label='Toggle theme']").click()

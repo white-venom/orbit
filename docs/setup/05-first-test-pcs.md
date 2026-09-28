@@ -22,7 +22,9 @@ Goal: 2–3 PCs appear in the **Pending** list on the dashboard, get approved, a
      - Check the firewall rule (step 04).
      - Check the Windows Firewall rule on the host (step 01).
      - Check whether the VM is running: `Invoke-OrbitVMControl.ps1 -Action status`
-2. Copy the whole `agent` folder to the PC (or open it from a share).
+2. Copy the whole `agent` folder to the PC (or open it from a share). Easiest: build the zip once on the host with
+   `.\infra\tools\New-OrbitInstallerZip.ps1` (it needs the update key from `07-agent-updates.md` step 1 first) and
+   copy `Downloads\Orbit-Agent-Installer-<version>.zip` to each PC.
 3. Run the **Orbit installer** as admin. Double-click `agent\installer\Install-Orbit.cmd`, or in an admin PowerShell:
    ```
    powershell -ExecutionPolicy Bypass -File .\agent\installer\Install-Orbit.ps1

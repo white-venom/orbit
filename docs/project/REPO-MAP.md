@@ -62,8 +62,8 @@ Orbit/
     │                      Import-OrbitZabbixTemplates.ps1, Get-OrbitLiveStatus.ps1, Get-OrbitZabbixItems.ps1,
     │                      Set-OrbitAdminPassword.ps1, Clear-OrbitDemoData.ps1
     ├── vm/                bootstrap.sh (once inside the VM) and the helper scripts the host tools run there
-    ├── tools/             Test-ScriptParameters.ps1; agent update signing: New-OrbitAgentSigningKey.ps1,
-    │                      New-OrbitAgentPackage.ps1, Publish-OrbitAgentUpdate.ps1
+    ├── tools/             Test-ScriptParameters.ps1; New-OrbitInstallerZip.ps1 (zip for the PCs); agent update
+    │                      signing: New-OrbitAgentSigningKey.ps1, New-OrbitAgentPackage.ps1, Publish-OrbitAgentUpdate.ps1
     ├── docker-compose.yml The stack: Postgres, Zabbix, MeshCentral, backend, Caddy, n8n (later)
     ├── caddy/ meshcentral/ postgres/ syslog/ zabbix/ backup/   Config for each service
     └── probe/             Optional fallback only: cloud Zabbix proxy (the plan uses a branch PC instead)

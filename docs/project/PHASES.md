@@ -1,12 +1,12 @@
 # Orbit — phase plan
 
-*Last updated: 2026-09-25*
+*Last updated: 2026-09-28*
 
 This plan was agreed on 2026-09-24 and committed to management. Each phase ends with a **demo**. Finish one phase before starting the next.
 
 | Phase | Scope | Estimate | Status |
 |---|---|---|---|
-| **1. Monitoring** | Server setup, Zabbix, agents, lines, firewalls; read-only dashboard (up/down counts, RDP sessions, line and firewall stats) | 3–4 weeks | 🟡 **In progress.** Software is built and running on demo data. Waiting on server setup to go live. |
+| **1. Monitoring** | Server setup, Zabbix, agents, lines, firewalls; read-only dashboard (up/down counts, RDP sessions, line and firewall stats) | 3–4 weeks | 🟡 **In progress, software complete.** All Phase 1 features are built, tested and live on `orbit-test` with real Zabbix data (1 PC so far). Left: agent on the test PCs incl. the trader PC, the 5 trading lines, firewalls (waiting for logins), then the demo. |
 | **2. Control** | Remote access, screenshots, restart/shutdown/wake-on-LAN, scheduled shutdown, bulk install/scripts, staff roles, audit log, login history, update/antivirus views | 3–4 weeks | 🟡 Partly done early: staff roles, audit log, update/antivirus views, login history |
 | **3. Restrictions** | Block USB, downloads, copy-paste and other items per group, with a compliance view | 2–3 weeks | ⚪ Not started. The list of "other blocks" is still to be confirmed. |
 | **4. Firewall control** | Block IP, toggle rules, reboot, back up config (FortiGate + Sophos) | 2 weeks | ⚪ Not started |
@@ -18,7 +18,7 @@ This plan was agreed on 2026-09-24 and committed to management. Each phase ends 
 | Item | Status |
 |---|---|
 | Design system | ✅ |
-| Dashboard screens (overview, devices, device detail, pending, RDP, lines, firewalls, networks) | ✅ demo data |
+| Dashboard screens (overview, devices, device detail, pending, RDP, lines, firewalls, networks, locations, security, logins, staff, audit, agent updates) | ✅ live (deployed 2026-09-28) |
 | Backend API with a demo data source and the Zabbix connector | ✅ |
 | Windows agent: collectors, installer, push script | ✅ tested on the host PC |
 | Server setup scripts (host, VM, Docker stack, backups) | ✅ run on the host |
@@ -34,6 +34,8 @@ This plan was agreed on 2026-09-24 and committed to management. Each phase ends 
 | Per-user resources on every PC/server: logged-in users, CPU, RAM, disk, GPU, apps; network is only per PC (added 2026-09-25) | ✅ demo data; agent item `orbit.users` tested on the host PC (per-user network shown as open connections only) |
 | Signed agent auto-update from the dashboard: staged rollouts, pause, signed rollback (added 2026-09-28, before the agent rollout) | ✅ built and tested end to end in a temp folder · ⏳ operator creates the signing key, then 0.2.0 goes on the test PCs |
 | Trading lines (Share India, CNB Finwiz, BSE colo … over Airtel/Tata): per-member cards, segments, market-hours severity and uptime, checked from a PC on the trading network (added 2026-09-28) | ✅ demo data · ⏳ enter the 5 real lines + checker PC after deploy |
+| Networks listed from agent IPs; add/edit/remove networks; unknown devices approve-as / ignore; Security "not reported" lists (added 2026-09-28) | ✅ live: 192.168.5.0/24 and 192.168.72.0/24 already listed |
+| Full checks before going live (2026-09-28): backend 337, frontend unit 103, Playwright 76, agent tests, Selenium 16 on the live dashboard | ✅ |
 | **Phase 1 demo** | ⏳ |
 
 ## Build steps for every rollout

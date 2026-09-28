@@ -5,6 +5,9 @@ They run against an already running Orbit (the local preview by default):
     ORBIT_E2E_USER      default admin
     ORBIT_E2E_PASSWORD  default orbit-admin-123 (demo only)
     ORBIT_E2E_HEADLESS  default 1; set 0 to watch the browser
+    ORBIT_E2E_INSECURE  set 1 to accept the VM's internal HTTPS certificate (https://192.168.5.67:8443 on a
+                        PC that doesn't trust the Orbit root CA yet). Read-only tests; they never sign out,
+                        because signing out ends every session of that account (also the user's browser).
 Chrome is driven by Selenium Manager, which fetches the matching chromedriver itself.
 """
 
@@ -23,6 +26,7 @@ BASE_URL = os.environ.get("ORBIT_E2E_URL", "http://127.0.0.1:5173").rstrip("/")
 USER = os.environ.get("ORBIT_E2E_USER", "admin")
 PASSWORD = os.environ.get("ORBIT_E2E_PASSWORD", "orbit-admin-123")
 HEADLESS = os.environ.get("ORBIT_E2E_HEADLESS", "1") != "0"
+INSECURE = os.environ.get("ORBIT_E2E_INSECURE", "0") == "1"
 
 
 @pytest.fixture(scope="session")
@@ -31,6 +35,8 @@ def driver() -> Iterator[webdriver.Chrome]:
     if HEADLESS:
         opts.add_argument("--headless=new")
     opts.add_argument("--window-size=1440,900")
+    if INSECURE:
+        opts.add_argument("--ignore-certificate-errors")
     opts.set_capability("goog:loggingPrefs", {"browser": "ALL"})
     d = webdriver.Chrome(options=opts)
     d.implicitly_wait(0)
