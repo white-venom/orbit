@@ -2,6 +2,12 @@
 
 *Newest first. Each entry records what was decided, why, and what else was considered.*
 
+### 2026-09-28 · Phase 1 closed from the software side; Phase 2 starts with security prerequisites
+- **What happened:** the user asked for a full Phase 1 audit and a green flag before Phase 2. Two read-only audits of the live dashboard with real PCs, all test suites green, every Phase 1 requirement checked against code, tests and live data (`HANDOFF-PHASE2.md` §5).
+- **Decision:** green flag for Phase 2. The Phase 1 items still open depend on the office (firewall logins, a checker PC on the trading network, the network-scan OK, a 3rd test PC, the demo), so they run alongside Phase 2 instead of blocking it.
+- **Order:** Phase 2 begins with the security items that matter once Orbit can control PCs: MeshCentral agent certificate check + 2FA, protection against a fake agent taking over a device record, step-up confirmation for control actions, fine-grained control rights, then the Zabbix PSK switch-over. Remote access, screenshots, power, scripts and installs build on that.
+- **Alternatives:** wait for the Phase 1 demo and the firewall logins first (would stall for days on things outside our control); start control features first and harden later (remote control on an unverified MeshCentral channel is the biggest risk in the system).
+
 ### 2026-09-28 · "RDP hosts": shared PCs and PCs with remote sessions count like RDP servers
 - **What happened:** on the live office the only machine people RDP into is WIN-OBU4J742GQC, a Windows Server desktop (shared PC). The Overview said "RDP servers 0 of 0" next to "RDP sessions 3", because only `rdp_server` hosts were refreshed and counted.
 - **Decision:** one term everywhere, **RDP hosts** = approved rack RDP servers and shared PCs, plus any PC / server while someone from another machine is connected to it; the kinds are spelled out next to it ("20 RDP servers · 1 shared PC"). "RDP server" stays the name of the rack-server type. A PC / server records only sessions that came from another machine (they carry a client name), so a normal PC's console user never becomes an "RDP session"; RDP servers and shared PCs record all sessions (the console one says "Console (at the server)").

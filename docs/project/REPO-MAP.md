@@ -10,7 +10,8 @@ Orbit/
 │
 ├── docs/
 │   ├── project/           ← these living docs: overview, phases, progress, decisions, map, and
-│   │                      BEFORE-ROLLOUT.md (testing shortcuts to change before the rollout)
+│   │                      BEFORE-ROLLOUT.md (testing shortcuts to change before the rollout),
+│   │                      HANDOFF-PHASE2.md (start of Phase 2)
 │   ├── api-contract.md    The API shared by frontend and backend (change here first)
 │   ├── zabbix-items.md    The orbit.* agent items: interval, JSON shape, which fields they feed
 │   ├── security-review.md How safe the dashboard, network and PCs are; what is left; live steps

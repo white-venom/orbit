@@ -99,6 +99,14 @@ def is_session_host(d: Device, hosting: set[int]) -> bool:
     return d.type in SESSION_HOST_TYPES or (d.type in HOSTING_TYPES and d.id in hosting)
 
 
+def risk_device_type(d: Device, hosting: set[int]) -> str:
+    """The device type the port/security rules use. A PC that hosts other people's RDP sessions gets the Shared PC
+    rules: Remote Desktop is expected there, and advice to turn it off would cut those users off."""
+    if d.type == "pc" and is_session_host(d, hosting):
+        return "shared_pc"
+    return d.type
+
+
 def device_summary(
     d: Device, lv: DeviceLive, sessions_count: int | None, internet_expected: bool = True
 ) -> DeviceSummary:
@@ -335,6 +343,7 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
         ).all()
     )
     session_host = is_session_host(d, {r.server_id for r in rows})
+    rtype = risk_device_type(d, {r.server_id for r in rows})
     try:
         hardware = HardwareOut.model_validate(d.hardware or {})
     except ValidationError:
@@ -368,12 +377,12 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
         open_ports=open_ports,
         software=software,
         security=security,
-        risky_ports=_safe_list(RiskyPortOut, risk.risky_ports(port_dicts, d.type)),
+        risky_ports=_safe_list(RiskyPortOut, risk.risky_ports(port_dicts, rtype)),
         risky_software=_safe_list(RiskySoftwareOut, risk.risky_software(software_dicts)),
         security_issues=_safe_list(
             SecurityIssueOut,
             risk.security_issues(
-                d.type,
+                rtype,
                 port_dicts,
                 security.model_dump(),
                 hardware.model_dump(),

@@ -27,10 +27,13 @@ def tree(db: DbDep, provider: ProviderDep, scope: ScopeDep, _: UserDep) -> list[
     per_room: dict[int, list[int]] = {}
     for d in devices:
         assert d.room_id is not None
-        per_room.setdefault(d.room_id, [0, 0])
+        per_room.setdefault(d.room_id, [0, 0, 0])  # online, total, offline
         per_room[d.room_id][1] += 1
-        if live.get(d.id, DeviceLive()).online == "online":
+        state = live.get(d.id, DeviceLive()).online
+        if state == "online":
             per_room[d.room_id][0] += 1
+        elif state == "offline":
+            per_room[d.room_id][2] += 1
     out: list[BranchOut] = []
     for b in db.scalars(select(Branch).order_by(Branch.is_head_office.desc(), Branch.code)).all():
         if not scope.sees_branch(b.id):
@@ -39,8 +42,8 @@ def tree(db: DbDep, provider: ProviderDep, scope: ScopeDep, _: UserDep) -> list[
         for r in b.rooms:
             if not scope.sees_room(r.id, b.id):
                 continue
-            on, tot = per_room.get(r.id, [0, 0])
-            rooms.append(RoomOut(id=r.id, branch_id=b.id, name=r.name, code=r.code, online=on, total=tot))
+            on, tot, off = per_room.get(r.id, [0, 0, 0])
+            rooms.append(RoomOut(id=r.id, branch_id=b.id, name=r.name, code=r.code, online=on, total=tot, offline=off))
         out.append(
             BranchOut(
                 id=b.id,
@@ -50,6 +53,7 @@ def tree(db: DbDep, provider: ProviderDep, scope: ScopeDep, _: UserDep) -> list[
                 rooms=rooms,
                 online=sum(r.online for r in rooms),
                 total=sum(r.total for r in rooms),
+                offline=sum(r.offline for r in rooms),
             )
         )
     return out

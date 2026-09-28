@@ -80,8 +80,12 @@ def test_tree_and_branch_room_crud(admin: TestClient) -> None:
     ho = tree[0]
     assert ho["is_head_office"] is True
     assert [r["code"] for r in ho["rooms"]] == ["R1", "R2", "R3", "SR"]
-    assert set(ho["rooms"][0]) == {"id", "branch_id", "name", "code", "online", "total"}
+    assert set(ho["rooms"][0]) == {"id", "branch_id", "name", "code", "online", "total", "offline"}
     assert ho["total"] == sum(r["total"] for r in ho["rooms"])
+    # Really offline only: never more than total - online (the rest is "unknown", e.g. agentless PCs).
+    for b in tree:
+        assert b["offline"] == sum(r["offline"] for r in b["rooms"])
+        assert all(0 <= r["offline"] <= r["total"] - r["online"] for r in b["rooms"])
 
     r = admin.post("/api/branches", json={"name": "Branch 4", "code": "br4", "is_head_office": False})
     assert r.status_code == 201

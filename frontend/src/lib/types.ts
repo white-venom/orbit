@@ -128,6 +128,8 @@ export interface Room {
   code: string
   online: number
   total: number
+  /** Really offline (the rest of total - online is unknown). */
+  offline?: number
 }
 
 export interface Branch {
@@ -138,6 +140,7 @@ export interface Branch {
   rooms: Room[]
   online: number
   total: number
+  offline?: number
 }
 
 export interface DeviceSummary {

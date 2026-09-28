@@ -114,6 +114,30 @@ def test_pc_hosting_remote_sessions_is_an_rdp_host(env: Env) -> None:
     assert pc_id not in {s["id"] for s in c.get("/api/rdp/servers").json()["items"]}
 
 
+def test_pc_hosting_sessions_gets_no_turn_off_rdp_advice(env: Env) -> None:
+    """Live audit: the Security page told the admin to turn off Remote Desktop on a "PC" three people use over RDP."""
+    c, provider, factory = env
+    pc_id = _id(factory, "HO-R1-PC07")
+    with factory() as db:
+        d = db.get(Device, pc_id)
+        assert d is not None
+        d.open_ports = [{"proto": "tcp", "port": 3389, "address": "0.0.0.0", "process": "svchost"}]
+        db.commit()
+
+    def rdp_issue_on_device() -> bool:
+        issues = c.get(f"/api/devices/{pc_id}").json()["security_issues"]
+        return any(i.get("port") == 3389 for i in issues)
+
+    def rdp_issue_on_security_page() -> bool:
+        issues = c.get("/api/security").json()["issues"]
+        return any(i["device_id"] == pc_id and i.get("port") == 3389 for i in issues)
+
+    assert rdp_issue_on_device() and rdp_issue_on_security_page()  # a normal PC with RDP on: warned
+    provider.replace["HO-R1-PC07"] = [_s(2, "Pankaj", "active", "HO-R3-PC02", "192.168.5.71")]
+    c.get("/api/rdp/sessions")  # records the hosted session
+    assert not rdp_issue_on_device() and not rdp_issue_on_security_page()
+
+
 def test_pc_with_console_user_only_is_not_a_host(env: Env) -> None:
     c, provider, factory = env
     pc_id = _id(factory, "HO-R1-PC06")

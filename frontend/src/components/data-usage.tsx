@@ -9,6 +9,7 @@ import { SITE_RANGES, useDeviceDataUsage, useDeviceSites, useTopDataUsers } from
 import { cn } from '@/lib/utils'
 import {
   chartRows,
+  dayLabel,
   DATA_USED_HINT,
   downUpLabel,
   formatAxisBytes,
@@ -188,7 +189,7 @@ export function DailyUsageChart({ days, height = 200 }: { days: DayUsage[]; heig
                 const row = payload[0].payload as (typeof rows)[number]
                 return (
                   <div className="rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs shadow-pop">
-                    <div className="mb-1 text-subtle">{new Date(`${row.day}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</div>
+                    <div className="mb-1 text-subtle">{dayLabel(row.day)}</div>
                     {SERIES.map((s) => (
                       <div key={s.key} className="flex items-center gap-2">
                         <span className="size-2.5 rounded-sm" style={{ background: `var(--chart-${s.slot})` }} />
@@ -236,7 +237,7 @@ function DailyTable({ days }: { days: DayUsage[] }) {
           <tbody>
             {[...days].reverse().map((d) => (
               <tr key={d.day} className="border-t border-border">
-                <td className="h-8 px-3">{new Date(`${d.day}T00:00:00`).toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short' })}</td>
+                <td className="h-8 px-3">{dayLabel(d.day, true)}</td>
                 <td className="px-3 text-right tabular-nums">{d.rx_bytes === null ? <span className="text-subtle">No data</span> : formatBytes(d.rx_bytes)}</td>
                 <td className="px-3 text-right tabular-nums">{d.tx_bytes === null ? <span className="text-subtle">{DASH}</span> : formatBytes(d.tx_bytes)}</td>
               </tr>

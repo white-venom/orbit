@@ -14,8 +14,9 @@ function Code({ code }: { code: string }) {
   return <span className="shrink-0 font-mono text-xs text-muted">{code}</span>
 }
 
-function Count({ online, total }: { online: number; total: number }) {
-  const down = total - online
+function Count({ online, total, offline }: { online: number; total: number; offline?: number }) {
+  // Only devices that are really offline get the red dot; "unknown" (e.g. an agentless PC between RDP sessions) doesn't.
+  const down = offline ?? total - online
   return (
     // text-muted, not text-subtle: subtle falls just under 4.5:1 on the selected row (surface-3).
     <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-muted">
@@ -47,6 +48,7 @@ export function HierarchyTree({
   const isAll = !value.branchId && !value.roomId && !value.unassigned
   const allOnline = branches.reduce((s, b) => s + b.online, 0)
   const allTotal = branches.reduce((s, b) => s + b.total, 0)
+  const allOffline = branches.every((b) => b.offline !== undefined) ? branches.reduce((s, b) => s + (b.offline ?? 0), 0) : undefined
 
   function onKey(e: KeyboardEvent<HTMLDivElement>) {
     const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[data-tree-item]'))
@@ -87,7 +89,7 @@ export function HierarchyTree({
       >
         <Layers className="size-4 shrink-0 text-subtle" aria-hidden />
         All devices
-        <Count online={allOnline} total={allTotal} />
+        <Count online={allOnline} total={allTotal} offline={allOffline} />
       </button>
       {branches.map((b) => {
         const isOpen = open[b.id] ?? (b.is_head_office || b.id === value.branchId)
@@ -118,7 +120,7 @@ export function HierarchyTree({
                 <Building2 className="size-4 shrink-0 text-subtle" aria-hidden />
                 <span className="truncate">{b.name}</span>
                 {showCodes ? <Code code={b.code} /> : null}
-                <Count online={b.online} total={b.total} />
+                <Count online={b.online} total={b.total} offline={b.offline} />
               </button>
             </div>
             {isOpen ? (
@@ -135,7 +137,7 @@ export function HierarchyTree({
                     <DoorOpen className="size-3.5 shrink-0 text-subtle" aria-hidden />
                     <span className="truncate">{r.name}</span>
                     {showCodes ? <Code code={r.code} /> : null}
-                    <Count online={r.online} total={r.total} />
+                    <Count online={r.online} total={r.total} offline={r.offline} />
                   </button>
                 ))}
               </div>

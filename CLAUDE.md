@@ -1,6 +1,6 @@
 # Orbit
 
-A custom dashboard to monitor and control an office network. Planning finished on 2026-09-24 and **no code has been written yet**. Code is written on this PC (`WIN-OBU4J742GQC`). For now the live system also runs on this PC, inside a headless VirtualBox VM (not Hyper-V). It moves to the Xeon server later if this PC gets slow.
+A custom dashboard to monitor and control an office network. Planning finished on 2026-09-24. **Phase 1 (Monitoring) is built and live** (closed from the software side on 2026-09-28); **Phase 2 (Control) is next** — a new session starts from `docs/project/HANDOFF-PHASE2.md`, then `docs/project/PROGRESS.md`. Code is written on this PC (`WIN-OBU4J742GQC`). For now the live system also runs on this PC, inside a headless VirtualBox VM (not Hyper-V). It moves to the Xeon server later if this PC gets slow.
 
 The project was called **FlashControl** in the early planning chat. It is now **Orbit** everywhere. Use Orbit for the folder, code, VM and installer names.
 
@@ -54,7 +54,7 @@ The project was called **FlashControl** in the early planning chat. It is now **
 **Now: this PC.** The user chose to run Orbit here and move it only if it gets slow.
 - `WIN-OBU4J742GQC`: Windows Server 2022 Standard, i5-14600K (14 cores / 20 threads, VT on), 32 GB RAM, C: 244 GB (182 free), E: 222 GB (141 free), WORKGROUP.
 - It is **also an RDP server in use** (administrator, pankaj, sujeet were logged in). Keep VM RAM modest and do reboots/network changes after office hours.
-- Tools: Python 3.12 present. **Git and Node.js still need installing.** No Docker on Windows (not needed).
+- Tools: Python 3.12; portable Git, Node.js 24 and GitHub CLI in `C:\Users\SUJEET\tools` (prefix `$env:Path` in each shell call). No Docker on Windows (not needed).
 - Board: Gigabyte B760M H, BIOS F7 (Dec 2023). 2 Realtek 1 GbE NICs, both up.
 
 - NICs are on **two different LANs**, both with fixed IPs: `Ethernet` 192.168.5.67/24 (Private, has internet) and `Ethernet 2` 192.168.72.67/24 (Public profile, LAN only). Neither NIC is free.
@@ -109,7 +109,7 @@ Everything after that (VM, Ubuntu, Docker, the code) runs as a normal user or in
 - Use **Zabbix 7.0 LTS**: full support until 2027-06-30, security fixes until 2029-06-30. 8.0 LTS isn't out yet.
 
 **Setup on this PC:**
-- VM `orbit-test`: Ubuntu Server 24.04, 4 vCPU, 8 GB RAM, 100 GB disk. Shut it down when not testing.
+- VM `orbit-test`: Ubuntu Server 24.04, 4 vCPU, 6 GB RAM (free RAM was ~10 GB), 100 GB disk. It currently runs as the live system (listed in `docs/project/BEFORE-ROLLOUT.md`).
 - VM `orbit-live`: create it at the department rollout stage. 6 vCPU, 10 GB RAM, 150 GB disk.
   - Only one VM can own the forwarded ports at a time. Test uses other host ports, or runs only while live is off.
 - Inside each VM: Docker Compose runs Zabbix, MeshCentral, PostgreSQL, the Orbit app, Caddy and later n8n.

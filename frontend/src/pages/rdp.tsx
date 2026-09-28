@@ -42,7 +42,7 @@ function StackBar({ label, segs, machine }: { label: string; segs: StackSegment[
   )
 }
 
-function LoadLegend({ s, cpu, ram }: { s: RdpServer; cpu: StackSegment[]; ram: StackSegment[] }) {
+function LoadLegend({ s, cpu, ram, cpuMeasured }: { s: RdpServer; cpu: StackSegment[]; ram: StackSegment[]; cpuMeasured: boolean }) {
   const byKey = new Map(ram.map((x) => [x.key, x]))
   const rows = [...cpu, ...ram.filter((x) => !cpu.some((c) => c.key === x.key))]
   return (
@@ -54,7 +54,7 @@ function LoadLegend({ s, cpu, ram }: { s: RdpServer; cpu: StackSegment[]; ram: S
             <span className="size-2.5 shrink-0 rounded-sm" style={{ backgroundColor: `var(--chart-${x.slot})` }} aria-hidden />
             <span className="min-w-0 flex-1 truncate">{x.label}</span>
             <span className="text-muted">
-              CPU {formatShare(cpu.find((c) => c.key === x.key)?.value ?? 0)} · RAM {formatShare(byKey.get(x.key)?.value ?? 0)}
+              CPU {cpuMeasured ? formatShare(cpu.find((c) => c.key === x.key)?.value ?? 0) : '—'} · RAM {formatShare(byKey.get(x.key)?.value ?? 0)}
             </span>
           </li>
         ))}
@@ -62,11 +62,12 @@ function LoadLegend({ s, cpu, ram }: { s: RdpServer; cpu: StackSegment[]; ram: S
           <span className="size-2.5 shrink-0 rounded-sm bg-border-strong" aria-hidden />
           <span className="min-w-0 flex-1">System and services</span>
           <span className="text-muted">
-            CPU {formatShare(Math.max(0, (s.cpu_pct ?? 0) - stackTotal(cpu)))} · RAM{' '}
+            CPU {cpuMeasured ? formatShare(Math.max(0, (s.cpu_pct ?? 0) - stackTotal(cpu))) : '—'} · RAM{' '}
             {formatShare(Math.max(0, (s.ram_pct ?? 0) - stackTotal(ram)))}
           </span>
         </li>
       </ul>
+      {cpuMeasured ? null : <p className="text-subtle">CPU per user isn't measured yet (it comes with agent 0.2.2).</p>}
       <p className="text-subtle">Open the server to see every user.</p>
     </div>
   )
@@ -78,7 +79,9 @@ function ServerTile({ s }: { s: RdpServer }) {
   const loads = s.online === 'online' ? (s.user_loads ?? []) : []
   const cpu = stackSegments(loads, 'cpu')
   const ram = stackSegments(loads, 'ram')
-  const top = loads[0]
+  // Agents before 0.2.2 send no per-user CPU: never show that as 0 %.
+  const cpuMeasured = loads.some((l) => l.cpu_pct != null)
+  const top = [...loads].sort((a, b) => (b.cpu_pct ?? 0) - (a.cpu_pct ?? 0) || (b.mem_pct ?? 0) - (a.mem_pct ?? 0))[0]
   return (
     <Link
       to={`/devices/${s.id}?tab=users`}
@@ -112,13 +115,13 @@ function ServerTile({ s }: { s: RdpServer }) {
         CPU {formatPct(s.cpu_pct)} · RAM {formatPct(s.ram_pct)}
       </div>
       {loads.length > 0 ? (
-        <Tooltip content={<LoadLegend s={s} cpu={cpu} ram={ram} />}>
+        <Tooltip content={<LoadLegend s={s} cpu={cpu} ram={ram} cpuMeasured={cpuMeasured} />}>
           <div className="flex flex-col gap-1">
-            <StackBar label="CPU" segs={cpu} machine={s.cpu_pct} />
+            {cpuMeasured ? <StackBar label="CPU" segs={cpu} machine={s.cpu_pct} /> : null}
             <StackBar label="RAM" segs={ram} machine={s.ram_pct} />
             {top ? (
               <div className="truncate text-xs text-muted">
-                Top: {top.username} · {formatShare(top.cpu_pct)}
+                Top: {top.username} · {cpuMeasured ? formatShare(top.cpu_pct) : `RAM ${formatShare(top.mem_pct)}`}
               </div>
             ) : null}
           </div>

@@ -219,7 +219,8 @@ def test_branch_staff_see_serving_servers_read_only(admin: TestClient) -> None:
     rdp_list = c.get("/api/devices", params={"type": "rdp_server"}).json()
     assert rdp_list["total"] == 5
     ov = c.get("/api/overview").json()
-    assert ov["rdp_servers"]["total"] == 5
+    # The tile counts every RDP host; a branch PC hosting a demo session at this moment adds to it.
+    assert ov["rdp_servers"]["hosts_by_type"].get("rdp_server") == 5
     assert [b["code"] for b in ov["branches"]] == ["BR1"]  # the head office itself stays hidden
     assert c.get("/api/tree").json()[0]["code"] == "BR1"
 

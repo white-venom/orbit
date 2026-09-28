@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   chartRows,
+  dayLabel,
   downUp,
   downUpLabel,
   formatAxisBytes,
@@ -15,6 +16,12 @@ import {
 } from './data-usage'
 
 describe('data usage formatting', () => {
+  it('labels days with fixed month names ("Sep", never "Sept")', () => {
+    expect(dayLabel('2026-09-28')).toBe('28 Sep 2026')
+    expect(dayLabel('2026-09-28', true)).toBe('Mon, 28 Sep')
+    expect(chartRows([{ day: '2026-09-01', rx_bytes: 1, tx_bytes: 2 }] as never)[0].label).toBe('01 Sep')
+  })
+
   it('formats SI bytes and never shows 0 for unknown', () => {
     expect(formatBytes(null)).toBe('—')
     expect(formatBytes(undefined)).toBe('—')

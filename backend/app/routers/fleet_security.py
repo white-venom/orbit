@@ -26,7 +26,7 @@ from ..schemas import (
     UpdatesCount,
 )
 from ..timeutil import utcnow
-from ..views import activation_raw, device_query
+from ..views import activation_raw, device_query, hosting_server_ids, risk_device_type
 
 router = APIRouter(tags=["security"])
 ViewDep = Annotated[User, Depends(require_permission("devices.view"))]
@@ -87,6 +87,7 @@ def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetOut:
     if cond is not None:
         q = q.where(cond)
     devices = list(db.scalars(q.order_by(Device.hostname)).unique().all())
+    hosting = hosting_server_ids(db, [d.id for d in devices])
 
     av = {"ok": 0, "off": 0, "outdated": 0, "unknown": 0}
     upd = {"up_to_date": 0, "pending": 0, "unknown": 0}
@@ -112,7 +113,8 @@ def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetOut:
 
         ports = _ports(d)
         # Same per-device dedupe as the device's own issue list (port + service, any protocol / address).
-        for r in risk.risky_services(ports, d.type):
+        rtype = risk_device_type(d, hosting)  # a PC hosting RDP sessions: Remote Desktop is expected
+        for r in risk.risky_services(ports, rtype):
             g = groups.setdefault(
                 (r["port"], r["name"]),
                 {"port": r["port"], "proto": r["proto"], "name": r["name"], "severity": r["severity"], "ids": set()},
@@ -125,7 +127,7 @@ def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetOut:
 
         software = d.software if isinstance(d.software, list) else None
         dev_issues = risk.security_issues(
-            d.type, ports, sec.model_dump(), _hardware(d), now, activation, software=software
+            rtype, ports, sec.model_dump(), _hardware(d), now, activation, software=software
         )
         sevs = {i["severity"] for i in dev_issues}
         if "critical" in sevs:

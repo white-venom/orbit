@@ -1,6 +1,6 @@
 // Data used: per device and network card (agent counters) and per site (firewall logs).
 // API: docs/api-contract.md "Data used"; backend app/data_usage.py, app/site_usage.py, routers/usage.py.
-import { DASH } from './format'
+import { DASH, absoluteDate, shortDate } from './format'
 import { purposeLabel } from './networks'
 import type { DataTotals, DeviceType, NetworkPurpose, Ts } from './types'
 
@@ -211,11 +211,21 @@ export function noCountersText(d: { discovered_by?: string; type: DeviceType }):
   return 'No numbers yet. Orbit adds up the network cards every 15 minutes from the agent data (just installed, or the agent has not reported yet).'
 }
 
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+/** An IST calendar day ("2026-09-28") as "28 Sep 2026", or with the weekday "Mon, 28 Sep" — fixed month names,
+ *  never the "Sept" that the en-IN locale gives in some browsers. */
+export function dayLabel(day: string, withWeekday = false): string {
+  const at = `${day}T00:00:00+05:30`
+  if (!withWeekday) return absoluteDate(at)
+  return `${WEEKDAYS[new Date(`${day}T12:00:00Z`).getUTCDay()]}, ${shortDate(at)}`
+}
+
 /** Bar-chart rows: one per day, oldest first, with a short label ("28 Sep"). */
 export function chartRows(days: DayUsage[]): { day: string; label: string; rx: number | null; tx: number | null }[] {
   return days.map((d) => ({
     day: d.day,
-    label: new Date(`${d.day}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }),
+    label: shortDate(`${d.day}T00:00:00+05:30`),
     rx: d.rx_bytes,
     tx: d.tx_bytes,
   }))

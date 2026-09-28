@@ -243,6 +243,7 @@ class RoomOut(BaseModel):
     code: str
     online: int
     total: int
+    offline: int = 0  # really offline; the rest of total - online is "unknown" (e.g. agentless PCs)
 
 
 class BranchOut(BaseModel):
@@ -253,6 +254,7 @@ class BranchOut(BaseModel):
     rooms: list[RoomOut]
     online: int
     total: int
+    offline: int = 0
 
 
 class BranchIn(BaseModel):
