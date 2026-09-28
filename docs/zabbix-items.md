@@ -44,7 +44,8 @@ Standard Zabbix Windows items stay in use for CPU, RAM, network traffic per NIC 
  "logged_in_user":null,"manufacturer":"Gigabyte Technology Co., Ltd.","model":"B760M H",
  "bios_serial":"Default string","bios_serial_is_placeholder":true,"system_uuid":"03FF0210-04E0-0506-9E06-850700080009",
  "baseboard_serial":"Default string","device_key":"03FF0210-04E0-0506-9E06-850700080009","device_key_source":"system_uuid",
- "bios_version":"F7","cpu":"Intel(R) Core(TM) i5-14600K","cpu_cores":14,"cpu_threads":20,"ram_gb":32,
+ "bios_version":"F7","chassis":"desktop","chassis_types":[3],
+ "cpu":"Intel(R) Core(TM) i5-14600K","cpu_cores":14,"cpu_threads":20,"ram_gb":32,
  "memory_modules":[{"slot":"DDR5-A1","size_gb":16,"speed_mhz":4800,"manufacturer":"Corsair","serial":"00000000"}],
  "disks":[{"name":"C:","size_gb":243.7,"free_gb":177.6,"media":"ssd"}],
  "physical_disks":[{"model":"...","serial":"...","size_gb":238.5,"media":"nvme"}],
@@ -57,6 +58,15 @@ Standard Zabbix Windows items stay in use for CPU, RAM, network traffic per NIC 
 - `memory_modules` and `physical_disks` feed the hardware-change alert (req 22), e.g. a RAM stick or disk removed.
 - **Identity:** use `device_key` as the device identity instead of `bios_serial` directly. Many desktop boards report a placeholder serial. This dev PC's Gigabyte board returns `"Default string"`, which is not unique. `device_key` takes the first real value of: BIOS serial, then SMBIOS UUID, then baseboard serial, then the MAC of the first physical NIC. `device_key_source` says which one was used.
 - `logged_in_user` is the console user (`DOMAIN\user`). It is null on an RDP server with no one at the console. RDP users come from `orbit.sessions`.
+- `chassis` (for the Pending page's type guess, `backend/app/type_guess.py`) comes from `Win32_SystemEnclosure.ChassisTypes` (`chassis_types` holds the raw SMBIOS numbers):
+  - `vm` first, when the manufacturer + model says Virtual Machine / VMware / VirtualBox / QEMU / KVM / Xen / Hyper-V (Hyper-V guests report a desktop chassis)
+  - `rack`: 23 (Rack Mount Chassis)
+  - `server`: 17 main system, 18–21 expansion / sub-chassis, 22 storage, 25 multi-system, 28 blade, 29 blade enclosure
+  - `laptop`: 8, 9, 10, 11, 14, 30, 31, 32 (portable, laptop, notebook, hand-held, sub-notebook, tablet, convertible, detachable)
+  - `desktop`: 3, 4, 5, 6, 7, 13, 15, 16, 24, 34, 35, 36 (desktop, low-profile, pizza box, mini tower, tower, all-in-one, space-saving, lunch box, sealed-case, embedded, mini PC, stick PC)
+  - `other`: any other reported value except 2; `unknown`: nothing reported or only 2 ("Unknown")
+  - A tower **server** reports 7 (tower) or 17, so it can come out as `desktop`; the admin confirms the type on approval anyway. This dev PC (Gigabyte B760M H, Server 2022, 3 users) reports `desktop` (3), so its guess is `shared_pc`.
+- Adding `chassis` needs a rebuilt installer package (the collector ships in the agent zip). Older agents send no `chassis`; the guess then falls back to OS + RDP role.
 
 ## orbit.ips (10m)
 ```json
@@ -98,6 +108,8 @@ Result:
 - Otherwise, or when the PC has no usable IPv4 → `offline`.
 
 Checks go **direct, without a proxy**. A PC that can reach the internet only through a web proxy reports `lan_only`.
+
+On the trading LAN (no gateway, no internet on purpose) `lan_only` is normal. The backend marks a device `internet_expected: false` when all its IPs are in networks whose purpose is `trading` (Networks page); its `lan_only` is then shown neutral ("LAN only (expected)"), counted apart in `/overview`, and the template trigger *LAN only for 5 minutes* (tag `scope=internet`) is left out of its health. The trigger itself still fires in Zabbix (see PROGRESS follow-ups).
 
 Because the agent sends this value only when it can reach the Orbit server, an `offline` value usually arrives late: the agent buffers it on disk (`EnablePersistentBuffer`) and sends it later. The dashboard's live "offline" comes from the agent being unavailable / no data.
 

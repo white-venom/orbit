@@ -15,11 +15,12 @@ import { DataTable, type Column } from '@/components/ui/data-table'
 import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
+import { OverflowList } from '@/components/overflow-list'
 
 const MAX_SUPER_ADMINS = 2
 
-function scopeLabel(s: Scope, branches: Branch[]): string {
-  if (s.all) return 'All branches'
+function scopeNames(s: Scope, branches: Branch[]): string[] {
+  if (s.all) return ['All branches']
   const names = [
     ...s.branch_ids.map((id) => branches.find((b) => b.id === id)?.name).filter(Boolean),
     ...s.room_ids
@@ -32,12 +33,13 @@ function scopeLabel(s: Scope, branches: Branch[]): string {
       })
       .filter(Boolean),
   ]
-  return names.length ? names.join(', ') : 'Nothing'
+  return names.length ? (names as string[]) : ['Nothing']
 }
 
 export function StaffPage() {
   const users = useUsers()
   const tree = useTree()
+  const catalog = usePermissionCatalog()
   const { user: me } = useAuth()
   const [editing, setEditing] = useState<User | 'new' | null>(null)
   const [resetting, setResetting] = useState<User | null>(null)
@@ -68,10 +70,40 @@ export function StaffPage() {
         u.role === 'super_admin' ? (
           <StatusBadge status={{ kind: 'info', label: 'Super admin' }} />
         ) : (
-          <span className="text-muted">Staff · {u.permissions.length} rights</span>
+          // "5 rights" opens the list of those rights, without opening the edit dialog.
+          <span className="inline-flex items-center gap-1 text-muted">
+            Staff ·{' '}
+            {u.permissions.length === 0 ? (
+              <span className="text-subtle">no rights</span>
+            ) : (
+              <OverflowList
+                items={u.permissions.map((p) => {
+                  const info = catalog.data?.find((c) => c.key === p)
+                  return { key: p, label: info?.label ?? p, detail: info?.group }
+                })}
+                shown={0}
+                noun={['right', 'rights']}
+                title={`Rights of ${u.full_name || u.username}`}
+              />
+            )}
+          </span>
         ),
     },
-    { key: 'scope', header: 'Access', cell: (u) => <span className="text-muted">{scopeLabel(u.scope, branches)}</span>, hideBelow: 'lg' },
+    {
+      key: 'scope',
+      header: 'Access',
+      cell: (u) => (
+        <span className="block max-w-[280px] text-muted">
+          <OverflowList
+            items={scopeNames(u.scope, branches).map((n) => ({ key: n, label: n }))}
+            shown={2}
+            noun={['branch or room', 'branches and rooms']}
+            title={`What ${u.full_name || u.username} can see`}
+          />
+        </span>
+      ),
+      hideBelow: 'lg',
+    },
     {
       key: '2fa',
       header: '2FA',

@@ -34,6 +34,9 @@ SUMMARY_KEYS = {
     "serves_room_name",
     "rdp_multi_branch",
     "placement_note",
+    "internet_expected",
+    "type_guess",
+    "type_guess_reason",
 }
 DETAIL_KEYS = SUMMARY_KEYS | {
     "hardware",
@@ -133,7 +136,7 @@ def test_rdp_client_detail_lists_its_sessions(admin: TestClient) -> None:
 def test_pending_list(admin: TestClient) -> None:
     body = admin.get("/api/devices/pending").json()
     assert set(body) == {"items", "total"}
-    assert body["total"] == 9  # 6 agent devices + 3 unknown from the scan
+    assert body["total"] == 10  # 7 agent devices + 3 unknown from the scan
     assert all(d["state"] == "pending" and d["room_id"] is None for d in body["items"])
     assert sum(1 for d in body["items"] if d["type"] == "unknown") == 3
 

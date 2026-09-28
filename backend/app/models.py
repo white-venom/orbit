@@ -49,6 +49,9 @@ class Network(Base):
     room_id: Mapped[int | None] = mapped_column(ForeignKey("rooms.id"), nullable=True)
     gateway: Mapped[str | None] = mapped_column(String(64), nullable=True)
     vlan: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # trading | internet | office | branch | management | unknown (see net_purpose.py). A device whose IPs
+    # are all in trading networks is not expected to reach the internet ("LAN only" is normal there).
+    purpose: Mapped[str] = mapped_column(String(20), default="office", server_default="office")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
@@ -88,6 +91,10 @@ class Device(Base):
     # default room (in that branch) for new RDP clients placed by the server rule. See rdp_clients.py.
     serves_branch_id: Mapped[int | None] = mapped_column(ForeignKey("branches.id"), nullable=True, index=True)
     serves_room_id: Mapped[int | None] = mapped_column(ForeignKey("rooms.id"), nullable=True)
+    # Agent devices: the type Orbit guesses from OS, chassis and users (type_guess.py), with a short reason
+    # for the Pending page. While pending the sync keeps `type` on the guess; after approval `type` is final.
+    type_guess: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    type_guess_reason: Mapped[str | None] = mapped_column(String(160), nullable=True)
 
     room: Mapped[Room | None] = relationship(foreign_keys=[room_id])
     serves_branch: Mapped[Branch | None] = relationship(foreign_keys=[serves_branch_id])
@@ -120,7 +127,9 @@ class Line(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(120))
-    kind: Mapped[str] = mapped_column(String(20), default="leased")
+    # exchange (NSE/BSE/MCX leased circuit) | internet (internet leased line; "leased" before 0008) | broadband
+    kind: Mapped[str] = mapped_column(String(20), default="internet")
+    # The provider (ISP / telco), e.g. Tata, Airtel. For exchange lines too.
     isp: Mapped[str] = mapped_column(String(120), default="")
     circuit_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     speed_mbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -130,12 +139,32 @@ class Line(Base):
     firewall_id: Mapped[int | None] = mapped_column(ForeignKey("firewalls.id"), nullable=True)
     firewall_port: Mapped[str | None] = mapped_column(String(40), nullable=True)
     support_phone: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # Exchange lines only (see app/exchange_lines.py): NSE | BSE | MCX | NCDEX | other, the exchange-side
+    # IPs to ping, the latency limit for "degraded" (null = 50 ms), the market hours (null = the
+    # exchange default, {start, end, days} in IST), and the redundant pair: group key (null = the
+    # exchange) and role primary | backup.
+    exchange: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    probe_ips: Mapped[list[str]] = mapped_column(JSON, default=list)
+    latency_threshold_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    market_hours: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    pair_group: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    pair_role: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Trading lines: the trading member / broker network the line goes to (e.g. "Share India",
+    # "CNB Finwiz"; the default group), and the segments it carries ["NSE", "BSE", "MCX", "NCDEX"].
+    # `exchange` above is the legacy single segment (0008), kept equal to segments[0].
+    member: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    segments: Mapped[list[str]] = mapped_column(JSON, default=list)
+    # Who pings the exchange IPs: "agent" = check_device (a PC/server on the trading network, collector
+    # orbit.linecheck; the default) or "server" = Zabbix simple checks from the Orbit VM (host orbit-line-<id>).
+    check_method: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    check_device_id: Mapped[int | None] = mapped_column(ForeignKey("devices.id"), nullable=True)
     zabbix_host_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     last_state: Mapped[str | None] = mapped_column(String(20), nullable=True)
     last_change_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     branch: Mapped[Branch | None] = relationship()
+    check_device: Mapped[Device | None] = relationship(foreign_keys=[check_device_id])
 
 
 class Firewall(Base):
@@ -226,3 +255,68 @@ class LogonEvent(Base):
     logon_id: Mapped[str] = mapped_column(String(32), default="")
 
     device: Mapped[Device] = relationship()
+
+
+class AgentVersion(Base):
+    """A signed Orbit agent package, registered by the operator's publish script (app/agent_updates.py).
+    The files live in ORBIT_AGENT_PACKAGES_DIR/<version>/; PCs verify the signature themselves."""
+
+    __tablename__ = "agent_versions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    version: Mapped[str] = mapped_column(String(32), unique=True)
+    built_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)  # manifest created_at
+    published_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    published_by: Mapped[str] = mapped_column(String(64), default="")
+    notes: Mapped[str] = mapped_column(Text, default="")
+    file_count: Mapped[int] = mapped_column(Integer, default=0)
+    package_file: Mapped[str] = mapped_column(String(128))
+    package_sha256: Mapped[str] = mapped_column(String(64))
+    package_size: Mapped[int] = mapped_column(Integer, default=0)
+    manifest_sha256: Mapped[str] = mapped_column(String(64))
+    key_id: Mapped[str] = mapped_column(String(32), default="")
+    min_installer_version: Mapped[str] = mapped_column(String(32), default="0.2.0")
+    source_commit: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # A signed rollback authorization (rollback.json/.sig) lets PCs go back to this version until it expires.
+    rollback_issued_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    rollback_expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+
+
+class AgentRollout(Base):
+    """Who gets which agent version. Evaluated newest first: the first rollout that matches a device decides."""
+
+    __tablename__ = "agent_rollouts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    version_id: Mapped[int] = mapped_column(ForeignKey("agent_versions.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(16), default="update")  # update | rollback
+    target: Mapped[str] = mapped_column(String(16))  # devices | branches | rooms | all
+    target_ids: Mapped[list[int]] = mapped_column(JSON, default=list)
+    percent: Mapped[int] = mapped_column(Integer, default=100)
+    paused: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+    version: Mapped[AgentVersion] = relationship()
+
+
+class AgentUpdateStatus(Base):
+    """Per-device update state as reported by the PC's updater. secret_hash = SHA-256 of the random update
+    identity the installer created on the PC (trusted on first use; a super admin can reset it)."""
+
+    __tablename__ = "agent_update_status"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), unique=True)
+    secret_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reported_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    target_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # started | updated | failed | rejected
+    error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    last_check_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    last_report_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    identity_mismatch_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    last_ip: Mapped[str] = mapped_column(String(64), default="")
+    checks: Mapped[int] = mapped_column(Integer, default=0)

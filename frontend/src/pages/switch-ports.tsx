@@ -11,6 +11,7 @@ import { StatusBadge, StatusText, statusTextClass } from '@/components/ui/status
 import { EmptyState } from '@/components/ui/feedback'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { Mono } from '@/components/domain'
+import { OverflowList } from '@/components/overflow-list'
 
 const STATE_ORDER: Record<PortState, number> = { up: 0, down: 1, disabled: 2 }
 
@@ -85,9 +86,11 @@ function ConnectedCell({ p }: { p: SwitchPort }) {
         {p.connected_device.hostname}
       </Link>
     )
+  // Every learned MAC address is reachable: "+N" (or the count on an uplink) opens the full list.
+  const macs = p.macs.map((m) => ({ key: m, label: m }))
   if (p.uplink)
     return (
-      <span className="text-muted">
+      <span className="inline-flex items-center gap-1 text-muted">
         Uplink
         {p.neighbor ? (
           <>
@@ -95,13 +98,19 @@ function ConnectedCell({ p }: { p: SwitchPort }) {
             <Mono className="text-text">{p.neighbor}</Mono>
           </>
         ) : null}
-        <span className="text-subtle"> · {p.macs.length} {p.macs.length === 1 ? 'MAC' : 'MACs'}</span>
+        {p.macs.length > 0 ? (
+          <>
+            <span className="text-subtle">·</span>
+            <OverflowList items={macs} shown={0} mono noun={['MAC address', 'MAC addresses']} title={`MAC addresses on port ${p.name}`} />
+          </>
+        ) : null}
       </span>
     )
   if (p.macs.length > 0)
     return (
-      <span className="text-muted">
-        Unknown device <Mono className="text-text">{p.macs[0]}</Mono>
+      <span className="inline-flex max-w-full items-center gap-1.5 text-muted">
+        {p.macs.length === 1 ? 'Unknown device' : 'Unknown devices'}
+        <OverflowList items={macs} shown={1} mono noun={['MAC address', 'MAC addresses']} title={`MAC addresses on port ${p.name}`} />
       </span>
     )
   return <span className="text-subtle">{DASH}</span>

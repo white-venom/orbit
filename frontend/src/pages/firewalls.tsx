@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Check, Pencil, PlugZap, Plus, ShieldCheck, Trash2, X } from 'lucide-react'
+import { Check, Info, Minus, Pencil, PlugZap, Plus, ShieldCheck, Trash2, X } from 'lucide-react'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { useFirewalls, useTree } from '@/lib/queries'
 import { formatBps, formatDuration, formatNumber, formatPct, DASH } from '@/lib/format'
-import { BRAND_LABEL } from '@/lib/firewall'
+import { BRAND_LABEL, CONNECT_GUIDE, CONNECT_STEPS, firewallHasNoData } from '@/lib/firewall'
 import { healthStatus, lineStatus, onlineStatus } from '@/lib/status'
 import { cn } from '@/lib/utils'
 import type { Firewall, FirewallTestResult } from '@/lib/types'
@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/dialog'
 import { EmptyState, ErrorState, Freshness, KeyValue, PageHeader, Skeleton } from '@/components/ui/feedback'
 import { StatusBadge, StatusText } from '@/components/ui/status'
+import { Popover } from '@/components/ui/popover'
 import { useToast } from '@/components/ui/toast'
 import { Mono } from '@/components/domain'
 import { FirewallDialog } from './firewall-dialog'
@@ -26,13 +27,12 @@ function Meter({ label, pct }: { label: string; pct: number | null }) {
         <span className="text-muted">{label}</span>
         <span>{formatPct(pct)}</span>
       </div>
+      {/* A meter needs a value: with no data yet the bar is decoration and the text above says "—". */}
       <div
         className="h-1.5 overflow-hidden rounded-full bg-surface-3"
-        role="meter"
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={pct ?? undefined}
+        {...(pct === null
+          ? { 'aria-hidden': true }
+          : { role: 'meter', 'aria-label': label, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': pct })}
       >
         <div className={cn('h-full rounded-full', kind)} style={{ width: `${pct ?? 0}%` }} />
       </div>
@@ -40,11 +40,19 @@ function Meter({ label, pct }: { label: string; pct: number | null }) {
   )
 }
 
-function Conn({ ok, label }: { ok: boolean; label: string }) {
+/** Connection state in words. "Not set up" is neutral: a red cross there would look like a fault. */
+function Conn({ ok, saved, label }: { ok: boolean; saved: boolean; label: string }) {
+  if (!ok && !saved)
+    return (
+      <span className="inline-flex items-center gap-1 text-xs text-subtle">
+        <Minus className="size-3.5" aria-hidden />
+        {label} not set up
+      </span>
+    )
   return (
     <span className={cn('inline-flex items-center gap-1 text-xs', ok ? 'text-ok' : 'text-crit')}>
       {ok ? <Check className="size-3.5" aria-hidden /> : <X className="size-3.5" aria-hidden />}
-      {label}
+      {label} {ok ? 'connected' : 'not answering'}
     </span>
   )
 }
@@ -74,6 +82,40 @@ function TestResult({ r, apiSaved }: { r: FirewallTestResult; apiSaved: boolean 
   )
 }
 
+/** "No data yet" in words, with the short setup steps in a popover (click / tap / keyboard). */
+function NoDataHint({ f }: { f: Firewall }) {
+  return (
+    <div className="flex flex-wrap items-start gap-x-2 gap-y-1 rounded-md bg-surface-2 px-3 py-2 text-sm">
+      <Info className="mt-0.5 size-4 shrink-0 text-subtle" aria-hidden />
+      <p className="min-w-0 flex-1 text-muted">
+        No data from this firewall yet. Orbit reads its stats over SNMPv3 through Zabbix, so SNMP must be set up on the
+        firewall and in Zabbix first.
+      </p>
+      <Popover
+        title={`How to connect ${f.name}`}
+        align="end"
+        className="w-96"
+        trigger={
+          <button type="button" className="shrink-0 text-sm font-medium text-link hover:underline">
+            How to connect
+          </button>
+        }
+      >
+        <div className="flex flex-col gap-2 px-3 py-2">
+          <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-sm">
+            {CONNECT_STEPS[f.brand].map((s) => (
+              <li key={s}>{s}</li>
+            ))}
+          </ol>
+          <p className="text-xs text-muted">
+            Full steps with the exact commands: <Mono>{CONNECT_GUIDE}</Mono> in the Orbit folder.
+          </p>
+        </div>
+      </Popover>
+    </div>
+  )
+}
+
 function FirewallCard({
   f,
   canManage,
@@ -87,6 +129,7 @@ function FirewallCard({
 }) {
   const qc = useQueryClient()
   const [result, setResult] = useState<FirewallTestResult | null>(null)
+  const noSnmp = f.snmp_connected ? 'Not reported yet' : 'No SNMP data yet'
   const test = useMutation({
     mutationFn: () => api.testFirewall(f.id),
     onSuccess: (r) => {
@@ -122,28 +165,38 @@ function FirewallCard({
         }
       />
       <CardBody className="flex flex-col gap-4">
+        {firewallHasNoData(f) ? <NoDataHint f={f} /> : null}
         <div className="grid grid-cols-2 gap-4">
           <Meter label="CPU" pct={f.cpu_pct} />
           <Meter label="Memory" pct={f.mem_pct} />
         </div>
         <KeyValue
           items={[
-            ['Sessions', formatNumber(f.sessions)],
-            ['Uptime', formatDuration(f.uptime_seconds)],
-            ['Threats blocked (24h)', formatNumber(f.threats_24h)],
+            ['Sessions', f.sessions !== null ? formatNumber(f.sessions) : <span className="text-subtle">{noSnmp}</span>],
+            ['Uptime', f.uptime_seconds !== null ? formatDuration(f.uptime_seconds) : <span className="text-subtle">{noSnmp}</span>],
+            [
+              'Threats blocked (24h)',
+              f.threats_24h !== null ? (
+                formatNumber(f.threats_24h)
+              ) : (
+                <span className="text-subtle">No logs received yet (the firewall sends them by syslog)</span>
+              ),
+            ],
             [
               'Connection',
-              <span key="c" className="flex gap-3">
-                <Conn ok={f.snmp_connected} label="SNMP" />
-                <Conn ok={f.api_connected} label="API" />
+              <span key="c" className="flex flex-wrap gap-x-3">
+                <Conn ok={f.snmp_connected} saved={f.snmp_saved} label="SNMP" />
+                <Conn ok={f.api_connected} saved={f.api_saved} label="API" />
               </span>,
             ],
           ]}
         />
         <div>
-          <h3 className="mb-1.5 text-xs font-medium uppercase tracking-[0.04em] text-muted">WAN links</h3>
+          <h3 className="mb-1.5 text-xs font-medium uppercase tracking-[0.04em] text-muted">Internet lines (WAN ports)</h3>
           {f.wan.length === 0 ? (
-            <p className="text-sm text-subtle">{DASH}</p>
+            <p className="text-sm text-subtle">
+              No internet line is linked to this firewall.{canManage ? ' Use Edit → WAN ports to link one.' : ''}
+            </p>
           ) : (
             <table className="w-full text-sm">
               <tbody>
@@ -260,7 +313,7 @@ export function FirewallsPage() {
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
         title="Firewalls"
-        description="FortiGate and Sophos health, WAN links and VPN. Control actions arrive in phase 4."
+        description="FortiGate and Sophos health, internet lines (WAN ports) and VPN. Control actions arrive in phase 4."
         actions={
           <>
             <Freshness asOf={q.data?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />

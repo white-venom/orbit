@@ -1,13 +1,13 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Search } from 'lucide-react'
 import { useRdpHistory, useRdpServers, useRdpSessions, useTree } from '@/lib/queries'
 import { formatPct } from '@/lib/format'
-import { onlineStatus } from '@/lib/status'
+import { onlineStatus, sessionStatus } from '@/lib/status'
 import { matchesServesFilter } from '@/lib/serves'
 import { cn } from '@/lib/utils'
 import { formatShare, stackSegments, stackTotal, type StackSegment } from '@/lib/users'
-import type { RdpServer } from '@/lib/types'
+import type { RdpServer, SessionState } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
 import { ErrorState, Freshness, PageHeader, Skeleton } from '@/components/ui/feedback'
 import { Input, NativeSelect } from '@/components/ui/form'
@@ -15,6 +15,8 @@ import { StatusDot } from '@/components/ui/status'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Tooltip } from '@/components/ui/tooltip'
 import { SessionsTable } from './device-detail'
+
+const SESSION_STATES: SessionState[] = ['active', 'idle', 'disconnected']
 
 /** One stacked bar: each top user in a fixed chart colour, then the rest of the machine's use (system,
  *  services, other users' overhead) in neutral grey, then free space. */
@@ -88,15 +90,21 @@ function ServerTile({ s }: { s: RdpServer }) {
         <StatusDot status={onlineStatus[s.online]} />
         <span className="truncate font-mono text-[12.5px] font-medium">{s.hostname}</span>
       </div>
-      <div className="flex items-baseline gap-1">
-        <span className="text-lg font-semibold">{s.online === 'offline' ? '—' : total}</span>
-        <span className="text-xs text-subtle">sessions</span>
-      </div>
-      <div className="flex gap-2 text-xs">
-        <span className={s.sessions_active ? 'text-ok' : 'text-subtle'}>{s.sessions_active} active</span>
-        <span className={s.sessions_idle ? 'text-warn' : 'text-subtle'}>{s.sessions_idle} idle</span>
-        <span className="text-subtle">{s.sessions_disconnected} disc.</span>
-      </div>
+      {s.online === 'offline' ? (
+        <div className="text-sm font-medium text-crit">Offline</div>
+      ) : (
+        <>
+          <div className="flex items-baseline gap-1">
+            <span className="text-lg font-semibold">{total}</span>
+            <span className="text-xs text-subtle">{total === 1 ? 'session' : 'sessions'}</span>
+          </div>
+          <div className="flex flex-wrap gap-x-2 text-xs">
+            <span className={s.sessions_active ? 'text-ok' : 'text-subtle'}>{s.sessions_active} active</span>
+            <span className={s.sessions_idle ? 'text-warn' : 'text-subtle'}>{s.sessions_idle} idle</span>
+            <span className="text-subtle">{s.sessions_disconnected} disconnected</span>
+          </div>
+        </>
+      )}
       <div className={cn('text-xs', hot ? 'font-medium text-warn' : 'text-subtle')}>
         CPU {formatPct(s.cpu_pct)} · RAM {formatPct(s.ram_pct)}
       </div>
@@ -126,12 +134,25 @@ export function RdpPage() {
   const [branchId, setBranchId] = useState('')
   // "Servers of branch…": filters the server tiles, the server list and the live sessions.
   const [servesFilter, setServesFilter] = useState('')
+  // ?state=idle etc.: the Overview "RDP sessions" numbers link here.
+  const [params, setParams] = useSearchParams()
+  const stateParam = params.get('state')
+  const state: SessionState | '' = SESSION_STATES.includes(stateParam as SessionState) ? (stateParam as SessionState) : ''
   const sessions = useRdpSessions({ q, server_id: serverId, branch_id: branchId })
   const [hq, setHq] = useState('')
   const history = useRdpHistory({ username: hq, limit: 200 })
   const shownServers = servers.data?.items.filter((s) => matchesServesFilter(s, servesFilter))
   const shownIds = new Set(shownServers?.map((s) => s.id))
-  const liveRows = servesFilter ? sessions.data?.items.filter((s) => shownIds.has(s.server_id)) : sessions.data?.items
+  const liveRows = sessions.data?.items.filter((s) => (!servesFilter || shownIds.has(s.server_id)) && (!state || s.state === state))
+  const liveFiltered = !!(q || serverId || branchId || servesFilter || state)
+  const noServers = servers.data?.items.length === 0
+
+  function setState(v: string) {
+    const next = new URLSearchParams(window.location.search)
+    if (v) next.set('state', v)
+    else next.delete('state')
+    setParams(next, { replace: true })
+  }
 
   return (
     <div className="mx-auto max-w-[1600px]">
@@ -176,7 +197,11 @@ export function RdpPage() {
             </div>
           ) : shownServers ? (
             shownServers.length === 0 ? (
-              <p className="col-span-full px-1 py-4 text-sm text-muted">No RDP server matches this filter.</p>
+              <p className="col-span-full px-1 py-4 text-sm text-muted">
+                {noServers
+                  ? 'No RDP servers yet. A server shows here once its Orbit agent reports and it is approved with the type RDP server (Locations → Change type).'
+                  : 'No RDP server matches this filter.'}
+              </p>
             ) : (
               shownServers.map((s) => <ServerTile key={s.id} s={s} />)
             )
@@ -222,11 +247,29 @@ export function RdpPage() {
                   </option>
                 ))}
               </NativeSelect>
+              <NativeSelect aria-label="Session state" className="w-40" value={state} onChange={(e) => setState(e.target.value)}>
+                <option value="">All states</option>
+                {SESSION_STATES.map((st) => (
+                  <option key={st} value={st}>
+                    {sessionStatus[st].label}
+                  </option>
+                ))}
+              </NativeSelect>
             </div>
             {sessions.isError && !sessions.data ? (
               <ErrorState error={sessions.error} onRetry={() => void sessions.refetch()} />
             ) : (
-              <SessionsTable sessions={liveRows} loading={sessions.isLoading} />
+              <SessionsTable
+                sessions={liveRows}
+                loading={sessions.isLoading}
+                emptyHint={
+                  liveFiltered
+                    ? 'No session matches these filters.'
+                    : noServers
+                      ? 'No RDP servers yet. They appear once their Orbit agent reports and they are approved with the type RDP server.'
+                      : 'No one is connected to an RDP server right now.'
+                }
+              />
             )}
           </Card>
         </TabsContent>
@@ -242,7 +285,11 @@ export function RdpPage() {
             {history.isError && !history.data ? (
               <ErrorState error={history.error} onRetry={() => void history.refetch()} />
             ) : (
-              <SessionsTable sessions={history.data?.items} loading={history.isLoading} />
+              <SessionsTable
+                sessions={history.data?.items}
+                loading={history.isLoading}
+                emptyHint={hq ? 'No ended session for this username.' : 'No ended RDP sessions are recorded yet.'}
+              />
             )}
           </Card>
         </TabsContent>

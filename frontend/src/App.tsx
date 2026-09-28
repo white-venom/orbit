@@ -25,6 +25,7 @@ const NetworksPage = lazy(() => import('@/pages/networks').then((m) => ({ defaul
 const LocationsPage = lazy(() => import('@/pages/locations').then((m) => ({ default: m.LocationsPage })))
 const StaffPage = lazy(() => import('@/pages/staff').then((m) => ({ default: m.StaffPage })))
 const AuditPage = lazy(() => import('@/pages/audit').then((m) => ({ default: m.AuditPage })))
+const AgentUpdatesPage = lazy(() => import('@/pages/agent-updates').then((m) => ({ default: m.AgentUpdatesPage })))
 const SettingsPage = lazy(() => import('@/pages/settings').then((m) => ({ default: m.SettingsPage })))
 
 const queryClient = new QueryClient({
@@ -178,6 +179,16 @@ function Routed() {
             <Suspense fallback={<PageFallback />}>
               <Gate superOnly>
                 <StaffPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="admin/agent-updates"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate superOnly>
+                <AgentUpdatesPage />
               </Gate>
             </Suspense>
           }

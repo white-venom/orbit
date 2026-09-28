@@ -19,6 +19,7 @@
     Triggers: *host unavailable* (no `agent.ping` data for `{$ORBIT.NODATA}` = 3m), *LAN only for 5 minutes*.
   - **Orbit RDP Server**: `orbit.sessions` (60s, timeout 10s, a JSON array) plus the dependent item `orbit.sessions.count` (`$.length()`). It is the same user list as `orbit.users`; the agent reuses the last `orbit.users` result, and the backend uses the item to recognise RDP servers.
   - **Orbit Outside Checker** (the one branch PC that checks the static IPs from outside): `orbit.outside` (2m, timeout 15s, a JSON object, 7d history) and the trigger *outside checker sent no data for `{$ORBIT.OUTSIDE.NODATA}`* (10m).
+  - **Orbit Line Checker** (the PC on the trading network that pings the trading gateways; linked by the Orbit backend): `orbit.linecheck["{$ORBIT.LINE.TARGETS}"]` (30s) + per-IP discovery. See "Trading lines" below.
 - `orbit-sophos-sfos-snmp.yaml`: template **Orbit Sophos SFOS by SNMP** for the Sophos firewalls (Zabbix 7.0 has none). FortiGates use Zabbix's own **FortiGate by SNMP**. See "Firewalls" below.
 - The `orbit.*` values except `orbit.internet` are JSON stored as Zabbix **text**. The Orbit backend reads them through the Zabbix API and parses them. The shapes are in `docs/zabbix-items.md`; keep the item descriptions in sync with the installer's UserParameters.
 - The item timeouts matter: in Zabbix 7.0 the server sends each active item's timeout to the agent, and the global default is only 3s.
@@ -155,11 +156,30 @@ The backend joins these with the base template's `net.if.in[ifHCInOctets.<ifInde
 - SNMPv2c: interface community `{$SNMP_COMMUNITY}`; a typed community is saved as a **secret** host macro `{$SNMP_COMMUNITY}`. Left empty, the template/global macro value is used.
 - SNMPv3: security name `{$ORBIT.SNMPV3.USER}` (text macro), auth/priv passphrases in secret macros `{$ORBIT.SNMPV3.AUTH}` / `{$ORBIT.SNMPV3.PRIV}`; level authPriv when both are given, authNoPriv with auth only. Protocols: SHA1/SHA224/SHA256/SHA384/SHA512/MD5 and AES128/AES192/AES256/DES.
 - Secrets go only to Zabbix: they are not stored in Orbit's database and not written to the audit log. If Zabbix refuses (e.g. template not imported), the add fails with `502 zabbix_error` and nothing is created.
-- The `orbit-api` user needs write access to the `Orbit/Switches` group and read access to the templates.
+- The `orbit-api` user needs write access to the `Orbit/Switches` group and read access to the templates. `import-templates.py` (run by `infra\host\Import-OrbitZabbixTemplates.ps1`) sets both.
 
 **Add a switch — in Zabbix by hand:** create the host with an SNMP interface (macros as above), link the two templates, then add the switch in Orbit with the same name: the backend links it by host name.
 
 **On the switch:** enable SNMPv2c read-only (or better SNMPv3 authPriv) for the Zabbix source address (192.168.5.67, see "SNMP" below), and enable LLDP if you want neighbour detection.
+
+## Trading lines (exchange connectivity, req 26 / Phase 1)
+Leased circuits from the office to a trading member's or an exchange's network (Share India, CNB Finwiz, a BSE colo line…). Orbit pings their gateway IPs every 30 s and shows state, latency, loss and uptime counted only inside the market hours of the segments they carry (API: `docs/api-contract.md` → "Trading lines").
+
+**Which method to use:** check from the Orbit host first: `Test-Connection <gateway IP>` on 192.168.5.67.
+- **Agent (default, the one to use here):** on 2026-09-28 all five trading gateways (192.168.22.1, 192.168.28.1, 192.168.10.1, 192.168.71.1, 192.168.75.1) timed out from the Orbit host: they are only routed on the trading network (or ICMP is blocked towards it). A PC or server **on the trading network** pings them instead. In Orbit, edit the line → *Checked from: A PC on the trading network* → *Checker PC*. The device must run the Orbit agent and be approved.
+- **Server:** only when the Orbit VM itself can ping the IPs. Zabbix simple checks run in the `zabbix-server` container (fping needs raw sockets; the official image has them). VirtualBox NAT forwards ICMP through the host's ICMP API, so the route is the host's.
+
+**Agent method, how it works** (no reinstall, no file on the PC):
+1. Import `orbit-windows-template.yaml` again (it now has the template **Orbit Line Checker**).
+2. When a line is saved, the backend links "Orbit Line Checker" to the checker device's Zabbix host (`host.massadd`) and sets the host macro `{$ORBIT.LINE.TARGETS}` = `ip1,ip2,…` (all probe IPs of every agent-method line assigned to that device; `usermacro.create/update`). Deleting a line or moving it to another checker shortens the list.
+3. The template's item `orbit.linecheck["{$ORBIT.LINE.TARGETS}"]` (active, 30 s, timeout 12 s, text) runs `collectors\linecheck.ps1 -Targets "<ips>"` (UserParameter `orbit.linecheck[*]` in `orbit.conf`, already on every PC): 5 ICMP echoes per IP, 200 ms apart, 1 s timeout, all IPs in parallel, bounded to ~8 s. The macro change reaches the agent with the next active-check refresh (seconds).
+4. The discovery rule *Exchange IPs discovery* (dependent, `$.targets`, `{#IP}`) creates numeric items per IP: `orbit.linecheck.ok[<ip>]` (1/0), `orbit.linecheck.ms[<ip>]` / `.max[<ip>]` (ms), `orbit.linecheck.loss[<ip>]` (%), history 31 d, trends 400 d. The backend reads them by key (preferring the line's own checker host) and ignores values older than 3 minutes. Trigger: *line checker sent no data for `{$ORBIT.LINECHECK.NODATA}`* (3 m).
+- Manual fallback without the Zabbix API: leave the macro empty and put `["192.168.22.1", …]` into `C:\ProgramData\Orbit\line-targets.json` on the PC, then link the template by hand.
+- The `orbit-api` user needs write access to the checker hosts' group (template link + macro). `import-templates.py` gives it read-write on every Orbit host group and read on the templates.
+
+**Server method:** the backend creates host `orbit-line-<id>` (group `Orbit/Lines`, `ORBIT_ZABBIX_LINE_GROUP`, tags `orbit=line`, `member`, `segments`; one agent-type interface only so the checks have an interface) with, per probe IP, simple checks `icmpping[<ip>,5,200,,1000]`, `icmppingsec[<ip>,5,200,,1000,avg]`, `…,max]` and `icmppingloss[<ip>,5,200,,1000]` every 30 s. Removed IPs lose their items; the host is deleted with the line (only a host Orbit created).
+
+**Market-hours uptime:** today = share of 30 s slots since today's open in which any probe IP answered (Zabbix history); 30 days = hourly trends of the "ok" items (best IP per hour), weighted by the part of each hour inside market hours. Holidays are not known yet.
 
 ## External probe (lease-line checks from outside)
 The plan is a branch PC running the outside-checker collector; no cloud server is needed.

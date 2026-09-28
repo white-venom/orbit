@@ -365,6 +365,12 @@ def apply_finds(db: Session, finds: Iterable[HostFind], now: datetime, stats: Ru
     scan_rows = (
         {d.device_key: d for d in db.scalars(select(Device).where(Device.device_key.in_(keys))).all()} if keys else {}
     )
+    # IPs an admin chose to ignore on the Pending page (whatever their key): never listed again. Their
+    # "last seen" still moves, for the Ignored devices list.
+    ignored: dict[str, Device] = {}
+    for d in db.scalars(select(Device).where(Device.state == "retired", Device.discovered_by == "scan")).all():
+        if d.primary_ip and _discovery_info(d).get("ignored"):
+            ignored.setdefault(d.primary_ip, d)
     for f in finds:
         stats.found += 1
         kd = known.get(f.ip)
@@ -372,6 +378,11 @@ def apply_finds(db: Session, finds: Iterable[HostFind], now: datetime, stats: Ru
             stats.known += 1
             if kd.last_seen_at is None or kd.last_seen_at < now:
                 kd.last_seen_at = now
+            continue
+        hidden = ignored.get(f.ip)
+        if hidden is not None:
+            if hidden.last_seen_at is None or hidden.last_seen_at < now:
+                hidden.last_seen_at = now
             continue
         key = f"SCAN-{f.ip}"
         d = scan_rows.get(key)

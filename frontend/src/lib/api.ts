@@ -9,17 +9,23 @@ import type {
   Firewall,
   FirewallInput,
   FirewallTestResult,
+  IgnoredDevice,
   ImportLayoutResult,
   Line,
+  LineInput,
+  LineList,
   LogonEvent,
   MetricKey,
   MetricRange,
   MetricSeries,
   Network,
+  NetworkInput,
+  NetworkPurpose,
   Overview,
   Paged,
   PermissionInfo,
   PlaceByNameResult,
+  PurposeUsage,
   RdpServer,
   RdpSession,
   Room,
@@ -28,6 +34,7 @@ import type {
   SwitchSnmp,
   User,
 } from './types'
+import type { AgentRollout, AgentRolloutInput, AgentUpdatesPage } from './agent-updates'
 
 export class ApiError extends Error {
   status: number
@@ -137,8 +144,15 @@ export const api = {
   deviceMetrics: (id: number, metric: MetricKey, range: MetricRange) =>
     get<MetricSeries>(`/devices/${id}/metrics`, { metric, range }),
   pending: () => get<Paged<DeviceSummary>>('/devices/pending'),
-  approve: (id: number, b: { room_id: number; type?: string }) => post<DeviceSummary>(`/devices/${id}/approve`, b),
-  approveBulk: (b: { ids: number[]; room_id?: number; use_naming_rule: boolean }) =>
+  /** `hostname`: an optional new name (e.g. for a printer the network scan listed by its IP). */
+  approve: (id: number, b: { room_id: number; type?: string; hostname?: string }) =>
+    post<DeviceSummary>(`/devices/${id}/approve`, b),
+  /** Scan-found unknown devices: hide from Pending (the scan keeps it hidden), list, and bring back. */
+  ignoreDevice: (id: number) => post<IgnoredDevice>(`/devices/${id}/ignore`),
+  restoreDevice: (id: number) => post<DeviceSummary>(`/devices/${id}/restore`),
+  ignoredDevices: () => get<Paged<IgnoredDevice>>('/devices/ignored'),
+  /** `types`: the type per device id from the Pending page's select (ids not listed keep their type). */
+  approveBulk: (b: { ids: number[]; room_id?: number; use_naming_rule: boolean; types?: Record<number, DeviceType> }) =>
     post<{ approved: number; skipped: { id: number; reason: string }[] }>('/devices/approve-bulk', b),
   addDevice: (b: {
     hostname: string
@@ -170,7 +184,7 @@ export const api = {
   logons: (q?: Query) => get<Paged<LogonEvent>>('/logons', q),
 
   // lines, firewalls, networks
-  lines: () => get<{ items: Line[]; as_of: string }>('/lines'),
+  lines: () => get<LineList>('/lines'),
   line: (id: number) => get<Line>(`/lines/${id}`),
   lineMetrics: (id: number, metric: MetricKey, range: MetricRange) =>
     get<MetricSeries>(`/lines/${id}/metrics`, { metric, range }),
@@ -180,12 +194,25 @@ export const api = {
   updateFirewall: (id: number, b: FirewallInput) => patch<Firewall>(`/firewalls/${id}`, b),
   deleteFirewall: (id: number) => del<void>(`/firewalls/${id}`),
   testFirewall: (id: number) => post<FirewallTestResult>(`/firewalls/${id}/test`),
-  updateLine: (id: number, b: Partial<Pick<Line, 'firewall_id' | 'firewall_port'>>) => patch<Line>(`/lines/${id}`, b),
-  networks: () => get<{ items: Network[] }>('/networks'),
+  updateLine: (id: number, b: Partial<LineInput>) => patch<Line>(`/lines/${id}`, b),
+  createLine: (b: LineInput) => post<Line>('/lines', b),
+  deleteLine: (id: number) => del<void>(`/lines/${id}`),
+  networks: () => get<{ items: Network[]; purposes?: PurposeUsage[] }>('/networks'),
+  updateNetwork: (id: number, b: NetworkInput & { purpose?: NetworkPurpose }) => patch<Network>(`/networks/${id}`, b),
+  createNetwork: (b: NetworkInput & { cidr: string }) => post<Network>('/networks', b),
+  deleteNetwork: (id: number) => del<void>(`/networks/${id}`),
 
   // audit
   audit: (q?: Query) => get<Paged<AuditEntry>>('/audit', q),
 
   // security
   security: () => get<SecurityFleet>('/security'),
+
+  // agent updates (super admin only)
+  agentUpdates: () => get<AgentUpdatesPage>('/agent-updates'),
+  createAgentRollout: (b: AgentRolloutInput) => post<AgentRollout>('/agent-updates/rollouts', b),
+  pauseAgentRollout: (id: number) => post<AgentRollout>(`/agent-updates/rollouts/${id}/pause`),
+  resumeAgentRollout: (id: number) => post<AgentRollout>(`/agent-updates/rollouts/${id}/resume`),
+  setAgentRolloutPercent: (id: number, percent: number) => patch<AgentRollout>(`/agent-updates/rollouts/${id}`, { percent }),
+  resetAgentIdentity: (deviceId: number) => post<void>(`/agent-updates/devices/${deviceId}/reset-identity`),
 }

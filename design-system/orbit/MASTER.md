@@ -66,6 +66,8 @@ Primitive → semantic → component. All pairs below are checked for WCAG AA co
 | health `ok` / `warning` / `critical` / `unknown` | Healthy / Warning / Critical / Unknown | ok / warn / crit / unknown |
 | session_state `active` / `idle` / `disconnected` | Active / Idle / Disconnected | ok / warn / unknown |
 | line_state `up` / `degraded` / `down` / `unknown` | Up / Degraded / Down / Unknown | ok / warn / crit / unknown |
+| pair_state (exchange lines) `ok` / `degraded` / `backup` / `lost` / `unknown` | All lines up / Degraded / One line down / Connectivity lost / No data yet | ok / warn / warn / crit / unknown |
+| exchange `market_open` true / false | Market open / Market closed | info / unknown (a fact, not a problem) |
 | device_state `pending` | Pending approval | warn |
 
 ### Charts
@@ -140,12 +142,13 @@ The base is 14 px, not 16, because this is a dense desktop admin tool. Nothing m
   | Pending | `Inbox` |
   | RDP sessions | `Users` |
   | Login history | `LogIn` |
-  | Lines | `Cable` |
+  | Lines (exchange + internet) | `Cable`; exchange lines use `Landmark` |
   | Firewalls | `ShieldCheck` |
   | Networks | `Waypoints` |
   | Locations | `MapPin` |
   | Staff | `UserCog` |
   | Audit log | `ScrollText` |
+  | Agent updates | `PackageCheck` |
   | Settings | `Settings` |
 
 ## 8. Components (in `components/ui/`)

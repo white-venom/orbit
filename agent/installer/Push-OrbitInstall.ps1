@@ -38,7 +38,7 @@ param(
     [string]$ComputerListFile,
     [System.Management.Automation.PSCredential]$Credential,
     [ValidateSet('Task', 'WinRM')][string]$Method = 'Task',
-    [string]$PackagePath,                                        # default: the agent folder (collectors, helper, zabbix, installer)
+    [string]$PackagePath,                                        # default: the agent folder (collectors, helper, updater, zabbix, installer, VERSION)
     [string]$InstallArguments = '',                              # extra args for Install-Orbit.ps1
     [int]$TimeoutMinutes = 10
 )
@@ -82,7 +82,8 @@ function Push-ViaTask {
         $remoteDir = "$($drive):\Temp\OrbitSetup"
         if (Test-Path -LiteralPath $remoteDir) { Remove-Item -LiteralPath $remoteDir -Recurse -Force }
         New-Item -ItemType Directory -Path $remoteDir -Force | Out-Null
-        foreach ($sub in @('collectors', 'helper', 'zabbix', 'installer')) {
+        foreach ($sub in @('collectors', 'helper', 'updater', 'zabbix', 'installer', 'VERSION')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $PackagePath $sub))) { continue }
             Copy-Item -LiteralPath (Join-Path $PackagePath $sub) -Destination $remoteDir -Recurse -Force
         }
         # run.cmd keeps the schtasks /TR short (it is limited to 261 characters).
@@ -120,7 +121,8 @@ function Push-ViaWinRM {
     try {
         $remoteDir = 'C:\Windows\Temp\OrbitSetup'
         Invoke-Command -Session $s -ScriptBlock { param($d) if (Test-Path $d) { Remove-Item $d -Recurse -Force }; New-Item -ItemType Directory -Path $d -Force | Out-Null } -ArgumentList $remoteDir
-        foreach ($sub in @('collectors', 'helper', 'zabbix', 'installer')) {
+        foreach ($sub in @('collectors', 'helper', 'updater', 'zabbix', 'installer', 'VERSION')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $PackagePath $sub))) { continue }
             Copy-Item -LiteralPath (Join-Path $PackagePath $sub) -Destination $remoteDir -ToSession $s -Recurse -Force
         }
         $r = Invoke-Command -Session $s -ScriptBlock {

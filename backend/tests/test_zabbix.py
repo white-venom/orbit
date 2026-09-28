@@ -290,6 +290,7 @@ def test_map_inventory_uses_device_key() -> None:
     }
     assert inv["ips"][0] == {
         "interface": "Ethernet",
+        "description": "Realtek",
         "ip": "192.168.5.67",
         "prefix": 24,
         "mac": "10:FF:E0:06:9E:85",
@@ -440,7 +441,10 @@ def test_provider_line_live_reads_outside_checker(calls: list[dict[str, Any]]) -
     assert live[1].state == "unknown"
 
 
-def test_provider_device_live_and_sessions(zclient: ZabbixClient) -> None:
+def test_provider_device_live_and_sessions(zclient: ZabbixClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The fake items are stamped with NOW (module import time); the full suite runs longer than the
+    # 3-minute freshness window, so judge freshness at NOW.
+    monkeypatch.setattr("app.providers.zabbix.utcnow", lambda: datetime.fromtimestamp(NOW, UTC))
     provider = ZabbixProvider(zclient)
     d1 = Device(
         id=1, device_key="k1", serial="k1", hostname="WIN", type="rdp_server", state="approved", zabbix_host_id="10101"

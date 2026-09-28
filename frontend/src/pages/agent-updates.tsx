@@ -1,0 +1,676 @@
+// Admin → Agent updates (super admins only): signed agent versions, staged rollouts, pause / resume / roll back,
+// and every PC's update state. Packages are built and signed on the host PC (Publish-OrbitAgentUpdate.ps1);
+// this page only decides who gets which version.
+import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, Pause, Play, RotateCcw, Rocket, Search, ShieldCheck, SlidersHorizontal, UserRoundX } from 'lucide-react'
+import { api, ApiError } from '@/lib/api'
+import { useTree } from '@/lib/queries'
+import { absoluteTime, relativeTime } from '@/lib/format'
+import {
+  agentStateStatus,
+  canRollBackTo,
+  formatSize,
+  PERCENT_OPTIONS,
+  rolloutStatus,
+  STATE_ORDER,
+  targetLabel,
+  targetSummary,
+  type AgentDevice,
+  type AgentDeviceState,
+  type AgentRollout,
+  type AgentUpdatesPage,
+  type AgentVersion,
+  type RolloutKind,
+  type RolloutTarget,
+} from '@/lib/agent-updates'
+import { Card, CardHeader } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { DataTable, type Column } from '@/components/ui/data-table'
+import { ConfirmDialog, Dialog } from '@/components/ui/dialog'
+import { EmptyState, ErrorState, Freshness, PageHeader } from '@/components/ui/feedback'
+import { Checkbox, Field, Input, NativeSelect } from '@/components/ui/form'
+import { Popover } from '@/components/ui/popover'
+import { StatTile } from '@/components/ui/stat-tile'
+import { StatusBadge } from '@/components/ui/status'
+import { Tooltip } from '@/components/ui/tooltip'
+import { useToast } from '@/components/ui/toast'
+import { OverflowList } from '@/components/overflow-list'
+
+const QUERY_KEY = ['agent-updates']
+
+function useAgentUpdates() {
+  return useQuery({ queryKey: QUERY_KEY, queryFn: api.agentUpdates, refetchInterval: 30_000, staleTime: 15_000 })
+}
+
+function errorText(e: unknown): string {
+  return e instanceof ApiError || e instanceof Error ? e.message : 'Something went wrong'
+}
+
+function When({ ts }: { ts: string | null }) {
+  if (!ts) return <span className="text-subtle">Never</span>
+  return (
+    <Tooltip content={absoluteTime(ts)}>
+      <span className="text-muted">{relativeTime(ts)}</span>
+    </Tooltip>
+  )
+}
+
+/** Status badge that opens an explanation (and the error text) by click, tap or keyboard. */
+function StateBadge({ d }: { d: AgentDevice }) {
+  const s = agentStateStatus[d.state]
+  return (
+    <Popover
+      title={`${d.hostname}: ${s.label}`}
+      trigger={
+        <button type="button" className="rounded-sm" aria-label={`${s.label}. Show details for ${d.hostname}`}>
+          <StatusBadge status={s} />
+        </button>
+      }
+    >
+      <div className="flex flex-col gap-2 px-3 py-2">
+        <p className="text-muted">{s.help}</p>
+        {d.error ? <p className="break-words font-mono text-xs text-text">{d.error}</p> : null}
+      </div>
+    </Popover>
+  )
+}
+
+// ---------------------------------------------------------------------------------------------- rollout dialog
+
+function RolloutDialog({
+  open,
+  onOpenChange,
+  version,
+  kind,
+  page,
+}: {
+  open: boolean
+  onOpenChange: (v: boolean) => void
+  version: string
+  kind: RolloutKind
+  page: AgentUpdatesPage
+}) {
+  const tree = useTree()
+  const qc = useQueryClient()
+  const toast = useToast()
+  const [target, setTarget] = useState<RolloutTarget>(kind === 'rollback' ? 'all' : 'devices')
+  const [ids, setIds] = useState<number[]>([])
+  const [percent, setPercent] = useState(100)
+  const [search, setSearch] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const branches = tree.data ?? []
+
+  const devices = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return page.devices
+      .filter((d) => !q || d.hostname.toLowerCase().includes(q) || (d.room_name ?? '').toLowerCase().includes(q))
+      .slice()
+      .sort((a, b) => a.hostname.localeCompare(b.hostname))
+  }, [page.devices, search])
+
+  const toggle = (id: number, on: boolean) => setIds((xs) => (on ? [...new Set([...xs, id])] : xs.filter((x) => x !== id)))
+  const pickTarget = (t: RolloutTarget) => {
+    setTarget(t)
+    setIds([])
+    setError(null)
+  }
+
+  const m = useMutation({
+    mutationFn: () => api.createAgentRollout({ version, kind, target, target_ids: target === 'all' ? [] : ids, percent }),
+    onSuccess: (r) => {
+      void qc.invalidateQueries({ queryKey: QUERY_KEY })
+      toast.success(`${kind === 'rollback' ? 'Rollback' : 'Rollout'} of ${version} started: ${targetSummary(r)}`)
+      onOpenChange(false)
+    },
+    onError: (e) => setError(errorText(e)),
+  })
+
+  const submit = () => {
+    if (target !== 'all' && ids.length === 0) {
+      setError(target === 'devices' ? 'Pick at least one device' : `Pick at least one ${target === 'branches' ? 'branch' : 'room'}`)
+      return
+    }
+    setError(null)
+    m.mutate()
+  }
+
+  const verb = kind === 'rollback' ? 'Roll back to' : 'Roll out'
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      size="detail"
+      title={`${verb} ${version}`}
+      description={
+        kind === 'rollback'
+          ? 'PCs in the target go back to this version, using its signed rollback authorization.'
+          : 'PCs in the target download, verify and install this version at their next check (about 15 minutes).'
+      }
+      footer={
+        <>
+          <Button onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button variant="primary" onClick={submit} loading={m.isPending} icon={kind === 'rollback' ? <RotateCcw /> : <Rocket />}>
+            {kind === 'rollback' ? 'Start rollback' : 'Start rollout'}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <Field label="Who gets it" help="Start with 2 or 3 test PCs, then one branch or room, then all devices.">
+          {(p) => (
+            <NativeSelect {...p} value={target} onChange={(e) => pickTarget(e.target.value as RolloutTarget)}>
+              <option value="devices">Test PCs (pick devices)</option>
+              <option value="branches">Branches</option>
+              <option value="rooms">Rooms</option>
+              <option value="all">All devices</option>
+            </NativeSelect>
+          )}
+        </Field>
+
+        {target === 'devices' ? (
+          <div className="flex flex-col gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
+              <Input
+                aria-label="Find a device"
+                placeholder="Find a device or room…"
+                className="pl-8"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <div className="max-h-64 overflow-y-auto rounded-md border border-border p-2" role="group" aria-label="Devices">
+              {devices.length === 0 ? (
+                <p className="px-1 py-2 text-sm text-muted">No device matches.</p>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {devices.map((d) => (
+                    <Checkbox
+                      key={d.device_id}
+                      checked={ids.includes(d.device_id)}
+                      onCheckedChange={(v) => toggle(d.device_id, v)}
+                      label={<span className="font-mono text-[12.5px]">{d.hostname}</span>}
+                      description={[d.branch_name, d.room_name].filter(Boolean).join(' / ') || 'No room'}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+            <p className="text-xs text-subtle">{ids.length === 0 ? 'Nothing picked yet' : `${ids.length} picked`}</p>
+          </div>
+        ) : null}
+
+        {target === 'branches' ? (
+          <div className="flex max-h-64 flex-col gap-2 overflow-y-auto rounded-md border border-border p-2" role="group" aria-label="Branches">
+            {branches.map((b) => (
+              <Checkbox key={b.id} checked={ids.includes(b.id)} onCheckedChange={(v) => toggle(b.id, v)} label={b.name} description={b.code} />
+            ))}
+          </div>
+        ) : null}
+
+        {target === 'rooms' ? (
+          <div className="flex max-h-64 flex-col gap-3 overflow-y-auto rounded-md border border-border p-2" role="group" aria-label="Rooms">
+            {branches.map((b) => (
+              <div key={b.id} className="flex flex-col gap-2">
+                <p className="text-xs font-medium uppercase tracking-[0.04em] text-muted">{b.name}</p>
+                {b.rooms.map((r) => (
+                  <Checkbox key={r.id} checked={ids.includes(r.id)} onCheckedChange={(v) => toggle(r.id, v)} label={r.name} description={r.code} />
+                ))}
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        {target !== 'devices' ? (
+          <Field
+            label="Share of these devices"
+            help="A smaller share first is safer. You can widen it later; devices already chosen stay in."
+          >
+            {(p) => (
+              <NativeSelect {...p} value={percent} onChange={(e) => setPercent(Number(e.target.value))}>
+                {PERCENT_OPTIONS.map((n) => (
+                  <option key={n} value={n}>
+                    {n === 100 ? 'All of them (100%)' : `${n}%`}
+                  </option>
+                ))}
+              </NativeSelect>
+            )}
+          </Field>
+        ) : null}
+
+        {error ? (
+          <p role="alert" className="flex items-center gap-1.5 text-sm text-crit">
+            <AlertTriangle className="size-4 shrink-0" aria-hidden />
+            {error}
+          </p>
+        ) : null}
+      </div>
+    </Dialog>
+  )
+}
+
+function PercentDialog({ rollout, onOpenChange }: { rollout: AgentRollout; onOpenChange: (v: boolean) => void }) {
+  const qc = useQueryClient()
+  const toast = useToast()
+  const [percent, setPercent] = useState(rollout.percent)
+  const m = useMutation({
+    mutationFn: () => api.setAgentRolloutPercent(rollout.id, percent),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: QUERY_KEY })
+      toast.success(`Rollout of ${rollout.version} now covers ${percent}%`)
+      onOpenChange(false)
+    },
+    onError: (e) => toast.error(errorText(e)),
+  })
+  return (
+    <Dialog
+      open
+      onOpenChange={onOpenChange}
+      title={`Change the share of ${rollout.version}`}
+      description={`Target: ${targetSummary({ ...rollout, percent: 100 })}. Devices already chosen stay in when you widen it.`}
+      footer={
+        <>
+          <Button onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button variant="primary" onClick={() => m.mutate()} loading={m.isPending} disabled={percent === rollout.percent}>
+            Save share
+          </Button>
+        </>
+      }
+    >
+      <Field label="Share of these devices">
+        {(p) => (
+          <NativeSelect {...p} value={percent} onChange={(e) => setPercent(Number(e.target.value))}>
+            {PERCENT_OPTIONS.map((n) => (
+              <option key={n} value={n}>
+                {n === 100 ? 'All of them (100%)' : `${n}%`}
+              </option>
+            ))}
+          </NativeSelect>
+        )}
+      </Field>
+    </Dialog>
+  )
+}
+
+// ---------------------------------------------------------------------------------------------- page
+
+export function AgentUpdatesPage() {
+  const q = useAgentUpdates()
+  const qc = useQueryClient()
+  const toast = useToast()
+  const [dialog, setDialog] = useState<{ version: string; kind: RolloutKind } | null>(null)
+  const [percentFor, setPercentFor] = useState<AgentRollout | null>(null)
+  const [resetFor, setResetFor] = useState<AgentDevice | null>(null)
+  const [stateFilter, setStateFilter] = useState<AgentDeviceState | ''>('')
+  const [search, setSearch] = useState('')
+  const page = q.data
+
+  const pause = useMutation({
+    mutationFn: (r: AgentRollout) => (r.paused ? api.resumeAgentRollout(r.id) : api.pauseAgentRollout(r.id)),
+    onSuccess: (r) => {
+      void qc.invalidateQueries({ queryKey: QUERY_KEY })
+      toast.success(r.paused ? `Rollout of ${r.version} paused` : `Rollout of ${r.version} resumed`)
+    },
+    onError: (e) => toast.error(errorText(e)),
+  })
+  const reset = useMutation({
+    mutationFn: (d: AgentDevice) => api.resetAgentIdentity(d.device_id),
+    onSuccess: (_v, d) => {
+      void qc.invalidateQueries({ queryKey: QUERY_KEY })
+      toast.success(`Update identity of ${d.hostname} reset. Its next check is trusted.`)
+      setResetFor(null)
+    },
+    onError: (e) => toast.error(errorText(e)),
+  })
+
+  const devices = useMemo(() => {
+    const s = search.trim().toLowerCase()
+    return (page?.devices ?? []).filter(
+      (d) =>
+        (!stateFilter || d.state === stateFilter) &&
+        (!s || d.hostname.toLowerCase().includes(s) || [d.branch_name, d.room_name].join(' ').toLowerCase().includes(s)),
+    )
+  }, [page, stateFilter, search])
+
+  const latest = page?.latest_version ?? null
+  const t = page?.totals
+
+  const versionCols: Column<AgentVersion>[] = [
+    {
+      key: 'version',
+      header: 'Version',
+      sort: (v) => v.version.split('.').map((n) => n.padStart(6, '0')).join('.'),
+      cell: (v) => (
+        <span className="flex items-center gap-2">
+          <span className="font-mono text-[12.5px] font-medium text-text">{v.version}</span>
+          {v.version === latest ? <StatusBadge status={{ kind: 'info', label: 'Latest' }} /> : null}
+          {v.demo ? <StatusBadge status={{ kind: 'unknown', label: 'Demo, no files' }} /> : null}
+          {!v.demo && !v.files_present ? <StatusBadge status={{ kind: 'warn', label: 'Files missing' }} /> : null}
+        </span>
+      ),
+    },
+    { key: 'published', header: 'Published', sort: (v) => Date.parse(v.published_at), cell: (v) => <When ts={v.published_at} /> },
+    {
+      key: 'notes',
+      header: 'Notes',
+      className: 'max-w-[360px]',
+      cell: (v) =>
+        v.notes ? (
+          <Tooltip content={v.notes}>
+            <span className="block truncate text-muted" tabIndex={0}>
+              {v.notes}
+            </span>
+          </Tooltip>
+        ) : (
+          <span className="text-subtle">None</span>
+        ),
+      hideBelow: 'lg',
+    },
+    {
+      key: 'files',
+      header: 'Files',
+      align: 'right',
+      sort: (v) => v.file_count,
+      cell: (v) => (
+        <span className="tabular-nums text-muted">
+          {v.file_count} · {formatSize(v.package_size)}
+        </span>
+      ),
+      hideBelow: 'md',
+    },
+    { key: 'on', header: 'Devices on it', align: 'right', sort: (v) => v.devices_on, cell: (v) => <span className="tabular-nums">{v.devices_on}</span> },
+    {
+      key: 'rollback',
+      header: 'Rollback',
+      cell: (v) =>
+        v.rollback_available ? (
+          <Tooltip content={`Signed rollback valid until ${absoluteTime(v.rollback_expires_at)}`}>
+            <span tabIndex={0} className="rounded-sm">
+              <StatusBadge status={{ kind: 'ok', label: `Allowed until ${absoluteTime(v.rollback_expires_at).split(',')[0]}` }} />
+            </span>
+          </Tooltip>
+        ) : (
+          <span className="text-subtle">Not signed</span>
+        ),
+      hideBelow: 'md',
+    },
+    {
+      key: 'actions',
+      header: <span className="sr-only">Actions</span>,
+      align: 'right',
+      cell: (v) => (
+        <span className="inline-flex gap-1.5">
+          {canRollBackTo(v, latest) ? (
+            <Button size="sm" variant="danger" icon={<RotateCcw />} onClick={() => setDialog({ version: v.version, kind: 'rollback' })} aria-label={`Roll back to ${v.version}`}>
+              Roll back
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant={v.version === latest ? 'primary' : 'secondary'}
+            icon={<Rocket />}
+            onClick={() => setDialog({ version: v.version, kind: 'update' })}
+            aria-label={`Roll out ${v.version}`}
+          >
+            Roll out
+          </Button>
+        </span>
+      ),
+    },
+  ]
+
+  const rolloutCols: Column<AgentRollout>[] = [
+    { key: 'version', header: 'Version', mono: true, sort: (r) => r.id, cell: (r) => <span className="font-medium text-text">{r.version}</span> },
+    {
+      key: 'kind',
+      header: 'Kind',
+      cell: (r) => (r.kind === 'rollback' ? <StatusBadge status={{ kind: 'warn', label: 'Rollback' }} /> : <span className="text-muted">Update</span>),
+    },
+    {
+      key: 'target',
+      header: 'Target',
+      className: 'max-w-[280px]',
+      cell: (r) => (
+        <span className="flex min-w-0 flex-col leading-tight">
+          <span className="text-xs text-subtle">{targetLabel[r.target]}</span>
+          {r.target === 'all' ? (
+            <span>All devices</span>
+          ) : (
+            <OverflowList
+              items={r.target_labels.map((l, i) => ({ key: `${i}-${l}`, label: l }))}
+              shown={2}
+              noun={r.target === 'devices' ? ['device', 'devices'] : r.target === 'branches' ? ['branch', 'branches'] : ['room', 'rooms']}
+              title={`Target of the ${r.version} rollout`}
+              mono={r.target === 'devices'}
+            />
+          )}
+        </span>
+      ),
+    },
+    {
+      key: 'share',
+      header: 'Share',
+      align: 'right',
+      cell: (r) => <span className="tabular-nums">{r.target === 'devices' ? 'All picked' : `${r.percent}%`}</span>,
+      hideBelow: 'md',
+    },
+    {
+      key: 'progress',
+      header: 'Progress',
+      cell: (r) => (
+        <span className="flex flex-col leading-tight">
+          <span className="tabular-nums">
+            {r.devices_updated} of {r.devices_governed} updated
+          </span>
+          {r.devices_failed > 0 ? <span className="text-xs text-crit">{r.devices_failed} failed</span> : null}
+        </span>
+      ),
+    },
+    { key: 'status', header: 'Status', cell: (r) => <StatusBadge status={rolloutStatus(r)} /> },
+    {
+      key: 'started',
+      header: 'Started',
+      sort: (r) => Date.parse(r.created_at),
+      cell: (r) => (
+        <span className="flex flex-col leading-tight">
+          <When ts={r.created_at} />
+          <span className="text-xs text-subtle">by {r.created_by || 'unknown'}</span>
+        </span>
+      ),
+      hideBelow: 'lg',
+    },
+    {
+      key: 'actions',
+      header: <span className="sr-only">Actions</span>,
+      align: 'right',
+      cell: (r) => (
+        <span className="inline-flex gap-1.5">
+          {r.target !== 'devices' ? (
+            <Button size="sm" icon={<SlidersHorizontal />} onClick={() => setPercentFor(r)} aria-label={`Change the share of the ${r.version} rollout`}>
+              Share
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            icon={r.paused ? <Play /> : <Pause />}
+            onClick={() => pause.mutate(r)}
+            loading={pause.isPending && pause.variables?.id === r.id}
+            aria-label={`${r.paused ? 'Resume' : 'Pause'} the ${r.version} rollout`}
+          >
+            {r.paused ? 'Resume' : 'Pause'}
+          </Button>
+        </span>
+      ),
+    },
+  ]
+
+  const deviceCols: Column<AgentDevice>[] = [
+    {
+      key: 'host',
+      header: 'Device',
+      sort: (d) => d.hostname,
+      cell: (d) => (
+        <Link to={`/devices/${d.device_id}`} className="font-mono text-[12.5px] text-link hover:underline">
+          {d.hostname}
+        </Link>
+      ),
+    },
+    {
+      key: 'where',
+      header: 'Location',
+      sort: (d) => `${d.branch_name ?? ''} ${d.room_name ?? ''}`,
+      cell: (d) => <span className="text-muted">{[d.branch_name, d.room_name].filter(Boolean).join(' / ') || 'No room'}</span>,
+      hideBelow: 'lg',
+    },
+    {
+      key: 'current',
+      header: 'Installed',
+      mono: true,
+      sort: (d) => d.current_version,
+      cell: (d) => d.current_version ?? <span className="font-sans text-subtle">Not reported</span>,
+    },
+    {
+      key: 'target',
+      header: 'Target',
+      mono: true,
+      sort: (d) => d.target_version,
+      cell: (d) => d.target_version ?? <span className="font-sans text-subtle">None</span>,
+      hideBelow: 'md',
+    },
+    { key: 'state', header: 'Status', sort: (d) => STATE_ORDER.indexOf(d.state), cell: (d) => <StateBadge d={d} /> },
+    { key: 'check', header: 'Last check', sort: (d) => (d.last_check_at ? Date.parse(d.last_check_at) : null), cell: (d) => <When ts={d.last_check_at} />, hideBelow: 'md' },
+    {
+      key: 'actions',
+      header: <span className="sr-only">Actions</span>,
+      align: 'right',
+      cell: (d) =>
+        d.state === 'identity_mismatch' ? (
+          <Button size="sm" variant="danger" icon={<UserRoundX />} onClick={() => setResetFor(d)} aria-label={`Reset the update identity of ${d.hostname}`}>
+            Reset identity
+          </Button>
+        ) : null,
+    },
+  ]
+
+  if (q.isError && !page)
+    return (
+      <div className="mx-auto max-w-[1600px]">
+        <PageHeader title="Agent updates" />
+        <Card>
+          <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+        </Card>
+      </div>
+    )
+
+  return (
+    <div className="mx-auto flex max-w-[1600px] flex-col gap-5">
+      <PageHeader
+        title="Agent updates"
+        description="Signed updates for the Orbit agent on every PC and server. Roll out to test PCs first, then a branch, then everyone."
+        actions={<Freshness asOf={page?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />}
+      />
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatTile label="Up to date" value={t?.updated} of={t?.devices} loading={q.isLoading} icon={<ShieldCheck />} />
+        <StatTile label="Waiting or installing" value={t?.pending} loading={q.isLoading} />
+        <StatTile label="Failed or refused" value={t?.failed} loading={q.isLoading} />
+        <StatTile
+          label="Not checking in"
+          value={t?.not_checking_in}
+          loading={q.isLoading}
+          parts={t ? [{ kind: 'unknown', label: 'no update planned', value: t.no_rollout }] : undefined}
+        />
+      </div>
+
+      <Card>
+        <CardHeader
+          title="Published versions"
+          description="Built and signed on the host PC with Publish-OrbitAgentUpdate.ps1. A version never changes after it is published."
+        />
+        <DataTable
+          caption="Published agent versions"
+          rows={page?.versions}
+          loading={q.isLoading}
+          columns={versionCols}
+          rowKey={(v) => v.id}
+          initialSort={{ key: 'version', dir: 'desc' }}
+          empty={
+            <EmptyState title="No versions published yet">
+              Run infra\tools\Publish-OrbitAgentUpdate.ps1 on the host PC. See docs/setup/07-agent-updates.md.
+            </EmptyState>
+          }
+        />
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="Rollouts"
+          description="The newest rollout that includes a device decides its version. Pause stops new installs; PCs keep what they have."
+        />
+        <DataTable
+          caption="Agent rollouts"
+          rows={page?.rollouts}
+          loading={q.isLoading}
+          columns={rolloutCols}
+          rowKey={(r) => r.id}
+          initialSort={{ key: 'version', dir: 'desc' }}
+          empty={<EmptyState title="No rollouts yet">Pick a version above and roll it out to 2 or 3 test PCs first.</EmptyState>}
+        />
+      </Card>
+
+      <Card>
+        <CardHeader title="Devices" description="Every PC and server with the Orbit agent. PCs check every 15 minutes." />
+        <div className="flex flex-wrap items-center gap-2 border-b border-border p-3">
+          <div className="relative min-w-[200px] max-w-sm flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
+            <Input aria-label="Find a device" placeholder="Device, branch or room…" className="pl-8" value={search} onChange={(e) => setSearch(e.target.value)} />
+          </div>
+          <div className="w-52">
+            <NativeSelect aria-label="Filter by status" value={stateFilter} onChange={(e) => setStateFilter(e.target.value as AgentDeviceState | '')}>
+              <option value="">All statuses</option>
+              {STATE_ORDER.map((s) => (
+                <option key={s} value={s}>
+                  {agentStateStatus[s].label}
+                </option>
+              ))}
+            </NativeSelect>
+          </div>
+          <span className="ml-auto text-xs text-subtle">{page ? `${devices.length} of ${page.devices.length} devices` : null}</span>
+        </div>
+        <DataTable
+          caption="Agent update status per device"
+          rows={page ? devices : undefined}
+          loading={q.isLoading}
+          columns={deviceCols}
+          rowKey={(d) => d.device_id}
+          initialSort={{ key: 'state', dir: 'asc' }}
+          empty={<EmptyState title="No devices found">{stateFilter || search ? 'Clear the filter to see every device.' : 'Devices appear once the Orbit agent reports.'}</EmptyState>}
+        />
+      </Card>
+
+      {dialog && page ? (
+        <RolloutDialog
+          key={`${dialog.kind}-${dialog.version}`}
+          open
+          onOpenChange={(v) => !v && setDialog(null)}
+          version={dialog.version}
+          kind={dialog.kind}
+          page={page}
+        />
+      ) : null}
+      {percentFor ? <PercentDialog rollout={percentFor} onOpenChange={(v) => !v && setPercentFor(null)} /> : null}
+      <ConfirmDialog
+        open={resetFor !== null}
+        onOpenChange={(v) => !v && setResetFor(null)}
+        title={`Reset the update identity of ${resetFor?.hostname ?? ''}?`}
+        body="The next PC that checks in with this device key is trusted. Do this only after you reinstalled the agent on this PC yourself."
+        confirmLabel="Reset identity"
+        loading={reset.isPending}
+        onConfirm={() => resetFor && reset.mutate(resetFor)}
+      />
+    </div>
+  )
+}
+

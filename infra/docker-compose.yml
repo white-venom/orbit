@@ -206,6 +206,8 @@ services:
       ORBIT_DISCOVERY_ENABLED: ${ORBIT_DISCOVERY_ENABLED:-false}
       ORBIT_DISCOVERY_INTERVAL_MINUTES: ${ORBIT_DISCOVERY_INTERVAL_MINUTES:-30}
       ORBIT_DISCOVERY_SUBNETS: ${ORBIT_DISCOVERY_SUBNETS:-}
+      # Signed agent update packages (written by Publish-OrbitAgentUpdate.ps1 over SSH; read-only here).
+      ORBIT_AGENT_PACKAGES_DIR: /srv/agent-packages
       TZ: ${TZ:-Asia/Kolkata}
     # Unprivileged ICMP echo for the network scan (the container runs as a non-root user).
     sysctls:
@@ -214,6 +216,7 @@ services:
       - "8000"
     volumes:
       - syslog-data:/var/log/orbit-syslog:ro
+      - ${ORBIT_STATE_DIR:-/opt/orbit}/agent-packages:/srv/agent-packages:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4).status == 200 else 1)"]
       interval: 30s

@@ -84,7 +84,7 @@ def test_demo_has_agentless_rdp_clients(admin: TestClient) -> None:
 
     ids = {x["id"] for x in agentless}
     assert all(i["device_id"] not in ids for i in admin.get("/api/security").json()["issues"])
-    assert admin.get("/api/overview").json()["systems"]["total"] == 172
+    assert admin.get("/api/overview").json()["systems"]["total"] == 174
 
 
 def test_sessions_create_devices_once(env: tuple[TestClient, ExtraSessionsProvider, Any]) -> None:

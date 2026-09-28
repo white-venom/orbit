@@ -28,10 +28,14 @@
          zabbix_agent2.conf (ServerActive=orbit:<port>, HostMetadata=orbit;<role>;key=<device_key>,
          HostInterface=<this PC's IP towards Orbit>) + orbit.conf. The outside-checker PC gets
          HostMetadata=orbit;<role>;outside_checker;key=<device_key> and outside-targets.json.
-      7. Register scheduled tasks: session helper (at logon of any user, in the user's session)
-         and the Windows Update scan (SYSTEM, every 6 h).
+      7. Register scheduled tasks: session helper (at logon of any user, in the user's session),
+         the Windows Update scan (SYSTEM, every 6 h) and Orbit Agent Update (SYSTEM, every 15 min and
+         after start-up: updater\updater.ps1 installs signed updates rolled out on the dashboard).
+         Update trust: installer\update-pubkey.txt -> C:\Program Files\Orbit\update-pubkey.txt, the root CA
+         is pinned as C:\Program Files\Orbit\orbit-root-ca.crt, and a random update identity is created in
+         C:\ProgramData\Orbit\update-id.txt.
       8. Install the MeshCentral agent (skipped if already installed, unless -ForceMesh).
-    Everything is logged to C:\ProgramData\Orbit\install.log.
+    Everything is logged to C:\ProgramData\Orbit\install.log. The version comes from ..\VERSION.
 
 .PARAMETER OrbitServer
     Candidate IPs of the Orbit host. Default: 192.168.5.67, 192.168.72.67.
@@ -63,6 +67,10 @@
     TCP ports to test on every target IP, e.g. -OutsidePorts 443,3389. Default: 443. Ping is always done.
 .PARAMETER RemoveOutsideChecker
     Turns the outside-checker role off again (deletes the targets file, removes the metadata suffix).
+.PARAMETER Upgrade
+    Non-interactive upgrade of an installed agent, used by the updater with a verified package. Keeps role,
+    port set, server and outside-checker settings from C:\ProgramData\Orbit\installed.json and fails when the
+    agent is not installed. The update task itself is only created when missing (it may be the caller).
 .PARAMETER Uninstall
     Removes everything this installer added.
 
@@ -91,6 +99,7 @@ param(
     [string[]]$OutsideTargets,
     [string[]]$OutsidePorts,
     [switch]$RemoveOutsideChecker,
+    [switch]$Upgrade,
     [switch]$Uninstall
 )
 
@@ -98,7 +107,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $BoundParams = $PSBoundParameters
 
-$OrbitVersion   = '0.1.0'
+$OrbitVersion   = '0.2.0'   # replaced by ..\VERSION below
 $DefaultServers = @('192.168.5.67', '192.168.72.67')
 # Host ports of the VirtualBox NAT forwards (infra/host/OrbitVM.Common.ps1, $OrbitPortSets).
 $PortSets       = @{
@@ -125,10 +134,19 @@ $OutsideDefaultPorts = @(443)
 $TaskPath       = '\Orbit\'
 $HelperTaskName = 'Orbit Session Helper'
 $WuTaskName     = 'Orbit WU Scan'
+$UpdateTaskName = 'Orbit Agent Update'
+$UpdateIdFile   = Join-Path $DataDir 'update-id.txt'   # random update identity, trusted on first use by the server
+$InstalledFile  = Join-Path $DataDir 'installed.json'
 $ZabbixService  = 'Zabbix Agent 2'
 $MeshService    = 'Mesh Agent'
 
 if (-not $SourceDir) { $SourceDir = Split-Path -Parent $PSScriptRoot }   # ...\agent
+$VersionFile = Join-Path $SourceDir 'VERSION'
+if (Test-Path -LiteralPath $VersionFile) {
+    $vt = ([IO.File]::ReadAllText($VersionFile)).Trim()
+    if ($vt -match '^\d{1,4}\.\d{1,4}\.\d{1,6}$') { $OrbitVersion = $vt }
+}
+$script:RawDeviceKey = $null
 
 # ---------------------------------------------------------------- helpers
 function Write-Log {
@@ -395,9 +413,10 @@ function New-OrbitDataDir {
 }
 
 function Copy-OrbitFiles {
-    foreach ($sub in @('collectors', 'helper')) {
+    foreach ($sub in @('collectors', 'helper', 'updater')) {
         $src = Join-Path $SourceDir $sub
         $dst = Join-Path $ProgramDir $sub
+        if ($sub -eq 'updater' -and -not (Test-Path -LiteralPath $src)) { Write-Log 'Package has no updater folder: auto-update not installed' 'WARN'; continue }
         if (-not (Test-Path -LiteralPath $src)) { throw "Missing package folder: $src" }
         if (-not (Test-Path -LiteralPath $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }
         # Remove files that no longer exist in the package, then copy the new set.
@@ -405,9 +424,56 @@ function Copy-OrbitFiles {
         Get-ChildItem -LiteralPath $dst -File | Where-Object { $want -notcontains $_.Name } | Remove-Item -Force
         Copy-Item -Path (Join-Path $src '*') -Destination $dst -Force
     }
-    Write-TextNoBom -Path (Join-Path $ProgramDir 'version.txt') -Text $OrbitVersion
+    # version.txt is written at the very end of a successful run (see main).
+    Copy-Item -LiteralPath (Join-Path $SourceDir 'VERSION') -Destination (Join-Path $ProgramDir 'VERSION') -Force -ErrorAction SilentlyContinue
     # Program Files already gives Users read+execute and only admins write: no change needed.
     Write-Log "Orbit files copied to $ProgramDir (version $OrbitVersion)"
+}
+
+# ---------------------------------------------------------------- auto-update trust
+function New-UpdateIdentity {
+    $b = New-Object byte[] 32
+    $rng = New-Object Security.Cryptography.RNGCryptoServiceProvider
+    try { $rng.GetBytes($b) } finally { $rng.Dispose() }
+    return (-join ($b | ForEach-Object { $_.ToString('x2') }))
+}
+
+function Set-UpdateTrust {
+    # What the updater trusts, all in admin-only folders:
+    #   C:\Program Files\Orbit\update-pubkey.txt   public key that must sign every update (from the package)
+    #   C:\Program Files\Orbit\orbit-root-ca.crt   the ONLY CA accepted for the update HTTPS connection
+    #   C:\ProgramData\Orbit\update-id.txt         this PC's random update identity (kept across upgrades)
+    # A package without one of the files keeps the installed copy. Returns the pinned CA thumbprint or $null.
+    $pub = Join-Path $SourceDir 'installer\update-pubkey.txt'
+    $pubDst = Join-Path $ProgramDir 'update-pubkey.txt'
+    if (Test-Path -LiteralPath $pub) {
+        $k = [IO.File]::ReadAllText($pub) | ConvertFrom-Json
+        if ($k.alg -ne 'RSA-PKCS1-SHA256' -or -not $k.n) { throw "installer\update-pubkey.txt is not an Orbit update key" }
+        Copy-Item -LiteralPath $pub -Destination $pubDst -Force
+        Write-Log "Update public key installed (key id $($k.key_id))"
+    } elseif (Test-Path -LiteralPath $pubDst) {
+        Write-Log 'Package has no update public key; keeping the installed one'
+    } else {
+        Write-Log 'No installer\update-pubkey.txt: automatic updates stay off until a package with the key is installed' 'WARN'
+    }
+
+    $caSrc = Resolve-PackagePath $(if ($RootCaPath) { $RootCaPath } else { 'bin\orbit-root-ca.crt' })
+    $caDst = Join-Path $ProgramDir 'orbit-root-ca.crt'
+    if ($caSrc -and (Test-Path -LiteralPath $caSrc)) {
+        $c = New-Object Security.Cryptography.X509Certificates.X509Certificate2($caSrc)
+        if ($c.Subject -eq $c.Issuer) { Copy-Item -LiteralPath $caSrc -Destination $caDst -Force }
+    }
+    $thumb = $null
+    if (Test-Path -LiteralPath $caDst) {
+        $thumb = (New-Object Security.Cryptography.X509Certificates.X509Certificate2($caDst)).Thumbprint
+        Write-Log "Update channel pinned to root CA $thumb"
+    } else { Write-Log 'No root CA to pin: automatic updates stay off' 'WARN' }
+
+    if (-not (Test-Path -LiteralPath $UpdateIdFile)) {
+        [IO.File]::WriteAllText($UpdateIdFile, (New-UpdateIdentity), [Text.Encoding]::ASCII)
+        Write-Log 'Update identity created'
+    }
+    return $thumb
 }
 
 # ---------------------------------------------------------------- Zabbix Agent 2
@@ -486,6 +552,7 @@ function Get-DeviceKey {
         try { $out = @(& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $inv 2>$null) } finally { $ErrorActionPreference = $old }
         $j = (@($out | Where-Object { $_ -is [string] }) -join "`n") | ConvertFrom-Json
         $k = [string]$j.device_key
+        if ($k) { $script:RawDeviceKey = $k.Trim() }   # exact identity for the update check (installed.json)
         # Only characters that are safe inside HostMetadata (';' separates fields).
         $k = ($k -replace '[^A-Za-z0-9._:-]', '')
         if ($k) { return $k }
@@ -589,6 +656,26 @@ function Register-OrbitTasks {
     Register-ScheduledTask -TaskPath $TaskPath -TaskName $WuTaskName -Action $wuAction -Trigger @($t1, $t2) `
         -Principal $wuPrincipal -Settings $wuSettings -Description 'Orbit: counts pending Windows updates for the dashboard.' -Force | Out-Null
     Write-Log "Scheduled task registered: $TaskPath$WuTaskName"
+
+    # Signed auto-update as SYSTEM: every 15 min (the script adds a random 0-5 min wait) and 5 min after boot.
+    $upd = Join-Path $ProgramDir 'updater\updater.ps1'
+    if (-not (Test-Path -LiteralPath $upd)) { return }
+    $existing = Get-ScheduledTask -TaskPath $TaskPath -TaskName $UpdateTaskName -ErrorAction SilentlyContinue
+    if ($Upgrade -and $existing) {
+        # -Upgrade runs inside this very task: re-registering it could stop the caller. The script file itself
+        # was replaced above; the task definition only changes with a normal install.
+        Write-Log "Scheduled task kept: $TaskPath$UpdateTaskName"
+        return
+    }
+    $uAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $upd)
+    $u1 = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes((Get-Random -Minimum 2 -Maximum 15))) -RepetitionInterval (New-TimeSpan -Minutes 15)
+    $u2 = New-ScheduledTaskTrigger -AtStartup
+    $u2.Delay = 'PT5M'
+    $uSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30) `
+        -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+    Register-ScheduledTask -TaskPath $TaskPath -TaskName $UpdateTaskName -Action $uAction -Trigger @($u1, $u2) `
+        -Principal $wuPrincipal -Settings $uSettings -Description 'Orbit: installs signed agent updates rolled out on the dashboard.' -Force | Out-Null
+    Write-Log "Scheduled task registered: $TaskPath$UpdateTaskName"
 }
 
 # ---------------------------------------------------------------- MeshCentral
@@ -618,7 +705,8 @@ function Install-MeshAgent {
         if ($MeshInstallUrl -notmatch "^https://mesh\.orbit:$HttpsPort/") {
             Write-Log "MeshInstallUrl does not start with https://mesh.orbit:$HttpsPort/ ($MeshInstallUrl); check the port set" 'WARN'
         }
-        $exe = Join-Path $env:TEMP 'orbit-meshagent.exe'
+        # Admin-only data folder, not %TEMP% (C:\Windows\Temp for SYSTEM, where users can create files).
+        $exe = Join-Path $DataDir 'orbit-meshagent.exe'
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         Write-Log "Downloading MeshCentral agent from $MeshInstallUrl"
         (New-Object Net.WebClient).DownloadFile($MeshInstallUrl, $exe)
@@ -698,7 +786,7 @@ function Set-OutsideChecker {
 # ---------------------------------------------------------------- uninstall
 function Invoke-Uninstall {
     Write-Log '=== Orbit uninstall started ==='
-    foreach ($t in @($HelperTaskName, $WuTaskName)) {
+    foreach ($t in @($HelperTaskName, $WuTaskName, $UpdateTaskName)) {
         try { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $t -Confirm:$false -ErrorAction Stop; Write-Log "Task removed: $t" } catch { }
     }
     Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
@@ -730,6 +818,18 @@ try {
 
     Write-Log "=== Orbit install $OrbitVersion started on $env:COMPUTERNAME as $([Security.Principal.WindowsIdentity]::GetCurrent().Name) ==="
     Import-Settings
+    if ($Upgrade) {
+        # Keep what the first install decided (the updater passes no other arguments).
+        if (-not (Test-Path -LiteralPath $InstalledFile)) { throw 'Upgrade: Orbit is not installed here (no installed.json); run a normal install' }
+        $prev = [IO.File]::ReadAllText($InstalledFile) | ConvertFrom-Json
+        $pv = @{}; foreach ($p in $prev.PSObject.Properties) { $pv[$p.Name] = [string]$p.Value }
+        if (-not $BoundParams.ContainsKey('Role') -and @('pc', 'server', 'rdp_server') -contains $pv['role']) { $Role = $pv['role'] }
+        if (-not $BoundParams.ContainsKey('PortSet') -and @('Main', 'Alt') -contains $pv['port_set']) { $PortSet = $pv['port_set'] }
+        if ((-not $OrbitServer -or $OrbitServer.Count -eq 0) -and $pv['server_ip'] -and (Test-IsIp $pv['server_ip'])) {
+            $OrbitServer = @($pv['server_ip']) + @($DefaultServers | Where-Object { $_ -ne $pv['server_ip'] })
+        }
+        Write-Log "Upgrade $($pv['version']) -> $OrbitVersion (role $Role, port set $PortSet)"
+    }
     if (-not $OrbitServer -or $OrbitServer.Count -eq 0) { $OrbitServer = $DefaultServers }
     foreach ($s in $OrbitServer) { if (-not (Test-IsIp $s)) { throw "OrbitServer must be IP addresses (the installer maps the Orbit names to them): '$s'" } }
     $zabbixPort = $PortSets[$PortSet].Zabbix
@@ -760,17 +860,24 @@ try {
     if ($isOutsideChecker) { $hostMetadata += ';outside_checker' }
     if ($deviceKey) { $hostMetadata += ";key=$deviceKey" } else { Write-Log 'device_key not available; HostMetadata without key' 'WARN' }
     Install-ZabbixAgent -ServerActive $serverActive -HostMetadata $hostMetadata -HostInterface $hostInterface
+    $caThumb = $null
+    try { $caThumb = Set-UpdateTrust } catch { Write-Log "Auto-update setup: $($_.Exception.Message)" 'WARN' }
     Register-OrbitTasks
     try { Install-MeshAgent -ServerIp $picked -HttpsPort $httpsPort } catch { Write-Log "MeshCentral agent: $($_.Exception.Message)" 'ERROR' }
 
+    # version.txt last: the updater treats it as "this version is fully installed".
+    Write-TextNoBom -Path (Join-Path $ProgramDir 'version.txt') -Text $OrbitVersion
     $state = [ordered]@{
         version = $OrbitVersion; role = $deviceRole; port_set = $PortSet; server_ip = $picked
         server_active = $serverActive; host_metadata = $hostMetadata; host_interface = $hostInterface
         outside_checker = [bool]$isOutsideChecker
         dashboard = ('https://orbit:{0}' -f $httpsPort)
+        device_key = $script:RawDeviceKey
+        ca_thumbprint = $caThumb
+        auto_update = [bool]($caThumb -and (Test-Path -LiteralPath (Join-Path $ProgramDir 'update-pubkey.txt')) -and (Test-Path -LiteralPath (Join-Path $ProgramDir 'updater\updater.ps1')))
         installed_at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     }
-    Write-TextNoBom -Path (Join-Path $DataDir 'installed.json') -Text (ConvertTo-Json -InputObject $state -Compress)
+    Write-TextNoBom -Path $InstalledFile -Text (ConvertTo-Json -InputObject $state -Compress)
     Write-Log '=== Orbit install finished OK ==='
     exit 0
 } catch {

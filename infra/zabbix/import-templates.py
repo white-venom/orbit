@@ -1,8 +1,10 @@
 """Re-import Orbit's Zabbix templates after a change (no token rotation, unlike zabbix-api-setup.py).
 
-Imports orbit-windows-template.yaml (Orbit Windows, Orbit RDP Server, Orbit Outside Checker), and the
+Imports orbit-windows-template.yaml (Orbit Windows, Orbit RDP Server, Orbit Outside Checker, Orbit Line
+Checker), and the
 Sophos and switch templates if present. Items, triggers and discovery rules that are no longer in a
-template are deleted from that template (so a renamed key doesn't linger as "not supported").
+template are deleted from that template (so a renamed key doesn't linger as "not supported"). It also makes sure the "Orbit API" user
+group has read-write on the Orbit host groups and read on the templates (see ensure_api_rights).
 The Zabbix Admin password is read from the first line of stdin. Talks to Zabbix through Caddy
 (https://<host>:<port>, Host header zabbix.orbit); TLS is not verified (local VM only).
 
@@ -19,6 +21,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FILES = ["orbit-windows-template.yaml", "orbit-sophos-sfos-snmp.yaml", "orbit-switch-snmp.yaml"]
+# Host groups the backend uses. Only a super admin may create host groups, so they are made here.
+API_GROUPS = ["Orbit", "Orbit/Pending", "Orbit/Infrastructure", "Orbit/Firewalls", "Orbit/Switches", "Orbit/Lines"]
 
 
 def call(conn_args, method, params, token=None):
@@ -32,6 +36,28 @@ def call(conn_args, method, params, token=None):
     if "error" in data:
         raise RuntimeError(f"{method}: {data['error']}")
     return data["result"]
+
+
+def ensure_api_rights(c, token) -> None:
+    """The backend's user (group "Orbit API") changes Orbit hosts: it links the line checker template to
+    a PC, sets that PC's IP macro, and adds switch and line hosts. Give the group read-write on every
+    Orbit host group and read on the template groups (needed to find a template to link)."""
+    for name in API_GROUPS:
+        if not call(c, "hostgroup.get", {"output": ["groupid"], "filter": {"name": [name]}}, token):
+            call(c, "hostgroup.create", {"name": name}, token)
+    ug = call(c, "usergroup.get", {"output": ["usrgrpid"], "filter": {"name": ["Orbit API"]}}, token)
+    if not ug:
+        print("user group 'Orbit API' not found: run zabbix-api-setup.py first", flush=True)
+        return
+    hgroups = call(c, "hostgroup.get", {"output": ["groupid", "name"]}, token)
+    tgroups = call(c, "templategroup.get", {"output": ["groupid"]}, token)
+    orbit = [g for g in hgroups if g["name"] == "Orbit" or g["name"].startswith("Orbit/")]
+    call(c, "usergroup.update", {
+        "usrgrpid": ug[0]["usrgrpid"],
+        "hostgroup_rights": [{"id": g["groupid"], "permission": 3} for g in orbit],   # 3 = read-write
+        "templategroup_rights": [{"id": g["groupid"], "permission": 2} for g in tgroups],   # 2 = read
+    }, token)
+    print(f"user group 'Orbit API': read-write on {len(orbit)} Orbit host groups, read on templates", flush=True)
 
 
 def main() -> int:
@@ -58,6 +84,7 @@ def main() -> int:
         with open(path, encoding="utf-8") as f:
             call(c, "configuration.import", {"format": "yaml", "source": f.read(), "rules": rules}, token)
         print(f"imported {name}", flush=True)
+    ensure_api_rights(c, token)
     call(c, "user.logout", [], token)
     return 0
 

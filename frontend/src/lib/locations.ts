@@ -59,7 +59,7 @@ export function bulkResultText(verb: string, updated: number, skipped: Skipped[]
   if (skipped.length === 0) return head
   const why = skipped
     .slice(0, 2)
-    .map((s) => `${names.get(s.id) ?? `#${s.id}`} (${BULK_SKIP_REASON[s.reason] ?? s.reason})`)
+    .map((s) => `${names.get(s.id) ?? `#${s.id}`} (${BULK_SKIP_REASON[s.reason] ?? 'could not be changed'})`)
     .join(', ')
   const more = skipped.length > 2 ? ` and ${skipped.length - 2} more` : ''
   return `${head}; ${skipped.length} skipped: ${why}${more}`

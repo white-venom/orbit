@@ -18,7 +18,7 @@ from .rdp_clients import NETBIOS_LEN, is_rdp_only
 from .schemas import DeviceUserOut, UserAppOut, UserLoadOut, UsersTotalsOut
 
 # Device types that run Windows with the Orbit agent (and so can report logged-in users).
-USER_DEVICE_TYPES = ("pc", "server", "rdp_server", "rdp_client")
+USER_DEVICE_TYPES = ("pc", "server", "rdp_server", "shared_pc", "rdp_client")
 
 
 def has_users(d: Device) -> bool:

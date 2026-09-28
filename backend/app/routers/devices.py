@@ -5,7 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import uuid
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import func, or_, select
@@ -17,6 +17,7 @@ from ..device_users import users_info
 from ..errors import ApiError, not_found
 from ..live import ensure_fresh
 from ..models import Branch, Device, Network, Room, User
+from ..net_purpose import effective_internet
 from ..providers.base import METRIC_UNITS
 from ..providers.zabbix import ZabbixError
 from ..schemas import (
@@ -31,6 +32,8 @@ from ..schemas import (
     DeviceState,
     DeviceSummary,
     DeviceType,
+    IgnoredDeviceOut,
+    IgnoredList,
     InternetState,
     MetricsOut,
     OnlineState,
@@ -44,10 +47,13 @@ from ..schemas import (
 )
 from ..scope import SERVING_TYPES, Scope, require_branch, require_manage
 from ..switches import switch_info
-from ..timeutil import utcnow
+from ..timeutil import iso, parse_ts, utcnow
 from ..views import device_detail, device_query, summaries
+from .fleet_security import NotReported, security_devices_filter
+from .fleet_security import not_reported as security_not_reported
 
 router = APIRouter(prefix="/devices", tags=["devices"])
+InternetFilter = InternetState | Literal["lan_only_expected"]
 ViewDep = Annotated[User, Depends(require_permission("devices.view"))]
 ManageDep = Annotated[User, Depends(require_permission("devices.manage"))]
 
@@ -129,15 +135,19 @@ def list_devices(
     room_id: int | None = None,
     type: DeviceType | None = None,  # noqa: A002 - contract name
     online: OnlineState | None = None,
-    internet: InternetState | None = None,
+    internet: InternetFilter | None = None,
     state: DeviceState = "approved",
     q: str | None = None,
     unassigned: bool = False,
+    not_reported: NotReported | None = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> DeviceList:
     ensure_fresh(request, db)
     query = _scoped(device_query().where(Device.state == state), scope)
+    if not_reported is not None:
+        # The devices behind the Security page's "not reported" numbers (same device set and rule).
+        query = query.where(*security_devices_filter())
     if unassigned:
         query = query.where(Device.room_id.is_(None))
     if room_id is not None:
@@ -157,11 +167,14 @@ def list_devices(
             )
         )
     devices = list(db.scalars(query.order_by(Device.hostname)).unique().all())
+    if not_reported is not None:
+        devices = [d for d in devices if security_not_reported(d, not_reported)]
     rows = summaries(db, provider, devices)
     if online is not None:
         rows = [r for r in rows if r[1].online == online]
     if internet is not None:
-        rows = [r for r in rows if r[1].internet == internet]
+        # lan_only = LAN only where internet is expected; lan_only_expected = on trading-only devices.
+        rows = [r for r in rows if effective_internet(r[1].internet, r[2].internet_expected) == internet]
     return DeviceList(items=[r[2] for r in rows[offset : offset + limit]], total=len(rows), as_of=utcnow())
 
 
@@ -171,6 +184,95 @@ def pending_devices(db: DbDep, provider: ProviderDep, scope: ScopeDep, _: ViewDe
     devices = list(db.scalars(query.order_by(Device.created_at.desc(), Device.id.desc())).unique().all())
     items = [r[2] for r in summaries(db, provider, devices)]
     return PendingList(items=items, total=len(items))
+
+
+def _discovery(d: Device) -> dict[str, Any]:
+    hw = d.hardware if isinstance(d.hardware, dict) else {}
+    info = hw.get("discovery")
+    return dict(info) if isinstance(info, dict) else {}
+
+
+def _set_discovery(d: Device, info: dict[str, Any]) -> None:
+    hw = dict(d.hardware) if isinstance(d.hardware, dict) else {}
+    hw["discovery"] = info
+    d.hardware = hw  # a new object, so SQLAlchemy sees the change
+
+
+def _is_ignored(d: Device) -> bool:
+    return d.discovered_by == "scan" and d.state == "retired" and bool(_discovery(d).get("ignored"))
+
+
+@router.get("/ignored", response_model=IgnoredList)
+def ignored_devices(db: DbDep, scope: ScopeDep, _: ViewDep) -> IgnoredList:
+    """Scan-found devices an admin ignored on the Pending page (newest first)."""
+    query = _scoped(device_query().where(Device.state == "retired", Device.discovered_by == "scan"), scope)
+    rows = [d for d in db.scalars(query).unique().all() if _is_ignored(d)]
+    items = [
+        IgnoredDeviceOut(
+            id=d.id,
+            hostname=d.hostname,
+            primary_ip=d.primary_ip,
+            guessed_kind=str(_discovery(d).get("kind") or "") or None,
+            ignored_at=parse_ts(_discovery(d).get("ignored_at")) or d.retired_at,
+            ignored_by=_discovery(d).get("ignored_by") or None,
+            last_seen_at=d.last_seen_at,
+        )
+        for d in rows
+    ]
+    items.sort(key=lambda x: (x.ignored_at is None, -(x.ignored_at.timestamp() if x.ignored_at else 0), x.id))
+    return IgnoredList(items=items, total=len(items))
+
+
+@router.post("/{device_id}/ignore", response_model=IgnoredDeviceOut)
+def ignore_device(device_id: int, request: Request, db: DbDep, scope: ScopeDep, user: ManageDep) -> IgnoredDeviceOut:
+    """Hide a scan-found unknown device from Pending. The network scan keeps it hidden (see discovery.py)."""
+    d = _get_managed(db, scope, device_id)
+    if d.discovered_by != "scan":
+        raise ApiError(409, "not_unknown", "Only devices found by the network scan can be ignored")
+    if d.state != "pending":
+        raise ApiError(409, "not_pending", "This device is not waiting for approval")
+    now = utcnow()
+    info = _discovery(d)
+    info.pop("auto_retired", None)
+    info.update({"ignored": True, "ignored_at": iso(now), "ignored_by": user.username})
+    _set_discovery(d, info)
+    d.state = "retired"
+    d.retired_at = now
+    audit.record(
+        db, request, user, "device.ignore", "device", d.id, {"hostname": d.hostname, "ip": d.primary_ip}, commit=False
+    )
+    db.commit()
+    return IgnoredDeviceOut(
+        id=d.id,
+        hostname=d.hostname,
+        primary_ip=d.primary_ip,
+        guessed_kind=str(info.get("kind") or "") or None,
+        ignored_at=now,
+        ignored_by=user.username,
+        last_seen_at=d.last_seen_at,
+    )
+
+
+@router.post("/{device_id}/restore", response_model=DeviceSummary)
+def restore_device(
+    device_id: int, request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep, user: ManageDep
+) -> DeviceSummary:
+    """Bring an ignored device back to Pending."""
+    d = _get_managed(db, scope, device_id)
+    if not _is_ignored(d):
+        raise ApiError(409, "not_ignored", "This device is not on the ignored list")
+    info = _discovery(d)
+    for k in ("ignored", "ignored_at", "ignored_by"):
+        info.pop(k, None)
+    _set_discovery(d, info)
+    d.state = "pending"
+    d.retired_at = None
+    audit.record(
+        db, request, user, "device.restore", "device", d.id, {"hostname": d.hostname, "ip": d.primary_ip}, commit=False
+    )
+    db.commit()
+    db.expire_all()
+    return _summary(db, provider, _get_visible(db, scope, d.id))
 
 
 @router.post("/approve-bulk", response_model=ApproveBulkOut)
@@ -206,6 +308,8 @@ def approve_bulk(body: ApproveBulkIn, request: Request, db: DbDep, scope: ScopeD
         d.state = "approved"
         d.room_id = room.id
         d.approved_at = now
+        if body.types and device_id in body.types:
+            d.type = body.types[device_id]
         approved.append(d.id)
     audit.record(
         db,
@@ -219,6 +323,7 @@ def approve_bulk(body: ApproveBulkIn, request: Request, db: DbDep, scope: ScopeD
             "skipped": [s.model_dump() for s in skipped],
             "use_naming_rule": body.use_naming_rule,
             "room_id": body.room_id,
+            **({"types": {str(k): v for k, v in body.types.items() if k in approved}} if body.types else {}),
         },
         commit=False,
     )
@@ -336,7 +441,11 @@ def approve_device(
     d.approved_at = utcnow()
     if body.type is not None:
         d.type = body.type
-    audit.record(db, request, user, "device.approve", "device", d.id, body.model_dump(), commit=False)
+    detail = body.model_dump(exclude_none=True)
+    if body.hostname and body.hostname.strip() and body.hostname.strip() != d.hostname:
+        detail["hostname_from"] = d.hostname
+        d.hostname = body.hostname.strip()
+    audit.record(db, request, user, "device.approve", "device", d.id, detail, commit=False)
     db.commit()
     db.expire_all()
     d = _get_visible(db, scope, d.id)

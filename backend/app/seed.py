@@ -11,11 +11,18 @@ from typing import Any
 from sqlalchemy import delete, func, insert, select
 from sqlalchemy.orm import Session
 
+from .agent_networks import ensure_agent_networks
 from .demo_logons import demo_logon_rows
 from .models import AuditLog, Branch, Device, Event, Firewall, Line, LogonEvent, Network, RdpSession, Room
 from .providers.demo import (
     BRANCH_SUBNET,
+    DEGRADED_EXCHANGE_LINE,
     DEGRADED_LINE_NAME,
+    DEMO_LINE_CHECKER,
+    DEMO_PENDING_SHARED,
+    DEMO_SHARED_PC,
+    DEMO_TRADING_PC,
+    EXCHANGE_LINES,
     LAYOUT,
     RDP_SERVER_COUNT,
     WARNING_FIREWALL_NAME,
@@ -26,6 +33,7 @@ from .providers.demo import (
 )
 from .rdp_clients import RDP_SOURCE, device_key_for
 from .timeutil import iso, utcnow
+from .type_guess import guess_device_type
 
 PC_MODELS = [
     ("Dell Inc.", "OptiPlex 3080", "Intel(R) Core(TM) i5-10500 CPU @ 3.10GHz", 6),
@@ -131,6 +139,149 @@ def _make_rdp_only(d: Device, ip: str, server_name: str, first_seen: datetime) -
     d.ips = [{"interface": "RDP client", "ip": ip, "prefix": 32, "mac": "", "gateway": None, "dhcp": False}]
     d.os = d.software = d.open_ports = d.security = None
     d.agent_version = d.mesh_node_id = None
+
+
+# Network purposes of the demo subnets (net_purpose.py). 10.10.3.0/24 was "seen by agents": purpose not set yet.
+DEMO_NET_PURPOSE = {
+    "192.168.5.0/24": "office",
+    "192.168.72.0/24": "trading",
+    "192.168.10.0/24": "management",
+    "10.10.1.0/24": "branch",
+    "10.10.2.0/24": "branch",
+    "10.10.3.0/24": "unknown",
+}
+
+
+def _demo_chassis(hostname: str, dtype: str) -> str:
+    if dtype in ("server", "rdp_server"):
+        return "rack"
+    return "laptop" if hostname.upper().startswith("LAPTOP-") else "desktop"
+
+
+def _set_demo_guess(d: Device, *, rdp_client_seen: bool = False, users_seen: int = 1, rdp_users: int = 0) -> None:
+    """The Pending page's type guess, from the same rules the Zabbix sync uses (type_guess.py)."""
+    os_name = str((d.os or {}).get("name") or "")
+    guess = guess_device_type(
+        os_name=os_name,
+        product_type="server" if "server" in os_name.lower() else "workstation",
+        chassis=str((d.hardware or {}).get("chassis") or ""),
+        users_seen=users_seen,
+        rdp_users=rdp_users,
+        rdp_client_seen=rdp_client_seen,
+    )
+    d.type_guess, d.type_guess_reason = guess.type, guess.reason
+
+
+def _fixed_inventory(
+    hostname: str, serial: str, server_os: bool, ips: list[tuple[str, str, str | None]], now: datetime
+) -> dict[str, Any]:
+    """Inventory without RNG draws: a Gigabyte desktop (like the dev PC) with Server 2022, or a Dell with Windows 10."""
+    if server_os:
+        manu, model, cpu, cores = SERVER_MODEL
+        ram, os_ = 32, {"name": "Windows Server 2022 Standard", "version": "21H2", "build": "20348.2762"}
+    else:
+        manu, model, cpu, cores = PC_MODELS[0]
+        ram, os_ = 8, {"name": "Windows 10 Pro", "version": "22H2", "build": "19045.4894"}
+    os_["install_date"] = (now - timedelta(days=400)).strftime("%Y-%m-%dT00:00:00Z")
+    os_["last_boot_at"] = None
+    ports = [{"proto": "tcp", "port": 135, "address": "0.0.0.0", "process": "svchost.exe"}]
+    if server_os:
+        ports += [
+            {"proto": "tcp", "port": 3389, "address": "0.0.0.0", "process": "svchost.exe"},
+            {"proto": "udp", "port": 3389, "address": "0.0.0.0", "process": "svchost.exe"},
+        ]
+    return {
+        "hardware": {
+            "manufacturer": manu,
+            "model": model,
+            "cpu": cpu,
+            "cpu_cores": cores,
+            "ram_gb": ram,
+            "disks": [{"name": "C:", "size_gb": 237.9, "free_gb": 142.3, "media": "SSD"}],
+            "bios_serial": serial,
+            "chassis": "desktop",
+        },
+        "os": os_,
+        "ips": [
+            {"interface": iface, "ip": ip, "prefix": 24, "mac": "", "gateway": gw, "dhcp": False}
+            for iface, ip, gw in ips
+        ],
+        "software": [
+            {"name": n, "version": v, "publisher": p, "installed_on": (now - timedelta(days=90)).strftime("%Y-%m-%d")}
+            for n, v, p in BASE_SOFTWARE
+        ],
+        "open_ports": ports,
+        "security": {
+            "antivirus": {"name": "Microsoft Defender Antivirus", "enabled": True, "up_to_date": True},
+            "windows_update": {
+                "pending_count": 0,
+                "last_installed_at": (now - timedelta(days=6)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            },
+        },
+    }
+
+
+def _add_trading_examples(db: Session, rooms: dict[tuple[str, str], Room], now: datetime) -> None:
+    """Demo of the shared PC type and the trading LAN (no RNG: added after every random draw).
+
+    - DEMO_SHARED_PC: a Windows Server desktop that several people use, on the office LAN and the trading LAN.
+    - DEMO_TRADING_PC: a dealer PC on the trading LAN only: "LAN only" there is normal.
+    - DEMO_PENDING_SHARED: a new agent device whose guess is "Shared PC" (Pending page).
+    """
+    room = rooms[("HO", "R1")]
+    examples: list[tuple[str, str, str, bool, list[tuple[str, str, str | None]]]] = [
+        (
+            DEMO_SHARED_PC,
+            "shared_pc",
+            "approved",
+            True,
+            [("Ethernet", "192.168.5.231", "192.168.5.1"), ("Ethernet 2", "192.168.72.231", None)],
+        ),
+        (DEMO_TRADING_PC, "pc", "approved", False, [("Ethernet", "192.168.72.101", None)]),
+        (
+            DEMO_PENDING_SHARED,
+            "shared_pc",
+            "pending",
+            True,
+            [("Ethernet", "192.168.5.232", "192.168.5.1"), ("Ethernet 2", "192.168.72.232", None)],
+        ),
+    ]
+    for i, (hostname, dtype, state, server_os, ips) in enumerate(examples):
+        serial = f"DEMO-TRD-{i + 1:03d}"
+        d = Device(
+            device_key=serial,
+            serial=serial,
+            hostname=hostname,
+            type=dtype,
+            state=state,
+            room_id=room.id if state == "approved" else None,
+            discovered_by="agent",
+            primary_ip=ips[0][1],
+            approved_at=now - timedelta(days=12) if state == "approved" else None,
+            created_at=now - timedelta(days=12) if state == "approved" else now - timedelta(hours=3),
+            last_seen_at=now - timedelta(minutes=2),
+            agent_version="7.0.4",
+            mesh_node_id=f"node//DEMOTRD{i + 1:03d}",
+        )
+        for k, v in _fixed_inventory(hostname, serial, server_os, ips, now).items():
+            setattr(d, k, v)
+        if hostname == DEMO_TRADING_PC:
+            # No internet on the trading LAN, and Windows Update is off there: "not reported" on the Security page.
+            d.security = {**(d.security or {}), "windows_update": None}
+        if server_os:
+            _set_demo_guess(d, users_seen=3, rdp_users=2)
+        db.add(d)
+        db.flush()
+        if state == "pending":
+            db.add(
+                Event(
+                    at=d.created_at,
+                    severity="info",
+                    kind="new_device",
+                    title=f"New device waiting for approval: {hostname}",
+                    device_id=d.id,
+                )
+            )
 
 
 def _security_variety(
@@ -300,7 +451,7 @@ def seed_demo(db: Session) -> None:
     # Networks
     net_defs = [
         ("192.168.5.0/24", "HO office LAN", "firewall", "HO-FGT-01", "HO", None, "192.168.5.1", 5),
-        ("192.168.72.0/24", "HO servers", "firewall", "HO-FGT-01", "HO", ("HO", "SR"), "192.168.72.1", 72),
+        ("192.168.72.0/24", "HO trading LAN", "firewall", "HO-FGT-01", "HO", ("HO", "SR"), "192.168.72.1", 72),
         ("192.168.10.0/24", "HO management", "manual", WARNING_FIREWALL_NAME, "HO", ("HO", "SR"), "192.168.10.1", 10),
         ("10.10.1.0/24", "Branch 1 LAN", "firewall", "BR1-FGT-01", "BR1", None, "10.10.1.1", None),
         ("10.10.2.0/24", "Branch 2 LAN", "firewall", "BR2-SOPHOS-01", "BR2", None, "10.10.2.1", None),
@@ -317,6 +468,7 @@ def seed_demo(db: Session) -> None:
                 room_id=rooms[room_key].id if room_key else None,
                 gateway=gw,
                 vlan=vlan,
+                purpose=DEMO_NET_PURPOSE.get(cidr, "office"),
             )
         )
 
@@ -324,7 +476,7 @@ def seed_demo(db: Session) -> None:
     line_defs = [
         (
             "Airtel Leased Line",
-            "leased",
+            "internet",
             "Airtel",
             "AIR/LL/004512",
             100,
@@ -337,7 +489,7 @@ def seed_demo(db: Session) -> None:
         ),
         (
             DEGRADED_LINE_NAME,
-            "leased",
+            "internet",
             "Jio",
             "JIO/ILL/88213",
             100,
@@ -350,7 +502,7 @@ def seed_demo(db: Session) -> None:
         ),
         (
             "Tata Leased Line",
-            "leased",
+            "internet",
             "Tata Communications",
             "TCL/ILL/55120",
             50,
@@ -394,6 +546,29 @@ def seed_demo(db: Session) -> None:
                 last_change_at=now - timedelta(hours=3 if name == DEGRADED_LINE_NAME else 24 * 9),
             )
         )
+    # Trading lines: two members over Tata (primary) and Airtel (backup), plus a single BSE colo line.
+    phones = {"Tata": "1800-266-1800", "Airtel": "1800-103-4444"}
+    for n, (member, segs, provider, role, probe_ips) in enumerate(EXCHANGE_LINES, start=1):
+        name = f"{member} {provider}"
+        db.add(
+            Line(
+                name=name,
+                kind="exchange",
+                isp=provider,
+                member=member,
+                segments=segs,
+                exchange=segs[0],
+                circuit_id=f"{'TCL' if provider == 'Tata' else 'AIR'}/TRD/{4100 + n}",
+                speed_mbps=10 if len(segs) > 1 else 4,
+                branch_id=branches["HO"].id,
+                static_ips=[],
+                probe_ips=probe_ips,
+                pair_role=role,
+                support_phone=phones[provider],
+                last_state="degraded" if name == DEGRADED_EXCHANGE_LINE else "up",
+                last_change_at=now - timedelta(hours=2 if name == DEGRADED_EXCHANGE_LINE else 24 * 12),
+            )
+        )
 
     devices: list[Device] = []
 
@@ -416,6 +591,7 @@ def seed_demo(db: Session) -> None:
         )
         if agent:
             inv = _inventory(rng, hostname, dtype, ip, gateway, serial)
+            inv["hardware"]["chassis"] = _demo_chassis(hostname, dtype)  # no RNG draw
             for k, v in inv.items():
                 setattr(d, k, v)
             d.agent_version = "7.0.4"
@@ -477,6 +653,7 @@ def seed_demo(db: Session) -> None:
     for hostname, dtype, ip in pending:
         gw = ip.rsplit(".", 1)[0] + ".1"
         d = add_device(hostname, dtype, None, ip, gw, state="pending")
+        _set_demo_guess(d, rdp_client_seen=dtype == "rdp_client")
         db.flush()
         db.add(
             Event(
@@ -589,6 +766,18 @@ def seed_demo(db: Session) -> None:
                 room_id=rooms[("BR3", "R1")].id if kind == "room_switch_suspect" else None,
             )
         )
+    member_b = db.scalar(select(Line).where(Line.name == "Member B Tata"))
+    if member_b is not None:
+        for hours, sev, kind, title in (
+            (30, "warning", "exchange_on_backup", "Member B running on backup (Airtel)"),
+            (29, "info", "exchange_restored", "Member B connectivity restored"),
+        ):
+            db.add(Event(at=now - timedelta(hours=hours), severity=sev, kind=kind, title=title, line_id=member_b.id))
+    # The trading lines are pinged from a server on the trading network (the agent method).
+    checker = by_name.get(DEMO_LINE_CHECKER)
+    for ln in db.scalars(select(Line).where(Line.kind == "exchange")).all():
+        ln.check_method = "agent"
+        ln.check_device_id = checker.id if checker is not None else None
     if agentless:
         first = agentless[0]
         bcode, rcode = first.hostname.split("-")[:2]
@@ -603,6 +792,12 @@ def seed_demo(db: Session) -> None:
                 room_id=first.room_id,
             )
         )
+    # A shared PC and a trading-LAN PC (after every RNG draw, so the rest of the demo data stays the same).
+    _add_trading_examples(db, rooms, now)
+    # Subnets the demo agents report that no network covers yet (same rule as the Zabbix sync).
+    db.flush()
+    ensure_agent_networks(db)
+
     # Login history (last 14 days)
     logon_rows = demo_logon_rows(devices, now)
     if logon_rows:
@@ -615,7 +810,8 @@ def is_empty(db: Session) -> bool:
 
 
 def wipe_inventory(db: Session) -> None:
-    for model in (LogonEvent, RdpSession, Event, Device, Line, Network, Firewall, Room, Branch):
+    # Lines before devices: an exchange line points at its checker device.
+    for model in (LogonEvent, RdpSession, Event, Line, Device, Network, Firewall, Room, Branch):
         db.execute(delete(model))
     db.execute(delete(AuditLog).where(AuditLog.action.like("seed.%")))
     db.commit()

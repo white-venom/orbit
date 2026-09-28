@@ -386,3 +386,138 @@ zabbix_export:
         - macro: '{$ORBIT.OUTSIDE.NODATA}'
           value: 10m
           description: 'No orbit.outside data for this long = outside view unknown (same limit as the Orbit backend).'
+    - uuid: 74841452b2df4bdfad0e1aeb36cac0b6
+      template: 'Orbit Line Checker'
+      name: 'Orbit Line Checker'
+      description: |
+        Orbit: the primary check of the trading lines. Linked to the PC/server on the trading network that pings the
+        trading gateways (the Orbit host can't reach them). Together with "Orbit Windows".
+        orbit.linecheck returns {checked_at, targets:[{ip, ok (1/0), sent, received, loss_pct, avg_ms|null, max_ms|null}]}.
+        Targets: the host macro {$ORBIT.LINE.TARGETS} ("ip1,ip2"), set by the Orbit backend when a trading line is
+        saved with "Checked from: <this device>" (the backend also links this template). Empty macro =
+        C:\ProgramData\Orbit\line-targets.json (manual fallback).
+        Discovery makes one set of numeric items per IP: orbit.linecheck.ok/ms/max/loss[<ip>]. The Orbit backend
+        finds them by key on any host and uses them for every exchange line whose probe IP matches.
+      vendor:
+        name: Orbit
+        version: 7.0-1
+      groups:
+        - name: Templates/Orbit
+      items:
+        - uuid: 2c98200b04d3453cbc279d119e076954
+          name: 'Orbit: exchange line pings (JSON)'
+          type: ZABBIX_ACTIVE
+          key: 'orbit.linecheck["{$ORBIT.LINE.TARGETS}"]'
+          delay: 30s
+          timeout: 12s
+          history: 1d
+          value_type: TEXT
+          description: '5 pings per exchange-side IP every 30 s (collectors/linecheck.ps1). The per-IP numbers are split out by the discovery rule below.'
+          tags:
+            - tag: component
+              value: lines
+          triggers:
+            - uuid: 1d942a193a0c4ab3a69e7ccfe2d18026
+              expression: 'nodata(/Orbit Line Checker/orbit.linecheck["{$ORBIT.LINE.TARGETS}"],{$ORBIT.LINECHECK.NODATA})=1'
+              name: '{HOST.NAME}: line checker sent no data for {$ORBIT.LINECHECK.NODATA}'
+              priority: WARNING
+              description: 'The trading-LAN PC that pings the exchange IPs is off or lost its connection. Exchange lines show "no data" meanwhile.'
+              tags:
+                - tag: scope
+                  value: availability
+      discovery_rules:
+        - uuid: aef7f39187014964a49ff78fb83c74f8
+          name: 'Exchange IPs discovery'
+          type: DEPENDENT
+          key: orbit.linecheck.discovery
+          delay: '0'
+          lifetime: 7d
+          master_item:
+            key: 'orbit.linecheck["{$ORBIT.LINE.TARGETS}"]'
+          lld_macro_paths:
+            - lld_macro: '{#IP}'
+              path: $.ip
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.targets
+          item_prototypes:
+            - uuid: 6b2c5b9e8cb24f938d1ee17df71ec8f6
+              name: 'Exchange IP {#IP}: reachable'
+              type: DEPENDENT
+              key: 'orbit.linecheck.ok[{#IP}]'
+              history: 31d
+              trends: 400d
+              master_item:
+                key: 'orbit.linecheck["{$ORBIT.LINE.TARGETS}"]'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.targets[?(@.ip == ''{#IP}'')].ok.first()'
+              tags:
+                - tag: component
+                  value: lines
+            - uuid: a2dc26c407e149a6b6a0c2379692486a
+              name: 'Exchange IP {#IP}: average latency'
+              type: DEPENDENT
+              key: 'orbit.linecheck.ms[{#IP}]'
+              history: 31d
+              trends: 400d
+              value_type: FLOAT
+              units: ms
+              master_item:
+                key: 'orbit.linecheck["{$ORBIT.LINE.TARGETS}"]'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.targets[?(@.ip == ''{#IP}'')].avg_ms.first()'
+                  error_handler: DISCARD_VALUE
+              tags:
+                - tag: component
+                  value: lines
+            - uuid: 4fe5f15cf4e747ffacfc0bd61d521e10
+              name: 'Exchange IP {#IP}: highest latency'
+              type: DEPENDENT
+              key: 'orbit.linecheck.max[{#IP}]'
+              history: 31d
+              trends: 400d
+              value_type: FLOAT
+              units: ms
+              master_item:
+                key: 'orbit.linecheck["{$ORBIT.LINE.TARGETS}"]'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.targets[?(@.ip == ''{#IP}'')].max_ms.first()'
+                  error_handler: DISCARD_VALUE
+              tags:
+                - tag: component
+                  value: lines
+            - uuid: 955b9f771e034159845965b001e77102
+              name: 'Exchange IP {#IP}: packet loss'
+              type: DEPENDENT
+              key: 'orbit.linecheck.loss[{#IP}]'
+              history: 31d
+              trends: 400d
+              value_type: FLOAT
+              units: '%'
+              master_item:
+                key: 'orbit.linecheck["{$ORBIT.LINE.TARGETS}"]'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.targets[?(@.ip == ''{#IP}'')].loss_pct.first()'
+              tags:
+                - tag: component
+                  value: lines
+      tags:
+        - tag: class
+          value: os
+        - tag: target
+          value: windows
+      macros:
+        - macro: '{$ORBIT.LINE.TARGETS}'
+          description: 'Comma-separated trading-gateway IPs this host pings. Set per host by the Orbit backend; empty = line-targets.json.'
+        - macro: '{$ORBIT.LINECHECK.NODATA}'
+          value: 3m
+          description: 'No orbit.linecheck data for this long = the exchange IPs checked by this PC show no data (same limit as the Orbit backend).'

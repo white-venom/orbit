@@ -13,6 +13,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session, sessionmaker
 
 from . import __version__
+from .agent_updates import RateLimiter
+from .agent_updates import seed_demo as seed_demo_agent_updates
 from .bootstrap import ensure_admin, warn_insecure
 from .config import Settings, get_settings
 from .db import Base, make_engine, make_sessionmaker, run_migrations
@@ -22,6 +24,7 @@ from .live import LiveState
 from .middleware import ApiHardeningMiddleware
 from .providers import build_provider
 from .routers import (
+    agent_updates,
     audit,
     auth,
     devices,
@@ -86,6 +89,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if is_empty(db):
                     log.info("Empty database: seeding demo data")
                     seed_demo(db)
+                seed_demo_agent_updates(db)
         task = None
         if settings.data_source == "zabbix":
             task = asyncio.create_task(_zabbix_sync_loop(app))
@@ -119,6 +123,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.secret_box = SecretBox(settings.fernet_key)
     app.state.live_state = LiveState(settings.refresh_seconds)
     app.state.discovery = build_runner(settings, app.state.sessionmaker, app.state.provider)
+    app.state.agent_limiter = RateLimiter()
 
     if settings.cors_origin_list:
         app.add_middleware(
@@ -135,6 +140,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(fleet_security.router, prefix="/api")
     app.include_router(discovery_routes.router, prefix="/api")
     app.include_router(logons_routes.router, prefix="/api")
+    app.include_router(agent_updates.agent_router, prefix="/api")
+    app.include_router(agent_updates.router, prefix="/api")
     return app
 
 

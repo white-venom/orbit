@@ -1,0 +1,32 @@
+import { describe, expect, it } from 'vitest'
+import { auditActionLabel, auditTargetLabel, auditValue } from './audit'
+import { missingReason } from './status'
+
+describe('audit log labels', () => {
+  it('turns action keys into plain English', () => {
+    expect(auditActionLabel('device.approve')).toBe('Approved a device')
+    expect(auditActionLabel('auth.login_failed')).toBe('Sign-in failed')
+    // A key added later still reads as words, never as a raw code.
+    expect(auditActionLabel('switch.port_reset')).toBe('Switch: port reset')
+    expect(auditTargetLabel('line')).toBe('Internet line')
+    expect(auditTargetLabel('mesh_node')).toBe('Mesh node')
+  })
+
+  it('shows detail values as short text', () => {
+    expect(auditValue(['a', 'b'])).toBe('a, b')
+    expect(auditValue({ room_id: 4, ok: true })).toBe('room id: 4; ok: yes')
+    expect(auditValue(null)).toBe('—')
+    expect(auditValue([])).toBe('none')
+  })
+})
+
+describe('why a device value is missing', () => {
+  const pc = { type: 'pc' as const, discovered_by: 'agent' as const, agent_version: '7.0', online: 'online' as const }
+  it('names the reason instead of a bare dash', () => {
+    expect(missingReason(pc)).toBe('Not reported yet')
+    expect(missingReason({ ...pc, online: 'offline' })).toBe('Not reported (device is offline)')
+    expect(missingReason({ ...pc, discovered_by: 'rdp' })).toBe('Needs the Orbit agent')
+    expect(missingReason({ ...pc, discovered_by: 'scan', agent_version: null })).toBe('Needs the Orbit agent')
+    expect(missingReason({ ...pc, type: 'switch', discovered_by: 'manual' })).toBe('Not collected for this device type')
+  })
+})

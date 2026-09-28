@@ -24,6 +24,9 @@ $failures = 0
 $outsideTargets = Join-Path $testData 'outside-targets-test.json'
 [IO.File]::WriteAllText($outsideTargets, '[{"ip":"192.0.2.1","ports":[443]},{"ip":"127.0.0.1","ports":[135,1]}]')
 $outsideExpect = @{ '192.0.2.1' = @{ ping = $false; ports = @{ 443 = $false } }; '127.0.0.1' = @{ ping = $true; ports = @{ 135 = $true; 1 = $false } } }
+# orbit.linecheck test target: this PC only (a dead IP would take the full 5 x 1 s timeout).
+$lineTargets = Join-Path $testData 'line-targets-test.json'
+[IO.File]::WriteAllText($lineTargets, '["127.0.0.1"]')
 
 # ---------- 1. parse check ----------
 if (-not $SkipParse) {
@@ -67,7 +70,7 @@ function Test-Fields {
 $specs = @(
     @{ Key = 'orbit.inventory'; Script = 'inventory.ps1'; Kind = 'object'
        Fields = @('hostname','manufacturer','model','bios_serial','cpu','cpu_cores','ram_gb','disks','domain','workgroup','logged_in_user',
-                  'os.name','os.version','os.build','os.install_date','os.last_boot_at'); ItemFields = @() }
+                  'chassis','chassis_types','os.name','os.version','os.build','os.install_date','os.last_boot_at','os.product_type'); ItemFields = @() }
     @{ Key = 'orbit.ips'; Script = 'ips.ps1'; Kind = 'array'; Fields = @(); ItemFields = @('interface','ip','prefix','mac','gateway','dhcp') }
     @{ Key = 'orbit.software'; Script = 'software.ps1'; Kind = 'array'; Fields = @(); ItemFields = @('name','version','publisher','installed_on') }
     @{ Key = 'orbit.ports'; Script = 'ports.ps1'; Kind = 'array'; Fields = @(); ItemFields = @('proto','port','address','process') }
@@ -90,6 +93,10 @@ $specs = @(
     # Temp targets file; -SkipPublicIp so only the one sample run below does the public-IP lookup.
     @{ Key = 'orbit.outside (test targets)'; Script = 'outside.ps1'; Kind = 'outside'; Args = @('-TargetsFile', $outsideTargets, '-SkipPublicIp')
        Fields = @('checked_at','source_public_ip','targets'); ItemFields = @('ip','ping_ok','ping_ms','ports') }
+    # Exchange-line fallback: no targets file -> {"targets":[]}; with the loopback target -> one row.
+    @{ Key = 'orbit.linecheck'; Script = 'linecheck.ps1'; Kind = 'object'; Fields = @('checked_at','targets'); ItemFields = @() }
+    @{ Key = 'orbit.linecheck (test target)'; Script = 'linecheck.ps1'; Kind = 'object'; Args = @('-TargetsFile', $lineTargets)
+       Fields = @('checked_at','targets'); ItemFields = @() }
 )
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
@@ -170,6 +177,11 @@ foreach ($s in $specs) {
                 }
             } else {
                 $problems += Test-Fields $obj $s.Fields ''
+                if ($s.Key -eq 'orbit.inventory' -and $obj.PSObject.Properties['chassis']) {
+                    # Feeds the Pending-page type guess (backend app/type_guess.py).
+                    if (@('rack', 'server', 'desktop', 'laptop', 'vm', 'other', 'unknown') -notcontains [string]$obj.chassis) { $problems += "bad chassis '$($obj.chassis)'" }
+                    $summary = 'chassis={0} ({1}), os={2}' -f $obj.chassis, (@($obj.chassis_types) -join ','), $obj.os.product_type
+                }
             }
         }
     }

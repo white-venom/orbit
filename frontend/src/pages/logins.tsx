@@ -46,7 +46,9 @@ function RangePicks({ value, onChange }: { value: LogonRange; onChange: (v: Logo
 }
 
 function SourceCell({ e }: { e: LogonEvent }) {
-  if (!e.source_host && !e.source_ip) return <span className="text-subtle">{DASH}</span>
+  // Console logons and unlocks have no network source: the person was at the machine.
+  if (!e.source_host && !e.source_ip)
+    return <span className="text-subtle">{e.logon_type === 2 || e.logon_type === 7 || e.logon_type === 11 ? 'At the machine' : DASH}</span>
   return (
     <span className="font-mono text-[12.5px]">
       {e.source_host ?? e.source_ip}
@@ -70,9 +72,9 @@ export function LogonsTable({
       key: 'at',
       header: 'Time',
       cell: (e) => (
-        <Tooltip content={relativeTime(e.at)}>
-          <span className="tabular-nums text-muted">{absoluteTime(e.at)}</span>
-        </Tooltip>
+        <span className="tabular-nums text-muted">
+          {absoluteTime(e.at)} <span className="text-subtle max-md:hidden">· {relativeTime(e.at)}</span>
+        </span>
       ),
     },
     {
@@ -110,7 +112,7 @@ export function LogonsTable({
                   {e.room_name}
                 </span>
               ) : (
-                <span className="text-subtle">{DASH}</span>
+                <span className="text-subtle">No room yet</span>
               ),
           },
         ]

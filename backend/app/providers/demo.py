@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from .. import exchange_lines as exl
+from .. import market_hours as mhours
 from ..models import Device, Firewall, Line
 from ..timeutil import utcnow
 from .base import (
@@ -48,8 +50,26 @@ LAYOUT: list[tuple[str, str, bool, list[tuple[str, str, int]]]] = [
 ]
 RDP_SERVER_COUNT = 20
 DEGRADED_LINE_NAME = "Jio Leased Line"
+# Trading lines: (member, segments, provider, pair role, probe IPs). Generic names and made-up private
+# IPs; the real members and gateway IPs are entered by the admin. NSE/BSE answer in 2-8 ms, MCX in 3-10 ms.
+EXCHANGE_LINES: list[tuple[str, list[str], str, str | None, list[str]]] = [
+    ("Member A", ["NSE", "BSE", "MCX"], "Tata", "primary", ["172.19.10.1", "172.19.10.2"]),
+    ("Member A", ["NSE", "BSE", "MCX"], "Airtel", "backup", ["172.19.20.1"]),
+    ("Member B", ["NSE"], "Tata", "primary", ["172.20.10.1"]),
+    ("Member B", ["NSE"], "Airtel", "backup", ["172.20.20.1"]),
+    ("BSE colo", ["BSE"], "Tata", None, ["172.21.10.1"]),  # a single line, no backup
+]
+DEGRADED_EXCHANGE_LINE = "Member A Airtel"
+DEMO_LINE_CHECKER = "HO-SR-APP01"  # the server that pings the exchange IPs in the demo
+EXCHANGE_LATENCY = {"NSE": (4.5, 1.5), "BSE": (4.8, 1.6), "MCX": (6.3, 2.0)}  # (base ms, swing ms)
 WARNING_FIREWALL_NAME = "HO-SOPHOS-01"
 BRANCH_SUBNET = {"BR1": "10.10.1", "BR2": "10.10.2", "BR3": "10.10.3"}
+# Shared PC / trading LAN demo (seed._add_trading_examples): a Windows Server desktop used by 3 people, a
+# dealer PC on the trading LAN only (always "LAN only", which is normal there), and a pending shared PC.
+DEMO_SHARED_PC = "HO-R1-SPC01"
+DEMO_TRADING_PC = "HO-R1-TRD01"
+DEMO_PENDING_SHARED = "WIN-7Q2HD5L8KMN"
+DEMO_TRADING_ONLY = frozenset({DEMO_TRADING_PC})
 FIRST_NAMES = [
     "pankaj",
     "sujeet",
@@ -135,7 +155,7 @@ def _clamp(v: float, lo: float, hi: float) -> float:
 
 
 def _is_online(hostname: str, dtype: str, ts: float) -> bool:
-    if dtype == "server":
+    if dtype in ("server", "shared_pc"):
         return True
     if dtype == "rdp_server":
         return _h(hostname, "off", _bucket(ts, 3600)) >= 0.03
@@ -204,12 +224,14 @@ class DemoProvider(Provider):
                 out[d.id] = live
                 continue
             live.internet = "lan_only" if _h(d.hostname, "lan", _bucket(ts, 6 * 3600)) < 0.04 else "internet_ok"
+            if d.hostname in DEMO_TRADING_ONLY:
+                live.internet = "lan_only"  # the trading LAN has no gateway
             live.cpu_pct = _cpu(d.hostname, d.type, ts)
             live.ram_pct = _ram(d.hostname, d.type, ts)
             live.rx_bps = _net(d.hostname, d.type, ts, "rx")
             live.tx_bps = _net(d.hostname, d.type, ts, "tx")
             day_start = datetime.fromtimestamp(_bucket(ts, 86400) * 86400, UTC) + timedelta(hours=2, minutes=30)
-            if d.type in ("server", "rdp_server"):
+            if d.type in ("server", "rdp_server", "shared_pc"):
                 boot = day_start - timedelta(
                     days=3 + int(_h(d.hostname, "boot") * 20), minutes=int(_h(d.hostname, "bm") * 300)
                 )
@@ -218,7 +240,7 @@ class DemoProvider(Provider):
                 if boot > now:
                     boot -= timedelta(days=1)
             live.uptime_seconds = int((now - boot).total_seconds())
-            if d.type in ("pc", "rdp_client"):
+            if d.type in ("pc", "rdp_client", "shared_pc"):
                 live.logged_in_user = user_for(d.hostname)
                 live.last_input_at = now - timedelta(seconds=int(_h(d.hostname, "idle", _bucket(ts, 300)) ** 3 * 1800))
             if d.type == "rdp_server":
@@ -270,9 +292,13 @@ class DemoProvider(Provider):
 
     # ---- lines ----------------------------------------------------------------------
     def line_live(self, lines: list[Line]) -> dict[int, LineLive]:
-        ts = self._now().timestamp()
+        now = self._now()
+        ts = now.timestamp()
         out: dict[int, LineLive] = {}
         for ln in lines:
+            if exl.is_exchange(ln):
+                out[ln.id] = _demo_exchange_line(ln, now)
+                continue
             degraded = ln.name == DEGRADED_LINE_NAME
             key = f"line{ln.id}{ln.name}"
             base_lat = 22.0 if ln.kind == "broadband" else 9.0
@@ -384,6 +410,47 @@ class DemoProvider(Provider):
         ts = self._now().timestamp()
         by_name = {d.hostname.upper(): d for d in known if d.state != "retired"}
         return {sw.id: _demo_switch(sw, by_name, ts) for sw in switches if sw.state != "retired"}
+
+
+# ---- Demo exchange lines ------------------------------------------------------------------------
+
+
+def _demo_exchange_line(ln: Line, now: datetime) -> LineLive:
+    """Realistic exchange-line pings: a few ms, no loss; DEGRADED_EXCHANGE_LINE loses 3-5 % of pings."""
+    ts = now.timestamp()
+    degraded = ln.name == DEGRADED_EXCHANGE_LINE
+    segs = exl.segments(ln)
+    slowest = "MCX" if "MCX" in segs else "BSE" if segs == ["BSE"] else "NSE"
+    base, swing = EXCHANGE_LATENCY[slowest]
+    key = f"xline{ln.id}{ln.name}"
+    probes: list[exl.ProbeResult] = []
+    for i, ip in enumerate(ln.probe_ips or []):
+        lat = _clamp(_wave(f"{key}{ip}lat", ts, base + 0.4 * i, swing, 1800), 1.5, 12.0)
+        loss = _clamp(_wave(f"{key}{ip}loss", ts, 4.0, 1.0), 3.0, 5.0) if degraded else 0.0
+        probes.append(
+            exl.ProbeResult(
+                ip=ip,
+                ok=True,
+                latency_ms=round(lat, 1),
+                max_ms=round(lat * (1.6 if degraded else 1.3), 1),
+                loss_pct=round(loss, 1),
+                source="demo",
+            )
+        )
+    state, latency, loss_pct = exl.line_state(probes, exl.threshold_ms(ln))
+    mh = exl.market(ln)
+    today = mhours.today_window(mh, now)
+    speed = (ln.speed_mbps or 10) * 1e6
+    return LineLive(
+        state=state,
+        latency_ms=latency,
+        loss_pct=loss_pct,
+        rx_bps=round(max(0.0, _wave(key + "rx", ts, speed * 0.25, speed * 0.15, 2700))),
+        tx_bps=round(max(0.0, _wave(key + "tx", ts, speed * 0.1, speed * 0.05, 2700))),
+        probe_checks=probes,
+        market_uptime_today_pct=(98.9 if degraded else 100.0) if today else None,
+        market_uptime_30d_pct=99.21 if degraded else round(99.9 + _h(key, "up") * 0.09, 2),
+    )
 
 
 # ---- Demo switch layouts ----------------------------------------------------------------------
@@ -585,7 +652,7 @@ def _processes(client: str, ts: float) -> list[LiveProcess]:
 # "heavy" user per server. PCs: the console user, sometimes nobody, sometimes a disconnected second user.
 # Servers: a disconnected administrator, now and then an IT admin working over RDP.
 
-USER_TYPES = ("pc", "rdp_client", "server")
+USER_TYPES = ("pc", "rdp_client", "server", "shared_pc")
 _Apps = list[tuple[str, int, float, float, str | None]]  # name, process count, cpu %, MB, window title
 
 
@@ -644,6 +711,31 @@ def _pc_boot_ts(hostname: str, ts: float) -> float:
 
 
 def _pc_user_plan(hostname: str, dtype: str, ts: float) -> list[_PlannedSession]:
+    if dtype == "shared_pc":
+        # A Windows Server desktop: the person at the desk plus two colleagues over RDP.
+        day = _bucket(ts, 86400) * 86400 + 3 * 3600
+        start = day if day < ts - 600 else day - 86400
+        return [
+            _PlannedSession(1, user_for(hostname), "active", start, int(_h(hostname, "i0", _bucket(ts, 60)) * 40)),
+            _PlannedSession(
+                3,
+                "pankaj.ho",
+                "active",
+                start + 900,
+                int(_h(hostname, "i1", _bucket(ts, 60)) * 60),
+                client_name="HO-R3-PC02",
+                client_ip="192.168.5.71",
+            ),
+            _PlannedSession(
+                5,
+                "sujeet.ho",
+                "idle",
+                start + 1800,
+                1200 + int(_h(hostname, "i2", _bucket(ts, 300)) * 600),
+                client_name="HO-R3-PC03",
+                client_ip="192.168.5.72",
+            ),
+        ]
     if dtype == "server":
         admin_logon = ts - 86400 * (2 + int(_h(hostname, "adm") * 6)) - 3600
         plan = [

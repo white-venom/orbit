@@ -5,6 +5,7 @@ import { useSecurity } from '@/lib/queries'
 import {
   filterIssues,
   issueKindLabel,
+  NOT_REPORTED_LINK,
   securityTiles,
   severityFilterLabel,
   SEVERITY_ORDER,
@@ -18,7 +19,6 @@ import { DataTable, type Column } from '@/components/ui/data-table'
 import { EmptyState, ErrorState, Freshness, PageHeader } from '@/components/ui/feedback'
 import { Input, NativeSelect } from '@/components/ui/form'
 import { StatTile } from '@/components/ui/stat-tile'
-import { Tooltip } from '@/components/ui/tooltip'
 import { Mono } from '@/components/domain'
 import { SeverityBadge } from '@/components/security'
 
@@ -104,7 +104,7 @@ export function SecurityPage() {
             {i.room_name}
           </span>
         ) : (
-          <span className="text-subtle">Not placed</span>
+          <span className="text-subtle">No room yet</span>
         ),
     },
     {
@@ -118,12 +118,9 @@ export function SecurityPage() {
       key: 'detail',
       header: 'Detail',
       hideBelow: 'lg',
-      className: 'max-w-[480px]',
-      cell: (i) => (
-        <Tooltip content={i.detail}>
-          <span className="block truncate text-muted">{i.detail}</span>
-        </Tooltip>
-      ),
+      // Wraps instead of cutting off: the full text is what the admin needs to act on.
+      className: 'min-w-[280px] max-w-[480px] whitespace-normal',
+      cell: (i) => <span className="text-muted">{i.detail}</span>,
     },
   ]
 
@@ -169,7 +166,7 @@ export function SecurityPage() {
                   ? [
                       { kind: 'crit', label: 'off', value: tiles.antivirusOff },
                       { kind: 'warn', label: 'outdated', value: tiles.antivirusOutdated },
-                      { kind: 'unknown', label: 'no data', value: tiles.antivirusUnknown },
+                      { kind: 'unknown', label: 'not reported', value: tiles.antivirusUnknown, to: NOT_REPORTED_LINK.antivirus },
                     ]
                   : undefined
               }
@@ -185,7 +182,7 @@ export function SecurityPage() {
                 tiles
                   ? [
                       { kind: 'ok', label: 'up to date', value: tiles.updatesUpToDate },
-                      { kind: 'unknown', label: 'no data', value: tiles.updatesUnknown },
+                      { kind: 'unknown', label: 'not reported', value: tiles.updatesUnknown, to: NOT_REPORTED_LINK.updates },
                     ]
                   : undefined
               }
@@ -219,7 +216,13 @@ export function SecurityPage() {
                 selectedKey={port !== null && portName ? `${port}-${portName}` : null}
                 onRowClick={showPort}
                 initialSort={{ key: 'sev', dir: 'asc' }}
-                empty={<EmptyState icon={<ShieldCheck />} title="No risky ports found" />}
+                empty={
+                  data?.totals.devices === 0 ? (
+                    <EmptyState title="Not checked yet">No PC or server has sent its open ports yet.</EmptyState>
+                  ) : (
+                    <EmptyState icon={<ShieldCheck />} title="No risky ports found" />
+                  )
+                }
               />
             </Card>
 
@@ -283,7 +286,12 @@ export function SecurityPage() {
                   onRowClick={(i) => navigate(`/devices/${i.device_id}`)}
                   initialSort={{ key: 'sev', dir: 'asc' }}
                   empty={
-                    data && data.issues.length === 0 ? (
+                    data && data.totals.devices === 0 ? (
+                      <EmptyState icon={<ShieldCheck />} title="No PCs or servers have reported yet">
+                        The checks run on every PC and server with the Orbit agent. Results appear here a few minutes after
+                        the first devices are approved.
+                      </EmptyState>
+                    ) : data && data.issues.length === 0 ? (
                       <EmptyState icon={<ShieldCheck />} title="No security issues found">
                         Every PC and server passed the antivirus, update, port and disk checks.
                       </EmptyState>

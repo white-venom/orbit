@@ -24,6 +24,7 @@ import { EmptyState, Skeleton } from '@/components/ui/feedback'
 import { StatusBadge } from '@/components/ui/status'
 import { useToast } from '@/components/ui/toast'
 import { Mono } from '@/components/domain'
+import { OverflowList } from '@/components/overflow-list'
 
 const errText = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback)
 
@@ -59,28 +60,27 @@ function RoomSelect({
   'aria-describedby'?: string
   'aria-label'?: string
 }) {
+  const none = branches.every((b) => b.rooms.every((r) => exclude.includes(r.id)))
   return (
-    <NativeSelect id={id} {...aria} value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value="">Choose a room…</option>
-      {branches.map((b) => {
-        const rooms = b.rooms.filter((r) => !exclude.includes(r.id))
-        if (rooms.length === 0) return null
-        return (
-          <optgroup key={b.id} label={b.name}>
-            {rooms.length === 0 ? (
-              <option disabled value="">
-                No rooms yet. Add one first
-              </option>
-            ) : null}
-            {rooms.map((r) => (
-              <option key={r.id} value={r.id}>
-                {b.name} → {r.name} ({r.code})
-              </option>
-            ))}
-          </optgroup>
-        )
-      })}
-    </NativeSelect>
+    <>
+      <NativeSelect id={id} {...aria} value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">{none ? 'No other room yet' : 'Choose a room…'}</option>
+        {branches.map((b) => {
+          const rooms = b.rooms.filter((r) => !exclude.includes(r.id))
+          if (rooms.length === 0) return null
+          return (
+            <optgroup key={b.id} label={b.name}>
+              {rooms.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {b.name} → {r.name} ({r.code})
+                </option>
+              ))}
+            </optgroup>
+          )
+        })}
+      </NativeSelect>
+      {none ? <p className="text-xs text-subtle">Close this and use Add branch or Add room on the Locations page first.</p> : null}
+    </>
   )
 }
 
@@ -490,7 +490,8 @@ export function MoveDevicesDialog({
   devices: DeviceSummary[]
   branches: Branch[]
   onClose: () => void
-  onDone: () => void
+  /** Called with the ids that were skipped, so the page can keep them selected. */
+  onDone: (skippedIds: number[]) => void
 }) {
   const toast = useToast()
   const [target, setTarget] = useState('')
@@ -500,9 +501,9 @@ export function MoveDevicesDialog({
     mutationFn: () => api.bulkUpdateDevices({ ids: devices.map((d) => d.id), room_id: Number(target) }),
     onSuccess: (r) => {
       const text = bulkResultText('moved', r.updated, r.skipped, new Map(devices.map((d) => [d.id, d.hostname])))
-      if (r.skipped.length) toast.error(text)
+      if (r.skipped.length) toast.error(`${text}. The skipped devices stay selected.`)
       else toast.success(`${text} to ${label}`)
-      onDone()
+      onDone(r.skipped.map((s) => s.id))
       onClose()
     },
     onError: (e) => setServerError(errText(e, 'Could not move the devices')),
@@ -535,24 +536,36 @@ export function MoveDevicesDialog({
   )
 }
 
+/** The selected devices: the first few by name, "+N" opens the full list with each one's current room. */
 function DeviceNames({ devices }: { devices: DeviceSummary[] }) {
-  const shown = devices.slice(0, 8)
   return (
-    <p className="text-sm text-muted">
-      {shown.map((d, i) => (
-        <span key={d.id}>
-          {i > 0 ? ', ' : ''}
-          <Mono>{d.hostname}</Mono>
-        </span>
-      ))}
-      {devices.length > shown.length ? ` and ${devices.length - shown.length} more` : ''}
-    </p>
+    <div className="text-sm text-muted">
+      <OverflowList
+        items={devices.map((d) => ({
+          key: String(d.id),
+          label: d.hostname,
+          detail: d.room_name ? `Now in ${d.branch_name} → ${d.room_name}` : 'No room yet',
+        }))}
+        shown={8}
+        mono
+        noun={['selected device', 'selected devices']}
+      />
+    </div>
   )
 }
 
-const BULK_TYPES: DeviceType[] = ['pc', 'server', 'rdp_server', 'rdp_client', 'switch', 'printer', 'other']
+const BULK_TYPES: DeviceType[] = ['pc', 'shared_pc', 'server', 'rdp_server', 'rdp_client', 'switch', 'printer', 'other']
 
-export function ChangeTypeDialog({ devices, onClose, onDone }: { devices: DeviceSummary[]; onClose: () => void; onDone: () => void }) {
+export function ChangeTypeDialog({
+  devices,
+  onClose,
+  onDone,
+}: {
+  devices: DeviceSummary[]
+  onClose: () => void
+  /** Called with the ids that were skipped, so the page can keep them selected. */
+  onDone: (skippedIds: number[]) => void
+}) {
   const toast = useToast()
   const [type, setType] = useState<DeviceType | ''>('')
   const [serverError, setServerError] = useState<string | null>(null)
@@ -560,9 +573,9 @@ export function ChangeTypeDialog({ devices, onClose, onDone }: { devices: Device
     mutationFn: () => api.bulkUpdateDevices({ ids: devices.map((d) => d.id), type: type as DeviceType }),
     onSuccess: (r) => {
       const text = bulkResultText('changed', r.updated, r.skipped, new Map(devices.map((d) => [d.id, d.hostname])))
-      if (r.skipped.length) toast.error(text)
+      if (r.skipped.length) toast.error(`${text}. The skipped devices stay selected.`)
       else toast.success(`${text} to ${deviceTypeLabel[type as DeviceType]}`)
-      onDone()
+      onDone(r.skipped.map((s) => s.id))
       onClose()
     },
     onError: (e) => setServerError(errText(e, 'Could not change the type')),
@@ -608,7 +621,18 @@ export function ChangeTypeDialog({ devices, onClose, onDone }: { devices: Device
 
 // ---- Rename one device ------------------------------------------------------------------------------------
 
-export function RenameDeviceDialog({ device, onClose, onDone }: { device: DeviceSummary; onClose: () => void; onDone: () => void }) {
+export function RenameDeviceDialog({
+  device,
+  onClose,
+  onDone,
+  title,
+}: {
+  device: DeviceSummary
+  onClose: () => void
+  onDone: () => void
+  /** Default "Rename <name>" (Locations); the device page uses "Edit <name>". */
+  title?: string
+}) {
   const toast = useToast()
   const detail = useQuery({ queryKey: ['device', device.id], queryFn: () => api.device(device.id) })
   const [hostname, setHostname] = useState(device.hostname)
@@ -643,7 +667,7 @@ export function RenameDeviceDialog({ device, onClose, onDone }: { device: Device
     <Dialog
       open
       onOpenChange={(v) => !v && onClose()}
-      title={`Rename ${device.hostname}`}
+      title={title ?? `Rename ${device.hostname}`}
       description="Changes the name shown in Orbit. The PC's own Windows name stays the same."
       footer={
         <>

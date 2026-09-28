@@ -11,7 +11,8 @@ from sqlalchemy.orm import Session
 from ..deps import DbDep, ProviderDep, ScopeDep, UserDep
 from ..live import ensure_fresh
 from ..models import Branch, Device, Event, Firewall, Line, RdpSession, Room
-from ..providers.base import DeviceLive
+from ..net_purpose import effective_internet, expected_map
+from ..providers.base import DeviceLive, LineLive
 from ..rdp_clients import fleet_live
 from ..schemas import (
     BranchCount,
@@ -19,6 +20,7 @@ from ..schemas import (
     FirewallsCount,
     InternetCount,
     LinesCount,
+    LinesCountPart,
     OverviewOut,
     RdpCount,
     SystemsCount,
@@ -29,7 +31,7 @@ from ..views import device_query, session_scope_filter
 
 router = APIRouter(tags=["overview"])
 
-SYSTEM_TYPES = ("pc", "server", "rdp_server", "rdp_client")
+SYSTEM_TYPES = ("pc", "server", "rdp_server", "shared_pc", "rdp_client")
 
 
 def visible_events(db: Session, scope: Scope, limit: int = 20) -> list[Event]:
@@ -50,6 +52,13 @@ def visible_events(db: Session, scope: Scope, limit: int = 20) -> list[Event]:
             )
         q = q.where(or_(*conds))
     return list(db.scalars(q.limit(limit)).all())
+
+
+def _line_counts(lines: list[Line], live: dict[int, LineLive]) -> LinesCountPart:
+    states = Counter(live[ln.id].state if ln.id in live else "unknown" for ln in lines)
+    return LinesCountPart(
+        total=len(lines), up=states.get("up", 0), degraded=states.get("degraded", 0), down=states.get("down", 0)
+    )
 
 
 @router.get("/overview", response_model=OverviewOut)
@@ -78,7 +87,9 @@ def overview(request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep
         sq = sq.where(sf)
     sess = dict(db.execute(sq).tuples().all())
 
-    inet = Counter(live.get(d.id, DeviceLive()).internet for d in systems)
+    # "LAN only" on a trading-only device is normal: counted apart, never as a warning.
+    expected = expected_map(db, systems)
+    inet = Counter(effective_internet(live.get(d.id, DeviceLive()).internet, expected[d.id]) for d in systems)
 
     lines = [ln for ln in db.scalars(select(Line)).all() if scope.sees_branch(ln.branch_id)]
     line_live = provider.line_live(lines)
@@ -116,9 +127,15 @@ def overview(request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep
             lan_only=inet.get("lan_only", 0),
             offline=inet.get("offline", 0),
             unknown=inet.get("unknown", 0),
+            lan_only_expected=inet.get("lan_only_expected", 0),
         ),
         lines=LinesCount(
-            total=len(lines), up=lstates.get("up", 0), degraded=lstates.get("degraded", 0), down=lstates.get("down", 0)
+            total=len(lines),
+            up=lstates.get("up", 0),
+            degraded=lstates.get("degraded", 0),
+            down=lstates.get("down", 0),
+            exchange=_line_counts([ln for ln in lines if ln.kind == "exchange"], line_live),
+            internet=_line_counts([ln for ln in lines if ln.kind != "exchange"], line_live),
         ),
         firewalls=FirewallsCount(
             total=len(fws),

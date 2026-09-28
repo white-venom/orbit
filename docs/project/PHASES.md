@@ -30,7 +30,10 @@ This plan was agreed on 2026-09-24 and committed to management. Each phase ends 
 | Agent on 2–3 test PCs → one department → everyone | ⏳ |
 | Firewall prep (SNMP, API accounts, allow rule) | ⏳ needs firewall access |
 | Outside check of the 15 static IPs (from a branch PC, no cloud) | ⏳ after the Phase 1 demo |
+| Shared PC type (Windows Server desktops used by several people) + Pending type guess from OS, chassis and users; network purpose so "LAN only" on the trading LAN is not a warning (added 2026-09-25) | ✅ demo data; agent `chassis` tested on the host PC (installer zip must be rebuilt) |
 | Per-user resources on every PC/server: logged-in users, CPU, RAM, disk, GPU, apps; network is only per PC (added 2026-09-25) | ✅ demo data; agent item `orbit.users` tested on the host PC (per-user network shown as open connections only) |
+| Signed agent auto-update from the dashboard: staged rollouts, pause, signed rollback (added 2026-09-28, before the agent rollout) | ✅ built and tested end to end in a temp folder · ⏳ operator creates the signing key, then 0.2.0 goes on the test PCs |
+| Trading lines (Share India, CNB Finwiz, BSE colo … over Airtel/Tata): per-member cards, segments, market-hours severity and uptime, checked from a PC on the trading network (added 2026-09-28) | ✅ demo data · ⏳ enter the 5 real lines + checker PC after deploy |
 | **Phase 1 demo** | ⏳ |
 
 ## Build steps for every rollout

@@ -3,13 +3,14 @@ import { Link } from 'react-router-dom'
 import { Info, UserX } from 'lucide-react'
 import { absoluteTime, DASH, formatDuration, relativeTime } from '@/lib/format'
 import { sessionStatus } from '@/lib/status'
-import { appName, appsSummary, formatBytesRate, formatMemMb, formatShare, sortUsersByCpu } from '@/lib/users'
+import { appItems, formatBytesRate, formatMemMb, formatShare, sortUsersByCpu } from '@/lib/users'
 import type { DeviceDetail, DeviceUser } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { EmptyState } from '@/components/ui/feedback'
 import { StatusText } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
+import { OverflowList } from '@/components/overflow-list'
 
 const CONNECTIONS_HINT =
   "Network connections this user's programs have open (TCP). A hint of network activity, not a speed: Windows can't measure network use per user."
@@ -40,38 +41,19 @@ function CpuCell({ u }: { u: DeviceUser }) {
 }
 
 function AppsCell({ u }: { u: DeviceUser }) {
-  if (u.top_apps.length === 0) return <span className="text-subtle">{DASH}</span>
-  const { names, rest } = appsSummary(u.top_apps)
   return (
-    <Tooltip
-      content={
-        <ul className="flex flex-col gap-0.5">
-          {u.top_apps.map((a) => (
-            <li key={a.name} className="flex justify-between gap-3">
-              <span className="font-medium">
-                {appName(a.name)}
-                {a.count > 1 ? <span className="text-subtle"> ×{a.count}</span> : null}
-              </span>
-              <span className="text-muted">
-                CPU {formatShare(a.cpu_pct)} · {formatMemMb(a.mem_mb)}
-              </span>
-            </li>
-          ))}
-        </ul>
-      }
-    >
-      <span className="block truncate">
-        {names.join(', ')}
-        {rest > 0 ? <span className="text-subtle"> +{rest}</span> : null}
-      </span>
-    </Tooltip>
+    <OverflowList
+      items={appItems(u.top_apps)}
+      noun={['app', 'apps']}
+      title={`Top apps of ${u.username}`}
+      empty={<span className="text-subtle">None reported</span>}
+    />
   )
 }
 
 function FromCell({ u }: { u: DeviceUser }) {
   if (!u.client_name) return <span className="text-subtle">At this machine</span>
   const where = [u.client_branch_name, u.client_room_name].filter(Boolean).join(' → ')
-  const hint = [where, u.client_ip].filter(Boolean).join(' · ')
   const name = u.client_device_id ? (
     <Link to={`/devices/${u.client_device_id}`} className="font-mono text-[12.5px] text-link hover:underline">
       {u.client_name}
@@ -79,7 +61,13 @@ function FromCell({ u }: { u: DeviceUser }) {
   ) : (
     <span className="font-mono text-[12.5px]">{u.client_name}</span>
   )
-  return hint ? <Tooltip content={hint}>{name}</Tooltip> : name
+  // Where the client PC sits is shown, not hidden in a tooltip; the IP stays an extra on hover.
+  return (
+    <span className="inline-flex items-baseline gap-1.5">
+      {u.client_ip ? <Tooltip content={u.client_ip}>{name}</Tooltip> : name}
+      <span className="text-xs text-subtle">{where || 'No room yet'}</span>
+    </span>
+  )
 }
 
 export function UsersTab({ d }: { d: DeviceDetail }) {

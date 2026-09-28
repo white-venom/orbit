@@ -9,6 +9,7 @@ import {
   Server,
   ServerCog,
   ShieldCheck,
+  Users,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { DeviceType } from '@/lib/types'
@@ -20,6 +21,7 @@ const typeIcon: Record<DeviceType, ComponentType<{ className?: string }>> = {
   pc: Monitor,
   server: Server,
   rdp_server: ServerCog,
+  shared_pc: Users,
   rdp_client: MonitorSmartphone,
   firewall: ShieldCheck,
   switch: NetworkIcon,

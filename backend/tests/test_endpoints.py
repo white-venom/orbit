@@ -34,20 +34,31 @@ def test_overview_shape(admin: TestClient) -> None:
         "sessions_idle",
         "sessions_disconnected",
     }
-    assert set(ov["internet"]) == {"internet_ok", "lan_only", "offline", "unknown"}
-    assert set(ov["lines"]) == {"total", "up", "degraded", "down"}
+    assert set(ov["internet"]) == {"internet_ok", "lan_only", "offline", "unknown", "lan_only_expected"}
+    assert set(ov["lines"]) == {"total", "up", "degraded", "down", "exchange", "internet"}
     assert set(ov["firewalls"]) == {"total", "ok", "warning", "critical", "unknown"}
     s = ov["systems"]
-    assert s["total"] == 150 + 20 + 2
+    assert s["total"] == 150 + 20 + 2 + 2  # + the shared PC and the trading-LAN PC
     # Agentless RDP clients without a session are "unknown", never offline.
     assert s["online"] + s["offline"] <= s["total"]
     assert s["online"] / s["total"] > 0.8
     assert ov["rdp_servers"]["total"] == 20
     assert ov["rdp_servers"]["sessions_active"] > 0
     assert sum(ov["internet"].values()) == s["total"]
-    assert ov["lines"] == {"total": 5, "up": 4, "degraded": 1, "down": 0}
+    # 5 trading lines (Member A + B over Tata/Airtel, a BSE colo line; Member A Airtel degraded)
+    # + 5 internet lines (Jio degraded).
+    assert ov["lines"] == {
+        "total": 10,
+        "up": 8,
+        "degraded": 2,
+        "down": 0,
+        "exchange": {"total": 5, "up": 4, "degraded": 1, "down": 0},
+        "internet": {"total": 5, "up": 4, "degraded": 1, "down": 0},
+    }
     assert ov["firewalls"]["total"] == 4 and ov["firewalls"]["warning"] == 1
-    assert ov["pending_devices"] == 6 and ov["unknown_devices"] == 3
+    assert ov["pending_devices"] == 7 and ov["unknown_devices"] == 3
+    # The trading-LAN PC reports LAN only, which is normal there: counted apart, not as a warning.
+    assert ov["internet"]["lan_only_expected"] >= 1
     assert [b["code"] for b in ov["branches"]] == ["HO", "BR1", "BR2", "BR3"]
     assert set(ov["branches"][0]) == {"id", "name", "code", "online", "total"}
     assert 0 < len(ov["recent_events"]) <= 20
@@ -151,10 +162,28 @@ def test_rdp_endpoints(admin: TestClient) -> None:
 
 def test_lines(admin: TestClient) -> None:
     body = admin.get("/api/lines").json()
-    assert set(body) == {"items", "as_of"}
-    assert len(body["items"]) == 5
-    ln = body["items"][0]
+    assert set(body) == {"items", "pairs", "as_of"}
+    assert len(body["items"]) == 10
+    # Trading lines come first, then internet lines, then broadband.
+    assert [x["kind"] for x in body["items"]] == ["exchange"] * 5 + ["internet"] * 3 + ["broadband"] * 2
+    assert [p["group"] for p in body["pairs"]] == ["Member A", "Member B", "BSE colo"]
+    ln = next(x for x in body["items"] if x["kind"] == "internet")
     assert set(ln) == {
+        "member",
+        "segments",
+        "check_method",
+        "check_device_id",
+        "check_device_name",
+        "probe_ips",
+        "latency_threshold_ms",
+        "market_hours",
+        "market_hours_custom",
+        "market_open",
+        "pair_group",
+        "pair_role",
+        "probe_checks",
+        "market_uptime_today_pct",
+        "market_uptime_30d_pct",
         "id",
         "name",
         "kind",
@@ -179,10 +208,11 @@ def test_lines(admin: TestClient) -> None:
         "uptime_pct_30d",
         "last_change_at",
     }
-    leased = [x for x in body["items"] if x["kind"] == "leased"]
+    assert ln["segments"] == [] and ln["probe_ips"] == [] and ln["market_hours"] is None and ln["check_method"] is None
+    leased = [x for x in body["items"] if x["kind"] == "internet"]
     assert len(leased) == 3 and all(len(x["static_ips"]) == 5 for x in leased)
     assert all(len(x["static_ip_checks"]) == 5 for x in leased)
-    assert sum(1 for x in body["items"] if x["state"] == "degraded") == 1
+    assert sum(1 for x in body["items"] if x["state"] == "degraded") == 2
 
     one = admin.get(f"/api/lines/{ln['id']}").json()
     assert one["id"] == ln["id"]
@@ -274,7 +304,7 @@ def test_firewalls_and_secrets(admin: TestClient) -> None:
 
 def test_networks(admin: TestClient) -> None:
     body = admin.get("/api/networks").json()
-    assert set(body) == {"items"}
+    assert set(body) == {"items", "purposes"}
     cidrs = {n["cidr"] for n in body["items"]}
     assert cidrs == {
         "192.168.5.0/24",
@@ -295,10 +325,13 @@ def test_networks(admin: TestClient) -> None:
         "room_id",
         "gateway",
         "vlan",
+        "purpose",
         "devices_total",
         "devices_online",
+        "devices_lan_only",
     }
-    assert n["devices_total"] == 22
+    assert n["devices_total"] == 22 + 2  # + the shared PC and the trading-LAN PC
+    assert n["purpose"] == "trading"
 
     r = admin.post("/api/networks", json={"cidr": "10.20.0.7/16", "name": "Lab", "room_id": room_id(admin, "HO", "R3")})
     assert r.status_code == 201

@@ -20,6 +20,7 @@ import {
   type FirewallForm,
   type WanRow,
 } from '@/lib/firewall'
+import { LINE_KIND_LABEL } from '@/lib/lines'
 import type { Branch, Firewall, FirewallBrand } from '@/lib/types'
 import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
@@ -271,20 +272,24 @@ export function FirewallDialog({
           description="Link each internet line to the firewall interface it is plugged into. Use the interface name Zabbix shows (e.g. wan1, Port2). The line then takes its traffic from that port."
         >
           {!canLines ? (
-            <p className="text-sm text-muted">You need the right to view lines to link them here.</p>
+            <p className="text-sm text-muted">You need the right to view internet lines to link them here.</p>
           ) : lines.isError ? (
             <p className="text-sm text-crit">Could not load the lines.</p>
           ) : !lines.data ? (
             <p className="text-sm text-subtle">Loading lines…</p>
           ) : (
             <>
-              {wanRows.length === 0 ? <p className="text-sm text-muted">No lines linked yet.</p> : null}
+              {lineItems.length === 0 ? (
+                <p className="text-sm text-muted">No internet lines added yet. Add them on the Lines page, then link them here.</p>
+              ) : wanRows.length === 0 ? (
+                <p className="text-sm text-muted">No lines linked yet.</p>
+              ) : null}
               {wanRows.map((r, i) => {
                 const l = lineById(r.lineId)
                 if (!l) return null
                 return (
                   <div key={r.lineId} className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
-                    <Field label={`${l.name} port`} error={rowErrors[i]} help={`${l.kind === 'leased' ? 'Lease line' : 'Broadband'}${l.isp ? ` · ${l.isp}` : ''}`}>
+                    <Field label={`${l.name} port`} error={rowErrors[i]} help={`${LINE_KIND_LABEL[l.kind]}${l.isp ? ` · ${l.isp}` : ''}`}>
                       {(p) => (
                         <Input
                           {...p}

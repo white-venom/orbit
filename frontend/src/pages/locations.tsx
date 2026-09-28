@@ -196,7 +196,7 @@ export function LocationsPage() {
             {d.room_name}
           </span>
         ) : (
-          <span className="text-subtle">No room</span>
+          <span className="text-subtle">No room yet</span>
         ),
       hideBelow: 'lg',
     },
@@ -423,9 +423,26 @@ export function LocationsPage() {
                   title="All branches"
                   description={`${plural(branches.length, 'branch', 'branches')} · ${plural(roomCount, 'room')} · ${plural(deviceCount, 'device')}`}
                 />
-                <p className="p-4 text-sm text-muted">
-                  Pick a branch or room on the left to rename it, add rooms, or move its devices.
-                </p>
+                {tree.data && branches.length === 0 ? (
+                  <EmptyState
+                    icon={<Building2 />}
+                    title="No branches yet"
+                    action={
+                      allScope ? (
+                        <Button variant="primary" icon={<Plus />} onClick={() => setOpen({ kind: 'branch', branch: null })}>
+                          Add the first branch
+                        </Button>
+                      ) : undefined
+                    }
+                  >
+                    Start with the head office, then add its rooms. Devices are then placed in rooms by name, by hand or from a
+                    CSV file.
+                  </EmptyState>
+                ) : (
+                  <p className="p-4 text-sm text-muted">
+                    Pick a branch or room on the left to rename it, add rooms, or move its devices.
+                  </p>
+                )}
               </Card>
               <Card>
                 <DetailHeader
@@ -556,8 +573,8 @@ export function LocationsPage() {
           devices={selectedDevices}
           branches={branches}
           onClose={() => setOpen(null)}
-          onDone={() => {
-            setSelected(new Set())
+          onDone={(skipped) => {
+            setSelected(new Set(skipped))
             refresh()
           }}
         />
@@ -566,8 +583,8 @@ export function LocationsPage() {
         <ChangeTypeDialog
           devices={selectedDevices}
           onClose={() => setOpen(null)}
-          onDone={() => {
-            setSelected(new Set())
+          onDone={(skipped) => {
+            setSelected(new Set(skipped))
             refresh()
           }}
         />

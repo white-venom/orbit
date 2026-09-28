@@ -25,15 +25,20 @@ No inbound port is opened on the PCs. Everything works with Windows PowerShell 5
 | `collectors/security.ps1` | `orbit.security`: antivirus and Windows Update state. `-WuScan` is the slow update search run by a scheduled task |
 | `collectors/logons.ps1` | `orbit.logons`: new logon, logoff, failed logon, lock and unlock events from the Security log since the last run (login history) |
 | `collectors/outside.ps1` | `orbit.outside`: **outside-checker PC only**. Pings and TCP-checks the head office's static IPs from a branch broadband line; targets in `C:\ProgramData\Orbit\outside-targets.json` |
+| `collectors/linecheck.ps1` | `orbit.linecheck[<ips>]`: **line-checker PC only** (a PC on the trading network). 5 pings per trading-gateway IP every 30 s (loss, avg/max ms). The IPs come from the Zabbix host macro `{$ORBIT.LINE.TARGETS}`, set by the Orbit backend when a trading line names this PC as its checker; fallback `C:\ProgramData\Orbit\line-targets.json`. No installer switch needed. |
 | `helper/OrbitSessionHelper.ps1` | Runs in each user session and writes `C:\ProgramData\Orbit\idle\<session>.json` every 30 s. Has a TODO hook for phase-2 screenshots |
 | `helper/OrbitSessionHelper.vbs` | Starts the helper without a window flash |
+| `updater/updater.ps1` | Signed auto-update (task `Orbit Agent Update`, SYSTEM, every 15 min): checks the dashboard, verifies the signature, the package hash and every file, then runs the package's `Install-Orbit.ps1 -Upgrade`. See "Automatic updates" below |
+| `VERSION` | The agent version (`0.2.0`). The installer writes it to `C:\Program Files\Orbit\version.txt` at the end of a successful run; `orbit.inventory` reports it as `agent_version` |
 | `zabbix/zabbix_agent2.conf.template` | Agent config: active checks, auto-registration metadata, timeouts, persistent buffer |
 | `zabbix/zabbix_agent2.d/orbit.conf` | The `UserParameter` lines for all `orbit.*` keys |
-| `installer/Install-Orbit.ps1` | The one installer (install / upgrade / `-Uninstall`) |
+| `installer/Install-Orbit.ps1` | The one installer (install / re-run / `-Upgrade` for the updater / `-Uninstall`) |
+| `installer/update-pubkey.txt` | Public key that must sign every update. Created once by `infra/tools/New-OrbitAgentSigningKey.ps1` and committed; until it exists, auto-update stays off |
 | `installer/Install-Orbit.cmd` | Wrapper for double-click and GPO. It asks for admin rights when needed |
 | `installer/Install-Orbit.settings.example.psd1` | Copy it to `Install-Orbit.settings.psd1` to set the server, MSI and Mesh paths once |
 | `installer/Push-OrbitInstall.ps1` | Pushes the install to a list of PCs over the admin share + scheduled task, or over WinRM |
 | `tests/Test-Collectors.ps1` | Read-only test: syntax check, runs every collector, validates the JSON, measures time |
+| `tests/Test-Updater.ps1` | End-to-end test of signed updates in a %TEMP% folder (test keys, a local HTTPS backend, tampered packages, wrong CA, rollback). Installs nothing |
 
 The item keys, intervals, sample output and contract mapping are in `../docs/zabbix-items.md`.
 
@@ -69,6 +74,8 @@ It runs as Administrator or SYSTEM, and it is idempotent, so a re-run upgrades i
 7. **Scheduled tasks** in folder `\Orbit\`:
    - `Orbit Session Helper` runs at logon of any user, in that user's session, hidden, with one instance per session.
    - `Orbit WU Scan` runs as SYSTEM every 6 h and 15 min after boot, and counts pending Windows updates.
+   - `Orbit Agent Update` runs `updater\updater.ps1` as SYSTEM every 15 min and 5 min after boot (plus a random 0–5 min wait). `-Upgrade` keeps an existing task as it is, because the updater itself runs in it.
+   - Update trust: `installer\update-pubkey.txt` → `C:\Program Files\Orbit\update-pubkey.txt`; the root CA is also pinned as `C:\Program Files\Orbit\orbit-root-ca.crt` (thumbprint in `installed.json`); a random update identity is created once in `C:\ProgramData\Orbit\update-id.txt`.
 8. **MeshCentral agent:** runs `meshagent.exe -fullinstall` with the only `bin\meshagent*.exe` (or `-MeshAgentPath`, or a download from `-MeshInstallUrl` such as `https://mesh.orbit:8443/meshagents?id=4&meshid=...&installflags=0`). This is skipped if the "Mesh Agent" service already exists; `-ForceMesh` reinstalls it.
 9. **Log:** everything is logged to `C:\ProgramData\Orbit\install.log`. `installed.json` records the chosen IP, port set, metadata and interface.
 
@@ -105,6 +112,16 @@ Prerequisites on the targets for the default Task method:
 
 Results are saved to `installer\Push-Results-<time>.csv`.
 
+## Automatic updates (0.2.0 and later)
+Operator steps: `docs/setup/07-agent-updates.md`. What happens on the PC, every 15 minutes:
+1. `updater.ps1` asks `https://orbit:<port>/api/agent/update-check` with its `device_key` and update identity. The HTTPS certificate must chain to the pinned Orbit root CA; other CAs in the Windows store are not accepted for this channel. No proxy, no redirects, downloads only from `/api/agent/files/<version>/`.
+2. When a rollout offers another version, it downloads `manifest.json` + `manifest.sig` and checks the RSA-3072 signature with `update-pubkey.txt`, then the package size and SHA-256, then extracts only the files the manifest lists (no `..`, no extra files) into `C:\ProgramData\Orbit\update\<version>` and checks every file hash.
+3. An older version is accepted only with a signed `rollback.json` for exactly that package that has not expired.
+4. It runs the package's `installer\Install-Orbit.ps1 -Upgrade` (role, port set, server and outside-checker settings come from `installed.json`) and reports `started` / `updated` / `failed` / `rejected` to the dashboard.
+5. On failure the old version stays; the same version is retried after 15 min, 30 min, … up to 24 h. An install cut off by a reboot is reported on the next run.
+Log: `C:\ProgramData\Orbit\update.log`. A manual check (admin): `updater.ps1 -VerifyOnly -NoJitter` verifies without installing.
+Agents older than 0.2.0 have no updater: install 0.2.0 once by hand or with the push script.
+
 ## Antivirus whitelist
 Add these if the antivirus flags PowerShell running from these folders or blocks the agents:
 - `C:\Program Files\Orbit\` (collectors, helper)
@@ -112,7 +129,7 @@ Add these if the antivirus flags PowerShell running from these folders or blocks
 - `C:\Program Files\Zabbix Agent 2\`, including the process `zabbix_agent2.exe`
 - `C:\Program Files\Mesh Agent\`, including the process `MeshAgent.exe`
 - `%LOCALAPPDATA%\Orbit\` (the helper's compiled DLL, per user)
-- `%TEMP%\orbit-*.dll`: the first compile of the WTS and internet-check code
+- `C:\ProgramData\Orbit\cache\*.dll`: the compiled WTS, internet-check and updater helpers. Since 0.2.0 they are never built in or loaded from `%TEMP%` when running as SYSTEM (C:\Windows\Temp is writable by every user)
 
 ## Verify on one test PC
 1. Install, either by double-click or by push. Then open `C:\ProgramData\Orbit\install.log`, whose last line should be `Orbit install finished OK`.

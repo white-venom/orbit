@@ -5,7 +5,7 @@ Computed from the cached device inventory (demo seed or the Zabbix orbit.* items
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import ValidationError
@@ -48,6 +48,28 @@ def _security(d: Device) -> SecurityOut:
         return SecurityOut()
 
 
+NotReported = Literal["antivirus", "updates"]
+
+
+def security_devices_filter() -> Any:
+    """The devices the Security page checks: approved agent types that have (or had) the Orbit agent. Devices
+    without it (seen only via RDP, found by the scan, or added by hand) report nothing, so they would sit in
+    "not reported" for ever."""
+    return (
+        Device.state == "approved",
+        Device.type.in_(risk.AGENT_TYPES),
+        Device.discovered_by.notin_(("rdp", "scan", "manual")),
+    )
+
+
+def not_reported(d: Device, what: NotReported) -> bool:
+    """True when the device is counted as "not reported" for antivirus / updates on the Security page."""
+    sec = _security(d)
+    if what == "antivirus":
+        return sec.antivirus is None
+    return sec.windows_update is None or sec.windows_update.pending_count is None
+
+
 def _hardware(d: Device) -> dict[str, Any]:
     try:
         return HardwareOut.model_validate(d.hardware or {}).model_dump()
@@ -58,10 +80,8 @@ def _hardware(d: Device) -> dict[str, Any]:
 @router.get("/security", response_model=SecurityFleetOut)
 def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetOut:
     now = utcnow()
-    # Agentless RDP clients report nothing about antivirus or updates, so they are left out.
-    q = device_query().where(
-        Device.state == "approved", Device.type.in_(risk.AGENT_TYPES), Device.discovered_by != "rdp"
-    )
+    # Devices without the agent report nothing about antivirus or updates, so they are left out.
+    q = device_query().where(*security_devices_filter())
     cond = scope.device_filter()
     if cond is not None:
         q = q.where(cond)

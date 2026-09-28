@@ -1,12 +1,22 @@
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Camera, Download, Info, MonitorPlay, Search, Trash2 } from 'lucide-react'
+import { ArrowLeft, Camera, Download, Info, MonitorPlay, Pencil, Search, Trash2 } from 'lucide-react'
 import { useDevice, useDeviceMetrics } from '@/lib/queries'
 import { useAuth } from '@/lib/auth'
 import { api } from '@/lib/api'
 import { absoluteTime, formatBps, formatBytesGb, formatDuration, relativeTime, DASH } from '@/lib/format'
-import { deviceTypeLabel, healthStatus, internetStatus, isRdpOnly, NO_AGENT_HINT, onlineStatus, sessionStatus } from '@/lib/status'
+import {
+  deviceTypeLabel,
+  healthStatus,
+  internetView,
+  isRdpOnly,
+  LAN_ONLY_EXPECTED_HINT,
+  missingReason,
+  NO_AGENT_HINT,
+  onlineStatus,
+  sessionStatus,
+} from '@/lib/status'
 import type { DeviceDetail, MetricRange, RdpSession } from '@/lib/types'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -23,10 +33,22 @@ import { MetricChart, RangePicker } from '@/components/metric-chart'
 import { RiskBadge, SecurityIssueList } from '@/components/security'
 import { riskByPortRow, riskyPortSummary, SEVERITY_ORDER } from '@/lib/security'
 import { ServesBranchCard } from '@/components/serves-branch'
-import { hasUsersView } from '@/lib/users'
+import { hasUsersView, processItems } from '@/lib/users'
+import { OverflowList } from '@/components/overflow-list'
 import { UsersTab } from './device-users'
 import { LogonHistory } from './logins'
 import { SwitchPortLink, SwitchPortsTab } from './switch-ports'
+import { RenameDeviceDialog } from './locations-dialogs'
+
+const CHASSIS_LABEL: Record<string, string> = {
+  rack: 'Rack server',
+  server: 'Server / blade',
+  desktop: 'Desktop / tower',
+  laptop: 'Laptop',
+  vm: 'Virtual machine',
+  other: 'Other',
+  unknown: 'Not reported',
+}
 
 /** Builds a .rdp file so "Open RDP" works with the built-in Windows client (mstsc). */
 function downloadRdp(address: string, name: string) {
@@ -91,24 +113,25 @@ export function DeviceDetailPage() {
             <Header d={d} asOf={q.dataUpdatedAt ? new Date(q.dataUpdatedAt).toISOString() : null} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />
             <TabsList className="mt-3">
               <TabsTrigger value="overview">Overview</TabsTrigger>
+              {/* Counts show only when known: "Users —" or "Software 0" before the first report would mislead. */}
               {showUsers ? (
                 <TabsTrigger value="users">
-                  Users <span className="text-xs text-subtle">{d.users_totals ? (d.users?.length ?? 0) : DASH}</span>
+                  Users <TabCount n={d.users_totals ? (d.users?.length ?? 0) : null} />
                 </TabsTrigger>
               ) : null}
               {d.type === 'switch' ? (
                 <TabsTrigger value="switch-ports">
-                  Ports <span className="text-xs text-subtle">{d.switch?.ports.length ?? 0}</span>
+                  Ports <TabCount n={d.switch?.ports.length || null} />
                 </TabsTrigger>
               ) : null}
               <TabsTrigger value="network">
-                Network <span className="text-xs text-subtle">{d.ips.length}</span>
+                Network <TabCount n={d.ips.length || null} />
               </TabsTrigger>
               <TabsTrigger value="ports">
-                Open ports <span className="text-xs text-subtle">{d.open_ports.length}</span>
+                Open ports <TabCount n={agentless ? null : d.open_ports.length || null} />
               </TabsTrigger>
               <TabsTrigger value="software">
-                Software <span className="text-xs text-subtle">{d.software.length}</span>
+                Software <TabCount n={agentless ? null : d.software.length || null} />
               </TabsTrigger>
               {d.type === 'rdp_server' || d.sessions.length > 0 || (d.session_history?.length ?? 0) > 0 || agentless ? (
                 <TabsTrigger value="sessions">
@@ -145,7 +168,17 @@ export function DeviceDetailPage() {
               <div className="flex flex-col gap-4">
                 <Card>
                   {d.type !== 'rdp_server' ? <CardHeader title="Connected now" /> : null}
-                  <SessionsTable sessions={d.sessions} showServer={d.type !== 'rdp_server'} />
+                  <SessionsTable
+                    sessions={d.sessions}
+                    showServer={d.type !== 'rdp_server'}
+                    emptyHint={
+                      d.type === 'rdp_server'
+                        ? d.online === 'offline'
+                          ? 'The server is offline.'
+                          : 'No one is connected to this server right now.'
+                        : 'This PC has no open RDP session right now.'
+                    }
+                  />
                 </Card>
                 {d.type !== 'rdp_server' ? <SessionHistoryCard sessions={d.session_history ?? []} /> : null}
               </div>
@@ -163,24 +196,39 @@ export function DeviceDetailPage() {
   )
 }
 
+/** The small number after a tab label; nothing when the number is not known yet. */
+function TabCount({ n }: { n: number | null }) {
+  return n === null ? null : <span className="text-xs text-subtle">{n}</span>
+}
+
+/** Muted reason text in place of a bare dash. */
+function Missing({ children }: { children: string }) {
+  return <span className="text-subtle">{children}</span>
+}
+
 function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: string | null; onRefresh: () => void; refreshing: boolean }) {
   const { can } = useAuth()
   const navigate = useNavigate()
   const qc = useQueryClient()
   const toast = useToast()
   const [confirm, setConfirm] = useState(false)
+  const [editing, setEditing] = useState(false)
   const retire = useMutation({
     mutationFn: () => api.retireDevice(d.id),
     onSuccess: () => {
       toast.success(`${d.hostname} retired`)
       void qc.invalidateQueries({ queryKey: ['devices'] })
       void qc.invalidateQueries({ queryKey: ['tree'] })
+      void qc.invalidateQueries({ queryKey: ['overview'] })
+      void qc.invalidateQueries({ queryKey: ['security'] })
       navigate('/devices')
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not retire the device'),
   })
-  const isServer = d.type === 'server' || d.type === 'rdp_server'
+  // A shared PC runs Windows Server, so RDP doesn't log off the person at the desk: "Open RDP" is safe there too.
+  const isServer = d.type === 'server' || d.type === 'rdp_server' || d.type === 'shared_pc'
   const rdpAddress = d.remote.rdp_address ?? d.primary_ip
+  const inet = internetView(d)
 
   return (
     <div className="flex flex-wrap items-start justify-between gap-4">
@@ -193,7 +241,15 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
             <NoAgentBadge />
           ) : (
             <>
-              <StatusBadge status={internetStatus[d.internet]} />
+              {d.internet === 'lan_only' && d.internet_expected === false ? (
+                <Tooltip content={LAN_ONLY_EXPECTED_HINT}>
+                  <span className="inline-flex">
+                    <StatusBadge status={inet} />
+                  </span>
+                </Tooltip>
+              ) : (
+                <StatusBadge status={inet} />
+              )}
               {d.health !== 'ok' ? <StatusBadge status={healthStatus[d.health]} /> : null}
             </>
           )}
@@ -228,23 +284,21 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
             </Button>
           </Tooltip>
         ) : null}
+        {/* Not built yet: the label itself says so (a tooltip on a disabled button can't be reached by keyboard or touch). */}
         {can('remote.connect') ? (
-          <Tooltip content="Remote control arrives in phase 2">
-            <span>
-              <Button icon={<MonitorPlay />} disabled>
-                Remote
-              </Button>
-            </span>
-          </Tooltip>
+          <Button icon={<MonitorPlay />} disabled>
+            Remote (phase 2)
+          </Button>
         ) : null}
         {can('remote.screenshot') ? (
-          <Tooltip content="Screenshots arrive in phase 2">
-            <span>
-              <Button icon={<Camera />} disabled>
-                Screenshot
-              </Button>
-            </span>
-          </Tooltip>
+          <Button icon={<Camera />} disabled>
+            Screenshot (phase 2)
+          </Button>
+        ) : null}
+        {can('devices.manage') && !d.view_only ? (
+          <Button icon={<Pencil />} onClick={() => setEditing(true)}>
+            Edit
+          </Button>
         ) : null}
         {can('devices.manage') && !d.view_only ? (
           <Button variant="danger" icon={<Trash2 />} onClick={() => setConfirm(true)}>
@@ -252,6 +306,19 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
           </Button>
         ) : null}
       </div>
+      {editing ? (
+        // Name shown in Orbit + notes; the same dialog as Locations → Rename (PATCH /devices/{id}).
+        <RenameDeviceDialog
+          device={d}
+          title={`Edit ${d.hostname}`}
+          onClose={() => setEditing(false)}
+          onDone={() => {
+            void qc.invalidateQueries({ queryKey: ['device', d.id] })
+            void qc.invalidateQueries({ queryKey: ['devices'] })
+            void qc.invalidateQueries({ queryKey: ['tree'] })
+          }}
+        />
+      ) : null}
       <ConfirmDialog
         open={confirm}
         onOpenChange={setConfirm}
@@ -274,6 +341,9 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
   const hw = d.hardware
   const av = d.security.antivirus
   const wu = d.security.windows_update
+  const why = missingReason(d)
+  const miss = <Missing>{why}</Missing>
+  const nobody = d.users_totals && (d.users?.length ?? 0) === 0
 
   return (
     // items-start: each column keeps its own height (no empty stretched card).
@@ -312,24 +382,34 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
           <CardBody>
             <KeyValue
               items={[
-                ['Uptime', formatDuration(d.uptime_seconds ?? d.switch?.uptime_seconds)],
-                ['Last boot', absoluteTime(d.os.last_boot_at)],
+                ['Uptime', (d.uptime_seconds ?? d.switch?.uptime_seconds) != null ? formatDuration(d.uptime_seconds ?? d.switch?.uptime_seconds) : miss],
+                ['Last boot', d.os.last_boot_at ? absoluteTime(d.os.last_boot_at) : miss],
                 ...(d.connected_switch_port
                   ? [['Switch port', <SwitchPortLink key="sw" portRef={d.connected_switch_port} />] as [string, React.ReactNode]]
                   : []),
                 [
                   'Last used',
                   d.last_input_at ? (
-                    <Tooltip content={absoluteTime(d.last_input_at)}>
-                      <span>{relativeTime(d.last_input_at)}</span>
-                    </Tooltip>
+                    // Relative and absolute time both visible: a tooltip alone is not reachable by touch.
+                    <span>
+                      {relativeTime(d.last_input_at)} <span className="text-subtle">· {absoluteTime(d.last_input_at)}</span>
+                    </span>
                   ) : (
-                    DASH
+                    <Missing>{why === 'Not reported yet' ? 'No keyboard or mouse use reported yet' : why}</Missing>
                   ),
                 ],
-                ['Last seen', relativeTime(d.last_seen_at)],
-                ['Logged in', d.logged_in_user ?? DASH],
-                ['Agent', d.agent_version ?? DASH, true],
+                [
+                  'Last seen',
+                  d.last_seen_at ? (
+                    <span>
+                      {relativeTime(d.last_seen_at)} <span className="text-subtle">· {absoluteTime(d.last_seen_at)}</span>
+                    </span>
+                  ) : (
+                    <Missing>Never</Missing>
+                  ),
+                ],
+                ['Logged in', d.logged_in_user ?? (nobody ? <Missing>No one</Missing> : miss)],
+                ['Agent', d.agent_version ?? <Missing>{d.discovered_by && d.discovered_by !== 'agent' ? 'No Orbit agent' : 'Version not reported yet'}</Missing>, !!d.agent_version],
               ]}
             />
           </CardBody>
@@ -339,10 +419,12 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
           <CardBody>
             <KeyValue
               items={[
-                ['Model', [hw.manufacturer, hw.model].filter(Boolean).join(' ') || d.switch?.model || DASH],
-                ['CPU', hw.cpu ? `${hw.cpu}${hw.cpu_cores ? ` · ${hw.cpu_cores} cores` : ''}` : DASH],
-                ['RAM', hw.ram_gb ? formatBytesGb(hw.ram_gb) : DASH],
-                ['Serial', hw.bios_serial ?? d.serial ?? DASH, true],
+                ['Model', [hw.manufacturer, hw.model].filter(Boolean).join(' ') || d.switch?.model || miss],
+                ['CPU', hw.cpu ? `${hw.cpu}${hw.cpu_cores ? ` · ${hw.cpu_cores} cores` : ''}` : miss],
+                ['RAM', hw.ram_gb ? formatBytesGb(hw.ram_gb) : miss],
+                ['Serial', hw.bios_serial ?? d.serial ?? miss, !!(hw.bios_serial ?? d.serial)],
+                ...(hw.chassis ? [['Chassis', CHASSIS_LABEL[hw.chassis] ?? hw.chassis] as [string, React.ReactNode]] : []),
+                ...(hw.disks.length === 0 && d.type !== 'switch' ? [['Disks', miss] as [string, React.ReactNode]] : []),
                 ...hw.disks.map(
                   (disk): [string, React.ReactNode] => [
                     `Disk ${disk.name}`,
@@ -359,7 +441,12 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
             description={d.security_issues.length > 0 ? `${d.security_issues.length} found` : undefined}
           />
           <CardBody>
-            <SecurityIssueList issues={d.security_issues} />
+            {/* "No issues found" only when the checks had data to look at. */}
+            {d.security_issues.length === 0 && !av && !wu ? (
+              <p className="text-sm text-subtle">{why === 'Not reported yet' ? 'Not checked yet: the agent sends antivirus and update status every 5 minutes.' : why}</p>
+            ) : (
+              <SecurityIssueList issues={d.security_issues} />
+            )}
           </CardBody>
         </Card>
         <Card>
@@ -367,8 +454,8 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
           <CardBody>
             <KeyValue
               items={[
-                ['OS', [d.os.name, d.os.version].filter(Boolean).join(' ') || DASH],
-                ['Build', d.os.build ?? DASH, true],
+                ['OS', [d.os.name, d.os.version].filter(Boolean).join(' ') || miss],
+                ['Build', d.os.build ?? miss, !!d.os.build],
                 [
                   'Antivirus',
                   av ? (
@@ -378,7 +465,7 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
                       {!av.up_to_date ? <StatusBadge status={{ kind: 'warn', label: 'Outdated' }} /> : null}
                     </span>
                   ) : (
-                    DASH
+                    miss
                   ),
                 ],
                 [
@@ -390,13 +477,15 @@ function OverviewTab({ d }: { d: DeviceDetail }) {
                       ) : (
                         <StatusBadge status={{ kind: 'ok', label: 'Up to date' }} />
                       )}
-                      <span className="text-xs text-subtle">last {relativeTime(wu.last_installed_at)}</span>
+                      <span className="text-xs text-subtle">
+                        {wu.last_installed_at ? `last installed ${relativeTime(wu.last_installed_at)}` : 'last install date not reported'}
+                      </span>
                     </span>
                   ) : (
-                    DASH
+                    miss
                   ),
                 ],
-                ['Notes', d.notes ?? DASH],
+                ['Notes', d.notes ?? <Missing>None</Missing>],
               ]}
             />
           </CardBody>
@@ -458,7 +547,7 @@ function SessionHistoryCard({ sessions }: { sessions: RdpSession[] }) {
   return (
     <Card>
       <CardHeader title="Session history" description={sessions.length > 0 ? `Last ${sessions.length} ended sessions` : undefined} />
-      <SessionsTable sessions={sessions} />
+      <SessionsTable sessions={sessions} emptyHint="No ended RDP sessions from this PC are recorded yet." />
     </Card>
   )
 }
@@ -491,9 +580,24 @@ function NetworkTab({ d }: { d: DeviceDetail }) {
   return (
     <Card>
       <CardHeader title="IP addresses" description="Every address on this device" />
-      <DataTable rows={d.ips} columns={cols} rowKey={(r) => `${r.interface}-${r.ip}`} empty={<EmptyState title="No IP addresses reported" />} />
+      <DataTable
+        rows={d.ips}
+        columns={cols}
+        rowKey={(r) => `${r.interface}-${r.ip}`}
+        empty={<EmptyState title="No IP address list yet">{notReportedText(d, 'the list of IP addresses', '2 minutes')}</EmptyState>}
+      />
     </Card>
   )
+}
+
+/** Empty-state text for a list the agent sends: why it is empty and what happens next. */
+function notReportedText(d: DeviceDetail, what: string, every: string): string {
+  const why = missingReason(d)
+  const known = d.primary_ip ? ` Orbit only knows its main address, ${d.primary_ip}.` : ''
+  if (why === 'Not reported yet') return `The Orbit agent sends ${what} every ${every}. It has not arrived yet (just installed, or an older agent).`
+  if (why === 'Not reported (device is offline)') return `The device is offline, so ${what} has not arrived.`
+  if (why === 'Needs the Orbit agent') return `${what[0].toUpperCase()}${what.slice(1)} comes from the Orbit agent, which is not installed on this device.${known}`
+  return `Orbit does not collect ${what} for this kind of device.${known}`
 }
 
 function PortsTab({ d }: { d: DeviceDetail }) {
@@ -521,7 +625,9 @@ function PortsTab({ d }: { d: DeviceDetail }) {
     <Card>
       <CardHeader title="Open ports" description="Listening ports and the program that owns each one" />
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2 text-sm">
-        {summary.total === 0 ? (
+        {d.open_ports.length === 0 ? (
+          <span className="text-muted">Not checked yet</span>
+        ) : summary.total === 0 ? (
           <span className="text-muted">No risky ports</span>
         ) : (
           <>
@@ -531,7 +637,7 @@ function PortsTab({ d }: { d: DeviceDetail }) {
             {summary.critical > 0 ? <StatusBadge status={{ kind: 'crit', label: `${summary.critical} critical` }} /> : null}
             {summary.warning > 0 ? <StatusBadge status={{ kind: 'warn', label: `${summary.warning} warning` }} /> : null}
             {summary.info > 0 ? <StatusBadge status={{ kind: 'info', label: `${summary.info} info` }} /> : null}
-            <span className="text-xs text-subtle">Hover a badge to see why and how to fix it.</span>
+            <span className="text-xs text-subtle">Click a risk badge to see why and how to fix it.</span>
           </>
         )}
       </div>
@@ -540,7 +646,7 @@ function PortsTab({ d }: { d: DeviceDetail }) {
         columns={cols}
         rowKey={(r) => `${r.proto}-${r.address}-${r.port}`}
         initialSort={{ key: 'port', dir: 'asc' }}
-        empty={<EmptyState title="No open ports" />}
+        empty={<EmptyState title="No open port list yet">{notReportedText(d, 'the list of open ports', '5 minutes')}</EmptyState>}
       />
     </Card>
   )
@@ -575,12 +681,35 @@ function SoftwareTab({ d }: { d: DeviceDetail }) {
           </div>
         }
       />
-      <DataTable rows={rows} columns={cols} rowKey={(r) => `${r.name}-${r.version}`} initialSort={{ key: 'name', dir: 'asc' }} />
+      <DataTable
+        rows={rows}
+        columns={cols}
+        rowKey={(r) => `${r.name}-${r.version}`}
+        initialSort={{ key: 'name', dir: 'asc' }}
+        empty={
+          d.software.length > 0 ? (
+            <EmptyState title="No software matches">Try another name or publisher.</EmptyState>
+          ) : (
+            <EmptyState title="No software list yet">{notReportedText(d, 'the list of installed software', '5 minutes')}</EmptyState>
+          )
+        }
+      />
     </Card>
   )
 }
 
-export function SessionsTable({ sessions, showServer = true, loading }: { sessions: RdpSession[] | undefined; showServer?: boolean; loading?: boolean }) {
+export function SessionsTable({
+  sessions,
+  showServer = true,
+  loading,
+  emptyHint,
+}: {
+  sessions: RdpSession[] | undefined
+  showServer?: boolean
+  loading?: boolean
+  /** One sentence under "No sessions": why the list is empty or what to try. */
+  emptyHint?: string
+}) {
   const navigate = useNavigate()
   const cols: Column<RdpSession>[] = [
     ...(showServer
@@ -610,8 +739,11 @@ export function SessionsTable({ sessions, showServer = true, loading }: { sessio
           >
             {s.client_name}
           </Link>
+        ) : s.client_name ? (
+          s.client_name
         ) : (
-          (s.client_name ?? DASH)
+          // Windows reports no client name for a session opened at the server itself (console).
+          <span className="font-sans text-subtle">At the server</span>
         ),
     },
     {
@@ -623,16 +755,23 @@ export function SessionsTable({ sessions, showServer = true, loading }: { sessio
           <span className="text-muted">
             {s.client_branch_name}
             {s.client_room_name ? <span className="text-subtle"> → </span> : null}
-            {s.client_room_name}
+            {s.client_room_name ?? <span className="text-subtle"> (no room yet)</span>}
           </span>
         ) : (
-          <span className="text-subtle">Unknown PC</span>
+          <span className="text-subtle">{s.client_device_id ? 'No room yet' : s.client_name ? 'PC not known to Orbit' : DASH}</span>
         ),
     },
     {
       key: 'apps',
       header: 'Running apps',
-      cell: (s) => <AppsCell session={s} />,
+      cell: (s) => (
+        <OverflowList
+          items={processItems(s.processes)}
+          noun={['app', 'apps']}
+          title={`Apps of ${s.username} on ${s.server_name}`}
+          empty={<span className="text-subtle">None reported</span>}
+        />
+      ),
       className: 'max-w-[320px]',
     },
     { key: 'ip', header: 'Client IP', mono: true, sort: (s) => s.client_ip, cell: (s) => s.client_ip ?? DASH, hideBelow: 'xl' },
@@ -657,33 +796,7 @@ export function SessionsTable({ sessions, showServer = true, loading }: { sessio
       rowKey={(s) => s.id}
       onRowClick={showServer ? (s) => navigate(`/devices/${s.server_id}`) : undefined}
       initialSort={{ key: 'since', dir: 'asc' }}
-      empty={<EmptyState title="No sessions" />}
+      empty={<EmptyState title="No sessions">{emptyHint}</EmptyState>}
     />
-  )
-}
-
-function AppsCell({ session }: { session: RdpSession }) {
-  const apps = session.processes
-  if (apps.length === 0) return <span className="text-subtle">{DASH}</span>
-  const shown = apps.slice(0, 3)
-  const rest = apps.length - shown.length
-  return (
-    <Tooltip
-      content={
-        <ul className="flex flex-col gap-0.5">
-          {apps.map((p) => (
-            <li key={p.name}>
-              <span className="font-medium">{p.name}</span>
-              {p.title ? <span className="text-subtle"> — {p.title}</span> : null}
-            </li>
-          ))}
-        </ul>
-      }
-    >
-      <span className="block truncate">
-        {shown.map((p) => p.name.replace(/\.exe$/i, '')).join(', ')}
-        {rest > 0 ? <span className="text-subtle"> +{rest}</span> : null}
-      </span>
-    </Tooltip>
   )
 }

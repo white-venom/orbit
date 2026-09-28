@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     # in this host group. See infra/zabbix/README.md "Managed switches".
     zabbix_switch_templates: str = "Network Generic Device by SNMP,Orbit Switch SNMP"
     zabbix_switch_group: str = "Orbit/Switches"
+    # Exchange lines get a Zabbix host ("orbit-line-<id>", ping checks of their probe IPs) in this group.
+    zabbix_line_group: str = "Orbit/Lines"
     # Firewall syslog files (infra/syslog/syslog-ng.conf), read for "threats blocked 24h". Empty = off.
     syslog_dir: str = "/var/log/orbit-syslog"
     # Comma separated list, e.g. "http://localhost:5173,https://orbit.office.lan"
@@ -61,6 +63,10 @@ class Settings(BaseSettings):
     discovery_max_hosts: int = 4096
     discovery_timeout_ms: int = 600
     discovery_concurrency: int = 64
+    # Signed agent updates (app/agent_updates.py): one sub-folder per published version with
+    # orbit-agent-<v>.zip, manifest.json, manifest.sig (+ rollback.json/.sig), plus update-pubkey.txt.
+    # Written over SSH by infra/tools/Publish-OrbitAgentUpdate.ps1; the backend only reads it.
+    agent_packages_dir: str = "./agent-packages"
 
     @property
     def cors_origin_list(self) -> list[str]:

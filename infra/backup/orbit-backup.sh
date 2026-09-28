@@ -69,6 +69,11 @@ if [[ -n "$($COMPOSE ps -q n8n 2>/dev/null)" ]]; then
     $COMPOSE exec -T n8n tar czf - -C /home/node .n8n > "$work/n8n.tar.gz"
 fi
 
+# --- signed agent update packages (public files; the DB rows point at them)
+if [[ -d /opt/orbit/agent-packages ]]; then
+    tar czf "$work/agent-packages.tar.gz" -C /opt/orbit agent-packages
+fi
+
 # --- secrets and rendered config
 secret_files=(.env meshcentral/config.json)
 [[ -f /opt/orbit/orbit-root-ca.crt ]] && secret_files+=(orbit-root-ca.crt)

@@ -43,7 +43,14 @@ ManageDep = Annotated[User, Depends(require_permission("devices.manage"))]
 MAX_IMPORT_ROWS = 2000
 MAX_NOTES = 2000
 DEVICE_TYPES: frozenset[str] = frozenset(get_args(DeviceType))
-TYPE_ALIASES = {"rdp_connected_pc": "rdp_client", "rdp_pc": "rdp_client", "rdp_client_pc": "rdp_client"}
+TYPE_ALIASES = {
+    "rdp_connected_pc": "rdp_client",
+    "rdp_pc": "rdp_client",
+    "rdp_client_pc": "rdp_client",
+    "shared": "shared_pc",
+    "shared_desktop": "shared_pc",
+    "multi_user_pc": "shared_pc",
+}
 REQUIRED_COLUMNS = ("hostname", "branch_code", "room_code")
 OPTIONAL_COLUMNS = ("type", "notes", "ip")  # ip is written by the export and ignored on import
 EXPORT_COLUMNS = ("hostname", "branch_code", "room_code", "type", "ip", "notes")

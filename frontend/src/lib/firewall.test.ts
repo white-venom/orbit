@@ -49,7 +49,7 @@ function line(id: number, over: Partial<Line> = {}): Line {
   return {
     id,
     name: `Line ${id}`,
-    kind: 'leased',
+    kind: 'internet',
     isp: 'ISP',
     circuit_id: null,
     speed_mbps: null,

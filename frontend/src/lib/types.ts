@@ -4,6 +4,7 @@ export type DeviceType =
   | 'pc'
   | 'server'
   | 'rdp_server'
+  | 'shared_pc'
   | 'rdp_client'
   | 'firewall'
   | 'switch'
@@ -14,9 +15,12 @@ export type DeviceState = 'pending' | 'approved' | 'retired'
 export type DiscoveredBy = 'agent' | 'scan' | 'manual' | 'rdp'
 export type OnlineState = 'online' | 'offline' | 'unknown'
 export type InternetState = 'internet_ok' | 'lan_only' | 'offline' | 'unknown'
+/** Where a network is used. Only `trading` means "no internet expected" (a device on trading networks only). */
+export type NetworkPurpose = 'trading' | 'internet' | 'office' | 'branch' | 'management' | 'unknown'
 export type Health = 'ok' | 'warning' | 'critical' | 'unknown'
 export type SessionState = 'active' | 'idle' | 'disconnected'
-export type LineKind = 'leased' | 'broadband'
+/** exchange = trading line (leased circuit to a trading member / exchange network); internet = internet leased line (was "leased"); broadband. */
+export type LineKind = 'exchange' | 'internet' | 'broadband'
 export type LineState = 'up' | 'degraded' | 'down' | 'unknown'
 export type FirewallBrand = 'fortigate' | 'sophos'
 export type Role = 'super_admin' | 'staff'
@@ -81,6 +85,13 @@ export interface OrbitEvent {
   firewall_id: number | null
 }
 
+export interface LineCounts {
+  total: number
+  up: number
+  degraded: number
+  down: number
+}
+
 export interface Overview {
   as_of: Ts
   systems: { total: number; online: number; offline: number }
@@ -92,8 +103,13 @@ export interface Overview {
     sessions_idle: number
     sessions_disconnected: number
   }
-  internet: { internet_ok: number; lan_only: number; offline: number; unknown: number }
-  lines: { total: number; up: number; degraded: number; down: number }
+  /** lan_only = where internet is expected (a warning); lan_only_expected = on trading-LAN-only devices (normal). */
+  internet: { internet_ok: number; lan_only: number; offline: number; unknown: number; lan_only_expected?: number }
+  lines: LineCounts & {
+    /** Trading lines and internet lines (leased + broadband) apart. Missing in older payloads. */
+    exchange?: LineCounts
+    internet?: LineCounts
+  }
   firewalls: { total: number; ok: number; warning: number; critical: number; unknown: number }
   pending_devices: number
   unknown_devices: number
@@ -157,6 +173,11 @@ export interface DeviceSummary {
   rdp_multi_branch?: boolean
   /** Why the placement rule left an RDP client where it is (e.g. "Connects to S1 (serves Branch 1) — choose a room"). */
   placement_note?: string | null
+  /** False when all the device's IPs are in trading networks: "LAN only" is then normal (neutral). */
+  internet_expected?: boolean
+  /** Agent devices: Orbit's type guess and why ("Rack chassis, 3 RDP users"). */
+  type_guess?: DeviceType | null
+  type_guess_reason?: string | null
 }
 
 export interface ServesRuleMove {
@@ -273,6 +294,8 @@ export interface DeviceDetail extends DeviceSummary {
     ram_gb: number | null
     disks: { name: string; size_gb: number; free_gb: number; media: string | null }[]
     bios_serial: string | null
+    /** rack | server | desktop | laptop | vm | other | unknown; "" from an older agent */
+    chassis?: string | null
   }
   os: {
     name: string | null
@@ -445,6 +468,93 @@ export interface Line {
   static_ip_checks: { ip: string; outside_ok: boolean | null; latency_ms: number | null }[]
   uptime_pct_30d: number | null
   last_change_at: Ts | null
+  // Trading lines only (kind "exchange"); null / [] for internet lines. Optional so older payloads still type-check.
+  /** Trading member / broker network, e.g. "Share India". */
+  member?: string | null
+  /** Exchange segments the line carries, e.g. ["NSE", "BSE", "MCX"]. */
+  segments?: Segment[]
+  /** Who pings the probe IPs: a PC on the trading network (agent) or the Orbit server. */
+  check_method?: CheckMethod | null
+  check_device_id?: number | null
+  check_device_name?: string | null
+  probe_ips?: string[]
+  /** Effective "degraded" latency limit (default 50 ms). */
+  latency_threshold_ms?: number | null
+  /** Effective market hours (union of the segments' sessions when the line has none of its own). */
+  market_hours?: MarketHours | null
+  market_hours_custom?: boolean
+  market_open?: boolean | null
+  /** Effective group (default: the member). */
+  pair_group?: string | null
+  pair_role?: PairRole | null
+  probe_checks?: ProbeCheck[]
+  market_uptime_today_pct?: number | null
+  market_uptime_30d_pct?: number | null
+}
+
+export type Segment = 'NSE' | 'BSE' | 'MCX' | 'NCDEX'
+export type CheckMethod = 'agent' | 'server'
+export type PairRole = 'primary' | 'backup'
+export type PairState = 'ok' | 'degraded' | 'backup' | 'lost' | 'unknown'
+
+/** Trading session in IST. days: 0 = Monday … 6 = Sunday. */
+export interface MarketHours {
+  start: string
+  end: string
+  days: number[]
+}
+
+export interface ProbeCheck {
+  ip: string
+  /** null = no data yet */
+  ok: boolean | null
+  latency_ms: number | null
+  max_ms: number | null
+  loss_pct: number | null
+  source: 'server' | 'agent' | 'demo' | null
+}
+
+/** A redundant group of trading lines, e.g. Share India over Tata (primary) and Airtel (backup); may be one line. */
+export interface LinePair {
+  group: string
+  member: string | null
+  segments: Segment[]
+  label: string
+  state: PairState
+  title: string
+  line_ids: number[]
+  market_open: boolean
+}
+
+export interface LineList {
+  items: Line[]
+  /** Missing in older payloads. */
+  pairs?: LinePair[]
+  as_of: Ts
+}
+
+/** Body of POST /lines and PATCH /lines/{id} (docs/api-contract.md). */
+export interface LineInput {
+  name: string
+  kind: LineKind
+  isp: string
+  circuit_id: string | null
+  speed_mbps: number | null
+  branch_id: number | null
+  gateway_ip: string | null
+  static_ips: string[]
+  firewall_id: number | null
+  firewall_port: string | null
+  support_phone: string | null
+  member?: string | null
+  segments?: Segment[]
+  probe_ips?: string[]
+  latency_threshold_ms?: number | null
+  market_hours?: MarketHours | null
+  pair_group?: string | null
+  pair_role?: PairRole | null
+  check_method?: CheckMethod | null
+  check_device_id?: number | null
 }
 
 export interface Firewall {
@@ -504,7 +614,42 @@ export interface Network {
   room_id: number | null
   gateway: string | null
   vlan: number | null
+  purpose: NetworkPurpose
   devices_total: number
+  devices_online: number
+  /** Online devices here that report "LAN only" (a hint that this may be a trading LAN). */
+  devices_lan_only?: number
+}
+
+/** Body of POST /networks and PATCH /networks/{id} (PATCH sends only the changed fields). */
+export interface NetworkInput {
+  cidr?: string
+  name?: string | null
+  purpose?: NetworkPurpose
+  branch_id?: number | null
+  gateway?: string | null
+  vlan?: number | null
+}
+
+/** GET /devices/ignored: a scan-found device an admin ignored on the Pending page. */
+export interface IgnoredDevice {
+  id: number
+  hostname: string
+  primary_ip: string | null
+  guessed_kind: string | null
+  ignored_at: Ts | null
+  ignored_by: string | null
+  last_seen_at: Ts | null
+}
+
+/** Security page "not reported" lists: GET /devices?not_reported=antivirus|updates. */
+export type NotReported = 'antivirus' | 'updates'
+
+/** GET /networks: where networks of each purpose are used. */
+export interface PurposeUsage {
+  purpose: NetworkPurpose
+  networks: number
+  devices: number
   devices_online: number
 }
 

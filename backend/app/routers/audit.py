@@ -32,8 +32,9 @@ def list_audit(
     if user_id is not None:
         q = q.where(AuditLog.user_id == user_id)
     if action:
-        # "device" matches device.approve, device.create, ...
-        q = q.where((AuditLog.action == action) | AuditLog.action.like(f"{like_escape(action)}.%", escape=LIKE_ESCAPE))
+        # Any part of the key: "device" matches device.approve, device.create, ...; "login" matches
+        # auth.login and auth.login_failed (what a person types in the filter box).
+        q = q.where(AuditLog.action.like(f"%{like_escape(action.strip())}%", escape=LIKE_ESCAPE))
     if from_ is not None:
         q = q.where(AuditLog.at >= from_)
     if to is not None:

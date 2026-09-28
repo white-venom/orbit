@@ -5,7 +5,7 @@ This contract is shared by the backend (`backend/`) and the frontend (`frontend/
 ## Conventions
 - **Base path:** `/api`. JSON keys use `snake_case`. Timestamps are ISO-8601 strings in UTC (`2026-09-25T04:12:00Z`). IDs are integers.
 - **Auth:** a session cookie `orbit_session` (httpOnly, SameSite=Strict, Secure outside dev) that holds a signed JWT. The browser never reads it.
-  - Every route except `POST /api/auth/login` and `GET /api/health` needs a session.
+  - Every route except `POST /api/auth/login`, `GET /api/health` and the agent routes `/api/agent/*` needs a session. The agent routes use the PC's update identity instead (see "Agent updates").
 - **Errors:** HTTP status plus `{"detail": "human readable message", "code": "machine_code"}`.
 - **Lists:**
   - Paged lists return `{"items": [...], "total": 123}`.
@@ -21,13 +21,17 @@ This contract is shared by the backend (`backend/`) and the frontend (`frontend/
 
 ## Enums
 ```
-device_type     = "pc" | "server" | "rdp_server" | "rdp_client" | "firewall" | "switch" | "printer" | "other" | "unknown"
+device_type     = "pc" | "server" | "rdp_server" | "shared_pc" | "rdp_client" | "firewall" | "switch" | "printer" | "other" | "unknown"
+                  // shared_pc = a Windows Server desktop that several people use (not a rack RDP server)
+network_purpose = "trading" | "internet" | "office" | "branch" | "management" | "unknown"
 device_state    = "pending" | "approved" | "retired"
 online_state    = "online" | "offline" | "unknown"
 internet_state  = "internet_ok" | "lan_only" | "offline" | "unknown"
 health          = "ok" | "warning" | "critical" | "unknown"
 session_state   = "active" | "idle" | "disconnected"
-line_kind       = "leased" | "broadband"
+line_kind       = "exchange" | "internet" | "broadband"   // exchange = trading line; "leased" is accepted on input = internet
+segment         = "NSE" | "BSE" | "MCX" | "NCDEX"
+pair_state      = "ok" | "degraded" | "backup" | "lost" | "unknown"
 line_state      = "up" | "degraded" | "down" | "unknown"
 firewall_brand  = "fortigate" | "sophos"
 role            = "super_admin" | "staff"
@@ -82,11 +86,15 @@ Rules:
 ```
 {
   as_of,
-  systems:      { total, online, offline },          // pcs + servers + rdp_servers + rdp_clients (approved);
+  systems:      { total, online, offline },          // pcs + servers + rdp_servers + shared_pcs + rdp_clients (approved);
                                                      // agentless RDP clients without a session are neither online nor offline
   rdp_servers:  { total, online, offline, sessions_active, sessions_idle, sessions_disconnected },
-  internet:     { internet_ok, lan_only, offline, unknown },
-  lines:        { total, up, degraded, down },
+  internet:     { internet_ok, lan_only, offline, unknown, lan_only_expected },
+                // lan_only = LAN only where internet is expected (a warning);
+                // lan_only_expected = LAN only on devices whose IPs are all in trading networks (normal, neutral)
+  lines:        { total, up, degraded, down,
+                  exchange: { total, up, degraded, down },   // trading lines
+                  internet: { total, up, degraded, down } }, // internet leased + broadband
   firewalls:    { total, ok, warning, critical, unknown },
   pending_devices: int,
   unknown_devices: int,
@@ -95,7 +103,7 @@ Rules:
 }
 Event = { id, at, severity: "info"|"warning"|"critical", kind, title, device_id|null, line_id|null, firewall_id|null }
 ```
-Event kinds: `device_offline`, `device_online`, `line_down`, `line_up`, `room_switch_suspect`, `new_device`, `firewall_health`.
+Event kinds: `device_offline`, `device_online`, `line_down`, `line_up`, `room_switch_suspect`, `new_device`, `firewall_health`, and for trading lines `exchange_on_backup` (warning), `exchange_lost` (critical), `exchange_restored` (info). Trading-line events are critical/warning only inside the market hours of the segments carried, `info` outside them; a single-line group raises `line_down` / `line_up` with the same rule.
 
 ## Hierarchy
 - `GET /tree` → `[Branch]`, where
@@ -109,6 +117,8 @@ Event kinds: `device_offline`, `device_online`, `line_down`, `line_up`, `room_sw
 
 ## Devices
 `GET /devices?branch_id=&room_id=&type=&online=&internet=&state=approved&q=&unassigned=&limit=&offset=` (`unassigned=true`: devices with no room; only users with the "all branches" scope can see those) → `{items: DeviceSummary[], total, as_of}`
+- `internet=` takes an `internet_state` or `lan_only_expected`. `lan_only` lists only devices where internet is expected; `lan_only_expected` lists the LAN-only devices on trading networks (same split as `/overview`).
+- `not_reported=antivirus|updates`: the devices behind the Security page's "not reported" numbers (same device set as `/security`, same rule: no `security.antivirus`, or no `security.windows_update.pending_count`). Anything else: 422.
 
 ```
 DeviceSummary = {
@@ -124,11 +134,17 @@ DeviceSummary = {
   serves_branch_id|null, serves_branch_name|null,   // server/rdp_server: the branch whose PCs use it
   serves_room_id|null, serves_room_name|null,       // …and the default room for its new RDP clients
   rdp_multi_branch: bool,            // RDP client that uses servers of two or more branches
-  placement_note|null                // why the placement rule left an RDP client where it is
+  placement_note|null,               // why the placement rule left an RDP client where it is
+  internet_expected: bool,           // false when every IP is in a trading network (management IPs are neutral):
+                                     // internet "lan_only" is then normal and shown neutral ("LAN only (expected)");
+                                     // the Zabbix "LAN only" trigger (tag scope=internet) doesn't count in health
+  type_guess: device_type|null,      // agent devices: Orbit's guess from OS, chassis and users (Pending page)
+  type_guess_reason|null             // e.g. "Rack chassis, 3 RDP users", "Desktop chassis with Windows Server, 3 users seen"
 }
 
 DeviceDetail = DeviceSummary + {
-  hardware: { manufacturer, model, cpu, cpu_cores, ram_gb, disks: [{name, size_gb, free_gb, media}], bios_serial },
+  hardware: { manufacturer, model, cpu, cpu_cores, ram_gb, disks: [{name, size_gb, free_gb, media}], bios_serial,
+              chassis },             // rack | server | desktop | laptop | vm | other | unknown; "" from an older agent
   os: { name, version, build, install_date|null, last_boot_at|null },
   ips: [{ interface, ip, prefix, mac, gateway|null, dhcp: bool }],
   open_ports: [{ proto: "tcp"|"udp", port, address, process }],
@@ -182,7 +198,7 @@ DeviceUser = {
 UsersTotals = { cpu_count|null, mem_total_mb|null, gpu_available: bool|null, collected_at|null }
 ```
 - `users` / `users_totals` / `users_count` come from the agent item `orbit.users` (every Windows machine, every 60 s; see `docs/zabbix-items.md`). Values older than 3 minutes count as no data (`users: []`, `users_totals: null`, `users_count: null`). `users: []` with `users_totals` set means no one is logged in.
-- Only `pc`, `server`, `rdp_server` and `rdp_client` devices with the agent have them; agentless (`discovered_by: "rdp"`) PCs, switches, printers etc. always get `[]` / `null`.
+- Only `pc`, `server`, `rdp_server`, `shared_pc` and `rdp_client` devices with the agent have them; agentless (`discovered_by: "rdp"`) PCs, switches, printers etc. always get `[]` / `null`.
 - On an `rdp_server` the RDP session list (`sessions`, `/rdp/sessions`) is built from the same data, so both views agree. The client PC is taken from the open RDP session; elsewhere it is matched by host name.
 - Ports come from the provider (demo data, or Zabbix SNMP: see `infra/zabbix/README.md` "Managed switches"); MACs are matched against every device's `ips[].mac`.
 - `connected_switch_port` is null when the switch isn't visible in the user's scope, the port is an uplink, or the device's MAC isn't on any managed switch.
@@ -192,14 +208,27 @@ UsersTotals = { cpu_count|null, mem_total_mb|null, gpu_available: bool|null, col
 | GET | `/devices/{id}` | – | `DeviceDetail` |
 | GET | `/devices/{id}/metrics?metric=cpu\|ram\|rx\|tx\|latency&range=1h\|24h\|7d` | – | `{metric, unit, points: [[ts, value]]}` |
 | GET | `/devices/pending` | – | `{items: DeviceSummary[], total}` |
-| POST | `/devices/{id}/approve` | `{room_id, type?}` | `DeviceSummary`. Needs `devices.manage`. |
-| POST | `/devices/approve-bulk` | `{ids: int[], room_id? , use_naming_rule: bool}` | `{approved: int, skipped: [{id, reason}]}` |
+| POST | `/devices/{id}/approve` | `{room_id, type?, hostname?}` | `DeviceSummary`. Needs `devices.manage`. `hostname` renames it in Orbit (e.g. a printer the scan listed by its IP); the audit entry then has `hostname_from`. |
+| GET | `/devices/ignored` | – | `{items: [{id, hostname, primary_ip\|null, guessed_kind\|null, ignored_at\|null, ignored_by\|null, last_seen_at\|null}], total}`: scan-found devices an admin ignored, newest first. Needs `devices.view`; scope-filtered (roomless, so only "all branches" users see them). |
+| POST | `/devices/{id}/ignore` | – | The ignored row (as above). Only a pending scan-found device (409 `not_unknown` otherwise, 409 `not_pending` when it isn't pending). It becomes `state: "retired"` with `hardware.discovery.ignored`, leaves Pending, and the network scan never lists its IP again (only its `last_seen_at` moves). Audit `device.ignore`. Needs `devices.manage`. |
+| POST | `/devices/{id}/restore` | – | `DeviceSummary`: an ignored device goes back to Pending (409 `not_ignored` otherwise). Audit `device.restore`. Needs `devices.manage`. |
+| POST | `/devices/approve-bulk` | `{ids: int[], room_id? , use_naming_rule: bool, types?: {"<id>": device_type}}` | `{approved: int, skipped: [{id, reason}]}`. `types` sets the type of each approved device (the Pending page's type select, which starts on `type_guess`); ids not in it keep their type. Audit `device.approve_bulk` lists the types applied. |
 | POST | `/devices` | `{hostname, type, ip, room_id, serial?, notes?, snmp?}` | Manual add (agentless: switch, printer…). `snmp` (type=switch only): `{version: "2c"\|"3", community?, security_name?, auth_protocol?: md5\|sha1\|sha224\|sha256\|sha384\|sha512, auth_passphrase?, priv_protocol?: des\|aes128\|aes192\|aes256, priv_passphrase?, port?: 161, vendor_template?}`. In zabbix mode a switch gets a Zabbix SNMP host (created, or linked by name) and `zabbix_host_id` is set; secrets go only to Zabbix (secret macros), never to Orbit's DB or audit log. Errors: 502 `zabbix_error` (nothing created), 409 `zabbix_host_linked`. |
 | PATCH | `/devices/{id}` | `{hostname?, type?, room_id?, notes?, serves_branch_id?, serves_room_id?}` | `serves_*`: see "RDP server serves a branch". 403 on a server the user sees only through its served branch. |
 | POST | `/devices/{id}/serves-rule` | `{dry_run: bool}` | Re-apply the placement rules to this server's RDP clients (last 30 days) that are pending or have no room → `{moves: [{id, hostname, from_label\|null, to_room_id, to_label, rule: "naming"\|"server"\|"general", multi_branch}], stay_pending: [{id, hostname, reason, multi_branch}], applied}`. 409 `not_serving` if the server serves no branch. Needs `devices.manage`, manage rights on the server and the served branch fully in scope. A target room outside the scope → listed in `stay_pending`. Audit `device.serves_rule` (not on dry runs). |
 | DELETE | `/devices/{id}` | – | Retire (soft delete, history kept) |
 
 Naming rule: `^(?<branch>[A-Z0-9]+)-(?<room>[A-Z0-9]+)-` maps to branch code and room code, e.g. `BR1-R2-PC05`, `HO-R3-PC12`.
+
+### Type guess for new agent devices (`type_guess`, `type_guess_reason`)
+The Zabbix sync guesses the type of each new agent device and keeps `type` on the guess while the device is pending (unless an admin already picked another type). After approval the admin's type is final. Rules (`backend/app/type_guess.py`; inputs from `orbit.inventory` `os.product_type` / `os.name` / `chassis`, the `orbit.sessions` item (RDP role), `orbit.users` and the device's logon history):
+1. No inventory yet: `rdp_server` with the RDP role, else `pc`.
+2. Client Windows: `rdp_client` if its name shows up as the client of a session on one of Orbit's RDP servers, else `pc`.
+3. Windows Server on a rack / server / blade chassis or a VM: `rdp_server` with RDP users (a CLIENTNAME, or type-10 logons) or the RDP role, else `server`.
+4. Windows Server on a desktop / tower / laptop / other chassis: `shared_pc` when more than one user was seen (now + logon history), else `server`.
+5. Windows Server with no chassis (older agent): `rdp_server` with the RDP role, else `server`.
+
+A `shared_pc` gets the PC port rules in Security, except Remote Desktop (3389), which is expected there; it has a Users tab and an "Open RDP" button (`remote.rdp_address` falls back to `primary_ip`), and it can't serve a branch (422 `not_a_server`). CSV import accepts `shared_pc`, `Shared PC`, `shared`, `shared_desktop` and `multi_user_pc`.
 
 ### Agentless RDP-connected PCs (`discovered_by: "rdp"`)
 PCs without the Orbit agent that connect to an RDP server are created from the session data (CLIENTNAME + client IP) during the live refresh. No agent is needed on them.
@@ -258,7 +287,7 @@ SecurityIssue = { kind, severity: risk_severity, title, detail, port|null }   //
   - `disk_low`: warning below 15% free, critical below 5% free
 - Port rules depend on the device type (`server`/`rdp_server` expect RDP, SMB and databases) and ignore ports that listen only on loopback (127.0.0.0/8, ::1). AnyDesk, TeamViewer and VNC are also matched by program name.
 
-`GET /security` (needs `devices.view`, scope-filtered like `/devices`; approved `pc`, `server`, `rdp_server`, `rdp_client` only, without agentless `discovered_by: "rdp"` PCs) →
+`GET /security` (needs `devices.view`, scope-filtered like `/devices`; approved `pc`, `shared_pc`, `server`, `rdp_server`, `rdp_client` only, and only devices with the Orbit agent: `discovered_by` `rdp`, `scan` and `manual` report nothing, so they are left out) →
 ```
 {
   as_of,
@@ -270,6 +299,7 @@ SecurityIssue = { kind, severity: risk_severity, title, detail, port|null }   //
   issues: [SecurityIssue + { device_id, hostname, branch_name|null, room_name|null }]   // most severe first
 }
 ```
+- The devices behind `antivirus.unknown` / `updates.unknown` ("not reported"): `GET /devices?not_reported=antivirus|updates`.
 
 ## RDP
 ```
@@ -311,14 +341,42 @@ Line = {
   state, latency_ms|null, loss_pct|null, rx_bps|null, tx_bps|null,
   inside_ok: bool|null, outside_ok: bool|null,      // inside = from office, outside = from the branch-PC outside checker
   static_ip_checks: [{ ip, outside_ok: bool|null, latency_ms|null }],
-  uptime_pct_30d|null, last_change_at|null
+  uptime_pct_30d|null, last_change_at|null,
+  // Trading lines (kind "exchange") only; null / [] / false for internet lines:
+  member|null,                        // trading member / broker network, e.g. "Share India", "CNB Finwiz"
+  segments: segment[],                // exchanges carried, fixed order NSE, BSE, MCX, NCDEX
+  probe_ips: string[],                // gateway / exchange-side IPv4s that are pinged (max 8)
+  latency_threshold_ms|null,          // effective "degraded" limit (default 50)
+  market_hours: {start: "HH:MM", end: "HH:MM", days: int[]}|null,   // IST, 0 = Monday; effective value
+  market_hours_custom: bool,          // false = the default of the segments (union of their sessions)
+  market_open: bool|null,
+  pair_group|null,                    // effective group key: pair_group, else member, else "NSE+MCX"…
+  pair_role: "primary"|"backup"|null,
+  check_method: "agent"|"server"|null,   // who pings (see below)
+  check_device_id|null, check_device_name|null,   // agent method: the checker PC / server
+  probe_checks: [{ ip, ok: bool|null, latency_ms|null, max_ms|null, loss_pct|null, source: "server"|"agent"|"demo"|null }],
+  market_uptime_today_pct|null,       // today's session so far (null before the open / on a non-trading day)
+  market_uptime_30d_pct|null          // only the market hours of the last 30 days
 }
+LinePair = { group, member|null, segments: segment[], label, state: pair_state, title, line_ids: int[], market_open: bool }
 ```
 - Outside view (Zabbix mode, item `orbit.outside`, see `docs/zabbix-items.md`): a static IP's `outside_ok` is true when it answers ping or any checked TCP port; `latency_ms` is the ping time (null when ping fails). The line's `outside_ok` is true when at least one of its static IPs answers, false when none does, and null when the checker sent nothing in the last 10 minutes.
-- `GET /lines` → `{items: Line[], as_of}`
+- `GET /lines` → `{items: Line[], pairs: LinePair[], as_of}`. Items: trading lines first, then internet leased lines, then broadband. `pairs`: one entry per group of trading lines (two or more lines first, then single lines such as a BSE colo line).
 - `GET /lines/{id}` → `Line`
-- `GET /lines/{id}/metrics?metric=latency|loss|rx|tx&range=` → as for devices
-- `POST /lines` · `PATCH /lines/{id}` · `DELETE /lines/{id}` (these need `devices.manage`)
+- `GET /lines/{id}/metrics?metric=latency|loss|rx|tx&range=` → as for devices (trading lines: latency/loss of the first gateway IP that has data)
+- `POST /lines` · `PATCH /lines/{id}` · `DELETE /lines/{id}` (these need `devices.manage`). Audited as `line.create` / `line.update` / `line.delete`.
+
+### Trading lines (kind `exchange`)
+A leased circuit from the office to a trading member's or an exchange's network (e.g. Share India over Airtel carrying NSE; CNB Finwiz over Tata carrying NSE + BSE + MCX; a single BSE colo line). There is no outside check: reachability, latency and loss of the `probe_ips` count, above all in market hours.
+- Body fields: `member`, `segments` (required, at least one), `probe_ips` (IPv4 only; no loopback, link-local, multicast), `latency_threshold_ms` (1–10000), `market_hours` (end after start, same day; at least one day; the segments' default is stored as "not set"), `pair_group` (≤ 40), `pair_role`, `check_method` (default `agent`), `check_device_id` (agent method: an approved device with the Orbit agent of type pc / shared_pc / server / rdp_server / rdp_client; 404 unknown, 422 other types; ignored and cleared for `server`). 422 `validation_error` with a plain message otherwise. Changing `kind` away from `exchange` clears all of them.
+- `kind: "leased"` (before migration 0008) is still accepted on input and stored as `internet`.
+- **State** per line from its probe IPs: `down` = no IP answers; `degraded` = one IP fails, average loss > 2 % or average latency above `latency_threshold_ms`; `unknown` = no data (older than 3 min).
+- **Group state** (`pair_state = "ok" | "degraded" | "backup" | "lost" | "unknown"`): lost = every line down; backup = a line down, another works ("Share India running on backup (Tata)"; a down backup line: "… backup line down (Airtel), running on Tata"); degraded = all work, one degraded.
+- **Market hours:** IST, Monday–Friday by default: NSE/BSE 09:00–15:30, MCX 09:00–23:30, NCDEX 09:00–17:00; a line carrying several segments uses the union (earliest open, latest close). Exchange holidays are not known (a weekday holiday counts as open).
+- **Who pings** (`check_method`):
+  - `agent` (default; the Orbit host can't reach the trading gateways): the checker device's Zabbix host gets the template "Orbit Line Checker" and the host macro `{$ORBIT.LINE.TARGETS}` = every probe IP of the agent-method lines assigned to it; it is updated on every line save / delete, so IP changes need no reinstall. Collector `orbit.linecheck` (5 pings per IP every 30 s).
+  - `server`: host `orbit-line-<id>` (group `Orbit/Lines`, `ORBIT_ZABBIX_LINE_GROUP`) with simple checks `icmpping`, `icmppingsec` (avg, max), `icmppingloss` per IP every 30 s. Removed again when the line is deleted or switched to `agent` (only a host Orbit created: name `orbit-line-<id>` + tag `orbit=line`).
+  - Zabbix refusing (e.g. template not imported, checker not registered yet) → 502 `zabbix_error`, nothing saved. Demo mode makes no Zabbix calls.
 
 ## Firewalls
 ```
@@ -353,10 +411,19 @@ Firewall = {
 ## Networks
 ```
 Network = { id, cidr, name|null, source: "firewall"|"manual"|"agent", firewall_id|null, branch_id|null, room_id|null,
-            gateway|null, vlan|null, devices_total, devices_online }
+            gateway|null, vlan|null, purpose: network_purpose, devices_total, devices_online,
+            devices_lan_only }          // online devices here that report "LAN only" (a hint it may be a trading LAN)
+PurposeUsage = { purpose: network_purpose, networks, devices, devices_online }   // devices = distinct devices
 ```
-- `GET /networks` → `{items: Network[]}` (`devices_total` / `devices_online` count only devices in the user's scope)
-- `POST /networks` · `PATCH /networks/{id}` · `DELETE /networks/{id}`
+- `GET /networks` → `{items: Network[], purposes: PurposeUsage[]}` (device counts include only devices in the user's scope; `purposes` lists the purposes in use, in `network_purpose` order)
+- `POST /networks` · `PATCH /networks/{id}` · `DELETE /networks/{id}`. Writes need `devices.manage`. `purpose` is optional on create: `"unknown"` for `source: "agent"` (the admin sets it), else `"office"`. Existing networks got `"office"` in migration 0009. Audit `network.update` adds `purpose_from` when the purpose changes.
+  - `DELETE`: 409 `network_from_firewall` for `source: "firewall"` (what the firewall reports), 409 `network_in_use` while an approved device (any branch) has an address in it; the `detail` says why in plain words.
+- **Networks from agents** (`backend/app/agent_networks.py`, after every Zabbix host sync and once after the demo seed): each IPv4 subnet (`ip` + `prefix` of `orbit.ips`) of a non-retired agent device gets a row with `source: "agent"`, `purpose: "unknown"`, `name: null`, `vlan: null`, `gateway` = the gateway most devices report inside it, `branch_id` = the branch of its devices when all of them (with a room) are in one branch, else null.
+  - Skipped: loopback, link-local / APIPA (169.254.x.x), multicast, reserved, public and CGNAT (100.64/10) addresses, prefixes outside /8–/30, IPv6, and VPN / virtual adapters (interface name or `description`: VPN, TAP, TUN, WireGuard, OpenVPN, Forti*, Sophos, AnyConnect, GlobalProtect, ZeroTier, Tailscale, Hamachi, PPP, WAN Miniport, host-only, Hyper-V "Default Switch", WSL, VMware vmnet, Npcap, Bluetooth).
+  - A subnet inside a known network of the same size or larger is not added (an admin's `10.0.0.0/8` is never split into "Not set" rows).
+  - Existing rows are never overwritten (name, purpose, branch, VLAN are the admin's): the sync only fills an empty `gateway`, and an empty `branch_id` of an agent row that was never edited (`network.update` audit).
+  - `orbit.ips` entries now keep the adapter `description` (in `DeviceDetail.ips[]` it is an extra field).
+- **Purpose and "LAN only":** a device's `internet_expected` is false when it has an IP in a `trading` network and every other IP is in a `trading` or `management` network (management NICs are neutral). An IP maps to its most specific network; IPv6 addresses outside any known network and link-local addresses are ignored. With no networks at all, internet is expected everywhere. `trading` = exchange/trading LAN (no internet on purpose); `internet`, `office`, `branch` and `unknown` expect internet.
 
 ## Discovery (network scan for devices without the agent)
 ```
@@ -372,11 +439,77 @@ DiscoveryStatus = { enabled, running, interval_minutes, sources: ("probe"|"zabbi
   - 409 `discovery_disabled` when `ORBIT_DISCOVERY_ENABLED=false` (the default).
 - Finds land in `/devices/pending` as `type: "unknown"`, `state: "pending"`, `discovered_by: "scan"`, key `SCAN-<ip>`, with `guessed_kind`, `open_ports` and `last_seen_at`. A `new_device` event is raised the first time an IP appears.
 - An IP that belongs to a known device only updates that device's `last_seen_at`.
-- Pending unknown devices not seen for 7 days are retired automatically (and come back as new if seen again). One removed by an admin (`DELETE /devices/{id}`) stays hidden.
+- Pending unknown devices not seen for 7 days are retired automatically (and come back as new if seen again). One removed by an admin (`DELETE /devices/{id}`) stays hidden. One **ignored** on the Pending page (`POST /devices/{id}/ignore`) stays hidden by its IP, whatever its key; the scan only updates its `last_seen_at` until it is restored.
 
 ## Audit
-- `GET /audit?user_id=&action=&from=&to=&limit=&offset=` → `{items: [{id, at, user_id, username, action, target_type|null, target_id|null, detail: object, ip}], total}` (needs `audit.view`)
+- `GET /audit?user_id=&action=&from=&to=&limit=&offset=` → `{items: [{id, at, user_id, username, action, target_type|null, target_id|null, detail: object, ip}], total}` (needs `audit.view`). `action` matches any part of the key (`login` finds `auth.login` and `auth.login_failed`).
 - Every write (POST/PATCH/DELETE), every login (success or fail) and every logout is audited.
+
+## Agent updates
+Signed, staged updates of the Orbit agent (operator guide: `docs/setup/07-agent-updates.md`). Packages are built and signed on the host PC and registered with `python -m app.agent_update_cli register <folder>` inside the backend container. **There is no upload endpoint.** Files live in `ORBIT_AGENT_PACKAGES_DIR/<version>/` (`orbit-agent-<v>.zip`, `manifest.json`, `manifest.sig`, optional `rollback.json` + `rollback.sig`).
+
+### Signed files (checked by the backend when registering, and again by every PC)
+```
+update-pubkey.txt = { alg: "RSA-PKCS1-SHA256", key_id, n: base64, e: base64 }     // RSA ≥ 3072 bits
+                    key_id = first 16 hex of SHA-256(modulus bytes without leading zeros)
+manifest.json     = { format: 1, product: "orbit-agent", version: "x.y.z", created_at, min_installer_version,
+                      source_commit|null, notes, package: "orbit-agent-<v>.zip", package_sha256, package_size,
+                      files: [{ path, sha256, size }] }        // paths: [A-Za-z0-9_.-] segments joined by "/", no ".."
+                    // must list installer/Install-Orbit.ps1, updater/updater.ps1 and VERSION
+manifest.sig      = { alg: "RSA-PKCS1-SHA256", key_id, sig: base64 }   // RSASSA-PKCS1-v1_5 SHA-256 over the exact bytes
+rollback.json     = { format: 1, kind: "rollback", product: "orbit-agent", version, manifest_sha256, issued_at, expires_at }
+                    // expires_at - issued_at ≤ 31 days; signed like the manifest (rollback.sig)
+```
+Versions are immutable: registering a version again with other content fails.
+
+### Agent routes (no session)
+Every call sends `Authorization: Orbit-Agent <id>`, the PC's random update identity (64 hex, `C:\ProgramData\Orbit\update-id.txt`). The first identity seen for a device is kept (trust on first use). Another one gives `403 {code:"agent_identity_mismatch"}` until a super admin resets it. Missing or malformed: `401 {code:"agent_auth_required"}`. Rate limits (in memory, per device key, plus 1200 calls/min for all agents together; never per IP because of the VirtualBox NAT): update-check 6 per 10 min, report 20 per 10 min. Over the limit: `429 {code:"too_many_requests"}` with `Retry-After`.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/agent/update-check` | `?device_key=&version=x.y.z` | `UpdateCheck` (below). Unknown device key: `{update:false, reason:"unknown_device"}` and nothing is stored. |
+| POST | `/agent/report` | `{device_key, version, target_version?, status: "started"\|"updated"\|"failed"\|"rejected", error?}` | `204`. `version` = installed now. `updated` also sets the device's `agent_version`. 404 `unknown_device`. |
+| GET | `/agent/files/{version}/{name}` | – | The file, only for registered versions and only `manifest.json`, `manifest.sig`, `rollback.json`, `rollback.sig`, `orbit-agent-<v>.zip`; else 404. |
+
+```
+UpdateCheck = {
+  update: bool,
+  reason: null | "no_rollout" | "paused" | "up_to_date" | "newer_installed" | "rollback_not_signed" | "package_missing" | "unknown_device",
+  version: "x.y.z"|null,            // the target version of the rollout that governs this device
+  kind: "upgrade"|"rollback"|null,
+  manifest_url, signature_url, package_url,            // relative: /api/agent/files/<v>/...
+  rollback_url|null, rollback_signature_url|null,      // only for kind "rollback"
+  check_after_seconds: 900
+}
+```
+- **Which rollout governs a device:** rollouts are checked newest first; the first that matches wins, even when paused (the device then waits). `devices` targets match by id (always 100 %); `branches` by the device's room's branch; `rooms` by room; `all` = every non-retired agent device (`pc`, `server`, `rdp_server`, `rdp_client` with `discovered_by: "agent"`). A share below 100 % takes the devices whose stable bucket `SHA-256("<rollout id>:<device_key>") mod 100` is below it, so widening only adds devices.
+- **Offer:** target > installed → `upgrade`. Target < installed → only for a `rollback` rollout with a valid (unexpired) signed rollback authorization, else `newer_installed` / `rollback_not_signed`. Files missing on disk → `package_missing` (always the case for demo versions).
+- The device key matches `devices.device_key` exactly, or after removing characters outside `[A-Za-z0-9._:-]` (the installer's HostMetadata spelling).
+
+### Admin routes (super admin only; staff get `403 forbidden`; every write is audited)
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/agent-updates` | – | `AgentUpdatesPage` |
+| POST | `/agent-updates/rollouts` | `{version, kind: "update"\|"rollback", target: "devices"\|"branches"\|"rooms"\|"all", target_ids: int[], percent: 1..100}` | `201 AgentRollout`. 404 unknown version; 422 empty or unknown targets (devices must be agent devices); 409 `rollback_not_signed` for a rollback without a valid authorization. Audit `agent_update.rollout` / `agent_update.rollback` (target `agent_rollout`). |
+| POST | `/agent-updates/rollouts/{id}/pause` · `/resume` | – | `AgentRollout`. Audit `agent_update.pause` / `agent_update.resume`. |
+| PATCH | `/agent-updates/rollouts/{id}` | `{percent: 1..100}` | `AgentRollout`. 422 for a `devices` rollout. Audit `agent_update.percent` (with `from_percent`). |
+| POST | `/agent-updates/devices/{device_id}/reset-identity` | – | `204`. The next identity is trusted. Audit `agent_update.reset_identity`. |
+
+```
+AgentUpdatesPage = { as_of, latest_version|null, versions: AgentVersion[], rollouts: AgentRollout[] (newest first),
+                     devices: AgentDevice[], totals: {devices, updated, pending, failed, not_checking_in, no_rollout} }
+AgentVersion = { id, version, built_at|null, published_at, published_by, notes, file_count, package_size, package_sha256,
+                 key_id, min_installer_version, source_commit|null, demo: bool, files_present: bool,
+                 rollback_available: bool, rollback_expires_at|null, devices_on: int }
+AgentRollout = { id, version, kind, target, target_ids, target_labels: string[], percent, paused, created_at, created_by,
+                 updated_at, devices_governed, devices_updated, devices_failed }
+AgentDevice  = { device_id, hostname, type, branch_id|null, branch_name|null, room_id|null, room_name|null,
+                 current_version|null, target_version|null,
+                 state: "identity_mismatch"|"rejected"|"failed"|"updating"|"pending"|"paused"|"updated"|"no_rollout"|"not_checking_in",
+                 error|null, rollout_id|null, last_check_at|null, last_report_at|null }
+```
+- `current_version` = what the PC's updater last reported, else the inventory's `agent_version`. `totals.pending` counts pending + updating + paused; `totals.failed` counts failed + rejected + identity_mismatch.
+- Demo mode seeds versions 0.1.0 (with a rollback authorization) and 0.2.0 (both `demo: true`, no files), a rollout of 0.2.0 to three test PCs and status rows.
 
 ## Implementation notes (v0.1 backend)
 - **Extra error codes:**

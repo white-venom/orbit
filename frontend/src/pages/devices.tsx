@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Plus, Search } from 'lucide-react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { Info, Plus, Search, X } from 'lucide-react'
 import { useDevices, useTree } from '@/lib/queries'
 import { useAuth } from '@/lib/auth'
 import { formatBps, formatDuration, relativeTime, absoluteTime } from '@/lib/format'
-import { internetStatus, isRdpOnly, onlineStatus, deviceTypeLabel } from '@/lib/status'
+import { internetView, isRdpOnly, LAN_ONLY_EXPECTED_HINT, onlineStatus, deviceTypeLabel } from '@/lib/status'
+import { notReportedHint, notReportedLabel, readNotReported } from '@/lib/security'
 import type { DeviceSummary, DeviceType } from '@/lib/types'
 import { Card } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -18,7 +19,7 @@ import { HierarchyTree } from '@/components/hierarchy-tree'
 import { SplitView } from '@/components/layout/resizable'
 import { AddDeviceDialog } from './add-device-dialog'
 
-const TYPES: DeviceType[] = ['pc', 'server', 'rdp_server', 'rdp_client', 'switch', 'printer', 'firewall', 'other', 'unknown']
+const TYPES: DeviceType[] = ['pc', 'shared_pc', 'server', 'rdp_server', 'rdp_client', 'switch', 'printer', 'firewall', 'other', 'unknown']
 
 export function DevicesPage() {
   const [params, setParams] = useSearchParams()
@@ -32,6 +33,9 @@ export function DevicesPage() {
   const online = params.get('online') ?? ''
   const internet = params.get('internet') ?? ''
   const q = params.get('q') ?? ''
+  // From the Security page's "not reported" numbers: devices whose agent hasn't sent antivirus / update status.
+  const notReported = readNotReported(params.get('not_reported'))
+  const filtered = !!(branchId || roomId || type || online || internet || q || notReported)
 
   // Start from the live URL, not `params` from the last render: two quick changes (clear the search,
   // then pick a type) would otherwise bring back the old value, because the router re-renders later.
@@ -45,7 +49,7 @@ export function DevicesPage() {
   }
 
   const tree = useTree()
-  const devices = useDevices({ branch_id: branchId, room_id: roomId, type, online, internet, q, limit: 500 })
+  const devices = useDevices({ branch_id: branchId, room_id: roomId, type, online, internet, q, not_reported: notReported, limit: 500 })
 
   const columns = useMemo<Column<DeviceSummary>[]>(
     () => [
@@ -65,21 +69,33 @@ export function DevicesPage() {
       {
         key: 'internet',
         header: 'Internet',
-        sort: (d) => d.internet,
-        cell: (d) => <StatusText status={internetStatus[d.internet]} />,
+        sort: (d) => internetView(d).label,
+        cell: (d) =>
+          d.internet === 'lan_only' && d.internet_expected === false ? (
+            <Tooltip content={LAN_ONLY_EXPECTED_HINT}>
+              <span className="inline-flex">
+                <StatusText status={internetView(d)} />
+              </span>
+            </Tooltip>
+          ) : (
+            <StatusText status={internetView(d)} />
+          ),
         hideBelow: 'md',
       },
       {
         key: 'where',
         header: 'Branch → Room',
         sort: (d) => `${d.branch_name ?? ''} ${d.room_name ?? ''}`,
-        cell: (d) => (
-          <span className="text-muted">
-            {d.branch_name ?? '—'}
-            {d.room_name ? <span className="text-subtle"> → </span> : null}
-            {d.room_name}
-          </span>
-        ),
+        cell: (d) =>
+          d.branch_name ? (
+            <span className="text-muted">
+              {d.branch_name}
+              {d.room_name ? <span className="text-subtle"> → </span> : null}
+              {d.room_name}
+            </span>
+          ) : (
+            <span className="text-subtle">No room yet</span>
+          ),
         hideBelow: 'lg',
       },
       { key: 'ip', header: 'IP', mono: true, sort: (d) => ipSortKey(d.primary_ip), cell: (d) => d.primary_ip ?? '—' },
@@ -89,7 +105,21 @@ export function DevicesPage() {
         header: 'Users',
         align: 'right',
         sort: (d) => d.users_count,
-        cell: (d) => <span className="text-muted">{d.users_count ?? '—'}</span>,
+        // The number opens the device's Users tab, where every logged-in user is listed.
+        cell: (d) =>
+          d.users_count != null && d.users_count > 0 ? (
+            <Link
+              to={`/devices/${d.id}?tab=users`}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => e.stopPropagation()}
+              aria-label={`${d.users_count} logged-in ${d.users_count === 1 ? 'user' : 'users'} on ${d.hostname}`}
+              className="text-link hover:underline"
+            >
+              {d.users_count}
+            </Link>
+          ) : (
+            <span className="text-muted">{d.users_count ?? '—'}</span>
+          ),
         hideBelow: 'lg',
       },
       {
@@ -196,14 +226,33 @@ export function DevicesPage() {
               <option value="offline">Offline</option>
               <option value="unknown">Unknown</option>
             </NativeSelect>
-            <NativeSelect aria-label="Internet" className="w-40" value={internet} onChange={(e) => set('internet', e.target.value)}>
+            <NativeSelect aria-label="Internet" className="w-48" value={internet} onChange={(e) => set('internet', e.target.value)}>
               <option value="">Any internet</option>
               <option value="internet_ok">Internet OK</option>
               <option value="lan_only">LAN only</option>
+              <option value="lan_only_expected">LAN only (expected)</option>
               <option value="offline">Offline</option>
+              <option value="unknown">Unknown</option>
             </NativeSelect>
+            {notReported ? (
+              <Button size="sm" variant="secondary" icon={<X />} onClick={() => set('not_reported', null)}>
+                <span className="sr-only">Clear filter: </span>
+                {notReportedLabel[notReported]}
+              </Button>
+            ) : null}
             <span className="ml-auto text-xs text-subtle">{devices.data ? `${devices.data.total} devices` : null}</span>
           </div>
+          {notReported ? (
+            <p className="flex items-start gap-2 border-b border-border px-3 py-2 text-sm text-muted">
+              <Info className="mt-0.5 size-4 shrink-0 text-subtle" aria-hidden />
+              <span>
+                {notReportedHint[notReported]}{' '}
+                <Link to="/security" className="font-medium text-link hover:underline">
+                  Back to Security
+                </Link>
+              </span>
+            </p>
+          ) : null}
           {devices.isError && !devices.data ? (
             <ErrorState error={devices.error} onRetry={() => void devices.refetch()} />
           ) : (
@@ -215,7 +264,24 @@ export function DevicesPage() {
               rowKey={(d) => d.id}
               onRowClick={(d) => navigate(`/devices/${d.id}`)}
               initialSort={{ key: 'hostname', dir: 'asc' }}
-              empty={<EmptyState title="No devices found">Try changing the filters.</EmptyState>}
+              empty={
+                filtered ? (
+                  <EmptyState title="No devices found">
+                    Try changing the filters.{' '}
+                    <button type="button" className="font-medium text-link hover:underline" onClick={() => setParams(new URLSearchParams(), { replace: true })}>
+                      Clear all filters
+                    </button>
+                  </EmptyState>
+                ) : (
+                  <EmptyState title="No devices yet">
+                    Install the Orbit agent on a PC or server: it appears under{' '}
+                    <Link to="/pending" className="font-medium text-link hover:underline">
+                      Pending
+                    </Link>{' '}
+                    within 1–2 minutes. Switches and printers can be added with Add device.
+                  </EmptyState>
+                )
+              }
             />
           )}
         </Card>

@@ -13,9 +13,10 @@ from .. import audit
 from ..deps import DbDep, ProviderDep, ScopeDep, require_permission
 from ..errors import ApiError, not_found
 from ..models import Branch, Device, Firewall, Network, Room, User
+from ..net_purpose import AGENT_DEFAULT_PURPOSE, DEFAULT_PURPOSE, PURPOSES, device_ips
 from ..providers.base import DeviceLive
 from ..rdp_clients import fleet_live
-from ..schemas import NetworkIn, NetworkList, NetworkOut, NetworkPatch
+from ..schemas import NetworkIn, NetworkList, NetworkOut, NetworkPatch, PurposeUsageOut
 from ..scope import Scope, outside_scope, require_branch
 
 router = APIRouter(prefix="/networks", tags=["networks"])
@@ -38,45 +39,61 @@ def _sees(scope: Scope, n: Network) -> bool:
     return scope.sees_branch(n.branch_id) if n.branch_id is not None else False
 
 
-def _device_ips(d: Device) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
-    raw = {d.primary_ip} | {str(i.get("ip")) for i in (d.ips or []) if isinstance(i, dict)}
-    out = []
-    for ip in raw:
-        if not ip:
-            continue
-        try:
-            out.append(ipaddress.ip_address(ip))
-        except ValueError:
-            continue
-    return out
-
-
-def _outs(db: Session, provider: ProviderDep, nets: list[Network], scope: Scope) -> list[NetworkOut]:
+def _members(
+    db: Session, provider: ProviderDep, nets: list[Network], scope: Scope
+) -> tuple[dict[int, list[Device]], dict[int, DeviceLive]]:
+    """Network id -> approved devices (visible to the user) with an IP in it, plus their live state."""
     q = select(Device).where(Device.state == "approved")
     cond = scope.device_filter()
     if cond is not None:
         q = q.where(cond)  # device counts include only devices this user may see
     devices = list(db.scalars(q).all())
     live = fleet_live(db, provider, devices)
-    dev_ips = [(d, _device_ips(d)) for d in devices]
-    out = []
+    dev_ips = [(d, device_ips(d)) for d in devices]
+    members: dict[int, list[Device]] = {}
     for n in nets:
         net = ipaddress.ip_network(n.cidr, strict=False)
-        members = [d for d, ips in dev_ips if any(ip in net for ip in ips)]
+        members[n.id] = [d for d, ips in dev_ips if any(ip.version == net.version and ip in net for ip in ips)]
+    return members, live
+
+
+def _outs(db: Session, provider: ProviderDep, nets: list[Network], scope: Scope) -> list[NetworkOut]:
+    members, live = _members(db, provider, nets, scope)
+    return [_out(n, members[n.id], live) for n in nets]
+
+
+def _out(n: Network, members: list[Device], live: dict[int, DeviceLive]) -> NetworkOut:
+    states = [live.get(d.id, DeviceLive()) for d in members]
+    return NetworkOut(
+        id=n.id,
+        cidr=n.cidr,
+        name=n.name,
+        source=n.source,  # type: ignore[arg-type]
+        firewall_id=n.firewall_id,
+        branch_id=n.branch_id,
+        room_id=n.room_id,
+        gateway=n.gateway,
+        vlan=n.vlan,
+        purpose=n.purpose if n.purpose in PURPOSES else DEFAULT_PURPOSE,  # type: ignore[arg-type]
+        devices_total=len(members),
+        devices_online=sum(1 for s in states if s.online == "online"),
+        devices_lan_only=sum(1 for s in states if s.online == "online" and s.internet == "lan_only"),
+    )
+
+
+def _purpose_usage(
+    nets: list[Network], members: dict[int, list[Device]], live: dict[int, DeviceLive]
+) -> list[PurposeUsageOut]:
+    """Per purpose (in PURPOSES order, only those in use): networks, distinct devices, devices online."""
+    out = []
+    for purpose in PURPOSES:
+        group = [n for n in nets if (n.purpose if n.purpose in PURPOSES else DEFAULT_PURPOSE) == purpose]
+        if not group:
+            continue
+        devs = {d.id: d for n in group for d in members[n.id]}
+        online = sum(1 for i in devs if live.get(i, DeviceLive()).online == "online")
         out.append(
-            NetworkOut(
-                id=n.id,
-                cidr=n.cidr,
-                name=n.name,
-                source=n.source,  # type: ignore[arg-type]
-                firewall_id=n.firewall_id,
-                branch_id=n.branch_id,
-                room_id=n.room_id,
-                gateway=n.gateway,
-                vlan=n.vlan,
-                devices_total=len(members),
-                devices_online=sum(1 for d in members if live.get(d.id, DeviceLive()).online == "online"),
-            )
+            PurposeUsageOut(purpose=purpose, networks=len(group), devices=len(devs), devices_online=online)  # type: ignore[arg-type]
         )
     return out
 
@@ -115,6 +132,16 @@ def _validate(db: Session, data: dict[str, Any], scope: Scope) -> None:
             raise ApiError(422, "validation_error", "gateway: not a valid IP address") from exc
 
 
+def _devices_in(db: Session, n: Network) -> int:
+    """Approved devices (all branches, not only the user's) with an address in this network."""
+    net = ipaddress.ip_network(n.cidr, strict=False)
+    return sum(
+        1
+        for d in db.scalars(select(Device).where(Device.state == "approved")).all()
+        if any(ip.version == net.version and ip in net for ip in device_ips(d))
+    )
+
+
 def _cidr_taken(db: Session, cidr: str, exclude: int | None = None) -> bool:
     q = select(Network.id).where(Network.cidr == cidr)
     if exclude is not None:
@@ -125,7 +152,8 @@ def _cidr_taken(db: Session, cidr: str, exclude: int | None = None) -> bool:
 @router.get("", response_model=NetworkList)
 def list_networks(db: DbDep, provider: ProviderDep, scope: ScopeDep, _: ViewDep) -> NetworkList:
     nets = [n for n in db.scalars(select(Network).order_by(Network.id)).all() if _sees(scope, n)]
-    return NetworkList(items=_outs(db, provider, nets, scope))
+    members, live = _members(db, provider, nets, scope)
+    return NetworkList(items=[_out(n, members[n.id], live) for n in nets], purposes=_purpose_usage(nets, members, live))
 
 
 @router.post("", response_model=NetworkOut, status_code=201)
@@ -134,6 +162,9 @@ def create_network(
 ) -> NetworkOut:
     data = body.model_dump()
     data["cidr"] = _normalize(body.cidr)
+    if data.get("purpose") is None:
+        # A network found from agent data has no known purpose yet; the admin sets it on the Networks page.
+        data["purpose"] = AGENT_DEFAULT_PURPOSE if body.source == "agent" else DEFAULT_PURPOSE
     _validate(db, data, scope)
     _require_manage(db, scope, data.get("branch_id"), data.get("room_id"))
     if _cidr_taken(db, data["cidr"]):
@@ -167,11 +198,16 @@ def update_network(
             raise ApiError(409, "cidr_exists", "This network already exists")
     elif "cidr" in changes:
         changes.pop("cidr")
+    if "purpose" in changes and changes["purpose"] is None:
+        changes.pop("purpose")
     _validate(db, changes, scope)
     _require_manage(db, scope, changes.get("branch_id", n.branch_id), changes.get("room_id", n.room_id))
+    detail = dict(changes)
+    if "purpose" in changes:
+        detail["purpose_from"] = n.purpose
     for k, v in changes.items():
         setattr(n, k, v)
-    audit.record(db, request, user, "network.update", "network", n.id, changes, commit=False)
+    audit.record(db, request, user, "network.update", "network", n.id, detail, commit=False)
     db.commit()
     return _outs(db, provider, [n], scope)[0]
 
@@ -182,6 +218,20 @@ def delete_network(network_id: int, request: Request, db: DbDep, scope: ScopeDep
     if n is None or not _sees(scope, n):
         raise not_found("Network")
     _require_manage(db, scope, n.branch_id, n.room_id)
+    if n.source == "firewall":
+        raise ApiError(
+            409,
+            "network_from_firewall",
+            f"{n.cidr} comes from a firewall. Remove it on the firewall; Orbit lists what the firewall reports.",
+        )
+    in_use = _devices_in(db, n)
+    if in_use:
+        raise ApiError(
+            409,
+            "network_in_use",
+            f"{n.cidr} still has {in_use} {'device' if in_use == 1 else 'devices'}. "
+            "Remove it once no approved device has an address in it.",
+        )
     audit.record(db, request, user, "network.delete", "network", n.id, {"cidr": n.cidr}, commit=False)
     db.delete(n)
     db.commit()

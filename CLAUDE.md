@@ -22,6 +22,26 @@ The project was called **FlashControl** in the early planning chat. It is now **
 - The user leaves technical "how" decisions to Claude ("tum dekho vo kya kaise karna hai"). Decide, then tell them briefly.
 
 ## Environment
+- **Business: a share-market (stock broking) firm** (confirmed 2026-09-25).
+  - Head office plus **4–5 branch offices**.
+  - **Exchange leased lines:** NSE, BSE and MCX, **two lines each (Tata + Airtel) = 6 exchange lines**. The user has their IPs. These are exchange connectivity lines, not internet lines, so there's no "outside" check. What matters is latency, packet loss and uptime during market hours.
+  - **Exchange line gateways (given 2026-09-28): 5 lines, not 6.**
+    - 192.168.22.1: NSE ShareIndia, Airtel
+    - 192.168.28.1: NSE ShareIndia, Tata
+    - 192.168.10.1: BSE colo (single line, no pair)
+    - 192.168.71.1: CNB Finwiz, Airtel
+    - 192.168.75.1: CNB Finwiz, Tata (confirmed)
+    - "Share India" and "CNB Finwiz Pvt Ltd" are trading-member brokers. CNB Finwiz is an NSE, BSE and MCX member (NSE 11893, BSE 178, MCX 57240). So these are **lines to the brokers' trading networks**, grouped by member, each with an Airtel + Tata pair (BSE colo is a single line).
+    - None of them answers ping from the host (192.168.5.67 via 192.168.5.1). They must be checked by an agent on a PC or server that sits on the trading network. One of the user's test PCs is a **trader PC**, and it will be the line checker.
+  - **Believed path (not confirmed):** exchange line → network switch → PCs and rack servers. Orbit should reveal the real topology from agent IPs/gateways and switch MAC tables.
+  - **Head-office server room:** rack servers. Branch PCs and some individual PCs work on them over RDP.
+  - **Device kinds:**
+    - rack RDP servers
+    - "shared PCs": Windows Server desktops used by several people, e.g. `WIN-OBU4J742GQC` with 3 users; not RDP servers
+    - normal PCs
+    - branch PCs that work on the rack servers
+  - A trading LAN without internet is normal here (192.168.72.x has no gateway), so "LAN only" must not be flagged there.
+  - A trading-app watch (is ODIN/NEST etc. running during market hours) goes in the **last phase**.
 - A head office divided into rooms, plus branch offices.
 - About 150 Windows PCs and 20 Windows RDP servers. The RDP servers are at the head office.
 - Branch PCs use the head office RDP servers through Remote Desktop Connection (mstsc).

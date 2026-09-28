@@ -17,6 +17,7 @@ def build_provider(settings: Settings) -> Provider:
             switch_templates=[t.strip() for t in settings.zabbix_switch_templates.split(",") if t.strip()],
             switch_group=settings.zabbix_switch_group,
             syslog_dir=settings.syslog_dir or None,
+            line_group=settings.zabbix_line_group,
         )
     from .demo import DemoProvider
 

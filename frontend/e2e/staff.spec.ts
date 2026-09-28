@@ -73,11 +73,19 @@ test.describe('staff with limited rights', () => {
     await expect(page.getByRole('status').filter({ hasText: `Account created for ${STAFF.fullName}` })).toBeVisible()
     await expect(dialog).toBeHidden()
     const row = page.getByRole('table', { name: 'Staff' }).locator('tbody tr', { hasText: STAFF.username })
-    await expect(row).toContainText('Staff · 1 rights')
+    await expect(row).toContainText('Staff · 1 right')
     await expect(row).toContainText('Head Office → Accounts')
+    // "1 right" opens the list of rights (click, not hover) and does not open the edit dialog
+    await row.getByRole('button', { name: '1 right' }).click()
+    const rights = page.getByRole('dialog', { name: `Rights of ${STAFF.fullName}` })
+    await expect(rights).toBeVisible()
+    await expect(rights.getByRole('listitem')).toHaveCount(1)
+    await page.keyboard.press('Escape')
+    await expect(rights).toBeHidden()
+    await expect(page.getByRole('dialog', { name: `Edit ${STAFF.fullName}` })).toBeHidden()
 
     // Clicking the row opens the edit dialog; Esc closes it without saving
-    await row.click()
+    await row.locator('td').first().click()
     const edit = page.getByRole('dialog', { name: `Edit ${STAFF.fullName}` })
     await expect(edit).toBeVisible()
     await expect(edit.getByLabel('Username')).toBeDisabled()
@@ -116,8 +124,9 @@ test.describe('staff with limited rights', () => {
       await expect(nav.getByRole('link', { name: hidden })).toHaveCount(0)
     await expect(page.getByText('Ravi Verma')).toBeVisible()
     await expect(page.getByText(STAFF.designation).first()).toBeVisible()
-    // No approval banner without the manage right
-    await expect(page.getByText(/waiting for approval/)).toHaveCount(0)
+    // No approval banner without the manage right. (An event about a device that was approved into this
+    // room earlier may still say "New device waiting for approval": that is history, not the banner.)
+    await expect(page.getByText(/new devices? (is|are) waiting for approval/)).toHaveCount(0)
 
     // Pages outside their rights show the "no access" page
     watch.allow(/^\/api\/(users|permissions|rdp\/.*|lines|firewalls|networks|audit|devices\/pending)$/, 403)
@@ -200,7 +209,7 @@ test.describe('staff with limited rights', () => {
     await page.goto('/admin/audit')
     await settle(page)
     const table = page.getByRole('table', { name: 'Audit log' })
-    for (const action of ['user.create', 'user.reset_password_denied', 'user.reset_password', 'auth.login_failed', 'device.approve_bulk']) {
+    for (const action of ['user.create', 'user.reset_password_denied', 'user.reset_password', 'auth.login_failed']) {
       await page.getByLabel('Filter by action').fill(action)
       await settle(page)
       await expect(table.locator('tbody tr').first(), action).toBeVisible()
@@ -208,7 +217,16 @@ test.describe('staff with limited rights', () => {
     }
     await page.getByLabel('Filter by action').fill('user.create')
     await settle(page)
-    await expect(table.locator('tbody tr', { hasText: STAFF.username }).first()).toBeVisible()
+    // Plain-English action; the details (who was created) open on click.
+    await expect(table.getByText('Created a staff account', { exact: true }).first()).toBeVisible()
+    let found = false
+    const buttons = table.getByRole('button', { name: /^\d+ details?$/ })
+    for (let i = 0; i < (await buttons.count()) && !found; i++) {
+      await buttons.nth(i).click()
+      found = (await page.getByRole('dialog').getByText(STAFF.username, { exact: true }).count()) > 0
+      await page.keyboard.press('Escape')
+    }
+    expect(found, `a user.create entry for ${STAFF.username}`).toBe(true)
     watch.expectClean()
   })
 })

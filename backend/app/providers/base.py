@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from ..exchange_lines import ProbeResult
 from ..models import Device, Firewall, Line
 
 if TYPE_CHECKING:
@@ -39,6 +40,9 @@ class DeviceLive:
     last_input_at: datetime | None = None
     last_seen_at: datetime | None = None
     users_count: int | None = None  # logged-in user sessions now (orbit.users); None = unknown
+    # Health without the "LAN only" (scope=internet) triggers. Used when internet isn't expected on the
+    # device (all its IPs in trading networks); None = same as health.
+    health_lan_ok: str | None = None
 
 
 @dataclass
@@ -161,6 +165,10 @@ class LineLive:
     outside_ok: bool | None = None
     static_ip_checks: list[StaticIpCheck] = field(default_factory=list)
     uptime_pct_30d: float | None = None
+    # Exchange lines: one result per probe IP, and uptime counted only inside market hours.
+    probe_checks: list[ProbeResult] = field(default_factory=list)
+    market_uptime_today_pct: float | None = None
+    market_uptime_30d_pct: float | None = None
 
 
 @dataclass
@@ -273,6 +281,20 @@ class Provider(ABC):
     def link_switch(self, hostname: str, ip: str, snmp: dict[str, Any] | None) -> str | None:
         """Create or find the monitoring host for a manually added switch. Returns the host id,
         or None when the provider has no such host (demo). Raises on a provider error."""
+        return None
+
+    def link_line(self, line: Line) -> str | None:
+        """Create or update the monitoring host of an exchange line (ping checks of its probe IPs).
+        Returns the host id, or None when the provider has no such host (demo). Raises on a provider error."""
+        return None
+
+    def unlink_line(self, line: Line) -> None:
+        """Remove the monitoring host that link_line created for a deleted line (best effort)."""
+        return None
+
+    def set_line_checker(self, device: Device, ips: list[str]) -> None:
+        """Tell a line-checker device which trading-line IPs to ping (all lines assigned to it; [] = none).
+        No-op when the provider has no such setting (demo). Raises on a provider error."""
         return None
 
 

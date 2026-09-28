@@ -72,6 +72,10 @@ def test_failed_and_successful_logins_are_audited(client: TestClient) -> None:
     actions = [i["action"] for i in items]
     assert "auth.login_failed" in actions
     assert "auth.login" in actions
+    # The filter box matches any part of the key: "login" (what a person types) finds both.
+    by_word = {i["action"] for i in client.get("/api/audit?action=login").json()["items"]}
+    assert {"auth.login", "auth.login_failed"} <= by_word
+    assert all("login" in a for a in by_word)
 
 
 def test_totp_flow(admin: TestClient) -> None:

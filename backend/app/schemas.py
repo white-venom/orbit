@@ -2,21 +2,36 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from .timeutil import Ts
 
-DeviceType = Literal["pc", "server", "rdp_server", "rdp_client", "firewall", "switch", "printer", "other", "unknown"]
+DeviceType = Literal[
+    "pc", "server", "rdp_server", "shared_pc", "rdp_client", "firewall", "switch", "printer", "other", "unknown"
+]
+NetworkPurpose = Literal["trading", "internet", "office", "branch", "management", "unknown"]
 DeviceState = Literal["pending", "approved", "retired"]
 DiscoveredBy = Literal["agent", "scan", "manual", "rdp"]
 OnlineState = Literal["online", "offline", "unknown"]
 InternetState = Literal["internet_ok", "lan_only", "offline", "unknown"]
 Health = Literal["ok", "warning", "critical", "unknown"]
 SessionState = Literal["active", "idle", "disconnected"]
-LineKind = Literal["leased", "broadband"]
+LineKind = Literal["exchange", "internet", "broadband"]
 LineState = Literal["up", "degraded", "down", "unknown"]
+Segment = Literal["NSE", "BSE", "MCX", "NCDEX"]
+CheckMethod = Literal["agent", "server"]
+PairRole = Literal["primary", "backup"]
+PairState = Literal["ok", "degraded", "backup", "lost", "unknown"]
+
+
+def _line_kind_alias(value: Any) -> Any:
+    """ "leased" (before migration 0008) means an internet leased line."""
+    return "internet" if value == "leased" else value
+
+
+LineKindIn = Annotated[LineKind, BeforeValidator(_line_kind_alias)]
 FirewallBrand = Literal["fortigate", "sophos"]
 Role = Literal["super_admin", "staff"]
 Permission = Literal[
@@ -160,16 +175,25 @@ class RdpCount(SystemsCount):
 
 class InternetCount(BaseModel):
     internet_ok: int
-    lan_only: int
+    lan_only: int  # LAN only where internet is expected (a warning)
     offline: int
     unknown: int
+    # LAN only on devices whose IPs are all in trading networks: normal, not counted in lan_only.
+    lan_only_expected: int = 0
 
 
-class LinesCount(BaseModel):
-    total: int
-    up: int
-    degraded: int
-    down: int
+class LinesCountPart(BaseModel):
+    total: int = 0
+    up: int = 0
+    degraded: int = 0
+    down: int = 0
+
+
+class LinesCount(LinesCountPart):
+    """All lines, plus the same counts for exchange lines and for internet lines (leased + broadband)."""
+
+    exchange: LinesCountPart = Field(default_factory=LinesCountPart)
+    internet: LinesCountPart = Field(default_factory=LinesCountPart)
 
 
 class FirewallsCount(BaseModel):
@@ -382,6 +406,11 @@ class DeviceSummary(BaseModel):
     # RDP clients: uses servers of two or more branches (flag), and why the placement rule left it where it is.
     rdp_multi_branch: bool = False
     placement_note: str | None = None
+    # False when every IP of the device is in a trading network: "LAN only" is then normal (neutral).
+    internet_expected: bool = True
+    # Agent devices: Orbit's type guess and why ("Rack chassis, 3 RDP users"). Shown on the Pending page.
+    type_guess: DeviceType | None = None
+    type_guess_reason: str | None = None
 
 
 class DiskOut(BaseModel):
@@ -399,6 +428,8 @@ class HardwareOut(BaseModel):
     ram_gb: float = 0
     disks: list[DiskOut] = Field(default_factory=list)
     bios_serial: str = ""
+    # rack | server | desktop | laptop | vm | other | unknown ("" = not reported by an older agent)
+    chassis: str = ""
 
 
 class OsOut(BaseModel):
@@ -625,12 +656,33 @@ class MetricsOut(BaseModel):
 class ApproveIn(BaseModel):
     room_id: int
     type: DeviceType | None = None
+    # Optional name shown in Orbit (e.g. "HO-R1-PRN02" for a printer the scan found as "192.168.5.201").
+    hostname: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class IgnoredDeviceOut(BaseModel):
+    """A scan-found device an admin chose to ignore: hidden from Pending, and the scan keeps it hidden."""
+
+    id: int
+    hostname: str
+    primary_ip: str | None
+    guessed_kind: str | None
+    ignored_at: Ts | None
+    ignored_by: str | None
+    last_seen_at: Ts | None
+
+
+class IgnoredList(BaseModel):
+    items: list[IgnoredDeviceOut]
+    total: int
 
 
 class ApproveBulkIn(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=1000)
     room_id: int | None = None
     use_naming_rule: bool = False
+    # Optional type per device id (the Pending page's type select); ids not listed keep their type.
+    types: dict[int, DeviceType] | None = None
 
 
 class SkippedOut(BaseModel):
@@ -800,6 +852,25 @@ class StaticIpCheckOut(BaseModel):
     latency_ms: float | None
 
 
+class MarketHoursModel(BaseModel):
+    """Trading session in IST, e.g. {"start": "09:00", "end": "15:30", "days": [0,1,2,3,4]} (0 = Monday)."""
+
+    start: str = Field(pattern=r"^\d{2}:\d{2}$")
+    end: str = Field(pattern=r"^\d{2}:\d{2}$")
+    days: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4], max_length=7)
+
+
+class ProbeCheckOut(BaseModel):
+    """One probe IP (gateway / exchange-side IP) of a trading line."""
+
+    ip: str
+    ok: bool | None  # null = no data yet
+    latency_ms: float | None  # average round trip
+    max_ms: float | None = None
+    loss_pct: float | None
+    source: Literal["server", "agent", "demo"] | None = None
+
+
 class LineOut(BaseModel):
     id: int
     name: str
@@ -824,16 +895,47 @@ class LineOut(BaseModel):
     static_ip_checks: list[StaticIpCheckOut]
     uptime_pct_30d: float | None
     last_change_at: Ts | None
+    # Trading lines (kind "exchange"); for other kinds: null / empty.
+    member: str | None = None  # trading member / broker network, e.g. "Share India"
+    segments: list[Segment] = Field(default_factory=list)  # exchanges carried, e.g. ["NSE", "BSE", "MCX"]
+    probe_ips: list[str] = Field(default_factory=list)
+    latency_threshold_ms: int | None = None  # effective limit (default 50)
+    market_hours: MarketHoursModel | None = None  # effective hours (union of the segments when not set)
+    market_hours_custom: bool = False  # true when the line has its own hours
+    market_open: bool | None = None
+    pair_group: str | None = None  # effective group key (default: the member)
+    pair_role: PairRole | None = None
+    check_method: CheckMethod | None = None  # who pings the probe IPs
+    check_device_id: int | None = None  # agent method: the checker PC / server
+    check_device_name: str | None = None
+    probe_checks: list[ProbeCheckOut] = Field(default_factory=list)
+    market_uptime_today_pct: float | None = None  # today's session so far; null before the open / no data
+    market_uptime_30d_pct: float | None = None  # market hours of the last 30 days only
+
+
+class LinePairOut(BaseModel):
+    """A redundant group of trading lines, e.g. Share India over Tata (primary) and Airtel (backup).
+    A group may have one line (e.g. a BSE colo line)."""
+
+    group: str
+    member: str | None
+    segments: list[Segment]
+    label: str
+    state: PairState
+    title: str
+    line_ids: list[int]
+    market_open: bool
 
 
 class LineList(BaseModel):
     items: list[LineOut]
+    pairs: list[LinePairOut] = Field(default_factory=list)
     as_of: Ts
 
 
 class LineIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    kind: LineKind
+    kind: LineKindIn
     isp: str = Field(default="", max_length=120)
     circuit_id: str | None = Field(default=None, max_length=120)
     speed_mbps: int | None = Field(default=None, ge=0)
@@ -843,11 +945,20 @@ class LineIn(BaseModel):
     firewall_id: int | None = None
     firewall_port: str | None = Field(default=None, max_length=40)
     support_phone: str | None = Field(default=None, max_length=40)
+    member: str | None = Field(default=None, max_length=80)
+    segments: list[Segment] = Field(default_factory=list, max_length=4)
+    probe_ips: list[str] = Field(default_factory=list, max_length=8)
+    latency_threshold_ms: int | None = Field(default=None, ge=1, le=10000)
+    market_hours: MarketHoursModel | None = None
+    pair_group: str | None = Field(default=None, max_length=40)
+    pair_role: PairRole | None = None
+    check_method: CheckMethod | None = None
+    check_device_id: int | None = None
 
 
 class LinePatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
-    kind: LineKind | None = None
+    kind: LineKindIn | None = None
     isp: str | None = Field(default=None, max_length=120)
     circuit_id: str | None = Field(default=None, max_length=120)
     speed_mbps: int | None = Field(default=None, ge=0)
@@ -857,6 +968,15 @@ class LinePatch(BaseModel):
     firewall_id: int | None = None
     firewall_port: str | None = Field(default=None, max_length=40)
     support_phone: str | None = Field(default=None, max_length=40)
+    member: str | None = Field(default=None, max_length=80)
+    segments: list[Segment] | None = Field(default=None, max_length=4)
+    probe_ips: list[str] | None = Field(default=None, max_length=8)
+    latency_threshold_ms: int | None = Field(default=None, ge=1, le=10000)
+    market_hours: MarketHoursModel | None = None
+    pair_group: str | None = Field(default=None, max_length=40)
+    pair_role: PairRole | None = None
+    check_method: CheckMethod | None = None
+    check_device_id: int | None = None
 
 
 # ---- Firewalls ----------------------------------------------------------------------------------
@@ -953,12 +1073,25 @@ class NetworkOut(BaseModel):
     room_id: int | None
     gateway: str | None
     vlan: int | None
+    purpose: NetworkPurpose = "office"
     devices_total: int
+    devices_online: int
+    # Online devices in this network that report "LAN only" (a hint that it may be a trading LAN).
+    devices_lan_only: int = 0
+
+
+class PurposeUsageOut(BaseModel):
+    """Where networks of one purpose are used: how many networks and (distinct) devices."""
+
+    purpose: NetworkPurpose
+    networks: int
+    devices: int
     devices_online: int
 
 
 class NetworkList(BaseModel):
     items: list[NetworkOut]
+    purposes: list[PurposeUsageOut] = Field(default_factory=list)
 
 
 class NetworkIn(BaseModel):
@@ -970,6 +1103,8 @@ class NetworkIn(BaseModel):
     room_id: int | None = None
     gateway: str | None = Field(default=None, max_length=64)
     vlan: int | None = Field(default=None, ge=1, le=4094)
+    # Default: "unknown" for source=agent (the admin sets it), else "office".
+    purpose: NetworkPurpose | None = None
 
 
 class NetworkPatch(BaseModel):
@@ -980,6 +1115,7 @@ class NetworkPatch(BaseModel):
     room_id: int | None = None
     gateway: str | None = Field(default=None, max_length=64)
     vlan: int | None = Field(default=None, ge=1, le=4094)
+    purpose: NetworkPurpose | None = None
 
 
 # ---- Audit / health ---------------------------------------------------------------------------

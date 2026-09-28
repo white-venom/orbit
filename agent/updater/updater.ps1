@@ -1,0 +1,617 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Orbit agent updater: installs signed agent updates from the Orbit server.
+
+.DESCRIPTION
+    Runs as SYSTEM from the scheduled task "\Orbit\Orbit Agent Update" (every 15 minutes and after start-up).
+    Windows PowerShell 5.1, no extra modules.
+
+      1. Asks <dashboard>/api/agent/update-check (dashboard URL and device_key from installed.json) whether
+         this PC should move to another version. It sends its random update identity (update-id.txt).
+         TLS: the server certificate must chain to the Orbit root CA pinned at install time
+         (C:\Program Files\Orbit\orbit-root-ca.crt, thumbprint in installed.json). Other CAs in the Windows
+         store are not accepted for this channel. No proxy, no redirects.
+      2. Downloads manifest.json + manifest.sig and verifies the RSA-3072 / SHA-256 signature with
+         C:\Program Files\Orbit\update-pubkey.txt. Then the package SHA-256, then every file hash.
+         Files that are not in the signed manifest, unsafe paths and missing files are refused.
+      3. A lower version than the installed one is only accepted with a signed rollback authorization
+         (rollback.json + rollback.sig) for exactly that package that has not expired.
+      4. Stages the files in C:\ProgramData\Orbit\update\<version> (SYSTEM and Administrators only) and runs
+         the package's own installer\Install-Orbit.ps1 -Upgrade (keeps role, server and settings).
+      5. Reports started / updated / failed / rejected to <dashboard>/api/agent/report.
+    Nothing that failed a check is ever run. On failure the old version stays and the same version is
+    retried with a growing wait (15 min, 30 min, ... up to 24 h). Log: C:\ProgramData\Orbit\update.log.
+
+.PARAMETER VerifyOnly
+    Check in, download and verify, but do not install. Safe to run by hand as an administrator.
+.PARAMETER NoJitter
+    Skip the random 0-5 minute wait before the check (the scheduled task uses the wait so 150 PCs
+    don't ask at the same second).
+.PARAMETER ProgramDir
+    Default C:\Program Files\Orbit. Only for tests.
+.PARAMETER DataDir
+    Default C:\ProgramData\Orbit. Only for tests.
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File "C:\Program Files\Orbit\updater\updater.ps1" -VerifyOnly -NoJitter
+#>
+[CmdletBinding()]
+param(
+    [switch]$VerifyOnly,
+    [switch]$NoJitter,
+    [string]$ProgramDir,
+    [string]$DataDir,
+    [ValidateRange(5, 28)][int]$MaxMinutes = 25
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2
+
+if (-not $ProgramDir) { $ProgramDir = Join-Path $env:ProgramFiles 'Orbit' }
+if (-not $DataDir) { $DataDir = Join-Path $env:ProgramData 'Orbit' }
+else { $env:ORBIT_DATA_DIR = $DataDir }   # OrbitCommon's compile cache follows the data folder
+
+$script:LogFile   = Join-Path $DataDir 'update.log'
+$script:StateFile = Join-Path $DataDir 'update-state.json'
+$script:StageRoot = Join-Path $DataDir 'update'
+$script:Deadline  = (Get-Date).AddMinutes($MaxMinutes)
+$script:SigAlg    = 'RSA-PKCS1-SHA256'
+$script:MaxManifestBytes = 1MB
+$script:MaxSigBytes      = 16KB
+$script:MaxPackageBytes  = 100MB
+$script:MaxUnpackedBytes = 300MB
+$script:RequiredFiles    = @('installer/Install-Orbit.ps1', 'updater/updater.ps1', 'VERSION')
+$script:PathRe    = '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$'
+$script:VersionRe = '^\d{1,4}\.\d{1,4}\.\d{1,6}$'
+
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'collectors\OrbitCommon.ps1')
+
+# ---------------------------------------------------------------- C# helpers (TLS pinning, HTTP, RSA)
+$script:HelperSource = @'
+using System;
+using System.IO;
+using System.Net;
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+
+namespace OrbitAgent {
+    public class UpdateHttpResult {
+        public int Status;
+        public byte[] Body;
+        public string RetryAfter;
+        public string Error;
+    }
+
+    public static class UpdateHttp {
+        public static X509Certificate2 PinnedCa;
+        public static string LastTlsError;
+
+        // Accepts only a certificate for the requested host name that chains to the pinned Orbit root CA.
+        public static bool Validate(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors) {
+            LastTlsError = null;
+            if (certificate == null || PinnedCa == null) { LastTlsError = "no server certificate or no pinned CA"; return false; }
+            if ((errors & SslPolicyErrors.RemoteCertificateNotAvailable) != 0) { LastTlsError = "no server certificate"; return false; }
+            if ((errors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0) { LastTlsError = "certificate is for another host name"; return false; }
+            using (X509Chain own = new X509Chain()) {
+                own.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+                own.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
+                own.ChainPolicy.ExtraStore.Add(PinnedCa);
+                if (chain != null) {
+                    foreach (X509ChainElement e in chain.ChainElements) { own.ChainPolicy.ExtraStore.Add(e.Certificate); }
+                }
+                own.Build(new X509Certificate2(certificate));
+                foreach (X509ChainStatus s in own.ChainStatus) {
+                    if (s.Status != X509ChainStatusFlags.NoError && s.Status != X509ChainStatusFlags.UntrustedRoot) {
+                        LastTlsError = "certificate chain: " + s.Status; return false;
+                    }
+                }
+                int n = own.ChainElements.Count;
+                if (n < 2) { LastTlsError = "certificate is not issued by a CA"; return false; }
+                X509Certificate2 root = own.ChainElements[n - 1].Certificate;
+                if (!string.Equals(root.Thumbprint, PinnedCa.Thumbprint, StringComparison.OrdinalIgnoreCase)) {
+                    LastTlsError = "certificate is not issued by the pinned Orbit root CA"; return false;
+                }
+                return true;
+            }
+        }
+
+        public static UpdateHttpResult Send(string method, string url, string auth, byte[] body, long maxBytes, int timeoutMs) {
+            UpdateHttpResult r = new UpdateHttpResult();
+            try {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = method;
+                req.Proxy = null;
+                req.AllowAutoRedirect = false;
+                req.KeepAlive = false;
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
+                req.UserAgent = "OrbitAgentUpdater";
+                req.ServerCertificateValidationCallback = Validate;
+                if (auth != null) { req.Headers["Authorization"] = auth; }
+                if (body != null) {
+                    req.ContentType = "application/json";
+                    req.ContentLength = body.Length;
+                    using (Stream s = req.GetRequestStream()) { s.Write(body, 0, body.Length); }
+                }
+                HttpWebResponse resp;
+                try { resp = (HttpWebResponse)req.GetResponse(); }
+                catch (WebException we) {
+                    resp = we.Response as HttpWebResponse;
+                    if (resp == null) {
+                        r.Error = we.Status + ": " + we.Message + (LastTlsError != null ? " (" + LastTlsError + ")" : "");
+                        return r;
+                    }
+                }
+                using (resp) {
+                    r.Status = (int)resp.StatusCode;
+                    r.RetryAfter = resp.Headers["Retry-After"];
+                    using (Stream s = resp.GetResponseStream())
+                    using (MemoryStream ms = new MemoryStream()) {
+                        byte[] buf = new byte[65536]; int read; long total = 0;
+                        while ((read = s.Read(buf, 0, buf.Length)) > 0) {
+                            total += read;
+                            if (total > maxBytes) { r.Error = "response is larger than " + maxBytes + " bytes"; r.Status = 0; r.Body = null; return r; }
+                            ms.Write(buf, 0, read);
+                        }
+                        r.Body = ms.ToArray();
+                    }
+                }
+            } catch (Exception e) {
+                r.Error = e.GetType().Name + ": " + e.Message;
+            }
+            return r;
+        }
+
+        public static bool VerifyRsaSha256(byte[] data, byte[] signature, byte[] modulus, byte[] exponent) {
+            try {
+                using (RSACryptoServiceProvider rsa = new RSACryptoServiceProvider()) {
+                    rsa.PersistKeyInCsp = false;
+                    RSAParameters p = new RSAParameters();
+                    p.Modulus = modulus;
+                    p.Exponent = exponent;
+                    rsa.ImportParameters(p);
+                    if (rsa.KeySize < 3072) { return false; }
+                    return rsa.VerifyData(data, "SHA256", signature);
+                }
+            } catch { return false; }
+        }
+    }
+}
+'@
+
+# ---------------------------------------------------------------- small helpers
+function Write-UpdLog {
+    param([string]$Message, [ValidateSet('INFO', 'WARN', 'ERROR')][string]$Level = 'INFO')
+    $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message
+    Write-Host $line
+    try {
+        if (-not (Test-Path -LiteralPath $DataDir)) { return }
+        if ((Test-Path -LiteralPath $script:LogFile) -and (Get-Item -LiteralPath $script:LogFile).Length -gt 1MB) {
+            Move-Item -LiteralPath $script:LogFile -Destination ($script:LogFile + '.1') -Force
+        }
+        Add-Content -LiteralPath $script:LogFile -Value $line -Encoding UTF8
+    } catch { }
+}
+
+function Get-Prop {
+    # Strict-mode safe property read from ConvertFrom-Json output.
+    param($Object, [string]$Name)
+    if ($null -eq $Object) { return $null }
+    $p = $Object.PSObject.Properties[$Name]
+    if ($p) { return $p.Value }
+    return $null
+}
+
+function Test-OrbitVersionText { param([string]$Text) return ([string]$Text -match $script:VersionRe) }
+
+function Compare-OrbitVersion {
+    # -1 / 0 / 1 like a <=> b.
+    param([string]$A, [string]$B)
+    return ([version]$A).CompareTo([version]$B)
+}
+
+function Get-Sha256Hex {
+    param([byte[]]$Bytes)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return (-join ($sha.ComputeHash($Bytes) | ForEach-Object { $_.ToString('x2') })) } finally { $sha.Dispose() }
+}
+
+function Get-FileSha256Hex {
+    param([string]$Path)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $fs = [IO.File]::OpenRead($Path)
+    try { return (-join ($sha.ComputeHash($fs) | ForEach-Object { $_.ToString('x2') })) } finally { $fs.Dispose(); $sha.Dispose() }
+}
+
+function ConvertFrom-OrbitJsonBytes {
+    param([byte[]]$Bytes)
+    $text = (New-Object Text.UTF8Encoding($false)).GetString($Bytes).TrimStart([char]0xFEFF)
+    return ($text | ConvertFrom-Json)
+}
+
+function ConvertTo-OrbitUtc {
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [datetime]) { return $Value.ToUniversalTime() }
+    $styles = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
+    $d = [datetime]::MinValue
+    if ([datetime]::TryParse([string]$Value, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$d)) { return $d }
+    return $null
+}
+
+function New-OrbitIdentity {
+    $b = New-Object byte[] 32
+    $rng = New-Object Security.Cryptography.RNGCryptoServiceProvider
+    try { $rng.GetBytes($b) } finally { $rng.Dispose() }
+    return (-join ($b | ForEach-Object { $_.ToString('x2') }))
+}
+
+# ---------------------------------------------------------------- trust material
+function Read-OrbitPublicKey {
+    # update-pubkey.txt: {"alg":"RSA-PKCS1-SHA256","key_id":"..","n":"<base64>","e":"<base64>"}
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { throw "No update public key at $Path (auto-update is off until the installer adds it)" }
+    $k = ConvertFrom-OrbitJsonBytes ([IO.File]::ReadAllBytes($Path))
+    if ((Get-Prop $k 'alg') -ne $script:SigAlg) { throw "Update public key is not $($script:SigAlg)" }
+    $n = [Convert]::FromBase64String([string](Get-Prop $k 'n'))
+    $e = [Convert]::FromBase64String([string](Get-Prop $k 'e'))
+    $start = 0; while ($start -lt $n.Length - 1 -and $n[$start] -eq 0) { $start++ }
+    $nTrim = [byte[]]($n[$start..($n.Length - 1)])
+    $keyId = (Get-Sha256Hex $nTrim).Substring(0, 16)
+    $given = [string](Get-Prop $k 'key_id')
+    if ($given -and $given -ne $keyId) { throw 'Update public key: key_id does not match the key' }
+    if ($nTrim.Length * 8 -lt 3072) { throw 'Update public key is shorter than 3072 bits' }
+    return [pscustomobject]@{ KeyId = $keyId; Modulus = $nTrim; Exponent = $e }
+}
+
+function Test-OrbitSignature {
+    # True when $SigBytes (manifest.sig / rollback.sig JSON) is a valid signature of $Data by $Key.
+    param([byte[]]$Data, [byte[]]$SigBytes, $Key)
+    try { $s = ConvertFrom-OrbitJsonBytes $SigBytes } catch { return $false }
+    if ((Get-Prop $s 'alg') -ne $script:SigAlg) { return $false }
+    if ((Get-Prop $s 'key_id') -ne $Key.KeyId) { return $false }
+    try { $raw = [Convert]::FromBase64String([string](Get-Prop $s 'sig')) } catch { return $false }
+    return [OrbitAgent.UpdateHttp]::VerifyRsaSha256($Data, $raw, $Key.Modulus, $Key.Exponent)
+}
+
+function Test-OrbitManifest {
+    # Checks a signature-verified manifest object. Throws with the reason when it must be refused.
+    param($Manifest, [string]$Version, [string]$CurrentVersion)
+    if ((Get-Prop $Manifest 'format') -ne 1 -or (Get-Prop $Manifest 'product') -ne 'orbit-agent') { throw 'manifest is not an orbit-agent format 1 manifest' }
+    if ((Get-Prop $Manifest 'version') -ne $Version) { throw "manifest is for version $(Get-Prop $Manifest 'version'), not $Version" }
+    if ((Get-Prop $Manifest 'package') -ne "orbit-agent-$Version.zip") { throw 'manifest names another package file' }
+    if ([string](Get-Prop $Manifest 'package_sha256') -notmatch '^[0-9a-f]{64}$') { throw 'manifest has no package SHA-256' }
+    $min = [string](Get-Prop $Manifest 'min_installer_version')
+    if ($min) {
+        if (-not (Test-OrbitVersionText $min)) { throw "bad min_installer_version '$min'" }
+        if ((Compare-OrbitVersion $CurrentVersion $min) -lt 0) { throw "this package needs agent $min or newer to update itself (installed $CurrentVersion); reinstall with Install-Orbit.ps1" }
+    }
+    $files = @(Get-Prop $Manifest 'files')
+    if ($files.Count -eq 0) { throw 'manifest lists no files' }
+    $map = @{}
+    foreach ($f in $files) {
+        $p = [string](Get-Prop $f 'path'); $h = [string](Get-Prop $f 'sha256')
+        if ($p -notmatch $script:PathRe -or @($p -split '/') -contains '..') { throw "unsafe path in manifest: '$p'" }
+        if ($h -notmatch '^[0-9a-f]{64}$') { throw "bad SHA-256 for $p" }
+        $key = $p.ToLowerInvariant()
+        if ($map.ContainsKey($key)) { throw "file listed twice: $p" }
+        $map[$key] = [pscustomobject]@{ Path = $p; Sha256 = $h }
+    }
+    foreach ($r in $script:RequiredFiles) { if (-not $map.ContainsKey($r.ToLowerInvariant())) { throw "package misses $r" } }
+    return $map
+}
+
+function Test-OrbitRollback {
+    # A signed authorization to install $Version over a newer one. Throws when it doesn't hold.
+    param($Doc, [string]$Version, [string]$ManifestSha256, [datetime]$NowUtc)
+    if ((Get-Prop $Doc 'kind') -ne 'rollback' -or (Get-Prop $Doc 'product') -ne 'orbit-agent') { throw 'rollback.json is not a rollback authorization' }
+    if ((Get-Prop $Doc 'version') -ne $Version) { throw 'rollback.json is for another version' }
+    if ((Get-Prop $Doc 'manifest_sha256') -ne $ManifestSha256) { throw 'rollback.json is for another package' }
+    $issued = ConvertTo-OrbitUtc (Get-Prop $Doc 'issued_at'); $expires = ConvertTo-OrbitUtc (Get-Prop $Doc 'expires_at')
+    if ($null -eq $issued -or $null -eq $expires -or $expires -le $issued) { throw 'rollback.json has bad dates' }
+    if (($expires - $issued).TotalDays -gt 31) { throw 'rollback.json is valid for more than 31 days' }
+    if ($NowUtc -ge $expires) { throw "rollback authorization expired at $($expires.ToString('u'))" }
+    if ($issued -gt $NowUtc.AddDays(1)) { throw 'rollback.json is issued in the future (check the PC clock)' }
+}
+
+function Expand-OrbitPackage {
+    # Extracts only the files the signed manifest lists, into an empty $Dest, and checks every hash.
+    param([string]$ZipPath, [string]$Dest, [hashtable]$FileMap)
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Recurse -Force }
+    New-Item -ItemType Directory -Path $Dest -Force | Out-Null
+    $root = [IO.Path]::GetFullPath($Dest).TrimEnd('\') + '\'
+    $seen = @{}; $total = [long]0
+    $zip = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        foreach ($entry in $zip.Entries) {
+            $name = $entry.FullName.Replace('\', '/')
+            if ($name.EndsWith('/') -and $entry.Length -eq 0) { continue }   # folder entry
+            $key = $name.ToLowerInvariant()
+            if (-not $FileMap.ContainsKey($key)) { throw "package contains a file the manifest does not list: '$name'" }
+            if ($seen.ContainsKey($key)) { throw "package contains '$name' twice" }
+            $seen[$key] = $true
+            $total += $entry.Length
+            if ($total -gt $script:MaxUnpackedBytes) { throw 'package unpacks to more than the allowed size' }
+            $target = [IO.Path]::GetFullPath((Join-Path $Dest ($FileMap[$key].Path -replace '/', '\')))
+            if (-not $target.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { throw "unsafe path '$name'" }
+            $dir = Split-Path -Parent $target
+            if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $false)
+        }
+    } finally { $zip.Dispose() }
+    foreach ($k in $FileMap.Keys) {
+        $f = $FileMap[$k]
+        $p = Join-Path $Dest ($f.Path -replace '/', '\')
+        if (-not $seen.ContainsKey($k) -or -not (Test-Path -LiteralPath $p)) { throw "package misses $($f.Path)" }
+        if ((Get-FileSha256Hex $p) -ne $f.Sha256) { throw "hash mismatch for $($f.Path)" }
+    }
+}
+
+function Test-OrbitFileUrl {
+    param([string]$Url, [string]$Version)
+    return ($Url -match ('^/api/agent/files/' + [regex]::Escape($Version) + '/[A-Za-z0-9_-][A-Za-z0-9._-]*$'))
+}
+
+# ---------------------------------------------------------------- state
+function Read-UpdState {
+    $s = @{}
+    try {
+        if (Test-Path -LiteralPath $script:StateFile) {
+            $o = [IO.File]::ReadAllText($script:StateFile) | ConvertFrom-Json
+            foreach ($p in $o.PSObject.Properties) { $s[$p.Name] = $p.Value }
+        }
+    } catch { }
+    return $s
+}
+
+function Save-UpdState {
+    param([hashtable]$State)
+    try { [IO.File]::WriteAllText($script:StateFile, (ConvertTo-Json -InputObject $State -Compress -Depth 4), (New-Object Text.UTF8Encoding($false))) } catch { }
+}
+
+function Get-NowIso { return [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture) }
+
+# ---------------------------------------------------------------- server calls
+function Invoke-OrbitCall {
+    param([string]$Method, [string]$Path, [byte[]]$Body, [long]$MaxBytes = 1MB, [int]$TimeoutSec = 30)
+    $left = [int]($script:Deadline - (Get-Date)).TotalSeconds
+    if ($left -lt 5) { throw 'time limit reached' }
+    $t = [Math]::Min($TimeoutSec, $left) * 1000
+    return [OrbitAgent.UpdateHttp]::Send($Method, ($script:BaseUrl + $Path), $script:AuthHeader, $Body, $MaxBytes, $t)
+}
+
+function Get-OrbitFile {
+    param([string]$Path, [long]$MaxBytes, [int]$TimeoutSec = 60)
+    $r = Invoke-OrbitCall -Method GET -Path $Path -MaxBytes $MaxBytes -TimeoutSec $TimeoutSec
+    if ($r.Error) { throw "download $Path failed: $($r.Error)" }
+    if ($r.Status -ne 200) { throw "download $Path failed: HTTP $($r.Status)" }
+    # The comma keeps the byte array whole (PowerShell would otherwise unroll it into the pipeline).
+    return ,([byte[]]$r.Body)
+}
+
+function Send-OrbitReport {
+    param([string]$Version, [string]$Target, [string]$Status, [string]$ErrorText)
+    try {
+        $body = [ordered]@{ device_key = $script:DeviceKey; version = $Version; target_version = $Target; status = $Status }
+        if ($ErrorText) { $body.error = $ErrorText.Substring(0, [Math]::Min(1000, $ErrorText.Length)) }
+        $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes((ConvertTo-Json -InputObject $body -Compress))
+        $r = Invoke-OrbitCall -Method POST -Path '/api/agent/report' -Body $bytes -TimeoutSec 20
+        if ($r.Error -or $r.Status -ne 204) { Write-UpdLog "report '$Status' not accepted: $($r.Error) HTTP $($r.Status)" 'WARN' }
+    } catch { Write-UpdLog "report '$Status' failed: $($_.Exception.Message)" 'WARN' }
+}
+
+function Get-InstallError {
+    $log = Join-Path $DataDir 'install.log'
+    if (-not (Test-Path -LiteralPath $log)) { return 'no install.log' }
+    $err = @(Get-Content -LiteralPath $log -Tail 40 | Where-Object { $_ -match '\[ERROR\]' }) | Select-Object -Last 1
+    if ($err) { return ([string]$err -replace '^\S+ \S+ \[ERROR\] ', '') }
+    return 'see install.log'
+}
+
+function Get-InstalledVersion {
+    $vf = Join-Path $ProgramDir 'version.txt'
+    if (Test-Path -LiteralPath $vf) {
+        $v = ([IO.File]::ReadAllText($vf)).Trim()
+        if (Test-OrbitVersionText $v) { return $v }
+    }
+    $iv = [string](Get-Prop $script:Installed 'version')
+    if (Test-OrbitVersionText $iv) { return $iv }
+    return '0.0.0'
+}
+
+# ---------------------------------------------------------------- main
+function Invoke-OrbitUpdate {
+    if (-not (Test-Path -LiteralPath $DataDir)) { Write-Host "No Orbit data folder ($DataDir); nothing to do."; return 0 }
+
+    # One run at a time. A lock file in the admin-only data folder (a named mutex could be squatted by any user).
+    $lockPath = Join-Path $DataDir 'update.lock'
+    try { $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None') }
+    catch { Write-UpdLog 'another update run is in progress; skipped'; return 0 }
+    try {
+        $installedFile = Join-Path $DataDir 'installed.json'
+        if (-not (Test-Path -LiteralPath $installedFile)) { Write-UpdLog "no installed.json; auto-update is off" 'WARN'; return 0 }
+        $script:Installed = [IO.File]::ReadAllText($installedFile) | ConvertFrom-Json
+        $script:DeviceKey = [string](Get-Prop $script:Installed 'device_key')
+        if (-not $script:DeviceKey) {
+            $meta = [string](Get-Prop $script:Installed 'host_metadata')
+            if ($meta -match '(^|;)key=([^;]+)') { $script:DeviceKey = $Matches[2] }
+        }
+        $base = [string](Get-Prop $script:Installed 'dashboard')
+        if ($base -notmatch '^https://[A-Za-z0-9.-]+(:\d{1,5})?$') { Write-UpdLog "installed.json: bad dashboard address '$base'" 'ERROR'; return 1 }
+        if (-not $script:DeviceKey) { Write-UpdLog 'installed.json has no device_key; auto-update is off' 'WARN'; return 0 }
+        $script:BaseUrl = $base
+
+        $caPath = Join-Path $ProgramDir 'orbit-root-ca.crt'
+        if (-not (Test-Path -LiteralPath $caPath)) { Write-UpdLog "no pinned Orbit root CA ($caPath); auto-update is off" 'WARN'; return 0 }
+        $ca = New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $caPath
+        $pin = [string](Get-Prop $script:Installed 'ca_thumbprint')
+        if ($pin -and $pin -ne $ca.Thumbprint) { Write-UpdLog "pinned CA file does not match installed.json ($pin)" 'ERROR'; return 1 }
+        $pubPath = Join-Path $ProgramDir 'update-pubkey.txt'
+        if (-not (Test-Path -LiteralPath $pubPath)) { Write-UpdLog "no update public key ($pubPath); auto-update is off" 'WARN'; return 0 }
+        $key = Read-OrbitPublicKey $pubPath
+
+        $idFile = Join-Path $DataDir 'update-id.txt'
+        if (-not (Test-Path -LiteralPath $idFile)) { [IO.File]::WriteAllText($idFile, (New-OrbitIdentity), [Text.Encoding]::ASCII) }
+        $identity = ([IO.File]::ReadAllText($idFile)).Trim()
+        if ($identity -notmatch '^[0-9a-f]{64}$') { Write-UpdLog 'update-id.txt is damaged' 'ERROR'; return 1 }
+        $script:AuthHeader = "Orbit-Agent $identity"
+
+        Import-OrbitType -Name 'OrbitAgent.UpdateHttp' -Source $script:HelperSource
+        [OrbitAgent.UpdateHttp]::PinnedCa = $ca
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+        $state = Read-UpdState
+        $nowUtc = [datetime]::UtcNow
+        $current = Get-InstalledVersion
+
+        # An install that was cut off (reboot, killed task): settle it first.
+        $pending = $state['pending']
+        if ($pending) {
+            $pv = [string](Get-Prop $pending 'version')
+            $pStart = ConvertTo-OrbitUtc (Get-Prop $pending 'started_at')
+            if ($pStart -and ($nowUtc - $pStart).TotalMinutes -lt 30) { Write-UpdLog "install of $pv started at $pStart is still recent; skipped"; return 0 }
+            if ($pv -eq $current) { Send-OrbitReport -Version $current -Target $pv -Status 'updated' }
+            else { Send-OrbitReport -Version $current -Target $pv -Status 'failed' -ErrorText "install of $pv was interrupted" }
+            $state.Remove('pending')
+            Save-UpdState $state
+        }
+        $retryAt = ConvertTo-OrbitUtc $state['server_retry_at']
+        if ($retryAt -and $nowUtc -lt $retryAt) { Write-UpdLog "server asked to wait until $($retryAt.ToString('u'))"; return 0 }
+
+        if (-not $NoJitter) { Start-Sleep -Seconds (Get-Random -Minimum 0 -Maximum 300) }
+
+        $q = '/api/agent/update-check?device_key={0}&version={1}' -f [uri]::EscapeDataString($script:DeviceKey), $current
+        $r = Invoke-OrbitCall -Method GET -Path $q -TimeoutSec 30
+        if ($r.Error) { Write-UpdLog "update check failed: $($r.Error)" 'WARN'; return 1 }
+        if ($r.Status -eq 429) {
+            $wait = 600; [void][int]::TryParse([string]$r.RetryAfter, [ref]$wait)
+            $state['server_retry_at'] = [datetime]::UtcNow.AddSeconds([Math]::Min([Math]::Max($wait, 60), 86400)).ToString('o')
+            Save-UpdState $state
+            Write-UpdLog "server is busy (429); next check after $wait s" 'WARN'; return 0
+        }
+        if ($r.Status -eq 403) { Write-UpdLog 'the server refused this PC''s update identity; a super admin can reset it on the Agent updates page' 'ERROR'; return 1 }
+        if ($r.Status -ne 200) { Write-UpdLog "update check failed: HTTP $($r.Status)" 'WARN'; return 1 }
+        $offer = ConvertFrom-OrbitJsonBytes $r.Body
+        $state['last_check_at'] = Get-NowIso
+        $state.Remove('server_retry_at')
+        if (-not (Get-Prop $offer 'update')) {
+            Write-UpdLog ("no update (installed {0}, {1})" -f $current, (Get-Prop $offer 'reason'))
+            Save-UpdState $state
+            return 0
+        }
+
+        $target = [string](Get-Prop $offer 'version')
+        $kind = [string](Get-Prop $offer 'kind')
+        if (-not (Test-OrbitVersionText $target)) { throw "server offered a bad version '$target'" }
+        $cmp = Compare-OrbitVersion $target $current
+        if ($cmp -eq 0) { Write-UpdLog "server offered the installed version $target; nothing to do"; Save-UpdState $state; return 0 }
+        if ($cmp -lt 0 -and $kind -ne 'rollback') { Write-UpdLog "refused: $target is older than $current and the offer is not a rollback" 'WARN'; Save-UpdState $state; return 0 }
+
+        # Back off when the same version failed before.
+        if ([string]$state['failed_version'] -eq $target) {
+            $next = ConvertTo-OrbitUtc $state['next_try_at']
+            if ($next -and $nowUtc -lt $next) { Write-UpdLog "$target failed before; next try after $($next.ToString('u'))"; Save-UpdState $state; return 0 }
+        }
+
+        $urls = @{}
+        foreach ($n in @('manifest_url', 'signature_url', 'package_url', 'rollback_url', 'rollback_signature_url')) {
+            $u = [string](Get-Prop $offer $n)
+            if ($u -and -not (Test-OrbitFileUrl $u $target)) { throw "server gave an unexpected download address: $u" }
+            $urls[$n] = $u
+        }
+        foreach ($n in @('manifest_url', 'signature_url', 'package_url')) { if (-not $urls[$n]) { throw "offer has no $n" } }
+
+        $stage = Join-Path $script:StageRoot $target
+        $status = 'failed'
+        try {
+            Write-UpdLog "update offered: $current -> $target ($kind)"
+            # ---- verify: signature, manifest, rollback, package hash, every file
+            $status = 'rejected'
+            $manifestBytes = Get-OrbitFile $urls['manifest_url'] $script:MaxManifestBytes
+            $sigBytes = Get-OrbitFile $urls['signature_url'] $script:MaxSigBytes
+            if (-not (Test-OrbitSignature -Data $manifestBytes -SigBytes $sigBytes -Key $key)) { throw 'manifest signature is not valid for the Orbit update key' }
+            $manifest = ConvertFrom-OrbitJsonBytes $manifestBytes
+            $fileMap = Test-OrbitManifest -Manifest $manifest -Version $target -CurrentVersion $current
+            if ($cmp -lt 0) {
+                if (-not $urls['rollback_url'] -or -not $urls['rollback_signature_url']) { throw 'rollback offer without a rollback authorization' }
+                $rbBytes = Get-OrbitFile $urls['rollback_url'] 64KB
+                $rbSig = Get-OrbitFile $urls['rollback_signature_url'] $script:MaxSigBytes
+                if (-not (Test-OrbitSignature -Data $rbBytes -SigBytes $rbSig -Key $key)) { throw 'rollback signature is not valid for the Orbit update key' }
+                Test-OrbitRollback -Doc (ConvertFrom-OrbitJsonBytes $rbBytes) -Version $target -ManifestSha256 (Get-Sha256Hex $manifestBytes) -NowUtc ([datetime]::UtcNow)
+            }
+            $status = 'failed'
+            $zipBytes = Get-OrbitFile $urls['package_url'] $script:MaxPackageBytes -TimeoutSec 300
+            $status = 'rejected'
+            if ($zipBytes.Length -ne [long](Get-Prop $manifest 'package_size')) { throw 'package size does not match the signed manifest' }
+            if ((Get-Sha256Hex $zipBytes) -ne [string](Get-Prop $manifest 'package_sha256')) { throw 'package SHA-256 does not match the signed manifest' }
+            if (-not (Test-Path -LiteralPath $script:StageRoot)) { New-Item -ItemType Directory -Path $script:StageRoot -Force | Out-Null }
+            $zipPath = Join-Path $script:StageRoot "orbit-agent-$target.zip"
+            [IO.File]::WriteAllBytes($zipPath, $zipBytes)
+            Expand-OrbitPackage -ZipPath $zipPath -Dest $stage -FileMap $fileMap
+            Remove-Item -LiteralPath $zipPath -Force
+            $vText = ([IO.File]::ReadAllText((Join-Path $stage 'VERSION'))).Trim()
+            if ($vText -ne $target) { throw "VERSION in the package says '$vText', not $target" }
+            Write-UpdLog "verified $target (signature key $($key.KeyId), $($fileMap.Count) files)"
+            $status = 'failed'
+
+            if ($VerifyOnly) { Write-UpdLog "-VerifyOnly: $target verified and staged in $stage; not installed"; Save-UpdState $state; return 0 }
+
+            # ---- install with the package's own installer
+            $state['pending'] = @{ version = $target; from = $current; started_at = (Get-NowIso) }
+            Save-UpdState $state
+            Send-OrbitReport -Version $current -Target $target -Status 'started'
+            $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            $psi = New-Object Diagnostics.ProcessStartInfo
+            $psi.FileName = $ps
+            $psi.Arguments = ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Upgrade' -f (Join-Path $stage 'installer\Install-Orbit.ps1'))
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.WorkingDirectory = $stage
+            $proc = [Diagnostics.Process]::Start($psi)
+            $waitMs = [int][Math]::Max(60000, ($script:Deadline - (Get-Date)).TotalMilliseconds)
+            if (-not $proc.WaitForExit($waitMs)) { try { $proc.Kill() } catch { }; throw 'Install-Orbit.ps1 -Upgrade did not finish in time' }
+            $code = $proc.ExitCode
+            $now = Get-InstalledVersion
+            $state.Remove('pending')
+            if ($code -ne 0 -or $now -ne $target) { throw ("Install-Orbit.ps1 -Upgrade exited with {0} (installed now {1}): {2}" -f $code, $now, (Get-InstallError)) }
+            Write-UpdLog "updated $current -> $target"
+            Send-OrbitReport -Version $target -Target $target -Status 'updated'
+            foreach ($k in @('failed_version', 'failures', 'next_try_at')) { $state.Remove($k) }
+            $state['last_update_at'] = Get-NowIso
+            Save-UpdState $state
+            return 0
+        } catch {
+            $msg = $_.Exception.Message
+            $failures = 1
+            if ([string]$state['failed_version'] -eq $target) { $failures = [int]$state['failures'] + 1 }
+            $waitMin = [Math]::Min(1440, 15 * [Math]::Pow(2, [Math]::Min(10, $failures - 1)))
+            $state['failed_version'] = $target
+            $state['failures'] = $failures
+            $state['next_try_at'] = [datetime]::UtcNow.AddMinutes($waitMin).ToString('o')
+            Save-UpdState $state
+            Write-UpdLog ("{0} {1}: {2} (try {3}; next after {4} min)" -f $(if ($status -eq 'rejected') { 'REJECTED' } else { 'failed' }), $target, $msg, $failures, $waitMin) 'ERROR'
+            Send-OrbitReport -Version (Get-InstalledVersion) -Target $target -Status $status -ErrorText $msg
+            return 1
+        } finally {
+            # Keep nothing that did not pass, and nothing once installed.
+            if (Test-Path -LiteralPath $script:StageRoot) {
+                Get-ChildItem -LiteralPath $script:StageRoot -Force -ErrorAction SilentlyContinue |
+                    Where-Object { -not ($VerifyOnly -and $status -ne 'rejected' -and $_.FullName -eq $stage) } |
+                    ForEach-Object { try { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop } catch { } }
+            }
+        }
+    } catch {
+        Write-UpdLog ("updater error: {0} (line {1})" -f $_.Exception.Message, $_.InvocationInfo.ScriptLineNumber) 'ERROR'
+        return 1
+    } finally {
+        $lock.Dispose()
+    }
+}
+
+# Dot-sourced (tests): define the functions only.
+if ($MyInvocation.InvocationName -eq '.') { return }
+$code = @(Invoke-OrbitUpdate)
+exit ([int]$code[-1])

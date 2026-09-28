@@ -12,6 +12,7 @@ from fastapi import Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .exchange_lines import exchange_events, is_exchange
 from .logons import sync_logons
 from .models import Device, Event, Line, RdpSession, Room
 from .providers.base import DeviceLive, Provider
@@ -21,7 +22,7 @@ from .timeutil import utcnow
 log = logging.getLogger("orbit.live")
 
 ROOM_SWITCH_MIN_DEVICES = 3
-ROOM_EVENT_TYPES = ("pc", "rdp_client")
+ROOM_EVENT_TYPES = ("pc", "shared_pc", "rdp_client")
 
 
 class LiveState:
@@ -180,11 +181,22 @@ def update_lines(db: Session, provider: Provider) -> None:
     if not lines:
         return
     live = provider.line_live(lines)
+    exchange = [ln for ln in lines if is_exchange(ln)]
+    prev_states = {ln.id: ln.last_state for ln in exchange}
+    new_states = {ln.id: live[ln.id].state if ln.id in live else "unknown" for ln in exchange}
+    # Exchange lines: market-hours severity and pair events ("NSE running on backup"), see exchange_lines.py.
+    for ev in exchange_events(exchange, prev_states, new_states, now):
+        db.add(ev)
     for ln in lines:
         state = live[ln.id].state if ln.id in live else "unknown"
         prev = ln.last_state
         if prev != state:
-            if prev is not None and state in ("up", "down") and prev in ("up", "down", "degraded"):
+            if (
+                not is_exchange(ln)
+                and prev is not None
+                and state in ("up", "down")
+                and prev in ("up", "down", "degraded")
+            ):
                 down = state == "down"
                 if down or prev == "down":
                     db.add(

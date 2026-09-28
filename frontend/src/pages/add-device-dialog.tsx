@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
 import type { Branch, SwitchSnmp } from '@/lib/types'
@@ -10,7 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Field, Input, NativeSelect } from '@/components/ui/form'
 import { useToast } from '@/components/ui/toast'
 
-const MANUAL_TYPES = ['switch', 'printer', 'server', 'pc', 'other'] as const
+const MANUAL_TYPES = ['switch', 'printer', 'server', 'shared_pc', 'pc', 'other'] as const
 const IP_RE = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/
 
 /** Manual add for agentless devices (switches, printers, CCTV…). Agent devices add themselves. */
@@ -63,6 +64,7 @@ export function AddDeviceDialog({
       toast.success(`${d.hostname} added`)
       void qc.invalidateQueries({ queryKey: ['devices'] })
       void qc.invalidateQueries({ queryKey: ['tree'] })
+      void qc.invalidateQueries({ queryKey: ['overview'] })
       onOpenChange(false)
       setHostname('')
       setIp('')
@@ -121,7 +123,21 @@ export function AddDeviceDialog({
             {(p) => <Input {...p} className="font-mono" value={ip} onChange={(e) => setIp(e.target.value)} placeholder="192.168.5.20" />}
           </Field>
         </div>
-        <Field label="Branch → Room" error={roomError}>
+        <Field
+          label="Branch → Room"
+          error={roomError}
+          help={
+            branches.every((b) => b.rooms.length === 0) ? (
+              <>
+                No rooms yet.{' '}
+                <Link to="/admin/locations" className="font-medium text-link hover:underline" onClick={() => onOpenChange(false)}>
+                  Add a branch and room in Locations
+                </Link>{' '}
+                first.
+              </>
+            ) : undefined
+          }
+        >
           {(p) => (
             <NativeSelect {...p} value={roomId} onChange={(e) => setRoomId(e.target.value)}>
               <option value="">Choose a room…</option>

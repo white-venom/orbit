@@ -100,7 +100,7 @@ test.describe('screens', () => {
     await page.goto('/pending')
     await settle(page)
     const pending = rows(page, 'Pending devices')
-    await expect(pending).toHaveCount(6)
+    await expect(pending).toHaveCount(7)
 
     // A name without the BR-ROOM- pattern is skipped by "Approve by name", with a plain reason
     await page.getByLabel('Select DESKTOP-7GH2K1Q').check()
@@ -108,9 +108,12 @@ test.describe('screens', () => {
     await expect(
       page.getByRole('alert').filter({ hasText: '0 approved, 1 skipped: DESKTOP-7GH2K1Q (name does not match a branch and room' }),
     ).toBeVisible()
+    await expect(page.getByRole('alert')).toContainText('The skipped devices stay selected.')
     await page.getByRole('alert').getByRole('button', { name: 'Dismiss' }).click()
-    await expect(pending).toHaveCount(6)
-    await expect(page.getByLabel('Select DESKTOP-7GH2K1Q')).not.toBeChecked()
+    await expect(pending).toHaveCount(7)
+    // Skipped devices stay ticked, so every one of them is easy to find and fix.
+    await expect(page.getByLabel('Select DESKTOP-7GH2K1Q')).toBeChecked()
+    await page.getByLabel('Select DESKTOP-7GH2K1Q').uncheck()
 
     // Two devices whose names follow the BR-ROOM-NAME rule
     await page.getByLabel('Select HO-R2-PC26').check()
@@ -118,7 +121,7 @@ test.describe('screens', () => {
     await expect(page.getByText('2 selected')).toBeVisible()
     await page.getByRole('button', { name: 'Approve by name' }).click()
     await expect(page.getByRole('status').filter({ hasText: '2 devices approved' })).toBeVisible()
-    await expect(pending).toHaveCount(4)
+    await expect(pending).toHaveCount(5)
 
     // Two devices without a matching name go to a chosen room
     await page.getByLabel('Select DESKTOP-7GH2K1Q').check()
@@ -130,13 +133,13 @@ test.describe('screens', () => {
     await room.selectOption(value!)
     await approveToRoom.click()
     await expect(page.getByRole('status').filter({ hasText: '2 devices approved' })).toBeVisible()
-    await expect(pending).toHaveCount(2)
+    await expect(pending).toHaveCount(3)
 
     // "Select all" selects every row
     await page.getByLabel('Select all').check()
-    await expect(page.getByText('2 selected')).toBeVisible()
+    await expect(page.getByText('3 selected')).toBeVisible()
     await page.getByLabel('Select all').uncheck()
-    await expect(page.getByText('2 selected')).toBeHidden()
+    await expect(page.getByText('3 selected')).toBeHidden()
 
     // The approved devices are now in the devices list, in the right room
     await page.goto('/devices?q=LAPTOP-SALES04')
@@ -269,12 +272,13 @@ test.describe('screens', () => {
     const watch = watchPage(page)
     await page.goto('/firewalls')
     await settle(page)
-    await expect(page.getByText('WAN links').first()).toBeVisible()
+    await expect(page.getByText('Internet lines (WAN ports)', { exact: true }).first()).toBeVisible()
     await page.goto('/networks')
     await settle(page)
     const nets = rows(page, 'Networks')
     await expect(nets.first()).toBeVisible()
-    await nets.first().click()
+    // Click the network's own cell: the Purpose cell holds a select that must not open the device list.
+    await nets.first().getByRole('cell').first().click()
     await expect(page).toHaveURL(/\/devices\?q=/)
     watch.expectClean()
   })
@@ -331,7 +335,7 @@ test.describe('screens', () => {
     await page.getByRole('button', { name: 'Open menu' }).click()
     const drawer = page.getByRole('complementary', { name: 'Menu' })
     await expect(drawer).toBeVisible()
-    await drawer.getByRole('link', { name: 'Lines' }).click()
+    await drawer.getByRole('link', { name: 'Lines', exact: true }).click()
     await expect(page.getByRole('heading', { level: 1, name: 'Lines' })).toBeVisible()
     await expect(drawer).toBeHidden()
     await page.getByRole('button', { name: 'Open menu' }).click()

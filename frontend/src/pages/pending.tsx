@@ -1,34 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Inbox, Radar, Wand2 } from 'lucide-react'
 import { usePending, useTree } from '@/lib/queries'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { relativeTime, absoluteTime, DASH } from '@/lib/format'
-import { deviceTypeLabel, isRdpOnly } from '@/lib/status'
-import type { DeviceSummary } from '@/lib/types'
+import { AGENT_DEVICE_TYPES, approveTypeDefault, deviceTypeLabel, isRdpOnly } from '@/lib/status'
+import type { DeviceSummary, DeviceType } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Checkbox, NativeSelect } from '@/components/ui/form'
 import { onlyMultiBranch } from '@/lib/serves'
+import { namingMatch, plural } from '@/lib/locations'
+import { Popover } from '@/components/ui/popover'
 import { EmptyState, ErrorState, Freshness, PageHeader } from '@/components/ui/feedback'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { DeviceTypeIcon, Mono, NoAgentBadge } from '@/components/domain'
-
-const NAMING_RE = /^([A-Z0-9]+)-([A-Z0-9]+)-/i
-
-const KIND_LABEL: Record<string, string> = {
-  printer: 'Printer',
-  windows: 'Windows device',
-  camera: 'Camera / DVR',
-  network_device: 'Network device',
-  linux: 'Linux / SSH device',
-  web_device: 'Web device',
-  unknown: 'Unknown',
-}
+import { KIND_LABEL, unknownDisplayName } from '@/lib/unknown-devices'
+import { ApproveUnknownDialog, IgnoreButton, IgnoredDevicesCard } from './unknown-devices'
 
 // Plain-English text for the bulk-approve skip codes (docs/api-contract.md).
 const SKIP_REASON: Record<string, string> = {
@@ -78,15 +71,27 @@ function ScanControls() {
 
   return (
     <div className="flex flex-wrap items-center gap-2">
+      <span className="text-sm text-muted">{line}</span>
       {last && last.errors.length > 0 && !running ? (
-        <Tooltip content={last.errors.slice(0, 5).join('\n')}>
-          <span className="text-sm text-muted">
-            {line} · {last.errors.length} {last.errors.length === 1 ? 'note' : 'notes'}
-          </span>
-        </Tooltip>
-      ) : (
-        <span className="text-sm text-muted">{line}</span>
-      )}
+        // Every note, on click or tap (was: the first 5, in a hover tooltip).
+        <Popover
+          title="Notes from the last scan"
+          align="end"
+          trigger={
+            <button type="button" className="text-sm font-medium text-link hover:underline">
+              {plural(last.errors.length, 'note')}
+            </button>
+          }
+        >
+          <ul className="flex flex-col divide-y divide-border">
+            {last.errors.map((e, i) => (
+              <li key={i} className="break-words px-3 py-1.5 text-sm">
+                {e}
+              </li>
+            ))}
+          </ul>
+        </Popover>
+      ) : null}
       {s.enabled && can('devices.manage') ? (
         <Button size="sm" icon={<Radar />} loading={scan.isPending || running} onClick={() => scan.mutate()}>
           Scan now
@@ -104,15 +109,22 @@ export function PendingPage() {
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [roomId, setRoomId] = useState('')
   const [multiOnly, setMultiOnly] = useState(false)
+  // Type picked per device on this page; devices not listed use Orbit's guess (approveTypeDefault).
+  const [types, setTypes] = useState<Record<number, DeviceType>>({})
+  const [approving, setApproving] = useState<DeviceSummary | null>(null)
+  const { can } = useAuth()
+  const canManage = can('devices.manage')
+  const typeFor = (d: DeviceSummary): DeviceType => types[d.id] ?? approveTypeDefault(d)
 
   const items = pending.data?.items
   const allAgentDevices = useMemo(() => items?.filter((d) => d.type !== 'unknown') ?? [], [items])
   const multiCount = allAgentDevices.filter((d) => d.rdp_multi_branch).length
   const agentDevices = useMemo(() => onlyMultiBranch(allAgentDevices, multiOnly), [allAgentDevices, multiOnly])
   const unknown = useMemo(() => items?.filter((d) => d.type === 'unknown') ?? [], [items])
+  const roomCount = tree.data ? tree.data.reduce((s, b) => s + b.rooms.length, 0) : null
 
-  const refresh = () => {
-    setSelected(new Set())
+  const refresh = (keep: number[] = []) => {
+    setSelected(new Set(keep))
     void qc.invalidateQueries({ queryKey: ['pending'] })
     void qc.invalidateQueries({ queryKey: ['devices'] })
     void qc.invalidateQueries({ queryKey: ['tree'] })
@@ -120,18 +132,27 @@ export function PendingPage() {
   }
 
   const bulk = useMutation({
-    mutationFn: (useNaming: boolean) =>
-      api.approveBulk({ ids: [...selected], room_id: roomId ? Number(roomId) : undefined, use_naming_rule: useNaming }),
+    mutationFn: (useNaming: boolean) => {
+      const chosen: Record<number, DeviceType> = {}
+      for (const d of items ?? []) if (selected.has(d.id) && !isRdpOnly(d)) chosen[d.id] = typeFor(d)
+      return api.approveBulk({
+        ids: [...selected],
+        room_id: roomId ? Number(roomId) : undefined,
+        use_naming_rule: useNaming,
+        types: chosen,
+      })
+    },
     onSuccess: (r) => {
       if (r.skipped.length > 0) {
         const why = r.skipped
           .slice(0, 2)
-          .map((s) => `${items?.find((d) => d.id === s.id)?.hostname ?? `#${s.id}`} (${SKIP_REASON[s.reason] ?? s.reason})`)
+          .map((s) => `${items?.find((d) => d.id === s.id)?.hostname ?? `#${s.id}`} (${SKIP_REASON[s.reason] ?? 'could not be approved'})`)
           .join('; ')
         const more = r.skipped.length > 2 ? ` and ${r.skipped.length - 2} more` : ''
-        toast.error(`${r.approved} approved, ${r.skipped.length} skipped: ${why}${more}`)
-      } else toast.success(`${r.approved} devices approved`)
-      refresh()
+        // The skipped devices stay ticked, so every one of them (not only the two named here) is easy to find.
+        toast.error(`${r.approved} approved, ${r.skipped.length} skipped: ${why}${more}. The skipped devices stay selected.`)
+      } else toast.success(`${plural(r.approved, 'device')} approved`)
+      refresh(r.skipped.map((s) => s.id))
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not approve'),
   })
@@ -183,16 +204,28 @@ export function PendingPage() {
     {
       key: 'rule',
       header: 'Naming rule',
+      // Says where "Approve by name" would put the device, or why it can't: the codes must exist in Locations.
       cell: (d) => {
-        const m = NAMING_RE.exec(d.hostname)
-        return m ? (
-          <span className="font-mono text-xs text-muted">
-            {m[1].toUpperCase()} → {m[2].toUpperCase()}
+        const m = namingMatch(d.hostname)
+        if (!m) return <span className="text-xs text-subtle">No match · choose a room</span>
+        const codes = (
+          <span className="font-mono">
+            {m.branch}-{m.room}
           </span>
-        ) : (
-          <Tooltip content="Name doesn't follow the BR1-R2-PC05 pattern; choose a room manually">
-            <span className="text-xs text-subtle">No match</span>
-          </Tooltip>
+        )
+        if (!tree.data) return <span className="text-xs text-muted">{codes}</span>
+        const b = tree.data.find((x) => x.code.toUpperCase() === m.branch)
+        const r = b?.rooms.find((x) => x.code.toUpperCase() === m.room)
+        if (b && r)
+          return (
+            <span className="text-xs text-muted">
+              {codes} → {b.name} → {r.name}
+            </span>
+          )
+        return (
+          <span className="text-xs text-warn">
+            {codes}: {b ? `${b.name} has no room ${m.room}` : `no branch ${m.branch}`}
+          </span>
         )
       },
     },
@@ -211,14 +244,54 @@ export function PendingPage() {
       className: 'max-w-[320px]',
       hideBelow: 'md',
     },
-    { key: 'type', header: 'Type', sort: (d) => d.type, cell: (d) => deviceTypeLabel[d.type] },
+    {
+      key: 'type',
+      header: 'Type',
+      sort: (d) => typeFor(d),
+      // Orbit's guess (OS, chassis, users) pre-selects the type; the admin confirms or changes it on approval.
+      cell: (d) => {
+        const guess = d.type_guess && d.type_guess_reason ? (
+          <span className="whitespace-normal text-xs text-muted">
+            Guess: {deviceTypeLabel[d.type_guess]} · {d.type_guess_reason}
+          </span>
+        ) : null
+        if (!canManage || isRdpOnly(d))
+          return (
+            <span className="flex flex-col gap-0.5">
+              <span>{deviceTypeLabel[d.type]}</span>
+              {guess}
+            </span>
+          )
+        const options = AGENT_DEVICE_TYPES.includes(typeFor(d)) ? AGENT_DEVICE_TYPES : [typeFor(d), ...AGENT_DEVICE_TYPES]
+        return (
+          <span className="flex flex-col gap-1">
+            <NativeSelect
+              aria-label={`Type for ${d.hostname}`}
+              className="h-7 w-44 text-sm"
+              value={typeFor(d)}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => e.stopPropagation()}
+              onChange={(e) => setTypes((t) => ({ ...t, [d.id]: e.target.value as DeviceType }))}
+            >
+              {options.map((t) => (
+                <option key={t} value={t}>
+                  {deviceTypeLabel[t]}
+                </option>
+              ))}
+            </NativeSelect>
+            {guess}
+          </span>
+        )
+      },
+      className: 'min-w-[200px] max-w-[300px]',
+    },
     { key: 'ip', header: 'IP', mono: true, sort: (d) => d.primary_ip, cell: (d) => d.primary_ip ?? DASH },
     { key: 'serial', header: 'Serial', mono: true, cell: (d) => d.serial ?? DASH, hideBelow: 'lg' },
     { key: 'os', header: 'Windows', cell: (d) => d.os_name ?? DASH, hideBelow: 'xl' },
     { key: 'user', header: 'User', cell: (d) => d.logged_in_user ?? DASH, hideBelow: 'lg' },
     {
       key: 'seen',
-      header: 'First seen',
+      header: 'Last seen',
       align: 'right',
       sort: (d) => (d.last_seen_at ? Date.parse(d.last_seen_at) : null),
       cell: (d) => (
@@ -241,10 +314,33 @@ export function PendingPage() {
       key: 'kind',
       header: 'Looks like',
       sort: (d) => d.guessed_kind ?? '',
-      cell: (d) => (d.guessed_kind ? (KIND_LABEL[d.guessed_kind] ?? d.guessed_kind) : DASH),
+      cell: (d) => (d.guessed_kind ? (KIND_LABEL[d.guessed_kind] ?? 'Unknown') : <span className="text-subtle">Not known</span>),
     },
-    { key: 'where', header: 'Network', cell: (d) => d.branch_name ?? DASH },
-    { key: 'seen', header: 'Last seen', align: 'right', cell: (d) => relativeTime(d.last_seen_at) },
+    { key: 'where', header: 'Branch', cell: (d) => d.branch_name ?? <span className="text-subtle">Not known</span> },
+    {
+      key: 'seen',
+      header: 'Last seen',
+      align: 'right',
+      sort: (d) => (d.last_seen_at ? Date.parse(d.last_seen_at) : null),
+      cell: (d) => relativeTime(d.last_seen_at),
+    },
+    ...(canManage
+      ? [
+          {
+            key: 'actions',
+            header: <span className="sr-only">Actions</span>,
+            align: 'right' as const,
+            cell: (d: DeviceSummary) => (
+              <span className="inline-flex gap-1">
+                <Button size="sm" icon={<Check />} aria-label={`Approve ${unknownDisplayName(d)}`} onClick={() => setApproving(d)}>
+                  Approve…
+                </Button>
+                <IgnoreButton device={d} />
+              </span>
+            ),
+          },
+        ]
+      : []),
   ]
 
   return (
@@ -263,7 +359,7 @@ export function PendingPage() {
           <Card>
             <CardHeader
               title="Waiting for approval"
-              description={`${agentDevices.length} devices`}
+              description={plural(agentDevices.length, 'device')}
               actions={
                 selected.size > 0 ? (
                   <div className="flex flex-wrap items-center gap-2">
@@ -288,6 +384,11 @@ export function PendingPage() {
                         </optgroup>
                       ))}
                     </NativeSelect>
+                    {roomCount === 0 ? (
+                      <Link to="/admin/locations" className="text-sm font-medium text-link hover:underline">
+                        No rooms yet: add one in Locations
+                      </Link>
+                    ) : null}
                     <Button
                       size="sm"
                       variant="primary"
@@ -342,15 +443,24 @@ export function PendingPage() {
               actions={<ScanControls />}
             />
             <DataTable
+              caption="Unknown devices"
               rows={pending.data ? unknown : undefined}
               loading={pending.isLoading}
               columns={unknownCols}
               rowKey={(d) => d.id}
               empty={<EmptyState title="No unknown devices" />}
             />
+            {canManage && unknown.length > 0 ? (
+              <p className="border-t border-border px-4 py-2 text-xs text-subtle">
+                Approve a printer, switch or other device to give it a room and a name, or ignore it (a phone, a guest
+                laptop). Ignored devices stay hidden when the scan finds them again.
+              </p>
+            ) : null}
           </Card>
+          <IgnoredDevicesCard />
         </div>
       )}
+      {approving ? <ApproveUnknownDialog key={approving.id} device={approving} branches={tree.data ?? []} onClose={() => setApproving(null)} /> : null}
     </div>
   )
 }

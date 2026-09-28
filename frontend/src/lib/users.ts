@@ -2,9 +2,9 @@
 // per-user bars on the RDP page. Unknown values render as an em dash, never as 0.
 import { DASH } from './format'
 import { isRdpOnly } from './status'
-import type { DeviceType, DiscoveredBy, DeviceUser, UserApp, UserLoad } from './types'
+import type { DeviceType, DiscoveredBy, DeviceUser, Process, UserApp, UserLoad } from './types'
 
-const USER_TYPES: DeviceType[] = ['pc', 'server', 'rdp_server', 'rdp_client']
+const USER_TYPES: DeviceType[] = ['pc', 'server', 'rdp_server', 'shared_pc', 'rdp_client']
 
 /** Windows machines with the Orbit agent report who is logged in; agentless and network devices don't. */
 export function hasUsersView(d: { type: DeviceType; discovered_by?: DiscoveredBy }): boolean {
@@ -53,6 +53,39 @@ export function appsSummary(apps: UserApp[], shown = 3): { names: string[]; rest
 
 export function appName(name: string): string {
   return name.replace(/\.exe$/i, '')
+}
+
+/** Busiest CPU first, then memory, then name. Unknown values sort last. */
+export function sortByCpu<T extends { name: string; cpu_pct: number | null; mem_mb: number | null }>(xs: T[]): T[] {
+  return [...xs].sort(
+    (a, b) => (b.cpu_pct ?? -1) - (a.cpu_pct ?? -1) || (b.mem_mb ?? -1) - (a.mem_mb ?? -1) || a.name.localeCompare(b.name),
+  )
+}
+
+/** Rows for the "+N" list of a user's apps: name, how many copies, CPU and RAM. Busiest CPU first. */
+export function appItems(apps: UserApp[]): { key: string; label: string; detail: string }[] {
+  return sortByCpu(apps).map((a, i) => ({
+    key: `${a.name}-${i}`,
+    label: appName(a.name),
+    detail: [a.count > 1 ? `${a.count} running` : null, `CPU ${formatShare(a.cpu_pct)}`, `RAM ${formatMemMb(a.mem_mb)}`]
+      .filter(Boolean)
+      .join(' · '),
+  }))
+}
+
+/** Rows for the "+N" list of an RDP session's programs: name, window title, CPU and RAM when known. */
+export function processItems(procs: Process[]): { key: string; label: string; detail: string }[] {
+  return sortByCpu(procs).map((p, i) => ({
+    key: `${p.name}-${i}`,
+    label: appName(p.name),
+    detail: [
+      p.title,
+      p.cpu_pct !== null ? `CPU ${formatShare(p.cpu_pct)}` : null,
+      p.mem_mb !== null ? `RAM ${formatMemMb(p.mem_mb)}` : null,
+    ]
+      .filter(Boolean)
+      .join(' · '),
+  }))
 }
 
 export type ChartSlot = 1 | 2 | 3 | 4 | 5

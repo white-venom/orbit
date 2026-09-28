@@ -8,7 +8,8 @@ Risky port rules
 ----------------
 Each rule gives a severity for a normal PC (`pc`, `rdp_client`) and for a server (`server`, `rdp_server`).
 `None` means "expected here, not a risk". A port that listens only on loopback (127.0.0.0/8 or ::1) is
-never a risk, because other machines cannot reach it.
+never a risk, because other machines cannot reach it. A `shared_pc` (a Windows Server desktop that
+several people use) gets the PC column, except Remote Desktop (3389), which is expected there.
 
 | Port(s)            | Proto | Service              | PC       | Server   |
 |--------------------|-------|----------------------|----------|----------|
@@ -50,8 +51,10 @@ Severity = Literal["critical", "warning", "info"]
 SEVERITY_ORDER: dict[str, int] = {"critical": 0, "warning": 1, "info": 2}
 
 SERVER_TYPES = frozenset({"server", "rdp_server"})
+# A shared PC is a Windows Server desktop that several people use over RDP: PC rules, but RDP is expected.
+SHARED_PC_EXPECTED_PORTS = frozenset({3389})
 # Device types that run the Orbit agent and so report ports, antivirus and updates.
-AGENT_TYPES = ("pc", "server", "rdp_server", "rdp_client")
+AGENT_TYPES = ("pc", "server", "rdp_server", "shared_pc", "rdp_client")
 
 UPDATES_CRITICAL_COUNT = 10
 UPDATES_CRITICAL_DAYS = 30
@@ -71,7 +74,11 @@ class PortRule:
     processes: tuple[str, ...] = ()  # lower-case program names, without ".exe"
 
     def severity_for(self, device_type: str) -> Severity | None:
-        return self.server if device_type in SERVER_TYPES else self.pc
+        if device_type in SERVER_TYPES:
+            return self.server
+        if device_type == "shared_pc" and SHARED_PC_EXPECTED_PORTS.intersection(self.ports):
+            return None
+        return self.pc
 
 
 RULES: tuple[PortRule, ...] = (

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  appItems,
   appsSummary,
+  processItems,
   formatBytesRate,
   formatMemMb,
   formatShare,
@@ -57,6 +59,30 @@ describe('users view helpers', () => {
     const apps = ['chrome.exe', 'EXCEL.EXE', 'Tally.exe', 'explorer'].map((name) => ({ name, count: 1, cpu_pct: 1, mem_mb: 10 }))
     expect(appsSummary(apps)).toEqual({ names: ['chrome', 'EXCEL', 'Tally'], rest: 1 })
     expect(appsSummary([])).toEqual({ names: [], rest: 0 })
+  })
+
+  it('lists every app for the "+N" popover, busiest CPU first, with count, CPU and RAM', () => {
+    const items = appItems([
+      { name: 'explorer.exe', count: 1, cpu_pct: 0.4, mem_mb: 80 },
+      { name: 'chrome.exe', count: 12, cpu_pct: 18, mem_mb: 2100 },
+      { name: 'Code.exe', count: 3, cpu_pct: null, mem_mb: 900 },
+      { name: 'Tally.exe', count: 1, cpu_pct: 18, mem_mb: 300 },
+    ])
+    expect(items.map((i) => i.label)).toEqual(['chrome', 'Tally', 'explorer', 'Code'])
+    expect(items[0].detail).toBe('12 running · CPU 18% · RAM 2.1 GB')
+    expect(items[1].detail).toBe('CPU 18% · RAM 300 MB')
+    expect(items[3].detail).toBe('3 running · CPU — · RAM 900 MB')
+  })
+
+  it('lists session programs with window title, and CPU / RAM only when known', () => {
+    const items = processItems([
+      { name: 'notepad.exe', title: 'todo.txt', cpu_pct: null, mem_mb: null },
+      { name: 'EXCEL.EXE', title: 'Sales.xlsx', cpu_pct: 4.2, mem_mb: 420 },
+    ])
+    expect(items.map((i) => [i.label, i.detail])).toEqual([
+      ['EXCEL', 'Sales.xlsx · CPU 4.2% · RAM 420 MB'],
+      ['notepad', 'todo.txt'],
+    ])
   })
 
   it('builds stacked segments: top 4 users in fixed slots, then others', () => {

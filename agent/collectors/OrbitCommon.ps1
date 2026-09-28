@@ -4,7 +4,18 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 
-$script:OrbitVersion = '0.1.0'
+# Agent version: version.txt next to the collectors folder (written by the installer), else agent\VERSION
+# in the package. The fallback only matters for a copy without either file.
+$script:OrbitVersion = '0.2.0'
+foreach ($vf in @('version.txt', 'VERSION')) {
+    try {
+        $vp = Join-Path (Split-Path -Parent $PSScriptRoot) $vf
+        if (Test-Path -LiteralPath $vp) {
+            $vt = ([IO.File]::ReadAllText($vp)).Trim()
+            if ($vt -match '^\d{1,4}\.\d{1,4}\.\d{1,6}$') { $script:OrbitVersion = $vt; break }
+        }
+    } catch { }
+}
 
 # PS 5.1 quirk: a System.Array type-data entry can make ConvertTo-Json emit {"value":[..],"Count":n}.
 try { Remove-TypeData -TypeName System.Array -ErrorAction Stop } catch { }
@@ -105,17 +116,26 @@ function Import-OrbitType {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Source))[0..7] | ForEach-Object { $_.ToString('x2') })
     $short = ($Name -split '\.')[-1]
-    $dll = Join-Path (Get-OrbitCacheDir) ("{0}-{1}.dll" -f $short, $hash)
+    $cache = Get-OrbitCacheDir
+    # Security: a DLL is only ever loaded from a folder that normal users cannot write. As SYSTEM that is
+    # C:\ProgramData\Orbit\cache (the installer's ACL: SYSTEM + Administrators only). Never from the shared
+    # C:\Windows\Temp, where any user could plant a file with a predictable name (privilege escalation).
+    $isSystem = [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem
+    $trusted = (-not $isSystem) -or [bool]$env:ORBIT_DATA_DIR -or
+        $cache.StartsWith((Join-Path $env:ProgramData 'Orbit'), [StringComparison]::OrdinalIgnoreCase)
+    if (-not $trusted) { Add-Type -TypeDefinition $Source -Language CSharp; return }
+    $dll = Join-Path $cache ("{0}-{1}.dll" -f $short, $hash)
     if (Test-Path -LiteralPath $dll) {
         try { Add-Type -Path $dll; return } catch { }
     }
-    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("orbit-{0}-{1}.dll" -f $short, $hash)
+    # Unique build name in the same folder: nothing prepared in advance can be picked up.
+    Get-ChildItem -LiteralPath $cache -Filter ("{0}-*.build.dll" -f $short) -ErrorAction SilentlyContinue |
+        ForEach-Object { try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop } catch { } }
+    $tmp = Join-Path $cache ("{0}-{1}.{2}.build.dll" -f $short, $hash, [guid]::NewGuid().ToString('N'))
     try {
-        if (-not (Test-Path -LiteralPath $tmp)) {
-            Add-Type -TypeDefinition $Source -Language CSharp -OutputAssembly $tmp -OutputType Library
-        }
+        Add-Type -TypeDefinition $Source -Language CSharp -OutputAssembly $tmp -OutputType Library
         if (-not ($Name -as [type])) { Add-Type -Path $tmp }
-        # Cache for the next run (the temp copy may stay locked while loaded; that is fine).
+        # Cache for the next run (the build copy stays locked while loaded; the next run removes it).
         try { Copy-Item -LiteralPath $tmp -Destination $dll -Force } catch { }
     } catch {
         # Last resort: in-memory compile (slower, but works when no folder is writable).

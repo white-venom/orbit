@@ -164,6 +164,8 @@ ufw status | sed 's/^/   /'
 # ---------------------------------------------------------------- 5. /opt/orbit
 log "5. /opt/orbit (code, secrets, backups)"
 install -d -m 0755 "$ORBIT_HOME" "$ORBIT_HOME/meshcentral"
+# Signed agent update packages (Publish-OrbitAgentUpdate.ps1), mounted read-only into the backend.
+install -d -m 0755 "$ORBIT_HOME/agent-packages"
 install -d -m 2750 -o root -g "$GUEST_USER" "$ORBIT_HOME/backups" 2>/dev/null || install -d -m 0750 "$ORBIT_HOME/backups"
 
 if [[ -n "$GIT_URL" ]]; then

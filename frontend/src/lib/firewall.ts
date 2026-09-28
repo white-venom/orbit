@@ -8,6 +8,28 @@ export const DEFAULT_API_PORT: Record<FirewallBrand, number> = { fortigate: 443,
 /** The prep guide's SNMPv3 privacy protocol: FortiGate AES256, Sophos "AES" (= AES128). */
 export const DEFAULT_PRIV: Record<FirewallBrand, 'aes256' | 'aes128'> = { fortigate: 'aes256', sophos: 'aes128' }
 
+/** No stats at all yet: SNMP not answering and no CPU, memory, sessions or uptime. */
+export function firewallHasNoData(f: Pick<Firewall, 'snmp_connected' | 'cpu_pct' | 'mem_pct' | 'sessions' | 'uptime_seconds'>): boolean {
+  return !f.snmp_connected && f.cpu_pct === null && f.mem_pct === null && f.sessions === null && f.uptime_seconds === null
+}
+
+/** Short "How to connect" steps per brand (the full guide is docs/setup/04-firewall-prep.md). */
+export const CONNECT_STEPS: Record<FirewallBrand, string[]> = {
+  fortigate: [
+    'On the FortiGate, create an SNMPv3 user "orbit" (read-only, authPriv: SHA256 + AES256) and allow SNMP on the LAN interface, only from the Orbit server.',
+    'In Zabbix, add a host with an SNMPv3 interface on the management IP and the template "FortiGate by SNMP".',
+    'Optional: send syslog to the Orbit server (UDP 514) for "Threats blocked", and create a read-only API user for the Test button.',
+    'Click Test connection here. CPU, memory and uptime appear within 5 minutes.',
+  ],
+  sophos: [
+    'On the Sophos, turn on the SNMP agent and add an SNMPv3 user "orbit" that accepts queries only from the Orbit server; tick SNMP for the LAN zone.',
+    'In Zabbix, add a host with an SNMPv3 interface on the management IP and the template "Orbit Sophos SFOS by SNMP".',
+    'Optional: add the Orbit server as a syslog server (UDP 514, Device standard format), and an API admin with a read-only profile for the Test button.',
+    'Click Test connection here. CPU, memory and uptime appear within 5 minutes.',
+  ],
+}
+export const CONNECT_GUIDE = 'docs/setup/04-firewall-prep.md'
+
 const IPV4_RE = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/
 const IFACE_RE = /^[A-Za-z0-9._:/@-]+$/
 const MIN_SNMP_PASSWORD = 8

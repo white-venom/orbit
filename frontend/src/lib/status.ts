@@ -20,6 +20,17 @@ export const internetStatus: Record<InternetState, StatusView> = {
   unknown: { kind: 'unknown', label: 'Unknown' },
 }
 
+/** "LAN only" on a device that sits only on trading networks: normal there, so neutral, never a warning. */
+export const lanOnlyExpectedStatus: StatusView = { kind: 'info', label: 'LAN only (expected)' }
+export const LAN_ONLY_EXPECTED_HINT =
+  'All IP addresses of this device are on trading networks, which have no internet on purpose. Change the purpose on the Networks page if this is wrong.'
+
+/** The internet status to show for a device, taking the purpose of its networks into account. */
+export function internetView(d: { internet: InternetState; internet_expected?: boolean }): StatusView {
+  if (d.internet === 'lan_only' && d.internet_expected === false) return lanOnlyExpectedStatus
+  return internetStatus[d.internet]
+}
+
 export const healthStatus: Record<Health, StatusView> = {
   ok: { kind: 'ok', label: 'Healthy' },
   warning: { kind: 'warn', label: 'Warning' },
@@ -48,14 +59,42 @@ export function isRdpOnly(d: { discovered_by?: DiscoveredBy }): boolean {
 export const noAgentStatus: StatusView = { kind: 'info', label: 'No agent · seen via RDP' }
 export const NO_AGENT_HINT = 'Install the Orbit agent on this PC to see hardware, software and screenshots.'
 
+const AGENT_TYPES: DeviceType[] = ['pc', 'server', 'rdp_server', 'shared_pc', 'rdp_client']
+
+/**
+ * Plain-English reason why a device value is empty, instead of a bare dash (MASTER.md §10: never a
+ * misleading 0, and say why when we know).
+ */
+export function missingReason(d: {
+  type: DeviceType
+  discovered_by?: DiscoveredBy
+  agent_version?: string | null
+  online: OnlineState
+}): string {
+  if (isRdpOnly(d)) return 'Needs the Orbit agent'
+  if (!AGENT_TYPES.includes(d.type)) return 'Not collected for this device type'
+  if ((d.discovered_by === 'scan' || d.discovered_by === 'manual') && !d.agent_version) return 'Needs the Orbit agent'
+  if (d.online === 'offline') return 'Not reported (device is offline)'
+  return 'Not reported yet'
+}
+
 export const deviceTypeLabel: Record<DeviceType, string> = {
   pc: 'PC',
   server: 'Server',
   rdp_server: 'RDP server',
+  shared_pc: 'Shared PC',
   rdp_client: 'RDP-connected PC',
   firewall: 'Firewall',
   switch: 'Switch',
   printer: 'Printer',
   other: 'Other',
   unknown: 'Unknown',
+}
+
+/** Types an admin can give an agent device (Pending approve, bulk change type). */
+export const AGENT_DEVICE_TYPES: DeviceType[] = ['pc', 'shared_pc', 'server', 'rdp_server', 'rdp_client']
+
+/** The type the Pending page's select starts on: Orbit's guess, else the current type. */
+export function approveTypeDefault(d: { type: DeviceType; type_guess?: DeviceType | null }): DeviceType {
+  return d.type_guess ?? d.type
 }

@@ -1,10 +1,11 @@
 """One-time Zabbix 7.0 setup for Orbit through the JSON-RPC API. Run it on the host PC (Python 3.10+, no extra packages).
 
 It is safe to run again (it skips or updates what exists). It does:
-  1. host groups Orbit, Orbit/Pending, Orbit/Infrastructure
+  1. host groups Orbit, Orbit/Pending, Orbit/Infrastructure, Orbit/Firewalls, Orbit/Switches, Orbit/Lines
   2. imports orbit-windows-template.yaml (next to this file)
   3. the 4 auto-registration actions from README.md
-  4. user group "Orbit API" (READ on the Orbit groups), user "orbit-api" (Admin role; drule.get/dhost.get need it)
+  4. user group "Orbit API" (read-write on the Orbit host groups, read on the template groups), user
+     "orbit-api" (Admin role; drule.get/dhost.get need it)
      and a fresh API token "orbit-backend" (an older token with that name is deleted)
   5. if the Admin password is still the default "zabbix": sets a random one
 
@@ -78,7 +79,7 @@ def main():
     api.token = api.call("user.login", {"username": "Admin", "password": admin_pw}, auth=False)
 
     groups = {}
-    for name in ["Orbit", "Orbit/Pending", "Orbit/Infrastructure", "Orbit/Firewalls"]:
+    for name in ["Orbit", "Orbit/Pending", "Orbit/Infrastructure", "Orbit/Firewalls", "Orbit/Switches", "Orbit/Lines"]:
         g = api.call("hostgroup.get", {"filter": {"name": [name]}})
         groups[name] = g[0]["groupid"] if g else api.call("hostgroup.create", {"name": name})["groupids"][0]
     log("host groups", groups)
@@ -131,13 +132,18 @@ def main():
         })
         log("action created:", name)
 
-    rights = [{"id": gid, "permission": 2} for gid in groups.values()]   # 2 = read
+    # Read-write: the backend links the line checker template, sets its IP macro, adds switch and line hosts.
+    rights = {
+        "hostgroup_rights": [{"id": gid, "permission": 3} for gid in groups.values()],   # 3 = read-write
+        "templategroup_rights": [{"id": g["groupid"], "permission": 2}                   # 2 = read
+                                 for g in api.call("templategroup.get", {"output": ["groupid"]})],
+    }
     ug = api.call("usergroup.get", {"output": ["usrgrpid"], "filter": {"name": ["Orbit API"]}})
     if ug:
         ugid = ug[0]["usrgrpid"]
-        api.call("usergroup.update", {"usrgrpid": ugid, "hostgroup_rights": rights})
+        api.call("usergroup.update", dict(rights, usrgrpid=ugid))
     else:
-        ugid = api.call("usergroup.create", {"name": "Orbit API", "gui_access": 3, "hostgroup_rights": rights})["usrgrpids"][0]
+        ugid = api.call("usergroup.create", dict(rights, name="Orbit API", gui_access=3))["usrgrpids"][0]
     role = api.call("role.get", {"output": ["roleid"], "filter": {"name": ["Admin role"]}})[0]["roleid"]
     api_pw = new_password()
     u = api.call("user.get", {"output": ["userid"], "filter": {"username": ["orbit-api"]}})

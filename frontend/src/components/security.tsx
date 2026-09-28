@@ -3,29 +3,40 @@ import { ShieldCheck } from 'lucide-react'
 import { riskStatus } from '@/lib/security'
 import type { RiskSeverity, RiskyPort, SecurityIssue } from '@/lib/types'
 import { StatusBadge } from '@/components/ui/status'
-import { Tooltip } from '@/components/ui/tooltip'
+import { Popover } from '@/components/ui/popover'
 
 export function SeverityBadge({ severity }: { severity: RiskSeverity }) {
   return <StatusBadge status={riskStatus[severity]} />
 }
 
-/** Severity badge for a risky open port; the tooltip explains why and how to fix it. */
+/** Severity badge for a risky open port; click / tap / Enter opens why it is risky and how to fix it. */
 export function RiskBadge({ risk }: { risk: RiskyPort }) {
   return (
-    <Tooltip
-      content={
-        <span className="flex flex-col gap-1">
-          <span className="font-medium">{risk.name}</span>
-          <span>{risk.reason}</span>
-          <span className="text-muted">Fix: {risk.fix}</span>
-        </span>
+    <Popover
+      title={`Port ${risk.port}: ${risk.name}`}
+      trigger={
+        <button type="button" className="group relative inline-flex items-center gap-2 rounded-sm text-left">
+          <StatusBadge status={riskStatus[risk.severity]} />
+          <span className="text-muted decoration-dotted underline-offset-2 group-hover:underline">{risk.name}</span>
+          <span className="sr-only">. Why and how to fix</span>
+        </button>
       }
     >
-      <span tabIndex={0} className="inline-flex items-center gap-2 rounded-sm">
-        <StatusBadge status={riskStatus[risk.severity]} />
-        <span className="text-muted">{risk.name}</span>
-      </span>
-    </Tooltip>
+      <div className="flex flex-col gap-2 px-3 py-2 text-sm">
+        <p>
+          <span className="font-medium">Why it is risky: </span>
+          {risk.reason}
+        </p>
+        <p>
+          <span className="font-medium">How to fix: </span>
+          {risk.fix}
+        </p>
+        <p className="text-xs text-subtle">
+          {risk.proto.toUpperCase()} {risk.port} on {risk.address}
+          {risk.process ? `, program ${risk.process}` : ''}
+        </p>
+      </div>
+    </Popover>
   )
 }
 

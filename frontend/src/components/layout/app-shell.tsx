@@ -13,6 +13,7 @@ import {
   Menu,
   MonitorCheck,
   Moon,
+  PackageCheck,
   ScrollText,
   Settings,
   ShieldAlert,
@@ -66,6 +67,7 @@ const NAV: { section?: string; items: NavItem[] }[] = [
     items: [
       { to: '/admin/locations', label: 'Locations', icon: MapPin, perm: 'devices.manage' },
       { to: '/admin/staff', label: 'Staff', icon: UserCog, superOnly: true },
+      { to: '/admin/agent-updates', label: 'Agent updates', icon: PackageCheck, superOnly: true },
       { to: '/admin/audit', label: 'Audit log', icon: ScrollText, perm: 'audit.view' },
       { to: '/settings', label: 'Settings', icon: Settings },
     ],

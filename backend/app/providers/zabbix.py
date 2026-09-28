@@ -10,17 +10,22 @@ import threading
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, object_session
 
+from .. import exchange_lines as exl
+from .. import market_hours as mhours
+from ..agent_networks import ensure_agent_networks
+from ..exchange_lines import ProbeResult
 from ..firewalls import ApiCredentials, probe_api
 from ..firewalls.syslog import SyslogThreatCounter
-from ..models import Device, Event, Firewall, Line
+from ..models import Device, Event, Firewall, Line, LogonEvent, RdpSession
 from ..timeutil import parse_ts, utcnow
+from ..type_guess import TypeGuess, guess_device_type
 from . import zabbix_firewall as fwmap
 from .base import (
     RANGE_SECONDS,
@@ -301,9 +306,14 @@ def map_device_live(
             live.logged_in_user = inv.get("logged_in_user") or None
     live.users_count = users_count_from(items, now)
 
+    busy = (live.cpu_pct or 0) > 90 or (live.ram_pct or 0) > 92
     live.health = health_from_problems(problems or [])
-    if live.health == "ok" and ((live.cpu_pct or 0) > 90 or (live.ram_pct or 0) > 92):
+    if live.health == "ok" and busy:
         live.health = "warning"
+    # Without the "LAN only" trigger (tag scope=internet): used on trading-only devices, where it's normal.
+    live.health_lan_ok = health_from_problems([p for p in problems or [] if p.get("scope") != "internet"])
+    if live.health_lan_ok == "ok" and busy:
+        live.health_lan_ok = "warning"
     return live
 
 
@@ -338,6 +348,7 @@ def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
                 if isinstance(d, dict)
             ],
             "bios_serial": bios_serial,
+            "chassis": str(inv.get("chassis") or "")[:20],
         }
         out["os"] = {
             "name": os_.get("name") or "",
@@ -364,6 +375,9 @@ def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
         out["ips"] = [
             {
                 "interface": str(i.get("interface") or ""),
+                # Adapter description (e.g. "Fortinet SSL VPN Virtual Ethernet Adapter"): used to skip VPN
+                # adapters when listing the office networks (agent_networks.py).
+                "description": str(i.get("description") or "")[:160],
                 "ip": str(i.get("ip") or ""),
                 "prefix": int(i.get("prefix") or 0),
                 "mac": str(i.get("mac") or ""),
@@ -897,6 +911,299 @@ def ensure_switch_host(
     return str(result["hostids"][0])
 
 
+# ---- Exchange lines: ping checks per probe IP ----------------------------------------------------
+# Primary: Zabbix simple checks on the line's own host (the Zabbix server pings). Fallback when the
+# server can't reach the exchange IPs: a PC on the trading LAN runs collectors/linecheck.ps1
+# (orbit.linecheck, template "Orbit Line Checker") whose discovery gives numeric items per IP.
+
+LINE_GROUP_DEFAULT = "Orbit/Lines"
+LINE_CHECK_DELAY = "30s"
+LINE_PING_ARGS = "5,200,,1000"  # 5 packets, 200 ms apart, default size, 1000 ms timeout
+LINE_STALE_SECONDS = 180
+_LINE_KEY_RE = re.compile(r"^(icmpping|icmppingsec|icmppingloss)\[([^,\]]+)((?:,[^,\]]*)*)\]$")
+_LINECHECK_RE = re.compile(r"^orbit\.linecheck\.(ok|ms|max|loss)\[([^\]]+)\]$")
+KEY_LINECHECK_PREFIX = "orbit.linecheck."
+
+
+def line_host_name(line: Line) -> str:
+    return f"orbit-line-{line.id}"
+
+
+def line_item_specs(ip: str) -> list[dict[str, Any]]:
+    """The four simple checks of one probe IP (every 30 s)."""
+    base = {"type": 3, "delay": LINE_CHECK_DELAY, "history": "31d", "trends": "400d"}
+    tags = [{"tag": "orbit", "value": "line"}, {"tag": "probe_ip", "value": ip}]
+    return [
+        {
+            **base,
+            "key_": f"icmpping[{ip},{LINE_PING_ARGS}]",
+            "name": f"Ping {ip}: reachable",
+            "value_type": 3,
+            "tags": tags,
+        },
+        {
+            **base,
+            "key_": f"icmppingsec[{ip},{LINE_PING_ARGS},avg]",
+            "name": f"Ping {ip}: average latency",
+            "value_type": 0,
+            "units": "s",
+            "tags": tags,
+        },
+        {
+            **base,
+            "key_": f"icmppingsec[{ip},{LINE_PING_ARGS},max]",
+            "name": f"Ping {ip}: highest latency",
+            "value_type": 0,
+            "units": "s",
+            "tags": tags,
+        },
+        {
+            **base,
+            "key_": f"icmppingloss[{ip},{LINE_PING_ARGS}]",
+            "name": f"Ping {ip}: packet loss",
+            "value_type": 0,
+            "units": "%",
+            "tags": tags,
+        },
+    ]
+
+
+def _group_id(client: ZabbixClient, group: str) -> str:
+    groups = client.call("hostgroup.get", {"output": ["groupid", "name"], "filter": {"name": [group]}}) or []
+    if groups:
+        return str(groups[0]["groupid"])
+    return str(client.call("hostgroup.create", {"name": group})["groupids"][0])
+
+
+def ensure_line_host(client: ZabbixClient, line: Line, group: str = LINE_GROUP_DEFAULT) -> str:
+    """Create or update the Zabbix host of an exchange line: host "orbit-line-<id>" in `group`, one
+    agent-type interface (the first probe IP; only so the simple checks have an interface on every
+    Zabbix version) and four simple checks per probe IP. Checks of removed IPs are deleted.
+    Returns the host id."""
+    ips = list(line.probe_ips or [])
+    if not ips:
+        raise ZabbixError("The line has no probe IPs to ping.")
+    name = line_host_name(line)
+    visible = f"Line {line.name}"[:128]
+    tags = [
+        {"tag": "orbit", "value": "line"},
+        {"tag": "member", "value": (line.member or "")[:255]},
+        {"tag": "segments", "value": ",".join(exl.segments(line))},
+    ]
+    hostid = None
+    if line.zabbix_host_id:
+        found = client.host_get(hostids=[line.zabbix_host_id])
+        hostid = str(found[0]["hostid"]) if found else None
+    if hostid is None:
+        found = client.host_get(filter={"host": [name]})
+        hostid = str(found[0]["hostid"]) if found else None
+    iface = {"type": 1, "main": 1, "useip": 1, "ip": ips[0], "dns": "", "port": "10050"}
+    if hostid is None:
+        result = client.call(
+            "host.create",
+            {
+                "host": name,
+                "name": visible,
+                "groups": [{"groupid": _group_id(client, group)}],
+                "tags": tags,
+                "interfaces": [iface],
+            },
+        )
+        hostid = str(result["hostids"][0])
+    else:
+        client.call("host.update", {"hostid": hostid, "name": visible, "tags": tags})
+    ifaces = (
+        client.call("hostinterface.get", {"output": ["interfaceid", "ip", "main", "type"], "hostids": [hostid]}) or []
+    )
+    main = next((i for i in ifaces if str(i.get("main")) == "1"), ifaces[0] if ifaces else None)
+    if main is not None and str(main.get("ip")) != ips[0]:
+        client.call("hostinterface.update", {"interfaceid": main["interfaceid"], "ip": ips[0]})
+    wanted = {spec["key_"]: spec for ip in ips for spec in line_item_specs(ip)}
+    existing = client.item_get(
+        hostids=[hostid], search={"key_": "icmpping"}, startSearch=True, output=["itemid", "key_"]
+    )
+    have = {str(i["key_"]): str(i["itemid"]) for i in existing}
+    create = [
+        {**spec, "hostid": hostid, **({"interfaceid": str(main["interfaceid"])} if main is not None else {})}
+        for key, spec in wanted.items()
+        if key not in have
+    ]
+    if create:
+        client.call("item.create", create)
+    stale = [itemid for key, itemid in have.items() if key not in wanted]
+    if stale:
+        client.call("item.delete", stale)
+    return hostid
+
+
+def remove_line_host(client: ZabbixClient, line: Line) -> bool:
+    """Delete the host that ensure_line_host made for this line (only a host named orbit-line-<id>
+    with the tag orbit=line; a host linked by hand is left alone). True when a host was deleted."""
+    if not line.zabbix_host_id:
+        return False
+    hosts = client.host_get(hostids=[line.zabbix_host_id], selectTags=["tag", "value"])
+    if not hosts:
+        return False
+    h = hosts[0]
+    tagged = any(t.get("tag") == "orbit" and t.get("value") == "line" for t in h.get("tags") or [])
+    if str(h.get("host")) != line_host_name(line) or not tagged:
+        return False
+    client.call("host.delete", [str(h["hostid"])])
+    return True
+
+
+LINE_CHECKER_TEMPLATE = "Orbit Line Checker"
+LINE_TARGETS_MACRO = "{$ORBIT.LINE.TARGETS}"
+
+
+def set_checker_targets(client: ZabbixClient, hostid: str, ips: list[str]) -> None:
+    """Point a line-checker PC at its IPs: link the "Orbit Line Checker" template (when there is
+    something to ping) and set the host macro {$ORBIT.LINE.TARGETS} = "ip1,ip2". The template's item
+    orbit.linecheck["{$ORBIT.LINE.TARGETS}"] passes the list to the collector, so a changed IP reaches
+    the PC with the next active-check refresh: no reinstall, no file on the PC."""
+    value = ",".join(ips)
+    hosts = client.host_get(
+        hostids=[hostid], selectParentTemplates=["templateid", "host"], selectMacros=["hostmacroid", "macro", "value"]
+    )
+    if not hosts:
+        raise ZabbixError(f"Zabbix host {hostid} not found.")
+    h = hosts[0]
+    if ips and not any(str(t.get("host")) == LINE_CHECKER_TEMPLATE for t in h.get("parentTemplates") or []):
+        found = client.call(
+            "template.get", {"output": ["templateid", "host"], "filter": {"host": [LINE_CHECKER_TEMPLATE]}}
+        )
+        if not found:
+            raise ZabbixError(
+                f"Template not found in Zabbix: {LINE_CHECKER_TEMPLATE}. "
+                "Import infra/zabbix/orbit-windows-template.yaml first."
+            )
+        client.call(
+            "host.massadd", {"hosts": [{"hostid": hostid}], "templates": [{"templateid": str(found[0]["templateid"])}]}
+        )
+    macro = next((m for m in h.get("macros") or [] if m.get("macro") == LINE_TARGETS_MACRO), None)
+    if macro is None:
+        if ips:
+            client.call("usermacro.create", {"hostid": hostid, "macro": LINE_TARGETS_MACRO, "value": value})
+    elif str(macro.get("value") or "") != value:
+        client.call("usermacro.update", {"hostmacroid": str(macro["hostmacroid"]), "value": value})
+
+
+@dataclass
+class ProbeItems:
+    """The items of one probe IP from one source: ok / avg / max / loss (any may be missing)."""
+
+    source: str
+    items: dict[str, dict[str, Any]]
+
+
+def index_probe_items(items: Iterable[dict[str, Any]], source: str) -> dict[str, ProbeItems]:
+    """IP -> its ping items. Server simple checks (icmpping*[ip,...]) or agent items (orbit.linecheck.*[ip])."""
+    out: dict[str, ProbeItems] = {}
+    for it in items:
+        key = str(it.get("key_") or "")
+        m = _LINE_KEY_RE.match(key) if source == "server" else _LINECHECK_RE.match(key)
+        if m is None:
+            continue
+        if source == "server":
+            kind, ip, rest = m.group(1), m.group(2).strip(), m.group(3)
+            if kind == "icmpping":
+                metric = "ok"
+            elif kind == "icmppingloss":
+                metric = "loss"
+            else:
+                mode = rest.rsplit(",", 1)[-1].strip() if rest.count(",") >= 5 else "avg"
+                metric = "max" if mode == "max" else "avg" if mode in ("avg", "") else ""
+            if not metric:
+                continue
+        else:
+            metric = {"ok": "ok", "ms": "avg", "max": "max", "loss": "loss"}[m.group(1)]
+            ip = m.group(2).strip()
+        out.setdefault(_norm_ip(ip), ProbeItems(source, {})).items[metric] = it
+    return out
+
+
+def _probe_from(ip: str, p: ProbeItems) -> ProbeResult:
+    ok_item = p.items["ok"]
+    ok = str(ok_item.get("lastvalue")) == "1"
+    scale = 1000.0 if p.source == "server" else 1.0  # simple checks report seconds, the agent milliseconds
+
+    def ms(metric: str) -> float | None:
+        it = p.items.get(metric)
+        v = _float(it.get("lastvalue")) if it is not None else None
+        return round(v * scale, 1) if v is not None and ok else None
+
+    loss_item = p.items.get("loss")
+    loss = _float(loss_item.get("lastvalue")) if loss_item is not None else None
+    return ProbeResult(
+        ip=ip,
+        ok=ok,
+        latency_ms=ms("avg"),
+        max_ms=ms("max"),
+        loss_pct=round(loss, 1) if loss is not None else (0.0 if ok else 100.0),
+        source=p.source,
+    )
+
+
+def map_exchange_probes(
+    line: Line,
+    server: dict[str, ProbeItems],
+    agent: dict[str, ProbeItems],
+    now: datetime,
+    agent_first: bool = False,
+) -> tuple[list[ProbeResult], list[dict[str, Any]]]:
+    """One result per probe IP from the line's method first (agent: the checker PC's items; server: the
+    Zabbix simple checks), else the other source when it has fresh data, else no data.
+    Also returns the "ok" items used (for the market-hours uptime)."""
+    results: list[ProbeResult] = []
+    ok_items: list[dict[str, Any]] = []
+    for ip in line.probe_ips or []:
+        chosen = None
+        for src in (agent, server) if agent_first else (server, agent):
+            p = src.get(_norm_ip(ip))
+            if p is not None and "ok" in p.items and _fresh_line(p.items["ok"], now):
+                chosen = p
+                break
+        if chosen is None:
+            results.append(ProbeResult(ip=ip))
+            continue
+        results.append(_probe_from(ip, chosen))
+        ok_items.append(chosen.items["ok"])
+    return results, ok_items
+
+
+def _fresh_line(item: dict[str, Any], now: datetime) -> bool:
+    clock = _clock(item)
+    return clock is not None and (now - clock).total_seconds() <= LINE_STALE_SECONDS
+
+
+def uptime_today(rows: list[dict[str, Any]], window: tuple[datetime, datetime] | None) -> float | None:
+    """Market-hours uptime from the probe IPs' "ok" history: a 30 s slot is up when any IP answered."""
+    if window is None:
+        return None
+    slots: dict[int, float] = {}
+    for r in rows:
+        v = _float(r.get("value"))
+        if v is None:
+            continue
+        slot = int(r["clock"]) // 30 * 30
+        slots[slot] = max(slots.get(slot, 0.0), 1.0 if v >= 1 else 0.0)
+    samples = [(datetime.fromtimestamp(s, UTC), v) for s, v in slots.items()]
+    return mhours.uptime_from_samples(samples, [window])
+
+
+def uptime_30d(rows: list[dict[str, Any]], wins: list[tuple[datetime, datetime]]) -> float | None:
+    """Market-hours uptime from hourly trends: per hour the best IP's average, weighted by the part of
+    the hour that lies inside market hours."""
+    hours: dict[int, float] = {}
+    for r in rows:
+        v = _float(r.get("value_avg"))
+        if v is None:
+            continue
+        c = int(r["clock"])
+        hours[c] = max(hours.get(c, 0.0), v)
+    return mhours.uptime_from_buckets(((datetime.fromtimestamp(c, UTC), 3600.0, v) for c, v in hours.items()), wins)
+
+
 def points_from_history(rows: list[dict[str, Any]], scale: float = 1.0) -> Points:
     out: Points = []
     for r in rows:
@@ -917,13 +1224,61 @@ def points_from_trends(rows: list[dict[str, Any]], scale: float = 1.0) -> Points
     return out
 
 
-def guess_type(host_items: dict[str, dict[str, Any]], inventory: dict[str, Any]) -> str:
-    if KEY_SESSIONS in host_items:
-        return "rdp_server"
-    os_name = str((inventory.get("os") or {}).get("name") or "")
-    if inventory.get("os_product_type") == "server" or "server" in os_name.lower():
-        return "server"
-    return "pc"
+def _users_now(host_items: dict[str, dict[str, Any]]) -> tuple[set[str], set[str]]:
+    """(all user names, user names with a remote client) from orbit.users, else orbit.sessions."""
+    users: set[str] = set()
+    remote: set[str] = set()
+    lu = map_users(host_items[KEY_USERS].get("lastvalue")) if KEY_USERS in host_items else None
+    entries: list[Any] = list(lu.users) if lu is not None else []
+    if not entries and KEY_SESSIONS in host_items:
+        entries = list(map_sessions(host_items[KEY_SESSIONS].get("lastvalue")))
+    for u in entries:
+        name = (u.username or "").strip().lower()
+        if not name:
+            continue
+        users.add(name)
+        if u.client_name:
+            remote.add(name)
+    return users, remote
+
+
+def guess_for_host(
+    db: Session, device: Device | None, hostname: str, host_items: dict[str, dict[str, Any]], inv: dict[str, Any]
+) -> TypeGuess:
+    """Type guess for an agent host (rules in app/type_guess.py): OS + chassis from orbit.inventory, the RDP
+    role (orbit.sessions item), users now (orbit.users) plus the device's logon history, and whether the
+    host name shows up as the client of sessions on Orbit's RDP servers."""
+    users, remote = _users_now(host_items)
+    if device is not None and device.id is not None:
+        rows = db.execute(
+            select(LogonEvent.username, LogonEvent.logon_type)
+            .where(LogonEvent.device_id == device.id, LogonEvent.event == "logon")
+            .distinct()
+        ).tuples()
+        for name, logon_type in rows:
+            users.add(name.strip().lower())
+            if logon_type == 10:  # Remote Desktop
+                remote.add(name.strip().lower())
+    names = {hostname.upper(), hostname.upper()[:15]}
+    client_seen = (
+        db.scalar(select(RdpSession.id).where(func.upper(RdpSession.client_name).in_(names)).limit(1)) is not None
+    )
+    return guess_device_type(
+        os_name=str((inv.get("os") or {}).get("name") or ""),
+        product_type=str(inv.get("os_product_type") or ""),
+        chassis=str((inv.get("hardware") or {}).get("chassis") or ""),
+        rdp_role=KEY_SESSIONS in host_items,
+        users_seen=len(users),
+        rdp_users=len(remote),
+        rdp_client_seen=client_seen,
+    )
+
+
+def _apply_guess(device: Device, guess: TypeGuess, *, set_type: bool) -> None:
+    if set_type:
+        device.type = guess.type
+    device.type_guess = guess.type
+    device.type_guess_reason = guess.reason[:160]
 
 
 # ---- Provider ------------------------------------------------------------------------------
@@ -941,12 +1296,14 @@ class ZabbixProvider(Provider):
         switch_group: str = "Orbit/Switches",
         syslog_dir: str | None = None,
         firewall_api_kwargs: dict[str, Any] | None = None,
+        line_group: str = LINE_GROUP_DEFAULT,
     ) -> None:
         self.client = client
         self.probe_host = probe_host
         self.cache_seconds = cache_seconds
         self.switch_templates = switch_templates or list(SWITCH_TEMPLATES_DEFAULT)
         self.switch_group = switch_group
+        self.line_group = line_group
         self.syslog = SyslogThreatCounter(syslog_dir) if syslog_dir else None
         self.firewall_api_kwargs = firewall_api_kwargs or {}  # tests inject transport / cert_fetcher
         self._api_ok: dict[int, float] = {}  # firewall id -> monotonic time of the last good API test
@@ -997,12 +1354,22 @@ class ZabbixProvider(Provider):
                     "monitored": True,
                     "filter": {"value": 1},
                     "selectHosts": ["hostid"],
+                    "selectTags": ["tag", "value"],
                 },
             )
             out: dict[str, list[dict[str, Any]]] = {}
             for t in triggers or []:
+                # The template tags each trigger with scope=...; scope=internet is the "LAN only" trigger.
+                scope = next(
+                    (
+                        str(tg.get("value"))
+                        for tg in t.get("tags") or []
+                        if isinstance(tg, dict) and tg.get("tag") == "scope"
+                    ),
+                    None,
+                )
                 for h in t.get("hosts", []):
-                    out.setdefault(str(h["hostid"]), []).append({"severity": t.get("priority", 0)})
+                    out.setdefault(str(h["hostid"]), []).append({"severity": t.get("priority", 0), "scope": scope})
             return out
 
         return self._cached("problems:" + ",".join(sorted(hostids)), load)  # type: ignore[no-any-return]
@@ -1113,6 +1480,14 @@ class ZabbixProvider(Provider):
         )
 
     def line_live(self, lines: list[Line]) -> dict[int, LineLive]:
+        exchange = [ln for ln in lines if exl.is_exchange(ln)]
+        out_x = self._exchange_live(exchange) if exchange else {}
+        lines = [ln for ln in lines if not exl.is_exchange(ln)]
+        if not lines:
+            return out_x
+        return {**self._internet_live(lines), **out_x}
+
+    def _internet_live(self, lines: list[Line]) -> dict[int, LineLive]:
         hostids = [ln.zabbix_host_id for ln in lines if ln.zabbix_host_id]
         try:
             items = self._items(hostids)
@@ -1320,6 +1695,8 @@ class ZabbixProvider(Provider):
         return self._series(device.zabbix_host_id, matchers[metric], range_, scale)
 
     def line_metrics(self, line: Line, metric: str, range_: str) -> Points:
+        if exl.is_exchange(line) and metric in ("latency", "loss"):
+            return self._exchange_series(line, metric, range_)
         matchers: dict[str, Any] = {
             "latency": lambda k: k == KEY_ICMP_SEC,
             "loss": lambda k: k == KEY_ICMP_LOSS,
@@ -1337,6 +1714,105 @@ class ZabbixProvider(Provider):
                 return self._item_series(itemid, VALUE_TYPE_FLOAT, range_)
         scale = 1000.0 if metric == "latency" else 1.0
         return self._series(line.zabbix_host_id, matchers[metric], range_, scale)
+
+    def _exchange_series(self, line: Line, metric: str, range_: str) -> Points:
+        """Latency / loss chart of an exchange line: its first probe IP that has data (server or agent)."""
+        try:
+            server, agent = self._exchange_items([line])
+        except ZabbixError:
+            return []
+        want = "avg" if metric == "latency" else "loss"
+        srv, agt = server.get(line.zabbix_host_id or "", {}), self._agent_for(line, agent)
+        for ip in line.probe_ips or []:
+            for src in (agt, srv) if exl.check_method(line) == "agent" else (srv, agt):
+                p = src.get(_norm_ip(ip))
+                it = p.items.get(want) if p is not None else None
+                if it is None or p is None:
+                    continue
+                points = self._item_series(str(it["itemid"]), int(it.get("value_type", VALUE_TYPE_FLOAT)), range_)
+                scale = 1000.0 if metric == "latency" and p.source == "server" else 1.0
+                return [(ts, v * scale) for ts, v in points]
+        return []
+
+    def _linecheck_items(self) -> list[dict[str, Any]]:
+        """orbit.linecheck.*[ip] items of any line-checker PC (found by key, no setting needed)."""
+        return self._cached(  # type: ignore[no-any-return]
+            "linecheck",
+            lambda: self.client.item_get(search={"key_": KEY_LINECHECK_PREFIX}, startSearch=True, monitored=True),
+        )
+
+    def _exchange_items(self, lines: list[Line]) -> tuple[dict[str, dict[str, ProbeItems]], dict[str, ProbeItems]]:
+        """(line host id -> IP -> server items, IP -> agent items). Agent items of a line's own checker
+        device come first; with several checker PCs otherwise the freshest value per IP wins."""
+        hostids = [ln.zabbix_host_id for ln in lines if ln.zabbix_host_id]
+        items = self._items(hostids)
+        server = {hid: index_probe_items(items.get(hid, {}).values(), "server") for hid in hostids}
+        rows = sorted(self._linecheck_items(), key=lambda it: int(it.get("lastclock") or 0))
+        return server, index_probe_items(rows, "agent")
+
+    def _agent_for(self, line: Line, agent_any: dict[str, ProbeItems]) -> dict[str, ProbeItems]:
+        """The line checker's own items when its device is known in Zabbix, else any checker's."""
+        dev = line.check_device if exl.check_method(line) == "agent" else None
+        hid = dev.zabbix_host_id if dev is not None else None
+        if not hid:
+            return agent_any
+        try:
+            rows = [it for it in self._linecheck_items() if str(it.get("hostid")) == hid]
+        except ZabbixError:
+            return agent_any
+        own = index_probe_items(rows, "agent")
+        return {**agent_any, **own}
+
+    def _exchange_live(self, lines: list[Line]) -> dict[int, LineLive]:
+        now = utcnow()
+        try:
+            server, agent = self._exchange_items(lines)
+        except ZabbixError:
+            return {ln.id: LineLive() for ln in lines}
+        out: dict[int, LineLive] = {}
+        for ln in lines:
+            probes, ok_items = map_exchange_probes(
+                ln,
+                server.get(ln.zabbix_host_id or "", {}),
+                self._agent_for(ln, agent),
+                now,
+                agent_first=exl.check_method(ln) == "agent",
+            )
+            state, latency, loss = exl.line_state(probes, exl.threshold_ms(ln))
+            lv = LineLive(state=state, latency_ms=latency, loss_pct=loss, probe_checks=probes)
+            if ok_items:
+                lv.market_uptime_today_pct, lv.market_uptime_30d_pct = self._market_uptime(ln, ok_items, now)
+            out[ln.id] = lv
+        return out
+
+    def _market_uptime(
+        self, line: Line, ok_items: list[dict[str, Any]], now: datetime
+    ) -> tuple[float | None, float | None]:
+        mh = exl.market(line)
+        itemids = sorted(str(i["itemid"]) for i in ok_items)
+        vt = int(ok_items[0].get("value_type", VALUE_TYPE_UINT))
+        key = f"{','.join(itemids)}:{mh.start}-{mh.end}:{mh.days}"
+        today_win = mhours.today_window(mh, now)
+
+        def load_today() -> float | None:
+            if today_win is None:
+                return None
+            rows = self.client.history_get(itemids, vt, int(today_win[0].timestamp()), int(today_win[1].timestamp()))
+            return uptime_today(rows, today_win)
+
+        def load_30d() -> float | None:
+            start = now - timedelta(days=30)
+            wins = mhours.windows(mh, start, now)
+            if not wins:
+                return None
+            return uptime_30d(self.client.trend_get(itemids, int(start.timestamp()), int(now.timestamp())), wins)
+
+        try:
+            today = self._cached(f"xup-today:{key}:{today_win[0].date() if today_win else ''}", load_today)
+            month = self._cached(f"xup-30d:{key}", load_30d)
+        except ZabbixError:
+            return None, None
+        return today, month
 
     def _item_series(self, itemid: str, value_type: int, range_: str) -> Points:
         try:
@@ -1366,6 +1842,27 @@ class ZabbixProvider(Provider):
 
     def link_switch(self, hostname: str, ip: str, snmp: dict[str, Any] | None) -> str | None:
         return ensure_switch_host(self.client, hostname, ip, snmp, self.switch_templates, self.switch_group)
+
+    def link_line(self, line: Line) -> str | None:
+        hostid = ensure_line_host(self.client, line, self.line_group)
+        with self._lock:
+            self._cache.clear()  # new items: don't serve the old item list for up to cache_seconds
+        return hostid
+
+    def unlink_line(self, line: Line) -> None:
+        remove_line_host(self.client, line)
+
+    def set_line_checker(self, device: Device, ips: list[str]) -> None:
+        if not device.zabbix_host_id:
+            if ips:
+                raise ZabbixError(
+                    f"{device.hostname} has no Zabbix host yet: "
+                    "install the Orbit agent on it and wait for it to register."
+                )
+            return
+        set_checker_targets(self.client, device.zabbix_host_id, ips)
+        with self._lock:
+            self._cache.clear()
 
     def test_firewall(
         self, firewall: Firewall, snmp: dict[str, Any] | None, api: ApiCredentials | None
@@ -1412,6 +1909,7 @@ class ZabbixProvider(Provider):
 class SyncResult:
     created: int = 0
     updated: int = 0
+    networks_created: int = 0
 
 
 def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
@@ -1442,14 +1940,16 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
             if device is not None and device.device_key.startswith("ZABBIX-") and inv.get("device_key"):
                 device.device_key = device_key  # inventory arrived after the first sync
         if device is None:
+            guess = guess_for_host(db, None, host_name, host_items, inv)
             device = Device(
                 device_key=device_key,
                 serial=inv.get("serial") or device_key,
                 hostname=host_name,
-                type=guess_type(host_items, inv),
+                type=guess.type,
                 state="pending",
                 discovered_by="agent",
             )
+            _apply_guess(device, guess, set_type=True)
             db.add(device)
             db.flush()
             db.add(
@@ -1463,15 +1963,18 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
             result.created += 1
         else:
             result.updated += 1
-            # Guess only while the device is still pending. After approval the admin's type is final:
-            # a shared PC with several RDP users reports sessions too, but it isn't an RDP server.
-            if device.state == "pending" and device.type in ("pc", "unknown") and KEY_SESSIONS in host_items:
-                device.type = "rdp_server"
+            # Guess only while the device is still pending, and only while its type is still Orbit's own
+            # guess (not one the admin picked). After approval the admin's type is final: e.g. a shared PC
+            # with several RDP users reports sessions too, but it isn't an RDP server.
+            if device.state == "pending" and device.discovered_by != "scan":
+                guess = guess_for_host(db, device, host_name, host_items, inv)
+                own = device.type in ("pc", "unknown") or device.type == device.type_guess
+                _apply_guess(device, guess, set_type=own)
         device.zabbix_host_id = hid
         if device.discovered_by == "scan":
             device.discovered_by = "agent"
-            if device.type == "unknown":
-                device.type = guess_type(host_items, inv)
+            guess = guess_for_host(db, device, host_name, host_items, inv)
+            _apply_guess(device, guess, set_type=device.type == "unknown")
         for field_name in (
             "serial",
             "hardware",
@@ -1491,6 +1994,9 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
         seen = _clock(ping) if ping else None
         if seen and (device.last_seen_at is None or seen > device.last_seen_at):
             device.last_seen_at = seen
+    db.flush()
+    # Every subnet the agents report gets a row on the Networks page (never overwrites admin edits).
+    result.networks_created = ensure_agent_networks(db)
     db.commit()
     return result
 

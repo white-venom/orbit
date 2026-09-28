@@ -133,6 +133,22 @@ elseif ($uuid) { $deviceKey = $uuid; $deviceKeySource = 'system_uuid' }
 elseif (Test-RealId $bbSerial) { $deviceKey = $bbSerial; $deviceKeySource = 'baseboard_serial' }
 elseif ($firstMac) { $deviceKey = $firstMac; $deviceKeySource = 'mac' }
 
+# ---- Chassis (Pending-page type guess: rack server vs desktop "shared PC") ----
+# Win32_SystemEnclosure.ChassisTypes (SMBIOS): 23 rack; 17 main system, 22 storage, 25 multi-system,
+# 28 blade, 29 blade enclosure -> server; desktop/tower/mini/all-in-one -> desktop; portable/laptop/
+# notebook/tablet -> laptop. A virtual machine is recognised by its model/manufacturer first (Hyper-V VMs
+# report a desktop chassis).
+$chassisTypes = @()
+foreach ($e in (Get-Cim1 'Win32_SystemEnclosure')) { foreach ($t in @($e.ChassisTypes)) { if ($null -ne $t) { $chassisTypes += [int]$t } } }
+$chassis = 'unknown'
+$hwText = if ($cs) { '{0} {1}' -f $cs.Manufacturer, $cs.Model } else { '' }
+if ($hwText -match 'Virtual Machine|VMware|VirtualBox|innotek|QEMU|KVM|Xen|Bochs|Parallels|Hyper-V') { $chassis = 'vm' }
+elseif ($chassisTypes -contains 23) { $chassis = 'rack' }
+elseif (@($chassisTypes | Where-Object { @(17, 18, 19, 20, 21, 22, 25, 28, 29) -contains $_ }).Count -gt 0) { $chassis = 'server' }
+elseif (@($chassisTypes | Where-Object { @(8, 9, 10, 11, 14, 30, 31, 32) -contains $_ }).Count -gt 0) { $chassis = 'laptop' }
+elseif (@($chassisTypes | Where-Object { @(3, 4, 5, 6, 7, 13, 15, 16, 24, 34, 35, 36) -contains $_ }).Count -gt 0) { $chassis = 'desktop' }
+elseif ($chassisTypes.Count -gt 0 -and @($chassisTypes | Where-Object { $_ -ne 2 }).Count -gt 0) { $chassis = 'other' }
+
 $cpuName = $null; $cores = 0; $threads = 0
 foreach ($c in $cpus) { if (-not $cpuName) { $cpuName = (Get-Trim $c.Name) -replace '\s+', ' ' }; $cores += [int]$c.NumberOfCores; $threads += [int]$c.NumberOfLogicalProcessors }
 
@@ -152,6 +168,8 @@ $result = [ordered]@{
     device_key      = $deviceKey
     device_key_source = $deviceKeySource
     bios_version    = if ($bios) { Get-Trim $bios.SMBIOSBIOSVersion } else { $null }
+    chassis         = $chassis
+    chassis_types   = @($chassisTypes)
     cpu             = $cpuName
     cpu_cores       = $cores
     cpu_threads     = $threads

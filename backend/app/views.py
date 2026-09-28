@@ -2,26 +2,34 @@
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime
+from typing import Any, get_args
 
 from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
+from . import exchange_lines as exl
+from . import market_hours as mhours
 from . import risk
 from .logons import logon_out, logon_query
 from .models import Device, Firewall, Line, LogonEvent, RdpSession, Room
+from .net_purpose import internet_expected, load_index
 from .providers.base import DeviceLive, FirewallLive, LineLive, Provider
 from .rdp_clients import fleet_live, multi_branch, placement_note
 from .schemas import (
     DeviceDetail,
     DeviceSummary,
+    DeviceType,
     FirewallOut,
     HardwareOut,
     IpOut,
     LineOut,
+    LinePairOut,
+    MarketHoursModel,
     OsOut,
     PortOut,
+    ProbeCheckOut,
     ProcessOut,
     RdpSessionOut,
     RemoteOut,
@@ -37,6 +45,7 @@ from .scope import Scope
 from .timeutil import utcnow
 
 DISCOVERED_BY = ("agent", "scan", "manual", "rdp")
+DEVICE_TYPES = frozenset(get_args(DeviceType))
 SESSION_HISTORY_LIMIT = 20
 
 
@@ -58,9 +67,13 @@ def open_session_counts(db: Session, server_ids: list[int]) -> dict[int, dict[st
     return out
 
 
-def device_summary(d: Device, lv: DeviceLive, sessions_count: int | None) -> DeviceSummary:
+def device_summary(
+    d: Device, lv: DeviceLive, sessions_count: int | None, internet_expected: bool = True
+) -> DeviceSummary:
     room = d.room
     branch = room.branch if room else None
+    # On a trading-only device "LAN only" is normal: its LAN-only trigger doesn't count against health.
+    health = lv.health if internet_expected or lv.health_lan_ok is None else lv.health_lan_ok
     return DeviceSummary(
         id=d.id,
         hostname=d.hostname,
@@ -69,7 +82,10 @@ def device_summary(d: Device, lv: DeviceLive, sessions_count: int | None) -> Dev
         state=d.state,  # type: ignore[arg-type]
         online=lv.online,  # type: ignore[arg-type]
         internet=lv.internet,  # type: ignore[arg-type]
-        health=lv.health,  # type: ignore[arg-type]
+        internet_expected=internet_expected,
+        health=health,  # type: ignore[arg-type]
+        type_guess=d.type_guess if d.type_guess in DEVICE_TYPES else None,  # type: ignore[arg-type]
+        type_guess_reason=d.type_guess_reason if d.type_guess in DEVICE_TYPES else None,
         branch_id=branch.id if branch else None,
         room_id=room.id if room else None,
         branch_name=branch.name if branch else None,
@@ -121,11 +137,12 @@ def _guessed_kind(d: Device) -> str | None:
 def summaries(db: Session, provider: Provider, devices: list[Device]) -> list[tuple[Device, DeviceLive, DeviceSummary]]:
     live = fleet_live(db, provider, devices)
     counts = open_session_counts(db, [d.id for d in devices if d.type == "rdp_server"])
+    index = load_index(db)
     out = []
     for d in devices:
         lv = live.get(d.id, DeviceLive())
         sc = sum(counts.get(d.id, {}).values()) if d.type == "rdp_server" else None
-        out.append((d, lv, device_summary(d, lv, sc)))
+        out.append((d, lv, device_summary(d, lv, sc, internet_expected(d, index))))
     return out
 
 
@@ -207,7 +224,8 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
     except ValidationError:
         security = SecurityOut()
     rdp_address = d.rdp_address
-    if rdp_address is None and d.type in ("server", "rdp_server"):
+    # Windows Server desktops (shared_pc) take several RDP users, so RDP doesn't log anyone off there.
+    if rdp_address is None and d.type in ("server", "rdp_server", "shared_pc"):
         rdp_address = d.primary_ip
     open_ports = _safe_list(PortOut, d.open_ports)
     port_dicts = [p.model_dump() for p in open_ports]
@@ -242,12 +260,39 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
     )
 
 
-def line_out(ln: Line, lv: LineLive | None) -> LineOut:
+def line_out(ln: Line, lv: LineLive | None, now: datetime | None = None) -> LineOut:
     lv = lv or LineLive()
+    now = now or utcnow()
+    kind = "internet" if ln.kind == "leased" else ln.kind
+    extra: dict[str, Any] = {}
+    if kind == exl.KIND:
+        mh = exl.market(ln)
+        extra = {
+            "member": ln.member,
+            "segments": exl.segments(ln),
+            "check_method": exl.check_method(ln),
+            "check_device_id": ln.check_device_id,
+            "check_device_name": ln.check_device.hostname if ln.check_device is not None else None,
+            "probe_ips": list(ln.probe_ips or []),
+            "latency_threshold_ms": exl.threshold_ms(ln),
+            "market_hours": MarketHoursModel(**mh.as_dict()),
+            "market_hours_custom": bool(ln.market_hours),
+            "market_open": mhours.is_open(mh, now),
+            "pair_group": exl.group_key(ln),
+            "pair_role": ln.pair_role if ln.pair_role in ("primary", "backup") else None,
+            "probe_checks": [
+                ProbeCheckOut(
+                    ip=p.ip, ok=p.ok, latency_ms=p.latency_ms, max_ms=p.max_ms, loss_pct=p.loss_pct, source=p.source
+                )  # type: ignore[arg-type]
+                for p in lv.probe_checks
+            ],
+            "market_uptime_today_pct": lv.market_uptime_today_pct,
+            "market_uptime_30d_pct": lv.market_uptime_30d_pct,
+        }
     return LineOut(
         id=ln.id,
         name=ln.name,
-        kind=ln.kind,  # type: ignore[arg-type]
+        kind=kind,  # type: ignore[arg-type]
         isp=ln.isp,
         circuit_id=ln.circuit_id,
         speed_mbps=ln.speed_mbps,
@@ -270,7 +315,27 @@ def line_out(ln: Line, lv: LineLive | None) -> LineOut:
         ],
         uptime_pct_30d=lv.uptime_pct_30d,
         last_change_at=ln.last_change_at,
+        **extra,
     )
+
+
+def line_pairs(lines: list[Line], live: dict[int, LineLive], now: datetime | None = None) -> list[LinePairOut]:
+    """Redundant groups of the exchange lines in `lines` (see app/exchange_lines.py)."""
+    now = now or utcnow()
+    states = {ln.id: live[ln.id].state if ln.id in live else "unknown" for ln in lines}
+    return [
+        LinePairOut(
+            group=p.group,
+            member=p.member,
+            segments=p.segments,  # type: ignore[arg-type]
+            label=p.label,
+            state=p.state,  # type: ignore[arg-type]
+            title=p.title,
+            line_ids=p.line_ids,
+            market_open=p.market_open,
+        )
+        for p in exl.pair_statuses(lines, states, now)
+    ]
 
 
 def firewall_out(fw: Firewall, fl: FirewallLive | None) -> FirewallOut:

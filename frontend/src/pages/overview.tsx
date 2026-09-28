@@ -1,11 +1,26 @@
 import { Link, useNavigate } from 'react-router-dom'
-import { AlertTriangle, ArrowRight, Cable, CircleAlert, Globe, HelpCircle, Inbox, Info, Monitor, ServerCog, ShieldCheck, Users } from 'lucide-react'
+import {
+  AlertTriangle,
+  ArrowRight,
+  Cable,
+  CircleAlert,
+  Globe,
+  HelpCircle,
+  Inbox,
+  Info,
+  Landmark,
+  MapPin,
+  Monitor,
+  ServerCog,
+  ShieldCheck,
+  Users,
+} from 'lucide-react'
 import { useOverview } from '@/lib/queries'
 import { useAuth } from '@/lib/auth'
 import { absoluteTime, relativeTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import type { OrbitEvent } from '@/lib/types'
-import { StatTile } from '@/components/ui/stat-tile'
+import type { LineCounts, OrbitEvent } from '@/lib/types'
+import { StatTile, type StatPart } from '@/components/ui/stat-tile'
 import { Card, CardHeader } from '@/components/ui/card'
 import { EmptyState, ErrorState, Freshness, PageHeader, Skeleton } from '@/components/ui/feedback'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -25,11 +40,23 @@ function eventLink(e: OrbitEvent): string | null {
   return null
 }
 
+/** degraded / down / no data parts of a lines tile. */
+function lineParts(c: LineCounts): StatPart[] {
+  return [
+    { kind: 'warn', label: 'degraded', value: c.degraded },
+    { kind: 'crit', label: 'down', value: c.down },
+    { kind: 'unknown', label: 'no data yet', value: Math.max(0, c.total - c.up - c.degraded - c.down) },
+  ]
+}
+
 export function OverviewPage() {
   const q = useOverview()
   const { can, user } = useAuth()
   const navigate = useNavigate()
   const d = q.data
+  // Older payloads have only the combined counts: then every line counts as an internet line.
+  const exchangeLines: LineCounts | undefined = d ? (d.lines.exchange ?? { total: 0, up: 0, degraded: 0, down: 0 }) : undefined
+  const internetLines: LineCounts | undefined = d ? (d.lines.internet ?? d.lines) : undefined
 
   return (
     <div className="mx-auto max-w-[1600px]">
@@ -52,19 +79,41 @@ export function OverviewPage() {
             >
               <Inbox className="size-4 shrink-0" aria-hidden />
               <span className="flex-1">
-                <strong className="font-semibold">{d.pending_devices}</strong> new devices are waiting for approval
-                {d.unknown_devices > 0 ? (
-                  <>
-                    {' '}
-                    · <strong className="font-semibold">{d.unknown_devices}</strong> unknown devices found on the network
-                  </>
-                ) : null}
+                {[
+                  d.pending_devices > 0 ? (
+                    <span key="p">
+                      <strong className="font-semibold">{d.pending_devices}</strong>{' '}
+                      {d.pending_devices === 1 ? 'new device is' : 'new devices are'} waiting for approval
+                    </span>
+                  ) : null,
+                  d.unknown_devices > 0 ? (
+                    <span key="u">
+                      <strong className="font-semibold">{d.unknown_devices}</strong>{' '}
+                      {d.unknown_devices === 1 ? 'unknown device' : 'unknown devices'} found on the network
+                    </span>
+                  ) : null,
+                ]
+                  .filter(Boolean)
+                  .flatMap((x, i) => (i > 0 ? [<span key={`s${i}`}> · </span>, x] : [x]))}
               </span>
               <ArrowRight className="size-4 shrink-0" aria-hidden />
             </Link>
           ) : null}
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {/* Each small number under a tile opens the list behind it (e.g. "3 offline" → the offline devices). */}
+            {/* A broker's first question: are the exchanges reachable? */}
+            <StatTile
+              label="Trading lines up"
+              icon={<Landmark />}
+              loading={!d}
+              value={exchangeLines?.up}
+              of={exchangeLines?.total}
+              to={can('lines.view') ? '/lines' : undefined}
+              locked={!can('lines.view')}
+              emptyHint="No trading lines added yet"
+              parts={exchangeLines ? lineParts(exchangeLines) : undefined}
+            />
             <StatTile
               label="Systems up"
               icon={<Monitor />}
@@ -73,7 +122,20 @@ export function OverviewPage() {
               of={d?.systems.total}
               to={can('devices.view') ? '/devices' : undefined}
               locked={!can('devices.view')}
-              parts={d ? [{ kind: 'crit', label: 'offline', value: d.systems.offline }] : undefined}
+              emptyHint="No devices yet"
+              parts={
+                d
+                  ? [
+                      { kind: 'crit', label: 'offline', value: d.systems.offline, to: '/devices?online=offline' },
+                      {
+                        kind: 'unknown',
+                        label: 'unknown',
+                        value: Math.max(0, d.systems.total - d.systems.online - d.systems.offline),
+                        to: '/devices?online=unknown',
+                      },
+                    ]
+                  : undefined
+              }
             />
             <StatTile
               label="RDP servers up"
@@ -83,7 +145,19 @@ export function OverviewPage() {
               of={d?.rdp_servers.total}
               to={can('rdp.view') ? '/rdp' : undefined}
               locked={!can('rdp.view')}
-              parts={d ? [{ kind: 'crit', label: 'offline', value: d.rdp_servers.offline }] : undefined}
+              emptyHint="No RDP servers yet"
+              parts={
+                d
+                  ? [
+                      {
+                        kind: 'crit',
+                        label: 'offline',
+                        value: d.rdp_servers.offline,
+                        to: can('devices.view') ? '/devices?type=rdp_server&online=offline' : undefined,
+                      },
+                    ]
+                  : undefined
+              }
             />
             <StatTile
               label="RDP sessions"
@@ -95,9 +169,9 @@ export function OverviewPage() {
               parts={
                 d
                   ? [
-                      { kind: 'ok', label: 'active', value: d.rdp_servers.sessions_active },
-                      { kind: 'warn', label: 'idle', value: d.rdp_servers.sessions_idle },
-                      { kind: 'unknown', label: 'disconnected', value: d.rdp_servers.sessions_disconnected },
+                      { kind: 'ok', label: 'active', value: d.rdp_servers.sessions_active, to: '/rdp?state=active' },
+                      { kind: 'warn', label: 'idle', value: d.rdp_servers.sessions_idle, to: '/rdp?state=idle' },
+                      { kind: 'unknown', label: 'disconnected', value: d.rdp_servers.sessions_disconnected, to: '/rdp?state=disconnected' },
                     ]
                   : undefined
               }
@@ -107,34 +181,45 @@ export function OverviewPage() {
               icon={<Globe />}
               loading={!d}
               value={d?.internet.internet_ok}
-              of={d ? d.internet.internet_ok + d.internet.lan_only + d.internet.offline + d.internet.unknown : undefined}
-              to={can('devices.view') ? '/devices?internet=lan_only' : undefined}
+              of={
+                d
+                  ? d.internet.internet_ok +
+                    d.internet.lan_only +
+                    (d.internet.lan_only_expected ?? 0) +
+                    d.internet.offline +
+                    d.internet.unknown
+                  : undefined
+              }
+              to={can('devices.view') ? '/devices?internet=internet_ok' : undefined}
               locked={!can('devices.view')}
+              emptyHint="No devices yet"
               parts={
                 d
                   ? [
-                      { kind: 'warn', label: 'LAN only', value: d.internet.lan_only },
-                      { kind: 'crit', label: 'offline', value: d.internet.offline },
+                      { kind: 'warn', label: 'LAN only', value: d.internet.lan_only, to: '/devices?internet=lan_only' },
+                      { kind: 'crit', label: 'offline', value: d.internet.offline, to: '/devices?internet=offline' },
+                      { kind: 'unknown', label: 'unknown', value: d.internet.unknown, to: '/devices?internet=unknown' },
+                      // Trading-LAN-only devices: LAN only is normal there, so neutral (hidden when 0).
+                      {
+                        kind: 'unknown',
+                        label: 'LAN only (expected)',
+                        value: d.internet.lan_only_expected ?? 0,
+                        to: '/devices?internet=lan_only_expected',
+                      },
                     ]
                   : undefined
               }
             />
             <StatTile
-              label="Lines up"
+              label="Internet lines up"
               icon={<Cable />}
               loading={!d}
-              value={d?.lines.up}
-              of={d?.lines.total}
+              value={internetLines?.up}
+              of={internetLines?.total}
               to={can('lines.view') ? '/lines' : undefined}
               locked={!can('lines.view')}
-              parts={
-                d
-                  ? [
-                      { kind: 'warn', label: 'degraded', value: d.lines.degraded },
-                      { kind: 'crit', label: 'down', value: d.lines.down },
-                    ]
-                  : undefined
-              }
+              emptyHint="No internet lines added yet"
+              parts={internetLines ? lineParts(internetLines) : undefined}
             />
             <StatTile
               label="Firewalls healthy"
@@ -144,11 +229,13 @@ export function OverviewPage() {
               of={d?.firewalls.total}
               to={can('firewalls.view') ? '/firewalls' : undefined}
               locked={!can('firewalls.view')}
+              emptyHint="No firewalls added yet"
               parts={
                 d
                   ? [
                       { kind: 'warn', label: 'warning', value: d.firewalls.warning },
                       { kind: 'crit', label: 'critical', value: d.firewalls.critical },
+                      { kind: 'unknown', label: 'no data yet', value: d.firewalls.unknown },
                     ]
                   : undefined
               }
@@ -166,20 +253,49 @@ export function OverviewPage() {
                         <Skeleton className="flex-1" />
                       </div>
                     ))
-                  : d.branches.map((b) => (
-                      <button
-                        key={b.id}
-                        type="button"
-                        onClick={() => can('devices.view') && navigate(`/devices?branch_id=${b.id}`)}
-                        className="grid grid-cols-[minmax(0,160px)_1fr] items-center gap-4 border-b border-border px-4 py-2.5 text-left transition-colors duration-[120ms] last:border-0 hover:bg-surface-2"
-                      >
-                        <span className="min-w-0">
-                          <span className="block truncate text-base font-medium">{b.name}</span>
-                          <span className="font-mono text-xs text-subtle">{b.code}</span>
-                        </span>
-                        <UpBar online={b.online} total={b.total} />
-                      </button>
-                    ))}
+                  : d.branches.length === 0 ? (
+                    <EmptyState
+                      icon={<MapPin />}
+                      title="No branches yet"
+                      action={
+                        can('devices.manage') ? (
+                          <Link to="/admin/locations" className="text-sm font-medium text-link hover:underline">
+                            Add branches and rooms in Locations
+                          </Link>
+                        ) : undefined
+                      }
+                    >
+                      Devices are grouped by branch and room.
+                    </EmptyState>
+                  ) : (
+                    d.branches.map((b) => {
+                      const inner = (
+                        <>
+                          <span className="min-w-0">
+                            <span className="block truncate text-base font-medium">{b.name}</span>
+                            <span className="font-mono text-xs text-subtle">{b.code}</span>
+                          </span>
+                          <UpBar online={b.online} total={b.total} />
+                        </>
+                      )
+                      const cls = 'grid grid-cols-[minmax(0,160px)_1fr] items-center gap-4 border-b border-border px-4 py-2.5 text-left last:border-0'
+                      // Only clickable when the user may open the device list.
+                      return can('devices.view') ? (
+                        <button
+                          key={b.id}
+                          type="button"
+                          onClick={() => navigate(`/devices?branch_id=${b.id}`)}
+                          className={cn(cls, 'transition-colors duration-[120ms] hover:bg-surface-2')}
+                        >
+                          {inner}
+                        </button>
+                      ) : (
+                        <div key={b.id} className={cls}>
+                          {inner}
+                        </div>
+                      )
+                    })
+                  )}
               </div>
             </Card>
 

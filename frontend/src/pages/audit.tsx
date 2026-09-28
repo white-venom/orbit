@@ -1,18 +1,33 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Search } from 'lucide-react'
 import { useAudit } from '@/lib/queries'
 import { absoluteTime } from '@/lib/format'
+import { auditActionLabel, auditTargetLabel, auditValue } from '@/lib/audit'
 import type { AuditEntry } from '@/lib/types'
 import { Card } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { EmptyState, ErrorState, PageHeader } from '@/components/ui/feedback'
 import { Input } from '@/components/ui/form'
-import { Tooltip } from '@/components/ui/tooltip'
+import { OverflowList } from '@/components/overflow-list'
 
 function actionKind(a: string): string {
-  if (a.includes('fail')) return 'text-crit'
+  if (a.includes('fail') || a.includes('denied') || a.includes('locked')) return 'text-crit'
   if (a.includes('delete') || a.includes('retire') || a.includes('disable')) return 'text-warn'
   return 'text-text'
+}
+
+function Target({ e }: { e: AuditEntry }) {
+  if (!e.target_type) return <span className="text-subtle">—</span>
+  const label = `${auditTargetLabel(e.target_type)}${e.target_id !== null ? ` #${e.target_id}` : ''}`
+  // Devices open their page (a retired device shows "not found", which is also the truth).
+  if (e.target_type === 'device' && typeof e.target_id === 'number')
+    return (
+      <Link to={`/devices/${e.target_id}`} className="text-link hover:underline">
+        {label}
+      </Link>
+    )
+  return <span>{label}</span>
 }
 
 export function AuditPage() {
@@ -21,28 +36,33 @@ export function AuditPage() {
 
   const cols: Column<AuditEntry>[] = [
     { key: 'at', header: 'Time', sort: (e) => Date.parse(e.at), cell: (e) => <span className="text-muted">{absoluteTime(e.at)}</span> },
-    { key: 'user', header: 'User', sort: (e) => e.username, cell: (e) => <span className="font-medium">{e.username ?? '—'}</span> },
-    { key: 'action', header: 'Action', mono: true, sort: (e) => e.action, cell: (e) => <span className={actionKind(e.action)}>{e.action}</span> },
+    { key: 'user', header: 'User', sort: (e) => e.username, cell: (e) => <span className="font-medium">{e.username || 'Unknown'}</span> },
     {
-      key: 'target',
-      header: 'Target',
-      cell: (e) => (e.target_type ? `${e.target_type}${e.target_id !== null ? ` #${e.target_id}` : ''}` : '—'),
-      hideBelow: 'md',
+      key: 'action',
+      header: 'Action',
+      sort: (e) => e.action,
+      // Plain English first; the key underneath is what the filter box searches.
+      cell: (e) => (
+        <span className="flex flex-col leading-tight">
+          <span className={actionKind(e.action)}>{auditActionLabel(e.action)}</span>
+          <span className="font-mono text-xs text-subtle">{e.action}</span>
+        </span>
+      ),
     },
+    { key: 'target', header: 'Target', cell: (e) => <Target e={e} />, hideBelow: 'md' },
     {
       key: 'detail',
       header: 'Detail',
       className: 'max-w-[360px]',
-      cell: (e) => {
-        const s = Object.keys(e.detail ?? {}).length ? JSON.stringify(e.detail) : ''
-        return s ? (
-          <Tooltip content={<pre className="whitespace-pre-wrap font-mono">{JSON.stringify(e.detail, null, 2)}</pre>}>
-            <span className="block truncate font-mono text-xs text-muted">{s}</span>
-          </Tooltip>
-        ) : (
-          <span className="text-subtle">—</span>
-        )
-      },
+      cell: (e) => (
+        <OverflowList
+          items={Object.entries(e.detail ?? {}).map(([k, v]) => ({ key: k, label: k.replace(/_/g, ' '), detail: auditValue(v) }))}
+          shown={0}
+          noun={['detail', 'details']}
+          title={`${auditActionLabel(e.action)} · ${absoluteTime(e.at)}`}
+          empty={<span className="text-subtle">None</span>}
+        />
+      ),
       hideBelow: 'lg',
     },
     { key: 'ip', header: 'From IP', mono: true, cell: (e) => e.ip ?? '—', hideBelow: 'md' },
@@ -57,7 +77,7 @@ export function AuditPage() {
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
             <Input
               aria-label="Filter by action"
-              placeholder="Action (e.g. login, device.approve)…"
+              placeholder="Action (e.g. login, approve, device)…"
               className="pl-8"
               value={action}
               onChange={(e) => setAction(e.target.value)}
@@ -75,7 +95,7 @@ export function AuditPage() {
             columns={cols}
             rowKey={(e) => e.id}
             initialSort={{ key: 'at', dir: 'desc' }}
-            empty={<EmptyState title="No entries found" />}
+            empty={<EmptyState title="No entries found">{action ? 'Try a shorter word, such as login or device.' : undefined}</EmptyState>}
           />
         )}
       </Card>

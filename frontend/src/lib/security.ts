@@ -1,6 +1,6 @@
 // Security view helpers: severity → status mapping, labels and the filters used by the Security page.
 import type { StatusView } from './status'
-import type { DeviceDetail, FleetIssue, RiskSeverity, RiskyPort, SecurityFleet, SecurityIssueKind } from './types'
+import type { DeviceDetail, FleetIssue, NotReported, RiskSeverity, RiskyPort, SecurityFleet, SecurityIssueKind } from './types'
 
 export const riskStatus: Record<RiskSeverity, StatusView> = {
   critical: { kind: 'crit', label: 'Critical' },
@@ -16,6 +16,28 @@ export const issueKindLabel: Record<SecurityIssueKind, string> = {
   updates_pending: 'Updates pending',
   risky_port: 'Risky port',
   disk_low: 'Low disk space',
+}
+
+/** The device list behind a "not reported" number on the Security page. */
+export const NOT_REPORTED_LINK: Record<NotReported, string> = {
+  antivirus: '/devices?not_reported=antivirus',
+  updates: '/devices?not_reported=updates',
+}
+
+/** Chip text on the Devices page, and the explanation above the list. */
+export const notReportedLabel: Record<NotReported, string> = {
+  antivirus: 'Antivirus not reported',
+  updates: 'Windows Update not reported',
+}
+export const notReportedHint: Record<NotReported, string> = {
+  antivirus:
+    'PCs and servers that have not sent their antivirus status yet. The agent sends it every 5 minutes. A device that stays on this list usually has an older agent, or an antivirus that does not report to Windows Security.',
+  updates:
+    'PCs and servers that have not sent their Windows Update status yet. The agent sends it every 5 minutes. A device that stays on this list usually has an older agent, or the Windows Update service is turned off.',
+}
+
+export function readNotReported(v: string | null): NotReported | null {
+  return v === 'antivirus' || v === 'updates' ? v : null
 }
 
 /** 'actionable' = critical + warning (the default, hides info-only findings). */
