@@ -159,8 +159,13 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $Agent 'VERSION') -Destination $stageAgent
     # Operator leftovers never go to the PCs: mass-install results (PC names, errors) and logs.
-    Get-ChildItem -LiteralPath $stageAgent -Recurse -File -Include 'Push-Results-*.csv', '*.log' |
+    # (Filter by name: -Include is silently ignored together with -LiteralPath in PowerShell 5.1.)
+    Get-ChildItem -LiteralPath $stageAgent -Recurse -File |
+        Where-Object { $_.Name -like 'Push-Results-*.csv' -or $_.Extension -eq '.log' } |
         ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
+    foreach ($must in 'installer\Install-Orbit.ps1', 'installer\bin\zabbix_agent2-7.0.31-windows-amd64-openssl.msi', 'collectors\inventory.ps1') {
+        if (-not (Test-Path -LiteralPath (Join-Path $stageAgent $must))) { throw "Staging lost agent\$must; not building a broken zip." }
+    }
     $readme = @"
 ORBIT AGENT $version - install on a PC or server
 =======================================
