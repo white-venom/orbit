@@ -112,6 +112,15 @@ $remote = @(
     'printf "%s\n" "$PW" | sudo -S -p "" bash ~/orbit-src/infra/vm/bootstrap.sh --skip-ui-build',
     # Make sure Caddy serves the current files (also repairs a stale mount from an older update).
     'printf "%s\n" "$PW" | sudo -S -p "" docker restart orbit-caddy-1 >/dev/null',
+    # syslog-ng reads its bind-mounted config only at start: restart it, but only when the new config is valid.
+    # The check runs in a throwaway container on the new file (the running one may still see the old copy).
+    'SRC="$(printf "%s\n" "$PW" | sudo -S -p "" docker inspect -f "{{range .Mounts}}{{if eq .Destination \"/etc/syslog-ng/syslog-ng.conf\"}}{{.Source}}{{end}}{{end}}" orbit-syslog-1 || true)"',
+    'IMG="$(printf "%s\n" "$PW" | sudo -S -p "" docker inspect -f "{{.Config.Image}}" orbit-syslog-1 || true)"',
+    'if [ -n "$SRC" ] && printf "%s\n" "$PW" | sudo -S -p "" docker run --rm -v "$SRC:/etc/syslog-ng/syslog-ng.conf:ro" --entrypoint syslog-ng "$IMG" --syntax-only >/dev/null 2>&1; then',
+    '  printf "%s\n" "$PW" | sudo -S -p "" docker restart orbit-syslog-1 >/dev/null && echo "   syslog-ng: config OK, restarted"',
+    'else',
+    '  echo "   syslog-ng: NEW CONFIG HAS ERRORS - kept the running one (check: docker run --rm -v $SRC:/etc/syslog-ng/syslog-ng.conf:ro --entrypoint syslog-ng $IMG --syntax-only)"',
+    'fi',
     'unset PW',
     'rm -f ~/orbit-dist.tgz ~/orbit-update.sh'
 ) -join "`n"
