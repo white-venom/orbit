@@ -20,6 +20,7 @@ PAGES = [
     ("/lines", "Lines"),
     ("/firewalls", "Firewalls"),
     ("/networks", "Networks"),
+    ("/usage", "Internet usage"),
     ("/admin/locations", "Locations"),
     ("/admin/staff", "Staff"),
     ("/admin/agent-updates", "Agent updates"),
