@@ -9,7 +9,8 @@ Orbit/
 ├── chat-backup/           Backup of the first planning chat (history only)
 │
 ├── docs/
-│   ├── project/           ← these living docs: overview, phases, progress, decisions, map
+│   ├── project/           ← these living docs: overview, phases, progress, decisions, map, and
+│   │                      BEFORE-ROLLOUT.md (testing shortcuts to change before the rollout)
 │   ├── api-contract.md    The API shared by frontend and backend (change here first)
 │   ├── zabbix-items.md    The orbit.* agent items: interval, JSON shape, which fields they feed
 │   └── setup/             Step-by-step guides: 01 admin one-time · 02 create VM · 03 inside VM ·

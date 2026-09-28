@@ -9,6 +9,7 @@ These are living documents. They are updated every time a piece of work is compl
 | [PROGRESS.md](PROGRESS.md) | Every requirement with its status, what's being worked on, what's next, what's blocked, and a dated log of completed work |
 | [DECISIONS.md](DECISIONS.md) | Important decisions, and why they were made |
 | [REPO-MAP.md](REPO-MAP.md) | The folder tree, and what lives where |
+| [BEFORE-ROLLOUT.md](BEFORE-ROLLOUT.md) | Shortcuts taken for testing (simple passwords, test VM…) that must be changed before the rollout |
 
 **Start a new session here:** read `PROGRESS.md` → "Right now" and "Next steps", then `CLAUDE.md` in the repo root, which holds the full working context.
 
@@ -18,4 +19,5 @@ When something is finished:
 2. Update **PHASES.md** if a phase's status changed.
 3. Add to **DECISIONS.md** if a real choice was made (what, why, and the alternatives).
 4. Update **REPO-MAP.md** if folders or important files were added or moved.
-5. Commit the docs with the work, and push.
+5. Add a row to **BEFORE-ROLLOUT.md** if a shortcut was taken for testing (no secrets in it).
+6. Commit the docs with the work, and push.

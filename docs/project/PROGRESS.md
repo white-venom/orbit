@@ -5,11 +5,12 @@
 ## Right now
 - **Phase 1 software is complete** and live on `orbit-test` (`https://192.168.5.67:8443`, user `admin`), running on **real Zabbix data**: this PC (approved), 1 agentless RDP client, and the networks 192.168.5.0/24 and 192.168.72.0/24 listed automatically.
 - Deployed commit: see `git log -1` on `main` (2026-09-28). All checks green, 16/16 Selenium smoke tests on the live dashboard.
-- **Next is the user's part:** the update signing key, then the agent on the test PCs incl. the trader PC.
+- **Next is the user's part:** the agent on the test PCs incl. the trader PC (the update key and the installer zip are ready).
+- Testing shortcuts to undo before the rollout are listed in `BEFORE-ROLLOUT.md`.
 
 ## Next steps
-1. **User, 1 min, no admin:** create the update signing key: `.\infra\tools\New-OrbitAgentSigningKey.ps1 -WithPassphrase` (pick a passphrase of 12+ characters and keep it safe; back up `E:\Orbit-VM\secrets\orbit-agent-signing.*` offline). Commit `agent/installer/update-pubkey.txt`.
-2. Build the installer zip: `.\infra\tools\New-OrbitInstallerZip.ps1` → `Downloads\Orbit-Agent-Installer-0.2.0.zip`.
+1. ✅ Update signing key created 2026-09-28 (key id `3ae7a2c9a01a78c3`, simple test passphrase: see `BEFORE-ROLLOUT.md` row 1) and `agent/installer/update-pubkey.txt` committed.
+2. ✅ Installer zip built: `Downloads\Orbit-Agent-Installer-0.2.0.zip` (`.\infra\tools\New-OrbitInstallerZip.ps1`).
 3. **User, as admin:** install it on this PC (upgrade), the **trader PC** and the 2nd test PC (`README-INSTALL.txt` in the zip). Approve them on the Pending page.
 4. **User, in the dashboard:**
    - Pending: remove `orbit-vm` (the VM's own Zabbix host, listed before the fix) and place `DESKTOP-EGCKPSS`.
@@ -21,7 +22,6 @@
 ## Waiting on the user / office
 | Item | Needed for |
 |---|---|
-| Update signing key (step 1 above) | Installer zip, automatic agent updates |
 | Firewall logins; FortiGate vs Sophos count; Sophos model; which line goes to which firewall | Firewall stats, the network list |
 | One branch PC with the agent, plus the list of the 15 office static IPs | The outside line check (after the demo; no cloud server needed) |
 | Is there Active Directory? Are staff local admins? | Agent rollout, and phase 3 |
