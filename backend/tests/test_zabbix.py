@@ -497,6 +497,27 @@ def test_sync_hosts_creates_pending_and_updates(db: Session, zclient: ZabbixClie
     assert db.query(Device).filter_by(zabbix_host_id="10101").one().type == "pc"
 
 
+def test_map_inventory_cleans_nul_characters_in_software() -> None:
+    items = {
+        "orbit.software": item(
+            "1",
+            "orbit.software",
+            [
+                {
+                    "name": "Mesh Agent\u0000",
+                    "version": "2026-02-16\u0000\u0000",
+                    "publisher": "",
+                    "installed_on": None,
+                },
+                {"name": "\u0000", "version": "1"},  # nothing left: dropped
+            ],
+        )
+    }
+    assert map_inventory(items)["software"] == [
+        {"name": "Mesh Agent", "version": "2026-02-16", "publisher": "", "installed_on": None}
+    ]
+
+
 def test_sync_skips_hosts_without_orbit_items(db: Session, calls: list[dict[str, Any]]) -> None:
     # The Orbit VM monitors itself with the Linux template: agent.ping but no orbit.* items. It is not a device.
     vm = [

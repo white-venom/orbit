@@ -149,6 +149,15 @@ elseif (@($chassisTypes | Where-Object { @(8, 9, 10, 11, 14, 30, 31, 32) -contai
 elseif (@($chassisTypes | Where-Object { @(3, 4, 5, 6, 7, 13, 15, 16, 24, 34, 35, 36) -contains $_ }).Count -gt 0) { $chassis = 'desktop' }
 elseif ($chassisTypes.Count -gt 0 -and @($chassisTypes | Where-Object { $_ -ne 2 }).Count -gt 0) { $chassis = 'other' }
 
+# ---- MeshCentral agent id (links the device to remote access in the dashboard) ----
+# The Mesh agent keeps its node id in the registry, in MeshCentral's own base64 alphabet (@ and $).
+$meshNodeId = $null
+try {
+    $n = Get-Trim ([string](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Open Source\Mesh Agent' -Name NodeId -ErrorAction Stop).NodeId)
+    $n = $n.Replace('+', '@').Replace('/', '$')
+    if ($n -match '^[A-Za-z0-9@$]{40,100}$') { $meshNodeId = "node//$n" }
+} catch { }
+
 $cpuName = $null; $cores = 0; $threads = 0
 foreach ($c in $cpus) { if (-not $cpuName) { $cpuName = (Get-Trim $c.Name) -replace '\s+', ' ' }; $cores += [int]$c.NumberOfCores; $threads += [int]$c.NumberOfLogicalProcessors }
 
@@ -188,6 +197,7 @@ $result = [ordered]@{
         last_boot_at    = $lastBoot
     }
     uptime_seconds  = $uptime
+    mesh_node_id    = $meshNodeId
     agent_version   = $script:OrbitVersion
     collected_at    = Get-OrbitNowIso
 }

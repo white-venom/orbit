@@ -321,6 +321,11 @@ def _str_or_none(value: Any) -> str | None:
     return str(value) if value not in (None, "") else None
 
 
+def _text(value: Any) -> str:
+    """A display string from agent JSON: no NUL characters, no outer spaces."""
+    return str(value or "").replace("\x00", "").strip()
+
+
 def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Cached inventory fields for a Device from the orbit.* JSON items (see docs/zabbix-items.md).
     Missing items are left out. Extra keys: device_key (identity) and serial (display)."""
@@ -389,15 +394,16 @@ def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
         ]
     sw = parse_json_value(items[KEY_SOFTWARE].get("lastvalue")) if KEY_SOFTWARE in items else None
     if isinstance(sw, list):
+        # Some installers write registry values with trailing NUL characters (e.g. "Mesh Agent\u0000").
         out["software"] = [
             {
-                "name": str(s.get("name") or ""),
-                "version": str(s.get("version") or ""),
-                "publisher": str(s.get("publisher") or ""),
+                "name": _text(s.get("name")),
+                "version": _text(s.get("version")),
+                "publisher": _text(s.get("publisher")),
                 "installed_on": _str_or_none(s.get("installed_on")),
             }
             for s in sw
-            if isinstance(s, dict) and s.get("name")
+            if isinstance(s, dict) and _text(s.get("name"))
         ]
     ports = parse_json_value(items[KEY_PORTS].get("lastvalue")) if KEY_PORTS in items else None
     if isinstance(ports, list):

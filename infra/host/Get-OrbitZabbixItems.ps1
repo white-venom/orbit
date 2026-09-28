@@ -50,4 +50,10 @@ $rows = foreach ($i in $items) {
 }
 if ($OnlyProblems) { $rows = $rows | Where-Object { $_.State -ne 'ok' -or $_.LastValueAge -eq 'never' } }
 $rows | Format-Table -AutoSize -Wrap | Out-String -Width 250
+# Discovery rules (network interfaces etc.): a rule that is "not supported" creates no items.
+$rules = Invoke-Zbx 'discoveryrule.get' @{ hostids = @($h.hostid); output = @('key_', 'state', 'status', 'error', 'delay') }
+foreach ($r in $rules) {
+    $state = if ($r.status -eq '1') { 'disabled' } elseif ($r.state -eq '1') { 'NOT SUPPORTED' } else { 'ok' }
+    Write-Host "Discovery rule $($r.key_) every $($r.delay): $state $($r.error)"
+}
 $token = $null

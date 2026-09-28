@@ -232,7 +232,7 @@ zabbix_export:
           delay: 10m
           filter:
             conditions:
-              - macro: '{#IFDESCR}'
+              - macro: '{#IFNAME}'
                 value: '{$ORBIT.NET.IF.NOT_MATCHES}'
                 operator: NOT_MATCHES_REGEX
                 formulaid: A
@@ -286,7 +286,7 @@ zabbix_export:
           value: 3m
           description: 'No data for this long = host unavailable.'
         - macro: '{$ORBIT.NET.IF.NOT_MATCHES}'
-          value: '(Loopback|Pseudo|WAN Miniport|Teredo|isatap|6to4|Kernel Debug|Filter|Scheduler|Npcap|Bluetooth|Hyper-V Virtual Ethernet Adapter #\d+ - Filter)'
+          value: '(-\d{4}$|WAN Miniport|Kernel Debug|Loopback|Teredo|IP-HTTPS|6to4|isatap|Pseudo|Bluetooth|Npcap|Wi-Fi Direct|Hyper-V Virtual|VirtualBox|VMware|TAP-Windows|WireGuard|Forti|AnyConnect|SonicWall|OpenVPN|VPN)'
           description: 'Interface descriptions to skip in discovery.'
       valuemaps:
         - uuid: e2e3d988699945acb0a48ad54954d0df
