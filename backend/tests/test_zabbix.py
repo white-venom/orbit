@@ -497,6 +497,27 @@ def test_sync_hosts_creates_pending_and_updates(db: Session, zclient: ZabbixClie
     assert db.query(Device).filter_by(zabbix_host_id="10101").one().type == "pc"
 
 
+def test_sync_skips_hosts_without_orbit_items(db: Session, calls: list[dict[str, Any]]) -> None:
+    # The Orbit VM monitors itself with the Linux template: agent.ping but no orbit.* items. It is not a device.
+    vm = [
+        item("10300", "agent.ping", "1", value_type=3),
+        item("10300", "system.cpu.util", "3.1", value_type=0),
+    ]
+    handlers = {
+        **default_handlers(),
+        "host.get": lambda p: [
+            {"hostid": "10102", "host": "HO-R1-PC05", "name": "HO-R1-PC05", "status": "0"},
+            {"hostid": "10300", "host": "orbit-vm", "name": "orbit-vm", "status": "0"},
+        ],
+        "item.get": lambda p: [i for i in host_items() + vm if not p.get("hostids") or i["hostid"] in p["hostids"]],
+    }
+    client = ZabbixClient("http://z", "t", transport=make_transport(handlers, calls))
+    result = sync_hosts(db, client)
+    assert result.created == 1
+    assert db.query(Device).filter_by(hostname="orbit-vm").count() == 0
+    assert db.query(Device).filter_by(zabbix_host_id="10102").count() == 1
+
+
 def test_sync_matches_existing_device_by_key_after_zabbix_host_change(db: Session, zclient: ZabbixClient) -> None:
     db.add(
         Device(

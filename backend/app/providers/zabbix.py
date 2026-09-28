@@ -1929,8 +1929,11 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
     for h in hosts:
         hid = str(h["hostid"])
         host_items = items.get(hid, {})
-        if hid in linked or (KEY_INVENTORY not in host_items and KEY_PING not in host_items):
-            continue  # not an agent host (line / firewall / probe)
+        # Only hosts with the Orbit Windows template (orbit.* items exist as soon as the template is
+        # linked, before any value arrives). Skipped: lines, firewalls, switches, the probe, and the
+        # Orbit VM itself (Linux template: agent.ping but no orbit.* items).
+        if hid in linked or not any(k.startswith("orbit.") for k in host_items):
+            continue
         inv = map_inventory(host_items)
         host_name = str(h.get("host") or h.get("name"))[:128]
         device_key = (inv.get("device_key") or f"ZABBIX-{host_name}")[:128]
