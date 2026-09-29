@@ -10,7 +10,7 @@
 
 ## Next steps
 Phase 2, step 0 live steps (in this order):
-1. **Lead:** deploy `main` (`Update-OrbitVM.ps1`), then `infra\host\Test-OrbitMeshTls.ps1` must say `RESULT: OK` with both agents connected; open remote desktop on both test PCs from MeshCentral once. Rollback: `sudo orbit-mesh-hashcheck off` in the VM.
+1. **User (the permission check refuses live deploys for the lead):** deploy `main` with `powershell -File infra\host\Update-OrbitVM.ps1` (normal PowerShell in the Orbit folder, no admin; about 5 minutes, the dashboard is away for about a minute, MeshCentral restarts once). Then `infra\host\Test-OrbitMeshTls.ps1` must say `RESULT: OK` with both agents connected; open remote desktop on both test PCs from MeshCentral once. Rollback: `sudo orbit-mesh-hashcheck off` in the VM.
 2. **User, MeshCentral 2FA:** `https://mesh.orbit:8443` → My Account → Manage authenticator app → scan, enter the code; Manage backup codes → keep them offline; log out and in again. Remove the stale duplicate WIN-OBU4J742GQC node there.
 3. **User, dashboard 2FA:** Settings → 2-step verification for both super admins (`BEFORE-ROLLOUT.md` row 3).
 4. **User, Zabbix PSK:** `.\infra\host\Set-OrbitZabbixPsk.ps1 -Mode both` (normal PowerShell, not admin; must run before any PC gets the key) → lead rebuilds the installer zip with the key (`New-OrbitInstallerZip.ps1 -Upload -Force`) → admin reinstall on this PC and the trader PC (brings 0.2.2 too) → both show PSK → user runs `-Mode psk-only`.
