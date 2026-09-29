@@ -5,7 +5,8 @@ import {
   installerFilename,
   linkUrl,
   needsAgent,
-  networkCheckCommand,
+  networkCheckCommands,
+  orbitAddressesFor,
   orbitAddressFor,
   zabbixPortFor,
 } from './install-agent'
@@ -19,12 +20,25 @@ describe('install agent helpers', () => {
     expect(orbitAddressFor('not-an-ip')).toBe('192.168.5.67')
   })
 
+  it('tests one address on a host LAN, and both when the PC network is not known', () => {
+    expect(orbitAddressesFor('192.168.72.15')).toEqual(['192.168.72.67'])
+    expect(orbitAddressesFor('192.168.5.20')).toEqual(['192.168.5.67'])
+    expect(orbitAddressesFor('10.10.3.40')).toEqual(['192.168.5.67', '192.168.72.67'])
+    expect(orbitAddressesFor('192.168.0.70')).toEqual(['192.168.5.67', '192.168.72.67'])
+    expect(orbitAddressesFor(null)).toEqual(['192.168.5.67', '192.168.72.67'])
+    expect(orbitAddressesFor(undefined)).toEqual(['192.168.5.67', '192.168.72.67'])
+    expect(orbitAddressesFor('not-an-ip')).toEqual(['192.168.5.67', '192.168.72.67'])
+  })
+
   it('checks the Zabbix port of the port set in use', () => {
     expect(zabbixPortFor('8443')).toBe(10051)
     expect(zabbixPortFor('9443')).toBe(20051)
     expect(zabbixPortFor('')).toBe(10051)
-    expect(networkCheckCommand('192.168.72.9', '8443')).toBe('Test-NetConnection 192.168.72.67 -Port 10051')
-    expect(networkCheckCommand(undefined, '9443')).toBe('Test-NetConnection 192.168.5.67 -Port 20051')
+    expect(networkCheckCommands('192.168.72.9', '8443')).toEqual(['Test-NetConnection 192.168.72.67 -Port 10051'])
+    expect(networkCheckCommands(undefined, '9443')).toEqual([
+      'Test-NetConnection 192.168.5.67 -Port 20051',
+      'Test-NetConnection 192.168.72.67 -Port 20051',
+    ])
   })
 
   it('builds the three admin PowerShell lines for the zip', () => {

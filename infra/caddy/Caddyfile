@@ -8,9 +8,15 @@
 # There is no public domain, so certificates come from Caddy's own local CA ("tls internal").
 # The root certificate (valid 10 years) is at /data/caddy/pki/authorities/local/root.crt in the
 # caddy-data volume. bootstrap.sh copies it to /opt/orbit/orbit-root-ca.crt. The Orbit installer
-# (agent/installer/bin/orbit-root-ca.crt), or a GPO, puts it into the Local Computer store
-# "Trusted Root Certification Authorities" on every PC.
+# (agent/installer/bin/orbit-root-ca.crt, with -TrustRootCa), or a GPO, puts it into the Local Computer
+# store "Trusted Root Certification Authorities" on the PCs of dashboard users.
 # Leaf certificates are short-lived and renewed by Caddy on its own; clients only need the root.
+#
+# Exception: mesh.orbit. MeshCentral agents check the TLS certificate they see against the one MeshCentral
+# expects (docs/security-review.md, N1), so this site serves ONE fixed certificate: RSA, 2 years, signed by
+# the same root, made and renewed by infra/vm/orbit-mesh-cert.sh (run by bootstrap.sh) in /opt/orbit/mesh-cert
+# (mounted read-only at /etc/caddy/mesh-cert). MESH_TLS_MODE picks the snippet: "internal" on a fresh VM
+# (the root CA exists only after Caddy's first start), "file" once bootstrap.sh has made the certificate.
 #
 # The dashboard also answers on the host's LAN IPs ({$ORBIT_HOST_IPS}), so https://192.168.5.67:8443
 # works on PCs that don't have the "orbit" hosts entry yet. Without this, Caddy answered those
@@ -26,8 +32,7 @@
 	}
 }
 
-(orbit_common) {
-	tls internal
+(orbit_headers) {
 	encode zstd gzip
 	header {
 		Strict-Transport-Security "max-age=31536000"
@@ -39,6 +44,20 @@
 		output stdout
 		format console
 	}
+}
+
+(orbit_common) {
+	tls internal
+	import orbit_headers
+}
+
+# TLS for mesh.orbit, picked by MESH_TLS_MODE (see the top of this file).
+(mesh_tls_internal) {
+	tls internal
+}
+
+(mesh_tls_file) {
+	tls /etc/caddy/mesh-cert/mesh.crt /etc/caddy/mesh-cert/mesh.key
 }
 
 {$ORBIT_SITE_NAME}, {$ORBIT_HOST_IPS} {
@@ -66,7 +85,8 @@
 }
 
 {$MESH_SITE_NAME} {
-	import orbit_common
+	import orbit_headers
+	import mesh_tls_{$MESH_TLS_MODE:internal}
 	# MeshCentral agents and the web UI use WebSockets; Caddy proxies them automatically.
 	reverse_proxy meshcentral:4430 {
 		flush_interval -1

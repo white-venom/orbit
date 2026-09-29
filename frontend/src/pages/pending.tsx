@@ -32,6 +32,32 @@ const SKIP_REASON: Record<string, string> = {
   not_found: 'no longer exists',
 }
 
+/** Where "Approve by name" would put the device, or why it can't: the codes must exist in Locations. */
+function NamingRuleText({ hostname }: { hostname: string }) {
+  const tree = useTree()
+  const m = namingMatch(hostname)
+  if (!m) return <span className="text-xs text-subtle">Naming rule: no match · choose a room</span>
+  const codes = (
+    <span className="font-mono">
+      {m.branch}-{m.room}
+    </span>
+  )
+  if (!tree.data) return <span className="text-xs text-muted">Naming rule: {codes}</span>
+  const b = tree.data.find((x) => x.code.toUpperCase() === m.branch)
+  const r = b?.rooms.find((x) => x.code.toUpperCase() === m.room)
+  if (b && r)
+    return (
+      <span className="text-xs text-muted">
+        Naming rule: {codes} → {b.name} → {r.name}
+      </span>
+    )
+  return (
+    <span className="text-xs text-warn">
+      Naming rule: {codes}: {b ? `${b.name} has no room ${m.room}` : `no branch ${m.branch}`}
+    </span>
+  )
+}
+
 /** "Scan now" button + last scan line for the Unknown devices card. */
 function ScanControls() {
   const { can } = useAuth()
@@ -204,81 +230,68 @@ export function PendingPage() {
       key: 'host',
       header: 'Hostname',
       sort: (d) => d.hostname,
+      // The serial (Orbit's device ID) goes under the name, so every column fits at 1440 px.
       cell: (d) => (
         <span className="flex items-center gap-2">
           <DeviceTypeIcon type={d.type} />
-          <Mono className="font-medium">{d.hostname}</Mono>
-          {isRdpOnly(d) ? <NoAgentBadge /> : null}
+          <span className="flex min-w-0 flex-col leading-tight">
+            <span className="flex items-center gap-2">
+              <Mono className="font-medium">{d.hostname}</Mono>
+              {/* Icon only (tooltip + screen-reader text), like the Devices list. */}
+              {isRdpOnly(d) ? <NoAgentBadge compact /> : null}
+            </span>
+            {d.serial ? (
+              <span className="relative block max-w-36 truncate font-mono text-xs text-subtle" title={`Serial: ${d.serial}`}>
+                <span className="sr-only">Serial: </span>
+                {d.serial}
+              </span>
+            ) : null}
+          </span>
         </span>
       ),
     },
     {
-      key: 'rule',
-      header: 'Naming rule',
-      // Says where "Approve by name" would put the device, or why it can't: the codes must exist in Locations.
-      cell: (d) => {
-        const m = namingMatch(d.hostname)
-        if (!m) return <span className="text-xs text-subtle">No match · choose a room</span>
-        const codes = (
-          <span className="font-mono">
-            {m.branch}-{m.room}
-          </span>
-        )
-        if (!tree.data) return <span className="text-xs text-muted">{codes}</span>
-        const b = tree.data.find((x) => x.code.toUpperCase() === m.branch)
-        const r = b?.rooms.find((x) => x.code.toUpperCase() === m.room)
-        if (b && r)
-          return (
-            <span className="text-xs text-muted">
-              {codes} → {b.name} → {r.name}
+      key: 'place',
+      header: 'Placement',
+      // Where "Approve by name" would put the device (or why it can't), and why the RDP placement rule left it here.
+      className: 'whitespace-normal',
+      cell: (d) => (
+        <span className="flex min-w-48 flex-col gap-0.5">
+          <NamingRuleText hostname={d.hostname} />
+          {d.placement_note ? (
+            <span className="flex flex-wrap items-center gap-1.5">
+              {d.rdp_multi_branch ? <StatusBadge status={{ kind: 'warn', label: 'Several branches' }} /> : null}
+              <span className="text-xs text-muted">{d.placement_note}</span>
             </span>
-          )
-        return (
-          <span className="text-xs text-warn">
-            {codes}: {b ? `${b.name} has no room ${m.room}` : `no branch ${m.branch}`}
-          </span>
-        )
-      },
-    },
-    {
-      key: 'note',
-      header: 'Placement note',
-      cell: (d) =>
-        d.placement_note ? (
-          <span className="flex flex-wrap items-center gap-1.5">
-            {d.rdp_multi_branch ? <StatusBadge status={{ kind: 'warn', label: 'Several branches' }} /> : null}
-            <span className="text-xs text-muted">{d.placement_note}</span>
-          </span>
-        ) : (
-          <span className="text-subtle">{DASH}</span>
-        ),
-      className: 'max-w-[320px]',
-      hideBelow: 'md',
+          ) : null}
+        </span>
+      ),
     },
     {
       key: 'type',
       header: 'Type',
       sort: (d) => typeFor(d),
+      className: 'whitespace-normal',
       // Orbit's guess (OS, chassis, users) pre-selects the type; the admin confirms or changes it on approval.
       cell: (d) => {
         const guess = d.type_guess && d.type_guess_reason ? (
-          <span className="whitespace-normal text-xs text-muted">
+          <span className="text-xs text-muted">
             Guess: {deviceTypeLabel[d.type_guess]} · {d.type_guess_reason}
           </span>
         ) : null
         if (!canManage || isRdpOnly(d))
           return (
-            <span className="flex flex-col gap-0.5">
+            <span className="flex w-40 flex-col gap-0.5">
               <span>{deviceTypeLabel[d.type]}</span>
               {guess}
             </span>
           )
         const options = AGENT_DEVICE_TYPES.includes(typeFor(d)) ? AGENT_DEVICE_TYPES : [typeFor(d), ...AGENT_DEVICE_TYPES]
         return (
-          <span className="flex flex-col gap-1">
+          <span className="flex w-40 flex-col gap-1">
             <NativeSelect
               aria-label={`Type for ${d.hostname}`}
-              className="h-7 w-44 text-sm"
+              className="h-7 w-40 text-sm"
               value={typeFor(d)}
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => e.stopPropagation()}
@@ -294,12 +307,31 @@ export function PendingPage() {
           </span>
         )
       },
-      className: 'min-w-[200px] max-w-[300px]',
     },
     { key: 'ip', header: 'IP', mono: true, sort: (d) => d.primary_ip, cell: (d) => d.primary_ip ?? DASH },
-    { key: 'serial', header: 'Serial', mono: true, cell: (d) => d.serial ?? DASH, hideBelow: 'lg' },
-    { key: 'os', header: 'Windows', cell: (d) => d.os_name ?? DASH, hideBelow: 'xl' },
-    { key: 'user', header: 'User', cell: (d) => d.logged_in_user ?? DASH, hideBelow: 'lg' },
+    {
+      key: 'os',
+      header: 'Windows and user',
+      sort: (d) => d.os_name,
+      // Long values ("Windows Server 2022 Standard", "WIN-OBU4J742GQC\Pankaj") are cut with "…" (full text on hover).
+      cell: (d) =>
+        d.os_name || d.logged_in_user ? (
+          <span className="flex flex-col leading-tight">
+            <span className="block max-w-40 truncate" title={d.os_name ?? undefined}>
+              {d.os_name ?? <span className="text-subtle">Windows not reported</span>}
+            </span>
+            {d.logged_in_user ? (
+              <span className="relative block max-w-40 truncate text-xs text-subtle" title={`Logged in: ${d.logged_in_user}`}>
+                <span className="sr-only">Logged in: </span>
+                {d.logged_in_user}
+              </span>
+            ) : null}
+          </span>
+        ) : (
+          DASH
+        ),
+      hideBelow: 'lg',
+    },
     {
       key: 'seen',
       header: 'Last seen',

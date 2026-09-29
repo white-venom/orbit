@@ -20,6 +20,12 @@ export interface Column<T> {
   sticky?: boolean
   /** The first click sorts biggest first (e.g. data used). */
   sortDescFirst?: boolean
+  /**
+   * Takes the width the other columns leave, so it never makes the table wider than its card. Give the column a
+   * minimum width in `className` (e.g. `min-w-30`; below that the table scrolls sideways as usual) and let its
+   * content cut itself with "…" (`block truncate`), with the full value in a title or a popover.
+   */
+  fill?: boolean
 }
 
 const hideCls = { sm: 'max-sm:hidden', md: 'max-md:hidden', lg: 'max-lg:hidden', xl: 'max-xl:hidden' } as const
@@ -30,6 +36,8 @@ function emptyCell(v: ReactNode): ReactNode {
 }
 // Pinned to the left edge of the scroll box, with a hairline on its right so scrolled cells pass under it.
 const stickyCls = 'sticky left-0 shadow-[inset_-1px_0_0_var(--border)]'
+// A "fill" column: 100% width with a zero max-width takes only the space the other columns leave.
+const fillCls = 'w-full max-w-0'
 
 export function DataTable<T>({
   rows,
@@ -42,11 +50,17 @@ export function DataTable<T>({
   initialSort,
   selectedKey,
   caption,
+  rowLinked = false,
 }: {
   rows: T[] | undefined
   columns: Column<T>[]
   rowKey: (row: T) => string | number
   onRowClick?: (row: T) => void
+  /**
+   * A cell of each row has a real link that does the same as clicking the row (open in a new tab, keyboard).
+   * The row stays clickable with the mouse but is not a second tab stop.
+   */
+  rowLinked?: boolean
   loading?: boolean
   empty?: ReactNode
   pageSize?: number
@@ -104,6 +118,7 @@ export function DataTable<T>({
                     className={cn(
                       'sticky top-0 h-9 whitespace-nowrap bg-surface-2 px-3 text-left text-xs font-medium text-muted',
                       c.align === 'right' && 'text-right',
+                      c.fill && fillCls,
                       c.hideBelow && hideCls[c.hideBelow],
                       c.sticky && stickyCls,
                       c.sticky && 'z-[2]',
@@ -145,13 +160,13 @@ export function DataTable<T>({
                       key={k}
                       onClick={onRowClick ? () => onRowClick(row) : undefined}
                       onKeyDown={
-                        onRowClick
+                        onRowClick && !rowLinked
                           ? (e) => {
                               if (e.key === 'Enter') onRowClick(row)
                             }
                           : undefined
                       }
-                      tabIndex={onRowClick ? 0 : undefined}
+                      tabIndex={onRowClick && !rowLinked ? 0 : undefined}
                       className={cn(
                         'h-9 border-b border-border transition-colors duration-[120ms]',
                         // A sticky cell takes the row's colour (bg-inherit), so the row needs a solid one.
@@ -166,6 +181,7 @@ export function DataTable<T>({
                           className={cn(
                             'whitespace-nowrap px-3 py-1.5',
                             c.align === 'right' && 'text-right',
+                            c.fill && fillCls,
                             c.mono && 'font-mono text-[12.5px]',
                             c.hideBelow && hideCls[c.hideBelow],
                             c.sticky && stickyCls,

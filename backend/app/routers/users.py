@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Request, Response
 from sqlalchemy import func, select
 
 from .. import audit
-from ..deps import DbDep, SuperAdminDep
+from ..deps import DbDep, SuperAdminDep, check_step_up
 from ..errors import ApiError, not_found
-from ..models import Branch, Room, User
-from ..permissions import CATALOG, MAX_SUPER_ADMINS
+from ..models import Branch, Event, Room, User
+from ..permissions import CATALOG, MAX_SUPER_ADMINS, normalize_permissions
 from ..schemas import PermissionOut, ResetPasswordIn, ScopeModel, UserCreateIn, UserList, UserOut, UserPatchIn
 from ..security import hash_password
 from .auth import check_own_password, user_out
@@ -40,6 +42,43 @@ def _check_scope(db: DbDep, scope: ScopeModel) -> dict[str, object]:
     return {"all": scope.all, "branch_ids": sorted(set(scope.branch_ids)), "room_ids": sorted(set(scope.room_ids))}
 
 
+# ---- Changes to super admin accounts (security review D2) ----------------------------------------------
+# One super admin changing the other (or making someone a super admin) must confirm it's them (step-up) and
+# raises a warning event, so the other super admin sees it on the Overview.
+
+
+def _admin_event(db: DbDep, admin: User, title: str) -> None:
+    db.add(Event(severity="warning", kind="admin_account_changed", title=f"Super admin {admin.username} {title}"[:255]))
+
+
+def _stored_scope(user: User) -> dict[str, object]:
+    """The stored scope in _check_scope's shape (a super admin's stored scope matters once they are demoted)."""
+    s = user.scope or {}
+    return {
+        "all": bool(s.get("all", False)),
+        "branch_ids": sorted({int(x) for x in s.get("branch_ids", [])}),
+        "room_ids": sorted({int(x) for x in s.get("room_ids", [])}),
+    }
+
+
+def _what_changed(user: User, new: dict[str, Any]) -> list[str]:
+    """Plain words for the fields that really change (new = normalised values of the PATCH body)."""
+    parts: list[str] = []
+    if "role" in new and new["role"] != user.role:
+        parts.append("made super admin" if new["role"] == "super_admin" else "demoted to staff")
+    if "is_active" in new and new["is_active"] != user.is_active:
+        parts.append("reactivated" if new["is_active"] else "deactivated")
+    if "full_name" in new and new["full_name"] != user.full_name:
+        parts.append("name")
+    if "designation" in new and new["designation"] != user.designation:
+        parts.append("designation")
+    if "permissions" in new and new["permissions"] != normalize_permissions(user.permissions):
+        parts.append("rights")
+    if "scope" in new and new["scope"] != _stored_scope(user):
+        parts.append("access")
+    return parts
+
+
 @router.get("/permissions", response_model=list[PermissionOut])
 def permission_catalog(_: SuperAdminDep) -> list[PermissionOut]:
     return [PermissionOut(**p) for p in CATALOG]
@@ -57,19 +96,24 @@ def create_user(body: UserCreateIn, request: Request, db: DbDep, admin: SuperAdm
         raise ApiError(409, "username_taken", "This username already exists")
     if body.role == "super_admin" and _active_super_admins(db) >= MAX_SUPER_ADMINS:
         raise _limit_error()
+    scope = _check_scope(db, body.scope)
+    if body.role == "super_admin":
+        check_step_up(request, admin)
     user = User(
         username=body.username,
         full_name=body.full_name,
         designation=body.designation,
         role=body.role,
         password_hash=hash_password(body.password),
-        permissions=sorted(set(body.permissions)),
-        scope=_check_scope(db, body.scope),
+        permissions=normalize_permissions(body.permissions),
+        scope=scope,
         is_active=True,
         must_change_password=True,  # the admin chose it; the user replaces it at first login
     )
     db.add(user)
     db.flush()
+    if user.role == "super_admin":
+        _admin_event(db, admin, f"created the super admin account {user.username}")
     audit.record(
         db,
         request,
@@ -99,18 +143,29 @@ def update_user(user_id: int, body: UserPatchIn, request: Request, db: DbDep, ad
     was_active_sa = user.role == "super_admin" and user.is_active
     if becomes_active_sa and not was_active_sa and _active_super_admins(db, exclude_id=user.id) >= MAX_SUPER_ADMINS:
         raise _limit_error()
-    if changes.get("full_name") is not None:
-        user.full_name = changes["full_name"]
-    if changes.get("designation") is not None:
-        user.designation = changes["designation"]
-    if changes.get("role") is not None:
-        user.role = changes["role"]
+    new: dict[str, Any] = {k: v for k, v in changes.items() if v is not None and k not in ("permissions", "scope")}
     if changes.get("permissions") is not None:
-        user.permissions = sorted(set(changes["permissions"]))
+        new["permissions"] = normalize_permissions(changes["permissions"])
     if body.scope is not None:
-        user.scope = _check_scope(db, body.scope)
-    if changes.get("is_active") is not None:
-        user.is_active = changes["is_active"]
+        new["scope"] = _check_scope(db, body.scope)
+    # Another super admin's account (or one that becomes super admin): confirm it's you, and tell everyone.
+    changed = _what_changed(user, new)
+    touches_super_admin = user.role == "super_admin" or new_role == "super_admin"
+    if touches_super_admin and user.id != admin.id and changed:
+        check_step_up(request, admin)
+        _admin_event(db, admin, f"changed {user.username}: {', '.join(changed)}")
+    if "full_name" in new:
+        user.full_name = new["full_name"]
+    if "designation" in new:
+        user.designation = new["designation"]
+    if "role" in new:
+        user.role = new["role"]
+    if "permissions" in new:
+        user.permissions = new["permissions"]
+    if "scope" in new:
+        user.scope = new["scope"]
+    if "is_active" in new:
+        user.is_active = new["is_active"]
         if not user.is_active:
             user.session_version += 1
     audit.record(
@@ -142,6 +197,8 @@ def reset_password(user_id: int, body: ResetPasswordIn, request: Request, db: Db
     user.password_hash = hash_password(body.new_password)
     user.must_change_password = True  # the admin knows it, so it is only temporary
     user.session_version += 1  # logs the user out everywhere
+    if user.role == "super_admin":
+        _admin_event(db, admin, f"reset the password of the super admin {user.username}")
     audit.record(db, request, admin, "user.reset_password", "user", user.id, commit=False)
     db.commit()
     return Response(status_code=204)

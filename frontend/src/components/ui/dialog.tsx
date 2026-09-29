@@ -12,6 +12,7 @@ export function Dialog({
   children,
   footer,
   size = 'form',
+  stacked = false,
 }: {
   open: boolean
   onOpenChange: (v: boolean) => void
@@ -20,14 +21,17 @@ export function Dialog({
   children?: ReactNode
   footer?: ReactNode
   size?: 'form' | 'detail'
+  /** Opens on top of another dialog (e.g. "Confirm it's you"): its overlay also dims the dialog below. */
+  stacked?: boolean
 }) {
   return (
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal>
-        <D.Overlay className="fixed inset-0 z-40 bg-overlay" />
+        <D.Overlay className={cn('fixed inset-0 bg-overlay', stacked ? 'z-[60]' : 'z-40')} />
         <D.Content
           className={cn(
-            'fixed left-1/2 top-1/2 z-50 flex max-h-[calc(100vh-32px)] w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-border bg-surface shadow-dialog',
+            'fixed left-1/2 top-1/2 flex max-h-[calc(100vh-32px)] w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-border bg-surface shadow-dialog',
+            stacked ? 'z-[70]' : 'z-50',
             size === 'form' ? 'max-w-[480px]' : 'max-w-[640px]',
           )}
         >

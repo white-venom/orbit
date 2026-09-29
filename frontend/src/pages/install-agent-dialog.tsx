@@ -12,7 +12,8 @@ import {
   installCommands,
   installerFilename,
   linkUrl,
-  networkCheckCommand,
+  networkCheckCommands,
+  orbitAddressesFor,
 } from '@/lib/install-agent'
 import { isRdpOnly } from '@/lib/status'
 import type { DiscoveredBy } from '@/lib/types'
@@ -191,6 +192,9 @@ export function InstallAgentDialog({
   const filename = info.data?.filename ?? installerFilename(info.data?.version)
   const httpsPort = window.location.port
   const ip = target?.primary_ip ?? null
+  // One Orbit address when the PC is on one of the host's LANs, else both (Orbit can't tell which one it reaches).
+  const addresses = orbitAddressesFor(ip)
+  const checks = networkCheckCommands(ip, httpsPort)
   const rdpOnly = target ? isRdpOnly(target) : false
   const placed = rdpOnly && target?.room_name ? `${target.branch_name ? `${target.branch_name} → ` : ''}${target.room_name}` : null
 
@@ -213,13 +217,25 @@ export function InstallAgentDialog({
                 (last IP <Mono className="text-text">{ip}</Mono>)
               </>
             ) : null}
-            , open PowerShell and run:
+            , open PowerShell and run {checks.length > 1 ? 'both lines' : 'this line'}:
           </p>
-          <CommandLine command={networkCheckCommand(ip, httpsPort)} what="the network check command" />
+          {checks.length > 1 ? (
+            <p>
+              {ip ? "This IP is not on one of Orbit's two networks" : "Orbit doesn't know this PC's network"}, so test both
+              Orbit addresses. The agent uses the one that answers.
+            </p>
+          ) : null}
+          {checks.map((command, i) => (
+            <CommandLine
+              key={command}
+              command={command}
+              what={checks.length > 1 ? `the network check command for ${addresses[i]}` : 'the network check command'}
+            />
+          ))}
           <p className="text-xs text-subtle">
-            It must show <Mono>TcpTestSucceeded : True</Mono>.{' '}
-            {ip ? '' : 'A PC on the 192.168.72.x network uses 192.168.72.67 instead. '}
-            False means the PC can't reach Orbit yet: its firewall needs the allow rule (setup guide 04).
+            {checks.length > 1 ? 'At least one must show' : 'It must show'} <Mono>TcpTestSucceeded : True</Mono>.{' '}
+            {checks.length > 1 ? 'False on both' : 'False'} means the PC can't reach Orbit yet: its firewall needs the allow
+            rule (setup guide 04).
           </p>
         </Step>
         <Step n={2} title="Get the installer">

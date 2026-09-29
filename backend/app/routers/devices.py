@@ -10,11 +10,11 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import func, or_, select
 
-from .. import audit, rdp_clients, risk
+from .. import audit, device_identity, rdp_clients, risk
 from ..data_usage import DATA_SORTS, DeviceSort
 from ..data_usage import sort_value as data_sort_value
 from ..db import LIKE_ESCAPE, contains_pattern
-from ..deps import DbDep, ProviderDep, ScopeDep, require_permission
+from ..deps import DbDep, ProviderDep, ScopeDep, check_step_up, require_permission
 from ..device_users import users_info
 from ..errors import ApiError, not_found
 from ..live import ensure_fresh
@@ -35,6 +35,7 @@ from ..schemas import (
     DeviceState,
     DeviceSummary,
     DeviceType,
+    IdentityResolveIn,
     IgnoredDeviceOut,
     IgnoredList,
     InternetState,
@@ -99,6 +100,7 @@ def _detail(db: DbDep, provider: ProviderDep, scope: Scope, d: Device) -> Device
     detail.switch, detail.connected_switch_port = switch_info(db, provider, scope, d)
     detail.users, detail.users_totals = users_info(db, provider, d)
     detail.view_only = scope.view_only(d)
+    detail.identity_claims = device_identity.open_claims(db, d)
     if d.state == "retired":
         detail.retired_at = d.retired_at
         new = rdp_clients.replaced_by(db, [d.id]).get(d.id)
@@ -593,6 +595,27 @@ def apply_serves_rule(
     )
     db.commit()
     return ServesRuleOut(moves=moves, stay_pending=stay, applied=True)
+
+
+@router.post("/{device_id}/identity", response_model=DeviceDetail)
+def resolve_identity(
+    device_id: int,
+    body: IdentityResolveIn,
+    request: Request,
+    db: DbDep,
+    provider: ProviderDep,
+    scope: ScopeDep,
+    user: ManageDep,
+) -> DeviceDetail:
+    """An admin's decision when another agent claims to be this device (device_identity.py, security review D1):
+    keep, move (link to the other Zabbix host) or accept_mesh. Needs devices.manage, manage scope and step-up."""
+    d = _get_managed(db, scope, device_id)
+    claim = device_identity.pick_claim(db, d, body.action, body.claim_id)
+    check_step_up(request, user)
+    device_identity.resolve(db, request, user, d, body.action, claim)
+    db.expire_all()
+    d = _get_visible(db, scope, d.id)
+    return _detail(db, provider, scope, d)
 
 
 @router.delete("/{device_id}", status_code=204)

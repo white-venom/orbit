@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { AlertTriangle, RefreshCw } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { absoluteTime, relativeTime } from '@/lib/format'
+import type { StatusKind } from '@/lib/status'
 import { Button } from './button'
 import { Tooltip } from './tooltip'
 import { StatusBadge } from './status'
@@ -29,6 +30,48 @@ export function EmptyState({
       <p className="text-md font-medium">{title}</p>
       {children ? <p className="max-w-[48ch] text-sm text-muted">{children}</p> : null}
       {action ? <div className="mt-2">{action}</div> : null}
+    </div>
+  )
+}
+
+const bannerCls: Record<StatusKind, { box: string; accent: string }> = {
+  ok: { box: 'bg-ok-soft', accent: 'text-ok' },
+  warn: { box: 'bg-warn-soft', accent: 'text-warn' },
+  crit: { box: 'bg-crit-soft', accent: 'text-crit' },
+  info: { box: 'bg-info-soft', accent: 'text-info' },
+  unknown: { box: 'bg-surface-2', accent: 'text-muted' },
+}
+
+/**
+ * A full-width notice at the top of a page or card: icon, a short bold title, one or two sentences and an optional
+ * action (a button or link). The title carries the status in words, so it never relies on colour.
+ */
+export function Banner({
+  kind = 'info',
+  icon,
+  title,
+  children,
+  action,
+  className,
+}: {
+  kind?: StatusKind
+  icon?: ReactNode
+  title: string
+  children?: ReactNode
+  action?: ReactNode
+  className?: string
+}) {
+  const c = bannerCls[kind]
+  return (
+    <div className={cn('flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border px-4 py-2.5 text-sm text-text', c.box, className)}>
+      <div className="flex min-w-0 flex-1 basis-64 items-start gap-2">
+        {icon ? <span className={cn('mt-0.5 shrink-0 [&_svg]:size-4', c.accent)} aria-hidden>{icon}</span> : null}
+        <p className="min-w-0">
+          <span className={cn('font-semibold', c.accent)}>{title}.</span>
+          {children ? <> {children}</> : null}
+        </p>
+      </div>
+      {action ? <div className="flex shrink-0 flex-wrap items-center gap-2">{action}</div> : null}
     </div>
   )
 }

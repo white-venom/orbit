@@ -2,17 +2,32 @@
 // biggest data users by their network cards (agent counters). API: GET /sites, GET /usage/top.
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { formatBytes, purposeSplit, RANGE_LABEL, type SiteRange, type TopSource, type TopUser } from '@/lib/data-usage'
+import { formatBytes, RANGE_LABEL, type SiteRange, type TopSource, type TopUser } from '@/lib/data-usage'
+import { DASH } from '@/lib/format'
 import { deviceTypeLabel } from '@/lib/status'
 import { Card, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { EmptyState, ErrorState, Freshness, PageHeader } from '@/components/ui/feedback'
-import { Mono } from '@/components/domain'
 import { DownUp, FleetSitesTable, HelpPopover, RangeSwitch, SitesSetupState } from '@/components/data-usage'
+import { PurposeSplit } from '@/components/purpose-split'
 import { DATA_USED_HINT } from '@/lib/data-usage'
 import { SITE_RANGES, useFleetSites, useTopDataUsers } from '@/lib/data-usage-queries'
 
 const where = (b: string | null, r: string | null) => (b ? `${b}${r ? ` → ${r}` : ''}` : null)
+
+/** The device's hostname as a real link to its Network tab (open in a new tab, keyboard, screen readers). */
+function DeviceLink({ id, hostname }: { id: number; hostname: string }) {
+  return (
+    <Link
+      to={`/devices/${id}?tab=network`}
+      // The row opens the same page on click: don't navigate twice.
+      onClick={(e) => e.stopPropagation()}
+      className="font-mono text-[12.5px] font-medium text-link hover:underline"
+    >
+      {hostname}
+    </Link>
+  )
+}
 
 export function InternetUsagePage() {
   const [range, setRange] = useState<SiteRange>('today')
@@ -30,10 +45,10 @@ export function InternetUsagePage() {
       sort: (x) => x.hostname ?? x.ip,
       cell: (x) =>
         x.device_id ? (
-          <Mono className="font-medium text-text">{x.hostname}</Mono>
+          <DeviceLink id={x.device_id} hostname={x.hostname ?? x.ip ?? `#${x.device_id}`} />
         ) : (
           <span className="flex flex-col">
-            <Mono className="text-muted">{x.ip}</Mono>
+            <span className="font-mono text-[12.5px] text-muted">{x.ip}</span>
             <span className="text-xs text-subtle">No device in Orbit has this IP</span>
           </span>
         ),
@@ -72,8 +87,8 @@ export function InternetUsagePage() {
       sticky: true,
       sort: (u) => u.hostname,
       cell: (u) => (
-        <span className="flex flex-col">
-          <Mono className="font-medium text-text">{u.hostname}</Mono>
+        <span className="flex flex-col items-start">
+          <DeviceLink id={u.device_id} hostname={u.hostname} />
           <span className="text-xs text-subtle">{deviceTypeLabel[u.type]}</span>
         </span>
       ),
@@ -96,7 +111,9 @@ export function InternetUsagePage() {
     {
       key: 'split',
       header: 'By network',
-      cell: (u) => <span className="text-muted">{purposeSplit(u.purposes) || '—'}</span>,
+      // Wraps between purposes (each "Name: amount" stays on one line), so a long split never widens the table.
+      className: 'whitespace-normal',
+      cell: (u) => <PurposeSplit purposes={u.purposes} empty={<span className="text-subtle">{DASH}</span>} className="text-muted" />,
     },
   ]
 
@@ -165,6 +182,7 @@ export function InternetUsagePage() {
                 columns={sourceCols}
                 rowKey={(x) => `${x.device_id ?? 0}-${x.ip ?? ''}`}
                 onRowClick={(x) => (x.device_id ? navigate(`/devices/${x.device_id}?tab=network`) : undefined)}
+                rowLinked
                 initialSort={{ key: 'rx', dir: 'desc' }}
                 empty={<EmptyState title="No internet traffic in this period" />}
               />
@@ -187,6 +205,7 @@ export function InternetUsagePage() {
                 columns={userCols}
                 rowKey={(u) => u.device_id}
                 onRowClick={(u) => navigate(`/devices/${u.device_id}?tab=network`)}
+                rowLinked
                 initialSort={{ key: 'total', dir: 'desc' }}
                 empty={
                   <EmptyState title="No numbers yet">

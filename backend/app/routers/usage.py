@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 
-from ..data_usage import DailyRow, NetLookup, day_range, ist_today, last_update, usage_rows
+from ..data_usage import DailyRow, NetLookup, day_range, first_day, ist_today, last_update, usage_rows
 from ..deps import DbDep, ProviderDep, ScopeDep, require_permission
 from ..errors import not_found
 from ..models import Device, User
@@ -112,6 +112,7 @@ def device_data_usage(
         source=("demo" if demo else "agent") if rows else "none",
         as_of=now,
         updated_at=(now if demo else last_update(db, d.id)) if rows else None,
+        first_day=first_day(db, demo, d, rows),
         today=_totals([r for r in rows if r.day == today]),
         last_7d=_totals([r for r in rows if r.day >= today - timedelta(days=6)]),
         last_30d=_totals(rows),

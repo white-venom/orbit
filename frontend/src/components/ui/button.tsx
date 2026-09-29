@@ -1,4 +1,5 @@
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { Link, type LinkProps } from 'react-router-dom'
 import { cva, type VariantProps } from 'class-variance-authority'
 import { Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -49,3 +50,20 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     </button>
   )
 })
+
+/** A link to another page that looks like a button (same variants and sizes). */
+export function ButtonLink({
+  className,
+  variant,
+  size,
+  icon,
+  children,
+  ...props
+}: LinkProps & VariantProps<typeof buttonVariants> & { icon?: ReactNode }) {
+  return (
+    <Link className={cn(buttonVariants({ variant, size }), className)} {...props}>
+      {icon}
+      {children}
+    </Link>
+  )
+}

@@ -9,6 +9,7 @@ import type {
   Firewall,
   FirewallInput,
   FirewallTestResult,
+  IdentityAction,
   IgnoredDevice,
   ImportLayoutResult,
   Line,
@@ -31,9 +32,11 @@ import type {
   Room,
   SecurityFleet,
   ServesRuleResult,
+  StepUpState,
   SwitchSnmp,
   User,
 } from './types'
+import { StepUpGate, stepUpStore, STEP_UP_CANCELLED, STEP_UP_CANCELLED_MESSAGE, STEP_UP_REQUIRED, type StepUpPrompt } from './step-up'
 import type { AgentRollout, AgentRolloutInput, AgentUpdatesPage } from './agent-updates'
 import type { AgentInstallerInfo, AgentInstallerLink } from './install-agent'
 import type { DeviceDataUsage, DeviceSites, FleetSites, SiteRange, TopUsers, UsageRange } from './data-usage'
@@ -69,7 +72,46 @@ export function setPasswordChangeHandler(fn: () => void) {
   onPasswordChangeRequired = fn
 }
 
-async function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
+// ---- "Confirm it's you" (step-up) --------------------------------------------------------------------------
+// Any request the server answers with 403 step_up_required (super admin changes, agent updates, every Phase 2
+// control action) opens one shared password dialog; after it the request is sent again, once. Pages need no code
+// for it. The dialog mounts itself on first use in its own React root, so no page or App change is needed.
+
+let hostMounted = false
+async function showStepUpDialog(): Promise<boolean> {
+  if (!hostMounted) {
+    const [{ createElement }, { createRoot }, { StepUpHost }] = await Promise.all([
+      import('react'),
+      import('react-dom/client'),
+      import('@/components/step-up-dialog'),
+    ])
+    const el = document.createElement('div')
+    el.id = 'orbit-step-up'
+    document.body.appendChild(el)
+    createRoot(el).render(createElement(StepUpHost))
+    hostMounted = true
+  }
+  return stepUpStore.open()
+}
+
+let stepUpPrompt: StepUpPrompt = showStepUpDialog
+const stepUpGate = new StepUpGate(() => stepUpPrompt())
+
+/** Replaces how the confirmation is asked (tests). */
+export function setStepUpPrompt(fn: StepUpPrompt) {
+  stepUpPrompt = fn
+}
+
+const needsStepUp = (e: unknown) => e instanceof ApiError && e.status === 403 && e.code === STEP_UP_REQUIRED
+const stepUpCancelled = () => new ApiError(403, STEP_UP_CANCELLED_MESSAGE, STEP_UP_CANCELLED)
+
+function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
+  // Sign-in, sign-out and the confirmation itself never go through the gate.
+  if (path.startsWith('/auth/')) return send<T>(method, path, body, query)
+  return stepUpGate.run(() => send<T>(method, path, body, query), needsStepUp, stepUpCancelled)
+}
+
+async function send<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
   const res = await fetch(`/api${path}${qs(query)}`, {
     method,
     credentials: 'same-origin',
@@ -111,6 +153,9 @@ export const api = {
   totpSetup: () => post<{ secret: string; otpauth_uri: string }>('/auth/totp/setup'),
   totpEnable: (code: string) => post<void>('/auth/totp/enable', { code }),
   totpDisable: (password: string) => post<void>('/auth/totp/disable', { password }),
+  /** "Confirm it's you": a 5-minute grant for this browser session (lib/step-up.ts asks for it when needed). */
+  stepUp: (b: { password: string } | { totp_code: string }) => post<{ expires_at: string }>('/auth/step-up', b),
+  stepUpState: () => get<StepUpState>('/auth/step-up'),
 
   // users
   users: () => get<Paged<User>>('/users'),
@@ -174,6 +219,9 @@ export const api = {
   /** Re-apply the placement rules to this server's RDP clients that have no room yet. */
   applyServesRule: (id: number, dryRun: boolean) => post<ServesRuleResult>(`/devices/${id}/serves-rule`, { dry_run: dryRun }),
   retireDevice: (id: number) => del<void>(`/devices/${id}`),
+  /** An admin's decision when another agent claims to be this device (needs devices.manage + "confirm it's you"). */
+  resolveIdentity: (id: number, b: { action: IdentityAction; claim_id?: number }) =>
+    post<DeviceDetail>(`/devices/${id}/identity`, b),
   discoveryStatus: () => get<DiscoveryStatus>('/discovery/status'),
   runDiscovery: () => post<{ run_id: string; started: boolean }>('/discovery/run'),
 

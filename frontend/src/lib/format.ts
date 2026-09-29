@@ -2,6 +2,12 @@
 
 export const DASH = '—'
 
+/** The text, trimmed, or null when there is none: an agent sends "" for a value it could not read. */
+export function presentText(v: string | null | undefined): string | null {
+  const s = (v ?? '').trim()
+  return s === '' ? null : s
+}
+
 const TZ = 'Asia/Kolkata'
 
 export function formatBps(bps: number | null | undefined): string {

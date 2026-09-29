@@ -36,10 +36,14 @@ line_state      = "up" | "degraded" | "down" | "unknown"
 firewall_brand  = "fortigate" | "sophos"
 role            = "super_admin" | "staff"
 permission      = "devices.view" | "devices.manage" | "rdp.view" | "lines.view" | "firewalls.view"
-                | "networks.view" | "remote.connect" | "remote.screenshot" | "power.control"
+                | "networks.view"
+                | "remote.view" | "remote.control" | "remote.screenshot" | "power.control"   // phase 2, group "Remote"
+                | "scripts.run" | "software.install"                                         // phase 2, group "Scripts and software"
                 | "firewall.control" | "audit.view"
 ```
 `super_admin` implicitly has every permission, plus user management. At most **2** active super admins can exist.
+- `remote.connect` was renamed `remote.control` (migration 0013 rewrites stored rights). For one release `remote.connect` is still accepted on input (`POST /users`, `PATCH /users/{id}`) and stored as `remote.control`; responses never contain it.
+- Managing the script and software library is super admin only (not a right). Every control action also needs the device in the user's manage scope and a fresh step-up (see "Control actions").
 
 ## Auth
 | Method | Path | Body | Returns |
@@ -51,8 +55,14 @@ permission      = "devices.view" | "devices.manage" | "rdp.view" | "lines.view" 
 | POST | `/auth/totp/setup` | – | `{secret, otpauth_uri}` (not active until verified). **Super admins only** (403 `forbidden` for staff; `/auth/totp/enable` too). 409 `totp_already_enabled` when 2FA is on (turn it off first). Disable works for anyone who has it on. |
 | POST | `/auth/totp/enable` | `{code}` | `204` |
 | POST | `/auth/totp/disable` | `{password}` | `204`. Wrong password: 400 `wrong_password`. |
+| POST | `/auth/step-up` | `{password}` or `{totp_code}` (exactly one) | "Confirm it's you". `200 {expires_at}` and sets the cookie `orbit_stepup`. Wrong password: 400 `wrong_password`; wrong or reused code: 400 `invalid_totp`; `totp_code` without 2FA on: 400 `totp_not_enabled`; both or neither: 422. Audit `auth.step_up` / `auth.step_up_denied` (`{method, reason}`) / `auth.step_up_locked`. |
+| GET | `/auth/step-up` | – | `{active: bool, expires_at\|null, methods: ("password"\|"totp")[]}` — `totp` only for a super admin with 2FA on. |
 
-- **Lockout:** 5 failures for the same username and "bucket" within 5 minutes lock it for 5 minutes (`429 too_many_attempts` with `Retry-After`). Wrong passwords on `change-password`, `totp/disable` and `users/{id}/reset-password` (the admin's own password) count towards the same lock.
+- **Step-up ("confirm it's you"):** sensitive actions answer `403 {code:"step_up_required", detail:"Confirm it's you: enter your password"}` without a fresh confirmation. The dashboard then opens one password dialog (shared by all waiting requests) and sends each request again once.
+  - Needed for: a super admin changing another super admin (see Users), agent update actions that push code (see Agent updates), identity decisions on a device, and every Phase 2 control action.
+  - Cookie `orbit_stepup`: httpOnly, SameSite=Strict, Secure outside dev, path `/api`, max-age 300 s. It holds a signed token (own key, audience `orbit:step-up`) bound to the user id, their `session_version` and a hash of this browser's session cookie, so it ends with logout, a password change, a new sign-in in this browser, or after 5 minutes, and never works in another browser. Session tokens carry a random `jti`, so two sign-ins in the same second differ.
+  - A 2FA code works once (the same replay guard as sign-in).
+- **Lockout:** 5 failures for the same username and "bucket" within 5 minutes lock it for 5 minutes (`429 too_many_attempts` with `Retry-After`). Wrong passwords on `change-password`, `totp/disable`, `step-up` (password or code) and `users/{id}/reset-password` (the admin's own password) count towards the same lock.
   - **Bucket:** a browser that signed in as that username before sends the known-browser cookie `orbit_device` (httpOnly, SameSite=Strict, Secure outside dev, path `/api`, 180 days, a signed token with the username and a random id; set on every successful login, kept on logout). Its failures are counted on their own. All other browsers share the bucket of their IP, which behind the VirtualBox NAT is one IP for everybody. So someone guessing passwords can lock unknown browsers out, but not the real user's own browser.
   - The cookie is never a login: it can't open a session, and a session cookie can't pass as it (separate signing key).
 - **2FA codes:** a code is accepted at most once. Reusing a code that already logged someone in gives 401 `invalid_totp`.
@@ -82,6 +92,7 @@ Rules:
 - The first super admin created at start-up (`ORBIT_BOOTSTRAP_ADMIN_*` or the dev default) also gets `must_change_password: true`, except when `ORBIT_DATA_SOURCE=demo`.
 - A user can't deactivate or demote themselves.
 - Creating a 3rd active super admin gives `409 {code:"super_admin_limit"}`.
+- **Super admin accounts (security review D2):** `POST /users` with `role: "super_admin"`, and a `PATCH /users/{id}` that really changes something on another super admin's account or makes someone super admin (deactivate, demote, rights, access, name, designation), need a step-up (`403 step_up_required`). Each raises a warning event `admin_account_changed` ("Super admin admin changed boss2: deactivated, designation"). A PATCH that changes nothing, and edits of your own name, need none. A password reset of a super admin keeps its own `admin_password` check and raises the same event. Validation (404, 409, 422) comes before the step-up.
 
 ## Overview
 `GET /overview` →
@@ -111,7 +122,8 @@ Event = { id, at, severity: "info"|"warning"|"critical", kind, title, device_id|
                            // (the stored event is history and is not changed)
 ```
 `device_id` of an event about an RDP-connected PC record that was merged into its agent device (`hardware.discovery.superseded_by`) is that agent device's id, when the user can see it (the stored event keeps the old id).
-Event kinds: `device_offline`, `device_online`, `line_down`, `line_up`, `room_switch_suspect`, `new_device`, `firewall_health`, and for trading lines `exchange_on_backup` (warning), `exchange_lost` (critical), `exchange_restored` (info). Trading-line events are critical/warning only inside the market hours of the segments carried, `info` outside them; a single-line group raises `line_down` / `line_up` with the same rule.
+The live refresh (online/offline, RDP sessions, logons, lines) runs lazily from requests at most every `ORBIT_REFRESH_SECONDS` (30), and in zabbix mode also in the background at that interval, so events are recorded when nobody has the dashboard open. A `device_offline` event's `at` is when the device's data stopped (its last agent ping, else its last `last_seen_at`), not when Orbit noticed; it is never before the device's previous online/offline event. `device_online` is dated when Orbit sees the data again.
+Event kinds: `device_offline`, `device_online`, `line_down`, `line_up`, `room_switch_suspect`, `new_device`, `firewall_health`, `duplicate_device` (critical: "Two agents claim to be <name>: <host A> and <host B>"), `mesh_link_changed` (warning: a new MeshCentral node id waits for an admin), `ip_changed` (info: a server / RDP server / shared PC got a new primary IP), `admin_account_changed` (warning, no device), and for trading lines `exchange_on_backup` (warning), `exchange_lost` (critical), `exchange_restored` (info). Trading-line events are critical/warning only inside the market hours of the segments carried, `info` outside them; a single-line group raises `line_down` / `line_up` with the same rule.
 
 ## Hierarchy
 - `GET /tree` → `[Branch]`, where
@@ -166,7 +178,9 @@ DeviceSummary = {
                                      // Windows agent devices that reported it (agent 0.2.1+); null otherwise
   data_today: DataTotals|null,       // data used (ALL traffic of the network cards, see "Data used"), IST today;
   data_7d: DataTotals|null,          // the last 7 IST days incl. today; the last 30 days incl. today;
-  data_30d: DataTotals|null          // null = no data (agentless, switches, printers, not worked out yet), never 0
+  data_30d: DataTotals|null,         // null = no data (agentless, switches, printers, not worked out yet), never 0
+  data_first_day: "YYYY-MM-DD"|null  // first IST day with data in those 30 days; later than a period's first day =
+                                     // the history is shorter (a new PC): data_7d / data_30d cover only the days since
 }
 DataTotals = { rx_bytes, tx_bytes }  // received (download) and sent (upload) bytes
 activation_status = "licensed" | "unlicensed" | "grace" | "notification" | "unknown"
@@ -199,7 +213,18 @@ DeviceDetail = DeviceSummary + {
   connected_switch_port: { switch_id, switch_name, port_name }|null,  // the managed switch port this device's MAC is on
   view_only: bool,                   // true when the user sees this server only because it serves one of their branches
   retired_at|null,                   // state "retired" only
-  replaced_by: { id, hostname, discovered_by }|null   // a retired RDP-connected PC record: the device that took it over
+  replaced_by: { id, hostname, discovered_by }|null,  // a retired RDP-connected PC record: the device that took it over
+  identity_claims: IdentityClaim[]   // open identity alerts, newest first; [] = nothing to decide (see "Device identity")
+}
+
+IdentityClaim = {
+  id, kind: "zabbix_host" | "mesh_node", severity: "critical" | "warning",   // zabbix_host = critical
+  host_id|null, host_name|null,           // the other Zabbix host (mesh_node: the host that reported the new node id)
+  bound_host_id|null, bound_host_name|null,   // the Zabbix host the device is linked to now
+  ips: string[], agent_version|null,      // what the other host reports (never applied)
+  mesh_node_id|null,                      // the claimed MeshCentral node id
+  current_mesh_node_id|null,              // the one in use
+  first_seen_at, last_seen_at|null        // last_seen_at = the other host's last agent report
 }
 
 Switch = {
@@ -257,6 +282,24 @@ UsersTotals = { cpu_count|null, mem_total_mb|null, gpu_available: bool|null, col
 | PATCH | `/devices/{id}` | `{hostname?, type?, room_id?, notes?, serves_branch_id?, serves_room_id?}` | `serves_*`: see "RDP server serves a branch". 403 on a server the user sees only through its served branch. |
 | POST | `/devices/{id}/serves-rule` | `{dry_run: bool}` | Re-apply the placement rules to this server's RDP clients (last 30 days) that are pending or have no room → `{moves: [{id, hostname, from_label\|null, to_room_id, to_label, rule: "naming"\|"server"\|"general", multi_branch}], stay_pending: [{id, hostname, reason, multi_branch}], applied}`. 409 `not_serving` if the server serves no branch. Needs `devices.manage`, manage rights on the server and the served branch fully in scope. A target room outside the scope → listed in `stay_pending`. Audit `device.serves_rule` (not on dry runs). |
 | DELETE | `/devices/{id}` | – | Retire (soft delete, history kept) |
+| POST | `/devices/{id}/identity` | `{action: "keep"\|"move"\|"accept_mesh", claim_id?}` | `DeviceDetail`. An admin's decision on an identity alert. `keep` = ignore that claim for good (no more events); `move` = link the device to the other Zabbix host (a real rename or reinstall: takes its IPs, agent version and MeshCentral node id; the old host is then ignored); `accept_mesh` = use the claimed MeshCentral node id. Needs `devices.manage`, the device in the manage scope (404 / 403) and a step-up. 409 `no_identity_claim` when no open claim fits the action; 422 when several fit and `claim_id` is missing. Audit `device.identity_keep` / `device.identity_move` / `device.identity_accept_mesh` with the claim's facts and the old values. |
+
+### Device identity (security review D1)
+The Zabbix sync (`providers/zabbix.py` `sync_hosts`, `app/device_identity.py`) matches agents by `device_key`:
+- A second Zabbix host that reports the key of a device already linked to another host is **never linked automatically** when the device is approved or retired: nothing is copied from it; its facts are kept as an `IdentityClaim` and ONE `duplicate_device` event is raised per device and host (not on every sync). A pending device follows the new host only when its old host has been silent for 30+ minutes (or is gone from Zabbix): a reinstall.
+- `mesh_node_id` is set automatically only while it is empty. A different value (from any host) is kept as a `mesh_node` claim with one `mesh_link_changed` event; it is not used until an admin accepts it.
+- IPs from the linked host keep updating (DHCP). A new primary IP of a `server`, `rdp_server` or `shared_pc` (the "Open RDP" targets) raises one `ip_changed` info event per change.
+- Known limit: an agent that uses the same Zabbix host *name* sends into the same Zabbix host, so Orbit sees one host. The Zabbix PSK `psk-only` mode and the pinned `mesh_node_id` limit that.
+
+### Control actions (Phase 2 guard rails, `app/control.py`)
+Every control endpoint (remote desktop, screenshot, power, scripts, software) uses `require_device_control(permission)` (device in the path) or `require_bulk_control(permission)` (`.check(ids)` on the body's ids). A request passes only when, in this order:
+1. the user has the right (403 `forbidden` "Missing permission: …");
+2. the device exists and the user can see it (404);
+3. the device is `approved` (409 `device_not_approved`);
+4. the device is in the user's **manage** scope: a server seen only because it serves the user's branch is refused (403);
+5. a step-up is valid (403 `step_up_required`; checked last, so nobody types a password for a refused action).
+- Bulk: the whole request is refused when any device fails, naming them ("Devices not found: 12, 15"; "Not approved: A, B"; "outside the branches and rooms you can manage: A, B"). At most 2000 devices.
+- Audit: one entry per device and action, `target_type: "device"`, detail `{target: {id, name}, result: "ok"|"failed"|"refused", reason?}` plus action details. Refusals of steps 1–4 are audited (the name is left out for devices the user can't see); a missing step-up is not.
 
 Naming rule: `^(?<branch>[A-Z0-9]+)-(?<room>[A-Z0-9]+)-` maps to branch code and room code, e.g. `BR1-R2-PC05`, `HO-R3-PC12`.
 
@@ -272,11 +315,13 @@ A `shared_pc` gets the PC port rules in Security, except Remote Desktop (3389), 
 
 ### Agentless RDP-connected PCs (`discovered_by: "rdp"`)
 PCs without the Orbit agent that connect to an RDP server are created from the session data (CLIENTNAME + client IP) during the live refresh. No agent is needed on them.
+- The client's address: the RDP client reports its own IP (mstsc sends one of the PC's addresses, possibly a card the office can't reach). Orbit prefers the source IP of the latest Remote Desktop (type 10) or unlock (type 7) logon of the **session's own user** on that server between the session's logon and its end (or now). It keeps the reported IP when unsure: no such logon, a loopback / link-local / public address, the user has another session on that server at the same time, or an agent / manual device with another name has that address. The preferred IP is used for matching and for `primary_ip`; the session row keeps the reported one (the API shows both, see RDP).
 - Matching a session's client to a device: hostname (case-insensitive; also the first 15 characters, since CLIENTNAME is a NetBIOS name) → the client's own earlier record (key `RDP-<NAME>`) → IP. IP matching only targets agent/manual devices seen in the last 24 h, only private IPs, and never an IP used by several client names in the same refresh (NAT). A session with no client name (console) is not linked.
 - A new client becomes `type: "rdp_client"`, `discovered_by: "rdp"`, `serial`/key `RDP-<NAME>`, `primary_ip` = last client IP, `ips` = one `"RDP client"` entry, empty hardware/software/ports/security.
   - Placement follows "RDP server serves a branch" below: naming rule → server rule → `state: "pending"`, `notes: "Seen as an RDP client"`.
   - One `new_device` event per new client (with `room_id` when placed; "(via <server>)" when the server rule placed it). Earlier sessions from the same client name with no device link are linked to it.
 - Every active/idle session updates `last_seen_at` and `primary_ip`. While a session stays open, `last_seen_at` is at least that session's latest update (never moves backwards).
+- The login history counts too: a logon or failed logon on any machine whose `source_ip` is the PC's current `primary_ip` (private only, and only when no other device has that `primary_ip`), at or after the stored `last_seen_at` and at most 90 days old, moves `last_seen_at` forward (stored by the live refresh) and is its `last_input_at` ("last used") when no open session says more. It never makes the PC `"online"`.
 - Approving one (single or bulk) clears the automatic note ("Seen as an RDP client", "… choose a room"); an admin's own notes stay. The live refresh also clears it on placed ones.
 - `online` = `"online"` while the PC has an active or idle session, else `"unknown"` (never `"offline"`, so it never raises offline events). `internet` and `health` are `"unknown"`. `logged_in_user` and `last_input_at` come from the session.
 - They are left out of `/security` and of the "room switch down?" check. They count in Overview `systems.total` (and in `online` while in a session).
@@ -332,7 +377,7 @@ All need `devices.view` and follow the scope: a device outside it is 404; lists 
 
 | Method | Path | Returns |
 |---|---|---|
-| GET | `/devices/{id}/data-usage?range=7d\|30d` (30d) | `{device_id, range, source: "agent"\|"demo"\|"none", as_of, updated_at\|null, today\|null, last_7d\|null, last_30d\|null, days: DayUsage[] (every day of the range, oldest first), cards: CardUsage[] (busiest first), purposes: PurposeTotal[] (range, biggest first)}`. `source: "none"` (with empty lists) when the device has no rows. |
+| GET | `/devices/{id}/data-usage?range=7d\|30d` (30d) | `{device_id, range, source: "agent"\|"demo"\|"none", as_of, updated_at\|null, first_day\|null, today\|null, last_7d\|null, last_30d\|null, days: DayUsage[] (every day of the range, oldest first), cards: CardUsage[] (busiest first), purposes: PurposeTotal[] (range, biggest first)}`. `source: "none"` (with empty lists) when the device has no rows. `first_day` = the first IST day with data for this device ("YYYY-MM-DD", also before the range; demo: the first day made up); later than a period's first day = the history is shorter than the period (a new PC), and the dashboard says "Since 28 Sep" instead of "7 days" / "30 days". |
 | GET | `/devices/{id}/sites?range=today\|7d\|30d` (today) | `{device_id, range, source: "firewall"\|"demo"\|"none", as_of, last_log_at\|null, total: {rx_bytes, tx_bytes, sessions}, items: SiteUsage[] (top 50), more}`. `source: "none"` = no firewall traffic log was ever counted (the UI explains how to turn them on). |
 | GET | `/sites?range=today\|7d\|30d&limit=1..200` (today, 25) | `{range, source, as_of, last_log_at\|null, total, items: (SiteUsage + {devices, top_devices: [{device_id\|null, hostname\|null, ip\|null, rx_bytes, tx_bytes}] (≤ 3)})[], more, top_devices: [{device_id\|null, hostname\|null, ip\|null, branch_name\|null, room_name\|null, rx_bytes, tx_bytes, sessions}] (≤ 20)}` |
 | GET | `/usage/top?range=today\|7d\|30d&limit=1..50&kind=pcs\|all` (today, 5, pcs) | `{range, source: "agent"\|"demo"\|"none", as_of, items: [{device_id, hostname, type, branch_name\|null, room_name\|null, rx_bytes, tx_bytes, purposes: PurposeTotal[]}]}`: approved devices by card totals (download + upload), biggest first. `pcs` = pc, shared_pc, rdp_client (servers carry everyone's traffic). |
@@ -374,13 +419,16 @@ SecurityIssue = { kind, severity: risk_severity, title, detail, port|null }   //
 ```
 RdpSession = {
   id, server_id, server_name, session_id, username, state,
-  client_name|null, client_ip|null,
+  client_name|null,
+  client_ip|null,                    // where the server's logons of this user came from when that is safe to tell,
+                                     // else what the client reported (see "Agentless RDP-connected PCs")
+  client_ip_reported|null,           // the client's own report, only when it differs from client_ip
   client_device_id|null, client_branch_name|null, client_room_name|null,
   logon_at, idle_seconds|null, ended_at|null,
   processes: [{ name, title|null, cpu_pct|null, mem_mb|null }]
 }
 ```
-- `GET /rdp/sessions?server_id=&branch_id=&q=` → `{items: RdpSession[], total, as_of}` (live only)
+- `GET /rdp/sessions?server_id=&branch_id=&q=` → `{items: RdpSession[], total, as_of}` (live only). `q` also matches either address.
 - `GET /rdp/history?server_id=&username=&client_name=&from=&to=&limit=&offset=` → `{items: RdpSession[], total}` (ended sessions)
 - `GET /rdp/servers` → `{items: [DeviceSummary + {sessions_active, sessions_idle, sessions_disconnected, cpu_pct, ram_pct, user_loads, mem_total_mb|null}], as_of}`: every RDP host (approved `rdp_server` and `shared_pc`, plus a `pc` / `server` while it hosts sessions from other machines; `type` tells them apart)
   - `user_loads: [{ session_id, username, state, cpu_pct|null, mem_mb|null, mem_pct|null }]`: each user's slice of the server's CPU and RAM, busiest CPU first (for the stacked bars). Empty when the server is offline or has no fresh `orbit.users` data. The rest of `cpu_pct` / `ram_pct` is the system and services.
@@ -392,16 +440,28 @@ logon_event = "logon" | "logoff" | "failed" | "lock" | "unlock"
 LogonEvent = {
   id, at, event: logon_event, username, domain|null,
   logon_type|null,                   // Windows logon type: 2, 7, 10, 11 (null for logoff via 4647, lock, unlock)
-  logon_type_label|null,             // "Console" (2), "Unlock" (7), "Remote Desktop" (10), "Cached" (11), else "Type N"
+  logon_type_label|null,             // "Console" (2), "Unlock" (7), "Remote Desktop" (10), "Cached" (11), else "Type N";
+                                     // "Password prompt" on a wrong password inside an RDP session (logon_type stays 2)
   source_ip|null,                    // Remote Desktop: the client PC's IP
   source_host|null,                  // the other machine: WorkstationName, never the device itself (Windows often puts
                                      // the target's own name there: dropped), else the known device with source_ip
   source_device_id|null,             // that machine's device, when Orbit knows it
   reconnect: bool,                   // a Remote Desktop logon that only went back into an existing session
+  repeat_count: int,                 // reconnects of the same user < 60 s apart are one row (the last): how many (1 = one)
+  first_at|null,                     // …and the first one's time (null when repeat_count is 1)
+  password_check: bool,              // a logon that ended at once while the user already had a session: a password
+                                     // prompt (UAC, a program), nobody signed in
+  in_rdp_session: { client_name|null, client_ip|null, client_device_id|null }|null,
+                                     // failed type-2 logon without a source while the user had an RDP session there:
+                                     // a wrong password inside that session (lock screen or admin prompt); the
+                                     // session's client PC
+                                     // (all null when two PCs had such sessions)
   device_id, hostname, branch_name|null, room_name|null   // the PC/server where the event happened
 }
 ```
-- The list (and `last_logons`) shows one row per `(device, second, event, username, logon_type)`: an administrator's two linked logon sessions appear once. An RDP reconnect (a type-10 logon whose type-10 logoff of the same user follows within 2 s) is shown as the logon with `reconnect: true`; that check logoff is left out. `total` and paging count the rows shown.
+- The list (and `last_logons`) shows one row per `(device, second, event, username, logon_type)`: an administrator's two linked logon sessions appear once. An RDP reconnect (a type-10 logon whose type-10 logoff of the same user follows within 2 s) is shown as the logon with `reconnect: true`; that check logoff is left out. Reconnects of the same user on the same machine less than 60 s apart (each to the one before) are one row: the last one, with `repeat_count` and `first_at` (a list with `to` keeps the last one inside it). `total` and paging count the rows shown.
+- Password check: an interactive logon (type 2 / 11) whose logoff (type 2 / 11 / none) of the same user follows within 2 s, while that user already had a session on the machine (an earlier type 2 / 10 / 11 logon with no real logoff since; logoffs within 2 s of a logon don't count). Shown once with `password_check: true`, its logoff left out, and never counted as a logon (`event=logon` leaves it out).
+- Wrong password in an RDP session: a `failed` type-2 event with no source (no usable `source_ip`, no `source_host` other than the machine) while an RDP session of the same user with a client name was open on that machine (Orbit's session history). Windows logs a wrong password on the session's lock screen, and one in an admin (UAC) prompt, this way. `in_rdp_session` names the session's client PC and `logon_type_label` is "Password prompt"; the dashboard shows "Wrong password · In RDP session from <PC>" instead of "At the machine".
 - `GET /logons?device_id=&username=&event=&from=&to=&limit=&offset=` → `{items: LogonEvent[], total}`
   - Needs `devices.view`. Scope-filtered by the device where the event happened (out-of-scope rows are left out).
   - `username` is a case-insensitive substring match. `from`/`to` filter `at` (inclusive). Newest first.
@@ -561,6 +621,7 @@ UpdateCheck = {
 - The device key matches `devices.device_key` exactly, or after removing characters outside `[A-Za-z0-9._:-]` (the installer's HostMetadata spelling).
 
 ### Admin routes (super admin only; staff get `403 forbidden`; every write is audited)
+Everything that sends code to PCs needs a step-up (`403 step_up_required`, see Auth): creating a rollout or rollback, resuming one, widening its share (a higher `percent`) and resetting a PC's update identity. Pausing and narrowing never ask. Staff always get `forbidden` first, never the password prompt.
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | GET | `/agent-updates` | – | `AgentUpdatesPage` |
@@ -610,6 +671,8 @@ The installer zip `Orbit-Agent-Installer-<x.y.z>.zip` (built by `infra/tools/New
     - 400 `same_password` for change-password
     - 403 `password_change_required` (temporary password not replaced yet)
     - `totp_not_setup`, 409 `totp_already_enabled`
+    - 403 `step_up_required` (confirm it's you first), 400 `totp_not_enabled` (a code sent to step-up without 2FA on)
+  - Control and identity: 409 `device_not_approved`, 409 `no_identity_claim`
   - Requests: 403 `bad_origin`, 415 `unsupported_media_type` (see Conventions)
   - Create/edit:
     - `username_taken`

@@ -16,18 +16,32 @@ def test_permission_catalog(admin: TestClient) -> None:
         "lines.view",
         "firewalls.view",
         "networks.view",
-        "remote.connect",
+        "remote.view",
+        "remote.control",
         "remote.screenshot",
         "power.control",
+        "scripts.run",
+        "software.install",
         "firewall.control",
         "audit.view",
     }
     phases = {p["key"]: p["phase"] for p in cat}
     assert phases["devices.view"] == 1
     assert phases["remote.screenshot"] == 2
+    assert phases["remote.control"] == phases["scripts.run"] == phases["software.install"] == 2
     assert phases["audit.view"] == 2
     assert phases["firewall.control"] == 4
+    groups = {p["key"]: p["group"] for p in cat}
+    assert groups["remote.view"] == groups["remote.control"] == groups["power.control"] == "Remote"
+    assert groups["scripts.run"] == groups["software.install"] == "Scripts and software"
     assert all(p["label"] and p["group"] for p in cat)
+
+
+def test_old_remote_connect_right_is_accepted_as_remote_control(admin: TestClient) -> None:
+    u = make_staff(admin, "oldright", ["devices.view", "remote.connect"], {"all": True})
+    assert u["permissions"] == ["devices.view", "remote.control"]
+    r = admin.patch(f"/api/users/{u['id']}", json={"permissions": ["remote.connect", "power.control"]})
+    assert r.status_code == 200 and r.json()["permissions"] == ["remote.control", "power.control"]
 
 
 def test_create_and_update_staff(admin: TestClient) -> None:
@@ -105,6 +119,8 @@ def test_reset_password_needs_admin_reauth_and_not_self(admin: TestClient) -> No
 
 
 def test_super_admin_limit(admin: TestClient) -> None:
+    # Creating or changing a super admin needs a fresh "confirm it's you" (test_step_up.py covers that part).
+    assert admin.post("/api/auth/step-up", json={"password": DEV_ADMIN_PASSWORD}).status_code == 200
     second = make_staff(admin, "boss2", [], {"all": True}, role="super_admin")
     assert second["role"] == "super_admin"
     assert second["scope"]["all"] is True

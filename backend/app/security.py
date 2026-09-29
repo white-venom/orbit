@@ -1,4 +1,4 @@
-"""Password hashing, session tokens, TOTP, secret encryption and login rate limiting."""
+"""Password hashing, session tokens, step-up grants, TOTP, secret encryption and login rate limiting."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import re
 import secrets
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import jwt
@@ -49,6 +49,9 @@ def make_session_token(settings: Settings, user_id: int, session_version: int) -
         "sv": session_version,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(hours=settings.session_hours)).timestamp()),
+        # Random per sign-in: two sign-ins in the same second get different cookies, so a step-up grant
+        # (bound to the session cookie) never carries over to another browser.
+        "jti": secrets.token_hex(8),
     }
     return jwt.encode(payload, settings.secret_key, algorithm=JWT_ALG)
 
@@ -132,6 +135,50 @@ def read_device_nonce(settings: Settings, token: str | None, username: str) -> s
         return None
     nonce = claims.get("nonce")
     return nonce if isinstance(nonce, str) and _NONCE_RE.fullmatch(nonce) else None
+
+
+# ---- Step-up confirmation ("confirm it's you") ---------------------------------
+# Sensitive actions (a super admin changing the other one, pushing agent updates, and every Phase 2 control
+# action) need a fresh confirmation: the user's password, or a 2FA code for a super admin who has 2FA on.
+# A success sets a short-lived cookie holding a purpose token bound to the user, their session_version and the
+# exact session cookie it was given for. It dies with logout, a password change, another login in this
+# browser, or after STEP_UP_SECONDS.
+
+STEP_UP_COOKIE = "orbit_stepup"
+STEP_UP_COOKIE_PATH = "/api"
+STEP_UP_PURPOSE = "step-up"
+STEP_UP_SECONDS = 300
+
+
+def session_fingerprint(session_token: str) -> str:
+    """A short hash of the session cookie: binds a step-up grant to that one session."""
+    return hashlib.sha256(session_token.encode()).hexdigest()[:32]
+
+
+def make_step_up_token(
+    settings: Settings, user_id: int, session_version: int, session_token: str, now: datetime | None = None
+) -> tuple[str, datetime]:
+    now = now or utcnow()
+    claims = {"sub": str(user_id), "sv": session_version, "sid": session_fingerprint(session_token)}
+    ttl = timedelta(seconds=STEP_UP_SECONDS)
+    return make_purpose_token(settings, STEP_UP_PURPOSE, claims, ttl, now), now + ttl
+
+
+def read_step_up(
+    settings: Settings, token: str | None, user_id: int, session_version: int, session_token: str | None
+) -> datetime | None:
+    """When the grant expires, if `token` is a valid step-up grant for this user and this session; else None."""
+    if not token or not session_token:
+        return None
+    try:
+        claims = read_purpose_token(settings, STEP_UP_PURPOSE, token, ["sub", "sv", "sid"])
+    except TokenExpiredError:
+        return None
+    if not claims or claims.get("sub") != str(user_id) or claims.get("sv") != session_version:
+        return None
+    if not hmac.compare_digest(str(claims.get("sid", "")), session_fingerprint(session_token)):
+        return None
+    return datetime.fromtimestamp(int(claims["exp"]), UTC)
 
 
 # ---- TOTP -----------------------------------------------------------------

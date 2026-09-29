@@ -263,6 +263,8 @@ def test_updates_pending_detail_never_says_0_days(hours: int, text: str) -> None
 
 def test_agent_updates_leaves_out_devices_without_an_orbit_agent(client: TestClient) -> None:
     assert login(client).status_code == 200
+    # Creating a rollout needs "confirm it's you" (test_step_up.py).
+    assert client.post("/api/auth/step-up", json={"password": "orbit-admin-123"}).status_code == 200
     before = client.get("/api/agent-updates").json()
     with client.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
         d = db.query(Device).filter_by(hostname=DEMO_TRADING_PC).one()

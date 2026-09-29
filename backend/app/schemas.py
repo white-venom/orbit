@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
@@ -42,12 +43,23 @@ Permission = Literal[
     "lines.view",
     "firewalls.view",
     "networks.view",
-    "remote.connect",
+    "remote.view",
+    "remote.control",
     "remote.screenshot",
     "power.control",
+    "scripts.run",
+    "software.install",
     "firewall.control",
     "audit.view",
 ]
+
+
+def _permission_alias(value: Any) -> Any:
+    """ "remote.connect" (before migration 0013) means "remote.control". Accepted on input for one release."""
+    return "remote.control" if value == "remote.connect" else value
+
+
+PermissionIn = Annotated[Permission, BeforeValidator(_permission_alias)]
 DeviceMetric = Literal["cpu", "ram", "rx", "tx", "latency"]
 LineMetric = Literal["latency", "loss", "rx", "tx"]
 Range = Literal["1h", "24h", "7d"]
@@ -111,13 +123,31 @@ class PasswordIn(BaseModel):
     password: str = Field(max_length=256)
 
 
+class StepUpIn(BaseModel):
+    """Confirm it's you before a sensitive action: your password, or (super admins with 2FA on) a 2FA code."""
+
+    password: str | None = Field(default=None, max_length=256)
+    totp_code: str | None = Field(default=None, max_length=16)
+
+
+class StepUpOut(BaseModel):
+    expires_at: Ts
+
+
+class StepUpStateOut(BaseModel):
+    active: bool
+    expires_at: Ts | None = None
+    # "password", plus "totp" for a super admin who has 2-step verification on.
+    methods: list[Literal["password", "totp"]]
+
+
 class UserCreateIn(BaseModel):
     username: str = Field(min_length=2, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
     full_name: str = Field(default="", max_length=120)
     designation: str = Field(default="", max_length=120)
     role: Role = "staff"
     password: str = Field(min_length=10, max_length=256)
-    permissions: list[Permission] = Field(default_factory=list)
+    permissions: list[PermissionIn] = Field(default_factory=list)
     scope: ScopeModel = Field(default_factory=ScopeModel)
 
 
@@ -125,7 +155,7 @@ class UserPatchIn(BaseModel):
     full_name: str | None = Field(default=None, max_length=120)
     designation: str | None = Field(default=None, max_length=120)
     role: Role | None = None
-    permissions: list[Permission] | None = None
+    permissions: list[PermissionIn] | None = None
     scope: ScopeModel | None = None
     is_active: bool | None = None
 
@@ -299,7 +329,10 @@ class RdpSessionOut(BaseModel):
     username: str
     state: SessionState
     client_name: str | None
+    # The address the server's logons came from when that is safe to tell (rdp_clients.client_ips), else the one the
+    # client reported; client_ip_reported = the client's own report, only when it differs.
     client_ip: str | None
+    client_ip_reported: str | None = None
     client_device_id: int | None
     client_branch_name: str | None
     client_room_name: str | None
@@ -465,6 +498,9 @@ class DeviceSummary(BaseModel):
     data_today: DataTotalsOut | None = None
     data_7d: DataTotalsOut | None = None  # the last 7 days including today
     data_30d: DataTotalsOut | None = None  # the last 30 days including today
+    # The first IST day with data in those 30 days: later than a period's first day = the device's history is
+    # shorter than that period (a new PC), so "7 days" / "30 days" really means "since <this day>".
+    data_first_day: date | None = None
 
 
 class DiskOut(BaseModel):
@@ -636,6 +672,14 @@ class RemoteOut(BaseModel):
 LogonEventKind = Literal["logon", "logoff", "failed", "lock", "unlock"]
 
 
+class LogonSessionOut(BaseModel):
+    """The Remote Desktop session a logon event happened in: its client PC (null fields when that is unclear)."""
+
+    client_name: str | None = None
+    client_ip: str | None = None
+    client_device_id: int | None = None
+
+
 class LogonEventOut(BaseModel):
     id: int
     at: Ts
@@ -650,6 +694,15 @@ class LogonEventOut(BaseModel):
     source_device_id: int | None = None
     # A Remote Desktop logon that only reconnected to an existing session (its check logon ended at once).
     reconnect: bool = False
+    # Reconnects of the same user within 60 s of each other are one row (the last one): how many, and the first's time.
+    repeat_count: int = 1
+    first_at: Ts | None = None
+    # An interactive logon that ended within 2 s while the user already had a session there: Windows checked a
+    # password (UAC, an app asking for it). Nobody signed in, so it never counts as a login.
+    password_check: bool = False
+    # A failed console-type logon without a source while the user had a Remote Desktop session on that machine:
+    # almost certainly a wrong password on that session's lock screen ("Failed unlock").
+    in_rdp_session: LogonSessionOut | None = None
     device_id: int
     hostname: str
     branch_name: str | None
@@ -701,6 +754,37 @@ class ReplacedByOut(BaseModel):
     discovered_by: DiscoveredBy
 
 
+IdentityClaimKind = Literal["zabbix_host", "mesh_node"]
+
+
+class IdentityClaimOut(BaseModel):
+    """Another agent that claims to be this device (security review D1), waiting for an admin's decision.
+    zabbix_host: a second Zabbix host reports this device's key (critical). mesh_node: a different MeshCentral
+    node id was reported (warning). Nothing from the claim is applied until an admin accepts it."""
+
+    id: int
+    kind: IdentityClaimKind
+    severity: Literal["critical", "warning"]
+    host_id: str | None  # the other Zabbix host (mesh_node: the host that reported the new node id)
+    host_name: str | None
+    bound_host_id: str | None  # the Zabbix host the device is linked to now
+    bound_host_name: str | None
+    ips: list[str] = Field(default_factory=list)  # the other host's IPv4 addresses
+    agent_version: str | None = None
+    mesh_node_id: str | None = None  # the claimed MeshCentral node id
+    current_mesh_node_id: str | None = None
+    first_seen_at: Ts
+    last_seen_at: Ts | None = None  # the other host's last agent report
+
+
+class IdentityResolveIn(BaseModel):
+    """keep = ignore the claim for good; move = link the device to the other Zabbix host (a real rename or
+    reinstall); accept_mesh = use the claimed MeshCentral node id. claim_id is needed when several claims fit."""
+
+    action: Literal["keep", "move", "accept_mesh"]
+    claim_id: int | None = None
+
+
 class DeviceDetail(DeviceSummary):
     windows_activation: WindowsActivationDetailOut | None = None  # the list's {status, channel} plus the details
     hardware: HardwareOut
@@ -733,6 +817,8 @@ class DeviceDetail(DeviceSummary):
     # Retired devices: when, and (an RDP-connected PC record whose PC got the agent) the device that replaced it.
     retired_at: Ts | None = None
     replaced_by: ReplacedByOut | None = None
+    # Open identity claims (another agent says it is this device), newest first. Empty = nothing to decide.
+    identity_claims: list[IdentityClaimOut] = Field(default_factory=list)
 
 
 class DeviceList(BaseModel):

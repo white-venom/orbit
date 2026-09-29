@@ -5,16 +5,17 @@ import { ArrowLeft, Camera, Download, Info, MonitorPlay, Pencil, Search, Trash2 
 import { useDevice, useDeviceMetrics } from '@/lib/queries'
 import { useAuth } from '@/lib/auth'
 import { api } from '@/lib/api'
-import { absoluteTime, daysAgo, formatBps, formatBytesGb, formatDuration, relativeTime, softwareVersion, DASH } from '@/lib/format'
+import { absoluteTime, daysAgo, formatBps, formatBytesGb, formatDuration, presentText, relativeTime, softwareVersion, DASH } from '@/lib/format'
 import {
+  deviceStatus,
   deviceTypeLabel,
   healthStatus,
   internetView,
+  isKnownNonWindows,
   isRdpOnly,
   LAN_ONLY_EXPECTED_HINT,
   missingReason,
   NO_AGENT_HINT,
-  onlineStatus,
   sessionStatus,
 } from '@/lib/status'
 import type { DeviceDetail, MetricRange, RdpSession } from '@/lib/types'
@@ -45,6 +46,8 @@ import { SwitchPortLink, SwitchPortsTab } from './switch-ports'
 import { ChangeTypeDialog, RenameDeviceDialog } from './locations-dialogs'
 import { InstallAgentButton } from './install-agent-dialog'
 import { RetiredNotice } from './device-retired'
+import { PendingNotice } from './device-pending'
+import { DeviceIdentityAlert } from '@/components/device-identity-alert'
 import { needsAgent } from '@/lib/install-agent'
 
 const CHASSIS_LABEL: Record<string, string> = {
@@ -157,6 +160,7 @@ export function DeviceDetailPage() {
               {agentless ? null : <TabsTrigger value="logins">Logins</TabsTrigger>}
             </TabsList>
           </div>
+            <DeviceIdentityAlert d={d} />
             <TabsContent value="overview" className="mt-4">
               {agentless ? <AgentlessOverview d={d} /> : <OverviewTab d={d} onShowUsers={showUsers ? () => setTab('users') : undefined} />}
             </TabsContent>
@@ -205,6 +209,11 @@ function Missing({ children }: { children: string }) {
   return <span className="text-subtle">{children}</span>
 }
 
+/** Windows-only KeyValue rows: kept unless the device runs another OS that Orbit knows of. */
+function windowsRows(d: DeviceDetail, rows: [string, React.ReactNode, boolean?][]): [string, React.ReactNode, boolean?][] {
+  return isKnownNonWindows(presentText(d.os.name) ?? d.os_name) ? [] : rows
+}
+
 function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: string | null; onRefresh: () => void; refreshing: boolean }) {
   const { can } = useAuth()
   const navigate = useNavigate()
@@ -242,10 +251,11 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
         <div className="flex flex-wrap items-center gap-2">
           <DeviceTypeIcon type={d.type} className="size-5" />
           <h1 className="font-mono text-xl font-semibold">{d.hostname}</h1>
-          <StatusBadge status={onlineStatus[d.online]} />
+          {/* "Retired" (neutral) instead of the last online state; a retired device has no live internet or health. */}
+          <StatusBadge status={deviceStatus(d)} />
           {isRdpOnly(d) ? (
             <NoAgentBadge />
-          ) : (
+          ) : retired ? null : (
             <>
               {d.internet === 'lan_only' && d.internet_expected === false ? (
                 <Tooltip content={LAN_ONLY_EXPECTED_HINT}>
@@ -285,7 +295,7 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
         <Freshness asOf={asOf} onRefresh={onRefresh} refreshing={refreshing} />
         {/* PCs Orbit knows without the agent (RDP sessions, network scan, added by hand): help install it. */}
         {needsAgent(d) && !d.view_only && !retired ? <InstallAgentButton target={d} /> : null}
-        {isServer && rdpAddress && can('remote.connect') ? (
+        {isServer && rdpAddress && can('remote.control') ? (
           <Tooltip content="Downloads a Remote Desktop (mstsc) file for this server">
             <Button icon={<Download />} onClick={() => downloadRdp(rdpAddress, d.hostname)}>
               Open RDP
@@ -293,7 +303,7 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
           </Tooltip>
         ) : null}
         {/* Not built yet: the label itself says so (a tooltip on a disabled button can't be reached by keyboard or touch). */}
-        {can('remote.connect') ? (
+        {can('remote.control') ? (
           <Button icon={<MonitorPlay />} disabled>
             Remote (phase 2)
           </Button>
@@ -315,6 +325,7 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
         ) : null}
       </div>
       {retired ? <RetiredNotice d={d} /> : null}
+      {d.state === 'pending' ? <PendingNotice /> : null}
       {editing ? (
         // Name shown in Orbit + notes; the same dialog as Locations → Rename (PATCH /devices/{id}).
         <RenameDeviceDialog
@@ -519,8 +530,12 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
             <KeyValue
               items={[
                 ['OS', [d.os.name, d.os.version].filter(Boolean).join(' ') || miss],
-                ['Build', d.os.build ?? miss, !!d.os.build],
-                ['Windows activation', d.windows_activation ? <ActivationValue a={d.windows_activation} /> : miss],
+                // An empty build ("" from the agent) says why, like every other row; a known non-Windows OS (the
+                // Orbit server's Linux VM) has no Windows build or activation, so those rows are left out.
+                ...windowsRows(d, [
+                  ['Build', presentText(d.os.build) ?? miss, !!presentText(d.os.build)],
+                  ['Windows activation', d.windows_activation ? <ActivationValue a={d.windows_activation} /> : miss],
+                ]),
                 [
                   'Antivirus',
                   av ? (
@@ -893,8 +908,25 @@ function SoftwareTab({ d }: { d: DeviceDetail }) {
   }, [d.software, q])
   const riskySummary = d.risky_software ?? []
   const cols: Column<DeviceDetail['software'][number]>[] = [
-    { key: 'name', header: 'Name', sort: (r) => r.name, cell: (r) => <span className="text-text">{r.name}</span> },
-    { key: 'ver', header: 'Version', mono: true, cell: (r) => <VersionText v={r.version} /> },
+    // Long names ("Microsoft Visual C++ 2015-2022 Redistributable (x64) - 14.38…") wrap; version and publisher are
+    // cut with "…" (full text on hover), so the table fits its card at 1440 px.
+    {
+      key: 'name',
+      header: 'Name',
+      sort: (r) => r.name,
+      className: 'whitespace-normal',
+      cell: (r) => <span className="block min-w-48 break-words text-text">{r.name}</span>,
+    },
+    {
+      key: 'ver',
+      header: 'Version',
+      mono: true,
+      cell: (r) => (
+        <span className="block max-w-40 truncate" title={r.version ?? undefined}>
+          <VersionText v={r.version} />
+        </span>
+      ),
+    },
     {
       key: 'risk',
       header: 'Risk',
@@ -907,7 +939,20 @@ function SoftwareTab({ d }: { d: DeviceDetail }) {
         return risk ? <SoftwareRiskBadge risk={risk} /> : DASH
       },
     },
-    { key: 'pub', header: 'Publisher', sort: (r) => r.publisher, cell: (r) => r.publisher ?? DASH, hideBelow: 'md' },
+    {
+      key: 'pub',
+      header: 'Publisher',
+      sort: (r) => r.publisher,
+      cell: (r) =>
+        presentText(r.publisher) ? (
+          <span className="block max-w-56 truncate" title={r.publisher ?? undefined}>
+            {r.publisher}
+          </span>
+        ) : (
+          DASH
+        ),
+      hideBelow: 'md',
+    },
     {
       key: 'at',
       header: 'Installed',

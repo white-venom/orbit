@@ -117,6 +117,7 @@ def test_rdp_endpoints(admin: TestClient) -> None:
         "state",
         "client_name",
         "client_ip",
+        "client_ip_reported",
         "client_device_id",
         "client_branch_name",
         "client_room_name",

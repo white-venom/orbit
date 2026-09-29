@@ -222,10 +222,13 @@ def last_update(db: Session, device_id: int | None = None) -> datetime | None:
 class Totals:
     rx: int = 0
     tx: int = 0
+    first_day: date | None = None  # the earliest day with a row in the period
 
-    def add(self, rx: int, tx: int) -> None:
+    def add(self, rx: int, tx: int, day: date | None = None) -> None:
         self.rx += rx
         self.tx += tx
+        if day is not None and (self.first_day is None or day < self.first_day):
+            self.first_day = day
 
     @property
     def total(self) -> int:
@@ -241,8 +244,18 @@ def totals_by_device(rows: Iterable[DailyRow], today: date) -> dict[int, dict[st
             continue
         periods = ["30d"] + (["7d"] if age < 7 else []) + (["today"] if age == 0 else [])
         for p in periods:
-            out[r.device_id].setdefault(p, Totals()).add(r.rx, r.tx)
+            out[r.device_id].setdefault(p, Totals()).add(r.rx, r.tx, r.day)
     return out
+
+
+def first_day(db: Session, demo: bool, device: Device, rows: list[DailyRow]) -> date | None:
+    """The first IST day with data for one device: the oldest stored row (also before the range asked for); demo
+    numbers exist only for the days they are made for. None without data."""
+    if not rows:
+        return None
+    if demo:
+        return min(r.day for r in rows)
+    return db.scalar(select(func.min(DeviceDataUsage.day)).where(DeviceDataUsage.device_id == device.id))
 
 
 def device_totals(
@@ -259,7 +272,8 @@ def _collects(d: Device) -> bool:
 
 
 def attach_totals(db: Session, provider: Any, rows: list[tuple[Device, Any, Any]]) -> None:
-    """Fill data_today / data_7d / data_30d of DeviceSummary rows (views.summaries). One query, no Zabbix call."""
+    """Fill data_today / data_7d / data_30d / data_first_day of DeviceSummary rows (views.summaries). One query, no
+    Zabbix call."""
     from .schemas import DataTotalsOut
 
     if not rows:
@@ -272,6 +286,8 @@ def attach_totals(db: Session, provider: Any, rows: list[tuple[Device, Any, Any]
         for period, attr in (("today", "data_today"), ("7d", "data_7d"), ("30d", "data_30d")):
             if period in t:
                 setattr(s, attr, DataTotalsOut(rx_bytes=t[period].rx, tx_bytes=t[period].tx))
+        if "30d" in t:
+            s.data_first_day = t["30d"].first_day
 
 
 DeviceSort = Literal["data_today", "data_7d", "data_30d"]

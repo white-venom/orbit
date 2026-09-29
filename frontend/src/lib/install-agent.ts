@@ -42,8 +42,20 @@ export function zabbixPortFor(httpsPort: string): number {
   return httpsPort === '9443' ? 20051 : 10051
 }
 
-export function networkCheckCommand(pcIp: string | null | undefined, httpsPort: string): string {
-  return `Test-NetConnection ${orbitAddressFor(pcIp)} -Port ${zabbixPortFor(httpsPort)}`
+/**
+ * The Orbit addresses a PC should test before the install: the host IP on its own /24 when it is on one of the
+ * host's two LANs; otherwise (IP not known, or another subnet) both, because Orbit can't tell which one the PC
+ * reaches. The installer lists both addresses too, so the agent uses the one that answers.
+ */
+export function orbitAddressesFor(pcIp?: string | null): string[] {
+  const own = pcIp && IPV4.test(pcIp) ? ORBIT_HOST_IPS.find((h) => net24(h) === net24(pcIp)) : undefined
+  return own ? [own] : [...ORBIT_HOST_IPS]
+}
+
+/** One Test-NetConnection line per address from orbitAddressesFor(). */
+export function networkCheckCommands(pcIp: string | null | undefined, httpsPort: string): string[] {
+  const port = zabbixPortFor(httpsPort)
+  return orbitAddressesFor(pcIp).map((ip) => `Test-NetConnection ${ip} -Port ${port}`)
 }
 
 export function installerFilename(version: string | null | undefined): string {

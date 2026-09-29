@@ -146,7 +146,8 @@ test.describe('staff with limited rights', () => {
     await expect(tree2.getByRole('treeitem', { name: /^Head Office/ })).toBeVisible()
     await expect(tree2.getByRole('treeitem', { name: /^Branch/ })).toHaveCount(0)
     await expect(page.getByText(new RegExp(`^${accounts.total} devices$`))).toBeVisible()
-    for (const t of await page.getByRole('table', { name: 'Devices' }).locator('tbody td:nth-child(4)').allInnerTexts())
+    // Branch → Room is the 3rd column (the type is a line under the hostname).
+    for (const t of await page.getByRole('table', { name: 'Devices' }).locator('tbody td:nth-child(3)').allInnerTexts())
       expect(t).toBe('Head Office → Accounts')
     // No manage buttons
     await expect(page.getByRole('button', { name: 'Add device' })).toHaveCount(0)

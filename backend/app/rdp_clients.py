@@ -14,7 +14,13 @@ Where a new client goes is decided by `decide_placement` (naming rule first, the
 serves a branch" rule; see its docstring). Otherwise it waits under Pending with a note.
 
 Presence: we can't know if such a PC is off, so it is "online" while it has an active or idle
-session and "unknown" otherwise, never "offline". Internet is always unknown.
+session and "unknown" otherwise, never "offline". Internet is always unknown. Its "last seen" and
+"last used" also follow the login history: a logon (or failed logon) on any machine whose source IP
+is the PC's current address, when no other device has that address (`logon_seen_at`).
+
+The client's address: the RDP client reports its own IP (often a network card the office can't
+reach). The server's Remote Desktop and unlock logons carry the address the connection really came
+from, so that one is preferred when it is safe (`client_ips`); the reported one is kept next to it.
 
 When the agent is installed later and a device with the same hostname appears, the agent device
 wins: session links move to it and the RDP-only record is retired (auto, so it may come back).
@@ -27,6 +33,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -34,9 +41,9 @@ from typing import Any
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
-from .models import Branch, Device, Event, RdpSession, Room
+from .models import Branch, Device, Event, LogonEvent, RdpSession, Room
 from .providers.base import DeviceLive, Provider
-from .timeutil import as_utc, iso
+from .timeutil import as_utc, iso, utcnow
 
 log = logging.getLogger("orbit.rdp_clients")
 
@@ -47,6 +54,7 @@ IP_MATCH_WINDOW = timedelta(hours=24)
 NETBIOS_LEN = 15
 PRESENT_STATES = ("active", "idle")
 PENDING_NOTE = "Seen as an RDP client"
+LOGON_SEEN_WINDOW = timedelta(days=90)  # logons from an agentless PC's address older than this are not looked at
 SERVER_RULE_WINDOW = timedelta(days=30)
 GENERAL_ROOM_NAME = "general"
 MULTI_BRANCH_KEY = "rdp_multi_branch"
@@ -85,6 +93,23 @@ def _is_private(ip: str) -> bool:
         return ipaddress.ip_address(ip).is_private
     except ValueError:
         return False
+
+
+def usable_client_ip(ip: str | None) -> bool:
+    """A private address of another machine: not loopback ("127.0.0.1" on a console logon), link-local or empty."""
+    try:
+        a = ipaddress.ip_address((ip or "").strip())
+    except ValueError:
+        return False
+    return a.is_private and not (a.is_loopback or a.is_link_local or a.is_unspecified)
+
+
+def same_pc_name(a: str | None, b: str | None) -> bool:
+    """Host names equal, also when one is the 15-character NetBIOS form (CLIENTNAME) of the other."""
+    if not a or not b:
+        return False
+    x, y = a.strip().upper(), b.strip().upper()
+    return x == y or (x[:NETBIOS_LEN] == y[:NETBIOS_LEN] and NETBIOS_LEN in (len(x), len(y)))
 
 
 def _is_open_scan_unknown(d: Device) -> bool:
@@ -291,15 +316,65 @@ def _later(a: datetime | None, b: datetime | None) -> datetime | None:
     return a if as_utc(a) >= as_utc(b) else b
 
 
+def logon_seen_at(db: Session, devices: Sequence[Device]) -> dict[int, datetime]:
+    """Agentless RDP-connected PCs: the latest logon or failed logon, on any machine, whose source IP is the PC's
+    current address (e.g. a user unlocking their session on an RDP server from it), when it is not older than the
+    PC's stored last_seen_at (the live refresh stores it there) and at most 90 days old. Only private addresses, and
+    only when no other device has that address: then it is not clear whose logon it was. Agent devices never use
+    this (their agent is the truth)."""
+    by_ip: dict[str, list[Device]] = {}
+    for d in devices:
+        if is_rdp_only(d) and d.state != "retired" and d.id is not None and usable_client_ip(d.primary_ip):
+            by_ip.setdefault(str(d.primary_ip).strip(), []).append(d)
+    if not by_ip:
+        return {}
+    ips = list(by_ip)
+    owners = dict(
+        db.execute(
+            select(Device.primary_ip, func.count())
+            .where(Device.primary_ip.in_(ips), Device.state != "retired")
+            .group_by(Device.primary_ip)
+        )
+        .tuples()
+        .all()
+    )
+    wanted = {ip: ds[0] for ip, ds in by_ip.items() if len(ds) == 1 and owners.get(ip, 0) <= 1}
+    if not wanted:
+        return {}
+    now = utcnow()
+    since = now - LOGON_SEEN_WINDOW
+    stored = [as_utc(d.last_seen_at) for d in wanted.values() if d.last_seen_at is not None]
+    if len(stored) == len(wanted):
+        since = max(since, min(stored))  # older logons can't matter (the index on `at` keeps this cheap)
+    rows = db.execute(
+        select(LogonEvent.source_ip, func.max(LogonEvent.at))
+        .where(
+            LogonEvent.source_ip.in_(list(wanted)),
+            LogonEvent.event.in_(("logon", "failed")),
+            LogonEvent.at >= since,
+        )
+        .group_by(LogonEvent.source_ip)
+    ).tuples()
+    out: dict[int, datetime] = {}
+    for ip, at in rows:
+        d = wanted.get(str(ip))
+        if d is not None and at is not None and (d.last_seen_at is None or as_utc(at) >= as_utc(d.last_seen_at)):
+            out[d.id] = min(as_utc(at), now)
+    return out
+
+
 def apply_presence(db: Session, devices: list[Device], live: dict[int, DeviceLive]) -> dict[int, DeviceLive]:
     """Replace the provider's live state of RDP-only devices with what their open sessions say.
 
     last_seen_at is the latest update of any active/idle open session (never older than the stored value):
-    a session that goes on for days keeps the PC "last seen" now, not when the record was created. The live
-    refresh (live.update_devices) stores it for online devices."""
+    a session that goes on for days keeps the PC "last seen" now, not when the record was created. A newer logon
+    from the PC's address (`logon_seen_at`) counts too, for last_seen_at and last_input_at ("last used"), but
+    never makes the PC "online": only an open session does. The live refresh (live.update_devices) stores
+    last_seen_at."""
     rdp_ids = [d.id for d in devices if is_rdp_only(d) and d.id is not None]
     if not rdp_ids:
         return live
+    by_logon = logon_seen_at(db, devices)
     best: dict[int, RdpSession] = {}
     seen: dict[int, datetime] = {}
     for i in range(0, len(rdp_ids), 500):
@@ -322,8 +397,13 @@ def apply_presence(db: Session, devices: list[Device], live: dict[int, DeviceLiv
         if not is_rdp_only(d):
             continue
         s = best.get(d.id)
-        if s is None or d.state == "retired":
-            live[d.id] = DeviceLive()  # unknown, never offline: we can't tell
+        if d.state == "retired":
+            live[d.id] = DeviceLive()
+            continue
+        logon = by_logon.get(d.id)
+        if s is None:
+            # Unknown, never offline: we can't tell. A logon from its address still says when it was last seen / used.
+            live[d.id] = DeviceLive(last_seen_at=_later(d.last_seen_at, logon), last_input_at=logon)
             continue
         last_input = s.updated_at - timedelta(seconds=s.idle_seconds) if s.idle_seconds is not None else None
         live[d.id] = DeviceLive(
@@ -331,8 +411,8 @@ def apply_presence(db: Session, devices: list[Device], live: dict[int, DeviceLiv
             internet="unknown",
             health="unknown",
             logged_in_user=s.username,
-            last_input_at=last_input,
-            last_seen_at=_later(d.last_seen_at, seen.get(d.id)),
+            last_input_at=_later(last_input, logon),
+            last_seen_at=_later(_later(d.last_seen_at, seen.get(d.id)), logon),
         )
     return live
 
@@ -606,3 +686,120 @@ def note_session(d: Device, state: str, client_ip: str | None, server: Device, n
                     d.notes = note
     if changed:
         _set_info(d, info)
+
+
+# ---- The client's address ---------------------------------------------------------------------------------------
+# The RDP client reports its own address (mstsc sends one of the PC's IPs), which can be a network card the office
+# can't reach: DESKTOP-E7RVTJK reports 192.168.0.70 while the server sees its connections from 192.168.72.5. The
+# server's Remote Desktop logons (type 10, also on every reconnect) and unlocks (type 7) carry the address the
+# connection really came from.
+
+CLIENT_IP_LOGON_TYPES = (7, 10)
+LOGON_SLACK = timedelta(seconds=10)  # a session's logon time and its logon event are a moment apart
+CLAIMING_SOURCES = ("agent", "manual")  # devices whose address is known, not only taken from a session
+
+
+@dataclass(frozen=True)
+class ClientIp:
+    ip: str | None  # the address to show and to match the client PC by
+    reported: str | None = None  # the client's own report, only when it differs from `ip`
+
+
+def _session_end(s: RdpSession, now: datetime) -> datetime:
+    return as_utc(s.ended_at) if s.ended_at is not None else now
+
+
+def _same_windows_session(a: RdpSession, b: RdpSession) -> bool:
+    return (
+        a is b
+        or (a.id is not None and a.id == b.id)
+        or (a.server_id == b.server_id and a.session_id == b.session_id and as_utc(a.logon_at) == as_utc(b.logon_at))
+    )
+
+
+def client_ips(db: Session, sessions: Sequence[RdpSession], now: datetime | None = None) -> list[ClientIp]:
+    """The address of each session's client PC (same order as `sessions`).
+
+    Preferred: the source IP of the latest Remote Desktop or unlock logon of the session's user on the session's
+    server, between the session's logon and its end (or now). Used only when that is safe, else the reported IP:
+    - never across users: only the session user's own logons count (several users can share one client address);
+    - the user has no other session on that server in the same time (sessions from two PCs: whose logon was it?);
+    - a private address that is not loopback / link-local;
+    - no agent or manually added device with another name has that address (the logon came from another PC).
+    The stored row keeps the reported IP; the live refresh matches client PCs by this one, and the API shows it
+    with the reported one as `client_ip_reported`."""
+    now = now or utcnow()
+    out = [ClientIp((s.client_ip or "").strip() or None) for s in sessions]
+    idx = [i for i, s in enumerate(sessions) if (s.client_name or "").strip() and s.username and s.server_id]
+    if not idx:
+        return out
+    servers = {sessions[i].server_id for i in idx}
+    users = {sessions[i].username.lower() for i in idx}
+    start = min(as_utc(sessions[i].logon_at) for i in idx) - LOGON_SLACK
+    end = max(_session_end(sessions[i], now) for i in idx)
+    events: dict[tuple[int, str], list[tuple[datetime, str]]] = {}
+    for dev, user, at, ip in db.execute(
+        select(LogonEvent.device_id, LogonEvent.username, LogonEvent.at, LogonEvent.source_ip).where(
+            LogonEvent.device_id.in_(servers),
+            func.lower(LogonEvent.username).in_(users),
+            LogonEvent.event == "logon",
+            LogonEvent.logon_type.in_(CLIENT_IP_LOGON_TYPES),
+            LogonEvent.source_ip.is_not(None),
+            LogonEvent.at >= start,
+            LogonEvent.at <= end,
+        )
+    ).tuples():
+        if usable_client_ip(ip):
+            events.setdefault((dev, user.lower()), []).append((as_utc(at), str(ip).strip()))
+    if not events:
+        return out
+    # Every session of these users on these servers in that time: the given ones plus the stored ones.
+    group: dict[tuple[int, str], list[RdpSession]] = {}
+    stored = db.scalars(
+        select(RdpSession).where(
+            RdpSession.server_id.in_(servers),
+            func.lower(RdpSession.username).in_(users),
+            RdpSession.logon_at <= end,
+            or_(RdpSession.ended_at.is_(None), RdpSession.ended_at >= start),
+        )
+    ).all()
+    for s in [*(sessions[i] for i in idx), *stored]:
+        key = (s.server_id, s.username.lower())
+        known = group.setdefault(key, [])
+        if not any(_same_windows_session(s, k) for k in known):
+            known.append(s)
+    picks: dict[int, str] = {}
+    for i in idx:
+        s = sessions[i]
+        key = (s.server_id, s.username.lower())
+        lo, hi = as_utc(s.logon_at) - LOGON_SLACK, _session_end(s, now)
+        mine = [e for e in events.get(key, []) if lo <= e[0] <= hi]
+        if not mine:
+            continue
+        others = [
+            o
+            for o in group.get(key, [])
+            if not _same_windows_session(o, s) and as_utc(o.logon_at) < hi and _session_end(o, now) > lo
+        ]
+        if others:
+            continue  # the user has another session there at the same time: keep what the client says
+        picks[i] = max(mine)[1]
+    if not picks:
+        return out
+    claimed: dict[str, list[str]] = {}
+    for host, ip in db.execute(
+        select(Device.hostname, Device.primary_ip).where(
+            Device.primary_ip.in_(set(picks.values())),
+            Device.state != "retired",
+            Device.discovered_by.in_(CLAIMING_SOURCES),
+        )
+    ).tuples():
+        claimed.setdefault(str(ip), []).append(host)
+    for i, ip in picks.items():
+        s = sessions[i]
+        if any(not same_pc_name(host, s.client_name) for host in claimed.get(ip, [])):
+            continue
+        reported = out[i].ip
+        if ip != reported:
+            out[i] = ClientIp(ip, reported)
+    return out

@@ -104,6 +104,7 @@ sudo orbit-compose ps
 All sites are on host port **8443** (9443 for the test VM on the Alt port set), never 443: IIS owns 443 on the host.
 Done for `orbit-test` on 2026-09-25 (all passwords are DPAPI files in `E:\Orbit-VM\secrets\`, readable only by `sujeet`).
 1. **MeshCentral**: https://mesh.orbit:8443. Create an account right away. The first account becomes the admin.
+   - 2-step verification is forced (section 9): at the first login MeshCentral keeps you on *My Account* until you add an authenticator app.
    - Without the browser (what was done): in the VM,
      `sudo docker exec -w /opt/meshcentral orbit-meshcentral-1 node meshcentral/meshcentral --createaccount orbitadmin --pass '<pw>' --email orbitadmin@orbit.lan`,
      then `sudo docker restart orbit-meshcentral-1`. The first account is site admin by itself (`--adminaccount` only works while MeshCentral is stopped).
@@ -138,3 +139,36 @@ Done for `orbit-test` on 2026-09-25 (all passwords are DPAPI files in `E:\Orbit-
   .\Pull-OrbitBackup.ps1 -RegisterTask -CopyTo \\<other-machine>\OrbitBackup
   ```
 - Once a month, export the whole VM as an OVA (`06-move-to-xeon.md`).
+
+## 9. MeshCentral: certificate check and 2-step verification
+Why: `docs/security-review.md`, N1 and N3.
+
+**What the bootstrap does (nothing to do by hand):**
+- It makes a fixed certificate for `mesh.orbit` in `/opt/orbit/mesh-cert`: RSA, 2 years, signed by the Orbit root CA (the same root as the dashboard, so PCs need nothing new).
+- Caddy serves it for `mesh.orbit` only (`MESH_TLS_MODE=file` in `/opt/orbit/.env`). A fresh VM starts with Caddy's own certificate, because the root CA exists only after Caddy's first start; the bootstrap switches over at its end.
+- MeshCentral reads the same certificate from Caddy (`certUrl`) and agents are checked against it (`ignoreAgentHashCheck: false`).
+- MeshCentral is restarted only when its config or that certificate changed. Agents reconnect by themselves.
+- Renewal: every bootstrap run (so every `Update-OrbitVM.ps1`) renews the certificate when less than 60 days are left. Deploy at least once in that window; `Test-OrbitMeshTls.ps1` warns 30 days before the end.
+
+**Check (Windows, sujeet):** `powershell -ExecutionPolicy Bypass -File .\infra\host\Test-OrbitMeshTls.ps1`. It is read-only and ends with `RESULT: OK` or `RESULT: PROBLEM` and the reasons.
+
+**Rollback (in the VM), if agents stop connecting:**
+```
+sudo orbit-mesh-hashcheck off      # the old behaviour: agents are not checked (unsafe on the LAN)
+sudo orbit-mesh-hashcheck on       # the check back on
+sudo orbit-mesh-hashcheck status
+```
+The choice is kept in `/opt/orbit/.env` (`MESH_AGENT_HASH_CHECK`), so later deploys keep it.
+
+**2-step verification** (forced for every MeshCentral account):
+1. https://mesh.orbit:8443 → log in → tab *My Account* → *Account Security* → *Manage authenticator app*.
+2. Scan the QR code with an authenticator app, type the 6-digit code, OK.
+3. *Manage backup codes* → generate and keep them offline.
+
+**Phone and backup codes lost** (break-glass, in the VM; not tested here, from MeshCentral's `--resetaccount` help). It removes 2-step verification and sets a new password. MeshCentral must be stopped:
+```
+sudo orbit-compose stop meshcentral
+sudo orbit-compose run --rm --no-deps --entrypoint node meshcentral /opt/meshcentral/meshcentral/meshcentral --configfile /opt/meshcentral/meshcentral-data/config.json --resetaccount <user> --pass '<temporary password>'
+sudo orbit-compose start meshcentral
+```
+Then log in, change the password and set up 2-step verification again.

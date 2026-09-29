@@ -1,6 +1,6 @@
 # Orbit — repository map
 
-*Last updated: 2026-09-28*
+*Last updated: 2026-09-28 (Phase 2 security prerequisites)*
 
 ```
 Orbit/
@@ -25,11 +25,15 @@ Orbit/
 │       ├── pages/         One file per screen (overview, devices, device-detail, pending, rdp,
 │       │                  security, logins, lines, firewalls, networks, locations, staff, audit, settings,
 │       │                  agent-updates, internet-usage, login) plus dialogs (line-dialog, network-dialog, firewall-dialog,
-│       │                  unknown-devices, install-agent-dialog…; device-retired = banner on retired devices)
-│       ├── components/    ui/ (buttons, tables, dialogs, badges…), layout/ (sidebar, top bar),
+│       │                  unknown-devices, install-agent-dialog…; device-retired = banner on retired devices,
+│       │                  device-pending = "Waiting for approval" banner)
+│       ├── components/    ui/ (buttons, tables, dialogs, badges, Banner…), layout/ (sidebar, top bar),
 │       │                  charts, hierarchy tree, column-chooser ("Columns" menu of a table),
-│       │                  data-usage (Data used / Sites cards, daily bar chart, Top data users)
-│       ├── lib/           API client, types (mirror the contract), auth, formatting, status mapping;
+│       │                  data-usage (Data used / Sites cards, daily bar chart, Top data users), purpose-split,
+│       │                  step-up-dialog ("Confirm it's you", mounts itself), device-identity-alert (two agents
+│       │                  claim one device: keep / move / accept the new remote-control link)
+│       ├── lib/           API client (+ step-up.ts: one shared confirm dialog, then the request is sent again),
+│       │                  types (mirror the contract), auth, formatting, status mapping, staff.ts (Staff page edits);
 │       │                  device-columns.ts (saved column choice, inventory/activation labels; the Devices
 │       │                  table's column registry itself is DEVICE_COLUMNS in pages/devices.tsx);
 │       │                  data-usage.ts (+ -queries.ts): bytes formatting, site names, help texts, hooks
@@ -40,7 +44,10 @@ Orbit/
 │   │   ├── routers/       One file per API area (auth, users, devices, rdp, lines…)
 │   │   ├── providers/     demo.py (fake data), zabbix.py (real data), base.py (interface)
 │   │   ├── models.py      Database tables · schemas.py response shapes
-│   │   ├── security.py    Passwords, sessions, 2FA · permissions.py, scope.py rights
+│   │   ├── security.py    Passwords, sessions, 2FA, step-up tokens · permissions.py, scope.py rights
+│   │   ├── control.py     Guard rails for every Phase 2 control action: right → device → manage scope →
+│   │   │                  step-up, one audit entry per device with the result
+│   │   ├── device_identity.py  A second agent claiming a device (claims, events, the admin's decision)
 │   │   ├── live.py        Session history and online/offline events
 │   │   ├── risk.py        Risky-port rules and security issues; antivirus state + Windows activation rules
 │   │   ├── logons.py      Login history storage · demo_logons.py demo history
@@ -62,7 +69,7 @@ Orbit/
 │   │                      line pings from a PC on the trading network)
 │   ├── helper/            Runs in each user session (idle time, window titles; screenshots later)
 │   ├── updater/           updater.ps1: installs signed agent updates (task, SYSTEM, every 15 min)
-│   ├── VERSION            Agent version (0.2.0)
+│   ├── VERSION            Agent version (0.2.2)
 │   ├── zabbix/            Agent 2 config template + UserParameters
 │   ├── installer/         Install-Orbit.ps1 (+ .cmd), Push-OrbitInstall.ps1 (mass install)
 │   └── tests/             Test-Collectors.ps1 (read-only local test), Test-Updater.ps1 (temp folder only),
@@ -72,8 +79,11 @@ Orbit/
     ├── host/              Windows host: Setup-OrbitHost.ps1 (admin, once), New-OrbitVM.ps1,
     │                      VM control, backup pull; live tools: Update-OrbitVM.ps1 (deploy HEAD),
     │                      Import-OrbitZabbixTemplates.ps1, Get-OrbitLiveStatus.ps1, Get-OrbitZabbixItems.ps1,
-    │                      Set-OrbitAdminPassword.ps1, Clear-OrbitDemoData.ps1, Set-OrbitZabbixPsk.ps1 (agent encryption)
-    ├── vm/                bootstrap.sh (once inside the VM) and the helper scripts the host tools run there
+    │                      Set-OrbitAdminPassword.ps1, Clear-OrbitDemoData.ps1, Set-OrbitZabbixPsk.ps1 (agent encryption),
+    │                      Test-OrbitMeshTls.ps1 (read-only: is MeshCentral's agent certificate check healthy?)
+    ├── vm/                bootstrap.sh (once inside the VM) and the helper scripts the host tools run there;
+    │                      orbit-mesh-cert.sh (fixed mesh.orbit certificate), orbit-mesh-hashcheck.sh (on/off
+    │                      rollback switch, installed as `orbit-mesh-hashcheck`), orbit-meshtls-check.sh
     ├── tools/             Test-ScriptParameters.ps1; New-OrbitInstallerZip.ps1 (zip for the PCs; -Upload puts it
     │                      in the VM for the dashboard's "Install agent"); agent update
     │                      signing: New-OrbitAgentSigningKey.ps1, New-OrbitAgentPackage.ps1, Publish-OrbitAgentUpdate.ps1

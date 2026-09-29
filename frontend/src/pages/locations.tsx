@@ -20,7 +20,7 @@ import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { useDevices, useTree } from '@/lib/queries'
 import { absoluteTime, relativeTime, DASH } from '@/lib/format'
-import { onlineStatus } from '@/lib/status'
+import { deviceStatus } from '@/lib/status'
 import { canEditBranches, findRoom, ownsBranch, plural } from '@/lib/locations'
 import type { Branch, DeviceSummary, Room } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
@@ -176,21 +176,36 @@ export function LocationsPage() {
       key: 'host',
       header: 'Hostname',
       sort: (d) => d.hostname,
+      // The logged-in user is a small line under the name ("WIN-OBU4J742GQC\Pankaj" is long: cut with "…", full name
+      // on hover), so the row actions stay in the card at 1440 px with the tree open.
       cell: (d) => (
         <span className="flex items-center gap-2">
           <DeviceTypeIcon type={d.type} />
-          <Mono className="font-medium text-text">{d.hostname}</Mono>
+          <span className="flex min-w-0 flex-col leading-tight">
+            <Mono className="font-medium text-text">{d.hostname}</Mono>
+            {d.logged_in_user ? (
+              <span className="relative block max-w-36 truncate text-xs text-subtle" title={`Logged in: ${d.logged_in_user}`}>
+                <span className="sr-only">Logged in: </span>
+                {d.logged_in_user}
+              </span>
+            ) : null}
+          </span>
         </span>
       ),
     },
-    { key: 'online', header: 'Status', sort: (d) => d.online, cell: (d) => <StatusText status={onlineStatus[d.online]} /> },
+    {
+      key: 'online',
+      header: 'Status',
+      sort: (d) => (d.state === 'retired' ? 'retired' : d.online),
+      cell: (d) => <StatusText status={deviceStatus(d)} />,
+    },
     {
       key: 'where',
       header: 'Branch → Room',
       sort: (d) => `${d.branch_name ?? ''} ${d.room_name ?? ''}`,
       cell: (d) =>
         d.room_name ? (
-          <span className="text-muted">
+          <span className="block max-w-40 truncate text-muted" title={`${d.branch_name ?? ''} → ${d.room_name}`}>
             {d.branch_name}
             <span className="text-subtle"> → </span>
             {d.room_name}
@@ -201,21 +216,6 @@ export function LocationsPage() {
       hideBelow: 'lg',
     },
     { key: 'ip', header: 'IP', mono: true, sort: (d) => d.primary_ip, cell: (d) => d.primary_ip ?? DASH, hideBelow: 'md' },
-    {
-      key: 'user',
-      header: 'User',
-      sort: (d) => d.logged_in_user,
-      // "WIN-OBU4J742GQC\Pankaj" is long: cut with "…" (full name on hover) so the row actions stay in the card.
-      cell: (d) =>
-        d.logged_in_user ? (
-          <span className="block max-w-[150px] truncate" title={d.logged_in_user}>
-            {d.logged_in_user}
-          </span>
-        ) : (
-          DASH
-        ),
-      hideBelow: 'xl',
-    },
     {
       key: 'seen',
       header: 'Last seen',

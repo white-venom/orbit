@@ -109,7 +109,7 @@ A PostgreSQL without admin rights on Windows (what was used on the dev PC):
 - Get the EnterpriseDB "binaries" zip for 16.x (get.enterprisedb.com) and extract its `pgsql` folder to `C:\Users\<you>\tools\pgsql16`. It needs the VC++ 2015-2022 runtime. If that runtime isn't installed, copy Microsoft-signed `msvcp140.dll`, `vcruntime140.dll` and `vcruntime140_1.dll` into `pgsql16\bin`.
 - `initdb -D <dir>\data -U postgres --pwfile=<file> --auth=scram-sha-256 --encoding=UTF8`
 - In `postgresql.conf` set `listen_addresses = '127.0.0.1'` and `port = 55432`. Allow only `127.0.0.1/32` in `pg_hba.conf`.
-- `pg_ctl -D <dir>\data -l <dir>\server.log start`, then create the role `orbit` and the databases `orbit` and `orbit_test` owned by it.
+- `pg_ctl -D <dir>\data -l <dir>\server.log start`, then create the role `orbit` and the databases `orbit` and `orbit_test` owned by it. Don't pipe `pg_ctl start` into another command (e.g. `| Select-Object`): the server inherits the pipe, so PowerShell waits for ever. Start it on its own line, then run the tests.
 - Stop it with `pg_ctl -D <dir>\data stop` when you are done.
 
 Things that behave differently on PostgreSQL, and are handled in the code:
@@ -172,9 +172,9 @@ The container runs as a non-root user. Caddy terminates HTTPS in front of it.
   - Staff get the permissions picked from `GET /api/permissions`, plus a scope (`all`, or `branch_ids` / `room_ids`).
   - Anything out of scope is left out of lists. Asking for it by id gives 404.
 - **Audit:** every write, every login (success or failure) and every logout is written to `audit_log`.
-- **Live refresh** (`app/live.py`): runs at most every `ORBIT_REFRESH_SECONDS`, triggered by dashboard requests. It:
+- **Live refresh** (`app/live.py`): runs at most every `ORBIT_REFRESH_SECONDS`. Dashboard requests trigger it, and in Zabbix mode a background loop also runs it, so events are recorded when nobody has the dashboard open (both share one lock). It:
   - copies the RDP sessions into the DB. When a session disappears, it is ended, which builds the history.
-  - raises `device_offline` / `device_online` / `line_down` / `line_up` events.
+  - raises `device_offline` / `device_online` / `line_down` / `line_up` events. A `device_offline` event is dated when the device's data stopped, not when Orbit noticed.
   - raises `room_switch_suspect` when every PC (3 or more) in a room goes offline.
 - **Zabbix mode:**
   - A background loop (`sync_hosts`) copies auto-registered agent hosts into Orbit as **pending** devices. The identity is `orbit.inventory.device_key`: BIOS serial → SMBIOS UUID → baseboard serial → NIC MAC.

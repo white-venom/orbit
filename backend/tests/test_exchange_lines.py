@@ -60,6 +60,11 @@ def _insert(engine: Any, sql: str) -> None:
         conn.execute(text(sql))
 
 
+def _json(value: Any) -> Any:
+    # A raw SELECT gives JSON as text on SQLite, but already decoded on PostgreSQL.
+    return json.loads(value) if isinstance(value, str | bytes) else value
+
+
 def test_migrations_0008_0011_up_and_down(tmp_path: Path) -> None:
     url = db_url_for(tmp_path, "m8.db")
     cfg = _cfg(url)
@@ -74,7 +79,7 @@ def test_migrations_0008_0011_up_and_down(tmp_path: Path) -> None:
         command.upgrade(cfg, "0008")
         with engine.connect() as conn:
             row = conn.execute(text("SELECT kind, probe_ips, exchange FROM lines WHERE name = 'Old'")).one()
-        assert row[0] == "internet" and json.loads(row[1]) == [] and row[2] is None
+        assert row[0] == "internet" and _json(row[1]) == [] and row[2] is None
         _insert(
             engine,
             "INSERT INTO lines (name, kind, isp, static_ips, exchange, created_at) "
@@ -85,8 +90,8 @@ def test_migrations_0008_0011_up_and_down(tmp_path: Path) -> None:
         with engine.connect() as conn:
             row = conn.execute(text("SELECT segments, check_method, member FROM lines WHERE name = 'X'")).one()
             old = conn.execute(text("SELECT segments, check_method FROM lines WHERE name = 'Old'")).one()
-        assert json.loads(row[0]) == ["MCX"] and row[1] == "agent" and row[2] is None
-        assert json.loads(old[0]) == [] and old[1] is None
+        assert _json(row[0]) == ["MCX"] and row[1] == "agent" and row[2] is None
+        assert _json(old[0]) == [] and old[1] is None
         command.downgrade(cfg, "0007")
         with engine.connect() as conn:
             kinds = {r[0] for r in conn.execute(text("SELECT kind FROM lines"))}

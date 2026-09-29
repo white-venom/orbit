@@ -322,6 +322,36 @@ class AgentUpdateStatus(Base):
     checks: Mapped[int] = mapped_column(Integer, default=0)
 
 
+class DeviceIdentityClaim(Base):
+    """Another agent claims to be this device (security review D1). Nothing from it is applied: the Zabbix sync
+    keeps its facts here and raises one event; an admin decides (app/device_identity.py).
+
+    kind "zabbix_host": a second Zabbix host reports the device's key (claim_key = that host id).
+    kind "mesh_node": a different MeshCentral node id was reported (claim_key = the node id).
+    status: open | ignored (admin chose "keep", or the old host after a move) | accepted."""
+
+    __tablename__ = "device_identity_claims"
+    __table_args__ = (UniqueConstraint("device_id", "kind", "claim_key", name="uq_device_identity_claims_claim"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    claim_key: Mapped[str] = mapped_column(String(128))
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)
+    zabbix_host_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    host_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    bound_host_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    bound_host_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    ips: Mapped[list[str]] = mapped_column(JSON, default=list)
+    agent_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    mesh_node_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    first_seen_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_seen_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
 class DeviceDataUsage(Base):
     """Bytes per device, network card and IST calendar day, from the agent's NIC counters (Zabbix
     net.if.in/out, see app/data_usage.py). All traffic of the card, not only internet. Kept 400 days."""

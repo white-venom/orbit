@@ -160,6 +160,10 @@ function TotpCard() {
           Optional extra protection for super admins. When it's on, sign-in asks for a code from an authenticator app
           (Google Authenticator, Microsoft Authenticator) as well as your password.
         </p>
+        <p className="text-sm text-muted">
+          Sensitive actions (changing the other super admin, agent updates, remote control) ask you to confirm it's you.
+          With 2-step verification on, you can use a code there instead of your password. Each code works only once.
+        </p>
         {user.totp_enabled ? (
           <form
             className="flex flex-wrap items-end gap-2"

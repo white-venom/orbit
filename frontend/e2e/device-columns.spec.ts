@@ -5,7 +5,8 @@
 import { expect, test, type Page } from '@playwright/test'
 import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage } from './helpers'
 
-const DEFAULT_HEADERS = ['Hostname', 'Status', 'Type', 'Branch → Room', 'IP', 'Internet', 'Last used']
+// The type is a small line under the hostname in the default set (the Type column is one tick away).
+const DEFAULT_HEADERS = ['Hostname', 'Status', 'Branch → Room', 'IP', 'Internet', 'Last used']
 
 function table(page: Page) {
   return page.getByRole('table', { name: 'Devices' })
@@ -61,7 +62,7 @@ test.describe('Device list columns', () => {
     expect(fit.scroll, `table ${fit.scroll}px in a ${fit.client}px card (${fit.widths})`).toBeLessThanOrEqual(fit.client + 1)
     await expectNoOverflow(page, 'devices 1440')
 
-    const button = page.getByRole('button', { name: /^Columns: 7 of \d+ shown$/ })
+    const button = page.getByRole('button', { name: /^Columns: 6 of \d+ shown$/ })
     // The total comes from the column registry (other columns may be added later).
     const total = Number((await button.getAttribute('aria-label'))?.match(/of (\d+)/)?.[1])
     expect(total).toBeGreaterThanOrEqual(17)

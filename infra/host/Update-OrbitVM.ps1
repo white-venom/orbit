@@ -9,8 +9,10 @@
       2. build the dashboard on Windows (tsc + vite) -> orbit-dist.tgz
       3. copy both to the VM over SSH (127.0.0.1:2222, key ~\.ssh\orbit_ed25519)
       4. in the VM: unpack, put the dashboard in /opt/orbit/src/frontend/dist and run
-         'bootstrap.sh --skip-ui-build' (safe to re-run; keeps /opt/orbit/.env and data)
-      5. check https://orbit:8443/api/health through the host IP
+         'bootstrap.sh --skip-ui-build' (safe to re-run; keeps /opt/orbit/.env and data). It also makes or
+         renews the fixed mesh.orbit certificate and restarts MeshCentral only when its config or that
+         certificate changed (docs/security-review.md, N1)
+      5. check https://orbit:8443/api/health through the host IP (then run Test-OrbitMeshTls.ps1 for MeshCentral)
     sudo in the VM needs the guest password. It is read from the DPAPI file in <VmRoot>\secrets
     (only readable by the operator) and sent to 'sudo -S' on stdin; it is never printed or written.
 
@@ -144,4 +146,7 @@ Write-Host "   https://${HostIp}:${HttpsPort}/api/health -> $health"
 $page = & curl.exe -sk --max-time 5 "https://${HostIp}:${HttpsPort}/" 2>$null
 if (($page -join '') -match '<div id="root">') { Write-Host "   Dashboard page served on the IP: OK" -ForegroundColor Green }
 else { Write-Host "   Dashboard page NOT served on the IP" -ForegroundColor Red; exit 1 }
+# MeshCentral behind its fixed certificate (security review N1). Full check: .\Test-OrbitMeshTls.ps1
+$mesh = & curl.exe -sk -o NUL -w '%{http_code}' --max-time 5 --resolve "mesh.orbit:${HttpsPort}:${HostIp}" "https://mesh.orbit:${HttpsPort}/" 2>$null
+Write-Host "   https://mesh.orbit:${HttpsPort}/ -> HTTP $mesh (agent certificate check: run .\Test-OrbitMeshTls.ps1 in a few minutes)"
 Write-Host "Deployed: $head" -ForegroundColor Green

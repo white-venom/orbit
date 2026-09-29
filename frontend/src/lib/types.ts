@@ -31,9 +31,12 @@ export type Permission =
   | 'lines.view'
   | 'firewalls.view'
   | 'networks.view'
-  | 'remote.connect'
+  | 'remote.view'
+  | 'remote.control'
   | 'remote.screenshot'
   | 'power.control'
+  | 'scripts.run'
+  | 'software.install'
   | 'firewall.control'
   | 'audit.view'
 
@@ -202,6 +205,8 @@ export interface DeviceSummary {
   data_today?: DataTotals | null
   data_7d?: DataTotals | null
   data_30d?: DataTotals | null
+  /** First IST day with data in the last 30 days ("2026-09-28"); later than a period's start = history shorter than it. */
+  data_first_day?: string | null
 }
 
 /** Bytes received (download) and sent (upload) in a period. */
@@ -310,7 +315,10 @@ export interface RdpSession {
   username: string
   state: SessionState
   client_name: string | null
+  /** Where the server's logons came from when that is safe to tell, else what the client reported. */
   client_ip: string | null
+  /** The address the client reported itself, only when it differs from client_ip. */
+  client_ip_reported?: string | null
   client_device_id: number | null
   client_branch_name: string | null
   client_room_name: string | null
@@ -321,6 +329,13 @@ export interface RdpSession {
 }
 
 export type LogonEventKind = 'logon' | 'logoff' | 'failed' | 'lock' | 'unlock'
+
+/** The client PC of the Remote Desktop session a logon event happened in (null fields when unclear). */
+export interface LogonSessionClient {
+  client_name: string | null
+  client_ip: string | null
+  client_device_id: number | null
+}
 
 export interface LogonEvent {
   id: number
@@ -337,6 +352,13 @@ export interface LogonEvent {
   source_device_id?: number | null
   /** A Remote Desktop logon that only reconnected to an existing session. */
   reconnect?: boolean
+  /** Reconnects less than 60 s apart are one row (the last): how many, and when the first was. */
+  repeat_count?: number
+  first_at?: Ts | null
+  /** A logon that ended at once while the user already worked there: a password prompt, not a sign-in. */
+  password_check?: boolean
+  /** A failed logon on the lock screen of this user's Remote Desktop session: the session's client PC. */
+  in_rdp_session?: LogonSessionClient | null
   device_id: number
   hostname: string
   branch_name: string | null
@@ -397,6 +419,37 @@ export interface DeviceDetail extends DeviceSummary {
   /** Retired devices: when, and the device that replaced it (an RDP-connected PC record whose PC got the agent). */
   retired_at?: Ts | null
   replaced_by?: { id: number; hostname: string; discovered_by: DiscoveredBy } | null
+  /** Open identity alerts: another agent says it is this device (security review D1). Empty = nothing to decide. */
+  identity_claims?: IdentityClaim[]
+}
+
+/**
+ * zabbix_host: a second Zabbix host reports this device's key (critical). mesh_node: a different MeshCentral node id
+ * was reported (warning). Nothing from the claim is used until an admin decides (POST /devices/{id}/identity).
+ */
+export interface IdentityClaim {
+  id: number
+  kind: 'zabbix_host' | 'mesh_node'
+  severity: 'critical' | 'warning'
+  host_id: string | null
+  host_name: string | null
+  bound_host_id: string | null
+  bound_host_name: string | null
+  ips: string[]
+  agent_version: string | null
+  mesh_node_id: string | null
+  current_mesh_node_id: string | null
+  first_seen_at: Ts
+  last_seen_at: Ts | null
+}
+
+export type IdentityAction = 'keep' | 'move' | 'accept_mesh'
+
+/** GET /auth/step-up: whether this browser confirmed "it's you" in the last 5 minutes. */
+export interface StepUpState {
+  active: boolean
+  expires_at: Ts | null
+  methods: ('password' | 'totp')[]
 }
 
 export interface SwitchPort {

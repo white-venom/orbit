@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from .models import User
@@ -13,9 +14,24 @@ CATALOG: list[dict[str, Any]] = [
     {"key": "lines.view", "label": "View internet lines", "group": "Network", "phase": 1},
     {"key": "networks.view", "label": "View networks and IP ranges", "group": "Network", "phase": 1},
     {"key": "firewalls.view", "label": "View firewall stats", "group": "Firewalls", "phase": 1},
-    {"key": "remote.connect", "label": "Remote connect to a PC or server", "group": "Remote", "phase": 2},
-    {"key": "remote.screenshot", "label": "Take a screenshot of a PC screen", "group": "Remote", "phase": 2},
-    {"key": "power.control", "label": "Restart, shut down and wake PCs", "group": "Remote", "phase": 2},
+    # Phase 2 control rights. Every control action also needs the device in the user's *manage* scope and a
+    # fresh step-up confirmation (control.py). Managing the script and software library stays super admin only.
+    {"key": "remote.view", "label": "See a PC's screen (view only)", "group": "Remote", "phase": 2},
+    {
+        "key": "remote.control",
+        "label": "Full remote control: desktop, terminal and files",
+        "group": "Remote",
+        "phase": 2,
+    },
+    {"key": "remote.screenshot", "label": "Take a screenshot of a PC's screen", "group": "Remote", "phase": 2},
+    {"key": "power.control", "label": "Restart, shut down, wake and schedule shutdowns", "group": "Remote", "phase": 2},
+    {"key": "scripts.run", "label": "Run scripts from the library on PCs", "group": "Scripts and software", "phase": 2},
+    {
+        "key": "software.install",
+        "label": "Install software from the library on PCs",
+        "group": "Scripts and software",
+        "phase": 2,
+    },
     {"key": "audit.view", "label": "View the audit log", "group": "Admin", "phase": 2},
     {"key": "firewall.control", "label": "Change firewall rules and block IPs", "group": "Firewalls", "phase": 4},
 ]
@@ -23,16 +39,25 @@ CATALOG: list[dict[str, Any]] = [
 ALL_PERMISSIONS: list[str] = [p["key"] for p in CATALOG]
 MAX_SUPER_ADMINS = 2
 
+# Renamed rights. The old key is still accepted on input for one release (mapped to the new one) and in stored
+# rows that migration 0013 has not rewritten yet. Remove after the next release.
+LEGACY_PERMISSIONS: dict[str, str] = {"remote.connect": "remote.control"}
+
+
+def normalize_permissions(values: Iterable[str] | None) -> list[str]:
+    """Sorted, unique, with renamed keys mapped to their new names."""
+    return sorted({LEGACY_PERMISSIONS.get(v, v) for v in values or []})
+
 
 def effective_permissions(user: User) -> list[str]:
     if user.role == "super_admin":
         return list(ALL_PERMISSIONS)
-    have = set(user.permissions or [])
+    have = set(normalize_permissions(user.permissions))
     return [p for p in ALL_PERMISSIONS if p in have]
 
 
 def has_permission(user: User, permission: str) -> bool:
-    return user.role == "super_admin" or permission in (user.permissions or [])
+    return user.role == "super_admin" or permission in normalize_permissions(user.permissions)
 
 
 def effective_scope(user: User) -> dict[str, Any]:

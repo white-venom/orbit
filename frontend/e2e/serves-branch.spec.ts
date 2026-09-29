@@ -132,7 +132,8 @@ test.describe('RDP server serves a branch', () => {
     await settle(page)
     const only = page.getByRole('checkbox', { name: /Only PCs that use RDP servers of several branches/ })
     await expect(only).toBeVisible()
-    await expect(page.getByRole('columnheader', { name: 'Placement note' })).toBeVisible()
+    // Naming rule and placement note share one column.
+    await expect(page.getByRole('columnheader', { name: 'Placement', exact: true })).toBeVisible()
     await only.click()
     await expect(page.getByText('No pending PC uses servers of several branches')).toBeVisible()
     await a11yBothThemes(page, 'pending several-branches filter')

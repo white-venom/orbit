@@ -21,6 +21,7 @@ from sqlalchemy import select
 
 from app import agent_update_cli
 from app import agent_updates as au
+from app.bootstrap import DEV_ADMIN_PASSWORD
 from app.config import Settings, get_settings
 from app.db import run_migrations
 from app.main import create_app
@@ -130,6 +131,8 @@ def pkg_settings(tmp_path: Path) -> Settings:
 def app_client(pkg_settings: Settings) -> Iterator[TestClient]:
     with TestClient(create_app(pkg_settings), base_url="http://testserver") as c:
         assert login(c).status_code == 200
+        # Rollouts, resume, widening and identity resets need "confirm it's you" (test_step_up.py).
+        assert c.post("/api/auth/step-up", json={"password": DEV_ADMIN_PASSWORD}).status_code == 200
         yield c
 
 
@@ -546,9 +549,12 @@ def test_admin_api_is_super_admin_only(app_client: TestClient) -> None:
         "lines.view",
         "networks.view",
         "firewalls.view",
-        "remote.connect",
+        "remote.view",
+        "remote.control",
         "remote.screenshot",
         "power.control",
+        "scripts.run",
+        "software.install",
         "audit.view",
         "firewall.control",
     ]
@@ -574,6 +580,7 @@ def test_admin_api_is_super_admin_only(app_client: TestClient) -> None:
 
 def test_demo_seed_page(client: TestClient) -> None:
     assert login(client).status_code == 200
+    assert client.post("/api/auth/step-up", json={"password": DEV_ADMIN_PASSWORD}).status_code == 200
     page = client.get("/api/agent-updates").json()
     assert [v["version"] for v in page["versions"]] == ["0.2.0", "0.1.0"]
     assert page["latest_version"] == "0.2.0"

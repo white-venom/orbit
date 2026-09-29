@@ -21,7 +21,7 @@ from sqlalchemy import select
 from .. import agent_updates as au
 from .. import audit
 from ..audit import client_ip
-from ..deps import DbDep, SettingsDep, SuperAdminDep
+from ..deps import DbDep, SettingsDep, SuperAdminDep, SuperAdminStepUpDep, check_step_up
 from ..errors import ApiError, not_found
 from ..models import AgentRollout, AgentUpdateStatus, AgentVersion, Branch, Device, Room
 from ..timeutil import Ts, utcnow
@@ -429,9 +429,13 @@ def _rollout_detail(r: AgentRollout) -> dict[str, object]:
     }
 
 
+# Everything that sends code to PCs (a new rollout or rollback, resuming one, widening its share, trusting a new
+# update identity) needs a fresh step-up confirmation (deps.py). Pausing and narrowing never do.
+
+
 @router.post("/rollouts", response_model=AgentRolloutOut, status_code=201)
 def create_rollout(
-    body: RolloutIn, request: Request, db: DbDep, settings: SettingsDep, admin: SuperAdminDep
+    body: RolloutIn, request: Request, db: DbDep, settings: SettingsDep, admin: SuperAdminStepUpDep
 ) -> AgentRolloutOut:
     v = db.scalar(select(AgentVersion).where(AgentVersion.version == body.version))
     if v is None:
@@ -492,7 +496,7 @@ def pause_rollout(
 
 @router.post("/rollouts/{rollout_id}/resume", response_model=AgentRolloutOut)
 def resume_rollout(
-    rollout_id: int, request: Request, db: DbDep, settings: SettingsDep, admin: SuperAdminDep
+    rollout_id: int, request: Request, db: DbDep, settings: SettingsDep, admin: SuperAdminStepUpDep
 ) -> AgentRolloutOut:
     return _set_paused(db, settings, request, admin, rollout_id, False)
 
@@ -508,6 +512,8 @@ def update_rollout(
     r = _get_rollout(db, rollout_id)
     if r.target == "devices":
         raise ApiError(422, "validation_error", "A rollout to picked devices always covers all of them")
+    if body.percent > r.percent:
+        check_step_up(request, admin)  # widening sends the version to more PCs
     if r.percent != body.percent:
         before = r.percent
         r.percent = body.percent
@@ -525,7 +531,7 @@ def update_rollout(
 
 
 @router.post("/devices/{device_id}/reset-identity", status_code=204)
-def reset_identity(device_id: int, request: Request, db: DbDep, admin: SuperAdminDep) -> Response:
+def reset_identity(device_id: int, request: Request, db: DbDep, admin: SuperAdminStepUpDep) -> Response:
     row = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == device_id))
     device = db.get(Device, device_id)
     if row is None or device is None:

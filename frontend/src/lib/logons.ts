@@ -16,9 +16,39 @@ export const LOGON_EVENT_KINDS = Object.keys(logonEventStatus) as LogonEventKind
 
 /** A Remote Desktop logon that only went back into an existing session. */
 export const reconnectStatus: StatusView = { kind: 'info', label: 'Reconnected' }
+/** Windows checked a password (an admin prompt, a program asking for it): nobody signed in, so it stays quiet. */
+export const passwordCheckStatus: StatusView = { kind: 'unknown', label: 'Password check' }
+/** A wrong password typed inside a Remote Desktop session (its lock screen or an admin prompt). */
+export const failedUnlockStatus: StatusView = { kind: 'crit', label: 'Wrong password' }
 
-export function logonBadge(e: Pick<LogonEvent, 'event' | 'reconnect'>): StatusView {
-  return e.event === 'logon' && e.reconnect ? reconnectStatus : logonEventStatus[e.event]
+type BadgeFields = Pick<LogonEvent, 'event' | 'reconnect' | 'repeat_count' | 'password_check' | 'in_rdp_session'>
+
+export function logonBadge(e: BadgeFields): StatusView {
+  if (e.event === 'logon' && e.password_check) return passwordCheckStatus
+  if (e.event === 'logon' && e.reconnect) {
+    const n = e.repeat_count ?? 1
+    return n > 1 ? { ...reconnectStatus, label: `Reconnected · ${n} times` } : reconnectStatus
+  }
+  if (e.event === 'failed' && e.in_rdp_session) return failedUnlockStatus
+  return logonEventStatus[e.event]
+}
+
+/** Why a row reads the way it does (tooltip on its badge); null for a plain event. */
+export function logonEventHint(e: BadgeFields & Pick<LogonEvent, 'at' | 'first_at'>): string | null {
+  if (e.event === 'logon' && e.password_check)
+    return 'A program asked for the password (for example a Windows admin prompt). Windows logs that as a logon that ends at once; nobody signed in.'
+  if (e.event === 'logon' && e.reconnect) {
+    const n = e.repeat_count ?? 1
+    const first = e.first_at ? Date.parse(e.first_at) : NaN
+    if (n > 1 && !Number.isNaN(first)) {
+      const secs = Math.max(0, Math.round((Date.parse(e.at) - first) / 1000))
+      return `Went back into the existing Remote Desktop session ${n} times within ${secs} s (Windows checks the password with a short extra logon each time)`
+    }
+    return 'Went back into an existing Remote Desktop session (Windows checks the password with a short extra logon)'
+  }
+  if (e.event === 'failed' && e.in_rdp_session)
+    return "A wrong password inside this user's Remote Desktop session: on its lock screen, or in an admin prompt. Windows logs it like a logon at the machine itself."
+  return null
 }
 
 /** Local logon types: console (2), unlock (7) and cached (11) logons without a network source. */
@@ -26,16 +56,22 @@ const LOCAL_TYPES = [2, 7, 11]
 
 export type LogonSource =
   | { kind: 'remote'; host: string | null; ip: string | null; deviceId: number | null }
+  /** Inside the user's Remote Desktop session on this machine: the session's client PC (unknown when unclear). */
+  | { kind: 'session'; host: string | null; ip: string | null; deviceId: number | null }
   | { kind: 'local'; text: string }
 
 /**
  * Where a logon came from. The backend drops a source host that is the device itself and names the device behind a
- * known source IP, so a remote logon shows the other PC; a logon without any source at a console type was made at
- * the machine itself.
+ * known source IP, so a remote logon shows the other PC; a wrong password names the PC of the Remote Desktop session it
+ * happened in; a logon without any source at a console type was made at the machine itself.
  */
 export function logonSource(
-  e: Pick<LogonEvent, 'source_host' | 'source_ip' | 'source_device_id' | 'logon_type' | 'event'>,
+  e: Pick<LogonEvent, 'source_host' | 'source_ip' | 'source_device_id' | 'logon_type' | 'event' | 'in_rdp_session'>,
 ): LogonSource {
+  if (e.event === 'failed' && e.in_rdp_session) {
+    const s = e.in_rdp_session
+    return { kind: 'session', host: s.client_name, ip: s.client_ip, deviceId: s.client_device_id }
+  }
   if (e.source_host || e.source_ip)
     return { kind: 'remote', host: e.source_host, ip: e.source_ip, deviceId: e.source_device_id ?? null }
   if (e.logon_type !== null && LOCAL_TYPES.includes(e.logon_type)) return { kind: 'local', text: 'At the machine' }

@@ -1,15 +1,19 @@
 """Periodic live refresh: copies RDP sessions into the DB (live + history), tracks online/offline
-and line state changes, and raises events. It runs lazily from requests, at most every N seconds."""
+and line state changes, and raises events. It runs lazily from requests, at most every N seconds, and in
+zabbix mode also in the background (`live_loop`), so changes are recorded when nobody has the dashboard open."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from fastapi import Request
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .exchange_lines import exchange_events, is_exchange
@@ -18,13 +22,14 @@ from .models import Device, Event, Line, RdpSession, Room
 from .providers.base import DeviceLive, LiveSession, Provider
 from .rdp_clients import (
     ClientResolver,
+    client_ips,
     drop_pending_notes,
     fleet_live,
     is_rdp_only,
     merge_into_agents,
     note_session,
 )
-from .timeutil import utcnow
+from .timeutil import as_utc, utcnow
 from .views import HOSTING_TYPES
 from .views import SESSION_HOST_TYPES as ALWAYS_HOST_TYPES
 
@@ -32,13 +37,15 @@ log = logging.getLogger("orbit.live")
 
 ROOM_SWITCH_MIN_DEVICES = 3
 ROOM_EVENT_TYPES = ("pc", "shared_pc", "rdp_client")
+STATE_EVENT_KINDS = ("device_offline", "device_online")
+LOOP_MIN_WAIT = 5.0  # seconds between two background refreshes at the least
 
 
 class LiveState:
     def __init__(self, interval: float) -> None:
         self.interval = interval
         self.last = 0.0
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()  # one refresh at a time: requests and the background loop share it
 
 
 def ensure_fresh(request: Request, db: Session, force: bool = False) -> None:
@@ -71,6 +78,42 @@ def refresh(db: Session, provider: Provider, state: LiveState, force: bool = Fal
         state.lock.release()
 
 
+async def live_loop(factory: Callable[[], Session], provider: Provider, state: LiveState, stop: asyncio.Event) -> None:
+    """zabbix mode: the live refresh every `state.interval` seconds, also when nobody has the dashboard open (the
+    lazy refresh from requests stays). Each run has its own DB session, and `refresh` holds the state lock, so a run
+    never overlaps one started by a request: whichever comes second skips. Never raises; returns once `stop` is set
+    (after the run in progress, so shutdown never cuts a refresh off half-way)."""
+
+    def run_once() -> None:
+        with factory() as db:
+            refresh(db, provider, state)
+
+    while not stop.is_set():
+        try:
+            await asyncio.to_thread(run_once)
+            # Due one interval after the last run, whoever ran it (a request may have refreshed meanwhile).
+            wait = max(LOOP_MIN_WAIT, state.last + state.interval - time.monotonic())
+        except Exception:  # e.g. the database is down: try again after a full interval
+            log.exception("background live refresh crashed")
+            wait = max(LOOP_MIN_WAIT, float(state.interval))
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=wait)
+
+
+def offline_since(db: Session, d: Device, lv: DeviceLive, now: datetime) -> datetime:
+    """When a device that is offline now last sent data: the time of its "is offline" event, so the event says when
+    it really went silent even if Orbit noticed later (e.g. Orbit itself was down). Never before the device's
+    previous online/offline event (the Events list keeps them in order) and never in the future."""
+    times = [as_utc(t) for t in (lv.last_seen_at, d.last_seen_at) if t is not None]
+    if not times:
+        return now
+    since = min(max(times), now)
+    prev = db.scalar(select(func.max(Event.at)).where(Event.device_id == d.id, Event.kind.in_(STATE_EVENT_KINDS)))
+    if prev is not None and as_utc(prev) > since:
+        since = min(as_utc(prev), now)
+    return since
+
+
 def update_devices(db: Session, provider: Provider) -> dict[int, DeviceLive]:
     now = utcnow()
     devices = list(db.scalars(select(Device).where(Device.state != "retired")).all())
@@ -81,6 +124,13 @@ def update_devices(db: Session, provider: Provider) -> dict[int, DeviceLive]:
         lv = live.get(d.id, DeviceLive())
         if lv.online == "online":
             d.last_seen_at = lv.last_seen_at or now
+        elif (
+            is_rdp_only(d)
+            and lv.last_seen_at is not None
+            and (d.last_seen_at is None or as_utc(lv.last_seen_at) > as_utc(d.last_seen_at))
+        ):
+            # An agentless PC's newer logon from its address (rdp_clients.logon_seen_at); never moves backwards.
+            d.last_seen_at = lv.last_seen_at
         prev = d.last_online_state
         if (
             d.state == "approved"
@@ -91,7 +141,8 @@ def update_devices(db: Session, provider: Provider) -> dict[int, DeviceLive]:
             went_off = lv.online == "offline"
             db.add(
                 Event(
-                    at=now,
+                    # Offline: when its data stopped (see offline_since); back online: now.
+                    at=offline_since(db, d, lv, now) if went_off else now,
                     severity="warning" if went_off else "info",
                     kind="device_offline" if went_off else "device_online",
                     title=f"{d.hostname} is {'offline' if went_off else 'back online'}",
@@ -191,14 +242,7 @@ def sync_sessions(db: Session, provider: Provider, device_live: dict[int, Device
                 r.ended_at = now
     if not hosts:
         return
-    # An IP used by several client names in this refresh is NAT or reuse: never match by it.
-    names_by_ip: dict[str, set[str]] = {}
-    for _, sessions in hosts:
-        for s in sessions or []:
-            if s.client_ip and s.client_name:
-                names_by_ip.setdefault(s.client_ip.strip(), set()).add(s.client_name.strip().upper())
-    shared_ips = {ip for ip, names in names_by_ip.items() if len(names) > 1}
-    resolver = ClientResolver(db, now, shared_ips)
+    current: list[tuple[Device, LiveSession, RdpSession]] = []
     for server, host_sessions in hosts:
         open_rows = open_by_server.get(server.id, [])
         by_key = {_session_key(r.session_id, r.logon_at): r for r in open_rows}
@@ -220,19 +264,31 @@ def sync_sessions(db: Session, provider: Provider, device_live: dict[int, Device
             row.username = s.username
             row.state = s.state
             row.client_name = s.client_name
-            row.client_ip = s.client_ip
-            client = resolver.resolve(s.client_name, s.client_ip, server)
-            row.client_device_id = client.id if client is not None else None
-            if client is not None:
-                note_session(client, s.state, s.client_ip, server, now)
+            row.client_ip = s.client_ip  # what the client reported (the API shows the preferred one next to it)
             row.idle_seconds = s.idle_seconds
             row.processes = [
                 {"name": p.name, "title": p.title, "cpu_pct": p.cpu_pct, "mem_mb": p.mem_mb} for p in s.processes
             ]
             row.updated_at = now
+            current.append((server, s, row))
         for key, row in by_key.items():
             if key not in seen and row.ended_at is None:
                 row.ended_at = now
+    # The address each client really connects from (the user's own logons on that server, when safe).
+    db.flush()
+    ips = client_ips(db, [row for _, _, row in current], now)
+    # An IP used by several client names in this refresh is NAT or reuse: never match by it.
+    names_by_ip: dict[str, set[str]] = {}
+    for (_, s, _), cip in zip(current, ips, strict=True):
+        if cip.ip and s.client_name:
+            names_by_ip.setdefault(cip.ip, set()).add(s.client_name.strip().upper())
+    shared_ips = {ip for ip, names in names_by_ip.items() if len(names) > 1}
+    resolver = ClientResolver(db, now, shared_ips)
+    for (server, s, row), cip in zip(current, ips, strict=True):
+        client = resolver.resolve(s.client_name, cip.ip, server)
+        row.client_device_id = client.id if client is not None else None
+        if client is not None:
+            note_session(client, s.state, cip.ip, server, now)
 
 
 def update_lines(db: Session, provider: Provider) -> None:

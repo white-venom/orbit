@@ -46,6 +46,9 @@ class DeviceDataUsageOut(BaseModel):
     source: UsageSource
     as_of: Ts
     updated_at: Ts | None = None  # when the numbers were last worked out
+    # The first IST day with data for this device (null = none). Later than the first day of a period = the history
+    # is shorter than that period (a new PC): "7 days" / "30 days" then really cover only the days since.
+    first_day: date | None = None
     today: DataTotalsOut | None = None
     last_7d: DataTotalsOut | None = None
     last_30d: DataTotalsOut | None = None

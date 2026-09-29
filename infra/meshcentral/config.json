@@ -1,14 +1,14 @@
 {
   "$schema": "https://raw.githubusercontent.com/Ylianst/MeshCentral/master/meshcentral-config-schema.json",
-  "__comment__": "Orbit MeshCentral config TEMPLATE. bootstrap.sh renders it with jq into /opt/orbit/meshcentral/config.json (settings.cert <- MESH_SITE_NAME, settings.aliasPort <- ORBIT_PUBLIC_HTTPS_PORT). Caddy terminates TLS on 443 and forwards plain HTTP to port 4430. Keys starting with _ are ignored by MeshCentral.",
+  "__comment__": "Orbit MeshCentral config TEMPLATE. bootstrap.sh renders it with jq into /opt/orbit/meshcentral/config.json (settings.cert <- MESH_SITE_NAME, settings.aliasPort <- ORBIT_PUBLIC_HTTPS_PORT, settings.ignoreAgentHashCheck <- MESH_AGENT_HASH_CHECK). Caddy terminates TLS on 443 and forwards plain HTTP to port 4430. Keys starting with _ are ignored by MeshCentral.",
   "settings": {
     "cert": "mesh.orbit",
     "port": 4430,
     "aliasPort": 8443,
     "redirPort": 0,
     "tlsOffload": true,
-    "_tlsOffloadNote": "Caddy's internal CA rotates its short-lived leaf certificate often, so agents must not pin the TLS cert hash. ignoreAgentHashCheck makes MeshCentral skip that check. To confirm in the test phase: agents stay connected across Caddy certificate renewals (fallback: settings.certUrl pointing at Caddy).",
-    "ignoreAgentHashCheck": true,
+    "_agentHashCheckNote": "false = agents only accept MeshCentral when the TLS certificate they see is the one Caddy serves for mesh.orbit (read through domains[''].certUrl). This stops a LAN man-in-the-middle (docs/security-review.md, N1). Rollback: sudo orbit-mesh-hashcheck off (in the VM). bootstrap.sh writes the value from MESH_AGENT_HASH_CHECK in /opt/orbit/.env (on -> false, off -> true).",
+    "ignoreAgentHashCheck": false,
     "WANonly": true,
     "selfUpdate": false,
     "agentPong": 300,
@@ -26,7 +26,13 @@
       "title2": "Orbit",
       "newAccounts": false,
       "minify": true,
-      "_newAccountsNote": "With newAccounts false MeshCentral still lets the FIRST account be created; create the admin account right after the first start."
+      "_newAccountsNote": "With newAccounts false MeshCentral still lets the FIRST account be created; create the admin account right after the first start.",
+      "_certUrlNote": "MeshCentral reads the certificate the agents see from Caddy inside the Docker network. The TLS host name (SNI) it sends is settings.cert (mesh.orbit), so Caddy returns the mesh.orbit certificate. It reads it at start and again (at most every 2 minutes) when an agent reports a different one.",
+      "certUrl": "https://caddy:443/",
+      "_passwordRequirementsNote": "force2factor: after the password, the web UI keeps an account without 2-step verification on My Account until it adds one (no lockout). Login tokens (meshctrl / Orbit backend) skip 2FA. Never set skip2factor: behind the VirtualBox NAT every browser has the same IP.",
+      "passwordRequirements": {
+        "force2factor": true
+      }
     }
   }
 }

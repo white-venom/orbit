@@ -74,10 +74,10 @@ test.describe('RDP hosts and the live-audit fixes', () => {
     const tileLink = page.getByRole('link').filter({ hasText: SHARED_PC }).first()
     await expect(tileLink).toContainText('Shared PC')
     if (spc.online === 'online') {
-      // Its console session is labelled as such, never "At the server" for a disconnected one.
+      // Its console session says "At the machine" (the same words as the login history), never for a disconnected one.
       await page.getByRole('combobox', { name: 'RDP host' }).selectOption(String(spc.id))
       await settle(page)
-      await expect(page.getByText('Console (at the server)').first()).toBeVisible()
+      await expect(page.getByText('At the machine', { exact: true }).first()).toBeVisible()
       await page.getByRole('combobox', { name: 'RDP host' }).selectOption('')
       await settle(page)
     }
@@ -126,7 +126,8 @@ test.describe('RDP hosts and the live-audit fixes', () => {
     try {
       await page.goto(`/devices/${spc.id}`)
       await settle(page)
-      if (spc.online !== 'online') test.skip(true, 'shared PC offline in the demo right now')
+      // Read the state after the type change: the demo switches office PCs off after office hours.
+      if ((await device(page, SHARED_PC)).online !== 'online') test.skip(true, 'the PC is offline in the demo right now')
       await expect(page.getByText(/^Looks like a Shared PC \(Windows Server, desktop, \d+ users\)\.$/)).toBeVisible()
       await checkPage(page, 'shared pc hint')
       await page.getByRole('button', { name: 'Change type' }).click()

@@ -41,13 +41,16 @@ export function countByType(hosts: { type: DeviceType }[]): Partial<Record<Devic
 export const NO_RDP_HOSTS =
   'No RDP servers or shared PCs yet. A machine shows here once its Orbit agent reports and it has the type RDP server or Shared PC (Locations → Change type), or while someone works on it over Remote Desktop.'
 
+/** A session with no client PC: someone at the machine itself. Same words as the login history (lib/logons.ts). */
+export const AT_THE_MACHINE = 'At the machine'
+
 /**
- * What the "Client PC" of a session is when Windows gives no client name: a connected session without one is the
- * console (someone at the machine itself); a disconnected session has lost its client name.
+ * What the "Client PC" of a session (or the "From" of a logged-in user) is when Windows gives no client name: a
+ * connected session without one is someone at the machine itself; a disconnected session has lost its client name.
  */
-export function noClientText(s: Pick<RdpSession, 'state' | 'ended_at'>): string {
+export function noClientText(s: Pick<RdpSession, 'state'> & { ended_at?: string | null }): string {
   if (s.state === 'disconnected' || s.ended_at) return '— (disconnected)'
-  return 'Console (at the server)'
+  return AT_THE_MACHINE
 }
 
 /** Where the client PC sits, or why that is not known. */

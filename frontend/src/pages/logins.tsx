@@ -8,6 +8,7 @@ import {
   LOGON_RANGES,
   logonBadge,
   logonDomain,
+  logonEventHint,
   logonEventStatus,
   logonRangeStart,
   logonSource,
@@ -48,23 +49,52 @@ function RangePicks({ value, onChange }: { value: LogonRange; onChange: (v: Logo
   )
 }
 
+function SourceName({ name, deviceId }: { name: string | null; deviceId: number | null }) {
+  return deviceId ? (
+    <Link to={`/devices/${deviceId}`} onClick={(ev) => ev.stopPropagation()} className="text-link hover:underline">
+      {name}
+    </Link>
+  ) : (
+    <span>{name}</span>
+  )
+}
+
 function SourceCell({ e }: { e: LogonEvent }) {
   const src = logonSource(e)
   // Console logons and unlocks have no network source: the person was at the machine.
   if (src.kind === 'local') return <span className="text-subtle">{src.text}</span>
   const name = src.host ?? src.ip
+  if (src.kind === 'session')
+    // A failed unlock inside a Remote Desktop session: the person was at that session's PC, not at this machine.
+    return name ? (
+      <span className="flex flex-col leading-tight">
+        <span className="text-xs text-subtle">In RDP session from</span>
+        <span className="font-mono text-[12.5px]">
+          <SourceName name={name} deviceId={src.deviceId} />
+        </span>
+        {src.host && src.ip ? <span className="font-mono text-xs text-subtle">{src.ip}</span> : null}
+      </span>
+    ) : (
+      <span className="text-subtle">In an RDP session</span>
+    )
   // Name and IP on two lines, so a long name never pushes the IP out of the table.
   return (
     <span className="flex flex-col font-mono text-[12.5px] leading-tight">
-      {src.deviceId ? (
-        <Link to={`/devices/${src.deviceId}`} onClick={(ev) => ev.stopPropagation()} className="text-link hover:underline">
-          {name}
-        </Link>
-      ) : (
-        <span>{name}</span>
-      )}
+      <SourceName name={name} deviceId={src.deviceId} />
       {src.host && src.ip ? <span className="text-xs text-subtle">{src.ip}</span> : null}
     </span>
+  )
+}
+
+function EventCell({ e }: { e: LogonEvent }) {
+  const hint = logonEventHint(e)
+  if (!hint) return <StatusBadge status={logonBadge(e)} />
+  return (
+    <Tooltip content={hint}>
+      <span className="inline-flex">
+        <StatusBadge status={logonBadge(e)} />
+      </span>
+    </Tooltip>
   )
 }
 
@@ -101,20 +131,7 @@ export function LogonsTable({
         )
       },
     },
-    {
-      key: 'event',
-      header: 'Event',
-      cell: (e) =>
-        e.reconnect ? (
-          <Tooltip content="Went back into an existing Remote Desktop session (Windows checks the password with a short extra logon)">
-            <span className="inline-flex">
-              <StatusBadge status={logonBadge(e)} />
-            </span>
-          </Tooltip>
-        ) : (
-          <StatusBadge status={logonBadge(e)} />
-        ),
-    },
+    { key: 'event', header: 'Event', cell: (e) => <EventCell e={e} /> },
     ...(showDevice
       ? [
           {

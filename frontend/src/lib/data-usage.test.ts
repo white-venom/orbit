@@ -6,10 +6,15 @@ import {
   downUpLabel,
   formatAxisBytes,
   formatBytes,
+  isShortPeriod,
+  istDay,
   noCountersText,
+  periodLabel,
+  periodStart,
   purposeShort,
   purposeSplit,
   readDataSort,
+  shortHistoryNote,
   siteDetail,
   siteLabel,
   totalBytes,
@@ -75,6 +80,31 @@ describe('data usage formatting', () => {
     expect(readDataSort('data_today')).toBe('data_today')
     expect(readDataSort('hostname')).toBe('')
     expect(readDataSort(null)).toBe('')
+  })
+
+  it('says "since" when a new PC has less history than the period (DESKTOP-1SN61KF, approved on 28 Sep)', () => {
+    // 01:00 IST on the 29th is already the 29th in India.
+    expect(istDay('2026-09-28T19:30:00Z')).toBe('2026-09-29')
+    expect(istDay('2026-09-28T13:00:00Z')).toBe('2026-09-28')
+    const today = '2026-09-28'
+    expect(periodStart('7d', today)).toBe('2026-09-22')
+    expect(periodStart('30d', today)).toBe('2026-08-30')
+    // Data only since today: both periods are short.
+    expect(periodLabel('7d', '2026-09-28', today)).toBe('Since 28 Sep')
+    expect(periodLabel('30d', '2026-09-28', today)).toBe('Since 28 Sep')
+    expect(shortHistoryNote('2026-09-28', today)).toBe(
+      'Orbit has numbers for this device since 28 Sep 2026, so the 7 and 30 day totals cover only those days.',
+    )
+    // 12 days of history: a full week, but not a full month.
+    expect(periodLabel('7d', '2026-09-16', today)).toBe('7 days')
+    expect(periodLabel('30d', '2026-09-16', today)).toBe('Since 16 Sep')
+    expect(shortHistoryNote('2026-09-16', today)).toMatch(/so the 30 day total covers only those days\.$/)
+    // The first day of the period itself, older history, or no data: the plain labels.
+    expect(isShortPeriod('7d', '2026-09-22', today)).toBe(false)
+    expect(periodLabel('30d', '2026-08-01', today)).toBe('30 days')
+    expect(periodLabel('30d', null, today)).toBe('30 days')
+    expect(shortHistoryNote(null, today)).toBeNull()
+    expect(shortHistoryNote('2026-08-30', today)).toBeNull()
   })
 
   it('keeps days in order and nulls as gaps', () => {

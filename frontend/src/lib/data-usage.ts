@@ -36,6 +36,8 @@ export interface DeviceDataUsage {
   source: UsageSource
   as_of: Ts
   updated_at: Ts | null
+  /** First IST day with data for this device; later than a period's first day = its history is shorter (a new PC). */
+  first_day?: string | null
   today: DataTotals | null
   last_7d: DataTotals | null
   last_30d: DataTotals | null
@@ -181,6 +183,41 @@ export function siteDetail(s: { app: string | null; category: string | null }): 
 }
 
 export const RANGE_LABEL: Record<SiteRange, string> = { today: 'Today', '7d': '7 days', '30d': '30 days' }
+
+const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000
+const DAY_MS = 86_400_000
+
+/** The IST calendar day ("2026-09-28") of a time. */
+export function istDay(ts: string | number): string {
+  const t = typeof ts === 'number' ? ts : Date.parse(ts)
+  return new Date(t + IST_OFFSET_MS).toISOString().slice(0, 10)
+}
+
+/** The first IST day of a period that ends today: 7 days = today and the 6 days before. */
+export function periodStart(range: UsageRange, today: string): string {
+  const days = range === '7d' ? 7 : 30
+  return new Date(Date.parse(`${today}T00:00:00Z`) - (days - 1) * DAY_MS).toISOString().slice(0, 10)
+}
+
+/** True when the device's data starts after the period's first day (a new PC): the total covers fewer days. */
+export function isShortPeriod(range: UsageRange, firstDay: string | null | undefined, today: string): boolean {
+  return !!firstDay && firstDay > periodStart(range, today)
+}
+
+/** A period total's label: "7 days", or "Since 28 Sep" when the history is shorter, so it never looks like a full week. */
+export function periodLabel(range: UsageRange, firstDay: string | null | undefined, today: string): string {
+  if (!firstDay || !isShortPeriod(range, firstDay, today)) return RANGE_LABEL[range]
+  return `Since ${shortDate(`${firstDay}T00:00:00+05:30`)}`
+}
+
+/** The note under the totals when the history is shorter than 30 days; null otherwise. */
+export function shortHistoryNote(firstDay: string | null | undefined, today: string): string | null {
+  if (!firstDay || !isShortPeriod('30d', firstDay, today)) return null
+  const since = dayLabel(firstDay)
+  return isShortPeriod('7d', firstDay, today)
+    ? `Orbit has numbers for this device since ${since}, so the 7 and 30 day totals cover only those days.`
+    : `Orbit has numbers for this device since ${since}, so the 30 day total covers only those days.`
+}
 
 /** Devices page preset ?sort=data_today (the Overview's "Top data users" link); anything else: no preset. */
 export function readDataSort(v: string | null): 'data_today' | '' {

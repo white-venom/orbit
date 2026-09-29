@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { KeyRound, Plus, ShieldCheck, UserCog } from 'lucide-react'
+import { KeyRound, LockKeyhole, Plus, ShieldCheck, UserCog } from 'lucide-react'
 import { usePermissionCatalog, useTree, useUsers } from '@/lib/queries'
 import { api, ApiError } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { relativeTime, absoluteTime } from '@/lib/format'
-import type { Branch, Permission, PermissionInfo, Role, Scope, User } from '@/lib/types'
+import { isStepUpCancelled } from '@/lib/step-up'
+import { groupRights, needsConfirmation, staffChanges } from '@/lib/staff'
+import type { Branch, Permission, Role, Scope, User } from '@/lib/types'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -206,12 +208,6 @@ export function StaffPage() {
   )
 }
 
-function groupBy(perms: PermissionInfo[]): [string, PermissionInfo[]][] {
-  const m = new Map<string, PermissionInfo[]>()
-  for (const p of perms) m.set(p.group, [...(m.get(p.group) ?? []), p])
-  return [...m.entries()]
-}
-
 function UserDialog({
   user,
   branches,
@@ -250,6 +246,9 @@ function UserDialog({
   }
   const valid = !Object.values(errors).some(Boolean) && fullName.trim() && /^[a-z0-9._-]{3,32}$/i.test(username.trim()) && (!isNew || password.length >= 10)
 
+  // A change to another super admin (or making someone one) asks "confirm it's you" when saving (lib/api.ts).
+  const confirmFirst = needsConfirmation(user, me?.id, role)
+
   const m = useMutation({
     mutationFn: () => {
       const body = {
@@ -261,7 +260,8 @@ function UserDialog({
       }
       return isNew
         ? api.createUser({ ...body, username: username.trim(), password })
-        : api.updateUser(user.id, { ...body, is_active: active })
+        : // Only what really changed: saving a super admin's name never sends rights or access.
+          api.updateUser(user.id, staffChanges(user, { ...body, is_active: active }))
     },
     onSuccess: (u) => {
       toast.success(isNew ? `Account created for ${u.full_name}` : `${u.full_name} updated`)
@@ -271,11 +271,12 @@ function UserDialog({
     },
     onError: (e) => {
       if (e instanceof ApiError && e.code === 'super_admin_limit') setServerError('There can be at most 2 super admins.')
+      else if (isStepUpCancelled(e)) setServerError('Not saved. Changes to a super admin account need your password.')
       else setServerError(e instanceof Error ? e.message : 'Could not save')
     },
   })
 
-  const grouped = useMemo(() => groupBy(catalog.data ?? []), [catalog.data])
+  const grouped = useMemo(() => groupRights(catalog.data ?? []), [catalog.data])
 
   function togglePerm(p: Permission, v: boolean) {
     setPerms((s) => {
@@ -435,6 +436,15 @@ function UserDialog({
             label="Account active"
             description={isSelf ? 'You cannot disable your own account' : 'Disabled users cannot log in'}
           />
+        ) : null}
+
+        {confirmFirst ? (
+          <p className="flex items-start gap-2 text-sm text-muted">
+            <LockKeyhole className="mt-0.5 size-4 shrink-0" aria-hidden />
+            {isNew
+              ? 'Creating a super admin asks for your password first. The other super admin sees it on the Overview.'
+              : 'Saving changes to a super admin account asks for your password first. The change shows on the Overview.'}
+          </p>
         ) : null}
 
         {serverError ? (

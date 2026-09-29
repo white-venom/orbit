@@ -248,12 +248,18 @@ services:
       # Host LAN IPs the dashboard also answers on (comma-separated), e.g. https://192.168.5.67:8443
       ORBIT_HOST_IPS: ${ORBIT_HOST_IPS:-192.168.5.67, 192.168.72.67}
       MESH_SITE_NAME: ${MESH_SITE_NAME:-mesh.orbit}
+      # internal = Caddy's own short-lived certificate for mesh.orbit; file = the fixed certificate in
+      # /opt/orbit/mesh-cert (bootstrap.sh switches to file once it exists; docs/security-review.md, N1)
+      MESH_TLS_MODE: ${MESH_TLS_MODE:-internal}
       ZABBIX_SITE_NAME: ${ZABBIX_SITE_NAME:-zabbix.orbit}
       N8N_SITE_NAME: ${N8N_SITE_NAME:-n8n.orbit}
     ports:
       - "443:443"
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Made and renewed by infra/vm/orbit-mesh-cert.sh (run by bootstrap.sh); MeshCentral reads the same
+      # certificate back from Caddy (certUrl https://caddy:443/ in infra/meshcentral/config.json).
+      - ${ORBIT_STATE_DIR:-/opt/orbit}/mesh-cert:/etc/caddy/mesh-cert:ro
       - ${ORBIT_UI_DIST:-/opt/orbit/src/frontend/dist}:/srv/orbit-ui:ro
       - caddy-data:/data
       - caddy-config:/config

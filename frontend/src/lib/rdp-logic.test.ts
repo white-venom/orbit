@@ -16,11 +16,19 @@ describe('RDP hosts', () => {
     expect(countByType([{ type: 'rdp_server' }, { type: 'shared_pc' }, { type: 'rdp_server' }])).toEqual({ rdp_server: 2, shared_pc: 1 })
   })
 
-  it('says console only for a connected session without a client name', () => {
-    expect(noClientText({ state: 'active', ended_at: null })).toBe('Console (at the server)')
-    expect(noClientText({ state: 'idle', ended_at: null })).toBe('Console (at the server)')
+  it('says "At the machine" only for a connected session without a client name', () => {
+    expect(noClientText({ state: 'active', ended_at: null })).toBe('At the machine')
+    expect(noClientText({ state: 'idle', ended_at: null })).toBe('At the machine')
     expect(noClientText({ state: 'disconnected', ended_at: null })).toBe('— (disconnected)')
     expect(noClientText({ state: 'active', ended_at: '2026-09-28T08:00:00Z' })).toBe('— (disconnected)')
+    // A logged-in user (Users tab) has no end time.
+    expect(noClientText({ state: 'active' })).toBe('At the machine')
+    expect(noClientText({ state: 'disconnected' })).toBe('— (disconnected)')
+  })
+
+  it('uses the same words as the login history for "no client PC"', () => {
+    const local = logonSource({ source_host: null, source_ip: null, source_device_id: null, logon_type: 2, event: 'logon' })
+    expect(local.kind === 'local' && local.text).toBe(noClientText({ state: 'active', ended_at: null }))
   })
 
   it('says "Not in Orbit" for a client PC Orbit does not know', () => {

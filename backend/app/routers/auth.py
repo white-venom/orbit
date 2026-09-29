@@ -1,4 +1,4 @@
-"""Login, logout, current user, password change and TOTP."""
+"""Login, logout, current user, password change, step-up confirmation and TOTP."""
 
 from __future__ import annotations
 
@@ -8,22 +8,37 @@ from sqlalchemy.orm import Session
 
 from .. import audit
 from ..config import Settings
-from ..deps import DbDep, SessionUserDep, SettingsDep, UserDep
+from ..deps import DbDep, SessionUserDep, SettingsDep, UserDep, step_up_expires
 from ..errors import ApiError
 from ..models import User
 from ..permissions import effective_permissions, effective_scope
-from ..schemas import ChangePasswordIn, LoginIn, LoginOut, PasswordIn, TotpCodeIn, TotpSetupOut, UserOut
+from ..schemas import (
+    ChangePasswordIn,
+    LoginIn,
+    LoginOut,
+    PasswordIn,
+    StepUpIn,
+    StepUpOut,
+    StepUpStateOut,
+    TotpCodeIn,
+    TotpSetupOut,
+    UserOut,
+)
 from ..security import (
     COOKIE_NAME,
     DEVICE_COOKIE,
     DEVICE_COOKIE_PATH,
     DEVICE_DAYS,
     DUMMY_HASH,
+    STEP_UP_COOKIE,
+    STEP_UP_COOKIE_PATH,
+    STEP_UP_SECONDS,
     LoginLimiter,
     TotpReplayGuard,
     hash_password,
     make_device_token,
     make_session_token,
+    make_step_up_token,
     new_totp_secret,
     read_device_nonce,
     totp_counter,
@@ -111,6 +126,28 @@ def check_own_password(request: Request, db: Session, user: User, password: str,
     return False
 
 
+def check_own_totp(request: Request, db: Session, user: User, code: str, action: str) -> str | None:
+    """Step-up check with a 2FA code instead of the password (super admins with 2FA on). None when accepted,
+    else the reason (invalid_totp, totp_reused). Same lockout as check_own_password; a code works only once."""
+    limiter = _limiter(request)
+    bucket = _login_bucket(request, user.username)
+    wait = limiter.locked_for(user.username, bucket)
+    if wait:
+        audit.record(db, request, user, f"{action}_locked", "user", user.id)
+        raise _locked_error(wait)
+    step = totp_counter(user.totp_secret or "", code) if user.totp_secret else None
+    if step is not None and _totp_guard(request).accept(user.id, step):
+        return None
+    limiter.failure(user.username, bucket)
+    return "invalid_totp" if step is None else "totp_reused"
+
+
+def _delete_step_up_cookie(response: Response, settings: Settings) -> None:
+    response.delete_cookie(
+        STEP_UP_COOKIE, path=STEP_UP_COOKIE_PATH, httponly=True, secure=settings.cookie_secure, samesite="strict"
+    )
+
+
 def _set_session_cookie(response: Response, settings: Settings, user: User) -> None:
     response.set_cookie(
         COOKIE_NAME,
@@ -179,12 +216,63 @@ def logout(request: Request, db: DbDep, user: SessionUserDep, settings: Settings
     db.commit()
     resp = Response(status_code=204)
     resp.delete_cookie(COOKIE_NAME, path="/", httponly=True, secure=settings.cookie_secure, samesite="strict")
+    _delete_step_up_cookie(resp, settings)  # already useless (bound to the ended session); tidy up
     return resp
 
 
 @router.get("/me", response_model=UserOut)
 def me(user: SessionUserDep) -> UserOut:
     return user_out(user)
+
+
+def _step_up_methods(user: User) -> list[str]:
+    return ["password", "totp"] if user.totp_enabled and user.totp_secret else ["password"]
+
+
+@router.get("/step-up", response_model=StepUpStateOut)
+def step_up_state(request: Request, user: UserDep) -> StepUpStateOut:
+    """Whether this browser has a valid step-up grant (the UI can say "confirmed for 4 more minutes")."""
+    expires = step_up_expires(request, user)
+    return StepUpStateOut(active=expires is not None, expires_at=expires, methods=_step_up_methods(user))  # type: ignore[arg-type]
+
+
+@router.post("/step-up", response_model=StepUpOut)
+def step_up(
+    body: StepUpIn, request: Request, response: Response, db: DbDep, user: UserDep, settings: SettingsDep
+) -> StepUpOut:
+    """Confirm it's you before a sensitive action (security.py, "Step-up"). Wrong passwords and codes count
+    towards the login lockout (429 while locked). Success: a 5-minute grant for this session only."""
+    if (body.password is None) == (body.totp_code is None):
+        raise ApiError(422, "validation_error", "Send either your password or a 2FA code")
+    if body.totp_code is not None:
+        if "totp" not in _step_up_methods(user):
+            raise ApiError(
+                400, "totp_not_enabled", "2-step verification is not on for your account. Use your password."
+            )
+        method = "totp"
+        reason = check_own_totp(request, db, user, body.totp_code, "auth.step_up")
+    else:
+        method = "password"
+        ok = check_own_password(request, db, user, body.password or "", "auth.step_up")
+        reason = None if ok else "wrong_password"
+    if reason is not None:
+        audit.record(db, request, user, "auth.step_up_denied", "user", user.id, {"method": method, "reason": reason})
+        if method == "totp":
+            raise ApiError(400, "invalid_totp", "The 2FA code is wrong or expired")
+        raise ApiError(400, "wrong_password", "Your password is wrong")
+    session_token = request.cookies.get(COOKIE_NAME) or ""
+    token, expires = make_step_up_token(settings, user.id, user.session_version, session_token)
+    response.set_cookie(
+        STEP_UP_COOKIE,
+        token,
+        max_age=STEP_UP_SECONDS,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="strict",
+        path=STEP_UP_COOKIE_PATH,
+    )
+    audit.record(db, request, user, "auth.step_up", "user", user.id, {"method": method})
+    return StepUpOut(expires_at=expires)
 
 
 @router.post("/change-password", status_code=204)
@@ -207,6 +295,7 @@ def change_password(
     # Keep this browser logged in with a fresh cookie; other sessions are logged out.
     resp = Response(status_code=204)
     _set_session_cookie(resp, settings, user)
+    _delete_step_up_cookie(resp, settings)  # bound to the old session: confirm again after a password change
     return resp
 
 

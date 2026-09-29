@@ -1,6 +1,7 @@
 // Data used per PC: the Devices "Data today" column (Columns chooser, sort, ?sort=data_today preset), the device
 // page's Network tab (data used per network card, daily chart + table, Sites from the firewall logs, the empty
-// state without firewall logs), the Overview's "Top data users today" and the Internet usage page.
+// state without firewall logs, "Since <day>" on a new PC), the Overview's "Top data users today" and the Internet
+// usage page.
 // Checks axe in light and dark, English only, and no sideways page scroll at 375 px.
 import { expect, test, type Page } from '@playwright/test'
 import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage } from './helpers'
@@ -99,8 +100,9 @@ test.describe('Data used', () => {
     await expect(used.getByText('Today', { exact: true }).first()).toBeVisible()
     await expect(used.getByText('30 days', { exact: true }).first()).toBeVisible()
     const split = used.locator('p', { hasText: '30 days by network:' })
-    await expect(split).toContainText(/Trading [\d.]+ GB/)
-    await expect(split).toContainText(/Office [\d.]+ (MB|GB)/)
+    // "Trading: 144 GB · Office: 55 GB": name and amount kept apart (purpose-split.tsx).
+    await expect(split).toContainText(/Trading: [\d.]+ GB/)
+    await expect(split).toContainText(/Office: [\d.]+ (MB|GB)/)
     await expect(split).toContainText('trading networks carry market data, not internet')
     await expect(used.getByRole('img', { name: /Data used per day over 30 days/ })).toBeVisible()
     await expect(used.getByRole('table', { name: 'Data used per network card' }).locator('tbody tr')).toHaveCount(2)
@@ -166,6 +168,52 @@ test.describe('Data used', () => {
     await expect(page.getByText(/counted by the Orbit agent, which is not installed/)).toBeVisible()
     await a11yBothThemes(page, 'device network tab, empty states')
     await expectEnglishOnly(page, 'device network tab, empty states')
+    watch.expectClean()
+  })
+
+  test('Device page: a new PC says "since <day>" instead of a full 7 / 30 days', async ({ page }) => {
+    const watch = watchPage(page)
+    // Like DESKTOP-1SN61KF on the live office: approved today, so all three totals are the same bytes.
+    const istDay = (ms: number) => new Date(ms + 5.5 * 3600_000).toISOString().slice(0, 10)
+    const today = istDay(Date.now())
+    const days = Array.from({ length: 30 }, (_, i) => istDay(Date.now() - (29 - i) * 86_400_000))
+    const t = { rx_bytes: 850_000_000, tx_bytes: 42_000_000 }
+    await page.route('**/api/devices/*/data-usage*', async (route) => {
+      const url = new URL(route.request().url())
+      const range = url.searchParams.get('range') ?? '30d'
+      const shown = range === '7d' ? days.slice(-7) : days
+      await route.fulfill({
+        json: {
+          device_id: Number(url.pathname.split('/')[3]),
+          range,
+          source: 'agent',
+          as_of: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          first_day: today,
+          today: t,
+          last_7d: t,
+          last_30d: t,
+          days: shown.map((day) => (day === today ? { day, ...t } : { day, rx_bytes: null, tx_bytes: null })),
+          cards: [{ interface: 'Ethernet', ip: '192.168.5.68', cidr: null, network_name: null, purpose: null, today: t, total: t }],
+          purposes: [{ purpose: null, ...t }],
+        },
+      })
+    })
+    const id = await deviceId(page, 'HO-R1-PC01')
+    await page.goto(`/devices/${id}?tab=network`)
+    await settle(page)
+    const used = page.locator('div.rounded-lg').filter({ has: page.getByRole('heading', { name: 'Data used' }) })
+    const month = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(today.slice(5, 7)) - 1]
+    const since = `Since ${today.slice(8, 10)} ${month}`
+    const figures = used.locator('div.grid').first()
+    await expect(figures.getByText(since, { exact: true })).toHaveCount(2) // the 7 and 30 day figures
+    await expect(figures.getByText('Today', { exact: true })).toBeVisible()
+    await expect(used.getByText(/so the 7 and 30 day totals cover only those days\./)).toBeVisible()
+    await expect(used.locator('p', { hasText: `${since} by network:` })).toBeVisible()
+    await expect(used.getByRole('table', { name: 'Data used per network card' }).locator('thead')).toContainText(since)
+    await a11yBothThemes(page, 'device network tab, new PC')
+    await expectEnglishOnly(page, 'device network tab, new PC')
+    await phone(page, 'device network tab, new PC')
     watch.expectClean()
   })
 

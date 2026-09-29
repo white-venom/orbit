@@ -565,7 +565,9 @@ def test_sync_brings_back_retired_device_only_after_a_quiet_gap(db: Session, zcl
     assert db.query(Event).filter(Event.title.like("Retired device is reporting again%")).count() == 1
 
 
-def test_sync_matches_existing_device_by_key_after_zabbix_host_change(db: Session, zclient: ZabbixClient) -> None:
+def test_sync_never_moves_an_approved_device_to_another_zabbix_host(db: Session, zclient: ZabbixClient) -> None:
+    # Security review D1: an approved device whose key a new Zabbix host reports stays on its old host (even a
+    # gone one) until an admin decides; the new host is kept as a claim (test_identity_conflict.py has the rest).
     db.add(
         Device(
             device_key="PF3ABC12",
@@ -578,6 +580,8 @@ def test_sync_matches_existing_device_by_key_after_zabbix_host_change(db: Sessio
         )
     )
     db.commit()
-    sync_hosts(db, zclient)
+    result = sync_hosts(db, zclient)
+    assert result.conflicts == 1
     d = db.query(Device).filter_by(device_key="PF3ABC12").one()
-    assert d.zabbix_host_id == "10102" and d.state == "approved"
+    assert d.zabbix_host_id == "99999" and d.state == "approved"
+    assert db.query(Event).filter_by(kind="duplicate_device", device_id=d.id).count() == 1

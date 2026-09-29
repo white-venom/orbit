@@ -5,7 +5,7 @@ import { useDevices, useTree } from '@/lib/queries'
 import { useAuth } from '@/lib/auth'
 import { cn } from '@/lib/utils'
 import { formatBps, formatBytesGb, formatDuration, relativeTime, absoluteTime, DASH } from '@/lib/format'
-import { internetView, isRdpOnly, LAN_ONLY_EXPECTED_HINT, onlineStatus, deviceTypeLabel } from '@/lib/status'
+import { deviceStatus, internetView, isRdpOnly, LAN_ONLY_EXPECTED_HINT, deviceTypeLabel } from '@/lib/status'
 import { notReportedHint, notReportedLabel, readNotReported } from '@/lib/security'
 import {
   ACTIVATION_FILTERS,
@@ -100,15 +100,16 @@ export function DevicesPage() {
 
   // Picked columns show at every width (the table scrolls sideways in its card, the hostname stays pinned);
   // the default set hides its less important columns on small screens. Status always hides on phones,
-  // where the hostname cell shows it.
+  // where the hostname cell shows it. The type is a small line under the hostname unless its column is picked.
   const custom = !choice.isDefault(shownCols)
-  const columns = useMemo<Column<DeviceSummary>[]>(
-    () =>
-      DEVICE_COLUMNS.filter((c) => c.always || shownCols.includes(c.key) || (dataSort && c.key === 'data')).map((c) =>
-        custom && !c.always ? { ...c, hideBelow: undefined } : c,
-      ),
-    [shownCols, custom, dataSort],
-  )
+  const columns = useMemo<Column<DeviceSummary>[]>(() => {
+    const typeColumn = shownCols.includes('type')
+    return DEVICE_COLUMNS.filter((c) => c.always || shownCols.includes(c.key) || (dataSort && c.key === 'data')).map((c) => {
+      if (c.key === 'hostname' && typeColumn) return { ...c, cell: (d: DeviceSummary) => <HostnameCell d={d} withType={false} /> }
+      // A picked set scrolls sideways anyway: every column keeps its natural width there.
+      return custom && !c.always ? { ...c, hideBelow: undefined, fill: undefined } : c
+    })
+  }, [shownCols, custom, dataSort])
 
   return (
     <div className="mx-auto max-w-[1600px]">
@@ -307,7 +308,7 @@ type DeviceColumn = Column<DeviceSummary> & ColumnEntry
  * sorting (in the browser) all come from it: to add a column, add one entry here.
  * - `always`: can't be hidden (Hostname, Status).
  * - `defaultVisible`: in the compact default set, which fits at 1440 px with the sidebar and the branch tree
- *   open. Every other column is one tick away in "Columns".
+ *   open, also with long real names and a classic 15 px scrollbar. Every other column is one tick away in "Columns".
  * - `hideBelow` applies to the default set only; columns a user picks show at every width.
  */
 const DEVICE_COLUMNS: DeviceColumn[] = [
@@ -318,35 +319,22 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
     always: true,
     sticky: true, // rows stay identifiable when the table scrolls sideways
     sort: (d) => d.hostname,
-    cell: (d) => (
-      <span className="flex items-center gap-2">
-        <DeviceTypeIcon type={d.type} />
-        <Clip text={d.hostname} className="max-w-[13rem]">
-          <Mono className="font-medium text-text">{d.hostname}</Mono>
-        </Clip>
-        {/* Icon only here (the full badge is on the device page), so the default columns fit at 1440 px. */}
-        {isRdpOnly(d) ? <NoAgentBadge compact /> : null}
-        {/* Phones hide the Status column: the state shows next to the name instead. */}
-        <span className="sm:hidden">
-          <StatusText status={onlineStatus[d.online]} />
-        </span>
-      </span>
-    ),
+    cell: (d) => <HostnameCell d={d} withType />,
   },
   {
     key: 'online',
     header: 'Status',
     label: 'Status',
     always: true,
-    sort: (d) => d.online,
-    cell: (d) => <StatusText status={onlineStatus[d.online]} />,
+    sort: (d) => (d.state === 'retired' ? 'retired' : d.online),
+    cell: (d) => <StatusText status={deviceStatus(d)} />,
     hideBelow: 'sm',
   },
   {
+    // Not in the default set: the type is the line under the hostname there (it keeps the table in its card).
     key: 'type',
     header: 'Type',
     label: 'Type',
-    defaultVisible: true,
     sort: (d) => deviceTypeLabel[d.type],
     cell: (d) => <span className="text-muted">{deviceTypeLabel[d.type]}</span>,
     hideBelow: 'md',
@@ -356,6 +344,9 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
     header: 'Branch → Room',
     label: 'Branch → Room',
     defaultVisible: true,
+    // In the default set it takes the room the other columns leave (at least 120 px; cut with "…", full text on hover).
+    fill: true,
+    className: 'min-w-30',
     sort: (d) => `${d.branch_name ?? ''} ${d.room_name ?? ''}`,
     cell: (d) =>
       d.branch_name ? (
@@ -365,7 +356,7 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
           {d.room_name}
         </Clip>
       ) : (
-        <span className="text-subtle">No room yet</span>
+        <span className="block truncate text-subtle">No room yet</span>
       ),
     hideBelow: 'lg',
   },
@@ -572,6 +563,29 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
 ]
 
 const choice = columnChoice(COLUMNS_STORAGE_KEY, DEVICE_COLUMNS)
+
+/** Hostname with its type icon and, as a small second line, the type in words (unless the Type column is shown). */
+function HostnameCell({ d, withType }: { d: DeviceSummary; withType: boolean }) {
+  return (
+    <span className="flex items-center gap-2">
+      <DeviceTypeIcon type={d.type} />
+      <span className="flex min-w-0 flex-col leading-tight">
+        <span className="flex items-center gap-2">
+          <Clip text={d.hostname} className="max-w-[13rem]">
+            <Mono className="font-medium text-text">{d.hostname}</Mono>
+          </Clip>
+          {/* Icon only here (the full badge is on the device page), so the default columns fit at 1440 px. */}
+          {isRdpOnly(d) ? <NoAgentBadge compact /> : null}
+          {/* Phones hide the Status column: the state shows next to the name instead. */}
+          <span className="sm:hidden">
+            <StatusText status={deviceStatus(d)} />
+          </span>
+        </span>
+        {withType ? <span className="text-xs text-subtle">{deviceTypeLabel[d.type]}</span> : null}
+      </span>
+    </span>
+  )
+}
 
 /** An empty cell: not reported, or not collected for this kind of device. */
 function Dash() {

@@ -15,9 +15,11 @@ import {
   formatAxisBytes,
   formatBytes,
   isSpecialSite,
+  istDay,
   noCountersText,
-  purposeSplit,
+  periodLabel,
   RANGE_LABEL,
+  shortHistoryNote,
   siteDetail,
   siteLabel,
   SITES_HINT,
@@ -32,6 +34,7 @@ import {
 } from '@/lib/data-usage'
 import { purposeStatus } from '@/lib/networks'
 import type { DataTotals, DeviceDetail } from '@/lib/types'
+import { PurposeSplit } from '@/components/purpose-split'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { EmptyState, ErrorState, Skeleton } from '@/components/ui/feedback'
@@ -255,6 +258,11 @@ export function DataUsageSection({ d }: { d: DeviceDetail }) {
   const [range, setRange] = useState<UsageRange>('30d')
   const q = useDeviceDataUsage(d.id, range)
   const data = q.data
+  // A new PC has data only since a few days: its "7 days" / "30 days" say "Since 28 Sep" instead.
+  const today = data ? istDay(data.as_of) : ''
+  const firstDay = data?.first_day ?? null
+  const rangeLabel = periodLabel(range, firstDay, today)
+  const shortNote = data ? shortHistoryNote(firstDay, today) : null
   type CardRow = NonNullable<typeof data>['cards'][number]
   const cols: Column<CardRow>[] = [
     { key: 'if', header: 'Network card', sort: (c) => c.interface, cell: (c) => <span className="text-text">{c.interface}</span> },
@@ -279,7 +287,7 @@ export function DataUsageSection({ d }: { d: DeviceDetail }) {
     { key: 'today', header: 'Today', align: 'right', sortDescFirst: true, sort: (c) => totalBytes(c.today), cell: (c) => <DownUp t={c.today} /> },
     {
       key: 'total',
-      header: RANGE_LABEL[range],
+      header: rangeLabel,
       align: 'right',
       sort: (c) => totalBytes(c.total),
       cell: (c) => <DownUp t={c.total} />,
@@ -322,13 +330,14 @@ export function DataUsageSection({ d }: { d: DeviceDetail }) {
           <CardBody className="flex flex-col gap-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <Figure label="Today" t={data.today} />
-              <Figure label="7 days" t={data.last_7d} />
-              <Figure label="30 days" t={data.last_30d} />
+              <Figure label={periodLabel('7d', firstDay, today)} t={data.last_7d} />
+              <Figure label={periodLabel('30d', firstDay, today)} t={data.last_30d} />
             </div>
+            {shortNote ? <p className="-mt-2 text-xs text-subtle">{shortNote}</p> : null}
             {data.purposes.length > 0 ? (
               <p className="text-sm text-muted">
-                <span className="text-subtle">{RANGE_LABEL[range]} by network: </span>
-                {purposeSplit(data.purposes) || DASH}
+                <span className="text-subtle">{rangeLabel} by network: </span>
+                <PurposeSplit purposes={data.purposes} empty={DASH} />
                 {data.purposes.some((p) => p.purpose === 'trading') ? (
                   <span className="text-subtle"> · trading networks carry market data, not internet</span>
                 ) : null}
@@ -559,9 +568,9 @@ export function TopDataUsersCard({ className }: { className?: string }) {
                 <span className="min-w-0">
                   <span className="block truncate font-mono text-[12.5px] font-medium text-text">{u.hostname}</span>
                   <span className="block truncate text-xs text-subtle">
-                    {[u.branch_name && u.room_name ? `${u.branch_name} → ${u.room_name}` : u.branch_name, purposeSplit(u.purposes)]
-                      .filter(Boolean)
-                      .join(' · ')}
+                    {u.branch_name ? (u.room_name ? `${u.branch_name} → ${u.room_name}` : u.branch_name) : null}
+                    {u.branch_name && u.purposes.some((p) => p.rx_bytes + p.tx_bytes > 0) ? ' · ' : null}
+                    <PurposeSplit purposes={u.purposes} />
                   </span>
                 </span>
                 <span className="text-right text-sm" title={downUpLabel(u)}>

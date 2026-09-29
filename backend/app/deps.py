@@ -1,8 +1,9 @@
-"""FastAPI dependencies: settings, provider, current user, permissions, scope."""
+"""FastAPI dependencies: settings, provider, current user, permissions, step-up, scope."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import Depends, Request
@@ -15,7 +16,7 @@ from .models import User
 from .permissions import has_permission
 from .providers.base import Provider
 from .scope import Scope
-from .security import COOKIE_NAME, read_session_token
+from .security import COOKIE_NAME, STEP_UP_COOKIE, read_session_token, read_step_up
 
 DbDep = Annotated[Session, Depends(get_db)]
 
@@ -83,6 +84,49 @@ def require_super_admin(user: UserDep) -> User:
 
 
 SuperAdminDep = Annotated[User, Depends(require_super_admin)]
+
+
+# ---- Step-up ("confirm it's you", see security.py) ----------------------------------------------------
+
+
+def step_up_expires(request: Request, user: User) -> datetime | None:
+    """When this browser's step-up grant for `user` ends; None when there is no valid grant for this session."""
+    settings: Settings = request.app.state.settings
+    return read_step_up(
+        settings,
+        request.cookies.get(STEP_UP_COOKIE),
+        user.id,
+        user.session_version,
+        request.cookies.get(COOKIE_NAME),
+    )
+
+
+def step_up_required() -> ApiError:
+    return ApiError(403, "step_up_required", "Confirm it's you: enter your password")
+
+
+def check_step_up(request: Request, user: User) -> None:
+    """403 step_up_required unless the user confirmed it's them in this session within the last 5 minutes.
+    For handlers that need it only in some cases (e.g. a change to a super admin account)."""
+    if step_up_expires(request, user) is None:
+        raise step_up_required()
+
+
+def require_step_up(request: Request, user: UserDep) -> User:
+    check_step_up(request, user)
+    return user
+
+
+StepUpDep = Annotated[User, Depends(require_step_up)]
+
+
+def require_super_admin_step_up(request: Request, user: SuperAdminDep) -> User:
+    """A super admin who confirmed it's them. Staff get 403 forbidden first, never the step-up prompt."""
+    check_step_up(request, user)
+    return user
+
+
+SuperAdminStepUpDep = Annotated[User, Depends(require_super_admin_step_up)]
 
 
 def get_scope(db: DbDep, user: UserDep) -> Scope:

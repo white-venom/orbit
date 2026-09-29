@@ -18,7 +18,7 @@ from .logons import logon_query, logons_out, visible_conditions
 from .models import Device, Firewall, Line, LogonEvent, RdpSession, Room
 from .net_purpose import internet_expected, load_index
 from .providers.base import DeviceLive, FirewallLive, LineLive, Provider
-from .rdp_clients import carried_rooms, fleet_live, multi_branch, placement_note
+from .rdp_clients import ClientIp, carried_rooms, client_ips, fleet_live, multi_branch, placement_note
 from .schemas import (
     AntivirusBriefOut,
     DeviceDetail,
@@ -269,7 +269,8 @@ def summaries(db: Session, provider: Provider, devices: list[Device]) -> list[tu
     return out
 
 
-def session_out(row: RdpSession) -> RdpSessionOut:
+def session_out(row: RdpSession, ip: ClientIp | None = None) -> RdpSessionOut:
+    """One session; `ip` = its client's address from rdp_clients.client_ips (sessions_out works it out for a list)."""
     client = row.client_device
     room = client.room if client else None
     return RdpSessionOut(
@@ -280,7 +281,8 @@ def session_out(row: RdpSession) -> RdpSessionOut:
         username=row.username,
         state=row.state,  # type: ignore[arg-type]
         client_name=row.client_name,
-        client_ip=row.client_ip,
+        client_ip=ip.ip if ip is not None else row.client_ip,
+        client_ip_reported=ip.reported if ip is not None else None,
         client_device_id=row.client_device_id,
         client_branch_name=room.branch.name if room else None,
         client_room_name=room.name if room else None,
@@ -289,6 +291,11 @@ def session_out(row: RdpSession) -> RdpSessionOut:
         ended_at=row.ended_at,
         processes=[ProcessOut(**p) for p in (row.processes or [])],
     )
+
+
+def sessions_out(db: Session, rows: list[RdpSession]) -> list[RdpSessionOut]:
+    """Sessions with their client's address worked out once for the whole list (a few queries, not one per row)."""
+    return [session_out(r, ip) for r, ip in zip(rows, client_ips(db, rows), strict=True)]
 
 
 def session_query() -> Any:
@@ -342,6 +349,7 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
             .limit(SESSION_HISTORY_LIMIT)
         ).all()
     )
+    all_sessions = sessions_out(db, [*rows, *history])  # live first, then the ended ones
     session_host = is_session_host(d, {r.server_id for r in rows})
     rtype = risk_device_type(d, {r.server_id for r in rows})
     try:
@@ -391,8 +399,8 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
                 software=software_dicts,
             ),
         ),
-        sessions=[session_out(r) for r in rows],
-        session_history=[session_out(r) for r in history],
+        sessions=all_sessions[: len(rows)],
+        session_history=all_sessions[len(rows) :],
         session_host=session_host,
         last_logons=_last_logons(db, d.id),
         remote=RemoteOut(mesh_node_id=d.mesh_node_id, rdp_address=rdp_address),

@@ -79,6 +79,26 @@ function StateBadge({ d }: { d: AgentDevice }) {
   )
 }
 
+/** Release notes cut to the column with "…": hover shows them all (title); click, tap or Enter opens a popover. */
+function NotesCell({ version, notes }: { version: string; notes: string }) {
+  return (
+    <Popover
+      title={`Notes for ${version}`}
+      trigger={
+        <button
+          type="button"
+          title={notes}
+          className="block w-full truncate rounded-sm text-left text-muted decoration-dotted underline-offset-2 hover:text-text hover:underline"
+        >
+          {notes}
+        </button>
+      }
+    >
+      <p className="whitespace-pre-wrap break-words px-3 py-2">{notes}</p>
+    </Popover>
+  )
+}
+
 // ---------------------------------------------------------------------------------------------- rollout dialog
 
 function RolloutDialog({
@@ -357,17 +377,10 @@ export function AgentUpdatesPage() {
     {
       key: 'notes',
       header: 'Notes',
-      className: 'max-w-[360px]',
-      cell: (v) =>
-        v.notes ? (
-          <Tooltip content={v.notes}>
-            <span className="block truncate text-muted" tabIndex={0}>
-              {v.notes}
-            </span>
-          </Tooltip>
-        ) : (
-          <span className="text-subtle">None</span>
-        ),
+      // Takes the room the other columns leave; the full notes are on hover (title) and on click, tap or Enter.
+      fill: true,
+      className: 'min-w-38',
+      cell: (v) => (v.notes ? <NotesCell version={v.version} notes={v.notes} /> : <span className="text-subtle">None</span>),
       hideBelow: 'lg',
     },
     {

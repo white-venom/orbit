@@ -35,7 +35,11 @@ async function agentlessPc(page: Page): Promise<Pc> {
   return pc!
 }
 
-const orbitIpFor = (ip: string | null) => (ip?.startsWith('192.168.72.') ? '192.168.72.67' : '192.168.5.67')
+// One Orbit address for a PC on one of the host's LANs, both when its network is not known (or another subnet).
+const orbitIpsFor = (ip: string | null) =>
+  ip?.startsWith('192.168.72.') ? ['192.168.72.67'] : ip?.startsWith('192.168.5.') ? ['192.168.5.67'] : ['192.168.5.67', '192.168.72.67']
+const copyCheckName = (ip: string | null, orbit: string) =>
+  orbitIpsFor(ip).length > 1 ? `Copy the network check command for ${orbit}` : 'Copy the network check command'
 
 async function openDialog(page: Page, pc: Pc): Promise<Locator> {
   await page.goto(`/devices/${pc.id}`)
@@ -90,7 +94,8 @@ test.describe('Install agent', () => {
     const dialog = await openDialog(page, pc)
 
     await expect(dialog).toContainText(`(last IP ${pc.primary_ip})`)
-    await expect(dialog.getByText(`Test-NetConnection ${orbitIpFor(pc.primary_ip)} -Port 10051`)).toBeVisible()
+    for (const ip of orbitIpsFor(pc.primary_ip)) await expect(dialog.getByText(`Test-NetConnection ${ip} -Port 10051`)).toBeVisible()
+    await expect(dialog.getByText(/^Test-NetConnection /)).toHaveCount(orbitIpsFor(pc.primary_ip).length)
     await expect(dialog.getByText('No installer on the Orbit server yet')).toBeVisible()
     await expect(dialog.getByText('.\\infra\\tools\\New-OrbitInstallerZip.ps1 -Upload')).toBeVisible()
     await expect(dialog.getByRole('button', { name: /Download installer/ })).toHaveCount(0)
@@ -137,10 +142,11 @@ test.describe('Install agent', () => {
     expect((await broken.json()).detail).toContain('not valid')
 
     // Copy buttons put the exact command on the clipboard.
-    const copy = dialog.getByRole('button', { name: 'Copy the network check command' })
+    const orbitIp = orbitIpsFor(pc.primary_ip)[0]
+    const copy = dialog.getByRole('button', { name: copyCheckName(pc.primary_ip, orbitIp), exact: true })
     await copy.click()
     await expect(copy).toHaveText('Copied')
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`Test-NetConnection ${orbitIpFor(pc.primary_ip)} -Port 10051`)
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`Test-NetConnection ${orbitIp} -Port 10051`)
     await dialog.getByRole('button', { name: 'Copy line 2: run the installer' }).click()
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('& C:\\Orbit-Agent\\agent\\installer\\Install-Orbit.cmd')
 
@@ -183,9 +189,11 @@ test.describe('Install agent', () => {
 
     await page.getByRole('button', { name: 'Install agent on a PC' }).click()
     const dialog = page.getByRole('dialog', { name: 'Install the Orbit agent on a PC' })
-    await expect(dialog).toContainText('A PC on the 192.168.72.x network uses 192.168.72.67 instead.')
+    // Any PC: Orbit doesn't know its network, so both addresses are tested.
+    await expect(dialog).toContainText("Orbit doesn't know this PC's network, so test both Orbit addresses.")
     await expect(dialog).toContainText('Approve it into a room.')
     await expect(dialog.getByText('Test-NetConnection 192.168.5.67 -Port 10051')).toBeVisible()
+    await expect(dialog.getByText('Test-NetConnection 192.168.72.67 -Port 10051')).toBeVisible()
     await a11yBothThemes(page, 'install agent dialog from Pending')
     await dialog.getByRole('button', { name: 'Close', exact: true }).last().click()
     await expect(dialog).toHaveCount(0)

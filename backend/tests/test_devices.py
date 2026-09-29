@@ -51,6 +51,7 @@ SUMMARY_KEYS = {
     "data_today",
     "data_7d",
     "data_30d",
+    "data_first_day",
 }
 DETAIL_KEYS = SUMMARY_KEYS | {
     "hardware",
@@ -77,6 +78,7 @@ DETAIL_KEYS = SUMMARY_KEYS | {
     "view_only",
     "retired_at",
     "replaced_by",
+    "identity_claims",
 }
 
 

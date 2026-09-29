@@ -21,9 +21,9 @@ from ..views import (
     device_query,
     hosting_server_ids,
     open_session_counts,
-    session_out,
     session_query,
     session_scope_filter,
+    sessions_out,
     summaries,
 )
 
@@ -52,20 +52,19 @@ def live_sessions(
         clients = select(Device.id).where(Device.room_id.in_(select(Room.id).where(Room.branch_id == branch_id)))
         query = query.where(RdpSession.client_device_id.in_(clients))
     rows = list(db.scalars(query.order_by(RdpSession.server_id, RdpSession.logon_at)).all())
+    items = sessions_out(db, rows)
     if q:
         needle = q.strip().lower()
-        rows = [
-            r
-            for r in rows
-            if needle in r.username.lower()
-            or needle in (r.client_name or "").lower()
-            or needle in (r.client_ip or "")
-            or any(
-                needle in str(p.get("name", "")).lower() or needle in str(p.get("title") or "").lower()
-                for p in r.processes or []
-            )
+        items = [
+            s
+            for s in items
+            if needle in s.username.lower()
+            or needle in (s.client_name or "").lower()
+            or needle in (s.client_ip or "")
+            or needle in (s.client_ip_reported or "")
+            or any(needle in p.name.lower() or needle in (p.title or "").lower() for p in s.processes)
         ]
-    return RdpSessionList(items=[session_out(r) for r in rows], total=len(rows), as_of=utcnow())
+    return RdpSessionList(items=items, total=len(items), as_of=utcnow())
 
 
 @router.get("/history", response_model=RdpHistoryList)
@@ -96,10 +95,10 @@ def history(
     if to is not None:
         query = query.where(RdpSession.logon_at <= to)
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
-    rows = db.scalars(
-        query.order_by(RdpSession.ended_at.desc(), RdpSession.id.desc()).limit(limit).offset(offset)
-    ).all()
-    return RdpHistoryList(items=[session_out(r) for r in rows], total=int(total))
+    rows = list(
+        db.scalars(query.order_by(RdpSession.ended_at.desc(), RdpSession.id.desc()).limit(limit).offset(offset)).all()
+    )
+    return RdpHistoryList(items=sessions_out(db, rows), total=int(total))
 
 
 @router.get("/servers", response_model=RdpServerList)

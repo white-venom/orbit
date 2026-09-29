@@ -1,5 +1,5 @@
 // Maps API enums to design-system status kinds and labels (MASTER.md §3).
-import type { DeviceType, DiscoveredBy, Health, InternetState, LineState, OnlineState, SessionState } from './types'
+import type { DeviceState, DeviceType, DiscoveredBy, Health, InternetState, LineState, OnlineState, SessionState } from './types'
 
 export type StatusKind = 'ok' | 'warn' | 'crit' | 'info' | 'unknown'
 export interface StatusView {
@@ -11,6 +11,14 @@ export const onlineStatus: Record<OnlineState, StatusView> = {
   online: { kind: 'ok', label: 'Online' },
   offline: { kind: 'crit', label: 'Offline' },
   unknown: { kind: 'unknown', label: 'Unknown' },
+}
+
+/** A retired device reports nothing any more: its status says so (neutral), never "Unknown". */
+export const retiredStatus: StatusView = { kind: 'unknown', label: 'Retired' }
+
+/** The status to show for a device: "Retired" for a retired one, else Online / Offline / Unknown. */
+export function deviceStatus(d: { online: OnlineState; state?: DeviceState }): StatusView {
+  return d.state === 'retired' ? retiredStatus : onlineStatus[d.online]
 }
 
 export const internetStatus: Record<InternetState, StatusView> = {
@@ -76,6 +84,15 @@ export function missingReason(d: {
   if ((d.discovered_by === 'scan' || d.discovered_by === 'manual') && !d.agent_version) return 'Needs the Orbit agent'
   if (d.online === 'offline') return 'Not reported (device is offline)'
   return 'Not reported yet'
+}
+
+/**
+ * True when the OS is known and is not Windows (e.g. the Orbit server's own Linux VM): Windows-only rows such as
+ * the build number and Windows activation don't apply there. An unknown OS is not "non-Windows".
+ */
+export function isKnownNonWindows(osName: string | null | undefined): boolean {
+  const name = (osName ?? '').trim()
+  return name !== '' && !/windows/i.test(name)
 }
 
 export const deviceTypeLabel: Record<DeviceType, string> = {

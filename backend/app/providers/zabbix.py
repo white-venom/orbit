@@ -17,6 +17,7 @@ import httpx
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, object_session
 
+from .. import device_identity as identity
 from .. import exchange_lines as exl
 from .. import market_hours as mhours
 from ..agent_networks import ensure_agent_networks
@@ -2010,15 +2011,28 @@ class SyncResult:
     updated: int = 0
     networks_created: int = 0
     revived: int = 0
+    conflicts: int = 0  # hosts that claim an existing device's key and were not linked (device_identity.py)
 
 
 # A retired device whose agent was quiet this long and then reports again comes back to Pending.
 REVIVE_AFTER_QUIET = timedelta(minutes=5)
 
 
+def _may_follow(device: Device, old_seen: datetime | None, old_listed: bool, now: datetime) -> bool:
+    """A pending device follows a new Zabbix host with its key only when the old host has been silent for
+    30+ minutes (a reinstall under a new name). Approved and retired devices never move by themselves."""
+    if device.state != "pending":
+        return False
+    if not old_listed or old_seen is None:
+        return True
+    return now - old_seen >= identity.FOLLOW_AFTER_SILENT
+
+
 def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
     """Upsert Zabbix hosts that run the Orbit agent into Orbit devices.
-    New hosts land as 'pending'. Identity is the BIOS serial from orbit.inventory, else the host name."""
+    New hosts land as 'pending'. Identity is the BIOS serial from orbit.inventory, else the host name.
+    A second host that reports the key of a device bound to another host is never linked automatically
+    (security review D1, see device_identity.py)."""
     result = SyncResult()
     hosts = client.host_get()
     if not hosts:
@@ -2030,6 +2044,9 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
     linked = {x for x in db.scalars(select(Line.zabbix_host_id)).all() if x} | {
         x for x in db.scalars(select(Firewall.zabbix_host_id)).all() if x
     }
+    host_names = {str(h["hostid"]): str(h.get("host") or h.get("name"))[:128] for h in hosts}
+    host_seen = {hid: _clock(it[KEY_PING]) if KEY_PING in it else None for hid, it in items.items()}
+    now = utcnow()
     for h in hosts:
         hid = str(h["hostid"])
         host_items = items.get(hid, {})
@@ -2069,6 +2086,16 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
             )
             result.created += 1
         else:
+            bound = device.zabbix_host_id
+            if bound and bound != hid and not _may_follow(device, host_seen.get(bound), bound in host_names, now):
+                # Another host claims this device (a copied key, or a real rename / reinstall): link nothing and
+                # copy nothing. Its facts are kept for the admin, with one event per device and host.
+                ping = host_items.get(KEY_PING)
+                identity.record_host_claim(
+                    db, device, hid, host_name, host_names.get(bound), inv, _clock(ping) if ping else None
+                )
+                result.conflicts += 1
+                continue
             result.updated += 1
             # Guess only while the device is still pending, and only while its type is still Orbit's own
             # guess (not one the admin picked). After approval the admin's type is final: e.g. a shared PC
@@ -2091,12 +2118,21 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
             "open_ports",
             "security",
             "agent_version",
-            "mesh_node_id",
         ):
             if field_name in inv:
                 setattr(device, field_name, inv[field_name])
+        # The MeshCentral link is set only while empty; a different one waits for an admin (remote control
+        # must never follow a changed id silently).
+        mesh = inv.get("mesh_node_id")
+        if mesh and not device.mesh_node_id:
+            device.mesh_node_id = mesh
+        elif mesh and mesh != device.mesh_node_id:
+            identity.record_mesh_claim(db, device, mesh, hid, host_name)
         if inv.get("ips"):
-            device.primary_ip = primary_ip_from(inv["ips"]) or device.primary_ip
+            # IPs keep following the bound host (DHCP); a new address of an "Open RDP" target is an event.
+            new_ip = primary_ip_from(inv["ips"]) or device.primary_ip
+            identity.primary_ip_event(db, device, device.primary_ip, new_ip)
+            device.primary_ip = new_ip
         ping = host_items.get(KEY_PING)
         seen = _clock(ping) if ping else None
         # A retired device comes back to Pending when its agent was quiet and reports again (agent

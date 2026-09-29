@@ -12,6 +12,8 @@
 #   5. /opt/orbit: copy of the repo (src/), secrets in /opt/orbit/.env (openssl rand), backups/
 #   6. MeshCentral config rendered, frontend built in a throw-away node container (if frontend/ exists)
 #   7. nightly backup timer (01:30), then "docker compose up -d"
+#   8. mesh.orbit gets its fixed certificate (orbit-mesh-cert.sh, signed by Caddy's root CA), Caddy serves it,
+#      and MeshCentral is restarted only when its config or that certificate changed (docs/security-review.md, N1)
 #
 # Options:
 #   --source DIR       repo to copy from (default: the repo that contains this script)
@@ -179,7 +181,7 @@ elif [[ "$(realpath "$SRC_DIR")" != "$(realpath -m "$APP_DIR")" ]]; then
         "$SRC_DIR/" "$APP_DIR/"
     info "copied $SRC_DIR -> $APP_DIR"
 fi
-chmod +x "$INFRA_DIR/vm/bootstrap.sh" "$INFRA_DIR/backup/orbit-backup.sh" 2>/dev/null || true
+chmod +x "$INFRA_DIR/vm/bootstrap.sh" "$INFRA_DIR/backup/orbit-backup.sh" "$INFRA_DIR/vm/orbit-mesh-cert.sh" 2>/dev/null || true
 
 cat > /usr/local/bin/orbit-compose <<EOF
 #!/bin/sh
@@ -188,6 +190,10 @@ exec docker compose --project-name orbit --project-directory "$INFRA_DIR" \\
     --env-file "$ENV_FILE" -f "$INFRA_DIR/docker-compose.yml" "\$@"
 EOF
 chmod 0755 /usr/local/bin/orbit-compose
+# Rollback switch for MeshCentral's agent certificate check: sudo orbit-mesh-hashcheck off|on|status
+install -m 0755 "$INFRA_DIR/vm/orbit-mesh-hashcheck.sh" /usr/local/sbin/orbit-mesh-hashcheck
+# The fixed mesh.orbit certificate and key (root only; mounted read-only into Caddy)
+install -d -m 0700 "$ORBIT_HOME/mesh-cert"
 
 # Secrets: create .env once; later runs only add keys that are new in .env.example.
 if [[ ! -f "$ENV_FILE" ]]; then
@@ -209,12 +215,21 @@ chown root:root "$ENV_FILE"; chmod 0600 "$ENV_FILE"
 log "6. MeshCentral config and dashboard files"
 mesh_host="$(env_get MESH_SITE_NAME)"; mesh_host="${mesh_host:-mesh.orbit}"
 https_port="$(env_get ORBIT_PUBLIC_HTTPS_PORT)"; https_port="${https_port:-8443}"
-jq --arg host "$mesh_host" --argjson port "$https_port" \
-   '.settings.cert = $host | .settings.aliasPort = $port' \
+# MeshCentral offers 2-step verification only when its certificate name contains a dot.
+[[ "$mesh_host" == *.* ]] || warn "MESH_SITE_NAME '$mesh_host' has no dot: MeshCentral then offers no 2-step verification"
+# Agent certificate check (docs/security-review.md, N1): on = ignoreAgentHashCheck false. "off" is the rollback.
+hash_check="$(env_get MESH_AGENT_HASH_CHECK)"
+if [[ "$hash_check" != "on" && "$hash_check" != "off" ]]; then
+    warn "MESH_AGENT_HASH_CHECK='$hash_check' is not on/off; using on"
+    hash_check=on
+fi
+[[ "$hash_check" == "off" ]] && warn "MeshCentral agent certificate check is OFF (MESH_AGENT_HASH_CHECK=off). Turn it on: sudo orbit-mesh-hashcheck on"
+jq --arg host "$mesh_host" --argjson port "$https_port" --argjson ignore "$([[ "$hash_check" == "off" ]] && echo true || echo false)" \
+   '.settings.cert = $host | .settings.aliasPort = $port | .settings.ignoreAgentHashCheck = $ignore' \
    "$INFRA_DIR/meshcentral/config.json" > "$ORBIT_HOME/meshcentral/config.json.new"
 mv "$ORBIT_HOME/meshcentral/config.json.new" "$ORBIT_HOME/meshcentral/config.json"
 chmod 0644 "$ORBIT_HOME/meshcentral/config.json"
-info "MeshCentral: https://$mesh_host:$https_port"
+info "MeshCentral: https://$mesh_host:$https_port (agent certificate check: $hash_check)"
 
 ui_dist="$(env_get ORBIT_UI_DIST)"; ui_dist="${ui_dist:-$APP_DIR/frontend/dist}"
 if [[ -f "$APP_DIR/frontend/package.json" && "$BUILD_UI" != "no" ]]; then
@@ -248,6 +263,15 @@ if [[ "$START_STACK" != "yes" ]]; then
 fi
 
 log "8. Starting the Orbit stack"
+# mesh.orbit TLS (docs/security-review.md, N1). Caddy serves a fixed certificate for mesh.orbit
+# (MESH_TLS_MODE=file) once it exists. Without its files Caddy would not start at all, so fall back to
+# Caddy's internal certificate until it is made again below.
+MESH_CERT_DIR="$ORBIT_HOME/mesh-cert"
+MESH_STATE="$ORBIT_HOME/meshcentral/.applied"
+if [[ "$(env_get MESH_TLS_MODE)" == "file" ]] && ! [[ -s "$MESH_CERT_DIR/mesh.crt" && -s "$MESH_CERT_DIR/mesh.key" ]]; then
+    warn "mesh.orbit certificate files are missing; Caddy uses its internal certificate until they are made again"
+    env_set MESH_TLS_MODE internal
+fi
 orbit-compose pull --ignore-buildable --quiet
 if [[ -f "$APP_DIR/backend/Dockerfile" ]]; then
     orbit-compose up -d --build
@@ -268,12 +292,106 @@ for _ in $(seq 1 30); do
 done
 [[ -s "$ORBIT_HOME/orbit-root-ca.crt" ]] || warn "root certificate not found yet; re-run this script later"
 
+# SHA-384 of a certificate (lower case hex, no colons): the value MeshCentral and its agents compare.
+file_sha384() { openssl x509 -in "$1" -noout -fingerprint -sha384 2>/dev/null | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f' || true; }
+# The same for the certificate Caddy serves for host name $1 on this VM's port 443 (empty if none).
+served_sha384() {
+    timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$1" </dev/null 2>/dev/null \
+        | openssl x509 -noout -fingerprint -sha384 2>/dev/null | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f' || true
+}
+# Waits up to $3 seconds until the log of container $1 since its last start matches the regex $2.
+log_wait() {
+    local since
+    since="$(docker inspect -f '{{.State.StartedAt}}' "$1" 2>/dev/null)" || return 1
+    for _ in $(seq 1 $(( $3 / 3 ))); do
+        if docker logs --since "$since" "$1" 2>&1 | grep -E "$2" >/dev/null; then return 0; fi
+        sleep 3
+    done
+    return 1
+}
+
+# Makes or renews the fixed mesh.orbit certificate (signed by Caddy's root CA, read in place in the caddy-data
+# volume, never copied) and makes Caddy serve it. Returns 1 with a warning on any problem. Agents keep working
+# then: MeshCentral reads whatever certificate Caddy serves (certUrl).
+mesh_tls_setup() {
+    local caddy_id ca_dir out rc=0 want got=""
+    caddy_id="$(orbit-compose ps -q caddy 2>/dev/null || true)"
+    [[ -n "$caddy_id" ]] || { warn "mesh.orbit certificate: the caddy container is not running"; return 1; }
+    ca_dir="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$caddy_id")/caddy/pki/authorities/local"
+    [[ -s "$ca_dir/root.crt" && -s "$ca_dir/root.key" ]] || { warn "mesh.orbit certificate: Caddy's root CA not found yet; re-run this script later"; return 1; }
+    out="$(bash "$INFRA_DIR/vm/orbit-mesh-cert.sh" --ca-cert "$ca_dir/root.crt" --ca-key "$ca_dir/root.key" \
+        --out "$MESH_CERT_DIR" --name "$mesh_host" 2>&1)" || rc=$?
+    printf '%s\n' "$out" | sed 's/^/   /'
+    [[ "$rc" == 0 || "$rc" == 3 ]] || { warn "mesh.orbit certificate could not be made (exit $rc)"; return 1; }
+    if [[ "$(env_get MESH_TLS_MODE)" != "file" ]]; then
+        env_set MESH_TLS_MODE file
+        info "Caddy: mesh.orbit now uses the fixed certificate (re-creating the caddy container)"
+        orbit-compose up -d --no-deps caddy || { warn "could not re-create caddy"; return 1; }
+    elif [[ "$rc" == 3 ]]; then
+        info "Caddy: new mesh.orbit certificate, restarting caddy"
+        orbit-compose restart caddy >/dev/null || { warn "could not restart caddy"; return 1; }
+    fi
+    want="$(file_sha384 "$MESH_CERT_DIR/mesh.crt")"
+    for _ in $(seq 1 30); do
+        got="$(served_sha384 "$mesh_host")"
+        if [[ -n "$got" && "$got" == "$want" ]]; then info "Caddy serves the fixed $mesh_host certificate (SHA-384 ${want:0:16}...)"; return 0; fi
+        sleep 2
+    done
+    warn "Caddy does not serve the fixed $mesh_host certificate (served: ${got:-nothing}, expected: $want)"
+    return 1
+}
+
+# Restarts MeshCentral only when its rendered config, the mesh.orbit certificate or the TLS mode changed since
+# the last successful run (its config is a bind mount, and "up -d" does not restart it for a new file).
+# After the restart MeshCentral reads the certificate from Caddy (certUrl) and logs its SHA-384.
+mesh_state() {
+    { cat "$ORBIT_HOME/meshcentral/config.json"
+      if [[ -f "$MESH_CERT_DIR/mesh.crt" ]]; then cat "$MESH_CERT_DIR/mesh.crt"; fi
+      echo "tls=$(env_get MESH_TLS_MODE)"; } | sha256sum | cut -d' ' -f1
+}
+mesh_apply() {
+    local want mc_id since started loaded served
+    want="$(mesh_state)"
+    if [[ -f "$MESH_STATE" && "$(cat "$MESH_STATE")" == "$want" ]]; then
+        info "MeshCentral: config and certificate unchanged (not restarted)"; return 0
+    fi
+    mc_id="$(orbit-compose ps -q meshcentral 2>/dev/null || true)"
+    [[ -n "$mc_id" ]] || { warn "MeshCentral is not running"; return 1; }
+    # A new MeshCentral makes its own keys on its first start (can take minutes): never restart it in the middle.
+    started="$(date -d "$(docker inspect -f '{{.State.StartedAt}}' "$mc_id")" +%s 2>/dev/null || echo 0)"
+    if (( $(date +%s) - started < 600 )); then
+        log_wait "$mc_id" 'server running on port' 300 || { warn "MeshCentral has not finished starting; restart it later: sudo orbit-compose restart meshcentral"; return 1; }
+    fi
+    info "MeshCentral: config or certificate changed, restarting it (agents reconnect by themselves)"
+    orbit-compose restart meshcentral >/dev/null || { warn "could not restart meshcentral"; return 1; }
+    log_wait "$mc_id" 'Loaded web certificate from|Failed to load web certificate' 120 \
+        || { warn "MeshCentral has not read the certificate from Caddy yet (it reads it again when an agent connects)"; return 1; }
+    since="$(docker inspect -f '{{.State.StartedAt}}' "$mc_id")"
+    loaded="$(docker logs --since "$since" "$mc_id" 2>&1 | sed -n 's/.*SHA384 cert hash: *\([0-9a-f]*\).*/\1/p' | tail -n 1)"
+    served="$(served_sha384 "$mesh_host")"
+    if [[ -n "$loaded" && "$loaded" == "$served" ]]; then
+        info "MeshCentral expects the certificate Caddy serves (SHA-384 ${loaded:0:16}...)"
+        echo "$want" > "$MESH_STATE"
+        return 0
+    fi
+    warn "MeshCentral expects ${loaded:-nothing} but Caddy serves ${served:-nothing} (check: infra\\host\\Test-OrbitMeshTls.ps1)"
+    return 1
+}
+
+log "mesh.orbit certificate and MeshCentral (agent certificate check)"
+mesh_tls_setup || warn "mesh.orbit keeps Caddy's internal certificate for now; agents still connect"
+mesh_apply || warn "MeshCentral may still use its old settings; re-run this script or: sudo orbit-compose restart meshcentral"
+if [[ "$(env_get MESH_TLS_MODE)" != "file" && "$hash_check" == "on" ]]; then
+    warn "agent certificate check is on without the fixed certificate: remote-desktop tunnels may fail for a few minutes after each Caddy certificate renewal"
+fi
+
 orbit-compose ps
 
 log "Done"
 cat <<EOF
    Dashboard      : https://$(env_get ORBIT_SITE_NAME):$https_port     (user: $(env_get ORBIT_BOOTSTRAP_ADMIN_USER))
    MeshCentral    : https://$mesh_host:$https_port     (create the admin account NOW; first account becomes admin)
+   Mesh TLS       : $(env_get MESH_TLS_MODE) certificate, agent certificate check $hash_check  (rollback: sudo orbit-mesh-hashcheck off)
    Zabbix UI      : https://$(env_get ZABBIX_SITE_NAME):$https_port     (Admin / zabbix -> change it immediately)
    Secrets        : $ENV_FILE  (root only: sudo grep BOOTSTRAP_ADMIN_PASSWORD $ENV_FILE)
    Root CA cert   : $ORBIT_HOME/orbit-root-ca.crt  (copy to Windows: scp -P <ssh port> $GUEST_USER@127.0.0.1:$ORBIT_HOME/orbit-root-ca.crt .)

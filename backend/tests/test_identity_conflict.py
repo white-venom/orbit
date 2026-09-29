@@ -1,0 +1,345 @@
+"""A fake agent taking over a device (security review D1): the Zabbix sync never links a second host that
+claims an existing device's key, never changes the MeshCentral link by itself, and an admin decides."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import branch_id, db_url_for, login, make_settings, staff_client
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from test_zabbix import INVENTORY, item, make_transport
+
+from app.bootstrap import DEV_ADMIN_PASSWORD
+from app.db import Base, make_engine, make_sessionmaker
+from app.main import create_app
+from app.models import AuditLog, Device, DeviceIdentityClaim, Event
+from app.providers.zabbix import ZabbixClient, sync_hosts
+
+KEY = "KEY-PC-0001"
+
+
+class World:
+    """The fake Zabbix: hosts with their agent ping age, device key, IP and MeshCentral node id."""
+
+    def __init__(self) -> None:
+        self.hosts: dict[str, dict[str, Any]] = {}
+
+    def add(
+        self,
+        hid: str,
+        name: str,
+        key: str = KEY,
+        ip: str = "192.168.5.10",
+        age: int = 30,
+        mesh: str | None = None,
+        version: str = "0.2.1",
+    ) -> None:
+        self.hosts[hid] = {"name": name, "key": key, "ip": ip, "age": age, "mesh": mesh, "version": version}
+
+    def client(self) -> ZabbixClient:
+        now = int(time.time())
+        hosts = [{"hostid": h, "host": v["name"], "name": v["name"], "status": "0"} for h, v in self.hosts.items()]
+        items: list[dict[str, Any]] = []
+        for hid, v in self.hosts.items():
+            inv = {**INVENTORY, "hostname": v["name"], "device_key": v["key"], "agent_version": v["version"]}
+            if v["mesh"]:
+                inv["mesh_node_id"] = v["mesh"]
+            ips = [{"interface": "Ethernet", "ip": v["ip"], "prefix": 24, "mac": "", "gateway": "192.168.5.1"}]
+            items += [
+                item(hid, "agent.ping", "1", clock=now - v["age"], value_type=3),
+                item(hid, "orbit.inventory", inv, clock=now - v["age"]),
+                item(hid, "orbit.ips", ips, clock=now - v["age"]),
+            ]
+        handlers = {
+            "host.get": lambda p: hosts,
+            "item.get": lambda p: [i for i in items if not p.get("hostids") or i["hostid"] in p["hostids"]],
+        }
+        return ZabbixClient("http://zabbix.local/zabbix", "T", transport=make_transport(handlers, []))
+
+    def sync(self, db: Session) -> Any:
+        return sync_hosts(db, self.client())
+
+
+@pytest.fixture
+def db(tmp_path: Path) -> Iterator[Session]:
+    engine = make_engine(db_url_for(tmp_path, "identity.db"))
+    Base.metadata.create_all(engine)
+    session = make_sessionmaker(engine)()
+    yield session
+    session.close()
+    engine.dispose()
+
+
+def events(db: Session, kind: str) -> list[Event]:
+    return list(db.scalars(select(Event).where(Event.kind == kind).order_by(Event.id)))
+
+
+def the_device(db: Session, key: str = KEY) -> Device:
+    db.expire_all()
+    d = db.scalar(select(Device).where(Device.device_key == key))
+    assert d is not None
+    return d
+
+
+def approve(db: Session, d: Device, dtype: str = "pc") -> None:
+    d.state, d.type = "approved", dtype
+    db.commit()
+
+
+# ---- Sync ------------------------------------------------------------------------------------------------------
+
+
+def test_second_host_with_the_same_key_is_not_linked(db: Session) -> None:
+    w = World()
+    w.add("A", "HO-R1-PC05", ip="192.168.5.10", mesh="node//real")
+    w.sync(db)
+    d = the_device(db)
+    assert (d.zabbix_host_id, d.primary_ip, d.mesh_node_id) == ("A", "192.168.5.10", "node//real")
+    approve(db, d)
+
+    w.add("B", "EVIL-PC", ip="192.168.5.66", mesh="node//evil", version="9.9.9")
+    result = w.sync(db)
+    assert result.conflicts == 1
+    d = the_device(db)
+    # Nothing from B: host, IPs, MeshCentral link, agent version, inventory.
+    assert (d.zabbix_host_id, d.primary_ip, d.mesh_node_id, d.agent_version) == (
+        "A",
+        "192.168.5.10",
+        "node//real",
+        "0.2.1",
+    )
+    assert [i["ip"] for i in d.ips or []] == ["192.168.5.10"]
+    assert d.state == "approved"
+    dup = events(db, "duplicate_device")
+    assert [(e.severity, e.title, e.device_id) for e in dup] == [
+        ("critical", "Two agents claim to be HO-R1-PC05: HO-R1-PC05 and EVIL-PC", d.id)
+    ]
+    claim = db.scalar(select(DeviceIdentityClaim))
+    assert claim is not None
+    assert (claim.kind, claim.status, claim.zabbix_host_id, claim.host_name, claim.bound_host_id) == (
+        "zabbix_host",
+        "open",
+        "B",
+        "EVIL-PC",
+        "A",
+    )
+    assert (claim.ips, claim.agent_version, claim.mesh_node_id) == (["192.168.5.66"], "9.9.9", "node//evil")
+    assert claim.last_seen_at is not None
+
+    # Every later sync: still one event, the facts are refreshed.
+    w.hosts["B"]["ip"] = "192.168.5.67"
+    w.sync(db)
+    w.sync(db)
+    assert len(events(db, "duplicate_device")) == 1
+    db.expire_all()
+    assert db.scalar(select(DeviceIdentityClaim.ips)) == ["192.168.5.67"]
+    assert the_device(db).zabbix_host_id == "A"
+
+
+def test_retired_device_is_not_taken_over_either(db: Session) -> None:
+    w = World()
+    w.add("A", "PC-A")
+    w.sync(db)
+    d = the_device(db)
+    d.state = "retired"
+    db.commit()
+    w.add("B", "PC-B", age=10)
+    assert w.sync(db).conflicts == 1
+    assert the_device(db).zabbix_host_id == "A"
+
+
+def test_pending_device_follows_a_reinstall_only_after_30_silent_minutes(db: Session) -> None:
+    w = World()
+    w.add("A", "OLD-NAME", ip="192.168.5.10")
+    w.sync(db)
+    assert the_device(db).state == "pending"
+
+    # The old host still reports: the same conflict handling as for approved devices.
+    w.add("B", "NEW-NAME", ip="192.168.5.20")
+    w.hosts["A"]["age"] = 29 * 60
+    w.sync(db)
+    assert the_device(db).zabbix_host_id == "A"
+    assert len(events(db, "duplicate_device")) == 1
+
+    # Silent for 30+ minutes: a reinstall. The pending device follows the new host.
+    w.hosts["A"]["age"] = 31 * 60
+    w.sync(db)
+    d = the_device(db)
+    assert (d.zabbix_host_id, d.primary_ip) == ("B", "192.168.5.20")
+
+
+def test_pending_device_follows_when_the_old_host_is_gone(db: Session) -> None:
+    w = World()
+    w.add("A", "OLD-NAME")
+    w.sync(db)
+    del w.hosts["A"]
+    w.add("B", "NEW-NAME", ip="192.168.5.30")
+    w.sync(db)
+    assert the_device(db).zabbix_host_id == "B"
+    assert events(db, "duplicate_device") == []
+
+
+def test_mesh_node_id_is_set_once_and_a_change_waits_for_an_admin(db: Session) -> None:
+    w = World()
+    w.add("A", "PC-A")  # no MeshCentral agent yet
+    w.sync(db)
+    assert the_device(db).mesh_node_id is None
+    w.hosts["A"]["mesh"] = "node//first"
+    w.sync(db)
+    assert the_device(db).mesh_node_id == "node//first"  # set automatically while empty
+
+    w.hosts["A"]["mesh"] = "node//second"  # same host, new id (MeshCentral reinstalled, or someone else)
+    w.sync(db)
+    w.sync(db)
+    d = the_device(db)
+    assert d.mesh_node_id == "node//first"
+    ev = events(db, "mesh_link_changed")
+    assert len(ev) == 1 and ev[0].severity == "warning" and "PC-A" in ev[0].title
+    claim = db.scalar(select(DeviceIdentityClaim).where(DeviceIdentityClaim.kind == "mesh_node"))
+    assert claim is not None and (claim.mesh_node_id, claim.status, claim.zabbix_host_id) == (
+        "node//second",
+        "open",
+        "A",
+    )
+
+
+def test_ip_change_of_an_open_rdp_target_raises_one_info_event(db: Session) -> None:
+    w = World()
+    w.add("A", "HO-SR-RDP03", ip="192.168.5.30")
+    w.add("P", "HO-R1-PC09", key="KEY-PC-9", ip="192.168.5.90")
+    w.sync(db)
+    approve(db, the_device(db), "rdp_server")
+    approve(db, the_device(db, "KEY-PC-9"), "pc")
+
+    w.hosts["A"]["ip"] = "192.168.5.31"  # DHCP: IPs keep following the bound host
+    w.hosts["P"]["ip"] = "192.168.5.91"
+    w.sync(db)
+    w.sync(db)
+    assert the_device(db).primary_ip == "192.168.5.31"
+    assert the_device(db, "KEY-PC-9").primary_ip == "192.168.5.91"
+    assert [(e.severity, e.title) for e in events(db, "ip_changed")] == [
+        ("info", "HO-SR-RDP03: IP changed from 192.168.5.30 to 192.168.5.31")
+    ]
+
+
+# ---- Admin decision (API) ---------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def app_client(tmp_path: Path) -> Iterator[TestClient]:
+    with TestClient(create_app(make_settings(tmp_path)), base_url="http://testserver") as c:
+        assert login(c).status_code == 200
+        yield c
+
+
+def _demo_device(c: TestClient, hostname: str, world: World, hid: str) -> tuple[int, Session]:
+    """Bind a demo device to fake Zabbix host `hid`, so the fake world can claim its key."""
+    db: Session = c.app.state.sessionmaker()  # type: ignore[attr-defined]
+    d = db.scalar(select(Device).where(Device.hostname == hostname))
+    assert d is not None
+    d.zabbix_host_id, d.mesh_node_id, d.primary_ip = hid, "node//real", "192.168.5.10"
+    db.commit()
+    world.add(hid, hostname, key=d.device_key, ip="192.168.5.10", mesh="node//real")
+    return d.id, db
+
+
+def test_admin_decides_keep_move_and_accept_mesh(app_client: TestClient) -> None:
+    c = app_client
+    w = World()
+    dev_id, db = _demo_device(c, "BR1-R1-PC01", w, "A1")
+    key = w.hosts["A1"]["key"]
+    w.add("B1", "EVIL-PC", key=key, ip="192.168.5.66", mesh="node//evil")
+    w.sync(db)
+
+    detail = c.get(f"/api/devices/{dev_id}").json()
+    [claim] = detail["identity_claims"]
+    assert claim | {"id": 0, "first_seen_at": "", "last_seen_at": ""} == {
+        "id": 0,
+        "kind": "zabbix_host",
+        "severity": "critical",
+        "host_id": "B1",
+        "host_name": "EVIL-PC",
+        "bound_host_id": "A1",
+        "bound_host_name": "BR1-R1-PC01",
+        "ips": ["192.168.5.66"],
+        "agent_version": "0.2.1",
+        "mesh_node_id": "node//evil",
+        "current_mesh_node_id": "node//real",
+        "first_seen_at": "",
+        "last_seen_at": "",
+    }
+    url = f"/api/devices/{dev_id}/identity"
+
+    # Seen by staff with devices.view; only devices.manage (in scope) may decide.
+    br1 = branch_id(c, "BR1")
+    viewer = staff_client(c, "viewer", ["devices.view"], {"all": False, "branch_ids": [br1]})
+    assert len(viewer.get(f"/api/devices/{dev_id}").json()["identity_claims"]) == 1
+    assert viewer.post(url, json={"action": "keep"}).json()["code"] == "forbidden"
+
+    # Step-up; a choice that fits no open alert is refused first.
+    assert c.post(url, json={"action": "accept_mesh"}).json()["code"] == "no_identity_claim"
+    r = c.post(url, json={"action": "keep"})
+    assert r.status_code == 403 and r.json()["code"] == "step_up_required"
+    assert c.post("/api/auth/step-up", json={"password": DEV_ADMIN_PASSWORD}).status_code == 200
+
+    # keep: the claim is ignored for good (no new event on the next syncs).
+    r = c.post(url, json={"action": "keep", "claim_id": claim["id"]})
+    assert r.status_code == 200 and r.json()["identity_claims"] == []
+    w.sync(db)
+    assert len(events(db, "duplicate_device")) == 1
+    audit = db.scalars(select(AuditLog).where(AuditLog.action == "device.identity_keep")).all()
+    assert len(audit) == 1 and audit[0].detail["claim"]["host_name"] == "EVIL-PC"
+
+    # A real reinstall under a new name: move.
+    w.add("C1", "BR1-R1-PC01-NEW", key=key, ip="192.168.5.11", mesh="node//new")
+    w.sync(db)
+    assert len(events(db, "duplicate_device")) == 2
+    [claim] = c.get(f"/api/devices/{dev_id}").json()["identity_claims"]
+    r = c.post(url, json={"action": "move"})
+    assert r.status_code == 200
+    body = r.json()
+    assert (body["zabbix_host_id"], body["primary_ip"], body["remote"]["mesh_node_id"]) == (
+        "C1",
+        "192.168.5.11",
+        "node//new",
+    )
+    assert body["identity_claims"] == []
+    move = db.scalars(select(AuditLog).where(AuditLog.action == "device.identity_move")).one()
+    assert move.detail["from_zabbix_host_id"] == "A1" and move.detail["from_mesh_node_id"] == "node//real"
+    # The old host (still in Zabbix) raises nothing more; the device now follows C1.
+    w.hosts["C1"]["ip"] = "192.168.5.12"
+    w.sync(db)
+    w.sync(db)
+    assert len(events(db, "duplicate_device")) == 2
+    db.expire_all()
+    assert c.get(f"/api/devices/{dev_id}").json()["primary_ip"] == "192.168.5.12"
+
+    # MeshCentral reinstalled on it: a warning, then accept_mesh.
+    w.hosts["C1"]["mesh"] = "node//newer"
+    w.sync(db)
+    [mesh] = c.get(f"/api/devices/{dev_id}").json()["identity_claims"]
+    assert (mesh["kind"], mesh["severity"], mesh["mesh_node_id"]) == ("mesh_node", "warning", "node//newer")
+    assert c.post(url, json={"action": "move"}).json()["code"] == "no_identity_claim"
+    r = c.post(url, json={"action": "accept_mesh"})
+    assert r.status_code == 200 and r.json()["remote"]["mesh_node_id"] == "node//newer"
+    assert r.json()["identity_claims"] == []
+    db.close()
+
+
+def test_resolution_needs_manage_scope(app_client: TestClient) -> None:
+    c = app_client
+    w = World()
+    dev_id, db = _demo_device(c, "HO-R1-PC01", w, "A2")
+    w.add("B2", "EVIL-2", key=w.hosts["A2"]["key"], ip="192.168.5.77")
+    w.sync(db)
+    db.close()
+    br1 = branch_id(c, "BR1")
+    other = staff_client(c, "br1mgr", ["devices.view", "devices.manage"], {"all": False, "branch_ids": [br1]})
+    assert other.post("/api/auth/step-up", json={"password": "staff-password-2"}).status_code == 200
+    assert other.post(f"/api/devices/{dev_id}/identity", json={"action": "keep"}).status_code == 404

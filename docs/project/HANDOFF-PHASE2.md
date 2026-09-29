@@ -2,6 +2,8 @@
 
 *Written 2026-09-28, at the end of Phase 1. A new session starts here.*
 
+> **Status 2026-09-28 (evening):** the §5 backlog and §6 step 0 (security prerequisites) are done in `main`; see `PROGRESS.md` for the live steps left and `PHASES.md` for the Phase 2 plan with days. The control features wait for the user's "start".
+
 ## 1. Read first, in this order
 1. `CLAUDE.md` (repo root): the full working context and the user's rules.
 2. `docs/project/PROGRESS.md`: "Right now", "Next steps", the requirements table and the latest Log rows.

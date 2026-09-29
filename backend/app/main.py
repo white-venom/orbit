@@ -21,7 +21,7 @@ from .data_usage import usage_loop
 from .db import Base, make_engine, make_sessionmaker, run_migrations
 from .discovery import build_runner, discovery_loop
 from .errors import install_error_handlers
-from .live import LiveState
+from .live import LiveState, live_loop
 from .middleware import ApiHardeningMiddleware
 from .providers import build_provider
 from .routers import (
@@ -47,6 +47,8 @@ from .routers import logons as logons_routes
 from .security import LoginLimiter, SecretBox, TotpReplayGuard
 
 log = logging.getLogger("orbit")
+
+LIVE_STOP_SECONDS = 20  # shutdown waits this long for a background live refresh to finish
 
 
 async def _zabbix_sync_loop(app: FastAPI) -> None:
@@ -98,14 +100,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     log.info("Empty database: seeding demo data")
                     seed_demo(db)
                 seed_demo_agent_updates(db)
-        task = usage_task = None
+        task = usage_task = live_task = None
+        live_stop = asyncio.Event()
         if settings.data_source == "zabbix":
             task = asyncio.create_task(_zabbix_sync_loop(app))
             usage_task = asyncio.create_task(usage_loop(app))  # data used per card (Zabbix) and per site (syslog)
+            # Online/offline events, RDP sessions and logons also when nobody has the dashboard open.
+            live_task = asyncio.create_task(
+                live_loop(app.state.sessionmaker, app.state.provider, app.state.live_state, live_stop)
+            )
         disc_task = asyncio.create_task(discovery_loop(app.state.discovery)) if settings.discovery_enabled else None
         try:
             yield
         finally:
+            live_stop.set()
+            if live_task:
+                # Let a refresh in progress finish (its DB session closes before the engine goes away).
+                with contextlib.suppress(TimeoutError, asyncio.CancelledError):
+                    await asyncio.wait_for(live_task, timeout=LIVE_STOP_SECONDS)
             for t in (task, usage_task, disc_task):
                 if t:
                     t.cancel()

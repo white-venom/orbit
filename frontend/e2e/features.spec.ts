@@ -25,7 +25,8 @@ test.describe('screens', () => {
     await settle(page)
     const count = await all.count()
     expect(count).toBeGreaterThan(0)
-    for (const text of await all.locator('td:nth-child(4)').allInnerTexts()) expect(text).toContain('Accounts')
+    // Branch → Room is the 3rd column (the type is a line under the hostname).
+    for (const text of await all.locator('td:nth-child(3)').allInnerTexts()) expect(text).toContain('Accounts')
     await expect(tree.getByRole('treeitem', { name: /^Accounts/ }).first()).toHaveAttribute('aria-selected', 'true')
 
     // Keyboard: arrow keys move through the tree, left/right close and open a branch
@@ -236,7 +237,8 @@ test.describe('screens', () => {
     await expect(table.first()).toBeVisible()
     await page.getByRole('combobox', { name: 'Event type' }).selectOption('failed')
     await settle(page)
-    for (const t of await table.locator('td:nth-child(3)').allInnerTexts()) expect(t).toMatch(/Failed/i)
+    // A wrong password inside a user's Remote Desktop session is a failed logon too.
+    for (const t of await table.locator('td:nth-child(3)').allInnerTexts()) expect(t).toMatch(/Failed|Wrong password/i)
     await page.getByRole('radio', { name: 'Today' }).click()
     await expect(page.getByRole('radio', { name: 'Today' })).toHaveAttribute('aria-checked', 'true')
     await settle(page)

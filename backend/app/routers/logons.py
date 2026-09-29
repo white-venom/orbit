@@ -6,12 +6,12 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import func, select
+from sqlalchemy import func, not_, select
 
 from ..db import LIKE_ESCAPE, contains_pattern
 from ..deps import DbDep, ScopeDep, require_permission
 from ..live import ensure_fresh
-from ..logons import logon_query, logons_out, visible_conditions
+from ..logons import logon_query, logons_out, password_check_expr, visible_conditions
 from ..models import Device, LogonEvent, User
 from ..schemas import LogonList
 
@@ -48,8 +48,11 @@ def list_logons(
         conds.append(LogonEvent.at >= from_)
     if to is not None:
         conds.append(LogonEvent.at <= to)
-    # One row per linked-logon duplicate, and no check logoff of an RDP reconnect (see app/logons.py).
-    shown = [*conds, *visible_conditions(db, conds)]
+    # One row per linked-logon duplicate and per run of RDP reconnects, and no check logoffs (see app/logons.py).
+    shown = [*conds, *visible_conditions(db, conds, until=to)]
+    if event == "logon":
+        shown.append(not_(password_check_expr(db)))  # a password check is not a login
+
     total = db.scalar(select(func.count(LogonEvent.id)).where(*shown)) or 0
     rows = db.scalars(
         logon_query().where(*shown).order_by(LogonEvent.at.desc(), LogonEvent.id.desc()).limit(limit).offset(offset)

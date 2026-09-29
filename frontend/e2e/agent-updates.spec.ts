@@ -2,7 +2,7 @@
 // resume, a signed rollback with a smaller share that is then widened, device states with their reasons, the
 // agent API contract, audit entries, and staff access (hidden + 403). axe in light and dark, 375 px, English only.
 import { expect, test, type Page } from '@playwright/test'
-import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage } from './helpers'
+import { ADMIN, apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage } from './helpers'
 
 async function bothThemes(page: Page, label: string) {
   for (const theme of ['light', 'dark'] as const) {
@@ -64,6 +64,12 @@ test.describe('agent updates', () => {
     await expect(dlg.getByText('2 picked')).toBeVisible()
     await bothThemes(page, 'roll out dialog')
     await dlg.getByRole('button', { name: 'Start rollout' }).click()
+    // Pushing code to PCs asks "confirm it's you" once; it then holds for 5 minutes (resume, rollback, widen).
+    watch.allow(/^\/api\/agent-updates\/rollouts$/, 403)
+    const confirm = page.getByRole('dialog', { name: "Confirm it's you" })
+    await confirm.getByLabel('Your password').fill(ADMIN.password)
+    await confirm.getByRole('button', { name: 'Confirm' }).click()
+    await expect(confirm).toBeHidden()
     await expect(dlg).toHaveCount(0)
     await expect(page.getByRole('status').filter({ hasText: 'Rollout of 0.2.0 started' })).toBeVisible()
     let data = await pageData(page)

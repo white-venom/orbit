@@ -4,7 +4,7 @@ import { Info, UserX } from 'lucide-react'
 import { absoluteTime, DASH, formatDuration, relativeTime } from '@/lib/format'
 import { sessionStatus } from '@/lib/status'
 import { appItems, formatBytesRate, formatMemMb, formatShare, measuredOver, sortUsersByCpu, sumKnown } from '@/lib/users'
-import { clientPlaceText } from '@/lib/rdp-hosts'
+import { clientPlaceText, noClientText } from '@/lib/rdp-hosts'
 import type { DeviceDetail, DeviceUser } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -62,8 +62,8 @@ function AppsCell({ u }: { u: DeviceUser }) {
 }
 
 function FromCell({ u }: { u: DeviceUser }) {
-  // No client name: the console (someone at this machine), or a disconnected session that lost its client.
-  if (!u.client_name) return <span className="text-subtle">{u.state === 'disconnected' ? '— (disconnected)' : 'At this machine'}</span>
+  // No client name: someone at this machine, or a disconnected session that lost its client (same words as sessions).
+  if (!u.client_name) return <span className="text-subtle">{noClientText(u)}</span>
   const where = [u.client_branch_name, u.client_room_name].filter(Boolean).join(' → ')
   const name = u.client_device_id ? (
     <Link to={`/devices/${u.client_device_id}`} className="font-mono text-[12.5px] text-link hover:underline">

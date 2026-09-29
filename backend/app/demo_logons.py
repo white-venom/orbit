@@ -1,8 +1,10 @@
 """Deterministic demo login history (req 24) for the last 14 days, written by the demo seed.
 
 Office PCs: logon between 9 and 10 am IST, a lunch lock/unlock, logoff in the evening, Sundays off,
-a few absent days, a few failed logons. RDP servers: Remote Desktop logons from the branch PCs
-(source IP + host), and the odd failed "administrator" attempt."""
+a few absent days, a few failed logons, now and then a password check (a program asking for the
+user's password: a logon and logoff in the same second). RDP servers: Remote Desktop logons from the
+branch PCs (source IP + host), and the odd failed "administrator" attempt. Shared PCs: see
+_shared_pc_day."""
 
 from __future__ import annotations
 
@@ -56,6 +58,12 @@ def _office_day(d: Device, day: object, midnight: datetime) -> list[dict[str, An
         rows.append(_row(d, lock, "lock", user, logon_id=lid))
         unlock = lock + timedelta(minutes=25 + int(_h(h, "back", day) * 30), seconds=int(_h(h, "bs", day) * 60))
         rows.append(_row(d, unlock, "unlock", user, logon_id=lid))
+    if _h(h, "uac", day) < 0.1:
+        # A program asked for the user's password (UAC, a login prompt): Windows logs a logon that ends at once.
+        at = _at(midnight, (h, "uac", day), 11 * 60, 90)
+        cid = _logon_id(h, "uac", day)
+        rows.append(_row(d, at, "logon", user, logon_type=2, logon_id=cid))
+        rows.append(_row(d, at, "logoff", user, logon_type=2, logon_id=cid))
     rows.append(_row(d, _at(midnight, (h, "out", day), 18 * 60, 90), "logoff", user, logon_id=lid))
     return rows
 
@@ -94,10 +102,14 @@ def _rdp_day(server: Device, client: str, ip: str, day: object, midnight: dateti
     return rows
 
 
-def _shared_pc_day(d: Device, client: Device | None, day: object, midnight: datetime) -> list[dict[str, Any]]:
+def _shared_pc_day(
+    d: Device, client: Device | None, day: object, midnight: datetime, today: bool = False
+) -> list[dict[str, Any]]:
     """A shared PC (Windows Server desktop): what the real agent sends there. The console logon's WorkstationName is
     the PC itself; an administrator's logon comes as two linked logon sessions (same second); a colleague works
-    over Remote Desktop and later reconnects (a check logon that is logged off in the same second)."""
+    over Remote Desktop and later reconnects (a check logon that is logged off in the same second), on some days
+    twice within a minute (a shaky connection). Today the colleague also mistypes the password on the session's lock
+    screen once: Windows logs that as a failed console-type logon without a source."""
     h = d.hostname
     user = user_for(h)
     rows: list[dict[str, Any]] = []
@@ -114,6 +126,14 @@ def _shared_pc_day(d: Device, client: Device | None, day: object, midnight: date
     check = _logon_id(h, "back", day)
     rows.append(_row(d, back, "logon", rdp_user, logon_type=10, logon_id=check, **src))
     rows.append(_row(d, back, "logoff", rdp_user, logon_type=10, logon_id=check))
+    if _h(h, "again", day) < 0.5:
+        again = back + timedelta(seconds=10 + int(_h(h, "ag", day) * 40))
+        check2 = _logon_id(h, "again", day)
+        rows.append(_row(d, again, "logon", rdp_user, logon_type=10, logon_id=check2, **src))
+        rows.append(_row(d, again, "logoff", rdp_user, logon_type=10, logon_id=check2))
+    if today:
+        wrong = midnight + timedelta(hours=11, minutes=10, seconds=int(_h(h, "wrong", day) * 60))
+        rows.append(_row(d, wrong, "failed", rdp_user, logon_type=2, source_host=h))
     return rows
 
 
@@ -133,7 +153,7 @@ def demo_logon_rows(devices: list[Device], now: datetime, days: int = DAYS) -> l
             if d.type in ("pc", "rdp_client"):
                 rows.extend(_office_day(d, day, midnight))
             elif d.type == "shared_pc":
-                rows.extend(_shared_pc_day(d, by_name.get("HO-R3-PC02"), day, midnight))
+                rows.extend(_shared_pc_day(d, by_name.get("HO-R3-PC02"), day, midnight, today=back == 0))
             elif d.type == "server" and _h(d.hostname, "admin", day) < 0.3:
                 # IT admin connects to a head office server over Remote Desktop.
                 src = {
