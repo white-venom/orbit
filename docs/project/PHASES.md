@@ -1,6 +1,6 @@
 # Orbit — phase plan
 
-*Last updated: 2026-09-30 (Phase 2 control features built)*
+*Last updated: 2026-09-30 (Phase 2 built; Phase 2b agreed: installer, consent, more PC data)*
 
 This plan was agreed on 2026-09-24 and committed to management. Each phase ends with a **demo**. Finish one phase before starting the next.
 
@@ -53,6 +53,28 @@ Working days include the live check on the test PCs. Steps 2, 3 and 6 can run si
 | 7 | Test on 2–3 PCs, fixes, Phase 2 demo | | 2 | ▶️ next |
 
 **Total:** about 17–19 working days (≈ 3.5 weeks), inside the agreed 3–4 weeks.
+
+## Phase 2b plan: easy install, consent and more PC data (agreed 2026-09-30; building starts on the user's "start")
+Added by the user on 2026-09-30, after the Phase 2 build. It comes before the department rollout, because the new installer is the rollout tool. Days are working days with parallel helpers.
+
+| # | Step | What | Days | Status |
+|---|---|---|---|---|
+| A | **Orbit Setup.exe** (installer with a window) | Finds the Orbit server on the LAN → install code (made on the dashboard, valid for a time / number of PCs; the file holds no secrets) → PC details: alias, branch, room required; user's name, department, asset tag, notes optional → permissions page → progress bar. The PC lands on **Pending** with the details filled in. Needs the Windows admin password once. | 2 | ⚪ |
+| B | **Sharing** | Download page on the Orbit server (short link + QR code), a pendrive folder, and a public link on **Vercel** (e.g. `orbit-….vercel.app`; the file is a small setup program that downloads the rest from the Orbit server, so it only works on the office network). | 0.5 | ⚪ |
+| C | **Tray icon + edit details later** | "Orbit" icon near the clock: connected or not, "PC details" (edit needs Windows admin); the same fields editable on the device page. | 1 | ⚪ |
+| D | **Consent once** | The PC's user agrees at install to remote help, screenshots, restarts, installs and the data below; Orbit keeps who agreed and when; remote sessions on such a PC show a notice, no Allow prompt. | 0.5 | ⚪ |
+| E | **App usage, printers, USB history** | Time per app per user per day; printers; USB devices plugged in. Device tabs + an "App usage" page. | 2 | ⚪ |
+| F | **Compliance report** | One click: asset list, patches, antivirus, disk encryption, admin accounts, logins, as PDF / Excel for the yearly SEBI cyber audit. | 1.5 | ⚪ |
+| G | **Security status** | Disk encryption (BitLocker), local admin accounts (event when one is added), screen lock (on/off, minutes), Windows Firewall per profile: device page + Security page tiles. | 1 | ⚪ |
+| H | **Message to PCs** | A pop-up on PCs of a branch, room or everyone (through the tray icon), audited. | 0.5 | ⚪ |
+| I | **Work hours per user** | First login, last logout, active vs idle hours per day; daily and monthly sheet (Excel). | 1 | ⚪ |
+| J | **Crash history** | Blue screens and app crashes per PC (Windows event log). | 0.5 | ⚪ |
+| K | **Monitors and peripherals** | Monitor model and serial, keyboards, mice: in the hardware card and the asset list. | 0.5 | ⚪ |
+| L | **Windows Update install** | Install pending updates on a group, outside market hours, as a job with a result per PC (restart follows the power rules). | 1.5 | ⚪ |
+| M | **Wi-Fi vs cable** | Which PCs / laptops use Wi-Fi, SSID and signal strength. | 0.5 | ⚪ |
+| N | Tests, live check on the test PCs, agent 0.2.4 | | 1.5 | ⚪ |
+
+**Total:** about 8–10 working days (≈ 2 weeks). Not done, on purpose: keylogging, reading chats or email, recording the screen all day.
 
 ## Build steps for every rollout
 1. Test VM with 2–3 PCs
