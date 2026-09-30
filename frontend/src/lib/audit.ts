@@ -88,6 +88,18 @@ const ACTION_LABEL: Record<string, string> = {
   'power.schedule_delete': 'Deleted a power schedule',
   'power.schedule_run': 'A power schedule ran',
   'power.schedule_run_now': 'Ran a power schedule now',
+  // Phase 2b: Orbit Setup
+  'install_code.create': 'Made an install code',
+  'install_code.revoke': 'Cancelled an install code',
+  'setup.enroll': 'Orbit Setup installed on a PC',
+  'setup.settings': 'Changed the public download page',
+  // Phase 2b: messages, Windows updates, reports
+  message: 'Sent a message to a PC',
+  'windows.update': 'Installed Windows updates',
+  'report.work_hours_download': 'Downloaded the work hours report',
+  'report.app_usage_download': 'Downloaded the app usage report',
+  'report.compliance_download': 'Downloaded the compliance report',
+  'report.settings': "Changed the firm's name on reports",
 }
 
 /** "device.approve" → "Approved a device"; unknown keys become "Device: approve". */
@@ -113,6 +125,8 @@ const TARGET_LABEL: Record<string, string> = {
   script: 'Script',
   software_package: 'Software package',
   control_job: 'Job',
+  install_code: 'Install code',
+  enrollment: 'Orbit Setup details',
 }
 
 export function auditTargetLabel(type: string): string {

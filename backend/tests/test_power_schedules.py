@@ -380,9 +380,12 @@ def test_staff_see_and_change_only_schedules_fully_in_their_scope(
     step_up(admin)
     everything = admin.post("/api/power/schedules", json=body(name="All", target="all")).json()
     both = admin.post("/api/power/schedules", json=body(name="Both", target_ids=[br1, br2])).json()
-    staff = staff_client(admin, "br1sched", ["devices.view", "power.control"], {"all": False, "branch_ids": [br1]})
+    staff = staff_client(admin, "br1sched", ["devices.view", "power.schedule"], {"all": False, "branch_ids": [br1]})
     viewer = staff_client(admin, "br1viewer", ["devices.view"], {"all": False, "branch_ids": [br1]})
     assert viewer.get("/api/power/schedules").status_code == 403
+    # Restarting PCs by hand (power.control) doesn't open the schedules: they have their own switch.
+    switcher = staff_client(admin, "br1switch", ["devices.view", "power.control"], {"all": False, "branch_ids": [br1]})
+    assert switcher.get("/api/power/schedules").status_code == 403
 
     assert staff.get("/api/power/schedules").json()["items"] == []
     step_up(staff, STAFF_PASSWORD)

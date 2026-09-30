@@ -123,7 +123,7 @@ def test_rights(c: TestClient) -> None:
         viewer.post("/api/agent-installer/link", json={}),
     ):
         assert resp.status_code == 403, resp.text
-    manager = staff_client(c, "manager", ["devices.view", "devices.manage"], ALL)
+    manager = staff_client(c, "manager", ["devices.view", "devices.install"], ALL)
     assert manager.get("/api/agent-installer").json()["available"] is True
     assert manager.get("/api/agent-installer/download").status_code == 200
     anon = new_client(c)
@@ -207,7 +207,7 @@ def test_expired_tampered_and_foreign_tokens(c: TestClient, inst_settings: Setti
 
 def test_link_stops_when_its_maker_loses_the_right(c: TestClient) -> None:
     put_zip(c, "0.2.1")
-    manager = staff_client(c, "manager", ["devices.view", "devices.manage"], ALL)
+    manager = staff_client(c, "manager", ["devices.view", "devices.install"], ALL)
     url = manager.post("/api/agent-installer/link", json={}).json()["url"]
     anon = new_client(c)
     assert anon.get(url).status_code == 200

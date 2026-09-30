@@ -4,7 +4,7 @@ import { Info, Plus, Search, X } from 'lucide-react'
 import { useDevices, useTree } from '@/lib/queries'
 import { useAuth } from '@/lib/auth'
 import { cn } from '@/lib/utils'
-import { formatBps, formatBytesGb, formatDuration, relativeTime, absoluteTime, DASH } from '@/lib/format'
+import { formatBps, formatBytesGb, formatDuration, relativeTime, absoluteTime, DASH, ipSortKey } from '@/lib/format'
 import { deviceStatus, internetView, isRdpOnly, LAN_ONLY_EXPECTED_HINT, deviceTypeLabel } from '@/lib/status'
 import { notReportedHint, notReportedLabel, readNotReported } from '@/lib/security'
 import {
@@ -599,11 +599,4 @@ function Clip({ text, className, children }: { text: string; className?: string;
       {children ?? text}
     </span>
   )
-}
-
-function ipSortKey(ip: string | null): string | null {
-  if (!ip) return null
-  const parts = ip.split('.')
-  if (parts.length !== 4) return ip
-  return parts.map((p) => p.padStart(3, '0')).join('.')
 }

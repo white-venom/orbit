@@ -506,8 +506,10 @@ def schedule_out(db: Session, s: PowerSchedule, now: datetime | None = None) -> 
 
 
 def require_power_user(user: UserDep) -> User:
-    if not has_permission(user, "power.control"):
-        raise forbidden("Missing permission: power.control")
+    """Power schedules have their own switch on the Staff page (power.schedule); power.control is for switching
+    PCs by hand."""
+    if not has_permission(user, "power.schedule"):
+        raise forbidden("Missing permission: power.schedule")
     return user
 
 

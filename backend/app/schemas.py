@@ -49,6 +49,13 @@ Permission = Literal[
     "power.control",
     "scripts.run",
     "software.install",
+    "devices.install",
+    "power.schedule",
+    "messages.send",
+    "updates.install",
+    "reports.work_hours",
+    "reports.app_usage",
+    "reports.compliance",
     "firewall.control",
     "audit.view",
 ]
@@ -440,6 +447,24 @@ class DataTotalsOut(BaseModel):
     tx_bytes: int
 
 
+class DeviceConsentOut(BaseModel):
+    """The PC's user agreed once, at install (Orbit Setup): when, the name they typed, the consent text version."""
+
+    at: Ts
+    by: str | None
+    version: str | None
+
+
+class EnrollmentOut(BaseModel):
+    """What Orbit Setup (source "setup") or the PC's "Change details" (source "pc") last sent; the room it asked for."""
+
+    source: Literal["setup", "pc"]
+    created_at: Ts
+    updated_at: Ts
+    branch_name: str | None
+    room_name: str | None
+
+
 class DeviceSummary(BaseModel):
     id: int
     hostname: str
@@ -501,6 +526,13 @@ class DeviceSummary(BaseModel):
     # The first IST day with data in those 30 days: later than a period's first day = the device's history is
     # shorter than that period (a new PC), so "7 days" / "30 days" really means "since <this day>".
     data_first_day: date | None = None
+    # Phase 2b (app/setup.py): details from Orbit Setup or the dashboard. alias = a friendly name shown with the
+    # Windows name (hostname stays the Windows name: RDP sessions are matched by it).
+    alias: str | None = None
+    assigned_user: str | None = None  # who normally uses this PC
+    department: str | None = None
+    asset_tag: str | None = None
+    consent: DeviceConsentOut | None = None  # null = no consent recorded
 
 
 class DiskOut(BaseModel):
@@ -508,6 +540,44 @@ class DiskOut(BaseModel):
     size_gb: float
     free_gb: float
     media: str
+
+
+class MonitorOut(BaseModel):
+    manufacturer: str | None = None
+    model: str | None = None
+    serial: str | None = None
+    year: int | None = None
+
+
+class InputDeviceOut(BaseModel):
+    name: str
+
+
+class PeripheralsOut(BaseModel):
+    keyboards: list[InputDeviceOut] = Field(default_factory=list)
+    mice: list[InputDeviceOut] = Field(default_factory=list)
+
+
+class PrinterOut(BaseModel):
+    name: str
+    driver: str | None = None
+    port: str | None = None
+    network: bool = False
+    default: bool = False
+    shared: bool = False
+
+
+class WifiOut(BaseModel):
+    ssid: str | None = None
+    signal_pct: int | None = None
+    band: str | None = None
+    rx_mbps: float | None = None
+    tx_mbps: float | None = None
+
+
+class NetworkLinkOut(BaseModel):
+    kind: Literal["ethernet", "wifi", "both", "none"] = "none"
+    wifi: WifiOut | None = None
 
 
 class HardwareOut(BaseModel):
@@ -520,6 +590,11 @@ class HardwareOut(BaseModel):
     bios_serial: str = ""
     # rack | server | desktop | laptop | vm | other | unknown ("" = not reported by an older agent)
     chassis: str = ""
+    # Agent 0.2.4 (app/pc_inventory.py). null = not reported yet (older agent).
+    monitors: list[MonitorOut] | None = None
+    peripherals: PeripheralsOut | None = None
+    printers: list[PrinterOut] | None = None
+    network_link: NetworkLinkOut | None = None
 
 
 class OsOut(BaseModel):
@@ -564,9 +639,50 @@ class WindowsUpdateOut(BaseModel):
     last_installed_at: str | None = None
 
 
+class BitlockerVolumeOut(BaseModel):
+    drive: str
+    protection: Literal["on", "off", "unknown"] = "unknown"
+    status: str | None = None  # e.g. "Fully encrypted", "Encrypting"
+    method: str | None = None  # e.g. "XTS-AES 128"
+
+
+class BitlockerOut(BaseModel):
+    volumes: list[BitlockerVolumeOut] = Field(default_factory=list)
+    system_drive: Literal["on", "off", "unknown"] = "unknown"
+    # Why nothing was read: not_installed (no BitLocker on this Windows: counts as off), access_denied, error.
+    reason: Literal["not_installed", "access_denied", "error"] | None = None
+
+
+class LocalAdminOut(BaseModel):
+    name: str
+    kind: Literal["user", "group"] = "user"
+    source: Literal["local", "domain", "azure", "unknown"] = "unknown"  # unknown = a deleted / orphaned account
+
+
+class ScreenLockOut(BaseModel):
+    enabled: bool | None = None
+    timeout_seconds: int | None = None
+    source: Literal["policy", "user", "none", "unknown"] = "unknown"
+    users_checked: int | None = None  # signed-in users whose setting was read (source user / none)
+    users_without_lock: int | None = None
+
+
+class WindowsFirewallOut(BaseModel):
+    domain: bool | None = None
+    private: bool | None = None
+    public: bool | None = None
+    active: list[Literal["domain", "private", "public"]] = Field(default_factory=list)  # the profiles in use now
+
+
 class SecurityOut(BaseModel):
     antivirus: AntivirusOut | None = None
     windows_update: WindowsUpdateOut | None = None
+    # Agent 0.2.4 (app/pc_inventory.py). null = not reported yet (older agent); local_admins null with the others
+    # present = the agent could not read the group.
+    bitlocker: BitlockerOut | None = None
+    local_admins: list[LocalAdminOut] | None = None
+    screen_lock: ScreenLockOut | None = None
+    firewall: WindowsFirewallOut | None = None
 
 
 RiskSeverity = Literal["critical", "warning", "info"]
@@ -578,6 +694,11 @@ SecurityIssueKind = Literal[
     "risky_port",
     "risky_software",
     "disk_low",
+    # Security status from agent 0.2.4 (risk.status_issues)
+    "disk_not_encrypted",
+    "screen_lock_off",
+    "firewall_off",
+    "too_many_admins",
 ]
 
 
@@ -831,6 +952,8 @@ class DeviceDetail(DeviceSummary):
     replaced_by: ReplacedByOut | None = None
     # Open identity claims (another agent says it is this device), newest first. Empty = nothing to decide.
     identity_claims: list[IdentityClaimOut] = Field(default_factory=list)
+    # Phase 2b: what Orbit Setup (or the PC's "Change details") last sent for this PC; null = none.
+    enrollment: EnrollmentOut | None = None
 
 
 class DeviceList(BaseModel):
@@ -851,7 +974,8 @@ class MetricsOut(BaseModel):
 
 
 class ApproveIn(BaseModel):
-    room_id: int
+    # Optional when the device asked for a room in Orbit Setup (that room is then used).
+    room_id: int | None = None
     type: DeviceType | None = None
     # Optional name shown in Orbit (e.g. "HO-R1-PRN02" for a printer the scan found as "192.168.5.201").
     hostname: str | None = Field(default=None, min_length=1, max_length=128)
@@ -878,6 +1002,8 @@ class ApproveBulkIn(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=1000)
     room_id: int | None = None
     use_naming_rule: bool = False
+    # Each device goes to the room it asked for in Orbit Setup (after the naming rule, before room_id).
+    use_requested_room: bool = False
     # Optional type per device id (the Pending page's type select); ids not listed keep their type.
     types: dict[int, DeviceType] | None = None
 
@@ -927,6 +1053,11 @@ class DevicePatchIn(BaseModel):
     # server / rdp_server only. null clears; a new branch without serves_room_id clears the room.
     serves_branch_id: int | None = None
     serves_room_id: int | None = None
+    # Phase 2b details (app/setup.py LIMITS). Empty or null clears.
+    alias: str | None = Field(default=None, max_length=64)
+    assigned_user: str | None = Field(default=None, max_length=120)
+    department: str | None = Field(default=None, max_length=80)
+    asset_tag: str | None = Field(default=None, max_length=64)
 
 
 class ServesRuleIn(BaseModel):

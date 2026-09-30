@@ -111,6 +111,16 @@ class Device(Base):
     # Phase 2: "never switch off" (e.g. trading PCs, servers). Shutdown / restart / scheduled shutdown skip it
     # unless a super admin forces the action (app/power.py).
     power_protect: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # Phase 2b: details entered in Orbit Setup (or edited later). `alias` is the friendly name shown next to the
+    # Windows name; `hostname` stays the Windows name (RDP sessions are matched by it).
+    alias: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    assigned_user: Mapped[str | None] = mapped_column(String(120), nullable=True)  # who normally uses this PC
+    department: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    asset_tag: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # The PC's user agreed once (at install) to remote help, screenshots, restarts, installs and the usage data.
+    consent_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    consent_by: Mapped[str | None] = mapped_column(String(120), nullable=True)  # the name typed on the consent page
+    consent_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
     room: Mapped[Room | None] = relationship(foreign_keys=[room_id])
     serves_branch: Mapped[Branch | None] = relationship(foreign_keys=[serves_branch_id])
@@ -596,3 +606,104 @@ class AppSetting(Base):
     value: Mapped[Any] = mapped_column(JSON, nullable=True)
     updated_by: Mapped[str] = mapped_column(String(64), default="")
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+# ---- Phase 2b: easy install, consent, more PC data -------------------------------------------------------------
+
+
+class InstallCode(Base):
+    """A code IT makes on the dashboard so Orbit Setup may install on a PC (app/setup.py). Only its SHA-256 is
+    stored; the code is shown once. Valid until expires_at and for max_uses installs; revoked ends it early."""
+
+    __tablename__ = "install_codes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    hint: Mapped[str] = mapped_column(String(8), default="")  # the last characters, to tell codes apart
+    label: Mapped[str] = mapped_column(String(120), default="")
+    branch_id: Mapped[int | None] = mapped_column(ForeignKey("branches.id"), nullable=True)  # preselected
+    room_id: Mapped[int | None] = mapped_column(ForeignKey("rooms.id"), nullable=True)  # preselected
+    max_uses: Mapped[int] = mapped_column(Integer, default=1)
+    uses: Mapped[int] = mapped_column(Integer, default=0)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+
+class Enrollment(Base):
+    """What Orbit Setup sent for one PC (keyed by the PC's device_key). The Zabbix sync and the approval use it to
+    fill in the device: alias, room (preselected on Pending), user, department, asset tag, notes, consent."""
+
+    __tablename__ = "enrollments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_key: Mapped[str] = mapped_column(String(128), unique=True)
+    install_code_id: Mapped[int | None] = mapped_column(ForeignKey("install_codes.id"), nullable=True)
+    device_id: Mapped[int | None] = mapped_column(ForeignKey("devices.id"), nullable=True, index=True)
+    hostname: Mapped[str] = mapped_column(String(128), default="")
+    alias: Mapped[str] = mapped_column(String(64), default="")
+    branch_id: Mapped[int | None] = mapped_column(ForeignKey("branches.id"), nullable=True)
+    room_id: Mapped[int | None] = mapped_column(ForeignKey("rooms.id"), nullable=True)
+    assigned_user: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    department: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    asset_tag: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    consent_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    consent_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    consent_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    source: Mapped[str] = mapped_column(String(16), default="setup")  # setup | pc (edited on the PC later)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class UserActivityDay(Base):
+    """Work hours: per device, IST day and Windows user (from agent 0.2.4's orbit.activity): first and last
+    activity, active and idle seconds (idle = no keyboard / mouse for 5+ minutes)."""
+
+    __tablename__ = "user_activity_days"
+    __table_args__ = (UniqueConstraint("device_id", "day", "username", name="uq_user_activity_days"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    day: Mapped[date] = mapped_column(Date, index=True)  # IST date
+    username: Mapped[str] = mapped_column(String(128), index=True)
+    first_active_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    last_active_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    active_seconds: Mapped[int] = mapped_column(Integer, default=0)
+    idle_seconds: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class AppUsageDay(Base):
+    """App usage: seconds an app was in the foreground, per device, IST day and user (orbit.activity)."""
+
+    __tablename__ = "app_usage_days"
+    __table_args__ = (UniqueConstraint("device_id", "day", "username", "app", name="uq_app_usage_days"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    day: Mapped[date] = mapped_column(Date, index=True)
+    username: Mapped[str] = mapped_column(String(128))
+    app: Mapped[str] = mapped_column(String(128), index=True)  # process name, e.g. "excel"
+    app_title: Mapped[str | None] = mapped_column(String(160), nullable=True)  # product name, e.g. "Microsoft Excel"
+    seconds: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class DeviceEvent(Base):
+    """Things that happened on a PC, from agent 0.2.4's orbit.events or found by the backend:
+    usb_connected, bsod, app_crash, app_hang, admin_added, admin_removed. `key` dedupes repeats."""
+
+    __tablename__ = "device_events"
+    __table_args__ = (UniqueConstraint("device_id", "key", name="uq_device_events_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    kind: Mapped[str] = mapped_column(String(24), index=True)
+    title: Mapped[str] = mapped_column(String(255))
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    key: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)

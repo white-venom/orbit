@@ -205,8 +205,9 @@ test.describe('Live-audit fixes', () => {
     // Every severity badge is fully visible (never "Crit" / "War").
     const badges = page.getByRole('table', { name: 'Risky ports' }).locator('tbody tr td:nth-child(3)')
     for (const cut of await badges.evaluateAll((els) => els.map((e) => e.scrollWidth > e.clientWidth + 1))) expect(cut).toBe(false)
-    // "of N" on issues, antivirus (new), updates, activation and disk health (Phase 2).
-    await expect(page.getByText(/^of \d+$/)).toHaveCount(5)
+    // "of N" on issues, antivirus (new), updates, activation and disk health (Phase 2), and the four security-status
+    // tiles (Phase 2b: disk encryption, screen lock, Windows Firewall, local admins).
+    await expect(page.getByText(/^of \d+$/)).toHaveCount(9)
     await expect(page.getByRole('combobox', { name: 'Issue type' }).locator('option', { hasText: 'Risky software' })).toHaveCount(1)
     await a11yBothThemes(page, 'security')
     await expectEnglishOnly(page, 'security')

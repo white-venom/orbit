@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Search } from 'lucide-react'
 import { useAudit } from '@/lib/queries'
-import { absoluteTime } from '@/lib/format'
+import { absoluteTime, ipSortKey } from '@/lib/format'
 import { auditActionLabel, auditTarget, auditValue } from '@/lib/audit'
 import type { AuditEntry } from '@/lib/types'
 import { Card } from '@/components/ui/card'
@@ -65,7 +65,7 @@ export function AuditPage() {
       ),
       hideBelow: 'lg',
     },
-    { key: 'ip', header: 'From IP', mono: true, cell: (e) => e.ip ?? '—', hideBelow: 'md' },
+    { key: 'ip', header: 'From IP', mono: true, sort: (e) => ipSortKey(e.ip), cell: (e) => e.ip ?? '—', hideBelow: 'md' },
   ]
 
   return (

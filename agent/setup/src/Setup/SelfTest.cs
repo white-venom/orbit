@@ -1,0 +1,387 @@
+// Orbit Setup /selftest: checks the parts that need no network, no admin rights and change nothing on the PC
+// (a temp folder is used for the zip and log checks). Run by agent\tests\Test-SetupBuild.ps1.
+// Prints "PASS name" / "FAIL name: detail" lines and "SELFTEST OK" or "SELFTEST FAILED"; exit code 0 or 1.
+//   /certs=<folder>  also checks the Orbit root CA pinning with test certificates made by the test script.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using Orbit.Shared;
+
+namespace Orbit.Setup
+{
+    public static class SelfTest
+    {
+        static int pass, fail;
+        static TextWriter outw;
+
+        static void Check(string name, bool ok, string detail)
+        {
+            if (ok) { pass++; outw.WriteLine("PASS " + name); }
+            else { fail++; outw.WriteLine("FAIL " + name + (detail != null ? ": " + detail : "")); }
+        }
+
+        static void Throws(string name, Action a)
+        {
+            try { a(); Check(name, false, "no error"); }
+            catch (Exception) { Check(name, true, null); }
+        }
+
+        const string SampleInfo = @"{
+  ""orbit"": {""version"": ""0.3.0""},
+  ""code"": {""label"": ""Accounts \u2019new PCs\u2019"", ""expires_at"": ""2026-10-05T12:00:00Z"", ""uses_left"": 3},
+  ""branches"": [
+    {""id"": 1, ""name"": ""Head office"", ""code"": ""HO"", ""rooms"": [{""id"": 10, ""name"": ""Server room"", ""code"": ""SR""}, {""id"": 11, ""name"": ""Dealing room"", ""code"": ""R2""}]},
+    {""id"": 2, ""name"": ""Kolkata branch"", ""code"": ""KOL"", ""rooms"": [{""id"": 20, ""name"": ""Front office"", ""code"": null}]}
+  ],
+  ""defaults"": {""branch_id"": 1, ""room_id"": 11},
+  ""consent"": {""version"": ""2026-09-30"", ""title"": ""Before Orbit is installed on this PC"",
+    ""sections"": [{""title"": ""What IT can do on this PC"", ""items"": [""Connect to this PC to help you."", ""Take a picture of the screen when it is needed.""]},
+                   {""title"": ""What Orbit never does"", ""items"": [""It never records what you type.""]}],
+    ""text"": [""Connect to this PC to help you."", ""Take a picture of the screen when it is needed."", ""It never records what you type.""],
+    ""agree"": ""I have read this, and I agree.""},
+  ""limits"": {""alias"": 64, ""assigned_user"": 120, ""department"": 80, ""asset_tag"": 64, ""notes"": 2000, ""consent_name"": 120},
+  ""package"": {""version"": ""0.2.4"", ""sha256"": ""0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"", ""size_bytes"": 22000000, ""filename"": ""Orbit-Agent-Installer-0.2.4.zip""}
+}";
+
+        public static int Run(SetupOptions opts)
+        {
+            outw = Console.Out;
+            outw.WriteLine("Orbit Setup " + SetupEngine.Version + " self-test");
+            try { RunAll(opts); }
+            catch (Exception e) { Check("self-test ran to the end", false, e.ToString()); }
+            outw.WriteLine(fail == 0 ? "SELFTEST OK (" + pass + " checks)" : "SELFTEST FAILED (" + fail + " of " + (pass + fail) + " checks)");
+            outw.Flush();
+            return fail == 0 ? 0 : 1;
+        }
+
+        static void RunAll(SetupOptions opts)
+        {
+            // ---- the embedded Orbit root CA
+            X509Certificate2 ca = null;
+            try { ca = SetupEngine.EmbeddedCa(); } catch (Exception e) { Check("embedded root CA loads", false, e.Message); }
+            if (ca != null)
+            {
+                Check("embedded root CA loads", true, null);
+                outw.WriteLine("INFO root CA " + ca.Subject + " thumbprint " + ca.Thumbprint + " valid until " + ca.NotAfter.ToString("yyyy-MM-dd"));
+                bool isCa = ca.Extensions.OfType<X509BasicConstraintsExtension>().Any(x => x.CertificateAuthority);
+                Check("embedded root CA is a self-signed CA", ca.Subject == ca.Issuer && isCa, ca.Subject);
+                Check("embedded root CA has no private key", !ca.HasPrivateKey, null);
+                Check("embedded root CA is valid now", ca.NotBefore <= DateTime.Now && ca.NotAfter > DateTime.Now, ca.NotAfter.ToString("u"));
+            }
+
+            // ---- setup information from the server
+            SetupInfo info = SetupInfo.Parse(SampleInfo);
+            Check("info: Orbit version", info.OrbitVersion == "0.3.0", info.OrbitVersion);
+            Check("info: code label with \\u escape", info.CodeLabel == "Accounts \u2019new PCs\u2019", info.CodeLabel);
+            Check("info: uses left", info.CodeUsesLeft == 3, null);
+            Check("info: branches and rooms", info.Branches.Count == 2 && info.Branches[0].Rooms.Count == 2 && info.Branches[1].Rooms[0].Code == null, null);
+            Check("info: defaults", info.DefaultBranchId == 1 && info.DefaultRoomId == 11, null);
+            Check("info: consent", info.ConsentVersion == "2026-09-30" && info.ConsentText.Count == 3 && info.ConsentTitle != null && info.ConsentAgree == "I have read this, and I agree.", null);
+            Check("info: consent sections", info.ConsentSections.Count == 2 && info.ConsentSections[0].Items.Count == 2 && info.ConsentSections[1].Title == "What Orbit never does", null);
+            string rendered = ConsentSection.Render(info.ConsentSections, info.ConsentText);
+            Check("info: consent shown with section titles and bullets", rendered.StartsWith("What IT can do on this PC\r\n\u2022  Connect") && rendered.Contains("\r\n\r\nWhat Orbit never does\r\n\u2022  It never"), rendered);
+            Check("info: server limits", info.Limits["notes"] == 2000 && info.Limits["alias"] == 64, null);
+            Check("info: package (SHA-256 lower-cased)", info.HasPackage && info.PackageSize == 22000000 && info.PackageSha256 == info.PackageSha256.ToLowerInvariant(), info.PackageSha256);
+            Check("info: code summary", info.CodeSummary.Contains("3 PCs left"), info.CodeSummary);
+            var noPkg = SetupInfo.Parse(@"{""branches"": [], ""package"": {""sha256"": ""xyz"", ""size_bytes"": 5}}");
+            Check("info: a bad package is refused", !noPkg.HasPackage, null);
+            Throws("info: not JSON is refused", () => SetupInfo.Parse("<html>"));
+            Throws("info: a JSON list is refused", () => SetupInfo.Parse("[1,2]"));
+
+            // ---- branch and room lookup (ID, code or name, any case)
+            Check("place: by ID", PlaceItem.Find(info.Branches, "2").Name == "Kolkata branch", null);
+            Check("place: by code", PlaceItem.Find(info.Branches, "ho").Id == 1, null);
+            Check("place: by name", PlaceItem.Find(info.Branches[0].Rooms, "dealing ROOM").Id == 11, null);
+            Check("place: unknown", PlaceItem.Find(info.Branches, "Mumbai") == null, null);
+            Check("place: a room of another branch is not found", PlaceItem.Find(info.Branches[1].Rooms, "11") == null, null);
+
+            // ---- install code
+            Check("code: dashes and case", InstallCode.Normalize("k7p-4qx-m2") == "K7P4QXM2", InstallCode.Normalize("k7p-4qx-m2"));
+            Check("code: spaces", InstallCode.Normalize("  K7P 4QX M2 ") == "K7P4QXM2", null);
+            Check("code: long dash from a chat app", InstallCode.Normalize("K7P\u20134QX\u2013M2") == "K7P4QXM2", null);
+            Check("code: too short", InstallCode.Normalize("AB-1") == null, null);
+            Check("code: other characters", InstallCode.Normalize("K7P-4QX-M2!") == null && InstallCode.Normalize("K7P/4QX") == null, null);
+            Check("code: non-Latin letters", InstallCode.Normalize("\u041A7P-4QX-M2") == null, null);
+            Check("code: empty", InstallCode.Normalize("") == null && InstallCode.Normalize(null) == null, null);
+            Check("code: masked in the log", InstallCode.Mask("K7P4QXM2") == "K7P-***", InstallCode.Mask("K7P4QXM2"));
+
+            // ---- addresses
+            string host; int port; string err;
+            Check("address: plain IP", ServerAddress.TryParse("192.168.5.67", out host, out port, out err) && host == "192.168.5.67" && port == 8443, err);
+            Check("address: name and test port", ServerAddress.TryParse("orbit:9443", out host, out port, out err) && host == "orbit" && port == 9443, err);
+            Check("address: pasted link", ServerAddress.TryParse(" https://10.1.2.3:8443/get ", out host, out port, out err) && host == "10.1.2.3" && port == 8443, err);
+            Check("address: other port refused", !ServerAddress.TryParse("10.1.2.3:80", out host, out port, out err) && err.Contains("8443"), err);
+            Check("address: junk refused", !ServerAddress.TryParse("my server!", out host, out port, out err), null);
+            Check("address: empty refused", !ServerAddress.TryParse("  ", out host, out port, out err), null);
+            var local = new List<KeyValuePair<System.Net.IPAddress, System.Net.IPAddress>>
+            {
+                new KeyValuePair<System.Net.IPAddress, System.Net.IPAddress>(System.Net.IPAddress.Parse("192.168.72.40"), System.Net.IPAddress.Parse("255.255.255.0"))
+            };
+            var order = ServerAddress.DefaultOrder(local);
+            Check("address: own subnet first", order.Count == 2 && order[0].Ip.ToString() == "192.168.72.67" && order[1].Ip.ToString() == "192.168.5.67", string.Join(",", order.Select(s => s.Display).ToArray()));
+            Check("address: default order without a match", ServerAddress.DefaultOrder(new List<KeyValuePair<System.Net.IPAddress, System.Net.IPAddress>>())[0].Ip.ToString() == "192.168.5.67", null);
+
+            // ---- command line and orbit-setup.ini
+            var o = SetupOptions.Parse(new[] { "/quiet", "/code=k7p-4qx-m2", "-branch=HO", "--room=R2", "/notes=\"Front desk PC\"", "/agree-name=Pankaj Kumar" }, null);
+            Check("args: switches and values", o.Quiet && o.Code == "k7p-4qx-m2" && o.Branch == "HO" && o.Room == "R2" && o.Notes == "Front desk PC" && o.AgreeName == "Pankaj Kumar" && o.Errors.Count == 0,
+                string.Join("; ", o.Errors.ToArray()));
+            var bad = SetupOptions.Parse(new[] { "/colour=blue", "/code", "stray" }, null);
+            Check("args: unknown, empty and stray arguments are errors", bad.Errors.Count == 3, string.Join("; ", bad.Errors.ToArray()));
+            var ini = SetupOptions.ParseIni("; Orbit Setup settings\r\n[orbit]\r\ncode = K7P-4QX-M2\r\n# comment\r\nserver=192.168.72.67\r\ndepartment=\"Accounts\"\r\nnot a setting\r\n=nokey\r\n");
+            Check("ini: values, comments, sections, quotes", ini.Count == 3 && ini["CODE"] == "K7P-4QX-M2" && ini["server"] == "192.168.72.67" && ini["department"] == "Accounts",
+                string.Join(",", ini.Select(kv => kv.Key + "=" + kv.Value).ToArray()));
+            var merged = new SetupOptions();
+            foreach (var kv in ini) merged.Apply(kv.Key, kv.Value, "ini");
+            merged = SetupOptions.Parse(new[] { "/department=Dealing" }, merged);
+            Check("ini: the command line wins", merged.Code == "K7P-4QX-M2" && merged.Department == "Dealing" && merged.Server == "192.168.72.67", null);
+            var unk = new SetupOptions();
+            unk.Apply("colour", "blue", "ini");
+            Check("ini: unknown keys are warnings", unk.Warnings.Count == 1 && unk.Errors.Count == 0, null);
+
+            // ---- details checks
+            var d = new EnrollDetails { Alias = " ", Branch = null, Room = null, ConsentName = "" };
+            Check("details: required fields", d.Problems(true).Count == 4, string.Join(" | ", d.Problems(true).ToArray()));
+            d = new EnrollDetails { Alias = "Front desk", Branch = info.Branches[0], Room = info.Branches[0].Rooms[1], ConsentName = "Pankaj", Department = new string('x', 81) };
+            Check("details: length limits", d.Problems(true).Count == 1, string.Join(" | ", d.Problems(true).ToArray()));
+
+            // ---- JSON
+            var dict = new Dictionary<string, object>();
+            dict["s"] = "quote \" back \\ line\n tab\t ctrl\u0001 \u00E9 \u2028";
+            dict["n"] = 42L;
+            dict["f"] = 1.5;
+            dict["b"] = true;
+            dict["z"] = null;
+            dict["l"] = new List<object> { 1, "two", false };
+            string js = Json.Write(dict);
+            object back = Json.Parse(js);
+            Check("json: round trip", Json.Str(back, "s") == (string)dict["s"] && Json.Long(back, "n") == 42 && Json.Bool(back, "b") && Json.List(back, "l").Count == 3 && Json.Str(back, "z") == null, js);
+            Check("json: numbers", Json.Parse("[-5, 3.25, 1e3]") is List<object> && (long)((List<object>)Json.Parse("[-5]"))[0] == -5, null);
+            Throws("json: trailing text refused", () => Json.Parse("{} x"));
+            Throws("json: unterminated string refused", () => Json.Parse("{\"a\": \"b"));
+            Throws("json: deep nesting refused", () => Json.Parse(new string('[', 200) + new string(']', 200)));
+            Check("json: byte order mark accepted", Json.Obj(Json.Parse("\uFEFF{\"a\":1}")) != null, null);
+
+            // ---- details.json model
+            var pd = new PcDetails { Hostname = "PC-01", Alias = "Front desk", BranchId = 1, BranchName = "Head office", BranchCode = "HO", RoomId = 11, RoomName = "Dealing room", RoomCode = "R2",
+                                     AssignedUser = "Pankaj", Department = " ", ConsentName = "Pankaj Kumar", ConsentAt = "2026-09-30T10:00:00Z", ConsentVersion = "2026-09-30",
+                                     ConsentText = new List<string> { "a", "b" }, UpdatedAt = "2026-09-30T10:00:00Z", Source = "setup" };
+            var pd2 = PcDetails.FromJson(pd.ToJson());
+            Check("details.json: round trip", pd2.Alias == "Front desk" && pd2.BranchDisplay == "Head office (HO)" && pd2.RoomId == 11 && pd2.Department == null && pd2.ConsentText.Count == 2 && pd2.ConsentName == "Pankaj Kumar", pd.ToJson());
+            string pj = pd.ToJson();
+            Check("details.json: holds no secrets", !pj.Contains("install_code") && !pj.Contains("device_key") && !pj.Contains("identity") && !pj.Contains("psk"), pj);
+
+            // ---- HTTP answers (read in 3-byte pieces, so header and chunk edges fall anywhere)
+            var r1 = Read("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}", 1000);
+            Check("http: content-length body", r1.Status == 200 && r1.Text == "{\"ok\":true}" && r1.Headers["content-type"] == "application/json", r1.Error);
+            var r2 = Read("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\n\r\n", 1000);
+            Check("http: chunked body", r2.Text == "hello world", r2.Text);
+            var r3 = Read(Resp("403 Forbidden", "{\"detail\": \"This code has expired\", \"code\": \"code_expired\"}"), 1000);
+            Check("http: API error code and detail", r3.Status == 403 && r3.ApiCode == "code_expired" && r3.ApiDetail == "This code has expired", r3.Text + r3.Error);
+            var r4 = Read(Resp("422 Unprocessable Entity", "{\"detail\": [{\"msg\": \"alias too long\"}]}"), 1000);
+            Check("http: validation error detail", r4.ApiDetail == "alias too long", r4.Text);
+            Throws("http: a body larger than allowed is refused", () => Read("HTTP/1.1 200 OK\r\nContent-Length: 20000000\r\n\r\nxx", 1000, true));
+            Throws("http: a cut-off body is refused", () => Read("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc", 1000, true));
+            Throws("http: not HTTP is refused", () => Read("SSH-2.0-OpenSSH\r\n\r\n", 1000, true));
+            var sink = new MemoryStream();
+            var r5 = new HttpResult();
+            OrbitHttp.ReadResponse(new Trickle("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nPK\u0003\u0004"), r5, sink, 4, null, null);
+            Check("http: download goes to the file, not memory", sink.Length == 4 && r5.Body == null && r5.BodyLength == 4, null);
+            var sink2 = new MemoryStream();
+            var r6 = new HttpResult();
+            OrbitHttp.ReadResponse(new Trickle("HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}"), r6, sink2, 100, null, null);
+            Check("http: an error answer is never written to the download file", sink2.Length == 0 && r6.Text == "{}", null);
+
+            // ---- zip paths
+            string root = @"C:\ProgramData\Orbit\setup\run-x\pkg";
+            Check("zip: normal path", PackageZip.SafeTarget(root, "agent/installer/Install-Orbit.ps1") == root + @"\agent\installer\Install-Orbit.ps1", null);
+            Check("zip: folder entry", PackageZip.SafeTarget(root, "agent/bin/") == root + @"\agent\bin", null);
+            foreach (string evil in new[] { "../evil.ps1", "agent/../../evil.ps1", "agent\\..\\..\\evil.ps1", "/abs/evil.ps1", "C:/Windows/evil.ps1", "C:evil.ps1",
+                                            "agent/file.txt:stream", "agent/CON", "agent/nul.txt", "agent/dot./x", "agent/./x", "agent//x", "", "agent/a*b" })
+            {
+                string e2 = evil;
+                Throws("zip: refused '" + evil + "'", () => PackageZip.SafeTarget(root, e2));
+            }
+
+            // ---- zip extraction in a temp folder (nothing is written outside it)
+            string tmp = Path.Combine(Path.GetTempPath(), "orbit-setup-selftest-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            try
+            {
+                Directory.CreateDirectory(tmp);
+                string good = Path.Combine(tmp, "good.zip");
+                MakeZip(good, new[] { "agent/VERSION", "agent/installer/Install-Orbit.ps1", "README-INSTALL.txt" });
+                string dest = Path.Combine(tmp, "out");
+                Directory.CreateDirectory(dest);
+                int n = PackageZip.Extract(good, dest);
+                Check("zip: extracts a normal package", n == 3 && File.Exists(Path.Combine(dest, @"agent\installer\Install-Orbit.ps1")), n.ToString());
+                string evilZip = Path.Combine(tmp, "evil.zip");
+                MakeZip(evilZip, new[] { "agent/ok.txt", "../escaped.txt" });
+                string dest2 = Path.Combine(tmp, "out2");
+                Directory.CreateDirectory(dest2);
+                bool refused = false;
+                try { PackageZip.Extract(evilZip, dest2); } catch (InvalidDataException) { refused = true; }
+                Check("zip: a package with '..' is refused before anything is written",
+                    refused && !File.Exists(Path.Combine(tmp, "escaped.txt")) && !File.Exists(Path.Combine(dest2, @"agent\ok.txt")), null);
+                string dupZip = Path.Combine(tmp, "dup.zip");
+                MakeZip(dupZip, new[] { "agent/a.txt", "agent/A.txt" });
+                string dest3 = Path.Combine(tmp, "out3");
+                Directory.CreateDirectory(dest3);
+                Throws("zip: the same file twice is refused", () => PackageZip.Extract(dupZip, dest3));
+
+                // ---- following install.log
+                string logf = Path.Combine(tmp, "install.log");
+                File.WriteAllText(logf, "old line\r\n", new UTF8Encoding(true));
+                var tail = new LogTail(logf, new FileInfo(logf).Length);
+                File.AppendAllText(logf, "2026-09-30 10:15:03 [INFO] Role: pc\r\n2026-09-30 10:15:04 [INFO] Data fol");
+                var got1 = tail.ReadNew();
+                File.AppendAllText(logf, "der ready with ACLs\r\n2026-09-30 10:20:00 [INFO] === Orbit install finished OK ===\r\n");
+                var got2 = tail.ReadNew();
+                Check("install.log: only new, whole lines", got1.Count == 1 && got1[0].EndsWith("Role: pc") && got2.Count == 2 && got2[0].EndsWith("Data folder ready with ACLs"),
+                    string.Join(" | ", got1.Concat(got2).ToArray()));
+                Check("install.log: progress steps", InstallerRun.Percent("Role: pc") == 8 && InstallerRun.Percent(InstallerRun.OkLine) == 100 && InstallerRun.Percent("something else") == -1, null);
+            }
+            finally
+            {
+                try { Directory.Delete(tmp, true); } catch (Exception) { }
+            }
+
+            // ---- certificate pinning (with test certificates from the test script)
+            if (!string.IsNullOrEmpty(opts.CertsDir)) CertChecks(opts.CertsDir);
+            else outw.WriteLine("INFO certificate pinning checks skipped (no /certs=<folder>)");
+
+            // ---- real TLS + HTTP against the test script's local server (loopback only)
+            if (!string.IsNullOrEmpty(opts.TlsTest) && !string.IsNullOrEmpty(opts.CertsDir)) LiveChecks(opts.TlsTest, opts.CertsDir);
+
+            // ---- the window, drawn page by page (sample data; nothing runs)
+            if (!string.IsNullOrEmpty(opts.RenderDir))
+            {
+                System.Windows.Forms.Application.EnableVisualStyles();
+                System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
+                int pages = SetupForm.RenderPages(new SetupEngine(new SetupLog(), ca), info, opts.RenderDir, outw);
+                Check("window: every page drawn", pages == 11, pages + " pictures");
+            }
+        }
+
+        static void CertChecks(string dir)
+        {
+            Func<string, X509Certificate2> load = n => new X509Certificate2(Path.Combine(dir, n));
+            var ca = load("ca.crt");
+            var other = load("other-ca.crt");
+            var inter = load("inter-ca.crt");
+            var leaf = load("leaf.crt");
+            var leafOther = load("leaf-other.crt");
+            var leafInter = load("leaf-inter.crt");
+            var leafSelf = load("leaf-self.crt");
+            string why;
+            Check("tls: a certificate from the Orbit root CA is accepted", OrbitHttp.CheckChain(leaf, null, ca, out why), why);
+            Check("tls: through an intermediate CA is accepted", OrbitHttp.CheckChain(leafInter, new[] { inter }, ca, out why), why);
+            Check("tls: another CA is refused", !OrbitHttp.CheckChain(leafOther, new[] { other }, ca, out why), why);
+            Check("tls: a self-signed 'orbit' certificate is refused", !OrbitHttp.CheckChain(leafSelf, null, ca, out why), why);
+            Check("tls: the right chain with the wrong pin is refused", !OrbitHttp.CheckChain(leaf, new[] { ca }, other, out why), why);
+            Check("tls: an intermediate from another CA is refused", !OrbitHttp.CheckChain(leafInter, new[] { inter }, other, out why), why);
+            Check("tls: a name mismatch is refused", !OrbitHttp.Validate(leaf, null, SslPolicyErrors.RemoteCertificateNameMismatch, ca, out why), why);
+            Check("tls: no certificate is refused", !OrbitHttp.Validate(null, null, SslPolicyErrors.RemoteCertificateNotAvailable, ca, out why), why);
+            Check("tls: untrusted-root flag alone is fine (the pin decides)", OrbitHttp.Validate(leaf, null, SslPolicyErrors.RemoteCertificateChainErrors, ca, out why), why);
+        }
+
+        // The test server (agent\tests\Test-SetupBuild.ps1, Node on 127.0.0.1) uses an ECDSA chain like Caddy's:
+        // test root -> intermediate -> leaf "orbit". It reports the name (SNI) and Host header it received.
+        static void LiveChecks(string hostPort, string dir)
+        {
+            int c = hostPort.LastIndexOf(':');
+            var srv = new OrbitServer(System.Net.IPAddress.Parse(hostPort.Substring(0, c)), int.Parse(hostPort.Substring(c + 1)), hostPort);
+            var ca = new X509Certificate2(Path.Combine(dir, "ec-ca.crt"));
+            var other = new X509Certificate2(Path.Combine(dir, "other-ca.crt"));
+
+            var r = OrbitHttp.Send(srv, ca, "GET", "/api/health", null, null, null, 65536, 3000, 10000, null, null);
+            Check("live: HTTPS to an IP with the pinned root (ECDSA, via an intermediate)", r.Ok && Json.Str(Json.Parse(r.Text), "status") == "ok", r.Error ?? r.Status.ToString());
+            if (r.Ok)
+            {
+                object j = Json.Parse(r.Text);
+                Check("live: the name sent is 'orbit' (SNI) and Host is orbit:<port>", Json.Str(j, "sni") == "orbit" && Json.Str(j, "host") == "orbit:" + srv.Port, r.Text);
+                Check("live: TLS 1.2 or newer", (Json.Str(j, "tls") ?? "").StartsWith("TLSv1.", StringComparison.Ordinal) && Json.Str(j, "tls") != "TLSv1.1", Json.Str(j, "tls"));
+            }
+            var bad = OrbitHttp.Send(srv, other, "GET", "/api/health", null, null, null, 65536, 3000, 10000, null, null);
+            Check("live: another pinned root is refused", !bad.Ok && bad.TlsRejected && bad.Error != null, bad.Error);
+
+            var sink = new MemoryStream();
+            long last = 0;
+            var pkg = OrbitHttp.Send(srv, ca, "GET", "/api/setup/package?code=K7P4QXM2", null, null, sink, 2000000, 3000, 10000, delegate(long d, long t) { last = d; }, null);
+            byte[] expect = new byte[1500000];
+            for (int i = 0; i < expect.Length; i++) expect[i] = (byte)(i % 251);
+            sink.Position = 0;
+            string got = OrbitHttp.Sha256Hex(sink);
+            string want = OrbitHttp.Sha256Hex(new MemoryStream(expect));
+            Check("live: a chunked 1.5 MB download arrives whole (progress, SHA-256)", pkg.Ok && sink.Length == 1500000 && got == want && last == 1500000, pkg.Error + " " + sink.Length);
+            var small = OrbitHttp.Send(srv, ca, "GET", "/api/setup/package?code=K7P4QXM2", null, null, new MemoryStream(), 1000000, 3000, 10000, null, null);
+            Check("live: a download larger than announced is stopped", !small.Ok && small.Error != null, small.Error);
+
+            var body = new Dictionary<string, object>();
+            body["code"] = "K7P4QXM2";
+            body["alias"] = "Front desk \"2\"";
+            body["notes"] = "line 1\nline 2 \u00E9";
+            var post = OrbitHttp.Send(srv, ca, "POST", "/api/setup/enroll", new UTF8Encoding(false).GetBytes(Json.Write(body)), null, null, 65536, 3000, 10000, null, null);
+            var echo = post.Ok ? Json.Obj(Json.Parse(post.Text), "got") : null;
+            Check("live: POST JSON arrives as sent (UTF-8, quotes, new lines)", echo != null && Json.Str(echo, "alias") == "Front desk \"2\"" && Json.Str(echo, "notes") == "line 1\nline 2 \u00E9"
+                && Json.Str(Json.Parse(post.Text), "ctype") == "application/json", post.Error ?? post.Text);
+            var nf = OrbitHttp.Send(srv, ca, "GET", "/api/setup/info?code=NOPE00", null, null, null, 65536, 3000, 10000, null, null);
+            Check("live: an API error answer is read (status and code)", nf.Status == 404 && nf.ApiCode == "code_unknown", nf.Error ?? nf.Text);
+            var redirect = OrbitHttp.Send(srv, ca, "GET", "/redirect", null, null, null, 65536, 3000, 10000, null, null);
+            Check("live: redirects are not followed", redirect.Status == 302 && !redirect.Ok, redirect.Status.ToString());
+
+            var engine = new SetupEngine(new SetupLog(), ca);
+            var fr = engine.Find(new List<OrbitServer> { srv }, null);
+            Check("live: Find picks the server that answers like Orbit", fr.Server == srv && fr.Version == "9.9.9", string.Join(" | ", fr.Tries.ToArray()));
+            engine.Ca = other;
+            var fr2 = engine.Find(new List<OrbitServer> { srv }, null);
+            Check("live: Find reports a server with the wrong certificate", fr2.Server == null && fr2.TlsRejectedAt == srv.Display, string.Join(" | ", fr2.Tries.ToArray()));
+        }
+
+        static void MakeZip(string path, string[] names)
+        {
+            using (var fs = new FileStream(path, FileMode.CreateNew))
+            using (var z = new ZipArchive(fs, ZipArchiveMode.Create))
+            {
+                foreach (string n in names)
+                {
+                    var e = z.CreateEntry(n);
+                    using (var s = new StreamWriter(e.Open())) s.Write("x");
+                }
+            }
+        }
+
+        static string Resp(string status, string body)
+        {
+            return "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: " + Encoding.UTF8.GetByteCount(body) + "\r\n\r\n" + body;
+        }
+
+        static HttpResult Read(string raw, long max, bool throwErrors = false)
+        {
+            var r = new HttpResult();
+            try { OrbitHttp.ReadResponse(new Trickle(raw), r, null, max, null, null); }
+            catch (Exception e) { if (throwErrors) throw; r.Error = e.Message; }
+            return r;
+        }
+
+        // A stream that hands out at most 3 bytes per read.
+        sealed class Trickle : Stream
+        {
+            readonly MemoryStream m;
+            public Trickle(string s) { m = new MemoryStream(Encoding.GetEncoding(28591).GetBytes(s)); }
+            public override int Read(byte[] b, int o, int c) { return m.Read(b, o, Math.Min(3, c)); }
+            public override bool CanRead { get { return true; } }
+            public override bool CanSeek { get { return false; } }
+            public override bool CanWrite { get { return false; } }
+            public override long Length { get { throw new NotSupportedException(); } }
+            public override long Position { get { throw new NotSupportedException(); } set { throw new NotSupportedException(); } }
+            public override void Flush() { }
+            public override long Seek(long o, SeekOrigin k) { throw new NotSupportedException(); }
+            public override void SetLength(long v) { throw new NotSupportedException(); }
+            public override void Write(byte[] b, int o, int c) { throw new NotSupportedException(); }
+        }
+    }
+}

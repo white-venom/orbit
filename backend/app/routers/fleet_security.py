@@ -1,4 +1,5 @@
-"""Security view for the whole fleet: antivirus, Windows Update, Windows activation, risky open ports and low disks.
+"""Security view for the whole fleet: antivirus, Windows Update, Windows activation, risky open ports and low disks,
+plus the security status from agent 0.2.4 (disk encryption, screen lock, Windows Firewall, local admins).
 
 Computed from the cached device inventory (demo seed or the Zabbix orbit.* items), scope-filtered like /devices.
 """
@@ -8,7 +9,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from .. import risk
 from ..deps import DbDep, ScopeDep, require_permission
@@ -30,6 +31,57 @@ from ..views import activation_raw, device_query, hosting_server_ids, risk_devic
 
 router = APIRouter(tags=["security"])
 ViewDep = Annotated[User, Depends(require_permission("devices.view"))]
+
+
+# Security status from agent 0.2.4. `not_reported` = devices whose agent is older (no such field yet);
+# `unknown` = the agent sent the field but could not tell.
+class EncryptionCount(BaseModel):
+    encrypted: int = 0
+    not_encrypted: int = 0
+    unknown: int = 0
+    not_reported: int = 0
+
+
+class ScreenLockCount(BaseModel):
+    ok: int = 0
+    off: int = 0  # never locks by itself
+    long: int = 0  # locks only after more than max_minutes
+    unknown: int = 0
+    not_reported: int = 0
+    max_minutes: int = risk.SCREEN_LOCK_MAX_MINUTES
+
+
+class FirewallCount(BaseModel):
+    on: int = 0  # every profile on
+    off: int = 0  # at least one profile off
+    unknown: int = 0
+    not_reported: int = 0
+
+
+class AdminsCount(BaseModel):
+    ok: int = 0
+    too_many: int = 0  # more than `limit` members in the local Administrators group
+    unknown: int = 0  # the agent could not read the group
+    not_reported: int = 0
+    limit: int = risk.MAX_LOCAL_ADMINS
+
+
+class SecurityFleetStatusOut(SecurityFleetOut):
+    encryption: EncryptionCount
+    screen_lock: ScreenLockCount
+    firewall: FirewallCount
+    local_admins: AdminsCount
+
+
+STATUS_KEYS = ("bitlocker", "local_admins", "screen_lock", "firewall")
+
+
+def raw_security(d: Device) -> dict[str, Any]:
+    """Device.security for the rules: the validated antivirus / Windows Update part plus the agent 0.2.4 fields only
+    when the agent sent them (a missing key is "not reported"; `local_admins: null` is "could not read")."""
+    raw = d.security if isinstance(d.security, dict) else {}
+    base = {k: v for k, v in _security(d).model_dump().items() if k not in STATUS_KEYS}
+    return {**base, **{k: raw[k] for k in STATUS_KEYS if k in raw}}
 
 
 def _ports(d: Device) -> list[dict[str, Any]]:
@@ -78,8 +130,8 @@ def _hardware(d: Device) -> dict[str, Any]:
         return {}
 
 
-@router.get("/security", response_model=SecurityFleetOut)
-def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetOut:
+@router.get("/security", response_model=SecurityFleetStatusOut)
+def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetStatusOut:
     now = utcnow()
     # Devices without the agent report nothing about antivirus or updates, so they are left out.
     q = device_query().where(*security_devices_filter())
@@ -92,6 +144,8 @@ def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetOut:
     av = {"ok": 0, "off": 0, "outdated": 0, "unknown": 0}
     upd = {"up_to_date": 0, "pending": 0, "unknown": 0}
     act = {"licensed": 0, "not_licensed": 0, "unknown": 0}
+    enc, lock, fw, admins = EncryptionCount(), ScreenLockCount(), FirewallCount(), AdminsCount()
+    enc_key = {"on": "encrypted", "off": "not_encrypted", "unknown": "unknown", "not_reported": "not_reported"}
     groups: dict[tuple[int, str], dict[str, Any]] = {}
     issues: list[FleetIssueOut] = []
     with_issues = critical = warning = 0
@@ -110,6 +164,15 @@ def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetOut:
             upd["pending"] += 1
         else:
             upd["up_to_date"] += 1
+        raw = raw_security(d)
+        key = enc_key[risk.encryption_state(raw)]
+        setattr(enc, key, getattr(enc, key) + 1)
+        lock_state = risk.screen_lock(raw)[0]
+        setattr(lock, lock_state, getattr(lock, lock_state) + 1)
+        fw_state = risk.firewall_state(raw)[0]
+        setattr(fw, fw_state, getattr(fw, fw_state) + 1)
+        admin_state = risk.admins_state(raw)
+        setattr(admins, admin_state, getattr(admins, admin_state) + 1)
 
         ports = _ports(d)
         # Same per-device dedupe as the device's own issue list (port + service, any protocol / address).
@@ -126,9 +189,7 @@ def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetOut:
                 g["severity"] = r["severity"]
 
         software = d.software if isinstance(d.software, list) else None
-        dev_issues = risk.security_issues(
-            rtype, ports, sec.model_dump(), _hardware(d), now, activation, software=software
-        )
+        dev_issues = risk.security_issues(rtype, ports, raw, _hardware(d), now, activation, software=software)
         sevs = {i["severity"] for i in dev_issues}
         if "critical" in sevs:
             critical += 1
@@ -158,7 +219,7 @@ def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetOut:
         ),
         key=lambda g: (risk.SEVERITY_ORDER[g.severity], -g.device_count, g.port),
     )
-    return SecurityFleetOut(
+    return SecurityFleetStatusOut(
         as_of=now,
         totals=SecurityTotals(devices=len(devices), with_issues=with_issues, critical=critical, warning=warning),
         antivirus=AntivirusCount(**av),
@@ -166,4 +227,8 @@ def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetOut:
         activation=ActivationCount(**act),
         risky_ports=port_rows,
         issues=issues,
+        encryption=enc,
+        screen_lock=lock,
+        firewall=fw,
+        local_admins=admins,
     )

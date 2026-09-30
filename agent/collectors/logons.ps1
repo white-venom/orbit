@@ -172,7 +172,8 @@ if ($null -ne $cursorAt) {
     try {
         $tmp = $cursorFile + '.tmp'
         [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject ([ordered]@{ at = $cursorAt.ToBinary(); record_id = $cursorRecord }) -Compress))
-        if (Test-Path -LiteralPath $cursorFile) { [IO.File]::Replace($tmp, $cursorFile, $null) } else { [IO.File]::Move($tmp, $cursorFile) }
+        # [NullString]::Value: a $null argument becomes "" and Replace fails (the cursor never moved before 0.2.4).
+        if (Test-Path -LiteralPath $cursorFile) { [IO.File]::Replace($tmp, $cursorFile, [NullString]::Value) } else { [IO.File]::Move($tmp, $cursorFile) }
     } catch { }
 }
 

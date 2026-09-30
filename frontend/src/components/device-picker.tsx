@@ -171,7 +171,7 @@ export function DevicePicker({
       <p className="text-sm font-medium text-text" aria-live="polite">
         {value.length === 0 ? 'No devices selected' : `${value.length} ${value.length === 1 ? 'device' : 'devices'} selected`}
         {offlineChosen > 0 ? (
-          <span className="font-normal text-muted"> · {offlineChosen} offline now: they run when they come back (within 24 hours)</span>
+          <span className="font-normal text-muted"> · {offlineChosen} offline now: they run when they come back, if that is before the job expires</span>
         ) : null}
       </p>
     </div>

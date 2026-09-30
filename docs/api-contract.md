@@ -399,6 +399,11 @@ SecurityIssue = { kind, severity: risk_severity, title, detail, port|null }   //
   - `risky_software`: one per matching rule (`risk.SOFTWARE_RULES`, matched on the installed program's name): remote-control tools (AnyDesk, TeamViewer, UltraViewer, RealVNC / TightVNC / UltraVNC servers, RustDesk, Chrome Remote Desktop, Splashtop, Ammyy, Supremo, AeroAdmin, LogMeIn, Radmin Server) critical; torrent programs and games (requirement 23) warning. Title "UltraViewer installed", detail "<category>. <why> Fix: <how>". VNC viewers and Orbit's own Mesh Agent never match. Left out when the same tool's port issue is already there (AnyDesk 7070, TeamViewer 5938, VNC 5900–5903).
   - `disk_low`: warning below 15% free, critical below 5% free
   - `windows_not_activated` (warning): Windows activation `unlicensed`, `notification` (title "Windows is not activated") or `grace` ("Windows activation grace period"). The detail names the licence type and ends with the fix: "Activate Windows in Settings → System → Activation, or with the company's volume licence key." `unknown` or not reported: no issue.
+  - Security status from agent 0.2.4 (`risk.status_issues`; an older agent sends none of it: no issue, counted as `not_reported`). Each detail says why and ends with "Fix: …":
+    - `disk_not_encrypted` ("Disk not encrypted"): BitLocker off on the system drive, or a Windows without BitLocker (`reason: "not_installed"`, its own fix). Warning; critical on a laptop (`hardware.chassis` "laptop").
+    - `screen_lock_off` ("Screen lock is off" / "Screen locks only after 30 minutes"): no lock, a timeout of 0, or longer than `risk.SCREEN_LOCK_MAX_MINUTES` (15). Warning on PCs, info on `server` / `rdp_server`. With `users_checked` the detail says "1 of the 3 signed-in users have no screen lock".
+    - `firewall_off` ("Windows Firewall off (Public)" / "(Domain, Private)"): a profile is off. Warning; critical when all three are off; info when only profiles that are not in use now are off (`firewall.active`).
+    - `too_many_admins` ("4 local admin accounts"): more than `risk.MAX_LOCAL_ADMINS` (2) members in the local Administrators group; the detail names them. Warning. `local_admins: null` (the agent could not read the group): no issue.
 - Port rules depend on the device type (`server`/`rdp_server` expect RDP, SMB and databases) and ignore ports that listen only on loopback (127.0.0.0/8, ::1). AnyDesk, TeamViewer and VNC are also matched by program name.
 
 `GET /security` (needs `devices.view`, scope-filtered like `/devices`; approved `pc`, `shared_pc`, `server`, `rdp_server`, `rdp_client` only, and only devices with the Orbit agent: `discovered_by` `rdp`, `scan` and `manual` report nothing, so they are left out) →
@@ -411,7 +416,12 @@ SecurityIssue = { kind, severity: risk_severity, title, detail, port|null }   //
   updates:   { up_to_date, pending, unknown },
   activation: { licensed, not_licensed, unknown },   // not_licensed = unlicensed, grace or notification
   risky_ports: [{ port, proto, name, severity, device_count }],   // one row per port + service, worst severity first
-  issues: [SecurityIssue + { device_id, hostname, branch_name|null, room_name|null }]   // most severe first
+  issues: [SecurityIssue + { device_id, hostname, branch_name|null, room_name|null }],   // most severe first
+  // Security status (agent 0.2.4). not_reported = no such field yet (older agent); unknown = sent but unreadable.
+  encryption:   { encrypted, not_encrypted, unknown, not_reported },     // BitLocker on the system drive
+  screen_lock:  { ok, off, long, unknown, not_reported, max_minutes },   // long = locks after more than max_minutes
+  firewall:     { on, off, unknown, not_reported },                      // on = every profile on; off = any profile off
+  local_admins: { ok, too_many, unknown, not_reported, limit }           // too_many = more than `limit` members
 }
 ```
 - The devices behind `antivirus.unknown` / `updates.unknown` ("not reported"): `GET /devices?not_reported=antivirus|updates`.
@@ -658,10 +668,10 @@ The installer zip `Orbit-Agent-Installer-<x.y.z>.zip` (built by `infra/tools/New
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| GET | `/agent-installer` | – | `{available, version\|null, filename\|null, size_bytes\|null, sha256\|null, built_at\|null, reason\|null}`. No folder or no zip: `available: false` + a plain `reason` naming `New-OrbitInstallerZip.ps1 -Upload`. Needs `devices.manage`. |
-| GET | `/agent-installer/download` | `?device_id=` (optional, audit only) | The zip (`application/zip`, attachment, `Cache-Control: no-store`). Session + `devices.manage`; 404 `no_installer`; 404 for a device the user can't see. Audit `agent.installer_download` (`via: "dashboard"`). |
-| POST | `/agent-installer/link` | `{device_id?}` | `{url, expires_at, version, filename}`: `url` is relative (`/api/agent-installer/download?token=…`), valid 1 hour. Needs `devices.manage`. 404 `no_installer`. Audit `agent.installer_link` (`link_id`, `expires_at`). |
-| GET | `/agent-installer/download` | `?token=` | The zip, **without a session** (a browser on the PC itself). The token is signed with its own key (derived from `ORBIT_SECRET_KEY`, audience `orbit:agent-installer`), bound to one zip version and to the user who made it. 403 `link_expired` / `link_invalid` (tampered, another purpose, a session cookie) / `link_revoked` (maker disabled or lost `devices.manage`), plain messages; 404 `no_installer` when that version is gone. Audit `agent.installer_download` (`via: "link"`, `link_id`, as the maker). |
+| GET | `/agent-installer` | – | `{available, version\|null, filename\|null, size_bytes\|null, sha256\|null, built_at\|null, reason\|null}`. No folder or no zip: `available: false` + a plain `reason` naming `New-OrbitInstallerZip.ps1 -Upload`. Needs `devices.install`. |
+| GET | `/agent-installer/download` | `?device_id=` (optional, audit only) | The zip (`application/zip`, attachment, `Cache-Control: no-store`). Session + `devices.install`; 404 `no_installer`; 404 for a device the user can't see. Audit `agent.installer_download` (`via: "dashboard"`). |
+| POST | `/agent-installer/link` | `{device_id?}` | `{url, expires_at, version, filename}`: `url` is relative (`/api/agent-installer/download?token=…`), valid 1 hour. Needs `devices.install`. 404 `no_installer`. Audit `agent.installer_link` (`link_id`, `expires_at`). |
+| GET | `/agent-installer/download` | `?token=` | The zip, **without a session** (a browser on the PC itself). The token is signed with its own key (derived from `ORBIT_SECRET_KEY`, audience `orbit:agent-installer`), bound to one zip version and to the user who made it. 403 `link_expired` / `link_invalid` (tampered, another purpose, a session cookie) / `link_revoked` (maker disabled or lost `devices.install`), plain messages; 404 `no_installer` when that version is gone. Audit `agent.installer_download` (`via: "link"`, `link_id`, as the maker). |
 
 - Rate limits (in memory, never per IP because of the VirtualBox NAT): 10 downloads per link per hour, 30 downloads + links per user per 10 min, 120 installer downloads in total per 10 min → `429 too_many_requests` with `Retry-After`.
 - The dashboard builds the link for the PC's own LAN: `https://192.168.72.67:<port>` for a 192.168.72.x PC, else `https://192.168.5.67:<port>` (the PC has no `orbit` hosts entry before the install).
@@ -674,7 +684,7 @@ MeshCentral is reached through one interface (`app/mesh/base.py` `MeshApi`): the
 ### Jobs
 Model (shared by every kind):
 ```
-Job = { id, kind: "power.restart"|"power.shutdown"|"power.sleep"|"power.wake"|"power.cancel"|"script.run"|"software.install"|"screenshot",
+Job = { id, kind: "power.restart"|"power.shutdown"|"power.sleep"|"power.wake"|"power.cancel"|"script.run"|"software.install"|"screenshot"|"message"|"windows.update",
         title, status: "queued"|"running"|"done"|"cancelled", forced: bool, created_by, created_at, started_at|null,
         finished_at|null, expires_at|null, schedule_id|null, params: {…kind-specific},
         counts: {queued, waiting, running, ok, failed, refused, skipped, cancelled, expired, total} }
@@ -779,16 +789,16 @@ PreviewDevice = { id, hostname, type, branch_name|null, room_name|null, reason|n
 **Schedules** run once a day at `time_ist` on the listed `days` (IST): a schedule is due when its time passed less than **5 minutes** ago, it hasn't run that IST day (`last_run_at`), and it wasn't saved after that time (a schedule saved at 21:02 for 21:00 starts the next day). So a server restart never makes it run twice, and a missed run is never made up hours late. Each run is claimed with one database update, then its job is made (`created_by: "Schedule: <name>"`, `schedule_id`). Devices: the approved agent PCs and servers (`pc`, `rdp_client`, `shared_pc`, `server`, `rdp_server`) of the target, minus `exclude_device_ids` and minus "never switch off" devices (left out, not on the job). Then the guard rules (never forced) → `refused`; "The PC is off", "No remote-control link yet (the Orbit agent hasn't reported one)" and, with `skip_if_user_active`, "Someone is logged in (ramesh)" → `skipped`. One audit entry per scheduled run: `power.schedule_run` by "Schedule: <name>" with `{job_id, devices, switched, refused, skipped, left_out}`; run-now audits per device plus `power.schedule_run_now`. Schedule writes: `power.schedule_create` / `power.schedule_update` / `power.schedule_delete`.
 
 ### Jobs, scripts and software
-**Jobs** (`routers/jobs.py`). A user sees a job when they have the right of its kind (`power.*` → `power.control`, `script.run` → `scripts.run`, `software.install` → `software.install`, `screenshot` → `remote.screenshot`; super admins see every kind, other kinds only them) **and** at least one of its devices is in their view scope. `counts`, `devices_label` and `targets` cover only those devices.
+**Jobs** (`routers/jobs.py`). A user sees a job when they have the right of its kind (`power.*` → `power.control`, `script.run` → `scripts.run`, `software.install` → `software.install`, `screenshot` → `remote.screenshot`, `message` → `messages.send`, `windows.update` → `updates.install`; super admins see every kind, other kinds only them) **and** at least one of its devices is in their view scope. `counts`, `devices_label` and `targets` cover only those devices.
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| GET | `/jobs` | `?kind=` (a kind, or a group: `power` = every `power.*`) `&status=queued\|running\|done\|cancelled\|open` (`open` = queued + running) `&device_id=&created_by=me&limit=1..200` (default 50) `&offset=` | `{items: Job[], total, as_of}`, newest first. `params` leaves out a script's `body`. 403 without any of the four rights. |
+| GET | `/jobs` | `?kind=` (a kind, or a group: `power` = every `power.*`) `&status=queued\|running\|done\|cancelled\|open` (`open` = queued + running) `&device_id=&created_by=me&limit=1..200` (default 50) `&offset=` | `{items: Job[], total, as_of}`, newest first. `params` leaves out a script's `body`. 403 without any of the job rights. |
 | GET | `/jobs/{id}` | – | `JobDetail` (below). Each `output` is cut to 4,000 characters (`output_clipped: true`). 404 when the user can't see the job. |
 | GET | `/jobs/{id}/targets/{target_id}` | – | One `JobTarget` with the full output. |
 | POST | `/jobs/{id}/cancel` | – | `JobDetail`. Cancels the queued and waiting devices; running ones finish on their own. Only the creator or a super admin (403), every such device in the manage scope (403 naming them); 409 `job_finished` when nothing is left to cancel. No step-up (it only stops things). Audit `job.cancel` (target `control_job`, `{kind, title, cancelled}`). |
 | POST | `/jobs/{id}/retry` | `{which: "failed"\|"expired"}` | `201 Job`: a new job of the same kind and `params` (+ `retry_of`), titled "Retry: …", for the devices the user sees in that state, through the same guard rails as a new action (the kind's right, the kind's own checks, the devices, step-up last). 409 `nothing_to_retry`; 409 `retry_not_supported` for a kind that didn't opt in (start it again from its own page); `script.run`: 409 `script_changed` (the script has a new version: run it again from Scripts) / `script_inactive`; `software.install`: 409 `package_missing` / `package_inactive`. Audit per device with the kind as the action, plus `job_id` and `retry_of`. |
-| GET | `/control/devices` | `?right=power.control\|scripts.run\|software.install\|remote.screenshot` | `{items: ControlDevice[], total, as_of}`: the device picker's list. Approved devices of an agent type (`pc`, `server`, `rdp_server`, `shared_pc`, `rdp_client`) in the user's **manage** scope. 403 without that right. |
+| GET | `/control/devices` | `?right=power.control\|scripts.run\|software.install\|remote.screenshot\|messages.send\|updates.install` | `{items: ControlDevice[], total, as_of}`: the device picker's list. Approved devices of an agent type (`pc`, `server`, `rdp_server`, `shared_pc`, `rdp_client`) in the user's **manage** scope. 403 without that right. |
 
 ```
 JobDetail     = Job + { targets: JobTarget[], can_cancel: bool, can_retry: bool }
@@ -875,6 +885,228 @@ Disk      = { model|null, serial|null, size_gb|null, media, health, state: "ok"|
 FleetDisk = { device_id, hostname, branch_name|null, room_name|null, state, disks: Disk[], reasons: string[] }
 ```
 - Per-disk `state`: `critical` for unhealthy / predicted failure / wear ≥ 90 % / temperature ≥ 70 °C; `warning` for a Windows warning / wear ≥ 80 % / temperature ≥ 60 °C / uncorrected read-write errors; `ok` when Windows reports it healthy; else `unknown`. The device `state` is the worst of its disks. Low free space stays a separate Security issue (`disk_low`).
+
+## Phase 2b: easy install, consent, more PC data
+Migration `0015`. Agent **0.2.4** sends the new data. Every list below is scope-filtered like devices (`devices.view` + the user's branches / rooms) unless it says otherwise.
+
+### Orbit Setup: install codes and enrollment
+- An **install code** (e.g. `K7P-4QX-M2`) is made on the dashboard (`devices.install`, branch / room in the user's manage scope), valid until `expires_at` and for `max_uses` PCs. Only its SHA-256 is stored; the code is shown once.
+- `Orbit Setup.exe` holds **no secrets**. With a valid code it gets the branch / room lists and the installer package (which carries the Zabbix PSK and the MeshCentral agent) from the Orbit server over HTTPS pinned to the Orbit root CA, installs, then sends the PC's details. The PC lands on **Pending** with the details filled in; approval copies them to the device.
+- Required details: `alias`, `branch_id`, `room_id`. Optional: `assigned_user`, `department`, `asset_tag`, `notes`. Consent: `{accepted: true, name, version}`.
+
+**Install codes** (`app/setup.py`, `routers/install_codes.py`; session + `devices.install`; every write audited)
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/install-codes` | – | `{items: InstallCode[] (newest first), total, public_url\|null, can_edit_public_url: bool}`. A user sees the codes they made, and codes whose room (or, without a room, whose whole branch) is in their manage scope; users with the "all branches" scope see every code. |
+| POST | `/install-codes` | `{label (1–120), valid_hours: 1–720 (24), max_uses: 1–500 (10), branch_id?, room_id?}` | `201 InstallCode + {code}`: the code itself only in this answer. A room alone sets its branch; a room of another branch → 422 `room_not_in_branch`; unknown branch / room → 404; outside the user's manage scope → 403. Audit `install_code.create` `{label, hint, branch_id, room_id, max_uses, expires_at}`. |
+| POST | `/install-codes/{id}/revoke` | – | `InstallCode` (`state: "revoked"`). Revoking twice changes nothing. 404 for a code the user can't see. Audit `install_code.revoke`. |
+| PATCH | `/install-codes/settings` | `{public_url: string\|null}` | `{public_url}`. Super admin. The public Vercel page (`https://…`, at most 200 characters; empty or null removes it). Audit `setup.settings` `{public_url: {from, to}}`. |
+
+```
+InstallCode = { id, label, hint,              // hint: the code's last 2 characters ("…M2")
+                branch_id|null, branch_name|null, room_id|null, room_name|null,
+                max_uses, uses, uses_left, expires_at, revoked: bool,
+                state: "active"|"expired"|"used_up"|"revoked",
+                created_by, created_at, last_used_at|null }
+```
+- **Code format:** `XXX-XXX-XX`, 8 characters from `0123456789ABCDEFGHJKMNPQRSTVWXYZ` (Crockford base 32: no I, L, O, U; 40 bits). Input ignores case, spaces and dashes, and reads O as 0 and I / L as 1. Stored: SHA-256 of the 8 characters (upper case, no dashes) + the last 2 as `hint`.
+- **What a code offers:** the rooms its creator can manage **now** (all-scope users: every room), narrowed to the code's branch, or to its room when it has one. A creator who was disabled or lost `devices.install` makes the code stop working (`code_revoked`). Branches without an offered room are left out.
+
+**Orbit Setup** (`routers/setup.py`; **no session**: the install code is the key. Rate limits in memory, never per IP (every PC comes from the VirtualBox NAT address): wrong codes 30 per 10 minutes for all PCs together (then every code check waits: 429) and the same wrong code 5 times; 300 calls per 10 minutes per code; package downloads at most `max_uses × 3` per code; 600 calls per minute in total. Over a limit: `429 too_many_requests` with `Retry-After`.)
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/setup/info` | `?code=&device_key=` (device_key optional) | `SetupInfo`. The EXE's first call after the code is typed. |
+| GET | `/setup/package` | `?code=&device_key=` | The newest installer zip (`application/zip`, attachment, same file as "Install agent"). 404 `no_installer`. Audit `agent.installer_download` (`via: "setup"`, as "Orbit Setup (code …M2)"). |
+| POST | `/setup/enroll` | `EnrollIn` | `EnrollOut`. Sent after the install, when `C:\ProgramData\Orbit\installed.json` has the PC's `device_key`. |
+| GET | `/setup/download-info` | – | `{available, filename: "Orbit Setup.exe", version\|null, size_bytes\|null, sha256\|null, built_at\|null}` for the public `/get` page. |
+| GET | `/setup/Orbit-Setup.exe` | – | The newest `Orbit-Setup*.exe` in `ORBIT_AGENT_INSTALLER_DIR` (`Orbit-Setup.exe` or `Orbit-Setup-<x.y.z>.exe`; highest version, then newest file; at most 100 MB) as the attachment `Orbit Setup.exe`. Missing: 404 with a plain-text message (a browser shows it). 120 downloads per 10 minutes in total. |
+
+```
+SetupInfo = { orbit: {version},                                 // the Orbit backend's version
+              code: {label, expires_at, uses_left},
+              branches: [{id, name, code, rooms: [{id, name, code}]}],   // only what the code offers (above)
+              defaults: {branch_id|null, room_id|null},          // the code's branch / room (or the only one offered)
+              consent: {version, title, sections: [{title, items: string[]}], text: string[], agree},
+              package: {version, sha256, size_bytes, filename}|null,     // null: no installer zip on the server yet
+              limits: {alias: 64, assigned_user: 120, department: 80, asset_tag: 64, notes: 2000, consent_name: 120} }
+EnrollIn  = { code, device_key (1–128), hostname (1–128), alias (1–64), branch_id, room_id,
+              assigned_user?, department?, asset_tag?, notes?,   // optional; empty = not given
+              consent: {accepted: bool, name (1–120), version} }
+EnrollOut = { enrollment_id, device_id|null, counted: bool, uses_left,
+              state: "waiting"|"pending"|"approved",             // waiting: Orbit hasn't seen the PC's agent yet
+              message }                                          // plain English for the EXE's last page
+```
+- **Errors** (`{detail, code}`, plain English): 403 `code_unknown`, `code_expired`, `code_used_up`, `code_revoked`; 422 `invalid_room` (not offered by this code, or not in that branch), `consent_required` (`accepted` false, or a consent `version` other than the current one: show the text again), `validation_error` (lengths, control characters, an empty alias after trimming).
+- **Enroll:** counts one use of the code in one database update (`uses < max_uses`), upserts the **enrollment** by `device_key` and records the consent (`consent_at`, `consent_by` = the typed name, `consent_version`). Running Setup again on the same PC updates its enrollment and doesn't count again (a new code counts once for that code); a PC that already enrolled with a code may run Setup again with it (pass `device_key` to info / package) even when the code is used up.
+- **Applied at once** when Orbit already knows the PC (same `device_key`, or the same after removing characters outside `[A-Za-z0-9._:-]`): a **pending** device gets the alias, user, department, asset tag, notes and consent and keeps the room as its request (`suggested_room_id`); an **approved** device gets the consent and only the details it has none of (its room never changes). Otherwise the Zabbix sync applies it when the agent first reports (the PC then lands on Pending with its details). An enrollment is applied once: a later edit on the dashboard is never overwritten by it; only a newer enrollment (Setup again, or "Change details" on the PC) is applied again.
+- Audit `setup.enroll` by "Orbit Setup (code …M2)" `{code_id, label, hostname, device_key, alias, branch_id, room_id, room, counted, state, consent_version}` (target the device when known).
+
+**PC details from the tray icon** (`GET` / `POST /agent/details`, same `Authorization: Orbit-Agent <id>` as the update check, trust on first use; 20 calls per 10 minutes per device key; unknown device key → 404 `unknown_device`). Only a Windows administrator on the PC can read the update identity, so only they can change the details.
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/agent/details` | `?device_key=` | `PcDetails` |
+| POST | `/agent/details` | `{device_key, alias (1–64), assigned_user?, department?, asset_tag?, notes?, branch_id?, room_id?}` | `PcDetails`. The four optional details are replaced (missing or empty clears them). `branch_id` + `room_id` null or missing = keep the room. A pending device: its request changes (the room stays a request). An approved device: moved at once, with the info event "Moved on the PC by a local admin: <name> from <branch → room> to <branch → room>". 422 `invalid_room`. Audit `device.update` by "Changed on the PC" `{via: "pc", changes: {field: {from, to}}}`. |
+
+```
+PcDetails = { device_id, hostname, state: "pending"|"approved", alias|null, assigned_user|null, department|null,
+              asset_tag|null, notes|null, branch_id|null, room_id|null,   // pending: the requested room
+              branches: [{id, name, code, rooms: [{id, name, code}]}],   // every branch with rooms
+              consent: {at, by, version}|null, limits }
+```
+
+**Consent text** lives in `app/setup.py` (`CONSENT_VERSION`, now `2026-09-30`): what IT can do (remote help with a notice, screenshots, restart / shut down with a warning, install software and Windows updates, send messages), what Orbit collects (hardware and software list, logins, work hours = active / idle time, app usage time, USB devices plugged in, crashes, printers, network use) and what it never does (no keystrokes, no reading chats, email or files, no screen recording). A new wording gets a new version; devices keep the version their user agreed to.
+
+### Device fields (all devices)
+`DeviceDetail` / `DeviceSummary` gain `alias|null`, `assigned_user|null`, `department|null`, `asset_tag|null`, `consent: {at, by, version}|null`. `PATCH /devices/{id}` accepts `alias`, `assigned_user`, `department`, `asset_tag` (and `notes` as before). `hostname` stays the Windows name.
+- `DeviceDetail.enrollment: {source: "setup"|"pc", created_at, updated_at, branch_name|null, room_name|null}|null`: what Orbit Setup (or the PC's "Change details") last sent; the room is the one the PC asked for.
+- **Pending:** a pending device with an enrollment gets `suggested_room_id` = the requested room and `placement_note` "Requested in Orbit Setup: <branch> → <room>" ("Chosen on the PC: …" after a change on the PC). The Pending page preselects it.
+- `PATCH /devices/{id}`: `alias` ≤ 64, `assigned_user` ≤ 120, `department` ≤ 80, `asset_tag` ≤ 64 characters; empty or null clears; trimmed; control characters → 422. `devices.manage` + manage scope, audited in `device.update`.
+- **Approval** applies an enrollment that wasn't applied yet (the fields and the consent). `POST /devices/{id}/approve` may leave out `room_id` when the device has a requested room (else 422 "room_id: choose a room"). `POST /devices/approve-bulk` takes `use_requested_room: bool` (default false): each device then goes to its requested room, after the naming rule (when on) and before `room_id`; a device without one falls back to `room_id` or is skipped (`no_room`).
+- **Search:** `GET /devices?q=` also matches `alias`, `assigned_user`, `department` and `asset_tag`.
+- **Remote sessions:** a device with recorded consent never gets `prompt`: a `prompt` setting becomes `notify` there (its user agreed to remote help at install).
+
+### New agent data (agent 0.2.4) — shapes shared by the agent, the backend and the dashboard
+In `orbit.inventory` → `DeviceDetail.hardware`:
+```
+monitors: [{manufacturer|null, model|null, serial|null, year|null}]
+peripherals: {keyboards: [{name}], mice: [{name}]}
+printers: [{name, driver|null, port|null, network: bool, default: bool, shared: bool}]
+network_link: {kind: "ethernet"|"wifi"|"both"|"none", wifi: {ssid|null, signal_pct|null, band|null, rx_mbps|null, tx_mbps|null}|null}
+```
+In `orbit.security` → `DeviceDetail.security`:
+```
+bitlocker: {volumes: [{drive, protection: "on"|"off"|"unknown", status|null, method|null}], system_drive: "on"|"off"|"unknown",
+            reason: "not_installed"|"access_denied"|"error"|null}      // not_installed (no BitLocker on this Windows) = off
+local_admins: [{name, kind: "user"|"group", source: "local"|"domain"|"azure"|"unknown"}] | null   // null: could not be read
+screen_lock: {enabled: bool|null, timeout_seconds: int|null, source: "policy"|"user"|"none"|"unknown",
+              users_checked: int|null, users_without_lock: int|null}
+firewall: {domain: bool|null, private: bool|null, public: bool|null, active: ("domain"|"private"|"public")[]}   // active = in use now
+```
+- A key is present only when the agent sent it (`app/pc_inventory.py`): **missing = not reported yet** (agent older than 0.2.4), which the device page, the Security page and the compliance report show as "Not reported"; a present key with `unknown` / `null` = the agent could not read that part. Strings are clipped and odd enum values become `unknown`; the agent's extra `sid` of an admin is not kept.
+- `local_admins` source `unknown` = an orphaned SID (a deleted account), listed by its SID. `screen_lock`: `policy` = the machine inactivity limit or the user's Group Policy screen saver; `user` = the users' own screen-saver lock; the device is "on" only when every signed-in user's screen locks (the longest timeout counts).
+
+New item `orbit.activity` (every 5 min; today's totals, IST day) → tables `user_activity_days`, `app_usage_days`:
+```
+{day: "2026-09-30", users: [{username, domain|null, first_active_at|null, last_active_at|null, active_seconds, idle_seconds,
+                             apps: [{app, title|null, seconds}]}], collected_at}
+```
+(active = keyboard / mouse within the last 5 minutes, measured by the session helper; idle = the gaps between activity during the
+day, not the time after the last activity; apps = foreground time while active, process name + the program's description, top 50
+per user.) Each value is today's total: the backend overwrites that day's rows with the newest value, never adds.
+New item `orbit.events` (every 5 min; new since the last run) → table `device_events`:
+```
+{events: [{kind: "usb_connected"|"bsod"|"app_crash"|"app_hang", at, title, detail: {...}, key}], collected_at, sources: {...}}
+```
+- `detail`: usb `{vendor, model, serial, size_gb, source}`, bsod `{code, name, parameters, dump_file}`, app_crash `{app, version, module, exception_code, path}`, app_hang `{app, version, path}`. The backend keeps short scalar values only.
+- `key` is stored once per device (a re-sent event is dropped). Keys starting with `admin` belong to the backend: it adds `admin_added` (detail `{name, kind, source}`, plus an Event, severity warning, "New admin account on <PC>: <name>") and `admin_removed` (`{name}`) when `local_admins` changes. The first list seen of a device is only remembered (snapshot in `app_settings` key `pc_data.local_admins`).
+
+### PC data on the device page (`routers/pc_data.py`)
+`devices.view` + the device in the user's see scope (404 otherwise, like `/devices/{id}`).
+
+| Method | Path | Returns |
+|---|---|---|
+| GET | `/devices/{id}/activity?days=7` | `DeviceActivity` (`days` 1–31, else 422) |
+| GET | `/devices/{id}/events?kind=&limit=50&offset=0` | `DeviceEventList`. `kind`: one kind or several, comma-separated (unknown → 422); `limit` 1–200 |
+
+```
+DeviceActivity = { device_id, work_hours: bool, app_usage: bool, needs_agent: bool, last_update|null,
+                   days: [{ day,                                     // every IST day of the range, today first
+                            totals: { users, first_active_at|null, last_active_at|null, active_seconds, idle_seconds },
+                            users: [{ username, first_active_at|null, last_active_at|null, active_seconds|null, idle_seconds|null,
+                                      apps: [{app, title|null, seconds}] }] }] }     // users: most active first; apps: top 10
+DeviceEventList = { items: [{ id, at, kind, title, detail }],   // newest first
+                    total,                                     // matching the kind filter
+                    counts: {usb_connected, bsod, app_crash, app_hang, admin_added, admin_removed},   // unfiltered
+                    needs_agent: bool }
+```
+- **Personal data rule:** per-user work hours (first / last activity, active / idle) need `reports.work_hours`; per-user app lists need `reports.app_usage`. `work_hours` / `app_usage` in the answer say what the caller got. Without either right `users` is empty for every day: only the day's `totals` (no names, no apps). With `reports.app_usage` only, the users come with `apps` and `null` work hours; with `reports.work_hours` only, with hours and empty `apps`.
+- `needs_agent`: the device has no rows at all and its agent is older than 0.2.4 ("Needs agent 0.2.4").
+- Demo mode: the seed writes 30 days of work hours, app usage and events (`app/demo_pc_data.py`; the PC `HO-R1-PC01` has every kind).
+
+### Reports
+Work hours, app usage and the compliance report (`app/reports.py`, `routers/reports.py`, `routers/compliance.py`). Personal and sensitive data: one right per report (`reports.work_hours`, `reports.app_usage`, `reports.compliance`; 403 without it), and only devices in the user's **see** scope (super admins: everything). Every Excel download is audited: `report.work_hours_download` / `report.app_usage_download` (`{from, to, branch_id?, room_id?, username?, device_id?, rows, users, apps?}`), `report.compliance_download` (`{scope, devices}`).
+
+Filters (work hours and app usage): `from`, `to` = IST days `YYYY-MM-DD`, both included (default: today; only `from`: until today; at most 366 days; 422 otherwise), `branch_id`, `room_id`, `username` (contains, any case), `device_id` (work hours only). A branch or room outside the scope just gives no rows.
+
+| Method | Path | Returns |
+|---|---|---|
+| GET | `/reports/work-hours` | `WorkHours` |
+| GET | `/reports/work-hours.xlsx` | Excel: sheets **Daily** (Date, User, PC, PC name (alias), Branch, Room, First / Last activity (IST, time), Active / Idle hours), **Summary** (User, Days present, Average start / end (IST), Active / Idle hours, Average active hours a day, PCs), **About** (who, when, the filters, the note) |
+| GET | `/reports/app-usage` | `AppUsage` |
+| GET | `/reports/app-usage.xlsx` | Excel: **Top apps** (App, Name, Hours, Share %, Users, PCs), **By user** (User, App, Name, Hours, Share of the user's time %), **Daily** (Date, User, PC, Branch, Room, App, Name, Minutes), **About** |
+| GET | `/reports/compliance` | `Compliance` |
+| GET | `/reports/compliance.xlsx` | Excel: **Summary**, **Assets** (Name, Alias, Type, Branch → Room, User, Department, Asset tag, Serial, Make, Model, CPU, RAM GB, Disk GB, OS, OS build, IP addresses, Last seen (IST)), **Patches**, **Antivirus**, **Encryption** (a row per BitLocker volume), **Local admins** (a row per member), **Screen lock + firewall** (per profile), **Logins (30 days)** (per PC and user), **Risky ports** |
+| PATCH | `/reports/settings` | `{firm_name}` (≤ 120, one line; spaces collapsed) → `{firm_name}`. Super admin + step-up. Audit `report.settings` `{firm_name: {from, to}}`. |
+
+```
+WorkHours = { start, end, as_of,
+              rows: [{ day, username, device_id, hostname, alias|null, branch_name|null, room_name|null,
+                       first_active_at|null, last_active_at|null, active_seconds, idle_seconds }],  // newest day first, ≤ 5000
+              total_rows, truncated: bool,          // truncated: the Excel file has every row
+              users: [{ username, days_present, pcs: string[], first_day|null, last_day|null,
+                        avg_start|null, avg_end|null,     // "09:12" IST over the days present
+                        active_seconds, idle_seconds, avg_active_seconds }],   // most active first
+              note }                                // "Active = keyboard or mouse used within 5 minutes; needs agent 0.2.4"
+AppUsage  = { start, end, as_of, total_seconds,
+              apps: [{ app, title|null, seconds, users, pcs }],   // biggest first, ≤ 100; more_apps = the rest
+              more_apps,
+              users: [{ username, seconds, app_count, apps: [{ app, title|null, seconds }] (top 5) }],
+              note }
+Compliance = { as_of, firm_name, generated_by, scope,   // scope: "All branches" or "Branch 1; Head Office → Dealing"
+               login_days: 30, not_reporting_hours: 24, max_local_admins, screen_lock_max_minutes, can_edit_firm_name,
+               summary: { devices, by_type, os: [{name, count}], not_reporting,
+                          updates: {up_to_date, pending, overdue, unknown}, antivirus: {ok, off, outdated, none, not_reported},
+                          encryption: {on, off, unknown, not_reported}, local_admins: {ok, too_many, unknown, not_reported},
+                          screen_lock: {ok, off, long, unknown, not_reported}, firewall: {on, off, unknown, not_reported},
+                          activation: {licensed, not_licensed, unknown}, logins, failed_logins,
+                          risky_port_devices, risky_port_critical },
+               devices: ComplianceDevice[],   // the Security page's devices, by branch, room, name
+               logins: [{ device_id, hostname, username, logins, failed, last_login_at|null }] }   // most failed first
+ComplianceDevice = { id, hostname, alias, type, branch_name, room_name, assigned_user, department, asset_tag, serial,
+                     manufacturer, model, cpu, ram_gb, disk_gb, os_name, os_build, ips: string[], last_seen_at,
+                     reporting: bool, agent_version,
+                     updates: { pending|null, last_installed_at|null, state: "up_to_date"|"pending"|"overdue"|"unknown" },
+                     antivirus: { state, name|null }, encryption: { state, volumes: [{drive, protection, status, method}] },
+                     local_admins: { state, count|null, members: [{name, kind, source}] },
+                     screen_lock: { state: "ok"|"off"|"long"|"unknown"|"not_reported", minutes|null },
+                     firewall: { state, off_profiles: string[], profiles: {domain, private, public: bool|null} },
+                     activation: "licensed"|"not_licensed"|"unknown",
+                     risky_ports: [{ port, name, severity, protos, process }],   // critical and warning only
+                     logins, failed_logins, login_users, last_login_at|null }    // the last 30 days
+```
+- Work hours summary: a day on two PCs counts once (start = the earliest, end = the latest). Its active time is at most the day's span (first to last activity + 5 minutes), so a PC and the RDP server it works on, which both see the same keyboard, are not added up; idle fills at most the rest. The daily rows stay per PC as the agents sent them.
+- `overdue` = 10+ pending updates or none installed in 30 days (the Security page's critical rule). `reporting` = seen within 24 hours. The status fields use the Security page's rules (`risk.py`).
+- Logins count like the Login history page (duplicates, RDP reconnect checks and password checks left out).
+- Excel: strings are always text cells (a value like `=cmd` never becomes a formula), characters Excel can't store are dropped, times are IST, the header row is frozen and has a filter.
+
+### Message to PCs, Windows Update install
+Two more control job kinds with the control guard rails (right → devices → approved → manage scope → step-up), the Jobs page (`kind=message` → `messages.send`, `windows.update` → `updates.install`; `GET /control/devices?right=` takes both) and **Retry**.
+
+Targets (both endpoints): `device_ids`, `branch_ids` (≤ 200) and / or `room_ids` (≤ 500). A branch or room adds its approved PCs and servers with the Orbit agent. A whole branch needs the whole branch in the user's scope (403 "You can manage only some rooms of Branch 1: pick those rooms instead of the whole branch"); an unknown or unseen branch / room: 404; nothing to send to: 422.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| POST | `/messages` | `{device_ids?, branch_ids?, room_ids?, text, minutes?: 1–60 (5)}` | `201 Job` of kind `message`, titled `Message to 12 devices: "…"`, params `{text, minutes, branch_ids, room_ids}`. Right `messages.send`. The text is normalised first (line breaks → spaces, `"` → `'`, control characters and a trailing `\` dropped) and must then be 1–500 characters (422). **Expires after 30 minutes** (a PC that was off never shows an old message). Audit `message` per PC `{target, result, job_id, text, minutes}`. |
+| GET | `/windows-updates` | – | `UpdatesPage` (right `updates.install`; the manage scope). |
+| POST | `/windows-updates` | `{device_ids?, branch_ids?, room_ids?, scope: "all"\|"security" ("all"), restart_after?: false, force?: false}` | `201 Job` of kind `windows.update`, titled "Windows updates on 12 devices" / "Windows security updates on …" (+ " + restart"), params `{scope, restart_after, guard}`. Right `updates.install`; `restart_after` also needs `power.control` (403 "Restart after install needs the right to restart PCs (power.control)"); `force` by anyone but a super admin: 403 "Only a super admin can force a Windows Update install during market hours" (audited `force_not_allowed`). Audit `windows.update` per PC `{target, result: "ok"\|"refused", reason?, job_id, scope, restart_after, forced?, overrode?}`. |
+
+```
+UpdatesPage = { as_of, guard: bool, can_force: bool, can_restart: bool,
+                market: { open: bool, segments: string[], until: "23:30"|null },
+                totals: { pending, overdue, up_to_date, unknown },
+                items: [{ id, hostname, alias|null, type, branch_id|null, branch_name|null, room_id|null, room_name|null,
+                          pending|null, last_installed_at|null, state: "up_to_date"|"pending"|"overdue"|"unknown",
+                          linked: bool, online: bool|null, trading: bool,
+                          refusal|null }] }   // "Trading PC during market hours (MCX open until 23:30)" right now
+```
+
+**Message on each PC** (as SYSTEM, `app/messages.py`): no `msg.exe` (Windows Home) → `failed` "This Windows edition has no msg.exe"; `quser.exe` lists nobody → `skipped` "Nobody is signed in"; else `msg.exe * /TIME:<seconds> <text>` (the text is a single-quoted PowerShell literal, one argument) → `ok` "Shown to ramesh, neha". msg.exe's title on the PC is "Message from SYSTEM".
+
+**Windows Update on each PC** (as SYSTEM, `app/windows_updates.py`, at most 2 hours): the Windows Update Agent (`Microsoft.Update.Session`) searches `IsInstalled=0 and Type='Software' and IsHidden=0`, leaves out feature upgrades (a new Windows version) and updates that need someone at the PC, with `scope: "security"` also everything but security, critical and antivirus definition updates; accepts the licence terms, downloads, installs. **It never restarts.** Results: all installed → `ok` (reason "Installed; a restart is needed to finish" when Windows wants one); some failed → `failed` "2 of 5 updates failed"; nothing to install → `skipped` "No pending updates (3 left out)"; a Windows Update error → `failed` with the code in words (e.g. "0x8024402C: the PC can't reach Windows Update (no internet, or a proxy blocks it)"). The output lists every update ("Installed: KB5043064 …", "Failed: KB… (0x80070643: …)", "Left out: …"). While it runs, other Orbit scripts on that PC wait (one script per PC at a time).
+
+**Guard rule** (setting `updates.market_hours_guard`, default on): a device with an address on a trading network is `refused` while a segment the office trades is open, with power's wording "Trading PC during market hours (MCX open until 23:30)" ("Trading server" for servers). The job keeps a snapshot (`params.guard` = the trading device ids and the market sessions), so a PC that was off and comes back during market hours is refused then too. A super admin's `force` marks the job `forced` and skips the rule (also on the PC's turn); a retry re-checks the rule, and the force carries over only for a super admin.
+
+**Restart after install:** `restart_followups()` (run every minute by `restart_followup_loop`) makes one `power.restart` job per update job for its devices that finished with "…a restart is needed to finish" in the last hour and have no follow-up yet: params `{action: "restart", warn_minutes: <power.warn_minutes>, after_update_job}`, titled "Restart after Windows updates: …", created by the update job's creator, expiring after 30 minutes. The power rules decide, never forced ("Marked never switch off", users on an RDP server or shared PC, trading PCs in market hours → `refused`; "The PC is off" → `skipped`). Audit `power.restart` per device `{target, result, reason?, job_id, after_update_job, warn_minutes}`.
 
 ## Implementation notes (v0.1 backend)
 - **Extra error codes:**

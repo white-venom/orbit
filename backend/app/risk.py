@@ -42,6 +42,16 @@ Risky software
 Installed programs (orbit.software) are matched by name (SOFTWARE_RULES): remote-control tools (AnyDesk,
 TeamViewer, UltraViewer, VNC servers, RustDesk, Chrome Remote Desktop, Splashtop, Ammyy, Supremo…) are
 critical, torrent programs and games are warnings. One issue (`risky_software`) per rule and device.
+
+Security status (agent 0.2.4, orbit.security)
+---------------------------------------------
+- `disk_not_encrypted`: BitLocker is off on the system drive. Warning; critical on a laptop (chassis "laptop").
+- `screen_lock_off`: the screen never locks by itself, or only after more than SCREEN_LOCK_MAX_MINUTES. Warning on
+  PCs, info on servers (nobody sits at a rack server's console).
+- `firewall_off`: Windows Firewall is off for one or more profiles (Domain, Private, Public). Warning; critical when
+  every profile is off.
+- `too_many_admins`: more than MAX_LOCAL_ADMINS members in the local Administrators group. Warning.
+An older agent sends none of these: the device gets no issue and counts as "not reported" on the Security page.
 """
 
 from __future__ import annotations
@@ -101,6 +111,244 @@ def activation_group(status: str | None) -> Literal["licensed", "not_licensed", 
     if status in ACTIVATION_NOT_LICENSED:
         return "not_licensed"
     return "unknown"
+
+
+# ---- Security status (agent 0.2.4: bitlocker, local_admins, screen_lock, firewall in Device.security) ----------
+# One rule for the Security page, the device page's issue list and the compliance report (app/pc_inventory.py
+# stores the fields). "not_reported" = the agent sent no such field (older than 0.2.4); "unknown" = it sent one but
+# could not tell (e.g. BitLocker access denied, the Administrators group unreadable).
+MAX_LOCAL_ADMINS = 2  # e.g. the built-in Administrator and one IT account; more is an issue
+SCREEN_LOCK_MAX_MINUTES = 15
+LAPTOP_CHASSIS = frozenset({"laptop"})  # a lost or stolen laptop is where an unencrypted disk hurts most
+FIREWALL_PROFILES: tuple[str, ...] = ("domain", "private", "public")
+FIREWALL_PROFILE_LABEL = {"domain": "Domain", "private": "Private", "public": "Public"}
+
+EncryptionState = Literal["on", "off", "unknown", "not_reported"]
+ScreenLockState = Literal["ok", "off", "long", "unknown", "not_reported"]
+FirewallState = Literal["on", "off", "unknown", "not_reported"]
+AdminsState = Literal["ok", "too_many", "unknown", "not_reported"]
+
+ENCRYPTION_FIX = (
+    "Turn on BitLocker for the system drive (Control Panel → BitLocker Drive Encryption; it needs a TPM chip) and "
+    "keep the recovery key somewhere safe, away from the PC."
+)
+NO_BITLOCKER_FIX = (
+    "This Windows has no BitLocker: add the BitLocker feature (servers) or use Windows Pro, then turn it on for the "
+    "system drive and keep the recovery key somewhere safe."
+)
+SCREEN_LOCK_FIX = (
+    f"Set the screen to lock after {SCREEN_LOCK_MAX_MINUTES} minutes or less, best for everyone with a Group Policy "
+    '("Interactive logon: Machine inactivity limit") or Settings → Personalisation → Lock screen → Screen saver.'
+)
+FIREWALL_FIX = "Turn Windows Firewall back on for every profile (Windows Security → Firewall & network protection)."
+ADMINS_FIX = (
+    "Keep only the IT admin account (and the built-in Administrator) in the local Administrators group: Computer "
+    "Management → Local Users and Groups → Groups → Administrators. Staff who are local admins can uninstall the "
+    "Orbit agent and install anything."
+)
+
+
+def _sec(security: dict[str, Any] | None) -> dict[str, Any]:
+    return security if isinstance(security, dict) else {}
+
+
+def encryption_state(security: dict[str, Any] | None) -> EncryptionState:
+    """BitLocker on the system drive: on / off / unknown, or not_reported (agent older than 0.2.4). A Windows without
+    BitLocker at all (reason "not_installed") counts as off."""
+    bl = _sec(security).get("bitlocker")
+    if not isinstance(bl, dict):
+        return "not_reported"
+    value = bl.get("system_drive")
+    if value in ("on", "off"):
+        return value  # type: ignore[no-any-return]
+    return "off" if bl.get("reason") == "not_installed" else "unknown"
+
+
+def encryption_volumes(security: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The BitLocker volumes the agent listed: {drive, protection, status, method}."""
+    bl = _sec(security).get("bitlocker")
+    vols = bl.get("volumes") if isinstance(bl, dict) else None
+    out = []
+    for v in vols if isinstance(vols, list) else []:
+        if not isinstance(v, dict) or not str(v.get("drive") or "").strip():
+            continue
+        protection = v.get("protection") if v.get("protection") in ("on", "off") else "unknown"
+        out.append(
+            {
+                "drive": str(v.get("drive")).strip()[:16],
+                "protection": protection,
+                "status": str(v.get("status")).strip()[:64] if v.get("status") else None,
+                "method": str(v.get("method")).strip()[:64] if v.get("method") else None,
+            }
+        )
+    return out
+
+
+def screen_lock(security: dict[str, Any] | None) -> tuple[ScreenLockState, int | None]:
+    """(state, minutes). ok = locks by itself within SCREEN_LOCK_MAX_MINUTES; long = later than that; off = never
+    (a timeout of 0 counts as never). An enabled lock without a known timeout counts as ok."""
+    sl = _sec(security).get("screen_lock")
+    if not isinstance(sl, dict):
+        return "not_reported", None
+    enabled = sl.get("enabled")
+    seconds = sl.get("timeout_seconds")
+    secs = int(seconds) if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) else None
+    minutes = None if secs is None else max(0, (secs + 59) // 60)
+    if enabled is False or (enabled is True and secs is not None and secs <= 0):
+        return "off", None
+    if enabled is not True:
+        return "unknown", minutes
+    if secs is not None and secs > SCREEN_LOCK_MAX_MINUTES * 60:
+        return "long", minutes
+    return "ok", minutes
+
+
+def firewall_state(security: dict[str, Any] | None) -> tuple[FirewallState, list[str]]:
+    """(state, the profiles that are off). on = every profile on; off = at least one off."""
+    fw = _sec(security).get("firewall")
+    if not isinstance(fw, dict):
+        return "not_reported", []
+    off = [p for p in FIREWALL_PROFILES if fw.get(p) is False]
+    if off:
+        return "off", off
+    if all(fw.get(p) is True for p in FIREWALL_PROFILES):
+        return "on", []
+    return "unknown", []
+
+
+def firewall_active(security: dict[str, Any] | None) -> list[str]:
+    """The firewall profiles in use now (the network the PC is on); empty when not reported."""
+    fw = _sec(security).get("firewall")
+    active = fw.get("active") if isinstance(fw, dict) else None
+    return [p for p in FIREWALL_PROFILES if isinstance(active, list) and p in active]
+
+
+def local_admins(security: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+    """Members of the local Administrators group ({name, kind, source}); None when not reported or not readable."""
+    la = _sec(security).get("local_admins")
+    if not isinstance(la, list):
+        return None
+    out = []
+    for a in la:
+        if not isinstance(a, dict):
+            continue
+        name = str(a.get("name") or "").replace("\x00", "").strip()
+        if name:
+            kind = a.get("kind") if a.get("kind") in ("user", "group") else "user"
+            source = a.get("source") if a.get("source") in ("local", "domain", "azure") else "unknown"
+            out.append({"name": name[:128], "kind": kind, "source": source})
+    return out
+
+
+def admins_state(security: dict[str, Any] | None) -> AdminsState:
+    """ok / too_many; unknown = the agent sent `local_admins: null` (it could not read the group); not_reported =
+    no such field (older agent)."""
+    sec = _sec(security)
+    if "local_admins" not in sec:
+        return "not_reported"
+    admins = local_admins(sec)
+    if admins is None:
+        return "unknown"
+    return "too_many" if len(admins) > MAX_LOCAL_ADMINS else "ok"
+
+
+def _names_text(values: list[str], limit: int = 6) -> str:
+    more = len(values) - limit
+    return ", ".join(values[:limit]) + (f" and {more} more" if more > 0 else "")
+
+
+def status_issues(
+    device_type: str, security: dict[str, Any] | None, hardware: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """The security-status issues (agent 0.2.4) of one device: disk encryption, screen lock, firewall, admins."""
+    issues: list[dict[str, Any]] = []
+    hw = hardware if isinstance(hardware, dict) else {}
+    server = device_type in SERVER_TYPES
+
+    sec = _sec(security)
+    if encryption_state(sec) == "off":
+        laptop = str(hw.get("chassis") or "").strip().lower() in LAPTOP_CHASSIS
+        what = "this laptop" if laptop else "this PC" if not server else "this server"
+        bl = sec.get("bitlocker") if isinstance(sec.get("bitlocker"), dict) else {}
+        missing = bl.get("reason") == "not_installed"
+        why = (
+            "This Windows has no BitLocker, so the disk is not encrypted."
+            if missing
+            else ("BitLocker is off on the system drive.")
+        )
+        issues.append(
+            _issue(
+                "disk_not_encrypted",
+                "critical" if laptop else "warning",
+                "Disk not encrypted",
+                f"{why} Anyone who takes {what} or its disk can read every file on it."
+                f"{' Laptops leave the office, so this is critical.' if laptop else ''} "
+                f"Fix: {NO_BITLOCKER_FIX if missing else ENCRYPTION_FIX}",
+            )
+        )
+
+    lock, minutes = screen_lock(sec)
+    if lock in ("off", "long"):
+        title = "Screen lock is off" if lock == "off" else f"Screen locks only after {minutes} minutes"
+        sl = sec.get("screen_lock") if isinstance(sec.get("screen_lock"), dict) else {}
+        checked, without = sl.get("users_checked"), sl.get("users_without_lock")
+        if lock == "off" and isinstance(checked, int) and isinstance(without, int) and 0 < without < checked:
+            why = (
+                f"{without} of the {checked} signed-in users have no screen lock, so anyone passing by can use their "
+                "sessions."
+            )
+        elif lock == "off":
+            why = "The screen never locks by itself, so anyone passing by can use a signed-in session."
+        else:
+            why = f"Anyone passing by can use an unattended session for {minutes} minutes."
+        issues.append(
+            _issue("screen_lock_off", "info" if server else "warning", title, f"{why} Fix: {SCREEN_LOCK_FIX}")
+        )
+
+    fw, off = firewall_state(sec)
+    if fw == "off":
+        labels = [FIREWALL_PROFILE_LABEL[p] for p in off]
+        every = len(off) == len(FIREWALL_PROFILES)
+        active = firewall_active(sec)
+        in_use = [p for p in off if p in active]
+        # Off only for a profile that is not in use now (e.g. Domain on a workgroup PC): worth fixing, not urgent.
+        idle = bool(active) and not in_use
+        if every:
+            why = (
+                "Windows Firewall is off for every network profile: every program listening on this machine can be "
+                "reached from the network."
+            )
+        else:
+            noun = "profile" if len(labels) == 1 else "profiles"
+            why = f"Windows Firewall is off for the {' and '.join(labels)} {noun}"
+            why += (
+                f" (not in use now: this {'server' if server else 'PC'} is on a "
+                f"{' and '.join(FIREWALL_PROFILE_LABEL[p] for p in active)} network)."
+                if idle
+                else ": on such networks nothing blocks incoming connections."
+            )
+        issues.append(
+            _issue(
+                "firewall_off",
+                "critical" if every else "info" if idle else "warning",
+                f"Windows Firewall off ({', '.join(labels)})",
+                f"{why} Fix: {FIREWALL_FIX}",
+            )
+        )
+
+    admins = local_admins(sec)
+    if admins is not None and len(admins) > MAX_LOCAL_ADMINS:
+        names = [a["name"] for a in admins]
+        issues.append(
+            _issue(
+                "too_many_admins",
+                "warning",
+                f"{len(admins)} local admin accounts",
+                f"More than {MAX_LOCAL_ADMINS} accounts are in the local Administrators group: {_names_text(names)}. "
+                f"Fix: {ADMINS_FIX}",
+            )
+        )
+    return issues
 
 
 @dataclass(frozen=True)
@@ -619,6 +867,8 @@ def security_issues(
         issues.append(
             _issue("risky_software", s["severity"], f"{s['rule']} installed", f"{label}. {s['reason']} Fix: {s['fix']}")
         )
+
+    issues.extend(status_issues(device_type, sec, hardware))
 
     hw = hardware if isinstance(hardware, dict) else {}
     for disk in hw.get("disks") or []:

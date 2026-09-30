@@ -50,6 +50,7 @@ from .schemas import (
     WindowsActivationOut,
 )
 from .scope import Scope
+from .setup import consent_of, enrollment_info, requested_rooms
 from .timeutil import utcnow
 from .type_guess import is_server_os
 
@@ -148,6 +149,12 @@ def device_summary(
         ),
         guessed_kind=_guessed_kind(d),
         discovered_by=d.discovered_by if d.discovered_by in DISCOVERED_BY else "agent",  # type: ignore[arg-type]
+        # Phase 2b: Orbit Setup's details and the one-time consent (app/setup.py).
+        alias=d.alias,
+        assigned_user=d.assigned_user,
+        department=d.department,
+        asset_tag=d.asset_tag,
+        consent=consent_of(d),
         **_serves_fields(d),
         **_inventory_fields(d),
     )
@@ -257,13 +264,16 @@ def summaries(db: Session, provider: Provider, devices: list[Device]) -> list[tu
     counts = open_session_counts(db, [d.id for d in devices if d.type in SESSION_HOST_TYPES + HOSTING_TYPES])
     index = load_index(db)
     carried = carried_rooms(db, devices)  # pending agent PCs that replaced a placed RDP-only record
+    requested = requested_rooms(db, devices)  # pending PCs that asked for a room in Orbit Setup (wins over carried)
     out = []
     for d in devices:
         lv = live.get(d.id, DeviceLive())
         # Open RDP sessions on it: RDP servers and shared PCs always (0 = none), a PC / server only while it hosts some.
         sc = sum(counts.get(d.id, {}).values()) if is_session_host(d, set(counts)) else None
         s = device_summary(d, lv, sc, internet_expected(d, index))
-        if d.id in carried:
+        if d.id in requested:
+            s.suggested_room_id, s.placement_note = requested[d.id]
+        elif d.id in carried:
             s.suggested_room_id, s.placement_note = carried[d.id]
         out.append((d, lv, s))
     attach_data_totals(db, provider, out)  # data_today / data_7d / data_30d: stored daily totals, one query
@@ -408,6 +418,7 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
         zabbix_host_id=d.zabbix_host_id,
         agent_version=d.agent_version,
         notes=d.notes,
+        enrollment=enrollment_info(db, d),
     )
 
 

@@ -5,7 +5,7 @@ import { AlertTriangle, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useNetworks, useTree } from '@/lib/queries'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
-import { DASH, formatNumber } from '@/lib/format'
+import { DASH, formatNumber, ipSortKey } from '@/lib/format'
 import { plural } from '@/lib/locations'
 import { PURPOSES, purposeHint, purposeLabel, purposeNudge, purposeStatus } from '@/lib/networks'
 import type { Network, NetworkPurpose, PurposeUsage } from '@/lib/types'
@@ -95,7 +95,7 @@ export function NetworksPage() {
   })
 
   const cols: Column<Network>[] = [
-    { key: 'cidr', header: 'Network', mono: true, sort: (n) => n.cidr, cell: (n) => <span className="font-medium text-text">{n.cidr}</span> },
+    { key: 'cidr', header: 'Network', mono: true, sort: (n) => ipSortKey(n.cidr), cell: (n) => <span className="font-medium text-text">{n.cidr}</span> },
     { key: 'name', header: 'Name', sort: (n) => n.name, cell: (n) => n.name ?? DASH },
     {
       key: 'purpose',

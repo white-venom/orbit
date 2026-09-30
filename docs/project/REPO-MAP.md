@@ -1,6 +1,6 @@
 # Orbit — repository map
 
-*Last updated: 2026-09-30 (Phase 2 control features)*
+*Last updated: 2026-09-30 (Phase 2b: Orbit Setup, consent, PC data, reports)*
 
 ```
 Orbit/
@@ -11,7 +11,8 @@ Orbit/
 ├── docs/
 │   ├── project/           ← these living docs: overview, phases, progress, decisions, map, and
 │   │                      BEFORE-ROLLOUT.md (testing shortcuts to change before the rollout),
-│   │                      HANDOFF-PHASE2.md (start of Phase 2)
+│   │                      HANDOFF-PHASE2.md (start of Phase 2), COORDINATION.md (the board every session and
+│   │                      helper reads first: live lock, file claims, queue of live steps, log)
 │   ├── api-contract.md    The API shared by frontend and backend (change here first)
 │   ├── zabbix-items.md    The orbit.* agent items: interval, JSON shape, which fields they feed
 │   ├── security-review.md How safe the dashboard, network and PCs are; what is left; live steps
@@ -27,7 +28,9 @@ Orbit/
 │       │                  agent-updates, internet-usage, login) plus dialogs (line-dialog, network-dialog, firewall-dialog,
 │       │                  unknown-devices, install-agent-dialog…; device-retired = banner on retired devices,
 │       │                  device-pending = "Waiting for approval" banner); Phase 2 control pages: jobs
-│       │                  (/control/jobs + job detail), scripts, software, power-schedules
+│       │                  (/control/jobs + job detail), scripts, software, power-schedules, messages, windows-updates;
+│       │                  Phase 2b: get (public /get install page, no sign-in), install-codes, work-hours, app-usage,
+│       │                  compliance
 │       ├── components/    ui/ (buttons, tables, dialogs, badges, Banner…), layout/ (sidebar, top bar),
 │       │                  charts, hierarchy tree, column-chooser ("Columns" menu of a table),
 │       │                  data-usage (Data used / Sites cards, daily bar chart, Top data users), purpose-split,
@@ -35,14 +38,17 @@ Orbit/
 │       │                  claim one device: keep / move / accept the new remote-control link);
 │       │                  Phase 2: device-controls (the device header's Remote / Screenshot / Power buttons:
 │       │                  remote-button, screenshot-button, power-menu), remote-settings-card, device-picker
-│       │                  ("Run on…" / "Install on…"), disk-health-card
+│       │                  ("Run on…" / "Install on…"), disk-health-card; Phase 2b: device-assignment-card (alias,
+│       │                  user, department, asset tag, consent), pc-activity / pc-events / pc-hardware (device tabs),
+│       │                  qr-code, report-filters
 │       ├── lib/           API client (+ step-up.ts: one shared confirm dialog, then the request is sent again),
 │       │                  types (mirror the contract), auth, formatting, status mapping, staff.ts (Staff page edits);
 │       │                  device-columns.ts (saved column choice, inventory/activation labels; the Devices
 │       │                  table's column registry itself is DEVICE_COLUMNS in pages/devices.tsx);
 │       │                  data-usage.ts (+ -queries.ts): bytes formatting, site names, help texts, hooks;
 │       │                  Phase 2: control.ts (JOB_PERMS) and one file per feature with its API calls and types:
-│       │                  jobs.ts, remote.ts, power.ts, scripts.ts, software.ts, screenshots.ts, disk-health.ts
+│       │                  jobs.ts, remote.ts, power.ts, scripts.ts, software.ts, screenshots.ts, disk-health.ts;
+│       │                  Phase 2b: setup.ts (+ qr.ts), pc-data.ts, reports.ts, messages.ts, windows-updates.ts
 │       └── styles/        tokens.css (design tokens), index.css
 │
 ├── backend/               API (FastAPI)
@@ -74,6 +80,11 @@ Orbit/
 │   │   ├── app_settings.py  Small dashboard settings with defaults (remote consent, warn minutes…)
 │   │   └── remote.py · power.py · scripts.py · software.py · screenshots.py · disk_health.py
 │   │                      Phase 2 features (each with its router in routers/)
+│   │   ├── setup.py       Phase 2b: Orbit Setup's server side: install codes, enrollment, consent text, the tray's
+│   │   │                  PC details (routers/setup.py, install_codes.py)
+│   │   ├── pc_data.py     Agent 0.2.4 data into work hours / app usage / device events (the loop) · pc_inventory.py
+│   │   │                  (new hardware + security fields) · demo_pc_data.py · routers/pc_data.py
+│   │   └── reports.py · messages.py · windows_updates.py   Reports (Excel), message and Windows Update jobs
 │   ├── alembic/           Database migrations
 │   └── tests/             pytest (fixtures/: sample FortiGate + Sophos traffic logs, fake addresses only)
 │
@@ -84,11 +95,15 @@ Orbit/
 │   │                      SYSTEM job through MeshCentral instead, see backend/app/screenshots.py)
 │   ├── updater/           updater.ps1: installs signed agent updates (task, SYSTEM, every 15 min) and
 │   │                      restarts a silent Zabbix agent when Orbit says so (watchdog)
-│   ├── VERSION            Agent version (0.2.3)
+│   ├── VERSION            Agent version (0.2.4)
+│   ├── setup/             Orbit Setup.exe (the installer window) + Orbit.exe (tray icon): C# for .NET Framework 4,
+│   │                      built by infra/tools/New-OrbitSetupExe.ps1 with Windows' own csc.exe (README inside)
 │   ├── zabbix/            Agent 2 config template + UserParameters
 │   ├── installer/         Install-Orbit.ps1 (+ .cmd), Push-OrbitInstall.ps1 (mass install)
 │   └── tests/             Test-Collectors.ps1 (read-only local test), Test-Updater.ps1 (temp folder only),
 │                          Test-AgentHardening.ps1 (agent config allow-list, PSK, data-folder repair)
+│
+├── web/setup-site/        The public Orbit Setup download page (Vercel project orbit-setup): index.html + style.css
 │
 └── infra/                 Server side
     ├── host/              Windows host: Setup-OrbitHost.ps1 (admin, once), New-OrbitVM.ps1,
@@ -96,14 +111,17 @@ Orbit/
     │                      Import-OrbitZabbixTemplates.ps1, Get-OrbitLiveStatus.ps1, Get-OrbitZabbixItems.ps1,
     │                      Set-OrbitAdminPassword.ps1, Clear-OrbitDemoData.ps1, Set-OrbitZabbixPsk.ps1 (agent encryption),
     │                      Test-OrbitMeshTls.ps1 (read-only: is MeshCentral's agent certificate check healthy?),
-    │                      Test-OrbitMeshLink.ps1 (read-only: can the backend reach and sign in to MeshCentral?)
+    │                      Test-OrbitMeshLink.ps1 (read-only: can the backend reach and sign in to MeshCentral?),
+    │                      Clear-OrbitScanFinds.ps1 (one-time purge of a bad network-scan run; dry run by default)
     ├── vm/                bootstrap.sh (once inside the VM) and the helper scripts the host tools run there;
     │                      orbit-mesh-cert.sh (fixed mesh.orbit certificate), orbit-mesh-hashcheck.sh (on/off
     │                      rollback switch, installed as `orbit-mesh-hashcheck`), orbit-meshtls-check.sh,
     │                      orbit-meshlink-check.sh
     ├── tools/             Test-ScriptParameters.ps1; New-OrbitInstallerZip.ps1 (zip for the PCs; -Upload puts it
     │                      in the VM for the dashboard's "Install agent"); agent update
-    │                      signing: New-OrbitAgentSigningKey.ps1, New-OrbitAgentPackage.ps1, Publish-OrbitAgentUpdate.ps1
+    │                      signing: New-OrbitAgentSigningKey.ps1, New-OrbitAgentPackage.ps1, Publish-OrbitAgentUpdate.ps1;
+    │                      New-OrbitSetupExe.ps1 (builds Orbit Setup.exe + the tray, -Upload), Publish-OrbitSetupSite.ps1
+    │                      (the public Vercel page from web/setup-site/)
     ├── docker-compose.yml The stack: Postgres, Zabbix, MeshCentral, backend, Caddy, n8n (later)
     ├── caddy/ meshcentral/ postgres/ syslog/ zabbix/ backup/   Config for each service
     └── probe/             Optional fallback only: cloud Zabbix proxy (the plan uses a branch PC instead)
@@ -116,3 +134,4 @@ Orbit/
 | `C:\Users\SUJEET\Downloads\Orbit-installers\` | VirtualBox + VC++ installers and the admin run script |
 | `E:\Orbit-VM\` | VM files, backups and control folder (created by the admin script); `secrets\orbit-agent-signing.*` = the update signing key (back it up offline), `agent-packages\` = built update packages |
 | GitHub | https://github.com/white-venom/orbit (private) |
+| Vercel | Project `orbit-setup` (account white-venom): the public Orbit Setup download page, published by `infra\tools\Publish-OrbitSetupSite.ps1` |

@@ -6,7 +6,7 @@ Set-StrictMode -Version 2
 
 # Agent version: version.txt next to the collectors folder (written by the installer), else agent\VERSION
 # in the package. The fallback only matters for a copy without either file.
-$script:OrbitVersion = '0.2.3'
+$script:OrbitVersion = '0.2.4'
 foreach ($vf in @('version.txt', 'VERSION')) {
     try {
         $vp = Join-Path (Split-Path -Parent $PSScriptRoot) $vf
@@ -58,6 +58,26 @@ function ConvertTo-OrbitIso {
 
 function Get-OrbitNowIso {
     return [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Get-OrbitIstDay {
+    # The India (IST, UTC+5:30, no daylight saving) calendar day of a UTC time as "2026-09-30". Work hours and
+    # app usage are counted per IST day, whatever time zone the PC is set to.
+    param([datetime]$Utc = [datetime]::UtcNow)
+    return $Utc.AddMinutes(330).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Get-OrbitUserHives {
+    # SIDs of the user profiles loaded under HKEY_USERS (the signed-in users, plus profiles Windows keeps loaded),
+    # local / domain (S-1-5-21-...) and Azure AD (S-1-12-1-...) accounts only. Listing the names needs no rights;
+    # opening another user's hive needs SYSTEM or admin (callers handle the denial).
+    $out = @()
+    try {
+        foreach ($n in [Microsoft.Win32.Registry]::Users.GetSubKeyNames()) {
+            if ($n -match '^S-1-(5-21|12-1)-[\d-]+$') { $out += $n }
+        }
+    } catch { }
+    return $out
 }
 
 function Write-OrbitJson {

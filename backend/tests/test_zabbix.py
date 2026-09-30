@@ -410,8 +410,10 @@ def test_map_line_live_with_outside_checker() -> None:
 
 
 def test_provider_line_live_reads_outside_checker(calls: list[dict[str, Any]]) -> None:
-    fresh = [item("10103", "orbit.outside", OUTSIDE, clock=NOW - 30)]
-    stale = [item("10103", "orbit.outside", OUTSIDE, clock=NOW - 3600)]
+    # The provider compares with the real clock: take it now, not NOW (set at import; a long suite makes it stale).
+    now = int(time.time())
+    fresh = [item("10103", "orbit.outside", OUTSIDE, clock=now - 30)]
+    stale = [item("10103", "orbit.outside", OUTSIDE, clock=now - 3600)]
     current = {"items": fresh}
 
     def item_get(p: dict[str, Any]) -> list[dict[str, Any]]:

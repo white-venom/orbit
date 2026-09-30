@@ -40,8 +40,13 @@
          Update trust: installer\update-pubkey.txt -> C:\Program Files\Orbit\update-pubkey.txt, the root CA
          is pinned as C:\Program Files\Orbit\orbit-root-ca.crt, and a random update identity is created in
          C:\ProgramData\Orbit\update-id.txt.
+         Tray app: when the package has bin\tray\Orbit.exe (built by infra\tools\New-OrbitSetupExe.ps1), it and
+         Orbit-Setup.exe go to C:\Program Files\Orbit\tray\ and the task "Orbit Tray" starts the Orbit icon near
+         the clock in every user session at logon. A package without them keeps the installed ones.
       8. Install the MeshCentral agent (skipped if already installed, unless -ForceMesh).
     Everything is logged to C:\ProgramData\Orbit\install.log. The version comes from ..\VERSION.
+    C:\ProgramData\Orbit\details.json (the PC's alias, branch, room, ... and the consent; every user may read it)
+    is written by Orbit Setup after it sent the details to Orbit; this script keeps it (and -Uninstall removes it).
 
 .PARAMETER OrbitServer
     Candidate IPs of the Orbit host. Default: 192.168.5.67, 192.168.72.67.
@@ -131,7 +136,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $BoundParams = $PSBoundParameters
 
-$OrbitVersion   = '0.2.3'   # replaced by ..\VERSION below
+$OrbitVersion   = '0.2.4'   # replaced by ..\VERSION below
 $DefaultServers = @('192.168.5.67', '192.168.72.67')
 # Host ports of the VirtualBox NAT forwards (infra/host/OrbitVM.Common.ps1, $OrbitPortSets).
 $PortSets       = @{
@@ -159,6 +164,9 @@ $TaskPath       = '\Orbit\'
 $HelperTaskName = 'Orbit Session Helper'
 $WuTaskName     = 'Orbit WU Scan'
 $UpdateTaskName = 'Orbit Agent Update'
+$TrayTaskName   = 'Orbit Tray'
+$TrayDir        = Join-Path $ProgramDir 'tray'            # Orbit.exe (the icon near the clock) + Orbit-Setup.exe (its "Change details")
+$TrayFiles      = @('Orbit.exe', 'Orbit-Setup.exe')
 $UpdateIdFile   = Join-Path $DataDir 'update-id.txt'   # random update identity, trusted on first use by the server
 $InstalledFile  = Join-Path $DataDir 'installed.json'
 $PskFile        = Join-Path $DataDir 'zabbix-agent.psk'   # Zabbix pre-shared key (SYSTEM + Administrators only)
@@ -864,6 +872,87 @@ function Register-OrbitTasks {
     Write-Log "Scheduled task registered: $TaskPath$UpdateTaskName"
 }
 
+# ---------------------------------------------------------------- tray app (the Orbit icon near the clock)
+function Get-OrbitAncestorPids {
+    # This process and the ones that started it (Orbit Setup may run this script from the tray folder).
+    $ids = @($PID)
+    try {
+        $all = @{}
+        foreach ($p in @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId -ErrorAction Stop)) { $all[[int]$p.ProcessId] = [int]$p.ParentProcessId }
+        $cur = $PID
+        for ($i = 0; $i -lt 16 -and $all.ContainsKey($cur); $i++) { $cur = $all[$cur]; if ($cur -le 4 -or $ids -contains $cur) { break }; $ids += $cur }
+    } catch { }
+    return $ids
+}
+
+function Stop-OrbitTray {
+    # Stops Orbit.exe (and with -IncludeSetup also Orbit-Setup.exe) started from the tray folder, in every session.
+    # Never this script's own caller. Only -Uninstall needs it: upgrades replace the files without stopping anything.
+    param([switch]$IncludeSetup)
+    $dir = [IO.Path]::GetFullPath($TrayDir).TrimEnd('\') + '\'
+    $names = @('Orbit.exe'); if ($IncludeSetup) { $names += 'Orbit-Setup.exe' }
+    $keep = Get-OrbitAncestorPids
+    foreach ($p in @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object { $names -contains $_.Name })) {
+        $path = [string]$p.ExecutablePath
+        if (-not $path -or -not $path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) -or $keep -contains [int]$p.ProcessId) { continue }
+        try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop; Write-Log "Tray app: stopped $($p.Name) (process $($p.ProcessId))" } catch { }
+    }
+}
+
+function Copy-OrbitTrayFile {
+    # Copies one tray file; a file that is in use (the icon runs in every session) is renamed first, which Windows
+    # allows for a running program, so nobody's icon is stopped. Old copies go on the next run. $true = changed.
+    param([string]$Source, [string]$Target)
+    if ((Test-Path -LiteralPath $Target) -and (Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $Target -Algorithm SHA256).Hash) { return $false }
+    try { Copy-Item -LiteralPath $Source -Destination $Target -Force -ErrorAction Stop }
+    catch {
+        $old = '{0}.old-{1}' -f $Target, ([guid]::NewGuid().ToString('N').Substring(0, 8))
+        Move-Item -LiteralPath $Target -Destination $old -Force -ErrorAction Stop
+        Copy-Item -LiteralPath $Source -Destination $Target -Force -ErrorAction Stop
+        Write-Log "Tray app: $(Split-Path -Leaf $Target) was in use; the running copy keeps going until the next sign-in"
+    }
+    return $true
+}
+
+function Install-OrbitTray {
+    # bin\tray\Orbit.exe + Orbit-Setup.exe from the package -> C:\Program Files\Orbit\tray\ (Program Files: users may
+    # read and run, only admins change), then the "Orbit Tray" logon task. Returns $true when the tray is installed.
+    $src = Join-Path $PSScriptRoot 'bin\tray'
+    $exe = Join-Path $TrayDir 'Orbit.exe'
+    if (Test-Path -LiteralPath $TrayDir) {
+        Get-ChildItem -LiteralPath $TrayDir -Filter '*.old-*' -File -ErrorAction SilentlyContinue |
+            ForEach-Object { try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop } catch { } }   # still running: next time
+    }
+    if (Test-Path -LiteralPath (Join-Path $src 'Orbit.exe')) {
+        if (-not (Test-Path -LiteralPath $TrayDir)) { New-Item -ItemType Directory -Path $TrayDir -Force | Out-Null }
+        $changed = 0
+        foreach ($f in $TrayFiles) {
+            $s = Join-Path $src $f
+            if (-not (Test-Path -LiteralPath $s)) { Write-Log "Tray app: the package has no bin\tray\$f" 'WARN'; continue }
+            if (Copy-OrbitTrayFile -Source $s -Target (Join-Path $TrayDir $f)) { $changed++ }
+        }
+        Write-Log $(if ($changed) { "Tray app installed in $TrayDir ($changed file(s) new)" } else { "Tray app unchanged in $TrayDir" })
+    } elseif (Test-Path -LiteralPath $exe) {
+        Write-Log 'Tray app: the package has none; keeping the installed one'
+    } else {
+        Write-Log 'Tray app: not in this package (build it with infra\tools\New-OrbitSetupExe.ps1); no Orbit icon near the clock' 'WARN'
+        return $false
+    }
+
+    # Like the session helper: at logon of any user, in that user's session, with the user's normal rights.
+    $action = New-ScheduledTaskAction -Execute $exe
+    $trigger = New-ScheduledTaskTrigger -AtLogOn
+    $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -MultipleInstances Parallel -ExecutionTimeLimit ([TimeSpan]::Zero) `
+        -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Hidden -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+    Register-ScheduledTask -TaskPath $TaskPath -TaskName $TrayTaskName -Action $action -Trigger $trigger `
+        -Principal $principal -Settings $settings -Description 'Orbit: the Orbit icon near the clock (PC details).' -Force | Out-Null
+    Write-Log "Tray app: scheduled task registered: $TaskPath$TrayTaskName"
+    # Users signed in now get the icon at their next sign-in; try to start it now as well (one per session).
+    try { Start-ScheduledTask -TaskPath $TaskPath -TaskName $TrayTaskName } catch { }
+    return $true
+}
+
 # ---------------------------------------------------------------- MeshCentral
 function Resolve-MeshAgent {
     if ($MeshAgentPath) { return (Resolve-PackagePath $MeshAgentPath) }
@@ -972,12 +1061,13 @@ function Set-OutsideChecker {
 # ---------------------------------------------------------------- uninstall
 function Invoke-Uninstall {
     Write-Log '=== Orbit uninstall started ==='
-    foreach ($t in @($HelperTaskName, $WuTaskName, $UpdateTaskName)) {
+    foreach ($t in @($HelperTaskName, $WuTaskName, $UpdateTaskName, $TrayTaskName)) {
         try { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $t -Confirm:$false -ErrorAction Stop; Write-Log "Task removed: $t" } catch { }
     }
     Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -like '*OrbitSessionHelper.ps1*' } |
         ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch { } }
+    Stop-OrbitTray -IncludeSetup   # the files in Program Files\Orbit\tray can't be removed while they run
 
     Uninstall-MeshAgent
 
@@ -1061,6 +1151,7 @@ try {
     $caThumb = $null
     try { $caThumb = Set-UpdateTrust } catch { Write-Log "Auto-update setup: $($_.Exception.Message)" 'WARN' }
     Register-OrbitTasks
+    try { [void](Install-OrbitTray) } catch { Write-Log "Tray app: $($_.Exception.Message)" 'WARN' }   # the icon is optional
     try { Install-MeshAgent -ServerIp $picked -HttpsPort $httpsPort } catch { Write-Log "MeshCentral agent: $($_.Exception.Message)" 'ERROR' }
 
     # version.txt last: the updater treats it as "this version is fully installed".

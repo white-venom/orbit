@@ -13,6 +13,8 @@ export type JobKind =
   | 'script.run'
   | 'software.install'
   | 'screenshot'
+  | 'message'
+  | 'windows.update'
 export type JobStatus = 'queued' | 'running' | 'done' | 'cancelled'
 export type TargetStatus = 'queued' | 'waiting' | 'running' | 'ok' | 'failed' | 'refused' | 'skipped' | 'cancelled' | 'expired'
 
@@ -63,7 +65,13 @@ export interface JobDetail extends Job {
   can_retry: boolean
 }
 
-export type ControlRight = 'power.control' | 'scripts.run' | 'software.install' | 'remote.screenshot'
+export type ControlRight =
+  | 'power.control'
+  | 'scripts.run'
+  | 'software.install'
+  | 'remote.screenshot'
+  | 'messages.send'
+  | 'updates.install'
 
 /** A device a user may control, for the device picker. */
 export interface ControlDevice {
@@ -127,6 +135,8 @@ const KIND_LABEL: Record<string, string> = {
   'script.run': 'Script run',
   'software.install': 'Software install',
   screenshot: 'Screenshot',
+  message: 'Message',
+  'windows.update': 'Windows updates',
 }
 
 /** "power.restart" → "Restart"; an unknown kind → "Power: something new". */
@@ -146,6 +156,8 @@ export const KIND_FILTERS: { value: string; label: string }[] = [
   { value: 'script.run', label: 'Script runs' },
   { value: 'software.install', label: 'Software installs' },
   { value: 'screenshot', label: 'Screenshots' },
+  { value: 'message', label: 'Messages' },
+  { value: 'windows.update', label: 'Windows updates' },
 ]
 
 export const targetStatus: Record<TargetStatus, StatusView & { help: string }> = {
@@ -241,7 +253,14 @@ export function jobFacts(j: Pick<Job, 'kind' | 'params'>): [string, string][] {
     if (s('sha256')) out.push(['SHA-256', String(p.sha256)])
     if (s('install_args')) out.push(['Silent-install arguments', String(p.install_args)])
     if (s('detect_name')) out.push(['Skipped when installed', String(p.detect_name)])
+  } else if (j.kind === 'message') {
+    if (s('text')) out.push(['Message', String(p.text)])
+    if (s('minutes')) out.push(['Shown for', `${s('minutes')} min (or until the user clicks OK)`])
+  } else if (j.kind === 'windows.update') {
+    out.push(['Updates', p.scope === 'security' ? 'Security, critical and antivirus definition updates' : 'All pending updates'])
+    out.push(['Restart after install', p.restart_after ? 'Yes, through the power rules' : 'No'])
   }
+  if (typeof p.after_update_job === 'number') out.push(['Restart after the Windows updates of', `Job #${p.after_update_job}`])
   if (typeof p.retry_of === 'number') out.push(['Retry of', `Job #${p.retry_of}`])
   return out
 }

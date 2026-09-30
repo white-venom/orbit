@@ -224,6 +224,30 @@ zabbix_export:
           tags:
             - tag: component
               value: security
+        - uuid: 5cf7792f03c542d7a963dc9de455a0c1
+          name: 'Orbit: work hours and app usage today (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.activity
+          delay: 5m
+          timeout: 10s
+          history: 7d
+          value_type: TEXT
+          description: 'Agent 0.2.4: per Windows user, today''s (IST) first and last activity, active and idle seconds and foreground seconds per app, from the Orbit session helper. Each value is today''s total so far; the Orbit backend overwrites its daily rows with it (Phase 2b, work hours and app usage).'
+          tags:
+            - tag: component
+              value: usage
+        - uuid: e2775d2bc31f4f9f999ae5faa1679206
+          name: 'Orbit: PC events (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.events
+          delay: 5m
+          timeout: 10s
+          history: 7d
+          value_type: TEXT
+          description: 'Agent 0.2.4: USB drives plugged in, blue screens, app crashes and hangs since the previous run (Windows event logs). Each value holds only new events; the Orbit backend reads the history and keeps them per device (dedupe by key).'
+          tags:
+            - tag: component
+              value: security
       discovery_rules:
         - uuid: 794852969e044d90abdabbe559fe800b
           name: 'Network interfaces discovery'

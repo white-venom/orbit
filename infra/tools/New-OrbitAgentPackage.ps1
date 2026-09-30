@@ -8,7 +8,7 @@
         VERSION (written from -Version), collectors\*.ps1, helper\*, updater\*.ps1,
         zabbix\zabbix_agent2.conf.template, zabbix\zabbix_agent2.d\*.conf,
         installer\Install-Orbit.ps1, installer\Install-Orbit.cmd, installer\update-pubkey.txt,
-        installer\bin\orbit-root-ca.crt (when present)
+        installer\bin\orbit-root-ca.crt (when present), installer\bin\tray\Orbit.exe + Orbit-Setup.exe (when built)
     Optional, large: -IncludeZabbixMsi (newest bin\zabbix_agent2-*.msi, signer must be Zabbix SIA) and
     -IncludeMeshAgent (bin\meshagent*.exe). MeshCentral normally updates its own agent, so leave it out.
     Not included: tests, READMEs, Push-OrbitInstall.ps1, the local settings file.
@@ -95,6 +95,13 @@ $bin = Join-Path $AgentDir 'installer\bin'
 $ca = Join-Path $bin 'orbit-root-ca.crt'
 if (Test-Path -LiteralPath $ca) { Add-PkgFile 'installer/bin/orbit-root-ca.crt' $ca }
 else { Write-Warning 'installer\bin\orbit-root-ca.crt not found: PCs keep the root CA they have.' }
+# The tray icon and Orbit Setup (for its "Change details…"), built by New-OrbitSetupExe.ps1 (Phase 2b). Without them a
+# PC that updates keeps the tray it has (or gets none).
+foreach ($exe in @('Orbit.exe', 'Orbit-Setup.exe')) {
+    $p = Join-Path $bin "tray\$exe"
+    if (Test-Path -LiteralPath $p) { Add-PkgFile "installer/bin/tray/$exe" $p }
+    else { Write-Warning "installer\bin\tray\$exe not found (run infra\tools\New-OrbitSetupExe.ps1 first): the package has no tray app." }
+}
 if ($IncludeZabbixMsi) {
     $msi = @(Get-ChildItem -LiteralPath $bin -Filter 'zabbix_agent2-*-windows-amd64-openssl.msi' -File | Sort-Object Name) | Select-Object -Last 1
     if (-not $msi) { throw 'No bin\zabbix_agent2-*-windows-amd64-openssl.msi to include' }

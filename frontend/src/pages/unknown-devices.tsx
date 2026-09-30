@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, EyeOff, RotateCcw } from 'lucide-react'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
-import { absoluteTime, relativeTime, DASH } from '@/lib/format'
+import { absoluteTime, relativeTime, DASH, ipSortKey } from '@/lib/format'
 import { deviceTypeLabel } from '@/lib/status'
 import type { Branch, DeviceSummary, DeviceType, IgnoredDevice } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
@@ -161,7 +161,7 @@ export function IgnoredDevicesCard() {
   if (items.length === 0) return null
 
   const cols: Column<IgnoredDevice>[] = [
-    { key: 'ip', header: 'IP', mono: true, sort: (d) => d.primary_ip, cell: (d) => d.primary_ip ?? DASH },
+    { key: 'ip', header: 'IP', mono: true, sort: (d) => ipSortKey(d.primary_ip), cell: (d) => d.primary_ip ?? DASH },
     { key: 'host', header: 'Name (if known)', mono: true, cell: (d) => (d.hostname !== d.primary_ip ? d.hostname : DASH), hideBelow: 'md' },
     { key: 'kind', header: 'Looks like', cell: (d) => (d.guessed_kind ? (KIND_LABEL[d.guessed_kind] ?? 'Unknown') : DASH), hideBelow: 'md' },
     {

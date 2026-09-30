@@ -37,6 +37,13 @@ export type Permission =
   | 'power.control'
   | 'scripts.run'
   | 'software.install'
+  | 'devices.install'
+  | 'power.schedule'
+  | 'messages.send'
+  | 'updates.install'
+  | 'reports.work_hours'
+  | 'reports.app_usage'
+  | 'reports.compliance'
   | 'firewall.control'
   | 'audit.view'
 
@@ -207,6 +214,31 @@ export interface DeviceSummary {
   data_30d?: DataTotals | null
   /** First IST day with data in the last 30 days ("2026-09-28"); later than a period's start = history shorter than it. */
   data_first_day?: string | null
+  // Phase 2b (lib/setup.ts): details from Orbit Setup or the dashboard. alias = a friendly name shown with the Windows
+  // name; hostname stays the Windows name.
+  alias?: string | null
+  /** Who normally uses this PC. */
+  assigned_user?: string | null
+  department?: string | null
+  asset_tag?: string | null
+  /** The PC's user agreed once, at install; null = no consent recorded. */
+  consent?: DeviceConsent | null
+}
+
+/** Consent from Orbit Setup: when, the name the PC's user typed, the consent text version. */
+export interface DeviceConsent {
+  at: Ts
+  by: string | null
+  version: string | null
+}
+
+/** What Orbit Setup ("setup") or the PC's "Change details" ("pc") last sent; the room it asked for. */
+export interface DeviceEnrollment {
+  source: 'setup' | 'pc'
+  created_at: Ts
+  updated_at: Ts
+  branch_name: string | null
+  room_name: string | null
 }
 
 /** Bytes received (download) and sent (upload) in a period. */
@@ -388,6 +420,11 @@ export interface DeviceDetail extends DeviceSummary {
     bios_serial: string | null
     /** rack | server | desktop | laptop | vm | other | unknown; "" from an older agent */
     chassis?: string | null
+    // Agent 0.2.4 (lib/pc-data.ts). null / missing = not reported yet (older agent).
+    monitors?: Monitor[] | null
+    peripherals?: { keyboards: { name: string }[]; mice: { name: string }[] } | null
+    printers?: Printer[] | null
+    network_link?: NetworkLink | null
   }
   os: {
     name: string | null
@@ -402,6 +439,12 @@ export interface DeviceDetail extends DeviceSummary {
   security: {
     antivirus: { name: string; enabled: boolean; up_to_date: boolean } | null
     windows_update: { pending_count: number; last_installed_at: Ts | null } | null
+    // Agent 0.2.4 (lib/pc-data.ts). null / missing = not reported yet; local_admins null with the others present =
+    // the agent could not read the group.
+    bitlocker?: Bitlocker | null
+    local_admins?: LocalAdmin[] | null
+    screen_lock?: ScreenLock | null
+    firewall?: WindowsFirewall | null
   }
   risky_ports: RiskyPort[]
   /** Installed programs that match a risky-software rule (older backends: missing). */
@@ -437,6 +480,55 @@ export interface DeviceDetail extends DeviceSummary {
   replaced_by?: { id: number; hostname: string; discovered_by: DiscoveredBy } | null
   /** Open identity alerts: another agent says it is this device (security review D1). Empty = nothing to decide. */
   identity_claims?: IdentityClaim[]
+  /** Phase 2b: what Orbit Setup (or the PC's "Change details") last sent; null = none. */
+  enrollment?: DeviceEnrollment | null
+}
+
+// ---- Agent 0.2.4 hardware and security fields (docs/api-contract.md "New agent data") ----
+export interface Monitor {
+  manufacturer: string | null
+  model: string | null
+  serial: string | null
+  year: number | null
+}
+export interface Printer {
+  name: string
+  driver: string | null
+  port: string | null
+  network: boolean
+  default: boolean
+  shared: boolean
+}
+export interface NetworkLink {
+  kind: 'ethernet' | 'wifi' | 'both' | 'none'
+  wifi: { ssid: string | null; signal_pct: number | null; band: string | null; rx_mbps: number | null; tx_mbps: number | null } | null
+}
+export type Protection = 'on' | 'off' | 'unknown'
+export interface Bitlocker {
+  volumes: { drive: string; protection: Protection; status: string | null; method: string | null }[]
+  system_drive: Protection
+  /** Why nothing was read: not_installed (no BitLocker on this Windows: off), access_denied, error. */
+  reason?: 'not_installed' | 'access_denied' | 'error' | null
+}
+export interface LocalAdmin {
+  name: string
+  kind: 'user' | 'group'
+  /** unknown = a deleted or orphaned account (listed by its SID). */
+  source: 'local' | 'domain' | 'azure' | 'unknown'
+}
+export interface ScreenLock {
+  enabled: boolean | null
+  timeout_seconds: number | null
+  source: 'policy' | 'user' | 'none' | 'unknown'
+  users_checked?: number | null
+  users_without_lock?: number | null
+}
+export interface WindowsFirewall {
+  domain: boolean | null
+  private: boolean | null
+  public: boolean | null
+  /** The profiles in use now. */
+  active?: ('domain' | 'private' | 'public')[]
 }
 
 /**
@@ -813,6 +905,11 @@ export type SecurityIssueKind =
   | 'risky_port'
   | 'risky_software'
   | 'disk_low'
+  // Security status from agent 0.2.4
+  | 'disk_not_encrypted'
+  | 'screen_lock_off'
+  | 'firewall_off'
+  | 'too_many_admins'
 
 export interface RiskyPort {
   proto: 'tcp' | 'udp'
@@ -862,6 +959,11 @@ export interface SecurityFleet {
   activation?: { licensed: number; not_licensed: number; unknown: number }
   risky_ports: { port: number; proto: 'tcp' | 'udp'; name: string; severity: RiskSeverity; device_count: number }[]
   issues: FleetIssue[]
+  /** Security status from agent 0.2.4 (older backends: missing). not_reported = the agent is older than 0.2.4. */
+  encryption?: { encrypted: number; not_encrypted: number; unknown: number; not_reported: number }
+  screen_lock?: { ok: number; off: number; long: number; unknown: number; not_reported: number; max_minutes: number }
+  firewall?: { on: number; off: number; unknown: number; not_reported: number }
+  local_admins?: { ok: number; too_many: number; unknown: number; not_reported: number; limit: number }
 }
 
 export interface HealthInfo {
