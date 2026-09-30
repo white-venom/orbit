@@ -48,7 +48,8 @@ Standard Zabbix Windows items stay in use for CPU, RAM, network traffic per NIC 
  "cpu":"Intel(R) Core(TM) i5-14600K","cpu_cores":14,"cpu_threads":20,"ram_gb":32,
  "memory_modules":[{"slot":"DDR5-A1","size_gb":16,"speed_mhz":4800,"manufacturer":"Corsair","serial":"00000000"}],
  "disks":[{"name":"C:","size_gb":243.7,"free_gb":177.6,"media":"ssd"}],
- "physical_disks":[{"model":"...","serial":"...","size_gb":238.5,"media":"nvme"}],
+ "physical_disks":[{"model":"...","serial":"...","size_gb":238.5,"media":"nvme","health":"healthy","operational_status":"OK",
+                    "predict_failure":false,"temperature_c":41,"wear_pct":6,"power_on_hours":9000,"read_errors":0,"write_errors":0}],
  "os":{"name":"Microsoft Windows Server 2022 Standard","version":"10.0.20348","display_version":"21H2","build":"20348.xxxx",
        "architecture":"64-bit","product_type":"server","install_date":"2024-..Z","last_boot_at":"2026-09-22T..Z"},
  "windows_activation":{"status":"notification","status_code":5,"channel":"Retail",
@@ -58,6 +59,7 @@ Standard Zabbix Windows items stay in use for CPU, RAM, network traffic per NIC 
 - Contract fields: `manufacturer, model, cpu, cpu_cores, ram_gb, disks[{name,size_gb,free_gb,media}], bios_serial` → `hardware`, and `os{name,version,build,install_date,last_boot_at}` → `os`.
 - `media` values: `ssd | hdd | nvme | usb | scm | virtual | unknown`. The media type needs SYSTEM or admin rights. As a normal user it is `unknown`.
 - `memory_modules` and `physical_disks` feed the hardware-change alert (req 22), e.g. a RAM stick or disk removed.
+- **Disk health (agent 0.2.3+, req 28):** each `physical_disks` entry also carries `health` (`healthy | warning | unhealthy | unknown`, from `MSFT_PhysicalDisk.HealthStatus`), `operational_status` (text, e.g. `OK`, `Degraded`, `Predictive Failure`), `predict_failure` (SMART, `root\wmi MSStorageDriver_FailurePredictStatus`; `null` when it cannot be mapped to a disk or read) and, when readable as SYSTEM, the reliability counters `temperature_c`, `wear_pct`, `power_on_hours`, `read_errors`, `write_errors` (uncorrected). A missing counter is `null`; a normal user (no admin) gets `health` but usually `null` for prediction and the counters. The backend (`app/disk_health.py`) turns these into a state per disk and per device (Security page + device "Disks" card). Agents before 0.2.3 omit these fields, and Orbit shows "Needs agent 0.2.3".
 - **Identity:** use `device_key` as the device identity instead of `bios_serial` directly. Many desktop boards report a placeholder serial. This dev PC's Gigabyte board returns `"Default string"`, which is not unique. `device_key` takes the first real value of: BIOS serial, then SMBIOS UUID, then baseboard serial, then the MAC of the first physical NIC. `device_key_source` says which one was used.
 - `logged_in_user` is the console user (`DOMAIN\user`). It is null on an RDP server with no one at the console. RDP users come from `orbit.sessions`.
 - `chassis` (for the Pending page's type guess, `backend/app/type_guess.py`) comes from `Win32_SystemEnclosure.ChassisTypes` (`chassis_types` holds the raw SMBIOS numbers):

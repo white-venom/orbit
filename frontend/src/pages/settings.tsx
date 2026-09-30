@@ -10,6 +10,7 @@ import { Field, Input } from '@/components/ui/form'
 import { KeyValue, PageHeader } from '@/components/ui/feedback'
 import { StatusBadge } from '@/components/ui/status'
 import { useToast } from '@/components/ui/toast'
+import { RemoteControlCard } from '@/components/remote-settings-card'
 
 export function SettingsPage() {
   const { user } = useAuth()
@@ -46,6 +47,8 @@ export function SettingsPage() {
         <PasswordCard />
         {/* Optional 2-step verification is for super admins only. Anyone who still has it on can turn it off. */}
         {user.role === 'super_admin' || user.totp_enabled ? <TotpCard /> : null}
+        {/* Remote sessions for everyone: MeshCentral connection, consent per device type, link minutes. */}
+        {user.role === 'super_admin' ? <RemoteControlCard /> : null}
       </div>
     </div>
   )

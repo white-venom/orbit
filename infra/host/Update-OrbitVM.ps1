@@ -72,21 +72,38 @@ $srcTgz = Join-Path $Work 'orbit-src.tgz'
 Invoke-Native $Git @('-C', $Repo, 'archive', '--format=tar.gz', '--prefix=Orbit/', '-o', $srcTgz, 'HEAD')
 
 $distTgz = Join-Path $Work 'orbit-dist.tgz'
+# The build folder links to the repo's node_modules (a junction). Windows PowerShell 5.1's Remove-Item -Recurse
+# follows junctions and deletes the files they point to, so the link is always removed on its own first
+# ([IO.Directory]::Delete without recursion removes only the link, never the target).
+function Remove-BuildLink([string]$link) {
+    if (Test-Path -LiteralPath $link) {
+        $item = Get-Item -LiteralPath $link -Force
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { [IO.Directory]::Delete($link) }
+    }
+}
 if (-not $SkipUiBuild) {
     Step "2. Build the dashboard from the same commit"
     $build = Join-Path $Work 'build'
+    $link = Join-Path $build 'Orbit\frontend\node_modules'
+    Remove-BuildLink $link
     if (Test-Path -LiteralPath $build) { Remove-Item -LiteralPath $build -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $build | Out-Null
     Invoke-Native 'tar.exe' @('-xzf', $srcTgz, '-C', $build)
     $fe = Join-Path $build 'Orbit\frontend'
+    if (-not (Test-Path -LiteralPath (Join-Path $Repo 'frontend\node_modules\.bin\tsc.cmd'))) {
+        throw "frontend\node_modules is missing or empty: run 'npm ci' in $Repo\frontend first."
+    }
     # Reuse the repo's installed node_modules (same package-lock) instead of a fresh install.
-    New-Item -ItemType Junction -Path (Join-Path $fe 'node_modules') -Target (Join-Path $Repo 'frontend\node_modules') | Out-Null
+    New-Item -ItemType Junction -Path $link -Target (Join-Path $Repo 'frontend\node_modules') | Out-Null
     $env:Path = "$NodeDir;$env:Path"
     Push-Location $fe
     try {
         Invoke-Native (Join-Path $fe 'node_modules\.bin\tsc.cmd') @('-b', '--noEmit')
         Invoke-Native (Join-Path $fe 'node_modules\.bin\vite.cmd') @('build', '--outDir', (Join-Path $Work 'dist'), '--emptyOutDir')
-    } finally { Pop-Location }
+    } finally {
+        Pop-Location
+        Remove-BuildLink $link
+    }
     Invoke-Native 'tar.exe' @('-czf', $distTgz, '-C', $Work, 'dist')
 }
 

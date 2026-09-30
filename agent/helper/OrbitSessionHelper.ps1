@@ -9,7 +9,9 @@
 # The collectors idle.ps1 and sessions.ps1 read these files.
 #
 # Low impact: below-normal priority, one short burst every 30 s, one instance per session.
-# Screenshots are Phase 2 - see the TODO hook at the bottom of the loop.
+# Screenshots (req 17) do NOT go through this helper: an Orbit control job runs one SYSTEM script over
+# MeshCentral that captures each session and uploads the pictures itself (backend app/screenshots.py). So no
+# agent update is needed for screenshots, and this helper only reports idle time and window titles.
 
 param(
     [string]$OutputDir = (Join-Path $env:ProgramData 'Orbit\idle'),
@@ -163,12 +165,6 @@ while ($true) {
             Write-Atomic -Path $target -Text $json
         }
 
-        # TODO(phase 2): screenshot hook.
-        # Check for a request file (e.g. <OutputDir>\..\shots\<session_id>.request written by the agent
-        # side), capture the screen of THIS session with System.Drawing (CopyFromScreen), save a
-        # downscaled JPEG and upload it to the Orbit server. Only a helper inside the session can see
-        # the session's desktop, which is why this lives here.
-        # Invoke-OrbitScreenshotHook -SessionId $sessionId
     } catch {
         # Never crash the loop; the collectors treat a stale file as "no data".
     }

@@ -58,6 +58,36 @@ const ACTION_LABEL: Record<string, string> = {
   'agent_update.reset_identity': "Reset a PC's update identity",
   'agent.installer_download': 'Downloaded the agent installer',
   'agent.installer_link': 'Made a 1-hour installer download link',
+  // Phase 2: scripts, software and jobs
+  'script.create': 'Added a script to the library',
+  'script.update': 'Changed a script',
+  'script.delete': 'Deleted a script',
+  'script.deactivate': 'Turned off a script (jobs had used it)',
+  'script.run': 'Ran a script',
+  'software.upload': 'Uploaded an installer',
+  'software.update': 'Changed a software package',
+  'software.delete': 'Deleted a software package',
+  'software.install': 'Installed software',
+  'software.download': 'A PC downloaded an installer',
+  'job.cancel': 'Cancelled a job',
+  'remote.screenshot': 'Took a screenshot',
+  'remote.screenshot_view': 'Viewed a screenshot',
+  // Phase 2: remote sessions
+  'remote.session': 'Started a remote session',
+  'remote.session_end': 'Ended a remote session early',
+  'remote.settings': 'Changed the remote control settings',
+  // Phase 2: power
+  'power.restart': 'Restarted a device',
+  'power.shutdown': 'Shut down a device',
+  'power.sleep': 'Put a device to sleep',
+  'power.wake': 'Woke a device',
+  'power.cancel': 'Stopped a pending restart or shutdown',
+  'power.protect': 'Changed "Never switch off"',
+  'power.schedule_create': 'Added a power schedule',
+  'power.schedule_update': 'Changed a power schedule',
+  'power.schedule_delete': 'Deleted a power schedule',
+  'power.schedule_run': 'A power schedule ran',
+  'power.schedule_run_now': 'Ran a power schedule now',
 }
 
 /** "device.approve" → "Approved a device"; unknown keys become "Device: approve". */
@@ -79,6 +109,10 @@ const TARGET_LABEL: Record<string, string> = {
   network: 'Network',
   user: 'Staff account',
   agent_rollout: 'Agent rollout',
+  power_schedule: 'Power schedule',
+  script: 'Script',
+  software_package: 'Software package',
+  control_job: 'Job',
 }
 
 export function auditTargetLabel(type: string): string {

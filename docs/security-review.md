@@ -162,6 +162,28 @@ What Orbit puts on a PC:
 
 ---
 
+## 4. Phase 2: Orbit can now control PCs (added 2026-09-30)
+What changed: the dashboard can open remote sessions, take screenshots, restart / shut down / wake PCs, run scripts and install software, all through MeshCentral.
+
+### How it is protected
+- **Rights per action** (remote view, remote control, screenshot, power, scripts, software install), limited to the branches and rooms a user **manages** (a server seen only because it serves the user's branch can't be controlled).
+- **"Confirm it's you"** (own password, or a 2FA code for super admins) within the last 5 minutes before every control action; wrong passwords count towards the login lock.
+- **Audit:** one entry per device and action, with the result; refusals too. Remote-session links are never stored or logged.
+- **Staff get no MeshCentral account.** Remote sessions are guest links to one device, valid 60 minutes, that can be ended early. View-only is enforced by MeshCentral's server (`desktopMultiplex`).
+- **A device is controlled only through the MeshCentral id its own Orbit agent reported** (D1): a fake MeshCentral agent with the same name can't receive commands meant for the real PC.
+- **The script and software library is super-admin only.** A job keeps a snapshot (SHA-256) of the script it runs; an edited script is never re-run by a retry.
+- **Downloads and uploads by PCs** (installers, screenshots) use one-time tokens per device and job, over HTTPS pinned to the Orbit root CA; an installer's SHA-256 is checked on the PC before it runs.
+- **Power guard rules:** hosts with users logged in, trading PCs in market hours and "never switch off" devices are refused unless a super admin forces it (audited as forced).
+
+### What is left
+| # | Problem | Priority | Fix |
+|---|---|---|---|
+| C1 | The MeshCentral login token key (in the VM's root-only `.env`) lets Orbit sign in to MeshCentral as its admin. Whoever gets it, or controls the backend container, controls every PC. | High (by design) | Keep the VM and its backups admin-only (N4, N5). Later: a dedicated MeshCentral account for Orbit with rights on the "Orbit" group only (`BEFORE-ROLLOUT.md` row 14). |
+| C2 | A super admin's session plus password can run any script as SYSTEM on every PC. | Medium (by design) | 2-step verification for both super admins (row 3); the audit log shows every run with the script's SHA-256. |
+| C3 | The screenshot and install scripts have only run against a simulated MeshCentral. | Medium | The live check on the test PCs (`BEFORE-ROLLOUT.md` row 13). |
+
+---
+
 ## Live steps (in order)
 None of these reboots this PC or touches its network adapters. RDP users see nothing.
 

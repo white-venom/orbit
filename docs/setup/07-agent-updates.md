@@ -73,6 +73,17 @@ The newest rollout that includes a device decides its version. PCs only move up 
 | No update planned | No rollout includes it | Nothing |
 | Not checking in | No updater has called yet | Install 0.2.0 once (step 2), or the PC is off |
 
+## What agent 0.2.3 brings
+- **Disk health (req 28):** `orbit.inventory` now reports each physical disk's health, predictive failure and, as SYSTEM, its reliability counters (temperature, wear, power-on hours, uncorrected errors). Orbit shows them on the device "Disks" card and on the Security page. Devices still on an older agent read "Needs agent 0.2.3".
+- **Agent watchdog:** on every 15-minute check the updater reads `zabbix_stale` from Orbit's answer. When Orbit says this PC's Zabbix data is older than 20 minutes while the updater can clearly reach Orbit (the 34-hour silence of 27-28 Sep), the updater restarts the **Zabbix Agent 2** service, at most once an hour (logged in `C:\ProgramData\Orbit\update.log`). This runs even when there is no new version to install.
+- Screenshots (req 17) need **no** agent change: an Orbit control job runs one SYSTEM script over MeshCentral.
+
+Publish it once (the signing passphrase is the operator's step):
+```powershell
+.\infra\tools\Publish-OrbitAgentUpdate.ps1 -Notes "0.2.3: disk health, Zabbix watchdog"
+```
+Then create a rollout to the test PCs first, widen after checking.
+
 ## Check a PC by hand
 As an administrator on the PC:
 ```powershell

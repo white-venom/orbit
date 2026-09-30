@@ -33,6 +33,8 @@ agent/installer/bin/*
 *.log
 data/
 backend/agent-installer/
+# Software library installers uploaded in dev (ORBIT_PACKAGE_STORE_DIR default)
+backend/package-store/
 
 # OS / editor
 Thumbs.db

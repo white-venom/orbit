@@ -21,8 +21,12 @@ from .data_usage import usage_loop
 from .db import Base, make_engine, make_sessionmaker, run_migrations
 from .discovery import build_runner, discovery_loop
 from .errors import install_error_handlers
+from .jobs import JobRunner, jobs_loop
 from .live import LiveState, live_loop
+from .mesh import build_mesh
+from .mesh.sync import mesh_sync_loop
 from .middleware import ApiHardeningMiddleware
+from .power import schedule_loop
 from .providers import build_provider
 from .routers import (
     agent_installer,
@@ -30,14 +34,21 @@ from .routers import (
     audit,
     auth,
     devices,
+    disk_health,
     firewalls,
     fleet_security,
     health,
+    jobs,
     layout,
     lines,
     networks,
     overview,
+    power,
     rdp,
+    remote,
+    screenshots,
+    scripts,
+    software,
     tree,
     usage,
     users,
@@ -110,14 +121,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 live_loop(app.state.sessionmaker, app.state.provider, app.state.live_state, live_stop)
             )
         disc_task = asyncio.create_task(discovery_loop(app.state.discovery)) if settings.discovery_enabled else None
+        # Phase 2 control: MeshCentral device list, control jobs, power schedules (demo mode too, with the fake
+        # MeshCentral, so the dashboard shows real-looking results). Tests start them only when they ask for it.
+        control_stop = asyncio.Event()
+        control_tasks: list[asyncio.Task[None]] = []
+        if settings.control_loops:
+            factory = app.state.sessionmaker
+            control_tasks = [
+                asyncio.create_task(mesh_sync_loop(factory, app.state.mesh, settings.mesh_sync_seconds, control_stop)),
+                asyncio.create_task(jobs_loop(app.state.jobs, settings.jobs_seconds, control_stop)),
+                asyncio.create_task(
+                    schedule_loop(factory, app.state.jobs, settings, control_stop, provider=app.state.provider)
+                ),
+            ]
         try:
             yield
         finally:
             live_stop.set()
+            control_stop.set()
             if live_task:
                 # Let a refresh in progress finish (its DB session closes before the engine goes away).
                 with contextlib.suppress(TimeoutError, asyncio.CancelledError):
                     await asyncio.wait_for(live_task, timeout=LIVE_STOP_SECONDS)
+            for ct in control_tasks:
+                with contextlib.suppress(TimeoutError, asyncio.CancelledError):
+                    await asyncio.wait_for(ct, timeout=LIVE_STOP_SECONDS)
+            app.state.jobs.shutdown()
             for t in (task, usage_task, disc_task):
                 if t:
                     t.cancel()
@@ -145,6 +174,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.live_state = LiveState(settings.refresh_seconds)
     app.state.discovery = build_runner(settings, app.state.sessionmaker, app.state.provider)
     app.state.agent_limiter = RateLimiter()
+    app.state.mesh = build_mesh(settings, app.state.sessionmaker)
+    app.state.jobs = JobRunner(app.state.sessionmaker, app.state.mesh, settings)
 
     if settings.cors_origin_list:
         app.add_middleware(
@@ -165,6 +196,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(agent_updates.router, prefix="/api")
     app.include_router(agent_installer.router, prefix="/api")
     app.include_router(usage.router, prefix="/api")
+    # Phase 2 control
+    for r in (remote, power, jobs, scripts, software, screenshots, disk_health):
+        app.include_router(r.router, prefix="/api")
     return app
 
 

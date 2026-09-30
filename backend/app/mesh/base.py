@@ -1,0 +1,119 @@
+"""What Orbit needs from MeshCentral, as one small interface.
+
+The real client (app/mesh/client.py) talks to MeshCentral's control WebSocket inside the Docker network; the fake
+one (app/mesh/fake.py) serves demo mode and the tests. Features (remote access, power, scripts, software installs,
+screenshots) only use this interface, through app.state.mesh or jobs.JobContext.mesh.
+
+Every call is synchronous and short (it runs in a worker thread, like the Zabbix calls). A call that can't reach
+MeshCentral raises MeshUnavailableError; one that MeshCentral refuses raises MeshError with its message.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Literal, Protocol
+
+ShareKind = Literal["desktop", "terminal", "files"]
+# How the person at the PC is told about a remote session (app_settings "remote.consent"):
+#   none   - nothing (servers, shared PCs nobody sits at)
+#   notify - a notice and a bar on the PC's screen while someone is connected (default for PCs)
+#   prompt - the person at the PC must click Allow (the session fails when nobody is there)
+Consent = Literal["none", "notify", "prompt"]
+PowerAction = Literal["restart", "shutdown", "sleep"]
+Shell = Literal["powershell", "cmd"]
+
+
+class MeshError(Exception):
+    """MeshCentral answered, but refused or failed the request (message is safe to show)."""
+
+
+class MeshUnavailableError(MeshError):
+    """MeshCentral can't be reached, or Orbit isn't set up to talk to it (no login token key)."""
+
+
+@dataclass
+class MeshNodeInfo:
+    node_id: str  # "node//<base64>"
+    name: str
+    mesh_id: str | None = None
+    online: bool = False  # the MeshCentral agent is connected right now
+    last_connect_at: datetime | None = None
+    last_address: str | None = None
+    os_desc: str | None = None
+
+
+@dataclass
+class ShareLink:
+    """A guest link for one device (no MeshCentral account needed), valid until expires_at."""
+
+    url: str
+    expires_at: datetime
+    share_id: str | None = None  # to remove it early
+
+
+@dataclass
+class CommandResult:
+    """Output of a script run on one device. exit_code None: MeshCentral gave no exit code."""
+
+    ok: bool
+    output: str = ""
+    exit_code: int | None = None
+    error: str | None = None  # why it failed, in plain English
+
+
+@dataclass
+class MeshStatus:
+    """For the dashboard: can Orbit talk to MeshCentral, and how many devices does MeshCentral know?"""
+
+    configured: bool
+    reachable: bool
+    message: str = ""
+    nodes: int = 0
+    online: int = 0
+    checked_at: datetime | None = None
+    extra: dict[str, str] = field(default_factory=dict)
+
+
+class MeshApi(Protocol):
+    def status(self) -> MeshStatus: ...
+
+    def list_nodes(self) -> list[MeshNodeInfo]:
+        """Every device in the Orbit device group(s), online or not."""
+        ...
+
+    def share_link(
+        self,
+        node_id: str,
+        *,
+        kinds: set[ShareKind],
+        view_only: bool,
+        consent: Consent,
+        minutes: int,
+        guest_name: str,
+    ) -> ShareLink:
+        """A time-limited guest link to this one device (desktop and/or terminal and/or files)."""
+        ...
+
+    def remove_share(self, node_id: str, share_id: str) -> None: ...
+
+    def run_command(
+        self,
+        node_id: str,
+        script: str,
+        *,
+        shell: Shell = "powershell",
+        as_user: bool = False,
+        timeout_seconds: int = 300,
+    ) -> CommandResult:
+        """Runs a script on one online device (as SYSTEM, or as the logged-in user) and waits for its output."""
+        ...
+
+    def power(self, node_ids: list[str], action: PowerAction) -> None:
+        """Immediate power action through the MeshCentral agent (no warning to the user; app/power.py warns with
+        a script first when it should)."""
+        ...
+
+    def wake(self, node_ids: list[str]) -> None:
+        """Wake-on-LAN: MeshCentral asks other online agents on the same network to send the magic packet."""
+        ...

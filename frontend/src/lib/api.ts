@@ -144,6 +144,15 @@ const post = <T>(p: string, b?: unknown) => request<T>('POST', p, b ?? {})
 const patch = <T>(p: string, b: unknown) => request<T>('PATCH', p, b)
 const del = <T>(p: string) => request<T>('DELETE', p)
 
+/**
+ * The same helpers for feature modules (lib/jobs.ts, lib/power.ts, lib/remote.ts, ...), so each Phase 2 feature
+ * keeps its API calls and types in its own file. They go through the step-up gate like everything else.
+ */
+export const apiGet = get
+export const apiPost = post
+export const apiPatch = patch
+export const apiDelete = del
+
 export const api = {
   // auth
   login: (b: { username: string; password: string; totp_code?: string }) => post<{ user: User }>('/auth/login', b),

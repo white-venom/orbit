@@ -664,9 +664,21 @@ class SecurityFleetOut(BaseModel):
     issues: list[FleetIssueOut]
 
 
+class MeshLinkOut(BaseModel):
+    """Remote control through MeshCentral (app/remote.py mesh_link). linked: the device's own Orbit agent reported
+    its MeshCentral node id; node_seen: MeshCentral lists that node (last sync); online: its MeshCentral agent is
+    connected (null while not seen); reason: why a remote session can't start now, in plain English (null = it can)."""
+
+    linked: bool = False
+    node_seen: bool = False
+    online: bool | None = None
+    reason: str | None = None
+
+
 class RemoteOut(BaseModel):
     mesh_node_id: str | None
     rdp_address: str | None
+    mesh: MeshLinkOut = Field(default_factory=MeshLinkOut)
 
 
 LogonEventKind = Literal["logon", "logoff", "failed", "lock", "unlock"]
@@ -1330,3 +1342,87 @@ class HealthOut(BaseModel):
     version: str
     data_source: Literal["demo", "zabbix"]
     db: str
+
+
+# ---- Phase 2: screenshots (req 17) ------------------------------------------------------------
+
+
+class ScreenshotOut(BaseModel):
+    id: int
+    job_id: int | None
+    session_id: int | None
+    username: str | None
+    taken_at: Ts
+    taken_by: str | None
+    width: int
+    height: int
+    size_bytes: int
+    mime: str
+
+
+class ScreenshotJobOut(BaseModel):
+    id: int
+    status: Literal["queued", "running", "done", "cancelled"]
+    target_status: Literal["queued", "waiting", "running", "ok", "failed", "refused", "skipped", "cancelled", "expired"]
+    reason: str | None = None
+    taken: int  # pictures uploaded so far for this job
+
+
+class ScreenshotListOut(BaseModel):
+    as_of: Ts
+    items: list[ScreenshotOut]
+    # Only when a job_id was asked for: the status of that take, so the UI can wait for it.
+    job: ScreenshotJobOut | None = None
+
+
+class TakeScreenshotOut(BaseModel):
+    job_id: int
+
+
+# ---- Phase 2: disk health (req 28) ------------------------------------------------------------
+
+DiskHealthState = Literal["ok", "warning", "critical", "unknown"]
+
+
+class DiskHealthOut(BaseModel):
+    model: str | None
+    serial: str | None = None
+    size_gb: float | None
+    media: str | None
+    health: str  # healthy | warning | unhealthy | unknown (as Windows reports it)
+    state: DiskHealthState  # Orbit's overall state for this disk
+    temperature_c: int | None = None
+    wear_pct: int | None = None
+    power_on_hours: int | None = None
+    reasons: list[str] = Field(default_factory=list)
+
+
+class DeviceDiskHealthOut(BaseModel):
+    device_id: int
+    state: DiskHealthState
+    has_data: bool  # the agent (0.2.3+) reported disk health for this device
+    needs_agent: bool  # true when there is no disk-health data yet (older agent or no agent)
+    disks: list[DiskHealthOut] = Field(default_factory=list)
+
+
+class FleetDiskOut(BaseModel):
+    device_id: int
+    hostname: str
+    branch_name: str | None = None
+    room_name: str | None = None
+    state: DiskHealthState
+    disks: list[DiskHealthOut] = Field(default_factory=list)
+    reasons: list[str] = Field(default_factory=list)  # the worst reasons across this device's disks
+
+
+class DiskHealthTotals(BaseModel):
+    devices: int  # devices checked (approved agent devices in scope)
+    warning: int
+    critical: int
+    needs_agent: int
+
+
+class FleetDiskHealthOut(BaseModel):
+    as_of: Ts
+    totals: DiskHealthTotals
+    items: list[FleetDiskOut]  # only the devices that need attention (warning or critical)

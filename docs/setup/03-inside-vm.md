@@ -172,3 +172,21 @@ sudo orbit-compose run --rm --no-deps --entrypoint node meshcentral /opt/meshcen
 sudo orbit-compose start meshcentral
 ```
 Then log in, change the password and set up 2-step verification again.
+
+## 10. Remote control: Orbit's MeshCentral login (Phase 2)
+Why: the dashboard's "Remote" button, power actions, scripts and screenshots go through MeshCentral. Staff get no MeshCentral account: Orbit talks to MeshCentral as one MeshCentral account, inside the VM (`backend/app/mesh/client.py`).
+
+**What the bootstrap does (nothing to do by hand):**
+- It copies MeshCentral's **login token key** into `/opt/orbit/.env` as `ORBIT_MESH_TOKEN_KEY` (root only, never printed). The backend makes its own short login cookies with it (2 minutes, one per connection). They skip MeshCentral's 2-step verification, like MeshCentral's own tools.
+- It sets `ORBIT_MESH_USER` to the MeshCentral account Orbit acts as: MeshCentral's oldest site admin (on `orbit-test`: `user//orbitadmin`, who made the device group **Orbit**). A value you set there yourself is kept while that account exists. Its actions show under that name in MeshCentral's own log.
+- The key is read from MeshCentral's own database file, read-only. `meshcentral --logintokenkey` would print the same key, but it starts a second MeshCentral process that rewrites that file while the server runs, so the bootstrap doesn't use it.
+- When either value changed, it re-creates `orbit-backend` so the backend picks them up.
+- Orbit uses only the devices in the MeshCentral device group **Orbit**. A device is linked to its MeshCentral node only through the node id its own Orbit agent reports (agent 0.2.1 or later), never by name.
+- MeshCentral runs with `desktopMultiplex: true` (`infra/meshcentral/config.json`): it then drops keyboard and mouse input of view-only viewers on the server, so staff with only the "view only" right really can't take control. The first deploy with it restarts MeshCentral once; agents reconnect by themselves.
+- The first bootstrap on a new VM: MeshCentral has no admin account yet, so the bootstrap warns and remote control stays off. Create the account (step 7), then run the bootstrap again.
+
+**Check (Windows, sujeet):** `powershell -ExecutionPolicy Bypass -File .\infra\host\Test-OrbitMeshLink.ps1`. It is read-only and ends with `RESULT: OK` or `RESULT: PROBLEM` and the reasons. It shows whether the key is set (never the key), whether it matches MeshCentral's, the account, whether the backend container has it, and the backend's own check: `docker exec <backend> python -m app.mesh.check` logs in to MeshCentral, reads the device list and prints counts only.
+
+**Where it shows in the dashboard:** *Settings → Remote control* (super admins): the MeshCentral connection, how many devices are linked, the consent mode per device type and how long a session link is valid.
+
+**If MeshCentral is ever rebuilt** (new database, so a new key): deploy again. The bootstrap copies the new key.

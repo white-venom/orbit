@@ -5,6 +5,10 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Cable,
+  CalendarClock,
+  ListChecks,
+  Package,
+  SquareTerminal,
   Globe,
   Inbox,
   LayoutDashboard,
@@ -29,6 +33,7 @@ import { cn } from '@/lib/utils'
 import { useAuth } from '@/lib/auth'
 import { useTheme } from '@/lib/theme'
 import { usePending } from '@/lib/queries'
+import { JOB_PERMS } from '@/lib/control'
 import type { Permission } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -40,6 +45,8 @@ interface NavItem {
   label: string
   icon: ComponentType<{ className?: string }>
   perm?: Permission
+  /** Shown when the user has any one of these rights. */
+  anyPerm?: Permission[]
   superOnly?: boolean
   badge?: 'pending'
 }
@@ -62,6 +69,15 @@ const NAV: { section?: string; items: NavItem[] }[] = [
       { to: '/firewalls', label: 'Firewalls', icon: ShieldCheck, perm: 'firewalls.view' },
       { to: '/networks', label: 'Networks', icon: Waypoints, perm: 'networks.view' },
       { to: '/usage', label: 'Internet usage', icon: Globe, perm: 'devices.view' },
+    ],
+  },
+  {
+    section: 'Control',
+    items: [
+      { to: '/control/jobs', label: 'Jobs', icon: ListChecks, anyPerm: JOB_PERMS },
+      { to: '/control/scripts', label: 'Scripts', icon: SquareTerminal, perm: 'scripts.run' },
+      { to: '/control/software', label: 'Software', icon: Package, perm: 'software.install' },
+      { to: '/control/power', label: 'Power schedules', icon: CalendarClock, perm: 'power.control' },
     ],
   },
   {
@@ -95,7 +111,9 @@ function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: (
   return (
     <nav aria-label="Main" className="flex flex-1 flex-col gap-4 overflow-y-auto px-2 py-3">
       {NAV.map((group, gi) => {
-        const items = group.items.filter((i) => (i.superOnly ? isSuperAdmin : !i.perm || can(i.perm)))
+        const items = group.items.filter((i) =>
+          i.superOnly ? isSuperAdmin : i.anyPerm ? i.anyPerm.some((p) => can(p)) : !i.perm || can(i.perm),
+        )
         if (items.length === 0) return null
         return (
           <div key={gi} className="flex flex-col gap-0.5">

@@ -245,6 +245,20 @@ $mb = [IO.File]::ReadAllBytes((Join-Path $PkgRoot '9.9.9\manifest.json')); $sb =
 $mb2 = [byte[]]$mb.Clone(); $mb2[10] = $mb2[10] -bxor 1
 if ((Test-OrbitSignature -Data $mb -SigBytes $sb -Key $key) -and -not (Test-OrbitSignature -Data $mb2 -SigBytes $sb -Key $key)) { 'PASS|signature check: valid accepted, one flipped bit refused|' } else { 'FAIL|signature check|' }
 if ((Compare-OrbitVersion '0.10.0' '0.9.9') -eq 1 -and (Compare-OrbitVersion '1.0.0' '1.0.0') -eq 0) { 'PASS|version order (0.10.0 > 0.9.9)|' } else { 'FAIL|version order|' }
+
+# ---- Zabbix watchdog: mock the restart (no real service is touched) ----
+$script:WatchdogCalls = 0
+function Restart-OrbitZabbixService { $script:WatchdogCalls++; return $true }
+$nowW = [datetime]::UtcNow
+$st = @{}
+$r1 = Invoke-OrbitZabbixWatchdog -State $st -Stale $false -NowUtc $nowW
+if ($r1 -eq 'off' -and $script:WatchdogCalls -eq 0) { 'PASS|watchdog: does nothing when the data is fresh|' } else { 'FAIL|watchdog: fresh data|' }
+$r2 = Invoke-OrbitZabbixWatchdog -State $st -Stale $true -NowUtc $nowW
+if ($r2 -eq 'restarted' -and $script:WatchdogCalls -eq 1 -and $st['zabbix_restart_at']) { 'PASS|watchdog: restarts the Zabbix agent when the data is stale|' } else { 'FAIL|watchdog: stale data restarts|' }
+$r3 = Invoke-OrbitZabbixWatchdog -State $st -Stale $true -NowUtc $nowW.AddMinutes(10)
+if ($r3 -eq 'throttled' -and $script:WatchdogCalls -eq 1) { 'PASS|watchdog: at most once an hour|' } else { 'FAIL|watchdog: throttle within the hour|' }
+$r4 = Invoke-OrbitZabbixWatchdog -State $st -Stale $true -NowUtc $nowW.AddHours(2)
+if ($r4 -eq 'restarted' -and $script:WatchdogCalls -eq 2) { 'PASS|watchdog: restarts again after an hour|' } else { 'FAIL|watchdog: restart after the hour|' }
 '@
     $unitFile = Join-Path $Root 'unit.ps1'
     [IO.File]::WriteAllText($unitFile, $unit, (New-Object Text.UTF8Encoding($true)))

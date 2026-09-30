@@ -14,6 +14,8 @@
 #   7. nightly backup timer (01:30), then "docker compose up -d"
 #   8. mesh.orbit gets its fixed certificate (orbit-mesh-cert.sh, signed by Caddy's root CA), Caddy serves it,
 #      and MeshCentral is restarted only when its config or that certificate changed (docs/security-review.md, N1)
+#   9. Orbit's MeshCentral login for remote control: MeshCentral's login token key and account into .env
+#      (ORBIT_MESH_TOKEN_KEY, ORBIT_MESH_USER; never printed), orbit-backend re-created when they change
 #
 # Options:
 #   --source DIR       repo to copy from (default: the repo that contains this script)
@@ -90,6 +92,16 @@ env_set() {
     else
         printf '%s=%s\n' "$key" "$val" >> "$ENV_FILE"
     fi
+}
+# The same for secrets: the value never appears on a command line (sed's arguments show in `ps`). The line moves
+# to the end of the file; the file stays root-only.
+env_set_secret() {
+    local key="$1" val="$2" tmp
+    tmp="$(mktemp "$ENV_FILE.XXXXXX")" || return 1
+    chmod 0600 "$tmp"
+    grep -vE "^${key}=" "$ENV_FILE" > "$tmp" || true
+    printf '%s=%s\n' "$key" "$val" >> "$tmp"
+    mv -f "$tmp" "$ENV_FILE" && chown root:root "$ENV_FILE" && chmod 0600 "$ENV_FILE"
 }
 
 # ---------------------------------------------------------------- 1. base system
@@ -385,6 +397,72 @@ if [[ "$(env_get MESH_TLS_MODE)" != "file" && "$hash_check" == "on" ]]; then
     warn "agent certificate check is on without the fixed certificate: remote-desktop tunnels may fail for a few minutes after each Caddy certificate renewal"
 fi
 
+# Orbit's MeshCentral login (Phase 2 remote control, backend/app/mesh/client.py): MeshCentral's login token key and
+# the MeshCentral account Orbit acts as go into .env (root only, never printed); orbit-backend is re-created when they
+# change. The key is read from MeshCentral's own database file, read-only. `meshcentral --logintokenkey` prints the
+# same key, but it starts a second MeshCentral process that loads and rewrites (compacts) that database file while
+# the server is running, so it is not used here. Returns 1 with a warning on any problem; never stops the bootstrap.
+MESH_DB=/opt/meshcentral/meshcentral-data/meshcentral.db
+mesh_login_setup() {
+    local mc_id conf_key="" key="" db="" users="" user="" cur_user cur_key changed=no
+    mc_id="$(orbit-compose ps -q meshcentral 2>/dev/null || true)"
+    [[ -n "$mc_id" ]] || { warn "MeshCentral login: the meshcentral container is not running"; return 1; }
+    # A key in MeshCentral's config would win over the one in its database (meshcentral.js).
+    conf_key="$(jq -r '(.settings // {}) | with_entries(.key |= ascii_downcase) | .logincookieencryptionkey // empty' \
+        "$ORBIT_HOME/meshcentral/config.json" 2>/dev/null || true)"
+    # MeshCentral makes its key at its first start: wait for it a little.
+    for _ in $(seq 1 20); do
+        db="$(docker exec "$mc_id" cat "$MESH_DB" 2>/dev/null || true)"
+        key="$conf_key"
+        if [[ -z "$key" ]]; then
+            key="$(printf '%s\n' "$db" | jq -R -r 'fromjson? | select(type == "object" and ._id == "LoginCookieEncryptionKey") | .key // empty' 2>/dev/null | tail -n 1 || true)"
+        fi
+        [[ -n "$db" && "$key" =~ ^[0-9a-fA-F]{160,}$ ]] && break
+        sleep 3
+    done
+    if [[ -z "$db" ]]; then
+        warn "MeshCentral login: could not read MeshCentral's database file ($MESH_DB)"; return 1
+    fi
+    if ! [[ "$key" =~ ^[0-9a-fA-F]{160,}$ ]]; then
+        warn "MeshCentral login: MeshCentral has no login token key yet (it makes one when it starts); re-run this script in a few minutes"
+        key=""; return 1
+    fi
+    # Accounts of the default domain, oldest first: "<user id> admin|user" (only ids and rights, nothing else).
+    users="$(printf '%s\n' "$db" | jq -R -s -r '
+        reduce (split("\n")[] | fromjson? | select(type == "object" and has("_id"))) as $d ({};
+            if $d["$$deleted"] == true then del(.[$d._id]) else .[$d._id] = $d end)
+        | [.[] | select(.type? == "user" and ((.domain // "") == ""))] | sort_by(.creation // 0)[]
+        | "\(._id) \(if .siteadmin == 4294967295 then "admin" else "user" end)"' 2>/dev/null || true)"
+    db=""
+    cur_user="$(env_get ORBIT_MESH_USER)"
+    # Keep an account set by hand while it exists; else the oldest full site admin (who made the Orbit device group).
+    if [[ -n "$cur_user" ]] && printf '%s\n' "$users" | awk -v u="$cur_user" '$1 == u { f = 1 } END { exit !f }'; then
+        user="$cur_user"
+    else
+        user="$(printf '%s\n' "$users" | awk '$2 == "admin" { print $1; exit }')"
+    fi
+    if [[ -z "$user" ]]; then
+        warn "MeshCentral login: MeshCentral has no admin account yet. Create it (https://$mesh_host:$https_port), then run this script again"
+        key=""; return 1
+    fi
+    if ! [[ "$user" =~ ^user//[A-Za-z0-9._@~-]+$ ]]; then
+        warn "MeshCentral login: unexpected MeshCentral account id '$user'"; key=""; return 1
+    fi
+    cur_key="$(env_get ORBIT_MESH_TOKEN_KEY)"
+    if [[ "$cur_key" != "$key" ]]; then env_set_secret ORBIT_MESH_TOKEN_KEY "$key" || { key=""; cur_key=""; return 1; }; changed=yes; fi
+    key=""; cur_key=""
+    if [[ "$cur_user" != "$user" ]]; then env_set_secret ORBIT_MESH_USER "$user" || return 1; changed=yes; fi
+    info "MeshCentral login: Orbit acts as $user; login token key set (not shown)"
+    if [[ "$changed" == "yes" ]]; then
+        info "re-creating orbit-backend with the new MeshCentral login"
+        orbit-compose up -d --no-deps orbit-backend >/dev/null || { warn "could not re-create orbit-backend"; return 1; }
+    fi
+    return 0
+}
+
+log "Orbit's MeshCentral login (remote control)"
+mesh_login_setup || warn "remote control stays off until this works; run this script again (check: infra\\host\\Test-OrbitMeshLink.ps1)"
+
 orbit-compose ps
 
 log "Done"
@@ -392,6 +470,7 @@ cat <<EOF
    Dashboard      : https://$(env_get ORBIT_SITE_NAME):$https_port     (user: $(env_get ORBIT_BOOTSTRAP_ADMIN_USER))
    MeshCentral    : https://$mesh_host:$https_port     (create the admin account NOW; first account becomes admin)
    Mesh TLS       : $(env_get MESH_TLS_MODE) certificate, agent certificate check $hash_check  (rollback: sudo orbit-mesh-hashcheck off)
+   Remote control : Orbit acts as $(env_get ORBIT_MESH_USER) in MeshCentral  (check: infra\host\Test-OrbitMeshLink.ps1)
    Zabbix UI      : https://$(env_get ZABBIX_SITE_NAME):$https_port     (Admin / zabbix -> change it immediately)
    Secrets        : $ENV_FILE  (root only: sudo grep BOOTSTRAP_ADMIN_PASSWORD $ENV_FILE)
    Root CA cert   : $ORBIT_HOME/orbit-root-ca.crt  (copy to Windows: scp -P <ssh port> $GUEST_USER@127.0.0.1:$ORBIT_HOME/orbit-root-ca.crt .)

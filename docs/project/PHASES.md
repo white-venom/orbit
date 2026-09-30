@@ -1,13 +1,13 @@
 # Orbit — phase plan
 
-*Last updated: 2026-09-28 (Phase 2 started: security prerequisites, plan)*
+*Last updated: 2026-09-30 (Phase 2 control features built)*
 
 This plan was agreed on 2026-09-24 and committed to management. Each phase ends with a **demo**. Finish one phase before starting the next.
 
 | Phase | Scope | Estimate | Status |
 |---|---|---|---|
 | **1. Monitoring** | Server setup, Zabbix, agents, lines, firewalls; read-only dashboard (up/down counts, RDP sessions, line and firewall stats) | 3–4 weeks | ✅ **Closed from the software side (2026-09-28).** Built, tested and live on `orbit-test` with real PCs; audited twice on live data. Still open (waiting on the office/user, run alongside Phase 2): firewalls (logins), the 5 trading lines (a checker PC on the trading network), network scan OK, a 3rd test PC, the Phase 1 demo. See `HANDOFF-PHASE2.md` §4–5. |
-| **2. Control** | Remote access, screenshots, restart/shutdown/wake-on-LAN, scheduled shutdown, bulk install/scripts, staff roles, audit log, login history, update/antivirus views | 3–4 weeks | 🔨 **Started 2026-09-28.** Step 0 (security prerequisites) built and tested; the control features start when the user says "start" (plan below). Done early: staff roles, audit log, update/antivirus views, login history, "Open RDP" for servers and shared PCs |
+| **2. Control** | Remote access, screenshots, restart/shutdown/wake-on-LAN, scheduled shutdown, bulk install/scripts, staff roles, audit log, login history, update/antivirus views | 3–4 weeks | 🔨 **Started 2026-09-28.** Steps 0–6 built and tested (2026-09-30, the user's "start"); step 0 is live. Next: deploy, the live check on the test PCs, the Phase 2 demo (plan below). Done early: staff roles, audit log, update/antivirus views, login history, "Open RDP" for servers and shared PCs |
 | **3. Restrictions** | Block USB, downloads, copy-paste and other items per group, with a compliance view | 2–3 weeks | ⚪ Not started. The list of "other blocks" is still to be confirmed. |
 | **4. Firewall control** | Block IP, toggle rules, reboot, back up config (FortiGate + Sophos) | 2 weeks | ⚪ Not started |
 | **5. Automations (n8n)** | Alerts to Telegram/WhatsApp/email with escalation, ISP auto-email, daily/monthly reports, firewall config backups, Google Sheets sync, hardware and software change alerts | 1–2 weeks | ⚪ Not started. Data for the change alerts is already collected. |
@@ -43,14 +43,14 @@ Working days include the live check on the test PCs. Steps 2, 3 and 6 can run si
 
 | # | Step | What | Days | Status |
 |---|---|---|---|---|
-| 0 | Security prerequisites | MeshCentral certificate check + 2FA, fake-agent protection, "Confirm it's you" (step-up), control rights, control guard rails, Zabbix PSK plan | 1 | ✅ built and tested 2026-09-28 · ⏳ live deploy + the user's steps (2FA, PSK) |
-| 1 | MeshCentral link | Service account with a login token, device ↔ MeshCentral node by `mesh_node_id`, node online state, the command channel | 2 | ⚪ |
-| 2 | Remote access (req 7, 16) | "Remote" button: desktop / terminal / files through a time-limited MeshCentral share for that one PC (staff get no MeshCentral account), view-only for `remote.view`, consent as the user decides | 2 | ⚪ |
-| 3 | Screenshots (req 17) | Short spike, then build: one picture per user session (RDP servers too), taken by the Orbit session helper on MeshCentral's signal, shown in Orbit, audited | 2–3 | ⚪ |
-| 4 | Power (req 21, 28) | Restart / shut down / sleep with a warning to the logged-in user; guard rules (RDP servers with users, trading PCs in market hours); wake-on-LAN through another PC on the same network; scheduled shutdown per group with exceptions | 3 | ⚪ |
-| 5 | Scripts and software (req 28) | Script library + software packages (super admins keep the library), run on PCs / groups as SYSTEM through MeshCentral, progress and result per PC, PCs that are off run when they come back | 4 | ⚪ |
-| 6 | Disk health + agent watchdog (req 28) | Disk health view (health, predictive failure); agent 0.2.3 restarts a Zabbix agent that stopped sending (the 34-hour gap of 27–28 Sep) | 1–2 | ⚪ |
-| 7 | Test on 2–3 PCs, fixes, Phase 2 demo | | 2 | ⚪ |
+| 0 | Security prerequisites | MeshCentral certificate check + 2FA, fake-agent protection, "Confirm it's you" (step-up), control rights, control guard rails, Zabbix PSK plan | 1 | ✅ built 2026-09-28, live 2026-09-30 (MeshCentral check OK) · ⏳ the user's steps (MeshCentral + dashboard 2FA, PSK reinstall + `psk-only`) |
+| 1 | MeshCentral link | Service account with a login token, device ↔ MeshCentral node by `mesh_node_id`, node online state, the command channel | 2 | ✅ built 2026-09-30 (tested against a simulated MeshCentral) · ⏳ deploy + `Test-OrbitMeshLink.ps1` |
+| 2 | Remote access (req 7, 16) | "Remote" button: desktop / terminal / files through a time-limited MeshCentral share for that one PC (staff get no MeshCentral account), view-only for `remote.view`, consent as the user decides | 2 | ✅ built 2026-09-30 · ⏳ live check |
+| 3 | Screenshots (req 17) | Short spike, then build: one picture per user session (RDP servers too), taken by the Orbit session helper on MeshCentral's signal, shown in Orbit, audited | 2–3 | ✅ built 2026-09-30 (a SYSTEM job captures each session; no agent update needed) · ⏳ live check on the shared PC |
+| 4 | Power (req 21, 28) | Restart / shut down / sleep with a warning to the logged-in user; guard rules (RDP servers with users, trading PCs in market hours); wake-on-LAN through another PC on the same network; scheduled shutdown per group with exceptions | 3 | ✅ built 2026-09-30 · ⏳ live check |
+| 5 | Scripts and software (req 28) | Script library + software packages (super admins keep the library), run on PCs / groups as SYSTEM through MeshCentral, progress and result per PC, PCs that are off run when they come back | 4 | ✅ built 2026-09-30 · ⏳ live check with a small MSI |
+| 6 | Disk health + agent watchdog (req 28) | Disk health view (health, predictive failure); agent 0.2.3 restarts a Zabbix agent that stopped sending (the 34-hour gap of 27–28 Sep) | 1–2 | ✅ built 2026-09-30 · ⏳ publish agent 0.2.3 (signing passphrase: the user) |
+| 7 | Test on 2–3 PCs, fixes, Phase 2 demo | | 2 | ▶️ next |
 
 **Total:** about 17–19 working days (≈ 3.5 weeks), inside the agreed 3–4 weeks.
 

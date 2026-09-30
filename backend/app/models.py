@@ -5,7 +5,20 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, Boolean, Date, ForeignKey, Integer, String, Text, UniqueConstraint, false
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    Date,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    UniqueConstraint,
+    false,
+    true,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -95,6 +108,9 @@ class Device(Base):
     # for the Pending page. While pending the sync keeps `type` on the guess; after approval `type` is final.
     type_guess: Mapped[str | None] = mapped_column(String(20), nullable=True)
     type_guess_reason: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    # Phase 2: "never switch off" (e.g. trading PCs, servers). Shutdown / restart / scheduled shutdown skip it
+    # unless a super admin forces the action (app/power.py).
+    power_protect: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
     room: Mapped[Room | None] = relationship(foreign_keys=[room_id])
     serves_branch: Mapped[Branch | None] = relationship(foreign_keys=[serves_branch_id])
@@ -401,4 +417,182 @@ class SyslogCursor(Base):
     path: Mapped[str] = mapped_column(String(255), unique=True)
     inode: Mapped[str] = mapped_column(String(64), default="")
     byte_offset: Mapped[int] = mapped_column(BigInteger, default=0)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+# ---- Phase 2: control -----------------------------------------------------------------------------------------
+
+
+class MeshNode(Base):
+    """A MeshCentral device (node) as last seen by the MeshCentral sync (app/mesh/). It is linked to an Orbit
+    device only through the node id that device's own Orbit agent reports (Device.mesh_node_id), never by name:
+    anyone with the installer can add a node with any name (security review D1)."""
+
+    __tablename__ = "mesh_nodes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    node_id: Mapped[str] = mapped_column(String(128), unique=True)  # "node//<base64>"
+    name: Mapped[str] = mapped_column(String(128), default="")
+    mesh_id: Mapped[str | None] = mapped_column(String(128), nullable=True)  # the MeshCentral device group
+    online: Mapped[bool] = mapped_column(Boolean, default=False)  # the MeshCentral agent is connected now
+    last_connect_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    last_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    os_desc: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class ControlJob(Base):
+    """One control action on one or more devices (app/jobs.py): a restart, a script run, a software install, a
+    screenshot... Each device is a ControlJobTarget with its own state and result. A device that is off waits
+    until it comes back, at most until expires_at.
+
+    kind: power.restart | power.shutdown | power.sleep | power.wake | power.cancel | script.run |
+          software.install | screenshot
+    status: queued | running | done | cancelled"""
+
+    __tablename__ = "control_jobs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32), index=True)
+    title: Mapped[str] = mapped_column(String(255))
+    params: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
+    forced: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    created_by_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(64), default="")  # username, or "schedule: <name>"
+    schedule_id: Mapped[int | None] = mapped_column(ForeignKey("power_schedules.id"), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+    targets: Mapped[list[ControlJobTarget]] = relationship(back_populates="job", order_by="ControlJobTarget.id")
+
+
+class ControlJobTarget(Base):
+    """One device of a ControlJob.
+
+    status: queued (not started) | waiting (PC off, waits for it) | running | ok | failed | refused (a guard
+            rule said no, e.g. users logged in) | skipped | cancelled | expired (never came back in time)
+    token_hash: SHA-256 of a one-time token for this device (the PC downloads a package or uploads a
+            screenshot with it); the token itself is never stored."""
+
+    __tablename__ = "control_job_targets"
+    __table_args__ = (UniqueConstraint("job_id", "device_id", name="uq_control_job_targets_device"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("control_jobs.id"), index=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
+    reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    output: Mapped[str | None] = mapped_column(Text, nullable=True)  # command output, clipped (jobs.MAX_OUTPUT)
+    exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+    job: Mapped[ControlJob] = relationship(back_populates="targets")
+    device: Mapped[Device] = relationship()
+
+
+class Script(Base):
+    """A script in the library (super admins write them; staff with scripts.run run them). It runs as SYSTEM
+    (or as the logged-in user) through MeshCentral. sha256 of the body is shown when it is run and audited."""
+
+    __tablename__ = "scripts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    shell: Mapped[str] = mapped_column(String(16), default="powershell")  # powershell | cmd
+    body: Mapped[str] = mapped_column(Text, default="")
+    run_as: Mapped[str] = mapped_column(String(16), default="system")  # system | user
+    timeout_seconds: Mapped[int] = mapped_column(Integer, default=300)
+    sha256: Mapped[str] = mapped_column(String(64), default="")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_by: Mapped[str] = mapped_column(String(64), default="")
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class SoftwarePackage(Base):
+    """An installer in Orbit's package store (super admins upload it). A PC downloads it once per install with
+    a one-time token and checks sha256 before it runs it silently."""
+
+    __tablename__ = "software_packages"
+    __table_args__ = (UniqueConstraint("name", "version", name="uq_software_packages_name_version"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    version: Mapped[str] = mapped_column(String(64), default="")
+    kind: Mapped[str] = mapped_column(String(8), default="msi")  # msi | exe
+    file_name: Mapped[str] = mapped_column(String(255))  # the uploaded file's name (shown only)
+    stored_name: Mapped[str] = mapped_column(String(128))  # file name in the package store (<sha256>.<kind>)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
+    sha256: Mapped[str] = mapped_column(String(64), index=True)
+    install_args: Mapped[str] = mapped_column(String(500), default="")
+    detect_name: Mapped[str | None] = mapped_column(String(255), nullable=True)  # installed-software name to skip
+    notes: Mapped[str] = mapped_column(Text, default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class PowerSchedule(Base):
+    """A scheduled shutdown or restart for a group of devices (app/power.py makes a ControlJob at the time).
+
+    time_ist "21:00"; days ["mon", ..., "sun"]; target all | branches | rooms | devices (+ target_ids);
+    exclude_device_ids never included. Devices with power_protect are always left out."""
+
+    __tablename__ = "power_schedules"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    action: Mapped[str] = mapped_column(String(16), default="shutdown")  # shutdown | restart
+    time_ist: Mapped[str] = mapped_column(String(5), default="21:00")
+    days: Mapped[list[str]] = mapped_column(JSON, default=list)
+    target: Mapped[str] = mapped_column(String(16), default="rooms")
+    target_ids: Mapped[list[int]] = mapped_column(JSON, default=list)
+    exclude_device_ids: Mapped[list[int]] = mapped_column(JSON, default=list)
+    warn_minutes: Mapped[int] = mapped_column(Integer, default=5)
+    skip_if_user_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_run_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+
+class Screenshot(Base):
+    """One picture of one user session's screen (JPEG). Kept a short time (app/screenshots.py)."""
+
+    __tablename__ = "screenshots"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("control_jobs.id"), nullable=True, index=True)
+    session_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    username: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    taken_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
+    taken_by: Mapped[str] = mapped_column(String(64), default="")
+    width: Mapped[int] = mapped_column(Integer, default=0)
+    height: Mapped[int] = mapped_column(Integer, default=0)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    mime: Mapped[str] = mapped_column(String(32), default="image/jpeg")
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class AppSetting(Base):
+    """Small settings changed in the dashboard (e.g. the consent mode for remote sessions): key → JSON value.
+    Read with app/app_settings.py, which knows each key's default."""
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[Any] = mapped_column(JSON, nullable=True)
+    updated_by: Mapped[str] = mapped_column(String(64), default="")
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)

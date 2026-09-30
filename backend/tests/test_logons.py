@@ -56,7 +56,10 @@ def test_logons_shape_and_order(admin: TestClient) -> None:
         assert i["event"] in {"logon", "logoff", "failed", "lock", "unlock"}
         assert i["at"].endswith("Z")
         assert i["hostname"]
-        if i["logon_type"] is not None:
+        if i["in_rdp_session"] is not None:
+            # A wrong password typed inside a Remote Desktop session (lock screen or admin prompt), not the console.
+            assert i["event"] == "failed" and i["logon_type_label"] == "Password prompt"
+        elif i["logon_type"] is not None:
             assert i["logon_type_label"] == logon_type_label(i["logon_type"])
 
 

@@ -1,0 +1,242 @@
+// "Remote": a time-limited remote session (desktop, terminal, files) to this device through MeshCentral.
+// The menu lists only what the user's rights allow (the server enforces the same). A started session opens in a new
+// tab, and a small panel next to the button keeps it at hand: until when the link works, open it again, copy it, end
+// it now. Without a MeshCentral link, or with the device off, the button looks disabled and tells why when pressed.
+import { useEffect, useId, useState } from 'react'
+import * as Dropdown from '@radix-ui/react-dropdown-menu'
+import * as P from '@radix-ui/react-popover'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Check, ChevronDown, CircleStop, Copy, ExternalLink, Eye, FolderOpen, Monitor, ScreenShare, SquareTerminal, X } from 'lucide-react'
+import { useAuth } from '@/lib/auth'
+import { clockTime } from '@/lib/format'
+import { copyText } from '@/lib/install-agent'
+import {
+  activeSessions,
+  CERTIFICATE_HINT,
+  consentText,
+  remoteApi,
+  remoteApplies,
+  remoteBlocker,
+  remoteOptions,
+  sessionLabel,
+  type RemoteOption,
+  type RemoteSession,
+} from '@/lib/remote'
+import type { DeviceDetail } from '@/lib/types'
+import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
+import { useToast } from '@/components/ui/toast'
+
+const ICONS: Record<RemoteOption['key'], typeof Monitor> = {
+  desktop: Monitor,
+  'desktop-view': Eye,
+  terminal: SquareTerminal,
+  files: FolderOpen,
+}
+
+const menuItem =
+  'flex cursor-pointer select-none items-start gap-2 rounded-sm px-2 py-1.5 text-sm text-text outline-none data-[highlighted]:bg-surface-2'
+
+const panel =
+  'z-50 flex max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[calc(100vw-32px)] flex-col overflow-y-auto rounded-md border border-border bg-surface text-sm text-text shadow-pop'
+
+// The secondary small button look, for the "Open" link (a real link, so it also works when the browser blocked the tab).
+const linkButton =
+  'inline-flex h-7 items-center justify-center gap-2 whitespace-nowrap rounded-md border border-border-strong bg-surface px-2.5 text-sm font-medium text-text transition-colors duration-[120ms] ease-out hover:bg-surface-2 [&_svg]:size-4 [&_svg]:shrink-0'
+
+function PanelHeader({ title }: { title: string }) {
+  return (
+    <div className="flex items-center justify-between gap-2 border-b border-border py-1.5 pl-3 pr-1.5">
+      <p className="min-w-0 truncate text-sm font-medium">{title}</p>
+      <P.Close
+        aria-label="Close"
+        className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted transition-colors duration-[120ms] hover:bg-surface-2 hover:text-text [&_svg]:size-4"
+      >
+        <X aria-hidden />
+      </P.Close>
+    </div>
+  )
+}
+
+/** The disabled look, with the reason one tap / Enter away (a disabled button could not tell it on touch screens). */
+function Unavailable({ reason }: { reason: string }) {
+  const descId = useId()
+  return (
+    <P.Root>
+      <P.Trigger asChild>
+        <Button
+          icon={<ScreenShare />}
+          aria-disabled="true"
+          aria-describedby={descId}
+          className="cursor-not-allowed opacity-50 hover:bg-surface"
+        >
+          Remote
+        </Button>
+      </P.Trigger>
+      <span id={descId} className="sr-only">
+        Remote control unavailable: {reason}
+      </span>
+      <P.Portal>
+        <P.Content side="bottom" align="end" sideOffset={6} collisionPadding={16} aria-label="Remote control unavailable" className={panel}>
+          <PanelHeader title="Remote control unavailable" />
+          <p className="p-3 text-sm text-muted">{reason}</p>
+        </P.Content>
+      </P.Portal>
+    </P.Root>
+  )
+}
+
+export function RemoteButton({ d }: { d: DeviceDetail }) {
+  const { can } = useAuth()
+  const toast = useToast()
+  const qc = useQueryClient()
+  const options = remoteOptions(can)
+  const [sessions, setSessions] = useState<RemoteSession[]>([])
+  const [panelOpen, setPanelOpen] = useState(false)
+  const [copied, setCopied] = useState<string | null>(null)
+  const [now, setNow] = useState(() => Date.now())
+  const active = activeSessions(sessions, now)
+  const noun = d.type === 'server' || d.type === 'rdp_server' ? 'server' : 'PC'
+
+  // Links end by themselves: drop them from the panel when they do.
+  useEffect(() => {
+    if (sessions.length === 0) return
+    const t = setInterval(() => setNow(Date.now()), 15_000)
+    return () => clearInterval(t)
+  }, [sessions.length])
+
+  const start = useMutation({
+    mutationFn: (o: RemoteOption) => remoteApi.start(d.id, { kinds: o.kinds, view_only: o.viewOnly }),
+    onSuccess: (s) => {
+      window.open(s.url, '_blank', 'noopener,noreferrer')
+      setNow(Date.now())
+      setSessions((xs) => [s, ...activeSessions(xs)])
+      setPanelOpen(true)
+    },
+    onError: (e) => {
+      toast.error(e instanceof Error ? e.message : 'Could not start the remote session')
+      // The link status may have changed (the PC went off): show the current one.
+      void qc.invalidateQueries({ queryKey: ['device', d.id] })
+    },
+  })
+
+  const end = useMutation({
+    mutationFn: (s: RemoteSession) => remoteApi.end(d.id, s.share_id ?? ''),
+    onSuccess: (_, s) => {
+      setSessions((xs) => xs.filter((x) => x.share_id !== s.share_id))
+      toast.success('Remote session ended')
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not end the session'),
+  })
+
+  // No right, a device remote control never applies to, or a server seen only because it serves the user's branch.
+  if (options.length === 0 || !remoteApplies(d) || d.view_only) return null
+  const blocker = remoteBlocker(d)
+  if (blocker && active.length === 0) return <Unavailable reason={blocker} />
+
+  const copy = async (s: RemoteSession) => {
+    const ok = await copyText(s.url)
+    if (ok) {
+      setCopied(s.share_id ?? s.url)
+      setTimeout(() => setCopied(null), 2000)
+    } else toast.error('Could not copy. Use Open, or copy the link from the new tab.')
+  }
+
+  return (
+    <P.Root open={panelOpen && active.length > 0} onOpenChange={setPanelOpen}>
+      <P.Anchor asChild>
+        <span className="inline-flex">
+          <Dropdown.Root modal={false}>
+            <Dropdown.Trigger asChild>
+              <Button icon={<ScreenShare />} loading={start.isPending}>
+                Remote
+                {active.length > 0 ? <span className="text-xs font-normal text-muted">{active.length} open</span> : null}
+                <ChevronDown className="text-subtle" aria-hidden />
+              </Button>
+            </Dropdown.Trigger>
+            <Dropdown.Portal>
+              <Dropdown.Content
+                align="end"
+                sideOffset={6}
+                collisionPadding={16}
+                className="z-50 w-72 max-w-[calc(100vw-32px)] rounded-md border border-border bg-surface p-1 shadow-pop"
+              >
+                <Dropdown.Label className="px-2 pb-1 pt-1.5 text-xs font-medium text-muted">
+                  Remote session to {d.hostname}
+                </Dropdown.Label>
+                {blocker ? (
+                  <p className="px-2 pb-1.5 text-xs text-muted">{blocker}</p>
+                ) : (
+                  options.map((o) => {
+                    const Icon = ICONS[o.key]
+                    return (
+                      <Dropdown.Item key={o.key} className={menuItem} onSelect={() => start.mutate(o)}>
+                        <Icon className="mt-0.5 size-4 shrink-0 text-subtle" aria-hidden />
+                        <span className="flex min-w-0 flex-col">
+                          <span>{o.label}</span>
+                          <span className="text-xs text-subtle">{o.hint}</span>
+                        </span>
+                      </Dropdown.Item>
+                    )
+                  })
+                )}
+                {active.length > 0 ? (
+                  <>
+                    <Dropdown.Separator className="my-1 h-px bg-border" />
+                    <Dropdown.Item className={menuItem} onSelect={() => setPanelOpen(true)}>
+                      <ExternalLink className="mt-0.5 size-4 shrink-0 text-subtle" aria-hidden />
+                      Open sessions ({active.length})
+                    </Dropdown.Item>
+                  </>
+                ) : null}
+              </Dropdown.Content>
+            </Dropdown.Portal>
+          </Dropdown.Root>
+        </span>
+      </P.Anchor>
+      <P.Portal>
+        <P.Content side="bottom" align="end" sideOffset={6} collisionPadding={16} aria-label="Remote session" className={panel}>
+          <PanelHeader title={active.length > 1 ? `Remote sessions to ${d.hostname}` : `Remote session to ${d.hostname}`} />
+          <div className="flex flex-col gap-3 p-3">
+            {active.map((s) => {
+              const id = s.share_id ?? s.url
+              return (
+                <div key={id} className="flex flex-col gap-2 rounded-md border border-border p-2.5">
+                  <div>
+                    <p className="font-medium">{sessionLabel(s)}</p>
+                    <p className="text-xs text-muted">
+                      Opened in a new tab. The link works until <span className="font-medium text-text">{clockTime(s.expires_at)}</span>;
+                      the session ends then.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <a href={s.url} target="_blank" rel="noopener noreferrer" className={linkButton}>
+                      <ExternalLink aria-hidden />
+                      Open
+                    </a>
+                    <Button size="sm" icon={copied === id ? <Check /> : <Copy />} onClick={() => void copy(s)}>
+                      {copied === id ? 'Copied' : 'Copy link'}
+                    </Button>
+                    {s.share_id ? (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        icon={<CircleStop />}
+                        loading={end.isPending && end.variables?.share_id === s.share_id}
+                        onClick={() => end.mutate(s)}
+                      >
+                        End now
+                      </Button>
+                    ) : null}
+                  </div>
+                  <p className={cn('text-xs', s.consent === 'none' ? 'text-subtle' : 'text-muted')}>{consentText(s.consent, noun)}</p>
+                </div>
+              )
+            })}
+            <p className="text-xs text-subtle">{CERTIFICATE_HINT}</p>
+          </div>
+        </P.Content>
+      </P.Portal>
+    </P.Root>
+  )
+}

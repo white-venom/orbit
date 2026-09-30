@@ -92,6 +92,9 @@ class UpdateCheckOut(BaseModel):
     rollback_url: str | None = None
     rollback_signature_url: str | None = None
     check_after_seconds: int = au.CHECK_AFTER_SECONDS
+    # Agent watchdog: true when this PC's Zabbix data is stale while the updater can reach Orbit. The updater then
+    # restarts the Zabbix Agent 2 service (at most once an hour). Older updaters ignore this field.
+    zabbix_stale: bool = False
 
 
 @agent_router.get("/update-check", response_model=UpdateCheckOut)
@@ -119,8 +122,15 @@ def update_check(
     offer = au.decide_offer(rollout, version, now, settings.agent_packages_dir)
     if offer.update:
         row.target_version = offer.version
+    stale = au.zabbix_stale(device, now)
     db.commit()
-    out = UpdateCheckOut(update=offer.update, reason=offer.reason, version=offer.version, kind=offer.kind)  # type: ignore[arg-type]
+    out = UpdateCheckOut(
+        update=offer.update,
+        reason=offer.reason,
+        version=offer.version,
+        kind=offer.kind,  # type: ignore[arg-type]
+        zabbix_stale=stale,
+    )
     if offer.update and rollout is not None:
         for k, v in au.file_urls(rollout.version, offer.kind == "rollback").items():
             setattr(out, k, v)

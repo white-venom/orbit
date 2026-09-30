@@ -100,6 +100,14 @@ _EXTRA_SOFTWARE: dict[str, tuple[str, str, str]] = {
 _DEFENDER_OFF = {"BR1-R2-PC08", "HO-R2-PC15"}
 _DISK_FREE_OVERRIDE = {"BR2-R1-PC09": 0.03, "HO-R1-PC11": 0.11}
 _MANY_UPDATES = {"BR3-R1-PC12": 14}
+# Demo disk health (agent 0.2.3): a few PCs get a failing/worn/hot disk so the Disks card, the fleet
+# GET /disk-health and the Security page's disk tile show real data without a PC.
+_DISK_HEALTH = {
+    "BR2-R1-PC09": {"health": "unhealthy", "predict_failure": True, "operational_status": "Predictive Failure"},
+    "HO-R2-PC15": {"health": "unhealthy", "operational_status": "Degraded"},
+    "HO-R1-PC11": {"health": "warning", "wear_pct": 84},
+    "BR3-R1-PC12": {"health": "healthy", "temperature_c": 66},
+}
 # Windows activation: every other agent device is activated. Windows LicenseStatus codes: 0 unlicensed,
 # 2 grace period, 5 notification ("Activate Windows" notice, like the dev PC).
 _ACTIVATION_CODE = {"HO-R3-PC11": 0, "BR3-R1-PC03": 5, "HO-R2-PC19": 2, DEMO_SHARED_PC: 5}
@@ -223,6 +231,7 @@ def _fixed_inventory(
             "cpu_cores": cores,
             "ram_gb": ram,
             "disks": [{"name": "C:", "size_gb": 237.9, "free_gb": 142.3, "media": "SSD"}],
+            "physical_disks": _demo_physical_disks(hostname, [{"size_gb": 237.9, "media": "SSD"}]),
             "bios_serial": serial,
             "chassis": "desktop",
         },
@@ -307,6 +316,33 @@ def _add_trading_examples(db: Session, rooms: dict[tuple[str, str], Room], now: 
                     device_id=d.id,
                 )
             )
+
+
+def _demo_physical_disks(hostname: str, disks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Physical disks with health/SMART for demo mode (what agent 0.2.3 reports). Built from the logical disks;
+    a few hosts (see _DISK_HEALTH) get a failing, worn or hot disk."""
+    override = _DISK_HEALTH.get(hostname)
+    out: list[dict[str, Any]] = []
+    for i, d in enumerate(disks):
+        ssd = str(d.get("media", "")).upper() == "SSD"
+        pd: dict[str, Any] = {
+            "model": "Samsung SSD 870 EVO 500GB" if ssd else "Seagate BarraCuda 1TB",
+            "serial": f"S{hostname.replace('-', '')}{i}",
+            "size_gb": d.get("size_gb"),
+            "media": "ssd" if ssd else "hdd",
+            "health": "healthy",
+            "operational_status": "OK",
+            "predict_failure": False,
+            "temperature_c": 38 + i * 3,
+            "wear_pct": 6 + i * 2 if ssd else None,
+            "power_on_hours": 9000 + i * 1200,
+            "read_errors": 0,
+            "write_errors": 0,
+        }
+        if override and i == 0:
+            pd.update(override)
+        out.append(pd)
+    return out
 
 
 def _security_variety(
@@ -433,6 +469,7 @@ def _inventory(rng: random.Random, hostname: str, dtype: str, ip: str, gateway: 
             "cpu_cores": cores,
             "ram_gb": ram,
             "disks": disks,
+            "physical_disks": _demo_physical_disks(hostname, disks),
             "bios_serial": serial,
         },
         "os": os_,
@@ -829,7 +866,76 @@ def seed_demo(db: Session) -> None:
     logon_rows = demo_logon_rows(devices + shared, now)
     if logon_rows:
         db.execute(insert(LogonEvent), logon_rows)
+    # Demo MeshCentral link (Phase 2): every agent device gets a node id the fake MeshCentral answers for, so remote
+    # sessions, power, scripts and screenshots work in demo mode. After every RNG draw, so the rest stays the same.
+    db.flush()
+    for d in db.scalars(select(Device).where(Device.discovered_by == "agent", Device.mesh_node_id.is_not(None))):
+        d.mesh_node_id = f"node//demo-{d.id}"
+    _seed_control_library(db, now)
     db.commit()
+
+
+DEMO_SCRIPTS = [
+    (
+        "Show free disk space",
+        "Lists every fixed disk with its size and free space.",
+        "powershell",
+        "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' |\n"
+        "    Select-Object DeviceID, @{n='Size GB'; e={[math]::Round($_.Size / 1GB, 1)}},"
+        " @{n='Free GB'; e={[math]::Round($_.FreeSpace / 1GB, 1)}} |\n"
+        "    Format-Table -AutoSize | Out-String -Width 120\n",
+        60,
+    ),
+    ("Flush the DNS cache", "Clears the PC's DNS cache (ipconfig /flushdns).", "cmd", "ipconfig /flushdns\n", 30),
+]
+
+
+def _seed_control_library(db: Session, now: datetime) -> None:
+    """Phase 2 demo: two harmless library scripts and one software package record (no file: demo installs are
+    simulated by the stand-in MeshCentral). Kept when they exist already (a reseed with --force)."""
+    import hashlib
+
+    from .models import Script, SoftwarePackage
+
+    have = set(db.scalars(select(Script.name)))
+    for name, description, shell, body, timeout in DEMO_SCRIPTS:
+        if name in have:
+            continue
+        db.add(
+            Script(
+                name=name,
+                description=description,
+                shell=shell,
+                body=body,
+                run_as="system",
+                timeout_seconds=timeout,
+                sha256=hashlib.sha256(body.encode("utf-8")).hexdigest(),
+                version=1,
+                created_by="admin",
+                created_at=now - timedelta(days=2),
+                updated_by="admin",
+                updated_at=now - timedelta(days=2),
+            )
+        )
+    if db.scalar(select(SoftwarePackage.id).where(SoftwarePackage.name == "7-Zip")) is not None:
+        return
+    sha = hashlib.sha256(b"orbit demo package 7-Zip 24.08").hexdigest()
+    db.add(
+        SoftwarePackage(
+            name="7-Zip",
+            version="24.08",
+            kind="msi",
+            file_name="7z2408-x64.msi",
+            stored_name=f"{sha}.msi",
+            size_bytes=1_966_080,
+            sha256=sha,
+            install_args="/qn /norestart",
+            detect_name="7-Zip 24",
+            notes="Demo package: the file is not on this server.",
+            created_by="admin",
+            created_at=now - timedelta(days=1),
+        )
+    )
 
 
 def is_empty(db: Session) -> bool:

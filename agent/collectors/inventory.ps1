@@ -105,6 +105,25 @@ function Get-MediaName { param($pd)
     return 'unknown'
 }
 
+# ---- Disk health (backend app/disk_health.py) ----
+# MSFT_PhysicalDisk.HealthStatus and OperationalStatus, plus SMART failure prediction and reliability counters.
+# All read-only, all wrapped so a missing/denied value never fails the item.
+$healthMap = @{ 0 = 'healthy'; 1 = 'warning'; 2 = 'unhealthy'; 5 = 'unknown' }
+$opMap = @{ 3 = 'Degraded'; 5 = 'Predictive Failure'; 6 = 'Error'; 7 = 'Non-Recoverable Error'; 10 = 'Stopped'; 12 = 'No Contact'; 13 = 'Lost Communication' }
+function Get-DiskHealthName { param($v) if ($null -eq $v) { return 'unknown' }; $n = $healthMap[[int]$v]; if ($n) { return $n } else { return 'unknown' } }
+function Get-OpStatusText {
+    # The first non-OK status text, else "OK", else $null. OperationalStatus is an array of numeric codes.
+    param($arr)
+    foreach ($x in @($arr)) { if ($null -ne $x -and $opMap.ContainsKey([int]$x)) { return $opMap[[int]$x] } }
+    if (@($arr | Where-Object { [int]$_ -eq 2 }).Count -gt 0) { return 'OK' }
+    return $null
+}
+# SMART prediction (root\wmi). Mapping a status row to one physical disk is unreliable, so only a single-disk PC
+# gets the OR of all statuses; multi-disk PCs get $null (unmapped). SYSTEM can read this; a normal user cannot.
+$predictAny = $null
+$fp = @(Get-Cim1 'MSStorageDriver_FailurePredictStatus' 'root/wmi')
+if ($fp.Count -gt 0) { $predictAny = [bool](@($fp | Where-Object { $_.PredictFailure }).Count -gt 0) }
+
 $pdByNum = @{}
 foreach ($p in $pdisks) { $pdByNum[[string]$p.DeviceId] = $p }
 $diskNumByLetter = @{}
@@ -123,12 +142,30 @@ $disks = @(foreach ($d in $ldisks) {
 })
 
 $physicalDisks = @(foreach ($p in $pdisks) {
-    [ordered]@{
-        model   = Get-Trim $p.FriendlyName
-        serial  = Get-Trim $p.SerialNumber
-        size_gb = Get-Gb $p.Size
-        media   = Get-MediaName $p
+    $rel = $null
+    try { $rel = @(Get-CimAssociatedInstance -InputObject $p -ResultClassName MSFT_StorageReliabilityCounter -OperationTimeoutSec 3 -ErrorAction Stop)[0] } catch { }
+    $disk = [ordered]@{
+        model              = Get-Trim $p.FriendlyName
+        serial             = Get-Trim $p.SerialNumber
+        size_gb            = Get-Gb $p.Size
+        media              = Get-MediaName $p
+        health             = Get-DiskHealthName $p.HealthStatus
+        operational_status = Get-OpStatusText $p.OperationalStatus
+        predict_failure    = $(if ($pdisks.Count -eq 1) { $predictAny } else { $null })
+        temperature_c      = $null
+        wear_pct           = $null
+        power_on_hours     = $null
+        read_errors        = $null
+        write_errors       = $null
     }
+    if ($rel) {
+        if ($null -ne $rel.Temperature -and [int]$rel.Temperature -gt 0) { $disk.temperature_c = [int]$rel.Temperature }
+        if ($null -ne $rel.Wear) { $disk.wear_pct = [int]$rel.Wear }
+        if ($null -ne $rel.PowerOnHours) { $disk.power_on_hours = [int]$rel.PowerOnHours }
+        if ($null -ne $rel.ReadErrorsUncorrected) { $disk.read_errors = [int]$rel.ReadErrorsUncorrected }
+        if ($null -ne $rel.WriteErrorsUncorrected) { $disk.write_errors = [int]$rel.WriteErrorsUncorrected }
+    }
+    $disk
 })
 if ($physicalDisks.Count -eq 0) {
     # Fallback that works without admin (no media type).

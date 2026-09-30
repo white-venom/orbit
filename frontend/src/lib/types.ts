@@ -365,6 +365,17 @@ export interface LogonEvent {
   room_name: string | null
 }
 
+/**
+ * Can a remote session to this device start now? linked: its own Orbit agent reported its MeshCentral id; node_seen:
+ * MeshCentral lists it; online: its MeshCentral agent is connected (null while not seen); reason: why not, or null.
+ */
+export interface MeshLink {
+  linked: boolean
+  node_seen: boolean
+  online: boolean | null
+  reason: string | null
+}
+
 export interface DeviceDetail extends DeviceSummary {
   windows_activation?: WindowsActivationDetail | null
   hardware: {
@@ -406,7 +417,12 @@ export interface DeviceDetail extends DeviceSummary {
   /** null = no fresh orbit.users data (no agent, offline, older agent). */
   users_totals?: UsersTotals | null
   last_logons: LogonEvent[]
-  remote: { mesh_node_id: string | null; rdp_address: string | null }
+  remote: {
+    mesh_node_id: string | null
+    rdp_address: string | null
+    /** Remote control through MeshCentral (lib/remote.ts). Missing from older backends. */
+    mesh?: MeshLink
+  }
   zabbix_host_id: string | null
   agent_version: string | null
   notes: string | null

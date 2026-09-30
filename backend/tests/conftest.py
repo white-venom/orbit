@@ -70,6 +70,8 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "auto_seed": True,
         "data_source": "demo",
         "refresh_seconds": 0,
+        # The MeshCentral sync / job runner / schedule loops: tests call them directly (app.state.jobs.run_due).
+        "control_loops": False,
         "bootstrap_admin_user": None,
         "bootstrap_admin_password": None,
     }

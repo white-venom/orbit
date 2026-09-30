@@ -11,3 +11,5 @@ cryptography==50.0.1
 httpx==0.28.1
 psycopg[binary]==3.3.6
 icmplib==3.0.4
+# MeshCentral's control WebSocket (app/mesh/client.py, sync client). uvicorn[standard] pulls it too; pinned here.
+websockets==17.1

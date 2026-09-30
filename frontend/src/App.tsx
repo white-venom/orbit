@@ -5,6 +5,7 @@ import { Lock } from 'lucide-react'
 import { AuthProvider, useAuth } from '@/lib/auth'
 import { ApiError } from '@/lib/api'
 import type { Permission } from '@/lib/types'
+import { JOB_PERMS } from '@/lib/control'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ToastProvider } from '@/components/ui/toast'
 import { EmptyState, Skeleton } from '@/components/ui/feedback'
@@ -28,6 +29,11 @@ const StaffPage = lazy(() => import('@/pages/staff').then((m) => ({ default: m.S
 const AuditPage = lazy(() => import('@/pages/audit').then((m) => ({ default: m.AuditPage })))
 const AgentUpdatesPage = lazy(() => import('@/pages/agent-updates').then((m) => ({ default: m.AgentUpdatesPage })))
 const SettingsPage = lazy(() => import('@/pages/settings').then((m) => ({ default: m.SettingsPage })))
+const JobsPage = lazy(() => import('@/pages/jobs').then((m) => ({ default: m.JobsPage })))
+const JobDetailPage = lazy(() => import('@/pages/jobs').then((m) => ({ default: m.JobDetailPage })))
+const ScriptsPage = lazy(() => import('@/pages/scripts').then((m) => ({ default: m.ScriptsPage })))
+const SoftwarePage = lazy(() => import('@/pages/software').then((m) => ({ default: m.SoftwarePage })))
+const PowerSchedulesPage = lazy(() => import('@/pages/power-schedules').then((m) => ({ default: m.PowerSchedulesPage })))
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -38,9 +44,19 @@ const queryClient = new QueryClient({
   },
 })
 
-function Gate({ perm, superOnly, children }: { perm?: Permission; superOnly?: boolean; children: ReactNode }) {
+function Gate({
+  perm,
+  anyPerm,
+  superOnly,
+  children,
+}: {
+  perm?: Permission
+  anyPerm?: Permission[]
+  superOnly?: boolean
+  children: ReactNode
+}) {
   const { can, isSuperAdmin } = useAuth()
-  const ok = superOnly ? isSuperAdmin : !perm || can(perm)
+  const ok = superOnly ? isSuperAdmin : anyPerm ? anyPerm.some((p) => can(p)) : !perm || can(perm)
   if (!ok)
     return (
       <EmptyState icon={<Lock />} title="You don't have access to this page">
@@ -219,6 +235,56 @@ function Routed() {
           element={
             <Suspense fallback={<PageFallback />}>
               <SettingsPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="control/jobs"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate anyPerm={JOB_PERMS}>
+                <JobsPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="control/jobs/:id"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate anyPerm={JOB_PERMS}>
+                <JobDetailPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="control/scripts"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate perm="scripts.run">
+                <ScriptsPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="control/software"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate perm="software.install">
+                <SoftwarePage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="control/power"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate perm="power.control">
+                <PowerSchedulesPage />
+              </Gate>
             </Suspense>
           }
         />

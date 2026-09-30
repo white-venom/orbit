@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Camera, Download, Info, MonitorPlay, Pencil, Search, Trash2 } from 'lucide-react'
+import { ArrowLeft, Download, Info, Pencil, Search, Trash2 } from 'lucide-react'
 import { useDevice, useDeviceMetrics } from '@/lib/queries'
 import { useAuth } from '@/lib/auth'
 import { api } from '@/lib/api'
@@ -48,6 +48,8 @@ import { InstallAgentButton } from './install-agent-dialog'
 import { RetiredNotice } from './device-retired'
 import { PendingNotice } from './device-pending'
 import { DeviceIdentityAlert } from '@/components/device-identity-alert'
+import { DeviceControls } from '@/components/device-controls'
+import { DiskHealthCard } from '@/components/disk-health-card'
 import { needsAgent } from '@/lib/install-agent'
 
 const CHASSIS_LABEL: Record<string, string> = {
@@ -302,17 +304,8 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
             </Button>
           </Tooltip>
         ) : null}
-        {/* Not built yet: the label itself says so (a tooltip on a disabled button can't be reached by keyboard or touch). */}
-        {can('remote.control') ? (
-          <Button icon={<MonitorPlay />} disabled>
-            Remote (phase 2)
-          </Button>
-        ) : null}
-        {can('remote.screenshot') ? (
-          <Button icon={<Camera />} disabled>
-            Screenshot (phase 2)
-          </Button>
-        ) : null}
+        {/* Remote session, screenshot and power (each hides itself without the right or for devices it can't serve). */}
+        {!retired && d.state === 'approved' ? <DeviceControls d={d} /> : null}
         {canChange ? (
           <Button icon={<Pencil />} onClick={() => setEditing(true)}>
             Edit
@@ -510,6 +503,7 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
             />
           </CardBody>
         </Card>
+        <DiskHealthCard d={d} />
         <Card>
           <CardHeader
             title="Security issues"

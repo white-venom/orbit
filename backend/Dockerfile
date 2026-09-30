@@ -14,9 +14,12 @@ COPY alembic.ini .
 COPY alembic ./alembic
 COPY app ./app
 
+# /srv/orbit-packages: the software library's installers (a named volume; Docker copies this folder's owner into
+# the new volume, so the backend's own user can write it).
 RUN useradd --system --uid 10001 --home /app orbit \
-    && mkdir -p /app/data \
-    && chown -R orbit:orbit /app/data
+    && mkdir -p /app/data /srv/orbit-packages \
+    && chown -R orbit:orbit /app/data /srv/orbit-packages \
+    && chmod 0700 /srv/orbit-packages
 USER orbit
 
 ENV ORBIT_ENV=prod \

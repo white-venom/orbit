@@ -403,6 +403,40 @@ function Send-OrbitReport {
     } catch { Write-UpdLog "report '$Status' failed: $($_.Exception.Message)" 'WARN' }
 }
 
+# ---------------------------------------------------------------- Zabbix watchdog
+# The server sets zabbix_stale=true when this PC's Zabbix data is older than 20 minutes while the updater can
+# clearly reach Orbit (so the PC is on and the Zabbix agent itself has stopped sending: the 34-hour gap of
+# 27-28 Sep). Then the updater restarts the Zabbix Agent 2 service, at most once an hour. Windows PCs only: the
+# Orbit VM is Linux and never runs this updater.
+$script:ZabbixServiceName = 'Zabbix Agent 2'
+$script:ZabbixRestartMinInterval = 60  # minutes
+
+function Restart-OrbitZabbixService {
+    # Restarts the Zabbix Agent 2 service. Tests dot-source the updater and override this. Returns $true on success.
+    $svc = Get-Service -Name $script:ZabbixServiceName -ErrorAction SilentlyContinue
+    if (-not $svc) { return $false }
+    Restart-Service -Name $script:ZabbixServiceName -Force -ErrorAction Stop
+    return $true
+}
+
+function Invoke-OrbitZabbixWatchdog {
+    # Returns 'restarted' | 'throttled' | 'no_service' | 'off'. Records the last restart time in the state file.
+    param([hashtable]$State, [bool]$Stale, [datetime]$NowUtc)
+    if (-not $Stale) { return 'off' }
+    $last = ConvertTo-OrbitUtc $State['zabbix_restart_at']
+    if ($last -and ($NowUtc - $last).TotalMinutes -lt $script:ZabbixRestartMinInterval) {
+        Write-UpdLog 'watchdog: Zabbix data is stale but the agent was restarted within the hour; skipped'
+        return 'throttled'
+    }
+    $ok = $false
+    try { $ok = Restart-OrbitZabbixService } catch { Write-UpdLog "watchdog: restarting Zabbix Agent 2 failed: $($_.Exception.Message)" 'WARN' }
+    $State['zabbix_restart_at'] = $NowUtc.ToString('o')
+    Save-UpdState $State
+    if (-not $ok) { Write-UpdLog 'watchdog: Zabbix Agent 2 service not found or did not restart' 'WARN'; return 'no_service' }
+    Write-UpdLog 'watchdog: Zabbix data was stale; restarted the Zabbix Agent 2 service'
+    return 'restarted'
+}
+
 function Get-InstallError {
     $log = Join-Path $DataDir 'install.log'
     if (-not (Test-Path -LiteralPath $log)) { return 'no install.log' }
@@ -497,6 +531,9 @@ function Invoke-OrbitUpdate {
         $offer = ConvertFrom-OrbitJsonBytes $r.Body
         $state['last_check_at'] = Get-NowIso
         $state.Remove('server_retry_at')
+        # Agent watchdog: restart the Zabbix agent if the server says its data went stale (runs even when there
+        # is no update to install).
+        [void](Invoke-OrbitZabbixWatchdog -State $state -Stale ([bool](Get-Prop $offer 'zabbix_stale')) -NowUtc ([datetime]::UtcNow))
         if (-not (Get-Prop $offer 'update')) {
             Write-UpdLog ("no update (installed {0}, {1})" -f $current, (Get-Prop $offer 'reason'))
             Save-UpdState $state

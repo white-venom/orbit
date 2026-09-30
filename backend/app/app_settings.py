@@ -1,0 +1,53 @@
+"""Small settings changed in the dashboard (table app_settings: key -> JSON). Every key has a default here, so a
+fresh database needs no rows. Features read with get_setting() and change with set_setting() (audited by the
+router that calls it)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from .models import AppSetting, User
+from .timeutil import utcnow
+
+DEFAULTS: dict[str, Any] = {
+    # How the person at a PC is told about a remote session, per device type (app/mesh/base.py Consent).
+    # PCs: a notice + a bar while connected; servers and shared PCs nobody sits at: nothing.
+    "remote.consent": {
+        "pc": "notify",
+        "rdp_client": "notify",
+        "shared_pc": "notify",
+        "server": "none",
+        "rdp_server": "none",
+        "default": "notify",
+    },
+    # Minutes a remote-session guest link stays valid.
+    "remote.session_minutes": 60,
+    # Minutes of warning the logged-in user gets before a restart / shutdown (0 = at once).
+    "power.warn_minutes": 5,
+    # Refuse shutdown / restart of PCs on a trading network during market hours unless a super admin forces it.
+    "power.market_hours_guard": True,
+    # Days screenshots are kept.
+    "screenshots.keep_days": 7,
+}
+
+
+def get_setting(db: Session, key: str) -> Any:
+    row = db.get(AppSetting, key)
+    if row is None or row.value is None:
+        return DEFAULTS.get(key)
+    return row.value
+
+
+def set_setting(db: Session, key: str, value: Any, user: User | None) -> None:
+    if key not in DEFAULTS:
+        raise KeyError(key)
+    row = db.get(AppSetting, key)
+    if row is None:
+        row = AppSetting(key=key)
+        db.add(row)
+    row.value = value
+    row.updated_by = user.username if user is not None else ""
+    row.updated_at = utcnow()
+    db.flush()

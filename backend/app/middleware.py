@@ -6,7 +6,9 @@ and old browsers:
 - POST/PATCH/PUT/DELETE with an Origin header must come from the request's own host (what the browser
   typed, e.g. https://orbit:8443 or https://192.168.5.67:8443) or from ORBIT_ALLOWED_ORIGINS / ORBIT_CORS_ORIGINS.
 - Without an Origin header, a browser's Sec-Fetch-Site must not say cross-site/same-site.
-- A request body must be JSON, so an HTML form or text/plain post can never reach an endpoint.
+- A request body must be JSON, so an HTML form or text/plain post can never reach an endpoint. The two binary
+  uploads in BINARY_UPLOADS are the only exceptions, and only with their own content types (an HTML form can't
+  send application/octet-stream or image/*).
 """
 
 from __future__ import annotations
@@ -24,6 +26,12 @@ ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 DOCS_PATHS = ("/api/docs", "/api/openapi.json")
+# The only writes that may send a non-JSON body (Phase 2): a super admin uploading an installer to the software
+# library, and a PC uploading a screenshot with its one-time token. The Origin check still applies to both.
+BINARY_UPLOADS: dict[str, set[str]] = {
+    "/api/software/upload": {"application/octet-stream"},
+    "/api/agent/screenshots": {"application/octet-stream", "image/jpeg", "image/png"},
+}
 
 API_HEADERS: list[tuple[bytes, bytes]] = [
     (b"x-content-type-options", b"nosniff"),
@@ -78,7 +86,7 @@ class ApiHardeningMiddleware:
         method = str(scope.get("method", "GET")).upper()
 
         if method not in SAFE_METHODS:
-            problem = self._check_write(headers)
+            problem = self._check_write(headers, BINARY_UPLOADS.get(path.rstrip("/")) if method == "POST" else None)
             if problem is not None:
                 await self._reject(send, *problem)
                 return
@@ -96,7 +104,7 @@ class ApiHardeningMiddleware:
 
         await self.app(scope, receive, send_with_headers)
 
-    def _check_write(self, headers: dict[str, str]) -> tuple[int, str, str] | None:
+    def _check_write(self, headers: dict[str, str], binary_ok: set[str] | None = None) -> tuple[int, str, str] | None:
         origin = headers.get("origin")
         if origin is not None:
             key = _origin_key(origin)
@@ -111,7 +119,7 @@ class ApiHardeningMiddleware:
         has_body = headers.get("transfer-encoding") is not None or headers.get("content-length", "0") not in ("", "0")
         if has_body:
             ctype = headers.get("content-type", "").split(";", 1)[0].strip().lower()
-            if ctype != "application/json":
+            if ctype != "application/json" and not (binary_ok and ctype in binary_ok):
                 return 415, "unsupported_media_type", "Send the request body as JSON (Content-Type: application/json)"
         return None
 

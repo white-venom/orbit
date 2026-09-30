@@ -43,10 +43,16 @@ MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_PACKAGE_BYTES = 100 * 1024 * 1024
 # Files every package must carry: the updater runs the new installer in -Upgrade mode.
 REQUIRED_FILES = ("installer/Install-Orbit.ps1", "updater/updater.ps1", "VERSION")
-AGENT_DEVICE_TYPES = ("pc", "server", "rdp_server", "rdp_client")
+# Device types that run the Orbit agent: the same list as risk.AGENT_TYPES (a test keeps them equal). "shared_pc"
+# was missing here, so a Shared PC could not be picked for a rollout ("Unknown devices with the Orbit agent").
+AGENT_DEVICE_TYPES = ("pc", "server", "rdp_server", "shared_pc", "rdp_client")
 TARGETS = ("devices", "branches", "rooms", "all")
 FILES_PREFIX = "/api/agent/files"
 CHECK_AFTER_SECONDS = 900
+# The agent watchdog: if a PC's updater reaches Orbit but its Zabbix data is older than this, Orbit tells the
+# updater to restart the Zabbix Agent 2 service (the 34-hour silence of 27-28 Sep). The updater reaching us proves
+# the PC is on and can talk to Orbit, so stale Zabbix data means the Zabbix agent itself stopped sending.
+ZABBIX_STALE_AFTER = timedelta(minutes=20)
 
 _VERSION_RE = re.compile(r"^(\d{1,4})\.(\d{1,4})\.(\d{1,6})$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -409,6 +415,16 @@ def agent_devices(db: Session) -> list[Device]:
             .order_by(Device.hostname)
         )
     )
+
+
+def zabbix_stale(device: Device, now: datetime | None = None) -> bool:
+    """True when this device's last Zabbix data is older than ZABBIX_STALE_AFTER (the updater is reaching Orbit
+    right now, so the PC is on: the Zabbix agent has stopped sending). A device that has never been seen is not
+    flagged, so a fresh install is left alone while the Zabbix agent starts up."""
+    if device.last_seen_at is None:
+        return False
+    now = now or utcnow()
+    return (now - as_utc(device.last_seen_at)) > ZABBIX_STALE_AFTER
 
 
 def find_device(db: Session, device_key: str) -> Device | None:

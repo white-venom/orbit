@@ -294,6 +294,27 @@ async function emptyOffice(page: Page) {
     if (req.method() !== 'GET') return route.continue()
     if (path === `/devices/${FRESH_PC.id}`) return route.fulfill({ json: FRESH_PC })
     if (path.startsWith(`/devices/${FRESH_PC.id}/metrics`)) return route.fulfill({ json: { metric: 'cpu', unit: '%', points: [] } })
+    // Phase 2 panels of the device page, as the server answers for a PC that has reported nothing yet.
+    if (path === `/devices/${FRESH_PC.id}/disk-health`)
+      return route.fulfill({ json: { device_id: FRESH_PC.id, state: 'unknown', has_data: false, needs_agent: true, disks: [] } })
+    if (path === `/devices/${FRESH_PC.id}/power`)
+      return route.fulfill({
+        json: {
+          device_id: FRESH_PC.id,
+          hostname: FRESH_PC.hostname,
+          power_protect: false,
+          warn_minutes: 5,
+          market_hours_guard: true,
+          linked: false,
+          online: null,
+          users: null,
+          remote_users: 0,
+          refusals: { restart: null, shutdown: null, sleep: null },
+          skips: { restart: null, shutdown: null, sleep: null, wake: null, cancel: null },
+          can_force: true,
+          as_of: AS_OF,
+        },
+      })
     const body = EMPTY[path]
     return body !== undefined ? route.fulfill({ json: body }) : route.continue()
   })

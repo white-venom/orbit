@@ -37,6 +37,9 @@ const child = spawn(python, ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0
     ORBIT_BOOTSTRAP_ADMIN_PASSWORD: 'orbit-admin-123',
     // Installer zips for "Install agent" (empty unless a spec puts one there: install-agent.spec.ts).
     ORBIT_AGENT_INSTALLER_DIR: installerDir,
+    // Phase 2: the demo MeshCentral's online list and the job runner answer quickly in tests.
+    ORBIT_MESH_SYNC_SECONDS: '5',
+    ORBIT_JOBS_SECONDS: '1',
   },
 })
 

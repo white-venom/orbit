@@ -19,6 +19,7 @@ from .models import Device, Firewall, Line, LogonEvent, RdpSession, Room
 from .net_purpose import internet_expected, load_index
 from .providers.base import DeviceLive, FirewallLive, LineLive, Provider
 from .rdp_clients import ClientIp, carried_rooms, client_ips, fleet_live, multi_branch, placement_note
+from .remote import mesh_link
 from .schemas import (
     AntivirusBriefOut,
     DeviceDetail,
@@ -403,7 +404,7 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
         session_history=all_sessions[len(rows) :],
         session_host=session_host,
         last_logons=_last_logons(db, d.id),
-        remote=RemoteOut(mesh_node_id=d.mesh_node_id, rdp_address=rdp_address),
+        remote=RemoteOut(mesh_node_id=d.mesh_node_id, rdp_address=rdp_address, mesh=mesh_link(db, d)),
         zabbix_host_id=d.zabbix_host_id,
         agent_version=d.agent_version,
         notes=d.notes,

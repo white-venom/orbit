@@ -362,6 +362,39 @@ def map_windows_activation(raw: Any) -> dict[str, Any]:
     }
 
 
+def _opt_int(value: Any) -> int | None:
+    """A whole number from agent JSON, or None (booleans and junk become None)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _physical_disk(d: dict[str, Any]) -> dict[str, Any]:
+    """One physical disk from orbit.inventory.physical_disks, with health/SMART fields (agent 0.2.3+).
+    Missing fields stay absent/None so app/disk_health.py can tell "healthy" apart from "not reported"."""
+    out: dict[str, Any] = {
+        "model": _str_or_none(d.get("model")),
+        "serial": _str_or_none(d.get("serial")),
+        "size_gb": float(d.get("size_gb") or 0),
+        "media": str(d.get("media") or "unknown")[:16],
+    }
+    if "health" in d:
+        health = str(d.get("health") or "unknown").lower()
+        out["health"] = health if health in ("healthy", "warning", "unhealthy", "unknown") else "unknown"
+        out["operational_status"] = _str_or_none(d.get("operational_status"))
+        predict = d.get("predict_failure")
+        out["predict_failure"] = bool(predict) if isinstance(predict, bool) else None
+        out["temperature_c"] = _opt_int(d.get("temperature_c"))
+        out["wear_pct"] = _opt_int(d.get("wear_pct"))
+        out["power_on_hours"] = _opt_int(d.get("power_on_hours"))
+        out["read_errors"] = _opt_int(d.get("read_errors"))
+        out["write_errors"] = _opt_int(d.get("write_errors"))
+    return out
+
+
 def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Cached inventory fields for a Device from the orbit.* JSON items (see docs/zabbix-items.md).
     Missing items are left out. Extra keys: device_key (identity) and serial (display)."""
@@ -388,6 +421,8 @@ def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
                 for d in inv.get("disks") or []
                 if isinstance(d, dict)
             ],
+            # Physical disks with SMART/health (agent 0.2.3+; see app/disk_health.py). Older agents omit these.
+            "physical_disks": [_physical_disk(d) for d in inv.get("physical_disks") or [] if isinstance(d, dict)],
             "bios_serial": bios_serial,
             "chassis": str(inv.get("chassis") or "")[:20],
         }

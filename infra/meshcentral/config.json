@@ -14,6 +14,8 @@
     "agentPong": 300,
     "allowFraming": false,
     "cookieIpCheck": false,
+    "_desktopMultiplexNote": "true = MeshCentral relays one desktop stream to every viewer and drops keyboard and mouse input of view-only viewers on the server (meshdesktopmultiplex.js). Orbit's view-only remote sessions (staff with only the remote.view right) rely on it: without it, view only is just a setting of MeshCentral's guest page. Changing it restarts MeshCentral once at the next deploy; agents reconnect by themselves.",
+    "desktopMultiplex": true,
     "autoBackup": {
       "backupIntervalHours": 24,
       "keepLastDaysBackup": 7,

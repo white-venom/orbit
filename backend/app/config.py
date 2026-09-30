@@ -72,6 +72,28 @@ class Settings(BaseSettings):
     # reads it and offers the newest version on the device page ("Install agent").
     agent_installer_dir: str = "./agent-installer"
 
+    # ---- Phase 2: control through MeshCentral (app/mesh/) ----
+    # MeshCentral inside the Docker network (plain HTTP; Caddy does TLS for everyone else).
+    mesh_url: str = "http://meshcentral:4430"
+    # MeshCentral's login token key (`meshcentral --logintokenkey`, hex). Orbit signs its own short login cookies
+    # with it for the control WebSocket. Empty = remote control is off (zabbix mode). Written by bootstrap.sh.
+    mesh_token_key: str = ""
+    # The MeshCentral account Orbit acts as (its actions show under this name in MeshCentral's own log).
+    mesh_user: str = "admin"
+    # MeshCentral device group(s) Orbit uses, comma separated (the installer puts every PC into "Orbit").
+    mesh_groups: str = "Orbit"
+    # The address browsers and PCs use for MeshCentral (guest links for remote sessions).
+    mesh_public_url: str = "https://mesh.orbit:8443"
+    # The address PCs use for Orbit itself (software downloads, screenshot uploads with one-time tokens).
+    public_url: str = "https://orbit:8443"
+    # Uploaded software installers (app/software.py). Read-write for the backend only.
+    package_store_dir: str = "./package-store"
+    # Seconds between control job runs (app/jobs.py) and MeshCentral device syncs.
+    jobs_seconds: int = 5
+    mesh_sync_seconds: int = 60
+    # Run the MeshCentral sync, job runner and power schedule loops (tests turn them off and call them directly).
+    control_loops: bool = True
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

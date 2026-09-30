@@ -1,6 +1,6 @@
 # Orbit — repository map
 
-*Last updated: 2026-09-28 (Phase 2 security prerequisites)*
+*Last updated: 2026-09-30 (Phase 2 control features)*
 
 ```
 Orbit/
@@ -26,17 +26,23 @@ Orbit/
 │       │                  security, logins, lines, firewalls, networks, locations, staff, audit, settings,
 │       │                  agent-updates, internet-usage, login) plus dialogs (line-dialog, network-dialog, firewall-dialog,
 │       │                  unknown-devices, install-agent-dialog…; device-retired = banner on retired devices,
-│       │                  device-pending = "Waiting for approval" banner)
+│       │                  device-pending = "Waiting for approval" banner); Phase 2 control pages: jobs
+│       │                  (/control/jobs + job detail), scripts, software, power-schedules
 │       ├── components/    ui/ (buttons, tables, dialogs, badges, Banner…), layout/ (sidebar, top bar),
 │       │                  charts, hierarchy tree, column-chooser ("Columns" menu of a table),
 │       │                  data-usage (Data used / Sites cards, daily bar chart, Top data users), purpose-split,
 │       │                  step-up-dialog ("Confirm it's you", mounts itself), device-identity-alert (two agents
-│       │                  claim one device: keep / move / accept the new remote-control link)
+│       │                  claim one device: keep / move / accept the new remote-control link);
+│       │                  Phase 2: device-controls (the device header's Remote / Screenshot / Power buttons:
+│       │                  remote-button, screenshot-button, power-menu), remote-settings-card, device-picker
+│       │                  ("Run on…" / "Install on…"), disk-health-card
 │       ├── lib/           API client (+ step-up.ts: one shared confirm dialog, then the request is sent again),
 │       │                  types (mirror the contract), auth, formatting, status mapping, staff.ts (Staff page edits);
 │       │                  device-columns.ts (saved column choice, inventory/activation labels; the Devices
 │       │                  table's column registry itself is DEVICE_COLUMNS in pages/devices.tsx);
-│       │                  data-usage.ts (+ -queries.ts): bytes formatting, site names, help texts, hooks
+│       │                  data-usage.ts (+ -queries.ts): bytes formatting, site names, help texts, hooks;
+│       │                  Phase 2: control.ts (JOB_PERMS) and one file per feature with its API calls and types:
+│       │                  jobs.ts, remote.ts, power.ts, scripts.ts, software.ts, screenshots.ts, disk-health.ts
 │       └── styles/        tokens.css (design tokens), index.css
 │
 ├── backend/               API (FastAPI)
@@ -60,16 +66,25 @@ Orbit/
 │   │   ├── data_usage.py  Data used per device + network card + IST day (Zabbix NIC counters), the usage loop
 │   │   ├── site_usage.py  Data used per site from firewall traffic / web filter logs (syslog reader, parsers)
 │   │   │                  · usage_schemas.py + routers/usage.py: /devices/{id}/data-usage, /sites, /usage/top
-│   │   └── agent_updates.py  Signed agent updates: package checks, rollouts (+ agent_update_cli.py)
+│   │   ├── agent_updates.py  Signed agent updates: package checks, rollouts (+ agent_update_cli.py), watchdog flag
+│   │   ├── mesh/          Phase 2: MeshCentral. base.py (the MeshApi interface), client.py (control WebSocket,
+│   │   │                  self-signed login cookies), fake.py (demo + tests), sync.py (node list → mesh_nodes),
+│   │   │                  check.py (`python -m app.mesh.check`)
+│   │   ├── jobs.py        Phase 2: control jobs, one target per device; the runner (waits for offline PCs)
+│   │   ├── app_settings.py  Small dashboard settings with defaults (remote consent, warn minutes…)
+│   │   └── remote.py · power.py · scripts.py · software.py · screenshots.py · disk_health.py
+│   │                      Phase 2 features (each with its router in routers/)
 │   ├── alembic/           Database migrations
 │   └── tests/             pytest (fixtures/: sample FortiGate + Sophos traffic logs, fake addresses only)
 │
 ├── agent/                 What gets installed on every Windows PC and server
 │   ├── collectors/        PowerShell scripts behind the orbit.* Zabbix items (linecheck.ps1 = trading
 │   │                      line pings from a PC on the trading network)
-│   ├── helper/            Runs in each user session (idle time, window titles; screenshots later)
-│   ├── updater/           updater.ps1: installs signed agent updates (task, SYSTEM, every 15 min)
-│   ├── VERSION            Agent version (0.2.2)
+│   ├── helper/            Runs in each user session (idle time, window titles; screenshots are taken by a
+│   │                      SYSTEM job through MeshCentral instead, see backend/app/screenshots.py)
+│   ├── updater/           updater.ps1: installs signed agent updates (task, SYSTEM, every 15 min) and
+│   │                      restarts a silent Zabbix agent when Orbit says so (watchdog)
+│   ├── VERSION            Agent version (0.2.3)
 │   ├── zabbix/            Agent 2 config template + UserParameters
 │   ├── installer/         Install-Orbit.ps1 (+ .cmd), Push-OrbitInstall.ps1 (mass install)
 │   └── tests/             Test-Collectors.ps1 (read-only local test), Test-Updater.ps1 (temp folder only),
@@ -80,10 +95,12 @@ Orbit/
     │                      VM control, backup pull; live tools: Update-OrbitVM.ps1 (deploy HEAD),
     │                      Import-OrbitZabbixTemplates.ps1, Get-OrbitLiveStatus.ps1, Get-OrbitZabbixItems.ps1,
     │                      Set-OrbitAdminPassword.ps1, Clear-OrbitDemoData.ps1, Set-OrbitZabbixPsk.ps1 (agent encryption),
-    │                      Test-OrbitMeshTls.ps1 (read-only: is MeshCentral's agent certificate check healthy?)
+    │                      Test-OrbitMeshTls.ps1 (read-only: is MeshCentral's agent certificate check healthy?),
+    │                      Test-OrbitMeshLink.ps1 (read-only: can the backend reach and sign in to MeshCentral?)
     ├── vm/                bootstrap.sh (once inside the VM) and the helper scripts the host tools run there;
     │                      orbit-mesh-cert.sh (fixed mesh.orbit certificate), orbit-mesh-hashcheck.sh (on/off
-    │                      rollback switch, installed as `orbit-mesh-hashcheck`), orbit-meshtls-check.sh
+    │                      rollback switch, installed as `orbit-mesh-hashcheck`), orbit-meshtls-check.sh,
+    │                      orbit-meshlink-check.sh
     ├── tools/             Test-ScriptParameters.ps1; New-OrbitInstallerZip.ps1 (zip for the PCs; -Upload puts it
     │                      in the VM for the dashboard's "Install agent"); agent update
     │                      signing: New-OrbitAgentSigningKey.ps1, New-OrbitAgentPackage.ps1, Publish-OrbitAgentUpdate.ps1

@@ -210,6 +210,16 @@ services:
       ORBIT_AGENT_PACKAGES_DIR: /srv/agent-packages
       # Installer zips for new PCs ("Install agent"; New-OrbitInstallerZip.ps1 -Upload over SSH; read-only here).
       ORBIT_AGENT_INSTALLER_DIR: /srv/agent-installer
+      # Phase 2 control through MeshCentral. The login token key is written into .env by bootstrap.sh
+      # (`meshcentral --logintokenkey`); empty = remote control is off. MESH_USER = the MeshCentral account Orbit acts as.
+      ORBIT_MESH_URL: http://meshcentral:4430
+      ORBIT_MESH_TOKEN_KEY: ${ORBIT_MESH_TOKEN_KEY:-}
+      ORBIT_MESH_USER: ${ORBIT_MESH_USER:-admin}
+      ORBIT_MESH_PUBLIC_URL: https://${MESH_SITE_NAME:-mesh.orbit}:${ORBIT_PUBLIC_HTTPS_PORT:-8443}
+      # How PCs reach Orbit for software downloads and screenshot uploads (the agent's hosts entry "orbit").
+      ORBIT_PUBLIC_URL: https://${ORBIT_SITE_NAME:-orbit}:${ORBIT_PUBLIC_HTTPS_PORT:-8443}
+      # Software library installers (read-write, backend only).
+      ORBIT_PACKAGE_STORE_DIR: /srv/orbit-packages
       TZ: ${TZ:-Asia/Kolkata}
     # Unprivileged ICMP echo for the network scan (the container runs as a non-root user).
     sysctls:
@@ -220,6 +230,7 @@ services:
       - syslog-data:/var/log/orbit-syslog:ro
       - ${ORBIT_STATE_DIR:-/opt/orbit}/agent-packages:/srv/agent-packages:ro
       - ${ORBIT_STATE_DIR:-/opt/orbit}/agent-installer:/srv/agent-installer:ro
+      - orbit-packages:/srv/orbit-packages
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4).status == 200 else 1)"]
       interval: 30s
@@ -333,3 +344,4 @@ volumes:
   caddy-data:
   caddy-config:
   n8n-data:
+  orbit-packages:

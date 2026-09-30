@@ -15,7 +15,7 @@ This contract is shared by the backend (`backend/`) and the frontend (`frontend/
 - **Temporary passwords:** while the user's `must_change_password` is true, every route except `GET /auth/me`, `POST /auth/logout` and `POST /auth/change-password` returns `403 {code:"password_change_required"}`.
 - **Writes from browsers (CSRF):**
   - `POST`/`PATCH`/`PUT`/`DELETE` with an `Origin` header must come from the request's own host (for example `https://orbit:8443` or `https://<host-ip>:8443`) or from `ORBIT_ALLOWED_ORIGINS` / `ORBIT_CORS_ORIGINS`. Otherwise: `403 {code:"bad_origin"}`. A request without `Origin` is refused the same way when `Sec-Fetch-Site` is `cross-site` or `same-site`.
-  - A request body must be JSON (`Content-Type: application/json`), otherwise `415 {code:"unsupported_media_type"}`.
+  - A request body must be JSON (`Content-Type: application/json`), otherwise `415 {code:"unsupported_media_type"}`. Two exceptions (Phase 2), each only with its own types: `POST /api/software/upload` (`application/octet-stream`, an installer from a super admin) and `POST /api/agent/screenshots` (`application/octet-stream`, `image/jpeg`, `image/png`, a PC with a one-time token). The `Origin` check still applies to both.
 - **Response headers on `/api`:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` and a `Content-Security-Policy` of `default-src 'none'; frame-ancestors 'none'`. Unexpected server errors return `500 {code:"server_error"}` with no details.
 - **API docs:** `/api/docs` and `/api/openapi.json` exist only when `ORBIT_ENV` is not `prod`.
 
@@ -207,7 +207,9 @@ DeviceDetail = DeviceSummary + {
   users: DeviceUser[],               // everyone logged in on this machine now, busiest CPU first (see below)
   users_totals: UsersTotals|null,    // null = no fresh orbit.users data (no agent, offline, older agent)
   last_logons: LogonEvent[],         // latest 10 logon events of this device (see Login history)
-  remote: { mesh_node_id|null, rdp_address|null },
+  remote: { mesh_node_id|null, rdp_address|null,
+            mesh: { linked: bool, node_seen: bool, online: bool|null, reason|null } },
+                                     // remote control through MeshCentral, see "MeshCentral link and remote sessions"
   zabbix_host_id|null, agent_version|null, notes|null,
   switch: Switch|null,               // type=switch with port data, else null
   connected_switch_port: { switch_id, switch_name, port_name }|null,  // the managed switch port this device's MAC is on
@@ -613,9 +615,11 @@ UpdateCheck = {
   kind: "upgrade"|"rollback"|null,
   manifest_url, signature_url, package_url,            // relative: /api/agent/files/<v>/...
   rollback_url|null, rollback_signature_url|null,      // only for kind "rollback"
-  check_after_seconds: 900
+  check_after_seconds: 900,
+  zabbix_stale: bool                                  // agent watchdog (below); older updaters ignore it
 }
 ```
+- **Agent watchdog (`zabbix_stale`, req 28):** `true` when this device's last Zabbix data (`Device.last_seen_at`) is older than 20 minutes while the updater is reaching Orbit (so the PC is on and the Zabbix agent itself stopped sending — the 34-hour silence of 27-28 Sep). Agent 0.2.3's updater then restarts the "Zabbix Agent 2" service, at most once an hour. A device never seen yet is not flagged (a fresh install is left alone while Zabbix starts).
 - **Which rollout governs a device:** rollouts are checked newest first; the first that matches wins, even when paused (the device then waits). `devices` targets match by id (always 100 %); `branches` by the device's room's branch; `rooms` by room; `all` = every non-retired agent device (`pc`, `server`, `rdp_server`, `rdp_client` with `discovered_by: "agent"`). A share below 100 % takes the devices whose stable bucket `SHA-256("<rollout id>:<device_key>") mod 100` is below it, so widening only adds devices.
 - **Offer:** target > installed → `upgrade`. Target < installed → only for a `rollback` rollout with a valid (unexpired) signed rollback authorization, else `newer_installed` / `rollback_not_signed`. Files missing on disk → `package_missing` (always the case for demo versions).
 - The device key matches `devices.device_key` exactly, or after removing characters outside `[A-Za-z0-9._:-]` (the installer's HostMetadata spelling).
@@ -661,6 +665,216 @@ The installer zip `Orbit-Agent-Installer-<x.y.z>.zip` (built by `infra/tools/New
 
 - Rate limits (in memory, never per IP because of the VirtualBox NAT): 10 downloads per link per hour, 30 downloads + links per user per 10 min, 120 installer downloads in total per 10 min → `429 too_many_requests` with `Retry-After`.
 - The dashboard builds the link for the PC's own LAN: `https://192.168.72.67:<port>` for a 192.168.72.x PC, else `https://192.168.5.67:<port>` (the PC has no `orbit` hosts entry before the install).
+
+## Phase 2 control
+Every control action goes through the guard rails above (`app/control.py`: right → device → approved → manage scope → step-up) and becomes a **control job** (`app/jobs.py`): one job, one target per device, each with its own state. Devices that are off wait (`waiting`) until they come back or the job expires (24 h by default). Remote sessions are the exception: they give a link at once, no job.
+
+MeshCentral is reached through one interface (`app/mesh/base.py` `MeshApi`): the real client in zabbix mode (needs `ORBIT_MESH_TOKEN_KEY`), a fake in demo mode that answers at once. A device can be controlled only through the MeshCentral node id **its own Orbit agent reported** (`mesh_node_id`, security review D1); without it a target fails with "No remote-control link …".
+
+### Jobs
+Model (shared by every kind):
+```
+Job = { id, kind: "power.restart"|"power.shutdown"|"power.sleep"|"power.wake"|"power.cancel"|"script.run"|"software.install"|"screenshot",
+        title, status: "queued"|"running"|"done"|"cancelled", forced: bool, created_by, created_at, started_at|null,
+        finished_at|null, expires_at|null, schedule_id|null, params: {…kind-specific},
+        counts: {queued, waiting, running, ok, failed, refused, skipped, cancelled, expired, total} }
+JobTarget = { id, device_id, hostname, branch_name|null, room_name|null,
+              status: "queued"|"waiting"|"running"|"ok"|"failed"|"refused"|"skipped"|"cancelled"|"expired",
+              reason|null, output|null, exit_code|null, attempts, started_at|null, finished_at|null }
+```
+(endpoints: see "Jobs, scripts and software" below)
+
+### MeshCentral link and remote sessions
+Orbit talks to MeshCentral as one MeshCentral account (`ORBIT_MESH_USER`), with short login cookies made from MeshCentral's login token key (`ORBIT_MESH_TOKEN_KEY`; both written by `bootstrap.sh`, see `docs/setup/03-inside-vm.md` §10). Only devices in MeshCentral's device group **Orbit** are used. The MeshCentral sync copies their online state into `mesh_nodes` every `ORBIT_MESH_SYNC_SECONDS` (60).
+
+**Device link** (`DeviceDetail.remote.mesh`, `app/remote.py`):
+```
+mesh = { linked: bool,        // the device's own Orbit agent reported its MeshCentral node id (remote.mesh_node_id)
+         node_seen: bool,     // MeshCentral lists that node (last sync)
+         online: bool|null,   // its MeshCentral agent is connected (null while not seen)
+         reason|null }        // why a remote session can't start now; null = it can
+```
+Reasons: "Remote control works only for Windows PCs and servers with the Orbit agent" (switch, printer, …), "No Orbit agent on this PC: …" (agentless), "This PC's Orbit agent is older than 0.2.1: update it to link remote control", "The Orbit agent hasn't reported a MeshCentral id yet: is the MeshCentral agent installed on this PC?", "MeshCentral hasn't seen this PC yet", "The PC is off, or its MeshCentral agent isn't connected" ("server" instead of "PC" for servers and RDP servers).
+
+**Remote sessions** (req 7, 16). A session is a MeshCentral guest link for that one device, made by Orbit's account: staff never get a MeshCentral account. The link ends, and MeshCentral closes the session, at `expires_at` or when it is ended early. The link is returned only to the requester; Orbit never stores or logs it.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| POST | `/devices/{id}/remote` | `{kinds: ("desktop"\|"terminal"\|"files")[], view_only: bool}` | `RemoteSession`. `kinds`: 1–3, each at most once; `view_only: true` only with `["desktop"]` (422 otherwise). |
+| DELETE | `/devices/{id}/remote/{share_id}` | – | `204`. Ends the session early. Staff end only sessions they started (else 404 `not_found`); super admins any. An id that isn't one: 422. |
+| GET | `/mesh/status` | – | `MeshStatus` (super admin; staff 403). Logs in to MeshCentral now (a few seconds at most). |
+| GET | `/remote/settings` | – | `RemoteSettings` (super admin) |
+| PATCH | `/remote/settings` | `{consent?: {<type>: consent}, session_minutes?}` | `RemoteSettings`. Super admin + step-up. Only the listed types change; an unknown type or value, or minutes outside 5–480: 422. Audit `remote.settings` with `{consent: {<type>: {from, to}}, session_minutes: {from, to}}` (only what changed). |
+
+```
+RemoteSession  = { url, expires_at, share_id|null, consent: "none"|"notify"|"prompt", kinds, view_only: bool, minutes }
+MeshStatus     = { configured: bool,        // login token key set (always true in demo mode)
+                   reachable: bool,         // Orbit logged in to MeshCentral just now
+                   message, nodes, online,  // devices in the Orbit group / online now
+                   checked_at|null, user|null, groups|null, demo: bool,
+                   last_sync_at|null, last_sync_error|null,   // this server process's MeshCentral sync
+                   devices_linked }         // approved devices whose agent reported a node id
+RemoteSettings = { consent: { pc, rdp_client, shared_pc, server, rdp_server, default },   // "default" = other types
+                   session_minutes, min_minutes: 5, max_minutes: 480 }
+```
+- **Rights, enforced on the server:** `remote.control` = any combination; `remote.view` = only `{kinds: ["desktop"], view_only: true}` (anything else: 403 "Missing permission: remote.control"). Then the guard rails (device visible, approved, manage scope, step-up), audit action `remote.session` / `remote.session_end`.
+- **Order after the guard rails:** no link → 409 `no_mesh_link` (detail = the reason above); MeshCentral lists the node offline → 409 `device_offline`; MeshCentral can't be reached or Orbit isn't set up → 503 `mesh_unavailable`; MeshCentral refused → 502 `mesh_error` (plain message). Refusals and failures are audited too.
+- **Consent** (`app_settings` `remote.consent`, per device type): `none` = nothing on the device; `notify` = a notice when the session starts and, for the desktop, a bar at the top of the screen for the whole session with the guest name and a button that ends it; `prompt` = the person at the device must click Allow (the session fails when nobody is there), plus the bar. Defaults: PCs, RDP-connected PCs and shared PCs `notify`; servers and RDP servers `none`. The guest name shown is "Orbit: <full name or username>".
+- **View only** is enforced by MeshCentral's server (its desktop multiplexer drops a view-only viewer's keyboard and mouse input), not only by its page.
+- **Link lifetime:** `remote.session_minutes` (default 60).
+- **Audit detail** (`remote.session`): `{kinds, view_only, consent, minutes, expires_at, share_id}`; `remote.session_end`: `{share_id}`. Never the link.
+- **Demo mode:** the fake MeshCentral answers with a link `https://mesh.orbit:<port>/sharing?c=demo-…` that opens nothing real.
+
+### Power
+Restart, shut down, sleep, wake-on-LAN, cancel a pending restart / shutdown, "never switch off", and power schedules (`app/power.py`, `routers/power.py`). Right: `power.control`. Every action becomes a job (kinds `power.restart|shutdown|sleep|wake|cancel`) that **expires after 30 minutes**: a PC that is off is not switched later (a PC off at 21:00 must not shut down the next morning).
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/devices/{id}/power` | – | `PowerInfo` for the device's Power menu. `power.control`, device approved and in the manage scope (403 / 404 / 409 like the control guard rails); no step-up. |
+| POST | `/devices/{id}/power` | `{action: "restart"\|"shutdown"\|"sleep"\|"wake"\|"cancel", warn_minutes?: 0–60, force?: bool}` | `201 PowerJob`. Control guard rails (`require_device_control("power.control")`, step-up last). `warn_minutes` defaults to the setting `power.warn_minutes` (5). |
+| POST | `/power/run` | `{device_ids: int[], action, warn_minutes?, force?}` | `201 PowerJob` for many devices (`require_bulk_control`: the whole request is refused when any device isn't allowed; at most 2000). |
+| POST | `/devices/{id}/power-protect` | `{on: bool}` | `{device_id, power_protect}`. "Never switch off". `power.control` + manage scope, **no step-up**. Audit `power.protect` `{on, was}`; refusals audited like control actions. |
+| GET | `/power/schedules` | – | `{items: PowerSchedule[], total, warn_minutes_default}`. Staff see only schedules whose targets are all in their manage scope (`all` needs the "all branches" scope). |
+| POST | `/power/schedules` | `PowerScheduleInput` | `201 PowerSchedule`. Step-up. |
+| PATCH | `/power/schedules/{id}` | any `PowerScheduleInput` field | `PowerSchedule`. Step-up. Changing `target` without `target_ids` needs new ids. Audit `power.schedule_update` with `{field: {from, to}}`. |
+| DELETE | `/power/schedules/{id}` | – | `204`. Step-up. Its jobs stay (their `schedule_id` becomes null; `created_by` keeps "Schedule: <name>"). |
+| GET | `/power/schedules/{id}/preview` | – | `SchedulePreview`: what a run would do now. |
+| POST | `/power/schedules/{id}/run-now` | – | `201 PowerJob`. Step-up. Same rules as the scheduled run; the day's scheduled run still happens (`last_run_at` is not changed). |
+
+```
+PowerJob = Job (see "Jobs") + { targets: JobTarget[] }
+PowerInfo = { device_id, hostname, power_protect, warn_minutes,        // the default warning
+              market_hours_guard: bool, linked: bool,                   // linked: the agent reported its MeshCentral id
+              online: bool|null,                                        // MeshCentral + monitoring agree; null = unknown
+              users: int|null, remote_users: int,                       // logged-in sessions now; null = no fresh data
+              refusals: {restart, shutdown, sleep: string|null},        // why the guard rules refuse it now
+              skips: {restart, shutdown, sleep, wake, cancel: string|null},  // "The PC is off" / "Already on"
+              can_force: bool, as_of }
+PowerScheduleInput = { name (1–120), action: "shutdown"|"restart", time_ist: "HH:MM" (24 h, IST),
+                       days: ("mon"|"tue"|"wed"|"thu"|"fri"|"sat"|"sun")[] (≥ 1),
+                       target: "all"|"branches"|"rooms"|"devices", target_ids: int[] (≥ 1 unless all),
+                       exclude_device_ids: int[], warn_minutes: 0–60 (5), skip_if_user_active: bool (true), enabled: bool (true) }
+PowerSchedule = PowerScheduleInput + { id, targets: [{id, name}], excludes: [{id, name}],   // "#12 (removed)" for a deleted one
+                created_by, created_at, updated_at, last_run_at|null, last_job_id|null, next_run_at|null }
+SchedulePreview = { schedule_id, action, as_of,
+                    included: PreviewDevice[],   // would be switched now
+                    refused:  PreviewDevice[],   // the guard rules refuse them (reason)
+                    skipped:  PreviewDevice[],   // off, no remote-control link, someone logged in (reason)
+                    left_out: PreviewDevice[] }  // "Excluded in this schedule" / "Marked never switch off"
+PreviewDevice = { id, hostname, type, branch_name|null, room_name|null, reason|null }
+```
+
+**What the job does per device**
+- `restart` / `shutdown` with `warn_minutes > 0`: runs `shutdown.exe /r|/s /t <seconds> /d p:0:0 /c "IT will restart this PC in 5 minutes. Save your work."` as SYSTEM, so Windows shows every logged-in user a countdown. Output "Restarting in 5 min (the logged-in users see a countdown)". Exit code 1190 / 1115: failed "A restart or shutdown is already pending on this PC (cancel it first)". With `warn_minutes: 0`: MeshCentral's power action at once ("Restart sent" / "Shutdown sent").
+- `sleep`: MeshCentral's sleep action, no warning. `wake`: MeshCentral asks other online agents in the same network to send the wake-on-LAN packet (runs while the PC is off): "Wake-up sent"; works only where the PC's BIOS / network card allow it. `cancel`: `shutdown.exe /a`; "Nothing to cancel" (1116) is ok.
+- Skipped at once: "The PC is off" (MeshCentral and the monitoring both say off; not for wake) and, for wake, "Already on".
+
+**Guard rules** (restart, shutdown, sleep; wake and cancel are never refused). A device is `refused` with the reason, unless a super admin sends `force: true`:
+1. "Marked never switch off" (`power_protect`).
+2. Users logged in who aren't one person alone at the console: "3 users are logged in (RDP server)", "2 users are logged in (shared PC)", "1 user is logged in (Remote Desktop from HO-R3-PC09)", "2 users are logged in". An RDP server or shared PC without fresh user data: "No fresh data on who is logged in (RDP server)".
+3. A device with an address in a `trading` network while a segment the office trades is open: "Trading PC during market hours (MCX open until 23:30)" ("Trading server" for servers). The segments are those of the trading lines (their own market hours if set, else the segment default; NSE when there are no trading lines); the latest close is named. Setting `power.market_hours_guard: false` turns this rule off.
+- `force` by staff (or anyone but a super admin): `403 forbidden` "Only a super admin can force a power action" (audited `force_not_allowed`). A super admin's force marks the job `forced: true` only when it overrode a rule; audit `{forced: true, overrode: "<reason>"}`.
+- Audit: one entry per device, action `power.<action>`, `{target, result: "ok"|"refused", reason?, job_id, warn_minutes?, skipped?, forced?, overrode?}`.
+
+**Schedules** run once a day at `time_ist` on the listed `days` (IST): a schedule is due when its time passed less than **5 minutes** ago, it hasn't run that IST day (`last_run_at`), and it wasn't saved after that time (a schedule saved at 21:02 for 21:00 starts the next day). So a server restart never makes it run twice, and a missed run is never made up hours late. Each run is claimed with one database update, then its job is made (`created_by: "Schedule: <name>"`, `schedule_id`). Devices: the approved agent PCs and servers (`pc`, `rdp_client`, `shared_pc`, `server`, `rdp_server`) of the target, minus `exclude_device_ids` and minus "never switch off" devices (left out, not on the job). Then the guard rules (never forced) → `refused`; "The PC is off", "No remote-control link yet (the Orbit agent hasn't reported one)" and, with `skip_if_user_active`, "Someone is logged in (ramesh)" → `skipped`. One audit entry per scheduled run: `power.schedule_run` by "Schedule: <name>" with `{job_id, devices, switched, refused, skipped, left_out}`; run-now audits per device plus `power.schedule_run_now`. Schedule writes: `power.schedule_create` / `power.schedule_update` / `power.schedule_delete`.
+
+### Jobs, scripts and software
+**Jobs** (`routers/jobs.py`). A user sees a job when they have the right of its kind (`power.*` → `power.control`, `script.run` → `scripts.run`, `software.install` → `software.install`, `screenshot` → `remote.screenshot`; super admins see every kind, other kinds only them) **and** at least one of its devices is in their view scope. `counts`, `devices_label` and `targets` cover only those devices.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/jobs` | `?kind=` (a kind, or a group: `power` = every `power.*`) `&status=queued\|running\|done\|cancelled\|open` (`open` = queued + running) `&device_id=&created_by=me&limit=1..200` (default 50) `&offset=` | `{items: Job[], total, as_of}`, newest first. `params` leaves out a script's `body`. 403 without any of the four rights. |
+| GET | `/jobs/{id}` | – | `JobDetail` (below). Each `output` is cut to 4,000 characters (`output_clipped: true`). 404 when the user can't see the job. |
+| GET | `/jobs/{id}/targets/{target_id}` | – | One `JobTarget` with the full output. |
+| POST | `/jobs/{id}/cancel` | – | `JobDetail`. Cancels the queued and waiting devices; running ones finish on their own. Only the creator or a super admin (403), every such device in the manage scope (403 naming them); 409 `job_finished` when nothing is left to cancel. No step-up (it only stops things). Audit `job.cancel` (target `control_job`, `{kind, title, cancelled}`). |
+| POST | `/jobs/{id}/retry` | `{which: "failed"\|"expired"}` | `201 Job`: a new job of the same kind and `params` (+ `retry_of`), titled "Retry: …", for the devices the user sees in that state, through the same guard rails as a new action (the kind's right, the kind's own checks, the devices, step-up last). 409 `nothing_to_retry`; 409 `retry_not_supported` for a kind that didn't opt in (start it again from its own page); `script.run`: 409 `script_changed` (the script has a new version: run it again from Scripts) / `script_inactive`; `software.install`: 409 `package_missing` / `package_inactive`. Audit per device with the kind as the action, plus `job_id` and `retry_of`. |
+| GET | `/control/devices` | `?right=power.control\|scripts.run\|software.install\|remote.screenshot` | `{items: ControlDevice[], total, as_of}`: the device picker's list. Approved devices of an agent type (`pc`, `server`, `rdp_server`, `shared_pc`, `rdp_client`) in the user's **manage** scope. 403 without that right. |
+
+```
+JobDetail     = Job + { targets: JobTarget[], can_cancel: bool, can_retry: bool }
+JobTarget     = the model above + { device_type, output_clipped: bool }
+Job           = the model above + { devices_label }            // "A, B, C and 4 more"
+ControlDevice = { id, hostname, type, branch_id|null, branch_name|null, room_id|null, room_name|null,
+                  linked: bool,          // its agent reported a MeshCentral node id; without it nothing can run there
+                  online: bool|null,     // MeshCentral agent connected now; null without a link
+                  power_protect: bool }
+```
+- **Retry support** is per kind: `Handler.extra["retry"]` is `True`, or a check `(db, job, devices, user) -> {device_id: reason}` that raises an `ApiError` to refuse the whole retry and returns the devices its guard rules refuse (they start `refused`). `script.run` and `software.install` opt in.
+
+**Scripts** (`app/scripts.py`). The library is super admin only; `scripts.run` lists and reads the active scripts (with their body: people must see what they run) and runs them.
+```
+Script = { id, name, description, shell: "powershell"|"cmd", body, run_as: "system"|"user", timeout_seconds: 10..3600,
+           sha256,          // of the body (UTF-8)
+           version, is_active, created_by, created_at, updated_by, updated_at }
+```
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/scripts` | – | `{items: Script[], total}`, by name. Staff: active scripts only; super admins: all. 403 without `scripts.run`. |
+| GET | `/scripts/{id}` | – | `Script` (404 for staff when it is turned off). |
+| POST | `/scripts` | `{name, description?, shell?, body, run_as?, timeout_seconds?}` | `201 Script`, version 1. Super admin. 409 `name_exists` (any case); 422 for an empty body, a multi-line name, a timeout outside 10–3600. Audit `script.create` `{name, version, sha256, shell, run_as}`. |
+| PATCH | `/scripts/{id}` | any of those, `is_active` | `Script`. A change to the script (name, description, shell, body, run as, timeout) bumps `version` and recomputes `sha256`; turning it on or off doesn't; an unchanged PATCH changes nothing. Audit `script.update` (+ `changed`, `is_active`). |
+| DELETE | `/scripts/{id}` | – | `{deleted: bool}`. `false`: a job used it, so it was turned off instead (audit `script.deactivate`); else deleted (audit `script.delete`). |
+| POST | `/scripts/{id}/run` | `{device_ids}` | `201 Job` of kind `script.run`, titled "Script: <name> (v<version>)". `scripts.run` + guard rails + step-up; 409 `script_inactive`. Audit `script.run` per device `{target, result: "ok", script: {id, name, version, sha256}, run_as, job_id}`. |
+
+- **Snapshot:** the job's `params` are `{script_id, name, version, sha256, shell, run_as, timeout_seconds, body}` taken at the run. A later edit never changes a queued job; the handler refuses a body that doesn't match its `sha256`.
+- **Result per device:** `mesh.run_command` (as SYSTEM, or as the logged-in user) → `ok` when MeshCentral reports success and the exit code is 0 or missing; otherwise `failed` with "Exit code N" or MeshCentral's message. The output is kept (up to 64,000 characters).
+
+**Software** (`app/software.py`). The library is super admin only; `software.install` lists the active packages and installs them.
+```
+SoftwarePackage = { id, name, version, kind: "msi"|"exe", file_name,   // the uploaded file's name, shown only
+                    size_bytes, sha256, install_args, detect_name|null, notes, is_active, created_by, created_at,
+                    file_present: bool }                                 // false: the file is missing from the store
+```
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/software` | – | `{items: SoftwarePackage[], total}`. Staff: active packages only; super admins: all. 403 without `software.install`. |
+| POST | `/software/upload` | query `name, version, kind, install_args?, detect_name?, file_name?, notes?`; the body is the file as `application/octet-stream` (one of the two non-JSON bodies Orbit accepts, `middleware.py` `BINARY_UPLOADS`; the Origin check still applies) | `201 SoftwarePackage`. Super admin, no step-up (a big body is never sent twice). Streamed into `ORBIT_PACKAGE_STORE_DIR` as `<sha256>.<kind>` (a temporary file in the store, then a rename; the same content is stored once); the server computes the SHA-256. 413 `too_large` over 2 GB (from Content-Length before reading, and while streaming); 507 `not_enough_space`; 409 `package_exists` (same name and version, any case); 422 for a wrong kind, an empty file, an EXE without arguments, control characters; 422 `wrong_file_type` when the first bytes don't match (MSI = OLE compound file, EXE = `MZ`). MSI arguments default to `/qn /norestart`. Audit `software.upload` (target `software_package`). |
+| PATCH | `/software/{id}` | `{name?, version?, install_args?, detect_name?, notes?, is_active?}` | `SoftwarePackage`. Changes apply to new installs only (queued jobs keep their snapshot). Audit `software.update` (+ `changed`). |
+| DELETE | `/software/{id}` | – | `204`; the file too when no other package uses it. 409 `package_in_use` while a job still has a device queued, waiting or running with it. Past jobs keep their history. Audit `software.delete`. |
+| POST | `/software/{id}/install` | `{device_ids}` | `201 Job` of kind `software.install`, titled "Install <name> <version>". `software.install` + guard rails + step-up; 409 `package_inactive`; 409 `package_missing` when the file is gone (not checked in demo mode). `params` snapshot `{package_id, name, version, kind, file_name, stored_name, size_bytes, sha256, install_args, detect_name}`. Audit `software.install` per device `{target, result: "ok", package: {id, name, version, sha256}, job_id}`. |
+| GET | `/agent/packages/download` | `?token=` | **No session** (the PC itself). The package of the running `software.install` device this one-time token belongs to (`application/octet-stream`, attachment `<sha256>.<kind>`). The token works once (cleared on download) and ends with the device's run. 403 `token_invalid` (used, ended, wrong, another kind); 404 `package_missing`. Audit `software.download` (as the job's creator, `via: "pc"`). |
+
+- **The install on each PC** (handler with a one-time token, 45 minutes): one PowerShell script as SYSTEM through MeshCentral (`app/software.py` `INSTALL_TEMPLATE`; every inserted value is a single-quoted literal, the token and paths come from the server only):
+  1. skip (`skipped`, "Already installed: <name>") when an installed program's name starts with `detect_name` (HKLM Uninstall keys, 64- and 32-bit);
+  2. download `{ORBIT_PUBLIC_URL}/api/agent/packages/download?token=…` over HTTPS that must chain to the Orbit root CA pinned on the PC (`C:\Program Files\Orbit\orbit-root-ca.crt`, thumbprint checked against `installed.json`), host name checked, no proxy, no redirects, exactly `size_bytes`;
+  3. into a new folder under `C:\ProgramData\Orbit\cache\` created with SYSTEM + Administrators only;
+  4. check the SHA-256, then run `msiexec /i <file> <args>` or `<file> <args>` and wait (at most 35 minutes);
+  5. delete the folder and print `ORBIT-INSTALL|<ok|restart|skipped|failed>|<exit code or ->|<message>`.
+  Exit code 0 → `ok`; 3010 / 1641 → `ok` with the reason "Installed; a restart is needed to finish"; anything else → `failed` "Installer exit code N" (common Windows Installer codes explained, e.g. 1603, 1618). Download and checksum problems fail with their own message.
+
+### Screenshots (req 17)
+One picture per signed-in user session. The take is a control job of kind `screenshot`; the PC captures each
+session and uploads the pictures itself, so an offline PC waits like any other job. Pictures are kept
+`screenshots.keep_days` (app_settings, default 7) and pruned on every new upload.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| POST | `/devices/{id}/screenshot` | – | `{job_id}`. Needs `remote.screenshot`, the device in the **manage** scope, approved, and a step-up (control guard rails). Audit `remote.screenshot`. In zabbix mode it starts the job (the SYSTEM script captures + uploads); in demo mode Orbit makes a placeholder picture per session at once so the flow works without a PC. |
+| GET | `/devices/{id}/screenshots?job_id=&limit=` | – | `{as_of, items: Screenshot[] (newest first, ≤ limit, default 60), job: ScreenshotJob\|null}`. Needs `remote.screenshot` + the user sees the device. `job` is filled only when `job_id` is given, so the UI can wait for that take. |
+| GET | `/screenshots/{id}/image` | – | The JPEG/PNG bytes (`Cache-Control: no-store`, `nosniff`). Same rights; audited `remote.screenshot_view` per view. |
+| POST | `/agent/screenshots?token=&session=&user=&w=&h=&status=&done=&skip=` | image body (`image/jpeg`/`image/png`), or empty for a marker | `204`. **No user session:** the job's one-time token authorises it (`403 invalid_token` when used up/wrong). One picture per session, ≤ 20 per token (then the target finishes), ≤ 2 MB each (`413`), image types only (`415`). `status` other than `captured` (e.g. `disconnected`) records a "no picture" note. `done=1` finishes the target (skipped sessions travel as repeated `skip` params). |
+
+```
+Screenshot   = { id, job_id|null, session_id|null, username|null, taken_at, taken_by|null, width, height, size_bytes, mime }
+ScreenshotJob = { id, status: JobStatus, target_status: TargetStatus, reason|null, taken }   // taken = pictures so far
+```
+- A disconnected session has no rendered desktop → "no picture"; the lock screen / UAC secure desktop is reported the same way. RDP servers give one picture per active session.
+
+### Disk health (req 28)
+Physical disk health from the agent inventory (`hardware.physical_disks`, agent 0.2.3+). Read-only, computed by
+`app/disk_health.py`, scope-filtered like `/devices`, needs `devices.view`.
+
+| Method | Path | Returns |
+|---|---|---|
+| GET | `/devices/{id}/disk-health` | `{device_id, state, has_data, needs_agent, disks: Disk[]}`. `needs_agent: true` (and `state: "unknown"`) when the device has no disk-health data yet (older agent or none). |
+| GET | `/disk-health` | `{as_of, totals: {devices, warning, critical, needs_agent}, items: FleetDisk[]}` — only the devices whose disks need attention (warning or critical), critical first. |
+
+```
+Disk      = { model|null, serial|null, size_gb|null, media, health, state: "ok"|"warning"|"critical"|"unknown",
+              temperature_c|null, wear_pct|null, power_on_hours|null, reasons: string[] }
+FleetDisk = { device_id, hostname, branch_name|null, room_name|null, state, disks: Disk[], reasons: string[] }
+```
+- Per-disk `state`: `critical` for unhealthy / predicted failure / wear ≥ 90 % / temperature ≥ 70 °C; `warning` for a Windows warning / wear ≥ 80 % / temperature ≥ 60 °C / uncorrected read-write errors; `ok` when Windows reports it healthy; else `unknown`. The device `state` is the worst of its disks. Low free space stays a separate Security issue (`disk_low`).
 
 ## Implementation notes (v0.1 backend)
 - **Extra error codes:**

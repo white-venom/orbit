@@ -22,6 +22,7 @@ import { Input, NativeSelect } from '@/components/ui/form'
 import { StatTile } from '@/components/ui/stat-tile'
 import { Mono } from '@/components/domain'
 import { SeverityBadge } from '@/components/security'
+import { DiskHealthSection } from '@/components/disk-health-card'
 
 type PortGroup = SecurityFleet['risky_ports'][number]
 
@@ -351,6 +352,7 @@ export function SecurityPage() {
               </Card>
             </div>
           </div>
+          <DiskHealthSection />
           {data ? (
             <p className="mt-3 text-xs text-subtle">
               Checked {data.totals.devices} PCs and servers. <Mono>127.0.0.1</Mono> and <Mono>::1</Mono> listeners are not counted as risky.
