@@ -1,6 +1,6 @@
 ORBIT - PHASE 2 DEMO GUIDE
 ==========================
-Last updated: 2026-10-01 (evening)
+Last updated: 2026-10-01 (night) - screenshot fix, message text, the disk-space script
 Same content as docs\project\DEMO-GUIDE.md. Kept up to date when anything changes.
 
 Orbit is already running. Nothing new needs to be installed on the server.
@@ -23,6 +23,22 @@ Check free space:  Get-PSDrive E      (Free should be well above 10 GB)
       powershell -File C:\Users\SUJEET\Downloads\Orbit\infra\host\Get-OrbitLiveStatus.ps1
   and look at the VM line. The VM starts by itself after a Windows restart.
 - Check drive E: (see above).
+- SCREENSHOT FIX (found by the lab tonight): on the live system Screenshot fails on every PC
+  ("could not capture the screen"). The fix is ready (commit add11bf). To have it in the demo, tell the ops
+  session: "deploy add11bf before the demo" (a 5-minute backend deploy; it also brings the message sender line and
+  password confirmation when clearing "Trading PC"). Without that deploy: skip step 8 (Screenshot).
+- ADD THE DISK-SPACE SCRIPT (the live script library is empty), only if you want step 11:
+  Dashboard -> Control -> Scripts -> New script:
+      Name:        Show free disk space
+      What it does: Lists every fixed disk with its size and free space.
+      Shell:       PowerShell
+      Runs as:     leave as it is
+      Stop after (seconds): 60
+      Script (copy exactly):
+          Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' |
+              Select-Object DeviceID, @{n='Size GB'; e={[math]::Round($_.Size / 1GB, 1)}}, @{n='Free GB'; e={[math]::Round($_.FreeSpace / 1GB, 1)}} |
+              Format-Table -AutoSize | Out-String -Width 120
+  -> Add script.
 
 
 2. PUT THE AGENT ON ONE DEMO PC (do it today or early tomorrow, about 10 minutes)
@@ -58,11 +74,15 @@ Other way if Setup will not run: the PC's page -> Install agent (a zip + 3 Power
  5. Login history              - who signed in where and when
  6. Security                   - antivirus, updates, risky software (AnyDesk/TeamViewer), disk health, encryption
  7. Remote (demo PC)           - Remote -> View only: see the screen without disturbing the user
- 8. Screenshot (demo PC)       - one picture per signed-in session
- 9. Message                    - Control -> Messages: pop-up "Orbit message from <you>: ..." on the demo PC
+ 8. Screenshot (demo PC)       - one picture per signed-in session. ONLY AFTER the screenshot fix is deployed
+                                 (see "BEFORE THE DEMO"); otherwise skip it and show Remote -> View only
+ 9. Message                    - Control -> Messages: a pop-up with your text appears on the demo PC
+                                 (Windows titles it "Message from ..."; after the next deploy the text also starts
+                                 with "Orbit message from <you>:")
 10. Power (demo PC)            - restart with a warning countdown; "Trading PC" and "Never switch off" protect
                                  trading desks (show the menu; restart only the demo PC)
 11. Scripts                    - Control -> Scripts: "Show free disk space" on the demo PC; result in Jobs
+                                 (add the script first, see "BEFORE THE DEMO"; or skip this step)
 12. Reports                    - Work hours / App usage / Compliance: Excel download (compliance = SEBI audit)
 13. New PC install             - Admin -> Install codes + the public link: staff install it themselves,
                                  new PCs wait on Pending
