@@ -69,6 +69,7 @@ For staff who aren't technical: a normal window, **Next → Next → Install**. 
    ```
    - Makes `Downloads\Orbit-Setup-<version>.exe` and `Downloads\Orbit-Setup.exe`, and puts `Orbit.exe` + `Orbit-Setup.exe` into `agent\installer\bin\tray\` for the installer zip.
    - `-Upload` copies it into the VM (`/opt/orbit/agent-installer/`, SHA-256 checked, newest 3 kept); PCs then download it from `https://orbit:8443/get`. `-Name orbit-live` for the live VM.
+   - Already built and published on the public page? Upload that same file instead of building again (two builds differ byte for byte): `.\infra\tools\New-OrbitSetupExe.ps1 -UploadOnly $HOME\Downloads\Orbit-Setup-<version>.exe`.
 2. Build and upload the installer zip again, now with the tray app inside (Orbit Setup downloads this zip):
    ```
    .\infra\tools\New-OrbitInstallerZip.ps1 -Force -Upload

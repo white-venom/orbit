@@ -20,16 +20,16 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| `orbit-8f` | 5a/5b: deploy 78679e8 (Agent releases), first release 0.2.5, Setup upload, roll out 0.2.5 | 2026-10-01 13:46 |
+| — (free) | | |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
 |---|---|---|
-| Deployed code | `f1006e4` (Phase 2b, migration 0015) | 2026-10-01 |
+| Deployed code | `78679e8` (Agent releases, on top of Phase 2b `f1006e4`) | 2026-10-01 |
 | Dashboard | `https://192.168.5.67:8443` healthy; live smoke 17/17; MeshLink + MeshTls OK | 2026-10-01 |
-| Agents published | 0.2.1, 0.2.2, 0.2.3, 0.2.4 (signed, key `3ae7a2c9a01a78c3`). 0.2.4 was built from a clean export of `f1006e4` (the working tree had uncommitted agent/setup changes); it has **no tray app** (`bin\tray\*.exe` aren't built yet) — the next version should be published after `New-OrbitSetupExe.ps1` | 2026-10-01 |
-| Agents on PCs | WIN-OBU4J742GQC 0.2.4 (auto-updated 1 Oct 13:11; port 10050 closed; `orbit.neighbors` works locally, Zabbix retries the item within 15 min); DESKTOP-1SN61KF 0.1.0 (needs an admin reinstall; marked **Trading PC**) | 2026-10-01 |
-| Installer zip on the server | `Orbit-Agent-Installer-0.2.3.zip` with the Zabbix PSK key | 2026-09-30 |
+| Agents published | 0.2.1–0.2.4 over SSH (0.2.4 has no tray app) and **0.2.5 as the first signed release** uploaded in Agent updates → Releases (tray app; installer signed; "used for new installs"). Release bundle on the host: `C:\Users\SUJEET\Orbit-releases\Orbit-Release-0.2.5.zip` (holds the Zabbix key; keep it on this PC) | 2026-10-01 |
+| Agents on PCs | WIN-OBU4J742GQC **0.2.5** (auto-updated 1 Oct 13:54; tray app running in all 3 sessions; port 10050 closed); DESKTOP-1SN61KF 0.1.0 (needs an admin reinstall; marked **Trading PC**) | 2026-10-01 |
+| Installer on the server | `Orbit-Agent-Installer-0.2.5.zip` (signed, from the release, with the Zabbix PSK key) + `Orbit-Setup-0.2.5.exe` (SHA-256 `9c161e4d…`, same file as the public page https://orbit-setup-taupe.vercel.app) | 2026-10-01 |
 | Zabbix encryption | PSK mode **both** (the user ran it); `psk-only` after both PCs are reinstalled | 2026-09-30 |
 | MeshCentral | Agent certificate check **on** (Test-OrbitMeshTls OK); Orbit acts as `user//orbitadmin`; 1 of 4 devices linked | 2026-09-30 |
 | Network scan | **On, agent mode** (`ORBIT_DISCOVERY_SOURCES=agents`, every 30 min, all networks): built from the agents' neighbour tables, no probe from inside the NAT'd VM. The false run `9e9de74d0a80` was purged (457 rows deleted after a DB backup; 27 kept because they answered a name query). First pass 1 Oct 13:12: "no neighbour table yet" (expected) | 2026-10-01 |
@@ -40,10 +40,8 @@
 | # | Step | Waits for | Who |
 |---|---|---|---|
 | 1–5c | ✅ Done 1 Oct (deploy f1006e4, purge, templates, 0.2.4, discovery on, Trading PC) — see Log | — | ops |
-| 5a | Deploy the Agent releases commit (agent 0.2.5; signed release bundles; Orbit Setup checks the installer's signature) | Build session: releases committed + pushed | ops |
-| 5b | First release upload test: on the host `New-OrbitSetupExe.ps1` (puts the tray app into `agent\installer\bin\tray`), then `New-OrbitRelease.ps1 -Notes "0.2.5: tray app; Orbit Setup checks signed releases"`, upload `Orbit-Release-0.2.5.zip` in Agent updates → Releases, check the history and the installer download, "Use for new installs"; then `New-OrbitSetupExe.ps1 -Upload` (the new Setup refuses installers that are not a signed release) | 5a | ops |
-| 5d | Re-import Zabbix templates only after the PCs run the new agent (guide 07) | 5b on the agents | ops |
-| 6 | Trader PC and this PC: admin reinstall with the PSK installer zip | — | user |
+| 5a–5d | ✅ Done 1 Oct (deploy 78679e8, release 0.2.5 uploaded, Setup EXE uploaded unchanged, 0.2.5 on the host; 5d not needed — no template change) — see Log | — | ops |
+| 6 | Trader PC: install Orbit 0.2.5 (Orbit Setup or the 0.2.5 installer zip, as admin). This PC: admin reinstall with the 0.2.5 installer zip (adds the PSK key; auto-update doesn't) | — | user |
 | 7 | `Set-OrbitZabbixPsk.ps1 -Mode psk-only` | 6 | user (refused for the sessions) |
 | 8 | MeshCentral + dashboard 2FA; delete the stale WIN-OBU4J742GQC node in MeshCentral; decide on "motorola edge 4" | — | user |
 
@@ -54,6 +52,7 @@
 ## Log (newest first; one line per finished item)
 | When | Who | Done |
 |---|---|---|
+| 2026-10-01 | orbit-8f | Queue 5a/5b done: deployed `78679e8` (health/syslog/Mesh OK); `New-OrbitRelease.ps1` built + signed release 0.2.5 (reusing orbit-b5's tray build from 78679e8); uploaded in Agent updates → Releases (201, verified, used for new installs); `Orbit-Setup-0.2.5.exe` uploaded to the VM unchanged (same SHA-256 as the public page; no rebuild); 0.2.5 rolled out to WIN-OBU4J742GQC (updated in 6 min, tray running in all 3 sessions); live smoke 17/17. Live lock released. Next: 5d template re-import once PCs run 0.2.5 (done on the host). |
 | 2026-10-01 | orbit-b5 | **Agent releases pushed: `78679e8`** (signed release bundles, Releases card, "Use for new installs", Orbit Setup checks signatures; new volume `orbit-releases`, no migration; agent 0.2.5 = first version with the tray app). Suites green: backend 745 on SQLite + PostgreSQL 16, Playwright 141, agent tests. Queue 5a can start. |
 | 2026-10-01 | orbit-8f | Queue 1–5c done: deployed `f1006e4` (health OK, syslog OK, MeshLink + MeshTls OK, live smoke 17/17); scan purge (457 deleted, 27 kept, DB backed up); templates re-imported; agent 0.2.4 published (from a clean `f1006e4` export, no tray app) and auto-installed on WIN-OBU4J742GQC in 4 min; discovery on in agent mode; DESKTOP-1SN61KF marked Trading PC. Live lock released. |
 | 2026-10-01 | orbit-b5 | **Phase 2b pushed: `f1006e4`** (Orbit Setup + tray, install codes, consent, agent 0.2.4 PC data, reports, messages, Windows updates, IP sort, staff rights, scan fix, live-QA fixes 1–10 incl. the "Trading PC" flag; migration 0015). Full suites green: backend 715 on SQLite + PostgreSQL 16, Playwright 139, agent tests. Queue step 1 can start. |

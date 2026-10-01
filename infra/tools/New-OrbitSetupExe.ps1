@@ -43,12 +43,19 @@
     Don't copy the EXEs into agent\installer\bin\tray\ (the build test uses this).
 .PARAMETER Upload
     Also copy Orbit-Setup.exe into the Orbit VM (see above).
+.PARAMETER UploadOnly
+    Upload this existing Orbit-Setup-<version>.exe without building (no rebuild: two builds of the same code
+    differ byte for byte, so this keeps the Orbit server's copy identical to the one on the public Vercel page).
+    The file name must be Orbit-Setup-<version>.exe and match the program's own file version.
 
 .EXAMPLE
     .\infra\tools\New-OrbitSetupExe.ps1
 .EXAMPLE
     .\infra\tools\New-OrbitSetupExe.ps1 -Upload
     (build, then offer it on https://orbit:8443/get; then New-OrbitInstallerZip.ps1 -Force -Upload for the tray)
+.EXAMPLE
+    .\infra\tools\New-OrbitSetupExe.ps1 -UploadOnly $HOME\Downloads\Orbit-Setup-0.2.5.exe
+    (offer the exact file that Publish-OrbitSetupSite.ps1 put on the public page)
 #>
 [CmdletBinding()]
 param(
@@ -58,6 +65,7 @@ param(
     [string]$Version,
     [switch]$NoPackageCopy,
     [switch]$Upload,
+    [string]$UploadOnly,
     [ValidateSet('orbit-test', 'orbit-live')][string]$Name = 'orbit-test',
     [string]$VmRoot = 'E:\Orbit-VM',
     [int]$SshPort = 0,
@@ -108,6 +116,78 @@ function Invoke-Csc([string]$Csc, [string[]]$CscArgs, [string]$What) {
         throw "Compiling $What failed (csc exit $code)."
     }
     $msgs | ForEach-Object { Write-Warning $_ }
+}
+
+# ---------------------------------------------------------------- upload to the VM
+function Read-GuestPassword {
+    $f = Join-Path $VmRoot "secrets\$Name-guest-password.dpapi"
+    if (-not (Test-Path -LiteralPath $f)) { throw "Guest password file not found: $f" }
+    $sec = ConvertTo-SecureString -String (Get-Content -LiteralPath $f -Raw).Trim()
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+    try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+}
+
+function Send-SetupToVm([string]$Path) {
+    $file = Split-Path -Leaf $Path
+    $sshArgs = @('-o', 'BatchMode=yes', '-p', "$SshPort", '-i', $SshKey)
+    $scpArgs = @('-o', 'BatchMode=yes', '-P', "$SshPort", '-i', $SshKey)
+    Invoke-Native 'ssh' ($sshArgs + @('orbit@127.0.0.1', 'rm -rf ~/orbit-setup-upload && mkdir -p ~/orbit-setup-upload'))
+    Invoke-Native 'scp' ($scpArgs + @('-p', $Path, "orbit@127.0.0.1:~/orbit-setup-upload/$file"))
+    $remote = @(
+        '#!/bin/bash',
+        'set -euo pipefail',
+        'IFS= read -r LINE',
+        'PW="$(printf %s "$LINE" | tr -cd ''A-Za-z0-9+/='' | base64 -d)"',
+        'unset LINE',
+        "F='$file'",
+        "KEEP=$Keep",
+        'SRC="$HOME/orbit-setup-upload/$F"',
+        'DST=/opt/orbit/agent-installer',
+        'S() { printf "%s\n" "$PW" | sudo -S -p "" "$@"; }',
+        'S install -d -m 0755 "$DST"',
+        # Copy under a name the backend ignores, then rename: nobody downloads a half-written file.
+        'S install -p -m 0644 "$SRC" "$DST/$F.part"',
+        'S mv -f "$DST/$F.part" "$DST/$F"',
+        # Keep only the newest $KEEP Setup programs (by version).
+        'ls -1 "$DST" | sed -nE ''s/^Orbit-Setup-([0-9]+\.[0-9]+\.[0-9]+)\.exe$/\1/p'' | sort -rV | tail -n +$((KEEP + 1)) |',
+        '  while read -r v; do S rm -f "$DST/Orbit-Setup-$v.exe"; echo "removed old Orbit Setup $v"; done',
+        'unset PW',
+        'rm -rf "$HOME/orbit-setup-upload" "$HOME/orbit-setup-upload.sh"',
+        'echo "SHA256 $(sha256sum "$DST/$F" | cut -d" " -f1)"'
+    ) -join "`n"
+    $tmp = Join-Path $env:TEMP 'orbit-setup-upload'
+    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+    $remoteFile = Join-Path $tmp 'orbit-setup-upload.sh'
+    [IO.File]::WriteAllText($remoteFile, $remote + "`n", (New-Object Text.UTF8Encoding $false))
+    Invoke-Native 'scp' ($scpArgs + @($remoteFile, 'orbit@127.0.0.1:~/orbit-setup-upload.sh'))
+    $pw = Read-GuestPassword
+    try {
+        $out = @([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pw)) | & ssh @sshArgs orbit@127.0.0.1 'bash ~/orbit-setup-upload.sh')
+        if ($LASTEXITCODE -ne 0) { throw "Uploading in the VM failed (exit $LASTEXITCODE)." }
+    } finally { $pw = $null; [GC]::Collect() }
+    $out | Where-Object { $_ -notmatch '^SHA256 ' } | ForEach-Object { Write-Host "   $_" }
+    $remoteHash = (@($out | Where-Object { $_ -match '^SHA256 ' }) | Select-Object -Last 1) -replace '^SHA256 ', ''
+    $localHash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($remoteHash -ne $localHash) { throw "The copy in the VM does not match (SHA-256 $remoteHash, local $localHash)." }
+    Write-Host "Uploaded $file to $Name (SHA-256 $localHash). PCs download it from https://orbit:8443/get" -ForegroundColor Green
+}
+
+# -UploadOnly: send an existing build as it is, nothing is compiled.
+if ($UploadOnly) {
+    if (-not (Test-Path -LiteralPath $UploadOnly -PathType Leaf)) { throw "File not found: $UploadOnly" }
+    $leaf = Split-Path -Leaf $UploadOnly
+    $m = [regex]::Match($leaf, '^Orbit-Setup-(\d{1,4}\.\d{1,4}\.\d{1,6})\.exe$')
+    if (-not $m.Success) {
+        throw "$leaf`: give the versioned file Orbit-Setup-<version>.exe (the Orbit server picks the newest by its name)."
+    }
+    $named = $m.Groups[1].Value
+    $fv = (Get-Item -LiteralPath $UploadOnly).VersionInfo
+    if ($fv.ProductName -ne 'Orbit' -or $fv.FileVersion -ne "$named.0") {
+        throw "$leaf is not Orbit Setup $named (product '$($fv.ProductName)', file version $($fv.FileVersion))."
+    }
+    Send-SetupToVm (Resolve-Path -LiteralPath $UploadOnly).Path
+    return
 }
 
 # ---------------------------------------------------------------- checks
@@ -215,61 +295,6 @@ using System.Reflection;
     Write-Host "Update keys inside (signed releases only): $($keyIds -join ', ')"
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
-}
-
-# ---------------------------------------------------------------- upload to the VM
-function Read-GuestPassword {
-    $f = Join-Path $VmRoot "secrets\$Name-guest-password.dpapi"
-    if (-not (Test-Path -LiteralPath $f)) { throw "Guest password file not found: $f" }
-    $sec = ConvertTo-SecureString -String (Get-Content -LiteralPath $f -Raw).Trim()
-    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-    try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
-    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
-}
-
-function Send-SetupToVm([string]$Path) {
-    $file = Split-Path -Leaf $Path
-    $sshArgs = @('-o', 'BatchMode=yes', '-p', "$SshPort", '-i', $SshKey)
-    $scpArgs = @('-o', 'BatchMode=yes', '-P', "$SshPort", '-i', $SshKey)
-    Invoke-Native 'ssh' ($sshArgs + @('orbit@127.0.0.1', 'rm -rf ~/orbit-setup-upload && mkdir -p ~/orbit-setup-upload'))
-    Invoke-Native 'scp' ($scpArgs + @('-p', $Path, "orbit@127.0.0.1:~/orbit-setup-upload/$file"))
-    $remote = @(
-        '#!/bin/bash',
-        'set -euo pipefail',
-        'IFS= read -r LINE',
-        'PW="$(printf %s "$LINE" | tr -cd ''A-Za-z0-9+/='' | base64 -d)"',
-        'unset LINE',
-        "F='$file'",
-        "KEEP=$Keep",
-        'SRC="$HOME/orbit-setup-upload/$F"',
-        'DST=/opt/orbit/agent-installer',
-        'S() { printf "%s\n" "$PW" | sudo -S -p "" "$@"; }',
-        'S install -d -m 0755 "$DST"',
-        # Copy under a name the backend ignores, then rename: nobody downloads a half-written file.
-        'S install -p -m 0644 "$SRC" "$DST/$F.part"',
-        'S mv -f "$DST/$F.part" "$DST/$F"',
-        # Keep only the newest $KEEP Setup programs (by version).
-        'ls -1 "$DST" | sed -nE ''s/^Orbit-Setup-([0-9]+\.[0-9]+\.[0-9]+)\.exe$/\1/p'' | sort -rV | tail -n +$((KEEP + 1)) |',
-        '  while read -r v; do S rm -f "$DST/Orbit-Setup-$v.exe"; echo "removed old Orbit Setup $v"; done',
-        'unset PW',
-        'rm -rf "$HOME/orbit-setup-upload" "$HOME/orbit-setup-upload.sh"',
-        'echo "SHA256 $(sha256sum "$DST/$F" | cut -d" " -f1)"'
-    ) -join "`n"
-    $tmp = Join-Path $env:TEMP 'orbit-setup-upload'
-    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-    $remoteFile = Join-Path $tmp 'orbit-setup-upload.sh'
-    [IO.File]::WriteAllText($remoteFile, $remote + "`n", (New-Object Text.UTF8Encoding $false))
-    Invoke-Native 'scp' ($scpArgs + @($remoteFile, 'orbit@127.0.0.1:~/orbit-setup-upload.sh'))
-    $pw = Read-GuestPassword
-    try {
-        $out = @([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pw)) | & ssh @sshArgs orbit@127.0.0.1 'bash ~/orbit-setup-upload.sh')
-        if ($LASTEXITCODE -ne 0) { throw "Uploading in the VM failed (exit $LASTEXITCODE)." }
-    } finally { $pw = $null; [GC]::Collect() }
-    $out | Where-Object { $_ -notmatch '^SHA256 ' } | ForEach-Object { Write-Host "   $_" }
-    $remoteHash = (@($out | Where-Object { $_ -match '^SHA256 ' }) | Select-Object -Last 1) -replace '^SHA256 ', ''
-    $localHash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($remoteHash -ne $localHash) { throw "The copy in the VM does not match (SHA-256 $remoteHash, local $localHash)." }
-    Write-Host "Uploaded $file to $Name (SHA-256 $localHash). PCs download it from https://orbit:8443/get" -ForegroundColor Green
 }
 
 if ($Upload) { Send-SetupToVm (Join-Path $OutDir "Orbit-Setup-$Version.exe") }
