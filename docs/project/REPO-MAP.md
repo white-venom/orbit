@@ -1,6 +1,6 @@
 # Orbit — repository map
 
-*Last updated: 2026-10-01 (Phase 2b; Agent releases)*
+*Last updated: 2026-10-01 (Phase 2b; Agent releases; docs checked against the tree)*
 
 ```
 Orbit/
@@ -9,19 +9,23 @@ Orbit/
 ├── chat-backup/           Backup of the first planning chat (history only)
 │
 ├── docs/
-│   ├── project/           ← these living docs: overview, phases, progress, decisions, map, and
+│   ├── project/           ← these living docs (README.md lists them): overview, phases, progress, decisions, map,
 │   │                      BEFORE-ROLLOUT.md (testing shortcuts to change before the rollout),
-│   │                      HANDOFF-PHASE2.md (start of Phase 2), COORDINATION.md (the board every session and
-│   │                      helper reads first: live lock, file claims, queue of live steps, log)
+│   │                      HANDOFF-PHASE2.md (the Phase 1 → 2 handoff: rules, cheat sheet), COORDINATION.md (the board
+│   │                      every session and helper reads first: live lock, file claims, live state, queue, log),
+│   │                      PHASE3-PLAN.md (draft plan for Phase 3, restrictions)
 │   ├── api-contract.md    The API shared by frontend and backend (change here first)
 │   ├── zabbix-items.md    The orbit.* agent items: interval, JSON shape, which fields they feed
 │   ├── security-review.md How safe the dashboard, network and PCs are; what is left; live steps
 │   └── setup/             Step-by-step guides: 01 admin one-time · 02 create VM · 03 inside VM ·
-│                          04 firewall prep · 05 first test PCs · 06 move to Xeon · 07 agent updates
+│                          04 firewall prep · 05 agent on the PCs (Orbit Setup, zip, discovery) · 06 move to Xeon ·
+│                          07 agent updates and releases
 │
 ├── design-system/orbit/MASTER.md   Colours, type, spacing, components, rules (source of truth)
 │
 ├── frontend/              Dashboard (React + TypeScript + Vite + Tailwind)
+│   ├── e2e/               Playwright browser tests (one spec file per feature; own throw-away backend + SQLite)
+│   ├── e2e-selenium/      Selenium smoke tests against a running Orbit (also the live VM, read-only)
 │   └── src/
 │       ├── pages/         One file per screen (overview, devices, device-detail, pending, rdp,
 │       │                  security, logins, lines, firewalls, networks, locations, staff, audit, settings,
@@ -53,8 +57,11 @@ Orbit/
 │
 ├── backend/               API (FastAPI)
 │   ├── app/
+│   │   ├── main.py        The app: routers and background loops · config.py settings (ORBIT_* variables) ·
+│   │   │                  middleware.py (Origin check, JSON-only bodies, security headers)
 │   │   ├── routers/       One file per API area (auth, users, devices, rdp, lines…)
-│   │   ├── providers/     demo.py (fake data), zabbix.py (real data), base.py (interface)
+│   │   ├── providers/     demo.py (fake data), zabbix.py (real data), base.py (interface), zabbix_firewall.py
+│   │   ├── firewalls/     FortiGate / Sophos read-only API test, syslog threat counter, encrypted logins
 │   │   ├── models.py      Database tables · schemas.py response shapes
 │   │   ├── security.py    Passwords, sessions, 2FA, step-up tokens · permissions.py, scope.py rights
 │   │   ├── control.py     Guard rails for every Phase 2 control action: right → device → manage scope →
@@ -89,27 +96,35 @@ Orbit/
 │   │   ├── pc_data.py     Agent 0.2.4 data into work hours / app usage / device events (the loop) · pc_inventory.py
 │   │   │                  (new hardware + security fields) · demo_pc_data.py · routers/pc_data.py
 │   │   └── reports.py · messages.py · windows_updates.py   Reports (Excel), message and Windows Update jobs
-│   ├── alembic/           Database migrations
-│   └── tests/             pytest (fixtures/: sample FortiGate + Sophos traffic logs, fake addresses only)
+│   ├── alembic/           Database migrations (head `0015`)
+│   └── tests/             pytest (fixtures/: sample FortiGate + Sophos traffic logs, fake addresses only;
+│                          load/: the load test)
 │
 ├── agent/                 What gets installed on every Windows PC and server
 │   ├── collectors/        PowerShell scripts behind the orbit.* Zabbix items (linecheck.ps1 = trading
 │   │                      line pings from a PC on the trading network; neighbors.ps1 = the PC's ARP table for
 │   │                      network discovery; activity.ps1 / events.ps1 = agent 0.2.4 PC data)
-│   ├── helper/            Runs in each user session (idle time, window titles; screenshots are taken by a
-│   │                      SYSTEM job through MeshCentral instead, see backend/app/screenshots.py)
+│   ├── helper/            Runs in each user session (idle time, window titles, today's active time and foreground
+│   │                      apps for work hours / app usage; screenshots are taken by a SYSTEM job through
+│   │                      MeshCentral instead, see backend/app/screenshots.py)
 │   ├── updater/           updater.ps1: installs signed agent updates (task, SYSTEM, every 15 min) and
 │   │                      restarts a silent Zabbix agent when Orbit says so (watchdog)
-│   ├── VERSION            Agent version (0.2.4)
+│   ├── VERSION            Agent version (0.2.5)
 │   ├── setup/             Orbit Setup.exe (the installer window) + Orbit.exe (tray icon): C# for .NET Framework 4,
 │   │                      built by infra/tools/New-OrbitSetupExe.ps1 with Windows' own csc.exe (README inside);
 │   │                      the update public key(s) are built in, ReleaseCheck.cs refuses unsigned installers
 │   ├── zabbix/            Agent 2 config template + UserParameters
-│   ├── installer/         Install-Orbit.ps1 (+ .cmd), Push-OrbitInstall.ps1 (mass install)
+│   ├── installer/         Install-Orbit.ps1 (+ .cmd), Push-OrbitInstall.ps1 (mass install), update-pubkey.txt (the
+│   │                      key every update must be signed with); bin/ is not in git (Zabbix MSI, MeshCentral agent,
+│   │                      root CA, Zabbix PSK key, tray/ = Orbit.exe + Orbit-Setup.exe from New-OrbitSetupExe.ps1;
+│   │                      list in bin/README.md)
 │   └── tests/             Test-Collectors.ps1 (read-only local test), Test-Updater.ps1 (temp folder only),
-│                          Test-AgentHardening.ps1 (agent config allow-list, PSK, data-folder repair)
+│                          Test-AgentHardening.ps1 (agent config allow-list, PSK, data-folder repair),
+│                          Test-SetupBuild.ps1 (builds Orbit Setup + tray, checks TLS and the signed-release check
+│                          against setup-test-server.js on 127.0.0.1)
 │
 ├── web/setup-site/        The public Orbit Setup download page (Vercel project orbit-setup): index.html + style.css
+│                          + vercel.json
 │
 └── infra/                 Server side
     ├── host/              Windows host: Setup-OrbitHost.ps1 (admin, once), New-OrbitVM.ps1,
@@ -140,6 +155,9 @@ Orbit/
 | `C:\Users\SUJEET\tools\` | Portable Node.js, Git and GitHub CLI (no admin needed) |
 | `C:\Users\SUJEET\Downloads\Orbit-installers\` | VirtualBox + VC++ installers and the admin run script |
 | `E:\Orbit-VM\` | VM files, backups and control folder (created by the admin script); `secrets\orbit-agent-signing.*` = the update signing key (back it up offline), `agent-packages\` = built update packages |
-| `%USERPROFILE%\Orbit-releases\` | Signed release bundles `Orbit-Release-<v>.zip` made by `New-OrbitRelease.ps1` (on C:, not E:), uploaded in Agent updates → Releases |
+| `%USERPROFILE%\Orbit-releases\` | Signed release bundles `Orbit-Release-<v>.zip` made by `New-OrbitRelease.ps1` (on C:, not E:), uploaded in Agent updates → Releases. They hold the Zabbix key: keep them on this PC |
+| `%USERPROFILE%\Downloads\` | Build output: `Orbit-Agent-Installer-<v>.zip`, `Orbit-Setup-<v>.exe` / `Orbit-Setup.exe` |
+| `C:\Orbit-Backups\backups\` | The VM's nightly backups pulled to the host (`Pull-OrbitBackup.ps1 -Destination …`; on C: because E: is filling up) |
+| `C:\Orbit-Lab\` | Disks of the ops session's Windows lab VMs `ORBIT-LAB-01/02` (tests only; never on E:) |
 | GitHub | https://github.com/white-venom/orbit (private) |
-| Vercel | Project `orbit-setup` (account white-venom): the public Orbit Setup download page, published by `infra\tools\Publish-OrbitSetupSite.ps1` |
+| Vercel | Project `orbit-setup` (account white-venom): the public Orbit Setup download page https://orbit-setup-taupe.vercel.app, published by `infra\tools\Publish-OrbitSetupSite.ps1` |

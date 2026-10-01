@@ -46,18 +46,38 @@ All of them use the `ORBIT_` prefix. They can also go in `backend/.env`.
 | `ORBIT_ZABBIX_VERIFY_TLS` | `true` | Set to `false` only for a self-signed Zabbix certificate |
 | `ORBIT_ZABBIX_PROBE_HOST` | `orbit-probe` | The Zabbix host on the cloud proxy that pings the static IPs (`icmpping[<ip>]`) |
 | `ORBIT_ZABBIX_SYNC_SECONDS` | `300` | How often Zabbix hosts are copied into Orbit as pending devices |
+| `ORBIT_ZABBIX_SWITCH_TEMPLATES` / `_SWITCH_GROUP` | `Network Generic Device by SNMP,Orbit Switch SNMP` / `Orbit/Switches` | Templates and host group for switches added from Orbit |
+| `ORBIT_ZABBIX_LINE_GROUP` | `Orbit/Lines` | Host group for trading lines checked from the server (`orbit-line-<id>`) |
+| `ORBIT_SYSLOG_DIR` | `/var/log/orbit-syslog` | Firewall syslog files (threats blocked 24h, data used per site). Empty = off |
 | `ORBIT_CORS_ORIGINS` | empty | Comma-separated origins, only if needed |
+| `ORBIT_ALLOWED_ORIGINS` | empty | Extra browser origins allowed to write (CSRF check), only behind a proxy that rewrites `Host` |
 | `ORBIT_BOOTSTRAP_ADMIN_USER` / `_PASSWORD` | – | The first super admin (password: 10+ characters) |
 | `ORBIT_AUTO_MIGRATE` | `true` | Run the Alembic migrations on start-up |
 | `ORBIT_AUTO_SEED` | `true` | Seed the demo data into an empty DB in demo mode |
 | `ORBIT_REFRESH_SECONDS` | `30` | The minimum gap between live refreshes (session sync, online/offline events) |
-| `ORBIT_DISCOVERY_ENABLED` | `false` | Network scan for devices without the agent. Turn it on **only inside the Orbit VM**. |
-| `ORBIT_DISCOVERY_INTERVAL_MINUTES` | `30` | Gap between scheduled scans (minimum 5). The first run starts 1 minute after start-up. |
-| `ORBIT_DISCOVERY_SUBNETS` | empty | Comma-separated CIDRs to scan, e.g. `192.168.5.0/24,10.10.2.0/24`. Empty = every network on the Networks page. |
-| `ORBIT_DISCOVERY_ALLOW_LARGE` | `false` | Networks of /16 or larger are skipped unless this is `true` |
-| `ORBIT_DISCOVERY_MAX_HOSTS` | `4096` | Most IPs probed in one run (across all networks) |
-| `ORBIT_DISCOVERY_TIMEOUT_MS` | `600` | Timeout for each ICMP / TCP / NetBIOS probe |
-| `ORBIT_DISCOVERY_CONCURRENCY` | `64` | Probes in flight at the same time |
+| `ORBIT_DISCOVERY_ENABLED` | `false` | Network discovery of devices without the agent. Turn it on **only inside the Orbit VM**. |
+| `ORBIT_DISCOVERY_SOURCES` | `agents` | `agents` = the PCs' ARP tables (`orbit.neighbors`; works behind the VM's NAT); `active` = probes from the VM + Zabbix discovery rules (off: the NAT answers every address); comma-separated |
+| `ORBIT_DISCOVERY_MAX_AGE_DAYS` | `7` | Unknown devices not seen this long are retired; older ARP tables are not read |
+| `ORBIT_DISCOVERY_INTERVAL_MINUTES` | `30` | Gap between scheduled runs (minimum 5). The first run starts 1 minute after start-up. |
+| `ORBIT_DISCOVERY_SUBNETS` | empty | `active` only: comma-separated CIDRs to scan, e.g. `192.168.5.0/24,10.10.2.0/24`. Empty = every network on the Networks page. |
+| `ORBIT_DISCOVERY_ALLOW_LARGE` | `false` | `active` only: networks of /16 or larger are skipped unless this is `true` |
+| `ORBIT_DISCOVERY_MAX_HOSTS` | `4096` | `active` only: most IPs probed in one run (across all networks) |
+| `ORBIT_DISCOVERY_TIMEOUT_MS` | `600` | `active` only: timeout for each ICMP / TCP / NetBIOS probe |
+| `ORBIT_DISCOVERY_CONCURRENCY` | `64` | `active` only: probes in flight at the same time |
+| `ORBIT_AGENT_PACKAGES_DIR` | `./agent-packages` | Signed agent update packages published over SSH (read-only; VM: `/srv/agent-packages`) |
+| `ORBIT_AGENT_INSTALLER_DIR` | `./agent-installer` | Installer zips and `Orbit-Setup-<v>.exe` copied with `-Upload` (read-only; VM: `/srv/agent-installer`) |
+| `ORBIT_AGENT_RELEASES_DIR` | `./agent-releases` | Signed release bundles uploaded on the dashboard (read-write; VM: volume `orbit-releases`) |
+| `ORBIT_PACKAGE_STORE_DIR` | `./package-store` | Software library installers (read-write; VM: volume `orbit-packages`) |
+| `ORBIT_PUBLIC_URL` | `https://orbit:8443` | The address PCs use for Orbit (software downloads, screenshot uploads) |
+| `ORBIT_MESH_URL` | `http://meshcentral:4430` | MeshCentral inside the Docker network |
+| `ORBIT_MESH_TOKEN_KEY` | empty | MeshCentral's login token key (written by `bootstrap.sh`). Empty = remote control is off (zabbix mode) |
+| `ORBIT_MESH_USER` | `admin` | The MeshCentral account Orbit acts as (bootstrap sets the oldest site admin) |
+| `ORBIT_MESH_GROUPS` | `Orbit` | MeshCentral device group(s) Orbit uses |
+| `ORBIT_MESH_PUBLIC_URL` | `https://mesh.orbit:8443` | The MeshCentral address in remote-session links |
+| `ORBIT_JOBS_SECONDS` / `ORBIT_MESH_SYNC_SECONDS` | `5` / `60` | Control job runner and MeshCentral device sync intervals |
+| `ORBIT_CONTROL_LOOPS` | `true` | Run the MeshCentral sync, job runner and schedule loops (tests turn them off) |
+
+The small settings changed in the dashboard (remote-session consent, power warning minutes, market-hours guards, screenshot days, the compliance report's firm name, the public Setup page, the installer for new installs) live in the database, with defaults in `app/app_settings.py`.
 
 Generate the keys:
 ```powershell
@@ -76,10 +96,12 @@ The demo data contains:
 - Head Office (Accounts R1, Sales R2, IT R3, Server Room SR) and 3 branches
 - 150 PCs, 20 RDP servers and 2 other servers
 - switches and printers
-- 5 lines and 4 firewalls
+- 5 internet lines (3 leased, 2 broadband), 5 trading lines (two members with a Tata + Airtel pair, one single BSE colo line) and 4 firewalls
 - 6 subnets
 - 6 pending devices and 3 unknown devices
 - live RDP sessions from branch PCs, plus 7 days of session history
+- a shared PC, a trading PC and agentless RDP-connected branch PCs
+- 30 days of work hours, app usage and PC events (`app/demo_pc_data.py`), agent update versions with a rollout, and a simulated MeshCentral (`app/mesh/fake.py`), so control actions (remote, screenshots, power, scripts, installs) finish at once
 
 The values change slowly over time.
 
@@ -164,8 +186,9 @@ The container runs as a non-root user. Caddy terminates HTTPS in front of it.
 - **Auth:**
   - Argon2 password hashes.
   - A signed JWT in the httpOnly cookie `orbit_session` (SameSite=Strict).
-  - Optional TOTP 2FA.
-  - After 5 failed logins for the same username and IP, that pair is locked for 5 minutes (429 `too_many_attempts`). The lock is kept in memory.
+  - Optional TOTP 2FA, for super admins only.
+  - After 5 failed logins for the same username within 5 minutes, it is locked for 5 minutes (429 `too_many_attempts`). A browser that signed in as that user before (cookie `orbit_device`) has its own counter; all other browsers share their IP's, which behind the VM's NAT is everyone. The lock is kept in memory.
+  - "Confirm it's you" (step-up, `POST /api/auth/step-up`): a 5-minute cookie before control actions and other sensitive changes.
   - Logout, a password change or deactivation ends the user's existing sessions.
 - **Permissions:**
   - `super_admin` has everything. At most 2 can be active.
@@ -178,10 +201,13 @@ The container runs as a non-root user. Caddy terminates HTTPS in front of it.
   - raises `room_switch_suspect` when every PC (3 or more) in a room goes offline.
 - **Zabbix mode:**
   - A background loop (`sync_hosts`) copies auto-registered agent hosts into Orbit as **pending** devices. The identity is `orbit.inventory.device_key`: BIOS serial → SMBIOS UUID → baseboard serial → NIC MAC.
-  - Live values are read with `item.get` (30 s cache), `trigger.get`, `history.get` and `trend.get`.
-  - Lines are linked through `lines.zabbix_host_id` (items `icmpping`, `icmppingsec`, `icmppingloss`). The outside checks come from the probe host (`icmpping[<ip>]`).
-  - Firewalls are linked through `firewalls.zabbix_host_id` (SNMP interface availability plus `system.cpu.util`, `vm.memory.util`, `fw.sessions`, `fw.threats.24h`, `vpn.tunnel.status[<name>]`).
-- **Network discovery** (`app/discovery.py`, off by default):
+  - Live values are read with `item.get` (30 s cache), `trigger.get`, `history.get` and `trend.get`. The regular read asks only for the items it maps (`ORBIT_ITEM_PREFIXES`); `orbit.neighbors`, `orbit.activity` and `orbit.events` are read by their own loops.
+  - Trading lines: by default a checker PC on the trading network pings the gateways (`orbit.linecheck`, template "Orbit Line Checker", linked by the backend with the host macro `{$ORBIT.LINE.TARGETS}`); the server method uses a host `orbit-line-<id>` with `icmpping` / `icmppingsec` / `icmppingloss` simple checks. Internet lines' outside view comes from the branch-PC outside checker (`orbit.outside`), else the optional cloud probe (`icmpping[<ip>]` on `orbit-probe`).
+  - Firewalls: SNMP through Zabbix ("FortiGate by SNMP" / "Orbit Sophos SFOS by SNMP"), found by SNMP interface IP = `mgmt_ip`; key mapping in `app/providers/zabbix_firewall.py` and `infra/zabbix/README.md` → "Firewalls". Threats blocked 24h from syslog.
+  - Background loops (zabbix mode): host sync, live refresh (30 s), data used per card and per site (`app/data_usage.py`, `app/site_usage.py`), PC data from agent 0.2.4 (`app/pc_data.py`: work hours, app usage, PC events).
+- **Phase 2 control** (`app/mesh/`, `app/jobs.py`, `app/control.py`): Orbit drives MeshCentral as one account with self-signed short login cookies; every action passes the guard rails (right → device → approved → manage scope → step-up) and becomes a job with one row per device; offline PCs wait until the job expires. Loops: MeshCentral device sync, job runner, power schedules, the restart after Windows updates. Demo mode uses a simulated MeshCentral.
+- **Agent updates and releases** (`app/agent_updates.py`, `app/agent_releases.py`, `app/agent_installer.py`, `app/setup.py`): signed packages and release bundles are only verified here, never signed (the key stays on the host PC); the update check, installer downloads, 1-hour links and Orbit Setup's install codes and enrollment.
+- **Network discovery** (`app/discovery.py`, off by default; on in agent mode on `orbit-test` since 2026-10-01):
   - **Default source `agents`** (`ORBIT_DISCOVERY_SOURCES=agents`): the ARP tables the approved PCs report (`orbit.neighbors`, agent 0.2.4, every 15 min). One device per MAC (`SCAN-<MAC>`), known devices matched by MAC and IP, a maker hint from the MAC prefix, only "reachable" entries count as seen now, tables older than `ORBIT_DISCOVERY_MAX_AGE_DAYS` (7) are ignored.
   - **`active` (off by default):** routed probes from the VM: ICMP echo (`icmplib`, unprivileged; skipped if the OS does not allow it), TCP connect on 22, 23, 80, 135, 139, 443, 445, 515, 554, 631, 3389, 8080, 9100, then reverse DNS and a NetBIOS name query (UDP 137), plus Zabbix network discovery (`drule.get`, `dhost.get`) when an enabled rule exists. The VM is behind VirtualBox NAT, which completes TCP handshakes for addresses that don't exist: a guard marks a network that answers implausibly as `unreliable` and adds or retires nothing from it.
   - A new device is a pending `unknown` device (`SCAN-<MAC>`, or `SCAN-<ip>` from the probe) with a guessed kind (printer, windows, camera, network_device, linux, web_device, unknown) and a `new_device` event. Known ones only update `last_seen_at`. Pending unknown devices unseen for 7 days are retired; one whose IP now belongs to an agent device is retired at once. `python -m app.discovery_cli purge-scan-run` (host: `infra\host\Clear-OrbitScanFinds.ps1`) deletes the untouched rows of a bad run, dry run first.

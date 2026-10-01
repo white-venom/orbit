@@ -10,6 +10,9 @@ powershell -ExecutionPolicy Bypass -File .\Update-OrbitVM.ps1
 ```
 - It reads the VM guest password from `E:\Orbit-VM\secrets` for `sudo`, and never shows it.
 - It checks `/api/health` and that the dashboard page loads on `https://192.168.5.67:8443` at the end.
+- `-SkipUiBuild` deploys the backend only (when the dashboard did not change). `-Name orbit-live` for the live VM later.
+- Migrations run by themselves when the backend starts.
+- A new `orbit.*` item in the Zabbix template: `powershell -ExecutionPolicy Bypass -File .\Import-OrbitZabbixTemplates.ps1`, **after** the PCs run the agent version that has it (`07-agent-updates.md`).
 - The manual steps below are the same thing, done by hand.
 
 ## 1. Send the code to the VM (Windows PowerShell, sujeet)
@@ -130,11 +133,11 @@ Done for `orbit-test` on 2026-09-25 (all passwords are DPAPI files in `E:\Orbit-
 
 ## 8. Backup check
 - In the VM: `sudo orbit-backup`. A backup should be created in `/opt/orbit/backups/<date>`.
-- Pull the backup to Windows:
+- Pull the backup to Windows (default folder `E:\Orbit-VM\backups`; while E: is filling up, use `-Destination C:\Orbit-Backups\backups`):
   ```
   .\Pull-OrbitBackup.ps1
   ```
-- To make it automatic every day (with a copy to another machine):
+- To make it automatic every day (with a copy to another machine; Windows asks for your password once, because the task also runs while you are logged off):
   ```
   .\Pull-OrbitBackup.ps1 -RegisterTask -CopyTo \\<other-machine>\OrbitBackup
   ```

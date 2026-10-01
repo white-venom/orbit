@@ -25,7 +25,7 @@ from ..control import (
 from ..deps import DbDep, ProviderDep, ScopeDep, UserDep, check_step_up
 from ..errors import ApiError, forbidden, not_found
 from ..jobs import create_job
-from ..models import Branch, ControlJob, Device, PowerSchedule, Room, User
+from ..models import Branch, ControlJob, Device, Event, PowerSchedule, Room, User
 from ..permissions import has_permission
 from ..providers.base import Provider
 from ..remote import mesh_link
@@ -373,12 +373,34 @@ def bulk_power(body: BulkPowerIn, bulk: PowerBulk, request: Request, db: DbDep, 
     return job_out(job)
 
 
+def _clearing_rule(request: Request, db: Session, user: User, d: Device, act: str, label: str, effect: str) -> None:
+    """Clearing a protection ("never switch off", "Trading PC") lowers the power rules for that device: it needs
+    "Confirm it's you" and leaves a warning event, so it can't happen quietly (security review B10)."""
+    try:
+        check_step_up(request, user)
+    except ApiError:
+        record_control(db, request, user, act, d, "refused", "step_up_required", {"on": False})
+        raise
+    who = (user.full_name or "").strip() or user.username
+    db.add(
+        Event(
+            severity="warning",
+            kind="power_rule_cleared",
+            title=f'{d.alias or d.hostname}: "{label}" cleared by {who}; {effect}'[:255],
+            device_id=d.id,
+            room_id=d.room_id,
+        )
+    )
+
+
 @router.post("/devices/{device_id}/power-protect", response_model=ProtectOut)
 def set_power_protect(
     device_id: int, body: ProtectIn, request: Request, db: DbDep, user: UserDep, scope: ScopeDep
 ) -> ProtectOut:
     d = _power_device(db, request, user, scope, device_id, "power.protect")
     before = d.power_protect
+    if before and not body.on:
+        _clearing_rule(request, db, user, d, "power.protect", "Never switch off", "it can be switched off again")
     d.power_protect = body.on
     record_control(db, request, user, "power.protect", d, "ok", None, {"on": body.on, "was": before}, commit=False)
     db.commit()
@@ -392,6 +414,10 @@ def set_trading_pc(
     """Mark a dealer PC as a trading PC: restart, shutdown and sleep are refused in market hours on any network."""
     d = _power_device(db, request, user, scope, device_id, "power.trading_pc")
     before = d.trading_pc
+    if before and not body.on:
+        _clearing_rule(
+            request, db, user, d, "power.trading_pc", "Trading PC", "it can be restarted in market hours again"
+        )
     d.trading_pc = body.on
     record_control(db, request, user, "power.trading_pc", d, "ok", None, {"on": body.on, "was": before}, commit=False)
     db.commit()

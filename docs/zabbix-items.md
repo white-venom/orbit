@@ -2,29 +2,34 @@
 
 All items are **Zabbix agent (active)** items served by Zabbix Agent 2 through the UserParameters in
 `agent/zabbix/zabbix_agent2.d/orbit.conf`. Each one runs a collector in `C:\Program Files\Orbit\collectors\`.
-Every key takes no parameters. The **type of information** is *Text*, except `orbit.internet`, which is *Character*.
+Every key takes no parameters, except `orbit.linecheck[<ips>]`. The **type of information** is *Text*, except `orbit.internet`, which is *Character*.
 The backend parses the JSON and maps it onto the API contract (`docs/api-contract.md`).
 
 Keep the history of the big items short (e.g. 7 days). Only the latest value is needed for the live view.
 Change detection (req 22–25) compares the latest value with the previous one.
 
+The backend's regular 30-second read asks Zabbix only for the items it maps (`ORBIT_ITEM_PREFIXES` in `backend/app/providers/zabbix.py`). `orbit.neighbors`, `orbit.activity` and `orbit.events` are left out of it: their own loops read them (`app/discovery.py`, `app/pc_data.py`), and their large values would otherwise ride along on every refresh (changed 2026-10-01). A test fails when a new `orbit.*` key is neither in that list nor read elsewhere.
+
+**Intervals:** the template polls some items more often than the data changes, and its *Discard unchanged with heartbeat* step keeps a value only when it changed or when the heartbeat time has passed. "5m / 1h" below = asked every 5 minutes, stored on change and at least every hour.
+
 | Key | Interval | Item timeout (7.0) | Templates | Output | Feeds (contract) |
 |---|---|---|---|---|---|
-| `orbit.inventory` | 1h | 15s | all Windows | JSON object | `DeviceDetail.hardware` (0.2.4: monitors, keyboards / mice, printers, cable or Wi-Fi), `.os`, `.windows_activation`, `DeviceSummary.hostname / serial / os_name / logged_in_user / uptime_seconds` and the list's brand / model / CPU / RAM / storage columns, `agent_version`, req 5, 13, 22, 25 |
-| `orbit.ips` | 10m | 5s | all Windows | JSON array | `DeviceDetail.ips`, `DeviceSummary.primary_ip` (item 0), `Network` source=agent, req 8 |
-| `orbit.software` | 6h | 15s | all Windows | JSON array | `DeviceDetail.software`, req 5, 23 (new-software alert) |
-| `orbit.ports` | 10m | 10s | all Windows | JSON array | `DeviceDetail.open_ports`, req 12 |
+| `orbit.inventory` | 5m / 1h | 15s | all Windows | JSON object | `DeviceDetail.hardware` (0.2.4: monitors, keyboards / mice, printers, cable or Wi-Fi), `.os`, `.windows_activation`, `DeviceSummary.hostname / serial / os_name / logged_in_user / uptime_seconds` and the list's brand / model / CPU / RAM / storage columns, `agent_version`, req 5, 13, 22, 25 |
+| `orbit.ips` | 2m / 10m | 5s | all Windows | JSON array | `DeviceDetail.ips`, `DeviceSummary.primary_ip` (item 0), `Network` source=agent, req 8 |
+| `orbit.software` | 5m / 6h | 15s | all Windows | JSON array | `DeviceDetail.software`, req 5, 23 (new-software alert) |
+| `orbit.ports` | 5m / 10m | 10s | all Windows | JSON array | `DeviceDetail.open_ports`, req 12 |
 | `orbit.internet` | 60s | 5s | all Windows | `internet_ok` \| `lan_only` \| `offline` | `DeviceSummary.internet`, `overview.internet`, req 11 |
 | `orbit.users` | 60s | 10s | all Windows | JSON object | `DeviceDetail.users`, `.users_totals`, `DeviceSummary.users_count`, `/rdp/servers` per-user bars; on RDP servers also `RdpSession` (live + history), req 3, 9, 19 |
 | `orbit.users.count` | dependent | – | all Windows | number | Zabbix graphs/triggers only (`$.users.length()`) |
 | `orbit.sessions` | 60s | 10s | **RDP servers only** | JSON array | fallback for `RdpSession` when `orbit.users` has no fresh value; marks the host as an RDP server |
 | `orbit.idle` | 60s | 5s | all Windows | JSON array | `DeviceSummary.last_input_at` (newest entry), req 13 |
-| `orbit.security` | 1h | 15s | all Windows | JSON object | `DeviceDetail.security` (0.2.4: BitLocker, local admins, screen lock, Windows Firewall), req 25 |
+| `orbit.security` | 5m / 1h | 15s | all Windows | JSON object | `DeviceDetail.security` (0.2.4: BitLocker, local admins, screen lock, Windows Firewall), req 25 |
 | `orbit.logons` | 5m | 10s | all Windows | JSON array | `LogonEvent` rows (`GET /logons`, `DeviceDetail.last_logons`), req 24 |
 | `orbit.activity` | 5m | 10s | all Windows (agent 0.2.4) | JSON object | `user_activity_days`, `app_usage_days` (device Activity tab, Work hours and App usage reports) |
 | `orbit.events` | 5m | 10s | all Windows (agent 0.2.4) | JSON object | `device_events` (device Events tab): USB drives, blue screens, app crashes / hangs |
 | `orbit.neighbors` | 15m | 10s | all Windows (agent 0.2.4) | JSON object | network discovery ("Unknown devices" on Pending): the PC's ARP table, merged over all approved PCs |
 | `orbit.outside` | 2m | 15s | **outside-checker PC only** | JSON object | `Line.static_ip_checks[].outside_ok / latency_ms`, `Line.outside_ok`, req 11, 26 |
+| `orbit.linecheck["{$ORBIT.LINE.TARGETS}"]` | 30s | 12s | **line-checker PC only** ("Orbit Line Checker", linked by the backend) | JSON object + dependent numeric items per IP | trading lines: `Line.state`, `probe_checks`, market-hours uptime, req 26 |
 | `orbit.internet.detail` | – (on demand / test) | 5s | – | JSON object | troubleshooting only |
 
 The agent-wide `Timeout=10` in `zabbix_agent2.conf` covers the items that don't set their own timeout.
@@ -36,12 +41,13 @@ Auto-registration: `HostMetadata=orbit;<role>;key=<device_key>`, where role is `
 - metadata contains `orbit;pc` or `orbit;server` → add the host to `Orbit/Pending` and link the "Orbit Windows" template
 - metadata contains `orbit;rdp_server` → link "Orbit Windows" and "Orbit RDP Server" (this one holds `orbit.sessions`)
 - metadata contains `;outside_checker` (e.g. `orbit;pc;outside_checker;key=...`) → also link "Orbit Outside Checker" (holds `orbit.outside`)
+- "Orbit Line Checker" (holds `orbit.linecheck[...]`) is not linked by an action: the backend links it to the checker PC when a trading line names that PC (see `orbit.linecheck` below).
 
-Standard Zabbix Windows items stay in use for CPU, RAM, network traffic per NIC (`net.if.in/out` → `rx_bps/tx_bps`), uptime (`system.uptime`) and ping. Logon events come from `orbit.logons` (not a Zabbix `eventlog[]` item, which would send every raw event). The Orbit items only add what Zabbix doesn't have out of the box.
+Standard Zabbix Windows items stay in use for CPU, RAM (`system.cpu.util`, `vm.memory.size[pused]`), network traffic per NIC (`net.if.in/out` → `rx_bps/tx_bps`), uptime (`system.uptime`) and ping. Logon events come from `orbit.logons` (not a Zabbix `eventlog[]` item, which would send every raw event). The Orbit items only add what Zabbix doesn't have out of the box.
 
 ---
 
-## orbit.inventory (1h)
+## orbit.inventory (5m, stored on change / 1h)
 ```json
 {"hostname":"WIN-OBU4J742GQC","fqdn":"WIN-OBU4J742GQC","domain":null,"workgroup":"WORKGROUP","part_of_domain":false,
  "logged_in_user":null,"manufacturer":"Gigabyte Technology Co., Ltd.","model":"B760M H",
@@ -94,7 +100,7 @@ Standard Zabbix Windows items stay in use for CPU, RAM, network traffic per NIC 
   - `network_link`: the media of the cards that are up (virtual, VPN, Bluetooth adapters skipped): `ethernet`, `wifi`, `both` or `none`. For Wi-Fi, `netsh wlan show interfaces` (English Windows) gives the SSID, signal, band (or the channel: above 14 = 5 GHz) and link speeds — nothing else: never the Wi-Fi password or the saved profiles. netsh runs only on a PC with a Wi-Fi card that is up. (Windows 11 24H2 may hide the SSID from netsh without location access: then `ssid` is null.)
   - Timing: +60 ms (inventory 1.44 → 1.52 s warm on the dev PC).
 
-## orbit.ips (10m)
+## orbit.ips (2m, stored on change / 10m)
 ```json
 [{"interface":"Ethernet","description":"Realtek PCIe GbE Family Controller #2","family":"ipv4","ip":"192.168.5.67","prefix":24,
   "mac":"10:FF:E0:06:9E:85","gateway":"192.168.5.1","dhcp":false,"apipa":false,"speed_mbps":1000}]
@@ -103,7 +109,7 @@ Standard Zabbix Windows items stay in use for CPU, RAM, network traffic per NIC 
 - The list is sorted so that IPv4 entries with a gateway come first. Item 0 is `primary_ip`.
 - The extra fields (`description, family, apipa, speed_mbps`) are optional for the backend.
 
-## orbit.software (6h)
+## orbit.software (5m, stored on change / 6h)
 ```json
 [{"name":"Google Chrome","version":"154.0.8037.57","publisher":"Google LLC","installed_on":"2026-09-23","scope":"machine"}]
 ```
@@ -112,7 +118,7 @@ Standard Zabbix Windows items stay in use for CPU, RAM, network traffic per NIC 
 - Skips system components, child entries (`ParentKeyName`), updates, hotfixes and KBs. De-duplicates by name + version.
 - New-software alert (req 23): diff the list against the previous value and match names such as `AnyDesk|TeamViewer|uTorrent|BitTorrent|qBittorrent|Steam|Epic Games`.
 
-## orbit.ports (10m)
+## orbit.ports (5m, stored on change / 10m)
 ```json
 [{"proto":"tcp","port":3389,"address":"0.0.0.0","process":"svchost","pid":1234},{"proto":"udp","port":123,"address":"0.0.0.0","process":"svchost","pid":1500}]
 ```
@@ -207,7 +213,7 @@ The older, array-only form of `orbit.users` (same script, no `-Users`): the `use
 - A file is trusted only if its NTFS owner is the user named in it (or Administrators/SYSTEM).
 - Backend: `DeviceSummary.last_input_at` = the newest `last_input_at` across the entries.
 
-## orbit.security (1h)
+## orbit.security (5m, stored on change / 1h)
 ```json
 {"antivirus":{"name":"Microsoft Defender Antivirus","enabled":true,"up_to_date":true,"signature_age_days":0,"mode":"Normal"},
  "windows_update":{"pending_count":3,"last_installed_at":"2026-09-24T09:58:23Z","reboot_required":false,"scanned_at":"2026-09-25T01:12:00Z"},
@@ -335,6 +341,15 @@ The older, array-only form of `orbit.users` (same script, no `-Users`): the `use
 - No targets file → `{"checked_at":..,"source_public_ip":null,"targets":[],"error":"no targets file"}`, with no network traffic.
 - Backend: finds the `orbit.outside` item by key on any host (no setting). An IP counts as answering when the ping works **or** any listed port is open (firewalls often drop ping on the WAN). `latency_ms` is the ping time. `Line.outside_ok` is true when at least one of the line's static IPs answers, false when none does, and `null` when there's no value from the last 10 minutes. IPs not in the checker's list fall back to the optional cloud probe (`icmpping[<ip>]` on host `orbit-probe`), else `null`.
 - Trigger: *outside checker sent no data for 10m* (`{$ORBIT.OUTSIDE.NODATA}`).
+
+## orbit.linecheck (30s, line-checker PC only)
+```json
+{"checked_at":"2026-09-28T09:15:00Z","targets":[{"ip":"172.19.10.1","ok":1,"sent":5,"received":5,"loss_pct":0,"avg_ms":4.2,"max_ms":7}]}
+```
+- The trading lines' check (the Orbit host can't reach the trading gateways). A PC or server **on the trading network** pings them and reports through its normal agent connection. Template **Orbit Line Checker**, linked by the backend to the device a trading line names as its checker.
+- Key `orbit.linecheck["{$ORBIT.LINE.TARGETS}"]`: the backend sets the host macro to every probe IP of the agent-method lines of that device on each line save, so a changed IP reaches the PC within seconds, without a reinstall. Empty macro: `C:\ProgramData\Orbit\line-targets.json` (manual fallback). At most 16 IPs.
+- Per IP, all in parallel: 5 ICMP echoes, 200 ms apart, 1 s timeout; the whole run is bounded to about 8 s. `ok` is 1 when at least one echo came back. No admin rights needed. No targets → `{"targets":[],"error":"no targets file"}` and no network traffic.
+- The discovery rule *Exchange IPs discovery* makes numeric dependent items per IP (`orbit.linecheck.ok[<ip>]`, `.ms[<ip>]`, `.max[<ip>]`, `.loss[<ip>]`, history 31 days, trends 400 days). The backend reads those (values older than 3 minutes = no data) for the line state, latency, loss and market-hours uptime (`app/exchange_lines.py`). Trigger: *line checker sent no data for `{$ORBIT.LINECHECK.NODATA}`* (3 m). Details: `infra/zabbix/README.md` → "Trading lines".
 
 ## orbit.switch.* (managed switches, SNMP, no agent)
 Not agent items: SNMP `walk[]` items of the template **Orbit Switch SNMP** (`infra/zabbix/orbit-switch-snmp.yaml`), turned into JSON by JavaScript preprocessing. OIDs and the template choice per brand are in `infra/zabbix/README.md` ("Managed switches").

@@ -1,26 +1,33 @@
 # Orbit – Zabbix 7.0 LTS notes
 
 ## Files
-- `orbit-windows-template.yaml`: import it in Zabbix (*Data collection → Templates → Import*). It contains two templates in the group `Templates/Orbit`:
-  - **Orbit Windows** (every PC and server): agent.ping, system.uptime, system.cpu.util, vm.memory.util, network interface discovery (bits in/out) and the Orbit JSON keys:
+- `orbit-windows-template.yaml`: import it in Zabbix (*Data collection → Templates → Import*, or `infra\host\Import-OrbitZabbixTemplates.ps1`). It contains four templates in the group `Templates/Orbit`:
+  - **Orbit Windows** (every PC and server): agent.ping, system.uptime, system.cpu.util, `vm.memory.size[pused]` (Windows agents have no vm.memory.util), network interface discovery (bits in/out) and the Orbit JSON keys ("5m / 1h" = asked every 5 minutes, stored only on change and at least every hour, *Discard unchanged with heartbeat*):
 
     | Key | Interval | Timeout | What |
     |---|---|---|---|
-    | `orbit.inventory` | 1h | 15s | hardware + OS, BIOS serial, `device_key` |
-    | `orbit.ips` | 10m | 5s | all IPs, MACs, gateways |
-    | `orbit.software` | 6h | 15s | installed programs |
-    | `orbit.ports` | 10m | 10s | listening ports + process |
+    | `orbit.inventory` | 5m / 1h | 15s | hardware + OS, BIOS serial, `device_key` (0.2.4: monitors, keyboards / mice, printers, cable or Wi-Fi) |
+    | `orbit.ips` | 2m / 10m | 5s | all IPs, MACs, gateways |
+    | `orbit.software` | 5m / 6h | 15s | installed programs |
+    | `orbit.ports` | 5m / 10m | 10s | listening ports + process |
     | `orbit.internet` | 60s | 5s | plain text `internet_ok`, `lan_only` or `offline` (Character, not JSON) |
     | `orbit.idle` | 60s | 5s | last keyboard/mouse input (session helper) |
     | `orbit.users` | 60s | 10s | logged-in users with per-user CPU, RAM, I/O, GPU, TCP connections, top apps (+ dependent `orbit.users.count`) |
-    | `orbit.security` | 1h | 15s | antivirus + Windows Update |
+    | `orbit.security` | 5m / 1h | 15s | antivirus + Windows Update (0.2.4: BitLocker, local admins, screen lock, Windows Firewall) |
     | `orbit.logons` | 5m | 10s | new logon/logoff/failed/lock/unlock events |
+    | `orbit.activity` | 5m | 10s | agent 0.2.4: today's work hours and app usage per user (session helper) |
+    | `orbit.events` | 5m | 10s | agent 0.2.4: new USB drives, blue screens, app crashes / hangs |
+    | `orbit.neighbors` | 15m | 10s | agent 0.2.4: the PC's ARP table, for network discovery |
+
+    Import the template again (`infra\host\Import-OrbitZabbixTemplates.ps1`) after the PCs run an agent with new keys; on an older agent a new item turns "Not supported" until its retry (`docs/setup/07-agent-updates.md`).
 
     Triggers: *host unavailable* (no `agent.ping` data for `{$ORBIT.NODATA}` = 3m), *LAN only for 5 minutes*.
   - **Orbit RDP Server**: `orbit.sessions` (60s, timeout 10s, a JSON array) plus the dependent item `orbit.sessions.count` (`$.length()`). It is the same user list as `orbit.users`; the agent reuses the last `orbit.users` result, and the backend uses the item to recognise RDP servers.
   - **Orbit Outside Checker** (the one branch PC that checks the static IPs from outside): `orbit.outside` (2m, timeout 15s, a JSON object, 7d history) and the trigger *outside checker sent no data for `{$ORBIT.OUTSIDE.NODATA}`* (10m).
   - **Orbit Line Checker** (the PC on the trading network that pings the trading gateways; linked by the Orbit backend): `orbit.linecheck["{$ORBIT.LINE.TARGETS}"]` (30s) + per-IP discovery. See "Trading lines" below.
 - `orbit-sophos-sfos-snmp.yaml`: template **Orbit Sophos SFOS by SNMP** for the Sophos firewalls (Zabbix 7.0 has none). FortiGates use Zabbix's own **FortiGate by SNMP**. See "Firewalls" below.
+- `orbit-switch-snmp.yaml`: template **Orbit Switch SNMP** for managed switches. See "Managed switches" below.
+- Scripts: `zabbix-api-setup.py` (the first setup: templates, groups, auto-registration actions, the `orbit-api` user and token), `import-templates.py` (re-import + API rights; run by `infra\host\Import-OrbitZabbixTemplates.ps1`), `zabbix-psk-setup.py` (agent encryption; run by `infra\host\Set-OrbitZabbixPsk.ps1`).
 - The `orbit.*` values except `orbit.internet` are JSON stored as Zabbix **text**. The Orbit backend reads them through the Zabbix API and parses them. The shapes are in `docs/zabbix-items.md`; keep the item descriptions in sync with the installer's UserParameters.
 - The item timeouts matter: in Zabbix 7.0 the server sends each active item's timeout to the agent, and the global default is only 3s.
 

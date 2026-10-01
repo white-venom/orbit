@@ -19,7 +19,7 @@ from app.bootstrap import DEV_ADMIN_PASSWORD
 from app.errors import ApiError
 from app.mesh import CommandResult, FakeMesh, MeshNodeInfo
 from app.mesh.sync import sync_nodes
-from app.models import AuditLog, ControlJob, Device
+from app.models import AuditLog, ControlJob, Device, Event
 from app.providers.base import LiveUser, LiveUsers
 
 WED_MARKET = datetime(2026, 9, 30, 5, 30, tzinfo=UTC)  # Wednesday 11:00 IST: NSE, BSE and MCX open
@@ -299,6 +299,22 @@ def test_trading_pc_flag_endpoint(admin: TestClient, mesh: FakeMesh) -> None:
         entry = db.scalars(select(AuditLog).where(AuditLog.action == "power.trading_pc")).one()
         assert entry.target_id == device_id and entry.detail["on"] is True and entry.detail["was"] is False
 
+    # Clearing a protection lowers the rules: "Confirm it's you" first, and a warning event (security review B10).
+    r = admin.post(f"/api/devices/{device_id}/trading-pc", json={"on": False})
+    assert r.status_code == 403 and r.json()["code"] == "step_up_required"
+    assert admin.get(f"/api/devices/{device_id}/power").json()["trading_pc"] is True
+    step_up(admin)
+    assert admin.post(f"/api/devices/{device_id}/trading-pc", json={"on": False}).json()["trading_pc"] is False
+    assert admin.post(f"/api/devices/{device_id}/power-protect", json={"on": True}).status_code == 200
+    assert admin.post(f"/api/devices/{device_id}/power-protect", json={"on": False}).json()["power_protect"] is False
+    with sm(admin)() as db:
+        events = db.scalars(select(Event).where(Event.kind == "power_rule_cleared", Event.device_id == device_id)).all()
+        assert [e.severity for e in events] == ["warning", "warning"]
+        assert any('"Trading PC" cleared by' in e.title for e in events)
+        rows = db.scalars(select(AuditLog).where(AuditLog.action == "power.trading_pc")).all()
+        refused = [a.detail for a in rows if a.detail.get("result") == "refused"]
+        assert [d["reason"] for d in refused] == ["step_up_required"]
+
 
 def test_market_hours_follow_the_trading_lines(admin: TestClient) -> None:
     from app.models import Line
@@ -473,6 +489,7 @@ def test_never_switch_off_toggle_is_audited_and_scoped(
     assert audit(admin, "power.protect")[-1]["target"] == {"id": ho, "name": None}
     rdp = dev_id(admin, "HO-SR-RDP01")
     assert staff.post(f"/api/devices/{rdp}/power-protect", json={"on": True}).status_code == 403
+    step_up(admin)  # clearing a protection needs "Confirm it's you"
     assert admin.post(f"/api/devices/{pc}/power-protect", json={"on": False}).json()["power_protect"] is False
 
 

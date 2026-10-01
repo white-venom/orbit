@@ -9,11 +9,13 @@ These are living documents. They are updated every time a piece of work is compl
 | [PROGRESS.md](PROGRESS.md) | Every requirement with its status, what's being worked on, what's next, what's blocked, and a dated log of completed work |
 | [DECISIONS.md](DECISIONS.md) | Important decisions, and why they were made |
 | [REPO-MAP.md](REPO-MAP.md) | The folder tree, and what lives where |
-| [HANDOFF-PHASE2.md](HANDOFF-PHASE2.md) | Start of Phase 2: what to read, the state at handoff, how we work, open Phase 1 items, the Phase 2 plan |
+| [COORDINATION.md](COORDINATION.md) | The board every session and helper reads first: who does what, the live lock, file claims, what is true on the live system now, the queue of live steps |
+| [HANDOFF-PHASE2.md](HANDOFF-PHASE2.md) | The Phase 1 → Phase 2 handoff (2026-09-28): how we work, the command cheat sheet, the Phase 1 items and the Phase 2 plan, with their status |
 | [BEFORE-ROLLOUT.md](BEFORE-ROLLOUT.md) | Shortcuts taken for testing (simple passwords, test VM…) that must be changed before the rollout |
+| [PHASE3-PLAN.md](PHASE3-PLAN.md) | Phase 3 (restrictions) plan draft for the user's choice (2026-10-01): which blocks, how, safety, estimate |
 | [../security-review.md](../security-review.md) | How safe the dashboard, the network and the PCs are: what is protected, what was fixed, what is left (review of 2026-09-28) |
 
-**Start a new session here:** read `HANDOFF-PHASE2.md` (Phase 2), then `PROGRESS.md` → "Right now" and "Next steps", then `CLAUDE.md` in the repo root, which holds the full working context.
+**Start a new session here:** read `COORDINATION.md`, then `PROGRESS.md` → "Right now" and "Next steps", then `CLAUDE.md` in the repo root, which holds the full working context. `HANDOFF-PHASE2.md` has the working rules and the command cheat sheet.
 
 ## Update rule
 When something is finished:

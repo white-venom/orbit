@@ -5,7 +5,12 @@ This contract is shared by the backend (`backend/`) and the frontend (`frontend/
 ## Conventions
 - **Base path:** `/api`. JSON keys use `snake_case`. Timestamps are ISO-8601 strings in UTC (`2026-09-25T04:12:00Z`). IDs are integers.
 - **Auth:** a session cookie `orbit_session` (httpOnly, SameSite=Strict, Secure outside dev) that holds a signed JWT. The browser never reads it.
-  - Every route except `POST /api/auth/login`, `GET /api/health` and the agent routes `/api/agent/*` needs a session. The agent routes use the PC's update identity instead (see "Agent updates").
+  - Every route needs a session, except:
+    - `POST /api/auth/login` and `GET /api/health`;
+    - the PC's own routes with its update identity: `/api/agent/update-check`, `/api/agent/report`, `/api/agent/files/*`, `/api/agent/details` (see "Agent updates", "Orbit Setup");
+    - the PC's routes with a one-time job token: `GET /api/agent/packages/download`, `POST /api/agent/screenshots`;
+    - `GET /api/agent-installer/download?token=` (a 1-hour link);
+    - Orbit Setup's `/api/setup/*`: the install code is the key; `download-info` and `Orbit-Setup.exe` are public for the `/get` page.
 - **Errors:** HTTP status plus `{"detail": "human readable message", "code": "machine_code"}`.
 - **Lists:**
   - Paged lists return `{"items": [...], "total": 123}`.
@@ -15,8 +20,8 @@ This contract is shared by the backend (`backend/`) and the frontend (`frontend/
 - **Temporary passwords:** while the user's `must_change_password` is true, every route except `GET /auth/me`, `POST /auth/logout` and `POST /auth/change-password` returns `403 {code:"password_change_required"}`.
 - **Writes from browsers (CSRF):**
   - `POST`/`PATCH`/`PUT`/`DELETE` with an `Origin` header must come from the request's own host (for example `https://orbit:8443` or `https://<host-ip>:8443`) or from `ORBIT_ALLOWED_ORIGINS` / `ORBIT_CORS_ORIGINS`. Otherwise: `403 {code:"bad_origin"}`. A request without `Origin` is refused the same way when `Sec-Fetch-Site` is `cross-site` or `same-site`.
-  - A request body must be JSON (`Content-Type: application/json`), otherwise `415 {code:"unsupported_media_type"}`. Two exceptions (Phase 2), each only with its own types: `POST /api/software/upload` (`application/octet-stream`, an installer from a super admin) and `POST /api/agent/screenshots` (`application/octet-stream`, `image/jpeg`, `image/png`, a PC with a one-time token). The `Origin` check still applies to both.
-- **Response headers on `/api`:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` and a `Content-Security-Policy` of `default-src 'none'; frame-ancestors 'none'`. Unexpected server errors return `500 {code:"server_error"}` with no details.
+  - A request body must be JSON (`Content-Type: application/json`), otherwise `415 {code:"unsupported_media_type"}`. Three exceptions, each only with its own types (`middleware.py` `BINARY_UPLOADS`): `POST /api/software/upload` (`application/octet-stream`, an installer from a super admin), `POST /api/agent/screenshots` (`application/octet-stream`, `image/jpeg`, `image/png`, a PC with a one-time token) and `POST /api/agent-updates/releases` (`application/octet-stream`, a signed release bundle from a super admin). The `Origin` check still applies to all three.
+- **Response headers on `/api`:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy: same-origin`, `Cache-Control: no-store` and a `Content-Security-Policy` of `default-src 'none'; frame-ancestors 'none'; base-uri 'none'`. Unexpected server errors return `500 {code:"server_error"}` with no details.
 - **API docs:** `/api/docs` and `/api/openapi.json` exist only when `ORBIT_ENV` is not `prod`.
 
 ## Enums
@@ -37,11 +42,18 @@ firewall_brand  = "fortigate" | "sophos"
 role            = "super_admin" | "staff"
 permission      = "devices.view" | "devices.manage" | "rdp.view" | "lines.view" | "firewalls.view"
                 | "networks.view"
-                | "remote.view" | "remote.control" | "remote.screenshot" | "power.control"   // phase 2, group "Remote"
+                | "remote.view" | "remote.control" | "remote.screenshot"                     // phase 2, group "Remote"
+                | "power.control"                                                            // phase 2, group "Power"
                 | "scripts.run" | "software.install"                                         // phase 2, group "Scripts and software"
+                | "devices.install"                                                          // phase 2b, group "Devices": install codes, installer downloads
+                | "power.schedule"                                                           // phase 2b, group "Power": power schedules
+                | "messages.send"                                                            // phase 2b, group "Remote"
+                | "updates.install"                                                          // phase 2b, group "Scripts and software"
+                | "reports.work_hours" | "reports.app_usage" | "reports.compliance"          // phase 2b, group "Reports"
                 | "firewall.control" | "audit.view"
 ```
-`super_admin` implicitly has every permission, plus user management. At most **2** active super admins can exist.
+`super_admin` implicitly has every permission, plus user management. At most **2** active super admins can exist. The catalog with labels and groups is `GET /permissions` (`backend/app/permissions.py`).
+- Migration `0015` gave `devices.install` to everyone who had `devices.manage`, and `power.schedule` to everyone who had `power.control`, so nobody lost anything when they were split off.
 - `remote.connect` was renamed `remote.control` (migration 0013 rewrites stored rights). For one release `remote.connect` is still accepted on input (`POST /users`, `PATCH /users/{id}`) and stored as `remote.control`; responses never contain it.
 - Managing the script and software library is super admin only (not a right). Every control action also needs the device in the user's manage scope and a fresh step-up (see "Control actions").
 
@@ -123,7 +135,7 @@ Event = { id, at, severity: "info"|"warning"|"critical", kind, title, device_id|
 ```
 `device_id` of an event about an RDP-connected PC record that was merged into its agent device (`hardware.discovery.superseded_by`) is that agent device's id, when the user can see it (the stored event keeps the old id).
 The live refresh (online/offline, RDP sessions, logons, lines) runs lazily from requests at most every `ORBIT_REFRESH_SECONDS` (30), and in zabbix mode also in the background at that interval, so events are recorded when nobody has the dashboard open. A `device_offline` event's `at` is when the device's data stopped (its last agent ping, else its last `last_seen_at`), not when Orbit noticed; it is never before the device's previous online/offline event. `device_online` is dated when Orbit sees the data again.
-Event kinds: `device_offline`, `device_online`, `line_down`, `line_up`, `room_switch_suspect`, `new_device`, `firewall_health`, `duplicate_device` (critical: "Two agents claim to be <name>: <host A> and <host B>"), `mesh_link_changed` (warning: a new MeshCentral node id waits for an admin), `ip_changed` (info: a server / RDP server / shared PC got a new primary IP), `admin_account_changed` (warning, no device), and for trading lines `exchange_on_backup` (warning), `exchange_lost` (critical), `exchange_restored` (info). Trading-line events are critical/warning only inside the market hours of the segments carried, `info` outside them; a single-line group raises `line_down` / `line_up` with the same rule.
+Event kinds: `device_offline`, `device_online`, `line_down`, `line_up`, `room_switch_suspect`, `new_device`, `firewall_health`, `duplicate_device` (critical: "Two agents claim to be <name>: <host A> and <host B>"), `mesh_link_changed` (warning: a new MeshCentral node id waits for an admin), `ip_changed` (info: a server / RDP server / shared PC got a new primary IP), `admin_account_changed` (warning, no device), `admin_added` (warning: a new local admin account on a PC, Phase 2b), `device_moved` (info: moved on the PC by a local admin through the tray's "Change details"), `power_rule_cleared` (warning: "never switch off" or "Trading PC" cleared), and for trading lines `exchange_on_backup` (warning), `exchange_lost` (critical), `exchange_restored` (info). Trading-line events are critical/warning only inside the market hours of the segments carried, `info` outside them; a single-line group raises `line_down` / `line_up` with the same rule.
 
 ## Hierarchy
 - `GET /tree` → `[Branch]`, where
@@ -645,7 +657,7 @@ UpdateCheck = {
 }
 ```
 - **Agent watchdog (`zabbix_stale`, req 28):** `true` when this device's last Zabbix data (`Device.last_seen_at`) is older than 20 minutes while the updater is reaching Orbit (so the PC is on and the Zabbix agent itself stopped sending — the 34-hour silence of 27-28 Sep). Agent 0.2.3's updater then restarts the "Zabbix Agent 2" service, at most once an hour. A device never seen yet is not flagged (a fresh install is left alone while Zabbix starts).
-- **Which rollout governs a device:** rollouts are checked newest first; the first that matches wins, even when paused (the device then waits). `devices` targets match by id (always 100 %); `branches` by the device's room's branch; `rooms` by room; `all` = every non-retired agent device (`pc`, `server`, `rdp_server`, `rdp_client` with `discovered_by: "agent"`). A share below 100 % takes the devices whose stable bucket `SHA-256("<rollout id>:<device_key>") mod 100` is below it, so widening only adds devices.
+- **Which rollout governs a device:** rollouts are checked newest first; the first that matches wins, even when paused (the device then waits). `devices` targets match by id (always 100 %); `branches` by the device's room's branch; `rooms` by room; `all` = every non-retired agent device (`pc`, `server`, `rdp_server`, `shared_pc`, `rdp_client` with `discovered_by: "agent"`). A share below 100 % takes the devices whose stable bucket `SHA-256("<rollout id>:<device_key>") mod 100` is below it, so widening only adds devices.
 - **Offer:** target > installed → `upgrade`. Target < installed → only for a `rollback` rollout with a valid (unexpired) signed rollback authorization, else `newer_installed` / `rollback_not_signed`. Files missing on disk → `package_missing` (always the case for demo versions).
 - The device key matches `devices.device_key` exactly, or after removing characters outside `[A-Za-z0-9._:-]` (the installer's HostMetadata spelling).
 
@@ -679,7 +691,7 @@ AgentDevice  = { device_id, hostname, type, branch_id|null, branch_name|null, ro
 - Demo mode seeds versions 0.1.0 (with a rollback authorization) and 0.2.0 (both `demo: true`, no files), a rollout of 0.2.0 to three test PCs and status rows.
 
 ## Agent installer ("Install agent" on PCs without the agent)
-The installer zip `Orbit-Agent-Installer-<x.y.z>.zip` (built by `infra/tools/New-OrbitInstallerZip.ps1`, copied into the VM with `-Upload`, every version kept) lives in `ORBIT_AGENT_INSTALLER_DIR` (VM: `/opt/orbit/agent-installer`, mounted read-only). The backend only reads it; the newest version (by version number) is offered. Other files, folders and zips over 200 MB are ignored. Installer zips also come from signed release bundles uploaded on the dashboard, and a super admin can choose the version new installs get: see **Agent releases** at the end of this file. Errors never show folder or file paths.
+The installer zip `Orbit-Agent-Installer-<x.y.z>.zip` (built by `infra/tools/New-OrbitInstallerZip.ps1`, copied into the VM with `-Upload`, every version kept) lives in `ORBIT_AGENT_INSTALLER_DIR` (VM: `/opt/orbit/agent-installer`, mounted read-only). The backend only reads it; the version a super admin chose for new installs is offered, else the newest (by version number). Other files, folders and zips over 200 MB are ignored. Installer zips also come from signed release bundles uploaded on the dashboard, and a super admin can choose the version new installs get: see **Agent releases** at the end of this file. Errors never show folder or file paths.
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
@@ -751,15 +763,16 @@ RemoteSettings = { consent: { pc, rdp_client, shared_pc, server, rdp_server, def
 - **Demo mode:** the fake MeshCentral answers with a link `https://mesh.orbit:<port>/sharing?c=demo-…` that opens nothing real.
 
 ### Power
-Restart, shut down, sleep, wake-on-LAN, cancel a pending restart / shutdown, "never switch off", and power schedules (`app/power.py`, `routers/power.py`). Right: `power.control`. Every action becomes a job (kinds `power.restart|shutdown|sleep|wake|cancel`) that **expires after 30 minutes**: a PC that is off is not switched later (a PC off at 21:00 must not shut down the next morning).
+Restart, shut down, sleep, wake-on-LAN, cancel a pending restart / shutdown, "never switch off", "Trading PC", and power schedules (`app/power.py`, `routers/power.py`). Rights: `power.control` for the actions, "never switch off" and "Trading PC"; `power.schedule` for the schedules (Phase 2b; the dashboard's schedule dialog also uses `GET /control/devices?right=power.schedule`). Every action becomes a job (kinds `power.restart|shutdown|sleep|wake|cancel`) that **expires after 30 minutes**: a PC that is off is not switched later (a PC off at 21:00 must not shut down the next morning).
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | GET | `/devices/{id}/power` | – | `PowerInfo` for the device's Power menu. `power.control`, device approved and in the manage scope (403 / 404 / 409 like the control guard rails); no step-up. |
 | POST | `/devices/{id}/power` | `{action: "restart"\|"shutdown"\|"sleep"\|"wake"\|"cancel", warn_minutes?: 0–60, force?: bool}` | `201 PowerJob`. Control guard rails (`require_device_control("power.control")`, step-up last). `warn_minutes` defaults to the setting `power.warn_minutes` (5). |
 | POST | `/power/run` | `{device_ids: int[], action, warn_minutes?, force?}` | `201 PowerJob` for many devices (`require_bulk_control`: the whole request is refused when any device isn't allowed; at most 2000). |
-| POST | `/devices/{id}/power-protect` | `{on: bool}` | `{device_id, power_protect}`. "Never switch off". `power.control` + manage scope, **no step-up**. Audit `power.protect` `{on, was}`; refusals audited like control actions. |
-| GET | `/power/schedules` | – | `{items: PowerSchedule[], total, warn_minutes_default}`. Staff see only schedules whose targets are all in their manage scope (`all` needs the "all branches" scope). |
+| POST | `/devices/{id}/power-protect` | `{on: bool}` | `{device_id, power_protect}`. "Never switch off". `power.control` + manage scope; turning it on needs **no step-up**, clearing it (on → off) needs a step-up and raises a warning event `power_rule_cleared` ("<PC>: "Never switch off" cleared by <name>; it can be switched off again"). Audit `power.protect` `{on, was}`; refusals audited like control actions. |
+| POST | `/devices/{id}/trading-pc` | `{on: bool}` | `{device_id, trading_pc}`. "Trading PC" (Power menu): the market-hours rule then applies to this device on any network (a dealer PC on the office LAN). `power.control` + manage scope; on: no step-up; clearing it: step-up + warning event `power_rule_cleared`, like "never switch off". Audit `power.trading_pc` `{on, was}`; refusals audited like control actions. |
+| GET | `/power/schedules` | – | `{items: PowerSchedule[], total, warn_minutes_default}`. Right `power.schedule` (all schedule routes). Staff see only schedules whose targets are all in their manage scope (`all` needs the "all branches" scope). |
 | POST | `/power/schedules` | `PowerScheduleInput` | `201 PowerSchedule`. Step-up. |
 | PATCH | `/power/schedules/{id}` | any `PowerScheduleInput` field | `PowerSchedule`. Step-up. Changing `target` without `target_ids` needs new ids. Audit `power.schedule_update` with `{field: {from, to}}`. |
 | DELETE | `/power/schedules/{id}` | – | `204`. Step-up. Its jobs stay (their `schedule_id` becomes null; `created_by` keeps "Schedule: <name>"). |
@@ -768,8 +781,10 @@ Restart, shut down, sleep, wake-on-LAN, cancel a pending restart / shutdown, "ne
 
 ```
 PowerJob = Job (see "Jobs") + { targets: JobTarget[] }
-PowerInfo = { device_id, hostname, power_protect, warn_minutes,        // the default warning
+PowerInfo = { device_id, hostname, power_protect, trading_pc: bool,  // trading_pc: marked "Trading PC"
+              warn_minutes,                                             // the default warning
               market_hours_guard: bool, linked: bool,                   // linked: the agent reported its MeshCentral id
+              link_reason|null,                                         // not linked: why (e.g. "agent older than 0.2.1"); wake still works
               online: bool|null,                                        // MeshCentral + monitoring agree; null = unknown
               users: int|null, remote_users: int,                       // logged-in sessions now; null = no fresh data
               refusals: {restart, shutdown, sleep: string|null},        // why the guard rules refuse it now
@@ -797,7 +812,7 @@ PreviewDevice = { id, hostname, type, branch_name|null, room_name|null, reason|n
 **Guard rules** (restart, shutdown, sleep; wake and cancel are never refused). A device is `refused` with the reason, unless a super admin sends `force: true`:
 1. "Marked never switch off" (`power_protect`).
 2. Users logged in who aren't one person alone at the console: "3 users are logged in (RDP server)", "2 users are logged in (shared PC)", "1 user is logged in (Remote Desktop from HO-R3-PC09)", "2 users are logged in". An RDP server or shared PC without fresh user data: "No fresh data on who is logged in (RDP server)".
-3. A device with an address in a `trading` network while a segment the office trades is open: "Trading PC during market hours (MCX open until 23:30)" ("Trading server" for servers). The segments are those of the trading lines (their own market hours if set, else the segment default; NSE when there are no trading lines); the latest close is named. Setting `power.market_hours_guard: false` turns this rule off.
+3. A device marked "Trading PC" (`trading_pc`) or with an address in a `trading` network while a segment the office trades is open: "Trading PC during market hours (MCX open until 23:30)" ("Trading server" for servers). The segments are those of the trading lines (their own market hours if set, else the segment default); with no trading line entered, every segment counts (NSE, BSE, MCX, NCDEX: so until 23:30). The latest close is named. Setting `power.market_hours_guard: false` turns this rule off.
 - `force` by staff (or anyone but a super admin): `403 forbidden` "Only a super admin can force a power action" (audited `force_not_allowed`). A super admin's force marks the job `forced: true` only when it overrode a rule; audit `{forced: true, overrode: "<reason>"}`.
 - Audit: one entry per device, action `power.<action>`, `{target, result: "ok"|"refused", reason?, job_id, warn_minutes?, skipped?, forced?, overrode?}`.
 
@@ -931,7 +946,7 @@ InstallCode = { id, label, hint,              // hint: the code's last 2 charact
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
 | GET | `/setup/info` | `?code=&device_key=` (device_key optional) | `SetupInfo`. The EXE's first call after the code is typed. |
-| GET | `/setup/package` | `?code=&device_key=` | The newest installer zip (`application/zip`, attachment, same file as "Install agent"). 404 `no_installer`. Audit `agent.installer_download` (`via: "setup"`, as "Orbit Setup (code …M2)"). |
+| GET | `/setup/package` | `?code=&device_key=` | The installer zip chosen for new installs, else the newest (`application/zip`, attachment, same file as "Install agent"; see "Agent releases"). 404 `no_installer`. Audit `agent.installer_download` (`via: "setup"`, as "Orbit Setup (code …M2)"). |
 | POST | `/setup/enroll` | `EnrollIn` | `EnrollOut`. Sent after the install, when `C:\ProgramData\Orbit\installed.json` has the PC's `device_key`. |
 | GET | `/setup/download-info` | – | `{available, filename: "Orbit Setup.exe", version\|null, size_bytes\|null, sha256\|null, built_at\|null}` for the public `/get` page. |
 | GET | `/setup/Orbit-Setup.exe` | – | The newest `Orbit-Setup*.exe` in `ORBIT_AGENT_INSTALLER_DIR` (`Orbit-Setup.exe` or `Orbit-Setup-<x.y.z>.exe`; highest version, then newest file; at most 100 MB) as the attachment `Orbit Setup.exe`. Missing: 404 with a plain-text message (a browser shows it). 120 downloads per 10 minutes in total. |
@@ -1119,7 +1134,7 @@ UpdatesPage = { as_of, guard: bool, can_force: bool, can_restart: bool,
 
 **Windows Update on each PC** (as SYSTEM, `app/windows_updates.py`, at most 2 hours): the Windows Update Agent (`Microsoft.Update.Session`) searches `IsInstalled=0 and Type='Software' and IsHidden=0`, leaves out feature upgrades (a new Windows version) and updates that need someone at the PC, with `scope: "security"` also everything but security, critical and antivirus definition updates; accepts the licence terms, downloads, installs. **It never restarts.** Results: all installed → `ok` (reason "Installed; a restart is needed to finish" when Windows wants one); some failed → `failed` "2 of 5 updates failed"; nothing to install → `skipped` "No pending updates (3 left out)"; a Windows Update error → `failed` with the code in words (e.g. "0x8024402C: the PC can't reach Windows Update (no internet, or a proxy blocks it)"). The output lists every update ("Installed: KB5043064 …", "Failed: KB… (0x80070643: …)", "Left out: …"). While it runs, other Orbit scripts on that PC wait (one script per PC at a time).
 
-**Guard rule** (setting `updates.market_hours_guard`, default on): a device with an address on a trading network is `refused` while a segment the office trades is open, with power's wording "Trading PC during market hours (MCX open until 23:30)" ("Trading server" for servers). The job keeps a snapshot (`params.guard` = the trading device ids and the market sessions), so a PC that was off and comes back during market hours is refused then too. A super admin's `force` marks the job `forced` and skips the rule (also on the PC's turn); a retry re-checks the rule, and the force carries over only for a super admin.
+**Guard rule** (setting `updates.market_hours_guard`, default on): a device marked "Trading PC" or with an address on a trading network is `refused` while a segment the office trades is open (the segments of the trading lines; with no trading line entered, NSE only, `windows_updates.market_sessions`), with power's wording "Trading PC during market hours (MCX open until 23:30)" ("Trading server" for servers). The job keeps a snapshot (`params.guard` = the trading device ids and the market sessions), so a PC that was off and comes back during market hours is refused then too. A super admin's `force` marks the job `forced` and skips the rule (also on the PC's turn); a retry re-checks the rule, and the force carries over only for a super admin.
 
 **Restart after install:** `restart_followups()` (run every minute by `restart_followup_loop`) makes one `power.restart` job per update job for its devices that finished with "…a restart is needed to finish" in the last hour and have no follow-up yet: params `{action: "restart", warn_minutes: <power.warn_minutes>, after_update_job}`, titled "Restart after Windows updates: …", created by the update job's creator, expiring after 30 minutes. The power rules decide, never forced ("Marked never switch off", users on an RDP server or shared PC, trading PCs in market hours → `refused`; "The PC is off" → `skipped`). Audit `power.restart` per device `{target, result, reason?, job_id, after_update_job, warn_minutes}`.
 

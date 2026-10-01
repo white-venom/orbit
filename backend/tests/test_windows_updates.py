@@ -257,3 +257,16 @@ def test_page_lists_pcs_with_their_update_status(admin: TestClient, clock: Calla
     assert "windows.update" not in kinds  # reading the page starts nothing
     clock(SATURDAY)
     assert admin.get("/api/windows-updates").json()["market"] == {"open": False, "segments": [], "until": None}
+
+
+def test_without_trading_lines_every_segment_counts(admin: TestClient) -> None:
+    """Same rule as the power guard: with no trading line entered, MCX's evening session still protects trading PCs."""
+    from app.models import Line
+
+    with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        for ln in db.scalars(select(Line).where(Line.kind == "exchange")):
+            db.delete(ln)
+        db.flush()
+        evening = datetime(2026, 9, 30, 16, 0, tzinfo=UTC)  # Wednesday 21:30 IST: only MCX trades
+        assert core.open_now(core.market_sessions(db), evening) == (["MCX"], "23:30")
+        db.rollback()

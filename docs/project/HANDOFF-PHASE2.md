@@ -1,10 +1,13 @@
 # Orbit — handoff to Phase 2 (Control)
 
-*Written 2026-09-28, at the end of Phase 1. A new session starts here.*
+*Written 2026-09-28, at the end of Phase 1. Kept for its rules (§3) and as history.*
 
-> **Status 2026-09-28 (evening):** the §5 backlog and §6 step 0 (security prerequisites) are done in `main`; see `PROGRESS.md` for the live steps left and `PHASES.md` for the Phase 2 plan with days. The control features wait for the user's "start".
+> **Status 2026-10-01: this handoff is done.** Phase 2 steps 0–6 are live since 2026-09-30; Phase 2b and Agent releases since 2026-10-01 (deployed `7ceeac1`, agent 0.2.5). Phase 2 closes after the live check on real PCs and the demo. **A new session starts at `COORDINATION.md`, then `PROGRESS.md`.** §3 (how we work, the cheat sheet) still applies; §4–§6 below are marked with what happened.
+>
+> *Status 2026-09-28 (evening):* the §5 backlog and §6 step 0 (security prerequisites) are done in `main`; see `PROGRESS.md` for the live steps left and `PHASES.md` for the Phase 2 plan with days. The control features wait for the user's "start".
 
 ## 1. Read first, in this order
+0. `docs/project/COORDINATION.md` (added 2026-09-30): who does what, the live lock, file claims, the live state and the queue of live steps.
 1. `CLAUDE.md` (repo root): the full working context and the user's rules.
 2. `docs/project/PROGRESS.md`: "Right now", "Next steps", the requirements table and the latest Log rows.
 3. `docs/project/PHASES.md`: the phase plan agreed with management.
@@ -35,21 +38,26 @@
 | Live DB summary (read-only) | `powershell -File infra\host\Get-OrbitLiveStatus.ps1` |
 | Zabbix items + discovery rules of a host | `powershell -File infra\host\Get-OrbitZabbixItems.ps1 -HostName <name>` |
 | Publish a signed agent update | bump `agent\VERSION` (+ the two defaults in OrbitCommon.ps1 / Install-Orbit.ps1), commit, then `infra\tools\Publish-OrbitAgentUpdate.ps1 -Passphrase <SecureString> -Notes '…'` |
-| Installer zip (+ upload for the dashboard download) | `infra\tools\New-OrbitInstallerZip.ps1 -Upload [-Force]` |
-| Checks | backend `pytest -q`, `ruff check .`, `ruff format --check .`, `alembic heads` (one head); frontend `npx tsc -b --noEmit`, `npx eslint .`, `npx vitest run`, `npx vite build`, `npx playwright test`; agent `agent\tests\Test-Collectors.ps1`, `Test-Updater.ps1`, `Test-AgentHardening.ps1`; `infra\tools\Test-ScriptParameters.ps1`; live smoke `frontend\e2e-selenium` with `ORBIT_E2E_URL=https://192.168.5.67:8443 ORBIT_E2E_INSECURE=1` |
+| Agent release (the usual way since 2026-10-01) | bump `agent\VERSION` (+ the two defaults), commit → `infra\tools\New-OrbitSetupExe.ps1` (the tray app) → `infra\tools\New-OrbitRelease.ps1 -Notes '…'` → upload `%USERPROFILE%\Orbit-releases\Orbit-Release-<v>.zip` in Admin → Agent updates → Releases (`docs/setup/07-agent-updates.md`) |
+| Orbit Setup on the server and the public page | `infra\tools\New-OrbitSetupExe.ps1 -Upload`, or `-UploadOnly $HOME\Downloads\Orbit-Setup-<v>.exe` for a file already built; `infra\tools\Publish-OrbitSetupSite.ps1` (Vercel) |
+| Installer zip (+ upload for the dashboard download) | `infra\tools\New-OrbitInstallerZip.ps1 -Upload [-Force]` (Orbit Setup refuses a zip that isn't part of a signed release) |
+| Purge a bad network-scan run | `infra\host\Clear-OrbitScanFinds.ps1 -RunId <id>` (dry run), then the same with `-Apply` |
+| MeshCentral checks (read-only) | `infra\host\Test-OrbitMeshTls.ps1`, `infra\host\Test-OrbitMeshLink.ps1` |
+| Zabbix PSK (the user runs it) | `infra\host\Set-OrbitZabbixPsk.ps1 -Mode both` / `-Mode psk-only` |
+| Checks | backend `pytest -q`, `ruff check .`, `ruff format --check .`, `alembic heads` (one head); frontend `npx tsc -b --noEmit`, `npx eslint .`, `npx vitest run`, `npx vite build`, `npx playwright test`; agent `agent\tests\Test-Collectors.ps1`, `Test-Updater.ps1`, `Test-AgentHardening.ps1`, `Test-SetupBuild.ps1`; `infra\tools\Test-ScriptParameters.ps1`; live smoke `frontend\e2e-selenium` with `ORBIT_E2E_URL=https://192.168.5.67:8443 ORBIT_E2E_INSECURE=1` |
 
 ## 4. Phase 1 items that stay open (they wait on the office or the user; run them alongside Phase 2)
-| Item | Waiting on |
-|---|---|
-| Roll out agent 0.2.2 (host first: closes the local Zabbix agent port on a shared RDP server) | User click, Agent updates |
-| Trader PC: reinstall with 0.2.2 (0.1.0 has no updater or line checker); check it can ping the trading gateways | User |
-| The 5 trading lines (Share India 192.168.22.1 Airtel / 192.168.28.1 Tata, CNB Finwiz 192.168.71.1 Airtel / 192.168.75.1 Tata, BSE colo 192.168.10.1) with a checker PC that reaches them | A PC on the trading network |
-| Firewall stats + per-site data (traffic logs) | Firewall logins; FortiGate/Sophos count; Sophos model |
-| Network scan for agentless devices (built, off on live) | User's OK to scan 192.168.5.x / 72.x every 30 min |
-| Clean-up: retire `orbit-vm`; host → Shared PC; networks 5.x Office, 72.x Trading; approve DESKTOP-E7RVTJK | User, in the UI |
-| A 3rd test PC; the outside check of the 15 static IPs (a branch PC + the IP list) | User / office |
-| Security live steps: Zabbix PSK, remove the root CA from test PCs, MeshCentral 2FA, syslog/trap source limits | `docs/security-review.md` "Live steps" |
-| Phase 1 demo to management | User |
+| Item | Waiting on | Status 2026-10-01 |
+|---|---|---|
+| Roll out agent 0.2.2 (host first: closes the local Zabbix agent port on a shared RDP server) | User click, Agent updates | ✅ superseded: the host runs 0.2.5 (signed release, tray app) |
+| Trader PC: reinstall with 0.2.2 (0.1.0 has no updater or line checker); check it can ping the trading gateways | User | ⏳ still open, now with the 0.2.5 installer (Orbit Setup or the zip; `COORDINATION.md` queue step 6) |
+| The 5 trading lines (Share India 192.168.22.1 Airtel / 192.168.28.1 Tata, CNB Finwiz 192.168.71.1 Airtel / 192.168.75.1 Tata, BSE colo 192.168.10.1) with a checker PC that reaches them | A PC on the trading network | ⏳ |
+| Firewall stats + per-site data (traffic logs) | Firewall logins; FortiGate/Sophos count; Sophos model | ⏳ |
+| Network scan for agentless devices (built, off on live) | User's OK to scan 192.168.5.x / 72.x every 30 min | ✅ OK given 2026-09-30; on since 2026-10-01, built from the agents' ARP tables (the VM's own scan stays off) |
+| Clean-up: retire `orbit-vm`; host → Shared PC; networks 5.x Office, 72.x Trading; approve DESKTOP-E7RVTJK | User, in the UI | ✅ done 2026-09-30 |
+| A 3rd test PC; the outside check of the 15 static IPs (a branch PC + the IP list) | User / office | ⏳ (the ops session builds 2 lab VMs for tests meanwhile) |
+| Security live steps: Zabbix PSK, remove the root CA from test PCs, MeshCentral 2FA, syslog/trap source limits | `docs/security-review.md` "Live steps" | 🔨 PSK `-Mode both` done 2026-09-30 (`psk-only` after the reinstalls); MeshCentral certificate check on; the rest ⏳ |
+| Phase 1 demo to management | User | ⏳ |
 
 ## 5. Phase 1 audit verdict (2026-09-28)
 **Green flag for Phase 2 from the software side.** Two read-only audits of the live dashboard with real PCs (21 pages, 1440 + 375 px, light + dark): 0 console errors, 0 failed requests, no page-level sideways scroll, 0 colour-contrast problems, numbers agree across pages. Of the ~20 fixes of 2026-09-28, 17 passed on real data; the rest were fixed at handoff (below) or need data the office hasn't provided yet.
@@ -67,7 +75,7 @@ Requirements in Phase 1 scope — state on the live system:
 
 Fixed at handoff (from the second audit): Security no longer advises turning off Remote Desktop on a PC that hosts other people's RDP sessions (it gets the Shared PC rules); the RDP host tile no longer shows "CPU 0.0 %" per user when agents don't measure it yet; the data-used chart says "Sep" not "Sept"; the branch tree's red dot counts only really-offline devices (new `offline` count on `/api/tree`).
 
-**Phase 2 backlog from the audits (small; fix early in Phase 2):**
+**Phase 2 backlog from the audits (small; fix early in Phase 2):** ✅ all fixed on 2026-09-28 (`PROGRESS.md` log, "Phase 1 audit backlog").
 - An RDP-connected PC's "last seen" ignores login history (DESKTOP-EGCKPSS shows "3d ago" although Pankaj unlocked from it today): also use the latest logon whose source is that PC.
 - The RDP session client IP is what the client reports (DESKTOP-E7RVTJK shows 192.168.0.70, while its unlocks come from 192.168.72.5): prefer the logon event's source IP; the Install agent dialog should show both Orbit addresses when unsure.
 - The host's CPU history has a 34-hour hole (26 Sep 21:00Z → 28 Sep 07:00Z) and the offline event came late: check the offline/stale detection (agent.ping history in Zabbix for that window).
@@ -77,6 +85,8 @@ Fixed at handoff (from the second audit): Security no longer advises turning off
 - "7 days" / "30 days" data used equals today on new PCs: say "since <first day>" when history is shorter than the range.
 
 ## 6. Phase 2 (Control): scope and proposed plan
+> **What happened:** steps 0–6 were built on 2026-09-28/30 and are live since 2026-09-30; Phase 2b followed (live 2026-10-01). The open questions below were built with the suggested defaults (`DECISIONS.md` 2026-09-30). Screenshots use design (a), a SYSTEM script through MeshCentral, so no agent update was needed. Step 7 (live check and demo) is open: `PHASES.md`.
+
 Scope (from `CLAUDE.md` / `PHASES.md`): remote access, screenshots, restart/shutdown/wake-on-LAN, scheduled shutdown, bulk install/scripts, staff roles and permissions, audit log; views for login history, Windows Update/antivirus status and disk health.
 **Already done early (Phase 1):** staff roles + scope, audit log, login history, Windows Update/antivirus views, low-disk warning, "Open RDP" for servers and shared PCs.
 

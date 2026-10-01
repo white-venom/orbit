@@ -39,7 +39,8 @@
    - From MeshCentral, run a script on all PCs that writes the Xeon's IP in front of `orbit mesh.orbit zabbix.orbit n8n.orbit` in the hosts file. Keep the `# orbit-agent` tag on that line so the installer can find it later.
    - Or re-run the installer with the new address: `Install-Orbit.ps1 -OrbitServer <Xeon IP>` (also set it in `Install-Orbit.settings.psd1`). It replaces the tagged line and the `HostInterface`.
    - If there is a DNS entry in the firewall, change the IP of `orbit` there too.
-   - No reinstall is needed.
+   - No reinstall is needed. The Orbit root CA lives inside the VM, so it moves with the OVA: agents, the updater and Orbit Setup keep trusting the server.
+   - The host IPs 192.168.5.67 / 192.168.72.67 are also built into a few places, used before a PC has its hosts line: the installer's default `-OrbitServer` (`agent\installer\Install-Orbit.ps1`), Orbit Setup (`DefaultCandidates` in `agent\setup\src\Setup\SetupModel.cs`; until it is rebuilt, type the Xeon's IP in Setup or put `server=<IP>` in `orbit-setup.ini`), the dashboard's "Install agent" dialog (`ORBIT_HOST_IPS` in `frontend\src\lib\install-agent.ts`) and Caddy's `ORBIT_HOST_IPS` (default in `infra/docker-compose.yml`; set it in the VM's `/opt/orbit/.env`). Change them, then rebuild and upload Orbit Setup (`05-first-test-pcs.md`).
 6. **Update the firewalls:** in the allow rule, SNMP host, API trusted host and syslog server, replace 192.168.5.67 with the Xeon's IP (step `04`).
 7. **Outside checker:** nothing to change. The branch PC reports through its normal agent connection. (Only if the optional cloud probe in `infra/probe/` is used: add the Xeon's public IP to the VPS firewall and to `ORBIT_OFFICE_IPS`.)
 8. **Check:** devices show online on the dashboard. "Last seen" updates in Zabbix.

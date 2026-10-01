@@ -25,7 +25,7 @@
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
 |---|---|---|
-| Deployed code | `78679e8` (Agent releases, on top of Phase 2b `f1006e4`) | 2026-10-01 |
+| Deployed code | `7ceeac1` (lighter 30-s refresh; Agent releases `78679e8` and Phase 2b `f1006e4` below it; the UI build is from `78679e8`, no frontend change since) | 2026-10-01 |
 | Dashboard | `https://192.168.5.67:8443` healthy; live smoke 17/17; MeshLink + MeshTls OK | 2026-10-01 |
 | Agents published | 0.2.1–0.2.4 over SSH (0.2.4 has no tray app) and **0.2.5 as the first signed release** uploaded in Agent updates → Releases (tray app; installer signed; "used for new installs"). Release bundle on the host: `C:\Users\SUJEET\Orbit-releases\Orbit-Release-0.2.5.zip` (holds the Zabbix key; keep it on this PC) | 2026-10-01 |
 | Agents on PCs | WIN-OBU4J742GQC **0.2.5** (auto-updated 1 Oct 13:54; tray app running in all 3 sessions; port 10050 closed); DESKTOP-1SN61KF 0.1.0 (needs an admin reinstall; marked **Trading PC**) | 2026-10-01 |
@@ -34,6 +34,7 @@
 | MeshCentral | Agent certificate check **on** (Test-OrbitMeshTls OK); Orbit acts as `user//orbitadmin`; 1 of 4 devices linked | 2026-09-30 |
 | Network scan | **On, agent mode** (`ORBIT_DISCOVERY_SOURCES=agents`, every 30 min, all networks): built from the agents' neighbour tables, no probe from inside the NAT'd VM. The false run `9e9de74d0a80` was purged (457 rows deleted after a DB backup; 27 kept because they answered a name query). First pass 1 Oct 13:12: "no neighbour table yet" (expected) | 2026-10-01 |
 | **Host disk E: (the VM's disk)** | ⚠️ 68 GB free on 1 Oct (someone freed space overnight); captures still add **~50 GB/day**: `E:\nsedata\raw\*.cap` (MCX/NSE market-data captures by another program on the host, since 28 Sep; not Orbit's — don't touch). Orbit's VM (`E:\Orbit-VM`, 12.9 GB) pauses when E: is full. User told; possible move of the VM to C: (114 GB free) after hours. Host: no WHEA errors or crashes in 30 days; clean Windows restart 30 Sep 09:20 (VM auto-started) | 2026-09-30 16:40 |
+| **Test lab (ops)** | Building 2 Windows test PCs as VirtualBox VMs under user sujeet: `ORBIT-LAB-01` + linked clone `ORBIT-LAB-02` (Windows 11 IoT Enterprise LTSC 2024 evaluation, 2 GB RAM / 2 vCPU each, NAT only, disks in `C:\Orbit-Lab`, never on E:). Guard: no start if the host keeps < 3 GB free RAM; run only while testing. They will appear on the dashboard as lab devices in a "Lab" room. Bugs found → `orbit-b5` | 2026-10-01 |
 | Dashboard data | `orbit-vm` retired; WIN-OBU4J742GQC = Shared PC; networks named Office / Trading; DESKTOP-E7RVTJK approved; "motorola edge 4" (a phone RDP client) waits in Pending for the user | 2026-09-30 |
 
 ## Queue of live steps (in order; the ops session runs them when the build session says the commit is pushed)
@@ -48,10 +49,19 @@
 ## File claims (build session and its helpers; remove your row when committed)
 | Area / files | Owner | Since |
 |---|---|---|
+| Security review of Phase 2b + releases: finished (docs/security-review.md section 5, findings B1–B13); fixes below | `orbit-b5` (lead) | 2026-10-01 |
+| Scale test (170 PCs, 30 days, local PostgreSQL `orbit_scale` on port 55432): backend/tests/load/*; if needed index-only changes in backend/app/models.py + migration 0016 and query fixes in slow modules; backend/README.md load-test section | `orbit-b5` helper "scale test" | 2026-10-01 |
+| Phase 3 plan draft finished: docs/project/PHASE3-PLAN.md (with the lead until committed) | `orbit-b5` (lead) | 2026-10-01 |
+| Docs refresh (the user asked to update all docs): docs/project/OVERVIEW, HANDOFF-PHASE2, REPO-MAP, BEFORE-ROLLOUT, PHASES, PROGRESS (stale lines only), docs/api-contract.md, zabbix-items.md, docs/setup/*, READMEs, CLAUDE.md status lines only | `orbit-b5` helper "docs refresh" | 2026-10-01 |
+| Security fixes B1–B3, B6–B8, B12 (update identity on enroll, /agent/details, Setup DLL search + ini + older release, install-code limits, data dir, code lockout): backend app/setup.py, routers/setup.py, install_codes.py, scope.py, models.py (Enrollment) + one migration, agent/setup/**, Install-Orbit.ps1, Test-SetupBuild | `orbit-b5` helper "identity fixes" | 2026-10-01 |
+| Security fixes B4 + B9 (work-hours spoofing on shared PCs, discovery flood): agent/collectors/activity.ps1 (+ idle/sessions if needed), backend app/discovery.py + tests | `orbit-b5` helper "agent data fixes" | 2026-10-01 |
+| Security fixes B5, B10, B11, B13 (reports scope, clearing power flags, Setup publish checks, message sender): reports.py (after the scale test), routers/power.py, power-menu.tsx, New-OrbitSetupExe.ps1, Publish-OrbitSetupSite.ps1, messages.py, permissions labels | `orbit-b5` (lead) | 2026-10-01 |
+| Bug fixes from the ops VM lab tests (any repo file; told to the board per fix) | `orbit-b5` (lead) | 2026-10-01 |
 
 ## Log (newest first; one line per finished item)
 | When | Who | Done |
 |---|---|---|
+| 2026-10-01 | orbit-8f | Deployed `7ceeac1` backend-only (`-SkipUiBuild`): health OK, syslog OK, live smoke 17/17. Live lock released. |
 | 2026-10-01 | orbit-8f | Tested `New-OrbitSetupExe.ps1 -UploadOnly` (ee7108a) on live with the existing `Orbit-Setup-0.2.5.exe`: upload OK, server SHA-256 `9c161e4d…` (unchanged, same as the public page). |
 | 2026-10-01 | orbit-8f | Queue 5a/5b done: deployed `78679e8` (health/syslog/Mesh OK); `New-OrbitRelease.ps1` built + signed release 0.2.5 (reusing orbit-b5's tray build from 78679e8); uploaded in Agent updates → Releases (201, verified, used for new installs); `Orbit-Setup-0.2.5.exe` uploaded to the VM unchanged (same SHA-256 as the public page; no rebuild); 0.2.5 rolled out to WIN-OBU4J742GQC (updated in 6 min, tray running in all 3 sessions); live smoke 17/17. Live lock released. Next: 5d template re-import once PCs run 0.2.5 (done on the host). |
 | 2026-10-01 | orbit-b5 | **Agent releases pushed: `78679e8`** (signed release bundles, Releases card, "Use for new installs", Orbit Setup checks signatures; new volume `orbit-releases`, no migration; agent 0.2.5 = first version with the tray app). Suites green: backend 745 on SQLite + PostgreSQL 16, Playwright 141, agent tests. Queue 5a can start. |

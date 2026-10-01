@@ -91,14 +91,14 @@ SCOPE_LABEL = {"all": "all pending updates", "security": "security, critical and
 
 
 def market_sessions(db: Session) -> list[tuple[str, mhours.MarketHours]]:
-    """The segments the office trades with their hours (a trading line's own hours, else the segment's default; NSE
-    when there are no trading lines). Same source as power.market_open_now."""
+    """The segments the office trades with their hours (a trading line's own hours, else the segment's default; every
+    segment when no trading line is entered, so MCX's evening session counts). Same rule as power.market_open_now."""
     sessions: list[tuple[str, mhours.MarketHours]] = []
     for ln in db.scalars(select(Line).where(Line.kind == exl.KIND)):
         segs = exl.segments(ln) or ["other"]
         own = mhours.effective(segs, ln.market_hours) if ln.market_hours else None
         sessions.extend((s, own or mhours.default_for(s)) for s in segs)
-    return sessions or [("NSE", mhours.default_for("NSE"))]
+    return sessions or [(s, mhours.default_for(s)) for s in exl.SEGMENTS]
 
 
 def open_now(sessions: list[tuple[str, mhours.MarketHours]], now: datetime) -> tuple[list[str], str] | None:

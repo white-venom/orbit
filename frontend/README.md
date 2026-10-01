@@ -38,7 +38,7 @@ npx playwright install chromium
 Run:
 
 ```powershell
-npm run test:e2e                        # all tests (about 3 minutes)
+npm run test:e2e                        # all tests (141 on 2026-10-01; several minutes)
 npm run test:e2e -- e2e/staff.spec.ts   # one file
 npm run test:e2e -- -g "pending"        # tests whose name matches
 npx playwright show-report              # HTML report of the last run
@@ -46,7 +46,7 @@ npx playwright show-report              # HTML report of the last run
 
 Change the ports with `ORBIT_E2E_API_PORT` / `ORBIT_E2E_WEB_PORT` if 8050 or 5180 are taken.
 
-What the tests cover:
+What the tests cover (one spec file per feature, `e2e/*.spec.ts`; the main ones):
 
 | File | What |
 |---|---|
@@ -54,6 +54,10 @@ What the tests cover:
 | `features.spec.ts` | device tree/search/filters and every device tab, pending approve by name and to a room, RDP live + history, Security filters and risky-port rows, login history, lines, firewalls, networks, Settings theme + change password, phone menu |
 | `staff.spec.ts` | create a staff user with limited rights and one room, sign in as them (set-password screen, hidden menu items, "no access" pages, room-limited device list), admin password reset (needs the admin's own password), audit log entries |
 | `pages.spec.ts` | every screen: no console errors or failed requests, no sideways overflow at 1440 and 375 px, axe with zero serious/critical issues in light and dark, English-only text, screenshots |
+| `step-up.spec.ts`, `remote.spec.ts`, `screenshots.spec.ts`, `power.spec.ts`, `control-scripts.spec.ts` | Phase 2: "Confirm it's you", remote sessions, screenshots, power + schedules, jobs, scripts and software (against the simulated MeshCentral) |
+| `setup.spec.ts`, `pc-data.spec.ts`, `reports-messages-updates.spec.ts` | Phase 2b: install codes and the `/get` page, Activity / Events / hardware tabs, reports, messages, Windows updates |
+| `agent-updates.spec.ts`, `agent-releases.spec.ts`, `install-agent.spec.ts` | Agent updates, the Releases card, the "Install agent" dialog |
+| the rest | one feature each: lines, switches, locations, data usage, device columns, identity alerts, agentless PCs, layout and UI fixes |
 
 Tests run one at a time (`workers: 1`) because they share one database and logging out ends every session of that user.
 
@@ -85,4 +89,12 @@ $env:ORBIT_E2E_HEADLESS = "0"; .\.venv\Scripts\python.exe -m pytest -q   # watch
 $env:ORBIT_E2E_URL = "https://orbit:8443"                    # point at another Orbit
 ```
 
-Other settings: `ORBIT_E2E_USER` and `ORBIT_E2E_PASSWORD` (the defaults are the demo login).
+Other settings: `ORBIT_E2E_USER` and `ORBIT_E2E_PASSWORD` (the defaults are the demo login), and `ORBIT_E2E_INSECURE=1` to accept the VM's internal HTTPS certificate on a PC that doesn't trust the Orbit root CA.
+
+Against the live VM (read-only; the tests never sign out, because that would end the user's own browser session too):
+
+```powershell
+$env:ORBIT_E2E_URL = "https://192.168.5.67:8443"; $env:ORBIT_E2E_INSECURE = "1"
+$env:ORBIT_E2E_PASSWORD = "<the admin password>"
+.\.venv\Scripts\python.exe -m pytest -q        # 17 tests on 2026-10-01
+```

@@ -1,6 +1,6 @@
 # Orbit
 
-A custom dashboard to monitor and control an office network. Planning finished on 2026-09-24. **Phase 1 (Monitoring) is built and live** (closed from the software side on 2026-09-28); **Phase 2 (Control) is next** — a new session starts from `docs/project/HANDOFF-PHASE2.md`, then `docs/project/PROGRESS.md`. Code is written on this PC (`WIN-OBU4J742GQC`). For now the live system also runs on this PC, inside a headless VirtualBox VM (not Hyper-V). It moves to the Xeon server later if this PC gets slow.
+A custom dashboard to monitor and control an office network. Planning finished on 2026-09-24. **Phase 1 (Monitoring) is built and live** (closed from the software side on 2026-09-28). **Phase 2 (Control), Phase 2b (easy install, consent, more PC data, reports) and Agent releases are built and live since 2026-10-01**; Phase 2 closes after the live check on real PCs and the Phase 2 demo. A new session starts from `docs/project/COORDINATION.md`, then `docs/project/PROGRESS.md` (`HANDOFF-PHASE2.md` is the Phase 1 → 2 handoff, kept for its rules and history). Code is written on this PC (`WIN-OBU4J742GQC`). For now the live system also runs on this PC, inside a headless VirtualBox VM (not Hyper-V). It moves to the Xeon server later if this PC gets slow.
 
 The project was called **FlashControl** in the early planning chat. It is now **Orbit** everywhere. Use Orbit for the folder, code, VM and installer names.
 
@@ -60,7 +60,7 @@ The project was called **FlashControl** in the early planning chat. It is now **
 
 - NICs are on **two different LANs**, both with fixed IPs: `Ethernet` 192.168.5.67/24 (Private, has internet) and `Ethernet 2` 192.168.72.67/24 (Public profile, LAN only). Neither NIC is free.
 - The user's account `sujeet` is a **standard user** (Users + Remote Desktop Users), not an admin. The admins are non-coders. An admin password can be had, but keep admin use to a minimum.
-- Windows Firewall is on for all profiles, and inbound traffic is blocked by default. WSL isn't installed. There's no VirtualBox, VMware, Docker, PostgreSQL or Node.
+- Windows Firewall is on for all profiles, and inbound traffic is blocked by default. WSL isn't installed. There's no VMware, Docker, or system-wide PostgreSQL or Node (VirtualBox 7.2.20 was installed by the admin step on 2026-09-25; Node is the portable one under Tools).
 - This is a powerful PC, so it's handed to heavy users. **Never do anything that risks a reboot, a boot failure or a network drop for them.**
 
 **Networks (checked 2026-09-24):** the office has many subnets and IP ranges. Bringing them together in one view is the point of the dashboard. This PC is just one member on 2 of them; no PCs hang off it.
@@ -105,7 +105,7 @@ Everything after that (VM, Ubuntu, Docker, the code) runs as a normal user or in
 - Tell the PC's owner once. Don't raise it again.
 
 **Feature checks from research:**
-- Screenshots: MeshCentral has no screenshot API (GitHub issue #6884, closed as a duplicate of #2289). The **Orbit session helper** (already planned for idle time) takes the screenshot and uploads it. This also gives one screenshot per RDP session.
+- Screenshots: MeshCentral has no screenshot API (GitHub issue #6884, closed as a duplicate of #2289). The **Orbit session helper** (already planned for idle time) takes the screenshot and uploads it. This also gives one screenshot per RDP session. *As built (2026-09-30): one SYSTEM job through MeshCentral captures each signed-in session instead, so no agent update was needed (DECISIONS 2026-09-30).*
 - RDP sessions with CLIENTNAME: proven with Zabbix Agent 2 and the WTS API (e.g. the `rrrmib/zabbix-rds-active` template for Zabbix 7.0).
 - Use **Zabbix 7.0 LTS**: full support until 2027-06-30, security fixes until 2029-06-30. 8.0 LTS isn't out yet.
 
@@ -223,7 +223,7 @@ Build steps:
 
 ## Open questions
 - **Needed before phase 1:**
-  - An admin to run the one-time setup script once (10 min, no reboot)
+  - An admin to run the one-time setup script once (10 min, no reboot) (done 2026-09-25)
   - Login access to the firewalls (at least 192.168.5.1) for the allow rule, SNMP and the API account. The subnet list gets read from there.
 - Is there an Active Directory domain? This PC is in WORKGROUP, which hints there is none.
 - Are staff local admins on their PCs? If so, admin rights must be removed so they can't uninstall agents.
