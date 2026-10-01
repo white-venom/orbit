@@ -2,6 +2,8 @@
 node_modules/
 dist/
 build/
+# Orbit Setup's build helper (IconMaker.cs) is source, not output
+!agent/setup/build/
 .vite/
 __pycache__/
 *.pyc
@@ -31,6 +33,8 @@ agent/installer/bin/*
 *.db
 *.sqlite
 *.log
+# Sample firewall logs the backend tests read (documentation addresses only)
+!backend/tests/fixtures/*.log
 data/
 backend/agent-installer/
 # Software library installers uploaded in dev (ORBIT_PACKAGE_STORE_DIR default)

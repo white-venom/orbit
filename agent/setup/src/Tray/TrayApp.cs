@@ -1,0 +1,491 @@
+// Orbit tray app (Orbit.exe): the Orbit icon near the clock, one per signed-in session.
+// Started at logon by the scheduled task "\Orbit\Orbit Tray" (Install-Orbit.ps1). It makes no network calls:
+// "connected" comes from local facts only (the agent services, the MeshCentral agent's connection to the Orbit
+// server). "PC details" shows C:\ProgramData\Orbit\details.json; "Change details..." starts
+// Orbit-Setup.exe /details, which asks for a Windows admin (UAC).
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.ServiceProcess;
+using System.Threading;
+using System.Windows.Forms;
+using Orbit.Shared;
+
+namespace Orbit.Tray
+{
+    public static class Program
+    {
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            if (args.Any(a => string.Equals(a.TrimStart('/', '-'), "selftest", StringComparison.OrdinalIgnoreCase))) return TraySelfTest.Run(args);
+            bool created;
+            // Local\ = one per session (a mutex in another user's session never blocks this one).
+            using (var m = new Mutex(true, @"Local\Orbit.Tray", out created))
+            {
+                if (!created) return 0;
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new TrayContext());
+            }
+            return 0;
+        }
+
+        public static string Version { get { return typeof(Program).Assembly.GetName().Version.ToString(3); } }
+    }
+
+    // ---------------------------------------------------------------------- status from local facts
+    public sealed class TrayStatus
+    {
+        public bool Installed;
+        public string Version;
+        public bool? Zabbix;      // null = service not installed
+        public bool? Mesh;        // null = service not installed
+        public bool Link;         // an open connection to the Orbit server on 8443/9443
+        public string ServerIp;
+        public bool Connected;
+        public string Reason;
+
+        public string Tooltip { get { return Connected ? "Orbit: connected" : "Orbit: not connected"; } }
+
+        public static TrayStatus Evaluate(bool installed, string version, bool? zabbix, bool? mesh, bool link, string serverIp)
+        {
+            var s = new TrayStatus { Installed = installed, Version = version, Zabbix = zabbix, Mesh = mesh, Link = link, ServerIp = serverIp };
+            if (!installed) s.Reason = "Orbit is not fully installed on this PC.";
+            else if (zabbix != true) s.Reason = zabbix == null ? "The Orbit monitoring agent is missing." : "The Orbit monitoring agent is not running.";
+            else if (mesh == false) s.Reason = "The Orbit remote-help agent is not running.";
+            else if (mesh == true && !link) s.Reason = "No connection to the Orbit server right now.";
+            else
+            {
+                s.Connected = true;
+                s.Reason = "Connected to the Orbit server" + (serverIp != null ? " (" + serverIp + ")" : "") + ".";
+            }
+            return s;
+        }
+
+        static bool? ServiceRunning(string name)
+        {
+            try
+            {
+                using (var sc = new ServiceController(name))
+                    return sc.Status == ServiceControllerStatus.Running;
+            }
+            catch (InvalidOperationException) { return null; }
+            catch (Exception) { return false; }
+        }
+
+        // The Orbit server IP from the hosts line the installer writes ("<ip> orbit mesh.orbit ... # orbit-agent").
+        public static string ServerIpFromHosts(string hostsText)
+        {
+            if (hostsText == null) return null;
+            foreach (string raw in hostsText.Replace("\r\n", "\n").Split('\n'))
+            {
+                string body = raw;
+                int hash = body.IndexOf('#');
+                if (hash >= 0) body = body.Substring(0, hash);
+                string[] tok = body.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (tok.Length < 2) continue;
+                IPAddress ip;
+                if (!IPAddress.TryParse(tok[0], out ip)) continue;
+                for (int i = 1; i < tok.Length; i++)
+                    if (string.Equals(tok[i], "orbit", StringComparison.OrdinalIgnoreCase)) return ip.ToString();
+            }
+            return null;
+        }
+
+        public static TrayStatus Read()
+        {
+            string version = OrbitPaths.InstalledVersion();
+            string serverIp = null;
+            try
+            {
+                string hosts = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"drivers\etc\hosts");
+                if (File.Exists(hosts) && new FileInfo(hosts).Length < 1024 * 1024) serverIp = ServerIpFromHosts(File.ReadAllText(hosts));
+            }
+            catch (Exception) { }
+            bool link = false;
+            try
+            {
+                foreach (TcpConnectionInformation c in IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpConnections())
+                {
+                    if (c.State != TcpState.Established) continue;
+                    int port = c.RemoteEndPoint.Port;
+                    if (port != 8443 && port != 9443) continue;
+                    IPAddress a = c.RemoteEndPoint.Address;
+                    if (a.IsIPv4MappedToIPv6) a = a.MapToIPv4();
+                    if (serverIp == null || a.ToString() == serverIp) { link = true; break; }
+                }
+            }
+            catch (Exception) { }
+            return Evaluate(version != null, version, ServiceRunning("Zabbix Agent 2"), ServiceRunning("Mesh Agent"), link, serverIp);
+        }
+    }
+
+    // ---------------------------------------------------------------------- the icon and its menu
+    public sealed class TrayContext : ApplicationContext
+    {
+        readonly NotifyIcon icon;
+        readonly Icon iconOn, iconOff;
+        readonly System.Windows.Forms.Timer timer;
+        TrayStatus status;
+        DetailsForm details;
+        AboutForm about;
+
+        [DllImport("kernel32.dll")]
+        static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr min, IntPtr max);
+
+        public TrayContext()
+        {
+            iconOn = TrayIcons.Load("Orbit.Icon.ico");
+            iconOff = TrayIcons.Load("Orbit.IconOff.ico") ?? iconOn;
+            var menu = new ContextMenuStrip { ShowImageMargin = true };
+            var miDetails = new ToolStripMenuItem("PC details", null, delegate { ShowDetails(); });
+            miDetails.Font = new Font(miDetails.Font, FontStyle.Bold);
+            var miChange = new ToolStripMenuItem("Change details\u2026", null, delegate { ChangeDetails(); });
+            try { miChange.Image = SystemIcons.Shield.ToBitmap(); } catch (Exception) { }
+            miChange.ToolTipText = "Needs a Windows administrator";
+            var miAbout = new ToolStripMenuItem("About Orbit", null, delegate { ShowAbout(); });
+            menu.Items.AddRange(new ToolStripItem[] { miDetails, miChange, new ToolStripSeparator(), miAbout });
+
+            icon = new NotifyIcon { Icon = iconOff, Text = "Orbit", ContextMenuStrip = menu, Visible = true };
+            icon.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowDetails(); };
+
+            timer = new System.Windows.Forms.Timer { Interval = 60000 };
+            timer.Tick += delegate { Refresh(); };
+            timer.Start();
+            Refresh();
+            Trim();
+        }
+
+        void Refresh()
+        {
+            try { status = TrayStatus.Read(); }
+            catch (Exception) { status = TrayStatus.Evaluate(false, null, null, null, false, null); }
+            icon.Icon = status.Connected ? iconOn : iconOff;
+            icon.Text = status.Tooltip;   // at most 63 characters
+            if (details != null && !details.IsDisposed) details.Fill(status);
+        }
+
+        static void Trim()
+        {
+            try { GC.Collect(); SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, (IntPtr)(-1), (IntPtr)(-1)); } catch (Exception) { }
+        }
+
+        void ShowDetails()
+        {
+            if (details == null || details.IsDisposed)
+            {
+                details = new DetailsForm(iconOn, ChangeDetails);
+                details.FormClosed += delegate { details.Dispose(); details = null; Trim(); };
+            }
+            details.Fill(status ?? TrayStatus.Read());
+            details.Show();
+            details.WindowState = FormWindowState.Normal;
+            details.Activate();
+        }
+
+        void ShowAbout()
+        {
+            if (about == null || about.IsDisposed)
+            {
+                about = new AboutForm(iconOn);
+                about.FormClosed += delegate { about.Dispose(); about = null; Trim(); };
+            }
+            about.Show();
+            about.Activate();
+        }
+
+        void ChangeDetails()
+        {
+            string setup = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "Orbit-Setup.exe");
+            if (!File.Exists(setup))
+            {
+                MessageBox.Show("Orbit Setup is not on this PC (" + setup + "). Ask IT to change this PC's details on the Orbit dashboard.", "Orbit",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            try
+            {
+                var psi = new ProcessStartInfo(setup, "/details") { UseShellExecute = true, Verb = "runas" };
+                Process p = Process.Start(psi);
+                if (p != null)
+                {
+                    // Show the new details when Setup closes.
+                    p.EnableRaisingEvents = true;
+                    p.Exited += delegate
+                    {
+                        try { if (details != null && !details.IsDisposed) details.BeginInvoke(new Action(delegate { details.Fill(status); })); } catch (Exception) { }
+                        p.Dispose();
+                    };
+                }
+            }
+            catch (Win32Exception e)
+            {
+                if (e.NativeErrorCode == 1223) return;   // "No" on the admin prompt
+                MessageBox.Show("Orbit Setup could not start: " + e.Message, "Orbit", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                timer.Dispose();
+                icon.Visible = false;
+                icon.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    public static class TrayIcons
+    {
+        public static Icon Load(string resource)
+        {
+            try
+            {
+                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(resource))
+                    return s == null ? null : new Icon(s, SystemInformation.SmallIconSize);
+            }
+            catch (Exception) { return null; }
+        }
+    }
+
+    // ---------------------------------------------------------------------- windows
+    public abstract class OrbitWindow : Form
+    {
+        protected readonly float DpiScale;
+        protected readonly Font FBody = new Font("Segoe UI", 10f);
+        protected readonly Font FStrong = new Font("Segoe UI Semibold", 10f);
+        protected readonly Font FTitle = new Font("Segoe UI Semibold", 13f);
+        protected readonly Color Muted = SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(0x47, 0x55, 0x69);
+
+        protected OrbitWindow(Icon ico, string title, int w, int h)
+        {
+            using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) DpiScale = g.DpiX / 96f;
+            Text = title;
+            if (ico != null) Icon = ico;
+            Font = FBody;
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = true;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = SystemColors.Window;
+            ClientSize = new Size(S(w), S(h));
+            KeyPreview = true;
+            KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Escape) Close(); };
+        }
+
+        protected int S(int v) { return (int)Math.Round(v * DpiScale); }
+
+        protected Button AddButton(string text, int right)
+        {
+            var b = new Button { Text = text, Size = new Size(S(150), S(34)), UseVisualStyleBackColor = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
+            b.Location = new Point(ClientSize.Width - S(right) - b.Width, ClientSize.Height - S(20) - b.Height);
+            Controls.Add(b);
+            return b;
+        }
+
+        protected Label AddLabel(string text, Font f, int x, int y, int w)
+        {
+            var l = new Label { Text = text, Font = f, AutoSize = true, UseMnemonic = false, MaximumSize = new Size(S(w), 0), Location = new Point(S(x), S(y)) };
+            Controls.Add(l);
+            return l;
+        }
+    }
+
+    public sealed class DetailsForm : OrbitWindow
+    {
+        readonly TableLayoutPanel grid;
+        readonly Label note;
+
+        public DetailsForm(Icon ico, Action change) : base(ico, "Orbit: PC details", 520, 470)
+        {
+            AddLabel("This PC in Orbit", FTitle, 24, 18, 470);
+            grid = new TableLayoutPanel { ColumnCount = 2, Location = new Point(S(24), S(56)), Size = new Size(S(472), S(300)), AutoScroll = true };
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(150)));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            Controls.Add(grid);
+            note = AddLabel("", new Font("Segoe UI", 9f), 24, 362, 472);
+            note.ForeColor = Muted;
+            var close = AddButton("Close", 24);
+            close.Click += delegate { Close(); };
+            var edit = AddButton("Change details\u2026", 184);
+            try { edit.Image = SystemIcons.Shield.ToBitmap(); edit.ImageAlign = ContentAlignment.MiddleLeft; edit.TextImageRelation = TextImageRelation.ImageBeforeText; } catch (Exception) { }
+            edit.Click += delegate { change(); };
+            AcceptButton = close;
+            CancelButton = close;
+        }
+
+        public static List<KeyValuePair<string, string>> Rows(PcDetails d, TrayStatus s)
+        {
+            var rows = new List<KeyValuePair<string, string>>();
+            Action<string, string> add = (k, v) => rows.Add(new KeyValuePair<string, string>(k, string.IsNullOrWhiteSpace(v) ? "\u2014" : v));
+            add("Computer name", d != null && d.Hostname != null ? d.Hostname : Environment.MachineName);
+            add("Name in Orbit", d == null ? null : d.Alias);
+            add("Branch", d == null ? null : d.BranchDisplay);
+            add("Room", d == null ? null : d.RoomDisplay);
+            add("User's name", d == null ? null : d.AssignedUser);
+            add("Department", d == null ? null : d.Department);
+            add("Asset tag", d == null ? null : d.AssetTag);
+            add("Notes", d == null ? null : d.Notes);
+            add("Orbit", s == null ? null : (s.Version != null ? "Version " + s.Version + ". " : "") + s.Reason);
+            return rows;
+        }
+
+        public void Fill(TrayStatus s)
+        {
+            string problem;
+            PcDetails d = PcDetails.TryLoad(OrbitPaths.DetailsFile, out problem);
+            grid.SuspendLayout();
+            grid.Controls.Clear();
+            grid.RowStyles.Clear();
+            foreach (var kv in Rows(d, s))
+            {
+                grid.Controls.Add(new Label { Text = kv.Key, AutoSize = true, ForeColor = Muted, UseMnemonic = false, Margin = new Padding(0, S(4), S(8), S(4)) });
+                grid.Controls.Add(new Label { Text = kv.Value, AutoSize = true, Font = FStrong, UseMnemonic = false, MaximumSize = new Size(S(300), 0), Margin = new Padding(0, S(4), 0, S(4)) });
+            }
+            grid.ResumeLayout();
+            if (d == null)
+                note.Text = "No details were entered on this PC yet. IT fills them in on the Orbit dashboard, or use \u201CChange details\u201D (needs a Windows administrator).";
+            else
+                note.Text = "Saved on this PC " + (PcDetails.FormatLocal(d.UpdatedAt) ?? "") + ". IT may have changed them on the Orbit dashboard since then.";
+        }
+    }
+
+    public sealed class AboutForm : OrbitWindow
+    {
+        public AboutForm(Icon ico) : base(ico, "About Orbit", 560, 520)
+        {
+            string v = OrbitPaths.InstalledVersion();
+            AddLabel("Orbit" + (v != null ? " " + v : ""), FTitle, 24, 18, 500);
+            AddLabel("Orbit is the office IT tool. It lets the IT team see that this PC is healthy and help you quickly, from their desk.", FBody, 24, 52, 510);
+
+            string problem;
+            PcDetails d = PcDetails.TryLoad(OrbitPaths.DetailsFile, out problem);
+            string head;
+            var text = new List<string>();
+            if (d != null && (d.ConsentText.Count > 0 || d.ConsentSections.Count > 0))
+            {
+                head = (d.ConsentTitle ?? "What IT can do on this PC") + ":";
+                text.AddRange(d.ConsentText);
+            }
+            else
+            {
+                head = "What IT can do on this PC:";
+                text.Add("Help you remotely (with a notice on the screen), take a screenshot, restart or shut down the PC with a warning first, install software and show messages.");
+                text.Add("Orbit collects hardware and software lists, network and security status, sign-ins, work hours, time per app, printers, USB devices and crashes.");
+                text.Add("Orbit never records keystrokes, never reads chats, email or your files, and never records the screen all day.");
+            }
+            AddLabel(head, FStrong, 24, 104, 510);
+            var box = new TextBox
+            {
+                Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Font = FBody, BackColor = SystemColors.Window,
+                Location = new Point(S(24), S(130)), Size = new Size(S(512), S(250)),
+                Text = ConsentSection.Render(d != null ? d.ConsentSections : null, text)
+            };
+            Controls.Add(box);
+            string agreed = d != null && !string.IsNullOrEmpty(d.ConsentName)
+                ? "Agreed by " + d.ConsentName + (d.ConsentAt != null ? " on " + PcDetails.FormatLocal(d.ConsentAt) : "") + "."
+                : "Questions? Ask the IT team.";
+            AddLabel(agreed, FBody, 24, 392, 510).ForeColor = Muted;
+            var close = AddButton("Close", 24);
+            close.Click += delegate { Close(); };
+            AcceptButton = close;
+            CancelButton = close;
+            ActiveControl = close;   // not the text box: its text would open selected
+        }
+    }
+
+    // ---------------------------------------------------------------------- /selftest
+    public static class TraySelfTest
+    {
+        static int pass, fail;
+
+        static void Check(string name, bool ok, string detail)
+        {
+            if (ok) { pass++; Console.Out.WriteLine("PASS " + name); }
+            else { fail++; Console.Out.WriteLine("FAIL " + name + (detail != null ? ": " + detail : "")); }
+        }
+
+        public static int Run(string[] args)
+        {
+            Console.Out.WriteLine("Orbit tray " + Program.Version + " self-test");
+            string render = args.Where(a => a.StartsWith("/render=", StringComparison.OrdinalIgnoreCase)).Select(a => a.Substring(8).Trim('"')).FirstOrDefault();
+            try
+            {
+                Check("icon (connected) loads", TrayIcons.Load("Orbit.Icon.ico") != null, null);
+                Check("icon (not connected) loads", TrayIcons.Load("Orbit.IconOff.ico") != null, null);
+
+                var s = TrayStatus.Evaluate(true, "0.2.4", true, true, true, "192.168.5.67");
+                Check("status: all fine = connected", s.Connected && s.Tooltip == "Orbit: connected", s.Reason);
+                Check("status: tooltip fits Windows' 63 characters", s.Tooltip.Length <= 63 && TrayStatus.Evaluate(false, null, null, null, false, null).Tooltip.Length <= 63, null);
+                Check("status: not installed", !TrayStatus.Evaluate(false, null, true, true, true, null).Connected, null);
+                Check("status: monitoring agent stopped", !TrayStatus.Evaluate(true, "0.2.4", false, true, true, null).Connected, null);
+                Check("status: monitoring agent missing", !TrayStatus.Evaluate(true, "0.2.4", null, true, true, null).Connected, null);
+                Check("status: remote-help agent stopped", !TrayStatus.Evaluate(true, "0.2.4", true, false, true, null).Connected, null);
+                var noLink = TrayStatus.Evaluate(true, "0.2.4", true, true, false, "192.168.5.67");
+                Check("status: no server connection", !noLink.Connected && noLink.Tooltip == "Orbit: not connected" && noLink.Reason.Contains("No connection"), noLink.Reason);
+                Check("status: without the remote-help agent the monitoring agent decides", TrayStatus.Evaluate(true, "0.2.4", true, null, false, null).Connected, null);
+
+                Check("hosts: the installer's line", TrayStatus.ServerIpFromHosts("127.0.0.1 localhost\r\n192.168.72.67\torbit mesh.orbit zabbix.orbit n8n.orbit\t# orbit-agent (added by the Orbit installer)\r\n") == "192.168.72.67", null);
+                Check("hosts: commented lines ignored", TrayStatus.ServerIpFromHosts("# 10.0.0.1 orbit\r\n10.0.0.2 orbit.example.com\r\n") == null, null);
+                Check("hosts: none", TrayStatus.ServerIpFromHosts("") == null && TrayStatus.ServerIpFromHosts(null) == null, null);
+
+                var d = PcDetails.FromJson("{\"format\":1,\"hostname\":\"PC-01\",\"alias\":\"Front desk\",\"branch\":{\"id\":1,\"name\":\"Head office\",\"code\":\"HO\"}," +
+                    "\"room\":{\"id\":11,\"name\":\"Dealing room\",\"code\":\"dealing room\"},\"assigned_user\":null,\"department\":\"Accounts\",\"asset_tag\":null,\"notes\":null," +
+                    "\"consent\":{\"name\":\"Pankaj Kumar\",\"at\":\"2026-09-30T10:00:00Z\",\"version\":\"1\",\"title\":\"T\",\"text\":[\"a\"]},\"updated_at\":\"2026-09-30T10:00:00Z\",\"source\":\"setup\"}");
+                var rows = DetailsForm.Rows(d, s);
+                Func<string, string> val = k => rows.First(r => r.Key == k).Value;
+                Check("details: rows", val("Name in Orbit") == "Front desk" && val("Branch") == "Head office (HO)" && val("Room") == "Dealing room" && val("User's name") == "\u2014" && val("Department") == "Accounts",
+                    string.Join(" | ", rows.Select(r => r.Key + "=" + r.Value).ToArray()));
+                Check("details: without a file", DetailsForm.Rows(null, null).First(r => r.Key == "Computer name").Value == Environment.MachineName, null);
+                string problem;
+                Check("details: a missing file is not an error", PcDetails.TryLoad(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json"), out problem) == null && problem == "missing", problem);
+                Check("status: reading this PC works without admin rights", TrayStatus.Read() != null, null);
+                if (!string.IsNullOrEmpty(render))
+                {
+                    // Draws the two windows into PNG files (only these windows; no screen capture).
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    Directory.CreateDirectory(render);
+                    Icon ico = TrayIcons.Load("Orbit.Icon.ico");
+                    var forms = new Form[] { new DetailsForm(ico, delegate { }), new AboutForm(ico) };
+                    ((DetailsForm)forms[0]).Fill(s);
+                    string[] names = { "tray-details", "tray-about" };
+                    for (int i = 0; i < forms.Length; i++)
+                    {
+                        Form f = forms[i];
+                        f.StartPosition = FormStartPosition.Manual;
+                        f.Location = new Point(-30000, -30000);
+                        f.ShowInTaskbar = false;
+                        f.Show();
+                        Application.DoEvents();
+                        using (var bmp = new Bitmap(f.Width, f.Height))
+                        {
+                            f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
+                            bmp.Save(Path.Combine(render, names[i] + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+                        }
+                        f.Close();
+                        f.Dispose();
+                    }
+                    Check("windows drawn", File.Exists(Path.Combine(render, "tray-about.png")), render);
+                }
+            }
+            catch (Exception e) { Check("self-test ran to the end", false, e.ToString()); }
+            Console.Out.WriteLine(fail == 0 ? "SELFTEST OK (" + pass + " checks)" : "SELFTEST FAILED (" + fail + " of " + (pass + fail) + " checks)");
+            Console.Out.Flush();
+            return fail == 0 ? 0 : 1;
+        }
+    }
+}

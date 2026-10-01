@@ -224,6 +224,42 @@ zabbix_export:
           tags:
             - tag: component
               value: security
+        - uuid: 5cf7792f03c542d7a963dc9de455a0c1
+          name: 'Orbit: work hours and app usage today (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.activity
+          delay: 5m
+          timeout: 10s
+          history: 7d
+          value_type: TEXT
+          description: 'Agent 0.2.4: per Windows user, today''s (IST) first and last activity, active and idle seconds and foreground seconds per app, from the Orbit session helper. Each value is today''s total so far; the Orbit backend overwrites its daily rows with it (Phase 2b, work hours and app usage).'
+          tags:
+            - tag: component
+              value: usage
+        - uuid: e2775d2bc31f4f9f999ae5faa1679206
+          name: 'Orbit: PC events (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.events
+          delay: 5m
+          timeout: 10s
+          history: 7d
+          value_type: TEXT
+          description: 'Agent 0.2.4: USB drives plugged in, blue screens, app crashes and hangs since the previous run (Windows event logs). Each value holds only new events; the Orbit backend reads the history and keeps them per device (dedupe by key).'
+          tags:
+            - tag: component
+              value: security
+        - uuid: 2524347d66f14fc9898f988f0a9a03e6
+          name: 'Orbit: network neighbours (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.neighbors
+          delay: 15m
+          timeout: 10s
+          history: 7d
+          value_type: TEXT
+          description: 'Agent 0.2.4: the PC''s IPv4 neighbour (ARP) table on its LAN cards: IP, MAC and state (reachable / stale / permanent) of the other devices it sees on its own networks. The Orbit backend merges the tables of all approved PCs into network discovery (Unknown devices on the Pending page), which works although the Orbit VM sits behind VirtualBox NAT. Only the latest value is read.'
+          tags:
+            - tag: component
+              value: network
       discovery_rules:
         - uuid: 794852969e044d90abdabbe559fe800b
           name: 'Network interfaces discovery'

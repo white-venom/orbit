@@ -412,6 +412,8 @@ test.describe('Audit backlog 2026-09-29', () => {
       await page.getByRole('button', { name: 'Install agent' }).first().click()
       const dialog = page.getByRole('dialog', { name: `Install the Orbit agent on ${pc!.hostname}` })
       await expect(dialog).toBeVisible()
+      // Orbit Setup comes first (Phase 2b); the PowerShell steps are under "Advanced".
+      await dialog.getByRole('button', { name: 'Advanced: install with PowerShell' }).click()
       return dialog
     }
     const both = ['Test-NetConnection 192.168.5.67 -Port 10051', 'Test-NetConnection 192.168.72.67 -Port 10051']

@@ -127,9 +127,10 @@ test.describe('what is behind a number', () => {
     await expect(page).toHaveURL(/\/rdp\?state=idle$/)
     await settle(page)
     await expect(page.getByRole('combobox', { name: 'Session state' })).toHaveValue('idle')
-    const states = await page.getByRole('table', { name: 'RDP sessions' }).locator('tbody tr td:nth-child(3)').allInnerTexts()
-    expect(states.length).toBeGreaterThan(0)
-    for (const t of states) expect(t).toContain('Idle')
+    // Retrying checks: the table may be re-rendering after a refresh (a one-time read once saw an empty cell).
+    const states = page.getByRole('table', { name: 'RDP sessions' }).locator('tbody tr td:nth-child(3)')
+    await expect(states.first()).toContainText('Idle')
+    await expect(states.filter({ hasNotText: 'Idle' })).toHaveCount(0)
 
     // The device list "Users" number opens that device's Users tab.
     await page.goto('/devices?type=rdp_server')

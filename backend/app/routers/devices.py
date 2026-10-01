@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import func, or_, select
 
 from .. import audit, device_identity, rdp_clients, risk
+from .. import setup as orbit_setup
 from ..data_usage import DATA_SORTS, DeviceSort
 from ..data_usage import sort_value as data_sort_value
 from ..db import LIKE_ESCAPE, contains_pattern
@@ -197,6 +198,11 @@ def list_devices(
                 func.lower(Device.serial).like(like, escape=LIKE_ESCAPE),
                 func.lower(Device.device_key).like(like, escape=LIKE_ESCAPE),
                 func.lower(func.coalesce(Device.primary_ip, "")).like(like, escape=LIKE_ESCAPE),
+                # Phase 2b details: the friendly name, the PC's user, department and asset tag.
+                *(
+                    func.lower(func.coalesce(col, "")).like(like, escape=LIKE_ESCAPE)
+                    for col in (Device.alias, Device.assigned_user, Device.department, Device.asset_tag)
+                ),
             )
         )
     devices = list(db.scalars(query.order_by(Device.hostname)).unique().all())
@@ -342,6 +348,11 @@ def approve_bulk(body: ApproveBulkIn, request: Request, db: DbDep, scope: ScopeD
             m = NAMING_RULE.match(d.hostname.upper())
             if m:
                 room = rooms_by_code.get((m.group("branch"), m.group("room")))
+        if room is None and body.use_requested_room:
+            # The room the PC asked for in Orbit Setup (only one this user may place devices in).
+            asked = orbit_setup.requested_room(db, d)
+            if asked is not None and scope.sees_room(asked.id, asked.branch_id):
+                room = asked
         room = room or fallback_room
         if room is not None and not scope.sees_room(room.id, room.branch_id):
             room = None
@@ -349,6 +360,7 @@ def approve_bulk(body: ApproveBulkIn, request: Request, db: DbDep, scope: ScopeD
             reason = "naming_rule_no_match" if body.use_naming_rule else "no_room"
             skipped.append(SkippedOut(id=device_id, reason=reason))
             continue
+        orbit_setup.apply_pending(db, d)  # Orbit Setup's details and consent, if the sync hasn't copied them yet
         d.state = "approved"
         d.room_id = room.id
         d.approved_at = now
@@ -367,6 +379,7 @@ def approve_bulk(body: ApproveBulkIn, request: Request, db: DbDep, scope: ScopeD
             "approved_ids": approved,
             "skipped": [s.model_dump() for s in skipped],
             "use_naming_rule": body.use_naming_rule,
+            **({"use_requested_room": True} if body.use_requested_room else {}),
             "room_id": body.room_id,
             **({"types": {str(k): v for k, v in body.types.items() if k in approved}} if body.types else {}),
         },
@@ -478,9 +491,17 @@ def approve_device(
     d = _get_managed(db, scope, device_id)
     if d.state != "pending":
         raise ApiError(409, "not_pending", "This device is not waiting for approval")
-    room = _room_or_404(db, body.room_id)
+    if body.room_id is not None:
+        room = _room_or_404(db, body.room_id)
+    else:
+        # No room given: the room the PC asked for in Orbit Setup.
+        asked = orbit_setup.requested_room(db, d)
+        if asked is None:
+            raise ApiError(422, "validation_error", "room_id: choose a room")
+        room = asked
     if not scope.sees_room(room.id, room.branch_id):
         raise ApiError(404, "room_not_found", "Room not found")
+    setup_fields = orbit_setup.apply_pending(db, d)  # Orbit Setup's details and consent, if not copied yet
     d.state = "approved"
     d.room_id = room.id
     d.approved_at = utcnow()
@@ -488,6 +509,9 @@ def approve_device(
     if body.type is not None:
         d.type = body.type
     detail = body.model_dump(exclude_none=True)
+    detail["room_id"] = room.id
+    if setup_fields:
+        detail["setup_fields"] = setup_fields
     if body.hostname and body.hostname.strip() and body.hostname.strip() != d.hostname:
         detail["hostname_from"] = d.hostname
         d.hostname = body.hostname.strip()
@@ -527,6 +551,15 @@ def update_device(
             d.serves_branch_id = d.serves_room_id = None
     if "notes" in changes:
         d.notes = changes["notes"]
+    # Phase 2b details (alias, user, department, asset tag): trimmed, empty clears.
+    for field in ("alias", "assigned_user", "department", "asset_tag"):
+        if field in changes:
+            try:
+                value = orbit_setup.clean_text(changes[field], field)
+            except orbit_setup.SetupError as exc:
+                raise ApiError(exc.status, exc.code, exc.detail) from exc
+            setattr(d, field, value)
+            detail[field] = value
     audit.record(db, request, user, "device.update", "device", d.id, detail, commit=False)
     db.commit()
     db.expire_all()

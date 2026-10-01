@@ -28,6 +28,7 @@ from ..jobs import create_job
 from ..models import Branch, ControlJob, Device, PowerSchedule, Room, User
 from ..permissions import has_permission
 from ..providers.base import Provider
+from ..remote import mesh_link
 from ..scope import Scope, outside_scope
 from ..timeutil import Ts, utcnow
 
@@ -64,6 +65,11 @@ class ProtectIn(BaseModel):
 class ProtectOut(BaseModel):
     device_id: int
     power_protect: bool
+
+
+class TradingPcOut(BaseModel):
+    device_id: int
+    trading_pc: bool
 
 
 class JobTargetOut(BaseModel):
@@ -104,9 +110,11 @@ class PowerInfoOut(BaseModel):
     device_id: int
     hostname: str
     power_protect: bool
+    trading_pc: bool  # marked "Trading PC" (the market-hours rule applies on any network)
     warn_minutes: int  # the default warning (setting power.warn_minutes)
     market_hours_guard: bool
     linked: bool  # the device's Orbit agent reported its MeshCentral node id
+    link_reason: str | None = None  # not linked: why ("agent older than 0.2.1: update it" …); wake still works
     online: bool | None  # MeshCentral's view; None = unknown
     users: int | None  # logged-in sessions now; None = no fresh data
     remote_users: int
@@ -337,9 +345,11 @@ def device_power_info(
         device_id=d.id,
         hostname=d.hostname,
         power_protect=d.power_protect,
+        trading_pc=d.trading_pc,
         warn_minutes=power.default_warn_minutes(db),
         market_hours_guard=bool(get_setting(db, "power.market_hours_guard")),
         linked=bool(d.mesh_node_id),
+        link_reason=None if d.mesh_node_id else mesh_link(db, d).reason,
         online=check.online(d),
         users=p.count,
         remote_users=p.remote,
@@ -373,6 +383,19 @@ def set_power_protect(
     record_control(db, request, user, "power.protect", d, "ok", None, {"on": body.on, "was": before}, commit=False)
     db.commit()
     return ProtectOut(device_id=d.id, power_protect=d.power_protect)
+
+
+@router.post("/devices/{device_id}/trading-pc", response_model=TradingPcOut)
+def set_trading_pc(
+    device_id: int, body: ProtectIn, request: Request, db: DbDep, user: UserDep, scope: ScopeDep
+) -> TradingPcOut:
+    """Mark a dealer PC as a trading PC: restart, shutdown and sleep are refused in market hours on any network."""
+    d = _power_device(db, request, user, scope, device_id, "power.trading_pc")
+    before = d.trading_pc
+    d.trading_pc = body.on
+    record_control(db, request, user, "power.trading_pc", d, "ok", None, {"on": body.on, "was": before}, commit=False)
+    db.commit()
+    return TradingPcOut(device_id=d.id, trading_pc=d.trading_pc)
 
 
 # ---- schedules ---------------------------------------------------------------------------------------------------
@@ -506,8 +529,10 @@ def schedule_out(db: Session, s: PowerSchedule, now: datetime | None = None) -> 
 
 
 def require_power_user(user: UserDep) -> User:
-    if not has_permission(user, "power.control"):
-        raise forbidden("Missing permission: power.control")
+    """Power schedules have their own switch on the Staff page (power.schedule); power.control is for switching
+    PCs by hand."""
+    if not has_permission(user, "power.schedule"):
+        raise forbidden("Missing permission: power.schedule")
     return user
 
 

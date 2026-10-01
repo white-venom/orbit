@@ -18,6 +18,10 @@ export const issueKindLabel: Record<SecurityIssueKind, string> = {
   risky_port: 'Risky port',
   risky_software: 'Risky software',
   disk_low: 'Low disk space',
+  disk_not_encrypted: 'Disk not encrypted',
+  screen_lock_off: 'Screen lock off or too long',
+  firewall_off: 'Windows Firewall off',
+  too_many_admins: 'Too many local admins',
 }
 
 /** Risky-software categories (backend risk.SOFTWARE_CATEGORY_LABEL). */
@@ -104,6 +108,44 @@ export interface SecurityTiles {
   riskyPortDevices: number
   riskyPortCritical: number
   riskyPortWarning: number
+  /** Security status from agent 0.2.4; null when the backend sends no counts (older backend). */
+  status: StatusTiles | null
+}
+
+/** One security-status tile (agent 0.2.4): the problem count, the good count and the two "no answer" counts. */
+export interface StatusTile {
+  bad: number
+  good: number
+  /** The agent sent the field but could not tell (e.g. access denied). */
+  unknown: number
+  /** The agent is older than 0.2.4: nothing sent yet. */
+  notReported: number
+}
+
+export interface StatusTiles {
+  encryption: StatusTile
+  screenLock: StatusTile & { off: number; long: number; maxMinutes: number }
+  firewall: StatusTile
+  admins: StatusTile & { limit: number }
+}
+
+export function statusTiles(s: SecurityFleet): StatusTiles | null {
+  const { encryption: e, screen_lock: l, firewall: f, local_admins: a } = s
+  if (!e || !l || !f || !a) return null
+  return {
+    encryption: { bad: e.not_encrypted, good: e.encrypted, unknown: e.unknown, notReported: e.not_reported },
+    screenLock: {
+      bad: l.off + l.long,
+      off: l.off,
+      long: l.long,
+      good: l.ok,
+      unknown: l.unknown,
+      notReported: l.not_reported,
+      maxMinutes: l.max_minutes,
+    },
+    firewall: { bad: f.off, good: f.on, unknown: f.unknown, notReported: f.not_reported },
+    admins: { bad: a.too_many, good: a.ok, unknown: a.unknown, notReported: a.not_reported, limit: a.limit },
+  }
 }
 
 /** Numbers for the stat tiles. Risky ports count devices (not ports) with a critical or warning port. */
@@ -134,6 +176,7 @@ export function securityTiles(s: SecurityFleet): SecurityTiles {
     riskyPortDevices: worst.size,
     riskyPortCritical: worstList.filter((v) => v === 'critical').length,
     riskyPortWarning: worstList.filter((v) => v === 'warning').length,
+    status: statusTiles(s),
   }
 }
 

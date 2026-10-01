@@ -58,6 +58,13 @@ function PanelHeader({ title }: { title: string }) {
   )
 }
 
+/** Shared PCs and RDP servers: MeshCentral's desktop is the console, not the users' Remote Desktop sessions. */
+function consoleHint(d: Pick<DeviceDetail, 'type'>): string | null {
+  const at = d.type === 'shared_pc' ? 'PC' : d.type === 'rdp_server' ? 'server' : null
+  if (!at) return null
+  return `Shows the console (the screen at the ${at}), not the Remote Desktop users' sessions. Use Screenshot to see each session.`
+}
+
 /** The disabled look, with the reason one tap / Enter away (a disabled button could not tell it on touch screens). */
 function Unavailable({ reason }: { reason: string }) {
   const descId = useId()
@@ -133,6 +140,9 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
   if (options.length === 0 || !remoteApplies(d) || d.view_only) return null
   const blocker = remoteBlocker(d)
   if (blocker && active.length === 0) return <Unavailable reason={blocker} />
+  // Said once, under the first desktop entry of the menu.
+  const desktopHint = consoleHint(d)
+  const firstDesktop = options.find((o) => o.kinds.includes('desktop'))?.key
 
   const copy = async (s: RemoteSession) => {
     const ok = await copyText(s.url)
@@ -175,6 +185,7 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
                         <span className="flex min-w-0 flex-col">
                           <span>{o.label}</span>
                           <span className="text-xs text-subtle">{o.hint}</span>
+                          {desktopHint && o.key === firstDesktop ? <span className="mt-1 text-xs text-muted">{desktopHint}</span> : null}
                         </span>
                       </Dropdown.Item>
                     )

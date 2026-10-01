@@ -135,6 +135,30 @@ test.describe('remote sessions', () => {
     watch.expectClean()
   })
 
+  test('RDP servers: Desktop says it shows the console, not the users’ sessions', async ({ page }) => {
+    const watch = watchPage(page)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await apiLogin(page)
+    const list = await (await page.request.get('/api/devices', { params: { type: 'rdp_server', limit: 50 } })).json()
+    const server = (list.items as { id: number; online: string }[]).find((d) => d.online === 'online')
+    expect(server, 'an online demo RDP server').toBeTruthy()
+    await expect
+      .poll(async () => (await (await page.request.get(`/api/devices/${server!.id}`)).json()).remote.mesh?.online, { timeout: 70_000 })
+      .toBe(true)
+    await page.goto(`/devices/${server!.id}`)
+    await settle(page)
+
+    await page.getByRole('button', { name: /^Remote/ }).click()
+    const menu = page.getByRole('menu')
+    await expect(menu.getByRole('menuitem', { name: /^Desktop\s*See the screen and use/ })).toContainText(
+      "Shows the console (the screen at the server), not the Remote Desktop users' sessions. Use Screenshot to see each session.",
+    )
+    await expect(menu.getByText(/Shows the console/)).toHaveCount(1) // once, not under every desktop entry
+    await bothThemes(page, 'remote menu (RDP server)')
+    await page.keyboard.press('Escape')
+    watch.expectClean()
+  })
+
   test('view-only staff see only "Desktop — view only"; 375 px', async ({ page }) => {
     const watch = watchPage(page)
     watch.allow(/^\/api\/devices\/\d+\/remote$/, 403)
@@ -186,7 +210,7 @@ test.describe('remote sessions', () => {
 
     const card = page.locator('div.rounded-lg', { has: page.getByRole('heading', { name: 'Remote control' }) })
     await expect(card.getByText('Demo', { exact: true })).toBeVisible()
-    await expect(card.getByText(/approved devices whose Orbit agent reported its MeshCentral id/)).toBeVisible()
+    await expect(card.getByText(/^\d+ approved devices? whose Orbit agent reported (its|their) MeshCentral id$/)).toBeVisible()
     await expect(card.getByLabel('Servers', { exact: true })).toHaveValue('none')
     await expect(card.getByLabel('PCs', { exact: true })).toHaveValue('notify')
     await bothThemes(page, 'remote settings')

@@ -1,0 +1,807 @@
+"""Orbit Setup (Phase 2b): install codes, the details and the one-time consent a PC sends when Orbit Setup
+installs it, and how they reach the device.
+
+The flow:
+1. IT makes an **install code** on the dashboard (routers/install_codes.py). Only its SHA-256 is stored; the code
+   is shown once. It is valid until `expires_at` and for `max_uses` PCs, and offers the rooms its creator can
+   manage (narrowed to the code's branch or room).
+2. `Orbit Setup.exe` (no secrets inside) sends the code to /api/setup/info (branch / room lists, the consent text),
+   downloads the installer package with it (/api/setup/package: it carries the Zabbix PSK and the MeshCentral
+   agent), installs, then sends the PC's details with /api/setup/enroll → an **Enrollment** keyed by the PC's
+   device_key, with the consent (who agreed, when, which text version).
+3. The enrollment reaches the device once: at once when Orbit already knows the PC, else when the Zabbix sync first
+   sees its agent (providers/zabbix.py sync_hosts), or at the latest on approval. `Enrollment.device_id` = the
+   device it was applied to; a newer enrollment (Setup again, or "Change details" on the PC) clears it, so an
+   admin's later edit on the dashboard is never overwritten by an old enrollment.
+4. A pending device keeps the requested room as a suggestion (`suggested_room_id`, preselected on Pending); nothing
+   is approved automatically.
+
+Rate limits are in memory and never per IP (every PC reaches Orbit from the VirtualBox NAT address).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+import threading
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import false, or_, select, update
+from sqlalchemy.orm import Session, joinedload
+
+from .agent_installer import _sha256 as _file_sha256
+from .agent_updates import RateLimiter, find_device, parse_version, sanitize_key
+from .models import AppSetting, Branch, Device, Enrollment, Event, InstallCode, Room, User
+from .permissions import has_permission
+from .scope import Scope
+from .timeutil import as_utc, utcnow
+
+# ---------------------------------------------------------------------------------------------- install codes
+
+# Crockford base 32: no I, L, O or U, so nothing looks like something else. 8 characters = 40 bits.
+CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+CODE_LENGTH = 8
+_CODE_SEPARATORS = re.compile(r"[\s\-_.]+")
+_LOOKALIKES = str.maketrans({"O": "0", "I": "1", "L": "1"})
+
+MIN_HOURS, MAX_HOURS, DEFAULT_HOURS = 1, 720, 24
+MIN_USES, MAX_USES, DEFAULT_USES = 1, 500, 10
+
+CODE_STATES = ("active", "expired", "used_up", "revoked")
+# Making codes and downloading the installer: its own right on the Staff page (approving and editing devices stays
+# devices.manage). A code works only while its creator still has it.
+INSTALL_RIGHT = "devices.install"
+
+
+def new_code() -> str:
+    """A fresh code, normalized (8 characters, no dashes)."""
+    return "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
+
+
+def normalize_code(raw: str | None) -> str | None:
+    """'k7p-4qx-m2' → 'K7P4QXM2'. Case, spaces and dashes don't matter; O reads as 0, I and L as 1. None = not a
+    code at all."""
+    if not raw:
+        return None
+    value = _CODE_SEPARATORS.sub("", raw).upper().translate(_LOOKALIKES)
+    if len(value) != CODE_LENGTH or any(c not in CODE_ALPHABET for c in value):
+        return None
+    return value
+
+
+def format_code(normalized: str) -> str:
+    return f"{normalized[:3]}-{normalized[3:6]}-{normalized[6:]}"
+
+
+def hash_code(normalized: str) -> str:
+    return hashlib.sha256(normalized.encode("ascii")).hexdigest()
+
+
+def code_hint(normalized: str) -> str:
+    return normalized[-2:]
+
+
+def setup_actor(code: InstallCode) -> str:
+    """The name audit entries of Orbit Setup carry (there is no signed-in user)."""
+    return f"Orbit Setup (code …{code.hint})"
+
+
+def code_state(code: InstallCode, now: datetime | None = None) -> str:
+    now = now or utcnow()
+    if code.revoked:
+        return "revoked"
+    if as_utc(code.expires_at) <= now:
+        return "expired"
+    if code.uses >= code.max_uses:
+        return "used_up"
+    return "active"
+
+
+def code_creator(db: Session, code: InstallCode) -> User | None:
+    """The user who made the code, while they may still install Orbit on PCs (active, devices.install)."""
+    user = db.scalar(select(User).where(User.username == code.created_by))
+    if user is None or not user.is_active or not has_permission(user, INSTALL_RIGHT):
+        return None
+    return user
+
+
+def code_visible(code: InstallCode, user: User, scope: Scope, room: Room | None) -> bool:
+    """Codes on the Install codes page: the user's own, and those for a room (or a whole branch) they manage."""
+    if scope.all or code.created_by == user.username:
+        return True
+    if room is not None:
+        return scope.sees_room(room.id, room.branch_id)
+    if code.branch_id is not None:
+        return scope.owns_branch(code.branch_id)
+    return False
+
+
+# ---------------------------------------------------------------------------------------------- branch / room lists
+
+RoomGroups = list[tuple[Branch, list[Room]]]
+
+
+def _room_groups(db: Session, keep: Callable[[Room], bool]) -> RoomGroups:
+    groups: dict[int, tuple[Branch, list[Room]]] = {}
+    for r in db.scalars(select(Room).options(joinedload(Room.branch))).all():
+        if keep(r):
+            groups.setdefault(r.branch_id, (r.branch, []))[1].append(r)
+    out = sorted(groups.values(), key=lambda g: (not g[0].is_head_office, g[0].name.lower(), g[0].id))
+    for _, rooms in out:
+        rooms.sort(key=lambda r: (r.code.lower(), r.name.lower(), r.id))
+    return out
+
+
+def offered_rooms(db: Session, code: InstallCode, creator: User) -> RoomGroups:
+    """The rooms a code offers: what its creator can manage now, narrowed to the code's branch or room."""
+    scope = Scope.for_user(db, creator)
+
+    def keep(r: Room) -> bool:
+        if code.room_id is not None and r.id != code.room_id:
+            return False
+        if code.branch_id is not None and r.branch_id != code.branch_id:
+            return False
+        return scope.sees_room(r.id, r.branch_id)
+
+    return _room_groups(db, keep)
+
+
+def all_rooms(db: Session) -> RoomGroups:
+    """Every branch with rooms (the PC's own "Change details": only a Windows administrator there gets this far)."""
+    return _room_groups(db, lambda _r: True)
+
+
+def branches_out(groups: RoomGroups) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": b.id,
+            "name": b.name,
+            "code": b.code,
+            "rooms": [{"id": r.id, "name": r.name, "code": r.code} for r in rooms],
+        }
+        for b, rooms in groups
+    ]
+
+
+def find_offered_room(groups: RoomGroups, branch_id: int | None, room_id: int | None) -> Room | None:
+    for b, rooms in groups:
+        if branch_id is not None and b.id != branch_id:
+            continue
+        for r in rooms:
+            if r.id == room_id:
+                return r
+    return None
+
+
+def defaults_for(code: InstallCode, groups: RoomGroups) -> dict[str, int | None]:
+    """The branch / room the installer preselects: the code's own, else the only one offered."""
+    branch_id, room_id = code.branch_id, code.room_id
+    if branch_id is None and len(groups) == 1:
+        branch_id = groups[0][0].id
+    if room_id is None:
+        rooms = [r for b, rs in groups if branch_id is None or b.id == branch_id for r in rs]
+        if len(rooms) == 1:
+            room_id, branch_id = rooms[0].id, rooms[0].branch_id
+    return {"branch_id": branch_id, "room_id": room_id}
+
+
+def room_label(room: Room | None) -> str | None:
+    return f"{room.branch.name} → {room.name}" if room is not None else None
+
+
+# ---------------------------------------------------------------------------------------------- code checks
+
+
+class SetupError(Exception):
+    """A refusal for Orbit Setup or the PC: HTTP status, code and a plain-English message."""
+
+    def __init__(self, status: int, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.code = code
+        self.detail = detail
+
+
+CODE_UNKNOWN = "This install code is not right. Check it, or ask IT for a new code."
+CODE_EXPIRED = "This install code has expired. Ask IT for a new code."
+CODE_USED_UP = "This install code has been used on as many PCs as it allows. Ask IT for a new code."
+CODE_REVOKED = "IT cancelled this install code. Ask IT for a new code."
+CODE_CREATOR_GONE = (
+    "This install code no longer works: the person who made it can't add PCs any more. Ask IT for a new code."
+)
+
+
+def unknown_code() -> SetupError:
+    return SetupError(403, "code_unknown", CODE_UNKNOWN)
+
+
+def find_code(db: Session, normalized: str) -> InstallCode | None:
+    return db.scalar(select(InstallCode).where(InstallCode.code_hash == hash_code(normalized)))
+
+
+def check_code(db: Session, code: InstallCode, now: datetime, device_key: str | None = None) -> User:
+    """Raises SetupError unless the code may be used now. Returns its creator (whose scope decides the rooms).
+    A PC that already enrolled with this code may use it again even when it is used up."""
+    if code.revoked:
+        raise SetupError(403, "code_revoked", CODE_REVOKED)
+    creator = code_creator(db, code)
+    if creator is None:
+        raise SetupError(403, "code_revoked", CODE_CREATOR_GONE)
+    if as_utc(code.expires_at) <= now:
+        raise SetupError(403, "code_expired", CODE_EXPIRED)
+    if code.uses >= code.max_uses:
+        e = find_enrollment(db, device_key)
+        if e is None or e.install_code_id != code.id:
+            raise SetupError(403, "code_used_up", CODE_USED_UP)
+    return creator
+
+
+# ---------------------------------------------------------------------------------------------- consent
+
+CONSENT_VERSION = "2026-09-30"
+CONSENT_TITLE = "Before Orbit is installed on this PC"
+CONSENT_SECTIONS: list[tuple[str, list[str]]] = [
+    (
+        "What IT can do on this PC",
+        [
+            "Connect to this PC to help you. You see a notice when someone connects, and a bar at the top of the "
+            "screen while they are connected.",
+            "Take a picture of the screen when it is needed.",
+            "Restart or shut down this PC. You get a warning first, so you can save your work.",
+            "Install and update software, including Windows updates.",
+            "Send you messages that pop up on the screen.",
+        ],
+    ),
+    (
+        "What Orbit collects",
+        [
+            "The hardware and the software installed on this PC.",
+            "Who signs in and out, and when.",
+            "Work hours: when the PC is in use and when it is idle (from keyboard and mouse activity, not what you "
+            "type).",
+            "How long each app is in use.",
+            "USB devices plugged in, crashes and printers.",
+            "Network use: how much data this PC sends and receives.",
+        ],
+    ),
+    (
+        "What Orbit never does",
+        [
+            "It never records what you type.",
+            "It never reads your chats, email or files.",
+            "It never records your screen all day.",
+        ],
+    ),
+]
+CONSENT_AGREE = "I have read this, and I agree."
+
+
+def consent_text() -> dict[str, Any]:
+    return {
+        "version": CONSENT_VERSION,
+        "title": CONSENT_TITLE,
+        "sections": [{"title": title, "items": list(items)} for title, items in CONSENT_SECTIONS],
+        "text": [item for _, items in CONSENT_SECTIONS for item in items],
+        "agree": CONSENT_AGREE,
+    }
+
+
+def consent_of(d: Device) -> dict[str, Any] | None:
+    """{at, by, version} when the PC's user agreed at install, else None."""
+    if d.consent_at is None:
+        return None
+    return {"at": d.consent_at, "by": d.consent_by, "version": d.consent_version}
+
+
+# ---------------------------------------------------------------------------------------------- details
+
+# Longest value per field (the database columns; notes is Text, capped here).
+LIMITS: dict[str, int] = {
+    "alias": 64,
+    "assigned_user": 120,
+    "department": 80,
+    "asset_tag": 64,
+    "notes": 2000,
+    "consent_name": 120,
+}
+DETAIL_FIELDS = ("alias", "assigned_user", "department", "asset_tag", "notes")
+FIELD_LABELS = {
+    "alias": "Name",
+    "assigned_user": "User",
+    "department": "Department",
+    "asset_tag": "Asset tag",
+    "notes": "Notes",
+}
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_CONTROL_MULTILINE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def clean_text(value: str | None, field: str, *, multiline: bool = False) -> str | None:
+    """Trimmed text, None when empty. Control characters (other than line breaks and tabs in notes) are refused."""
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if (_CONTROL_MULTILINE if multiline else _CONTROL).search(text):
+        raise SetupError(422, "validation_error", f"{field}: remove the special characters")
+    if len(text) > LIMITS.get(field, 2000):
+        raise SetupError(422, "validation_error", f"{field}: at most {LIMITS.get(field, 2000)} characters")
+    return text
+
+
+# ---------------------------------------------------------------------------------------------- enrollments
+
+
+def find_enrollment(db: Session, device_key: str | None) -> Enrollment | None:
+    """The enrollment for a device key: the same key, or the same after removing characters outside
+    [A-Za-z0-9._:-] (the installer's HostMetadata spelling, like agent_updates.find_device)."""
+    if not device_key:
+        return None
+    e = db.scalar(select(Enrollment).where(Enrollment.device_key == device_key))
+    if e is not None:
+        return e
+    wanted = sanitize_key(device_key)
+    if not wanted:
+        return None
+    for cand in db.scalars(select(Enrollment).order_by(Enrollment.updated_at.desc())):
+        if sanitize_key(cand.device_key) == wanted:
+            return cand
+    return None
+
+
+def enrollment_for(db: Session, d: Device) -> Enrollment | None:
+    e = db.scalar(select(Enrollment).where(Enrollment.device_id == d.id).order_by(Enrollment.updated_at.desc()))
+    return e or find_enrollment(db, d.device_key)
+
+
+def _apply(e: Enrollment, d: Device, *, only_empty: bool) -> list[str]:
+    """Copy an enrollment onto a device. only_empty: an approved device keeps every detail it already has.
+    Marks the enrollment applied (device_id), so it is never copied again."""
+    changed: list[str] = []
+    for field in DETAIL_FIELDS:
+        value = getattr(e, field) or None
+        if value is None or (only_empty and getattr(d, field)):
+            continue
+        if getattr(d, field) != value:
+            setattr(d, field, value)
+            changed.append(field)
+    if e.consent_at is not None and (d.consent_at is None or as_utc(d.consent_at) < as_utc(e.consent_at)):
+        d.consent_at, d.consent_by, d.consent_version = e.consent_at, e.consent_by, e.consent_version
+        changed.append("consent")
+    e.device_id = d.id
+    return changed
+
+
+def apply_enrollment(e: Enrollment, d: Device | None) -> tuple[str, list[str]]:
+    """Apply an enrollment that just changed to the device Orbit knows for it: a pending device gets everything, an
+    approved one the consent and the details it has none of. Returns (state, changed fields)."""
+    if d is None or d.state not in ("pending", "approved"):
+        e.device_id = None
+        return "waiting", []
+    return d.state, _apply(e, d, only_empty=d.state == "approved")
+
+
+def apply_pending(db: Session, d: Device) -> list[str]:
+    """The Zabbix sync's and the approval's hook: a pending device gets its enrollment once. Returns the changed
+    fields ([] when there is none, or it was applied before: a later admin edit stays)."""
+    if d.state != "pending" or d.discovered_by != "agent":
+        return []
+    e = enrollment_for(db, d)
+    if e is None or e.device_id == d.id:
+        return []
+    return _apply(e, d, only_empty=False)
+
+
+def requested_room(db: Session, d: Device) -> Room | None:
+    """The room a pending device's enrollment asks for (None when there is none or it no longer exists)."""
+    e = enrollment_for(db, d)
+    return db.get(Room, e.room_id) if e is not None and e.room_id is not None else None
+
+
+def _note(e: Enrollment, room: Room) -> str:
+    # The Pending page tells these notes apart from an RDP record's room by their start (lib/setup.ts isRequestedRoom).
+    where = f"{room.branch.name} → {room.name}"
+    return f"Chosen on the PC: {where}" if e.source == "pc" else f"Requested in Orbit Setup: {where}"
+
+
+def requested_rooms(db: Session, devices: Iterable[Device]) -> dict[int, tuple[int, str]]:
+    """Pending agent devices with an enrollment: device id → (the requested room, the Pending page's note)."""
+    pending = [d for d in devices if d.state == "pending" and d.discovered_by == "agent"]
+    if not pending:
+        return {}
+    ids = [d.id for d in pending]
+    keys = [d.device_key for d in pending]
+    rows = db.scalars(
+        select(Enrollment)
+        .where(or_(Enrollment.device_id.in_(ids), Enrollment.device_key.in_(keys)))
+        .order_by(Enrollment.updated_at)
+    ).all()
+    by_id = {e.device_id: e for e in rows if e.device_id is not None}
+    by_key = {e.device_key: e for e in rows}
+    room_ids = {e.room_id for e in rows if e.room_id is not None}
+    rooms = (
+        {r.id: r for r in db.scalars(select(Room).options(joinedload(Room.branch)).where(Room.id.in_(room_ids)))}
+        if room_ids
+        else {}
+    )
+    out: dict[int, tuple[int, str]] = {}
+    for d in pending:
+        e = by_key.get(d.device_key) or by_id.get(d.id)
+        room = rooms.get(e.room_id) if e is not None and e.room_id is not None else None
+        if e is not None and room is not None:
+            out[d.id] = (room.id, _note(e, room))
+    return out
+
+
+def enrollment_info(db: Session, d: Device) -> dict[str, Any] | None:
+    """DeviceDetail.enrollment: what Orbit Setup (or the PC's "Change details") last sent."""
+    e = enrollment_for(db, d)
+    if e is None:
+        return None
+    room = db.get(Room, e.room_id) if e.room_id is not None else None
+    branch = room.branch if room is not None else (db.get(Branch, e.branch_id) if e.branch_id is not None else None)
+    return {
+        "source": e.source if e.source in ("setup", "pc") else "setup",
+        "created_at": e.created_at,
+        "updated_at": e.updated_at,
+        "branch_name": branch.name if branch is not None else None,
+        "room_name": room.name if room is not None else None,
+    }
+
+
+@dataclass
+class EnrollResult:
+    enrollment: Enrollment
+    device: Device | None
+    state: str  # waiting | pending | approved
+    counted: bool
+    changed: list[str]
+
+
+def enroll(
+    db: Session,
+    code: InstallCode,
+    *,
+    device_key: str,
+    hostname: str,
+    room: Room,
+    details: dict[str, str | None],
+    consent_name: str,
+    now: datetime,
+) -> EnrollResult:
+    """Record what Orbit Setup sent (the caller checked the code, the room and the fields). Counts one use of the code
+    in one UPDATE, unless this PC already enrolled with it. Flushes; the caller commits (a concurrent first enroll of
+    the same PC raises IntegrityError here: roll back and call again)."""
+    e = find_enrollment(db, device_key)
+    counted = e is None or e.install_code_id != code.id
+    if counted:
+        res = db.execute(
+            update(InstallCode)
+            .where(
+                InstallCode.id == code.id,
+                InstallCode.uses < InstallCode.max_uses,
+                InstallCode.revoked == false(),
+            )
+            .values(uses=InstallCode.uses + 1, last_used_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        if getattr(res, "rowcount", 0) != 1:
+            raise SetupError(403, "code_used_up", CODE_USED_UP)
+    else:
+        code.last_used_at = now
+    if e is None:
+        e = Enrollment(device_key=device_key, created_at=now)
+        db.add(e)
+    e.install_code_id = code.id
+    e.hostname = hostname
+    e.branch_id, e.room_id = room.branch_id, room.id
+    for field in DETAIL_FIELDS:
+        setattr(e, field, details.get(field) or ("" if field == "alias" else None))
+    e.consent_at, e.consent_by, e.consent_version = now, consent_name, CONSENT_VERSION
+    e.source = "setup"
+    e.updated_at = now
+    e.device_id = None  # a new enrollment: applied again (below, or by the sync / approval)
+    db.flush()
+    device = find_device(db, device_key)
+    state, changed = apply_enrollment(e, device)
+    db.flush()
+    db.refresh(code)
+    return EnrollResult(e, device if state != "waiting" else None, state, counted, changed)
+
+
+# ---------------------------------------------------------------------------------------------- the PC's own edit
+
+PC_ACTOR = "Changed on the PC"
+
+
+def pc_details(db: Session, d: Device) -> dict[str, Any]:
+    """GET /agent/details: the PC's details (pending: the requested room), and every branch with rooms."""
+    branch_id, room_id = (d.room.branch_id, d.room_id) if d.room is not None else (None, None)
+    if d.state == "pending":
+        room = requested_room(db, d)
+        branch_id, room_id = (room.branch_id, room.id) if room is not None else (None, None)
+    return {
+        "device_id": d.id,
+        "hostname": d.hostname,
+        "state": d.state,
+        "alias": d.alias,
+        "assigned_user": d.assigned_user,
+        "department": d.department,
+        "asset_tag": d.asset_tag,
+        "notes": d.notes,
+        "branch_id": branch_id,
+        "room_id": room_id,
+        "branches": branches_out(all_rooms(db)),
+        "consent": consent_of(d),
+        "limits": dict(LIMITS),
+    }
+
+
+def pc_update(
+    db: Session, d: Device, details: dict[str, str | None], room: Room | None, now: datetime
+) -> dict[str, dict[str, Any]]:
+    """POST /agent/details: a Windows administrator on the PC changed its details. The four optional details are
+    replaced; `room` None keeps the room. Pending: the request changes. Approved: the device moves at once, with an
+    info event. Returns {field: {from, to}} for the audit entry. The caller commits."""
+    changes: dict[str, dict[str, Any]] = {}
+    for field in DETAIL_FIELDS:
+        new = details.get(field)
+        old = getattr(d, field)
+        if (old or None) != new:
+            changes[field] = {"from": old, "to": new}
+            setattr(d, field, new)
+    e = enrollment_for(db, d)
+    if e is None:
+        e = Enrollment(device_key=d.device_key, hostname=d.hostname, created_at=now)
+        db.add(e)
+    for field in DETAIL_FIELDS:
+        setattr(e, field, getattr(d, field) or ("" if field == "alias" else None))
+    if d.state == "pending":
+        old_room = db.get(Room, e.room_id) if e.room_id is not None else None
+        if room is not None and (old_room is None or old_room.id != room.id):
+            changes["requested_room"] = {"from": room_label(old_room), "to": room_label(room)}
+            e.branch_id, e.room_id = room.branch_id, room.id
+    elif room is not None and d.room_id != room.id:
+        old_room = d.room
+        changes["room"] = {"from": room_label(old_room), "to": room_label(room)}
+        d.room_id = room.id
+        e.branch_id, e.room_id = room.branch_id, room.id
+        name = d.alias or d.hostname
+        db.add(
+            Event(
+                severity="info",
+                kind="device_moved",
+                title=(
+                    f"Moved on the PC by a local admin: {name} from {room_label(old_room) or 'no room'} "
+                    f"to {room_label(room)}"
+                )[:255],
+                device_id=d.id,
+                room_id=room.id,
+            )
+        )
+    elif room is not None:
+        e.branch_id, e.room_id = room.branch_id, room.id
+    e.hostname = d.hostname
+    e.source = "pc"
+    e.updated_at = now
+    e.device_id = d.id  # the device has these values already
+    return changes
+
+
+# ---------------------------------------------------------------------------------------------- settings
+
+PUBLIC_URL_KEY = "setup.public_url"
+MAX_PUBLIC_URL = 200
+_PUBLIC_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]+(:\d{1,5})?(/[^\s#?]*)?$")
+
+
+def public_url(db: Session) -> str | None:
+    """The public download page (e.g. https://orbit-setup.vercel.app), set by a super admin; None when unset."""
+    row = db.get(AppSetting, PUBLIC_URL_KEY)
+    value = row.value if row is not None else None
+    return value if isinstance(value, str) and value else None
+
+
+def clean_public_url(value: str | None) -> str | None:
+    text = (value or "").strip().rstrip("/")
+    if not text:
+        return None
+    if len(text) > MAX_PUBLIC_URL or not _PUBLIC_URL_RE.match(text):
+        raise SetupError(
+            422, "validation_error", "public_url: an https:// address, e.g. https://orbit-setup.vercel.app"
+        )
+    return text
+
+
+def set_public_url(db: Session, value: str | None, user: User) -> None:
+    row = db.get(AppSetting, PUBLIC_URL_KEY)
+    if row is None:
+        row = AppSetting(key=PUBLIC_URL_KEY)
+        db.add(row)
+    row.value = value
+    row.updated_by = user.username
+    row.updated_at = utcnow()
+    db.flush()
+
+
+# ---------------------------------------------------------------------------------------------- Orbit Setup.exe
+
+SETUP_EXE_NAME = "Orbit Setup.exe"
+SETUP_EXE_RE = re.compile(r"^Orbit[- ]Setup(?:[- ](\d{1,4}\.\d{1,4}\.\d{1,6}))?\.exe$", re.IGNORECASE)
+MAX_SETUP_EXE_BYTES = 100 * 1024 * 1024
+SETUP_EXE_MISSING = (
+    "Orbit Setup is not on this Orbit server yet. Ask IT: the operator puts Orbit-Setup.exe next to the installer zip."
+)
+
+
+@dataclass(frozen=True)
+class SetupExe:
+    path: Path
+    version: str | None
+    size_bytes: int
+    sha256: str
+    built_at: datetime
+
+
+def latest_setup_exe(folder: str | Path) -> SetupExe | None:
+    """The newest Orbit-Setup*.exe in the installer folder: the highest version in the name, then the newest file."""
+    try:
+        entries = list(Path(folder).iterdir())
+    except OSError:
+        return None
+    found: list[tuple[tuple[tuple[int, int, int], float], SetupExe]] = []
+    for p in entries:
+        m = SETUP_EXE_RE.match(p.name)
+        if m is None:
+            continue
+        try:
+            if not p.is_file():
+                continue
+            st = p.stat()
+            if st.st_size <= 0 or st.st_size > MAX_SETUP_EXE_BYTES:
+                continue
+            version = m.group(1)
+            info = SetupExe(
+                path=p,
+                version=version,
+                size_bytes=st.st_size,
+                sha256=_file_sha256(p, st.st_size, st.st_mtime_ns),
+                built_at=datetime.fromtimestamp(st.st_mtime, UTC).replace(microsecond=0),
+            )
+        except OSError:
+            continue
+        found.append((((parse_version(version) or (0, 0, 0)), st.st_mtime), info))
+    if not found:
+        return None
+    found.sort(key=lambda x: x[0], reverse=True)
+    return found[0][1]
+
+
+# ---------------------------------------------------------------------------------------------- rate limits
+
+
+class SetupLimiter(RateLimiter):
+    """RateLimiter plus a look without counting (a wrong-code budget that is used up blocks every code check)."""
+
+    def blocked(self, key: str, limit: int, window_seconds: float) -> int:
+        now = time.monotonic()
+        with self._lock:
+            q = self._hits.get(key)
+            if not q:
+                return 0
+            while q and now - q[0] >= window_seconds:
+                q.popleft()
+            if len(q) >= limit:
+                return max(1, int(window_seconds - (now - q[0])) + 1)
+            return 0
+
+
+WRONG_GLOBAL = (30, 600.0)  # wrong codes from all PCs together
+WRONG_SAME = (5, 600.0)  # the same wrong code again (a PC retrying a typo doesn't use up the global budget)
+PER_CODE = (300, 600.0)  # calls with one valid code (info, package, enroll)
+ALL_CALLS = (600, 60.0)  # every Orbit Setup call
+PACKAGE_PER_USE = 3  # package downloads per code: max_uses times this, over the code's lifetime (in memory)
+PACKAGE_WINDOW = float(timedelta(hours=MAX_HOURS + 24).total_seconds())
+EXE_DOWNLOADS = (120, 600.0)  # Orbit Setup.exe downloads in total
+PC_DETAILS = (20, 600.0)  # the tray's GET / POST /agent/details per device key
+
+_limiter_lock = threading.Lock()
+
+
+def limiter_for(state: Any) -> SetupLimiter:
+    """The app's Orbit Setup limiter (made on first use)."""
+    lim = getattr(state, "setup_limiter", None)
+    if lim is None:
+        with _limiter_lock:
+            lim = getattr(state, "setup_limiter", None)
+            if lim is None:
+                lim = SetupLimiter()
+                state.setup_limiter = lim
+    return lim  # type: ignore[no-any-return]
+
+
+# ---------------------------------------------------------------------------------------------- room / branch deletes
+
+
+def forget_rooms(db: Session, room_ids: Iterable[int], branch_id: int | None = None) -> None:
+    """Before rooms (or a branch) are deleted: codes and enrollments stop pointing at them (foreign keys)."""
+    ids = list(room_ids)
+    if ids:
+        db.execute(update(InstallCode).where(InstallCode.room_id.in_(ids)).values(room_id=None))
+        db.execute(update(Enrollment).where(Enrollment.room_id.in_(ids)).values(room_id=None))
+    if branch_id is not None:
+        db.execute(update(InstallCode).where(InstallCode.branch_id == branch_id).values(branch_id=None))
+        db.execute(update(Enrollment).where(Enrollment.branch_id == branch_id).values(branch_id=None))
+
+
+# ---------------------------------------------------------------------------------------------- demo data
+
+DEMO_CODE = "DEM0RB1T"  # demo mode only: "DEM-0RB-1T" works with the demo data
+
+
+def seed_demo(db: Session, now: datetime | None = None) -> None:
+    """Demo mode: an install code, a pending PC that came through Orbit Setup (details, consent, requested room) and
+    a few approved PCs whose users agreed at install. Runs once (no install codes yet); no random draws."""
+    if db.scalar(select(InstallCode.id).limit(1)) is not None:
+        return
+    now = now or utcnow()
+    admin = db.scalar(select(User.username).where(User.role == "super_admin").order_by(User.id)) or "admin"
+    rooms = {(r.branch.code, r.code): r for r in db.scalars(select(Room).options(joinedload(Room.branch))).all()}
+    head = rooms.get(("HO", "R2"))
+    code = InstallCode(
+        code_hash=hash_code(DEMO_CODE),
+        hint=code_hint(DEMO_CODE),
+        label="New PCs in Head Office",
+        branch_id=head.branch_id if head is not None else None,
+        max_uses=20,
+        uses=0,
+        expires_at=now + timedelta(days=7),
+        created_by=admin,
+        created_at=now - timedelta(hours=3),
+    )
+    db.add(code)
+    db.flush()
+    people = [
+        # hostname, room, alias, user, department, asset tag, pending
+        ("DESKTOP-7GH2K1Q", ("HO", "R2"), "Sales desk 26", "Neha Verma", "Sales", "HO-AST-0426", True),
+        ("HO-R2-PC03", ("HO", "R2"), "Sales desk 3", "Rahul Mehta", "Sales", "HO-AST-0203", False),
+        ("HO-R3-PC05", ("HO", "R3"), "IT bench", "Sujeet Kumar", "IT", "HO-AST-0305", False),
+        ("BR1-R1-PC02", ("BR1", "R1"), "Billing counter 2", "Anita Rao", "Billing", "BR1-AST-0102", False),
+    ]
+    for hostname, room_key, alias, person, dept, tag, pending in people:
+        d = db.scalar(select(Device).where(Device.hostname == hostname, Device.state != "retired"))
+        room = rooms.get(room_key)
+        if d is None or room is None or (d.state == "pending") != pending:
+            continue
+        at = now - timedelta(hours=2) if pending else now - timedelta(days=12)
+        e = Enrollment(
+            device_key=d.device_key,
+            install_code_id=code.id if pending else None,
+            hostname=d.hostname,
+            alias=alias,
+            branch_id=room.branch_id,
+            room_id=room.id,
+            assigned_user=person,
+            department=dept,
+            asset_tag=tag,
+            consent_at=at,
+            consent_by=person,
+            consent_version=CONSENT_VERSION,
+            source="setup",
+            created_at=at,
+            updated_at=at,
+        )
+        db.add(e)
+        db.flush()
+        _apply(e, d, only_empty=False)
+        if pending:
+            code.uses += 1
+            code.last_used_at = at
+    db.flush()

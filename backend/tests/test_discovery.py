@@ -22,12 +22,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.config import Settings
 from app.db import Base, make_engine, make_sessionmaker
 from app.discovery import (
+    TCP_PORTS,
     DiscoveryRunner,
     HostFind,
     ProbeOptions,
     ProbeResult,
     expand_targets,
     guess_kind,
+    implausible_reason,
     parse_nbstat,
     probe_hosts_async,
 )
@@ -64,7 +66,13 @@ def factory(tmp_path: Path) -> Iterator[sessionmaker[Session]]:
 
 
 def settings_for(tmp_path: Path, **kw: Any) -> Settings:
-    values: dict[str, Any] = {"discovery_enabled": True, "discovery_subnets": "192.168.50.0/29"}
+    # These tests drive the VM's own probe ("active"); the default source is the agents' neighbour tables
+    # (tests/test_discovery_agents.py).
+    values: dict[str, Any] = {
+        "discovery_enabled": True,
+        "discovery_subnets": "192.168.50.0/29",
+        "discovery_sources": "active",
+    }
     values.update(kw)
     return make_settings(tmp_path, **values)
 
@@ -387,6 +395,127 @@ def test_zabbix_discovery_is_merged(tmp_path: Path, factory: sessionmaker[Sessio
         assert cam.hardware["discovery"]["sources"] == ["zabbix"]
 
 
+# ---- Sanity guard: VirtualBox NAT answers for every address ---------------------------------------------------
+
+
+class NatProber(FakeProber):
+    """Like the live run 9e9de74d0a80: every address in `nat_net` "answers" on every port (VirtualBox NAT completes
+    the handshake itself); elsewhere only the real answers."""
+
+    def __init__(self, nat_prefix: str, answers: dict[str, set[int]] | None = None) -> None:
+        super().__init__(answers)
+        self.nat_prefix = nat_prefix
+
+    def __call__(self, ips: list[str], opts: ProbeOptions) -> ProbeResult:
+        res = super().__call__(ips, opts)
+        fake = [
+            HostFind(ip=ip, ports=set(opts.ports), icmp=True, sources={"probe"})
+            for ip in ips
+            if ip.startswith(self.nat_prefix)
+        ]
+        return ProbeResult(finds=res.finds + fake)
+
+
+def test_implausible_reason_rules() -> None:
+    def finds(n: int, ports: set[int]) -> list[HostFind]:
+        return [HostFind(ip=f"10.0.0.{i}", ports=set(ports)) for i in range(1, n + 1)]
+
+    assert "40 of 62" in (implausible_reason(62, finds(40, {80}), TCP_PORTS) or "")
+    assert implausible_reason(62, finds(30, {80}), TCP_PORTS) is None  # 48 %: a busy LAN, believed
+    assert implausible_reason(20, finds(12, {80}), TCP_PORTS) is None  # too few probed for the rate rule
+    assert "same ports" in (implausible_reason(14, finds(14, {80}), TCP_PORTS) or "")
+    assert implausible_reason(6, finds(6, {80}), TCP_PORTS) is None  # 6 identical hosts: could be real
+    assert "every probed port" in (implausible_reason(6, finds(4, set(TCP_PORTS)), TCP_PORTS) or "")
+    assert implausible_reason(6, finds(3, set(TCP_PORTS)), TCP_PORTS) is None
+    assert implausible_reason(254, [], TCP_PORTS) is None
+
+
+def test_nat_answers_add_nothing_and_mark_the_run_unreliable(tmp_path: Path, factory: sessionmaker[Session]) -> None:
+    with factory() as db:
+        # A known device in the fake network is not marked seen by the fake answers; an old unknown elsewhere is not
+        # retired by a run whose answers were thrown away.
+        db.add(
+            Device(
+                device_key="AGENT-9",
+                serial="AGENT-9",
+                hostname="HO-R1-PC09",
+                type="pc",
+                state="approved",
+                discovered_by="agent",
+                primary_ip="192.168.60.9",
+                last_seen_at=utcnow() - timedelta(days=3),
+            )
+        )
+        db.add(
+            Device(
+                device_key="SCAN-192.168.50.6",
+                serial="SCAN-192.168.50.6",
+                hostname="192.168.50.6",
+                type="unknown",
+                state="pending",
+                discovered_by="scan",
+                primary_ip="192.168.50.6",
+                last_seen_at=utcnow() - timedelta(days=9),
+            )
+        )
+        db.commit()
+    prober = NatProber("192.168.60.", {"192.168.50.3": {9100}})
+    runner = runner_for(tmp_path, factory, prober, discovery_subnets="192.168.60.0/26, 192.168.50.0/29")
+    stats = runner.run()
+    assert stats is not None
+    assert stats.unreliable is True and stats.unreliable_networks == ["192.168.60.0/26"]
+    assert stats.hosts_probed == 62 + 6
+    assert (stats.found, stats.new, stats.retired) == (1, 1, 0)  # only the real printer in the good network
+    first = stats.errors[0]
+    assert first.startswith("192.168.60.0/26: scan not reliable (62 of 62 addresses answered)")
+    assert "Almost every address answered" in first and "VirtualBox NAT" in first
+    with factory() as db:
+        assert sorted(d.primary_ip or "" for d in scan_devices(db)) == ["192.168.50.3", "192.168.50.6"]
+        assert db.scalar(select(Device).where(Device.primary_ip == "192.168.50.6")).state == "pending"  # type: ignore[union-attr]
+        pc = db.scalar(select(Device).where(Device.device_key == "AGENT-9"))
+        assert pc is not None and pc.last_seen_at is not None and pc.last_seen_at < utcnow() - timedelta(days=2)
+        assert len(db.scalars(select(Event).where(Event.kind == "new_device")).all()) == 1
+
+
+def test_nat_guard_same_ports_and_zabbix_finds_dropped(tmp_path: Path, factory: sessionmaker[Session]) -> None:
+    class Zbx:
+        def call(self, method: str, params: Any) -> Any:
+            if method == "drule.get":
+                return [{"druleid": "1", "name": "LAN", "status": "0"}]
+            return [
+                {
+                    "druleid": "1",
+                    "status": "0",
+                    "dservices": [
+                        {"ip": "192.168.61.5", "dns": "", "port": "80", "type": "4", "status": "0"},  # in the bad net
+                        {"ip": "10.30.0.7", "dns": "cam7", "port": "554", "type": "8", "status": "0"},  # elsewhere
+                    ],
+                }
+            ]
+
+    prober = FakeProber({f"192.168.61.{i}": {80} for i in range(1, 15)})  # every host of a /28 on the same port
+    runner = DiscoveryRunner(
+        settings_for(tmp_path, discovery_subnets="192.168.61.0/28"), factory, prober=prober, zabbix_client=Zbx()
+    )
+    stats = runner.run()
+    assert stats is not None and stats.unreliable and stats.unreliable_networks == ["192.168.61.0/28"]
+    assert "same ports" in stats.errors[0]
+    with factory() as db:
+        assert [d.primary_ip for d in scan_devices(db)] == ["10.30.0.7"]
+
+
+def test_unreliable_reason_reaches_the_scan_status(enabled_app: tuple[TestClient, FakeProber]) -> None:
+    c, _ = enabled_app
+    runner = c.app.state.discovery  # type: ignore[attr-defined]
+    runner.prober = NatProber("192.168.77.")
+    assert c.post("/api/discovery/run").status_code == 202
+    last = c.get("/api/discovery/status").json()["last_run"]
+    assert last["unreliable"] is True and last["unreliable_networks"] == ["192.168.77.0/29"]
+    assert last["new"] == 0 and "VirtualBox NAT" in last["errors"][0]
+    pending = c.get("/api/devices/pending").json()["items"]
+    assert not [d for d in pending if d["discovered_by"] == "scan" and str(d["primary_ip"]).startswith("192.168.77.")]
+
+
 # ---- Zabbix reader -----------------------------------------------------------------------------------
 
 
@@ -461,7 +590,9 @@ def test_disabled_by_default(client: TestClient, admin: TestClient) -> None:
 
 @pytest.fixture
 def enabled_app(tmp_path: Path) -> Iterator[tuple[TestClient, FakeProber]]:
-    app = create_app(make_settings(tmp_path, discovery_enabled=True, discovery_subnets="192.168.77.0/29"))
+    app = create_app(
+        make_settings(tmp_path, discovery_enabled=True, discovery_subnets="192.168.77.0/29", discovery_sources="active")
+    )
     prober = FakeProber({"192.168.77.2": {9100}})
     app.state.discovery.prober = prober
     with TestClient(app, base_url="http://testserver") as c:
@@ -487,14 +618,19 @@ def test_manual_trigger_and_status_shape(enabled_app: tuple[TestClient, FakeProb
         "started_at",
         "finished_at",
         "duration_seconds",
+        "sources",
         "targets",
         "hosts_probed",
+        "agents",
         "found",
         "new",
         "known",
         "retired",
+        "unreliable",
+        "unreliable_networks",
         "errors",
     }
+    assert last["sources"] == ["probe"] and last["unreliable"] is False and last["unreliable_networks"] == []
     assert last["id"] == run["run_id"] and last["trigger"] == "manual"
     assert (last["hosts_probed"], last["found"], last["new"]) == (6, 1, 1)
     assert last["started_at"].endswith("Z")

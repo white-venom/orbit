@@ -57,6 +57,81 @@ Goal: 2–3 PCs appear in the **Pending** list on the dashboard, get approved, a
 5. Check `C:\ProgramData\Orbit\install.log`. The last line should be `=== Orbit install finished OK ===`. `C:\ProgramData\Orbit\installed.json` shows the chosen IP, port set, metadata and interface.
 6. Open `https://orbit:8443` in a browser on the PC. There should be no certificate warning.
 
+## Orbit Setup (the easy installer)
+For staff who aren't technical: a normal window, **Next → Next → Install**. No PowerShell, no zip. The PC then appears under **Pending** with its alias, branch, room and the other details filled in, and its user's consent recorded. How it works: `agent/setup/README.md`.
+
+`Orbit-Setup.exe` holds no secrets. It only works on the office network with an **install code** made on the dashboard; the installer package (Zabbix key, MeshCentral agent) comes from the Orbit server over HTTPS that trusts only the Orbit root CA built into it. It is **not code-signed**, so a web download shows "Windows protected your PC" once.
+
+### Operator, once per agent version (host PC, no admin)
+1. Build Orbit Setup and the tray app (needs `agent\installer\bin\orbit-root-ca.crt` from the current VM):
+   ```
+   .\infra\tools\New-OrbitSetupExe.ps1 -Upload
+   ```
+   - Makes `Downloads\Orbit-Setup-<version>.exe` and `Downloads\Orbit-Setup.exe`, and puts `Orbit.exe` + `Orbit-Setup.exe` into `agent\installer\bin\tray\` for the installer zip.
+   - `-Upload` copies it into the VM (`/opt/orbit/agent-installer/`, SHA-256 checked, newest 3 kept); PCs then download it from `https://orbit:8443/get`. `-Name orbit-live` for the live VM.
+2. Build and upload the installer zip again, now with the tray app inside (Orbit Setup downloads this zip):
+   ```
+   .\infra\tools\New-OrbitInstallerZip.ps1 -Force -Upload
+   ```
+   It refuses to build without the tray app of the same version (`-AllowNoTray` builds anyway: no icon near the clock).
+3. Optional: the public link (see *Sharing* below).
+- **After a new VM** (a new Orbit root CA), build Orbit Setup again. An old copy refuses the new server ("not the Orbit server this Setup belongs to"), on purpose.
+- Check a build without installing anything: `powershell -File agent\tests\Test-SetupBuild.ps1`.
+
+### On the dashboard: an install code
+Make an install code on the **Install codes** page (branch / room, valid for some hours and a number of PCs). It is shown once, like `K7P-4QX-M2`. Give it to the person at the PC (phone, chat) or put it in `orbit-setup.ini` on a pendrive. Staff limited to some branches can make codes for their own rooms only, and they see the new PC on **Pending** once Orbit Setup has asked for one of those rooms.
+
+### On the PC
+1. Get Orbit Setup: `https://orbit:8443/get` on the office network, the public link, or a pendrive.
+2. Open it.
+   - Web download only: the browser may say the file isn't commonly downloaded: choose **Keep** (Edge: **…** → **Keep** → **Show more** → **Keep anyway**). Then Windows says **"Windows protected your PC"**: **More info** → **Run anyway**.
+   - **Yes** on the admin prompt. A standard user's PC asks for an admin password: IT types it.
+3. **Next** → Setup finds Orbit by itself (if not: check the network cable / office Wi-Fi, or type the address IT gives, e.g. `192.168.72.67`) → **Next**.
+4. Type the **install code** → **Next**.
+5. **About this PC**: alias (default: the computer name), branch and room (required, preselected from the code), user's name, department, asset tag, notes → **Next**.
+6. **Permissions**: the PC's user reads what IT can do, what Orbit collects and what it never does, types their name and ticks **I agree** → **Install** (2–5 minutes, a progress bar and a log).
+7. **Done**: "This PC is waiting on the Orbit dashboard under Pending". The **Orbit icon** appears near the clock (right-click: *PC details*, *Change details…*, *About Orbit*).
+8. On the dashboard, approve the PC on **Pending** (its details and the suggested room are already there).
+
+Setup again on a PC that already has Orbit reinstalls it and sends the details again; with the same code it doesn't use up another PC.
+
+### Pendrive
+Copy `Orbit-Setup.exe` to the pendrive. To save typing, add `orbit-setup.ini` next to it:
+```
+code=K7P-4QX-M2
+branch=HO
+room=R2
+```
+Setup fills these in (other keys: `server=`, `alias=`, `user=`, `department=`, `asset=`, `notes=`). Files from a pendrive usually don't get the "Windows protected your PC" warning.
+
+### IT: many PCs without a window
+As admin or SYSTEM (e.g. a MeshCentral script or a GPO startup script):
+```
+Orbit-Setup.exe /quiet /code=K7P-4QX-M2 /alias="Front desk" /branch=HO /room=R2 /agree-name="Pankaj Kumar"
+```
+- `/branch` and `/room` take the ID, the code or the name; without them the code's defaults are used. Optional: `/user=`, `/department=`, `/asset=`, `/notes=`, `/server=`. `/agree-name` is required as SYSTEM (the person who agrees for that PC).
+- Exit codes: 0 done, 1 failed, 2 bad arguments, 3 Orbit not found, 4 code refused, 5 not an admin, 6 install failed, 7 installed but the details were not sent, 8 another Setup is running. Log: `C:\ProgramData\Orbit\setup.log`.
+
+### Sharing: the public Vercel link
+The short `vercel.app` address the user prefers. Run in a normal PowerShell on the host PC:
+```
+$env:Path = "C:\Users\SUJEET\tools\node-v24.21.0-win-x64;" + $env:Path
+vercel login                                   # once: opens the browser to sign in
+.\infra\tools\Publish-OrbitSetupSite.ps1       # the page (web\setup-site) + the newest Downloads\Orbit-Setup-<version>.exe
+```
+- It prints the link to share, `https://orbit-setup.vercel.app` when that name is free on Vercel, and checks the download from it (SHA-256).
+- `-StageOnly` only prepares the folder (open its `index.html` to look at the page); nothing is published.
+- Share the short production link. The long per-deployment link may ask for a Vercel login (Vercel's deployment protection).
+- The page is public on purpose: the file does nothing outside the office network or without a code.
+
+### If something goes wrong
+- **"Orbit was not found"**: the PC isn't on the office network, or its subnet has no route to the host (firewall allow rule, step 04). Type the host IP on the PC's own LAN.
+- **"… not the Orbit server this Setup belongs to"**: Setup was built with another root CA. Build it again (`New-OrbitSetupExe.ps1 -Upload`).
+- **Code messages** (not right / expired / used up / cancelled): make a new code on the dashboard.
+- **"Orbit could not be installed: …"**: the reason is the installer's last error; details in `C:\ProgramData\Orbit\install.log` and `setup.log`. **Copy details** puts the whole log on the clipboard.
+- **"Orbit is installed, but the PC's details could not be sent"**: the PC still appears under Pending (from the agent). **Send again**, or fill the details in on the dashboard.
+- **Tray → Change details… says Orbit doesn't know this PC yet**: wait a few minutes after the install. "Did not accept this PC's identity": reset it on **Agent updates**.
+
 ## Install from the dashboard
 PCs Orbit already knows without the agent (RDP-connected PCs, scan finds, PCs added by hand) show **Install agent** on their device page (header and the "No Orbit agent on this PC" card). The Pending page has **Install agent on a PC** for any other PC. Only users with "Add, approve, move and retire devices" see it.
 1. **Operator, once per agent version** (host PC, in the Orbit folder, needs the update key from `07-agent-updates.md`):
@@ -88,13 +163,14 @@ PCs Orbit already knows without the agent (RDP-connected PCs, scan finds, PCs ad
 6. Offline test: shut down the PC. Within 3 min it should show "unavailable".
 
 ## Network discovery (devices without the agent)
-Orbit can scan the office subnets and list printers, phones, cameras and other devices without the agent as **Unknown devices** on the Pending page. It is **off by default**. Turn it on only after the VM is up, and only inside the VM (never on the host PC).
-1. Add the office subnets on the Orbit **Networks** page (or list them in `ORBIT_DISCOVERY_SUBNETS`, e.g. `192.168.5.0/24,10.10.2.0/24`). /16 or larger is skipped; at most 4096 IPs per run.
-2. In `/opt/orbit/.env` set `ORBIT_DISCOVERY_ENABLED=true`, then run `orbit-compose up -d orbit-backend`.
-3. Firewall: the allow rules must let the **VM host's LAN IP** (the VM is behind NAT, so probes leave from the host) reach the scanned subnets on ICMP echo, TCP 22, 23, 80, 135, 139, 443, 445, 515, 554, 631, 3389, 8080, 9100 and UDP 137. Without them, only devices on the host's own subnet are found.
-4. Orbit → **Pending** → *Unknown devices* → **Scan now**. The line "Last scan: … · N found" updates when the run ends. After that it runs every 30 minutes (`ORBIT_DISCOVERY_INTERVAL_MINUTES`).
-- Behind NAT there are no MAC addresses, so a device is identified by its IP. A DHCP device that changes IP shows up again under the new IP; the old entry is removed after 7 days unseen.
-- If a Zabbix discovery rule exists (Zabbix → *Data collection → Discovery*), Orbit also reads its results.
+Orbit lists printers, phones, cameras and other devices without the agent as **Unknown devices** on the Pending page. It is **off by default**.
+
+**How it finds them (default: from the agents).** Every approved PC with agent 0.2.4 sends its network neighbour (ARP) table every 15 minutes (item `orbit.neighbors`): the devices it has talked to on its own LANs, with their MAC addresses. Orbit merges these tables, so a device seen by any PC is listed once, by its MAC, with a maker hint (HP, Canon, Hikvision, ...). Devices that already have the agent, manual devices and firewalls are recognised and not listed. No firewall rule is needed.
+1. Install / update the agent (0.2.4) on the PCs and approve them. The more PCs per LAN, the more complete the list (a quiet printer shows up once some PC has printed to it).
+2. In `/opt/orbit/.env` set `ORBIT_DISCOVERY_ENABLED=true` (`ORBIT_DISCOVERY_SOURCES` stays `agents`), then run `orbit-compose up -d orbit-backend`.
+3. Orbit → **Pending** → *Unknown devices* → **Scan now**. The line "Last scan: … · N found" updates when the run ends. After that it runs every 30 minutes (`ORBIT_DISCOVERY_INTERVAL_MINUTES`). A device not seen for 7 days (`ORBIT_DISCOVERY_MAX_AGE_DAYS`) drops off the list and comes back when a PC sees it again.
+
+**Why not a scan from the VM.** The Orbit VM sits behind VirtualBox NAT. The NAT answers for addresses that don't exist, so a scan from the VM sees almost every address as alive (the first live scan on 2026-09-30 "found" 490 of 508 addresses; they were removed with `infra\host\Clear-OrbitScanFinds.ps1`). That scan (`ORBIT_DISCOVERY_SOURCES=agents,active`) is therefore off. If it is switched on anyway, Orbit notices such a network, adds nothing from it and says so in the scan notes. It only makes sense once Orbit runs on a machine that sits on the office LANs itself (e.g. a bridged VM on the Xeon); then list the subnets on the **Networks** page or in `ORBIT_DISCOVERY_SUBNETS` and allow ICMP echo, TCP 22, 23, 80, 135, 139, 443, 445, 515, 554, 631, 3389, 8080, 9100 and UDP 137 from it. Zabbix network discovery rules are read only with that scan, because they probe from the VM too.
 
 ## Outside checker (branch PC)
 One branch PC checks the head office's 15 static IPs "from outside" and reports through its normal agent. No cloud server is needed. It's not needed for the Phase 1 demo.

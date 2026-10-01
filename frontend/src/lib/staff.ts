@@ -46,6 +46,14 @@ export function needsConfirmation(user: User | null, meId: number | undefined, r
   return user.role === 'super_admin' || role === 'super_admin'
 }
 
+/** The last phase whose features are built. Rights of later phases can be given but do nothing yet. */
+export const BUILT_PHASE = 2
+
+/** The note under a right in the staff dialogs: only for rights of phases not built yet. */
+export function rightPhaseNote(phase: number): string | undefined {
+  return phase > BUILT_PHASE ? `Available from phase ${phase}` : undefined
+}
+
 /** Rights grouped as the catalog lists them ("Devices", "Remote", "Scripts and software" …), in catalog order. */
 export function groupRights<T extends { group: string }>(perms: T[]): [string, T[]][] {
   const m = new Map<string, T[]>()

@@ -1,4 +1,4 @@
-"""Network discovery: status and manual scan trigger."""
+"""Network discovery: status and manual run trigger (sources: the agents' neighbour tables, and the VM's own probe)."""
 
 from __future__ import annotations
 
@@ -20,18 +20,25 @@ ViewDep = Annotated[User, Depends(require_permission("devices.view"))]
 ManageDep = Annotated[User, Depends(require_permission("devices.manage"))]
 
 
+Source = Literal["agents", "probe", "zabbix"]
+
+
 class DiscoveryRunOut(BaseModel):
     id: str
     trigger: Literal["schedule", "manual"]
     started_at: Ts
     finished_at: Ts | None
     duration_seconds: float | None
+    sources: list[Source]
     targets: list[str]
     hosts_probed: int
+    agents: int
     found: int
     new: int
     known: int
     retired: int
+    unreliable: bool
+    unreliable_networks: list[str]
     errors: list[str]
 
 
@@ -45,7 +52,7 @@ class DiscoveryStatusOut(BaseModel):
     enabled: bool
     running: bool
     interval_minutes: int
-    sources: list[Literal["probe", "zabbix"]]
+    sources: list[Source]
     next_run_at: Ts | None
     current_run: CurrentRunOut | None
     last_run: DiscoveryRunOut | None

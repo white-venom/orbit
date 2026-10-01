@@ -52,6 +52,12 @@ SUMMARY_KEYS = {
     "data_7d",
     "data_30d",
     "data_first_day",
+    # Phase 2b: Orbit Setup's details and the one-time consent (test_device_details.py)
+    "alias",
+    "assigned_user",
+    "department",
+    "asset_tag",
+    "consent",
 }
 DETAIL_KEYS = SUMMARY_KEYS | {
     "hardware",
@@ -79,6 +85,7 @@ DETAIL_KEYS = SUMMARY_KEYS | {
     "retired_at",
     "replaced_by",
     "identity_claims",
+    "enrollment",  # Phase 2b (test_device_details.py)
 }
 
 

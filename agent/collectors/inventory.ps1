@@ -1,6 +1,7 @@
 ﻿# inventory.ps1 - Zabbix key orbit.inventory (every 1h)
 # Hardware + OS inventory as one JSON object. Feeds DeviceDetail.hardware, .os, windows_activation,
 # DeviceSummary.hostname/serial/os_name/logged_in_user/uptime_seconds, agent_version.
+# Agent 0.2.4 adds monitors, peripherals (keyboards / mice), printers and network_link (cable or Wi-Fi).
 # Read-only. Windows PowerShell 5.1.
 
 . (Join-Path $PSScriptRoot 'OrbitCommon.ps1')
@@ -268,6 +269,152 @@ try {
 $cpuName = $null; $cores = 0; $threads = 0
 foreach ($c in $cpus) { if (-not $cpuName) { $cpuName = (Get-Trim $c.Name) -replace '\s+', ' ' }; $cores += [int]$c.NumberOfCores; $threads += [int]$c.NumberOfLogicalProcessors }
 
+# ---- Monitors (agent 0.2.4) ----
+# root\wmi WmiMonitorID: EDID data of the connected (active) monitors. It needs SYSTEM or admin: a normal user gets
+# "access denied" and the list stays empty. The maker is a 3-letter PnP code ("DEL"); common ones get their name.
+$pnpMakers = @{ DEL = 'Dell'; SAM = 'Samsung'; SEC = 'Samsung'; ACR = 'Acer'; AUS = 'ASUS'; LEN = 'Lenovo'; HWP = 'HP'; HPN = 'HP'
+    GSM = 'LG'; LGD = 'LG'; BNQ = 'BenQ'; PHL = 'Philips'; VSC = 'ViewSonic'; AOC = 'AOC'; SNY = 'Sony'; ENC = 'EIZO'; NEC = 'NEC'
+    IVM = 'iiyama'; MSI = 'MSI'; GBT = 'Gigabyte'; HKC = 'HKC'; AUO = 'AU Optronics'; BOE = 'BOE'; CMN = 'Innolux'; SHP = 'Sharp'
+    MEI = 'Panasonic'; FUS = 'Fujitsu'; APP = 'Apple'; HSD = 'Hannspree'; XMI = 'Xiaomi' }
+function ConvertFrom-EdidChars { param($Codes)
+    if ($null -eq $Codes) { return $null }
+    $s = -join (@($Codes) | Where-Object { $null -ne $_ -and [int]$_ -gt 31 -and [int]$_ -lt 127 } | ForEach-Object { [char][int]$_ })
+    return Get-Trim $s
+}
+$monitors = @(foreach ($m in (Get-Cim1 'WmiMonitorID' 'root/wmi')) {
+    if ($m.PSObject.Properties['Active'] -and $m.Active -eq $false) { continue }
+    $code = ConvertFrom-EdidChars $m.ManufacturerName
+    $serial = ConvertFrom-EdidChars $m.SerialNumberID
+    if ($serial -and $serial -match '^0+$') { $serial = $null }
+    $year = $null
+    if ($m.YearOfManufacture -and [int]$m.YearOfManufacture -ge 1990 -and [int]$m.YearOfManufacture -le 2100) { $year = [int]$m.YearOfManufacture }
+    [ordered]@{
+        manufacturer = $(if ($code -and $pnpMakers.ContainsKey($code)) { $pnpMakers[$code] } else { $code })
+        model        = ConvertFrom-EdidChars $m.UserFriendlyName
+        serial       = $serial
+        year         = $year
+    }
+})
+
+# ---- Keyboards and mice (agent 0.2.4) ----
+# Only devices Windows has now (Win32_Keyboard / Win32_PointingDevice list present devices), one entry per name.
+# The virtual keyboard and mouse of every Remote Desktop session (TERMINPUT_BUS, "Remote Desktop ...") are skipped.
+function Get-InputDevices { param([string]$Class)
+    $seen = @{}
+    foreach ($k in (Get-Cim1 $Class)) {
+        $pnp = [string]$k.PNPDeviceID
+        $name = Get-Trim $k.Name
+        if (-not $name -or $pnp -match '^(TERMINPUT_BUS|ROOT)\\' -or $name -match 'Remote Desktop') { continue }
+        if ($null -ne $k.ConfigManagerErrorCode -and [int]$k.ConfigManagerErrorCode -ne 0) { continue }
+        if (-not $seen.ContainsKey($name.ToLowerInvariant())) { $seen[$name.ToLowerInvariant()] = [ordered]@{ name = $name } }
+    }
+    return @($seen.Values)
+}
+$peripherals = [ordered]@{ keyboards = @(Get-InputDevices 'Win32_Keyboard'); mice = @(Get-InputDevices 'Win32_PointingDevice') }
+
+# ---- Printers (agent 0.2.4) ----
+# From the registry, not Win32_Printer: the spooler query takes 0.5-1 s (more with unreachable network printers) and,
+# as SYSTEM, does not show the signed-in users' own printer connections. Machine printers: HKLM ...\Print\Printers.
+# Per-user connections (\\server\printer) and each user's default printer: the loaded user hives (SYSTEM can read
+# them; a normal user reads only their own). Skipped: printers Remote Desktop brings from the client PC
+# ("(redirected 2)", port TS001) and the built-in virtual ones (Print to PDF, XPS, OneNote, Fax).
+$printerMap = [ordered]@{}
+$virtualDriver = 'Microsoft Print To PDF|Microsoft XPS Document Writer|OneNote|Microsoft Shared Fax|Remote Desktop Easy Print'
+$virtualPort = '^(PORTPROMPT:|nul:|SHRFAX:|XPSPort:|FILE:|TS\d+)$'
+function Test-NetworkPort { param([string]$Port) return [bool]($Port -match '^(\\\\|IP_|WSD|https?://)' -or $Port -match '^\d{1,3}(\.\d{1,3}){3}(_\d+)?$') }
+try {
+    $pk = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Print\Printers')
+    if ($pk) {
+        foreach ($n in $pk.GetSubKeyNames()) {
+            try {
+                $k = $pk.OpenSubKey($n); if (-not $k) { continue }
+                $port = Get-Trim $k.GetValue('Port'); $driver = Get-Trim $k.GetValue('Printer Driver')
+                $attr = 0; try { $attr = [int]$k.GetValue('Attributes', 0) } catch { }
+                $k.Close()
+                if ($n -match '\(redirected \d+\)$' -or ($port -and $port -match $virtualPort) -or ($driver -and $driver -match $virtualDriver)) { continue }
+                $printerMap[$n.ToLowerInvariant()] = [ordered]@{
+                    name = $n; driver = $driver; port = $port
+                    network = [bool](($attr -band 0x10) -or ($port -and (Test-NetworkPort $port)))
+                    default = $false; shared = [bool]($attr -band 0x8)
+                }
+            } catch { }
+        }
+        $pk.Close()
+    }
+} catch { }
+$defaultPrinters = @{}
+foreach ($sid in (Get-OrbitUserHives)) {
+    try {
+        $w = [Microsoft.Win32.Registry]::Users.OpenSubKey("$sid\Software\Microsoft\Windows NT\CurrentVersion\Windows")
+        if ($w) { $dev = [string]$w.GetValue('Device'); $w.Close(); if ($dev) { $defaultPrinters[($dev -split ',')[0].Trim().ToLowerInvariant()] = $true } }
+    } catch { }
+    try {
+        $ck = [Microsoft.Win32.Registry]::Users.OpenSubKey("$sid\Printers\Connections")
+        if ($ck) {
+            foreach ($c in $ck.GetSubKeyNames()) {
+                # ",,server,printer" -> \\server\printer
+                $parts = $c.Split(',')
+                if ($parts.Count -lt 4) { continue }
+                $name = '\\{0}\{1}' -f $parts[2], ($parts[3..($parts.Count - 1)] -join ',')
+                if (-not $printerMap.Contains($name.ToLowerInvariant())) {
+                    $printerMap[$name.ToLowerInvariant()] = [ordered]@{ name = $name; driver = $null; port = $null; network = $true; default = $false; shared = $false }
+                }
+            }
+            $ck.Close()
+        }
+    } catch { }
+}
+$printers = @(foreach ($key in @($printerMap.Keys)) {
+    $p = $printerMap[$key]
+    if ($defaultPrinters.ContainsKey($key)) { $p.default = $true }
+    $p
+})
+if ($printers.Count -gt 50) { $printers = @($printers | Select-Object -First 50) }
+
+# ---- Network link: cable or Wi-Fi (agent 0.2.4) ----
+# The media of the network cards that are up (virtual, VPN and Bluetooth adapters skipped). For Wi-Fi, "netsh wlan
+# show interfaces" gives the network name (SSID), signal, band and link speeds. Nothing else is read from it:
+# never the Wi-Fi password or the saved profiles. netsh runs only on a PC with a Wi-Fi card that is up.
+$linkKinds = @{}
+$virtualNic = 'Virtual|Hyper-V|VirtualBox|VMware|VPN|TAP-|TAP Adapter|Tunnel|Npcap|Loopback|Bluetooth|WAN Miniport|Fortinet|Forti|AnyConnect|WireGuard|Wi-Fi Direct|Kernel Debug'
+try {
+    foreach ($n in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ($n.OperationalStatus -ne 'Up' -or $n.Description -match $virtualNic -or $n.Name -match $virtualNic) { continue }
+        $t = [string]$n.NetworkInterfaceType
+        if ($t -eq 'Wireless80211') { $linkKinds['wifi'] = $true }
+        elseif ($t -match '^(Ethernet|GigabitEthernet|FastEthernet)') { $linkKinds['ethernet'] = $true }
+    }
+} catch { }
+$wifi = $null
+if ($linkKinds.ContainsKey('wifi')) {
+    $wifi = [ordered]@{ ssid = $null; signal_pct = $null; band = $null; rx_mbps = $null; tx_mbps = $null }
+    try {
+        $netsh = Join-Path $env:SystemRoot 'System32\netsh.exe'
+        $lines = @(& $netsh wlan show interfaces 2>$null)
+        $channel = $null; $state = $null
+        foreach ($l in $lines) {
+            if ($l -notmatch '^\s*([^:]+?)\s*:\s*(.*?)\s*$') { continue }
+            $k = $Matches[1]; $v = $Matches[2]
+            if ($k -eq 'Name' -and $null -ne $wifi.ssid) { break }   # a second Wi-Fi card: the first connected one wins
+            switch -Regex ($k) {
+                '^State$' { $state = $v }
+                '^SSID$' { if ($v) { $wifi.ssid = $v.Substring(0, [math]::Min(64, $v.Length)) } }
+                '^Signal$' { if ($v -match '^(\d{1,3})\s*%') { $wifi.signal_pct = [int]$Matches[1] } }
+                '^Band$' { if ($v -match '^\d+(\.\d+)?\s*GHz$') { $wifi.band = $v } }
+                '^Channel$' { if ($v -match '^\d+$') { $channel = [int]$v } }
+                '^Receive rate' { $d = 0.0; if ([double]::TryParse($v, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$d)) { $wifi.rx_mbps = [math]::Round($d, 1) } }
+                '^Transmit rate' { $d = 0.0; if ([double]::TryParse($v, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$d)) { $wifi.tx_mbps = [math]::Round($d, 1) } }
+            }
+        }
+        if (-not $wifi.band -and $channel) { $wifi.band = $(if ($channel -gt 14) { '5 GHz' } else { '2.4 GHz' }) }
+        if ($state -match '^(disconnected|disconnecting|authenticating|associating|discovering)$') { $wifi.ssid = $null; $wifi.signal_pct = $null; $wifi.rx_mbps = $null; $wifi.tx_mbps = $null }
+    } catch { }
+}
+$networkLink = [ordered]@{
+    kind = $(if ($linkKinds.ContainsKey('wifi') -and $linkKinds.ContainsKey('ethernet')) { 'both' } elseif ($linkKinds.ContainsKey('wifi')) { 'wifi' } elseif ($linkKinds.ContainsKey('ethernet')) { 'ethernet' } else { 'none' })
+    wifi = $wifi
+}
+
 $result = [ordered]@{
     hostname        = $env:COMPUTERNAME
     fqdn            = $(try { $g = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties(); if ($g.DomainName) { '{0}.{1}' -f $g.HostName, $g.DomainName } else { $g.HostName } } catch { $null })
@@ -303,6 +450,10 @@ $result = [ordered]@{
         install_date    = if ($os) { ConvertTo-OrbitIso $os.InstallDate } else { $null }
         last_boot_at    = $lastBoot
     }
+    monitors        = $monitors
+    peripherals     = $peripherals
+    printers        = $printers
+    network_link    = $networkLink
     windows_activation = Get-WindowsActivation   # collected last: the query ran in parallel
     uptime_seconds  = $uptime
     mesh_node_id    = $meshNodeId

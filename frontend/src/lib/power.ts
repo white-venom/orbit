@@ -50,11 +50,15 @@ export interface PowerInfo {
   device_id: number
   hostname: string
   power_protect: boolean
+  /** Marked "Trading PC": restart, shutdown and sleep are refused in market hours on any network. */
+  trading_pc?: boolean
   /** The default warning in minutes (setting power.warn_minutes). */
   warn_minutes: number
   market_hours_guard: boolean
   /** The device's Orbit agent reported its MeshCentral id (without it Orbit can't reach the PC). */
   linked: boolean
+  /** Not linked: why, e.g. "This PC's Orbit agent is older than 0.2.1: update it to link remote control". */
+  link_reason?: string | null
   online: boolean | null
   users: number | null
   remote_users: number
@@ -133,6 +137,7 @@ export const powerApi = {
   run: (id: number, b: PowerRunInput) => apiPost<PowerJob>(`/devices/${id}/power`, b),
   runMany: (b: PowerRunInput & { device_ids: number[] }) => apiPost<PowerJob>('/power/run', b),
   protect: (id: number, on: boolean) => apiPost<{ device_id: number; power_protect: boolean }>(`/devices/${id}/power-protect`, { on }),
+  tradingPc: (id: number, on: boolean) => apiPost<{ device_id: number; trading_pc: boolean }>(`/devices/${id}/trading-pc`, { on }),
   schedules: () => apiGet<PowerScheduleList>('/power/schedules'),
   createSchedule: (b: PowerScheduleInput) => apiPost<PowerSchedule>('/power/schedules', b),
   updateSchedule: (id: number, b: Partial<PowerScheduleInput>) => apiPatch<PowerSchedule>(`/power/schedules/${id}`, b),

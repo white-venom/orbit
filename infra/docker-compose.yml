@@ -206,6 +206,8 @@ services:
       ORBIT_DISCOVERY_ENABLED: ${ORBIT_DISCOVERY_ENABLED:-false}
       ORBIT_DISCOVERY_INTERVAL_MINUTES: ${ORBIT_DISCOVERY_INTERVAL_MINUTES:-30}
       ORBIT_DISCOVERY_SUBNETS: ${ORBIT_DISCOVERY_SUBNETS:-}
+      ORBIT_DISCOVERY_SOURCES: ${ORBIT_DISCOVERY_SOURCES:-agents}
+      ORBIT_DISCOVERY_MAX_AGE_DAYS: ${ORBIT_DISCOVERY_MAX_AGE_DAYS:-7}
       # Signed agent update packages (written by Publish-OrbitAgentUpdate.ps1 over SSH; read-only here).
       ORBIT_AGENT_PACKAGES_DIR: /srv/agent-packages
       # Installer zips for new PCs ("Install agent"; New-OrbitInstallerZip.ps1 -Upload over SSH; read-only here).

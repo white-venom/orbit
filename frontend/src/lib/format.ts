@@ -134,3 +134,16 @@ export function formatNumber(n: number | null | undefined): string {
   if (n === null || n === undefined) return DASH
   return new Intl.NumberFormat('en-IN').format(n)
 }
+
+/**
+ * Sort value for an IPv4 address or network ("192.168.5.9", "192.168.5.0/24"): each part padded, so tables order
+ * addresses by number (…5.9 before …5.10, …5.x before …72.x). Anything else sorts as its own text; no address last.
+ */
+export function ipSortKey(ip: string | null | undefined): string | null {
+  if (!ip) return null
+  const [addr, prefix] = ip.trim().split('/')
+  const parts = addr.split('.')
+  if (parts.length !== 4 || parts.some((p) => !/^\d{1,3}$/.test(p))) return ip
+  const key = parts.map((p) => p.padStart(3, '0')).join('.')
+  return prefix !== undefined ? `${key}/${prefix.padStart(2, '0')}` : key
+}

@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { AlertTriangle, Check, Copy, Download, Link2, PackagePlus, RefreshCw } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, Copy, Download, KeyRound, Link2, PackagePlus, RefreshCw, Rocket } from 'lucide-react'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { formatSize } from '@/lib/agent-updates'
@@ -15,6 +15,7 @@ import {
   networkCheckCommands,
   orbitAddressesFor,
 } from '@/lib/install-agent'
+import { SETUP_EXE_URL } from '@/lib/setup'
 import { isRdpOnly } from '@/lib/status'
 import type { DiscoveredBy } from '@/lib/types'
 import { Button, type ButtonProps } from '@/components/ui/button'
@@ -179,6 +180,77 @@ function InstallerStep({ target }: { target?: InstallTarget | null }) {
   )
 }
 
+/**
+ * The easy way (Phase 2b): the PC opens Orbit's download page, runs Orbit Setup and types an install code. The PC then
+ * lands on Pending with its name, room and the user's consent filled in.
+ */
+function OrbitSetupWay({ target, onClose }: { target?: InstallTarget | null; onClose: () => void }) {
+  // The page address for that PC's own LAN (a new PC has no "orbit" hosts entry yet).
+  const page = linkUrl('/get', window.location, target?.primary_ip)
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const box = useRef<HTMLDivElement>(null)
+  const copy = async () => {
+    const ok = await copyText(page, box.current)
+    setState(ok ? 'copied' : 'failed')
+    if (ok) setTimeout(() => setState('idle'), 2000)
+  }
+  return (
+    <section aria-labelledby="orbit-setup-way" ref={box} className="flex flex-col gap-3 rounded-lg border border-border bg-surface-2 p-4">
+      <h3 id="orbit-setup-way" className="flex items-center gap-2 text-base font-semibold text-text">
+        <Rocket className="size-4 text-primary" aria-hidden />
+        Use Orbit Setup (recommended)
+      </h3>
+      <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm text-muted">
+        <li>Make an install code (it works for a set time and number of PCs).</li>
+        <li>
+          On {target ? <Mono className="text-text">{target.hostname}</Mono> : 'the PC'}, open the download page, download
+          Orbit Setup and type the code. It asks for the PC's name, branch and room, and its user agrees once.
+        </li>
+        <li>The PC appears under Pending with those details. Approve it there.</li>
+      </ol>
+      <div className="flex flex-col gap-1">
+        <label htmlFor="orbit-setup-page" className="text-sm font-medium text-text">
+          Download page for the PC
+        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            id="orbit-setup-page"
+            readOnly
+            value={page}
+            className="min-w-0 flex-1 basis-56 font-mono text-[12.5px]"
+            onFocus={(e) => e.currentTarget.select()}
+          />
+          <Button size="sm" icon={state === 'copied' ? <Check /> : <Copy />} aria-label="Copy the download page address" onClick={() => void copy()}>
+            {state === 'copied' ? 'Copied' : 'Copy'}
+          </Button>
+        </div>
+        {state === 'failed' ? (
+          <p role="alert" className="text-xs text-crit">
+            Could not copy. Select the text and copy it by hand.
+          </p>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Link
+          to="/admin/install-codes"
+          onClick={onClose}
+          className="inline-flex h-8 items-center gap-2 rounded-md bg-primary px-3 text-base font-medium text-on-primary hover:bg-primary-hover"
+        >
+          <KeyRound className="size-4" aria-hidden />
+          Make an install code
+        </Link>
+        <a
+          href={SETUP_EXE_URL}
+          className="inline-flex h-8 items-center gap-2 rounded-md border border-border-strong bg-surface px-3 text-base font-medium text-text hover:bg-surface-2"
+        >
+          <Download className="size-4" aria-hidden />
+          Orbit Setup for a pendrive
+        </a>
+      </div>
+    </section>
+  )
+}
+
 export function InstallAgentDialog({
   open,
   onOpenChange,
@@ -188,7 +260,45 @@ export function InstallAgentDialog({
   onOpenChange: (v: boolean) => void
   target?: InstallTarget | null
 }) {
-  const info = useQuery({ queryKey: ['agent-installer'], queryFn: api.agentInstaller, staleTime: 30_000, enabled: open })
+  // The PowerShell way is for IT: folded away under "Advanced".
+  const [advanced, setAdvanced] = useState(false)
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      size="detail"
+      title={target ? `Install the Orbit agent on ${target.hostname}` : 'Install the Orbit agent on a PC'}
+      description="You need a Windows administrator account on that PC."
+      footer={<Button onClick={() => onOpenChange(false)}>Close</Button>}
+    >
+      <div className="flex flex-col gap-4">
+        <OrbitSetupWay target={target} onClose={() => onOpenChange(false)} />
+        <div className="rounded-lg border border-border">
+          <button
+            type="button"
+            aria-expanded={advanced}
+            aria-controls="install-advanced"
+            onClick={() => setAdvanced((v) => !v)}
+            className="flex w-full items-center gap-2 rounded-lg px-4 py-3 text-left text-base font-medium text-text hover:bg-surface-2"
+          >
+            <span className="flex-1">Advanced: install with PowerShell</span>
+            <ChevronDown className={advanced ? 'size-4 rotate-180 text-subtle transition-transform' : 'size-4 text-subtle transition-transform'} aria-hidden />
+          </button>
+          {advanced ? (
+            <div id="install-advanced" className="border-t border-border px-4 py-4">
+              <PowerShellSteps target={target} onClose={() => onOpenChange(false)} />
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </Dialog>
+  )
+}
+
+/** The four PowerShell steps (before Orbit Setup, still there for IT). */
+function PowerShellSteps({ target, onClose }: { target?: InstallTarget | null; onClose: () => void }) {
+  const info = useQuery({ queryKey: ['agent-installer'], queryFn: api.agentInstaller, staleTime: 30_000 })
   const filename = info.data?.filename ?? installerFilename(info.data?.version)
   const httpsPort = window.location.port
   const ip = target?.primary_ip ?? null
@@ -197,86 +307,76 @@ export function InstallAgentDialog({
   const checks = networkCheckCommands(ip, httpsPort)
   const rdpOnly = target ? isRdpOnly(target) : false
   const placed = rdpOnly && target?.room_name ? `${target.branch_name ? `${target.branch_name} → ` : ''}${target.room_name}` : null
-
   return (
-    <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
-      size="detail"
-      title={target ? `Install the Orbit agent on ${target.hostname}` : 'Install the Orbit agent on a PC'}
-      description="Four steps on that PC. You need a Windows administrator account there."
-      footer={<Button onClick={() => onOpenChange(false)}>Close</Button>}
-    >
-      <ol className="flex flex-col gap-5">
-        <Step n={1} title="Check the network">
-          <p>
-            On {target ? <Mono className="text-text">{target.hostname}</Mono> : 'the PC'}
-            {ip ? (
-              <>
-                {' '}
-                (last IP <Mono className="text-text">{ip}</Mono>)
-              </>
-            ) : null}
-            , open PowerShell and run {checks.length > 1 ? 'both lines' : 'this line'}:
-          </p>
-          {checks.length > 1 ? (
-            <p>
-              {ip ? "This IP is not on one of Orbit's two networks" : "Orbit doesn't know this PC's network"}, so test both
-              Orbit addresses. The agent uses the one that answers.
-            </p>
+    <ol className="flex flex-col gap-5">
+      <Step n={1} title="Check the network">
+        <p>
+          On {target ? <Mono className="text-text">{target.hostname}</Mono> : 'the PC'}
+          {ip ? (
+            <>
+              {' '}
+              (last IP <Mono className="text-text">{ip}</Mono>)
+            </>
           ) : null}
-          {checks.map((command, i) => (
-            <CommandLine
-              key={command}
-              command={command}
-              what={checks.length > 1 ? `the network check command for ${addresses[i]}` : 'the network check command'}
-            />
-          ))}
-          <p className="text-xs text-subtle">
-            {checks.length > 1 ? 'At least one must show' : 'It must show'} <Mono>TcpTestSucceeded : True</Mono>.{' '}
-            {checks.length > 1 ? 'False on both' : 'False'} means the PC can't reach Orbit yet: its firewall needs the allow
-            rule (setup guide 04).
-          </p>
-        </Step>
-        <Step n={2} title="Get the installer">
-          <InstallerStep target={target} />
-        </Step>
-        <Step n={3} title="Install it as administrator">
-          <p>Right-click Start, open Terminal (Admin) or Windows PowerShell (Admin), and run these lines one at a time:</p>
-          {installCommands(filename).map((c, i) => (
-            <div key={c.label} className="flex flex-col gap-1">
-              <span className="text-xs font-medium text-muted">
-                {i + 1}. {c.label}
-              </span>
-              <CommandLine command={c.command} what={`line ${i + 1}: ${c.label.toLowerCase()}`} />
-            </div>
-          ))}
+          , open PowerShell and run {checks.length > 1 ? 'both lines' : 'this line'}:
+        </p>
+        {checks.length > 1 ? (
           <p>
-            The last line must be <Mono className="text-text">{INSTALL_OK_LINE}</Mono>. If the zip is not in the Downloads
-            folder of this Windows user, change the path in the first line.
+            {ip ? "This IP is not on one of Orbit's two networks" : "Orbit doesn't know this PC's network"}, so test both
+            Orbit addresses. The agent uses the one that answers.
           </p>
-        </Step>
-        <Step n={4} title="Approve it on the dashboard">
-          <p>
-            Within about 2 minutes the PC appears under{' '}
-            <Link to="/pending" className="font-medium text-link hover:underline" onClick={() => onOpenChange(false)}>
-              Pending
-            </Link>
-            .{' '}
-            {rdpOnly
-              ? 'Approve it — it replaces this entry and keeps its RDP history.'
-              : target
-                ? 'Approve it into a room, then retire this old entry.'
-                : 'Approve it into a room.'}
-            {placed ? ` Pending suggests its room (${placed}).` : ''}
-          </p>
-        </Step>
-      </ol>
-    </Dialog>
+        ) : null}
+        {checks.map((command, i) => (
+          <CommandLine
+            key={command}
+            command={command}
+            what={checks.length > 1 ? `the network check command for ${addresses[i]}` : 'the network check command'}
+          />
+        ))}
+        <p className="text-xs text-subtle">
+          {checks.length > 1 ? 'At least one must show' : 'It must show'} <Mono>TcpTestSucceeded : True</Mono>.{' '}
+          {checks.length > 1 ? 'False on both' : 'False'} means the PC can't reach Orbit yet: its firewall needs the allow
+          rule (setup guide 04).
+        </p>
+      </Step>
+      <Step n={2} title="Get the installer">
+        <InstallerStep target={target} />
+      </Step>
+      <Step n={3} title="Install it as administrator">
+        <p>Right-click Start, open Terminal (Admin) or Windows PowerShell (Admin), and run these lines one at a time:</p>
+        {installCommands(filename).map((c, i) => (
+          <div key={c.label} className="flex flex-col gap-1">
+            <span className="text-xs font-medium text-muted">
+              {i + 1}. {c.label}
+            </span>
+            <CommandLine command={c.command} what={`line ${i + 1}: ${c.label.toLowerCase()}`} />
+          </div>
+        ))}
+        <p>
+          The last line must be <Mono className="text-text">{INSTALL_OK_LINE}</Mono>. If the zip is not in the Downloads
+          folder of this Windows user, change the path in the first line.
+        </p>
+      </Step>
+      <Step n={4} title="Approve it on the dashboard">
+        <p>
+          Within about 2 minutes the PC appears under{' '}
+          <Link to="/pending" className="font-medium text-link hover:underline" onClick={onClose}>
+            Pending
+          </Link>
+          .{' '}
+          {rdpOnly
+            ? 'Approve it — it replaces this entry and keeps its RDP history.'
+            : target
+              ? 'Approve it into a room, then retire this old entry.'
+              : 'Approve it into a room.'}
+          {placed ? ` Pending suggests its room (${placed}).` : ''}
+        </p>
+      </Step>
+    </ol>
   )
 }
 
-/** "Install agent" button + dialog; only for users who may add and approve devices. */
+/** "Install agent" button + dialog; only for users who may install Orbit on PCs (devices.install). */
 export function InstallAgentButton({
   target,
   label = 'Install agent',
@@ -284,7 +384,7 @@ export function InstallAgentButton({
 }: { target?: InstallTarget | null; label?: string } & Pick<ButtonProps, 'variant' | 'size' | 'className'>) {
   const { can } = useAuth()
   const [open, setOpen] = useState(false)
-  if (!can('devices.manage')) return null
+  if (!can('devices.install')) return null
   return (
     <>
       <Button icon={<PackagePlus />} onClick={() => setOpen(true)} {...props}>

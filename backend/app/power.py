@@ -19,9 +19,9 @@ admin forces the action (audited as forced), when:
 2. users are logged in who aren't one person alone at the console: RDP servers and shared PCs with users, and any
    PC or server with a Remote Desktop session or two or more sessions. An RDP server or shared PC without fresh user
    data counts as busy;
-3. it has an address in a trading network (net_purpose.py) while a segment the office trades is open
-   (market_hours.py; the segments of the trading lines, NSE when there are none). power.market_hours_guard = False
-   switches this rule off.
+3. it is a trading PC (an address in a trading network, net_purpose.py, or marked "Trading PC": Device.trading_pc)
+   while a segment the office trades is open (market_hours.py; the segments of the trading lines, every segment
+   while no trading line is entered). power.market_hours_guard = False switches this rule off.
 Everyone else gets the warning first (power.warn_minutes, default 5; 0 = at once).
 
 Power schedules (PowerSchedule) run once a day at their IST time (schedule_loop): the approved agent PCs and servers
@@ -257,7 +257,8 @@ def market_open_now(db: Session, now: datetime) -> tuple[list[str], str] | None:
         own = mhours.effective(segs, ln.market_hours) if ln.market_hours else None
         sessions.extend((s, own or mhours.default_for(s)) for s in segs)
     if not sessions:
-        sessions = [("NSE", mhours.default_for("NSE"))]
+        # No trading line entered yet: every segment, so a trading PC is safe until the MCX evening session ends.
+        sessions = [(s, mhours.default_for(s)) for s in exl.SEGMENTS]
     open_now = [(s, mh.end) for s, mh in sessions if mhours.is_open(mh, now)]
     if not open_now:
         return None
@@ -268,6 +269,9 @@ def market_open_now(db: Session, now: datetime) -> tuple[list[str], str] | None:
 
 
 def on_trading_network(d: Device, index: NetIndex) -> bool:
+    """A trading PC for the market-hours rule: marked "Trading PC", or an address in a trading network."""
+    if d.trading_pc:
+        return True
     for ip in device_ips(d):
         if ip.is_loopback or ip.is_link_local or ip.is_unspecified:
             continue

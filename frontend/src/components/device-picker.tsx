@@ -1,6 +1,6 @@
 // Pick devices for a control action ("Run on…", "Install on…", power): by branch, room, device type and name.
-// Lists only approved devices the user may manage (GET /control/devices?right=…). Devices without a remote-control
-// link are shown but can't be picked (nothing can run there).
+// Lists only approved agent devices the user may manage (GET /control/devices?right=…; agentless rows are left out).
+// Agent devices without a remote-control link yet are shown but can't be picked (nothing can run there).
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Search } from 'lucide-react'
@@ -171,7 +171,7 @@ export function DevicePicker({
       <p className="text-sm font-medium text-text" aria-live="polite">
         {value.length === 0 ? 'No devices selected' : `${value.length} ${value.length === 1 ? 'device' : 'devices'} selected`}
         {offlineChosen > 0 ? (
-          <span className="font-normal text-muted"> · {offlineChosen} offline now: they run when they come back (within 24 hours)</span>
+          <span className="font-normal text-muted"> · {offlineChosen} offline now: they run when they come back, if that is before the job expires</span>
         ) : null}
       </p>
     </div>

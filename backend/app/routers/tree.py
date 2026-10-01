@@ -15,6 +15,7 @@ from ..providers.base import DeviceLive
 from ..rdp_clients import fleet_live
 from ..schemas import BranchIn, BranchOut, BranchPatch, RoomIn, RoomOut, RoomPatch
 from ..scope import require_all_scope, require_branch
+from ..setup import forget_rooms
 
 router = APIRouter(tags=["tree"])
 ManageDep = Annotated[User, Depends(require_permission("devices.manage"))]
@@ -159,6 +160,8 @@ def delete_branch(
         db.execute(update(Network).where(Network.room_id.in_(room_ids)).values(room_id=None))
     for model in (Line, Firewall, Network):
         db.execute(update(model).where(model.branch_id == b.id).values(branch_id=None))
+    # Install codes and Orbit Setup enrollments that pointed here keep working, without a preselected place.
+    forget_rooms(db, room_ids, b.id)
     detail = {"code": b.code, "name": b.name, "rooms": [{"id": r.id, "code": r.code, "name": r.name} for r in rooms]}
     audit.record(db, request, user, "branch.delete", "branch", b.id, detail, commit=False)
     for r in rooms:
@@ -237,6 +240,7 @@ def delete_room(room_id: int, request: Request, db: DbDep, scope: ScopeDep, user
     db.execute(update(Device).where(Device.room_id == r.id).values(room_id=None))
     db.execute(update(Device).where(Device.serves_room_id == r.id).values(serves_room_id=None))
     db.execute(update(Network).where(Network.room_id == r.id).values(room_id=None))
+    forget_rooms(db, [r.id])
     audit.record(db, request, user, "room.delete", "room", r.id, {"code": r.code, "name": r.name}, commit=False)
     db.delete(r)
     db.commit()

@@ -194,7 +194,12 @@ def test_control_devices_for_the_picker(admin: TestClient) -> None:
     scope = {"all": False, "branch_ids": [branch_id(admin, "BR1")]}
     c = staff_client(admin, "picker", ["devices.view", "scripts.run"], scope)
     assert c.get("/api/control/devices", params={"right": "software.install"}).status_code == 403
+    assert c.get("/api/control/devices", params={"right": "power.schedule"}).status_code == 403
     assert c.get("/api/control/devices").status_code == 422
+    # The power schedule dialog counts the devices per room with its own right.
+    planner = staff_client(admin, "planner", ["devices.view", "power.schedule"], scope)
+    planned = planner.get("/api/control/devices", params={"right": "power.schedule"}).json()["items"]
+    assert "BR1-R1-PC01" in {d["hostname"] for d in planned}
     items = c.get("/api/control/devices", params={"right": "scripts.run"}).json()["items"]
     names = {d["hostname"] for d in items}
     assert "BR1-R1-PC01" in names and "HO-R1-PC01" not in names
@@ -205,4 +210,9 @@ def test_control_devices_for_the_picker(admin: TestClient) -> None:
     everything = admin.get("/api/control/devices", params={"right": "power.control"}).json()
     types = {d["type"] for d in everything["items"]}
     assert types <= {"pc", "server", "rdp_server", "shared_pc", "rdp_client"} and "switch" not in types
-    assert any(d["linked"] is False for d in everything["items"])  # agentless RDP clients have no link
+    # Agentless rows (RDP clients seen in sessions, scan finds, manual adds) can never run anything: left out.
+    with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        approved = select(Device.id).where(Device.state == "approved", Device.discovered_by != "agent")
+        agentless = set(db.scalars(approved))
+    assert agentless, "the demo data has approved agentless devices"
+    assert not agentless & {d["id"] for d in everything["items"]}

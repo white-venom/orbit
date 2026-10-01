@@ -3,4 +3,11 @@
 import type { Permission } from './types'
 
 /** Rights that open the Jobs page (every control action becomes a job there). */
-export const JOB_PERMS: Permission[] = ['power.control', 'scripts.run', 'software.install', 'remote.screenshot']
+export const JOB_PERMS: Permission[] = [
+  'power.control',
+  'scripts.run',
+  'software.install',
+  'remote.screenshot',
+  'messages.send',
+  'updates.install',
+]

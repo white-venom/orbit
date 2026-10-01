@@ -7,6 +7,7 @@ The project was called **FlashControl** in the early planning chat. It is now **
 ## Working with the user
 - The user may write in Hinglish, but **reply in simple English** (user asked on 2026-09-25). Use short lists and no long explanations.
 - **Everything in the repo is English only**: UI text, error messages, docs, setup guides, READMEs, comments and commit messages.
+- **Several working sessions and their helper agents may work at the same time.** Every session and every helper reads **`docs/project/COORDINATION.md`** first, takes its live lock before any live step, claims shared files there before editing, and adds a log line when done (rules at the top of that file).
 - **Project documents live in `docs/project/`**: OVERVIEW, PHASES, PROGRESS, DECISIONS and REPO-MAP.
   - Start a new session by reading `docs/project/PROGRESS.md` ("Right now" and "Next steps").
   - **After every completed piece of work**, update them before committing:

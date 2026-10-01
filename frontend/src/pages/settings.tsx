@@ -16,9 +16,15 @@ export function SettingsPage() {
   const { user } = useAuth()
   const { theme, setTheme } = useTheme()
   if (!user) return null
+  const superAdmin = user.role === 'super_admin'
+  // The subtitle names the cards this user really gets (2-step verification and Remote control are for super admins).
+  const sections = ['Your account', 'theme', 'password']
+  if (superAdmin || user.totp_enabled) sections.push('2-step verification')
+  if (superAdmin) sections.push('remote control')
+  const description = `${sections.slice(0, -1).join(', ')} and ${sections[sections.length - 1]}.`
   return (
     <div className="mx-auto max-w-[900px]">
-      <PageHeader title="Settings" description="Your account, password, 2-step verification and theme." />
+      <PageHeader title="Settings" description={description} />
       <div className="flex flex-col gap-4">
         <Card>
           <CardHeader title="Account" />
@@ -46,9 +52,9 @@ export function SettingsPage() {
         </Card>
         <PasswordCard />
         {/* Optional 2-step verification is for super admins only. Anyone who still has it on can turn it off. */}
-        {user.role === 'super_admin' || user.totp_enabled ? <TotpCard /> : null}
+        {superAdmin || user.totp_enabled ? <TotpCard /> : null}
         {/* Remote sessions for everyone: MeshCentral connection, consent per device type, link minutes. */}
-        {user.role === 'super_admin' ? <RemoteControlCard /> : null}
+        {superAdmin ? <RemoteControlCard /> : null}
       </div>
     </div>
   )

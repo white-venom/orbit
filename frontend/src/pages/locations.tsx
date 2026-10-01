@@ -19,7 +19,7 @@ import {
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { useDevices, useTree } from '@/lib/queries'
-import { absoluteTime, relativeTime, DASH } from '@/lib/format'
+import { absoluteTime, relativeTime, DASH, ipSortKey } from '@/lib/format'
 import { deviceStatus } from '@/lib/status'
 import { canEditBranches, findRoom, ownsBranch, plural } from '@/lib/locations'
 import type { Branch, DeviceSummary, Room } from '@/lib/types'
@@ -215,7 +215,7 @@ export function LocationsPage() {
         ),
       hideBelow: 'lg',
     },
-    { key: 'ip', header: 'IP', mono: true, sort: (d) => d.primary_ip, cell: (d) => d.primary_ip ?? DASH, hideBelow: 'md' },
+    { key: 'ip', header: 'IP', mono: true, sort: (d) => ipSortKey(d.primary_ip), cell: (d) => d.primary_ip ?? DASH, hideBelow: 'md' },
     {
       key: 'seen',
       header: 'Last seen',

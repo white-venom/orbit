@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { groupRights, needsConfirmation, staffChanges, type StaffForm } from './staff'
+import { groupRights, needsConfirmation, rightPhaseNote, staffChanges, type StaffForm } from './staff'
 import type { User } from './types'
 
 const ALL = { all: true, branch_ids: [], room_ids: [] }
@@ -88,5 +88,11 @@ describe('staff edit changes', () => {
       ['Remote', ['remote.view', 'remote.control']],
       ['Scripts and software', ['scripts.run']],
     ])
+  })
+
+  it('notes only the rights of phases not built yet', () => {
+    expect(rightPhaseNote(1)).toBeUndefined()
+    expect(rightPhaseNote(2)).toBeUndefined() // Phase 2 control is built: no "Available from phase 2"
+    expect(rightPhaseNote(4)).toBe('Available from phase 4')
   })
 })

@@ -49,7 +49,12 @@ import { RetiredNotice } from './device-retired'
 import { PendingNotice } from './device-pending'
 import { DeviceIdentityAlert } from '@/components/device-identity-alert'
 import { DeviceControls } from '@/components/device-controls'
+import { DeviceAssignmentCard } from '@/components/device-assignment-card'
 import { DiskHealthCard } from '@/components/disk-health-card'
+import { ActivityTab } from '@/components/pc-activity'
+import { EventsTab } from '@/components/pc-events'
+import { pcHardwareRows, pcSecurityRows } from '@/components/pc-hardware'
+import { hasPcDataTabs } from '@/lib/pc-data'
 import { needsAgent } from '@/lib/install-agent'
 
 const CHASSIS_LABEL: Record<string, string> = {
@@ -86,8 +91,17 @@ export function DeviceDetailPage() {
   const [params] = useSearchParams()
   const showUsers = d ? hasUsersView(d) : false
   // ?tab=network opens the Network tab (links from "Top data users" and Internet usage: data used, sites).
+  // ?tab=activity / ?tab=events open the agent 0.2.4 tabs (links from the work hours and app usage reports).
+  const pcTabs = d ? !agentless && hasPcDataTabs(d) : false
+  const wanted = params.get('tab')
   const initialTab =
-    params.get('tab') === 'users' && showUsers ? 'users' : params.get('tab') === 'network' ? 'network' : 'overview'
+    wanted === 'users' && showUsers
+      ? 'users'
+      : wanted === 'network'
+        ? 'network'
+        : (wanted === 'activity' || wanted === 'events') && pcTabs
+          ? wanted
+          : 'overview'
   // Controlled, so links inside a tab (e.g. "3 users" on the Overview) can switch tabs.
   const [tab, setTab] = useState<string | null>(null)
   // Height of the pinned header + tabs, so cards can stick just below it.
@@ -160,10 +174,15 @@ export function DeviceDetailPage() {
               ) : null}
               {/* Windows logon history comes from the agent. */}
               {agentless ? null : <TabsTrigger value="logins">Logins</TabsTrigger>}
+              {/* Agent 0.2.4: work hours / app usage, and USB drives, crashes and admin changes. */}
+              {pcTabs ? <TabsTrigger value="activity">Activity</TabsTrigger> : null}
+              {pcTabs ? <TabsTrigger value="events">Events</TabsTrigger> : null}
             </TabsList>
           </div>
             <DeviceIdentityAlert d={d} />
             <TabsContent value="overview" className="mt-4">
+              {/* Alias, user, department, asset tag and the one-time consent (Orbit Setup, Phase 2b). */}
+              <DeviceAssignmentCard d={d} />
               {agentless ? <AgentlessOverview d={d} /> : <OverviewTab d={d} onShowUsers={showUsers ? () => setTab('users') : undefined} />}
             </TabsContent>
             {showUsers ? (
@@ -195,6 +214,16 @@ export function DeviceDetailPage() {
                 </Card>
               </TabsContent>
             )}
+            {pcTabs ? (
+              <TabsContent value="activity" className="mt-4">
+                <ActivityTab d={d} />
+              </TabsContent>
+            ) : null}
+            {pcTabs ? (
+              <TabsContent value="events" className="mt-4">
+                <EventsTab d={d} />
+              </TabsContent>
+            ) : null}
         </Tabs>
       )}
     </div>
@@ -252,7 +281,19 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-2">
           <DeviceTypeIcon type={d.type} className="size-5" />
-          <h1 className="font-mono text-xl font-semibold">{d.hostname}</h1>
+          {/* Phase 2b: the alias from Orbit Setup is the big name; the Windows name stays next to it, inside the
+              heading, so the page is still found by the PC's Windows name. */}
+          {presentText(d.alias) ? (
+            <h1 className="flex flex-wrap items-baseline gap-x-2">
+              <span className="text-xl font-semibold">{d.alias}</span>
+              <span className="font-mono text-sm font-normal text-muted">
+                <span className="sr-only">Windows name: </span>
+                {d.hostname}
+              </span>
+            </h1>
+          ) : (
+            <h1 className="font-mono text-xl font-semibold">{d.hostname}</h1>
+          )}
           {/* "Retired" (neutral) instead of the last online state; a retired device has no live internet or health. */}
           <StatusBadge status={deviceStatus(d)} />
           {isRdpOnly(d) ? (
@@ -499,6 +540,8 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
                     <DiskBar key={disk.name} size={disk.size_gb} free={disk.free_gb} media={disk.media} />,
                   ],
                 ),
+                // Agent 0.2.4: cable or Wi-Fi, monitors, keyboard and mouse, printers.
+                ...pcHardwareRows(d),
               ]}
             />
           </CardBody>
@@ -564,6 +607,8 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
                     miss
                   ),
                 ],
+                // Agent 0.2.4: disk encryption, local admins, screen lock, Windows Firewall.
+                ...pcSecurityRows(d),
                 ['Notes', d.notes ?? <Missing>None</Missing>],
               ]}
             />

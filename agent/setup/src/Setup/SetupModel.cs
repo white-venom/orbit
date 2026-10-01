@@ -1,0 +1,423 @@
+// Orbit Setup: options (command line + orbit-setup.ini), the install code, server addresses and the
+// setup information the Orbit server returns for a code. No network or file-system changes in here.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Text;
+using Orbit.Shared;
+
+namespace Orbit.Setup
+{
+    public sealed class SetupOptions
+    {
+        public bool Quiet, Details, SelfTest, Help;
+        public string Code, Server, Alias, Branch, Room, User, Department, Asset, Notes, AgreeName;
+        public string CertsDir;    // /selftest only: test certificates made by agent\tests\Test-SetupBuild.ps1
+        public string RenderDir;   // /selftest only: draw every page of the window into PNG files there
+        public string TlsTest;     // /selftest only: 127.0.0.1:<port> of the test script's local HTTPS server
+        public List<string> Errors = new List<string>();
+        public List<string> Warnings = new List<string>();
+
+        public static readonly string[] ValueKeys = { "code", "server", "alias", "branch", "room", "user", "department", "asset", "notes", "agree-name" };
+
+        // Applies key=value pairs (from orbit-setup.ini or the command line). Later calls win.
+        public void Apply(string key, string value, string source)
+        {
+            string k = key.Trim().ToLowerInvariant();
+            string v = value == null ? null : value.Trim();
+            switch (k)
+            {
+                case "code": Code = v; break;
+                case "server": Server = v; break;
+                case "alias": Alias = v; break;
+                case "branch": Branch = v; break;
+                case "room": Room = v; break;
+                case "user": User = v; break;
+                case "department": Department = v; break;
+                case "asset": case "asset-tag": case "asset_tag": Asset = v; break;
+                case "notes": Notes = v; break;
+                case "agree-name": case "agree_name": AgreeName = v; break;
+                case "certs": CertsDir = v; break;
+                case "render": RenderDir = v; break;
+                case "tlstest": TlsTest = v; break;
+                default: Warnings.Add(source + ": unknown setting '" + key + "' ignored"); break;
+            }
+        }
+
+        // /quiet /details /selftest /code=K7P-4QX-M2 /alias="Front desk" ... ('-' or '--' also work).
+        public static SetupOptions Parse(string[] args, SetupOptions start)
+        {
+            var o = start ?? new SetupOptions();
+            foreach (string raw in args ?? new string[0])
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                string a = raw.Trim();
+                if (a.StartsWith("--", StringComparison.Ordinal)) a = a.Substring(2);
+                else if (a.StartsWith("/", StringComparison.Ordinal) || a.StartsWith("-", StringComparison.Ordinal)) a = a.Substring(1);
+                else { o.Errors.Add("unexpected argument '" + raw + "' (settings look like /code=K7P-4QX-M2)"); continue; }
+                int eq = a.IndexOf('=');
+                string key = eq < 0 ? a : a.Substring(0, eq);
+                string val = eq < 0 ? null : a.Substring(eq + 1);
+                switch (key.ToLowerInvariant())
+                {
+                    case "quiet": case "q": case "silent": o.Quiet = true; break;
+                    case "details": o.Details = true; break;
+                    case "selftest": o.SelfTest = true; break;
+                    case "?": case "h": case "help": o.Help = true; break;
+                    default:
+                        if (val == null) { o.Errors.Add("'" + raw + "' needs a value, e.g. /" + key + "=..."); break; }
+                        int before = o.Warnings.Count;
+                        o.Apply(key, Unquote(val), "command line");
+                        if (o.Warnings.Count > before) { o.Errors.Add("unknown setting '" + raw + "'"); o.Warnings.RemoveAt(o.Warnings.Count - 1); }
+                        break;
+                }
+            }
+            return o;
+        }
+
+        static string Unquote(string v)
+        {
+            v = v.Trim();
+            if (v.Length >= 2 && ((v[0] == '"' && v[v.Length - 1] == '"') || (v[0] == '\'' && v[v.Length - 1] == '\''))) v = v.Substring(1, v.Length - 2);
+            return v;
+        }
+
+        // orbit-setup.ini next to Orbit Setup.exe (pendrive): key=value lines; [sections], ; and # comments ignored.
+        public static Dictionary<string, string> ParseIni(string text)
+        {
+            var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (text == null) return d;
+            foreach (string line0 in text.Replace("\r\n", "\n").Split('\n'))
+            {
+                string line = line0.Trim();
+                if (line.Length == 0 || line[0] == ';' || line[0] == '#' || line[0] == '[') continue;
+                int eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                string k = line.Substring(0, eq).Trim();
+                string v = Unquote(line.Substring(eq + 1));
+                if (k.Length > 0) d[k] = v;
+            }
+            return d;
+        }
+
+        public static string HelpText
+        {
+            get
+            {
+                return
+                    "Orbit Setup installs Orbit, the office IT tool, on this PC.\r\n\r\n" +
+                    "Normal use: double-click it and follow the steps.\r\n\r\n" +
+                    "For IT (batch installs, no window):\r\n" +
+                    "  Orbit-Setup.exe /quiet /code=K7P-4QX-M2 /alias=\"Front desk\" /branch=HO /room=R2\r\n" +
+                    "      [/user=\"Name\"] [/department=Accounts] [/asset=AT-0042] [/notes=\"...\"]\r\n" +
+                    "      [/agree-name=\"Name of the person who agrees\"] [/server=192.168.5.67]\r\n" +
+                    "  /branch and /room take the ID, the code or the name. Exit code 0 = done;\r\n" +
+                    "  the log is C:\\ProgramData\\Orbit\\setup.log.\r\n\r\n" +
+                    "orbit-setup.ini next to this program (e.g. on a pendrive) can hold the same\r\n" +
+                    "settings as key=value lines (code=, server=, branch=, room=, department= ...).\r\n\r\n" +
+                    "/details  change this PC's details (used by the Orbit icon near the clock).";
+            }
+        }
+    }
+
+    public static class InstallCode
+    {
+        // "k7p-4qx-m2", " K7P 4QX M2 " -> "K7P4QXM2". Letters A-Z and digits only; dashes, spaces, dots and
+        // underscores are ignored. Null when it can't be a code.
+        public static string Normalize(string raw)
+        {
+            if (raw == null) return null;
+            var sb = new StringBuilder();
+            foreach (char c0 in raw)
+            {
+                char c = char.ToUpperInvariant(c0);
+                if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) sb.Append(c);
+                else if (c == '-' || c == ' ' || c == '.' || c == '_' || c == '\t' || c == '\u2013' || c == '\u2014') continue;
+                else return null;
+            }
+            if (sb.Length < 6 || sb.Length > 32) return null;
+            return sb.ToString();
+        }
+
+        // For the log: the first 3 characters only.
+        public static string Mask(string normalized)
+        {
+            if (string.IsNullOrEmpty(normalized)) return "(none)";
+            return normalized.Substring(0, Math.Min(3, normalized.Length)) + "-***";
+        }
+    }
+
+    public static class ServerAddress
+    {
+        public const int MainPort = 8443;
+        public const int AltPort = 9443;
+        public static readonly string[] DefaultCandidates = { "192.168.5.67", "192.168.72.67" };
+
+        // "192.168.5.67", "orbit:9443", "https://10.1.2.3:8443/get" -> host + port. Error text when not usable.
+        public static bool TryParse(string typed, out string host, out int port, out string error)
+        {
+            host = null; port = MainPort; error = null;
+            string t = (typed ?? "").Trim();
+            if (t.Length == 0) { error = "Type the Orbit address, for example 192.168.5.67."; return false; }
+            if (t.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) t = t.Substring(8);
+            else if (t.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) t = t.Substring(7);
+            int slash = t.IndexOf('/');
+            if (slash >= 0) t = t.Substring(0, slash);
+            int colon = t.LastIndexOf(':');
+            if (colon >= 0)
+            {
+                string p = t.Substring(colon + 1);
+                t = t.Substring(0, colon);
+                if (!int.TryParse(p, NumberStyles.None, CultureInfo.InvariantCulture, out port)) { error = "The port after ':' must be a number."; return false; }
+                if (port != MainPort && port != AltPort) { error = "Orbit answers on port 8443 (or 9443 for the test server), not " + port + "."; return false; }
+            }
+            if (t.Length == 0 || t.Length > 253) { error = "That is not an address. Type it like 192.168.5.67."; return false; }
+            foreach (char c in t)
+                if (!(char.IsLetterOrDigit(c) && c < 128) && c != '.' && c != '-') { error = "That is not an address. Type it like 192.168.5.67."; return false; }
+            host = t;
+            return true;
+        }
+
+        // Up IPv4 addresses of this PC with their masks.
+        public static List<KeyValuePair<IPAddress, IPAddress>> LocalIPv4()
+        {
+            var list = new List<KeyValuePair<IPAddress, IPAddress>>();
+            try
+            {
+                foreach (NetworkInterface n in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (n.OperationalStatus != OperationalStatus.Up || n.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                    foreach (UnicastIPAddressInformation u in n.GetIPProperties().UnicastAddresses)
+                    {
+                        if (u.Address.AddressFamily != AddressFamily.InterNetwork || u.IPv4Mask == null) continue;
+                        string s = u.Address.ToString();
+                        if (s.StartsWith("169.254.", StringComparison.Ordinal) || s.StartsWith("127.", StringComparison.Ordinal)) continue;
+                        if (u.IPv4Mask.Equals(IPAddress.Any)) continue;
+                        list.Add(new KeyValuePair<IPAddress, IPAddress>(u.Address, u.IPv4Mask));
+                    }
+                }
+            }
+            catch (Exception) { }
+            return list;
+        }
+
+        static uint ToUInt(IPAddress ip)
+        {
+            byte[] b = ip.GetAddressBytes();
+            return ((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | b[3];
+        }
+
+        public static bool OnLocalSubnet(IPAddress candidate, List<KeyValuePair<IPAddress, IPAddress>> local)
+        {
+            if (candidate.AddressFamily != AddressFamily.InterNetwork) return false;
+            uint c = ToUInt(candidate);
+            foreach (var l in local)
+            {
+                uint m = ToUInt(l.Value);
+                if ((ToUInt(l.Key) & m) == (c & m)) return true;
+            }
+            return false;
+        }
+
+        // The default candidates, the ones on this PC's own subnet first (like Install-Orbit.ps1).
+        public static List<OrbitServer> DefaultOrder(List<KeyValuePair<IPAddress, IPAddress>> local)
+        {
+            var all = DefaultCandidates.Select(s => new OrbitServer(IPAddress.Parse(s), MainPort, s)).ToList();
+            var near = all.Where(s => OnLocalSubnet(s.Ip, local)).ToList();
+            return near.Concat(all.Where(s => !near.Contains(s))).ToList();
+        }
+
+        // Host name or IP -> IPv4 addresses to try (DNS or the hosts file for names).
+        public static List<IPAddress> Resolve(string host)
+        {
+            IPAddress ip;
+            if (IPAddress.TryParse(host, out ip))
+            {
+                if (ip.AddressFamily != AddressFamily.InterNetwork) return new List<IPAddress>();
+                return new List<IPAddress> { ip };
+            }
+            try { return Dns.GetHostAddresses(host).Where(a => a.AddressFamily == AddressFamily.InterNetwork).Take(4).ToList(); }
+            catch (Exception) { return new List<IPAddress>(); }
+        }
+    }
+
+    public sealed class PlaceItem
+    {
+        public long Id;
+        public string Name;
+        public string Code;
+        public List<PlaceItem> Rooms = new List<PlaceItem>();
+
+        public override string ToString()
+        {
+            if (string.IsNullOrEmpty(Code) || string.Equals(Code, Name, StringComparison.OrdinalIgnoreCase)) return Name;
+            return Name + "  (" + Code + ")";
+        }
+
+        public static List<PlaceItem> ParseBranches(object root)
+        {
+            var list = new List<PlaceItem>();
+            foreach (object b in Json.List(root, "branches"))
+            {
+                long? id = Json.Long(b, "id");
+                if (id == null) continue;
+                var p = new PlaceItem { Id = id.Value, Name = Json.Str(b, "name") ?? ("Branch " + id), Code = Json.Str(b, "code") };
+                foreach (object r in Json.List(b, "rooms"))
+                {
+                    long? rid = Json.Long(r, "id");
+                    if (rid == null) continue;
+                    p.Rooms.Add(new PlaceItem { Id = rid.Value, Name = Json.Str(r, "name") ?? ("Room " + rid), Code = Json.Str(r, "code") });
+                }
+                list.Add(p);
+            }
+            return list;
+        }
+
+        // "12" (ID), "HO" (code) or "Head office" (name), case-insensitive. Null when nothing matches.
+        public static PlaceItem Find(IEnumerable<PlaceItem> items, string token)
+        {
+            if (items == null || string.IsNullOrWhiteSpace(token)) return null;
+            string t = token.Trim();
+            long id;
+            var list = items.ToList();
+            if (long.TryParse(t, NumberStyles.None, CultureInfo.InvariantCulture, out id))
+            {
+                var byId = list.FirstOrDefault(p => p.Id == id);
+                if (byId != null) return byId;
+            }
+            return list.FirstOrDefault(p => p.Code != null && string.Equals(p.Code, t, StringComparison.OrdinalIgnoreCase))
+                ?? list.FirstOrDefault(p => p.Name != null && string.Equals(p.Name, t, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    public sealed class SetupInfo
+    {
+        public string OrbitVersion;
+        public string CodeLabel;
+        public string CodeExpiresAt;
+        public long? CodeUsesLeft;
+        public List<PlaceItem> Branches = new List<PlaceItem>();
+        public long? DefaultBranchId, DefaultRoomId;
+        public string ConsentVersion;
+        public string ConsentTitle;
+        public string ConsentAgree;   // the checkbox text, e.g. "I have read this, and I agree."
+        public List<string> ConsentText = new List<string>();
+        public List<ConsentSection> ConsentSections = new List<ConsentSection>();
+        public Dictionary<string, long> Limits = new Dictionary<string, long>();
+        public string PackageVersion, PackageSha256, PackageFilename;
+        public long PackageSize;
+
+        public static SetupInfo Parse(string json)
+        {
+            object root = Json.Parse(json);
+            if (Json.Obj(root) == null) throw new JsonException("the setup information is not a JSON object");
+            var i = new SetupInfo();
+            i.OrbitVersion = Json.Str(Json.Obj(root, "orbit"), "version");
+            var code = Json.Obj(root, "code");
+            i.CodeLabel = Json.Str(code, "label");
+            i.CodeExpiresAt = Json.Str(code, "expires_at");
+            i.CodeUsesLeft = Json.Long(code, "uses_left");
+            i.Branches = PlaceItem.ParseBranches(root);
+            var def = Json.Obj(root, "defaults");
+            i.DefaultBranchId = Json.Long(def, "branch_id");
+            i.DefaultRoomId = Json.Long(def, "room_id");
+            var consent = Json.Obj(root, "consent");
+            i.ConsentVersion = Json.Str(consent, "version");
+            i.ConsentTitle = Json.Str(consent, "title");
+            i.ConsentAgree = Json.Str(consent, "agree");
+            foreach (object o in Json.List(consent, "text")) { string s = o as string; if (!string.IsNullOrWhiteSpace(s)) i.ConsentText.Add(s.Trim()); }
+            i.ConsentSections = ConsentSection.Parse(consent);
+            var lim = Json.Obj(root, "limits");
+            if (lim != null) foreach (var kv in lim) { long? n = Json.Long(lim, kv.Key); if (n != null && n.Value > 0) i.Limits[kv.Key] = n.Value; }
+            var pkg = Json.Obj(root, "package");
+            if (pkg != null)
+            {
+                i.PackageVersion = Json.Str(pkg, "version");
+                i.PackageSha256 = (Json.Str(pkg, "sha256") ?? "").ToLowerInvariant();
+                i.PackageFilename = Json.Str(pkg, "filename");
+                i.PackageSize = Json.Long(pkg, "size_bytes") ?? -1;
+            }
+            return i;
+        }
+
+        public bool HasPackage
+        {
+            get
+            {
+                if (PackageSha256 == null || PackageSha256.Length != 64 || PackageSize <= 0) return false;
+                foreach (char c in PackageSha256) if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+                return true;
+            }
+        }
+
+        public PlaceItem BranchById(long? id)
+        {
+            if (id == null) return null;
+            return Branches.FirstOrDefault(b => b.Id == id.Value);
+        }
+
+        public string CodeSummary
+        {
+            get
+            {
+                var parts = new List<string>();
+                if (!string.IsNullOrEmpty(CodeLabel)) parts.Add("\u201C" + CodeLabel + "\u201D");
+                string exp = PcDetails.FormatLocal(CodeExpiresAt);
+                if (exp != null) parts.Add("valid until " + exp);
+                if (CodeUsesLeft != null) parts.Add(CodeUsesLeft.Value == 1 ? "1 PC left" : CodeUsesLeft.Value + " PCs left");
+                return parts.Count == 0 ? "The code is valid." : "Code " + string.Join(", ", parts) + ".";
+            }
+        }
+    }
+
+    // What the person entered on the details and permissions pages.
+    public sealed class EnrollDetails
+    {
+        public string Hostname, Alias, AssignedUser, Department, AssetTag, Notes;
+        public PlaceItem Branch, Room;
+        public string ConsentName;
+
+        // The database limits; the server sends its own ("limits"), which win (ApplyLimits).
+        public static int AliasMax = 64, UserMax = 120, DepartmentMax = 80, AssetMax = 64, NotesMax = 2000, ConsentNameMax = 120;
+
+        public static void ApplyLimits(Dictionary<string, long> limits)
+        {
+            if (limits == null) return;
+            Func<string, int, int> get = (k, d) => { long v; return limits.TryGetValue(k, out v) && v > 0 && v < 100000 ? (int)v : d; };
+            AliasMax = get("alias", AliasMax);
+            UserMax = get("assigned_user", UserMax);
+            DepartmentMax = get("department", DepartmentMax);
+            AssetMax = get("asset_tag", AssetMax);
+            NotesMax = get("notes", NotesMax);
+            ConsentNameMax = get("consent_name", ConsentNameMax);
+        }
+
+        // Plain-English problems, empty when everything is fine.
+        public List<string> Problems(bool needConsent)
+        {
+            var p = new List<string>();
+            if (string.IsNullOrWhiteSpace(Alias)) p.Add("Type a name for this PC (alias).");
+            else if (Alias.Trim().Length > AliasMax) p.Add("The alias can be at most " + AliasMax + " characters.");
+            if (Branch == null) p.Add("Choose the branch.");
+            if (Room == null) p.Add("Choose the room.");
+            if (Len(AssignedUser) > UserMax) p.Add("The user's name can be at most " + UserMax + " characters.");
+            if (Len(Department) > DepartmentMax) p.Add("The department can be at most " + DepartmentMax + " characters.");
+            if (Len(AssetTag) > AssetMax) p.Add("The asset tag can be at most " + AssetMax + " characters.");
+            if (Len(Notes) > NotesMax) p.Add("The notes can be at most " + NotesMax + " characters.");
+            if (needConsent)
+            {
+                if (string.IsNullOrWhiteSpace(ConsentName)) p.Add("Type your name to agree.");
+                else if (ConsentName.Trim().Length > ConsentNameMax) p.Add("Your name can be at most " + ConsentNameMax + " characters.");
+            }
+            return p;
+        }
+
+        static int Len(string s) { return s == null ? 0 : s.Trim().Length; }
+
+        public static object Opt(string s) { return string.IsNullOrWhiteSpace(s) ? null : (object)s.Trim(); }
+    }
+}

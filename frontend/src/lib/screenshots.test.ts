@@ -13,6 +13,8 @@ describe('screenshot helpers', () => {
     expect(showsScreenshotButton(dev({}))).toBe(true)
     expect(showsScreenshotButton(dev({ type: 'shared_pc' }))).toBe(true)
     expect(showsScreenshotButton(dev({ type: 'rdp_server' }))).toBe(true)
+    // A branch PC typed "RDP-connected PC" with the agent (live QA: the button was missing).
+    expect(showsScreenshotButton(dev({ type: 'rdp_client' }))).toBe(true)
     // An agentless (RDP-only) PC or a switch cannot be captured.
     expect(showsScreenshotButton(dev({ type: 'rdp_client', discovered_by: 'rdp' }))).toBe(false)
     expect(showsScreenshotButton(dev({ type: 'switch' }))).toBe(false)

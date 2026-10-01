@@ -26,6 +26,7 @@ from .live import LiveState, live_loop
 from .mesh import build_mesh
 from .mesh.sync import mesh_sync_loop
 from .middleware import ApiHardeningMiddleware
+from .pc_data import pc_data_loop
 from .power import schedule_loop
 from .providers import build_provider
 from .routers import (
@@ -33,29 +34,37 @@ from .routers import (
     agent_updates,
     audit,
     auth,
+    compliance,
     devices,
     disk_health,
     firewalls,
     fleet_security,
     health,
+    install_codes,
     jobs,
     layout,
     lines,
+    messages,
     networks,
     overview,
+    pc_data,
     power,
     rdp,
     remote,
+    reports,
     screenshots,
     scripts,
+    setup,
     software,
     tree,
+    updates,
     usage,
     users,
 )
 from .routers import discovery as discovery_routes
 from .routers import logons as logons_routes
 from .security import LoginLimiter, SecretBox, TotpReplayGuard
+from .windows_updates import restart_followup_loop
 
 log = logging.getLogger("orbit")
 
@@ -133,7 +142,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 asyncio.create_task(
                     schedule_loop(factory, app.state.jobs, settings, control_stop, provider=app.state.provider)
                 ),
+                # Windows updates with "restart after install": the restart goes through the power rules.
+                asyncio.create_task(restart_followup_loop(factory, app.state.provider, control_stop)),
             ]
+            if settings.data_source == "zabbix":
+                # Work hours, app usage and PC events from agent 0.2.4 (demo mode seeds them instead).
+                control_tasks.append(
+                    asyncio.create_task(pc_data_loop(factory, app.state.provider, settings, control_stop))
+                )
         try:
             yield
         finally:
@@ -198,6 +214,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(usage.router, prefix="/api")
     # Phase 2 control
     for r in (remote, power, jobs, scripts, software, screenshots, disk_health):
+        app.include_router(r.router, prefix="/api")
+    # Phase 2b: Orbit Setup, PC data from agent 0.2.4, reports, messages and Windows updates
+    for r in (setup, install_codes, pc_data, reports, compliance, messages, updates):
         app.include_router(r.router, prefix="/api")
     return app
 

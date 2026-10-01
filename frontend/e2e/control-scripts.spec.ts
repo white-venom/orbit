@@ -112,7 +112,7 @@ test.describe('scripts, software and jobs', () => {
     const found = await page.request.get('/api/devices', { params: { q: 'HO-SR-FS01', type: 'server' } })
     const fs01 = ((await found.json()) as { items: { id: number }[] }).items[0].id
     await page.goto(`/control/jobs?device_id=${fs01}`)
-    await expect(page.getByText(`Only jobs that include device #${fs01} are shown.`)).toBeVisible()
+    await expect(page.getByText(/Only jobs that include (\S.* \()?HO-SR-FS01\)? are shown\./)).toBeVisible() // the name, not the id
     await expect(jobs.getByRole('row', { name: /Script: Show free disk space/ })).toHaveCount(1)
     await page.getByRole('button', { name: 'Show all jobs' }).click()
     await expect(page).toHaveURL(/\/control\/jobs$/)

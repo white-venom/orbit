@@ -1,5 +1,6 @@
 // Phase 2 control: screenshots (req 17). One picture per signed-in user session, taken on the PC and shown here.
 import { apiGet, apiPost } from './api'
+import { AGENT_DEVICE_TYPES } from './status'
 import type { DeviceDetail } from './types'
 
 export type ScreenshotJobStatus = 'queued' | 'running' | 'done' | 'cancelled'
@@ -41,12 +42,10 @@ export interface ScreenshotList {
   job: ScreenshotJob | null
 }
 
-// The device types where taking a screenshot makes sense (they run the Orbit agent + MeshCentral).
-const CAPABLE = new Set(['pc', 'server', 'rdp_server', 'shared_pc'])
-
-/** Whether to show the Screenshot button for this device. */
+/** Whether to show the Screenshot button for this device: every agent device type (branch PCs are often "RDP-
+ * connected PC"), and only when the Orbit agent (with MeshCentral) is on it. */
 export function showsScreenshotButton(d: DeviceDetail): boolean {
-  return CAPABLE.has(d.type) && d.discovered_by === 'agent'
+  return AGENT_DEVICE_TYPES.includes(d.type) && d.discovered_by === 'agent'
 }
 
 const FINAL_TARGET: ScreenshotTargetStatus[] = ['ok', 'failed', 'refused', 'skipped', 'cancelled', 'expired']

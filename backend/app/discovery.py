@@ -1,18 +1,30 @@
 """Network discovery: finds devices WITHOUT the Orbit agent and lists them as "Unknown device".
 
-The Orbit VM sits behind NAT (VirtualBox), so it cannot see ARP tables or MAC addresses of the
-office LANs. Discovery therefore uses routed probes only:
+Sources (ORBIT_DISCOVERY_SOURCES, comma separated; default "agents"):
 
-- ICMP echo (icmplib, unprivileged sockets; skipped when not available)
-- fast TCP connect probes on a short port list, with a timeout and a concurrency limit
-- reverse DNS and a NetBIOS name query (UDP 137) for hosts that answered (best effort)
+- **agents** (zabbix mode): the IPv4 neighbour (ARP) tables that the approved PCs with the Orbit agent report
+  (item orbit.neighbors, agent 0.2.4, every 15 minutes). Every PC sees the devices on its own LANs with their MAC
+  address, so this works although the Orbit VM sits behind VirtualBox NAT. A MAC seen by several PCs counts once;
+  the MAC or IP of a known device only marks that device as seen. Tables older than the max age are not read.
+- **active**: routed probes from the Orbit VM (ICMP echo, fast TCP connects on a short port list, reverse DNS and a
+  NetBIOS name query), plus Zabbix network discovery rules (drule/dhost/dservice) when a rule exists. Behind
+  VirtualBox NAT the NAT engine completes the TCP handshake (and may answer ICMP) for addresses that don't exist, so
+  almost every address seems to answer: the live run 9e9de74d0a80 (2026-09-30) "found" 490 of 508 addresses. A
+  sanity guard marks such a network unreliable and adds nothing from it. Off by default.
 
-A second, richer source is Zabbix network discovery (drule/dhost/dservice), read through the API
-when Orbit runs with the Zabbix data source and a discovery rule exists.
+Results: a find that is not a known device becomes a Device with type "unknown" and state "pending": key
+SCAN-<MAC> when the MAC is known (agents), else SCAN-<ip>. Pending unknown devices not seen for
+ORBIT_DISCOVERY_MAX_AGE_DAYS (7) are retired automatically and come back when seen again. One removed by an admin
+stays hidden; one ignored on the Pending page stays hidden by its IP (and its MAC).
 
-Results: an answering IP that is not a known device's IP becomes a Device with type "unknown" and
-state "pending" (key SCAN-<ip>). Known devices are only marked as seen. Pending unknown devices that
-are not seen for 7 days are retired automatically.
+Neighbour states: "reachable" = confirmed within about the last minute; "stale" = learned earlier, not confirmed
+since (Windows keeps stale entries until its cache is full or the PC restarts, so a device that left can linger in
+a server's table); "permanent" = a static entry. Only a reachable entry proves the device is there now: it moves
+last_seen_at. A device known only from stale or static entries is listed with the time it was first reported and
+drops out after the max age unless some PC confirms it; a stale entry never brings a retired device back.
+
+Run history: the last RUN_HISTORY_KEEP runs are kept in app_settings (key "discovery.runs"), so the dashboard shows
+the last run after a restart and `python -m app.discovery_cli` can find a run's time window.
 """
 
 from __future__ import annotations
@@ -20,22 +32,25 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ipaddress
+import json
 import logging
+import re
 import socket
 import struct
 import threading
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from .config import Settings
-from .models import Device, Event, Network
-from .timeutil import iso, utcnow
+from .models import AppSetting, Device, Event, Firewall, Network
+from .timeutil import iso, parse_ts, utcnow
 
 log = logging.getLogger("orbit.discovery")
 
@@ -49,6 +64,40 @@ LARGE_PREFIX = 16  # /16 or larger needs ORBIT_DISCOVERY_ALLOW_LARGE=true
 HOST_BATCH = 256
 KINDS = ("printer", "windows", "camera", "network_device", "linux", "web_device", "unknown")
 
+SOURCE_AGENTS = "agents"
+SOURCE_ACTIVE = "active"
+_SOURCE_WORDS = {
+    "agents": SOURCE_AGENTS,
+    "agent": SOURCE_AGENTS,
+    "neighbors": SOURCE_AGENTS,
+    "neighbours": SOURCE_AGENTS,
+    "arp": SOURCE_AGENTS,
+    "active": SOURCE_ACTIVE,
+    "probe": SOURCE_ACTIVE,
+    "scan": SOURCE_ACTIVE,
+}
+
+KEY_NEIGHBORS = "orbit.neighbors"
+NEIGHBOR_STATES = ("reachable", "stale", "permanent")
+MAX_NEIGHBORS_PER_AGENT = 1024
+MAX_IPS_PER_MAC = 8
+MAX_SEEN_BY = 5
+SCAN_NOTE = "Found by network scan"
+AGENT_NOTE = "Found in the network neighbour (ARP) tables of PCs with the Orbit agent"
+
+# Sanity guard for the active probe: the answers of one network are not believed when
+UNRELIABLE_MIN_PROBED = 32  # ... at least this many addresses were probed and
+UNRELIABLE_MAX_RATE = 0.6  # ... more than this share of them answered,
+UNRELIABLE_SAME_PORTS_MIN = 8  # ... or every probed address (at least this many) answered on the same ports,
+UNRELIABLE_ALL_PORTS_MIN = 4  # ... or at least this many answered, each on every probed port.
+NAT_REASON = (
+    "Almost every address answered. The Orbit VM sits behind VirtualBox NAT, which answers for addresses that "
+    "don't exist, so this scan can't tell real devices apart."
+)
+
+RUN_HISTORY_KEY = "discovery.runs"
+RUN_HISTORY_KEEP = 20
+
 
 # ---- Data ---------------------------------------------------------------------------------
 
@@ -60,7 +109,23 @@ class HostFind:
     icmp: bool = False
     hostname: str | None = None
     name_source: str | None = None  # dns | netbios | zabbix
-    sources: set[str] = field(default_factory=set)  # probe | zabbix
+    sources: set[str] = field(default_factory=set)  # probe | zabbix | agents
+    # From the agents' neighbour tables: the MAC, more IPs with the same MAC, the maker hint from the MAC.
+    mac: str | None = None
+    other_ips: list[str] = field(default_factory=list)
+    vendor: str | None = None
+    vendor_kind: str | None = None
+    # When it was last confirmed on the network; None = now (a probe answer). Agents: the newest table in which the
+    # neighbour was "reachable", or (confirmed=False) when a PC last listed it as stale / static.
+    seen_at: datetime | None = None
+    confirmed: bool = True
+    neighbor_state: str | None = None  # the best state any PC reported: reachable | permanent | stale
+    seen_by: list[str] = field(default_factory=list)  # host names of up to MAX_SEEN_BY PCs that reported it
+    reporters: int = 0
+
+    @property
+    def all_ips(self) -> list[str]:
+        return [self.ip, *self.other_ips]
 
     def merge(self, other: HostFind) -> None:
         self.ports |= other.ports
@@ -68,6 +133,14 @@ class HostFind:
         self.sources |= other.sources
         if not self.hostname and other.hostname:
             self.hostname, self.name_source = other.hostname, other.name_source
+        if other.confirmed and (not self.confirmed or _later(other.seen_at, self.seen_at)):
+            self.seen_at = other.seen_at
+        self.confirmed = self.confirmed or other.confirmed
+
+
+def _later(a: datetime | None, b: datetime | None) -> bool:
+    """a is later than b, where None means "now" (the latest possible)."""
+    return a is None or (b is not None and a > b)
 
 
 @dataclass
@@ -95,19 +168,23 @@ class RunStats:
     started_at: datetime
     finished_at: datetime | None = None
     duration_seconds: float | None = None
+    sources: list[str] = field(default_factory=list)  # agents | probe | zabbix: what this run used
     targets: list[str] = field(default_factory=list)
     hosts_probed: int = 0
+    agents: int = 0  # PCs whose neighbour table was read
     found: int = 0
     new: int = 0
     known: int = 0
     retired: int = 0
+    unreliable: bool = False  # the active probe got implausible answers in at least one network
+    unreliable_networks: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 
 # ---- Pure helpers ---------------------------------------------------------------------------
 
 
-def guess_kind(ports: Iterable[int]) -> str:
+def guess_kind(ports: Iterable[int], vendor_kind: str | None = None) -> str:
     p = set(ports)
     if p & PRINTER_PORTS:
         return "printer"
@@ -121,11 +198,29 @@ def guess_kind(ports: Iterable[int]) -> str:
         return "linux"
     if p & WEB_PORTS:
         return "web_device"
-    return "unknown"
+    return vendor_kind if vendor_kind in KINDS else "unknown"
 
 
 def parse_cidr_list(raw: str) -> list[str]:
     return [c.strip() for c in raw.replace(";", ",").split(",") if c.strip()]
+
+
+def parse_sources(raw: str) -> tuple[set[str], list[str]]:
+    """ORBIT_DISCOVERY_SOURCES -> (subset of {"agents", "active"}, words it doesn't know). Empty = "agents";
+    "none" = no source."""
+    out: set[str] = set()
+    unknown: list[str] = []
+    words = parse_cidr_list(raw.lower())
+    for w in words:
+        if w == "none":
+            continue
+        if w in _SOURCE_WORDS:
+            out.add(_SOURCE_WORDS[w])
+        else:
+            unknown.append(w)
+    if not words:
+        out.add(SOURCE_AGENTS)
+    return out, unknown
 
 
 def expand_targets(
@@ -174,6 +269,37 @@ def expand_targets(
     return ips, used, errors
 
 
+def network_of(ips: Iterable[str], used: list[str]) -> dict[str, str]:
+    """IP -> the first network in `used` that holds it (the one expand_targets counted it for)."""
+    nets = [(ipaddress.ip_network(n), n) for n in used]
+    out: dict[str, str] = {}
+    for ip in ips:
+        try:
+            a = ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        for net, name in nets:
+            if a in net:
+                out[ip] = name
+                break
+    return out
+
+
+def implausible_reason(probed: int, finds: list[HostFind], ports: Iterable[int]) -> str | None:
+    """Why the answers from one probed network can't be real devices (None when they look plausible)."""
+    answered = len(finds)
+    if answered == 0:
+        return None
+    if probed >= UNRELIABLE_MIN_PROBED and answered > UNRELIABLE_MAX_RATE * probed:
+        return f"{answered} of {probed} addresses answered"
+    if answered >= UNRELIABLE_SAME_PORTS_MIN and answered >= probed and len({frozenset(f.ports) for f in finds}) == 1:
+        return f"every probed address ({probed}) answered on the same ports"
+    every = set(ports)
+    if every and answered >= UNRELIABLE_ALL_PORTS_MIN and all(f.ports >= every for f in finds):
+        return f"{answered} addresses answered on every probed port"
+    return None
+
+
 NBSTAT_NAME = b"\x20" + b"CK" + b"AA" * 15 + b"\x00"  # "*" padded to 16 bytes, first-level encoded
 
 
@@ -197,6 +323,95 @@ def parse_nbstat(data: bytes) -> str | None:
         if suffix == 0 and not flags & 0x8000 and name:
             return name
     return None
+
+
+# ---- MAC addresses and a tiny maker table ----------------------------------------------------
+
+_MAC_SEP = re.compile(r"[0-9A-Fa-f]{2}([:-])[0-9A-Fa-f]{2}(\1[0-9A-Fa-f]{2}){4}")
+_MAC_BARE = re.compile(r"[0-9A-Fa-f]{12}")
+
+
+def normalize_mac(value: Any) -> str | None:
+    """ "aa-bb-cc-dd-ee-ff" / "AA:BB:CC:DD:EE:FF" / "aabbccddeeff" -> "AA:BB:CC:DD:EE:FF". None for anything else and
+    for MACs no single device has (all zero, broadcast, multicast)."""
+    if not isinstance(value, str):
+        return None
+    s = value.strip()
+    if not (_MAC_SEP.fullmatch(s) or _MAC_BARE.fullmatch(s)):
+        return None
+    hexs = re.sub(r"[:-]", "", s).upper()
+    if hexs == "000000000000" or int(hexs[:2], 16) & 1:
+        return None
+    return ":".join(hexs[i : i + 2] for i in range(0, 12, 2))
+
+
+# Common makers by the first three bytes of the MAC: a hint only, no download. The kind is used when the ports
+# say nothing (the agents' tables have no ports). HP, Dell, TP-Link and the like make PCs or network cards too,
+# so they give no kind.
+_OUI_TABLE: tuple[tuple[str, str | None, str], ...] = (
+    ("VirtualBox VM", None, "080027"),
+    ("Hyper-V VM", None, "00155D"),
+    ("VMware VM", None, "005056 000C29 000569 001C14"),
+    ("QEMU / KVM VM", None, "525400"),
+    ("Raspberry Pi", "linux", "B827EB DCA632 E45F01 28CDC1 D83ADD"),
+    ("Fortinet", "network_device", "00090F 906CAC 704CA5 E81CBA 04D590 085B0E 94FF3C"),
+    ("Sophos", "network_device", "001A8C 7C5A1C"),
+    ("MikroTik", "network_device", "4C5E0C 6C3B6B 64D154 B869F4 CC2DE0 D4CA6D E48D8C 2CC81B 488F5A 744D28 DC2C6E"),
+    (
+        "Ubiquiti",
+        "network_device",
+        "24A43C 44D9E7 687251 788A20 802AA8 B4FBE4 DC9FDB F09FC2 FCECDA 18E829 7483C2 E063DA 0418D6 245A4C",
+    ),
+    ("TP-Link", None, "50C7BF 14CC20 F4F26D EC086B 98DAC4 B04E26 6032B1 30B5C2 C04A00 54C80F E848B8 18D6C7"),
+    ("D-Link", None, "00055D 000D88 001195 001346 0015E9 00179A 00195B 001B11 001CF0 001E58 002191 0022B0 002401"),
+    ("Hikvision", "camera", "4419B6 BCAD28 C056E3 4CBD8F 2857BE A41437 1868CB C42F90 54C415 8CE748 94E1AC E0BAAD"),
+    ("Dahua", "camera", "3CEF8C 9002A9 4C11BF E0508B 14A78B 38AF29 9C1463 A0BD1D B44C3B BC325F E4246C"),
+    ("Canon", "printer", "001E8F 180CAC 2C9EFC 888717 00BBC1 F48139 000085 60128B"),
+    ("Epson", "printer", "0026AB 64EB8C 44D244 A4EE57 381A52 DCCD2F E0BB9E 9CAED3 B0E892"),
+    ("Brother", "printer", "008077 001BA9 30055C 3C2AF4 B42200"),
+    ("Ricoh", "printer", "002673 583879 000074"),
+    ("Kyocera", "printer", "00C0EE 0017C8"),
+    ("Xerox", "printer", "0000AA 9C934E 080037"),
+    ("Konica Minolta", "printer", "00206B"),
+    ("Lexmark", "printer", "000400 0021B7"),
+    (
+        "HP",
+        None,
+        "001B78 0017A4 001E0B 00215A 00237D 0025B3 002655 3CD92B 9C8E99 A0D3C1 10604B 2C44FD 705A0F 9457A5 ECB1D7 "
+        "B05ADA 3863BB FC15B4 80CE62 3C5282 5CB901 98E7F4 A0481C 480FCF 645106 6CC217 68B599",
+    ),
+    (
+        "Dell",
+        None,
+        "F8BC12 1866DA B083FE D4BED9 141877 F48E38 54BF64 989096 E454E8 B8CA3A 509A4C A4BB6D C81F66 74867A 001422 "
+        "00219B 0026B9 847BEB 18DBF2",
+    ),
+    ("Intel", None, "001B21 001517 A0369F 6805CA 001E67"),
+    ("Realtek", None, "00E04C"),
+    ("Gigabyte", None, "10FFE0 1C1B0D E0D55E B42E99 18C04D 74563C 50E549 94DE80 408D5C D85ED3 00241D"),
+    ("ASUS", None, "04D4C4 2C4D54 107B44 1C872C 305A3A 38D547 40167E 50465D AC220B"),
+    ("Yealink (IP phone)", None, "805EC0 001565 249AD8 44DBD2"),
+    ("Grandstream (IP phone)", None, "000B82 C074AD"),
+    ("Polycom (IP phone)", None, "0004F2 64167F"),
+)
+OUI: dict[str, tuple[str, str | None]] = {
+    oui: (vendor, kind) for vendor, kind, ouis in _OUI_TABLE for oui in ouis.split()
+}
+PRIVATE_MAC = "Private MAC (phone, laptop or virtual)"
+
+
+def mac_vendor(mac: str | None) -> tuple[str | None, str | None]:
+    """(maker hint, kind hint) for a normalized MAC. A locally administered MAC (phones and laptops pick a random one
+    per Wi-Fi network; also VMs and containers) says so instead of a maker."""
+    if not mac:
+        return None, None
+    oui = mac.replace(":", "")[:6]
+    hit = OUI.get(oui)
+    if hit is not None:
+        return hit
+    if int(oui[:2], 16) & 2:
+        return PRIVATE_MAC, None
+    return None, None
 
 
 # ---- Default prober (async, runs in a worker thread) -------------------------------------------
@@ -303,6 +518,151 @@ def default_prober(ips: list[str], opts: ProbeOptions) -> ProbeResult:
     return asyncio.run(probe_hosts_async(ips, opts))
 
 
+# ---- The agents' neighbour tables (orbit.neighbors) -------------------------------------------------
+
+
+def _lan_ip(value: Any) -> str | None:
+    """A private IPv4 host address a device on a LAN can have, else None."""
+    try:
+        a = ipaddress.IPv4Address(str(value).strip())
+    except ValueError:
+        return None
+    if not a.is_private or a.is_loopback or a.is_link_local or a.is_multicast or a.is_unspecified or a.is_reserved:
+        return None
+    return str(a)
+
+
+def parse_neighbors(value: Any) -> list[tuple[str, str, str]] | None:
+    """One orbit.neighbors value -> [(ip, MAC, state)] (valid, de-duplicated, at most MAX_NEIGHBORS_PER_AGENT).
+    None when the value is not a neighbour table at all."""
+    data = value
+    if isinstance(value, str):
+        try:
+            data = json.loads(value)
+        except ValueError:
+            return None
+    rows = data.get("neighbors") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return None
+    out: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for n in rows[:MAX_NEIGHBORS_PER_AGENT]:
+        if not isinstance(n, dict):
+            continue
+        ip, mac = _lan_ip(n.get("ip")), normalize_mac(n.get("mac"))
+        state = str(n.get("state") or "").strip().lower()
+        if ip is None or mac is None or state not in NEIGHBOR_STATES or (ip, mac) in seen:
+            continue
+        seen.add((ip, mac))
+        out.append((ip, mac, state))
+    return out
+
+
+@dataclass
+class _Sighting:
+    """One MAC across all agents' tables."""
+
+    mac: str
+    listed: dict[str, datetime] = field(default_factory=dict)  # ip -> newest table that listed it
+    reachable: dict[str, datetime] = field(default_factory=dict)  # ip -> newest table where it was reachable
+    states: set[str] = field(default_factory=set)
+    reporters: dict[int, str] = field(default_factory=dict)  # agent device id -> host name
+
+    def add(self, ip: str, state: str, at: datetime, device: Device) -> None:
+        if ip not in self.listed or self.listed[ip] < at:
+            self.listed[ip] = at
+        if state == "reachable" and (ip not in self.reachable or self.reachable[ip] < at):
+            self.reachable[ip] = at
+        self.states.add(state)
+        self.reporters[device.id] = device.hostname
+
+    def to_find(self) -> HostFind:
+        epoch = datetime.fromtimestamp(0, UTC)
+
+        def order(ip: str) -> tuple[float, float, int]:
+            return (
+                -self.reachable.get(ip, epoch).timestamp(),
+                -self.listed[ip].timestamp(),
+                int(ipaddress.IPv4Address(ip)),
+            )
+
+        ips = sorted(self.listed, key=order)[:MAX_IPS_PER_MAC]
+        confirmed = bool(self.reachable)
+        vendor, vendor_kind = mac_vendor(self.mac)
+        state = next(s for s in ("reachable", "permanent", "stale") if s in self.states)
+        return HostFind(
+            ip=ips[0],
+            other_ips=ips[1:],
+            sources={"agents"},
+            mac=self.mac,
+            vendor=vendor,
+            vendor_kind=vendor_kind,
+            seen_at=max(self.reachable.values()) if confirmed else max(self.listed.values()),
+            confirmed=confirmed,
+            neighbor_state=state,
+            seen_by=sorted(self.reporters.values(), key=str.lower)[:MAX_SEEN_BY],
+            reporters=len(self.reporters),
+        )
+
+
+def agent_finds(
+    db: Session, client: Any, now: datetime, max_age: timedelta, stats: RunStats, max_finds: int = 4096
+) -> list[HostFind]:
+    """Merge the orbit.neighbors values of every APPROVED agent device into one find per MAC. Pending agents are
+    not read: an unvetted PC could otherwise fill the Pending page with made-up neighbours."""
+    agents = db.scalars(
+        select(Device).where(
+            Device.discovered_by == "agent", Device.state == "approved", Device.zabbix_host_id.is_not(None)
+        )
+    ).all()
+    by_host = {str(d.zabbix_host_id): d for d in agents}
+    if not by_host:
+        return []
+    items = client.item_get(
+        hostids=sorted(by_host), filter={"key_": [KEY_NEIGHBORS]}, output=["itemid", "hostid", "lastvalue", "lastclock"]
+    )
+    oldest = now - max_age
+    seen: dict[str, _Sighting] = {}
+    for it in items:
+        dev = by_host.get(str(it.get("hostid")))
+        try:
+            clock = int(it.get("lastclock") or 0)
+        except (TypeError, ValueError):
+            clock = 0
+        if dev is None or clock <= 0:
+            continue
+        at = min(datetime.fromtimestamp(clock, UTC), now)
+        if at < oldest:
+            continue  # the PC has not reported for a long time: its table says nothing about today
+        rows = parse_neighbors(it.get("lastvalue"))
+        if rows is None:
+            continue
+        stats.agents += 1
+        for ip, mac, state in rows:
+            seen.setdefault(mac, _Sighting(mac)).add(ip, state, at, dev)
+    finds = [s.to_find() for s in seen.values()]
+    if len(finds) > max_finds:
+        stats.errors.append(f"Neighbour tables list {len(finds)} devices; only the {max_finds} seen last are used")
+        finds.sort(key=lambda f: (f.confirmed, f.seen_at or now), reverse=True)
+        finds = finds[:max_finds]
+    return finds
+
+
+def merge_finds(agent_list: list[HostFind], active: list[HostFind]) -> list[HostFind]:
+    """One list for apply_finds: an agent find (one per MAC) takes the probe answers for its IPs; the other probe
+    answers stay one per IP."""
+    by_ip = {f.ip: f for f in active}
+    out: list[HostFind] = []
+    for f in agent_list:
+        for ip in f.all_ips:
+            other = by_ip.pop(ip, None)
+            if other is not None:
+                f.merge(other)
+        out.append(f)
+    out.extend(by_ip.values())
+    return out
+
+
 # ---- Applying results to the database ------------------------------------------------------------
 
 
@@ -311,6 +671,16 @@ def _device_ips(d: Device) -> set[str]:
     for i in d.ips or []:
         if isinstance(i, dict) and i.get("ip"):
             out.add(str(i["ip"]))
+    return out
+
+
+def _device_macs(d: Device) -> set[str]:
+    out: set[str] = set()
+    for i in d.ips or []:
+        if isinstance(i, dict) and (m := normalize_mac(i.get("mac"))):
+            out.add(m)
+    if m := normalize_mac(_discovery_info(d).get("mac")):
+        out.add(m)
     return out
 
 
@@ -330,72 +700,134 @@ def _is_open_unknown(d: Device) -> bool:
     return d.discovered_by == "scan" and d.state == "pending"
 
 
-def _scan_fields(d: Device, f: HostFind, now: datetime) -> None:
+def _older(current: datetime | None, seen: datetime) -> bool:
+    return current is None or current < seen
+
+
+def _known_indexes(devices: Iterable[Device]) -> tuple[dict[str, Device], dict[str, Device]]:
+    """IP -> device and MAC -> device for every known device (anything but an open unknown)."""
+    by_ip: dict[str, Device] = {}
+    by_mac: dict[str, Device] = {}
+    for d in devices:
+        if _is_open_unknown(d):
+            continue
+        for ip in _device_ips(d):
+            by_ip.setdefault(ip, d)
+        for mac in _device_macs(d):
+            by_mac.setdefault(mac, d)
+    return by_ip, by_mac
+
+
+def _scan_fields(d: Device, f: HostFind, now: datetime, seen: datetime, first_run: str | None = None) -> None:
     info = _discovery_info(d)
+    probed = bool(f.sources & {"probe", "zabbix"})
+    # The agents' tables carry no ports: a device found by the probe earlier keeps its ports and ping.
+    ports = set(f.ports) if probed else {p for p in info.get("ports") or [] if isinstance(p, int)}
+    mac = f.mac or normalize_mac(info.get("mac"))
+    vendor, vendor_kind = mac_vendor(mac)
     info.update(
         {
-            "kind": guess_kind(f.ports),
-            "ports": sorted(f.ports),
-            "icmp": f.icmp,
+            "kind": guess_kind(ports, vendor_kind),
+            "ports": sorted(ports),
+            "icmp": f.icmp if probed else bool(info.get("icmp")),
             "sources": sorted(f.sources),
             "name_source": f.name_source or info.get("name_source"),
             "last_found_at": iso(now),
         }
     )
+    if mac:
+        info["mac"] = mac
+    if vendor:
+        info["vendor"] = vendor
+    else:
+        info.pop("vendor", None)
+    if "agents" in f.sources:
+        info["neighbor_state"] = f.neighbor_state
+        info["seen_by"] = list(f.seen_by)
+        info["reporters"] = f.reporters
+        if f.confirmed:
+            info["last_confirmed_at"] = iso(seen)
+    if first_run:
+        info.setdefault("first_run_id", first_run)
     info.setdefault("first_found_at", iso(now))
     info.pop("auto_retired", None)
     _set_discovery_info(d, info)
-    d.open_ports = [{"proto": "tcp", "port": p, "address": f.ip, "process": ""} for p in sorted(f.ports)]
-    d.ips = [{"interface": "scan", "ip": f.ip, "prefix": 32, "mac": "", "gateway": None, "dhcp": False}]
-    if f.hostname and (d.hostname in ("", d.primary_ip, f.ip)):
+    if probed:
+        d.open_ports = [{"proto": "tcp", "port": p, "address": f.ip, "process": ""} for p in sorted(f.ports)]
+    d.ips = [
+        {"interface": "scan", "ip": ip, "prefix": 32, "mac": mac or "", "gateway": None, "dhcp": False}
+        for ip in f.all_ips
+    ]
+    if f.hostname and d.hostname in ("", d.primary_ip, f.ip):
         d.hostname = f.hostname[:128]
+    elif d.hostname == d.primary_ip and d.primary_ip != f.ip:
+        d.hostname = f.ip  # a device without a name is shown by its address: follow a new one
     d.primary_ip = f.ip
-    d.last_seen_at = now
+    if f.confirmed and _older(d.last_seen_at, seen):
+        d.last_seen_at = seen
 
 
 def apply_finds(db: Session, finds: Iterable[HostFind], now: datetime, stats: RunStats) -> None:
     devices = list(db.scalars(select(Device).where(Device.state != "retired")).all())
-    known: dict[str, Device] = {}
-    for d in devices:
-        if not _is_open_unknown(d):
-            for ip in _device_ips(d):
-                known.setdefault(ip, d)
-    finds = list(finds)
-    keys = [f"SCAN-{f.ip}" for f in finds]
-    scan_rows = (
-        {d.device_key: d for d in db.scalars(select(Device).where(Device.device_key.in_(keys))).all()} if keys else {}
-    )
-    # IPs an admin chose to ignore on the Pending page (whatever their key): never listed again. Their
+    known_ip, known_mac = _known_indexes(devices)
+    # Firewalls are Orbit objects of their own (Firewalls page): their management address is not an unknown device.
+    infra_ips = {str(ip).strip() for ip in db.scalars(select(Firewall.mgmt_ip)).all() if ip}
+    scan_rows = list(db.scalars(select(Device).where(Device.discovered_by == "scan").order_by(Device.id)).all())
+    by_key = {d.device_key: d for d in scan_rows}
+    by_mac: dict[str, Device] = {}
+    open_by_ip: dict[str, Device] = {}
+    # IPs (and MACs) an admin chose to ignore on the Pending page (whatever their key): never listed again. Their
     # "last seen" still moves, for the Ignored devices list.
-    ignored: dict[str, Device] = {}
-    for d in db.scalars(select(Device).where(Device.state == "retired", Device.discovered_by == "scan")).all():
-        if d.primary_ip and _discovery_info(d).get("ignored"):
-            ignored.setdefault(d.primary_ip, d)
+    ignored_ip: dict[str, Device] = {}
+    ignored_mac: dict[str, Device] = {}
+    for d in scan_rows:
+        info = _discovery_info(d)
+        mac = normalize_mac(info.get("mac"))
+        if d.state == "retired" and info.get("ignored"):
+            if d.primary_ip:
+                ignored_ip.setdefault(d.primary_ip, d)
+            if mac:
+                ignored_mac.setdefault(mac, d)
+            continue
+        if mac and (mac not in by_mac or by_mac[mac].state == "retired"):
+            by_mac[mac] = d
+        if d.state == "pending" and d.primary_ip:
+            open_by_ip.setdefault(d.primary_ip, d)
+
     for f in finds:
         stats.found += 1
-        kd = known.get(f.ip)
-        if kd is not None:
+        seen = f.seen_at or now
+        ips = f.all_ips
+        kd = (known_mac.get(f.mac) if f.mac else None) or next((known_ip[i] for i in ips if i in known_ip), None)
+        if kd is not None or any(i in infra_ips for i in ips):
             stats.known += 1
-            if kd.last_seen_at is None or kd.last_seen_at < now:
-                kd.last_seen_at = now
+            if kd is not None and f.confirmed and _older(kd.last_seen_at, seen):
+                kd.last_seen_at = seen
             continue
-        hidden = ignored.get(f.ip)
+        hidden = (ignored_mac.get(f.mac) if f.mac else None) or next(
+            (ignored_ip[i] for i in ips if i in ignored_ip), None
+        )
         if hidden is not None:
-            if hidden.last_seen_at is None or hidden.last_seen_at < now:
-                hidden.last_seen_at = now
+            if f.confirmed and _older(hidden.last_seen_at, seen):
+                hidden.last_seen_at = seen
             continue
-        key = f"SCAN-{f.ip}"
-        d = scan_rows.get(key)
+        d = _scan_row_for(f, by_key, by_mac, open_by_ip)
         if d is not None and d.state == "retired":
             if not _discovery_info(d).get("auto_retired"):
                 continue  # removed by an admin: stays hidden
+            if not f.confirmed:
+                continue  # a stale or static neighbour entry doesn't bring a retired device back
             d.state = "pending"
             d.retired_at = None
-            _scan_fields(d, f, now)
+            _scan_fields(d, f, now, seen)
             _new_device_event(db, d, f)
             stats.new += 1
             continue
         if d is None:
+            key = f"SCAN-{f.mac}" if f.mac else f"SCAN-{f.ip}"
+            note = AGENT_NOTE if "agents" in f.sources else SCAN_NOTE
+            if f.vendor:
+                note += f". Maker (from the MAC): {f.vendor}"
             d = Device(
                 device_key=key,
                 serial=key,
@@ -404,21 +836,45 @@ def apply_finds(db: Session, finds: Iterable[HostFind], now: datetime, stats: Ru
                 state="pending",
                 discovered_by="scan",
                 primary_ip=f.ip,
-                notes="Found by network scan",
+                notes=note,
                 created_at=now,
+                last_seen_at=seen,
             )
             db.add(d)
-            _scan_fields(d, f, now)
+            _scan_fields(d, f, now, seen, first_run=stats.id)
             db.flush()
-            scan_rows[key] = d
+            by_key[key] = d
+            if f.mac:
+                by_mac[f.mac] = d
+            open_by_ip.setdefault(f.ip, d)
             _new_device_event(db, d, f)
             stats.new += 1
             continue
-        _scan_fields(d, f, now)
+        _scan_fields(d, f, now, seen)
+        if f.mac:
+            by_mac.setdefault(f.mac, d)
+
+
+def _scan_row_for(
+    f: HostFind, by_key: dict[str, Device], by_mac: dict[str, Device], open_by_ip: dict[str, Device]
+) -> Device | None:
+    """The existing scan row of a find: by MAC (agents), else by its address key. A row the probe made by address
+    becomes the MAC's row once a PC reports that MAC for the address."""
+    if f.mac:
+        d = by_mac.get(f.mac) or by_key.get(f"SCAN-{f.mac}")
+        if d is not None:
+            return d
+        old = by_key.get(f"SCAN-{f.ip}")
+        if old is not None and normalize_mac(_discovery_info(old).get("mac")) in (None, f.mac):
+            return old
+        return None
+    return by_key.get(f"SCAN-{f.ip}") or open_by_ip.get(f.ip)
 
 
 def _new_device_event(db: Session, d: Device, f: HostFind) -> None:
     label = f"{f.hostname} ({f.ip})" if f.hostname else f.ip
+    if f.vendor:
+        label += f" ({f.vendor})"
     db.add(
         Event(
             at=utcnow(),
@@ -430,23 +886,22 @@ def _new_device_event(db: Session, d: Device, f: HostFind) -> None:
     )
 
 
-def retire_unknowns(db: Session, now: datetime, stats: RunStats) -> None:
-    """Retire pending unknown devices not seen for 7 days, and those whose IP now belongs to a
-    known device (for example after the agent was installed)."""
+def retire_unknowns(db: Session, now: datetime, stats: RunStats, retire_after: timedelta = RETIRE_AFTER) -> None:
+    """Retire pending unknown devices not seen for `retire_after`, and those whose IP or MAC now belongs to a known
+    device (for example after the agent was installed)."""
     devices = list(db.scalars(select(Device).where(Device.state != "retired")).all())
-    known_ips: dict[str, int] = {}
-    for d in devices:
-        if not _is_open_unknown(d):
-            for ip in _device_ips(d):
-                known_ips.setdefault(ip, d.id)
-    cutoff = now - RETIRE_AFTER
+    known_ip, known_mac = _known_indexes(devices)
+    cutoff = now - retire_after
     for d in devices:
         if not _is_open_unknown(d):
             continue
         info = _discovery_info(d)
+        mac = normalize_mac(info.get("mac"))
         seen = d.last_seen_at or d.created_at
-        if d.primary_ip and d.primary_ip in known_ips:
-            info["superseded_by"] = known_ips[d.primary_ip]
+        if d.primary_ip and d.primary_ip in known_ip:
+            info["superseded_by"] = known_ip[d.primary_ip].id
+        elif mac and mac in known_mac:
+            info["superseded_by"] = known_mac[mac].id
         elif seen is None or seen >= cutoff:
             continue
         info["auto_retired"] = True
@@ -454,6 +909,84 @@ def retire_unknowns(db: Session, now: datetime, stats: RunStats) -> None:
         d.state = "retired"
         d.retired_at = now
         stats.retired += 1
+
+
+# ---- Run history (app_settings "discovery.runs") --------------------------------------------------
+
+
+def run_record(stats: RunStats) -> dict[str, Any]:
+    return {
+        "id": stats.id,
+        "trigger": stats.trigger,
+        "started_at": iso(stats.started_at),
+        "finished_at": iso(stats.finished_at) if stats.finished_at else None,
+        "duration_seconds": stats.duration_seconds,
+        "sources": list(stats.sources),
+        "targets": list(stats.targets),
+        "hosts_probed": stats.hosts_probed,
+        "agents": stats.agents,
+        "found": stats.found,
+        "new": stats.new,
+        "known": stats.known,
+        "retired": stats.retired,
+        "unreliable": stats.unreliable,
+        "unreliable_networks": list(stats.unreliable_networks),
+        "errors": list(stats.errors[:50]),
+    }
+
+
+def run_from_record(rec: dict[str, Any]) -> RunStats | None:
+    started = parse_ts(rec.get("started_at")) if isinstance(rec.get("started_at"), str) else None
+    if not isinstance(rec.get("id"), str) or started is None:
+        return None
+    finished = parse_ts(rec.get("finished_at")) if isinstance(rec.get("finished_at"), str) else None
+
+    def num(key: str) -> int:
+        v = rec.get(key)
+        return v if isinstance(v, int) and not isinstance(v, bool) else 0
+
+    def strs(key: str) -> list[str]:
+        v = rec.get(key)
+        return [str(x) for x in v] if isinstance(v, list) else []
+
+    dur = rec.get("duration_seconds")
+    return RunStats(
+        id=str(rec["id"]),
+        trigger="manual" if rec.get("trigger") == "manual" else "schedule",
+        started_at=started,
+        finished_at=finished,
+        duration_seconds=float(dur) if isinstance(dur, (int, float)) and not isinstance(dur, bool) else None,
+        sources=[s for s in strs("sources") if s in ("agents", "probe", "zabbix")],
+        targets=strs("targets"),
+        hosts_probed=num("hosts_probed"),
+        agents=num("agents"),
+        found=num("found"),
+        new=num("new"),
+        known=num("known"),
+        retired=num("retired"),
+        unreliable=rec.get("unreliable") is True,
+        unreliable_networks=strs("unreliable_networks"),
+        errors=strs("errors"),
+    )
+
+
+def load_runs(db: Session) -> list[dict[str, Any]]:
+    row = db.get(AppSetting, RUN_HISTORY_KEY)
+    value = row.value if row is not None else None
+    return [r for r in value if isinstance(r, dict)] if isinstance(value, list) else []
+
+
+def save_run(db: Session, stats: RunStats) -> None:
+    runs = [r for r in load_runs(db) if r.get("id") != stats.id]
+    runs.insert(0, run_record(stats))
+    row = db.get(AppSetting, RUN_HISTORY_KEY)
+    if row is None:
+        row = AppSetting(key=RUN_HISTORY_KEY)
+        db.add(row)
+    row.value = runs[:RUN_HISTORY_KEEP]
+    row.updated_by = "orbit"
+    row.updated_at = utcnow()
+    db.commit()
 
 
 # ---- Runner ---------------------------------------------------------------------------------------
@@ -489,9 +1022,11 @@ class DiscoveryRunner:
         self.factory = factory
         self.prober: Prober = prober or default_prober
         self.zabbix_client = zabbix_client
+        self._sources, self._unknown_sources = parse_sources(settings.discovery_sources)
         self._lock = threading.Lock()
         self.current: RunStats | None = None
         self.last: RunStats | None = None
+        self._history_loaded = False
         self.next_run_at: datetime | None = None
 
     @property
@@ -499,8 +1034,27 @@ class DiscoveryRunner:
         return self.settings.discovery_enabled
 
     @property
+    def agents_on(self) -> bool:
+        return SOURCE_AGENTS in self._sources
+
+    @property
+    def active_on(self) -> bool:
+        return SOURCE_ACTIVE in self._sources
+
+    @property
+    def max_age(self) -> timedelta:
+        return timedelta(days=max(1, self.settings.discovery_max_age_days))
+
+    @property
     def sources(self) -> list[str]:
-        return ["probe"] + (["zabbix"] if self.zabbix_client is not None else [])
+        out: list[str] = []
+        if self.agents_on and self.zabbix_client is not None:
+            out.append("agents")
+        if self.active_on:
+            out.append("probe")
+            if self.zabbix_client is not None:
+                out.append("zabbix")
+        return out
 
     def options(self) -> ProbeOptions:
         s = self.settings
@@ -531,16 +1085,25 @@ class DiscoveryRunner:
             stats.finished_at = utcnow()
             stats.duration_seconds = round((stats.finished_at - stats.started_at).total_seconds(), 2)
             self.last = stats
+            self._history_loaded = True
             self.current = None
             self._lock.release()
+        try:
+            with self.factory() as db:
+                save_run(db, stats)
+        except Exception:  # the history is a convenience; the run itself is done
+            log.exception("discovery run %s not saved in the run history", stats.id)
         log.info(
-            "discovery %s: %s probed, %s found, %s new, %s retired, %s errors",
+            "discovery %s: sources %s, %s probed, %s agents, %s found, %s new, %s retired, %s errors%s",
             stats.id,
+            ",".join(stats.sources) or "none",
             stats.hosts_probed,
+            stats.agents,
             stats.found,
             stats.new,
             stats.retired,
             len(stats.errors),
+            f", UNRELIABLE: {', '.join(stats.unreliable_networks)}" if stats.unreliable else "",
         )
         return stats
 
@@ -549,46 +1112,127 @@ class DiscoveryRunner:
         return self.execute(stats) if stats else None
 
     def _run(self, stats: RunStats) -> None:
+        stats.sources = self.sources
+        for w in self._unknown_sources:
+            stats.errors.append(f"ORBIT_DISCOVERY_SOURCES: '{w}' is not a source (use agents, active), ignored")
         with self.factory() as db:
-            ips, used, errors = expand_targets(
-                self.target_cidrs(db),
-                max(1, self.settings.discovery_max_hosts),
-                self.settings.discovery_allow_large,
-                # Only an operator-set ORBIT_DISCOVERY_SUBNETS may include public ranges; networks added in
-                # the UI can't point the scanner at the internet.
-                private_only=not parse_cidr_list(self.settings.discovery_subnets),
-            )
-            stats.targets, stats.errors = used, list(errors)
-            finds: dict[str, HostFind] = {}
-            if ips:
-                stats.hosts_probed = len(ips)
-                try:
-                    result = self.prober(ips, self.options())
-                    stats.errors.extend(result.notes)
-                    for f in result.finds:
-                        finds.setdefault(f.ip, HostFind(ip=f.ip)).merge(f)
-                except Exception as exc:
-                    log.exception("discovery probe failed")
-                    stats.errors.append(f"Probe failed ({type(exc).__name__}); details are in the Orbit server log")
-            elif not used:
-                stats.errors.append(
-                    "No networks to scan. Add networks on the Networks page or set ORBIT_DISCOVERY_SUBNETS."
-                )
-            if self.zabbix_client is not None:
-                try:
-                    for f in _zabbix_finds(self.zabbix_client):
-                        finds.setdefault(f.ip, HostFind(ip=f.ip)).merge(f)
-                except Exception as exc:  # noqa: BLE001 - Zabbix down must not stop the probe results
-                    log.warning("zabbix discovery not read: %s", exc)
-                    stats.errors.append(f"Zabbix discovery not read: {exc}")
+            active = self._active_finds(db, stats) if self.active_on else []
+            from_agents = self._agent_finds(db, stats) if self.agents_on else []
+            if not self.agents_on and not self.active_on:
+                stats.errors.append("No discovery source is on (ORBIT_DISCOVERY_SOURCES is empty or 'none')")
             now = utcnow()
-            apply_finds(db, finds.values(), now, stats)
-            if stats.found > 0:  # a broken run must not retire everything
-                retire_unknowns(db, now, stats)
+            apply_finds(db, merge_finds(from_agents, active), now, stats)
+            # A broken run must not retire everything; nor may one whose probe answers were thrown away.
+            if stats.found > 0 and not stats.unreliable:
+                retire_unknowns(db, now, stats, self.max_age)
             db.commit()
+
+    def _agent_finds(self, db: Session, stats: RunStats) -> list[HostFind]:
+        """The approved PCs' neighbour tables, read from Zabbix (one find per MAC)."""
+        if self.zabbix_client is None:
+            stats.errors.append(
+                "Discovery from the agents' neighbour tables needs the Zabbix data source (ORBIT_DATA_SOURCE=zabbix)"
+            )
+            return []
+        max_finds = max(1, self.settings.discovery_max_hosts)
+        try:
+            finds = agent_finds(db, self.zabbix_client, utcnow(), self.max_age, stats, max_finds)
+        except Exception as exc:  # noqa: BLE001 - Zabbix down must not stop the other source
+            log.warning("agent neighbour tables not read: %s", exc)
+            stats.errors.append(
+                f"Agent neighbour tables not read ({type(exc).__name__}); details are in the Orbit server log"
+            )
+            return []
+        if stats.agents == 0:
+            stats.errors.append(
+                "No PC has sent a neighbour table yet (orbit.neighbors, agent 0.2.4, approved PCs only)"
+            )
+        return finds
+
+    def _active_finds(self, db: Session, stats: RunStats) -> list[HostFind]:
+        """Probe the target networks from the Orbit VM (+ Zabbix discovery rules). Networks whose answers are
+        implausible (VirtualBox NAT answering for every address) give nothing."""
+        opts = self.options()
+        ips, used, errors = expand_targets(
+            self.target_cidrs(db),
+            max(1, self.settings.discovery_max_hosts),
+            self.settings.discovery_allow_large,
+            # Only an operator-set ORBIT_DISCOVERY_SUBNETS may include public ranges; networks added in
+            # the UI can't point the scanner at the internet.
+            private_only=not parse_cidr_list(self.settings.discovery_subnets),
+        )
+        stats.targets = used
+        stats.errors.extend(errors)
+        probe_finds: list[HostFind] = []
+        if ips:
+            stats.hosts_probed = len(ips)
+            try:
+                result = self.prober(ips, opts)
+                stats.errors.extend(result.notes)
+                probe_finds = list(result.finds)
+            except Exception as exc:
+                log.exception("discovery probe failed")
+                stats.errors.append(f"Probe failed ({type(exc).__name__}); details are in the Orbit server log")
+        elif not used:
+            stats.errors.append(
+                "No networks to scan. Add networks on the Networks page or set ORBIT_DISCOVERY_SUBNETS."
+            )
+
+        net_of = network_of(ips, used)
+        probed = Counter(net_of.values())
+        answers: dict[str, list[HostFind]] = {}
+        for f in probe_finds:
+            if f.ip in net_of:
+                answers.setdefault(net_of[f.ip], []).append(f)
+        bad = {n: r for n, fs in answers.items() if (r := implausible_reason(probed[n], fs, opts.ports))}
+        if bad:
+            stats.unreliable = True
+            stats.unreliable_networks = [n for n in used if n in bad]
+            notes = [
+                f"{n}: scan not reliable ({bad[n]}). {NAT_REASON} Nothing was added from this network."
+                for n in stats.unreliable_networks
+            ]
+            stats.errors[:0] = notes  # first, so the dashboard's scan notes start with it
+        bad_nets = [ipaddress.ip_network(n) for n in bad]
+
+        def in_bad(ip: str) -> bool:
+            try:
+                a = ipaddress.ip_address(ip)
+            except ValueError:
+                return False
+            return any(a in n for n in bad_nets)
+
+        finds: dict[str, HostFind] = {}
+        for f in probe_finds:
+            if not (bad_nets and in_bad(f.ip)):
+                finds.setdefault(f.ip, HostFind(ip=f.ip)).merge(f)
+        if self.zabbix_client is not None:
+            try:
+                for f in _zabbix_finds(self.zabbix_client):
+                    # Zabbix network discovery also probes from inside the VM: the same NAT answers fool it.
+                    if not (bad_nets and in_bad(f.ip)):
+                        finds.setdefault(f.ip, HostFind(ip=f.ip)).merge(f)
+            except Exception as exc:  # noqa: BLE001 - Zabbix down must not stop the probe results
+                log.warning("zabbix discovery not read: %s", exc)
+                stats.errors.append(f"Zabbix discovery not read: {exc}")
+        return list(finds.values())
+
+    def _stored_last(self) -> RunStats | None:
+        """The newest run from the saved history (read once after a restart)."""
+        if self._history_loaded:
+            return None
+        self._history_loaded = True
+        try:
+            with self.factory() as db:
+                runs = load_runs(db)
+        except Exception:  # noqa: BLE001 - e.g. the table doesn't exist yet
+            return None
+        return run_from_record(runs[0]) if runs else None
 
     def status(self) -> dict[str, Any]:
         cur = self.current
+        if self.last is None:
+            self.last = self._stored_last()
         return {
             "enabled": self.enabled,
             "running": cur is not None,

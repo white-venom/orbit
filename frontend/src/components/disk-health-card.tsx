@@ -3,6 +3,7 @@
 import { Link, useNavigate } from 'react-router-dom'
 import { HardDrive, ShieldCheck } from 'lucide-react'
 import type { DeviceDetail } from '@/lib/types'
+import { AGENT_DEVICE_TYPES } from '@/lib/status'
 import {
   attentionCount,
   diskStateLabel,
@@ -17,7 +18,6 @@ import { StatTile } from '@/components/ui/stat-tile'
 import { StatusBadge } from '@/components/ui/status'
 import { EmptyState, Skeleton } from '@/components/ui/feedback'
 
-const CAPABLE = new Set(['pc', 'server', 'rdp_server', 'shared_pc'])
 const NEEDS_AGENT = 'Disk health needs the Orbit agent 0.2.3 or later. It arrives with the next agent update.'
 
 function DiskRow({ disk }: { disk: Disk }) {
@@ -46,7 +46,8 @@ function DiskRow({ disk }: { disk: Disk }) {
 
 /** The "Disks" card in the device page Overview (physical disk health). */
 export function DiskHealthCard({ d }: { d: DeviceDetail }) {
-  const capable = CAPABLE.has(d.type)
+  // Every agent device type (incl. RDP-connected PCs with the agent); PCs without the agent report no disks.
+  const capable = AGENT_DEVICE_TYPES.includes(d.type) && d.discovered_by === 'agent'
   const q = useDeviceDiskHealth(d.id, capable)
   if (!capable) return null
   const data = q.data
@@ -147,7 +148,7 @@ export function DiskHealthSection() {
           ) : (
             <EmptyState icon={<ShieldCheck />} title="No disks need attention">
               {totals && totals.needs_agent > 0
-                ? `${totals.needs_agent} device(s) still need agent 0.2.3 for disk health.`
+                ? `${totals.needs_agent} ${totals.needs_agent === 1 ? 'device still needs' : 'devices still need'} agent 0.2.3 for disk health.`
                 : 'Every reported disk is healthy.'}
             </EmptyState>
           )}

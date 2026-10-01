@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session, object_session
 from .. import device_identity as identity
 from .. import exchange_lines as exl
 from .. import market_hours as mhours
+from .. import pc_inventory
 from ..agent_networks import ensure_agent_networks
 from ..exchange_lines import ProbeResult
 from ..firewalls import ApiCredentials, probe_api
@@ -71,6 +72,7 @@ KEY_USERS = "orbit.users"
 KEY_USERS_COUNT = "orbit.users.count"
 KEY_SECURITY = "orbit.security"
 KEY_LOGONS = "orbit.logons"
+# orbit.activity and orbit.events (agent 0.2.4) are read by app/pc_data.py.
 # Outside view of the static IPs from the branch-PC outside checker (template "Orbit Outside Checker").
 KEY_OUTSIDE = "orbit.outside"
 OUTSIDE_STALE_SECONDS = 600
@@ -425,6 +427,8 @@ def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
             "physical_disks": [_physical_disk(d) for d in inv.get("physical_disks") or [] if isinstance(d, dict)],
             "bios_serial": bios_serial,
             "chassis": str(inv.get("chassis") or "")[:20],
+            # Agent 0.2.4: monitors, keyboards / mice, printers, cable or Wi-Fi (only the keys the agent sent).
+            **pc_inventory.hardware_fields(inv),
         }
         out["os"] = {
             "name": os_.get("name") or "",
@@ -512,6 +516,8 @@ def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
                 if isinstance(wu, dict)
                 else None
             ),
+            # Agent 0.2.4: BitLocker, local admins, screen lock, Windows Firewall (only the keys the agent sent).
+            **pc_inventory.security_fields(sec),
         }
     return out
 
@@ -2067,7 +2073,10 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
     """Upsert Zabbix hosts that run the Orbit agent into Orbit devices.
     New hosts land as 'pending'. Identity is the BIOS serial from orbit.inventory, else the host name.
     A second host that reports the key of a device bound to another host is never linked automatically
-    (security review D1, see device_identity.py)."""
+    (security review D1, see device_identity.py). A pending device gets what Orbit Setup sent for it once
+    (app/setup.py: alias, user, department, asset tag, notes, consent; the room stays a request)."""
+    from ..setup import apply_pending as apply_setup_enrollment
+
     result = SyncResult()
     hosts = client.host_get()
     if not hosts:
@@ -2192,6 +2201,8 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
                 )
             )
             result.revived += 1
+        if device.state == "pending":
+            apply_setup_enrollment(db, device)  # once per enrollment: an admin's later edit is kept
         if seen and (device.last_seen_at is None or seen > device.last_seen_at):
             device.last_seen_at = seen
     db.flush()

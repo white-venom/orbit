@@ -200,17 +200,55 @@ test.describe('power', () => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.setViewportSize({ width: 375, height: 812 })
     await signIn(page)
+    // A paused schedule with a long name, so the table has a real row to fit.
+    const tree = (await (await page.request.get('/api/tree')).json()) as { rooms: { id: number; name: string }[] }[]
+    const accounts = tree.flatMap((b) => b.rooms).find((r) => r.name === 'Accounts')
+    expect(accounts, 'the demo Accounts room').toBeTruthy()
+    const long = `${NAME} for the whole accounts room`
+    const created = await page.request.post('/api/power/schedules', {
+      data: {
+        name: long,
+        action: 'shutdown',
+        time_ist: '21:00',
+        days: ['mon', 'tue', 'wed', 'thu', 'fri'],
+        target: 'rooms',
+        target_ids: [accounts!.id],
+        exclude_device_ids: [],
+        warn_minutes: 5,
+        skip_if_user_active: true,
+        enabled: false,
+      },
+    })
+    expect(created.status(), await created.text()).toBe(201)
+    const scheduleId = (await created.json()).id as number
+
     await page.goto('/control/power')
     await settle(page)
+    const table = page.getByRole('table', { name: 'Power schedules' })
+    const row = table.locator('tbody tr', { hasText: long })
+    // Phones: name, its sub-lines (action and time, devices), a Paused badge and the action buttons; no squeezed headers.
+    await expect(row.getByText('Shut down · Mon–Fri at 21:00')).toBeVisible()
+    await expect(row.getByText('Paused').first()).toBeVisible() // the badge under the name (the Status column is hidden)
+    await expect(table.getByRole('columnheader', { name: 'Status' })).toBeHidden()
+    await expect(row.getByRole('button', { name: `Delete ${long}` })).toBeVisible()
+    await expect(table.getByRole('columnheader', { name: 'Devices' })).toBeHidden()
+    const fits = await table.evaluate((t) => t.parentElement!.scrollWidth <= t.parentElement!.clientWidth)
+    expect(fits, 'the table fits the card without scrolling sideways').toBe(true)
     await expectNoOverflow(page, 'power schedules 375px')
     await bothThemes(page, 'power schedules 375px')
+    await screenshot(page, 'power-schedules-375-light')
+
     await page.getByRole('button', { name: 'Add schedule' }).first().click()
     const add = page.getByRole('dialog', { name: 'Add power schedule' })
     await expect(add).toBeVisible()
+    // Room counts are the devices a schedule can switch (with the Orbit agent), not every device in the room.
+    await expect(add.getByRole('checkbox', { name: /^Accounts/ })).toBeVisible()
+    await expect(add.getByText(/^\S+ · \d+ devices? with the Orbit agent$/).first()).toBeVisible()
     await expectNoOverflow(page, 'add schedule dialog 375px')
     await bothThemes(page, 'add schedule dialog 375px')
     await screenshot(page, 'power-schedule-add-375-light')
     await add.getByRole('button', { name: 'Cancel' }).click()
+    expect((await page.request.delete(`/api/power/schedules/${scheduleId}`)).status()).toBe(204)
     watch.expectClean()
   })
 })

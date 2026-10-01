@@ -8,8 +8,9 @@
 - GET  /control/devices?right=            approved devices the user may control (device picker)
 
 Who sees a job: the right of its kind (power.* -> power.control, script.run -> scripts.run, software.install ->
-software.install, screenshot -> remote.screenshot; super admins see every kind) and at least one of its devices
-in view. Counts, names and targets include only the devices the user sees.
+software.install, screenshot -> remote.screenshot, message -> messages.send, windows.update -> updates.install; super
+admins see every kind) and at least one of its devices in view. Counts, names and targets include only the devices
+the user sees.
 
 Retry: a kind opts in with Handler.extra["retry"] = True, or a check function (db, job, devices, user, *, provider)
 that raises an ApiError to refuse the whole retry and returns {device_id: reason} for devices its guard rules
@@ -29,8 +30,10 @@ from sqlalchemy.orm import Session, joinedload
 
 from .. import audit
 from .. import jobs as jobs_core
+from .. import messages as messages_core
 from .. import scripts as scripts_core
 from .. import software as software_core
+from .. import windows_updates as updates_core
 from ..control import record_control, require_bulk_control
 from ..deps import DbDep, ScopeDep, UserDep
 from ..errors import ApiError, forbidden, not_found
@@ -42,14 +45,38 @@ from ..views import device_query
 
 router = APIRouter(tags=["jobs"])
 
-KIND_RIGHTS = {"script.run": "scripts.run", "software.install": "software.install", "screenshot": "remote.screenshot"}
-JOB_RIGHTS = ("power.control", "scripts.run", "software.install", "remote.screenshot")
+KIND_RIGHTS = {
+    "script.run": "scripts.run",
+    "software.install": "software.install",
+    "screenshot": "remote.screenshot",
+    messages_core.KIND: "messages.send",
+    updates_core.KIND: "updates.install",
+}
+JOB_RIGHTS = (
+    "power.control",
+    "scripts.run",
+    "software.install",
+    "remote.screenshot",
+    "messages.send",
+    "updates.install",
+)
 OUTPUT_PREVIEW = 4000  # characters of output per device in the job page; the rest via /targets/{id}
 CONTROL_TYPES = ("pc", "server", "rdp_server", "shared_pc", "rdp_client")  # devices with an Orbit agent
-ControlRight = Literal["power.control", "scripts.run", "software.install", "remote.screenshot"]
+# power.schedule: the power schedule dialog counts the devices of each room / branch it can switch.
+ControlRight = Literal[
+    "power.control",
+    "power.schedule",
+    "scripts.run",
+    "software.install",
+    "remote.screenshot",
+    "messages.send",
+    "updates.install",
+]
 AUDIT_DETAIL: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     scripts_core.KIND: scripts_core.audit_detail,
     software_core.KIND: software_core.audit_detail,
+    messages_core.KIND: messages_core.audit_detail,
+    updates_core.KIND: updates_core.audit_detail,
 }
 
 
@@ -461,10 +488,14 @@ def retry_job(job_id: int, body: RetryIn, request: Request, db: DbDep, user: Use
 
 @router.get("/control/devices", response_model=ControlDeviceList)
 def control_devices(right: ControlRight, db: DbDep, user: UserDep, scope: ScopeDep) -> ControlDeviceList:
-    """Approved devices with an agent type that the user manages, for the "Run on…" / "Install on…" pickers."""
+    """Approved devices with the Orbit agent that the user manages, for the "Run on…" / "Install on…" pickers.
+    Agentless rows (found in RDP sessions, by the network scan or added by hand) can never get a link, so they are
+    left out."""
     if not has_permission(user, right):
         raise forbidden(f"Missing permission: {right}")
-    q = device_query().where(Device.state == "approved", Device.type.in_(CONTROL_TYPES))
+    q = device_query().where(
+        Device.state == "approved", Device.type.in_(CONTROL_TYPES), Device.discovered_by == "agent"
+    )
     mf = scope.manage_filter()
     if mf is not None:
         q = q.where(mf)

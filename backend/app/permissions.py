@@ -10,6 +10,12 @@ from .models import User
 CATALOG: list[dict[str, Any]] = [
     {"key": "devices.view", "label": "View devices, PCs and servers", "group": "Devices", "phase": 1},
     {"key": "devices.manage", "label": "Add, approve, move and retire devices", "group": "Devices", "phase": 1},
+    {
+        "key": "devices.install",
+        "label": "Install Orbit on PCs (install codes, installer downloads)",
+        "group": "Devices",
+        "phase": 2,
+    },
     {"key": "rdp.view", "label": "View RDP sessions and history", "group": "RDP", "phase": 1},
     {"key": "lines.view", "label": "View internet lines", "group": "Network", "phase": 1},
     {"key": "networks.view", "label": "View networks and IP ranges", "group": "Network", "phase": 1},
@@ -24,12 +30,30 @@ CATALOG: list[dict[str, Any]] = [
         "phase": 2,
     },
     {"key": "remote.screenshot", "label": "Take a screenshot of a PC's screen", "group": "Remote", "phase": 2},
-    {"key": "power.control", "label": "Restart, shut down, wake and schedule shutdowns", "group": "Remote", "phase": 2},
+    {"key": "power.control", "label": "Restart, shut down, sleep and wake PCs", "group": "Power", "phase": 2},
+    {"key": "power.schedule", "label": "Create and change power schedules", "group": "Power", "phase": 2},
     {"key": "scripts.run", "label": "Run scripts from the library on PCs", "group": "Scripts and software", "phase": 2},
     {
         "key": "software.install",
         "label": "Install software from the library on PCs",
         "group": "Scripts and software",
+        "phase": 2,
+    },
+    # Phase 2b.
+    {"key": "messages.send", "label": "Send a pop-up message to PCs", "group": "Remote", "phase": 2},
+    {
+        "key": "updates.install",
+        "label": "Install Windows updates on PCs",
+        "group": "Scripts and software",
+        "phase": 2,
+    },
+    # Personal / sensitive data: one switch each.
+    {"key": "reports.work_hours", "label": "See work hours per user", "group": "Reports", "phase": 2},
+    {"key": "reports.app_usage", "label": "See app usage per user", "group": "Reports", "phase": 2},
+    {
+        "key": "reports.compliance",
+        "label": "See and download the compliance report",
+        "group": "Reports",
         "phase": 2,
     },
     {"key": "audit.view", "label": "View the audit log", "group": "Admin", "phase": 2},

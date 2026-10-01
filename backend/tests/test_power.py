@@ -273,12 +273,31 @@ def test_trading_pcs_are_refused_while_a_traded_segment_is_open(
         assert reason(WED_MARKET) == "Trading PC during market hours (MCX open until 23:30)"
         assert reason(WED_EVENING) == "Trading PC during market hours (MCX open until 23:30)"
         assert reason(SATURDAY) is None
-        # An office PC (not on the trading LAN) is never refused for market hours.
+        # An office PC (not on the trading LAN) is never refused for market hours...
         assert power.power_refusals(db, [office], "shutdown", forced=False, user=None, now=WED_MARKET) == {}
+        # ...unless it is marked "Trading PC" (a dealer PC on the office LAN, like the live trader PC).
+        office.trading_pc = True
+        assert power.power_refusals(db, [office], "shutdown", forced=False, user=None, now=WED_EVENING) == {
+            office.id: "Trading PC during market hours (MCX open until 23:30)"
+        }
         # The setting switches the rule off.
         set_setting(db, "power.market_hours_guard", False, None)
         assert reason(WED_MARKET) is None
         db.rollback()
+
+
+def test_trading_pc_flag_endpoint(admin: TestClient, mesh: FakeMesh) -> None:
+    with sm(admin)() as db:
+        office = db.scalar(select(Device).where(Device.hostname == "HO-R1-PC01"))
+        assert office is not None and office.trading_pc is False
+        device_id = office.id
+    assert admin.get(f"/api/devices/{device_id}/power").json()["trading_pc"] is False
+    r = admin.post(f"/api/devices/{device_id}/trading-pc", json={"on": True})
+    assert r.status_code == 200 and r.json() == {"device_id": device_id, "trading_pc": True}
+    assert admin.get(f"/api/devices/{device_id}/power").json()["trading_pc"] is True
+    with sm(admin)() as db:
+        entry = db.scalars(select(AuditLog).where(AuditLog.action == "power.trading_pc")).one()
+        assert entry.target_id == device_id and entry.detail["on"] is True and entry.detail["was"] is False
 
 
 def test_market_hours_follow_the_trading_lines(admin: TestClient) -> None:
@@ -288,9 +307,9 @@ def test_market_hours_follow_the_trading_lines(admin: TestClient) -> None:
         for ln in db.scalars(select(Line).where(Line.kind == "exchange")):
             db.delete(ln)
         db.flush()
-        # No trading lines: NSE hours.
-        assert power.market_open_now(db, WED_MARKET) == (["NSE"], "15:30")
-        assert power.market_open_now(db, WED_EVENING) is None
+        # No trading lines yet: every segment, so the MCX evening session is covered too.
+        assert power.market_open_now(db, WED_MARKET) == (["MCX"], "23:30")
+        assert power.market_open_now(db, WED_EVENING) == (["MCX"], "23:30")
         db.add(Line(name="X", kind="exchange", isp="Tata", segments=["NSE", "BSE"], exchange="NSE", static_ips=[]))
         db.add(
             Line(

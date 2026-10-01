@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { RefreshCw, Save } from 'lucide-react'
 import { absoluteTime, relativeTime } from '@/lib/format'
+import { plural } from '@/lib/locations'
 import {
   CONSENT_LABELS,
   CONSENT_TYPE_LABELS,
@@ -60,7 +61,10 @@ function ConnectionSection() {
               ['MeshCentral account', q.data.user ?? '—', !!q.data.user],
               ['Device group', q.data.groups ?? '—'],
               ['Devices in the group', q.data.reachable ? `${q.data.nodes} (${q.data.online} online)` : '—'],
-              ['Linked devices', `${q.data.devices_linked} approved devices whose Orbit agent reported its MeshCentral id`],
+              [
+                'Linked devices',
+                `${plural(q.data.devices_linked, 'approved device')} whose Orbit agent reported ${q.data.devices_linked === 1 ? 'its' : 'their'} MeshCentral id`,
+              ],
               [
                 'Last sync',
                 q.data.last_sync_at ? (
@@ -171,7 +175,10 @@ export function RemoteControlCard() {
   const settings = useQuery({ queryKey: ['remote-settings'], queryFn: remoteApi.settings })
   return (
     <Card>
-      <CardHeader title="Remote control" description="Remote sessions through MeshCentral, for everyone (super admins only)." />
+      <CardHeader
+        title="Remote control"
+        description="Remote sessions through MeshCentral. Only super admins can change these settings; they apply to everyone who starts a session."
+      />
       <CardBody className="flex flex-col gap-5">
         <ConnectionSection />
         <div className="h-px bg-border" aria-hidden />

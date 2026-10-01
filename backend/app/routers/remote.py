@@ -95,7 +95,7 @@ def start_session(
     if link.online is False:
         record_control(db, request, user, "remote.session", d, "refused", "offline", detail=detail)
         raise ApiError(409, "device_offline", link.reason or "The device is off")
-    consent = consent_for(db, d.type)
+    consent = consent_for(db, d)  # "prompt" becomes "notify" where the PC's user agreed at install (Phase 2b)
     minutes = session_minutes(db)
     detail |= {"consent": consent, "minutes": minutes}
     try:

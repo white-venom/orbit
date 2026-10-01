@@ -1,13 +1,13 @@
 # Orbit — phase plan
 
-*Last updated: 2026-09-30 (Phase 2 built; Phase 2b agreed: installer, consent, more PC data)*
+*Last updated: 2026-09-30 (Phase 2b built: installer, consent, more PC data, reports)*
 
 This plan was agreed on 2026-09-24 and committed to management. Each phase ends with a **demo**. Finish one phase before starting the next.
 
 | Phase | Scope | Estimate | Status |
 |---|---|---|---|
 | **1. Monitoring** | Server setup, Zabbix, agents, lines, firewalls; read-only dashboard (up/down counts, RDP sessions, line and firewall stats) | 3–4 weeks | ✅ **Closed from the software side (2026-09-28).** Built, tested and live on `orbit-test` with real PCs; audited twice on live data. Still open (waiting on the office/user, run alongside Phase 2): firewalls (logins), the 5 trading lines (a checker PC on the trading network), network scan OK, a 3rd test PC, the Phase 1 demo. See `HANDOFF-PHASE2.md` §4–5. |
-| **2. Control** | Remote access, screenshots, restart/shutdown/wake-on-LAN, scheduled shutdown, bulk install/scripts, staff roles, audit log, login history, update/antivirus views | 3–4 weeks | 🔨 **Started 2026-09-28.** Steps 0–6 built, tested and deployed (2026-09-30, 767a4c9). Next: deploy, the live check on the test PCs, the Phase 2 demo (plan below). Done early: staff roles, audit log, update/antivirus views, login history, "Open RDP" for servers and shared PCs |
+| **2. Control** | Remote access, screenshots, restart/shutdown/wake-on-LAN, scheduled shutdown, bulk install/scripts, staff roles, audit log, login history, update/antivirus views | 3–4 weeks | 🔨 **Started 2026-09-28.** Steps 0–6 built, tested and deployed (2026-09-30, 767a4c9). **Phase 2b** (easy install, consent, more PC data, reports) built 2026-09-30. Next: deploy Phase 2b, agent 0.2.4, the live check on the test PCs, the Phase 2 demo (plans below). Done early: staff roles, audit log, update/antivirus views, login history, "Open RDP" for servers and shared PCs |
 | **3. Restrictions** | Block USB, downloads, copy-paste and other items per group, with a compliance view | 2–3 weeks | ⚪ Not started. The list of "other blocks" is still to be confirmed. |
 | **4. Firewall control** | Block IP, toggle rules, reboot, back up config (FortiGate + Sophos) | 2 weeks | ⚪ Not started |
 | **5. Automations (n8n)** | Alerts to Telegram/WhatsApp/email with escalation, ISP auto-email, daily/monthly reports, firewall config backups, Google Sheets sync, hardware and software change alerts | 1–2 weeks | ⚪ Not started. Data for the change alerts is already collected. |
@@ -54,25 +54,30 @@ Working days include the live check on the test PCs. Steps 2, 3 and 6 can run si
 
 **Total:** about 17–19 working days (≈ 3.5 weeks), inside the agreed 3–4 weeks.
 
-## Phase 2b plan: easy install, consent and more PC data (agreed 2026-09-30; building starts on the user's "start")
+## Phase 2b plan: easy install, consent and more PC data (agreed and built 2026-09-30)
 Added by the user on 2026-09-30, after the Phase 2 build. It comes before the department rollout, because the new installer is the rollout tool. Days are working days with parallel helpers.
 
 | # | Step | What | Days | Status |
 |---|---|---|---|---|
-| A | **Orbit Setup.exe** (installer with a window) | Finds the Orbit server on the LAN → install code (made on the dashboard, valid for a time / number of PCs; the file holds no secrets) → PC details: alias, branch, room required; user's name, department, asset tag, notes optional → permissions page → progress bar. The PC lands on **Pending** with the details filled in. Needs the Windows admin password once. | 2 | ⚪ |
-| B | **Sharing** | Download page on the Orbit server (short link + QR code), a pendrive folder, and a public link on **Vercel** (e.g. `orbit-….vercel.app`; the file is a small setup program that downloads the rest from the Orbit server, so it only works on the office network). | 0.5 | ⚪ |
-| C | **Tray icon + edit details later** | "Orbit" icon near the clock: connected or not, "PC details" (edit needs Windows admin); the same fields editable on the device page. | 1 | ⚪ |
-| D | **Consent once** | The PC's user agrees at install to remote help, screenshots, restarts, installs and the data below; Orbit keeps who agreed and when; remote sessions on such a PC show a notice, no Allow prompt. | 0.5 | ⚪ |
-| E | **App usage, printers, USB history** | Time per app per user per day; printers; USB devices plugged in. Device tabs + an "App usage" page. | 2 | ⚪ |
-| F | **Compliance report** | One click: asset list, patches, antivirus, disk encryption, admin accounts, logins, as PDF / Excel for the yearly SEBI cyber audit. | 1.5 | ⚪ |
-| G | **Security status** | Disk encryption (BitLocker), local admin accounts (event when one is added), screen lock (on/off, minutes), Windows Firewall per profile: device page + Security page tiles. | 1 | ⚪ |
-| H | **Message to PCs** | A pop-up on PCs of a branch, room or everyone (through the tray icon), audited. | 0.5 | ⚪ |
-| I | **Work hours per user** | First login, last logout, active vs idle hours per day; daily and monthly sheet (Excel). | 1 | ⚪ |
-| J | **Crash history** | Blue screens and app crashes per PC (Windows event log). | 0.5 | ⚪ |
-| K | **Monitors and peripherals** | Monitor model and serial, keyboards, mice: in the hardware card and the asset list. | 0.5 | ⚪ |
-| L | **Windows Update install** | Install pending updates on a group, outside market hours, as a job with a result per PC (restart follows the power rules). | 1.5 | ⚪ |
-| M | **Wi-Fi vs cable** | Which PCs / laptops use Wi-Fi, SSID and signal strength. | 0.5 | ⚪ |
-| N | Tests, live check on the test PCs, agent 0.2.4 | | 1.5 | ⚪ |
+| A | **Orbit Setup.exe** (installer with a window) | Finds the Orbit server on the LAN → install code (made on the dashboard, valid for a time / number of PCs; the file holds no secrets) → PC details: alias, branch, room required; user's name, department, asset tag, notes optional → permissions page → progress bar. The PC lands on **Pending** with the details filled in. Needs the Windows admin password once. | 2 | ✅ built (C#, .NET Framework 4, Windows' own compiler; build test 31/31) · ⏳ click-through on a test PC |
+| B | **Sharing** | Download page on the Orbit server (short link + QR code), a pendrive folder, and a public link on **Vercel** (e.g. `orbit-….vercel.app`; the file is a small setup program that downloads the rest from the Orbit server, so it only works on the office network). | 0.5 | ✅ built: `/get` page on the Orbit server (QR code), pendrive folder, Vercel page `orbit-setup` (staged, published after the push) |
+| C | **Tray icon + edit details later** | "Orbit" icon near the clock: connected or not, "PC details" (edit needs Windows admin); the same fields editable on the device page. | 1 | ✅ built (tray `Orbit.exe`, device page "PC details" card; alias in the device header) · ⏳ live check |
+| D | **Consent once** | The PC's user agrees at install to remote help, screenshots, restarts, installs and the data below; Orbit keeps who agreed and when; remote sessions on such a PC show a notice, no Allow prompt. | 0.5 | ✅ built (consent version 2026-09-30 kept per device: who, when) · ⏳ live check |
+| E | **App usage, printers, USB history** | Time per app per user per day; printers; USB devices plugged in. Device tabs + an "App usage" page. | 2 | ✅ built (agent 0.2.4 `orbit.activity` / `orbit.events`, device Activity + Events tabs, App usage page + Excel) |
+| F | **Compliance report** | One click: asset list, patches, antivirus, disk encryption, admin accounts, logins, as PDF / Excel for the yearly SEBI cyber audit. | 1.5 | ✅ built as an Excel workbook (Summary, Assets, Patches, Antivirus, Encryption, Local admins, …); PDF = print from Excel |
+| G | **Security status** | Disk encryption (BitLocker), local admin accounts (event when one is added), screen lock (on/off, minutes), Windows Firewall per profile: device page + Security page tiles. | 1 | ✅ built (device page + Security page tiles; event when a local admin is added) |
+| H | **Message to PCs** | A pop-up on PCs of a branch, room or everyone (through the tray icon), audited. | 0.5 | ✅ built (a job: `msg.exe` box on every session, closes after a set time) · ⏳ live check |
+| I | **Work hours per user** | First login, last logout, active vs idle hours per day; daily and monthly sheet (Excel). | 1 | ✅ built (page + Excel: Daily, Summary) |
+| J | **Crash history** | Blue screens and app crashes per PC (Windows event log). | 0.5 | ✅ built (Events tab) |
+| K | **Monitors and peripherals** | Monitor model and serial, keyboards, mice: in the hardware card and the asset list. | 0.5 | ✅ built (hardware card) |
+| L | **Windows Update install** | Install pending updates on a group, outside market hours, as a job with a result per PC (restart follows the power rules). | 1.5 | ✅ built (job, market-hours guard, restart through the power rules) · ⏳ live check |
+| M | **Wi-Fi vs cable** | Which PCs / laptops use Wi-Fi, SSID and signal strength. | 0.5 | ✅ built (hardware card: SSID, signal) |
+| N | Tests, live check on the test PCs, agent 0.2.4 | | 1.5 | 🔨 tests done (2026-09-30) · ⏳ publish 0.2.4, live check |
+| O | Tables sort by IP (added by the user) | IP columns sort in number order (192.168.5.9 before 192.168.5.10): Devices, Locations, Unknown devices, Networks, Audit | 0.1 | ✅ built |
+| P | Staff rights for every new feature (added by the user) | Own toggle each: install codes (`devices.install`), power schedules (`power.schedule`), messages, Windows updates, work hours, app usage, compliance report; existing staff keep what they had | 0.2 | ✅ built (migration `0015`) |
+| Q | Network scan fix (found live) | VirtualBox NAT answers every address, so a scan from the VM "found" 484 devices: agents now report the PCs they see (ARP), a sanity check stops such runs, and a purge tool removes the bad run | 0.5 | ✅ built · ⏳ purge on live, scan back on after agent 0.2.4 |
+| S | Live-QA fixes (found by the ops session's read-only check of live Phase 2) | Screenshot + Disks for RDP-connected agent PCs, "Trading PC" flag + market hours for every segment, power actions blocked without a link, staff dialog notes, wording, power schedules on phones | 0.5 | ✅ built |
+| R | Agent releases (added by the user) | Upload a release built and signed on the host in Admin → Agent updates; release history with an installer zip per version; "Use for new installs"; Orbit Setup checks the installer's signature | 1 | 🔨 building (after the Phase 2b push) |
 
 **Total:** about 8–10 working days (≈ 2 weeks). Not done, on purpose: keylogging, reading chats or email, recording the screen all day.
 

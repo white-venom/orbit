@@ -13,6 +13,10 @@
     once with infra\tools\New-OrbitAgentSigningKey.ps1 -WithPassphrase (see docs\setup\07-agent-updates.md).
     -AllowNoUpdateKey builds anyway (test PCs only).
 
+    The tray app (the Orbit icon near the clock) must be built first with infra\tools\New-OrbitSetupExe.ps1: it puts
+    Orbit.exe and Orbit-Setup.exe of the same version into agent\installer\bin\tray\, which goes into the zip with
+    the rest of installer\bin\. -AllowNoTray builds without it (PCs then get no icon).
+
     -Upload also copies the zip to the Orbit VM over SSH (127.0.0.1:2222, key ~\.ssh\orbit_ed25519), into
     /opt/orbit/agent-installer/, which the backend reads (read-only) for the dashboard's "Install agent"
     download. Only the newest 3 installer zips (-Keep) stay there. When the zip of this version already exists
@@ -31,6 +35,7 @@
 param(
     [string]$OutDir,
     [switch]$AllowNoUpdateKey,
+    [switch]$AllowNoTray,
     [switch]$Force,
     [switch]$Upload,
     [ValidateSet('orbit-test', 'orbit-live')][string]$Name = 'orbit-test',
@@ -149,6 +154,21 @@ if (-not (Test-Path -LiteralPath $pub)) {
 foreach ($f in 'installer\bin\zabbix_agent2-7.0.31-windows-amd64-openssl.msi', 'installer\bin\meshagent64-Orbit.exe', 'installer\bin\orbit-root-ca.crt') {
     if (-not (Test-Path -LiteralPath (Join-Path $Agent $f))) { throw "Missing agent\$f (see agent\installer\bin\README.md)." }
 }
+# The tray app (Orbit.exe + Orbit-Setup.exe from New-OrbitSetupExe.ps1) must be this agent version.
+$trayProblem = $null
+foreach ($t in 'Orbit.exe', 'Orbit-Setup.exe') {
+    $tp = Join-Path $Agent "installer\bin\tray\$t"
+    if (-not (Test-Path -LiteralPath $tp)) { $trayProblem = "agent\installer\bin\tray\$t is missing"; break }
+    $fv = (Get-Item -LiteralPath $tp).VersionInfo.FileVersion
+    if ($fv -ne "$version.0") { $trayProblem = "agent\installer\bin\tray\$t is version $fv, not $version"; break }
+}
+if ($trayProblem) {
+    if (-not $AllowNoTray) {
+        throw ("$trayProblem. Build the tray app first:`n    .\infra\tools\New-OrbitSetupExe.ps1`n" +
+            "(or use -AllowNoTray: PCs then get no Orbit icon near the clock)")
+    }
+    Write-Warning "$trayProblem; building without the tray app (no Orbit icon near the clock)."
+}
 
 $stage = Join-Path $env:TEMP "orbit-installer-zip-$PID"
 $stageAgent = Join-Path $stage 'agent'
@@ -163,12 +183,16 @@ try {
     Get-ChildItem -LiteralPath $stageAgent -Recurse -File |
         Where-Object { $_.Name -like 'Push-Results-*.csv' -or $_.Extension -eq '.log' } |
         ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
+    if ($trayProblem) { Remove-Item -LiteralPath (Join-Path $stageAgent 'installer\bin\tray') -Recurse -Force -ErrorAction SilentlyContinue }
     foreach ($must in 'installer\Install-Orbit.ps1', 'installer\bin\zabbix_agent2-7.0.31-windows-amd64-openssl.msi', 'collectors\inventory.ps1') {
         if (-not (Test-Path -LiteralPath (Join-Path $stageAgent $must))) { throw "Staging lost agent\$must; not building a broken zip." }
     }
     $readme = @"
 ORBIT AGENT $version - install on a PC or server
 =======================================
+Easier for most PCs: Orbit Setup (a normal window, no PowerShell), from https://orbit:8443/get
+or from IT. The steps below are the manual way.
+
 1. Copy this zip to the PC and extract it anywhere (for example to the Desktop).
 2. Check the network in PowerShell:
       Test-NetConnection 192.168.5.67 -Port 10051

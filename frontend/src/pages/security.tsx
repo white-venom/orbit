@@ -1,6 +1,6 @@
 import { useMemo, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { KeyRound, Plug, RefreshCw, Search, ShieldAlert, ShieldCheck, X } from 'lucide-react'
+import { BrickWall, HardDrive, KeyRound, Lock, Plug, RefreshCw, Search, ShieldAlert, ShieldCheck, UserCog, X } from 'lucide-react'
 import { useSecurity } from '@/lib/queries'
 import {
   ACTIVATION_LINK,
@@ -12,6 +12,7 @@ import {
   SEVERITY_ORDER,
   type KindFilter,
   type SeverityFilter,
+  type StatusTile,
 } from '@/lib/security'
 import type { FleetIssue, SecurityFleet, SecurityIssueKind } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
@@ -19,7 +20,7 @@ import { Button } from '@/components/ui/button'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { EmptyState, ErrorState, Freshness, PageHeader } from '@/components/ui/feedback'
 import { Input, NativeSelect } from '@/components/ui/form'
-import { StatTile } from '@/components/ui/stat-tile'
+import { StatTile, type StatPart } from '@/components/ui/stat-tile'
 import { Mono } from '@/components/domain'
 import { SeverityBadge } from '@/components/security'
 import { DiskHealthSection } from '@/components/disk-health-card'
@@ -35,7 +36,20 @@ const KINDS: SecurityIssueKind[] = [
   'risky_port',
   'risky_software',
   'disk_low',
+  'disk_not_encrypted',
+  'screen_lock_off',
+  'firewall_off',
+  'too_many_admins',
 ]
+
+/** The parts of a security-status tile: good, then the two kinds of "no answer" (hidden when 0). */
+function statusParts(t: StatusTile, good: string): StatPart[] {
+  return [
+    { kind: 'ok', label: good, value: t.good },
+    { kind: 'unknown', label: 'not reported (agent 0.2.4)', value: t.notReported },
+    { kind: 'unknown', label: 'could not read', value: t.unknown },
+  ]
+}
 
 function readSeverity(v: string | null): SeverityFilter {
   return SEVERITIES.includes(v as SeverityFilter) ? (v as SeverityFilter) : 'actionable'
@@ -160,7 +174,7 @@ export function SecurityPage() {
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
         title="Security"
-        description="Antivirus, Windows Update, Windows activation, risky open ports, risky software and low disk space on every PC and server."
+        description="Antivirus, Windows Update, Windows activation, disk encryption, screen lock, Windows Firewall, local admins, risky open ports, risky software and low disk space on every PC and server."
         actions={<Freshness asOf={data?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />}
       />
 
@@ -251,6 +265,55 @@ export function SecurityPage() {
                   : undefined
               }
             />
+            {/* Security status from agent 0.2.4: an older backend sends no counts, then these tiles are left out. */}
+            {!tiles || tiles.status ? (
+              <>
+                <StatTile
+                  label="Disk not encrypted"
+                  icon={<HardDrive />}
+                  loading={!tiles}
+                  value={tiles?.status?.encryption.bad}
+                  of={tiles?.devices}
+                  to="/security?kind=disk_not_encrypted&severity=all"
+                  parts={tiles?.status ? statusParts(tiles.status.encryption, 'encrypted') : undefined}
+                />
+                <StatTile
+                  label="Screen lock off or too long"
+                  icon={<Lock />}
+                  loading={!tiles}
+                  value={tiles?.status?.screenLock.bad}
+                  of={tiles?.devices}
+                  to="/security?kind=screen_lock_off&severity=all"
+                  parts={
+                    tiles?.status
+                      ? [
+                          { kind: 'warn', label: 'off', value: tiles.status.screenLock.off },
+                          { kind: 'warn', label: `over ${tiles.status.screenLock.maxMinutes} min`, value: tiles.status.screenLock.long },
+                          ...statusParts(tiles.status.screenLock, 'OK'),
+                        ]
+                      : undefined
+                  }
+                />
+                <StatTile
+                  label="Windows Firewall off"
+                  icon={<BrickWall />}
+                  loading={!tiles}
+                  value={tiles?.status?.firewall.bad}
+                  of={tiles?.devices}
+                  to="/security?kind=firewall_off&severity=all"
+                  parts={tiles?.status ? statusParts(tiles.status.firewall, 'on') : undefined}
+                />
+                <StatTile
+                  label={`More than ${tiles?.status?.admins.limit ?? 2} local admins`}
+                  icon={<UserCog />}
+                  loading={!tiles}
+                  value={tiles?.status?.admins.bad}
+                  of={tiles?.devices}
+                  to="/security?kind=too_many_admins&severity=all"
+                  parts={tiles?.status ? statusParts(tiles.status.admins, 'OK') : undefined}
+                />
+              </>
+            ) : null}
           </div>
 
           <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
@@ -342,7 +405,8 @@ export function SecurityPage() {
                       </EmptyState>
                     ) : data && data.issues.length === 0 ? (
                       <EmptyState icon={<ShieldCheck />} title="No security issues found">
-                        Every PC and server passed the antivirus, update, activation, port, software and disk checks.
+                        Every PC and server passed the antivirus, update, activation, encryption, screen lock, firewall,
+                        admin account, port, software and disk checks.
                       </EmptyState>
                     ) : (
                       <EmptyState title="No issues match these filters">Try a different severity or issue type.</EmptyState>

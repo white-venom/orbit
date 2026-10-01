@@ -6,7 +6,7 @@ import { api, ApiError } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { relativeTime, absoluteTime } from '@/lib/format'
 import { isStepUpCancelled } from '@/lib/step-up'
-import { groupRights, needsConfirmation, staffChanges } from '@/lib/staff'
+import { groupRights, needsConfirmation, rightPhaseNote, staffChanges } from '@/lib/staff'
 import type { Branch, Permission, Role, Scope, User } from '@/lib/types'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -382,7 +382,7 @@ function UserDialog({
                           checked={perms.has(p.key)}
                           onCheckedChange={(v) => togglePerm(p.key, v)}
                           label={p.label}
-                          description={p.phase > 1 ? `Available from phase ${p.phase}` : undefined}
+                          description={rightPhaseNote(p.phase)}
                         />
                       ))}
                     </div>

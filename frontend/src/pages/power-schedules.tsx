@@ -7,6 +7,7 @@ import { AlertCircle, CalendarClock, Eye, Pencil, Play, Plus, Trash2, X } from '
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { absoluteTime, DASH, relativeTime } from '@/lib/format'
+import { controlDevices, type ControlDevice } from '@/lib/jobs'
 import { plural } from '@/lib/locations'
 import { useTree } from '@/lib/queries'
 import {
@@ -58,22 +59,43 @@ export function PowerSchedulesPage() {
   const [removing, setRemoving] = useState<PowerSchedule | null>(null)
   const warnDefault = q.data?.warn_minutes_default ?? 5
 
+  // Phones (like the Jobs page): the name column takes the space and shows the hidden columns as sub-lines.
   const cols: Column<PowerSchedule>[] = [
     {
       key: 'name',
       header: 'Name',
       sort: (s) => s.name,
-      cell: (s) => <span className="font-medium text-text">{s.name}</span>,
+      fill: true,
+      className: 'min-w-36',
+      cell: (s) => (
+        <div className="flex min-w-0 flex-col">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-medium text-text" title={s.name}>
+              {s.name}
+            </span>
+            {s.enabled ? null : (
+              <span className="sm:hidden">
+                <StatusBadge status={{ kind: 'unknown', label: 'Paused' }} />
+              </span>
+            )}
+          </span>
+          <span className="block truncate text-xs text-subtle sm:hidden">
+            {scheduleActionLabel[s.action]} · {scheduleWhen(s)}
+          </span>
+          <span className="block truncate text-xs text-subtle md:hidden" title={targetSummary(s)}>
+            {targetSummary(s)}
+          </span>
+        </div>
+      ),
     },
-    { key: 'action', header: 'Action', sort: (s) => s.action, cell: (s) => scheduleActionLabel[s.action] },
-    { key: 'when', header: 'When (India time)', sort: (s) => s.time_ist, cell: (s) => scheduleWhen(s) },
+    { key: 'action', header: 'Action', sort: (s) => s.action, cell: (s) => scheduleActionLabel[s.action], hideBelow: 'sm' },
+    { key: 'when', header: 'When (India time)', sort: (s) => s.time_ist, cell: (s) => scheduleWhen(s), hideBelow: 'sm' },
     {
       key: 'targets',
       header: 'Devices',
-      fill: true,
-      className: 'min-w-40',
+      hideBelow: 'md',
       cell: (s) => (
-        <span className="block truncate" title={targetSummary(s)}>
+        <span className="block max-w-64 truncate" title={targetSummary(s)}>
           {targetSummary(s)}
         </span>
       ),
@@ -102,6 +124,7 @@ export function PowerSchedulesPage() {
     {
       key: 'enabled',
       header: 'Status',
+      hideBelow: 'sm',
       sort: (s) => (s.enabled ? 0 : 1),
       cell: (s) => <StatusBadge status={s.enabled ? { kind: 'ok', label: 'On' } : { kind: 'unknown', label: 'Paused' }} />,
     },
@@ -140,7 +163,7 @@ export function PowerSchedulesPage() {
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
         title="Power schedules"
-        description="Shut down or restart groups of PCs at a set time. Devices marked “never switch off” are always left out, and the power rules apply (logged-in RDP users, trading PCs in market hours). A PC that is off at that time is not switched later."
+        description="Shut down or restart groups of PCs at a set time. Devices marked “never switch off” are always left out, and the power rules apply (RDP servers and shared PCs with users, Remote Desktop sessions, trading PCs in market hours). A PC that is off at that time is not switched later."
         actions={
           <Button variant="primary" icon={<Plus />} onClick={() => setEditing('new')}>
             Add schedule
@@ -250,6 +273,15 @@ function ScheduleDialog({ schedule, warnDefault, onClose }: { schedule: PowerSch
   }
 
   const targets: ScheduleTarget[] = seesAll ? ['rooms', 'branches', 'devices', 'all'] : ['rooms', 'branches', 'devices']
+  const placeTarget = v.target === 'branches' || v.target === 'rooms'
+  // The room / branch counts: only devices a schedule can switch (approved, with the Orbit agent), not the tree's totals.
+  const switchable = useQuery({
+    queryKey: ['control-devices', 'power.schedule'],
+    queryFn: () => controlDevices('power.schedule'),
+    enabled: placeTarget,
+    staleTime: 30_000,
+  })
+  const counts = switchable.data ? agentCounts(switchable.data.items) : null
 
   return (
     <Dialog
@@ -336,12 +368,18 @@ function ScheduleDialog({ schedule, warnDefault, onClose }: { schedule: PowerSch
             </NativeSelect>
           )}
         </Field>
-        {v.target === 'branches' || v.target === 'rooms' ? (
+        {placeTarget ? (
           <Group legend={v.target === 'branches' ? 'Branches' : 'Rooms'} error={errors.target_ids}>
             {tree.isLoading ? (
               <Skeleton className="h-24 w-full" />
             ) : (
-              <PlacePicker branches={tree.data ?? []} kind={v.target} selected={v.target_ids} onChange={(ids) => set('target_ids', ids)} />
+              <PlacePicker
+                branches={tree.data ?? []}
+                kind={v.target as 'branches' | 'rooms'}
+                counts={counts}
+                selected={v.target_ids}
+                onChange={(ids) => set('target_ids', ids)}
+              />
             )}
           </Group>
         ) : null}
@@ -385,7 +423,7 @@ function ScheduleDialog({ schedule, warnDefault, onClose }: { schedule: PowerSch
           checked={v.skip_if_user_active}
           onCheckedChange={(on) => set('skip_if_user_active', on)}
           label="Skip PCs where someone is logged in"
-          description="Off: they get the warning and are switched off anyway. RDP servers with users are always refused."
+          description="Off: they get the warning and are switched off anyway. The power rules always refuse: RDP servers and shared PCs with users, any PC or server with a Remote Desktop session or two or more sessions, and trading PCs (on a trading network or marked “Trading PC”) while the market is open. Devices marked “never switch off” are always left out."
         />
         <Checkbox checked={v.enabled} onCheckedChange={(on) => set('enabled', on)} label="Schedule is on" description="Off: it keeps its settings but doesn’t run." />
         {error ? (
@@ -400,15 +438,38 @@ function ScheduleDialog({ schedule, warnDefault, onClose }: { schedule: PowerSch
   )
 }
 
+interface AgentCounts {
+  branches: Map<number, number>
+  rooms: Map<number, number>
+}
+
+/** Devices a schedule can switch per branch and room (PCs and servers with the Orbit agent; agentless rows can't). */
+function agentCounts(devices: ControlDevice[]): AgentCounts {
+  const out: AgentCounts = { branches: new Map(), rooms: new Map() }
+  for (const d of devices) {
+    if (!POWER_TYPES.includes(d.type)) continue
+    if (d.branch_id !== null) out.branches.set(d.branch_id, (out.branches.get(d.branch_id) ?? 0) + 1)
+    if (d.room_id !== null) out.rooms.set(d.room_id, (out.rooms.get(d.room_id) ?? 0) + 1)
+  }
+  return out
+}
+
+/** "4 devices with the Orbit agent"; nothing while the counts load. */
+function agentText(counts: Map<number, number> | undefined, id: number): string | undefined {
+  return counts ? `${plural(counts.get(id) ?? 0, 'device')} with the Orbit agent` : undefined
+}
+
 /** Branches or rooms (grouped by branch) as checkboxes; only what the user can see. */
 function PlacePicker({
   branches,
   kind,
+  counts,
   selected,
   onChange,
 }: {
   branches: Branch[]
   kind: 'branches' | 'rooms'
+  counts: AgentCounts | null
   selected: number[]
   onChange: (ids: number[]) => void
 }) {
@@ -422,7 +483,7 @@ function PlacePicker({
             checked={selected.includes(b.id)}
             onCheckedChange={(on) => onChange(toggle(selected, b.id, on))}
             label={b.name}
-            description={plural(b.total, 'device')}
+            description={agentText(counts?.branches, b.id)}
           />
         ))}
       </div>
@@ -441,7 +502,7 @@ function PlacePicker({
                   checked={selected.includes(r.id)}
                   onCheckedChange={(on) => onChange(toggle(selected, r.id, on))}
                   label={r.name}
-                  description={`${b.code}-${r.code} · ${plural(r.total, 'device')}`}
+                  description={[`${b.code}-${r.code}`, agentText(counts?.rooms, r.id)].filter(Boolean).join(' · ')}
                 />
               ))}
             </div>

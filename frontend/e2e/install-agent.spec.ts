@@ -47,7 +47,17 @@ async function openDialog(page: Page, pc: Pc): Promise<Locator> {
   await page.getByRole('button', { name: 'Install agent' }).first().click()
   const dialog = page.getByRole('dialog', { name: `Install the Orbit agent on ${pc.hostname}` })
   await expect(dialog).toBeVisible()
+  await openAdvanced(dialog)
   return dialog
+}
+
+/** Orbit Setup comes first (Phase 2b); the PowerShell steps are folded under "Advanced". */
+async function openAdvanced(dialog: Locator) {
+  await expect(dialog.getByRole('heading', { name: 'Use Orbit Setup (recommended)' })).toBeVisible()
+  const toggle = dialog.getByRole('button', { name: 'Advanced: install with PowerShell' })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
 }
 
 async function a11yBothThemes(page: Page, label: string) {
@@ -189,6 +199,8 @@ test.describe('Install agent', () => {
 
     await page.getByRole('button', { name: 'Install agent on a PC' }).click()
     const dialog = page.getByRole('dialog', { name: 'Install the Orbit agent on a PC' })
+    await expect(dialog.getByRole('link', { name: 'Make an install code' })).toHaveAttribute('href', '/admin/install-codes')
+    await openAdvanced(dialog)
     // Any PC: Orbit doesn't know its network, so both addresses are tested.
     await expect(dialog).toContainText("Orbit doesn't know this PC's network, so test both Orbit addresses.")
     await expect(dialog).toContainText('Approve it into a room.')
@@ -212,7 +224,7 @@ test.describe('Install agent', () => {
     watch.expectClean()
   })
 
-  test('staff without "Add, approve, move and retire devices" see no Install agent button', async ({ page }) => {
+  test('staff without "Install Orbit on PCs" see no Install agent button', async ({ page }) => {
     await page.route('**/api/auth/me', async (route) => {
       const res = await route.fetch()
       const me = await res.json()

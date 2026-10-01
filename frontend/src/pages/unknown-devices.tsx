@@ -1,11 +1,11 @@
-// Pending → Unknown devices (found by the network scan, no agent): approve one as a printer, switch or other
+// Pending → Unknown devices (seen on the network by the PCs' agents or the scan, no agent): approve one as a printer, switch or other
 // device with a room and a name, ignore it, and bring ignored ones back.
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, EyeOff, RotateCcw } from 'lucide-react'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
-import { absoluteTime, relativeTime, DASH } from '@/lib/format'
+import { absoluteTime, relativeTime, DASH, ipSortKey } from '@/lib/format'
 import { deviceTypeLabel } from '@/lib/status'
 import type { Branch, DeviceSummary, DeviceType, IgnoredDevice } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
@@ -61,7 +61,7 @@ export function ApproveUnknownDialog({ device, branches, onClose }: { device: De
       open
       onOpenChange={(v) => !v && onClose()}
       title={`Approve ${label}`}
-      description={`Found by the network scan${device.guessed_kind ? `; it looks like: ${KIND_LABEL[device.guessed_kind] ?? 'Unknown'}` : ''}. It has no Orbit agent, so Orbit only checks that it answers.`}
+      description={`Seen on the network by Orbit's agents or the network scan${device.guessed_kind ? `; it looks like: ${KIND_LABEL[device.guessed_kind] ?? 'Unknown'}` : ''}. It has no Orbit agent, so Orbit only checks that it answers.`}
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
@@ -161,7 +161,7 @@ export function IgnoredDevicesCard() {
   if (items.length === 0) return null
 
   const cols: Column<IgnoredDevice>[] = [
-    { key: 'ip', header: 'IP', mono: true, sort: (d) => d.primary_ip, cell: (d) => d.primary_ip ?? DASH },
+    { key: 'ip', header: 'IP', mono: true, sort: (d) => ipSortKey(d.primary_ip), cell: (d) => d.primary_ip ?? DASH },
     { key: 'host', header: 'Name (if known)', mono: true, cell: (d) => (d.hostname !== d.primary_ip ? d.hostname : DASH), hideBelow: 'md' },
     { key: 'kind', header: 'Looks like', cell: (d) => (d.guessed_kind ? (KIND_LABEL[d.guessed_kind] ?? 'Unknown') : DASH), hideBelow: 'md' },
     {
@@ -215,7 +215,7 @@ export function IgnoredDevicesCard() {
             Ignored devices <StatusBadge status={{ kind: 'unknown', label: `${items.length}` }} />
           </span>
         }
-        description="Hidden from Pending. The network scan still sees them but does not list them again."
+        description="Hidden from Pending. Orbit still sees them on the network but does not list them again."
       />
       <DataTable caption="Ignored devices" rows={items} columns={cols} rowKey={(d) => d.id} initialSort={{ key: 'at', dir: 'desc' }} />
     </Card>

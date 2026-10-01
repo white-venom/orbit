@@ -71,7 +71,8 @@ $specs = @(
     @{ Key = 'orbit.inventory'; Script = 'inventory.ps1'; Kind = 'object'
        Fields = @('hostname','manufacturer','model','bios_serial','cpu','cpu_cores','ram_gb','disks','domain','workgroup','logged_in_user',
                   'chassis','chassis_types','os.name','os.version','os.build','os.install_date','os.last_boot_at','os.product_type',
-                  'windows_activation.status','windows_activation.status_code','windows_activation.channel','windows_activation.partial_key'); ItemFields = @() }
+                  'windows_activation.status','windows_activation.status_code','windows_activation.channel','windows_activation.partial_key',
+                  'monitors','peripherals.keyboards','peripherals.mice','printers','network_link.kind','network_link.wifi'); ItemFields = @() }
     @{ Key = 'orbit.ips'; Script = 'ips.ps1'; Kind = 'array'; Fields = @(); ItemFields = @('interface','ip','prefix','mac','gateway','dhcp') }
     @{ Key = 'orbit.software'; Script = 'software.ps1'; Kind = 'array'; Fields = @(); ItemFields = @('name','version','publisher','installed_on') }
     @{ Key = 'orbit.ports'; Script = 'ports.ps1'; Kind = 'array'; Fields = @(); ItemFields = @('proto','port','address','process') }
@@ -84,7 +85,17 @@ $specs = @(
        ItemFields = @('session_id','username','domain','state','client_name','client_ip','logon_at','idle_seconds','cpu_pct','mem_mb',
                       'process_count','disk_read_bps','disk_write_bps','gpu_pct','connections','top_apps','processes') }
     @{ Key = 'orbit.idle'; Script = 'idle.ps1'; Kind = 'array'; Args = @('-IdleDir', $idleDir); Fields = @(); ItemFields = @('user','last_input_at','session_id') }
-    @{ Key = 'orbit.security'; Script = 'security.ps1'; Kind = 'object'; Fields = @('antivirus','windows_update'); ItemFields = @() }
+    @{ Key = 'orbit.security'; Script = 'security.ps1'; Kind = 'object'; ItemFields = @()
+       Fields = @('antivirus','windows_update','bitlocker.volumes','bitlocker.system_drive','local_admins','screen_lock.enabled','screen_lock.timeout_seconds',
+                  'screen_lock.source','firewall.domain','firewall.private','firewall.public') }
+    # Agent 0.2.4. The session helper's file from step 2 is in the temp idle folder.
+    @{ Key = 'orbit.activity'; Script = 'activity.ps1'; Kind = 'object'; Args = @('-IdleDir', $idleDir); Fields = @('day','users','collected_at'); ItemFields = @() }
+    # Normal user: the System / Application / Partition logs are readable, so real events may come back (first run: 30 days).
+    @{ Key = 'orbit.events'; Script = 'events.ps1'; Kind = 'object'; Fields = @('events','collected_at','sources'); ItemFields = @() }
+    # Agent 0.2.4: the IPv4 neighbour (ARP) table of the LAN cards (network discovery behind the VM's NAT); native API
+    # first, then the arp.exe fallback, which must give the same entries.
+    @{ Key = 'orbit.neighbors'; Script = 'neighbors.ps1'; Kind = 'object'; Fields = @('collected_at','source','neighbors'); ItemFields = @() }
+    @{ Key = 'orbit.neighbors (arp -a fallback)'; Script = 'neighbors.ps1'; Kind = 'object'; Args = @('-ForceArp'); Fields = @('collected_at','source','neighbors'); ItemFields = @() }
     # The Security log needs admin/SYSTEM: as a normal user the expected result is [] plus a stderr note.
     @{ Key = 'orbit.logons'; Script = 'logons.ps1'; Kind = 'array'; Fields = @(); AdminOnly = $true
        ItemFields = @('at','event','user','domain','logon_type','source_ip','source_host','logon_id') }
@@ -111,6 +122,22 @@ if ($hf.Count -ge 1) {
     $h = [IO.File]::ReadAllText($hf[0].FullName) | ConvertFrom-Json
     Write-Host ("ok    helper wrote {0} in {1} ms: user={2} session={3} idle={4}s windows={5}" -f $hf[0].Name, $sw.ElapsedMilliseconds, $h.user, $h.session_id, $h.idle_seconds, @($h.windows).Count)
 } else { $failures++; Write-Host "FAIL  helper wrote no file" -ForegroundColor Red }
+# Agent 0.2.4: the same pass keeps today's work hours / app usage in <session>-<user SID>.activity. A second pass a
+# few seconds later must continue the same file and add the time in between (active or pending idle).
+$af = @(Get-ChildItem -LiteralPath $idleDir -Filter *.activity)
+if ($af.Count -eq 1) {
+    $a1 = [IO.File]::ReadAllText($af[0].FullName) | ConvertFrom-Json
+    Start-Sleep -Seconds 2
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $agentDir 'helper\OrbitSessionHelper.ps1') -Once -OutputDir $idleDir
+    $a2 = [IO.File]::ReadAllText($af[0].FullName) | ConvertFrom-Json
+    $added = ([int]$a2.active_seconds + [int]$a2.pending_idle_seconds) - ([int]$a1.active_seconds + [int]$a1.pending_idle_seconds)
+    $mySid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $jsonFiles = @(Get-ChildItem -LiteralPath $idleDir -Filter *.json).Count
+    if ($a2.user_sid -ne $mySid -or $af[0].Name -ne ('{0}-{1}.activity' -f $a2.session_id, $mySid)) { $failures++; Write-Host "FAIL  activity file name / user_sid" -ForegroundColor Red }
+    elseif ($added -lt 1 -or $added -gt 30) { $failures++; Write-Host "FAIL  second helper pass added $added s (expected the few seconds in between)" -ForegroundColor Red }
+    elseif ($jsonFiles -ne 1) { $failures++; Write-Host "FAIL  the second pass made a new idle file instead of replacing it ($jsonFiles .json files)" -ForegroundColor Red }
+    else { Write-Host ("ok    activity file continued: +{0} s (active {1} s, apps: {2})" -f $added, $a2.active_seconds, ((@($a2.apps) | ForEach-Object { $_.app }) -join ', ')) }
+} else { $failures++; Write-Host "FAIL  helper wrote $($af.Count) activity files (expected 1)" -ForegroundColor Red }
 
 # ---------- 3. collectors ----------
 Write-Host "`n== Collectors =="
@@ -196,6 +223,67 @@ foreach ($s in $specs) {
                     if ($text -match '[A-Z0-9]{5}(-[A-Z0-9]{5}){4}') { $problems += 'output contains a full product key' }
                     $summary += ', activation={0} ({1})' -f $wa.status, $wa.channel
                 }
+                if ($s.Key -eq 'orbit.inventory' -and $obj.PSObject.Properties['network_link']) {
+                    # Agent 0.2.4: monitors, keyboards / mice, printers, cable or Wi-Fi (shapes in docs/api-contract.md).
+                    if (@('ethernet', 'wifi', 'both', 'none') -notcontains [string]$obj.network_link.kind) { $problems += "bad network_link.kind '$($obj.network_link.kind)'" }
+                    foreach ($m in @($obj.monitors)) { $problems += Test-Fields $m @('manufacturer', 'model', 'serial', 'year') 'monitors.' }
+                    foreach ($p in @($obj.printers)) { $problems += Test-Fields $p @('name', 'driver', 'port', 'network', 'default', 'shared') 'printers.' }
+                    if ($text -match '(?i)"(password|key_material|profile)"') { $problems += 'output contains Wi-Fi profile or key data' }
+                    $summary += ', link={0}, {1} monitors, {2} keyboards, {3} mice, {4} printers' -f $obj.network_link.kind, @($obj.monitors).Count,
+                        @($obj.peripherals.keyboards).Count, @($obj.peripherals.mice).Count, @($obj.printers).Count
+                }
+                if ($s.Key -eq 'orbit.security') {
+                    if (@('on', 'off', 'unknown') -notcontains [string]$obj.bitlocker.system_drive) { $problems += "bad bitlocker.system_drive '$($obj.bitlocker.system_drive)'" }
+                    if (@('policy', 'user', 'none', 'unknown') -notcontains [string]$obj.screen_lock.source) { $problems += "bad screen_lock.source '$($obj.screen_lock.source)'" }
+                    foreach ($a in @($obj.local_admins)) {
+                        if ($null -eq $a) { continue }
+                        $problems += Test-Fields $a @('name', 'kind', 'source') 'local_admins.'
+                        if (@('user', 'group') -notcontains [string]$a.kind) { $problems += "bad local_admins.kind '$($a.kind)'" }
+                        if (@('local', 'domain', 'azure', 'unknown') -notcontains [string]$a.source) { $problems += "bad local_admins.source '$($a.source)'" }
+                    }
+                    $summary = 'bitlocker={0}{1}, {2} admins, screen lock={3} ({4}), firewall d/p/p={5}/{6}/{7}' -f $obj.bitlocker.system_drive,
+                        $(if ($obj.bitlocker.reason) { " ($($obj.bitlocker.reason))" } else { '' }), @($obj.local_admins).Count, $obj.screen_lock.enabled,
+                        $obj.screen_lock.source, $obj.firewall.domain, $obj.firewall.private, $obj.firewall.public
+                }
+                if ($s.Key -eq 'orbit.activity') {
+                    if ([string]$obj.day -notmatch '^\d{4}-\d{2}-\d{2}$') { $problems += "bad day '$($obj.day)'" }
+                    foreach ($u in @($obj.users)) {
+                        $problems += Test-Fields $u @('username', 'first_active_at', 'last_active_at', 'active_seconds', 'idle_seconds', 'apps') 'users.'
+                        foreach ($a in @($u.apps)) { $problems += Test-Fields $a @('app', 'title', 'seconds') 'users.apps.' }
+                    }
+                    $summary = 'day={0}, {1} users' -f $obj.day, @($obj.users).Count
+                }
+                if ($s.Key -eq 'orbit.events') {
+                    $kinds = @{}
+                    foreach ($e in @($obj.events)) {
+                        $problems += Test-Fields $e @('kind', 'at', 'title', 'detail', 'key') 'events.'
+                        if (@('usb_connected', 'bsod', 'app_crash', 'app_hang') -notcontains [string]$e.kind) { $problems += "bad event kind '$($e.kind)'" }
+                        if ([string]$e.key -notmatch '^[a-z_]+:[0-9a-f]{20}$') { $problems += "bad event key '$($e.key)'" }
+                        $kinds[[string]$e.kind] = 1 + [int]$kinds[[string]$e.kind]
+                    }
+                    if (@($obj.events).Count -gt 200) { $problems += 'more than 200 events in one run' }
+                    $summary = '{0} events ({1}); sources {2}' -f @($obj.events).Count, (($kinds.Keys | Sort-Object | ForEach-Object { "$_ $($kinds[$_])" }) -join ', '),
+                        (($obj.sources.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' ')
+                }
+                if ($s.Key -like 'orbit.neighbors*') {
+                    $ownIps = @([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | ForEach-Object { $_.GetIPProperties().UnicastAddresses } | ForEach-Object { $_.Address.ToString() })
+                    $wantSource = if ($s.Key -like '*fallback*') { 'arp' } else { 'api' }
+                    if ([string]$obj.source -ne $wantSource) { $problems += "source '$($obj.source)', expected '$wantSource'" }
+                    $ns = @($obj.neighbors)
+                    foreach ($n in $ns) {
+                        $problems += Test-Fields $n @('ip', 'mac', 'state', 'interface') 'neighbors.'
+                        if (@('reachable', 'stale', 'permanent') -notcontains [string]$n.state) { $problems += "bad state '$($n.state)'" }
+                        if ([string]$n.mac -notmatch '^[0-9A-F]{2}(:[0-9A-F]{2}){5}$' -or [string]$n.mac -eq '00:00:00:00:00:00') { $problems += "bad mac '$($n.mac)'" }
+                        elseif (([Convert]::ToInt32(([string]$n.mac).Substring(0, 2), 16) -band 1) -ne 0) { $problems += "multicast mac $($n.mac)" }
+                        $first = [int](([string]$n.ip).Split('.')[0])
+                        if ($first -ge 224 -or ([string]$n.ip).StartsWith('169.254.') -or $ownIps -contains [string]$n.ip) { $problems += "address $($n.ip) must be skipped" }
+                    }
+                    if ($ns.Count -gt 1024) { $problems += "more than 1024 neighbours" }
+                    # The collector itself must stay fast (the item runs every 15 min on every PC): < 0.5 s plus powershell.exe start-up.
+                    if ($warm.Ms -gt 1500) { $problems += "slow for this item: $($warm.Ms) ms" }
+                    $summary = '{0} neighbours ({1} reachable, {2} stale, {3} permanent) on {4}' -f $ns.Count, @($ns | Where-Object { $_.state -eq 'reachable' }).Count,
+                        @($ns | Where-Object { $_.state -eq 'stale' }).Count, @($ns | Where-Object { $_.state -eq 'permanent' }).Count, ((@($ns | ForEach-Object { $_.interface }) | Sort-Object -Unique) -join ', ')
+                }
             }
         }
     }
@@ -224,6 +312,56 @@ try {
     if ($ro.Count -ne @($uo.users).Count) { throw "orbit.sessions has $($ro.Count) sessions, orbit.users $(@($uo.users).Count)" }
     Write-Host ("orbit.sessions reusing orbit.users: ok ({0} sessions, {1} ms)" -f $ro.Count, $r.Ms)
 } catch { $failures++; Write-Host "FAIL  orbit.sessions reuse: $($_.Exception.Message)" -ForegroundColor Red }
+# orbit.activity: all of a user's sessions of today are added up; yesterday's file and a file that names another
+# user (but is owned by this test account) are left out.
+$actDir = Join-Path $testData 'activity-merge'
+New-Item -ItemType Directory -Path $actDir -Force | Out-Null
+$mySid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$myName = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$todayIst = [datetime]::UtcNow.AddMinutes(330).ToString('yyyy-MM-dd')
+$yesterdayIst = [datetime]::UtcNow.AddMinutes(330).AddDays(-1).ToString('yyyy-MM-dd')
+function Write-ActivityFile([string]$Name, [hashtable]$Doc) { [IO.File]::WriteAllText((Join-Path $actDir $Name), (ConvertTo-Json -InputObject $Doc -Depth 5 -Compress)) }
+Write-ActivityFile "3-$mySid.activity" @{ v = 1; user = $myName; user_sid = $mySid; session_id = 3; day = $todayIst; first_active_at = "$($todayIst)T03:40:00Z"
+    last_active_at = "$($todayIst)T06:00:00Z"; active_seconds = 3600; idle_seconds = 600
+    apps = @(@{ app = 'excel'; title = 'Microsoft Excel'; seconds = 2000 }, @{ app = 'chrome'; title = 'Google Chrome'; seconds = 1000 }) }
+Write-ActivityFile "5-$mySid.activity" @{ v = 1; user = $myName; user_sid = $mySid; session_id = 5; day = $todayIst; first_active_at = "$($todayIst)T03:30:00Z"
+    last_active_at = "$($todayIst)T07:00:00Z"; active_seconds = 1200; idle_seconds = 300; apps = @(@{ app = 'EXCEL'; title = 'Microsoft Excel'; seconds = 500 }) }
+Write-ActivityFile "6-$mySid.activity" @{ v = 1; user = $myName; user_sid = $mySid; session_id = 6; day = $yesterdayIst; active_seconds = 9999; idle_seconds = 1; apps = @() }
+Write-ActivityFile '7-S-1-5-21-1-2-3-1001.activity' @{ v = 1; user = 'OTHER\mallory'; user_sid = 'S-1-5-21-1-2-3-1001'; session_id = 7; day = $todayIst; active_seconds = 50000; idle_seconds = 1; apps = @() }
+$m = Invoke-Collector -Script 'activity.ps1' -ExtraArgs @('-IdleDir', $actDir)
+try {
+    $mo = ConvertFrom-Json -InputObject $m.StdOut
+    $mu = @($mo.users)
+    $excel = @($mu[0].apps | Where-Object { $_.app -eq 'excel' })
+    if ($mu.Count -ne 1) { throw "expected 1 user, got $($mu.Count) (a file naming another user must be ignored)" }
+    if ([int]$mu[0].active_seconds -ne 4800 -or [int]$mu[0].idle_seconds -ne 900) { throw "active/idle $($mu[0].active_seconds)/$($mu[0].idle_seconds), expected 4800/900" }
+    if ([string]$mu[0].first_active_at -ne "$($todayIst)T03:30:00Z" -or [string]$mu[0].last_active_at -ne "$($todayIst)T07:00:00Z") { throw 'first / last activity not merged' }
+    if ($excel.Count -ne 1 -or [int]$excel[0].seconds -ne 2500) { throw 'excel seconds not added up across sessions' }
+    Write-Host ("orbit.activity merge: ok (2 sessions, other user's and yesterday's files ignored, {0} ms)" -f $m.Ms)
+} catch { $failures++; Write-Host "FAIL  orbit.activity merge: $($_.Exception.Message) :: $($m.Text)" -ForegroundColor Red }
+# orbit.neighbors: the native table read (fixed struct offsets) must agree with Get-NetNeighbor and with arp.exe.
+$nApi = Invoke-Collector -Script 'neighbors.ps1'
+$nArp = Invoke-Collector -Script 'neighbors.ps1' -ExtraArgs @('-ForceArp')
+try {
+    $apiRows = @((ConvertFrom-Json -InputObject $nApi.StdOut).neighbors)
+    $arpRows = @((ConvertFrom-Json -InputObject $nArp.StdOut).neighbors)
+    $apiKeys = @($apiRows | ForEach-Object { "$($_.ip)|$($_.mac)" })
+    $arpKeys = @($arpRows | ForEach-Object { "$($_.ip)|$($_.mac)" })
+    $diff = @($apiKeys | Where-Object { $arpKeys -notcontains $_ }) + @($arpKeys | Where-Object { $apiKeys -notcontains $_ })
+    # A few entries may come or go between the two reads; the lists must still be nearly the same.
+    if ($diff.Count -gt [Math]::Max(2, [int]($apiKeys.Count / 10))) { throw "native and arp.exe differ in $($diff.Count) entries: $($diff[0..4] -join ', ')" }
+    $known = $null
+    try {
+        $known = @{}
+        foreach ($x in @(Get-NetNeighbor -AddressFamily IPv4 -ErrorAction Stop)) { $known["$($x.IPAddress)|$(([string]$x.LinkLayerAddress).Replace('-', ':').ToUpper())"] = $true }
+    } catch { $known = $null }
+    if ($null -ne $known) {
+        $notKnown = @($apiKeys | Where-Object { -not $known.ContainsKey($_) })
+        if ($notKnown.Count -gt 2) { throw "entries not in Get-NetNeighbor: $($notKnown[0..4] -join ', ')" }
+    }
+    Write-Host ("orbit.neighbors cross-check: ok ({0} native, {1} arp.exe, {2}; {3} ms / {4} ms)" -f $apiKeys.Count, $arpKeys.Count,
+        $(if ($null -ne $known) { 'all in Get-NetNeighbor' } else { 'Get-NetNeighbor not available' }), $nApi.Ms, $nArp.Ms)
+} catch { $failures++; Write-Host "FAIL  orbit.neighbors cross-check: $($_.Exception.Message)" -ForegroundColor Red }
 $d = Invoke-Collector -Script 'internet.ps1' -ExtraArgs @('-Detail')
 Write-Host ("orbit.internet.detail: {0} ({1} ms)" -f $d.Text, $d.Ms)
 # The one run with the best-effort public-IP lookup (https://api.ipify.org); null is fine when it is unreachable.

@@ -10,6 +10,9 @@ Two levels for devices:
 
 A serving server is seen when its `serves_branch_id` is one of the user's `branch_ids`, or its
 `serves_room_id` (the default room for its clients) is one of the user's `room_ids`.
+
+A pending PC has no room yet. When Orbit Setup asked for a room in the user's scope (`asked_ids`), the user
+manages it like a device in that room, so branch staff who made the install code can approve the PC.
 """
 
 from __future__ import annotations
@@ -33,15 +36,37 @@ class Scope:
     branch_ids: frozenset[int]
     room_ids: frozenset[int]
     room_branch_ids: frozenset[int]  # branches that hold one of room_ids
+    asked_ids: frozenset[int] = frozenset()  # pending PCs whose Orbit Setup asked for a room in scope
 
     @classmethod
     def for_user(cls, db: Session, user: User) -> Scope:
         raw = effective_scope(user)
         room_ids = frozenset(raw["room_ids"])
         room_branch_ids: frozenset[int] = frozenset()
-        if room_ids and not raw["all"]:
+        if raw["all"]:
+            return cls(True, frozenset(raw["branch_ids"]), room_ids, room_branch_ids)
+        if room_ids:
             room_branch_ids = frozenset(db.scalars(select(Room.branch_id).where(Room.id.in_(room_ids))).all())
-        return cls(raw["all"], frozenset(raw["branch_ids"]), room_ids, room_branch_ids)
+        scope = cls(False, frozenset(raw["branch_ids"]), room_ids, room_branch_ids)
+        asked = scope._asked_ids(db)
+        return cls(scope.all, scope.branch_ids, room_ids, room_branch_ids, asked) if asked else scope
+
+    def _asked_ids(self, db: Session) -> frozenset[int]:
+        if not self.branch_ids and not self.room_ids:
+            return frozenset()
+        from .setup import requested_rooms  # setup imports this module
+
+        waiting = db.scalars(
+            select(Device).where(Device.state == "pending", Device.room_id.is_(None), Device.discovered_by == "agent")
+        ).all()
+        asked = requested_rooms(db, waiting)
+        if not asked:
+            return frozenset()
+        rooms = {room_id for room_id, _ in asked.values()}
+        branch_of = dict(db.execute(select(Room.id, Room.branch_id).where(Room.id.in_(rooms))).tuples().all())
+        return frozenset(
+            device_id for device_id, (room_id, _) in asked.items() if self.sees_room(room_id, branch_of.get(room_id))
+        )
 
     def sees_branch(self, branch_id: int | None) -> bool:
         if self.all:
@@ -69,7 +94,7 @@ class Scope:
         if self.all:
             return True
         if device.room is None:
-            return False
+            return device.state == "pending" and device.id in self.asked_ids
         return self.sees_room(device.room_id, device.room.branch_id)
 
     def sees_served(self, device: Device) -> bool:
@@ -98,6 +123,8 @@ class Scope:
             conds.append(Device.room_id.in_(select(Room.id).where(Room.branch_id.in_(self.branch_ids))))
         if self.room_ids:
             conds.append(Device.room_id.in_(self.room_ids))
+        if self.asked_ids:
+            conds.append(and_(Device.state == "pending", Device.id.in_(self.asked_ids)))
         if not conds:
             return false()
         return or_(*conds)

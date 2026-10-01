@@ -83,6 +83,11 @@ try {
     $allowedBad = @($dangerous | Where-Object { Test-KeyAllowed $rules $_ })
     Add-Result 'file, registry, WMI, web, command and scan keys are denied' ($allowedBad.Count -eq 0) ($allowedBad -join ', ')
     Add-Result 'orbit.* keys with and without parameters are allowed' ((Test-KeyAllowed $rules 'orbit.inventory') -and (Test-KeyAllowed $rules 'orbit.linecheck["10.0.0.1"]') -and -not (Test-KeyAllowed $rules 'orbitx.inventory[1]'))
+    # Agent 0.2.4: the new items are in the template, allowed, and served by orbit.conf.
+    $newKeys = @('orbit.activity', 'orbit.events', 'orbit.neighbors')
+    $confText = [IO.File]::ReadAllText($OrbitConf)
+    $missing = @($newKeys | Where-Object { ($keys -notcontains $_) -or -not (Test-KeyAllowed $rules $_) -or ($confText -notmatch ('(?m)^UserParameter=' + [regex]::Escape($_) + ',')) })
+    Add-Result "agent 0.2.4 keys ($($newKeys -join ', ')): in the template, allowed and in orbit.conf" ($missing.Count -eq 0) ($missing -join ', ')
 
     # ------------------------------------------------------------ 3. orbit.conf
     $ups = @(Get-Content -LiteralPath $OrbitConf | Where-Object { $_ -match '^UserParameter=' })

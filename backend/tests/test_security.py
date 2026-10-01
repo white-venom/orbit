@@ -148,7 +148,20 @@ def test_fleet_shape_and_demo_variety(admin: TestClient) -> None:
     r = admin.get("/api/security")
     assert r.status_code == 200, r.text
     body = r.json()
-    assert set(body) == {"as_of", "totals", "antivirus", "updates", "activation", "risky_ports", "issues"}
+    assert set(body) == {
+        "as_of",
+        "totals",
+        "antivirus",
+        "updates",
+        "activation",
+        "risky_ports",
+        "issues",
+        # Security status from agent 0.2.4 (test_security_status.py)
+        "encryption",
+        "screen_lock",
+        "firewall",
+        "local_admins",
+    }
     assert body["as_of"].endswith("Z")
     t = body["totals"]
     assert set(t) == {"devices", "with_issues", "critical", "warning"}

@@ -10,7 +10,7 @@ Change detection (req 22–25) compares the latest value with the previous one.
 
 | Key | Interval | Item timeout (7.0) | Templates | Output | Feeds (contract) |
 |---|---|---|---|---|---|
-| `orbit.inventory` | 1h | 15s | all Windows | JSON object | `DeviceDetail.hardware`, `.os`, `.windows_activation`, `DeviceSummary.hostname / serial / os_name / logged_in_user / uptime_seconds` and the list's brand / model / CPU / RAM / storage columns, `agent_version`, req 5, 13, 22, 25 |
+| `orbit.inventory` | 1h | 15s | all Windows | JSON object | `DeviceDetail.hardware` (0.2.4: monitors, keyboards / mice, printers, cable or Wi-Fi), `.os`, `.windows_activation`, `DeviceSummary.hostname / serial / os_name / logged_in_user / uptime_seconds` and the list's brand / model / CPU / RAM / storage columns, `agent_version`, req 5, 13, 22, 25 |
 | `orbit.ips` | 10m | 5s | all Windows | JSON array | `DeviceDetail.ips`, `DeviceSummary.primary_ip` (item 0), `Network` source=agent, req 8 |
 | `orbit.software` | 6h | 15s | all Windows | JSON array | `DeviceDetail.software`, req 5, 23 (new-software alert) |
 | `orbit.ports` | 10m | 10s | all Windows | JSON array | `DeviceDetail.open_ports`, req 12 |
@@ -19,8 +19,11 @@ Change detection (req 22–25) compares the latest value with the previous one.
 | `orbit.users.count` | dependent | – | all Windows | number | Zabbix graphs/triggers only (`$.users.length()`) |
 | `orbit.sessions` | 60s | 10s | **RDP servers only** | JSON array | fallback for `RdpSession` when `orbit.users` has no fresh value; marks the host as an RDP server |
 | `orbit.idle` | 60s | 5s | all Windows | JSON array | `DeviceSummary.last_input_at` (newest entry), req 13 |
-| `orbit.security` | 1h | 15s | all Windows | JSON object | `DeviceDetail.security`, req 25 |
+| `orbit.security` | 1h | 15s | all Windows | JSON object | `DeviceDetail.security` (0.2.4: BitLocker, local admins, screen lock, Windows Firewall), req 25 |
 | `orbit.logons` | 5m | 10s | all Windows | JSON array | `LogonEvent` rows (`GET /logons`, `DeviceDetail.last_logons`), req 24 |
+| `orbit.activity` | 5m | 10s | all Windows (agent 0.2.4) | JSON object | `user_activity_days`, `app_usage_days` (device Activity tab, Work hours and App usage reports) |
+| `orbit.events` | 5m | 10s | all Windows (agent 0.2.4) | JSON object | `device_events` (device Events tab): USB drives, blue screens, app crashes / hangs |
+| `orbit.neighbors` | 15m | 10s | all Windows (agent 0.2.4) | JSON object | network discovery ("Unknown devices" on Pending): the PC's ARP table, merged over all approved PCs |
 | `orbit.outside` | 2m | 15s | **outside-checker PC only** | JSON object | `Line.static_ip_checks[].outside_ok / latency_ms`, `Line.outside_ok`, req 11, 26 |
 | `orbit.internet.detail` | – (on demand / test) | 5s | – | JSON object | troubleshooting only |
 
@@ -78,6 +81,18 @@ Standard Zabbix Windows items stay in use for CPU, RAM, network traffic per NIC 
   - `partial_key` is only the 5-character `PartialProductKey`; the full product key is never read or sent (the backend also drops anything that looks like a full key).
   - Timing: the query runs on a second runspace while the rest of the inventory is read (cap 6 s, CIM timeout 5 s), because it can take 1–5 s when the Software Protection service has to start. On this PC it took 0.1 s and the item stayed at ~1.45 s (1.44 s before).
   - Older agents send no `windows_activation`: the device list shows "Not reported" and `GET /devices?activation=unknown` lists them.
+- **Monitors, keyboards / mice, printers, cable or Wi-Fi (agent 0.2.4)** — shapes in `docs/api-contract.md` ("New agent data"), kept by `app/pc_inventory.py`:
+  ```json
+  "monitors":[{"manufacturer":"Dell","model":"DELL P2419H","serial":"CN0ABC12","year":2021}],
+  "peripherals":{"keyboards":[{"name":"HID Keyboard Device"}],"mice":[{"name":"HID-compliant mouse"}]},
+  "printers":[{"name":"HP LaserJet Pro M404","driver":"HP LaserJet Pro M404-M405 PCL 6 (V3)","port":"IP_192.168.5.240","network":true,"default":true,"shared":false}],
+  "network_link":{"kind":"wifi","wifi":{"ssid":"Office-5G","signal_pct":72,"band":"5 GHz","rx_mbps":866.7,"tx_mbps":720}}
+  ```
+  - `monitors`: `root\wmi WmiMonitorID` (EDID) of the active monitors; the 3-letter maker code becomes a name for common makers (DEL → Dell, SAM → Samsung, ...). Needs SYSTEM or admin: a normal user gets `[]`.
+  - `peripherals`: `Win32_Keyboard` / `Win32_PointingDevice` (present devices only), one entry per name; the virtual keyboard and mouse of every Remote Desktop session (`TERMINPUT_BUS`) are skipped.
+  - `printers`: from the registry, not `Win32_Printer` (the spooler query took 0.7 s on the dev PC and does not show the users' own printer connections to SYSTEM): machine printers (`HKLM\SYSTEM\CurrentControlSet\Control\Print\Printers`), the signed-in users' connections (`HKU\<SID>\Printers\Connections`, `\\server\printer`) and each user's default printer. Skipped: printers Remote Desktop brings from the client (`(redirected 2)`, port `TS001`) and the built-in virtual ones (Print to PDF, XPS, OneNote, Fax). `network` = the network attribute or an IP / WSD / `\\server` port. At most 50.
+  - `network_link`: the media of the cards that are up (virtual, VPN, Bluetooth adapters skipped): `ethernet`, `wifi`, `both` or `none`. For Wi-Fi, `netsh wlan show interfaces` (English Windows) gives the SSID, signal, band (or the channel: above 14 = 5 GHz) and link speeds — nothing else: never the Wi-Fi password or the saved profiles. netsh runs only on a PC with a Wi-Fi card that is up. (Windows 11 24H2 may hide the SSID from netsh without location access: then `ssid` is null.)
+  - Timing: +60 ms (inventory 1.44 → 1.52 s warm on the dev PC).
 
 ## orbit.ips (10m)
 ```json
@@ -188,7 +203,7 @@ The older, array-only form of `orbit.users` (same script, no `-Users`): the `use
 ```json
 [{"user":"WIN-OBU4J742GQC\\SUJEET","session_id":5,"last_input_at":"2026-09-25T04:51:12Z","idle_seconds":157}]
 ```
-- Reads `C:\ProgramData\Orbit\idle\*.json`, which the session helper writes every 30 s. Files older than 3 min are ignored, and files older than 24 h are deleted.
+- Reads `C:\ProgramData\Orbit\idle\*.json`, which the session helper writes every 30 s. Files older than 3 min are ignored, and files older than 24 h are deleted. (The helper's `*.activity` files in the same folder are for `orbit.activity`.)
 - A file is trusted only if its NTFS owner is the user named in it (or Administrators/SYSTEM).
 - Backend: `DeviceSummary.last_input_at` = the newest `last_input_at` across the entries.
 
@@ -207,6 +222,19 @@ The older, array-only form of `orbit.users` (same script, no `-Users`): the `use
   - `pending_count` is `null` until the first scan has run.
   - `last_installed_at` is read locally, trying these in order: WUA AutoUpdate results, then WUA history, then Win32_QuickFixEngineering.
 - Contract mapping → `security{antivirus{name,enabled,up_to_date}|null, windows_update{pending_count,last_installed_at}|null}`. The extra fields are optional.
+- **Agent 0.2.4:** `bitlocker`, `local_admins`, `screen_lock`, `firewall` (shapes in `docs/api-contract.md`). Each part is read on its own; a denied or missing source gives `unknown` / `null` for that part only, never a failed item.
+  ```json
+  "bitlocker":{"volumes":[{"drive":"C:","protection":"on","status":"Fully encrypted","method":"XTS-AES 128"}],"system_drive":"on","reason":null},
+  "local_admins":[{"name":"PC\\Administrator","kind":"user","source":"local","sid":"S-1-5-21-...-500"}],
+  "screen_lock":{"enabled":true,"timeout_seconds":600,"source":"policy","users_checked":0,"users_without_lock":0},
+  "firewall":{"domain":true,"private":true,"public":true,"active":["private"]}
+  ```
+  - **BitLocker:** `root\cimv2\Security\MicrosoftVolumeEncryption Win32_EncryptableVolume` (fixed volumes with a letter; `ProtectionStatus`, `ConversionStatus`, `EncryptionMethod`). Needs SYSTEM / admin: a normal user gets `system_drive: "unknown"`, `reason: "access_denied"`. No such namespace (Windows Server without the BitLocker feature, like the dev PC): `system_drive: "off"`, `reason: "not_installed"`.
+  - **Local admins:** members of the group with SID `S-1-5-32-544` (the name differs by language) via `NetLocalGroupGetMembers` level 2 (C#, compiled once and cached like the other collectors). Not `Get-LocalGroupMember`, which fails for the whole group when one member is an orphaned SID; such a member is listed by its SID with `source: "unknown"`. `source`: `local` (this PC's accounts, `BUILTIN`, `NT AUTHORITY`), `azure` (SID `S-1-12-1-…` or `AzureAD\`), else `domain`. Works as a normal user. `null` when the group could not be read.
+  - **Screen lock:** first the machine policy "Interactive logon: Machine inactivity limit" (`HKLM\...\Policies\System\InactivityTimeoutSecs` > 0 → `source: "policy"`). Otherwise the screen saver of every interactively signed-in user (hives with a `Volatile Environment` key, so service accounts are skipped): the user's Group Policy (`Software\Policies\Microsoft\Windows\Control Panel\Desktop`) wins over their own setting (`Control Panel\Desktop`); it locks when a screen saver is set, active, secure and has a timeout. On = every signed-in user locks (the longest timeout); `none` = nobody's screen locks; `user` = some do, some don't (`users_without_lock`); `unknown` = nobody signed in or nothing readable (a normal user reads only their own hive).
+  - **Windows Firewall:** `HNetCfg.FwPolicy2` (the state in effect, Group Policy included; `active` = the profiles in use now). If it fails, the registry: the Group Policy value wins over the local one, and a stopped firewall service (`mpssvc`) means off. (The dev PC has the firewall off on every profile.)
+  - Timing: +70 ms (security 0.50 → 0.57 s warm).
+- **Fixed in 0.2.4:** the cache file `wu.json` (and the logons cursor, the session helper's file and the sessions CPU cache) is swapped in with `[IO.File]::Replace(tmp, path, [NullString]::Value)`. Before, `$null` was passed, which PowerShell turns into `""`: Replace then failed with "The path is not of a legal form" every time the file already existed, so `wu.json` was never refreshed after its first write, the `orbit.logons` cursor never moved (each run re-read the same window, at most 200 events), and the session helper wrote a new GUID-named file every 30 s.
 
 ---
 
@@ -233,6 +261,66 @@ The older, array-only form of `orbit.users` (same script, no `-Users`): the `use
 - The query is a structured XPath query (`EventLogReader`), which filters the logon type inside the event log service. `Get-WinEvent -FilterHashtable` can't filter on `LogonType` in PowerShell 5.1 and has no read timeout.
 - **Rights:** the Security log needs LocalSystem (the agent) or admin. As a normal user the output is `[]` and a note goes to stderr.
 - Backend: pulls the item's text history (not only the last value, because each value holds only the new events) every 2 min and stores `LogonEvent` rows, de-duplicated on `(device, at, event, username, logon_id)`. After a backend restart it re-reads the last 24 h.
+
+## orbit.activity (5m, agent 0.2.4)
+```json
+{"day":"2026-09-30","users":[{"username":"pankaj","domain":"WIN-OBU4J742GQC","first_active_at":"2026-09-30T03:40:12Z",
+  "last_active_at":"2026-09-30T12:31:05Z","active_seconds":25840,"idle_seconds":4210,
+  "apps":[{"app":"excel","title":"Microsoft Excel","seconds":9120},{"app":"xts.tws","title":"XTS Trader Workstation","seconds":7240}]}],
+ "collected_at":"2026-09-30T12:35:00Z"}
+```
+- Work hours and app usage of **today** (India day, UTC+5:30, whatever the PC's time zone), per Windows user, all of the user's sessions of the day added up. Every value is today's total so far: the backend overwrites the day's rows with the newest value (never adds), so a value read twice or a missed one does no harm.
+- **Where the numbers come from:** the session helper (`OrbitSessionHelper.ps1`, every 30 s in each user session) keeps `C:\ProgramData\Orbit\idle\<session_id>-<user SID>.activity` (same folder and rules as its idle file: a user can create files there but not list the folder or read other users' files; the helper finds its own file by name and continues it after a restart the same day):
+  ```json
+  {"v":1,"user":"WIN\\pankaj","user_sid":"S-1-5-21-...","session_id":3,"day":"2026-09-30","first_active_at":"...","last_active_at":"...",
+   "active_seconds":25840,"idle_seconds":4210,"pending_idle_seconds":0,"apps":[{"app":"excel","title":"Microsoft Excel","seconds":9120}],
+   "tick_at":"...","written_at":"..."}
+  ```
+  - Each tick adds the time since the previous tick: as **active** when there was keyboard / mouse input within the last 5 minutes, else as **pending idle**. Pending idle becomes idle when the person is active again the same day; the time after the last activity (gone home, PC left signed in) never counts as idle. A gap longer than 3 ticks (PC asleep, helper stopped) counts as nothing. A new IST day starts from zero.
+  - `first_active_at` / `last_active_at` are the first and last input times of the day.
+  - `apps`: the foreground program's seconds while active: the process name (lower case) and the program's own description from its file (`FileDescription`, e.g. "Microsoft Excel"; read with `QueryFullProcessImageName`, which also works for programs that run as admin). No window titles, keystrokes or screen contents are kept. The lock screen (`LockApp`, `LogonUI`) is not an app. More than 150 programs in a day go to `(other)`.
+  - From 0.2.4 on, a running helper notices when an agent update replaced its script (file time changed), starts the new one through `OrbitSessionHelper.vbs` and ends itself, so the new code runs in every signed-in session within a minute. Helpers of 0.2.3 and older don't do that: after the 0.2.3 → 0.2.4 update they keep running until the user signs out, so work hours start at the next sign-in (unless the installer's upgrade restarts them).
+- **Collector** `activity.ps1`: reads today's `*.activity` files and adds them up per user SID (the name is the part after `DOMAIN\`, `domain` the part before). A file counts only when its NTFS owner is the user SID named in it (or SYSTEM / Administrators), so nobody can write numbers for someone else. Files of other days are ignored and, as SYSTEM, deleted after 3 days. Top 50 apps per user; above 60 KB the app lists are cut to 20, 10, 5, then dropped (the per-user totals never are).
+- Backend (`app/pc_data.py`, every 5 min): the history since the previous run (the first run after a start: the latest value only) → `user_activity_days` / `app_usage_days`, newest value per device and day wins. An app that dropped out of the top 50 keeps its last stored seconds. Rows are kept 400 days.
+
+## orbit.events (5m, agent 0.2.4)
+```json
+{"events":[{"kind":"usb_connected","at":"2026-09-22T21:50:48Z","title":"USB drive connected: HP USB Flash Drive (62.5 GB)",
+            "detail":{"vendor":"HP","model":"USB Flash Drive","serial":"25123046851539","size_gb":62.5,"source":"partition_log"},
+            "key":"usb:e084596f5bb5fbc5a30c"},
+           {"kind":"app_crash","at":"2026-09-29T12:23:29Z","title":"XTS.TWS.exe crashed",
+            "detail":{"app":"XTS.TWS.exe","version":"1.160.7.964","module":"KERNELBASE.dll","exception_code":"c0020001","path":"E:\\TWS_x64\\XTS.TWS.exe"},
+            "key":"app_crash:f86870a8d27466612c54"}],
+ "collected_at":"2026-09-30T07:35:30Z","sources":{"app":"ok","bsod":"ok","usb":"ok"}}
+```
+(real events of the dev PC: the trading app XTS.TWS crashes, and the USB stick used to install Windows.)
+- Events **new since the previous run**, oldest first; each has a stable `key` (kind + a hash of the log record), which the backend stores once per device.
+
+  | `kind` | Source | Kept |
+  |---|---|---|
+  | `bsod` | System log, `Microsoft-Windows-WER-SystemErrorReporting` 1001 ("rebooted from a bugcheck") | stop code (e.g. `0x00000124`) and its name for common codes (`WHEA_UNCORRECTABLE_ERROR`; 0x124 and 0x101 often mean the CPU), the dump file |
+  | `app_crash` | Application log, `Application Error` 1000 | program, version, failing module, exception code, path |
+  | `app_hang` | Application log, `Application Hang` 1002 | program, version, path |
+  | `usb_connected` | see below | maker, model, serial number, size |
+
+- **USB storage — why this source:** `Microsoft-Windows-Partition/Diagnostic` event **1006** is written on every disk arrival, is **on by default** since Windows 10 1709 / Server 2019, needs no audit policy and no extra logging, is readable without admin, and carries the maker, model, serial number and size. Only `BusType` 7 (USB) is used, and not the removal record (empty partition table and boot sector). One plug-in writes several 1006 records (arrival, partition rescans), so a device counts once per 15 minutes. Fallback when that log does not exist (older Windows): `Microsoft-Windows-Kernel-PnP/Configuration` 410 ("device … was started") for `USBSTOR\` devices, maker / model / serial from the device id. Not used: `DriverFrameworks-UserMode/Operational` (off by default, as on the dev PC), the Security log's 6416 (needs the "Plug and Play Events" audit policy) and the `USBSTOR` registry times (SYSTEM only and only the last plug-in per device). Phones connected as MTP devices are not USB storage and are not listed.
+- **Cursor:** `cache\events-cursor.json` holds, per log, the time and record id of the last event read, and when each USB serial was last reported (2 days). The first run looks back 30 days; at most 200 events per run (USB and blue screens first; the rest follow next run); reading stops after 4 s, so the item never hangs. `sources` says per source `ok`, `missing` (no such log), `denied` or `error`.
+- Works as a normal user (System, Application and the two `Microsoft-Windows-*` logs are readable by interactive users).
+- Backend (`app/pc_data.py`): the item history since the previous run (after a start: 24 h back) → `device_events`, one row per device and `key`. It also compares `local_admins` (from `orbit.security`) with the list seen last time and adds `admin_added` / `admin_removed` rows (and an Event "New admin account on <PC>: <name>").
+
+## orbit.neighbors (15m, agent 0.2.4)
+```json
+{"collected_at":"2026-09-30T11:23:05Z","source":"api",
+ "neighbors":[{"ip":"192.168.5.1","mac":"68:CC:AE:C4:26:D2","state":"reachable","interface":"Ethernet"},
+              {"ip":"192.168.5.4","mac":"50:9A:4C:54:F3:B3","state":"stale","interface":"Ethernet"}]}
+```
+- The PC's **IPv4 neighbour (ARP) table** on its LAN cards: every device it has talked to on its own networks, with the MAC. Orbit merges the tables of all approved PCs into network discovery (`docs/api-contract.md`, "Discovery"). This is how discovery works behind the Orbit VM's VirtualBox NAT, where a scan from the VM sees every address as alive.
+- `state`: `reachable` (confirmed within about the last minute), `stale` (learned earlier and not confirmed since; the transitional Probe and Delay states count as stale), `permanent` (a static entry). Unreachable and incomplete entries are left out.
+- Left out as well: broadcast and multicast addresses and MACs, `0.0.0.0`, link-local `169.254.x.x`, the PC's own addresses, addresses outside the card's own subnet, all-zero MACs, and every virtual / VPN adapter (VirtualBox, VMware, VPN, TAP, WireGuard, FortiClient, Sophos, Bluetooth, WSL, Hyper-V Default Switch, ...). A Hyper-V `vEthernet` card counts only when it has a default gateway (the host's real LAN card behind an external switch).
+- At most 1024 entries (reachable first, then by address). `interface` is the card's name.
+- Source: `GetIpNetTable2` (iphlpapi; the same data as `Get-NetNeighbor`, without loading the NetTCPIP module), compiled once and cached like the other collectors (`source: "api"`). If that fails, `arp.exe -a` by its full path (`source: "arp"`; it shows no reachability, so every dynamic entry is `stale`, and only a type word starting with "stat" (static, statisch, statique) is `permanent`). `-ForceArp` forces the fallback for tests.
+- Read-only, no network traffic, works as a normal user. On the dev PC: 68 neighbours on both LANs (3 reachable), 0.25 s including powershell.exe start-up; the native read, `arp.exe -a` and `Get-NetNeighbor` list exactly the same entries and states.
+- Backend (`app/discovery.py`, each discovery run): the latest value of every **approved** agent's item (tables older than `ORBIT_DISCOVERY_MAX_AGE_DAYS`, 7, ignored), one find per MAC, a small built-in maker hint from the MAC prefix, matched to known devices by MAC (from `orbit.ips`) and IP. Only the latest value is used, so 7 days of history are plenty.
 
 ## orbit.outside (2m, outside-checker PC only)
 ```json
@@ -280,3 +368,16 @@ Not agent items: SNMP `walk[]` items of the template **Orbit Switch SNMP** (`inf
 | orbit.outside (test targets 192.0.2.1 + 127.0.0.1) | ok | 1211 | 1202 | 264 |
 
 The times include powershell.exe start-up. As SYSTEM, inventory also reads the physical-disk media type, sessions reads the CPU of every user's processes, and the QFE fallback returns data.
+
+Agent 0.2.4, measured 2026-09-30 (same PC, normal user, `agent\tests\Test-Collectors.ps1`, ALL OK):
+
+| Key | Result | Cold ms | Warm ms | Output bytes |
+|---|---|---|---|---|
+| orbit.inventory (+ monitors, keyboards / mice, printers, link) | ok: link=ethernet, 0 monitors (needs SYSTEM), RDP keyboard / mouse and redirected printers skipped | 1614 | 1555 | 1895 |
+| orbit.security (+ BitLocker, admins, screen lock, firewall) | ok: bitlocker off (not_installed), 1 admin, screen lock off (none), firewall off on all profiles | 716 | 566 | 696 |
+| orbit.activity | ok (1 user from the helper's file) | 192 | 196 | 208 |
+| orbit.activity merge test (2 sessions, a faked file of another user and yesterday's file ignored) | ok | – | 214 | – |
+| orbit.events | ok: first run 17 real events of 30 days (app crashes / hangs, 1 USB drive), warm run 0 new | 399 | 306 | 97 |
+| session helper, 2 passes 2 s apart | ok: same idle file replaced, activity file continued (+2 s) | 304 | – | – |
+| orbit.neighbors | ok: 68 neighbours (3 reachable, 65 stale) on Ethernet + Ethernet 2 | 330 | 247 | 6082 |
+| orbit.neighbors (`-ForceArp`, arp.exe fallback) | ok: the same 68 entries (all stale: arp.exe shows no reachability) | 248 | 246 | 6070 |

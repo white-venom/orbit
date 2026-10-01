@@ -5,7 +5,7 @@ import { useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Ban, ChevronLeft, ChevronRight, ListChecks, RotateCcw, SearchX } from 'lucide-react'
-import { ApiError } from '@/lib/api'
+import { api, ApiError } from '@/lib/api'
 import { absoluteTime, relativeTime } from '@/lib/format'
 import {
   cancelJob,
@@ -30,6 +30,7 @@ import {
   type JobTarget,
   type TargetStatus,
 } from '@/lib/jobs'
+import { deviceLabel } from '@/lib/setup'
 import { cn } from '@/lib/utils'
 import { Button, ButtonLink } from '@/components/ui/button'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
@@ -98,6 +99,15 @@ export function JobsPage() {
     // Quick while something runs, so progress moves; slow otherwise.
     refetchInterval: (qq) => (qq.state.data?.items.some(isJobOpen) ? OPEN_REFRESH_MS : 30_000),
   })
+  // The banner names the device ("Front desk (DESKTOP-7GH2K1Q)"); its id only if the device can't be read.
+  const device = useQuery({
+    queryKey: ['device', deviceId],
+    queryFn: () => api.device(deviceId!),
+    enabled: deviceId !== undefined,
+    staleTime: 60_000,
+    retry: false,
+  })
+  const deviceText = device.data ? deviceLabel(device.data) : device.isLoading ? 'this device' : `device #${deviceId}`
   const total = q.data?.total ?? 0
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE))
   const filter = (fn: () => void) => {
@@ -164,7 +174,7 @@ export function JobsPage() {
             </Button>
           }
         >
-          Only jobs that include device #{deviceId} are shown.
+          Only jobs that include <span className="font-medium text-text">{deviceText}</span> are shown.
         </Banner>
       ) : null}
       <Card>

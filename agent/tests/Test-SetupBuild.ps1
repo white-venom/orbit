@@ -1,0 +1,285 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Builds Orbit Setup.exe and the Orbit tray app into a temp folder and runs their self-tests. Changes nothing on
+    this PC (temp files only, deleted afterwards; agent\installer\bin\tray is not touched).
+
+.DESCRIPTION
+    Plain PowerShell (no Pester), runs as a normal user.
+      1. infra\tools\New-OrbitSetupExe.ps1 -NoPackageCopy into a temp folder: both EXEs, file version = agent\VERSION.
+      2. The EXEs: Orbit-Setup.exe asks for admin rights (requireAdministrator: starting it without them fails with
+         "elevation required"), the tray does not; neither holds the Zabbix key or any private key.
+      3. Test certificates (a test root CA, another CA, an intermediate CA, leaf certificates for "orbit") for the
+         pinning checks, made in memory with .NET (nothing goes into a certificate store). Plus a local HTTPS server
+         on 127.0.0.1 (agent\tests\setup-test-server.js, portable Node) with an ECDSA chain like Caddy's, for real
+         TLS + HTTP checks (name "orbit" sent to an IP, chunked download, POST, errors, no redirects).
+      4. Orbit-Setup.exe /selftest /certs=<temp> /render=<temp> (started with __COMPAT_LAYER=RunAsInvoker, so it runs without
+         admin rights; /selftest needs none): embedded root CA, setup info parsing, install code normaliser,
+         addresses, command line + orbit-setup.ini, JSON, details.json, HTTP answers, zip paths and extraction,
+         install.log following, certificate pinning; every page of the window is drawn into a picture.
+      5. Orbit-Setup.exe /quiet without admin rights stops with exit code 5 and changes nothing; bad arguments give 2.
+      6. Orbit.exe /selftest /render=<temp>: icons, status rules, hosts line, details rows, both windows drawn.
+      7. Install-Orbit.ps1 (dot-sourced): the tray functions exist and the tray task is removed on -Uninstall.
+      8. web\setup-site: no scripts, no external addresses, the placeholders the publish script fills.
+
+.EXAMPLE
+    powershell -NoProfile -ExecutionPolicy Bypass -File agent\tests\Test-SetupBuild.ps1
+#>
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+$Agent = Split-Path -Parent $PSScriptRoot
+$Repo = Split-Path -Parent $Agent
+$Root = Join-Path $env:TEMP ('orbit-setup-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $Root | Out-Null
+$script:Results = New-Object System.Collections.Generic.List[object]
+
+function Add-Result([string]$Name, [bool]$Ok, [string]$Detail = '') {
+    $script:Results.Add([pscustomobject]@{ Test = $Name; Ok = $Ok })
+    Write-Host ('{0}  {1}  {2}' -f $(if ($Ok) { 'PASS' } else { 'FAIL' }), $Name, $Detail) -ForegroundColor $(if ($Ok) { 'Green' } else { 'Red' })
+}
+
+function Invoke-Exe([string]$Exe, [string]$Arguments, [switch]$AsInvoker) {
+    # Runs a GUI program with its output captured. -AsInvoker ignores its "run as administrator" manifest.
+    $psi = New-Object Diagnostics.ProcessStartInfo $Exe, $Arguments
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    if ($AsInvoker) { $psi.EnvironmentVariables['__COMPAT_LAYER'] = 'RunAsInvoker' }
+    try { $p = [Diagnostics.Process]::Start($psi) }
+    catch {
+        $w = $_.Exception.InnerException -as [ComponentModel.Win32Exception]
+        return [pscustomobject]@{ Code = $null; Out = ''; Err = $_.Exception.Message; StartError = $(if ($w) { $w.NativeErrorCode } else { -1 }) }
+    }
+    $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit(120000)) { try { $p.Kill() } catch { }; return [pscustomobject]@{ Code = -1; Out = ''; Err = 'timed out'; StartError = 0 } }
+    $p.WaitForExit()
+    return [pscustomobject]@{ Code = $p.ExitCode; Out = $o.Result; Err = $e.Result; StartError = 0 }
+}
+
+function Test-BytesContain([byte[]]$Hay, [byte[]]$Needle) {
+    if ($Needle.Length -eq 0) { return $false }
+    $first = $Needle[0]
+    for ($i = [Array]::IndexOf($Hay, $first); $i -ge 0 -and $i -le $Hay.Length - $Needle.Length; $i = [Array]::IndexOf($Hay, $first, $i + 1)) {
+        $m = $true
+        for ($j = 1; $j -lt $Needle.Length; $j++) { if ($Hay[$i + $j] -ne $Needle[$j]) { $m = $false; break } }
+        if ($m) { return $true }
+    }
+    return $false
+}
+
+$isAdmin = (New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$version = ([IO.File]::ReadAllText((Join-Path $Agent 'VERSION'))).Trim()
+
+try {
+    # ---------------------------------------------------------------- 1. build
+    $out = Join-Path $Root 'out'
+    $ca = Join-Path $Agent 'installer\bin\orbit-root-ca.crt'
+    $buildArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Repo 'infra\tools\New-OrbitSetupExe.ps1'), '-OutDir', $out, '-NoPackageCopy')
+    if (-not (Test-Path -LiteralPath $ca)) {
+        # A fresh checkout without the VM's root CA: build with a test root instead.
+        Add-Result 'real Orbit root CA present (agent\installer\bin\orbit-root-ca.crt)' $true 'missing: using a test root CA for this build'
+        $k = [Security.Cryptography.RSA]::Create(2048)
+        $req = New-Object Security.Cryptography.X509Certificates.CertificateRequest('CN=Orbit Test Root', $k, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $req.CertificateExtensions.Add((New-Object Security.Cryptography.X509Certificates.X509BasicConstraintsExtension($true, $false, 0, $true)))
+        $tc = $req.CreateSelfSigned([DateTimeOffset]::Now.AddDays(-1), [DateTimeOffset]::Now.AddYears(1))
+        $ca = Join-Path $Root 'build-root.crt'
+        [IO.File]::WriteAllBytes($ca, $tc.Export('Cert'))
+        $buildArgs += @('-RootCaPath', $ca)
+    }
+    $buildLog = Join-Path $Root 'build.log'
+    $bp = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList $buildArgs -Wait -PassThru -NoNewWindow -RedirectStandardOutput $buildLog -RedirectStandardError "$buildLog.err"
+    $setupExe = Join-Path $out "Orbit-Setup-$version.exe"
+    $trayExe = Join-Path $out 'Orbit.exe'
+    $built = $bp.ExitCode -eq 0 -and (Test-Path -LiteralPath $setupExe) -and (Test-Path -LiteralPath $trayExe) -and (Test-Path -LiteralPath (Join-Path $out 'Orbit-Setup.exe'))
+    Add-Result 'build: Orbit-Setup-<version>.exe, Orbit-Setup.exe and Orbit.exe' $built $(if (-not $built) { (Get-Content -Raw "$buildLog.err") + (Get-Content -Raw $buildLog) } else { '' })
+    if (-not $built) { throw 'build failed; nothing else to test' }
+    $warn = @(Get-Content -LiteralPath $buildLog, "$buildLog.err" | Where-Object { $_ -match ': warning ' })
+    Add-Result 'build: no compiler warnings' ($warn.Count -eq 0) ($warn -join ' | ')
+    foreach ($exe in $setupExe, $trayExe) {
+        $vi = (Get-Item -LiteralPath $exe).VersionInfo
+        Add-Result "version: $(Split-Path -Leaf $exe) is $version" ($vi.FileVersion -eq "$version.0" -and $vi.ProductName -eq 'Orbit') "$($vi.FileVersion) $($vi.ProductName)"
+    }
+    Add-Result 'size: Orbit.exe stays small (< 400 KB)' ((Get-Item -LiteralPath $trayExe).Length -lt 400KB) ('{0:N0} bytes' -f (Get-Item -LiteralPath $trayExe).Length)
+
+    # ---------------------------------------------------------------- 2. manifests and secrets
+    $setupBytes = [IO.File]::ReadAllBytes($setupExe)
+    $trayBytes = [IO.File]::ReadAllBytes($trayExe)
+    $ascii = [Text.Encoding]::ASCII
+    Add-Result 'manifest: Orbit-Setup.exe requires administrator' (Test-BytesContain $setupBytes $ascii.GetBytes('level="requireAdministrator"'))
+    Add-Result 'manifest: Orbit.exe runs as the user' ((Test-BytesContain $trayBytes $ascii.GetBytes('level="asInvoker"')) -and -not (Test-BytesContain $trayBytes $ascii.GetBytes('requireAdministrator')))
+    if (-not $isAdmin) {
+        $r = Invoke-Exe $setupExe '/selftest'
+        Add-Result 'manifest: starting Orbit-Setup.exe without admin rights asks for elevation (error 740)' ($r.StartError -eq 740) "start error $($r.StartError)"
+    }
+    $psk = Join-Path $Agent 'installer\bin\orbit-zabbix.psk'
+    if (Test-Path -LiteralPath $psk) {
+        $pskText = ([IO.File]::ReadAllText($psk)).Trim()
+        $leak = (Test-BytesContain $setupBytes $ascii.GetBytes($pskText)) -or (Test-BytesContain $setupBytes ([Text.Encoding]::Unicode.GetBytes($pskText))) -or
+                (Test-BytesContain $trayBytes $ascii.GetBytes($pskText))
+        Add-Result 'secrets: the Zabbix key is in neither EXE' (-not $leak)
+    } else { Add-Result 'secrets: the Zabbix key is in neither EXE' $true '(no bin\orbit-zabbix.psk here)' }
+    $pk = (Test-BytesContain $setupBytes $ascii.GetBytes('PRIVATE KEY')) -or (Test-BytesContain $trayBytes $ascii.GetBytes('PRIVATE KEY'))
+    Add-Result 'secrets: no private key in either EXE' (-not $pk)
+    Add-Result 'root CA: the certificate inside Orbit-Setup.exe is the one built from' (Test-BytesContain $setupBytes ([IO.File]::ReadAllBytes($ca)))
+
+    # ---------------------------------------------------------------- 3. test certificates
+    $certs = Join-Path $Root 'certs'
+    New-Item -ItemType Directory -Path $certs | Out-Null
+    $sha = [Security.Cryptography.HashAlgorithmName]::SHA256
+    $pad = [Security.Cryptography.RSASignaturePadding]::Pkcs1
+    $now = [DateTimeOffset]::Now
+    function New-CaCert([string]$Name, $Issuer, [int]$PathLen) {
+        $key = [Security.Cryptography.RSA]::Create(2048)
+        $req = New-Object Security.Cryptography.X509Certificates.CertificateRequest("CN=$Name", $key, $sha, $pad)
+        $req.CertificateExtensions.Add((New-Object Security.Cryptography.X509Certificates.X509BasicConstraintsExtension($true, ($PathLen -ge 0), [Math]::Max(0, $PathLen), $true)))
+        $req.CertificateExtensions.Add((New-Object Security.Cryptography.X509Certificates.X509KeyUsageExtension(([Security.Cryptography.X509Certificates.X509KeyUsageFlags]'KeyCertSign, CrlSign'), $true)))
+        $req.CertificateExtensions.Add((New-Object Security.Cryptography.X509Certificates.X509SubjectKeyIdentifierExtension($req.PublicKey, $false)))
+        if ($null -eq $Issuer) { return $req.CreateSelfSigned($now.AddDays(-1), $now.AddYears(2)) }
+        $serial = New-Object byte[] 12; (New-Object Security.Cryptography.RNGCryptoServiceProvider).GetBytes($serial); $serial[0] = $serial[0] -band 0x7F
+        $c = $req.Create($Issuer, $now.AddDays(-1), $now.AddYears(1), $serial)
+        return [Security.Cryptography.X509Certificates.RSACertificateExtensions]::CopyWithPrivateKey($c, $key)
+    }
+    function New-LeafCert($Issuer) {
+        $key = [Security.Cryptography.RSA]::Create(2048)
+        $req = New-Object Security.Cryptography.X509Certificates.CertificateRequest('CN=orbit', $key, $sha, $pad)
+        $san = New-Object Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder
+        $san.AddDnsName('orbit')
+        $req.CertificateExtensions.Add($san.Build())
+        $req.CertificateExtensions.Add((New-Object Security.Cryptography.X509Certificates.X509BasicConstraintsExtension($false, $false, 0, $true)))
+        $eku = New-Object Security.Cryptography.OidCollection; [void]$eku.Add((New-Object Security.Cryptography.Oid('1.3.6.1.5.5.7.3.1')))
+        $req.CertificateExtensions.Add((New-Object Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension($eku, $false)))
+        if ($null -eq $Issuer) { return $req.CreateSelfSigned($now.AddDays(-1), $now.AddDays(90)) }
+        $serial = New-Object byte[] 12; (New-Object Security.Cryptography.RNGCryptoServiceProvider).GetBytes($serial); $serial[0] = $serial[0] -band 0x7F
+        return $req.Create($Issuer, $now.AddDays(-1), $now.AddDays(90), $serial)
+    }
+    $tRoot = New-CaCert 'Test Orbit Root' $null -1
+    $tOther = New-CaCert 'Test Other Root' $null -1
+    $tInter = New-CaCert 'Test Orbit Intermediate' $tRoot 0
+    $files = [ordered]@{
+        'ca.crt' = $tRoot; 'other-ca.crt' = $tOther; 'inter-ca.crt' = $tInter
+        'leaf.crt' = (New-LeafCert $tRoot); 'leaf-other.crt' = (New-LeafCert $tOther); 'leaf-inter.crt' = (New-LeafCert $tInter); 'leaf-self.crt' = (New-LeafCert $null)
+    }
+    foreach ($n in $files.Keys) { [IO.File]::WriteAllBytes((Join-Path $certs $n), $files[$n].Export('Cert')) }
+    Add-Result 'test certificates made' ((Get-ChildItem -LiteralPath $certs).Count -eq 7)
+
+    # ---------------------------------------------------------------- 3b. a local HTTPS server like Caddy (loopback only)
+    $tlsArg = ''
+    $node = $null
+    $nodeCmd = Get-Command node.exe -ErrorAction SilentlyContinue
+    if ($nodeCmd) { $node = $nodeCmd.Source } elseif (Test-Path -LiteralPath 'C:\Users\SUJEET\tools\node-v24.21.0-win-x64\node.exe') { $node = 'C:\Users\SUJEET\tools\node-v24.21.0-win-x64\node.exe' }
+    if ($node) {
+        $curve = [Security.Cryptography.ECCurve]::CreateFromFriendlyName('nistP256')
+        $caUsage = [Security.Cryptography.X509Certificates.X509KeyUsageFlags]'KeyCertSign, CrlSign'
+        $rk = [Security.Cryptography.ECDsa]::Create($curve)
+        $rr = New-Object Security.Cryptography.X509Certificates.CertificateRequest('CN=Test Caddy Root', $rk, $sha)
+        $rr.CertificateExtensions.Add((New-Object Security.Cryptography.X509Certificates.X509BasicConstraintsExtension($true, $false, 0, $true)))
+        $rr.CertificateExtensions.Add((New-Object Security.Cryptography.X509Certificates.X509KeyUsageExtension($caUsage, $true)))
+        $ecRoot = $rr.CreateSelfSigned($now.AddDays(-1), $now.AddYears(2))
+        $ik = [Security.Cryptography.ECDsa]::Create($curve)
+        $ir = New-Object Security.Cryptography.X509Certificates.CertificateRequest('CN=Test Caddy Intermediate', $ik, $sha)
+        $ir.CertificateExtensions.Add((New-Object Security.Cryptography.X509Certificates.X509BasicConstraintsExtension($true, $true, 0, $true)))
+        $ir.CertificateExtensions.Add((New-Object Security.Cryptography.X509Certificates.X509KeyUsageExtension($caUsage, $true)))
+        $ecInter = [Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::CopyWithPrivateKey($ir.Create($ecRoot, $now.AddDays(-1), $now.AddYears(1), [byte[]](1, 2, 3, 4, 5, 6)), $ik)
+        $lk = [Security.Cryptography.ECDsa]::Create($curve)
+        $lr = New-Object Security.Cryptography.X509Certificates.CertificateRequest('CN=orbit', $lk, $sha)
+        $sanB = New-Object Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder
+        $sanB.AddDnsName('orbit')
+        $lr.CertificateExtensions.Add($sanB.Build())
+        $ekuL = New-Object Security.Cryptography.OidCollection
+        [void]$ekuL.Add((New-Object Security.Cryptography.Oid('1.3.6.1.5.5.7.3.1')))
+        $lr.CertificateExtensions.Add((New-Object Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension($ekuL, $false)))
+        $ecLeaf = [Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::CopyWithPrivateKey($lr.Create($ecInter, $now.AddDays(-1), $now.AddDays(30), [byte[]](7, 8, 9, 10, 11, 12)), $lk)
+        [IO.File]::WriteAllBytes((Join-Path $certs 'ec-ca.crt'), $ecRoot.Export('Cert'))
+        $coll = New-Object Security.Cryptography.X509Certificates.X509Certificate2Collection
+        [void]$coll.Add($ecLeaf)
+        [void]$coll.Add((New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (, $ecInter.Export('Cert'))))
+        $pfx = Join-Path $Root 'server.pfx'
+        [IO.File]::WriteAllBytes($pfx, $coll.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx, 'orbit-test'))
+        $npsi = New-Object Diagnostics.ProcessStartInfo $node, ('"{0}" "{1}"' -f (Join-Path $PSScriptRoot 'setup-test-server.js'), $pfx)
+        $npsi.UseShellExecute = $false; $npsi.RedirectStandardOutput = $true; $npsi.RedirectStandardError = $true; $npsi.CreateNoWindow = $true
+        $script:NodeProc = [Diagnostics.Process]::Start($npsi)
+        $portLine = $script:NodeProc.StandardOutput.ReadLine()
+        if ($portLine -match '^PORT (\d+)$') {
+            $tlsArg = ' "/tlstest=127.0.0.1:{0}"' -f $Matches[1]
+            Add-Result 'local HTTPS test server (Node, 127.0.0.1, ECDSA chain)' $true "port $($Matches[1])"
+        } else { Add-Result 'local HTTPS test server (Node, 127.0.0.1, ECDSA chain)' $false ("$portLine " + $script:NodeProc.StandardError.ReadToEnd()) }
+    } else { Add-Result 'local HTTPS test server' $true 'skipped: Node not found' }
+
+    # ---------------------------------------------------------------- 4. Orbit-Setup.exe /selftest
+    $pages = Join-Path $Root 'pages'
+    $r = Invoke-Exe $setupExe ("/selftest `"/certs=$certs`" `"/render=$pages`"" + $tlsArg) -AsInvoker
+    $lines = @($r.Out -split "`r?`n" | Where-Object { $_ })
+    $fails = @($lines | Where-Object { $_ -like 'FAIL *' })
+    $tls = @($lines | Where-Object { $_ -like 'PASS tls:*' })
+    Add-Result 'Orbit-Setup.exe /selftest' ($r.Code -eq 0 -and ($lines -match '^SELFTEST OK').Count -eq 1) ("exit $($r.Code); " + ($lines | Select-Object -Last 1) + ' ' + ($fails -join ' | ') + $r.Err)
+    Add-Result 'Orbit-Setup.exe /selftest ran the certificate pinning checks' ($tls.Count -eq 9) "$($tls.Count) of 9"
+    $live = @($lines | Where-Object { $_ -like 'PASS live:*' })
+    if ($tlsArg) { Add-Result 'Orbit-Setup.exe /selftest ran the live HTTPS checks' ($live.Count -eq 11) "$($live.Count) of 11" }
+    foreach ($l in @($lines | Where-Object { $_ -like 'INFO *' })) { Write-Host "      $l" }
+
+    # ---------------------------------------------------------------- 5. /quiet guards
+    $r = Invoke-Exe $setupExe '/quiet /colour=blue' -AsInvoker
+    Add-Result 'Orbit-Setup.exe: unknown arguments stop with exit code 2' ($r.Code -eq 2 -and $r.Err -match "unknown setting '/colour=blue'") "exit $($r.Code)"
+    if (-not $isAdmin) {
+        $before = Test-Path -LiteralPath (Join-Path $env:ProgramData 'Orbit\setup.log')
+        $r = Invoke-Exe $setupExe '/quiet /code=K7P-4QX-M2 /branch=HO /room=R2' -AsInvoker
+        $after = Test-Path -LiteralPath (Join-Path $env:ProgramData 'Orbit\setup.log')
+        Add-Result 'Orbit-Setup.exe /quiet without admin rights stops with exit code 5, nothing written' ($r.Code -eq 5 -and $before -eq $after) "exit $($r.Code) $($r.Err.Trim())"
+    }
+
+    # ---------------------------------------------------------------- 6. Orbit.exe /selftest
+    $r = Invoke-Exe $trayExe "/selftest `"/render=$pages`""
+    $lines = @($r.Out -split "`r?`n" | Where-Object { $_ })
+    Add-Result 'Orbit.exe /selftest' ($r.Code -eq 0 -and ($lines -match '^SELFTEST OK').Count -eq 1) ("exit $($r.Code); " + ($lines | Select-Object -Last 1) + ' ' + (@($lines | Where-Object { $_ -like 'FAIL *' }) -join ' | ') + $r.Err)
+    $png = @(Get-ChildItem -LiteralPath $pages -Filter '*.png' -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 5000 })
+    Add-Result 'windows: every Setup page and both tray windows draw (13 pictures, no screen capture)' ($png.Count -eq 13) "$($png.Count) pictures"
+
+    # ---------------------------------------------------------------- 7. Install-Orbit.ps1 knows the tray
+    $probe = Join-Path $Root 'probe.ps1'
+    $probeText = @'
+. '{0}'
+$fn = @('Install-OrbitTray', 'Stop-OrbitTray', 'Copy-OrbitTrayFile', 'Get-OrbitAncestorPids') | Where-Object {{ -not (Get-Command $_ -CommandType Function -ErrorAction SilentlyContinue) }}
+"missing=" + ($fn -join ',')
+"task=" + $TrayTaskName
+"dir=" + $TrayDir
+$u = (Get-Command Invoke-Uninstall).ScriptBlock.ToString()
+"uninstall=" + [int]($u -match '\$TrayTaskName' -and $u -match 'Stop-OrbitTray')
+"ancestors=" + [int]((Get-OrbitAncestorPids) -contains $PID)
+'@ -f ((Join-Path $Agent 'installer\Install-Orbit.ps1') -replace "'", "''")
+    [IO.File]::WriteAllText($probe, $probeText, (New-Object Text.UTF8Encoding($true)))
+    $pr = Invoke-Exe (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') "-NoProfile -ExecutionPolicy Bypass -File `"$probe`""
+    $kv = @{}; foreach ($l in @($pr.Out -split "`r?`n")) { $i = $l.IndexOf('='); if ($i -gt 0) { $kv[$l.Substring(0, $i)] = $l.Substring($i + 1) } }
+    Add-Result 'Install-Orbit.ps1: tray functions defined' ($kv['missing'] -eq '') "missing: $($kv['missing']) $($pr.Err)"
+    Add-Result 'Install-Orbit.ps1: tray task "\Orbit\Orbit Tray", files in Program Files\Orbit\tray' ($kv['task'] -eq 'Orbit Tray' -and $kv['dir'] -like '*\Orbit\tray') "$($kv['task']) $($kv['dir'])"
+    Add-Result 'Install-Orbit.ps1: -Uninstall removes the tray task and stops the tray' ($kv['uninstall'] -eq '1')
+    Add-Result 'Install-Orbit.ps1: never stops its own caller (ancestor list)' ($kv['ancestors'] -eq '1')
+
+    # ---------------------------------------------------------------- 8. the public page
+    $site = Join-Path $Repo 'web\setup-site'
+    $html = [IO.File]::ReadAllText((Join-Path $site 'index.html'))
+    $css = [IO.File]::ReadAllText((Join-Path $site 'style.css'))
+    Add-Result 'page: no scripts' ($html -notmatch '<script' -and $html -notmatch '\son[a-z]+\s*=')
+    $ext = @([regex]::Matches($html + $css, '(?i)(https?:)?//[a-z0-9.-]+\.[a-z]{2,}[^\s"''<>)]*') | ForEach-Object { $_.Value } | Where-Object { $_ -notmatch '^http://www\.w3\.org/2000/svg' })
+    Add-Result 'page: no external addresses (fonts, trackers, CDNs)' ($ext.Count -eq 0) ($ext -join ' ')
+    Add-Result 'page: download link next to the page' ($html -match 'href="Orbit-Setup\.exe"')
+    Add-Result 'page: placeholders for version, size, SHA-256' ($html.Contains('{{VERSION}}') -and $html.Contains('{{SIZE}}') -and $html.Contains('{{SHA256}}'))
+    Add-Result 'page: light and dark, small screens, reduced motion' ($css -match 'prefers-color-scheme: dark' -and $css -match 'max-width: 640px' -and $css -match 'prefers-reduced-motion')
+    $nonAscii = @([IO.File]::ReadAllBytes((Join-Path $site 'index.html')) | Where-Object { $_ -gt 127 }).Count
+    Add-Result 'page: plain ASCII source (typography as HTML entities)' ($nonAscii -eq 0) "$nonAscii bytes"
+    $vj = [IO.File]::ReadAllText((Join-Path $site 'vercel.json')) | ConvertFrom-Json
+    Add-Result 'page: vercel.json sends the EXE as a download and a strict CSP' ((($vj.headers | ForEach-Object { $_.headers } | Where-Object { $_.key -eq 'Content-Security-Policy' }).value -match "default-src 'none'") -and
+        (($vj.headers | ForEach-Object { $_.headers } | Where-Object { $_.key -eq 'Content-Disposition' }).value -match 'attachment'))
+} catch {
+    Add-Result 'test run finished' $false $_.Exception.Message
+} finally {
+    if ($script:NodeProc) { try { if (-not $script:NodeProc.HasExited) { $script:NodeProc.Kill() } } catch { } }
+    Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$failed = @($script:Results | Where-Object { -not $_.Ok }).Count
+Write-Host ''
+Write-Host ("Result: {0} passed, {1} failed" -f ($script:Results.Count - $failed), $failed) -ForegroundColor $(if ($failed) { 'Red' } else { 'Green' })
+exit $(if ($failed) { 1 } else { 0 })

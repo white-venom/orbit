@@ -13,3 +13,5 @@ psycopg[binary]==3.3.6
 icmplib==3.0.4
 # MeshCentral's control WebSocket (app/mesh/client.py, sync client). uvicorn[standard] pulls it too; pinned here.
 websockets==17.1
+# Excel exports (work hours, the compliance report).
+openpyxl==3.1.5

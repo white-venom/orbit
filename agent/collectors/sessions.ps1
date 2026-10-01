@@ -297,7 +297,8 @@ function Save-CacheText { param([string]$Path, [string]$Text)
     $err = $null
     try {
         [IO.File]::WriteAllText($tmp, $Text)
-        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, $null) } else { [IO.File]::Move($tmp, $Path) }
+        # [NullString]::Value: a $null argument becomes "" and Replace fails (before 0.2.4 the overwrite below did it).
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) } else { [IO.File]::Move($tmp, $Path) }
     } catch {
         $err = $_.Exception.Message
         try { [IO.File]::WriteAllText($Path, $Text); $err = $null } catch { $err = "$err / $($_.Exception.Message)" }

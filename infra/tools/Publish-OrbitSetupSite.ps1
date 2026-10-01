@@ -1,0 +1,161 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Publishes the public Orbit Setup download page (web\setup-site\ + the newest Orbit-Setup.exe) on Vercel.
+
+.DESCRIPTION
+    Operator, no admin. The page is public on purpose: Orbit Setup holds no secrets and does nothing without the
+    office network and an install code from IT (docs\project\DECISIONS.md, 2026-09-30).
+
+      1. Picks the newest Downloads\Orbit-Setup-<version>.exe (built by New-OrbitSetupExe.ps1), or -SetupExe.
+      2. Copies index.html (version, size and SHA-256 filled in), style.css, vercel.json and the EXE as
+         Orbit-Setup.exe into a temp folder named after the project (orbit-setup).
+      3. Stops with a clear message when the Vercel CLI is not logged in (run "vercel login" once).
+      4. Links the folder to the Vercel project "orbit-setup" (created on the first run) and runs
+         vercel deploy --prod --yes. Prints the short address (https://orbit-setup.vercel.app when the name is
+         free on Vercel) and checks that the EXE downloads from it with the same SHA-256.
+
+    Share the short production address. The long per-deployment address may ask for a Vercel login
+    (Vercel's deployment protection).
+
+.PARAMETER SetupExe
+    The Orbit Setup program to publish. Default: the newest Orbit-Setup-<version>.exe in your Downloads folder.
+.PARAMETER Project
+    Vercel project name, and the first part of the address. Default: orbit-setup.
+.PARAMETER Scope
+    Vercel team (slug) when the project should not live in your personal account.
+.PARAMETER StageOnly
+    Only prepare the folder and print where it is (no Vercel call). For checking the page locally.
+
+.EXAMPLE
+    .\infra\tools\Publish-OrbitSetupSite.ps1
+.EXAMPLE
+    .\infra\tools\Publish-OrbitSetupSite.ps1 -StageOnly
+#>
+[CmdletBinding()]
+param(
+    [string]$SetupExe,
+    [ValidatePattern('^[a-z0-9]([a-z0-9-]{0,98}[a-z0-9])?$')][string]$Project = 'orbit-setup',
+    [string]$Scope,
+    [switch]$StageOnly
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2.0
+$Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$Site = Join-Path $Repo 'web\setup-site'
+
+# ---------------------------------------------------------------- the program to publish
+if (-not $SetupExe) {
+    $dl = Join-Path $env:USERPROFILE 'Downloads'
+    $best = $null; $bestV = $null
+    foreach ($f in @(Get-ChildItem -LiteralPath $dl -Filter 'Orbit-Setup-*.exe' -File -ErrorAction SilentlyContinue)) {
+        $m = [regex]::Match($f.Name, '^Orbit-Setup-(\d{1,4}\.\d{1,4}\.\d{1,6})\.exe$')
+        if (-not $m.Success) { continue }
+        $v = [version]$m.Groups[1].Value
+        if (-not $bestV -or $v -gt $bestV) { $best = $f.FullName; $bestV = $v }
+    }
+    if (-not $best) { throw "No Orbit-Setup-<version>.exe in $dl. Build it first: .\infra\tools\New-OrbitSetupExe.ps1" }
+    $SetupExe = $best
+}
+if (-not (Test-Path -LiteralPath $SetupExe)) { throw "Not found: $SetupExe" }
+$vi = (Get-Item -LiteralPath $SetupExe).VersionInfo
+if ($vi.ProductName -ne 'Orbit' -or $vi.FileDescription -notmatch 'Orbit Setup') { throw "$SetupExe is not an Orbit Setup program (product '$($vi.ProductName)', '$($vi.FileDescription)')." }
+$version = ($vi.FileVersion -replace '\.0$', '')
+if ($version -notmatch '^\d{1,4}\.\d{1,4}\.\d{1,6}$') { throw "$SetupExe has an unexpected version '$($vi.FileVersion)'." }
+$bytes = (Get-Item -LiteralPath $SetupExe).Length
+$sha = (Get-FileHash -LiteralPath $SetupExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$size = if ($bytes -lt 1MB) { '{0:N0} KB' -f [math]::Ceiling($bytes / 1KB) } else { '{0:N1} MB' -f ($bytes / 1MB) }
+Write-Host "Publishing Orbit Setup $version ($size, SHA-256 $sha)"
+
+# ---------------------------------------------------------------- stage the site
+$stageRoot = Join-Path $env:TEMP "orbit-setup-publish-$PID"
+$stage = Join-Path $stageRoot $Project   # the folder name is the Vercel project name on the first deploy
+if (Test-Path -LiteralPath $stageRoot) { Remove-Item -LiteralPath $stageRoot -Recurse -Force }
+New-Item -ItemType Directory -Path $stage -Force | Out-Null
+$html = [IO.File]::ReadAllText((Join-Path $Site 'index.html'))
+$html = $html.Replace('{{VERSION}}', $version).Replace('{{SIZE}}', $size).Replace('{{SHA256}}', $sha)
+if ($html -match '\{\{[A-Z0-9_]+\}\}') { throw "index.html has a placeholder that this script does not fill: $($Matches[0])" }
+[IO.File]::WriteAllText((Join-Path $stage 'index.html'), $html, (New-Object Text.UTF8Encoding($false)))
+Copy-Item -LiteralPath (Join-Path $Site 'style.css') -Destination $stage
+Copy-Item -LiteralPath (Join-Path $Site 'vercel.json') -Destination $stage
+Copy-Item -LiteralPath $SetupExe -Destination (Join-Path $stage 'Orbit-Setup.exe')
+
+if ($StageOnly) {
+    Write-Host "Staged in $stage (nothing published). Open index.html there to check the page." -ForegroundColor Green
+    return
+}
+
+# ---------------------------------------------------------------- Vercel CLI
+$vercel = $null
+$cmd = Get-Command 'vercel.cmd' -ErrorAction SilentlyContinue
+if ($cmd) { $vercel = $cmd.Source }
+elseif (Test-Path -LiteralPath 'C:\Users\SUJEET\tools\node-v24.21.0-win-x64\vercel.cmd') { $vercel = 'C:\Users\SUJEET\tools\node-v24.21.0-win-x64\vercel.cmd' }
+if (-not $vercel) { throw 'The Vercel CLI (vercel.cmd) was not found. It lives in C:\Users\SUJEET\tools\node-v24.21.0-win-x64; add that folder to PATH.' }
+$nodeDir = Split-Path -Parent $vercel
+
+function Invoke-Vercel([string[]]$VcArgs, [int]$TimeoutSec = 600) {
+    # Separate stdout/stderr (the CLI prints progress on stderr), no console input, a time limit.
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $vercel
+    $psi.Arguments = ($VcArgs | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.RedirectStandardInput = $true
+    $psi.WorkingDirectory = $stage
+    $psi.EnvironmentVariables['PATH'] = $nodeDir + ';' + $psi.EnvironmentVariables['PATH']
+    $psi.EnvironmentVariables['VERCEL_TELEMETRY_DISABLED'] = '1'
+    $p = [Diagnostics.Process]::Start($psi)
+    $p.StandardInput.Close()
+    $outTask = $p.StandardOutput.ReadToEndAsync()
+    $errTask = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit($TimeoutSec * 1000)) { try { $p.Kill() } catch { }; throw "vercel $($VcArgs[0]) did not finish in $TimeoutSec s." }
+    $p.WaitForExit()
+    return [pscustomobject]@{ Code = $p.ExitCode; Out = $outTask.Result; Err = $errTask.Result }
+}
+
+$scopeArgs = @(); if ($Scope) { $scopeArgs = @('--scope', $Scope) }
+$who = Invoke-Vercel (@('whoami') + $scopeArgs) 60
+if ($who.Code -ne 0 -or ($who.Out + $who.Err) -match 'No existing credentials|not logged in|Please run .vercel login') {
+    throw ("Vercel is not logged in on this PC.`n" +
+        "Run this once in a normal PowerShell window (it opens the browser to sign in):`n" +
+        "    `$env:Path = `"$nodeDir;`" + `$env:Path; vercel login`n" +
+        "then run this script again.")
+}
+Write-Host "Vercel account: $((($who.Out -split "`n") | Where-Object { $_.Trim() } | Select-Object -Last 1).Trim())"
+
+# Link to the existing project; on the very first run it doesn't exist yet and the deploy creates it
+# (named after the folder: $Project).
+$link = Invoke-Vercel (@('link', '--yes', '--project', $Project) + $scopeArgs) 120
+if ($link.Code -eq 0) { Write-Host "Linked to the Vercel project $Project" }
+else { Write-Host "Project $Project not linked yet (first publish?); the deploy creates it." }
+
+$dep = Invoke-Vercel (@('deploy', '--prod', '--yes') + $scopeArgs) 900
+$all = $dep.Out + "`n" + $dep.Err
+if ($dep.Code -ne 0) {
+    Write-Host $dep.Err
+    throw "vercel deploy failed (exit $($dep.Code))."
+}
+$urls = @([regex]::Matches($all, 'https://[a-z0-9.-]+\.vercel\.app') | ForEach-Object { $_.Value } | Select-Object -Unique)
+$aliased = @([regex]::Matches($dep.Err, '(?im)^\s*.*Aliased:\s*(https://\S+?)(\s|$)') | ForEach-Object { $_.Groups[1].Value })
+$short = @($aliased + $urls | Where-Object { $_ -match "^https://$([regex]::Escape($Project))(-[a-z0-9-]+)?\.vercel\.app$" } | Sort-Object Length) | Select-Object -First 1
+if (-not $short) { $short = @($urls | Sort-Object Length) | Select-Object -First 1 }
+if (-not $short) { Write-Host $all; throw 'Deployed, but no address was found in the Vercel output. Check the project on vercel.com.' }
+
+# Check the download from the published address.
+$check = 'not checked'
+try {
+    $tmp = Join-Path $stageRoot 'downloaded.exe'
+    Invoke-WebRequest -Uri "$short/Orbit-Setup.exe" -OutFile $tmp -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 120
+    $got = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant()
+    $check = if ($got -eq $sha) { 'the download matches (SHA-256)' } else { "WARNING: the download has SHA-256 $got, not $sha" }
+} catch {
+    $check = "WARNING: could not download $short/Orbit-Setup.exe ($($_.Exception.Message)). If it asks for a Vercel login, turn off Deployment Protection for production in the project settings."
+}
+Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
+
+Write-Host ''
+Write-Host "Published Orbit Setup $version" -ForegroundColor Green
+Write-Host "Share this link: $short" -ForegroundColor Green
+Write-Host "Check: $check"

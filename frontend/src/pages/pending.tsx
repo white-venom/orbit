@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Inbox, Radar, Wand2 } from 'lucide-react'
+import { Check, Inbox, MapPinned, Radar, Wand2 } from 'lucide-react'
 import { usePending, useTree } from '@/lib/queries'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { relativeTime, absoluteTime, DASH } from '@/lib/format'
+import { deviceNames, isRequestedRoom, setupApi } from '@/lib/setup'
 import { AGENT_DEVICE_TYPES, approveTypeDefault, deviceTypeLabel, isRdpOnly } from '@/lib/status'
 import type { DeviceSummary, DeviceType } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
@@ -93,12 +94,24 @@ function ScanControls() {
   let line: string
   if (!s.enabled) line = 'Network scan is off'
   else if (running) line = 'Scanning…'
-  else if (last) line = `Last scan: ${relativeTime(last.finished_at ?? last.started_at)} · ${last.found} found · ${last.new} new`
-  else line = 'No scan yet'
+  else if (last) {
+    // Agent 0.2.4: the finds come from the PCs' own ARP tables.
+    const from = last.sources?.includes('agents') && last.agents != null ? ` · from ${plural(last.agents, 'PC')}` : ''
+    line = `Last scan: ${relativeTime(last.finished_at ?? last.started_at)} · ${last.found} found · ${last.new} new${from}`
+  } else line = 'No scan yet'
 
   return (
     <div className="flex flex-wrap items-center gap-2">
       <span className="text-sm text-muted">{line}</span>
+      {last?.unreliable && !running ? (
+        <Tooltip
+          content={`These networks answered on almost every address, which the Orbit server's own network causes, so nothing was added or removed from them: ${(last.unreliable_networks ?? []).join(', ') || 'see the notes'}.`}
+        >
+          <span className="inline-flex" tabIndex={0}>
+            <StatusBadge status={{ kind: 'warn', label: 'Not reliable' }} />
+          </span>
+        </Tooltip>
+      ) : null}
       {last && last.errors.length > 0 && !running ? (
         // Every note, on click or tap (was: the first 5, in a hover tooltip).
         <Popover
@@ -159,6 +172,11 @@ export function PendingPage() {
     return picked.size === 1 && only != null && visible ? String(only) : ''
   }, [items, selected, tree.data])
   const roomId = roomPick ?? suggestedRoom
+  // PCs installed with Orbit Setup asked for a room: the suggestion says so, and "Approve to requested rooms" puts
+  // each of them in its own room (when the selected PCs asked for different rooms).
+  const selectedItems = useMemo(() => (items ?? []).filter((d) => selected.has(d.id)), [items, selected])
+  const requestedCount = selectedItems.filter(isRequestedRoom).length
+  const suggestionFromSetup = selectedItems.length > 0 && selectedItems.every(isRequestedRoom)
 
   const refresh = (keep: number[] = []) => {
     setSelected(new Set(keep))
@@ -169,13 +187,16 @@ export function PendingPage() {
   }
 
   const bulk = useMutation({
-    mutationFn: (useNaming: boolean) => {
+    mutationFn: (how: 'naming' | 'room' | 'requested') => {
       const chosen: Record<number, DeviceType> = {}
       for (const d of items ?? []) if (selected.has(d.id) && !isRdpOnly(d)) chosen[d.id] = typeFor(d)
+      if (how === 'requested') return setupApi.approveToRequestedRooms([...selected], chosen)
+      // "Approve by name" falls back only to a room the admin picked, never to a suggestion they didn't confirm.
+      const fallback = how === 'naming' ? roomPick : roomId
       return api.approveBulk({
         ids: [...selected],
-        room_id: roomId ? Number(roomId) : undefined,
-        use_naming_rule: useNaming,
+        room_id: fallback ? Number(fallback) : undefined,
+        use_naming_rule: how === 'naming',
         types: chosen,
       })
     },
@@ -229,43 +250,71 @@ export function PendingPage() {
     {
       key: 'host',
       header: 'Hostname',
-      sort: (d) => d.hostname,
-      // The serial (Orbit's device ID) goes under the name, so every column fits at 1440 px.
-      cell: (d) => (
-        <span className="flex items-center gap-2">
-          <DeviceTypeIcon type={d.type} />
-          <span className="flex min-w-0 flex-col leading-tight">
-            <span className="flex items-center gap-2">
-              <Mono className="font-medium">{d.hostname}</Mono>
-              {/* Icon only (tooltip + screen-reader text), like the Devices list. */}
-              {isRdpOnly(d) ? <NoAgentBadge compact /> : null}
-            </span>
-            {d.serial ? (
-              <span className="relative block max-w-36 truncate font-mono text-xs text-subtle" title={`Serial: ${d.serial}`}>
-                <span className="sr-only">Serial: </span>
-                {d.serial}
+      sort: (d) => deviceNames(d).primary.toLowerCase(),
+      // The serial (Orbit's device ID) goes under the name, so every column fits at 1440 px. A PC set up with Orbit
+      // Setup shows its name (alias) first and the Windows name under it.
+      cell: (d) => {
+        const names = deviceNames(d)
+        return (
+          <span className="flex items-center gap-2">
+            <DeviceTypeIcon type={d.type} />
+            <span className="flex min-w-0 flex-col leading-tight">
+              <span className="flex items-center gap-2">
+                {names.secondary ? (
+                  <span className="max-w-44 truncate font-medium" title={names.primary}>
+                    {names.primary}
+                  </span>
+                ) : (
+                  <Mono className="font-medium">{d.hostname}</Mono>
+                )}
+                {/* Icon only (tooltip + screen-reader text), like the Devices list. */}
+                {isRdpOnly(d) ? <NoAgentBadge compact /> : null}
               </span>
-            ) : null}
+              {names.secondary ? (
+                <span className="relative block max-w-44 truncate font-mono text-xs text-muted" title={`Windows name: ${names.secondary}`}>
+                  <span className="sr-only">Windows name: </span>
+                  {names.secondary}
+                </span>
+              ) : null}
+              {d.serial ? (
+                <span className="relative block max-w-36 truncate font-mono text-xs text-subtle" title={`Serial: ${d.serial}`}>
+                  <span className="sr-only">Serial: </span>
+                  {d.serial}
+                </span>
+              ) : null}
+            </span>
           </span>
-        </span>
-      ),
+        )
+      },
     },
     {
       key: 'place',
       header: 'Placement',
-      // Where "Approve by name" would put the device (or why it can't), and why the RDP placement rule left it here.
+      // Where "Approve by name" would put the device (or why it can't), why the RDP placement rule left it here or the
+      // room it asked for in Orbit Setup, and what Setup sent: the PC's user, department, asset tag and the consent.
       className: 'whitespace-normal',
-      cell: (d) => (
-        <span className="flex min-w-48 flex-col gap-0.5">
-          <NamingRuleText hostname={d.hostname} />
-          {d.placement_note ? (
-            <span className="flex flex-wrap items-center gap-1.5">
-              {d.rdp_multi_branch ? <StatusBadge status={{ kind: 'warn', label: 'Several branches' }} /> : null}
-              <span className="text-xs text-muted">{d.placement_note}</span>
-            </span>
-          ) : null}
-        </span>
-      ),
+      cell: (d) => {
+        const facts = [d.assigned_user, d.department, d.asset_tag].filter(Boolean)
+        return (
+          <span className="flex min-w-48 flex-col items-start gap-0.5">
+            <NamingRuleText hostname={d.hostname} />
+            {d.placement_note ? (
+              <span className="flex flex-wrap items-center gap-1.5">
+                {d.rdp_multi_branch ? <StatusBadge status={{ kind: 'warn', label: 'Several branches' }} /> : null}
+                <span className="text-xs text-muted">{d.placement_note}</span>
+              </span>
+            ) : null}
+            {facts.length ? <span className="text-xs text-text">{facts.join(' · ')}</span> : null}
+            {d.consent ? (
+              <Tooltip content={`Agreed by ${d.consent.by ?? 'the PC’s user'} on ${absoluteTime(d.consent.at)}`}>
+                <span className="mt-0.5 inline-flex">
+                  <StatusBadge status={{ kind: 'ok', label: 'Consent given' }} />
+                </span>
+              </Tooltip>
+            ) : null}
+          </span>
+        )
+      },
     },
     {
       key: 'type',
@@ -390,7 +439,7 @@ export function PendingPage() {
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
         title="Pending devices"
-        description="New PCs appear here after the agent is installed, or when they first connect to an RDP server. Approve them and assign a room."
+        description="New PCs appear here after Orbit is installed, or when they first connect to an RDP server. Approve them and assign a room."
         actions={
           <>
             <Freshness asOf={pending.data?.as_of} onRefresh={() => void pending.refetch()} refreshing={pending.isFetching} />
@@ -412,9 +461,21 @@ export function PendingPage() {
                 selected.size > 0 ? (
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm text-muted">{selected.size} selected</span>
-                    <Button size="sm" icon={<Wand2 />} loading={bulk.isPending && bulk.variables} onClick={() => bulk.mutate(true)}>
+                    <Button size="sm" icon={<Wand2 />} loading={bulk.isPending && bulk.variables === 'naming'} onClick={() => bulk.mutate('naming')}>
                       Approve by name
                     </Button>
+                    {requestedCount > 0 && !suggestedRoom ? (
+                      <Tooltip content="Each PC goes to the room it asked for in Orbit Setup">
+                        <Button
+                          size="sm"
+                          icon={<MapPinned />}
+                          loading={bulk.isPending && bulk.variables === 'requested'}
+                          onClick={() => bulk.mutate('requested')}
+                        >
+                          Approve to requested rooms
+                        </Button>
+                      </Tooltip>
+                    ) : null}
                     <NativeSelect aria-label="Room" className="h-7 w-52 text-sm" value={roomId} onChange={(e) => setRoomPick(e.target.value)}>
                       <option value="">Choose room…</option>
                       {(tree.data ?? []).map((b) => (
@@ -433,7 +494,9 @@ export function PendingPage() {
                       ))}
                     </NativeSelect>
                     {roomPick === null && suggestedRoom ? (
-                      <span className="text-xs text-muted">Suggested: its room as an RDP-connected PC</span>
+                      <span className="text-xs text-muted">
+                        {suggestionFromSetup ? 'Suggested: the room asked for in Orbit Setup' : 'Suggested: its room as an RDP-connected PC'}
+                      </span>
                     ) : null}
                     {roomCount === 0 ? (
                       <Link to="/admin/locations" className="text-sm font-medium text-link hover:underline">
@@ -445,8 +508,8 @@ export function PendingPage() {
                       variant="primary"
                       icon={<Check />}
                       disabled={!roomId}
-                      loading={bulk.isPending && !bulk.variables}
-                      onClick={() => bulk.mutate(false)}
+                      loading={bulk.isPending && bulk.variables === 'room'}
+                      onClick={() => bulk.mutate('room')}
                     >
                       Approve to room
                     </Button>
@@ -476,7 +539,8 @@ export function PendingPage() {
                   <EmptyState icon={<Inbox />} title="No pending PC uses servers of several branches" />
                 ) : (
                   <EmptyState icon={<Inbox />} title="No pending devices">
-                    Run the Orbit installer on a new PC and it will appear here within 1–2 minutes.
+                    Install Orbit on a new PC with Orbit Setup and it appears here within 1–2 minutes, with the details
+                    it was given.
                   </EmptyState>
                 )
               }

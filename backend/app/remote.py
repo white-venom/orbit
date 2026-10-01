@@ -45,9 +45,16 @@ def consent_setting(db: Session) -> dict[str, Consent]:
     return out
 
 
-def consent_for(db: Session, device_type: str) -> Consent:
+def consent_for(db: Session, device: Device | str) -> Consent:
+    """The consent mode for a remote session to this device (or device type). A device whose user agreed to remote
+    help once, at install (Orbit Setup, Device.consent_at), never gets "prompt": it gets "notify" (the notice and the
+    bar stay; nobody has to click Allow)."""
     modes = consent_setting(db)
-    return modes.get(device_type, modes["default"])
+    device_type = device if isinstance(device, str) else device.type
+    mode = modes.get(device_type, modes["default"])
+    if mode == "prompt" and not isinstance(device, str) and device.consent_at is not None:
+        return "notify"
+    return mode
 
 
 def session_minutes(db: Session) -> int:

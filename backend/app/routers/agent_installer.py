@@ -1,9 +1,10 @@
 """Agent installer download for PCs without the Orbit agent ("Install agent" on the dashboard).
 
-- GET  /agent-installer            what is on the server (devices.manage)
-- GET  /agent-installer/download   the zip: with a session (devices.manage), or ?token=<1-hour link>
-- POST /agent-installer/link       a 1-hour download link for a browser on the PC itself (devices.manage)
-Every download and every link is audited. See app/agent_installer.py for the rules.
+- GET  /agent-installer            what is on the server (devices.install)
+- GET  /agent-installer/download   the zip: with a session (devices.install), or ?token=<1-hour link>
+- POST /agent-installer/link       a 1-hour download link for a browser on the PC itself (devices.install)
+Every download and every link is audited. See app/agent_installer.py for the rules. devices.install ("Install Orbit
+on PCs") is its own right since Phase 2b; approving and editing devices stays devices.manage.
 """
 
 from __future__ import annotations
@@ -26,8 +27,8 @@ from ..timeutil import Ts, iso, utcnow
 from ..views import device_query
 
 router = APIRouter(prefix="/agent-installer", tags=["agent-installer"])
-ManageDep = Annotated[User, Depends(require_permission("devices.manage"))]
-PERMISSION = "devices.manage"
+PERMISSION = "devices.install"
+ManageDep = Annotated[User, Depends(require_permission(PERMISSION))]
 
 
 class AgentInstallerOut(BaseModel):

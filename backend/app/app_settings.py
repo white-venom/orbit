@@ -30,6 +30,12 @@ DEFAULTS: dict[str, Any] = {
     "power.market_hours_guard": True,
     # Days screenshots are kept.
     "screenshots.keep_days": 7,
+    # Refuse Windows Update installs on PCs on a trading network during market hours unless a super admin forces it.
+    "updates.market_hours_guard": True,
+    # The firm's name at the top of the compliance report ("" = only "Orbit compliance report").
+    "reports.firm_name": "",
+    # The public Orbit Setup page (Vercel), shown next to install codes ("" = none). app/setup.py reads and writes it.
+    "setup.public_url": "",
 }
 
 

@@ -63,9 +63,22 @@ export function PowerMenu({ d }: { d: DeviceDetail }) {
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not change “never switch off”'),
   })
+  const trading = useMutation({
+    mutationFn: (on: boolean) => powerApi.tradingPc(d.id, on),
+    onSuccess: (r) => {
+      toast.success(
+        r.trading_pc
+          ? `${d.hostname} is marked a trading PC: no restart or shutdown in market hours`
+          : `${d.hostname} is no longer marked a trading PC`,
+      )
+      void qc.invalidateQueries({ queryKey: ['power-info', d.id] })
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not change “Trading PC”'),
+  })
 
   if (!allowed) return null
   const protectedNow = info.data?.power_protect ?? false
+  const tradingNow = info.data?.trading_pc ?? false
 
   return (
     <>
@@ -73,6 +86,13 @@ export function PowerMenu({ d }: { d: DeviceDetail }) {
         <Tooltip content="Restart, shutdown, sleep and power schedules leave this device alone unless a super admin forces it.">
           <span className="inline-flex">
             <StatusBadge status={{ kind: 'info', label: 'Never switch off' }} />
+          </span>
+        </Tooltip>
+      ) : null}
+      {tradingNow ? (
+        <Tooltip content="Restart, shutdown and sleep are refused while the market is open, unless a super admin forces it.">
+          <span className="inline-flex">
+            <StatusBadge status={{ kind: 'info', label: 'Trading PC' }} />
           </span>
         </Tooltip>
       ) : null}
@@ -118,6 +138,19 @@ export function PowerMenu({ d }: { d: DeviceDetail }) {
                 </Dropdown.ItemIndicator>
               </span>
               Never switch off
+            </Dropdown.CheckboxItem>
+            <Dropdown.CheckboxItem
+              className={itemCls}
+              checked={tradingNow}
+              disabled={!info.data || trading.isPending}
+              onCheckedChange={(on) => trading.mutate(on === true)}
+            >
+              <span className="flex size-4 items-center justify-center" aria-hidden>
+                <Dropdown.ItemIndicator>
+                  <Check className="size-4 text-primary" />
+                </Dropdown.ItemIndicator>
+              </span>
+              Trading PC (not in market hours)
             </Dropdown.CheckboxItem>
           </Dropdown.Content>
         </Dropdown.Portal>
@@ -181,7 +214,9 @@ function PowerDialog({
   const skip = done ? null : (info?.skips[action] ?? null)
   const canForce = info?.can_force ?? false
   const started = done !== null && done.outcome.kind !== 'refused'
-  const blocked = refusal !== null && !(canForce && force)
+  // Without a remote-control link Orbit can't reach the PC (wake goes through another PC on its network).
+  const noLink = info !== undefined && !info.linked && action !== 'wake'
+  const blocked = noLink || skip !== null || (refusal !== null && !(canForce && force))
 
   const footer = started ? (
     <>
@@ -221,9 +256,10 @@ function PowerDialog({
         ) : (
           <>
             <p className="text-base text-muted">{describeAction(action, hasWarning(action) ? warn : 0)}</p>
-            {info && !info.linked ? (
+            {noLink ? (
               <Banner kind="warn" title="No remote-control link yet">
-                This PC’s Orbit agent hasn’t reported its MeshCentral id, so Orbit can’t reach it. The job will say so.
+                {info?.link_reason ?? 'This PC’s Orbit agent hasn’t reported its MeshCentral id'}. Orbit can’t reach it
+                until then; wake-up still works.
               </Banner>
             ) : null}
             {hasWarning(action) ? (
@@ -243,7 +279,7 @@ function PowerDialog({
             {action === 'wake' ? <p className="text-sm text-subtle">{WAKE_HINT}</p> : null}
             {skip ? (
               <Banner kind="unknown" title="Nothing to do now">
-                {skip}. Orbit will skip it.
+                {skip}.
               </Banner>
             ) : null}
             {refusal ? (

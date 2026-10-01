@@ -13,7 +13,24 @@ from sqlalchemy.orm import Session
 
 from .agent_networks import ensure_agent_networks
 from .demo_logons import demo_logon_rows
-from .models import AuditLog, Branch, Device, Event, Firewall, Line, LogonEvent, Network, RdpSession, Room
+from .demo_pc_data import apply_pc_fields, seed_pc_data
+from .models import (
+    AppUsageDay,
+    AuditLog,
+    Branch,
+    Device,
+    DeviceEvent,
+    Enrollment,
+    Event,
+    Firewall,
+    InstallCode,
+    Line,
+    LogonEvent,
+    Network,
+    RdpSession,
+    Room,
+    UserActivityDay,
+)
 from .providers.demo import (
     BRANCH_SUBNET,
     DEGRADED_EXCHANGE_LINE,
@@ -33,6 +50,7 @@ from .providers.demo import (
 )
 from .providers.zabbix import map_windows_activation
 from .rdp_clients import RDP_SOURCE, device_key_for
+from .setup import seed_demo as seed_demo_setup
 from .timeutil import iso, utcnow
 from .type_guess import guess_device_type
 
@@ -872,6 +890,14 @@ def seed_demo(db: Session) -> None:
     for d in db.scalars(select(Device).where(Device.discovered_by == "agent", Device.mesh_node_id.is_not(None))):
         d.mesh_node_id = f"node//demo-{d.id}"
     _seed_control_library(db, now)
+    # Phase 2b: an install code, a pending PC from Orbit Setup and a few PCs whose users agreed at install.
+    seed_demo_setup(db, now)
+    # Phase 2b, agent 0.2.4 data: monitors, printers, Wi-Fi, BitLocker, admins, screen lock, firewall on the agent
+    # devices, and 30 days of work hours, app usage and PC events (app/demo_pc_data.py; no RNG draws).
+    for d in db.scalars(select(Device).where(Device.discovered_by == "agent")):
+        apply_pc_fields(d)
+    db.flush()
+    seed_pc_data(db, now)
     db.commit()
 
 
@@ -943,8 +969,11 @@ def is_empty(db: Session) -> bool:
 
 
 def wipe_inventory(db: Session) -> None:
-    # Lines before devices: an exchange line points at its checker device.
-    for model in (LogonEvent, RdpSession, Event, Line, Device, Network, Firewall, Room, Branch):
+    # Lines before devices: an exchange line points at its checker device. Enrollments and install codes point at
+    # devices, rooms and branches (Phase 2b).
+    setup_rows = (Enrollment, InstallCode)
+    pc_rows = (UserActivityDay, AppUsageDay, DeviceEvent)  # agent 0.2.4 data, per device
+    for model in (*setup_rows, *pc_rows, LogonEvent, RdpSession, Event, Line, Device, Network, Firewall, Room, Branch):
         db.execute(delete(model))
     db.execute(delete(AuditLog).where(AuditLog.action.like("seed.%")))
     db.commit()

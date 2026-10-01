@@ -1,0 +1,134 @@
+# Orbit Setup and the Orbit tray app
+
+Two small Windows programs, written in C# for .NET Framework 4.x and compiled with the compiler that ships with
+Windows (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`, C# 5). They run on Windows 10/11 and
+Server 2016+ with nothing extra installed. Build: `infra\tools\New-OrbitSetupExe.ps1`. Test:
+`agent\tests\Test-SetupBuild.ps1`.
+
+| Program | What it is | Runs as |
+|---|---|---|
+| `Orbit-Setup.exe` | The installer window for non-technical staff (and `/quiet` for IT) | Windows admin (UAC once) |
+| `Orbit.exe` | The Orbit icon near the clock, one per signed-in session | The signed-in user |
+
+Neither holds a secret. The only thing built in is the **public** Orbit root CA certificate
+(`agent\installer\bin\orbit-root-ca.crt`). Neither is code-signed: a web download shows "Windows protected your PC"
+once (More info → Run anyway).
+
+## Orbit Setup: what happens
+
+1. **Welcome.**
+2. **Find Orbit.** Tries `https://192.168.5.67:8443` and `https://192.168.72.67:8443` (the one on this PC's own subnet
+   first), or an address the person types (`/server=`, `orbit-setup.ini`). The request is `GET /api/health`.
+   TLS always uses the name `orbit` (the name Caddy's certificate is for), even when connecting to an IP, and the
+   server certificate must chain to the built-in Orbit root CA. Nothing else is trusted; certificate errors are never
+   skipped. No proxy, no redirects. A server with another certificate gets a clear message ("not the Orbit server
+   this Setup belongs to": rebuild Setup after a new VM).
+3. **Install code** (`K7P-4QX-M2`; case, spaces and dashes don't matter) → `GET /api/setup/info?code=`. On a PC
+   that already has Orbit, `&device_key=` is added (from `installed.json`), so Setup again on the same PC works
+   with a used-up code and doesn't count twice.
+4. **PC details**: computer name (read-only), alias, branch, room (required); user's name, department, asset tag,
+   notes (optional). Defaults: the code's branch/room, `orbit-setup.ini`, the command line. Lengths follow the
+   server's `limits`.
+5. **Permissions**: the server's consent text (sections), "Your name" (default: the signed-in user's full name),
+   the agree box. Install stays off until both are there.
+6. **Install**:
+   - A fresh folder `C:\ProgramData\Orbit\setup\run-<time>-<random>`. `C:\ProgramData\Orbit` is locked first
+     (SYSTEM + Administrators, users may only pass through, like `Install-Orbit.ps1` does); a link or an item a
+     normal user prepared there is removed first.
+   - `GET /api/setup/package?code=` → `package.zip`, size and SHA-256 must match `info.package`.
+   - Extraction checks every name first: no `..`, no absolute paths, no drive letters or `:` streams, no device
+     names, no duplicates, at most 400 MB. Nothing is written if one name is bad.
+   - `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <run>\pkg\agent\installer\Install-Orbit.ps1 -OrbitServer <ip> [-PortSet Alt]`,
+     following `C:\ProgramData\Orbit\install.log` for the progress bar and the log box. Success = exit code 0 and
+     `=== Orbit install finished OK ===`.
+   - The run folder is always deleted afterwards (the package holds the Zabbix key).
+7. **Enroll**: `device_key` from `installed.json`, `POST /api/setup/enroll` with the details and the consent
+   `{accepted: true, name, version}`. Then `C:\ProgramData\Orbit\details.json` is written and the Done page shows
+   the server's message ("This PC is waiting on the Orbit dashboard under Pending ...").
+
+Errors are plain English with **Copy details** (the whole log to the clipboard). The log is
+`C:\ProgramData\Orbit\setup.log` (the install code is written as `K7P-***`, never in full; the update identity is
+never written).
+
+### Other modes
+
+```
+Orbit-Setup.exe /quiet /code=K7P-4QX-M2 /alias="Front desk" /branch=HO /room=R2
+                [/user="Name"] [/department=Accounts] [/asset=AT-0042] [/notes="..."]
+                [/agree-name="Name of the person who agrees"] [/server=192.168.5.67]
+Orbit-Setup.exe /details      change this PC's details (started by the tray icon, UAC)
+Orbit-Setup.exe /selftest     build check: no network, no admin rights, no changes
+Orbit-Setup.exe /help
+```
+
+- `/branch` and `/room` take the ID, the code or the name. Without them the code's default branch/room is used.
+- `/alias` defaults to the computer name. `/agree-name` defaults to the signed-in user's name; as SYSTEM (GPO,
+  MeshCentral script) it is required.
+- Exit codes: 0 done, 1 failed, 2 bad arguments, 3 Orbit not found, 4 code refused, 5 not an admin,
+  6 install failed, 7 installed but the details were not sent, 8 another Setup is running.
+- `orbit-setup.ini` next to the EXE (pendrive) holds the same settings as `key=value` lines (`code=`, `server=`,
+  `alias=`, `branch=`, `room=`, `user=`, `department=`, `asset=`, `notes=`, `agree-name=`); `[sections]`, `;` and `#`
+  comments are ignored. The command line wins.
+
+### `/details` ("Change details…" from the tray)
+
+Reads `installed.json` (device_key, dashboard address), the update identity `update-id.txt` (admin-only) and the CA
+the installer pinned (`C:\Program Files\Orbit\orbit-root-ca.crt`), then `GET` / `POST /api/agent/details` with
+`Authorization: Orbit-Agent <identity>`, like the updater. After loading and after saving, `details.json` is
+refreshed.
+
+## details.json
+
+`C:\ProgramData\Orbit\details.json`: SYSTEM + Administrators full control, **every user may read it** (the tray shows
+it). Written only by Orbit Setup (after enrolling, and by `/details`), to a temp file and moved into place.
+`Install-Orbit.ps1` keeps it; `-Uninstall` removes it.
+
+```json
+{"format": 1, "hostname": "PC-01", "alias": "Front desk",
+ "branch": {"id": 1, "name": "Head office", "code": "HO"}, "room": {"id": 11, "name": "Dealing room", "code": "R2"},
+ "assigned_user": "Pankaj Kumar", "department": "Dealing", "asset_tag": null, "notes": null,
+ "consent": {"name": "Pankaj Kumar", "at": "2026-09-30T10:00:00Z", "version": "2026-09-30", "title": "...",
+             "text": ["..."], "sections": [{"title": "What IT can do on this PC", "items": ["..."]}]},
+ "updated_at": "2026-09-30T10:00:00Z", "source": "setup"}
+```
+
+No install code, no device key, no update identity, no keys. `source`: `setup`, `change-details` or `server`.
+
+## The tray app (Orbit.exe)
+
+- Installed by `Install-Orbit.ps1` from `bin\tray\` to `C:\Program Files\Orbit\tray\` (with `Orbit-Setup.exe`), and
+  started at every logon by the task `\Orbit\Orbit Tray` (BUILTIN\Users, limited rights), like the session helper.
+  One instance per session (`Local\Orbit.Tray`). About 170 KB on disk; it trims its memory after start.
+- Tooltip `Orbit: connected` / `Orbit: not connected`, a blue or grey icon, checked every minute from local facts
+  only: `version.txt`, the Zabbix Agent 2 and Mesh Agent services, and an open connection from this PC to the Orbit
+  server's port 8443/9443 (the MeshCentral agent keeps one open; the server IP comes from the installer's hosts line).
+  It makes no network calls.
+- Menu: **PC details** (read-only, from `details.json`; also a left click), **Change details…** (runs
+  `Orbit-Setup.exe /details` elevated: a Windows admin types the password), **About Orbit** (version and what the
+  PC's user agreed to).
+
+## Files
+
+| Path | What |
+|---|---|
+| `src\Shared\Json.cs` | Small JSON reader/writer (the .NET Framework has none built in) |
+| `src\Shared\Details.cs` | Paths on the PC, `details.json`, consent sections |
+| `src\Setup\OrbitHttp.cs` | HTTPS pinned to the Orbit root CA, SNI `orbit`, HTTP/1.1 over `SslStream` |
+| `src\Setup\SetupModel.cs` | Options, `orbit-setup.ini`, install code, addresses, setup info |
+| `src\Setup\SetupSystem.cs` | Locked folders, log, safe zip extraction, running `Install-Orbit.ps1`, `installed.json` |
+| `src\Setup\SetupEngine.cs` | The steps, shared by the window and `/quiet` |
+| `src\Setup\SetupForm.cs` | The window |
+| `src\Setup\Program.cs`, `SelfTest.cs` | Entry point, `/quiet`, `/selftest` |
+| `src\Tray\TrayApp.cs` | The tray app |
+| `Setup.manifest`, `Tray.manifest` | requireAdministrator / asInvoker, DPI aware |
+| `build\IconMaker.cs` | Draws the Orbit mark into the `.ico` files at build time |
+
+Sources stay ASCII (non-ASCII text as `\uXXXX`): the Windows compiler reads files without a byte order mark in the
+system code page.
+
+## Checking the window without installing
+
+`Orbit-Setup.exe /selftest /render=<folder>` and `Orbit.exe /selftest /render=<folder>` draw every page and window
+(sample data, nothing runs) into PNG files. `Test-SetupBuild.ps1` does this too, and also checks the real TLS and HTTP
+client against a local HTTPS server (`agent\tests\setup-test-server.js`, 127.0.0.1 only) with an ECDSA chain like
+Caddy's.
