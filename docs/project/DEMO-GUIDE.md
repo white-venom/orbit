@@ -1,31 +1,31 @@
 # Orbit — demo guide (Phase 1 + Phase 2)
 
-*Written 2026-10-01 for the Phase 2 demo. Everything here works on what is live today; nothing needs building. A plain-text copy is `demo.txt` in the repo root; keep both the same.*
+*Updated 2026-10-01 (late night): the screenshot fix is live (commit `4d7ba2a`), the script "Show free disk space" is in the live library, and a ready demo PC (ORBIT-LAB-02) exists. A plain-text copy is `demo.txt` in the repo root; keep both the same.*
 
-> **Drive E: fills up around 2–3 pm on 2 Oct.** Another program writes market-data files to `E:\nsedata` (about 3.4 GB per hour in market hours); when E: is full the Orbit VM pauses. Do the demo in the morning, or have the owner of `E:\nsedata` delete old captures, or ask the ops session to move the Orbit VM to C: after office hours.
+> **Drive E: fills up around 2–3 pm on 2 Oct.** Another program writes market-data files to `E:\nsedata` (about 3.4 GB per hour in market hours); when E: is full the Orbit VM pauses. Do the demo in the morning, or have the owner of `E:\nsedata` delete old captures, or ask the ops session to move the Orbit VM to C: after office hours. Check: `Get-PSDrive E` (Free well above 10 GB).
 
-## 1. Before the demo (the evening before, or 30 minutes before)
+## 1. Before the demo (about 5 minutes)
 
 | Check | How |
 |---|---|
-| Orbit is up | Open `https://192.168.5.67:8443` in a browser on this PC and sign in as `admin` (your password). If it doesn't load: run `powershell -File C:\Users\SUJEET\Downloads\Orbit\infra\host\Get-OrbitLiveStatus.ps1` and look at the VM line. The VM starts by itself after a Windows restart. |
-| Drive E: has space | `Get-PSDrive E` → Free should be well above 10 GB. Another program fills E: with market-data captures (~50 GB a day); when E: is full the Orbit VM pauses. If it is low, free space on E: (not Orbit's folders) before the demo. |
-| A demo PC with the agent | Section 2. Do it the day before, not in front of the boss. |
-| **Screenshot fix** | Found by the lab: on the live system Screenshot fails on every PC. The fix is ready. To show screenshots, ask the ops session to "deploy the screenshot fix, commit 4d7ba2a, before the demo" (`Update-OrbitVM.ps1 -Ref 4d7ba2a`, a 5-minute deploy; **not** the newer 0.2.6 batch, which waits until after the demo; it also brings the message sender line and the password confirmation when clearing "Trading PC"). Without it, skip step 8. |
-| **Disk-space script** (for step 11) | The live script library is empty. Control → Scripts → **New script**: Name "Show free disk space", What it does "Lists every fixed disk with its size and free space.", Shell PowerShell, Stop after (seconds) 60, Script:<br>`Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' \| Select-Object DeviceID, @{n='Size GB'; e={[math]::Round($_.Size / 1GB, 1)}}, @{n='Free GB'; e={[math]::Round($_.FreeSpace / 1GB, 1)}} \| Format-Table -AutoSize \| Out-String -Width 120` → **Add script** (or skip step 11). |
+| Orbit is up | Open `https://192.168.5.67:8443` on this PC and sign in as `admin` (your password). If it doesn't load: `powershell -File C:\Users\SUJEET\Downloads\Orbit\infra\host\Get-OrbitLiveStatus.ps1` and look at the VM line. The VM starts by itself after a Windows restart. |
+| Drive E: has space | See the note above. |
+| Already done | The screenshot fix is live and "Show free disk space" is in Control → Scripts (both checked on ORBIT-LAB-02 on 1 Oct night). |
 
-## 2. Put the agent on one demo PC (about 10 minutes, Windows admin password needed)
+## 2. A demo PC with the agent
 
-Use a normal Windows 10/11 PC on the office LAN (192.168.5.x) — your own PC or laptop is best. **Not** this PC (WIN-OBU4J742GQC already has it). On the trader PC only outside market hours.
+**Easiest: ORBIT-LAB-02** is ready: a test PC (a small VM on this PC) in the room "Lab (test PCs)", approved, with Remote, Screenshot, Message and Scripts working. Ask the ops session to keep it running during the demo. Its IP shows `10.0.2.15`: normal for the test VM.
+
+**Or your own PC** (looks more real; do it before the demo, about 10 minutes, Windows admin password needed). A normal Windows 10/11 PC on the office LAN (192.168.5.x) — **not** this PC (WIN-OBU4J742GQC already has it); the trader PC only outside market hours.
 
 1. Dashboard → **Admin → Install codes** → **New code**: pick the branch / room, valid 1 day, a few PCs → copy the code (like `K7P-4QX-M2`).
 2. On the demo PC open **https://orbit-setup-taupe.vercel.app** (or `https://192.168.5.67:8443/get`; at the certificate warning click Advanced → Continue) → **Download Orbit Setup**.
 3. Run it. Windows says "Windows protected your PC" → **More info → Run anyway** → **Yes** (admin password).
 4. Type the install code → fill in the PC's name (alias), branch, room (user / department optional) → read the consent → **Install**. Takes 2–3 minutes.
 5. **If it ends with an error about "Zabbix Agent 2 cannot be stopped"** (a known first-install bug, fixed in the next version): run Orbit Setup again, then in an **admin PowerShell** on that PC run `Restart-Service 'Zabbix Agent 2'`. Without the restart the PC never appears in Orbit.
-6. Dashboard → **Pending** → tick the PC → **Approve to room**. Within 5 minutes it shows data; **Remote** and **Screenshot** work once the device page no longer says "No remote-control link yet" (a few minutes).
+6. Dashboard → **Pending** → tick the PC → **Approve to room**. Data shows within 5–10 minutes; **Remote** and **Screenshot** work once the device page no longer says "No remote-control link yet" (a few minutes).
 
-Other ways if Setup won't run: the PC's page **Install agent** (zip + 3 PowerShell lines), guide `docs/setup/05-first-test-pcs.md`.
+Other way if Setup won't run: the PC's page **Install agent** (zip + 3 PowerShell lines), guide `docs/setup/05-first-test-pcs.md`.
 
 ## 3. Demo order (15–20 minutes)
 
@@ -38,19 +38,19 @@ Other ways if Setup won't run: the PC's page **Install agent** (zip + 3 PowerShe
 | 5 | Login history | Login history | Who signed in where and when |
 | 6 | Security | Security | Antivirus, updates, risky software (AnyDesk/TeamViewer), disk health, encryption |
 | 7 | **Remote help** | demo PC → **Remote** → View only | See the screen without disturbing the user (desktop / terminal / files) |
-| 8 | **Screenshot** | demo PC → **Screenshot** | One picture per signed-in session. **Only after the screenshot fix (commit `4d7ba2a`) is deployed** (section 1); otherwise skip it and show Remote → View only |
-| 9 | **Message** | Control → Messages | A pop-up with your text on the demo PC (Windows titles it "Message from …"; after the next deploy the text starts with "Orbit message from <you>:") |
+| 8 | **Screenshot** | demo PC → **Screenshot** | One picture per signed-in session |
+| 9 | **Message** | Control → Messages | Pop-up "Orbit message from <you>: …" on the demo PC |
 | 10 | Power | demo PC → **Power** | Restart with a warning countdown; "Trading PC" and "Never switch off" protect trading desks (show the menu; restart only the demo PC) |
-| 11 | Scripts / software | Control → Scripts | "Show free disk space" on the demo PC; result per PC in Jobs (the live library is empty: add the script first, section 1, or skip this step) |
+| 11 | Scripts | Control → Scripts | "Show free disk space" → Run on the demo PC; result per PC in Jobs |
 | 12 | Reports | Reports → Work hours / App usage / Compliance | Excel download; compliance report for the SEBI audit |
 | 13 | New PC install | Admin → Install codes + the public link | Non-technical staff install it themselves; new PCs wait on Pending |
 | 14 | Staff rights + audit | Admin → Staff, Audit log | Staff get only the rights you tick; every action is logged |
 
-**Don't, during the demo:** restart / shut down / Windows-update **WIN-OBU4J742GQC** (this PC: 3 people work on it and it runs Orbit itself) · take a **screenshot of this PC** (it shows other people's sessions) · restart the trader PC in market hours (Orbit refuses anyway). A test PC "ORBIT-LAB-01" may show on Pending (offline): harmless, the ops session removes it after the demo.
+**Don't, during the demo:** restart / shut down / Windows-update **WIN-OBU4J742GQC** (this PC: 3 people work on it and it runs Orbit itself) · take a **screenshot of this PC** (it shows other people's sessions; screenshot the demo PC only) · restart the trader PC in market hours (Orbit refuses anyway).
 
 ## 4. Optional: the full demo data (looks like 188 devices)
 
-The live dashboard has 2–3 real PCs. To show how it looks for the whole office (branches, many RDP servers, 30 days of reports), run Orbit with built-in demo data on this PC, in a separate PowerShell window (nothing touches the live system):
+The live dashboard has 2–3 real PCs. To show how it looks for the whole office (branches, many RDP servers, 30 days of reports), run Orbit with built-in demo data on this PC, in two PowerShell windows (nothing touches the live system):
 
 ```powershell
 # window 1: the backend with demo data
@@ -71,6 +71,7 @@ Open **http://localhost:5173**, sign in `admin` / `orbit-admin-123` (demo only).
 | Problem | Do |
 |---|---|
 | Dashboard doesn't load | `Get-OrbitLiveStatus.ps1` (section 1); check drive E: |
-| Demo PC not on Pending after 5 min | On the PC: `C:\ProgramData\Orbit\install.log`; run Orbit Setup again |
+| Demo PC not on Pending after 10 min | On the PC: `C:\ProgramData\Orbit\install.log`; run Orbit Setup again, then `Restart-Service 'Zabbix Agent 2'` (admin PowerShell) |
 | Remote says "No remote-control link yet" | Wait 5 minutes; the MeshCentral agent links itself |
 | A control action is refused | The reason is shown (users logged in, market hours, never switch off). That is the safety rule working — say so. |
+| ORBIT-LAB-02 not reachable | Ask the ops session to start it (it runs only when needed) |
