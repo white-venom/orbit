@@ -20,7 +20,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | | |
+| `orbit-8f` | 5a/5b: deploy 78679e8 (Agent releases), first release 0.2.5, Setup upload, roll out 0.2.5 | 2026-10-01 13:46 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
@@ -41,7 +41,7 @@
 |---|---|---|---|
 | 1–5c | ✅ Done 1 Oct (deploy f1006e4, purge, templates, 0.2.4, discovery on, Trading PC) — see Log | — | ops |
 | 5a | Deploy the Agent releases commit (agent 0.2.5; signed release bundles; Orbit Setup checks the installer's signature) | Build session: releases committed + pushed | ops |
-| 5b | First release test: `New-OrbitSetupExe.ps1` (no `-NoPackageCopy`: puts Orbit.exe + Orbit-Setup.exe in `agent\installer\bin\tray`) → `New-OrbitRelease.ps1 -Notes "0.2.5: tray app; Orbit Setup checks signed releases"` → upload in Agent updates → Releases → check history + installer download → roll out 0.2.5 to WIN-OBU4J742GQC. Never make a release of 0.2.4 | 5a | ops |
+| 5b | First release upload test: on the host `New-OrbitSetupExe.ps1` (puts the tray app into `agent\installer\bin\tray`), then `New-OrbitRelease.ps1 -Notes "0.2.5: tray app; Orbit Setup checks signed releases"`, upload `Orbit-Release-0.2.5.zip` in Agent updates → Releases, check the history and the installer download, "Use for new installs"; then `New-OrbitSetupExe.ps1 -Upload` (the new Setup refuses installers that are not a signed release) | 5a | ops |
 | 5d | Re-import Zabbix templates only after the PCs run the new agent (guide 07) | 5b on the agents | ops |
 | 6 | Trader PC and this PC: admin reinstall with the PSK installer zip | — | user |
 | 7 | `Set-OrbitZabbixPsk.ps1 -Mode psk-only` | 6 | user (refused for the sessions) |
@@ -50,11 +50,11 @@
 ## File claims (build session and its helpers; remove your row when committed)
 | Area / files | Owner | Since |
 |---|---|---|
-| **Agent releases** (upload a signed release bundle in Admin → Agent updates, release history with installer zips, "use for new installs"): backend agent_updates.py + routers/agent_updates.py + agent_installer.py + setup info, frontend pages/agent-updates.tsx, infra/tools/New-OrbitRelease.ps1 (new) + New-OrbitInstallerZip.ps1 + New-OrbitSetupExe.ps1, agent/setup (Setup checks the installer's signature), docker-compose (new `orbit-releases` volume), docs/setup/07-agent-updates.md. Merged onto f1006e4 in the main copy (clean merge); full test run going, then commit + push | `orbit-b5` helper "releases" | 2026-09-30 |
 
 ## Log (newest first; one line per finished item)
 | When | Who | Done |
 |---|---|---|
+| 2026-10-01 | orbit-b5 | **Agent releases pushed: `78679e8`** (signed release bundles, Releases card, "Use for new installs", Orbit Setup checks signatures; new volume `orbit-releases`, no migration; agent 0.2.5 = first version with the tray app). Suites green: backend 745 on SQLite + PostgreSQL 16, Playwright 141, agent tests. Queue 5a can start. |
 | 2026-10-01 | orbit-8f | Queue 1–5c done: deployed `f1006e4` (health OK, syslog OK, MeshLink + MeshTls OK, live smoke 17/17); scan purge (457 deleted, 27 kept, DB backed up); templates re-imported; agent 0.2.4 published (from a clean `f1006e4` export, no tray app) and auto-installed on WIN-OBU4J742GQC in 4 min; discovery on in agent mode; DESKTOP-1SN61KF marked Trading PC. Live lock released. |
 | 2026-10-01 | orbit-b5 | **Phase 2b pushed: `f1006e4`** (Orbit Setup + tray, install codes, consent, agent 0.2.4 PC data, reports, messages, Windows updates, IP sort, staff rights, scan fix, live-QA fixes 1–10 incl. the "Trading PC" flag; migration 0015). Full suites green: backend 715 on SQLite + PostgreSQL 16, Playwright 139, agent tests. Queue step 1 can start. |
 | 2026-09-30 | orbit-b1 | Backups: the VM's 5 nightly backups pulled to `C:\Orbit-Backups\backups` (checksums OK; C: because E: is filling). Restore test of 30 Sep 01:33 into a throw-away local PostgreSQL: orbit.dump (6 devices, 48 logons, 59 audit rows, migration 0012) and zabbix.dump (417 hosts, 18 609 items) OK. Daily pull task needs the user's Windows password (`Pull-OrbitBackup.ps1 -RegisterTask -Destination C:\Orbit-Backups\backups`). BEFORE-ROLLOUT row 5: copy to another machine still open. |
