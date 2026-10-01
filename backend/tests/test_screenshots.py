@@ -205,3 +205,12 @@ def test_viewing_needs_the_right_and_scope(admin: TestClient) -> None:
     # A staff member without remote.screenshot is refused outright.
     plain = staff_client(admin, "noshot", ["devices.view"], {"all": True})
     assert plain.get(f"/api/devices/{ho_id}/screenshots").status_code == 403
+
+
+def test_the_capture_waits_on_the_process_handle() -> None:
+    """Lab bug L5: a Process object from GetProcessById can't read the exit code of a process it didn't start, so
+    every picture was reported as "could not capture the screen". The script waits on the handle it got instead."""
+    script = shots.build_capture_script("https://orbit:8443", "t" * 40)
+    assert "Process.GetProcessById(" not in script and "p.ExitCode" not in script
+    for call in ("WaitForSingleObject(pi.hProcess", "GetExitCodeProcess(pi.hProcess", "TerminateProcess(pi.hProcess"):
+        assert call in script

@@ -72,6 +72,9 @@ namespace OrbitShot {
     [DllImport("wtsapi32.dll")] public static extern void WTSFreeMemory(IntPtr p);
     [DllImport("wtsapi32.dll", SetLastError=true)] public static extern bool WTSQueryUserToken(uint id, out IntPtr token);
     [DllImport("kernel32.dll", SetLastError=true)] public static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", SetLastError=true)] public static extern uint WaitForSingleObject(IntPtr h, uint ms);
+    [DllImport("kernel32.dll", SetLastError=true)] public static extern bool GetExitCodeProcess(IntPtr h, out uint code);
+    [DllImport("kernel32.dll", SetLastError=true)] public static extern bool TerminateProcess(IntPtr h, uint code);
     [DllImport("userenv.dll", SetLastError=true)] public static extern bool CreateEnvironmentBlock(out IntPtr env, IntPtr token, bool inherit);
     [DllImport("userenv.dll", SetLastError=true)] public static extern bool DestroyEnvironmentBlock(IntPtr env);
     [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
@@ -101,10 +104,12 @@ namespace OrbitShot {
         bool ok = CreateProcessAsUser(token, null, cmd, IntPtr.Zero, IntPtr.Zero, false,
           CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, env, null, ref si, out pi);
         if (!ok) return -Marshal.GetLastWin32Error();
-        System.Diagnostics.Process p = System.Diagnostics.Process.GetProcessById(pi.pid);
+        // Wait on the process handle itself: a Process object from GetProcessById can't read the exit code of a
+        // process it didn't start ("Process was not started by this object"), so every picture counted as failed.
         CloseHandle(pi.hThread);
-        if (!p.WaitForExit(waitMs)) { try { p.Kill(); } catch {} CloseHandle(pi.hProcess); return -200; }
-        int code = p.ExitCode; CloseHandle(pi.hProcess); return code;
+        if (WaitForSingleObject(pi.hProcess, (uint)waitMs) != 0) { TerminateProcess(pi.hProcess, 1); CloseHandle(pi.hProcess); return -200; }
+        uint code; bool got = GetExitCodeProcess(pi.hProcess, out code); CloseHandle(pi.hProcess);
+        return got ? (int)code : -300;
       } finally { if (env != IntPtr.Zero) DestroyEnvironmentBlock(env); CloseHandle(token); }
     }
   }
