@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Integer, and_, cast, exists, func, not_, or_, select
+from sqlalchemy import Integer, and_, cast, exists, func, literal_column, not_, or_, select
 from sqlalchemy.orm import Session, aliased, joinedload
 
 from .models import Device, LogonEvent, RdpSession, Room
@@ -70,6 +70,19 @@ def _gap(db: Session, later: Any, earlier: Any) -> Any:
     return _epoch(db, later.at) - _epoch(db, earlier.at)
 
 
+def _within(db: Session, later: Any, earlier: Any, seconds: int, strict: bool = False) -> list[Any]:
+    """SQL: `later`.at is 0 to `seconds` seconds after `earlier`.at (more than 0 when strict). PostgreSQL gets the same
+    test as a plain range on `at`, so the (device_id, at, …) index finds the one or two rows at once instead of reading
+    every event of that user on that machine; SQLite compares epoch seconds."""
+    if db.get_bind().dialect.name == "postgresql":
+        span = literal_column(f"interval '{int(seconds)} seconds'")
+        start = later.at > earlier.at if strict else later.at >= earlier.at
+        # The end bound twice, once per side: either alias can be the inner one the index is searched for.
+        return [start, later.at <= earlier.at + span, earlier.at >= later.at - span]
+    gap = _gap(db, later, earlier)
+    return [gap > 0 if strict else gap >= 0, gap <= seconds]
+
+
 def _type(row: Any) -> Any:
     """logon_type with NULL as -1, so NOT (…) around a comparison never turns NULL and hides a row by accident."""
     return func.coalesce(row.logon_type, -1)
@@ -88,9 +101,10 @@ def _exists(alias: Any, *conds: Any) -> Any:
 def _quick_logoff(db: Session, logon: Any, interactive: bool) -> Any:
     """SQL: a logoff of the same user on the same machine 0-2 s after `logon` (Remote Desktop, or interactive)."""
     off = aliased(LogonEvent)
-    gap = _gap(db, off, logon)
     kind = _type(off).in_((-1, *INTERACTIVE_TYPES)) if interactive else _type(off) == REMOTE_DESKTOP
-    return _exists(off, *_same_user(off, logon), off.event == "logoff", kind, gap >= 0, gap <= RECONNECT_SECONDS)
+    return _exists(
+        off, *_same_user(off, logon), off.event == "logoff", kind, *_within(db, off, logon, RECONNECT_SECONDS)
+    )
 
 
 def reconnect_expr(db: Session, row: Any = LogonEvent) -> Any:
@@ -100,23 +114,24 @@ def reconnect_expr(db: Session, row: Any = LogonEvent) -> Any:
 
 def _had_session(db: Session, row: Any) -> Any:
     """SQL: the user already had a session on that machine before `row`: an earlier logon that starts a session with
-    no real logoff after it (logoffs within 2 s of a logon only end a reconnect or password check)."""
+    no real logoff after it (logoffs within 2 s of a logon only end a reconnect or password check).
+
+    Only the latest such logon needs checking: a real logoff after it is also after every older one. So the database
+    looks at one earlier logon instead of the user's whole history on that machine (a year is hundreds of them)."""
     prior, off, check = aliased(LogonEvent), aliased(LogonEvent), aliased(LogonEvent)
-    check_gap = _gap(db, off, check)
+    latest = (
+        select(func.max(prior.at))
+        .where(*_same_user(prior, row), prior.event == "logon", _type(prior).in_(SESSION_TYPES), prior.at < row.at)
+        .correlate_except(prior)
+        .scalar_subquery()
+    )
     check_logoff = _exists(
-        check, *_same_user(check, row), check.event == "logon", check_gap >= 0, check_gap <= RECONNECT_SECONDS
+        check, *_same_user(check, row), check.event == "logon", *_within(db, off, check, RECONNECT_SECONDS)
     )
     ended = _exists(
-        off, *_same_user(off, row), off.event == "logoff", off.at > prior.at, off.at < row.at, not_(check_logoff)
+        off, *_same_user(off, row), off.event == "logoff", off.at > latest, off.at < row.at, not_(check_logoff)
     )
-    return _exists(
-        prior,
-        *_same_user(prior, row),
-        prior.event == "logon",
-        _type(prior).in_(SESSION_TYPES),
-        prior.at < row.at,
-        not_(ended),
-    )
+    return and_(latest.is_not(None), not_(ended))
 
 
 def password_check_expr(db: Session, row: Any = LogonEvent) -> Any:
@@ -130,19 +145,26 @@ def password_check_expr(db: Session, row: Any = LogonEvent) -> Any:
     )
 
 
-def visible_conditions(db: Session, conds: Sequence[Any], until: datetime | None = None) -> list[Any]:
-    """Extra WHERE conditions for a login list filtered by `conds`: one row per duplicate group, no check logoff of an
-    RDP reconnect or a password check, and one row per run of reconnects (`until` = the list's `to` filter, so the
-    row kept is inside it). Paging and totals stay correct because this runs in the database."""
+def visible_conditions(db: Session, until: datetime | None = None) -> list[Any]:
+    """Extra WHERE conditions for a login list: one row per duplicate group, no check logoff of an RDP reconnect or a
+    password check, and one row per run of reconnects (`until` = the list's `to` filter, so the row kept is inside
+    it). Paging and totals stay correct because this runs in the database.
+
+    A duplicate group shows its first row (the lowest id). The list's own filters may only use the group's columns
+    (device, time, event, user, logon type), so they keep or drop a whole group: then "no earlier duplicate" is the
+    same as "the first row of the group among the listed ones", and a newest-first page can stop after its rows."""
     row = LogonEvent
-    first = (
-        select(func.min(LogonEvent.id))
-        .where(*conds)
-        .group_by(LogonEvent.device_id, LogonEvent.at, LogonEvent.event, LogonEvent.username, LogonEvent.logon_type)
-        .correlate(None)
+    dup = aliased(LogonEvent)
+    earlier_duplicate = _exists(
+        dup,
+        dup.device_id == row.device_id,
+        dup.at == row.at,
+        dup.event == row.event,
+        dup.username == row.username,
+        _type(dup) == _type(row),
+        dup.id < row.id,
     )
     rdp = aliased(LogonEvent)
-    rdp_gap = _gap(db, row, rdp)
     reconnect_logoff = and_(
         row.event == "logoff",
         _type(row) == REMOTE_DESKTOP,
@@ -151,12 +173,10 @@ def visible_conditions(db: Session, conds: Sequence[Any], until: datetime | None
             *_same_user(rdp, row),
             rdp.event == "logon",
             _type(rdp) == REMOTE_DESKTOP,
-            rdp_gap >= 0,
-            rdp_gap <= RECONNECT_SECONDS,
+            *_within(db, row, rdp, RECONNECT_SECONDS),
         ),
     )
     chk = aliased(LogonEvent)
-    chk_gap = _gap(db, row, chk)
     check_logoff = and_(
         row.event == "logoff",
         _type(row).in_((-1, *INTERACTIVE_TYPES)),
@@ -165,25 +185,22 @@ def visible_conditions(db: Session, conds: Sequence[Any], until: datetime | None
             *_same_user(chk, row),
             chk.event == "logon",
             _type(chk).in_(INTERACTIVE_TYPES),
-            chk_gap >= 0,
-            chk_gap <= RECONNECT_SECONDS,
+            *_within(db, row, chk, RECONNECT_SECONDS),
             _had_session(db, chk),
         ),
     )
     later = aliased(LogonEvent)
-    later_gap = _gap(db, later, row)
     later_conds = [
         *_same_user(later, row),
         later.event == "logon",
         _type(later) == REMOTE_DESKTOP,
-        later_gap > 0,
-        later_gap <= MERGE_SECONDS,
+        *_within(db, later, row, MERGE_SECONDS, strict=True),
         _quick_logoff(db, later, interactive=False),
     ]
     if until is not None:
         later_conds.append(later.at <= until)
     merged_reconnect = and_(reconnect_expr(db, row), _exists(later, *later_conds))
-    return [row.id.in_(first), not_(reconnect_logoff), not_(check_logoff), not_(merged_reconnect)]
+    return [not_(earlier_duplicate), not_(reconnect_logoff), not_(check_logoff), not_(merged_reconnect)]
 
 
 def _ids_where(db: Session, rows: Sequence[LogonEvent], expr: Any) -> set[int]:

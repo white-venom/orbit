@@ -60,6 +60,7 @@ import ipaddress
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Any, Literal, get_args
 
 from .timeutil import parse_ts
@@ -557,6 +558,9 @@ RULES: tuple[PortRule, ...] = (
 )
 
 
+# The lookups below are cached: the Security page runs them for every port and program of every device (about 40
+# ports and 100 programs on a real PC), and the same values repeat across the fleet.
+@lru_cache(maxsize=4096)
 def _rule_by_port(port: int, proto: str) -> PortRule | None:
     for rule in RULES:
         if port in rule.ports and rule.proto in ("any", proto):
@@ -564,6 +568,7 @@ def _rule_by_port(port: int, proto: str) -> PortRule | None:
     return None
 
 
+@lru_cache(maxsize=4096)
 def _rule_by_process(process: str) -> PortRule | None:
     name = process.strip().lower().removesuffix(".exe")
     if not name:
@@ -574,6 +579,7 @@ def _rule_by_process(process: str) -> PortRule | None:
     return None
 
 
+@lru_cache(maxsize=4096)
 def is_loopback(address: str | None) -> bool:
     """True for 127.0.0.0/8 and ::1 (also '[::1]' and zone ids). Unparseable addresses count as reachable."""
     a = (address or "").strip().strip("[]").split("%", 1)[0]
@@ -729,6 +735,7 @@ SOFTWARE_RULES: tuple[SoftwareRule, ...] = (
 )
 
 
+@lru_cache(maxsize=16384)
 def _software_rule(name: str) -> SoftwareRule | None:
     n = name.replace("\x00", "").strip()
     return next((r for r in SOFTWARE_RULES if r.pattern.search(n)), None) if n else None

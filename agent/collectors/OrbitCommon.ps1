@@ -6,7 +6,7 @@ Set-StrictMode -Version 2
 
 # Agent version: version.txt next to the collectors folder (written by the installer), else agent\VERSION
 # in the package. The fallback only matters for a copy without either file.
-$script:OrbitVersion = '0.2.5'
+$script:OrbitVersion = '0.2.6'
 foreach ($vf in @('version.txt', 'VERSION')) {
     try {
         $vp = Join-Path (Split-Path -Parent $PSScriptRoot) $vf
@@ -98,7 +98,10 @@ function Read-OrbitHelperFiles {
     # Returns a hashtable: session_id -> parsed object (newest valid file per session).
     # A file is trusted only if it is fresh and its NTFS owner is the user named inside it
     # (or Administrators/SYSTEM), so one user cannot fake data for another user's session.
-    param([string]$IdleDir, [int]$MaxAgeSeconds = 180, [switch]$SkipOwnerCheck)
+    # -SessionUsers (session id -> "DOMAIN\user" of the signed-in user, from the WTS API): a file then counts only
+    # for a session of the user named in it. The session id is the helper's own word, so without this one user
+    # could put window titles, a foreground app or input times into a colleague's session (security review B4).
+    param([string]$IdleDir, [int]$MaxAgeSeconds = 180, [switch]$SkipOwnerCheck, [hashtable]$SessionUsers)
     $out = @{}
     if (-not (Test-Path -LiteralPath $IdleDir)) { return $out }
     $now = [datetime]::UtcNow
@@ -120,6 +123,13 @@ function Read-OrbitHelperFiles {
                 if (-not $ownerOk) { continue }
             }
             $sid = [int]$o.session_id
+            if ($null -ne $SessionUsers) {
+                if (-not $SessionUsers.ContainsKey($sid)) { continue }
+                $want = [string]$SessionUsers[$sid]
+                $have = [string]$o.user
+                $same = ($have -ieq $want) -or (-not $want.Contains('\') -and ($have -split '\\')[-1] -ieq $want)
+                if (-not $same) { continue }
+            }
             $o | Add-Member -NotePropertyName _mtime -NotePropertyValue $fi.LastWriteTimeUtc -Force
             if (-not $out.ContainsKey($sid) -or $out[$sid]._mtime -lt $fi.LastWriteTimeUtc) { $out[$sid] = $o }
         } catch { }

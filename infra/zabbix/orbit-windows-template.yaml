@@ -76,7 +76,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.inventory
           delay: 5m
-          timeout: 15s
+          timeout: 30s
           history: 30d
           value_type: TEXT
           description: 'Hardware + OS: manufacturer, model, BIOS serial, CPU, RAM, disks, OS build. Used for req 5 and hardware-change alerts (req 22).'
@@ -92,7 +92,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.ips
           delay: 2m
-          timeout: 5s
+          timeout: 20s
           history: 14d
           value_type: TEXT
           description: 'All interfaces with IP, prefix, MAC, gateway, DHCP flag (req 8).'
@@ -108,7 +108,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.software
           delay: 5m
-          timeout: 15s
+          timeout: 30s
           history: 30d
           value_type: TEXT
           description: 'Installed programs (name, version, publisher, install date). New-software alerts (req 23).'
@@ -124,7 +124,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.ports
           delay: 5m
-          timeout: 10s
+          timeout: 30s
           history: 7d
           value_type: TEXT
           description: 'Listening TCP/UDP ports with process name (req 12).'
@@ -140,7 +140,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.internet
           delay: 60s
-          timeout: 5s
+          timeout: 20s
           history: 30d
           value_type: CHAR
           description: 'Plain text, one of: internet_ok | lan_only | offline (req 11). Not JSON.'
@@ -161,7 +161,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.idle
           delay: 60s
-          timeout: 5s
+          timeout: 20s
           history: 7d
           value_type: TEXT
           description: 'From the Orbit session helper: seconds since last keyboard/mouse input per session (req 13).'
@@ -173,7 +173,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.users
           delay: 60s
-          timeout: 10s
+          timeout: 30s
           history: 7d
           value_type: TEXT
           description: 'Every user session on the machine with state, idle time and per-user CPU %, RAM, process I/O, GPU %, open TCP connections and top apps, plus machine totals {cpu_count, mem_total_mb}. On RDP servers the Orbit backend also builds the RDP session list from it (req 3, 9, 19).'
@@ -201,7 +201,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.security
           delay: 5m
-          timeout: 15s
+          timeout: 30s
           history: 30d
           value_type: TEXT
           description: 'Antivirus/Defender state and Windows Update status (req 25).'
@@ -217,7 +217,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.logons
           delay: 5m
-          timeout: 10s
+          timeout: 30s
           history: 7d
           value_type: TEXT
           description: 'New Security-log logon/logoff/failed/lock/unlock events since the previous run (req 24). Each value holds only new events; the Orbit backend reads the history and keeps the long-term login history.'
@@ -229,7 +229,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.activity
           delay: 5m
-          timeout: 10s
+          timeout: 30s
           history: 7d
           value_type: TEXT
           description: 'Agent 0.2.4: per Windows user, today''s (IST) first and last activity, active and idle seconds and foreground seconds per app, from the Orbit session helper. Each value is today''s total so far; the Orbit backend overwrites its daily rows with it (Phase 2b, work hours and app usage).'
@@ -241,7 +241,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.events
           delay: 5m
-          timeout: 10s
+          timeout: 30s
           history: 7d
           value_type: TEXT
           description: 'Agent 0.2.4: USB drives plugged in, blue screens, app crashes and hangs since the previous run (Windows event logs). Each value holds only new events; the Orbit backend reads the history and keeps them per device (dedupe by key).'
@@ -253,7 +253,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.neighbors
           delay: 15m
-          timeout: 10s
+          timeout: 30s
           history: 7d
           value_type: TEXT
           description: 'Agent 0.2.4: the PC''s IPv4 neighbour (ARP) table on its LAN cards: IP, MAC and state (reachable / stale / permanent) of the other devices it sees on its own networks. The Orbit backend merges the tables of all approved PCs into network discovery (Unknown devices on the Pending page), which works although the Orbit VM sits behind VirtualBox NAT. Only the latest value is read.'
@@ -350,7 +350,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.sessions
           delay: 60s
-          timeout: 10s
+          timeout: 30s
           history: 7d
           value_type: TEXT
           description: 'Live RDP sessions with CLIENTNAME, client IP and processes (req 3, 9, 19). The Orbit backend keeps the long history.'
@@ -397,7 +397,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.outside
           delay: 2m
-          timeout: 15s
+          timeout: 30s
           history: 7d
           value_type: TEXT
           description: 'Ping + TCP port checks of the head-office static IPs from a branch broadband line (req 11, 26). The Orbit backend maps it onto each line''s static_ip_checks and outside_ok.'

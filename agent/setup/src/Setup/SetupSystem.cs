@@ -79,14 +79,107 @@ namespace Orbit.Setup
                 return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
         }
 
-        static bool TrustedOwner(string sid)
+        [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+        static extern int NetLocalGroupGetMembers(string server, string group, int level, out IntPtr buffer, int prefMaxLen, out int read, out int total, IntPtr resume);
+
+        [DllImport("netapi32.dll")]
+        static extern int NetApiBufferFree(IntPtr buffer);
+
+        static HashSet<string> adminMembers;
+
+        // The direct members of the local Administrators group (like Install-Orbit.ps1's Get-TrustedOwnerSids): files
+        // an earlier install made as one of them are trusted. Empty when the group can't be read.
+        static HashSet<string> LocalAdminMembers()
+        {
+            if (adminMembers != null) return adminMembers;
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                string group = ((NTAccount)Admins.Translate(typeof(NTAccount))).Value;   // localized name
+                int slash = group.IndexOf('\\');
+                if (slash >= 0) group = group.Substring(slash + 1);
+                IntPtr buf; int read, total;
+                if (NetLocalGroupGetMembers(null, group, 0, out buf, -1, out read, out total, IntPtr.Zero) == 0 && buf != IntPtr.Zero)
+                {
+                    try
+                    {
+                        for (int i = 0; i < read; i++) set.Add(new SecurityIdentifier(Marshal.ReadIntPtr(buf, i * IntPtr.Size)).Value);
+                    }
+                    finally { NetApiBufferFree(buf); }
+                }
+            }
+            catch (Exception) { }
+            adminMembers = set;
+            return set;
+        }
+
+        // SYSTEM, Administrators, TrustedInstaller, the account running Setup and the local administrators: what a
+        // normal user can never set as the owner of a file or folder they make.
+        public static bool TrustedOwner(string sid)
         {
             if (sid == null) return false;
             if (sid == System.Value || sid == Admins.Value || sid == TrustedInstaller) return true;
-            using (var id = WindowsIdentity.GetCurrent()) return id.User != null && sid == id.User.Value;
+            using (var id = WindowsIdentity.GetCurrent()) if (id.User != null && sid == id.User.Value) return true;
+            return LocalAdminMembers().Contains(sid);
+        }
+
+        // The owner SID of a file or folder; null when it can't be read.
+        public static string OwnerOf(FileSystemInfo it)
+        {
+            if (it == null) return null;
+            try
+            {
+                if (it is DirectoryInfo) return Directory.GetAccessControl(it.FullName, AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)).Value;
+                return File.GetAccessControl(it.FullName, AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)).Value;
+            }
+            catch (Exception) { return null; }
         }
 
         static bool IsLink(FileSystemInfo fi) { return (fi.Attributes & FileAttributes.ReparsePoint) != 0; }
+
+        static string RandomHex(int bytes)
+        {
+            byte[] rnd = new byte[bytes];
+            using (var rng = new System.Security.Cryptography.RNGCryptoServiceProvider()) rng.GetBytes(rnd);
+            return BitConverter.ToString(rnd).Replace("-", "").ToLowerInvariant();
+        }
+
+        // Renames a folder aside to "<path>.old-<time>" (same parent) and returns the new path. Its content is never used
+        // again; it stays for a look.
+        public static string MoveAside(string path)
+        {
+            string aside = path.TrimEnd('\\') + ".old-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+            if (Existing(aside) != null) aside += "-" + RandomHex(3);
+            Directory.Move(path, aside);
+            return aside;
+        }
+
+        // A folder at $path that is ours: a real folder (no link) whose owner is trusted. A missing one is made with
+        // $acl in the create call itself (no moment with inherited rights). A folder a normal user made is never locked
+        // in place: a handle they opened before keeps its rights after an ACL change (security review B7); it is moved
+        // aside first. A link or file there is removed (a link's target stays untouched).
+        public static void MakeOwnFolder(string path, DirectorySecurity acl, SetupLog log)
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                FileSystemInfo cur = Existing(path);
+                if (cur != null && (IsLink(cur) || !(cur is DirectoryInfo)))
+                {
+                    RemoveNoFollow(cur);
+                    log.Warn(path + " was a link or a file, not a folder: removed (a link's target is untouched)");
+                }
+                else if (cur != null && !TrustedOwner(OwnerOf(cur)))
+                {
+                    string aside = MoveAside(path);
+                    log.Warn(path + " was made by a normal user, not by Orbit: moved aside to " + aside + " (nothing in it is used); a new folder is made");
+                }
+                if (!Directory.Exists(path)) Directory.CreateDirectory(path, acl);
+                cur = Existing(path);
+                if (cur is DirectoryInfo && !IsLink(cur) && TrustedOwner(OwnerOf(cur))) break;
+                if (attempt >= 3) throw new IOException(path + " keeps being replaced by someone else (owner " + (OwnerOf(cur) ?? "unknown") + ")");
+            }
+            Directory.SetAccessControl(path, acl);
+        }
 
         // Deletes a file or folder without ever following a junction or symbolic link (a link is removed as a
         // link, whatever it points to stays untouched).
@@ -135,33 +228,20 @@ namespace Orbit.Setup
         }
 
         // C:\ProgramData\Orbit with the same ACL Install-Orbit.ps1 gives it (SYSTEM + Administrators, users may
-        // only pass through). A link or file in its place, prepared by someone else, is removed first. Then the
-        // few names Setup itself uses are checked: a link or an item a normal user owns is removed.
+        // only pass through). A link or file in its place is removed; a folder a normal user made is moved aside and a
+        // new one is made with the ACL in the create call (MakeOwnFolder). Then the few names Setup itself uses are
+        // checked: a link or an item a normal user owns is removed.
         public static void PrepareDataDir(SetupLog log)
         {
             string root = OrbitPaths.DataDir;
-            FileSystemInfo cur = Existing(root);
-            if (cur != null && (IsLink(cur) || !(cur is DirectoryInfo)))
-            {
-                RemoveNoFollow(cur);
-                log.Warn(root + " was a link or a file, not a folder: removed (a link's target is untouched)");
-            }
-            if (!Directory.Exists(root)) Directory.CreateDirectory(root);
-            Directory.SetAccessControl(root, AdminOnly(true));
+            MakeOwnFolder(root, AdminOnly(true), log);
 
             foreach (string name in new[] { "setup", "setup.log", "setup.log.1", "setup.lock", "details.json", "details.json.tmp" })
             {
                 string p = Path.Combine(root, name);
                 FileSystemInfo it = Existing(p);
                 if (it == null) continue;
-                string owner = null;
-                try
-                {
-                    if (it is DirectoryInfo) owner = Directory.GetAccessControl(p, AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)).Value;
-                    else owner = File.GetAccessControl(p, AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)).Value;
-                }
-                catch (Exception) { }
-                if (IsLink(it) || !TrustedOwner(owner))
+                if (IsLink(it) || !TrustedOwner(OwnerOf(it)))
                 {
                     RemoveNoFollow(it);
                     log.Warn("Removed " + p + " (a link, or not owned by SYSTEM/Administrators)");
@@ -169,22 +249,26 @@ namespace Orbit.Setup
             }
         }
 
-        // A new, empty folder for this run: C:\ProgramData\Orbit\setup\run-<time>-<random>, SYSTEM + Administrators
-        // only. Older runs are removed first.
+        // A new, empty folder for this run: C:\Program Files\Orbit\setup-temp\run-<time>-<random>, SYSTEM +
+        // Administrators only. Normal users can't create anything under C:\Program Files, so nobody can have prepared
+        // a part of this path (security review B7); setup-temp itself is made fresh with its ACL in the create call.
+        // Older runs are removed first, also the old place C:\ProgramData\Orbit\setup (Orbit Setup 0.2.5 and older).
         public static string NewRunDir(SetupLog log)
         {
-            string work = OrbitPaths.SetupWorkRoot;
-            FileSystemInfo cur = Existing(work);
-            if (cur != null)
+            foreach (string old in new[] { OrbitPaths.SetupWorkRoot, OrbitPaths.SetupTempRoot })
             {
+                FileSystemInfo cur = Existing(old);
+                if (cur == null) continue;
                 try { RemoveNoFollow(cur); }
-                catch (Exception e) { log.Warn("Could not remove the old setup folder: " + e.Message); }
+                catch (Exception e) { log.Warn("Could not remove the old setup folder " + old + ": " + e.Message); }
             }
-            if (!Directory.Exists(work)) Directory.CreateDirectory(work, AdminOnly(false));
-            Directory.SetAccessControl(work, AdminOnly(false));
-            byte[] rnd = new byte[4];
-            using (var rng = new System.Security.Cryptography.RNGCryptoServiceProvider()) rng.GetBytes(rnd);
-            string run = Path.Combine(work, "run-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + "-" + BitConverter.ToString(rnd).Replace("-", "").ToLowerInvariant());
+            string program = OrbitPaths.ProgramDir;
+            FileSystemInfo pd = Existing(program);
+            if (pd != null && (IsLink(pd) || !(pd is DirectoryInfo))) throw new IOException(program + " is not a normal folder");
+            if (pd == null) Directory.CreateDirectory(program);   // like Install-Orbit.ps1: C:\Program Files' rights (users read only)
+            string work = OrbitPaths.SetupTempRoot;
+            MakeOwnFolder(work, AdminOnly(false), log);
+            string run = Path.Combine(work, "run-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + "-" + RandomHex(4));
             Directory.CreateDirectory(run);
             return run;
         }
@@ -194,6 +278,9 @@ namespace Orbit.Setup
             if (string.IsNullOrEmpty(run)) return;
             try { var d = new DirectoryInfo(run); if (d.Exists) RemoveNoFollow(d); }
             catch (Exception e) { log.Warn("Could not remove " + run + ": " + e.Message); }
+            // setup-temp too, when nothing else is left in it.
+            try { var w = new DirectoryInfo(OrbitPaths.SetupTempRoot); if (w.Exists && !IsLink(w) && w.GetFileSystemInfos().Length == 0) w.Delete(); }
+            catch (Exception) { }
         }
 
         // One Setup at a time: a lock file in the admin-only data folder (a named mutex could be taken by any user).

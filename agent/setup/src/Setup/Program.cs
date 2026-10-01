@@ -6,24 +6,53 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using System.Windows.Forms;
 using Orbit.Shared;
 
+// Orbit Setup runs elevated, often from Downloads, where the PC's user can put files next to it. Every DllImport of this
+// program loads its DLL from System32 only, never from the program's folder (security review B3).
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 namespace Orbit.Setup
 {
     public static class Program
     {
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetDefaultDllDirectories(uint directoryFlags);
+
+        const uint LoadLibrarySearchSystem32 = 0x00000800;
+
+        // True when every later DLL load of this process (also inside the .NET Framework) searches System32 only.
+        public static bool DllSearchSystem32Only;
+
+        // The first thing Orbit Setup does: no DLL is ever loaded from its own folder (B3). Windows without
+        // SetDefaultDllDirectories (7 without KB2533623) keeps the default; the DllImport attribute above still applies.
+        static bool LockDllSearch()
+        {
+            try { return SetDefaultDllDirectories(LoadLibrarySearchSystem32); }
+            catch (Exception) { return false; }
+        }
+
         [STAThread]
         public static int Main(string[] args)
         {
+            DllSearchSystem32Only = LockDllSearch();
             var opts = new SetupOptions();
             try
             {
-                string ini = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "orbit-setup.ini");
-                if (File.Exists(ini) && new FileInfo(ini).Length < 64 * 1024)
-                    foreach (var kv in SetupOptions.ParseIni(File.ReadAllText(ini, Encoding.UTF8))) opts.Apply(kv.Key, kv.Value, "orbit-setup.ini");
+                // orbit-setup.ini only from a pendrive or a CD (B3): in Downloads anyone on the PC could put one there.
+                string exeDir = AppDomain.CurrentDomain.BaseDirectory;
+                string ini = Path.Combine(exeDir, "orbit-setup.ini");
+                if (File.Exists(ini))
+                {
+                    string why;
+                    if (!SetupOptions.IniAllowed(exeDir, out why)) opts.Warnings.Add("orbit-setup.ini next to Orbit Setup was ignored: " + why);
+                    else if (new FileInfo(ini).Length < 64 * 1024)
+                        foreach (var kv in SetupOptions.ParseIni(File.ReadAllText(ini, Encoding.UTF8))) opts.Apply(kv.Key, kv.Value, "orbit-setup.ini");
+                }
             }
             catch (Exception e) { opts.Warnings.Add("orbit-setup.ini could not be read: " + e.Message); }
             opts = SetupOptions.Parse(args, opts);
@@ -52,6 +81,7 @@ namespace Orbit.Setup
             using (var id = WindowsIdentity.GetCurrent()) who = id.Name;
             log.Info("=== Orbit Setup " + SetupEngine.Version + " started on " + Environment.MachineName + " as " + who +
                      (opts.Quiet ? " (quiet)" : opts.Details ? " (change details)" : "") + " ===");
+            if (!DllSearchSystem32Only) log.Warn("This Windows can't limit DLL loading to System32 (SetDefaultDllDirectories); only Orbit Setup's own imports are limited");
             foreach (string w in opts.Warnings) log.Warn(w);
             try
             {

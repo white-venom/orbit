@@ -59,6 +59,7 @@ namespace Orbit.Setup
         public const string Alg = "RSA-PKCS1-SHA256";
         public const string NotSigned = "This installer package is not signed by IT. Ask IT to upload it as a release.";
         public const string Mismatch = "This installer package does not match the release IT signed. Ask IT to upload it again as a release.";
+        public const string TooOld = "This installer package is older than this Orbit Setup. Ask IT to choose the newest release for new installs (Admin > Agent updates > Releases).";
         public const int MaxReleaseBytes = 64 * 1024;
 
         static List<UpdateKey> embedded;
@@ -150,9 +151,38 @@ namespace Orbit.Setup
             return r;
         }
 
+        // "1.2.3" against "1.10.0": -1, 0 or 1. Something that is not a.b.c sorts before every version (so it is refused).
+        public static int CompareVersions(string a, string b)
+        {
+            int[] x = ParseVersion(a), y = ParseVersion(b);
+            if (x == null) return y == null ? 0 : -1;
+            if (y == null) return 1;
+            for (int i = 0; i < 3; i++) if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+            return 0;
+        }
+
+        static int[] ParseVersion(string v)
+        {
+            if (string.IsNullOrEmpty(v)) return null;
+            string[] p = v.Split('.');
+            if (p.Length != 3) return null;
+            var n = new int[3];
+            for (int i = 0; i < 3; i++)
+                if (p[i].Length == 0 || p[i].Length > 6 || !int.TryParse(p[i], NumberStyles.None, CultureInfo.InvariantCulture, out n[i])) return null;
+            return n;
+        }
+
         // The release the server sent with the setup information: its signature, then that it names exactly the package
-        // offered. Throws SetupError: the plain message for the person at the PC, the technical reason in the log.
+        // offered, and that it is not older than this Orbit Setup. Throws SetupError: the plain message for the person at
+        // the PC, the technical reason in the log.
         public static ReleaseInfo Check(SetupInfo info, IList<UpdateKey> keys, SetupLog log)
+        {
+            return Check(info, keys, log, SetupEngine.Version);
+        }
+
+        // minVersion: the oldest release accepted (Orbit Setup's own version). Any release IT ever signed verifies, so
+        // without it a stolen super-admin session could make new installs get an old version (security review B12).
+        public static ReleaseInfo Check(SetupInfo info, IList<UpdateKey> keys, SetupLog log, string minVersion)
         {
             if (info.ReleaseJson == null || string.IsNullOrEmpty(info.ReleaseSig))
                 throw Refuse(NotSigned, "the Orbit server sent no signed release for " + (info.PackageFilename ?? "the package") +
@@ -169,6 +199,9 @@ namespace Orbit.Setup
             if (r.Version != info.PackageVersion || r.Filename != info.PackageFilename || r.Size != info.PackageSize || r.Sha256 != info.PackageSha256)
                 throw Refuse(Mismatch, "the signed release names " + r.Filename + " (" + r.Version + ", " + r.Size + " bytes, SHA-256 " + r.Sha256 +
                     "); the server offers " + info.PackageFilename + " (" + info.PackageVersion + ", " + info.PackageSize + " bytes, SHA-256 " + info.PackageSha256 + ")", log);
+            if (!string.IsNullOrEmpty(minVersion) && CompareVersions(r.Version, minVersion) < 0)
+                throw Refuse(TooOld, "the signed release is version " + r.Version + ", older than this Orbit Setup " + minVersion +
+                    " (IT chose an older release for new installs, or this Setup is newer than the server's releases)", log);
             if (log != null)
                 log.Info("Signed release checked: " + r.Filename + ", key " + keyId + (r.CreatedBy != null ? ", built by " + r.CreatedBy : "") +
                          (r.CreatedAt != null ? " at " + r.CreatedAt : ""));

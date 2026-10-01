@@ -24,7 +24,8 @@
 # connections = established TCP connections owned by the session's processes (loopback excluded).
 #   It is a proxy for network activity: Windows has no reliable per-user byte counter.
 # Window titles come from the session helper file (a service in session 0 cannot read other
-# sessions' window titles). Runs as LocalSystem in production; as a normal user some fields
+# sessions' window titles); a helper file counts only for a session of the user who owns it and is named in it.
+# Runs as LocalSystem in production; as a normal user some fields
 # (CPU/I/O of other users' processes) can be empty. Read-only apart from its own cache files.
 # When orbit.users ran less than 90 s ago, orbit.sessions reuses that result instead of measuring again.
 
@@ -312,7 +313,10 @@ function Save-CacheText { param([string]$Path, [string]$Text)
 $nowUtc = [datetime]::UtcNow
 $sessions = [OrbitAgent.Wts]::List()
 $procs = [OrbitAgent.Wts]::Processes()
-$helper = Read-OrbitHelperFiles -IdleDir (Get-OrbitIdleDir $IdleDir)
+# Helper files count only for a session of the user named in them (the session id in a file is the helper's word).
+$sessionUsers = @{}
+foreach ($s in $sessions) { $sessionUsers[[int]$s.SessionId] = $(if ($s.Domain) { '{0}\{1}' -f $s.Domain, $s.User } else { [string]$s.User }) }
+$helper = Read-OrbitHelperFiles -IdleDir (Get-OrbitIdleDir $IdleDir) -SessionUsers $sessionUsers
 $cores = [Environment]::ProcessorCount
 $memTotalMb = [OrbitAgent.Wts]::TotalMemoryMb()
 $tcp = $null
@@ -370,8 +374,13 @@ if (-not $useDelta -and $sessions.Count -gt 0 -and $SampleMs -gt 0) {
 $cpuWindowS = if ($useDelta) { [math]::Round($wallMs / 1000, 1) } else { $null }
 $newCache = @{}
 
+# The helper's own process is left out of its session's list; a pid named in a file of another session is not
+# (a helper file must not hide a process of someone else's session).
 $helperPids = @{}
-foreach ($h in $helper.Values) { if ($h.PSObject.Properties['helper_pid'] -and $h.helper_pid) { $helperPids[[int]$h.helper_pid] = $true } }
+foreach ($k in @($helper.Keys)) {
+    $h = $helper[$k]
+    if ($h.PSObject.Properties['helper_pid'] -and $h.helper_pid) { $helperPids[[int]$h.helper_pid] = [int]$k }
+}
 
 # ---- Per-process rates, grouped by session ----------------------------------------------------
 $bySession = @{}
@@ -400,7 +409,7 @@ foreach ($p in $procs) {
     if (-not $bySession.ContainsKey($p.SessionId)) { $bySession[$p.SessionId] = New-Object System.Collections.ArrayList }
     [void]$bySession[$p.SessionId].Add([pscustomobject]@{
         Pid = $p.Pid; Name = $p.Name; Mem = $p.WorkingSet; Cpu = $cpuPct; R = $rBps; W = $wBps
-        Helper = $helperPids.ContainsKey($p.Pid); Noise = $noise.ContainsKey($p.Name.ToLowerInvariant())
+        Helper = ($helperPids.ContainsKey($p.Pid) -and $helperPids[$p.Pid] -eq $p.SessionId); Noise = $noise.ContainsKey($p.Name.ToLowerInvariant())
     })
 }
 

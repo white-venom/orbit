@@ -27,6 +27,7 @@ The older way still works: `Publish-OrbitAgentUpdate.ps1` publishes an update pa
 4. Deploy the backend if the release needs it (`infra\host\Update-OrbitVM.ps1`).
 5. Dashboard: **Admin → Agent updates → Releases → Upload release**, then **Use for new installs** on its row.
 6. Host PC: `.\infra\tools\New-OrbitSetupExe.ps1 -UploadOnly $HOME\Downloads\Orbit-Setup-<v>.exe` (the `/get` page) and `.\infra\tools\Publish-OrbitSetupSite.ps1` (the public page): the same file in both places.
+   **Steps 4–6 go together when Orbit Setup changed** (0.2.6): after the deploy an older Setup can still install but can't send the PC's details (426 `setup_outdated`), and the new Setup refuses a release older than itself, so upload the release, choose it for new installs and upload the new Setup right after the deploy.
 7. Roll out: test PCs → one branch → all (section 4).
 8. New `orbit.*` items: `.\infra\host\Import-OrbitZabbixTemplates.ps1` once the PCs run the new version (section 3, step 4).
 

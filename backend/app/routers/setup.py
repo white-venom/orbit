@@ -4,12 +4,15 @@ For Orbit Setup.exe on a new PC (the install code is the key):
 - GET  /setup/info              branch / room lists, the consent text, the installer package's version and hash, and
                                 its signed release (release.json + release.sig), which Setup checks itself
 - GET  /setup/package           the installer zip chosen for new installs (it carries the Zabbix PSK and the
-                                MeshCentral agent)
-- POST /setup/enroll            the PC's details and its user's consent, after the install
+                                MeshCentral agent); at most max_uses x 3 downloads per code (counted in the database)
+- POST /setup/enroll            the PC's details and its user's consent, after the install, with the PC's update
+                                identity (Authorization: Orbit-Agent <id>, from update-id.txt): it binds the
+                                enrollment to the PC (app/setup.py). Without it: 426 setup_outdated (Orbit Setup
+                                0.2.5 and older)
 For the public /get page:
 - GET  /setup/download-info     is Orbit Setup.exe on the server (version, size, SHA-256)
 - GET  /setup/Orbit-Setup.exe   the file itself (it holds no secrets)
-For the tray icon on an installed PC (the update identity, like the updater's update check):
+For the tray icon on an installed PC (the update identity the device already has; never a new one):
 - GET / POST /agent/details     the PC's details, changed by a Windows administrator there
 """
 
@@ -162,6 +165,9 @@ class PcDetailsOut(BaseModel):
     notes: str | None
     branch_id: int | None  # pending: the requested room's branch
     room_id: int | None
+    # Approved PCs: a room change asked on the PC that IT has not made yet (the PC never moves by itself).
+    requested_branch_id: int | None = None
+    requested_room_id: int | None = None
     branches: list[SetupBranchOut]
     consent: DeviceConsentOut | None
     limits: dict[str, int]
@@ -189,32 +195,61 @@ def _too_many(wait: int, detail: str) -> ApiError:
     return ApiError(429, "too_many_requests", detail, {"Retry-After": str(wait)})
 
 
-def _checked_code(request: Request, db: DbDep, raw: str, device_key: str | None) -> tuple[InstallCode, User]:
-    """The install code from Orbit Setup, checked and rate-limited. Returns (code, its creator). Wrong codes count
-    towards a budget for all PCs together (never per IP: every PC comes from the VirtualBox NAT address); while it is
-    used up, every code check waits, so guessing a code is hopeless."""
+def _checked_code(
+    request: Request, db: DbDep, raw: str, device_key: str | None = None, identity: str | None = None
+) -> tuple[InstallCode, User]:
+    """The install code from Orbit Setup, checked and rate-limited. Returns (code, its creator). Every call counts
+    towards ALL_CALLS, which alone makes guessing a 40-bit code take centuries. Wrong codes also count towards a
+    budget for all PCs together (never per IP: every PC comes from the VirtualBox NAT address); while it is used up,
+    wrong codes wait but valid codes keep working (B8), and the moment it runs out raises one warning event an hour.
+    device_key + identity (enroll only): a PC that already enrolled with this code may send its details again when
+    the code is used up."""
     lim = st.limiter_for(request.app.state)
-    wait = lim.hit("setup:all", *st.ALL_CALLS) or lim.blocked("setup:wrong", *st.WRONG_GLOBAL)
+    wait = lim.hit("setup:all", *st.ALL_CALLS)
     if wait:
         raise _too_many(wait, "Too many tries with install codes just now. Wait a few minutes, then try again.")
     normalized = st.normalize_code(raw)
     code = st.find_code(db, normalized) if normalized else None
     if code is None:
+        wait = lim.blocked("setup:wrong", *st.WRONG_GLOBAL)
+        if wait:
+            raise _too_many(wait, "Too many tries with install codes just now. Wait a few minutes, then try again.")
         same = hashlib.sha256((normalized or raw.strip().upper()).encode()).hexdigest()[:32]
         wait = lim.hit(f"setup:wrong:{same}", *st.WRONG_SAME)
         if wait:
             raise _too_many(wait, "This code was tried too often. Check it, wait a few minutes, then try again.")
         lim.hit("setup:wrong", *st.WRONG_GLOBAL)
         log.warning("Orbit Setup: wrong install code")
+        if lim.blocked("setup:wrong", *st.WRONG_GLOBAL) and st.note_code_guessing(db, utcnow()):
+            log.warning("Orbit Setup: the wrong-code budget is used up (someone may be guessing codes)")
         raise _api_error(st.unknown_code())
     wait = lim.hit(f"setup:code:{code.id}", *st.PER_CODE)
     if wait:
         raise _too_many(wait, "Too many requests with this install code. Wait a few minutes, then try again.")
+    rerun = (
+        code.uses >= code.max_uses
+        and bool(device_key and identity)
+        and st.enrolled_before(db, code, device_key or "", identity or "")
+    )
     try:
-        creator = st.check_code(db, code, utcnow(), (device_key or "").strip() or None)
+        creator = st.check_code(db, code, utcnow(), rerun=rerun)
     except st.SetupError as exc:
         raise _api_error(exc) from exc
     return code, creator
+
+
+SETUP_OUTDATED = (
+    "This Orbit Setup is too old for this Orbit server, so the PC's details were not sent. Orbit is installed and the "
+    "PC shows under Pending. Get the newest Orbit Setup from the Orbit download page and run it again."
+)
+
+
+def _setup_identity(request: Request) -> str:
+    """The SHA-256 of the PC's update identity that Orbit Setup sends with enroll (it runs as admin after the install
+    and reads update-id.txt). None sent: an Orbit Setup from before identities (0.2.5 and older): 426."""
+    if not request.headers.get("authorization", "").strip():
+        raise ApiError(426, "setup_outdated", SETUP_OUTDATED)
+    return st.identity_hash(_agent_secret(request))
 
 
 def _single_line(value: str, field: str) -> str:
@@ -248,10 +283,9 @@ def _invalid_room() -> ApiError:
 
 
 @router.get("/setup/info", response_model=SetupInfoOut)
-def setup_info(
-    request: Request, db: DbDep, settings: SettingsDep, code: CodeQuery, device_key: KeyQuery = None
-) -> SetupInfoOut:
-    c, creator = _checked_code(request, db, code, device_key)
+def setup_info(request: Request, db: DbDep, settings: SettingsDep, code: CodeQuery) -> SetupInfoOut:
+    # A device_key (Orbit Setup again on an installed PC sends one) no longer lets a used-up code through (B6).
+    c, creator = _checked_code(request, db, code)
     groups = st.offered_rooms(db, c, creator)
     f = ai.chosen(db, settings).file
     release = ar.setup_release(f) if f is not None else None
@@ -280,17 +314,22 @@ def setup_info(
 def setup_package(
     request: Request, db: DbDep, settings: SettingsDep, code: CodeQuery, device_key: KeyQuery = None
 ) -> FileResponse:
-    c, _ = _checked_code(request, db, code, device_key)
+    # A used-up or expired code never downloads the package again, whatever device_key comes with it (B6).
+    c, _ = _checked_code(request, db, code)
     f = ai.chosen(db, settings).file
     if f is None:
         raise ApiError(404, "no_installer", "The Orbit server has no installer package yet. Ask IT to upload it.")
-    lim = st.limiter_for(request.app.state)
-    wait = lim.hit(f"setup:pkg:{c.id}", c.max_uses * st.PACKAGE_PER_USE, st.PACKAGE_WINDOW)
-    if wait:
-        raise _too_many(wait, "This install code has downloaded the installer too often. Ask IT for a new code.")
     wait = request.app.state.agent_limiter.hit("installer:global", *ai.GLOBAL_LIMIT)
     if wait:
         raise _too_many(wait, "Too many installer downloads just now. Wait a few minutes, then try again.")
+    if not st.count_download(db, c):
+        db.rollback()
+        raise ApiError(
+            429,
+            "too_many_requests",
+            "This install code has downloaded the installer too often. Ask IT for a new code.",
+            {"Retry-After": "3600"},
+        )
     detail: dict[str, Any] = {"version": f.version, "filename": f.filename, "via": "setup", "code_id": c.id}
     if device_key and device_key.strip():
         detail["device_key"] = device_key.strip()[:128]
@@ -307,10 +346,38 @@ ENROLL_MESSAGES = {
 }
 
 
+def _enroll_refused(
+    db: DbDep, request: Request, c: InstallCode, exc: st.IdentityMismatchError, device_key: str, hostname: str
+) -> None:
+    """Audit an enroll refused for its identity; the device's update status shows the mismatch like the updater's."""
+    if exc.device_id is not None:
+        row = st.update_status(db, exc.device_id)
+        if row is not None:
+            row.identity_mismatch_at = utcnow()
+    log.warning("Orbit Setup enroll refused for %s: identity mismatch (code …%s)", device_key, c.hint)
+    audit.record(
+        db,
+        request,
+        None,
+        "setup.enroll_refused",
+        "device" if exc.device_id is not None else "enrollment",
+        exc.device_id if exc.device_id is not None else exc.enrollment_id,
+        {
+            "reason": exc.code,
+            "code_id": c.id,
+            "label": c.label,
+            "hostname": hostname,
+            "device_key": device_key,
+        },
+        username=st.setup_actor(c),
+    )
+
+
 @router.post("/setup/enroll", response_model=EnrollOut)
 def setup_enroll(body: EnrollIn, request: Request, db: DbDep) -> EnrollOut:
     device_key = _single_line(body.device_key, "device_key")
-    c, creator = _checked_code(request, db, body.code, device_key)
+    identity = _setup_identity(request)
+    c, creator = _checked_code(request, db, body.code, device_key, identity)
     if not body.consent.accepted or body.consent.version != st.CONSENT_VERSION:
         raise ApiError(
             422,
@@ -332,6 +399,7 @@ def setup_enroll(body: EnrollIn, request: Request, db: DbDep) -> EnrollOut:
                 db,
                 c,
                 device_key=device_key,
+                identity=identity,
                 hostname=hostname,
                 room=room,
                 details=details,
@@ -339,6 +407,10 @@ def setup_enroll(body: EnrollIn, request: Request, db: DbDep) -> EnrollOut:
                 now=utcnow(),
             )
             break
+        except st.IdentityMismatchError as exc:
+            db.rollback()
+            _enroll_refused(db, request, c, exc, device_key, hostname)
+            raise _api_error(exc) from exc
         except st.SetupError as exc:
             db.rollback()
             raise _api_error(exc) from exc
@@ -425,17 +497,19 @@ def setup_exe(request: Request, settings: SettingsDep) -> Response:
 
 
 def _pc_device(request: Request, db: DbDep, device_key: str) -> Device:
-    """The PC behind the update identity (401 / 403 / 404 / 429 like the update check)."""
+    """The PC behind the update identity (401 / 403 / 404 / 429 like the update check). Only devices with the Orbit
+    agent, and only with the identity the device already has (made by its updater or Orbit Setup's enroll): this
+    route never claims one (B1), so a device_key alone (on a sticker, or guessable) is worth nothing here."""
     secret = _agent_secret(request)
     _limit(request, f"details:{device_key}", st.PC_DETAILS)
     d = find_device(db, device_key)
-    if d is None or d.state not in ("pending", "approved"):
+    if d is None or not st.enrollable(d):
         raise ApiError(
             404,
             "unknown_device",
             "Orbit doesn't know this PC yet. Wait a few minutes after the install, then try again.",
         )
-    _status_row(db, request, d, secret)
+    _status_row(db, request, d, secret, claim=False)
     return d
 
 

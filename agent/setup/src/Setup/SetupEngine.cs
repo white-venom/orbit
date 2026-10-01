@@ -38,6 +38,8 @@ namespace Orbit.Setup
     {
         public string Alias, AssignedUser, Department, AssetTag, Notes;
         public long? BranchId, RoomId;
+        // An approved PC never moves from here: a room chosen on the PC waits for IT (the server's open request).
+        public long? RequestedBranchId, RequestedRoomId;
         public List<PlaceItem> Branches = new List<PlaceItem>();
         public string ConsentBy, ConsentAt, ConsentVersion;   // when the PC's user agreed at install
         public Dictionary<string, long> Limits = new Dictionary<string, long>();
@@ -140,8 +142,9 @@ namespace Orbit.Setup
         }
 
         // ------------------------------------------------------------------ install code -> setup information
-        // This PC's device_key when Orbit is already installed (Setup again): the server then lets a used-up code
-        // work again for this same PC, and doesn't count it twice.
+        // This PC's device_key when Orbit is already installed (Setup again): the server records it with the package
+        // download. A used-up code no longer works for the setup information or the package (security review B6); only
+        // sending the details again (enroll, with this PC's identity) is still allowed, and never counted twice.
         public static string KnownDeviceKey()
         {
             try { var st = InstalledState.Load(); return st == null ? null : st.DeviceKey; }
@@ -197,6 +200,12 @@ namespace Orbit.Setup
                 case "consent_required": return new SetupError((detail ?? "The permissions were not accepted.") + " Close Orbit Setup and run it again.", code, ExitCodes.Failed);
                 case "invalid_room": return new SetupError(detail ?? "Choose a branch and a room from the list.", code, ExitCodes.BadArguments);
                 case "no_installer": return new SetupError(detail ?? "The Orbit server has no installer package yet. Ask IT to upload it.", code, ExitCodes.Failed);
+                case "agent_identity_mismatch":
+                    return new SetupError(detail ?? "This PC's Orbit identity does not match the one Orbit has for it. A super admin can reset it on the dashboard (Admin > Agent updates); then run Orbit Setup again.", code, ExitCodes.EnrollFailed);
+                case "agent_auth_required":
+                    return new SetupError("This PC's Orbit identity could not be sent correctly. Run Orbit Setup again; if it happens again, tell IT.", code, ExitCodes.EnrollFailed);
+                case "setup_outdated":
+                    return new SetupError(detail ?? "This Orbit Setup is too old for this Orbit server. Get the newest Orbit Setup and run it again.", code, ExitCodes.Failed);
             }
             if (r.Status == 404 && what == "check the install code") return new SetupError("This code is not right. Check it, or ask IT for a new one.", "HTTP 404", ExitCodes.CodeRefused);
             if (r.Status == 401 || r.Status == 403) return new SetupError("This code was not accepted" + (detail != null ? " (" + detail + ")" : "") + ". Ask IT for a new one.", "HTTP " + r.Status, ExitCodes.CodeRefused);
@@ -326,35 +335,13 @@ namespace Orbit.Setup
             if (st == null || string.IsNullOrEmpty(st.DeviceKey))
                 throw new SetupError("Orbit is installed, but this PC's ID could not be read. The PC still appears in Orbit under Pending; IT can fill in the details there.",
                     "installed.json has no device_key", ExitCodes.EnrollFailed);
+            // The update identity Install-Orbit.ps1 made (admin-only file; Setup runs as admin): it proves to Orbit that
+            // these details come from this PC, so nobody else can send details or consent with its device_key (B1/B2).
+            string identity = null;
+            try { identity = InstalledState.UpdateIdentity(); }
+            catch (Exception e) { Log.Warn("update-id.txt can't be read: " + e.Message); }
             d.Hostname = st.Hostname ?? Environment.MachineName;
-            var body = new Dictionary<string, object>();
-            body["code"] = code;
-            body["device_key"] = st.DeviceKey;
-            body["hostname"] = d.Hostname;
-            body["alias"] = d.Alias.Trim();
-            body["branch_id"] = d.Branch.Id;
-            body["room_id"] = d.Room.Id;
-            body["assigned_user"] = EnrollDetails.Opt(d.AssignedUser);
-            body["department"] = EnrollDetails.Opt(d.Department);
-            body["asset_tag"] = EnrollDetails.Opt(d.AssetTag);
-            body["notes"] = EnrollDetails.Opt(d.Notes);
-            var consent = new Dictionary<string, object>();
-            consent["accepted"] = true;
-            consent["name"] = d.ConsentName.Trim();
-            consent["version"] = info.ConsentVersion ?? BuiltInConsent.Version;
-            body["consent"] = consent;
-            Log.Info("Sending this PC's details: alias '" + d.Alias.Trim() + "', branch " + d.Branch.Id + ", room " + d.Room.Id + ", consent by '" + d.ConsentName.Trim() + "'");
-            byte[] json = new UTF8Encoding(false).GetBytes(Json.Write(body));
-            var r = OrbitHttp.Send(server, Ca, "POST", "/api/setup/enroll", json, null, null, 1024 * 1024, 5000, 30000, null, null);
-            if (!r.Ok)
-            {
-                var e = CodeError(r, "send the PC details");
-                throw new SetupError("Orbit is installed, but the PC's details could not be sent: " + e.Plain +
-                    " The PC still appears in Orbit under Pending; IT can fill in the details there.", e.Message, ExitCodes.EnrollFailed);
-            }
-            string message = null, state = null;
-            try { object j = Json.Parse(r.Text); message = Json.Str(j, "message"); state = Json.Str(j, "state"); } catch (Exception) { }
-            Log.Info("Details sent (state " + (state ?? "?") + "): " + (message ?? ""));
+            string message = SendEnroll(server, code, info, d, st.DeviceKey, identity);
 
             var pd = new PcDetails();
             pd.Hostname = d.Hostname;
@@ -371,6 +358,44 @@ namespace Orbit.Setup
             pd.UpdatedAt = PcDetails.NowIso();
             pd.Source = "setup";
             SaveDetailsFile(pd);
+            return message;
+        }
+
+        // POST /api/setup/enroll with "Authorization: Orbit-Agent <identity>" (the identity is never logged). Also used
+        // by /selftest against the test server. Returns the server's message.
+        public string SendEnroll(OrbitServer server, string code, SetupInfo info, EnrollDetails d, string deviceKey, string identity)
+        {
+            if (string.IsNullOrEmpty(identity))
+                throw new SetupError("Orbit is installed, but this PC's Orbit identity could not be read, so its details were not sent. The PC still appears in Orbit under Pending; IT can fill in the details there.",
+                    "no valid update identity in " + OrbitPaths.UpdateIdFile, ExitCodes.EnrollFailed);
+            var body = new Dictionary<string, object>();
+            body["code"] = code;
+            body["device_key"] = deviceKey;
+            body["hostname"] = d.Hostname;
+            body["alias"] = d.Alias.Trim();
+            body["branch_id"] = d.Branch.Id;
+            body["room_id"] = d.Room.Id;
+            body["assigned_user"] = EnrollDetails.Opt(d.AssignedUser);
+            body["department"] = EnrollDetails.Opt(d.Department);
+            body["asset_tag"] = EnrollDetails.Opt(d.AssetTag);
+            body["notes"] = EnrollDetails.Opt(d.Notes);
+            var consent = new Dictionary<string, object>();
+            consent["accepted"] = true;
+            consent["name"] = d.ConsentName.Trim();
+            consent["version"] = info.ConsentVersion ?? BuiltInConsent.Version;
+            body["consent"] = consent;
+            Log.Info("Sending this PC's details with its Orbit identity: alias '" + d.Alias.Trim() + "', branch " + d.Branch.Id + ", room " + d.Room.Id + ", consent by '" + d.ConsentName.Trim() + "'");
+            byte[] json = new UTF8Encoding(false).GetBytes(Json.Write(body));
+            var r = OrbitHttp.Send(server, Ca, "POST", "/api/setup/enroll", json, "Orbit-Agent " + identity, null, 1024 * 1024, 5000, 30000, null, null);
+            if (!r.Ok)
+            {
+                var e = CodeError(r, "send the PC details");
+                throw new SetupError("Orbit is installed, but the PC's details could not be sent: " + e.Plain +
+                    " The PC still appears in Orbit under Pending; IT can fill in the details there.", e.Message, ExitCodes.EnrollFailed);
+            }
+            string message = null, state = null;
+            try { object j = Json.Parse(r.Text); message = Json.Str(j, "message"); state = Json.Str(j, "state"); } catch (Exception) { }
+            Log.Info("Details sent (state " + (state ?? "?") + "): " + (message ?? ""));
             return message;
         }
 
@@ -437,6 +462,8 @@ namespace Orbit.Setup
                 return new SetupError("The Orbit server can't be reached right now (" + r.Error + "). Check the network, then try again.", r.Error, ExitCodes.NotFound);
             string code = r.ApiCode, detail = r.ApiDetail;
             Log.Error("Could not " + what + ": HTTP " + r.Status + " " + (code ?? "") + " " + (detail ?? ""));
+            if (code == "agent_identity_unknown")
+                return new SetupError(detail ?? "Orbit has no identity for this PC yet. Wait about 15 minutes after the installation, then try again.", code, ExitCodes.Failed);
             if (r.Status == 401 || r.Status == 403)
                 return new SetupError("The Orbit server did not accept this PC's identity. IT can reset it on the dashboard (Agent updates page); then try again.", code, ExitCodes.Failed);
             if (r.Status == 404)
@@ -452,13 +479,23 @@ namespace Orbit.Setup
             Log.Info("Loading this PC's details from Orbit");
             var r = AgentCall(ctx, "GET", "/api/agent/details?device_key=" + Uri.EscapeDataString(ctx.DeviceKey), null);
             if (!r.Ok) throw AgentError(r, "load the PC details");
+            var d = ParseAgentDetails(r.Text);
+            EnrollDetails.ApplyLimits(d.Limits);
+            return d;
+        }
+
+        // The answer of GET and POST /api/agent/details.
+        public static AgentDetails ParseAgentDetails(string text)
+        {
             object root;
-            try { root = Json.Parse(r.Text); }
+            try { root = Json.Parse(text); }
             catch (Exception e) { throw new SetupError("The Orbit server sent an answer Setup doesn't understand. Tell IT.", e.Message, ExitCodes.Failed); }
             var d = new AgentDetails();
             d.Alias = Json.Str(root, "alias");
             d.BranchId = Json.Long(root, "branch_id");
             d.RoomId = Json.Long(root, "room_id");
+            d.RequestedBranchId = Json.Long(root, "requested_branch_id");
+            d.RequestedRoomId = Json.Long(root, "requested_room_id");
             d.AssignedUser = Json.Str(root, "assigned_user");
             d.Department = Json.Str(root, "department");
             d.AssetTag = Json.Str(root, "asset_tag");
@@ -470,11 +507,12 @@ namespace Orbit.Setup
             d.ConsentVersion = Json.Str(consent, "version");
             var lim = Json.Obj(root, "limits");
             if (lim != null) foreach (var kv in lim) { long? n = Json.Long(lim, kv.Key); if (n != null && n.Value > 0) d.Limits[kv.Key] = n.Value; }
-            EnrollDetails.ApplyLimits(d.Limits);
             return d;
         }
 
-        public void SaveAgentDetails(AgentContext ctx, EnrollDetails d)
+        // Returns what Orbit has now. An approved PC stays in its room: another room comes back as RequestedRoomId (IT
+        // moves the PC on the dashboard).
+        public AgentDetails SaveAgentDetails(AgentContext ctx, EnrollDetails d)
         {
             var body = new Dictionary<string, object>();
             body["device_key"] = ctx.DeviceKey;
@@ -488,10 +526,24 @@ namespace Orbit.Setup
             Log.Info("Saving this PC's details: alias '" + d.Alias.Trim() + "', branch " + d.Branch.Id + ", room " + d.Room.Id);
             var r = AgentCall(ctx, "POST", "/api/agent/details", new UTF8Encoding(false).GetBytes(Json.Write(body)));
             if (!r.Ok) throw AgentError(r, "save the PC details");
-            Log.Info("Details saved");
+            AgentDetails now;
+            try { now = ParseAgentDetails(r.Text); }
+            catch (SetupError) { now = null; }
+            Log.Info("Details saved" + (now != null && now.RequestedRoomId != null ? " (the room change waits for IT: room " + now.RequestedRoomId + ")" : ""));
+            return now;
         }
 
-        // details.json with what the server has now; the consent part of the old file is kept.
+        // The branch and room Orbit has for this PC (an approved PC stays in its room until IT moves it, even when another
+        // room was chosen here); null when the answer doesn't name one of its branches and rooms.
+        public static PlaceItem[] ServerPlace(AgentDetails server)
+        {
+            if (server == null || server.BranchId == null || server.RoomId == null) return null;
+            PlaceItem b = server.Branches.FirstOrDefault(x => x.Id == server.BranchId.Value);
+            PlaceItem r = b == null ? null : b.Rooms.FirstOrDefault(x => x.Id == server.RoomId.Value);
+            return b != null && r != null ? new[] { b, r } : null;
+        }
+
+        // details.json with what the server has now (its room, when it names one); the consent part of the old file is kept.
         public void RefreshDetailsFile(AgentContext ctx, EnrollDetails d, string source, AgentDetails server)
         {
             string problem;
@@ -499,8 +551,11 @@ namespace Orbit.Setup
             var pd = new PcDetails();
             pd.Hostname = ctx.Hostname;
             pd.Alias = d.Alias == null ? null : d.Alias.Trim();
-            if (d.Branch != null) { pd.BranchId = d.Branch.Id; pd.BranchName = d.Branch.Name; pd.BranchCode = d.Branch.Code; }
-            if (d.Room != null) { pd.RoomId = d.Room.Id; pd.RoomName = d.Room.Name; pd.RoomCode = d.Room.Code; }
+            PlaceItem branch = d.Branch, room = d.Room;
+            var place = ServerPlace(server);
+            if (place != null) { branch = place[0]; room = place[1]; }
+            if (branch != null) { pd.BranchId = branch.Id; pd.BranchName = branch.Name; pd.BranchCode = branch.Code; }
+            if (room != null) { pd.RoomId = room.Id; pd.RoomName = room.Name; pd.RoomCode = room.Code; }
             pd.AssignedUser = d.AssignedUser; pd.Department = d.Department; pd.AssetTag = d.AssetTag; pd.Notes = d.Notes;
             if (old != null && !string.IsNullOrEmpty(old.ConsentName))
             {

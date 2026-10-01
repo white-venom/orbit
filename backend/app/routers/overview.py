@@ -27,7 +27,7 @@ from ..schemas import (
 )
 from ..scope import Scope
 from ..timeutil import utcnow
-from ..views import device_query, hosting_server_ids, is_session_host, session_scope_filter
+from ..views import device_list_query, hosting_server_ids, is_session_host, session_scope_filter
 
 router = APIRouter(tags=["overview"])
 
@@ -64,7 +64,7 @@ def _line_counts(lines: list[Line], live: dict[int, LineLive]) -> LinesCountPart
 @router.get("/overview", response_model=OverviewOut)
 def overview(request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep, _: UserDep) -> OverviewOut:
     ensure_fresh(request, db)
-    q = device_query().where(Device.state != "retired")
+    q = device_list_query().where(Device.state != "retired")
     cond = scope.device_filter()
     if cond is not None:
         q = q.where(cond)

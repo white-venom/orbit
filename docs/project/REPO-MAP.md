@@ -96,9 +96,10 @@ Orbit/
 │   │   ├── pc_data.py     Agent 0.2.4 data into work hours / app usage / device events (the loop) · pc_inventory.py
 │   │   │                  (new hardware + security fields) · demo_pc_data.py · routers/pc_data.py
 │   │   └── reports.py · messages.py · windows_updates.py   Reports (Excel), message and Windows Update jobs
-│   ├── alembic/           Database migrations (head `0015`)
+│   ├── alembic/           Database migrations (head `0016`: the enrollment's update identity, install-code downloads)
 │   └── tests/             pytest (fixtures/: sample FortiGate + Sophos traffic logs, fake addresses only;
-│                          load/: the load test)
+│                          load/: the load test, and the scale test at the office's real size: scale_seed.py (220 devices,
+│                          30 days or a year), scale_server.py, scale_measure.py, scale-results.md)
 │
 ├── agent/                 What gets installed on every Windows PC and server
 │   ├── collectors/        PowerShell scripts behind the orbit.* Zabbix items (linecheck.ps1 = trading

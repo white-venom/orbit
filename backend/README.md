@@ -155,6 +155,23 @@ $env:ORBIT_DATABASE_URL = "postgresql+psycopg://orbit:<password>@127.0.0.1:55432
 
 Result on 2026-09-25 (PostgreSQL 16.15, demo data with 188 devices and ~7,700 logon events, one uvicorn worker, run on the shared host): about 20 requests/s, 0 errors, and every endpoint had a p95 under 250 ms. The busiest endpoints (overview, devices, security) run 2 to 8 SQL queries each, with no N+1, so no extra indexes were needed.
 
+### Scale test
+
+The office's real size with history: `tests/load/scale_seed.py` builds it on top of the demo seed (head office + 5 branches, 220 devices, real-size inventories of about 100 programs and 40 ports per PC, 30 days of logons, RDP sessions, events, data used, sites, work hours, app usage, jobs and the audit log; `--days 365` for a year of the tables that are never pruned). `tests/load/scale_server.py` runs the backend on it with demo live values but the stored data-usage and site rows (as in Zabbix mode). `tests/load/scale_measure.py` times every heavy endpoint once cold and 5 times warm (`--inprocess` also counts SQL statements, `--compare` sets two runs side by side).
+
+```powershell
+# an empty database owned by orbit, e.g. orbit_scale
+$env:ORBIT_DATABASE_URL = "postgresql+psycopg://orbit:<password>@127.0.0.1:55432/orbit_scale"
+.\.venv\Scripts\python.exe -m tests.load.scale_seed --reset             # about 15 s; --days 365: about 1 min
+$env:ORBIT_REFRESH_SECONDS = "86400"                                     # keeps the live refresh out of the timings
+.\.venv\Scripts\uvicorn.exe tests.load.scale_server:app --host 127.0.0.1 --port 8095
+# in a second window
+.\.venv\Scripts\python.exe -m tests.load.scale_measure --base-url http://127.0.0.1:8095 --json after.json
+.\.venv\Scripts\python.exe tests\load\loadtest.py --base-url http://127.0.0.1:8095   # with the normal refresh
+```
+
+Result on 2026-10-01 (details and the open points in [`tests/load/scale-results.md`](tests/load/scale-results.md)): after the fixes it brought (login history, data totals, sites, reports, the Security page), every call the UI makes is under 500 ms alone, 30 days and a year alike, except the Excel downloads (app usage for 30 days about 4.2 s, the rest under 0.7 s). `/api/logons` without a date range counts every stored row (1.1 s at a year); the UI always sends one. At the UI's 30 s polling with 10 viewers every p95 is under 280 ms, 0 errors.
+
 ## Migrations
 
 ```powershell
@@ -208,7 +225,7 @@ The container runs as a non-root user. Caddy terminates HTTPS in front of it.
 - **Phase 2 control** (`app/mesh/`, `app/jobs.py`, `app/control.py`): Orbit drives MeshCentral as one account with self-signed short login cookies; every action passes the guard rails (right → device → approved → manage scope → step-up) and becomes a job with one row per device; offline PCs wait until the job expires. Loops: MeshCentral device sync, job runner, power schedules, the restart after Windows updates. Demo mode uses a simulated MeshCentral.
 - **Agent updates and releases** (`app/agent_updates.py`, `app/agent_releases.py`, `app/agent_installer.py`, `app/setup.py`): signed packages and release bundles are only verified here, never signed (the key stays on the host PC); the update check, installer downloads, 1-hour links and Orbit Setup's install codes and enrollment.
 - **Network discovery** (`app/discovery.py`, off by default; on in agent mode on `orbit-test` since 2026-10-01):
-  - **Default source `agents`** (`ORBIT_DISCOVERY_SOURCES=agents`): the ARP tables the approved PCs report (`orbit.neighbors`, agent 0.2.4, every 15 min). One device per MAC (`SCAN-<MAC>`), known devices matched by MAC and IP, a maker hint from the MAC prefix, only "reachable" entries count as seen now, tables older than `ORBIT_DISCOVERY_MAX_AGE_DAYS` (7) are ignored.
+  - **Default source `agents`** (`ORBIT_DISCOVERY_SOURCES=agents`): the ARP tables the approved PCs report (`orbit.neighbors`, agent 0.2.4, every 15 min). One device per MAC (`SCAN-<MAC>`), known devices matched by MAC and IP, a maker hint from the MAC prefix, only "reachable" entries count as seen now, tables older than `ORBIT_DISCOVERY_MAX_AGE_DAYS` (7) are ignored. A new MAC needs two sightings (two PCs, or a later table of one PC); at most 32 new rows per PC and 128 per run; untouched auto-retired rows are deleted after 30 days; neighbour tables refresh `last_seen_at` only of scan-found devices.
   - **`active` (off by default):** routed probes from the VM: ICMP echo (`icmplib`, unprivileged; skipped if the OS does not allow it), TCP connect on 22, 23, 80, 135, 139, 443, 445, 515, 554, 631, 3389, 8080, 9100, then reverse DNS and a NetBIOS name query (UDP 137), plus Zabbix network discovery (`drule.get`, `dhost.get`) when an enabled rule exists. The VM is behind VirtualBox NAT, which completes TCP handshakes for addresses that don't exist: a guard marks a network that answers implausibly as `unreliable` and adds or retires nothing from it.
   - A new device is a pending `unknown` device (`SCAN-<MAC>`, or `SCAN-<ip>` from the probe) with a guessed kind (printer, windows, camera, network_device, linux, web_device, unknown) and a `new_device` event. Known ones only update `last_seen_at`. Pending unknown devices unseen for 7 days are retired; one whose IP now belongs to an agent device is retired at once. `python -m app.discovery_cli purge-scan-run` (host: `infra\host\Clear-OrbitScanFinds.ps1`) deletes the untouched rows of a bad run, dry run first.
   - A background loop runs it every `ORBIT_DISCOVERY_INTERVAL_MINUTES`; `POST /api/discovery/run` starts one by hand. Only one run at a time.

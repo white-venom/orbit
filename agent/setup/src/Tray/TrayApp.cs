@@ -19,6 +19,9 @@ using System.Threading;
 using System.Windows.Forms;
 using Orbit.Shared;
 
+// Like Orbit Setup: every DllImport loads its DLL from System32 only, never from the program's folder.
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 namespace Orbit.Tray
 {
     public static class Program

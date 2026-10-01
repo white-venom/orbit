@@ -245,3 +245,30 @@ def test_time_on_two_pcs_at_once_counts_once() -> None:
     assert s.idle_seconds == 0
     (one,) = reports.work_summary([row("BR1-R1-PC01", 7 * 3600, 3600)])
     assert (one.active_seconds, one.idle_seconds) == (7 * 3600, 3600)
+
+
+def test_a_server_that_serves_the_branch_is_not_in_its_staffs_reports(admin: TestClient) -> None:
+    """Security review B5: HO-SR-RDP01 serves Branch 1, so Branch 1 staff may SEE it, but its work hours belong to
+    users of every branch. Personal reports use the manage scope: the server's rows stay out."""
+    seed_activity(admin)
+    rdp = dev_id(admin, "HO-SR-RDP01")
+    with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        db.add(
+            UserActivityDay(
+                device_id=rdp,
+                day=DAY1,
+                username="ajay.br2",
+                first_active_at=utc(DAY1, 9, 0),
+                last_active_at=utc(DAY1, 17, 0),
+                active_seconds=6 * 3600,
+                idle_seconds=3600,
+            )
+        )
+        db.commit()
+    br1 = {"all": False, "branch_ids": [branch_id(admin, "BR1")]}
+    staff = staff_client(admin, "br1hours", ["devices.view", "reports.work_hours", "reports.compliance"], br1)
+    assert staff.get(f"/api/devices/{rdp}").status_code == 200  # seen: it serves Branch 1
+    body = staff.get("/api/reports/work-hours", params=RANGE).json()
+    assert {r["username"] for r in body["rows"]} == {"neha"}
+    everyone = admin.get("/api/reports/work-hours", params=RANGE).json()
+    assert "ajay.br2" in {r["username"] for r in everyone["rows"]}

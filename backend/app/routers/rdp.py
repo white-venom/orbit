@@ -18,7 +18,7 @@ from ..timeutil import utcnow
 from ..views import (
     HOSTING_TYPES,
     SESSION_HOST_TYPES,
-    device_query,
+    device_list_query,
     hosting_server_ids,
     open_session_counts,
     session_query,
@@ -106,7 +106,7 @@ def servers(request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep,
     """RDP hosts: rack RDP servers, shared PCs, and PCs / servers that host sessions from other machines now."""
     ensure_fresh(request, db)
     hosting = hosting_server_ids(db)
-    query = device_query().where(
+    query = device_list_query().where(
         Device.state == "approved",
         Device.type.in_(SESSION_HOST_TYPES) | (Device.type.in_(HOSTING_TYPES) & Device.id.in_(hosting)),
     )

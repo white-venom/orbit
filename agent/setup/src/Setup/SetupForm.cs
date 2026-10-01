@@ -782,9 +782,13 @@ namespace Orbit.Setup
                 departmentBox.Text = d.Department ?? "";
                 assetBox.Text = d.AssetTag ?? "";
                 notesBox.Text = d.Notes ?? "";
-                PlaceItem b = d.Branches.FirstOrDefault(x => d.BranchId != null && x.Id == d.BranchId.Value);
-                FillBranches(d.Branches, b, d.RoomId != null ? d.RoomId.Value.ToString() : null);
-                detailsIntro.Text = "Change what Orbit shows for this PC, then click Save. Fields with * are required.";
+                // A room change asked here before and not made by IT yet: shown (and kept when saving again).
+                long? branchId = d.RequestedRoomId != null ? d.RequestedBranchId : d.BranchId;
+                long? roomId = d.RequestedRoomId ?? d.RoomId;
+                PlaceItem b = d.Branches.FirstOrDefault(x => branchId != null && x.Id == branchId.Value);
+                FillBranches(d.Branches, b, roomId != null ? roomId.Value.ToString() : null);
+                detailsIntro.Text = "Change what Orbit shows for this PC, then click Save. Fields with * are required." +
+                    (d.RequestedRoomId != null ? " The room change asked for earlier waits for IT to approve it on the Orbit dashboard." : "");
                 SetBusy(false);
                 aliasBox.Focus();
                 // Keep the file the tray shows in step with the dashboard.
@@ -812,10 +816,14 @@ namespace Orbit.Setup
             detailsError.ForeColor = cMuted;
             try
             {
-                await Task.Run(() => { engine.SaveAgentDetails(ctx, d); engine.RefreshDetailsFile(ctx, d, "change-details", server); });
+                AgentDetails saved = null;
+                await Task.Run(() => { saved = engine.SaveAgentDetails(ctx, d); engine.RefreshDetailsFile(ctx, d, "change-details", saved ?? server); });
                 SetBusy(false);
                 doneTitle.Text = "Saved";
                 doneText.Text = "This PC's details are saved. The Orbit dashboard shows them now.";
+                // An approved PC never moves by itself: the room is a request IT approves on the dashboard.
+                if (saved != null && saved.RequestedRoomId != null && d.Room != null)
+                    doneText.Text = "This PC's details are saved. The move to " + d.Room.Name + " waits for IT: they approve it on the Orbit dashboard. Until then this PC stays in its room.";
                 ExitCode = ExitCodes.Ok;
                 ShowPage(Page.Done);
             }

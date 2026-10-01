@@ -8,27 +8,29 @@ The backend parses the JSON and maps it onto the API contract (`docs/api-contrac
 Keep the history of the big items short (e.g. 7 days). Only the latest value is needed for the live view.
 Change detection (req 22–25) compares the latest value with the previous one.
 
+Item timeouts (2026-10-01, after a lab test on a 2-CPU / 2 GB PC): about ten collectors start PowerShell at the same moment when the agent starts and at each 5-minute mark, so on a slow PC each takes far longer than alone (alone 2–5 s, mostly PowerShell start-up). The template gives them 20 s (light items) or 30 s; with 5–10 s a new PC showed up empty for about 10 minutes (items "not supported" until Zabbix retried them). Zabbix 7.0 applies the item timeout to active checks.
+
 The backend's regular 30-second read asks Zabbix only for the items it maps (`ORBIT_ITEM_PREFIXES` in `backend/app/providers/zabbix.py`). `orbit.neighbors`, `orbit.activity` and `orbit.events` are left out of it: their own loops read them (`app/discovery.py`, `app/pc_data.py`), and their large values would otherwise ride along on every refresh (changed 2026-10-01). A test fails when a new `orbit.*` key is neither in that list nor read elsewhere.
 
 **Intervals:** the template polls some items more often than the data changes, and its *Discard unchanged with heartbeat* step keeps a value only when it changed or when the heartbeat time has passed. "5m / 1h" below = asked every 5 minutes, stored on change and at least every hour.
 
 | Key | Interval | Item timeout (7.0) | Templates | Output | Feeds (contract) |
 |---|---|---|---|---|---|
-| `orbit.inventory` | 5m / 1h | 15s | all Windows | JSON object | `DeviceDetail.hardware` (0.2.4: monitors, keyboards / mice, printers, cable or Wi-Fi), `.os`, `.windows_activation`, `DeviceSummary.hostname / serial / os_name / logged_in_user / uptime_seconds` and the list's brand / model / CPU / RAM / storage columns, `agent_version`, req 5, 13, 22, 25 |
-| `orbit.ips` | 2m / 10m | 5s | all Windows | JSON array | `DeviceDetail.ips`, `DeviceSummary.primary_ip` (item 0), `Network` source=agent, req 8 |
-| `orbit.software` | 5m / 6h | 15s | all Windows | JSON array | `DeviceDetail.software`, req 5, 23 (new-software alert) |
-| `orbit.ports` | 5m / 10m | 10s | all Windows | JSON array | `DeviceDetail.open_ports`, req 12 |
-| `orbit.internet` | 60s | 5s | all Windows | `internet_ok` \| `lan_only` \| `offline` | `DeviceSummary.internet`, `overview.internet`, req 11 |
-| `orbit.users` | 60s | 10s | all Windows | JSON object | `DeviceDetail.users`, `.users_totals`, `DeviceSummary.users_count`, `/rdp/servers` per-user bars; on RDP servers also `RdpSession` (live + history), req 3, 9, 19 |
+| `orbit.inventory` | 5m / 1h | 30s | all Windows | JSON object | `DeviceDetail.hardware` (0.2.4: monitors, keyboards / mice, printers, cable or Wi-Fi), `.os`, `.windows_activation`, `DeviceSummary.hostname / serial / os_name / logged_in_user / uptime_seconds` and the list's brand / model / CPU / RAM / storage columns, `agent_version`, req 5, 13, 22, 25 |
+| `orbit.ips` | 2m / 10m | 20s | all Windows | JSON array | `DeviceDetail.ips`, `DeviceSummary.primary_ip` (item 0), `Network` source=agent, req 8 |
+| `orbit.software` | 5m / 6h | 30s | all Windows | JSON array | `DeviceDetail.software`, req 5, 23 (new-software alert) |
+| `orbit.ports` | 5m / 10m | 30s | all Windows | JSON array | `DeviceDetail.open_ports`, req 12 |
+| `orbit.internet` | 60s | 20s | all Windows | `internet_ok` \| `lan_only` \| `offline` | `DeviceSummary.internet`, `overview.internet`, req 11 |
+| `orbit.users` | 60s | 30s | all Windows | JSON object | `DeviceDetail.users`, `.users_totals`, `DeviceSummary.users_count`, `/rdp/servers` per-user bars; on RDP servers also `RdpSession` (live + history), req 3, 9, 19 |
 | `orbit.users.count` | dependent | – | all Windows | number | Zabbix graphs/triggers only (`$.users.length()`) |
-| `orbit.sessions` | 60s | 10s | **RDP servers only** | JSON array | fallback for `RdpSession` when `orbit.users` has no fresh value; marks the host as an RDP server |
-| `orbit.idle` | 60s | 5s | all Windows | JSON array | `DeviceSummary.last_input_at` (newest entry), req 13 |
-| `orbit.security` | 5m / 1h | 15s | all Windows | JSON object | `DeviceDetail.security` (0.2.4: BitLocker, local admins, screen lock, Windows Firewall), req 25 |
-| `orbit.logons` | 5m | 10s | all Windows | JSON array | `LogonEvent` rows (`GET /logons`, `DeviceDetail.last_logons`), req 24 |
-| `orbit.activity` | 5m | 10s | all Windows (agent 0.2.4) | JSON object | `user_activity_days`, `app_usage_days` (device Activity tab, Work hours and App usage reports) |
-| `orbit.events` | 5m | 10s | all Windows (agent 0.2.4) | JSON object | `device_events` (device Events tab): USB drives, blue screens, app crashes / hangs |
-| `orbit.neighbors` | 15m | 10s | all Windows (agent 0.2.4) | JSON object | network discovery ("Unknown devices" on Pending): the PC's ARP table, merged over all approved PCs |
-| `orbit.outside` | 2m | 15s | **outside-checker PC only** | JSON object | `Line.static_ip_checks[].outside_ok / latency_ms`, `Line.outside_ok`, req 11, 26 |
+| `orbit.sessions` | 60s | 30s | **RDP servers only** | JSON array | fallback for `RdpSession` when `orbit.users` has no fresh value; marks the host as an RDP server |
+| `orbit.idle` | 60s | 20s | all Windows | JSON array | `DeviceSummary.last_input_at` (newest entry), req 13 |
+| `orbit.security` | 5m / 1h | 30s | all Windows | JSON object | `DeviceDetail.security` (0.2.4: BitLocker, local admins, screen lock, Windows Firewall), req 25 |
+| `orbit.logons` | 5m | 30s | all Windows | JSON array | `LogonEvent` rows (`GET /logons`, `DeviceDetail.last_logons`), req 24 |
+| `orbit.activity` | 5m | 30s | all Windows (agent 0.2.4) | JSON object | `user_activity_days`, `app_usage_days` (device Activity tab, Work hours and App usage reports) |
+| `orbit.events` | 5m | 30s | all Windows (agent 0.2.4) | JSON object | `device_events` (device Events tab): USB drives, blue screens, app crashes / hangs |
+| `orbit.neighbors` | 15m | 30s | all Windows (agent 0.2.4) | JSON object | network discovery ("Unknown devices" on Pending): the PC's ARP table, merged over all approved PCs |
+| `orbit.outside` | 2m | 30s | **outside-checker PC only** | JSON object | `Line.static_ip_checks[].outside_ok / latency_ms`, `Line.outside_ok`, req 11, 26 |
 | `orbit.linecheck["{$ORBIT.LINE.TARGETS}"]` | 30s | 12s | **line-checker PC only** ("Orbit Line Checker", linked by the backend) | JSON object + dependent numeric items per IP | trading lines: `Line.state`, `probe_checks`, market-hours uptime, req 26 |
 | `orbit.internet.detail` | – (on demand / test) | 5s | – | JSON object | troubleshooting only |
 
@@ -209,7 +211,7 @@ The older, array-only form of `orbit.users` (same script, no `-Users`): the `use
 ```json
 [{"user":"WIN-OBU4J742GQC\\SUJEET","session_id":5,"last_input_at":"2026-09-25T04:51:12Z","idle_seconds":157}]
 ```
-- Reads `C:\ProgramData\Orbit\idle\*.json`, which the session helper writes every 30 s. Files older than 3 min are ignored, and files older than 24 h are deleted. (The helper's `*.activity` files in the same folder are for `orbit.activity`.)
+- Reads `C:\ProgramData\Orbit\idle\*.json`, which the session helper writes every 30 s. Files older than 3 min are ignored, and files older than 24 h are deleted. (The helper's `*.activity` files in the same folder are for `orbit.activity`.) For `orbit.sessions` / `orbit.users` a helper file counts only for its own user's session (the session's user from WTS), and its `helper_pid` hides a process only in that session (agent 0.2.6).
 - A file is trusted only if its NTFS owner is the user named in it (or Administrators/SYSTEM).
 - Backend: `DeviceSummary.last_input_at` = the newest `last_input_at` across the entries.
 
@@ -286,7 +288,7 @@ The older, array-only form of `orbit.users` (same script, no `-Users`): the `use
   - `first_active_at` / `last_active_at` are the first and last input times of the day.
   - `apps`: the foreground program's seconds while active: the process name (lower case) and the program's own description from its file (`FileDescription`, e.g. "Microsoft Excel"; read with `QueryFullProcessImageName`, which also works for programs that run as admin). No window titles, keystrokes or screen contents are kept. The lock screen (`LockApp`, `LogonUI`) is not an app. More than 150 programs in a day go to `(other)`.
   - From 0.2.4 on, a running helper notices when an agent update replaced its script (file time changed), starts the new one through `OrbitSessionHelper.vbs` and ends itself, so the new code runs in every signed-in session within a minute. Helpers of 0.2.3 and older don't do that: after the 0.2.3 → 0.2.4 update they keep running until the user signs out, so work hours start at the next sign-in (unless the installer's upgrade restarts them).
-- **Collector** `activity.ps1`: reads today's `*.activity` files and adds them up per user SID (the name is the part after `DOMAIN\`, `domain` the part before). A file counts only when its NTFS owner is the user SID named in it (or SYSTEM / Administrators), so nobody can write numbers for someone else. Files of other days are ignored and, as SYSTEM, deleted after 3 days. Top 50 apps per user; above 60 KB the app lists are cut to 20, 10, 5, then dropped (the per-user totals never are).
+- **Collector** `activity.ps1`: reads today's `*.activity` files and adds them up per user SID (the name is the part after `DOMAIN\`, `domain` the part before). A file counts only when it is named `<session>-<SID>.activity` and that SID equals both its `user_sid` and its NTFS owner (SYSTEM / Administrators as owner are accepted: the built-in Administrator's helper writes them); the user name is translated from that SID (the SID itself when Windows can't resolve it) and the file's own `user` field is ignored (agent 0.2.6, security review B4), so nobody can write numbers under someone else's name. Files of other days are ignored and, as SYSTEM, deleted after 3 days. Top 50 apps per user; above 60 KB the app lists are cut to 20, 10, 5, then dropped (the per-user totals never are).
 - Backend (`app/pc_data.py`, every 5 min): the history since the previous run (the first run after a start: the latest value only) → `user_activity_days` / `app_usage_days`, newest value per device and day wins. An app that dropped out of the top 50 keeps its last stored seconds. Rows are kept 400 days.
 
 ## orbit.events (5m, agent 0.2.4)

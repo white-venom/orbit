@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
@@ -86,6 +87,35 @@ namespace Orbit.Setup
             return v;
         }
 
+        // orbit-setup.ini is read only when Orbit Setup runs from a pendrive or a CD (security review B3). Next to an EXE
+        // in a folder the PC's users can write to (Downloads, the desktop, a second disk, a share), a file one of them put
+        // there must not choose the server, the code or the room for the admin who runs Setup. why: the reason, when not.
+        public static bool IniAllowed(string exeDir, out string why)
+        {
+            DriveType type;
+            try
+            {
+                string root = Path.GetPathRoot(Path.GetFullPath(exeDir));
+                if (string.IsNullOrEmpty(root) || root.StartsWith(@"\\", StringComparison.Ordinal)) return IniAllowedOn(DriveType.Network, out why);
+                type = new DriveInfo(root).DriveType;
+            }
+            catch (Exception e)
+            {
+                why = "the drive Orbit Setup runs from can't be checked (" + e.Message + ")";
+                return false;
+            }
+            return IniAllowedOn(type, out why);
+        }
+
+        public static bool IniAllowedOn(DriveType type, out string why)
+        {
+            why = null;
+            if (type == DriveType.Removable || type == DriveType.CDRom) return true;
+            string where = type == DriveType.Fixed ? "a folder on this PC" : type == DriveType.Network ? "a network folder" : "a " + type + " drive";
+            why = "it is read only from a pendrive or a CD, and this Orbit Setup runs from " + where + ". Copy both files to a pendrive, or give the settings on the command line.";
+            return false;
+        }
+
         // orbit-setup.ini next to Orbit Setup.exe (pendrive): key=value lines; [sections], ; and # comments ignored.
         public static Dictionary<string, string> ParseIni(string text)
         {
@@ -117,8 +147,9 @@ namespace Orbit.Setup
                     "      [/agree-name=\"Name of the person who agrees\"] [/server=192.168.5.67]\r\n" +
                     "  /branch and /room take the ID, the code or the name. Exit code 0 = done;\r\n" +
                     "  the log is C:\\ProgramData\\Orbit\\setup.log.\r\n\r\n" +
-                    "orbit-setup.ini next to this program (e.g. on a pendrive) can hold the same\r\n" +
-                    "settings as key=value lines (code=, server=, branch=, room=, department= ...).\r\n\r\n" +
+                    "orbit-setup.ini next to this program on a pendrive (or a CD) can hold the same\r\n" +
+                    "settings as key=value lines (code=, server=, branch=, room=, department= ...).\r\n" +
+                    "It is not read from other drives.\r\n\r\n" +
                     "/details  change this PC's details (used by the Orbit icon near the clock).";
             }
         }

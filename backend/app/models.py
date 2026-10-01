@@ -628,6 +628,8 @@ class InstallCode(Base):
     room_id: Mapped[int | None] = mapped_column(ForeignKey("rooms.id"), nullable=True)  # preselected
     max_uses: Mapped[int] = mapped_column(Integer, default=1)
     uses: Mapped[int] = mapped_column(Integer, default=0)
+    # Installer package downloads with this code (at most max_uses x setup.PACKAGE_PER_USE; kept across restarts).
+    downloads: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
     revoked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_by: Mapped[str] = mapped_column(String(64), default="")
@@ -637,7 +639,10 @@ class InstallCode(Base):
 
 class Enrollment(Base):
     """What Orbit Setup sent for one PC (keyed by the PC's device_key). The Zabbix sync and the approval use it to
-    fill in the device: alias, room (preselected on Pending), user, department, asset tag, notes, consent."""
+    fill in the device: alias, room (preselected on Pending), user, department, asset tag, notes, consent.
+    identity_hash = SHA-256 of the PC's update identity (update-id.txt) that sent it: the enrollment reaches the
+    device only when that identity is the device's (AgentUpdateStatus.secret_hash), or claims it while it has none.
+    None: an enrollment from before identities were sent (Orbit Setup 0.2.5) or demo data."""
 
     __tablename__ = "enrollments"
 
@@ -645,6 +650,7 @@ class Enrollment(Base):
     device_key: Mapped[str] = mapped_column(String(128), unique=True)
     install_code_id: Mapped[int | None] = mapped_column(ForeignKey("install_codes.id"), nullable=True)
     device_id: Mapped[int | None] = mapped_column(ForeignKey("devices.id"), nullable=True, index=True)
+    identity_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     hostname: Mapped[str] = mapped_column(String(128), default="")
     alias: Mapped[str] = mapped_column(String(64), default="")
     branch_id: Mapped[int | None] = mapped_column(ForeignKey("branches.id"), nullable=True)

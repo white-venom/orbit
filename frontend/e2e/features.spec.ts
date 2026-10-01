@@ -25,8 +25,11 @@ test.describe('screens', () => {
     await settle(page)
     const count = await all.count()
     expect(count).toBeGreaterThan(0)
-    // Branch → Room is the 3rd column (the type is a line under the hostname).
-    for (const text of await all.locator('td:nth-child(3)').allInnerTexts()) expect(text).toContain('Accounts')
+    // Branch → Room is the 3rd column (the type is a line under the hostname). Retrying checks: the list may still be
+    // re-rendering after the filter (a one-time read once saw an empty cell).
+    const rooms = all.locator('td:nth-child(3)')
+    await expect(rooms.first()).toContainText('Accounts')
+    await expect(rooms.filter({ hasNotText: 'Accounts' })).toHaveCount(0)
     await expect(tree.getByRole('treeitem', { name: /^Accounts/ }).first()).toHaveAttribute('aria-selected', 'true')
 
     // Keyboard: arrow keys move through the tree, left/right close and open a branch

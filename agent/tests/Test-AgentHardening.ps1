@@ -177,6 +177,42 @@ New-Item -ItemType Directory -Path (Join-Path $c 'sub') -Force | Out-Null
 New-Item -ItemType Junction -Path (Join-Path $c 'j') -Target $outside | Out-Null
 $removed = @(Repair-OrbitDataTree -Path $c -TrustedSids @('S-1-5-18', 'S-1-5-32-544') -UserFileDirs @($c))
 Emit 'repair: user files in idle\ kept, folders and links there removed' ((Test-Path -LiteralPath (Join-Path $c '5.json')) -and -not (Test-Path -LiteralPath (Join-Path $c 'sub')) -and -not (Test-Path -LiteralPath (Join-Path $c 'j')) -and (Test-Path -LiteralPath (Join-Path $outside 'victim.txt'))) ($removed -join ', ')
+
+# d) The data folder itself made by a normal user (B7): moved aside, never locked in place (a handle opened before an
+#    ACL change keeps its rights). Here this test account plays the normal user.
+$d = Join-Path $Root 'd\Orbit'
+New-Item -ItemType Directory -Path (Join-Path $d 'setup') -Force | Out-Null
+[IO.File]::WriteAllText((Join-Path $d 'update-id.txt'), 'planted')
+$aside = Move-OrbitUntrustedDir -Path $d -TrustedSids @('S-1-5-18', 'S-1-5-32-544')
+Emit 'data folder: one a normal user made is moved aside (Orbit.old-<time>), not locked in place' ([bool]$aside -and -not (Test-Path -LiteralPath $d) -and (Test-Path -LiteralPath (Join-Path $aside 'update-id.txt')) -and ((Split-Path -Leaf $aside) -like 'Orbit.old-*')) "$aside"
+New-Item -ItemType Directory -Path $d | Out-Null
+Emit 'data folder: one a trusted account made stays where it is' (($null -eq (Move-OrbitUntrustedDir -Path $d -TrustedSids @('S-1-5-18', $me))) -and (Test-Path -LiteralPath $d))
+$lnk = Join-Path $Root 'd\link'
+New-Item -ItemType Junction -Path $lnk -Target $outside | Out-Null
+Emit 'data folder: a link is not moved or followed (the installer removes it as a link)' (($null -eq (Move-OrbitUntrustedDir -Path $lnk -TrustedSids @('S-1-5-18'))) -and (Test-Path -LiteralPath (Join-Path $outside 'victim.txt')))
+
+# e) A new folder gets its ACL in the create call (no moment with inherited rights); one someone slipped in is refused.
+$meSid = New-Object Security.Principal.SecurityIdentifier($me)
+$acl = New-Object Security.AccessControl.DirectorySecurity
+$acl.SetAccessRuleProtection($true, $false)
+$acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($meSid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+$fresh = Join-Path $Root 'e\Orbit'
+New-Item -ItemType Directory -Path (Split-Path -Parent $fresh) | Out-Null
+New-OrbitDirWithAcl -Path $fresh -Acl $acl -TrustedSids @($me)
+$got = Get-Acl -LiteralPath $fresh
+Emit 'data folder: created with its ACL in one step (protected, nothing inherited)' ($got.AreAccessRulesProtected -and (@($got.Access | Where-Object { $_.IsInherited }).Count -eq 0) -and (@($got.Access).Count -ge 1))
+Emit 'data folder: a folder someone else made first is refused' (Throws { New-OrbitDirWithAcl -Path $fresh -Acl $acl -TrustedSids @('S-1-5-18') } 'replaced')
+
+# f) install.log: nothing is written before the data folder is known to be ours; then every line is.
+$LogFile = Join-Path $Root 'log-test.log'
+$script:LogReady = $false
+$script:LogBuffer.Clear()
+Write-Log 'early line' | Out-Null
+$early = Test-Path -LiteralPath $LogFile
+Open-OrbitLog
+Write-Log 'later line' | Out-Null
+$logText = [IO.File]::ReadAllText($LogFile)
+Emit 'install.log: lines wait until the data folder is ours, then all are written' ((-not $early) -and $logText.Contains('early line') -and $logText.Contains('later line'))
 '@
     $unitFile = Join-Path $Root 'unit.ps1'
     [IO.File]::WriteAllText($unitFile, $unit, (New-Object Text.UTF8Encoding($true)))

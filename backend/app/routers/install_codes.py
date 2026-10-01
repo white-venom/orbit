@@ -1,7 +1,9 @@
 """Install codes for Orbit Setup (Phase 2b, app/setup.py): make, list, revoke, and the public download page address.
 
 - GET   /install-codes            the codes the user can see, plus the public page address (devices.install)
-- POST  /install-codes            a new code, shown once (devices.install, branch / room in the manage scope)
+- POST  /install-codes            a new code, shown once (devices.install, branch / room in the manage scope). A code
+                                  unlocks the installer package (Zabbix PSK, MeshCentral agent): staff codes work for
+                                  at most 7 days and 50 PCs, super admins' for 30 days and 500 PCs (B6)
 - POST  /install-codes/{id}/revoke
 - PATCH /install-codes/settings   the public Vercel page address (super admin)
 Every write is audited.
@@ -41,6 +43,7 @@ class InstallCodeOut(BaseModel):
     max_uses: int
     uses: int
     uses_left: int
+    downloads: int = 0  # installer package downloads with this code (at most max_uses x 3)
     expires_at: Ts
     revoked: bool
     state: CodeState
@@ -100,6 +103,7 @@ def _out(c: InstallCode, rooms: dict[int, Room], branches: dict[int, Branch]) ->
         max_uses=c.max_uses,
         uses=c.uses,
         uses_left=max(0, c.max_uses - c.uses),
+        downloads=c.downloads or 0,
         expires_at=c.expires_at,
         revoked=c.revoked,
         state=st.code_state(c),  # type: ignore[arg-type]
@@ -136,6 +140,14 @@ def create_code(
         raise _api_error(exc) from exc
     if label is None:
         raise ApiError(422, "validation_error", "label: give the code a name, e.g. Accounts room PCs")
+    max_hours, max_uses = st.code_limits(user)
+    if body.valid_hours > max_hours or body.max_uses > max_uses:
+        raise ApiError(
+            422,
+            "code_limit",
+            f"Your codes can work for at most {max_hours // 24} days and {max_uses} PCs. Make a smaller code, or ask "
+            "a super admin for a bigger one.",
+        )
     room = db.get(Room, body.room_id) if body.room_id is not None else None
     if body.room_id is not None and room is None:
         raise ApiError(404, "room_not_found", "Room not found")

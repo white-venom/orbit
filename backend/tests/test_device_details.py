@@ -1,6 +1,8 @@
 """Device details from Orbit Setup (Phase 2b): the Zabbix sync applies an enrollment to a pending device once, approval
 copies it and preselects the requested room, the dashboard edits the details (PATCH + search), the PC's own "Change
-details" (tray icon, agent auth), and the consent rule for remote sessions."""
+details" (tray icon, agent auth), and the consent rule for remote sessions.
+Security review 2026-10-01 (B1): an enrollment reaches the device only with the device's identity (or claims it), the
+tray's /agent/details never claims an identity, and a room chosen on an approved PC is a request, not a move."""
 
 from __future__ import annotations
 
@@ -20,11 +22,31 @@ from test_remote import step_up, use_mesh
 from app import setup as st
 from app.bootstrap import DEV_ADMIN_PASSWORD
 from app.db import Base, make_engine, make_sessionmaker
-from app.models import AppSetting, AuditLog, Branch, Device, Enrollment, Event, InstallCode, Room, User
+from app.models import (
+    AgentUpdateStatus,
+    AppSetting,
+    AuditLog,
+    Branch,
+    Device,
+    Enrollment,
+    Event,
+    InstallCode,
+    Room,
+    User,
+)
 from app.timeutil import utcnow
 
 AGENT = {"Authorization": "Orbit-Agent " + "a1" * 32}
 OTHER_AGENT = {"Authorization": "Orbit-Agent " + "b2" * 32}
+PC_ID = st.identity_hash("a1" * 32)  # what Orbit keeps of AGENT's identity
+OTHER_ID = st.identity_hash("b2" * 32)
+
+
+def updater_claims(c: TestClient, device_key: str, headers: dict[str, str] = AGENT) -> None:
+    """The PC's updater checks in once: its identity is the device's from now on (trust on first use)."""
+    anon = TestClient(c.app, base_url="http://testserver")
+    r = anon.get("/api/agent/update-check", params={"device_key": device_key, "version": "0.2.4"}, headers=headers)
+    assert r.status_code == 200, r.text
 
 
 def device(c: TestClient, hostname: str) -> Device:
@@ -99,11 +121,12 @@ def _world_code(db: Session) -> tuple[InstallCode, Room]:
     return code, room
 
 
-def _enroll(db: Session, code: InstallCode, room: Room, key: str, alias: str) -> st.EnrollResult:
+def _enroll(db: Session, code: InstallCode, room: Room, key: str, alias: str, identity: str = PC_ID) -> st.EnrollResult:
     result = st.enroll(
         db,
         code,
         device_key=key,
+        identity=identity,
         hostname="DESKTOP-ABC",
         room=room,
         details={"alias": alias, "assigned_user": "Asha", "department": "Accounts", "asset_tag": "A-1"},
@@ -112,6 +135,11 @@ def _enroll(db: Session, code: InstallCode, room: Room, key: str, alias: str) ->
     )
     db.commit()
     return result
+
+
+def _identity(db: Session, d: Device) -> str | None:
+    db.expire_all()
+    return st.device_identity(db, d)
 
 
 def test_sync_applies_the_enrollment_once(db: Session) -> None:
@@ -125,6 +153,8 @@ def test_sync_applies_the_enrollment_once(db: Session) -> None:
     assert (d.alias, d.assigned_user, d.department, d.asset_tag) == ("Accounts 1", "Asha", "Accounts", "A-1")
     assert d.consent_by == "Asha" and d.consent_version == st.CONSENT_VERSION and d.consent_at is not None
     assert st.requested_room(db, d) is not None
+    # The new device takes the identity the enrollment came with: its updater must send the same one.
+    assert _identity(db, d) == PC_ID
 
     # IT changes the name on the dashboard: the next sync keeps it (the enrollment was applied once).
     d.alias = "Renamed by IT"
@@ -138,6 +168,12 @@ def test_sync_applies_the_enrollment_once(db: Session) -> None:
     db.expire_all()
     assert db.scalar(select(Device.alias).where(Device.device_key == "KEY-PC-0001")) == "Accounts 1 again"
 
+    # Setup again from another installation (a copied key): refused; the device keeps its details.
+    with pytest.raises(st.IdentityMismatchError):
+        _enroll(db, code, room, "KEY-PC-0001", "Hijacked", identity=OTHER_ID)
+    db.rollback()
+    assert db.scalar(select(Device.alias).where(Device.device_key == "KEY-PC-0001")) == "Accounts 1 again"
+
 
 def test_sync_matches_the_installers_key_spelling(db: Session) -> None:
     code, room = _world_code(db)
@@ -147,6 +183,80 @@ def test_sync_matches_the_installers_key_spelling(db: Session) -> None:
     w.sync(db)
     d = db.scalar(select(Device).where(Device.device_key == "KEYPC0002"))
     assert d is not None and d.alias == "Spelled differently"
+
+
+def test_sync_never_applies_an_enrollment_from_another_identity(db: Session) -> None:
+    """The device's updater already has its identity; an enrollment sent with another one (someone with a code and
+    the device_key) is never used: no details, no consent, no requested room; one warning event."""
+    code, room = _world_code(db)
+    w = World()
+    w.add("C", "DESKTOP-CCC", key="KEY-PC-0003")
+    w.sync(db)
+    d = db.scalar(select(Device).where(Device.device_key == "KEY-PC-0003"))
+    assert d is not None
+    st.claim_identity(db, d, PC_ID)  # what the updater's first check does
+    now = utcnow()
+    db.add(
+        Enrollment(
+            device_key="KEY-PC-0003",
+            install_code_id=code.id,
+            hostname="DESKTOP-CCC",
+            alias="Not mine",
+            branch_id=room.branch_id,
+            room_id=room.id,
+            consent_at=now,
+            consent_by="Mallory",
+            consent_version=st.CONSENT_VERSION,
+            source="setup",
+            identity_hash=OTHER_ID,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    db.commit()
+    for _ in range(2):
+        w.sync(db)
+        db.commit()
+    db.expire_all()
+    assert d.alias is None and d.consent_by is None
+    assert st.requested_room(db, d) is None and st.requested_rooms(db, [d]) == {}
+    events = db.scalars(select(Event).where(Event.kind == st.IDENTITY_EVENT, Event.device_id == d.id)).all()
+    assert len(events) == 1 and events[0].severity == "warning"
+    assert _identity(db, d) == PC_ID  # unchanged
+
+
+def test_sync_applies_a_legacy_enrollment(db: Session) -> None:
+    """Sent by Orbit Setup 0.2.5 before identities existed (identity_hash NULL after the migration): applied as
+    before, and it claims no identity (the updater's first check does)."""
+    code, room = _world_code(db)
+    now = utcnow()
+    db.add(
+        Enrollment(
+            device_key="KEY-PC-0004",
+            install_code_id=code.id,
+            hostname="DESKTOP-DDD",
+            alias="Old Setup",
+            branch_id=room.branch_id,
+            room_id=room.id,
+            consent_at=now,
+            consent_by="Asha",
+            consent_version=st.CONSENT_VERSION,
+            source="setup",
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    db.commit()
+    w = World()
+    w.add("D", "DESKTOP-DDD", key="KEY-PC-0004")
+    w.sync(db)
+    db.commit()
+    d = db.scalar(select(Device).where(Device.device_key == "KEY-PC-0004"))
+    assert d is not None and d.alias == "Old Setup" and d.consent_by == "Asha"
+    assert st.requested_room(db, d) is not None
+    assert _identity(db, d) is None
+    # Not enough for branch staff to approve it (scope.asked_ids): no identity proved the requested room.
+    assert st.requested_rooms(db, [d], verified_only=True) == {} and st.requested_rooms(db, [d]) != {}
 
 
 # ---- approval --------------------------------------------------------------------------------------------------------
@@ -265,6 +375,14 @@ def test_recorded_consent_turns_prompt_into_notify(admin: TestClient) -> None:
 # ---- the tray icon: "Change details" on the PC ----------------------------------------------------------------------
 
 
+def _status(c: TestClient, device_id: int) -> AgentUpdateStatus | None:
+    with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        row = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == device_id))
+        if row is not None:
+            db.expunge(row)
+        return row
+
+
 def test_pc_details_auth(admin: TestClient) -> None:
     pc = device(admin, "HO-R2-PC03")
     anon = TestClient(admin.app, base_url="http://testserver")
@@ -272,21 +390,55 @@ def test_pc_details_auth(admin: TestClient) -> None:
     assert r.status_code == 401 and r.json()["code"] == "agent_auth_required"
     r = anon.get("/api/agent/details", params={"device_key": "NO-SUCH-PC"}, headers=AGENT)
     assert r.status_code == 404 and r.json()["code"] == "unknown_device"
+    # B1: this route never takes a new identity. A device without one (the updater hasn't checked in) can't be
+    # claimed here with a device_key and any random identity.
+    r = anon.get("/api/agent/details", params={"device_key": pc.device_key}, headers=AGENT)
+    assert r.status_code == 403 and r.json()["code"] == "agent_identity_unknown"
+    r = anon.post("/api/agent/details", json={"device_key": pc.device_key, "alias": "x"}, headers=OTHER_AGENT)
+    assert r.status_code == 403 and r.json()["code"] == "agent_identity_unknown"
+    row = _status(admin, pc.id)
+    assert row is None or row.secret_hash is None
+    assert admin.get(f"/api/devices/{pc.id}").json()["alias"] == "Sales desk 3"
+
+    updater_claims(admin, pc.device_key)
     r = anon.get("/api/agent/details", params={"device_key": pc.device_key}, headers=AGENT)
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["device_id"] == pc.id and body["state"] == "approved" and body["alias"] == "Sales desk 3"
     assert body["room_id"] == pc.room_id and body["consent"]["by"] == "Rahul Mehta"
+    assert body["requested_room_id"] is None and body["requested_branch_id"] is None
     assert len(body["branches"]) == 4 and body["limits"]["alias"] == 64
-    # Trust on first use: another identity is refused.
+    # Another identity is refused.
     r = anon.get("/api/agent/details", params={"device_key": pc.device_key}, headers=OTHER_AGENT)
     assert r.status_code == 403 and r.json()["code"] == "agent_identity_mismatch"
     r = anon.post("/api/agent/details", json={"device_key": pc.device_key, "alias": "x"}, headers=OTHER_AGENT)
     assert r.status_code == 403
+    row = _status(admin, pc.id)
+    assert row is not None and row.secret_hash == PC_ID
 
 
-def test_pc_details_move_an_approved_pc(admin: TestClient) -> None:
+def test_pc_details_only_for_devices_with_the_agent(admin: TestClient) -> None:
+    """Switches and printers added by hand, scan finds and RDP-only clients have no Orbit agent and no identity."""
+    anon = TestClient(admin.app, base_url="http://testserver")
+    with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        others = db.scalars(
+            select(Device).where(Device.discovered_by != "agent", Device.state.in_(("pending", "approved")))
+        ).all()
+        keys = {d.discovered_by: d.device_key for d in others}
+        for d in others[:3]:
+            st.claim_identity(db, d, PC_ID)  # even with an identity (e.g. made by hand) they stay out
+        db.commit()
+    assert keys, "the demo data has devices without the agent"
+    for kind, key in keys.items():
+        r = anon.get("/api/agent/details", params={"device_key": key}, headers=AGENT)
+        assert r.status_code == 404 and r.json()["code"] == "unknown_device", kind
+
+
+def test_pc_details_room_change_on_an_approved_pc_is_a_request(admin: TestClient) -> None:
+    """B1: a local admin on the PC (or anyone with its identity) never moves an approved device. Another room becomes
+    a request: kept on the enrollment, shown on the device page, one info event; IT moves the PC on the dashboard."""
     pc = device(admin, "HO-R2-PC03")
+    updater_claims(admin, pc.device_key)
     anon = TestClient(admin.app, base_url="http://testserver")
     target = room_id(admin, "BR1", "R2")
     body = {
@@ -301,44 +453,68 @@ def test_pc_details_move_an_approved_pc(admin: TestClient) -> None:
     r = anon.post("/api/agent/details", json=body, headers=AGENT)
     assert r.status_code == 200, r.text
     out = r.json()
-    assert out["alias"] == "Stores desk" and out["department"] is None and out["room_id"] == target
+    assert out["alias"] == "Stores desk" and out["department"] is None
+    assert out["room_id"] == pc.room_id  # stays where it is
+    assert out["requested_room_id"] == target and out["requested_branch_id"] == branch_id(admin, "BR1")
     d = admin.get(f"/api/devices/{pc.id}").json()
-    assert d["room_id"] == target and d["alias"] == "Stores desk" and d["department"] is None
+    assert d["room_id"] == pc.room_id and d["alias"] == "Stores desk" and d["department"] is None
     assert d["enrollment"]["source"] == "pc" and d["enrollment"]["room_name"] == "Stores"
     with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
-        [ev] = db.scalars(select(Event).where(Event.device_id == pc.id, Event.kind == "device_moved")).all()
+        assert db.scalars(select(Event).where(Event.device_id == pc.id, Event.kind == "device_moved")).all() == []
+        [ev] = db.scalars(select(Event).where(Event.device_id == pc.id, Event.kind == st.ROOM_REQUEST_EVENT)).all()
+        assert ev.severity == "info" and ev.room_id == pc.room_id
         assert ev.title == (
-            "Moved on the PC by a local admin: Stores desk from Head Office → Sales to Branch 1 → Stores"
+            "Room change requested on the PC: Stores desk from Head Office → Sales to Branch 1 → Stores. "
+            "Move it on the dashboard to approve."
         )
         [row] = db.scalars(
             select(AuditLog).where(AuditLog.action == "device.update", AuditLog.target_id == pc.id)
         ).all()
         assert row.username == "Changed on the PC" and row.user_id is None and row.detail["via"] == "pc"
         assert row.detail["changes"]["alias"] == {"from": "Sales desk 3", "to": "Stores desk"}
-        assert row.detail["changes"]["room"] == {"from": "Head Office → Sales", "to": "Branch 1 → Stores"}
+        assert row.detail["changes"]["requested_room"] == {"from": None, "to": "Branch 1 → Stores"}
+        assert "room" not in row.detail["changes"]
     # Only rooms that exist, in the given branch.
     for bad in ({"room_id": 999999}, {"branch_id": branch_id(admin, "HO"), "room_id": target}, {"branch_id": 1}):
         r = anon.post("/api/agent/details", json={**body, **bad}, headers=AGENT)
         assert r.status_code == 422 and r.json()["code"] == "invalid_room", bad
     assert anon.post("/api/agent/details", json={**body, "alias": " "}, headers=AGENT).status_code == 422
-    # Nothing changed: no new audit entry.
+    # The same request again: no new audit entry, no second event; the tray shows the open request.
     anon.post("/api/agent/details", json=body, headers=AGENT)
+    got = anon.get("/api/agent/details", params={"device_key": pc.device_key}, headers=AGENT).json()
+    assert got["room_id"] == pc.room_id and got["requested_room_id"] == target
     with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
         rows = db.scalars(select(AuditLog).where(AuditLog.action == "device.update", AuditLog.target_id == pc.id))
         assert len(rows.all()) == 1
+        assert len(db.scalars(select(Event).where(Event.kind == st.ROOM_REQUEST_EVENT)).all()) == 1
+    # Choosing the PC's own room again withdraws the request.
+    r = anon.post("/api/agent/details", json={**body, "branch_id": None, "room_id": pc.room_id}, headers=AGENT)
+    assert r.status_code == 200 and r.json()["requested_room_id"] is None and r.json()["room_id"] == pc.room_id
+    # IT carries out a request on the dashboard: then nothing is open any more.
+    anon.post("/api/agent/details", json=body, headers=AGENT)
+    assert admin.patch(f"/api/devices/{pc.id}", json={"room_id": target}).status_code == 200
+    got = anon.get("/api/agent/details", params={"device_key": pc.device_key}, headers=AGENT).json()
+    assert got["room_id"] == target and got["requested_room_id"] is None
 
 
 def test_pc_details_on_a_pending_pc_change_the_request(admin: TestClient) -> None:
     pc = device(admin, "LAPTOP-SALES04")
+    updater_claims(admin, pc.device_key)
     anon = TestClient(admin.app, base_url="http://testserver")
     target = room_id(admin, "HO", "R3")
+    ho_staff = staff_client(
+        admin, "hoit", ["devices.view", "devices.manage"], {"all": False, "branch_ids": [branch_id(admin, "HO")]}
+    )
     body = {"device_key": pc.device_key, "alias": "IT laptop", "branch_id": branch_id(admin, "HO"), "room_id": target}
     r = anon.post("/api/agent/details", json=body, headers=AGENT)
     assert r.status_code == 200, r.text
     assert r.json()["state"] == "pending" and r.json()["room_id"] == target
+    assert r.json()["requested_room_id"] is None  # for a pending PC, room_id is the request
     item = pending_item(admin, pc.id)
     assert item["room_id"] is None and item["alias"] == "IT laptop"
     assert item["suggested_room_id"] == target and item["placement_note"] == "Chosen on the PC: Head Office → IT"
+    # A room chosen on the PC (every room is offered there) never puts the PC in branch staff's hands.
+    assert pc.id not in {x["id"] for x in ho_staff.get("/api/devices/pending").json()["items"]}
     # Keep the room: branch and room left out.
     r = anon.post("/api/agent/details", json={"device_key": pc.device_key, "alias": "IT laptop 2"}, headers=AGENT)
     assert r.json()["room_id"] == target and r.json()["alias"] == "IT laptop 2"
@@ -346,6 +522,7 @@ def test_pc_details_on_a_pending_pc_change_the_request(admin: TestClient) -> Non
 
 def test_pc_details_rate_limit(admin: TestClient) -> None:
     pc = device(admin, "HO-R3-PC04")
+    updater_claims(admin, pc.device_key)
     anon = TestClient(admin.app, base_url="http://testserver")
     for _ in range(st.PC_DETAILS[0]):
         assert anon.get("/api/agent/details", params={"device_key": pc.device_key}, headers=AGENT).status_code == 200

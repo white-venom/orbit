@@ -1,3 +1,4 @@
 """Orbit backend: office network monitoring and control API."""
 
-__version__ = "0.1.0"
+# The release train: the server and the agent (agent/VERSION) ship together; Orbit Setup logs this version.
+__version__ = "0.2.6"

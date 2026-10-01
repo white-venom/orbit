@@ -12,7 +12,9 @@ A serving server is seen when its `serves_branch_id` is one of the user's `branc
 `serves_room_id` (the default room for its clients) is one of the user's `room_ids`.
 
 A pending PC has no room yet. When Orbit Setup asked for a room in the user's scope (`asked_ids`), the user
-manages it like a device in that room, so branch staff who made the install code can approve the PC.
+manages it like a device in that room, so branch staff who made the install code can approve the PC. Only rooms
+chosen in Orbit Setup (with an install code) by the identity the device has count: not a room chosen on the PC
+itself (the tray's "Change details" offers every room) and not an enrollment sent from another installation.
 """
 
 from __future__ import annotations
@@ -59,7 +61,7 @@ class Scope:
         waiting = db.scalars(
             select(Device).where(Device.state == "pending", Device.room_id.is_(None), Device.discovered_by == "agent")
         ).all()
-        asked = requested_rooms(db, waiting)
+        asked = requested_rooms(db, waiting, verified_only=True)
         if not asked:
             return frozenset()
         rooms = {room_id for room_id, _ in asked.values()}

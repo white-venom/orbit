@@ -49,7 +49,7 @@ def list_logons(
     if to is not None:
         conds.append(LogonEvent.at <= to)
     # One row per linked-logon duplicate and per run of RDP reconnects, and no check logoffs (see app/logons.py).
-    shown = [*conds, *visible_conditions(db, conds, until=to)]
+    shown = [*conds, *visible_conditions(db, until=to)]
     if event == "logon":
         shown.append(not_(password_check_expr(db)))  # a password check is not a login
 

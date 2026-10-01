@@ -9,19 +9,29 @@ The flow:
    downloads the installer package with it (/api/setup/package: it carries the Zabbix PSK and the MeshCentral
    agent), installs, then sends the PC's details with /api/setup/enroll → an **Enrollment** keyed by the PC's
    device_key, with the consent (who agreed, when, which text version).
-3. The enrollment reaches the device once: at once when Orbit already knows the PC, else when the Zabbix sync first
+3. **The PC proves who it is** (security review B1/B2): Setup runs as admin after the install and sends the PC's
+   update identity (update-id.txt, admin-only, made by Install-Orbit.ps1) like the updater does. A device Orbit
+   knows must have that identity (AgentUpdateStatus.secret_hash), or gets it now when it has none (the install code
+   vouches for that first claim). An enrollment for a PC Orbit hasn't seen yet keeps the identity's hash, is never
+   replaced by a request with another identity, and reaches the device only when the identity matches (or claims
+   it). /agent/details (the tray's "Change details") never claims an identity.
+4. The enrollment reaches the device once: at once when Orbit already knows the PC, else when the Zabbix sync first
    sees its agent (providers/zabbix.py sync_hosts), or at the latest on approval. `Enrollment.device_id` = the
    device it was applied to; a newer enrollment (Setup again, or "Change details" on the PC) clears it, so an
    admin's later edit on the dashboard is never overwritten by an old enrollment.
-4. A pending device keeps the requested room as a suggestion (`suggested_room_id`, preselected on Pending); nothing
-   is approved automatically.
+5. A pending device keeps the requested room as a suggestion (`suggested_room_id`, preselected on Pending); nothing
+   is approved automatically. An approved device never moves from the PC: a room chosen there is a request IT
+   carries out on the dashboard.
 
-Rate limits are in memory and never per IP (every PC reaches Orbit from the VirtualBox NAT address).
+Rate limits are in memory and never per IP (every PC reaches Orbit from the VirtualBox NAT address); installer
+downloads per code are counted in the database.
 """
 
 from __future__ import annotations
 
 import hashlib
+import hmac
+import logging
 import re
 import secrets
 import threading
@@ -37,10 +47,12 @@ from sqlalchemy.orm import Session, joinedload
 
 from .agent_installer import _sha256 as _file_sha256
 from .agent_updates import RateLimiter, find_device, parse_version, sanitize_key
-from .models import AppSetting, Branch, Device, Enrollment, Event, InstallCode, Room, User
+from .models import AgentUpdateStatus, AppSetting, Branch, Device, Enrollment, Event, InstallCode, Room, User
 from .permissions import has_permission
 from .scope import Scope
 from .timeutil import as_utc, utcnow
+
+log = logging.getLogger("orbit.setup")
 
 # ---------------------------------------------------------------------------------------------- install codes
 
@@ -52,6 +64,9 @@ _LOOKALIKES = str.maketrans({"O": "0", "I": "1", "L": "1"})
 
 MIN_HOURS, MAX_HOURS, DEFAULT_HOURS = 1, 720, 24
 MIN_USES, MAX_USES, DEFAULT_USES = 1, 500, 10
+# An install code now unlocks the installer package (Zabbix PSK, MeshCentral agent): codes made by staff are shorter
+# and smaller (security review B6). Super admins keep MAX_HOURS / MAX_USES.
+STAFF_MAX_HOURS, STAFF_MAX_USES = 168, 50
 
 CODE_STATES = ("active", "expired", "used_up", "revoked")
 # Making codes and downloading the installer: its own right on the Staff page (approving and editing devices stays
@@ -101,6 +116,11 @@ def code_state(code: InstallCode, now: datetime | None = None) -> str:
     if code.uses >= code.max_uses:
         return "used_up"
     return "active"
+
+
+def code_limits(user: User) -> tuple[int, int]:
+    """(longest validity in hours, most PCs) for a new code made by this user."""
+    return (MAX_HOURS, MAX_USES) if user.role == "super_admin" else (STAFF_MAX_HOURS, STAFF_MAX_USES)
 
 
 def code_creator(db: Session, code: InstallCode) -> User | None:
@@ -225,9 +245,10 @@ def find_code(db: Session, normalized: str) -> InstallCode | None:
     return db.scalar(select(InstallCode).where(InstallCode.code_hash == hash_code(normalized)))
 
 
-def check_code(db: Session, code: InstallCode, now: datetime, device_key: str | None = None) -> User:
+def check_code(db: Session, code: InstallCode, now: datetime, *, rerun: bool = False) -> User:
     """Raises SetupError unless the code may be used now. Returns its creator (whose scope decides the rooms).
-    A PC that already enrolled with this code may use it again even when it is used up."""
+    rerun: this PC already enrolled with this code and proved it with its identity (enrolled_before), so a used-up
+    code still takes its details again. Never for the setup information or the installer package (B6)."""
     if code.revoked:
         raise SetupError(403, "code_revoked", CODE_REVOKED)
     creator = code_creator(db, code)
@@ -235,11 +256,22 @@ def check_code(db: Session, code: InstallCode, now: datetime, device_key: str | 
         raise SetupError(403, "code_revoked", CODE_CREATOR_GONE)
     if as_utc(code.expires_at) <= now:
         raise SetupError(403, "code_expired", CODE_EXPIRED)
-    if code.uses >= code.max_uses:
-        e = find_enrollment(db, device_key)
-        if e is None or e.install_code_id != code.id:
-            raise SetupError(403, "code_used_up", CODE_USED_UP)
+    if code.uses >= code.max_uses and not rerun:
+        raise SetupError(403, "code_used_up", CODE_USED_UP)
     return creator
+
+
+def enrolled_before(db: Session, code: InstallCode, device_key: str, identity: str) -> bool:
+    """The PC with this key and identity (hash) already enrolled with this code: its enrollment came from this code
+    and was sent with this identity (an older one without: the device Orbit knows for it has this identity)."""
+    e = find_enrollment(db, device_key)
+    if e is None or e.install_code_id != code.id:
+        return False
+    if e.identity_hash is not None:
+        return same_identity(e.identity_hash, identity)
+    d = find_device(db, device_key)
+    row = update_status(db, d.id) if d is not None else None
+    return row is not None and same_identity(row.secret_hash, identity)
 
 
 # ---------------------------------------------------------------------------------------------- consent
@@ -336,6 +368,86 @@ def clean_text(value: str | None, field: str, *, multiline: bool = False) -> str
     return text
 
 
+# ---------------------------------------------------------------------------------------------- the PC's identity
+# A device_key is no secret (staff see it, some are guessable). What proves a PC is its update identity: 64 random hex
+# digits in C:\ProgramData\Orbit\update-id.txt (admin-only), sent as "Authorization: Orbit-Agent <id>" by the updater,
+# by Orbit Setup's enroll and by "Change details". Orbit keeps only its SHA-256 (AgentUpdateStatus.secret_hash).
+
+IDENTITY_MISMATCH = (
+    "This PC's Orbit identity does not match the one Orbit already has for it (was Orbit reinstalled?). A super admin "
+    "can reset it on the dashboard (Admin > Agent updates); then run Orbit Setup again."
+)
+IDENTITY_EVENT = "setup_identity_mismatch"
+
+
+def identity_hash(secret: str) -> str:
+    """SHA-256 (hex) of a PC's update identity, as AgentUpdateStatus.secret_hash keeps it."""
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+def same_identity(a: str | None, b: str | None) -> bool:
+    return a is not None and b is not None and hmac.compare_digest(a, b)
+
+
+def update_status(db: Session, device_id: int) -> AgentUpdateStatus | None:
+    return db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == device_id))
+
+
+def device_identity(db: Session, d: Device) -> str | None:
+    """The identity hash Orbit trusts for this device (None: none yet)."""
+    row = update_status(db, d.id)
+    return row.secret_hash if row is not None else None
+
+
+def claim_identity(db: Session, d: Device, digest: str) -> AgentUpdateStatus:
+    """The device had no identity: from now on it is this one (the updater must then send the same)."""
+    row = update_status(db, d.id)
+    if row is None:
+        row = AgentUpdateStatus(device_id=d.id, secret_hash=digest, checks=0, last_ip="")
+        db.add(row)
+    else:
+        row.secret_hash = digest
+    return row
+
+
+def enrollable(d: Device | None) -> bool:
+    """A device an enrollment may reach: a PC or server with the Orbit agent, waiting or approved."""
+    return d is not None and d.state in ("pending", "approved") and d.discovered_by == "agent"
+
+
+class IdentityMismatchError(SetupError):
+    """Enroll refused: the PC's identity is not the one Orbit has for the device (or for its earlier enrollment)."""
+
+    def __init__(self, device: Device | None, enrollment: Enrollment | None) -> None:
+        super().__init__(403, "agent_identity_mismatch", IDENTITY_MISMATCH)
+        self.device_id = device.id if device is not None else None
+        self.enrollment_id = enrollment.id if enrollment is not None else None
+
+
+def _trusted(e: Enrollment, known: str | None) -> bool:
+    """An enrollment may speak for the device: sent before identities existed, or the device has no identity yet (it
+    gets the enrollment's), or the same one."""
+    return e.identity_hash is None or known is None or same_identity(known, e.identity_hash)
+
+
+def _identity_refused(db: Session, d: Device) -> None:
+    """One warning per device: an enrollment came from another identity, so its details and room are not used."""
+    if db.scalar(select(Event.id).where(Event.kind == IDENTITY_EVENT, Event.device_id == d.id).limit(1)) is not None:
+        return
+    log.warning("Orbit Setup details for %s not applied: identity mismatch", d.hostname)
+    db.add(
+        Event(
+            severity="warning",
+            kind=IDENTITY_EVENT,
+            title=(
+                f"Orbit Setup details for {d.alias or d.hostname} were not used: they were sent from another "
+                "installation (identity mismatch)"
+            )[:255],
+            device_id=d.id,
+        )
+    )
+
+
 # ---------------------------------------------------------------------------------------------- enrollments
 
 
@@ -390,19 +502,31 @@ def apply_enrollment(e: Enrollment, d: Device | None) -> tuple[str, list[str]]:
 
 def apply_pending(db: Session, d: Device) -> list[str]:
     """The Zabbix sync's and the approval's hook: a pending device gets its enrollment once. Returns the changed
-    fields ([] when there is none, or it was applied before: a later admin edit stays)."""
+    fields ([] when there is none, or it was applied before: a later admin edit stays). An enrollment sent with an
+    identity reaches the device only when the device has that identity, or none yet (then it gets this one); from
+    another identity it is never used (one warning event)."""
     if d.state != "pending" or d.discovered_by != "agent":
         return []
     e = enrollment_for(db, d)
     if e is None or e.device_id == d.id:
         return []
+    if e.identity_hash is not None:
+        known = device_identity(db, d)
+        if known is None:
+            claim_identity(db, d, e.identity_hash)
+        elif not same_identity(known, e.identity_hash):
+            _identity_refused(db, d)
+            return []
     return _apply(e, d, only_empty=False)
 
 
 def requested_room(db: Session, d: Device) -> Room | None:
-    """The room a pending device's enrollment asks for (None when there is none or it no longer exists)."""
+    """The room a pending device's enrollment asks for (None when there is none, it no longer exists, or the
+    enrollment came from another identity)."""
     e = enrollment_for(db, d)
-    return db.get(Room, e.room_id) if e is not None and e.room_id is not None else None
+    if e is None or e.room_id is None or not _trusted(e, device_identity(db, d)):
+        return None
+    return db.get(Room, e.room_id)
 
 
 def _note(e: Enrollment, room: Room) -> str:
@@ -411,8 +535,13 @@ def _note(e: Enrollment, room: Room) -> str:
     return f"Chosen on the PC: {where}" if e.source == "pc" else f"Requested in Orbit Setup: {where}"
 
 
-def requested_rooms(db: Session, devices: Iterable[Device]) -> dict[int, tuple[int, str]]:
-    """Pending agent devices with an enrollment: device id → (the requested room, the Pending page's note)."""
+def requested_rooms(
+    db: Session, devices: Iterable[Device], *, verified_only: bool = False
+) -> dict[int, tuple[int, str]]:
+    """Pending agent devices with an enrollment: device id → (the requested room, the Pending page's note).
+    Enrollments from another identity are left out. verified_only (scope.asked_ids: who may approve the PC): only
+    rooms chosen in Orbit Setup with an install code, by the identity the device has (not a room chosen on the PC,
+    where every room is offered, and not an enrollment from before identities were sent)."""
     pending = [d for d in devices if d.state == "pending" and d.discovered_by == "agent"]
     if not pending:
         return {}
@@ -423,8 +552,19 @@ def requested_rooms(db: Session, devices: Iterable[Device]) -> dict[int, tuple[i
         .where(or_(Enrollment.device_id.in_(ids), Enrollment.device_key.in_(keys)))
         .order_by(Enrollment.updated_at)
     ).all()
+    if not rows:
+        return {}
     by_id = {e.device_id: e for e in rows if e.device_id is not None}
     by_key = {e.device_key: e for e in rows}
+    known: dict[int, str | None] = dict(
+        db.execute(
+            select(AgentUpdateStatus.device_id, AgentUpdateStatus.secret_hash).where(
+                AgentUpdateStatus.device_id.in_(ids)
+            )
+        )
+        .tuples()
+        .all()
+    )
     room_ids = {e.room_id for e in rows if e.room_id is not None}
     rooms = (
         {r.id: r for r in db.scalars(select(Room).options(joinedload(Room.branch)).where(Room.id.in_(room_ids)))}
@@ -435,8 +575,14 @@ def requested_rooms(db: Session, devices: Iterable[Device]) -> dict[int, tuple[i
     for d in pending:
         e = by_key.get(d.device_key) or by_id.get(d.id)
         room = rooms.get(e.room_id) if e is not None and e.room_id is not None else None
-        if e is not None and room is not None:
-            out[d.id] = (room.id, _note(e, room))
+        if e is None or room is None:
+            continue
+        if verified_only:
+            if e.source != "setup" or not same_identity(known.get(d.id), e.identity_hash):
+                continue
+        elif not _trusted(e, known.get(d.id)):
+            continue
+        out[d.id] = (room.id, _note(e, room))
     return out
 
 
@@ -470,16 +616,25 @@ def enroll(
     code: InstallCode,
     *,
     device_key: str,
+    identity: str,
     hostname: str,
     room: Room,
     details: dict[str, str | None],
     consent_name: str,
     now: datetime,
 ) -> EnrollResult:
-    """Record what Orbit Setup sent (the caller checked the code, the room and the fields). Counts one use of the code
-    in one UPDATE, unless this PC already enrolled with it. Flushes; the caller commits (a concurrent first enroll of
-    the same PC raises IntegrityError here: roll back and call again)."""
+    """Record what Orbit Setup sent (the caller checked the code, the room and the fields). identity = the SHA-256 of
+    the PC's update identity (identity_hash). A device Orbit knows must have this identity, or gets it now when it has
+    none yet (the install code vouches for that first claim); for a PC Orbit hasn't seen yet, an enrollment sent with
+    another identity is never replaced. Raises IdentityMismatchError before anything changes (no use counted).
+    Counts one use of the code in one UPDATE, unless this PC already enrolled with it. Flushes; the caller commits (a
+    concurrent first enroll of the same PC raises IntegrityError here: roll back and call again)."""
     e = find_enrollment(db, device_key)
+    found = find_device(db, device_key)
+    target = found if enrollable(found) else None
+    known = device_identity(db, target) if target is not None else (e.identity_hash if e is not None else None)
+    if known is not None and not same_identity(known, identity):
+        raise IdentityMismatchError(target, e)
     counted = e is None or e.install_code_id != code.id
     if counted:
         res = db.execute(
@@ -506,14 +661,16 @@ def enroll(
         setattr(e, field, details.get(field) or ("" if field == "alias" else None))
     e.consent_at, e.consent_by, e.consent_version = now, consent_name, CONSENT_VERSION
     e.source = "setup"
+    e.identity_hash = identity
     e.updated_at = now
     e.device_id = None  # a new enrollment: applied again (below, or by the sync / approval)
+    if target is not None and known is None:
+        claim_identity(db, target, identity)
     db.flush()
-    device = find_device(db, device_key)
-    state, changed = apply_enrollment(e, device)
+    state, changed = apply_enrollment(e, target)
     db.flush()
     db.refresh(code)
-    return EnrollResult(e, device if state != "waiting" else None, state, counted, changed)
+    return EnrollResult(e, target if state != "waiting" else None, state, counted, changed)
 
 
 # ---------------------------------------------------------------------------------------------- the PC's own edit
@@ -521,9 +678,24 @@ def enroll(
 PC_ACTOR = "Changed on the PC"
 
 
+ROOM_REQUEST_EVENT = "room_change_requested"
+
+
+def room_request(db: Session, d: Device) -> Room | None:
+    """An approved device: the room a local admin asked for on the PC that IT has not moved it to (yet)."""
+    if d.state != "approved":
+        return None
+    e = enrollment_for(db, d)
+    if e is None or e.source != "pc" or e.room_id is None or e.room_id == d.room_id:
+        return None
+    return db.get(Room, e.room_id)
+
+
 def pc_details(db: Session, d: Device) -> dict[str, Any]:
-    """GET /agent/details: the PC's details (pending: the requested room), and every branch with rooms."""
+    """GET /agent/details: the PC's details (pending: the requested room; approved: its room, plus a room change asked
+    on the PC that IT has not made yet), and every branch with rooms."""
     branch_id, room_id = (d.room.branch_id, d.room_id) if d.room is not None else (None, None)
+    asked = room_request(db, d)
     if d.state == "pending":
         room = requested_room(db, d)
         branch_id, room_id = (room.branch_id, room.id) if room is not None else (None, None)
@@ -538,6 +710,8 @@ def pc_details(db: Session, d: Device) -> dict[str, Any]:
         "notes": d.notes,
         "branch_id": branch_id,
         "room_id": room_id,
+        "requested_branch_id": asked.branch_id if asked is not None else None,
+        "requested_room_id": asked.id if asked is not None else None,
         "branches": branches_out(all_rooms(db)),
         "consent": consent_of(d),
         "limits": dict(LIMITS),
@@ -547,9 +721,11 @@ def pc_details(db: Session, d: Device) -> dict[str, Any]:
 def pc_update(
     db: Session, d: Device, details: dict[str, str | None], room: Room | None, now: datetime
 ) -> dict[str, dict[str, Any]]:
-    """POST /agent/details: a Windows administrator on the PC changed its details. The four optional details are
-    replaced; `room` None keeps the room. Pending: the request changes. Approved: the device moves at once, with an
-    info event. Returns {field: {from, to}} for the audit entry. The caller commits."""
+    """POST /agent/details: a Windows administrator on the PC changed its details (the caller checked the PC's
+    identity). The four optional details are replaced; `room` None keeps the room. Pending: the request changes.
+    Approved: the device never moves from the PC (B1): another room becomes a request (kept on the enrollment, shown
+    on the device page, one info event); the PC's own room withdraws a request. Returns {field: {from, to}} for the
+    audit entry. The caller commits."""
     changes: dict[str, dict[str, Any]] = {}
     for field in DETAIL_FIELDS:
         new = details.get(field)
@@ -557,10 +733,16 @@ def pc_update(
         if (old or None) != new:
             changes[field] = {"from": old, "to": new}
             setattr(d, field, new)
+    known = device_identity(db, d)
     e = enrollment_for(db, d)
     if e is None:
-        e = Enrollment(device_key=d.device_key, hostname=d.hostname, created_at=now)
+        e = Enrollment(device_key=d.device_key, hostname=d.hostname, created_at=now, source="pc")
         db.add(e)
+    elif not _trusted(e, known):
+        # Sent from another installation: nothing of it counts (its room, code and consent); this PC starts anew.
+        e.install_code_id, e.branch_id, e.room_id, e.source = None, None, None, "pc"
+        e.consent_at = e.consent_by = e.consent_version = None
+    e.identity_hash = known
     for field in DETAIL_FIELDS:
         setattr(e, field, getattr(d, field) or ("" if field == "alias" else None))
     if d.state == "pending":
@@ -568,28 +750,32 @@ def pc_update(
         if room is not None and (old_room is None or old_room.id != room.id):
             changes["requested_room"] = {"from": room_label(old_room), "to": room_label(room)}
             e.branch_id, e.room_id = room.branch_id, room.id
-    elif room is not None and d.room_id != room.id:
-        old_room = d.room
-        changes["room"] = {"from": room_label(old_room), "to": room_label(room)}
-        d.room_id = room.id
-        e.branch_id, e.room_id = room.branch_id, room.id
-        name = d.alias or d.hostname
-        db.add(
-            Event(
-                severity="info",
-                kind="device_moved",
-                title=(
-                    f"Moved on the PC by a local admin: {name} from {room_label(old_room) or 'no room'} "
-                    f"to {room_label(room)}"
-                )[:255],
-                device_id=d.id,
-                room_id=room.id,
-            )
-        )
-    elif room is not None:
-        e.branch_id, e.room_id = room.branch_id, room.id
+            e.source = "pc"  # the room is now chosen on the PC (every room is offered there)
+    else:
+        before = room_request(db, d)
+        if room is not None and d.room_id != room.id:
+            e.branch_id, e.room_id = room.branch_id, room.id
+            if before is None or before.id != room.id:
+                changes["requested_room"] = {"from": room_label(before), "to": room_label(room)}
+                name = d.alias or d.hostname
+                db.add(
+                    Event(
+                        severity="info",
+                        kind=ROOM_REQUEST_EVENT,
+                        title=(
+                            f"Room change requested on the PC: {name} from {room_label(d.room) or 'no room'} "
+                            f"to {room_label(room)}. Move it on the dashboard to approve."
+                        )[:255],
+                        device_id=d.id,
+                        room_id=d.room_id,
+                    )
+                )
+        elif room is not None:
+            if before is not None:
+                changes["requested_room"] = {"from": room_label(before), "to": None}
+            e.branch_id, e.room_id = room.branch_id, room.id
+        e.source = "pc"
     e.hostname = d.hostname
-    e.source = "pc"
     e.updated_at = now
     e.device_id = d.id  # the device has these values already
     return changes
@@ -688,7 +874,7 @@ def latest_setup_exe(folder: str | Path) -> SetupExe | None:
 
 
 class SetupLimiter(RateLimiter):
-    """RateLimiter plus a look without counting (a wrong-code budget that is used up blocks every code check)."""
+    """RateLimiter plus a look without counting (while the wrong-code budget is used up, wrong codes wait)."""
 
     def blocked(self, key: str, limit: int, window_seconds: float) -> int:
         now = time.monotonic()
@@ -703,14 +889,51 @@ class SetupLimiter(RateLimiter):
             return 0
 
 
-WRONG_GLOBAL = (30, 600.0)  # wrong codes from all PCs together
+WRONG_GLOBAL = (30, 600.0)  # wrong codes from all PCs together; then wrong codes wait (valid ones still work)
 WRONG_SAME = (5, 600.0)  # the same wrong code again (a PC retrying a typo doesn't use up the global budget)
 PER_CODE = (300, 600.0)  # calls with one valid code (info, package, enroll)
-ALL_CALLS = (600, 60.0)  # every Orbit Setup call
-PACKAGE_PER_USE = 3  # package downloads per code: max_uses times this, over the code's lifetime (in memory)
-PACKAGE_WINDOW = float(timedelta(hours=MAX_HOURS + 24).total_seconds())
+ALL_CALLS = (600, 60.0)  # every Orbit Setup call: with 40-bit codes, guessing one takes centuries at this rate
+PACKAGE_PER_USE = 3  # package downloads per code: max_uses times this, over the code's life (InstallCode.downloads)
 EXE_DOWNLOADS = (120, 600.0)  # Orbit Setup.exe downloads in total
 PC_DETAILS = (20, 600.0)  # the tray's GET / POST /agent/details per device key
+
+GUESSING_EVENT = "setup_code_guessing"
+GUESSING_EVENT_EVERY = timedelta(hours=1)
+
+
+def note_code_guessing(db: Session, now: datetime) -> bool:
+    """The wrong-code budget was just used up: one warning event for the Overview, at most once an hour. Commits
+    (the request that triggers it fails). True when an event was added."""
+    since = now - GUESSING_EVENT_EVERY
+    if db.scalar(select(Event.id).where(Event.kind == GUESSING_EVENT, Event.at >= since).limit(1)) is not None:
+        return False
+    minutes = int(WRONG_GLOBAL[1] // 60)
+    db.add(
+        Event(
+            at=now,
+            severity="warning",
+            kind=GUESSING_EVENT,
+            title=(
+                f"Orbit Setup: {WRONG_GLOBAL[0]} wrong install codes in {minutes} minutes. Someone may be guessing "
+                "codes; wrong codes now wait, valid codes still work."
+            ),
+        )
+    )
+    db.commit()
+    return True
+
+
+def count_download(db: Session, code: InstallCode) -> bool:
+    """One more installer download with this code, in one UPDATE, unless it already had max_uses x PACKAGE_PER_USE
+    (counted in the database, so a restart or deploy doesn't reset it). The caller commits."""
+    res = db.execute(
+        update(InstallCode)
+        .where(InstallCode.id == code.id, InstallCode.downloads < InstallCode.max_uses * PACKAGE_PER_USE)
+        .values(downloads=InstallCode.downloads + 1)
+        .execution_options(synchronize_session=False)
+    )
+    return getattr(res, "rowcount", 0) == 1
+
 
 _limiter_lock = threading.Lock()
 

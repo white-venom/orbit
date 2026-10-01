@@ -1,5 +1,7 @@
 """Orbit Setup's own API (Phase 2b, no session): info, the installer package and enroll with an install code; every
-error code, the consent, the branch / room limits, lengths, uses and rate limits; the public Orbit Setup.exe."""
+error code, the consent, the branch / room limits, lengths, uses and rate limits; the public Orbit Setup.exe.
+Security review 2026-10-01: enroll carries the PC's update identity (B1/B2), used-up codes never download again and
+the download count survives a restart (B6), wrong codes never block valid ones (B8)."""
 
 from __future__ import annotations
 
@@ -17,10 +19,22 @@ from sqlalchemy import select
 from app import setup as st
 from app.config import Settings
 from app.main import create_app
-from app.models import AuditLog, Device, Enrollment, InstallCode, User
+from app.models import AgentUpdateStatus, AuditLog, Device, Enrollment, Event, InstallCode, Room, User
 from app.timeutil import utcnow
 
 ALL = {"all": True, "branch_ids": [], "room_ids": []}
+
+
+def ident(n: int) -> dict[str, str]:
+    """The header Orbit Setup sends with enroll: the PC's update identity (64 hex digits), one per test PC."""
+    return {"Authorization": "Orbit-Agent " + f"{n:02x}" * 32}
+
+
+def digest(n: int) -> str:
+    return st.identity_hash(f"{n:02x}" * 32)
+
+
+AGENT = ident(0xA1)
 
 
 @pytest.fixture
@@ -101,6 +115,26 @@ def uses(c: TestClient, code_id: int) -> int:
 def audit_rows(c: TestClient, action: str) -> list[AuditLog]:
     with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
         return list(db.scalars(select(AuditLog).where(AuditLog.action == action).order_by(AuditLog.id)))
+
+
+def enroll(client: TestClient, body: dict[str, Any], headers: dict[str, str] | None = None) -> Any:
+    return client.post("/api/setup/enroll", json=body, headers=AGENT if headers is None else headers)
+
+
+def identity_of(c: TestClient, device_id: int) -> AgentUpdateStatus | None:
+    with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        row = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == device_id))
+        if row is not None:
+            db.expunge(row)
+        return row
+
+
+def updater_claims(c: TestClient, device_key: str, headers: dict[str, str]) -> None:
+    """The PC's updater checks in (trust on first use of its identity)."""
+    r = new_client(c).get(
+        "/api/agent/update-check", params={"device_key": device_key, "version": "0.2.4"}, headers=headers
+    )
+    assert r.status_code == 200, r.text
 
 
 # ---- info ------------------------------------------------------------------------------------------------------------
@@ -203,6 +237,11 @@ def test_code_errors(c: TestClient) -> None:
     assert "can't add PCs" in r.json()["detail"]
 
 
+def guessing_events(c: TestClient) -> list[Event]:
+    with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        return list(db.scalars(select(Event).where(Event.kind == st.GUESSING_EVENT)))
+
+
 def test_wrong_codes_are_rate_limited_for_all_pcs_together(c: TestClient) -> None:
     anon = new_client(c)
     good = make_code(c)["code"]
@@ -212,18 +251,34 @@ def test_wrong_codes_are_rate_limited_for_all_pcs_together(c: TestClient) -> Non
     r = anon.get("/api/setup/info", params={"code": "AAA-AAA-AA"})
     assert r.status_code == 429 and r.json()["code"] == "too_many_requests" and r.headers["retry-after"]
     assert anon.get("/api/setup/info", params={"code": good}).status_code == 200
-    # Many different wrong codes: then every code check waits, even a right one (so guessing gets nowhere).
+    assert guessing_events(c) == []
+    # Many different wrong codes: then wrong codes wait ...
     budget = st.WRONG_GLOBAL[0] - st.WRONG_SAME[0]
     for i in range(budget):
         assert anon.get("/api/setup/info", params={"code": f"BBB-BBB-{i:02d}"[:10]}).status_code == 403
+    r = anon.get("/api/setup/info", params={"code": "CCC-CCC-CC"})
+    assert r.status_code == 429 and r.headers["retry-after"]
+    # ... but nobody can lock the office out: valid codes keep working (B8).
+    assert anon.get("/api/setup/info", params={"code": good}).status_code == 200
+    assert enroll(anon, enroll_body(good, room_id(c, "HO", "R1"), branch_id(c, "HO"))).status_code == 200
+    # One warning event for the Overview, and no second one within the hour.
+    [ev] = guessing_events(c)
+    assert ev.severity == "warning" and "wrong install codes" in ev.title and "valid codes still work" in ev.title
+    c.app.state.setup_limiter = st.SetupLimiter()  # type: ignore[attr-defined]  # a new 10-minute window
+    for i in range(st.WRONG_GLOBAL[0]):
+        assert anon.get("/api/setup/info", params={"code": f"DDD-DDD-{i:02d}"[:10]}).status_code == 403
+    assert len(guessing_events(c)) == 1
+    # The per-minute cap for every Orbit Setup call stays, valid codes included.
+    lim = st.limiter_for(c.app.state)
+    for _ in range(st.ALL_CALLS[0]):
+        lim.hit("setup:all", *st.ALL_CALLS)
     assert anon.get("/api/setup/info", params={"code": good}).status_code == 429
-    assert anon.post("/api/setup/enroll", json={**enroll_body(good, 1, 1)}).status_code == 429
 
 
 # ---- package --------------------------------------------------------------------------------------------------------
 
 
-def test_package_download_with_a_code(c: TestClient) -> None:
+def test_package_download_with_a_code(c: TestClient, s_settings: Settings) -> None:
     anon = new_client(c)
     code = make_code(c, max_uses=1)
     r = anon.get("/api/setup/package", params={"code": code["code"]})
@@ -236,13 +291,41 @@ def test_package_download_with_a_code(c: TestClient) -> None:
     row = [a for a in audit_rows(c, "agent.installer_download") if a.detail.get("via") == "setup"][-1]
     assert row.username == f"Orbit Setup (code …{code['hint']})" and row.user_id is None
     assert row.detail["code_id"] == code["id"] and row.detail["device_key"] == "KEY-1"
-    # At most max_uses times 3 downloads per code.
+    # At most max_uses times 3 downloads per code, counted in the database (shown on the Install codes page) ...
     for _ in range(2):
         assert anon.get("/api/setup/package", params={"code": code["code"]}).status_code == 200
     r = anon.get("/api/setup/package", params={"code": code["code"]})
     assert r.status_code == 429 and r.json()["code"] == "too_many_requests"
+    item = next(i for i in c.get("/api/install-codes").json()["items"] if i["id"] == code["id"])
+    assert item["downloads"] == 3
+    # ... so a restart (a deploy) doesn't reset it.
+    with TestClient(create_app(s_settings), base_url="http://testserver") as restarted:
+        r = restarted.get("/api/setup/package", params={"code": code["code"]})
+        assert r.status_code == 429 and r.json()["code"] == "too_many_requests"
     bad = anon.get("/api/setup/package", params={"code": "ZZZ-ZZZ-ZZ"})
     assert bad.status_code == 403 and bad.json()["code"] == "code_unknown"
+
+
+def test_a_used_up_code_never_downloads_again(c: TestClient) -> None:
+    """B6: a device_key that once enrolled with a code (staff see it, some are guessable) no longer opens the
+    installer package of a used-up code. Only the PC itself (its identity) may send its details again."""
+    anon = new_client(c)
+    put_zip(c)
+    ho, r1 = branch_id(c, "HO"), room_id(c, "HO", "R1")
+    code = make_code(c, max_uses=1)
+    assert enroll(anon, enroll_body(code["code"], r1, ho, device_key="KEY-USED-1")).status_code == 200
+    for path in ("/api/setup/info", "/api/setup/package"):
+        r = anon.get(path, params={"code": code["code"], "device_key": "KEY-USED-1"})
+        assert r.status_code == 403 and r.json()["code"] == "code_used_up", path
+    again = enroll(anon, enroll_body(code["code"], r1, ho, device_key="KEY-USED-1", alias="Again"))
+    assert again.status_code == 200 and again.json()["counted"] is False
+    other = enroll(anon, enroll_body(code["code"], r1, ho, device_key="KEY-USED-1"), ident(0x77))
+    assert other.status_code == 403 and other.json()["code"] == "code_used_up"  # its key alone is not enough
+    expired = make_code(c)
+    assert enroll(anon, enroll_body(expired["code"], r1, ho, device_key="KEY-EXP-1")).status_code == 200
+    set_code(c, expired["id"], expires_at=utcnow() - timedelta(seconds=1))
+    r = anon.get("/api/setup/package", params={"code": expired["code"], "device_key": "KEY-EXP-1"})
+    assert r.status_code == 403 and r.json()["code"] == "code_expired"
 
 
 # ---- enroll ---------------------------------------------------------------------------------------------------------
@@ -252,7 +335,7 @@ def test_enroll_for_a_pc_orbit_has_not_seen_yet(c: TestClient) -> None:
     anon = new_client(c)
     ho, r1 = branch_id(c, "HO"), room_id(c, "HO", "R1")
     code = make_code(c, branch_id=ho, max_uses=2)
-    r = anon.post("/api/setup/enroll", json=enroll_body(code["code"], r1, ho))
+    r = enroll(anon, enroll_body(code["code"], r1, ho))
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["state"] == "waiting" and body["device_id"] is None and body["counted"] is True
@@ -266,29 +349,62 @@ def test_enroll_for_a_pc_orbit_has_not_seen_yet(c: TestClient) -> None:
         assert e.notes == "Near the entrance\nSecond line"
         assert (e.consent_by, e.consent_version) == ("Neha Verma", st.CONSENT_VERSION) and e.consent_at is not None
         assert e.install_code_id == code["id"] and e.device_id is None and e.hostname == "DESKTOP-NEW01"
+        assert e.identity_hash == digest(0xA1)  # only the hash of the PC's identity is kept
     [row] = audit_rows(c, "setup.enroll")
     assert row.username == f"Orbit Setup (code …{code['hint']})"
     assert row.detail["room"] == "Head Office → Accounts" and row.detail["counted"] is True
     assert row.target_type == "enrollment"
+    assert "a1" * 32 not in str(row.detail)
 
     # Setup again on the same PC: the enrollment changes, the code isn't used again.
-    again = anon.post("/api/setup/enroll", json=enroll_body(code["code"], room_id(c, "HO", "R2"), ho, alias="Desk 2"))
+    again = enroll(anon, enroll_body(code["code"], room_id(c, "HO", "R2"), ho, alias="Desk 2"))
     assert again.status_code == 200 and again.json()["counted"] is False and again.json()["uses_left"] == 1
     assert uses(c, code["id"]) == 1
     with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
         rows = db.scalars(select(Enrollment).where(Enrollment.device_key == "SETUP-KEY-0001")).all()
         assert len(rows) == 1 and rows[0].alias == "Desk 2" and rows[0].room_id == room_id(c, "HO", "R2")
 
-    # Another PC uses the last one; then the code is used up for new PCs, but this PC may run Setup again.
-    other = anon.post("/api/setup/enroll", json=enroll_body(code["code"], r1, ho, device_key="SETUP-KEY-0002"))
+    # Someone else with a valid code and this PC's key (B2): refused, nothing changes, no use counted, audited.
+    hijack = enroll(anon, enroll_body(code["code"], r1, ho, alias="Taken"), ident(0x66))
+    assert hijack.status_code == 403 and hijack.json()["code"] == "agent_identity_mismatch"
+    assert "super admin can reset" in hijack.json()["detail"]
+    [refused] = audit_rows(c, "setup.enroll_refused")
+    assert refused.detail["reason"] == "agent_identity_mismatch" and refused.detail["device_key"] == "SETUP-KEY-0001"
+    assert refused.target_type == "enrollment"
+    with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        e = db.scalar(select(Enrollment).where(Enrollment.device_key == "SETUP-KEY-0001"))
+        assert e is not None and e.alias == "Desk 2" and e.identity_hash == digest(0xA1)
+    assert uses(c, code["id"]) == 1
+
+    # Another PC uses the last one; then the code is used up for new PCs, but this PC may send its details again.
+    other = enroll(anon, enroll_body(code["code"], r1, ho, device_key="SETUP-KEY-0002"), ident(2))
     assert other.status_code == 200 and other.json()["uses_left"] == 0
-    third = anon.post("/api/setup/enroll", json=enroll_body(code["code"], r1, ho, device_key="SETUP-KEY-0003"))
+    third = enroll(anon, enroll_body(code["code"], r1, ho, device_key="SETUP-KEY-0003"), ident(3))
     assert third.status_code == 403 and third.json()["code"] == "code_used_up"
+    # The setup information and the package need a code with uses left, even for a PC that enrolled with it (B6).
     info = anon.get("/api/setup/info", params={"code": code["code"], "device_key": "SETUP-KEY-0002"})
-    assert info.status_code == 200
+    assert info.status_code == 403 and info.json()["code"] == "code_used_up"
     assert anon.get("/api/setup/info", params={"code": code["code"]}).json()["code"] == "code_used_up"
-    rerun = anon.post("/api/setup/enroll", json=enroll_body(code["code"], r1, ho, device_key="SETUP-KEY-0002"))
+    rerun = enroll(anon, enroll_body(code["code"], r1, ho, device_key="SETUP-KEY-0002"), ident(2))
     assert rerun.status_code == 200 and rerun.json()["counted"] is False
+    # Its key with another identity: the used-up code doesn't let it through.
+    stranger = enroll(anon, enroll_body(code["code"], r1, ho, device_key="SETUP-KEY-0002"), ident(9))
+    assert stranger.status_code == 403 and stranger.json()["code"] == "code_used_up"
+
+
+def test_enroll_needs_the_pcs_identity(c: TestClient) -> None:
+    """Orbit Setup 0.2.5 and older send no identity: 426 with a plain message (Orbit is installed, details not
+    sent). A broken header: 401. Neither counts a use."""
+    anon = new_client(c)
+    ho, r1 = branch_id(c, "HO"), room_id(c, "HO", "R1")
+    code = make_code(c, branch_id=ho)
+    r = anon.post("/api/setup/enroll", json=enroll_body(code["code"], r1, ho))
+    assert r.status_code == 426 and r.json()["code"] == "setup_outdated"
+    assert "newest Orbit Setup" in r.json()["detail"] and "Pending" in r.json()["detail"]
+    for bad in ("Orbit-Agent xyz", "Bearer " + "a1" * 32, "Orbit-Agent " + "a1" * 10):
+        r = anon.post("/api/setup/enroll", json=enroll_body(code["code"], r1, ho), headers={"Authorization": bad})
+        assert r.status_code == 401 and r.json()["code"] == "agent_auth_required", bad
+    assert uses(c, code["id"]) == 0
 
 
 def test_enroll_refusals(c: TestClient) -> None:
@@ -298,7 +414,7 @@ def test_enroll_refusals(c: TestClient) -> None:
     code = make_code(c, branch_id=ho)["code"]
 
     def post(**over: Any) -> tuple[int, str]:
-        r = anon.post("/api/setup/enroll", json=enroll_body(code, r1, ho, **over))
+        r = enroll(anon, enroll_body(code, r1, ho, **over))
         return r.status_code, r.json().get("code", "")
 
     assert post(consent=consent(accepted=False)) == (422, "consent_required")
@@ -315,11 +431,11 @@ def test_enroll_refusals(c: TestClient) -> None:
     assert post(assigned_user="u" * 121) == (422, "validation_error")
     assert post(notes="n" * 2001) == (422, "validation_error")
     assert post(notes="tab\tand\nnew line") == (200, "")  # line breaks are fine in notes
-    wrong = anon.post("/api/setup/enroll", json=enroll_body("ZZZ-ZZZ-ZZ", r1, ho))
+    wrong = enroll(anon, enroll_body("ZZZ-ZZZ-ZZ", r1, ho))
     assert (wrong.status_code, wrong.json()["code"]) == (403, "code_unknown")
     body = enroll_body(code, r1, ho)
     del body["consent"]
-    assert anon.post("/api/setup/enroll", json=body).status_code == 422
+    assert enroll(anon, body).status_code == 422
     # Refusals never count a use.
     with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
         row = db.scalar(select(InstallCode).where(InstallCode.code_hash == st.hash_code(code.replace("-", ""))))
@@ -328,11 +444,17 @@ def test_enroll_refusals(c: TestClient) -> None:
 
 def test_enroll_applies_at_once_to_a_pending_pc(c: TestClient) -> None:
     anon = new_client(c)
-    pc = device(c, "HO-R3-PC16")  # pending, no enrollment
+    pc = device(c, "HO-R3-PC16")  # pending, no enrollment, no update identity yet
+    before = identity_of(c, pc.id)
+    assert before is None or before.secret_hash is None
     ho, r2 = branch_id(c, "HO"), room_id(c, "HO", "R2")
     code = make_code(c)
-    r = anon.post("/api/setup/enroll", json=enroll_body(code["code"], r2, ho, device_key=pc.device_key))
+    r = enroll(anon, enroll_body(code["code"], r2, ho, device_key=pc.device_key))
     assert r.status_code == 200 and r.json()["state"] == "pending" and r.json()["device_id"] == pc.id
+    # The device had no identity: it gets the one Orbit Setup sent (the install code vouches for it), so nobody can
+    # take it in the minutes before the updater's first check (B1).
+    row = identity_of(c, pc.id)
+    assert row is not None and row.secret_hash == digest(0xA1)
     d = c.get(f"/api/devices/{pc.id}").json()
     assert (d["alias"], d["assigned_user"], d["department"], d["asset_tag"]) == (
         "Front desk",
@@ -346,8 +468,26 @@ def test_enroll_applies_at_once_to_a_pending_pc(c: TestClient) -> None:
     assert d["enrollment"]["branch_name"] == "Head Office"
     item = next(x for x in c.get("/api/devices/pending").json()["items"] if x["id"] == pc.id)
     assert item["suggested_room_id"] == r2 and item["placement_note"] == "Requested in Orbit Setup: Head Office → Sales"
-    [row] = [a for a in audit_rows(c, "setup.enroll") if a.target_id == pc.id]
-    assert row.target_type == "device" and row.detail["state"] == "pending"
+    [audited] = [a for a in audit_rows(c, "setup.enroll") if a.target_id == pc.id]
+    assert audited.target_type == "device" and audited.detail["state"] == "pending"
+
+    # Another identity with a valid code: refused and audited; the device keeps what it has; the Agent updates page
+    # shows the mismatch like the updater's.
+    r = enroll(
+        anon,
+        enroll_body(code["code"], room_id(c, "BR1", "R1"), branch_id(c, "BR1"), device_key=pc.device_key, alias="X"),
+        ident(0x66),
+    )
+    assert r.status_code == 403 and r.json()["code"] == "agent_identity_mismatch"
+    [refused] = [a for a in audit_rows(c, "setup.enroll_refused") if a.target_id == pc.id]
+    assert refused.target_type == "device" and refused.username == f"Orbit Setup (code …{code['hint']})"
+    d = c.get(f"/api/devices/{pc.id}").json()
+    assert d["alias"] == "Front desk" and d["enrollment"]["room_name"] == "Sales"
+    row = identity_of(c, pc.id)
+    assert row is not None and row.secret_hash == digest(0xA1) and row.identity_mismatch_at is not None
+    # The PC itself may use "Change details" at once: its identity is known now.
+    r = new_client(c).get("/api/agent/details", params={"device_key": pc.device_key}, headers=AGENT)
+    assert r.status_code == 200 and r.json()["alias"] == "Front desk"
 
 
 def test_branch_staff_approve_the_pcs_that_asked_for_their_rooms(c: TestClient) -> None:
@@ -364,7 +504,7 @@ def test_branch_staff_approve_the_pcs_that_asked_for_their_rooms(c: TestClient) 
     before = pending(staff)
     assert pc.id not in before and staff.get(f"/api/devices/{pc.id}").status_code == 404
     code = staff.post("/api/install-codes", json={"label": "BR1 PCs"}).json()["code"]
-    r = new_client(c).post("/api/setup/enroll", json=enroll_body(code, br1_r2, br1, device_key=pc.device_key))
+    r = enroll(new_client(c), enroll_body(code, br1_r2, br1, device_key=pc.device_key))
     assert r.status_code == 200 and r.json()["state"] == "pending", r.text
 
     assert pending(staff) == before | {pc.id}  # this PC only, not every PC waiting without a room
@@ -382,17 +522,105 @@ def test_enroll_on_an_approved_pc_keeps_its_details_and_room(c: TestClient) -> N
     anon = new_client(c)
     pc = device(c, "HO-R1-PC07")
     assert c.patch(f"/api/devices/{pc.id}", json={"alias": "Accounts 7"}).status_code == 200
+    updater_claims(c, pc.device_key, AGENT)  # the PC's updater has checked in
     code = make_code(c)
-    r = anon.post(
-        "/api/setup/enroll",
-        json=enroll_body(code["code"], room_id(c, "HO", "R3"), branch_id(c, "HO"), device_key=pc.device_key),
-    )
+    body = enroll_body(code["code"], room_id(c, "HO", "R3"), branch_id(c, "HO"), device_key=pc.device_key)
+    r = enroll(anon, body)
     assert r.status_code == 200 and r.json()["state"] == "approved"
     d = c.get(f"/api/devices/{pc.id}").json()
     assert d["alias"] == "Accounts 7"  # already set: kept
     assert d["assigned_user"] == "Neha Verma" and d["asset_tag"] == "HO-AST-0999"  # were empty: filled
     assert d["room_id"] == pc.room_id  # never moved by Setup
     assert d["consent"]["by"] == "Neha Verma"
+    # B2: with a valid code and the device_key alone, nobody can replace the consent (it turns "prompt" into
+    # "notify" for remote sessions).
+    fake = {**body, "consent": consent(name="Someone Else")}
+    r = enroll(anon, fake, ident(0x66))
+    assert r.status_code == 403 and r.json()["code"] == "agent_identity_mismatch"
+    assert c.get(f"/api/devices/{pc.id}").json()["consent"]["by"] == "Neha Verma"
+
+
+def test_staff_cannot_take_another_branchs_pending_pc(c: TestClient) -> None:
+    """The review's experiment (B2): Branch 1 staff used their own code to move a Head Office pending PC into
+    Branch 1. Now the PC's identity decides: an enroll from elsewhere is refused; the PC stays out of their scope."""
+    pc = device(c, "HO-R3-PC16")
+    ho, r2 = branch_id(c, "HO"), room_id(c, "HO", "R2")
+    assert enroll(new_client(c), enroll_body(make_code(c)["code"], r2, ho, device_key=pc.device_key)).status_code == 200
+    br1 = branch_id(c, "BR1")
+    rights = ["devices.view", "devices.manage", "devices.install"]
+    staff = staff_client(c, "br1it", rights, {"all": False, "branch_ids": [br1], "room_ids": []})
+    theirs = staff.post("/api/install-codes", json={"label": "BR1 PCs"}).json()["code"]
+    r = enroll(new_client(c), enroll_body(theirs, room_id(c, "BR1", "R1"), br1, device_key=pc.device_key), ident(0x42))
+    assert r.status_code == 403 and r.json()["code"] == "agent_identity_mismatch"
+    assert pc.id not in {x["id"] for x in staff.get("/api/devices/pending").json()["items"]}
+    no = staff.post("/api/devices/approve-bulk", json={"ids": [pc.id], "use_requested_room": True}).json()
+    assert no["approved"] == 0
+
+
+def add_legacy_enrollment(c: TestClient, hostname: str, room: int, **values: Any) -> None:
+    """An enrollment Orbit Setup 0.2.5 sent before this change: no identity hash (the migration leaves it NULL)."""
+    with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        d = db.scalar(select(Device).where(Device.hostname == hostname))
+        r = db.get(Room, room)
+        assert d is not None and r is not None
+        now = utcnow()
+        db.add(
+            Enrollment(
+                device_key=d.device_key,
+                hostname=d.hostname,
+                alias=values.pop("alias", f"{hostname} alias"),
+                branch_id=r.branch_id,
+                room_id=r.id,
+                consent_at=now - timedelta(minutes=5),
+                consent_by="Asha",
+                consent_version=st.CONSENT_VERSION,
+                source="setup",
+                created_at=now,
+                updated_at=now,
+                **values,
+            )
+        )
+        db.commit()
+
+
+def test_legacy_enrollments_keep_working(c: TestClient) -> None:
+    """Enrollments that exist when this change is deployed (Orbit Setup 0.2.5: no identity) still reach the device on
+    the Pending page and on approval as before (details, consent, requested room). A new enroll for the same PC must
+    carry the identity, and once the PC's updater has claimed one, later enrolls must match it."""
+    a, b = device(c, "LAPTOP-SALES04"), device(c, "HO-R3-PC16")
+    br1_r1, ho_r2 = room_id(c, "BR1", "R1"), room_id(c, "HO", "R2")
+    add_legacy_enrollment(c, "LAPTOP-SALES04", br1_r1, alias="Billing laptop")
+    add_legacy_enrollment(c, "HO-R3-PC16", ho_r2, alias="Sales 16")
+
+    # As today: the Pending page suggests the room, approval copies the details and the consent.
+    item = next(x for x in c.get("/api/devices/pending").json()["items"] if x["id"] == a.id)
+    assert (
+        item["suggested_room_id"] == br1_r1 and item["placement_note"] == "Requested in Orbit Setup: Branch 1 → Billing"
+    )
+    r = c.post(f"/api/devices/{a.id}/approve", json={})
+    assert r.status_code == 200, r.text
+    assert r.json()["room_id"] == br1_r1 and r.json()["alias"] == "Billing laptop"
+    assert r.json()["consent"]["by"] == "Asha"
+    assert identity_of(c, a.id) is None or identity_of(c, a.id).secret_hash is None  # type: ignore[union-attr]
+
+    # A new enroll for the other PC: without an identity it is refused (Orbit Setup 0.2.5) ...
+    anon = new_client(c)
+    code = make_code(c)["code"]
+    body = enroll_body(code, ho_r2, branch_id(c, "HO"), device_key=b.device_key, alias="Sales 16 new")
+    assert anon.post("/api/setup/enroll", json=body).status_code == 426
+    # ... once the PC's updater has claimed its identity, only that identity may enroll ...
+    updater_claims(c, b.device_key, ident(0x31))
+    r = enroll(anon, body, ident(0x32))
+    assert r.status_code == 403 and r.json()["code"] == "agent_identity_mismatch"
+    with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        e = db.scalar(select(Enrollment).where(Enrollment.device_key == b.device_key))
+        assert e is not None and e.alias == "Sales 16" and e.identity_hash is None  # untouched
+    r = enroll(anon, body, ident(0x31))
+    assert r.status_code == 200 and r.json()["state"] == "pending", r.text
+    with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        e = db.scalar(select(Enrollment).where(Enrollment.device_key == b.device_key))
+        assert e is not None and e.identity_hash == digest(0x31) and e.alias == "Sales 16 new"
+    assert c.get(f"/api/devices/{b.id}").json()["alias"] == "Sales 16 new"
 
 
 # ---- Orbit Setup.exe and the public page ----------------------------------------------------------------------------

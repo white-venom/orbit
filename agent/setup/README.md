@@ -33,16 +33,17 @@ Run anyway). Rebuild Setup after a new VM (root CA) or a signing key rotation.
    with a built-in update key (RSA-PKCS1-SHA256, `RSACryptoServiceProvider`) and name exactly the package offered:
    version, file name, size, SHA-256. Otherwise Setup stops here with "This installer package is not signed by IT.
    Ask IT to upload it as a release." (exit code 6; the technical reason goes to the log). An installer zip copied
-   the old way (`New-OrbitInstallerZip.ps1 -Upload`) has no release, so Setup refuses it.
+   the old way (`New-OrbitInstallerZip.ps1 -Upload`) has no release, so Setup refuses it. Since 0.2.6 it also refuses a release older than its own version.
 4. **PC details**: computer name (read-only), alias, branch, room (required); user's name, department, asset tag,
    notes (optional). Defaults: the code's branch/room, `orbit-setup.ini`, the command line. Lengths follow the
    server's `limits`.
 5. **Permissions**: the server's consent text (sections), "Your name" (default: the signed-in user's full name),
    the agree box. Install stays off until both are there.
 6. **Install**:
-   - A fresh folder `C:\ProgramData\Orbit\setup\run-<time>-<random>`. `C:\ProgramData\Orbit` is locked first
-     (SYSTEM + Administrators, users may only pass through, like `Install-Orbit.ps1` does); a link or an item a
-     normal user prepared there is removed first.
+   - A fresh folder `C:\Program Files\Orbit\setup-temp\run-<time>-<random>`, created admin-only (SYSTEM +
+     Administrators) in the create call (0.2.6; before: under `C:\ProgramData\Orbit\setup`, which is cleaned up).
+     A `C:\ProgramData\Orbit` that a normal user owns is renamed to `Orbit.old-<time>` and made again with its ACL
+     set at creation (like `Install-Orbit.ps1` does), never re-locked in place.
    - `GET /api/setup/package?code=` → `package.zip`, size and SHA-256 must match `info.package` and the signed
      release.
    - Extraction checks every name first: no `..`, no absolute paths, no drive letters or `:` streams, no device
@@ -51,8 +52,9 @@ Run anyway). Rebuild Setup after a new VM (root CA) or a signing key rotation.
      following `C:\ProgramData\Orbit\install.log` for the progress bar and the log box. Success = exit code 0 and
      `=== Orbit install finished OK ===`.
    - The run folder is always deleted afterwards (the package holds the Zabbix key).
-7. **Enroll**: `device_key` from `installed.json`, `POST /api/setup/enroll` with the details and the consent
-   `{accepted: true, name, version}`. Then `C:\ProgramData\Orbit\details.json` is written and the Done page shows
+7. **Enroll**: `device_key` from `installed.json`, `POST /api/setup/enroll` with the details, the consent
+   `{accepted: true, name, version}` and the header `Authorization: Orbit-Agent <identity>` (the PC's update
+   identity from `update-id.txt`; 0.2.6: the server binds the enrollment to this PC with it). Then `C:\ProgramData\Orbit\details.json` is written and the Done page shows
    the server's message ("This PC is waiting on the Orbit dashboard under Pending ...").
 
 Errors are plain English with **Copy details** (the whole log to the clipboard). The log is
@@ -75,7 +77,8 @@ Orbit-Setup.exe /help
   MeshCentral script) it is required.
 - Exit codes: 0 done, 1 failed, 2 bad arguments, 3 Orbit not found, 4 code refused, 5 not an admin,
   6 install failed, 7 installed but the details were not sent, 8 another Setup is running.
-- `orbit-setup.ini` next to the EXE (pendrive) holds the same settings as `key=value` lines (`code=`, `server=`,
+- `orbit-setup.ini` next to the EXE (pendrive or CD only: next to an EXE in Downloads or any folder users can write it
+  is ignored, with a line in the log) holds the same settings as `key=value` lines (`code=`, `server=`,
   `alias=`, `branch=`, `room=`, `user=`, `department=`, `asset=`, `notes=`, `agree-name=`); `[sections]`, `;` and `#`
   comments are ignored. The command line wins.
 
@@ -84,7 +87,12 @@ Orbit-Setup.exe /help
 Reads `installed.json` (device_key, dashboard address), the update identity `update-id.txt` (admin-only) and the CA
 the installer pinned (`C:\Program Files\Orbit\orbit-root-ca.crt`), then `GET` / `POST /api/agent/details` with
 `Authorization: Orbit-Agent <identity>`, like the updater. After loading and after saving, `details.json` is
-refreshed.
+refreshed. A room change on an **approved** PC is a request IT approves on the dashboard (the window says it waits
+for IT); the PC stays in its room until then. This route never claims the update identity: the updater or an enroll
+must have set it first.
+
+**DLLs:** Setup and the tray load Windows DLLs from System32 only (`DefaultDllImportSearchPaths`, and
+`SetDefaultDllDirectories` first in `Main`), so a DLL placed next to the EXE in Downloads is never loaded.
 
 ## details.json
 

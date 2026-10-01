@@ -1,8 +1,9 @@
 """Agent auto-update: the agent-facing check/report/download routes and the super admin page API.
 
 Agent routes (/api/agent/*) have no user session. A PC identifies itself with its device_key and the random
-update identity its installer created (Authorization: Orbit-Agent <secret>), trusted on first use. They
-never return anything secret: packages are public but signed, and PCs verify the signature themselves.
+update identity its installer created (Authorization: Orbit-Agent <secret>), trusted on first use (or set by
+Orbit Setup's enroll, app/setup.py). They never return anything secret: packages are public but signed, and PCs
+verify the signature themselves.
 
 Releases (super admins, app/agent_releases.py):
 - GET  /agent-updates/releases            every known version: update package, installer zip, signed or not
@@ -13,7 +14,6 @@ Releases (super admins, app/agent_releases.py):
 
 from __future__ import annotations
 
-import hashlib
 import hmac
 import logging
 import os
@@ -32,6 +32,7 @@ from .. import agent_installer as ai
 from .. import agent_releases as ar
 from .. import agent_updates as au
 from .. import audit
+from .. import setup as orbit_setup
 from ..app_settings import set_setting
 from ..audit import client_ip
 from ..deps import DbDep, SettingsDep, SuperAdminDep, SuperAdminStepUpDep, check_step_up
@@ -66,11 +67,20 @@ def _agent_secret(request: Request) -> str:
     return value.lower()
 
 
-def _status_row(db: DbDep, request: Request, device: Device, secret: str) -> AgentUpdateStatus:
+def _status_row(db: DbDep, request: Request, device: Device, secret: str, *, claim: bool = True) -> AgentUpdateStatus:
     """Trust on first use: the first identity seen for a device is kept; another one is refused (403) until a
-    super admin resets it on the Agent updates page (e.g. after an uninstall and reinstall)."""
-    digest = hashlib.sha256(secret.encode()).hexdigest()
+    super admin resets it on the Agent updates page (e.g. after an uninstall and reinstall). Orbit Setup's enroll
+    also sets it (app/setup.py). claim=False (the tray's /agent/details): never take a new identity, the device
+    must already have this one (403 agent_identity_unknown while it has none)."""
+    digest = orbit_setup.identity_hash(secret)
     row = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == device.id))
+    if (row is None or row.secret_hash is None) and not claim:
+        raise ApiError(
+            403,
+            "agent_identity_unknown",
+            "Orbit has no identity for this PC yet. Wait about 15 minutes after the installation (until its "
+            "updater has checked in), then try again.",
+        )
     if row is None:
         row = AgentUpdateStatus(device_id=device.id, secret_hash=digest, checks=0)
         db.add(row)

@@ -750,29 +750,38 @@ class SiteRow:
     sessions: int
 
 
-def db_site_rows(db: Session, device_ids: list[int] | None, first: date, last: date) -> list[SiteRow]:
-    """device_ids None = every row (also unknown sources)."""
-    q = select(SiteUsage).where(SiteUsage.day >= first, SiteUsage.day <= last)
+def db_site_rows(
+    db: Session, device_ids: list[int] | None, first: date, last: date, by_day: bool = True
+) -> list[SiteRow]:
+    """device_ids None = every row (also unknown sources). by_day False: one row per source and site for the whole
+    range, added up in the database (`day` is then the newest day with data): the fleet view needs no days, and a
+    month of firewall logs is over a hundred thousand rows."""
+    u = SiteUsage
+    if by_day:
+        q = select(u.device_id, u.src_ip, u.day, u.site, u.app, u.category, u.rx_bytes, u.tx_bytes, u.sessions)
+    else:
+        q = select(
+            u.device_id,
+            u.src_ip,
+            func.max(u.day),
+            u.site,
+            func.max(u.app),
+            func.max(u.category),
+            func.sum(u.rx_bytes),
+            func.sum(u.tx_bytes),
+            func.sum(u.sessions),
+        ).group_by(u.device_id, u.src_ip, u.site)
+    q = q.where(u.day >= first, u.day <= last)
     if device_ids is None:
         parts = [q]
     else:
-        parts = [q.where(SiteUsage.device_id.in_(device_ids[i : i + 500])) for i in range(0, len(device_ids), 500)]
+        parts = [q.where(u.device_id.in_(device_ids[i : i + 500])) for i in range(0, len(device_ids), 500)]
     out: list[SiteRow] = []
     for part in parts:
-        for r in db.scalars(part):
-            out.append(
-                SiteRow(
-                    r.device_id,
-                    r.src_ip,
-                    r.day,
-                    r.site,
-                    r.app,
-                    r.category,
-                    int(r.rx_bytes),
-                    int(r.tx_bytes),
-                    int(r.sessions),
-                )
-            )
+        out.extend(
+            SiteRow(dev, ip, day, site, app, cat, int(rx or 0), int(tx or 0), int(n or 0))
+            for dev, ip, day, site, app, cat, rx, tx, n in db.execute(part).tuples()
+        )
     return out
 
 
@@ -874,16 +883,18 @@ def site_rows(
     last: date,
     include_unknown: bool,
     now: datetime | None = None,
+    by_day: bool = True,
 ) -> list[SiteRow]:
-    """Rows of these devices (plus unknown sources when include_unknown) between two IST days (inclusive)."""
+    """Rows of these devices (plus unknown sources when include_unknown) between two IST days (inclusive). by_day
+    False: stored rows come added up per source and site (see db_site_rows); demo rows stay per day."""
     now = now or utcnow()
     if demo:
         return demo_site_rows(db, devices, first, last, include_unknown, now)
     ids = [d.id for d in devices]
     if include_unknown:
         wanted = set(ids) | {0}
-        return [r for r in db_site_rows(db, None, first, last) if r.device_id in wanted]
-    return db_site_rows(db, ids, first, last) if ids else []
+        return [r for r in db_site_rows(db, None, first, last, by_day) if r.device_id in wanted]
+    return db_site_rows(db, ids, first, last, by_day) if ids else []
 
 
 def top_sites(rows: Iterable[SiteRow], limit: int) -> tuple[list[dict[str, Any]], dict[str, int]]:

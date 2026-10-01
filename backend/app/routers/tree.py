@@ -16,6 +16,7 @@ from ..rdp_clients import fleet_live
 from ..schemas import BranchIn, BranchOut, BranchPatch, RoomIn, RoomOut, RoomPatch
 from ..scope import require_all_scope, require_branch
 from ..setup import forget_rooms
+from ..views import LIST_DEFER
 
 router = APIRouter(tags=["tree"])
 ManageDep = Annotated[User, Depends(require_permission("devices.manage"))]
@@ -23,7 +24,8 @@ ManageDep = Annotated[User, Depends(require_permission("devices.manage"))]
 
 @router.get("/tree", response_model=list[BranchOut])
 def tree(db: DbDep, provider: ProviderDep, scope: ScopeDep, _: UserDep) -> list[BranchOut]:
-    devices = list(db.scalars(select(Device).where(Device.state == "approved", Device.room_id.is_not(None))).all())
+    q = select(Device).options(*LIST_DEFER).where(Device.state == "approved", Device.room_id.is_not(None))
+    devices = list(db.scalars(q).all())
     live = fleet_live(db, provider, devices)
     per_room: dict[int, list[int]] = {}
     for d in devices:

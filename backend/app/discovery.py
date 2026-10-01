@@ -17,6 +17,17 @@ SCAN-<MAC> when the MAC is known (agents), else SCAN-<ip>. Pending unknown devic
 ORBIT_DISCOVERY_MAX_AGE_DAYS (7) are retired automatically and come back when seen again. One removed by an admin
 stays hidden; one ignored on the Pending page stays hidden by its IP (and its MAC).
 
+Flood guard (security review B9: one PC's table, or values sent in its name, must not fill the Pending page):
+- A new MAC becomes a Pending row only when two PCs list it, or when a PC's later table lists it again. The first
+  sighting (the table time) is kept in app_settings "discovery.first_seen" (pruned after FIRST_SEEN_KEEP, at most
+  FIRST_SEEN_MAX entries, at most FIRST_SEEN_PER_AGENT new ones per PC and run), so a restart doesn't reset it.
+- At most MAX_NEW_PER_AGENT new rows per reporting PC and MAX_NEW_PER_RUN per run (revived rows included); the rest
+  wait for the next run. The run notes count both.
+- Unknown devices retired automatically more than DELETE_RETIRED_AFTER ago are deleted when nobody touched them (the
+  purge command's rules, app/discovery_cli.py) and no PC lists them any more.
+- A neighbour entry never moves "last seen" of an agent PC or another known device (they have their own data); only
+  of the devices discovery found itself. The VM's own probe still may.
+
 Neighbour states: "reachable" = confirmed within about the last minute; "stale" = learned earlier, not confirmed
 since (Windows keeps stale entries until its cache is full or the PC restarts, so a device that left can linger in
 a server's table); "permanent" = a static entry. Only a reachable entry proves the device is there now: it moves
@@ -45,11 +56,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from .config import Settings
-from .models import AppSetting, Device, Event, Firewall, Network
+from .models import AppSetting, AuditLog, Device, Event, Firewall, Network
 from .timeutil import iso, parse_ts, utcnow
 
 log = logging.getLogger("orbit.discovery")
@@ -98,6 +109,21 @@ NAT_REASON = (
 RUN_HISTORY_KEY = "discovery.runs"
 RUN_HISTORY_KEEP = 20
 
+# Flood guard (security review B9), see the module docstring.
+MAX_NEW_PER_AGENT = 32  # new Pending rows per reporting PC and run
+MAX_NEW_PER_RUN = 128  # new Pending rows per run in all
+FIRST_SEEN_KEY = "discovery.first_seen"  # app_settings: MAC -> time of the first table that listed it (ISO)
+FIRST_SEEN_KEEP = timedelta(days=2)
+FIRST_SEEN_MAX = 4096
+FIRST_SEEN_PER_AGENT = 256  # first sightings noted per reporting PC and run
+FIRST_SEEN_PER_RUN = 1024
+DELETE_RETIRED_AFTER = timedelta(days=30)
+DELETE_PER_RUN = 400  # the rest goes in the next run
+OWN_SOURCES = frozenset({"probe", "zabbix"})  # the VM's own probes (not a PC's report)
+_DEFAULT_NOTE = re.compile(
+    rf"(?:{re.escape(SCAN_NOTE)}|{re.escape(AGENT_NOTE)})(?:\. Maker \(from the MAC\): .{{1,80}})?"
+)
+
 
 # ---- Data ---------------------------------------------------------------------------------
 
@@ -122,6 +148,10 @@ class HostFind:
     neighbor_state: str | None = None  # the best state any PC reported: reachable | permanent | stale
     seen_by: list[str] = field(default_factory=list)  # host names of up to MAX_SEEN_BY PCs that reported it
     reporters: int = 0
+    reporter_ids: list[int] = field(default_factory=list)  # the device ids of all PCs that reported it
+    # The oldest and the newest of those PCs' tables that listed it (the flood guard's first / second sighting).
+    first_listed_at: datetime | None = None
+    last_listed_at: datetime | None = None
 
     @property
     def all_ips(self) -> list[str]:
@@ -176,6 +206,9 @@ class RunStats:
     new: int = 0
     known: int = 0
     retired: int = 0
+    waiting: int = 0  # new MACs seen once: listed when seen again (flood guard)
+    deferred: int = 0  # new devices over this run's limits: listed in a later run
+    deleted: int = 0  # untouched unknown devices retired automatically long ago, deleted
     unreliable: bool = False  # the active probe got implausible answers in at least one network
     unreliable_networks: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
@@ -567,6 +600,7 @@ class _Sighting:
     reachable: dict[str, datetime] = field(default_factory=dict)  # ip -> newest table where it was reachable
     states: set[str] = field(default_factory=set)
     reporters: dict[int, str] = field(default_factory=dict)  # agent device id -> host name
+    tables: dict[int, datetime] = field(default_factory=dict)  # agent device id -> time of its table
 
     def add(self, ip: str, state: str, at: datetime, device: Device) -> None:
         if ip not in self.listed or self.listed[ip] < at:
@@ -575,6 +609,7 @@ class _Sighting:
             self.reachable[ip] = at
         self.states.add(state)
         self.reporters[device.id] = device.hostname
+        self.tables[device.id] = at
 
     def to_find(self) -> HostFind:
         epoch = datetime.fromtimestamp(0, UTC)
@@ -602,6 +637,9 @@ class _Sighting:
             neighbor_state=state,
             seen_by=sorted(self.reporters.values(), key=str.lower)[:MAX_SEEN_BY],
             reporters=len(self.reporters),
+            reporter_ids=sorted(self.tables),
+            first_listed_at=min(self.tables.values()),
+            last_listed_at=max(self.tables.values()),
         )
 
 
@@ -767,6 +805,67 @@ def _scan_fields(d: Device, f: HostFind, now: datetime, seen: datetime, first_ru
         d.last_seen_at = seen
 
 
+@dataclass
+class _Budget:
+    """How many new devices one run may take: at most `per_agent` per reporting PC and `total` in all. A device
+    several PCs reported uses the allowance of the first of them that has some left; a probe find only the total."""
+
+    per_agent: int
+    total: int
+    used: Counter[int] = field(default_factory=Counter)
+    taken: int = 0
+    refused: int = 0
+
+    def take(self, f: HostFind) -> bool:
+        agent = next((a for a in f.reporter_ids if self.used[a] < self.per_agent), None)
+        if self.taken >= self.total or (f.reporter_ids and agent is None):
+            self.refused += 1
+            return False
+        if agent is not None:
+            self.used[agent] += 1
+        self.taken += 1
+        return True
+
+
+def load_first_seen(db: Session, now: datetime) -> dict[str, datetime]:
+    """MAC -> the first table that listed it, for new MACs not listed yet (entries older than FIRST_SEEN_KEEP are
+    dropped)."""
+    row = db.get(AppSetting, FIRST_SEEN_KEY)
+    value = row.value if row is not None else None
+    oldest = now - FIRST_SEEN_KEEP
+    out: dict[str, datetime] = {}
+    for mac, at in value.items() if isinstance(value, dict) else ():
+        m = normalize_mac(mac)
+        t = parse_ts(at) if isinstance(at, str) else None
+        if m is not None and t is not None and t >= oldest:
+            out[m] = t
+    return out
+
+
+def save_first_seen(db: Session, first_seen: dict[str, datetime]) -> None:
+    keep = sorted(first_seen.items(), key=lambda kv: kv[1], reverse=True)[:FIRST_SEEN_MAX]
+    row = db.get(AppSetting, FIRST_SEEN_KEY)
+    if row is None:
+        if not keep:
+            return
+        row = AppSetting(key=FIRST_SEEN_KEY)
+        db.add(row)
+    row.value = {mac: iso(at) for mac, at in keep}
+    row.updated_by = "orbit"
+    row.updated_at = utcnow()
+
+
+def _seen_twice(f: HostFind, first_seen: dict[str, datetime], budget: _Budget, now: datetime) -> bool:
+    """A new MAC counts once two PCs list it, or once a PC's table newer than its first sighting lists it again. The
+    first sighting is noted here (within the budget)."""
+    first = first_seen.get(f.mac) if f.mac else None
+    if f.mac and first is None and budget.take(f):
+        first = first_seen[f.mac] = f.first_listed_at or now
+    if f.reporters >= 2:
+        return True
+    return first is not None and f.last_listed_at is not None and f.last_listed_at > first
+
+
 def apply_finds(db: Session, finds: Iterable[HostFind], now: datetime, stats: RunStats) -> None:
     devices = list(db.scalars(select(Device).where(Device.state != "retired")).all())
     known_ip, known_mac = _known_indexes(devices)
@@ -794,14 +893,27 @@ def apply_finds(db: Session, finds: Iterable[HostFind], now: datetime, stats: Ru
         if d.state == "pending" and d.primary_ip:
             open_by_ip.setdefault(d.primary_ip, d)
 
-    for f in finds:
+    # Flood guard: new MACs need a second sighting, and each run adds a limited number of new devices. Devices that
+    # several PCs agree on, and confirmed (reachable) ones, go first when a limit is reached.
+    first_seen = load_first_seen(db, now)
+    first_budget = _Budget(FIRST_SEEN_PER_AGENT, FIRST_SEEN_PER_RUN)
+    new_budget = _Budget(MAX_NEW_PER_AGENT, MAX_NEW_PER_RUN)
+    for f in sorted(finds, key=lambda f: (-f.reporters, not f.confirmed)):
         stats.found += 1
         seen = f.seen_at or now
         ips = f.all_ips
         kd = (known_mac.get(f.mac) if f.mac else None) or next((known_ip[i] for i in ips if i in known_ip), None)
         if kd is not None or any(i in infra_ips for i in ips):
             stats.known += 1
-            if kd is not None and f.confirmed and _older(kd.last_seen_at, seen):
+            # One PC's neighbour table only moves "last seen" of a device discovery found itself: agent PCs and the
+            # other known devices have their own data, and a forged table must not keep a dead PC looking alive.
+            own_eyes = bool(f.sources & OWN_SOURCES)
+            if (
+                kd is not None
+                and (kd.discovered_by == "scan" or own_eyes)
+                and f.confirmed
+                and _older(kd.last_seen_at, seen)
+            ):
                 kd.last_seen_at = seen
             continue
         hidden = (ignored_mac.get(f.mac) if f.mac else None) or next(
@@ -817,6 +929,9 @@ def apply_finds(db: Session, finds: Iterable[HostFind], now: datetime, stats: Ru
                 continue  # removed by an admin: stays hidden
             if not f.confirmed:
                 continue  # a stale or static neighbour entry doesn't bring a retired device back
+            if not new_budget.take(f):
+                stats.deferred += 1
+                continue
             d.state = "pending"
             d.retired_at = None
             _scan_fields(d, f, now, seen)
@@ -824,6 +939,15 @@ def apply_finds(db: Session, finds: Iterable[HostFind], now: datetime, stats: Ru
             stats.new += 1
             continue
         if d is None:
+            if f.mac and not _seen_twice(f, first_seen, first_budget, now):
+                if f.mac in first_seen:
+                    stats.waiting += 1
+                continue
+            if not new_budget.take(f):
+                stats.deferred += 1
+                continue
+            if f.mac:
+                first_seen.pop(f.mac, None)
             key = f"SCAN-{f.mac}" if f.mac else f"SCAN-{f.ip}"
             note = AGENT_NOTE if "agents" in f.sources else SCAN_NOTE
             if f.vendor:
@@ -853,6 +977,120 @@ def apply_finds(db: Session, finds: Iterable[HostFind], now: datetime, stats: Ru
         _scan_fields(d, f, now, seen)
         if f.mac:
             by_mac.setdefault(f.mac, d)
+
+    save_first_seen(db, first_seen)
+    if stats.waiting:
+        stats.errors.append(
+            f"New devices seen once, listed when a PC reports them again or a second PC sees them: {stats.waiting}"
+        )
+    if first_budget.refused:
+        stats.errors.append(
+            f"New devices not noted this run (at most {FIRST_SEEN_PER_AGENT} per reporting PC and "
+            f"{FIRST_SEEN_PER_RUN} per run), noted in a later run: {first_budget.refused}"
+        )
+    if stats.deferred:
+        stats.errors.append(
+            f"New devices over this run's limit (at most {MAX_NEW_PER_AGENT} per reporting PC and {MAX_NEW_PER_RUN} "
+            f"per run), listed in a later run: {stats.deferred}"
+        )
+
+
+def _untouched(d: Device) -> bool:
+    """An unknown device nobody worked on: still exactly as discovery made it (the purge command's rules)."""
+    info = _discovery_info(d)
+    if d.state != "retired" or not info.get("auto_retired") or info.get("ignored"):
+        return False  # pending, or removed / ignored by an admin (that keeps its IP and MAC hidden)
+    if d.approved_at is not None or d.type != "unknown":
+        return False
+    if d.notes and not _DEFAULT_NOTE.fullmatch(d.notes):
+        return False
+    return not any(
+        (
+            d.room_id,
+            d.alias,
+            d.assigned_user,
+            d.department,
+            d.asset_tag,
+            d.consent_at,
+            d.consent_by,
+            d.serves_branch_id,
+            d.serves_room_id,
+            d.power_protect,
+            d.trading_pc,
+            d.rdp_address,
+            d.zabbix_host_id,
+            d.mesh_node_id,
+            d.agent_version,
+        )
+    )
+
+
+def delete_old_unknowns(
+    db: Session, now: datetime, stats: RunStats, finds: Iterable[HostFind], after: timedelta = DELETE_RETIRED_AFTER
+) -> None:
+    """Delete unknown devices retired automatically more than `after` ago, with their new_device events, when nobody
+    touched them (never approved, not ignored or removed by an admin, no details, no audit entry, nothing else
+    pointing at them: app/discovery_cli.py's rules) and no PC lists them in this run (a device still listed as stale
+    stays retired, so it doesn't come back as new)."""
+    from .discovery_cli import PurgePlan, _find_references  # the CLI imports this module
+
+    listed_macs = {f.mac for f in finds if f.mac}
+    listed_ips = {ip for f in finds for ip in f.all_ips}
+    cutoff = now - after
+    rows = db.scalars(
+        select(Device)
+        .where(
+            Device.discovered_by == "scan",
+            Device.state == "retired",
+            Device.approved_at.is_(None),
+            Device.retired_at.is_not(None),
+            Device.retired_at < cutoff,
+        )
+        .order_by(Device.id)
+    ).all()
+    old = [
+        d
+        for d in rows
+        if _untouched(d)
+        and normalize_mac(_discovery_info(d).get("mac")) not in listed_macs
+        and d.primary_ip not in listed_ips
+    ][:DELETE_PER_RUN]
+    if not old:
+        return
+    audited = {
+        int(x)
+        for x in db.scalars(
+            select(AuditLog.target_id).where(
+                AuditLog.target_type == "device", AuditLog.target_id.in_([d.id for d in old])
+            )
+        ).all()
+        if x is not None
+    }
+    plan = PurgePlan(run_id=stats.id, window_from=cutoff, window_to=cutoff, window_source="auto")
+    plan.devices = [d for d in old if d.id not in audited]
+    if not plan.devices:
+        return
+    _find_references(db, plan)
+    ids = [d.id for d in plan.devices if d.id not in plan.blockers]
+    events = [ev for ev, dev in plan.events if dev not in plan.blockers]
+    if not ids:
+        return
+    if events:
+        db.execute(delete(Event).where(Event.id.in_(events), Event.kind == "new_device"))
+    n = db.execute(
+        delete(Device).where(
+            Device.id.in_(ids),
+            Device.discovered_by == "scan",
+            Device.state == "retired",
+            Device.approved_at.is_(None),
+        )
+    ).rowcount
+    stats.deleted += int(n or 0)
+    if stats.deleted:
+        stats.errors.append(
+            f"Unknown devices retired automatically over {after.days} days ago and never touched, deleted: "
+            f"{stats.deleted}"
+        )
 
 
 def _scan_row_for(
@@ -929,6 +1167,9 @@ def run_record(stats: RunStats) -> dict[str, Any]:
         "new": stats.new,
         "known": stats.known,
         "retired": stats.retired,
+        "waiting": stats.waiting,
+        "deferred": stats.deferred,
+        "deleted": stats.deleted,
         "unreliable": stats.unreliable,
         "unreliable_networks": list(stats.unreliable_networks),
         "errors": list(stats.errors[:50]),
@@ -964,6 +1205,9 @@ def run_from_record(rec: dict[str, Any]) -> RunStats | None:
         new=num("new"),
         known=num("known"),
         retired=num("retired"),
+        waiting=num("waiting"),
+        deferred=num("deferred"),
+        deleted=num("deleted"),
         unreliable=rec.get("unreliable") is True,
         unreliable_networks=strs("unreliable_networks"),
         errors=strs("errors"),
@@ -1094,14 +1338,18 @@ class DiscoveryRunner:
         except Exception:  # the history is a convenience; the run itself is done
             log.exception("discovery run %s not saved in the run history", stats.id)
         log.info(
-            "discovery %s: sources %s, %s probed, %s agents, %s found, %s new, %s retired, %s errors%s",
+            "discovery %s: sources %s, %s probed, %s agents, %s found, %s new (%s waiting, %s over the limit), "
+            "%s retired, %s deleted, %s notes%s",
             stats.id,
             ",".join(stats.sources) or "none",
             stats.hosts_probed,
             stats.agents,
             stats.found,
             stats.new,
+            stats.waiting,
+            stats.deferred,
             stats.retired,
+            stats.deleted,
             len(stats.errors),
             f", UNRELIABLE: {', '.join(stats.unreliable_networks)}" if stats.unreliable else "",
         )
@@ -1121,10 +1369,13 @@ class DiscoveryRunner:
             if not self.agents_on and not self.active_on:
                 stats.errors.append("No discovery source is on (ORBIT_DISCOVERY_SOURCES is empty or 'none')")
             now = utcnow()
-            apply_finds(db, merge_finds(from_agents, active), now, stats)
-            # A broken run must not retire everything; nor may one whose probe answers were thrown away.
+            finds = merge_finds(from_agents, active)
+            apply_finds(db, finds, now, stats)
+            # A broken run must not retire everything; nor may one whose probe answers were thrown away. The clean-up
+            # of long-retired rows also needs a good run: it keeps the ones a PC still lists.
             if stats.found > 0 and not stats.unreliable:
                 retire_unknowns(db, now, stats, self.max_age)
+                delete_old_unknowns(db, now, stats, finds)
             db.commit()
 
     def _agent_finds(self, db: Session, stats: RunStats) -> list[HostFind]:

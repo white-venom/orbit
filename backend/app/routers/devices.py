@@ -54,7 +54,14 @@ from ..schemas import (
 from ..scope import SERVING_TYPES, Scope, require_branch, require_manage
 from ..switches import switch_info
 from ..timeutil import iso, parse_ts, utcnow
-from ..views import activation_detail, device_detail, device_query, reports_windows_state, summaries
+from ..views import (
+    activation_detail,
+    device_detail,
+    device_list_query,
+    device_query,
+    reports_windows_state,
+    summaries,
+)
 from .fleet_security import NotReported, security_devices_filter
 from .fleet_security import not_reported as security_not_reported
 
@@ -178,7 +185,7 @@ def list_devices(
 ) -> DeviceList:
     ensure_fresh(request, db)
     net = _network_param(network)
-    query = _scoped(device_query().where(Device.state == state), scope)
+    query = _scoped(device_list_query().where(Device.state == state), scope)
     if not_reported is not None:
         # The devices behind the Security page's "not reported" numbers (same device set and rule).
         query = query.where(*security_devices_filter())
@@ -230,7 +237,7 @@ def list_devices(
 
 @router.get("/pending", response_model=PendingList)
 def pending_devices(db: DbDep, provider: ProviderDep, scope: ScopeDep, _: ViewDep) -> PendingList:
-    query = _scoped(device_query().where(Device.state == "pending"), scope)
+    query = _scoped(device_list_query().where(Device.state == "pending"), scope)
     devices = list(db.scalars(query.order_by(Device.created_at.desc(), Device.id.desc())).unique().all())
     items = [r[2] for r in summaries(db, provider, devices)]
     return PendingList(items=items, total=len(items))

@@ -41,7 +41,7 @@ from .market_hours import IST
 from .models import AppUsageDay, Branch, Device, LogonEvent, Room, User, UserActivityDay
 from .scope import Scope
 from .timeutil import as_utc, parse_ts
-from .views import activation_raw, device_query, hosting_server_ids, risk_device_type
+from .views import activation_raw, device_list_query, device_query, hosting_server_ids, risk_device_type
 
 MAX_RANGE_DAYS = 366
 MAX_JSON_ROWS = 5000  # daily rows sent to the page; the Excel file has all of them
@@ -119,9 +119,11 @@ def parse_filter(
 
 
 def device_conditions(scope: Scope, f: ReportFilter | None = None) -> list[Any]:
-    """SQL conditions on Device: the user's see-scope plus the branch / room / device filters."""
+    """SQL conditions on Device: the user's MANAGE scope plus the branch / room / device filters. Work hours, app usage
+    and logins are personal data: a head-office RDP server that only serves the user's branch also carries other
+    branches' users, so seeing that server (the see-scope) is not enough (security review B5)."""
     conds: list[Any] = []
-    filt = scope.device_filter()
+    filt = scope.manage_filter()
     if filt is not None:
         conds.append(filt)
     if f is not None:
@@ -138,7 +140,7 @@ def _devices_by_id(db: Session, ids: Iterable[int]) -> dict[int, Device]:
     wanted = sorted(set(ids))
     out: dict[int, Device] = {}
     for i in range(0, len(wanted), 500):
-        for d in db.scalars(device_query().where(Device.id.in_(wanted[i : i + 500]))).unique():
+        for d in db.scalars(device_list_query().where(Device.id.in_(wanted[i : i + 500]))).unique():
             out[d.id] = d
     return out
 
@@ -201,32 +203,34 @@ class UserSummary:
 
 def work_rows(db: Session, scope: Scope, f: ReportFilter) -> list[WorkRow]:
     """One row per device, IST day and user in the range, newest day first."""
+    a = UserActivityDay
+    # Plain columns, not ORM objects: a month of the whole office is thousands of rows.
     q = (
-        select(UserActivityDay)
-        .join(Device, Device.id == UserActivityDay.device_id)
-        .where(UserActivityDay.day >= f.start, UserActivityDay.day <= f.end, *device_conditions(scope, f))
+        select(a.day, a.username, a.device_id, a.first_active_at, a.last_active_at, a.active_seconds, a.idle_seconds)
+        .join(Device, Device.id == a.device_id)
+        .where(a.day >= f.start, a.day <= f.end, *device_conditions(scope, f))
     )
     if f.username:
-        q = q.where(func.lower(UserActivityDay.username).like(contains_pattern(f.username), escape=LIKE_ESCAPE))
-    rows = list(db.scalars(q))
-    devices = _devices_by_id(db, (r.device_id for r in rows))
+        q = q.where(func.lower(a.username).like(contains_pattern(f.username), escape=LIKE_ESCAPE))
+    rows = db.execute(q).tuples().all()
+    devices = _devices_by_id(db, (r[2] for r in rows))
     out: list[WorkRow] = []
-    for r in rows:
-        d = devices.get(r.device_id)
+    for day, username, device_id, first_at, last_at, active, idle in rows:
+        d = devices.get(device_id)
         branch, room = _place(d)
         out.append(
             WorkRow(
-                day=r.day,
-                username=r.username,
-                device_id=r.device_id,
-                hostname=d.hostname if d is not None else f"#{r.device_id}",
+                day=day,
+                username=username,
+                device_id=device_id,
+                hostname=d.hostname if d is not None else f"#{device_id}",
                 alias=d.alias if d is not None else None,
                 branch_name=branch,
                 room_name=room,
-                first_active_at=r.first_active_at,
-                last_active_at=r.last_active_at,
-                active_seconds=max(0, int(r.active_seconds or 0)),
-                idle_seconds=max(0, int(r.idle_seconds or 0)),
+                first_active_at=first_at,
+                last_active_at=last_at,
+                active_seconds=max(0, int(active or 0)),
+                idle_seconds=max(0, int(idle or 0)),
             )
         )
     out.sort(key=lambda w: (-w.day.toordinal(), w.username.lower(), w.hostname.lower()))
@@ -318,30 +322,33 @@ class UserApps:
 
 
 def app_rows(db: Session, scope: Scope, f: ReportFilter) -> list[AppRow]:
+    u = AppUsageDay
+    # Plain columns, not ORM objects: a month of the whole office is tens of thousands of rows.
     q = (
-        select(AppUsageDay)
-        .join(Device, Device.id == AppUsageDay.device_id)
-        .where(AppUsageDay.day >= f.start, AppUsageDay.day <= f.end, *device_conditions(scope, f))
+        select(u.day, u.username, u.device_id, u.app, u.app_title, u.seconds)
+        .join(Device, Device.id == u.device_id)
+        .where(u.day >= f.start, u.day <= f.end, *device_conditions(scope, f))
     )
     if f.username:
-        q = q.where(func.lower(AppUsageDay.username).like(contains_pattern(f.username), escape=LIKE_ESCAPE))
-    rows = list(db.scalars(q))
-    devices = _devices_by_id(db, (r.device_id for r in rows))
+        q = q.where(func.lower(u.username).like(contains_pattern(f.username), escape=LIKE_ESCAPE))
+    rows = db.execute(q).tuples().all()
+    devices = _devices_by_id(db, (r[2] for r in rows))
+    places = {i: _place(d) for i, d in devices.items()}
     out: list[AppRow] = []
-    for r in rows:
-        d = devices.get(r.device_id)
-        branch, room = _place(d)
+    for day, username, device_id, app, title, seconds in rows:
+        d = devices.get(device_id)
+        branch, room = places.get(device_id, (None, None))
         out.append(
             AppRow(
-                day=r.day,
-                username=r.username,
-                device_id=r.device_id,
-                hostname=d.hostname if d is not None else f"#{r.device_id}",
+                day=day,
+                username=username,
+                device_id=device_id,
+                hostname=d.hostname if d is not None else f"#{device_id}",
                 branch_name=branch,
                 room_name=room,
-                app=(r.app or "").strip() or "unknown",
-                title=(r.app_title or "").strip() or None,
-                seconds=max(0, int(r.seconds or 0)),
+                app=(app or "").strip() or "unknown",
+                title=(title or "").strip() or None,
+                seconds=max(0, int(seconds or 0)),
             )
         )
     out.sort(key=lambda a: (-a.day.toordinal(), a.username.lower(), a.hostname.lower(), -a.seconds))
@@ -420,13 +427,14 @@ def user_apps(rows: Sequence[AppRow]) -> list[UserApps]:
 
 def compliance_devices(db: Session, scope: Scope) -> list[Device]:
     """The devices the compliance report covers: approved PCs and servers with the Orbit agent (the Security page's
-    set), in the user's see-scope, by branch, room and name."""
+    set), in the user's manage scope (the report holds logins and admin accounts: personal data, B5), by branch,
+    room and name."""
     q = device_query().where(
         Device.state == "approved",
         Device.type.in_(risk.AGENT_TYPES),
         Device.discovered_by.notin_(("rdp", "scan", "manual")),
     )
-    filt = scope.device_filter()
+    filt = scope.manage_filter()
     if filt is not None:
         q = q.where(filt)
     devices = list(db.scalars(q).unique())
@@ -501,7 +509,7 @@ def login_rows(db: Session, device_ids: list[int], since: datetime) -> list[tupl
         ]
         q = (
             select(LogonEvent.device_id, LogonEvent.username, LogonEvent.event, func.count(), func.max(LogonEvent.at))
-            .where(*conds, *visible_conditions(db, conds), not_(password_check_expr(db)))
+            .where(*conds, *visible_conditions(db), not_(password_check_expr(db)))
             .group_by(LogonEvent.device_id, LogonEvent.username, LogonEvent.event)
         )
         for device_id, username, event, n, last in db.execute(q):

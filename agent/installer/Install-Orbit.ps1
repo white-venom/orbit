@@ -22,7 +22,9 @@
          the given order; the first that answers on the Zabbix port (1.5 s timeout each, candidates
          only - no scanning) wins. Write one hosts line "<ip> orbit mesh.orbit zabbix.orbit n8n.orbit".
       3. Create C:\ProgramData\Orbit with ACLs (users may only create/replace their own idle file). A folder,
-         file or link that a normal user put there in advance (to swap files the SYSTEM tasks use) is removed.
+         file or link that a normal user put there in advance (to swap files the SYSTEM tasks use) is removed. If
+         the folder itself was made by a normal user, it is moved aside (Orbit.old-<time>) and a new one is created
+         with its ACL in the create call; install.log is written only after that.
       4. Only with -TrustRootCa (or TrustRootCa = $true in the settings file): import bin\orbit-root-ca.crt
          (Caddy's local root CA) into LocalMachine\Root, so browsers on this PC trust https://orbit:8443.
          Meant for the PCs of dashboard users only. The agent itself does not need it (the updater pins the
@@ -136,7 +138,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $BoundParams = $PSBoundParameters
 
-$OrbitVersion   = '0.2.5'   # replaced by ..\VERSION below
+$OrbitVersion   = '0.2.6'   # replaced by ..\VERSION below
 $DefaultServers = @('192.168.5.67', '192.168.72.67')
 # Host ports of the VirtualBox NAT forwards (infra/host/OrbitVM.Common.ps1, $OrbitPortSets).
 $PortSets       = @{
@@ -184,16 +186,27 @@ if (Test-Path -LiteralPath $VersionFile) {
     if ($vt -match '^\d{1,4}\.\d{1,4}\.\d{1,6}$') { $OrbitVersion = $vt }
 }
 $script:RawDeviceKey = $null
+# install.log lines wait in memory until the data folder is known to be ours (New-OrbitDataDir): this script, running
+# as admin, never creates or writes into a C:\ProgramData\Orbit that a normal user made (security review B7).
+$script:LogReady = $false
+$script:LogBuffer = New-Object System.Collections.Generic.List[string]
 
 # ---------------------------------------------------------------- helpers
 function Write-Log {
     param([string]$Message, [ValidateSet('INFO', 'WARN', 'ERROR')][string]$Level = 'INFO')
     $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message
     Write-Host $line
-    try {
-        if (-not (Test-Path -LiteralPath $DataDir)) { New-Item -ItemType Directory -Path $DataDir -Force | Out-Null }
-        Add-Content -LiteralPath $LogFile -Value $line -Encoding UTF8
-    } catch { }
+    if (-not $script:LogReady) { $script:LogBuffer.Add($line); return }
+    try { Add-Content -LiteralPath $LogFile -Value $line -Encoding UTF8 } catch { }
+}
+
+function Open-OrbitLog {
+    # The data folder is ours: write the lines that waited, then log straight to install.log.
+    $script:LogReady = $true
+    if ($script:LogBuffer.Count -gt 0) {
+        try { Add-Content -LiteralPath $LogFile -Value $script:LogBuffer.ToArray() -Encoding UTF8 } catch { }
+        $script:LogBuffer.Clear()
+    }
 }
 
 function Test-IsAdmin {
@@ -446,6 +459,52 @@ function Get-TrustedOwnerSids {
     return @($sids | Select-Object -Unique)
 }
 
+function Get-OrbitOwnerSid {
+    # The owner SID of a file or folder (the item itself, never a link target); $null when it can't be read.
+    param([IO.FileSystemInfo]$Item)
+    try { return $Item.GetAccessControl([Security.AccessControl.AccessControlSections]::Owner).GetOwner([Security.Principal.SecurityIdentifier]).Value } catch { return $null }
+}
+
+function Move-OrbitUntrustedDir {
+    # A folder at -Path that a normal user made (owner not in -TrustedSids) is never locked in place: a handle the user
+    # opened before keeps its rights after an ACL change, so files there could be swapped while this script runs as
+    # admin (security review B7). It is renamed aside to "<name>.old-<time>" (nothing in it is used again) and that
+    # path is returned; $null when there is no folder or it is trusted. Links and files are left to the caller.
+    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][string[]]$TrustedSids)
+    $di = New-Object IO.DirectoryInfo($Path)
+    if (-not $di.Exists -or ($di.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
+    $owner = Get-OrbitOwnerSid $di
+    if ($owner -and ($TrustedSids -contains $owner)) { return $null }
+    $aside = '{0}.old-{1}' -f $di.FullName.TrimEnd('\'), (Get-Date -Format 'yyyyMMdd-HHmmss')
+    if (Test-Path -LiteralPath $aside) { $aside += '-' + [guid]::NewGuid().ToString('N').Substring(0, 6) }
+    [IO.Directory]::Move($di.FullName, $aside)
+    return $aside
+}
+
+function New-OrbitDirWithAcl {
+    # Creates -Path with -Acl set in the create call itself (no moment with inherited rights a user could use), then
+    # checks the folder there: a link, or a folder someone slipped in first (owner not in -TrustedSids), is an error.
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][Security.AccessControl.DirectorySecurity]$Acl,
+        [Parameter(Mandatory = $true)][string[]]$TrustedSids
+    )
+    [void][IO.Directory]::CreateDirectory($Path, $Acl)
+    $di = New-Object IO.DirectoryInfo($Path)
+    $owner = Get-OrbitOwnerSid $di
+    if (($di.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not ($owner -and ($TrustedSids -contains $owner))) {
+        throw "$Path was replaced by someone else while it was being created (owner $owner)"
+    }
+}
+
+function Test-OrbitDataDirOurs {
+    # True when the data folder is a real folder made by SYSTEM or an administrator (safe to write into as admin).
+    $di = New-Object IO.DirectoryInfo($DataDir)
+    if (-not $di.Exists -or ($di.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+    $owner = Get-OrbitOwnerSid $di
+    return ([bool]$owner -and ((Get-TrustedOwnerSids) -contains $owner))
+}
+
 function Remove-OrbitItemNoFollow {
     # Deletes a file or folder without ever following a link: a junction or symbolic link is removed as a
     # link and whatever it points to stays untouched.
@@ -500,16 +559,9 @@ function Repair-OrbitDataTree {
 }
 
 function New-OrbitDataDir {
-    # A data folder that is itself a link (prepared by a user) is removed as a link and created fresh.
-    if (Test-Path -LiteralPath $DataDir) {
-        $di = Get-Item -LiteralPath $DataDir -Force
-        if (($di.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $di.PSIsContainer) {
-            Remove-OrbitItemNoFollow $di
-            Write-Log "$DataDir was a link or a file, not a folder: removed (the link target is untouched), folder created fresh" 'WARN'
-        }
-    }
-    foreach ($d in @($DataDir, $IdleDir, $CacheDir)) { if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null } }
-
+    # A data folder that is itself a link (prepared by a user) is removed as a link and created fresh. A folder a normal
+    # user made is never locked in place (handles they opened before keep their rights): it is moved aside and a new one
+    # is created with its ACL in the create call (security review B7). Only then does install.log get written.
     $system = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
     $admins = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
     $users  = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')
@@ -527,9 +579,31 @@ function New-OrbitDataDir {
     $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($system, 'FullControl', $ci_oi, $noProp, $allow)))
     $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($admins, 'FullControl', $ci_oi, $noProp, $allow)))
     $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($users, 'Traverse, ReadAttributes, Synchronize', $none, $noProp, $allow)))
-    Set-Acl -LiteralPath $DataDir -AclObject $acl
+
+    $trusted = Get-TrustedOwnerSids
+    for ($try = 1; ; $try++) {
+        if (Test-Path -LiteralPath $DataDir) {
+            $di = Get-Item -LiteralPath $DataDir -Force
+            if (($di.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $di.PSIsContainer) {
+                Remove-OrbitItemNoFollow $di
+                Write-Log "$DataDir was a link or a file, not a folder: removed (the link target is untouched), folder created fresh" 'WARN'
+            } else {
+                $aside = Move-OrbitUntrustedDir -Path $DataDir -TrustedSids $trusted
+                if ($aside) { Write-Log "$DataDir was made by a normal user, not by Orbit: moved aside to $aside (nothing in it is used), a new folder is created" 'WARN' }
+            }
+        }
+        try {
+            if (-not (Test-Path -LiteralPath $DataDir)) { New-OrbitDirWithAcl -Path $DataDir -Acl $acl -TrustedSids $trusted }
+            break
+        } catch {
+            if ($try -ge 3) { throw }
+            Write-Log "$($_.Exception.Message); trying again" 'WARN'
+        }
+    }
+    Set-Acl -LiteralPath $DataDir -AclObject $acl   # a folder an earlier install made gets the same ACL again
+    Open-OrbitLog
     # Locked now: only SYSTEM and administrators can add anything. Remove what a user may have put here before.
-    foreach ($r in (Repair-OrbitDataTree -Path $DataDir -TrustedSids (Get-TrustedOwnerSids) -UserFileDirs @($IdleDir))) {
+    foreach ($r in (Repair-OrbitDataTree -Path $DataDir -TrustedSids $trusted -UserFileDirs @($IdleDir))) {
         Write-Log "Removed from the data folder (a link, or not owned by SYSTEM/Administrators): $r" 'WARN'
     }
     foreach ($d in @($IdleDir, $CacheDir)) { if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null } }
@@ -809,9 +883,32 @@ function Install-ZabbixAgent {
     $svc = Get-Service -Name $ZabbixService -ErrorAction SilentlyContinue
     if (-not $svc) { throw "Service '$ZabbixService' not found after install" }
     Set-Service -Name $ZabbixService -StartupType Automatic
-    if ($changed -or $svc.Status -ne 'Running') {
-        Restart-Service -Name $ZabbixService -Force
+    # A normal (non -Upgrade) install always restarts it: after a failed first run the config file is already ours
+    # but the running agent may still use the MSI's defaults (no PSK, no metadata), and nobody would notice.
+    if ($changed -or $svc.Status -ne 'Running' -or -not $Upgrade) {
+        Restart-ZabbixService
         Write-Log "Zabbix Agent 2 restarted with new config (ServerActive=$ServerActive, HostMetadata=$HostMetadata, HostInterface=$HostInterface)"
+    }
+}
+
+function Restart-ZabbixService {
+    # On a fresh PC the MSI starts the service itself, and for a few seconds (Zabbix Agent 2 loading its plugins) it
+    # is START_PENDING, when Windows refuses to stop it ("cannot be stopped": a half-installed agent with the MSI's
+    # default config, found in the lab). Wait until it has settled, then restart; try again a few times.
+    for ($try = 1; $try -le 4; $try++) {
+        $svc = Get-Service -Name $ZabbixService
+        $settled = @{ StartPending = 'Running'; ContinuePending = 'Running'; StopPending = 'Stopped'; PausePending = 'Paused' }
+        if ($settled.ContainsKey([string]$svc.Status)) {
+            try { $svc.WaitForStatus($settled[[string]$svc.Status], [TimeSpan]::FromSeconds(30)) } catch { }
+        }
+        try {
+            Restart-Service -Name $ZabbixService -Force -ErrorAction Stop
+            return
+        } catch {
+            if ($try -eq 4) { throw }
+            Write-Log "Zabbix Agent 2 restart, try $try`: $($_.Exception.Message); trying again" 'WARN'
+            Start-Sleep -Seconds (3 * $try)
+        }
     }
 }
 
@@ -1092,11 +1189,17 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 if (-not (Test-IsAdmin)) { Write-Error 'Run Install-Orbit.ps1 as Administrator (or SYSTEM).'; exit 5 }
 
 try {
-    if ($Uninstall) { Invoke-Uninstall; exit 0 }
+    if ($Uninstall) {
+        if (Test-OrbitDataDirOurs) { Open-OrbitLog }   # never write into a data folder a normal user made
+        Invoke-Uninstall
+        exit 0
+    }
 
     Write-Log "=== Orbit install $OrbitVersion started on $env:COMPUTERNAME as $([Security.Principal.WindowsIdentity]::GetCurrent().Name) ==="
     Import-Settings
     if ($TrustRootCa -and $UntrustRootCa) { throw 'Use -TrustRootCa or -UntrustRootCa, not both' }
+    # First the data folder (made or checked, locked): installed.json is read from it only once it is ours.
+    New-OrbitDataDir
     $prevPskIdentity = $null
     if (Test-Path -LiteralPath $InstalledFile) {
         try {
@@ -1125,7 +1228,6 @@ try {
     $deviceRole = if ($Role -eq 'auto') { Get-DeviceRole } else { $Role }
     Write-Log "Role: $deviceRole"
 
-    New-OrbitDataDir
     $isOutsideChecker = Set-OutsideChecker
 
     $picked = Select-OrbitServer -Candidates $OrbitServer -Port $zabbixPort
@@ -1172,6 +1274,8 @@ try {
     Write-Log '=== Orbit install finished OK ==='
     exit 0
 } catch {
-    Write-Log ("FAILED: {0} (line {1})" -f $_.Exception.Message, $_.InvocationInfo.ScriptLineNumber) 'ERROR'
+    $failed = $_
+    if (-not $script:LogReady) { try { if (Test-OrbitDataDirOurs) { Open-OrbitLog } } catch { } }   # Orbit Setup reads the reason there
+    Write-Log ("FAILED: {0} (line {1})" -f $failed.Exception.Message, $failed.InvocationInfo.ScriptLineNumber) 'ERROR'
     exit 1
 }

@@ -8,7 +8,7 @@ from typing import Any, get_args
 
 from pydantic import ValidationError
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, defer, joinedload, selectinload
 
 from . import exchange_lines as exl
 from . import market_hours as mhours
@@ -61,6 +61,16 @@ SESSION_HISTORY_LIMIT = 20
 
 def device_query() -> Any:
     return select(Device).options(joinedload(Device.room).joinedload(Room.branch))
+
+
+# A real PC reports about 100 installed programs and 40 open ports: most of a device row. Only the device page, the
+# Security page and the compliance report read them, so the lists (polled every 30 s) leave them out.
+LIST_DEFER = (defer(Device.software), defer(Device.open_ports))
+
+
+def device_list_query() -> Any:
+    """device_query without the installed programs and open ports (for lists that never show them)."""
+    return device_query().options(*LIST_DEFER)
 
 
 def open_session_counts(db: Session, server_ids: list[int]) -> dict[int, dict[str, int]]:
@@ -339,7 +349,7 @@ def _last_logons(db: Session, device_id: int) -> list[LogonEventOut]:
     conds = [LogonEvent.device_id == device_id]
     rows = db.scalars(
         logon_query()
-        .where(*conds, *visible_conditions(db, conds))
+        .where(*conds, *visible_conditions(db))
         .order_by(LogonEvent.at.desc(), LogonEvent.id.desc())
         .limit(10)
     ).all()

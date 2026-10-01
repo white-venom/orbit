@@ -339,6 +339,64 @@ try {
     if ($excel.Count -ne 1 -or [int]$excel[0].seconds -ne 2500) { throw 'excel seconds not added up across sessions' }
     Write-Host ("orbit.activity merge: ok (2 sessions, other user's and yesterday's files ignored, {0} ms)" -f $m.Ms)
 } catch { $failures++; Write-Host "FAIL  orbit.activity merge: $($_.Exception.Message) :: $($m.Text)" -ForegroundColor Red }
+# orbit.activity trust (security review B4): the user comes from the SID in the file name, checked against the file's
+# owner and user_sid; the "user" field is never shown. A file naming a colleague is counted under its owner's real
+# name; a file whose name SID is not its owner, whose user_sid differs from its name, or with another name is skipped.
+$spoofDir = Join-Path $testData 'activity-spoof'
+New-Item -ItemType Directory -Path $spoofDir -Force | Out-Null
+$myParts = $myName -split '\\', 2
+function Write-SpoofFile([string]$Name, [hashtable]$Doc) { [IO.File]::WriteAllText((Join-Path $spoofDir $Name), (ConvertTo-Json -InputObject $Doc -Depth 5 -Compress)) }
+Write-SpoofFile "4-$mySid.activity" @{ v = 1; user = 'OTHER\bob'; user_sid = $mySid; session_id = 4; day = $todayIst; active_seconds = 700; idle_seconds = 60
+    apps = @(@{ app = 'utorrent'; title = 'uTorrent'; seconds = 300 }) }
+Write-SpoofFile '8-S-1-5-21-1-2-3-1001.activity' @{ v = 1; user = $myName; user_sid = 'S-1-5-21-1-2-3-1001'; session_id = 8; day = $todayIst; active_seconds = 900; idle_seconds = 1; apps = @() }
+Write-SpoofFile "9-$mySid.activity" @{ v = 1; user = 'OTHER\mallory'; user_sid = 'S-1-5-21-1-2-3-1001'; session_id = 9; day = $todayIst; active_seconds = 800; idle_seconds = 1; apps = @() }
+Write-SpoofFile 'notes.activity' @{ v = 1; user = $myName; user_sid = $mySid; session_id = 10; day = $todayIst; active_seconds = 600; idle_seconds = 1; apps = @() }
+$m = Invoke-Collector -Script 'activity.ps1' -ExtraArgs @('-IdleDir', $spoofDir)
+try {
+    $mu = @((ConvertFrom-Json -InputObject $m.StdOut).users)
+    if ($mu.Count -ne 1) { throw "expected 1 user, got $($mu.Count)" }
+    if ([string]$mu[0].username -ne $myParts[-1] -or [string]$mu[0].domain -ne $myParts[0]) { throw "shown as $($mu[0].domain)\$($mu[0].username), expected the owner $myName" }
+    if ([int]$mu[0].active_seconds -ne 700) { throw "active $($mu[0].active_seconds), expected 700 (only the owner's own file)" }
+    if (@($mu[0].apps | Where-Object { $_.app -eq 'utorrent' -and [int]$_.seconds -eq 300 }).Count -ne 1) { throw 'the owner''s apps are missing' }
+    if ($m.StdOut -match 'bob|mallory') { throw 'a user name from inside a file was shown' }
+    Write-Host ("orbit.activity trust: ok (a file naming 'bob' shown as its owner {0}; wrong-owner, wrong-SID and wrongly named files skipped, {1} ms)" -f $myName, $m.Ms)
+} catch { $failures++; Write-Host "FAIL  orbit.activity trust: $($_.Exception.Message) :: $($m.Text)" -ForegroundColor Red }
+# Without the owner check (tests only) the wrong-owner file is read, but still under its SID (no such account here),
+# never under the name written in it.
+$m = Invoke-Collector -Script 'activity.ps1' -ExtraArgs @('-IdleDir', $spoofDir, '-SkipOwnerCheck')
+try {
+    $mu = @((ConvertFrom-Json -InputObject $m.StdOut).users)
+    $other = @($mu | Where-Object { [string]$_.username -eq 'S-1-5-21-1-2-3-1001' })
+    if ($mu.Count -ne 2 -or $other.Count -ne 1 -or [int]$other[0].active_seconds -ne 900 -or $null -ne $other[0].domain) { throw "unexpected users: $(@($mu | ForEach-Object { "$($_.domain)\$($_.username)=$($_.active_seconds)" }) -join ', ')" }
+    Write-Host ("orbit.activity SID fallback: ok (an account Windows can't resolve is shown by its SID, {0} ms)" -f $m.Ms)
+} catch { $failures++; Write-Host "FAIL  orbit.activity SID fallback: $($_.Exception.Message) :: $($m.Text)" -ForegroundColor Red }
+
+# Helper files (sessions.ps1, security review B4): a file counts only for a session of its own user. This test
+# account's file for its own session gives that session's foreground app; its file that claims another user's
+# session (fresher than anything else there) must not change that session.
+$trustDir = Join-Path $testData 'helper-trust'
+New-Item -ItemType Directory -Path $trustDir -Force | Out-Null
+$mySession = [Diagnostics.Process]::GetCurrentProcess().SessionId
+$nowIso = [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+function Write-HelperFile([int]$Session, [string]$App) {
+    $doc = [ordered]@{ user = $myName; session_id = $Session; last_input_at = $nowIso; idle_seconds = 0; helper_pid = 0
+        foreground = [ordered]@{ pid = 0; name = $App; title = $App }; windows = @(); written_at = $nowIso }
+    [IO.File]::WriteAllText((Join-Path $trustDir ('{0}.json' -f $Session)), (ConvertTo-Json -InputObject $doc -Depth 4 -Compress))
+}
+$before = Invoke-Collector -Script 'sessions.ps1' -ExtraArgs @('-IdleDir', $trustDir, '-Users', '-NoReuse')
+try {
+    $others = @(@((ConvertFrom-Json -InputObject $before.StdOut).users) | Where-Object { [string]$_.username -ine $myParts[-1] })
+    Write-HelperFile $mySession 'orbit-own-test'
+    foreach ($o in $others) { Write-HelperFile ([int]$o.session_id) 'orbit-spoof-test' }
+    $after = Invoke-Collector -Script 'sessions.ps1' -ExtraArgs @('-IdleDir', $trustDir, '-Users', '-NoReuse')
+    $us = @((ConvertFrom-Json -InputObject $after.StdOut).users)
+    $mine = @($us | Where-Object { [int]$_.session_id -eq $mySession })
+    if ($mine.Count -eq 1 -and ($null -eq $mine[0].foreground -or [string]$mine[0].foreground.name -ne 'orbit-own-test')) { throw 'the own session lost its helper data' }
+    $spoofed = @($us | Where-Object { $null -ne $_.foreground -and [string]$_.foreground.name -eq 'orbit-spoof-test' })
+    if ($spoofed.Count -gt 0) { throw "a file of $myName changed the session of $($spoofed[0].username)" }
+    $what = if ($others.Count -gt 0) { "$($others.Count) other users' sessions untouched" } else { 'no other user signed in, cross-session part not run' }
+    Write-Host ("helper file trust: ok (own session {0}: {1}; {2})" -f $mySession, $(if ($mine.Count -eq 1) { 'helper data used' } else { 'not listed' }), $what)
+} catch { $failures++; Write-Host "FAIL  helper file trust: $($_.Exception.Message) :: $($after.Text)" -ForegroundColor Red }
 # orbit.neighbors: the native table read (fixed struct offsets) must agree with Get-NetNeighbor and with arp.exe.
 $nApi = Invoke-Collector -Script 'neighbors.ps1'
 $nArp = Invoke-Collector -Script 'neighbors.ps1' -ExtraArgs @('-ForceArp')

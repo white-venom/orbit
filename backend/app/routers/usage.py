@@ -37,7 +37,7 @@ from ..usage_schemas import (
     TopUsersOut,
     UsageRange,
 )
-from ..views import device_query
+from ..views import device_list_query, device_query
 
 router = APIRouter(tags=["usage"])
 ViewDep = Annotated[User, Depends(require_permission("devices.view"))]
@@ -58,7 +58,7 @@ def _visible(db: DbDep, scope: Scope, device_id: int) -> Device:
 
 
 def _visible_devices(db: DbDep, scope: Scope, approved_only: bool = False) -> list[Device]:
-    q = device_query().where(Device.state == "approved") if approved_only else device_query()
+    q = device_list_query().where(Device.state == "approved") if approved_only else device_list_query()
     q = q.where(Device.state != "retired")
     cond = scope.device_filter()
     if cond is not None:
@@ -265,7 +265,9 @@ def fleet_sites(
     source, last = _site_source(db, demo)
     devices = _visible_devices(db, scope)
     devs = {d.id: d for d in devices}
-    rows = site_rows(db, demo, devices, _first_day(today, range), today, include_unknown=scope.all, now=now)
+    rows = site_rows(
+        db, demo, devices, _first_day(today, range), today, include_unknown=scope.all, now=now, by_day=False
+    )
     # Rows of devices outside the visible set (retired, or another branch) are never shown.
     rows = [r for r in rows if r.device_id == 0 or r.device_id in devs]
     ranked, total = top_sites(rows, 10**6)

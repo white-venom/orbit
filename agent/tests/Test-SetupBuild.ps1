@@ -19,7 +19,10 @@
          install.log following, certificate pinning; every page of the window is drawn into a picture.
          Signed releases: the EXE is built with the repo's update key plus a throw-away test key (in memory, never
          saved); test releases signed with it must be accepted, unsigned / changed / foreign-key / other-file ones
-         refused, offline and through the real HTTPS client against the local test server.
+         and ones older than Setup itself refused, offline and through the real HTTPS client against the local test
+         server. Security review 2026-10-01: DLLs only from System32 (B3), orbit-setup.ini only from a pendrive (B3),
+         the package unpacked under Program Files and a user-made folder moved aside (B7), enroll sends the PC's
+         identity and stops with a clear message when Orbit refuses it (B1/B2), older releases refused (B12).
       5. Orbit-Setup.exe /quiet without admin rights stops with exit code 5 and changes nothing; bad arguments give 2.
       6. Orbit.exe /selftest /render=<temp>: icons, status rules, hosts line, details rows, both windows drawn.
       7. Install-Orbit.ps1 (dot-sourced): the tray functions exist and the tray task is removed on -Uninstall.
@@ -92,10 +95,10 @@ try {
             for ($o = 0; $o -lt $buf.Length; $o += $Mod) { [Array]::Copy($pat, 0, $buf, $o, [Math]::Min($Mod, $buf.Length - $o)) }
             return (Get-OrbitSha256Hex $buf)
         }
-        function ReleaseBytes([string]$KeyId, [string]$Sha, [string]$Notes) {
-            $doc = [ordered]@{ format = 1; kind = 'release'; product = 'orbit-agent'; version = '9.9.9'; created_at = '2026-09-30T10:00:00Z'
+        function ReleaseBytes([string]$KeyId, [string]$Sha, [string]$Notes, [string]$Version = '9.9.9') {
+            $doc = [ordered]@{ format = 1; kind = 'release'; product = 'orbit-agent'; version = $Version; created_at = '2026-09-30T10:00:00Z'
                 created_by = 'test'; notes = $Notes; key_id = $KeyId; update = [ordered]@{ manifest_sha256 = ('0' * 64) }
-                installer = [ordered]@{ filename = 'Orbit-Agent-Installer-9.9.9.zip'; size = 1500000; sha256 = $Sha } }
+                installer = [ordered]@{ filename = "Orbit-Agent-Installer-$Version.zip"; size = 1500000; sha256 = $Sha } }
             return (New-Object Text.UTF8Encoding($false)).GetBytes((ConvertTo-Json -InputObject $doc -Depth 4))
         }
         $rsa = New-OrbitRsa
@@ -111,6 +114,10 @@ try {
             $wrong = ReleaseBytes $id (PatternSha 241) 'Test release'
             [IO.File]::WriteAllBytes((Join-Path $relDir 'wrongsha.json'), $wrong)
             Write-OrbitNoBom -Path (Join-Path $relDir 'wrongsha.sig') -Text (New-OrbitSignatureJson -Rsa $rsa -Data $wrong)
+            # Signed, but older than any Orbit Setup (B12): the test server offers it with code OLDREL01.
+            $old = ReleaseBytes $id (PatternSha 251) 'Old release' '0.0.1'
+            [IO.File]::WriteAllBytes((Join-Path $relDir 'old.json'), $old)
+            Write-OrbitNoBom -Path (Join-Path $relDir 'old.sig') -Text (New-OrbitSignatureJson -Rsa $rsa -Data $old)
             $pubFile = Join-Path $Root 'test-update-pubkey.txt'
             Write-OrbitNoBom -Path $pubFile -Text $pub
             [pscustomobject]@{ File = $pubFile; KeyId = $id }
@@ -123,7 +130,7 @@ try {
         $keyFiles = @($repoKey) + $keyFiles
         $repoKeyId = (([IO.File]::ReadAllText($repoKey)).Trim().TrimStart([char]0xFEFF) | ConvertFrom-Json).key_id
     }
-    Add-Result 'test signing key and test releases made' ((Get-ChildItem -LiteralPath $relDir).Count -eq 6) "key $($testKey.KeyId)"
+    Add-Result 'test signing key and test releases made' ((Get-ChildItem -LiteralPath $relDir).Count -eq 8) "key $($testKey.KeyId)"
 
     # ---------------------------------------------------------------- 1. build
     $out = Join-Path $Root 'out'
@@ -269,13 +276,26 @@ try {
     Add-Result 'Orbit-Setup.exe /selftest' ($r.Code -eq 0 -and ($lines -match '^SELFTEST OK').Count -eq 1) ("exit $($r.Code); " + ($lines | Select-Object -Last 1) + ' ' + ($fails -join ' | ') + $r.Err)
     Add-Result 'Orbit-Setup.exe /selftest ran the certificate pinning checks' ($tls.Count -eq 9) "$($tls.Count) of 9"
     $release = @($lines | Where-Object { $_ -like 'PASS release:*' })
-    Add-Result 'Orbit-Setup.exe /selftest ran the signed release checks (signed OK; unsigned, changed, foreign key, other file refused)' ($release.Count -eq 10) "$($release.Count) of 10"
+    Add-Result 'Orbit-Setup.exe /selftest ran the signed release checks (signed OK; unsigned, changed, foreign key, other file, older than Setup refused)' ($release.Count -eq 13) "$($release.Count) of 13"
+    $count = { param([string]$Prefix) @($lines | Where-Object { $_ -like "PASS $Prefix*" }).Count }
+    $n = & $count 'dll:'
+    Add-Result 'Orbit-Setup.exe /selftest: DLLs only from System32 (assembly attribute + SetDefaultDllDirectories), Windows DLLs still load' ($n -eq 3) "$n of 3"
+    $n = & $count 'ini rule:'
+    Add-Result 'Orbit-Setup.exe /selftest: orbit-setup.ini read only from a pendrive or CD (not Downloads, a fixed disk or a share)' ($n -eq 4) "$n of 4"
+    $n = & $count 'folders:'
+    Add-Result 'Orbit-Setup.exe /selftest: package unpacked under Program Files, trusted owners, a user-made folder moved aside' ($n -eq 3) "$n of 3"
+    $n = & $count 'enroll:'
+    Add-Result 'Orbit-Setup.exe /selftest: enroll without the PC''s identity sends nothing' ($n -eq 1) "$n of 1"
     $keysLine = @($lines | Where-Object { $_ -like 'INFO update keys *' }) | Select-Object -First 1
     $wantIds = @($testKey.KeyId) + @($(if ($repoKeyId) { $repoKeyId }))
     $haveIds = if ($keysLine) { @(($keysLine -replace '^INFO update keys ', '') -split ',\s*') } else { @() }
     Add-Result "update keys inside Orbit-Setup.exe: the repo's key$(if (-not $repoKeyId) { ' (none in this checkout)' }) and the test key" (@($wantIds | Where-Object { $haveIds -notcontains $_ }).Count -eq 0) "$keysLine"
     $live = @($lines | Where-Object { $_ -like 'PASS live:*' })
-    if ($tlsArg) { Add-Result 'Orbit-Setup.exe /selftest ran the live HTTPS checks (signed releases included)' ($live.Count -eq 16) "$($live.Count) of 16" }
+    if ($tlsArg) {
+        Add-Result 'Orbit-Setup.exe /selftest ran the live HTTPS checks (signed and older releases, the identity on enroll)' ($live.Count -eq 19) "$($live.Count) of 19"
+        $idLive = @($live | Where-Object { $_ -like 'PASS live: enroll sends the PC*' -or $_ -like 'PASS live: an identity Orbit refuses*' -or $_ -like 'PASS live: a signed release older*' }).Count
+        Add-Result 'live: enroll sends the PC''s identity, a refused identity stops with a clear message, an older release is refused' ($idLive -eq 3) "$idLive of 3"
+    }
     foreach ($l in @($lines | Where-Object { $_ -like 'INFO *' })) { Write-Host "      $l" }
 
     # ---------------------------------------------------------------- 5. /quiet guards

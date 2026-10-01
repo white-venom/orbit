@@ -25,7 +25,10 @@ namespace Orbit.Shared
         public static string InstallLog { get { return Path.Combine(DataDir, "install.log"); } }
         public static string SetupLog { get { return Path.Combine(DataDir, "setup.log"); } }
         public static string SetupLock { get { return Path.Combine(DataDir, "setup.lock"); } }
+        // Where Orbit Setup 0.2.5 and older unpacked the package (only cleaned up now).
         public static string SetupWorkRoot { get { return Path.Combine(DataDir, "setup"); } }
+        // Where the package is unpacked now: under C:\Program Files, where normal users can't create anything.
+        public static string SetupTempRoot { get { return Path.Combine(ProgramDir, "setup-temp"); } }
 
         // The installed agent version (C:\Program Files\Orbit\version.txt, written last by a finished install).
         public static string InstalledVersion()

@@ -1,5 +1,5 @@
 """Install codes for Orbit Setup (Phase 2b): the code format and hashing, create / list / revoke, expiry and uses,
-the rights (devices.install) and the manage scope, and the public download page address."""
+the rights (devices.install) and the manage scope, the staff limits (B6), and the public download page address."""
 
 from __future__ import annotations
 
@@ -84,6 +84,7 @@ def test_create_shows_the_code_once_and_stores_only_its_hash(admin: TestClient) 
     normalized = code.replace("-", "")
     assert body["hint"] == normalized[-2:]
     assert body["state"] == "active" and body["uses"] == 0 and body["uses_left"] == 10 and body["max_uses"] == 10
+    assert body["downloads"] == 0
     assert body["branch_id"] == ho and body["branch_name"] == "Head Office" and body["room_id"] is None
     assert body["created_by"] == "admin" and body["revoked"] is False and body["last_used_at"] is None
     # Valid 24 hours by default.
@@ -117,6 +118,22 @@ def test_create_with_a_room_and_the_limits(admin: TestClient) -> None:
     assert r.status_code == 422 and r.json()["code"] == "room_not_in_branch"
     assert admin.post("/api/install-codes", json={"label": "x", "room_id": 999999}).status_code == 404
     assert admin.post("/api/install-codes", json={"label": "x", "branch_id": 999999}).status_code == 404
+
+
+def test_staff_codes_are_shorter_and_smaller(admin: TestClient) -> None:
+    """B6: a code unlocks the installer package (Zabbix PSK, MeshCentral agent). Staff codes work for at most 7 days
+    and 50 PCs; super admins keep 30 days and 500 PCs."""
+    staff = staff_client(admin, "installer", ["devices.view", "devices.install"], ALL)
+    ok = staff.post("/api/install-codes", json={"label": "x", "valid_hours": 168, "max_uses": 50})
+    assert ok.status_code == 201, ok.text
+    assert ok.json()["max_uses"] == 50 and ok.json()["downloads"] == 0
+    for bad in ({"valid_hours": 169}, {"valid_hours": 720}, {"max_uses": 51}, {"max_uses": 500}):
+        r = staff.post("/api/install-codes", json={"label": "x", **bad})
+        assert r.status_code == 422 and r.json()["code"] == "code_limit", bad
+        assert "7 days and 50 PCs" in r.json()["detail"] and "super admin" in r.json()["detail"]
+    assert len([a for a in audit_rows(admin, "install_code.create") if a.username == "installer"]) == 1
+    big = make_code(admin, valid_hours=720, max_uses=500)
+    assert big["max_uses"] == 500
 
 
 def test_states_expired_used_up_and_revoke(admin: TestClient) -> None:

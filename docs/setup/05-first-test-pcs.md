@@ -98,7 +98,7 @@ Orbit Setup installs **only an installer zip that is part of a signed release**,
 - Check a build without installing anything: `powershell -File agent\tests\Test-SetupBuild.ps1`.
 
 ### On the dashboard: an install code
-Make an install code on **Admin → Install codes** (branch / room, valid for some hours and a number of PCs). It is shown once, like `K7P-4QX-M2`. Give it to the person at the PC (phone, chat) or put it in `orbit-setup.ini` on a pendrive. Staff limited to some branches can make codes for their own rooms only, and they see the new PC on **Pending** once Orbit Setup has asked for one of those rooms.
+Make an install code on **Admin → Install codes** (branch / room, valid for some hours and a number of PCs; staff who are not super admins: at most 7 days and 50 PCs). It is shown once, like `K7P-4QX-M2`. Give it to the person at the PC (phone, chat) or put it in `orbit-setup.ini` on a pendrive. Staff limited to some branches can make codes for their own rooms only, and they see the new PC on **Pending** once Orbit Setup has asked for one of those rooms.
 
 ### On the PC
 1. Get Orbit Setup: the Orbit server's `/get` page, the public link, or a pendrive.
@@ -117,7 +117,7 @@ Make an install code on **Admin → Install codes** (branch / room, valid for so
 Setup again on a PC that already has Orbit reinstalls it and sends the details again; with the same code it doesn't use up another PC.
 
 ### Pendrive
-Copy `Orbit-Setup.exe` to the pendrive. To save typing, add `orbit-setup.ini` next to it:
+Copy `Orbit-Setup.exe` to the pendrive. To save typing, add `orbit-setup.ini` next to it (Orbit Setup 0.2.6+ reads it only from a pendrive or CD, never from Downloads):
 ```
 code=K7P-4QX-M2
 branch=HO

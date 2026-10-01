@@ -8,7 +8,9 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net.Security;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Principal;
 using System.Text;
 using Orbit.Shared;
 
@@ -18,6 +20,9 @@ namespace Orbit.Setup
     {
         static int pass, fail;
         static TextWriter outw;
+
+        [DllImport("wtsapi32.dll")]
+        static extern void WTSFreeMemory(IntPtr memory);
 
         static void Check(string name, bool ok, string detail)
         {
@@ -152,6 +157,53 @@ namespace Orbit.Setup
             unk.Apply("colour", "blue", "ini");
             Check("ini: unknown keys are warnings", unk.Warnings.Count == 1 && unk.Errors.Count == 0, null);
 
+            // ---- orbit-setup.ini only from a pendrive or a CD (security review B3)
+            string why;
+            Check("ini rule: read from a pendrive or a CD", SetupOptions.IniAllowedOn(DriveType.Removable, out why) && SetupOptions.IniAllowedOn(DriveType.CDRom, out why), why);
+            Check("ini rule: not from a folder on this PC (Downloads) or a network drive",
+                !SetupOptions.IniAllowedOn(DriveType.Fixed, out why) && why.Contains("pendrive") && !SetupOptions.IniAllowedOn(DriveType.Network, out why), why);
+            Check("ini rule: not next to this copy (a temp folder on a fixed disk)", !SetupOptions.IniAllowed(Path.GetTempPath(), out why), why);
+            Check("ini rule: not from a share", !SetupOptions.IniAllowed(@"\\server\share\Orbit", out why), why);
+
+            // ---- DLLs only from System32 (B3): this program runs elevated from Downloads, where users can add files
+            var dllAttr = typeof(Program).Assembly.GetCustomAttributes(typeof(DefaultDllImportSearchPathsAttribute), false).OfType<DefaultDllImportSearchPathsAttribute>().FirstOrDefault();
+            Check("dll: Orbit Setup's own imports load from System32 only (assembly attribute)", dllAttr != null && dllAttr.Paths == DllImportSearchPath.System32, dllAttr == null ? "no attribute" : dllAttr.Paths.ToString());
+            Check("dll: the whole process loads DLLs from System32 only (SetDefaultDllDirectories, first thing in Main)", Program.DllSearchSystem32Only, null);
+            string dllErr = null;
+            try { WTSFreeMemory(IntPtr.Zero); SafeFiles.TrustedOwner(SafeFiles.Admins.Value); }
+            catch (Exception e) { dllErr = e.GetType().Name + ": " + e.Message; }
+            Check("dll: Windows DLLs still load that way (wtsapi32, netapi32)", dllErr == null, dllErr);
+
+            // ---- folders (B7): never inside a folder a normal user could have made
+            string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            Check("folders: the package is unpacked under Program Files (users can't create anything there)",
+                OrbitPaths.SetupTempRoot.StartsWith(programFiles + "\\", StringComparison.OrdinalIgnoreCase) && !OrbitPaths.SetupTempRoot.StartsWith(OrbitPaths.DataDir, StringComparison.OrdinalIgnoreCase), OrbitPaths.SetupTempRoot);
+            string me;
+            using (var id = WindowsIdentity.GetCurrent()) me = id.User.Value;
+            Check("folders: trusted owners are SYSTEM, Administrators and this account, not Users",
+                SafeFiles.TrustedOwner(SafeFiles.System.Value) && SafeFiles.TrustedOwner(SafeFiles.Admins.Value) && SafeFiles.TrustedOwner(me) && !SafeFiles.TrustedOwner(SafeFiles.Users.Value) && !SafeFiles.TrustedOwner(null), null);
+            string asideRoot = Path.Combine(Path.GetTempPath(), "orbit-setup-aside-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            try
+            {
+                string userMade = Path.Combine(asideRoot, "Orbit");
+                Directory.CreateDirectory(Path.Combine(userMade, "setup"));
+                File.WriteAllText(Path.Combine(userMade, "update-id.txt"), "planted");
+                string aside = SafeFiles.MoveAside(userMade);
+                Check("folders: a folder a user made is moved aside (Orbit.old-<time>), not locked in place",
+                    !Directory.Exists(userMade) && File.Exists(Path.Combine(aside, "update-id.txt")) && Path.GetFileName(aside).StartsWith("Orbit.old-", StringComparison.Ordinal), aside);
+            }
+            catch (Exception e) { Check("folders: a folder a user made is moved aside (Orbit.old-<time>), not locked in place", false, e.Message); }
+            finally { try { Directory.Delete(asideRoot, true); } catch (Exception) { } }
+
+            // ---- enroll needs the PC's identity (B1/B2): without it nothing is sent
+            try
+            {
+                new SetupEngine(new SetupLog(), ca).SendEnroll(new OrbitServer(System.Net.IPAddress.Loopback, 9, "x"), "K7P4QXM2", info,
+                    new EnrollDetails { Alias = "Front desk", Branch = info.Branches[0], Room = info.Branches[0].Rooms[0], ConsentName = "Pankaj" }, "KEY-1", null);
+                Check("enroll: without the PC's identity nothing is sent", false, "sent");
+            }
+            catch (SetupError e) { Check("enroll: without the PC's identity nothing is sent", e.ExitCode == ExitCodes.EnrollFailed && e.Plain.Contains("identity"), e.Plain); }
+
             // ---- details checks
             var d = new EnrollDetails { Alias = " ", Branch = null, Room = null, ConsentName = "" };
             Check("details: required fields", d.Problems(true).Count == 4, string.Join(" | ", d.Problems(true).ToArray()));
@@ -206,7 +258,7 @@ namespace Orbit.Setup
             Check("http: an error answer is never written to the download file", sink2.Length == 0 && r6.Text == "{}", null);
 
             // ---- zip paths
-            string root = @"C:\ProgramData\Orbit\setup\run-x\pkg";
+            string root = @"C:\Program Files\Orbit\setup-temp\run-x\pkg";
             Check("zip: normal path", PackageZip.SafeTarget(root, "agent/installer/Install-Orbit.ps1") == root + @"\agent\installer\Install-Orbit.ps1", null);
             Check("zip: folder entry", PackageZip.SafeTarget(root, "agent/bin/") == root + @"\agent\bin", null);
             foreach (string evil in new[] { "../evil.ps1", "agent/../../evil.ps1", "agent\\..\\..\\evil.ps1", "/abs/evil.ps1", "C:/Windows/evil.ps1", "C:evil.ps1",
@@ -369,6 +421,15 @@ namespace Orbit.Setup
             Refused("release: a signed release for another version is refused", v, keys, ReleaseCheck.Mismatch);
             try { ReleaseCheck.Check(ok, new List<UpdateKey>(), null); Check("release: a Setup without update keys refuses", false, "accepted"); }
             catch (SetupError e) { Check("release: a Setup without update keys refuses", e.Plain.Contains("built without the update key"), e.Plain); }
+            // B12: never an older release than this Setup (the test release is 9.9.9).
+            try { ReleaseCheck.Check(ok, keys, null, "10.0.0"); Check("release: a signed release older than this Orbit Setup is refused", false, "accepted"); }
+            catch (SetupError e) { Check("release: a signed release older than this Orbit Setup is refused", e.Plain == ReleaseCheck.TooOld && e.Message.Contains("9.9.9") && e.ExitCode == ExitCodes.InstallFailed, e.Plain + " / " + e.Message); }
+            string sameErr = null;
+            try { ReleaseCheck.Check(ok, keys, null, "9.9.9"); } catch (SetupError e) { sameErr = e.Message; }
+            Check("release: the same version as this Orbit Setup is accepted", sameErr == null, sameErr);
+            Check("release: versions compare as numbers",
+                ReleaseCheck.CompareVersions("0.2.10", "0.2.9") > 0 && ReleaseCheck.CompareVersions("0.2.5", "0.2.5") == 0 && ReleaseCheck.CompareVersions("0.2.4", "0.2.5") < 0 &&
+                ReleaseCheck.CompareVersions("1.0", "0.0.1") < 0 && ReleaseCheck.CompareVersions("0.2.5", null) > 0, null);
 
             // The downloaded file against the release.
             string tmp = Path.Combine(Path.GetTempPath(), "orbit-setup-release-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".zip");
@@ -463,6 +524,23 @@ namespace Orbit.Setup
                 try { eng.GetInfo(srv, c2[0]); Check(c2[1], false, "accepted"); }
                 catch (SetupError e) { Check(c2[1], e.Plain == ReleaseCheck.NotSigned, e.Plain + " / " + e.Message); }
             }
+            // B12 through the real client: a release older than this Setup (0.0.1) is refused before anything is downloaded.
+            try { eng.GetInfo(srv, "OLDREL01"); Check("live: a signed release older than this Orbit Setup is refused", false, "accepted"); }
+            catch (SetupError e) { Check("live: a signed release older than this Orbit Setup is refused", e.Plain == ReleaseCheck.TooOld, e.Plain + " / " + e.Message); }
+            // Enroll sends the PC's identity (B1/B2); an identity Orbit doesn't accept stops with a clear message.
+            var who = new EnrollDetails { Hostname = "PC-01", Alias = "Front desk", Branch = new PlaceItem { Id = 1, Name = "Head office" }, Room = new PlaceItem { Id = 10, Name = "Server room" }, ConsentName = "Pankaj" };
+            var consentInfo = new SetupInfo { ConsentVersion = "2026-09-30" };
+            string id = string.Concat(Enumerable.Repeat("c3", 32));
+            string sent = null, sendErr = null;
+            try { sent = eng.SendEnroll(srv, "IDCHECK1", consentInfo, who, "KEY-1", id); } catch (SetupError e) { sendErr = e.Plain + " / " + e.Message; }
+            Check("live: enroll sends the PC's identity (Authorization: Orbit-Agent <id>)", sent == "auth=Orbit-Agent " + id, sendErr ?? sent);
+            try { eng.SendEnroll(srv, "MISMATCH1", consentInfo, who, "KEY-1", id); Check("live: an identity Orbit refuses stops enroll with a clear message", false, "accepted"); }
+            catch (SetupError e)
+            {
+                Check("live: an identity Orbit refuses stops enroll with a clear message",
+                    e.ExitCode == ExitCodes.EnrollFailed && e.Plain.Contains("super admin can reset") && e.Plain.StartsWith("Orbit is installed, but", StringComparison.Ordinal), e.Plain);
+            }
+
             // The info and its release match, but the server then sends other bytes: the download check refuses it.
             string swapTmp = Path.Combine(Path.GetTempPath(), "orbit-setup-dl-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".zip");
             try

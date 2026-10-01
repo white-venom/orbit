@@ -39,7 +39,7 @@ from functools import lru_cache
 from itertools import pairwise
 from typing import Any, Literal, get_args
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.orm import Session
 
 from .market_hours import IST
@@ -183,17 +183,49 @@ class DailyRow:
 
 
 def db_rows(db: Session, device_ids: list[int], first: date, last: date) -> list[DailyRow]:
+    # Plain columns, not ORM objects: a month of every device is thousands of rows, read on each device list.
+    u = DeviceDataUsage
+    cols = (u.device_id, u.day, u.interface, u.ip, u.cidr, u.purpose, u.rx_bytes, u.tx_bytes)
     out: list[DailyRow] = []
     for i in range(0, len(device_ids), 500):
         chunk = device_ids[i : i + 500]
-        for r in db.scalars(
-            select(DeviceDataUsage).where(
-                DeviceDataUsage.device_id.in_(chunk), DeviceDataUsage.day >= first, DeviceDataUsage.day <= last
-            )
-        ):
-            out.append(
-                DailyRow(r.device_id, r.day, r.interface, r.ip, r.cidr, r.purpose, int(r.rx_bytes), int(r.tx_bytes))
-            )
+        q = select(*cols).where(u.device_id.in_(chunk), u.day >= first, u.day <= last)
+        out.extend(
+            DailyRow(dev, day, iface, ip, cidr, purpose, int(rx), int(tx))
+            for dev, day, iface, ip, cidr, purpose, rx, tx in db.execute(q).tuples()
+        )
+    return out
+
+
+def db_period_totals(db: Session, device_ids: list[int], today: date) -> dict[int, dict[str, Totals]]:
+    """totals_by_device for the stored rows, added up in the database: one row per device instead of one per device,
+    card and day (the device list asks for it on every refresh)."""
+    u = DeviceDataUsage
+    week = today - timedelta(days=6)
+
+    def period(cond: Any) -> tuple[Any, ...]:
+        return (
+            func.sum(case((cond, u.rx_bytes), else_=0)),
+            func.sum(case((cond, u.tx_bytes), else_=0)),
+            func.count(case((cond, 1))),
+            func.min(case((cond, u.day))),
+        )
+
+    out: dict[int, dict[str, Totals]] = {}
+    for i in range(0, len(device_ids), 500):
+        q = (
+            select(u.device_id, *period(u.day == today), *period(u.day >= week), *period(u.day <= today))
+            .where(u.device_id.in_(device_ids[i : i + 500]), u.day >= today - timedelta(days=29), u.day <= today)
+            .group_by(u.device_id)
+        )
+        for dev, *values in db.execute(q).tuples():
+            out[dev] = {
+                name: Totals(int(rx or 0), int(tx or 0), first)
+                for name, (rx, tx, n, first) in zip(
+                    ("today", "7d", "30d"), (values[0:4], values[4:8], values[8:12]), strict=True
+                )
+                if n
+            }
     return out
 
 
@@ -263,8 +295,11 @@ def device_totals(
 ) -> dict[int, dict[str, Totals]]:
     now = now or utcnow()
     today = ist_today(now)
+    first = today - timedelta(days=29)
     wanted = [d for d in devices if _collects(d)]
-    return totals_by_device(usage_rows(db, demo, wanted, today - timedelta(days=29), today, now), today)
+    if demo:
+        return totals_by_device(usage_rows(db, demo, wanted, first, today, now), today)
+    return db_period_totals(db, [d.id for d in wanted], today) if wanted else {}
 
 
 def _collects(d: Device) -> bool:

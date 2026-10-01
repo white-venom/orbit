@@ -3,12 +3,13 @@ from __future__ import annotations
 from conftest import branch_id, room_id
 from fastapi.testclient import TestClient
 
+from app import __version__
 from app.models import Firewall
 
 
 def test_health(client: TestClient) -> None:
     r = client.get("/api/health")
-    assert r.json() == {"status": "ok", "version": "0.1.0", "data_source": "demo", "db": "ok"}
+    assert r.json() == {"status": "ok", "version": __version__, "data_source": "demo", "db": "ok"}
 
 
 def test_overview_shape(admin: TestClient) -> None:

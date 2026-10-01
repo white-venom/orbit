@@ -126,8 +126,11 @@ test.describe('Orbit Setup', () => {
     expect(body.branches[0].rooms.map((r: { name: string }) => r.name)).toEqual(['Sales'])
     const room = body.defaults.room_id as number
     const branch = body.defaults.branch_id as number
+    // Orbit Setup 0.2.6 sends the PC's update identity (update-id.txt) with enroll; the first enroll of a PC claims it.
+    const identity = (d: Pending) => ({ Authorization: `Orbit-Agent ${(d.id.toString(16) + 'e2e0').padEnd(64, 'a')}` })
     const enroll = (d: Pending, alias: string, extra: Record<string, unknown> = {}) =>
       pc.request.post('/api/setup/enroll', {
+        headers: identity(d),
         data: {
           code,
           device_key: d.serial, // demo agent PCs: the device key is the serial
@@ -156,6 +159,7 @@ test.describe('Orbit Setup', () => {
     const asked: [Pending, { id: number; name: string }][] = [[second, itRoom], ...(third ? [[third, accounts] as [Pending, typeof accounts]] : [])]
     for (const [d, r] of asked) {
       const res = await pc.request.post('/api/setup/enroll', {
+        headers: identity(d),
         data: {
           code: 'DEM-0RB-1T',
           device_key: d.serial,

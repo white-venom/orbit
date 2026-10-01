@@ -13,23 +13,28 @@ from conftest import db_url_for, make_settings
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app import discovery
 from app.config import Settings
 from app.db import Base, make_engine, make_sessionmaker
 from app.discovery import (
     AGENT_NOTE,
+    FIRST_SEEN_KEY,
     KEY_NEIGHBORS,
+    MAX_NEW_PER_AGENT,
+    MAX_NEW_PER_RUN,
     PRIVATE_MAC,
     DiscoveryRunner,
     HostFind,
     ProbeOptions,
     ProbeResult,
+    load_first_seen,
     mac_vendor,
     normalize_mac,
     parse_neighbors,
     parse_sources,
 )
-from app.models import Device, Event, Firewall
-from app.timeutil import utcnow
+from app.models import AppSetting, AuditLog, Device, Event, Firewall
+from app.timeutil import iso, utcnow
 
 HP_MAC = "3C:52:82:1A:7F:02"  # HP
 CAM_MAC = "44:19:B6:00:00:07"  # Hikvision
@@ -205,7 +210,16 @@ def test_one_find_per_mac_across_agents(
     stats = r.run()
     assert stats is not None and stats.sources == ["agents"] and stats.hosts_probed == 0
     assert set(zbx.calls[0]["hostids"]) == {"101", "102"}  # approved agents only
-    assert (stats.agents, stats.found, stats.new, stats.known) == (2, 3, 3, 0)
+    # Both PCs list the printer: listed now. The camera and the phone (one PC each) wait for a second sighting.
+    assert (stats.agents, stats.found, stats.new, stats.known, stats.waiting) == (2, 3, 1, 0, 2)
+    assert any("New devices seen once" in e and e.endswith(": 2") for e in stats.errors)
+    with factory() as db:
+        assert [d.primary_ip for d in scan_rows(db)] == ["192.168.5.40"]
+    # The PCs' next tables list them again.
+    zbx.set("101", now - timedelta(minutes=1), [nb("192.168.5.40", HP_MAC), nb("192.168.5.50", CAM_MAC, "stale")])
+    zbx.set("102", now - timedelta(minutes=2), [nb("192.168.5.40", HP_MAC, "stale"), nb("192.168.5.60", PLAIN_MAC)])
+    stats = r.run()
+    assert stats is not None and (stats.found, stats.new, stats.waiting) == (3, 2, 0)
     with factory() as db:
         rows = {d.primary_ip: d for d in scan_rows(db)}
         assert set(rows) == {"192.168.5.40", "192.168.5.50", "192.168.5.60"}
@@ -224,9 +238,10 @@ def test_one_find_per_mac_across_agents(
             2,
         )
         assert info["seen_by"] == ["HO-R1-PC01", "HO-R1-PC02"] and info["sources"] == ["agents"]
-        assert info["kind"] == "unknown" and info["first_run_id"] == stats.id
-        # last seen = the newest table in which it was reachable (PC01, 3 minutes ago), not the run time
-        assert prn.last_seen_at == (now - timedelta(minutes=3)).replace(microsecond=0)
+        assert info["kind"] == "unknown" and info["first_run_id"] != stats.id  # made by the first run
+        assert rows["192.168.5.50"].hardware["discovery"]["first_run_id"] == stats.id
+        # last seen = the newest table in which it was reachable (PC01, 1 minute ago), not the run time
+        assert prn.last_seen_at == (now - timedelta(minutes=1)).replace(microsecond=0)
         assert prn.ips == [
             {"interface": "scan", "ip": "192.168.5.40", "prefix": 32, "mac": HP_MAC, "gateway": None, "dhcp": False}
         ]
@@ -259,6 +274,20 @@ def test_known_devices_by_mac_or_ip_and_firewalls_are_not_listed(
                 primary_ip="192.168.5.2",
             )
         )
+        # An unknown device an admin approved as a printer: discovery's own find, so its "last seen" does move.
+        db.add(
+            Device(
+                device_key=f"SCAN-{HP_MAC}",
+                serial=f"SCAN-{HP_MAC}",
+                hostname="HO-PRN01",
+                type="printer",
+                state="approved",
+                discovered_by="scan",
+                primary_ip="192.168.5.40",
+                hardware={"discovery": {"mac": HP_MAC}},
+                last_seen_at=now - timedelta(days=1),
+            )
+        )
         db.add(Firewall(name="HO FortiGate", brand="fortigate", mgmt_ip="192.168.5.1"))
         db.commit()
     zbx = FakeZabbix()
@@ -270,14 +299,22 @@ def test_known_devices_by_mac_or_ip_and_firewalls_are_not_listed(
             nb("192.168.5.2", "00:11:22:33:44:02"),  # a manual device, by IP
             nb("192.168.5.77", "10:FF:E0:00:00:12"),  # PC02's MAC at another IP (e.g. its second address)
             nb("192.168.5.12", "10:FF:E0:00:00:12", "stale"),
+            nb("192.168.5.40", HP_MAC),  # the approved printer
         ],
     )
-    stats = runner(tmp_path, factory, zbx).run()
-    assert stats is not None and (stats.found, stats.known, stats.new) == (3, 3, 0)
     with factory() as db:
-        assert scan_rows(db) == []
+        pc2_seen = db.scalar(select(Device.last_seen_at).where(Device.device_key == "AGENT-2"))
+    stats = runner(tmp_path, factory, zbx).run()
+    assert stats is not None and (stats.found, stats.known, stats.new) == (4, 4, 0)
+    with factory() as db:
+        assert [d.state for d in scan_rows(db)] == ["approved"]
         pc2 = db.scalar(select(Device).where(Device.device_key == "AGENT-2"))
-        assert pc2 is not None and pc2.last_seen_at == now  # reachable in PC01's table
+        # Reachable in PC01's table, but an agent PC has its own data: one PC's table never moves its "last seen".
+        assert pc2 is not None and pc2.last_seen_at == pc2_seen and pc2_seen is not None and pc2_seen < now
+        sw = db.scalar(select(Device).where(Device.device_key == "MANUAL-1"))
+        assert sw is not None and sw.last_seen_at is None  # nor that of a device added by hand
+        prn = db.scalar(select(Device).where(Device.device_key == f"SCAN-{HP_MAC}"))
+        assert prn is not None and prn.last_seen_at == now
 
 
 def test_old_tables_and_bad_values_are_skipped(
@@ -291,7 +328,7 @@ def test_old_tables_and_bad_values_are_skipped(
     assert stats is not None and (stats.agents, stats.found) == (0, 0)
     assert any("No PC has sent a neighbour table yet" in e for e in stats.errors)
     stats = runner(tmp_path, factory, zbx, discovery_max_age_days=10).run()
-    assert stats is not None and (stats.agents, stats.new) == (1, 1)
+    assert stats is not None and (stats.agents, stats.new, stats.waiting) == (1, 0, 1)  # read (first sighting)
 
 
 def test_stale_only_device_is_listed_but_never_revived_by_stale_entries(
@@ -299,8 +336,10 @@ def test_stale_only_device_is_listed_but_never_revived_by_stale_entries(
 ) -> None:
     now = utcnow()
     zbx = FakeZabbix()
-    zbx.set("101", now - timedelta(minutes=5), [nb("192.168.5.40", HP_MAC, "stale")])
+    zbx.set("101", now - timedelta(minutes=10), [nb("192.168.5.40", HP_MAC, "stale")])
     r = runner(tmp_path, factory, zbx)
+    r.run()  # first sighting
+    zbx.set("101", now - timedelta(minutes=5), [nb("192.168.5.40", HP_MAC, "stale")])
     r.run()
     with factory() as db:
         d = scan_rows(db)[0]
@@ -411,7 +450,7 @@ def test_agents_and_probe_together(tmp_path: Path, factory: sessionmaker[Session
         return ProbeResult(finds=[HostFind(ip="192.168.9.41", ports={9100}, icmp=True, sources={"probe"})])
 
     zbx = ZabbixNoRules()
-    zbx.set("101", now, [nb("192.168.9.41", HP_MAC), nb("192.168.9.42", "00:11:22:33:44:42")])
+    zbx.set("101", now - timedelta(minutes=5), [nb("192.168.9.41", HP_MAC), nb("192.168.9.42", "00:11:22:33:44:42")])
     r = DiscoveryRunner(
         settings_for(tmp_path, discovery_sources="agents,active", discovery_subnets="192.168.9.40/29"),
         factory,
@@ -419,6 +458,10 @@ def test_agents_and_probe_together(tmp_path: Path, factory: sessionmaker[Session
         zabbix_client=zbx,
     )
     assert r.sources == ["agents", "probe", "zabbix"]
+    stats = r.run()
+    # A MAC only one PC reported waits for a second sighting, even when the probe answered at its address.
+    assert stats is not None and (stats.found, stats.new, stats.waiting) == (2, 0, 2)
+    zbx.set("101", now, [nb("192.168.9.41", HP_MAC), nb("192.168.9.42", "00:11:22:33:44:42")])
     stats = r.run()
     assert stats is not None and (stats.found, stats.new) == (2, 2)
     with factory() as db:
@@ -433,9 +476,12 @@ def test_open_unknown_superseded_when_an_agent_reports_its_mac(
 ) -> None:
     now = utcnow()
     zbx = FakeZabbix()
-    zbx.set("101", now, [nb("192.168.5.40", "00:11:22:33:44:40")])
+    zbx.set("101", now - timedelta(minutes=5), [nb("192.168.5.40", "00:11:22:33:44:40")])
     r = runner(tmp_path, factory, zbx)
     r.run()
+    zbx.set("101", now, [nb("192.168.5.40", "00:11:22:33:44:40")])
+    listed = r.run()
+    assert listed is not None and listed.new == 1
     with factory() as db:
         # The agent gets installed on that PC; it reports the same MAC on a new address.
         add_agent(db, 7, "192.168.5.47", "00:11:22:33:44:40")
@@ -451,14 +497,15 @@ def test_run_history_survives_a_restart(
     tmp_path: Path, factory: sessionmaker[Session], office: dict[str, Device]
 ) -> None:
     zbx = FakeZabbix()
-    zbx.set("101", utcnow(), [nb("192.168.5.40", HP_MAC)])
+    zbx.set("101", utcnow(), [nb("192.168.5.40", HP_MAC), nb("192.168.5.41", CAM_MAC)])
+    zbx.set("102", utcnow(), [nb("192.168.5.40", HP_MAC)])
     first = runner(tmp_path, factory, zbx)
     stats = first.run()
     assert stats is not None
     later = runner(tmp_path, factory, zbx)  # a new process: nothing in memory
     last = later.status()["last_run"]
     assert last is not None and last.id == stats.id and last.new == 1 and last.sources == ["agents"]
-    assert last.finished_at == stats.finished_at
+    assert last.waiting == 1 and last.finished_at == stats.finished_at
 
 
 def test_notes_without_zabbix_and_unknown_source_words(tmp_path: Path, factory: sessionmaker[Session]) -> None:
@@ -489,7 +536,204 @@ def test_too_many_neighbours_are_capped(
     tmp_path: Path, factory: sessionmaker[Session], office: dict[str, Device]
 ) -> None:
     zbx = FakeZabbix()
-    zbx.set("101", utcnow(), [nb(f"10.2.0.{i}", f"00:11:22:33:55:{i:02X}") for i in range(1, 31)])
-    stats = runner(tmp_path, factory, zbx, discovery_max_hosts=10).run()
-    assert stats is not None and stats.new == 10
+    table = [nb(f"10.2.0.{i}", f"00:11:22:33:55:{i:02X}") for i in range(1, 31)]
+    zbx.set("101", utcnow() - timedelta(minutes=5), table)
+    r = runner(tmp_path, factory, zbx, discovery_max_hosts=10)
+    stats = r.run()
+    assert stats is not None and (stats.new, stats.waiting) == (0, 10)
     assert any("only the 10 seen last are used" in e for e in stats.errors)
+    zbx.set("101", utcnow(), table)
+    stats = r.run()
+    assert stats is not None and stats.new == 10
+
+
+# ---- Flood guard (security review B9) --------------------------------------------------------------------------------
+
+
+def unique_table(agent: int, n: int) -> list[dict[str, Any]]:
+    """n neighbours only this PC lists."""
+    return [
+        nb(f"10.{agent}.{i // 250}.{i % 250 + 1}", f"00:11:22:{agent:02X}:{i // 256:02X}:{i % 256:02X}")
+        for i in range(n)
+    ]
+
+
+def test_new_mac_needs_a_second_sighting_that_survives_a_restart(
+    tmp_path: Path, factory: sessionmaker[Session], office: dict[str, Device]
+) -> None:
+    now = utcnow()
+    zbx = FakeZabbix()
+    zbx.set("101", now - timedelta(minutes=20), [nb("192.168.5.40", HP_MAC)])
+    stats = runner(tmp_path, factory, zbx).run()
+    assert stats is not None and (stats.found, stats.new, stats.waiting) == (1, 0, 1)
+    with factory() as db:
+        assert scan_rows(db) == [] and db.scalars(select(Event)).all() == []
+        assert load_first_seen(db, utcnow()) == {HP_MAC: now - timedelta(minutes=20)}
+    # The same table read again (the PC has sent nothing new since) is not a second sighting.
+    stats = runner(tmp_path, factory, zbx).run()
+    assert stats is not None and (stats.new, stats.waiting) == (0, 1)
+    # The PC's next table is, also for a new process (the first sighting is in the database).
+    zbx.set("101", now, [nb("192.168.5.40", HP_MAC)])
+    stats = runner(tmp_path, factory, zbx).run()
+    assert stats is not None and (stats.new, stats.waiting) == (1, 0)
+    with factory() as db:
+        assert [d.device_key for d in scan_rows(db)] == [f"SCAN-{HP_MAC}"]
+        assert load_first_seen(db, utcnow()) == {}  # listed: not kept any more
+
+
+def test_first_sightings_expire_after_two_days(
+    tmp_path: Path, factory: sessionmaker[Session], office: dict[str, Device]
+) -> None:
+    now = utcnow()
+    with factory() as db:
+        db.add(
+            AppSetting(
+                key=FIRST_SEEN_KEY,
+                value={
+                    HP_MAC: iso(now - timedelta(days=3)),  # too old: this table is a first sighting again
+                    CAM_MAC: iso(now - timedelta(days=1)),
+                    "junk": iso(now),
+                    PLAIN_MAC: 5,
+                },
+            )
+        )
+        db.commit()
+    zbx = FakeZabbix()
+    zbx.set("101", now, [nb("192.168.5.40", HP_MAC), nb("192.168.5.50", CAM_MAC)])
+    stats = runner(tmp_path, factory, zbx).run()
+    assert stats is not None and (stats.new, stats.waiting) == (1, 1)
+    with factory() as db:
+        assert [d.device_key for d in scan_rows(db)] == [f"SCAN-{CAM_MAC}"]
+        assert load_first_seen(db, utcnow()) == {HP_MAC: now}
+
+
+def test_first_sightings_per_pc_and_run_are_limited(
+    tmp_path: Path, factory: sessionmaker[Session], office: dict[str, Device], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(discovery, "FIRST_SEEN_PER_AGENT", 5)
+    monkeypatch.setattr(discovery, "FIRST_SEEN_PER_RUN", 8)
+    monkeypatch.setattr(discovery, "FIRST_SEEN_MAX", 6)
+    zbx = FakeZabbix()
+    zbx.set("101", utcnow(), unique_table(1, 10))
+    zbx.set("102", utcnow(), unique_table(2, 10))
+    stats = runner(tmp_path, factory, zbx).run()
+    assert stats is not None and (stats.found, stats.new, stats.waiting) == (20, 0, 8)  # 5 of PC01, 3 of PC02
+    assert any("New devices not noted this run (at most 5 per reporting PC and 8 per run)" in e for e in stats.errors)
+    with factory() as db:
+        assert len(load_first_seen(db, utcnow())) == 6  # the store keeps at most FIRST_SEEN_MAX
+
+
+def test_new_devices_are_limited_per_pc_and_per_run(
+    tmp_path: Path, factory: sessionmaker[Session], office: dict[str, Device]
+) -> None:
+    assert (MAX_NEW_PER_AGENT, MAX_NEW_PER_RUN) == (32, 128)
+    now = utcnow()
+    with factory() as db:
+        for n in (4, 5, 6):
+            add_agent(db, n, f"192.168.5.{10 + n}", f"10:FF:E0:00:00:{10 + n:02X}")
+        db.commit()
+    zbx = FakeZabbix()
+    sizes = {1: 40, 2: 30, 4: 30, 5: 30, 6: 30}  # 160 devices each only one PC lists
+
+    def tables(at: datetime) -> None:
+        for agent, n in sizes.items():
+            rows = unique_table(agent, n)
+            if agent in (1, 2):
+                rows.append(nb("192.168.5.40", HP_MAC))  # both list the printer
+            zbx.set(str(100 + agent), at, rows)
+
+    tables(now - timedelta(minutes=10))
+    r = runner(tmp_path, factory, zbx)
+    stats = r.run()
+    assert stats is not None and (stats.found, stats.new, stats.waiting, stats.deferred) == (161, 1, 160, 0)
+    tables(now - timedelta(minutes=5))
+    stats = r.run()
+    # PC01: 32 of its 40; PC02, PC04, PC05: 30 each; PC06: the 6 left of the 128.
+    assert stats is not None and (stats.new, stats.deferred, stats.waiting) == (128, 32, 0)
+    assert any(
+        e
+        == "New devices over this run's limit (at most 32 per reporting PC and 128 per run), listed in a later run: 32"
+        for e in stats.errors
+    )
+    with factory() as db:
+        assert len(scan_rows(db)) == 129
+        assert len(db.scalars(select(Event).where(Event.kind == "new_device")).all()) == 129
+        per_pc = {a: sum(1 for d in scan_rows(db) if d.primary_ip.startswith(f"10.{a}.")) for a in sizes}
+        assert per_pc == {1: 32, 2: 30, 4: 30, 5: 30, 6: 6}
+    # The rest come in the next run (seen twice already: same tables).
+    stats = r.run()
+    assert stats is not None and (stats.new, stats.deferred) == (32, 0)
+    with factory() as db:
+        assert len(scan_rows(db)) == 161
+
+
+def scan_row(key: str, ip: str, mac: str | None, retired_days: float | None, **kw: Any) -> Device:
+    info: dict[str, Any] = {"kind": "unknown", "sources": ["agents"], "auto_retired": True}
+    if mac:
+        info["mac"] = mac
+    info.update(kw.pop("info", {}))
+    now = utcnow()
+    values: dict[str, Any] = {
+        "device_key": key,
+        "serial": key,
+        "hostname": ip,
+        "type": "unknown",
+        "state": "retired" if retired_days is not None else "pending",
+        "discovered_by": "scan",
+        "primary_ip": ip,
+        "notes": f"{AGENT_NOTE}. Maker (from the MAC): HP",
+        "hardware": {"discovery": info},
+        "created_at": now - timedelta(days=60),
+        "last_seen_at": now - timedelta(days=45),
+        "retired_at": now - timedelta(days=retired_days) if retired_days is not None else None,
+    }
+    values.update(kw)
+    return Device(**values)
+
+
+def test_untouched_unknowns_retired_30_days_ago_are_deleted(
+    tmp_path: Path, factory: sessionmaker[Session], office: dict[str, Device]
+) -> None:
+    with factory() as db:
+        rows = {
+            "old": scan_row("SCAN-00:11:22:00:00:01", "192.168.5.101", "00:11:22:00:00:01", 31),
+            "old_probe": scan_row("SCAN-192.168.5.102", "192.168.5.102", None, 40, notes="Found by network scan"),
+            "recent": scan_row("SCAN-00:11:22:00:00:03", "192.168.5.103", "00:11:22:00:00:03", 10),
+            "audited": scan_row("SCAN-00:11:22:00:00:04", "192.168.5.104", "00:11:22:00:00:04", 31),
+            "ignored": scan_row(
+                "SCAN-192.168.5.105", "192.168.5.105", None, 60, info={"auto_retired": False, "ignored": True}
+            ),
+            "removed": scan_row("SCAN-192.168.5.106", "192.168.5.106", None, 60, info={"auto_retired": False}),
+            "alias": scan_row("SCAN-00:11:22:00:00:07", "192.168.5.107", "00:11:22:00:00:07", 31, alias="Old printer"),
+            "notes": scan_row("SCAN-00:11:22:00:00:08", "192.168.5.108", "00:11:22:00:00:08", 31, notes="Lab printer"),
+            "event": scan_row("SCAN-00:11:22:00:00:09", "192.168.5.109", "00:11:22:00:00:09", 31),
+            "listed": scan_row(f"SCAN-{CAM_MAC}", "192.168.5.110", CAM_MAC, 31),
+            "pending": scan_row("SCAN-00:11:22:00:00:0B", "192.168.5.111", "00:11:22:00:00:0B", None),
+        }
+        db.add_all(rows.values())
+        db.flush()
+        for d in rows.values():
+            db.add(
+                Event(kind="new_device", title=f"Unknown device found on the network: {d.primary_ip}", device_id=d.id)
+            )
+        db.add(Event(kind="device_offline", title="offline", device_id=rows["event"].id))
+        db.add(AuditLog(action="device.update", target_type="device", target_id=rows["audited"].id, username="admin"))
+        db.commit()
+        ids = {k: d.id for k, d in rows.items()}
+    zbx = FakeZabbix()
+    # PC01 still lists the camera (stale: it stays retired, and is not deleted while a PC lists it).
+    zbx.set("101", utcnow(), [nb("192.168.5.110", CAM_MAC, "stale"), nb("192.168.5.12", "10:FF:E0:00:00:12")])
+    stats = runner(tmp_path, factory, zbx).run()
+    assert stats is not None and stats.deleted == 2 and stats.new == 0
+    assert "Unknown devices retired automatically over 30 days ago and never touched, deleted: 2" in stats.errors
+    with factory() as db:
+        left = {d.id for d in scan_rows(db)}
+        assert left == {ids[k] for k in rows if k not in ("old", "old_probe")}
+        gone = {ids["old"], ids["old_probe"]}
+        assert db.scalars(select(Event).where(Event.device_id.in_(gone))).all() == []
+        assert len(db.scalars(select(Event).where(Event.device_id.in_(left))).all()) == len(left) + 1
+        assert db.get(Device, ids["listed"]).state == "retired"  # type: ignore[union-attr]
+    # Nothing more to delete in the next run.
+    stats = runner(tmp_path, factory, zbx).run()
+    assert stats is not None and stats.deleted == 0
+    assert not any("deleted" in e for e in stats.errors)
