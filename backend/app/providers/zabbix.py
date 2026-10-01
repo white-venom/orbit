@@ -99,7 +99,35 @@ SWITCH_TEMPLATES_DEFAULT = ["Network Generic Device by SNMP", "Orbit Switch SNMP
 SNMP_AUTH_PROTOCOLS = {"md5": 0, "sha1": 1, "sha224": 2, "sha256": 3, "sha384": 4, "sha512": 5}
 SNMP_PRIV_PROTOCOLS = {"des": 0, "aes128": 1, "aes192": 2, "aes256": 3}
 
-ITEM_SEARCH_PREFIXES = ["agent.ping", "system.", "vm.memory", "net.if.", "orbit.", "icmpping", "vpn.", "fw."]
+# The items of the regular (30-second) refresh. The orbit.* keys are listed one by one, not as "orbit.": the agents'
+# neighbour tables, work hours / app usage and PC events (SEPARATELY_READ_KEYS) are read by their own loops
+# (app/discovery.py, app/pc_data.py), and their large values would otherwise ride along on every refresh.
+ORBIT_ITEM_PREFIXES = [
+    KEY_INVENTORY,
+    KEY_IPS,
+    KEY_SOFTWARE,
+    KEY_PORTS,
+    KEY_INTERNET,
+    KEY_IDLE,
+    KEY_SESSIONS,  # also orbit.sessions.count
+    KEY_USERS,  # also orbit.users.count
+    KEY_SECURITY,
+    KEY_LOGONS,
+    KEY_OUTSIDE,
+    "orbit.linecheck.",  # KEY_LINECHECK_PREFIX (defined further down)
+    "orbit.switch.",
+]
+SEPARATELY_READ_KEYS = ("orbit.neighbors", "orbit.activity", "orbit.events")
+ITEM_SEARCH_PREFIXES = [
+    "agent.ping",
+    "system.",
+    "vm.memory",
+    "net.if.",
+    *ORBIT_ITEM_PREFIXES,
+    "icmpping",
+    "vpn.",
+    "fw.",
+]
 AGENT_STALE_SECONDS = 180
 API_OK_SECONDS = 24 * 3600  # a firewall shows api_connected for a day after a successful API test
 VALUE_TYPE_FLOAT = 0

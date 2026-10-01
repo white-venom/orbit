@@ -587,3 +587,33 @@ def test_sync_never_moves_an_approved_device_to_another_zabbix_host(db: Session,
     d = db.query(Device).filter_by(device_key="PF3ABC12").one()
     assert d.zabbix_host_id == "99999" and d.state == "approved"
     assert db.query(Event).filter_by(kind="duplicate_device", device_id=d.id).count() == 1
+
+
+def test_regular_refresh_reads_the_mapped_orbit_keys_but_not_the_separately_read_ones() -> None:
+    """Every orbit.* key the provider maps is in the 30-second refresh; the large items with their own readers
+    (neighbour tables, work hours / app usage, PC events) are not; every orbit.* key of the templates is one or
+    the other, so a new item needs a deliberate choice."""
+    import re
+
+    from app import discovery, pc_data
+    from app.providers import zabbix as z
+
+    prefixes = z.ITEM_SEARCH_PREFIXES
+    mapped = [v for k, v in vars(z).items() if k.startswith("KEY_") and isinstance(v, str) and v.startswith("orbit.")]
+    assert len(mapped) >= 15
+    for key in mapped:
+        assert any(key.startswith(p) for p in prefixes), key
+    assert z.KEY_LINECHECK_PREFIX in z.ORBIT_ITEM_PREFIXES
+    for key in (discovery.KEY_NEIGHBORS, pc_data.KEY_ACTIVITY, pc_data.KEY_EVENTS):
+        assert key in z.SEPARATELY_READ_KEYS
+        assert not any(key.startswith(p) for p in prefixes), key
+    templates = Path(__file__).resolve().parents[2] / "infra" / "zabbix"
+    keys = {
+        k
+        for f in templates.glob("*.yaml")
+        for k in re.findall(r"key:\s*'?(orbit\.[A-Za-z0-9_.]+)", f.read_text("utf-8"))
+    }
+    assert "orbit.inventory" in keys
+    for key in keys:
+        # A master item (orbit.linecheck) counts as covered when its dependent items (orbit.linecheck.*) are read.
+        assert key in z.SEPARATELY_READ_KEYS or any(f"{key}.".startswith(p) for p in prefixes), key
