@@ -1,0 +1,108 @@
+ORBIT - PHASE 2 DEMO GUIDE
+==========================
+Last updated: 2026-10-01 (evening)
+Same content as docs\project\DEMO-GUIDE.md. Kept up to date when anything changes.
+
+Orbit is already running. Nothing new needs to be installed on the server.
+
+
+!!! FIRST: DRIVE E: WILL FILL UP AROUND 2-3 PM !!!
+---------------------------------------------------
+Another program writes market-data files to E:\nsedata (about 3.4 GB per hour in market hours).
+When E: is full, the Orbit VM pauses and the dashboard stops working. Choose ONE:
+  1. Do the demo in the morning (before about 1 pm), or
+  2. Ask whoever owns E:\nsedata to delete old capture files tonight (not Orbit's files; we don't touch them), or
+  3. Tell the ops session "move the Orbit VM to C:" (done after office hours; C: has about 114 GB free).
+Check free space:  Get-PSDrive E      (Free should be well above 10 GB)
+
+
+1. BEFORE THE DEMO (about 10 minutes)
+-------------------------------------
+- Open https://192.168.5.67:8443 on this PC. Sign in as admin (your password).
+- If it does not open, run in PowerShell:
+      powershell -File C:\Users\SUJEET\Downloads\Orbit\infra\host\Get-OrbitLiveStatus.ps1
+  and look at the VM line. The VM starts by itself after a Windows restart.
+- Check drive E: (see above).
+
+
+2. PUT THE AGENT ON ONE DEMO PC (do it today or early tomorrow, about 10 minutes)
+---------------------------------------------------------------------------------
+Use your own laptop or PC on the office network (192.168.5.x). NOT this PC (WIN-OBU4J742GQC already has it).
+The trader PC only outside market hours. You need that PC's Windows admin password.
+
+ 1. Dashboard -> Admin -> Install codes -> New code (pick branch / room, valid 1 day, a few PCs) -> copy the code.
+ 2. On the demo PC open  https://orbit-setup-taupe.vercel.app
+    (or https://192.168.5.67:8443/get - at the certificate warning click Advanced -> Continue)
+    -> Download Orbit Setup.
+ 3. Run it. "Windows protected your PC" -> More info -> Run anyway -> Yes (admin password).
+ 4. Type the install code -> PC name (alias), branch, room (user / department optional) -> read the consent -> Install.
+    Takes 2-3 minutes.
+ 5. IF IT FAILS with "Zabbix Agent 2 cannot be stopped" (known first-install bug, fixed in the next version):
+    run Orbit Setup again, THEN in an ADMIN PowerShell on that PC run:
+        Restart-Service 'Zabbix Agent 2'
+    Without this restart the PC never appears in Orbit.
+ 6. Dashboard -> Pending -> tick the PC -> Approve to room.
+    Data appears within 5 minutes. Remote and Screenshot work once the device page no longer says
+    "No remote-control link yet" (a few minutes).
+
+Other way if Setup will not run: the PC's page -> Install agent (a zip + 3 PowerShell lines).
+
+
+3. WHAT TO SHOW (15-20 minutes, in this order)
+----------------------------------------------
+ 1. Overview (home)            - systems up, RDP servers, sessions, trading lines, internet status: one screen
+ 2. Devices                    - every PC with IP, room, internet, last used; filter, sort by IP, Columns menu
+ 3. The demo PC's page         - hardware (monitors, printers, Wi-Fi), software, open ports, users, data used,
+                                 security (BitLocker, admins, firewall), Activity (work hours, apps), Events (USB, crashes)
+ 4. RDP sessions               - who works on which server from which branch PC, live and history
+ 5. Login history              - who signed in where and when
+ 6. Security                   - antivirus, updates, risky software (AnyDesk/TeamViewer), disk health, encryption
+ 7. Remote (demo PC)           - Remote -> View only: see the screen without disturbing the user
+ 8. Screenshot (demo PC)       - one picture per signed-in session
+ 9. Message                    - Control -> Messages: pop-up "Orbit message from <you>: ..." on the demo PC
+10. Power (demo PC)            - restart with a warning countdown; "Trading PC" and "Never switch off" protect
+                                 trading desks (show the menu; restart only the demo PC)
+11. Scripts                    - Control -> Scripts: "Show free disk space" on the demo PC; result in Jobs
+12. Reports                    - Work hours / App usage / Compliance: Excel download (compliance = SEBI audit)
+13. New PC install             - Admin -> Install codes + the public link: staff install it themselves,
+                                 new PCs wait on Pending
+14. Staff rights + Audit log   - Admin -> Staff, Audit log: staff get only the rights you tick; everything is logged
+
+
+4. DO NOT (during the demo)
+---------------------------
+- Restart / shut down / Windows-update WIN-OBU4J742GQC (this PC): 3 people work on it and it runs Orbit itself.
+- Take a screenshot of this PC: it shows other people's sessions.
+- Restart the trader PC in market hours (Orbit refuses anyway).
+- Note: a test PC "ORBIT-LAB-01" may show in Pending (offline). Harmless; ops removes it after the demo.
+
+
+5. OPTIONAL: SHOW IT WITH 188 FAKE PCs (built-in demo data)
+-----------------------------------------------------------
+The live dashboard has only 2-3 real PCs. To show how it looks for the whole office (branches, many RDP servers,
+30 days of reports), run a local demo copy on this PC in two PowerShell windows (nothing touches the live system):
+
+  Window 1 (backend):
+      cd C:\Users\SUJEET\Downloads\Orbit\backend
+      $env:ORBIT_DATABASE_URL = "sqlite:///" + ($env:TEMP -replace '\\', '/') + "/orbit-demo.db"
+      .\.venv\Scripts\uvicorn.exe app.main:app --port 8000
+
+  Window 2 (dashboard):
+      $env:Path = "C:\Users\SUJEET\tools\node-v24.21.0-win-x64;" + $env:Path
+      cd C:\Users\SUJEET\Downloads\Orbit\frontend
+      npm run dev
+
+  Open http://localhost:5173 and sign in:  admin / orbit-admin-123   (demo copy only)
+  Remote, screenshots and power are simulated there, so they "work" at once.
+  After the demo press Ctrl+C in both windows.
+
+
+6. IF SOMETHING GOES WRONG
+--------------------------
+- Dashboard does not load        -> Get-OrbitLiveStatus.ps1 (section 1); check drive E:
+- Demo PC not on Pending (5 min) -> on that PC see C:\ProgramData\Orbit\install.log; run Orbit Setup again,
+                                    then Restart-Service 'Zabbix Agent 2' (admin PowerShell)
+- "No remote-control link yet"   -> wait 5 minutes; the MeshCentral agent links itself
+- A control action is refused    -> the reason is shown (users logged in, market hours, never switch off).
+                                    That is the safety rule working - say so.
+- Need help                      -> ask the ops session (it runs the live system).

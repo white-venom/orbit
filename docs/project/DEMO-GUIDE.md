@@ -1,6 +1,8 @@
 # Orbit — demo guide (Phase 1 + Phase 2)
 
-*Written 2026-10-01 for the Phase 2 demo. Everything here works on what is live today; nothing needs building.*
+*Written 2026-10-01 for the Phase 2 demo. Everything here works on what is live today; nothing needs building. A plain-text copy is `demo.txt` in the repo root; keep both the same.*
+
+> **Drive E: fills up around 2–3 pm on 2 Oct.** Another program writes market-data files to `E:\nsedata` (about 3.4 GB per hour in market hours); when E: is full the Orbit VM pauses. Do the demo in the morning, or have the owner of `E:\nsedata` delete old captures, or ask the ops session to move the Orbit VM to C: after office hours.
 
 ## 1. Before the demo (the evening before, or 30 minutes before)
 
@@ -42,7 +44,7 @@ Other ways if Setup won't run: the PC's page **Install agent** (zip + 3 PowerShe
 | 13 | New PC install | Admin → Install codes + the public link | Non-technical staff install it themselves; new PCs wait on Pending |
 | 14 | Staff rights + audit | Admin → Staff, Audit log | Staff get only the rights you tick; every action is logged |
 
-**Don't, during the demo:** restart / shut down / Windows-update **WIN-OBU4J742GQC** (this PC: 3 people work on it and it runs Orbit itself) · take a **screenshot of this PC** (it shows other people's sessions) · restart the trader PC in market hours (Orbit refuses anyway).
+**Don't, during the demo:** restart / shut down / Windows-update **WIN-OBU4J742GQC** (this PC: 3 people work on it and it runs Orbit itself) · take a **screenshot of this PC** (it shows other people's sessions) · restart the trader PC in market hours (Orbit refuses anyway). A test PC "ORBIT-LAB-01" may show on Pending (offline): harmless, the ops session removes it after the demo.
 
 ## 4. Optional: the full demo data (looks like 188 devices)
 
