@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     Automates docs\setup\03-inside-vm.md step 1 + 3 for updates:
-      1. git archive HEAD (only committed, tested code) -> orbit-src.tgz
+      1. git archive HEAD, or -Ref <commit> (only committed, tested code) -> orbit-src.tgz
       2. build the dashboard on Windows (tsc + vite) -> orbit-dist.tgz
       3. copy both to the VM over SSH (127.0.0.1:2222, key ~\.ssh\orbit_ed25519)
       4. in the VM: unpack, put the dashboard in /opt/orbit/src/frontend/dist and run
@@ -16,13 +16,19 @@
     sudo in the VM needs the guest password. It is read from the DPAPI file in <VmRoot>\secrets
     (only readable by the operator) and sent to 'sudo -S' on stdin; it is never printed or written.
 
+.PARAMETER Ref
+    The commit to deploy (default HEAD). For example the last commit before a bigger batch that must wait, while a
+    small fix has to go live now: .\Update-OrbitVM.ps1 -Ref 4d7ba2a
+
 .EXAMPLE
     .\Update-OrbitVM.ps1
     .\Update-OrbitVM.ps1 -SkipUiBuild      # backend/infra only; keeps the dashboard currently deployed
+    .\Update-OrbitVM.ps1 -Ref 4d7ba2a      # an earlier commit instead of HEAD
 #>
 [CmdletBinding()]
 param(
     [ValidateSet('orbit-test', 'orbit-live')][string]$Name = 'orbit-test',
+    [ValidatePattern('^[A-Za-z0-9._/-]{1,100}$')][string]$Ref = 'HEAD',
     [int]$SshPort = 0,
     [string]$VmRoot = 'E:\Orbit-VM',
     [string]$SshKey,
@@ -63,13 +69,15 @@ function Read-GuestPassword {
 
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 
-Step "1. Package the last commit"
+Step "1. Package the commit"
 $status = & $Git -C $Repo status --porcelain
-if ($status) { Write-Host "   Note: uncommitted changes are NOT deployed (only HEAD is)." -ForegroundColor Yellow }
-$head = (& $Git -C $Repo log -1 --format='%h %s')
-Write-Host "   HEAD: $head"
+if ($status) { Write-Host "   Note: uncommitted changes are NOT deployed (only the commit is)." -ForegroundColor Yellow }
+$commit = (& $Git -C $Repo rev-parse --verify --quiet "$Ref^{commit}")
+if ($LASTEXITCODE -ne 0 -or -not $commit) { throw "'$Ref' is not a commit in $Repo." }
+$head = (& $Git -C $Repo log -1 --format='%h %s' $commit)
+Write-Host "   Deploying: $head$(if ($Ref -ne 'HEAD') { "  (-Ref $Ref, not HEAD)" })"
 $srcTgz = Join-Path $Work 'orbit-src.tgz'
-Invoke-Native $Git @('-C', $Repo, 'archive', '--format=tar.gz', '--prefix=Orbit/', '-o', $srcTgz, 'HEAD')
+Invoke-Native $Git @('-C', $Repo, 'archive', '--format=tar.gz', '--prefix=Orbit/', '-o', $srcTgz, $commit)
 
 $distTgz = Join-Path $Work 'orbit-dist.tgz'
 # The build folder links to the repo's node_modules (a junction). Windows PowerShell 5.1's Remove-Item -Recurse

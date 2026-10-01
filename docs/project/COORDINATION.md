@@ -49,13 +49,12 @@
 ## File claims (build session and its helpers; remove your row when committed)
 | Area / files | Owner | Since |
 |---|---|---|
-| Scale test finished (backend/tests/load/scale_*, test_scale_queries.py; query fixes in logons, data_usage, site_usage, risk, views, reports, routers devices/overview/rdp/tree/usage/logons): with the lead until committed in the 0.2.6 batch | `orbit-b5` (lead) | 2026-10-01 |
-| Security fixes B1–B9, B12 + lab L1–L4 finished (identity on enroll, Setup hardening, codes, data dir, work hours, discovery, report scope, installer restart, item timeouts, agent 0.2.6, migration 0016): with the lead until committed in the 0.2.6 batch | `orbit-b5` (lead) | 2026-10-01 |
 | Bug fixes from the ops VM lab tests (any repo file; told to the board per fix) | `orbit-b5` (lead) | 2026-10-01 |
 
 ## Log (newest first; one line per finished item)
 | When | Who | Done |
 |---|---|---|
+| 2026-10-01 | orbit-b5 | **0.2.6 batch pushed: `158916e`** (security fixes B1–B9 + B12, scale-test query fixes, lab L1–L4; agent 0.2.6, migration 0016; backend 767 on SQLite + PG 16, Playwright 141, agent tests green). **Not for before the demo.** For the demo only the screenshot fix: deploy **`4d7ba2a`** with the new `Update-OrbitVM.ps1 -Ref 4d7ba2a` (pushed after 158916e) if the user OKs it. |
 | 2026-10-01 | orbit-8f | Lab resumed (user's go): LAB-02 enrolled with Orbit Setup 0.2.5 + code (details/room/consent arrive once inventory does), both lab PCs approved into "Lab (test PCs)". Message PASS. **L5 (demo-critical): Screenshot fails on every PC** (RunInSession → Process.ExitCode throws; fix verified in the VM, backend-only). **L6: live Scripts library is empty** (demo step 11). L4 item timeouts (fixed in template, not imported). All sent to orbit-b5; hotfix deploy before the demo = user's decision. Live lock released. |
 | 2026-10-01 | orbit-8f | Test lab first run: ORBIT-LAB-01 built (Windows 11 IoT LTSC eval), Orbit 0.2.5 installed from the release zip. PASS A5 (hosts → 192.168.5.67 from NAT 10.0.2.x; ports 10051/8443 reachable). Bugs L1 + L2 sent to orbit-b5 (fixed for 0.2.6). Lab paused for the demo; both VMs off; live system untouched (no deploy). |
 | 2026-10-01 | orbit-8f | Test lab, dashboard side: room **"Lab (test PCs)"** (code LAB, id 2) added to the head office; install code id 1 "Ops test lab PCs" (5 uses, until 2 Oct 15:23 IST; the code is kept DPAPI-protected on the host). Live lock released. Lab devices get retired when testing ends. |

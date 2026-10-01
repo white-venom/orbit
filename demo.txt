@@ -1,6 +1,6 @@
 ORBIT - PHASE 2 DEMO GUIDE
 ==========================
-Last updated: 2026-10-01 (night) - screenshot fix, message text, the disk-space script
+Last updated: 2026-10-01 (night) - screenshot fix (deploy commit 4d7ba2a), message text, the disk-space script
 Same content as docs\project\DEMO-GUIDE.md. Kept up to date when anything changes.
 
 Orbit is already running. Nothing new needs to be installed on the server.
@@ -24,8 +24,9 @@ Check free space:  Get-PSDrive E      (Free should be well above 10 GB)
   and look at the VM line. The VM starts by itself after a Windows restart.
 - Check drive E: (see above).
 - SCREENSHOT FIX (found by the lab tonight): on the live system Screenshot fails on every PC
-  ("could not capture the screen"). The fix is ready (commit add11bf). To have it in the demo, tell the ops
-  session: "deploy add11bf before the demo" (a 5-minute backend deploy; it also brings the message sender line and
+  ("could not capture the screen"). The fix is ready. To have it in the demo, tell the ops session:
+  "deploy the screenshot fix, commit 4d7ba2a, before the demo" (Update-OrbitVM.ps1 -Ref 4d7ba2a: a 5-minute
+  deploy, NOT the newer 0.2.6 batch; it also brings the message sender line and
   password confirmation when clearing "Trading PC"). Without that deploy: skip step 8 (Screenshot).
 - ADD THE DISK-SPACE SCRIPT (the live script library is empty), only if you want step 11:
   Dashboard -> Control -> Scripts -> New script:

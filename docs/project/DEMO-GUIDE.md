@@ -11,7 +11,7 @@
 | Orbit is up | Open `https://192.168.5.67:8443` in a browser on this PC and sign in as `admin` (your password). If it doesn't load: run `powershell -File C:\Users\SUJEET\Downloads\Orbit\infra\host\Get-OrbitLiveStatus.ps1` and look at the VM line. The VM starts by itself after a Windows restart. |
 | Drive E: has space | `Get-PSDrive E` → Free should be well above 10 GB. Another program fills E: with market-data captures (~50 GB a day); when E: is full the Orbit VM pauses. If it is low, free space on E: (not Orbit's folders) before the demo. |
 | A demo PC with the agent | Section 2. Do it the day before, not in front of the boss. |
-| **Screenshot fix** | Found by the lab: on the live system Screenshot fails on every PC. The fix is commit `add11bf`. To show screenshots, ask the ops session to "deploy add11bf before the demo" (a 5-minute backend deploy; it also brings the message sender line and the password confirmation when clearing "Trading PC"). Without it, skip step 8. |
+| **Screenshot fix** | Found by the lab: on the live system Screenshot fails on every PC. The fix is ready. To show screenshots, ask the ops session to "deploy the screenshot fix, commit 4d7ba2a, before the demo" (`Update-OrbitVM.ps1 -Ref 4d7ba2a`, a 5-minute deploy; **not** the newer 0.2.6 batch, which waits until after the demo; it also brings the message sender line and the password confirmation when clearing "Trading PC"). Without it, skip step 8. |
 | **Disk-space script** (for step 11) | The live script library is empty. Control → Scripts → **New script**: Name "Show free disk space", What it does "Lists every fixed disk with its size and free space.", Shell PowerShell, Stop after (seconds) 60, Script:<br>`Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' \| Select-Object DeviceID, @{n='Size GB'; e={[math]::Round($_.Size / 1GB, 1)}}, @{n='Free GB'; e={[math]::Round($_.FreeSpace / 1GB, 1)}} \| Format-Table -AutoSize \| Out-String -Width 120` → **Add script** (or skip step 11). |
 
 ## 2. Put the agent on one demo PC (about 10 minutes, Windows admin password needed)
@@ -38,7 +38,7 @@ Other ways if Setup won't run: the PC's page **Install agent** (zip + 3 PowerShe
 | 5 | Login history | Login history | Who signed in where and when |
 | 6 | Security | Security | Antivirus, updates, risky software (AnyDesk/TeamViewer), disk health, encryption |
 | 7 | **Remote help** | demo PC → **Remote** → View only | See the screen without disturbing the user (desktop / terminal / files) |
-| 8 | **Screenshot** | demo PC → **Screenshot** | One picture per signed-in session. **Only after the screenshot fix (`add11bf`) is deployed** (section 1); otherwise skip it and show Remote → View only |
+| 8 | **Screenshot** | demo PC → **Screenshot** | One picture per signed-in session. **Only after the screenshot fix (commit `4d7ba2a`) is deployed** (section 1); otherwise skip it and show Remote → View only |
 | 9 | **Message** | Control → Messages | A pop-up with your text on the demo PC (Windows titles it "Message from …"; after the next deploy the text starts with "Orbit message from <you>:") |
 | 10 | Power | demo PC → **Power** | Restart with a warning countdown; "Trading PC" and "Never switch off" protect trading desks (show the menu; restart only the demo PC) |
 | 11 | Scripts / software | Control → Scripts | "Show free disk space" on the demo PC; result per PC in Jobs (the live library is empty: add the script first, section 1, or skip this step) |
