@@ -186,7 +186,10 @@ if ($UploadOnly) {
     if ($fv.ProductName -ne 'Orbit' -or $fv.FileVersion -ne "$named.0") {
         throw "$leaf is not Orbit Setup $named (product '$($fv.ProductName)', file version $($fv.FileVersion))."
     }
-    Send-SetupToVm (Resolve-Path -LiteralPath $UploadOnly).Path
+    $exePath = (Resolve-Path -LiteralPath $UploadOnly).Path
+    # The file still matches its build record and has this repo's root CA and update keys (security review B11).
+    $null = Assert-OrbitSetupExe $exePath $Agent
+    Send-SetupToVm $exePath
     return
 }
 
@@ -278,6 +281,8 @@ using System.Reflection;
     $named = Join-Path $OutDir "Orbit-Setup-$Version.exe"
     Copy-Item -LiteralPath $setupExe -Destination $named -Force
     Copy-Item -LiteralPath $setupExe -Destination (Join-Path $OutDir 'Orbit-Setup.exe') -Force
+    # The build record (<exe>.build.json): -UploadOnly and Publish-OrbitSetupSite.ps1 accept only this exact file.
+    Write-OrbitSetupRecord $named $Version
     if (-not $NoPackageCopy) {
         $trayDir = Join-Path $Agent 'installer\bin\tray'
         New-Item -ItemType Directory -Path $trayDir -Force | Out-Null

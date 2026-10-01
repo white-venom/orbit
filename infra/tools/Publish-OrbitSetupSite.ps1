@@ -42,6 +42,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
+. (Join-Path $PSScriptRoot 'OrbitSigning.Common.ps1')
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Site = Join-Path $Repo 'web\setup-site'
 
@@ -63,8 +64,10 @@ $vi = (Get-Item -LiteralPath $SetupExe).VersionInfo
 if ($vi.ProductName -ne 'Orbit' -or $vi.FileDescription -notmatch 'Orbit Setup') { throw "$SetupExe is not an Orbit Setup program (product '$($vi.ProductName)', '$($vi.FileDescription)')." }
 $version = ($vi.FileVersion -replace '\.0$', '')
 if ($version -notmatch '^\d{1,4}\.\d{1,4}\.\d{1,6}$') { throw "$SetupExe has an unexpected version '$($vi.FileVersion)'." }
+# Only the exact file New-OrbitSetupExe.ps1 built, with this repo's root CA and update keys (security review B11).
+$facts = Assert-OrbitSetupExe (Resolve-Path -LiteralPath $SetupExe).Path (Join-Path $Repo 'agent')
 $bytes = (Get-Item -LiteralPath $SetupExe).Length
-$sha = (Get-FileHash -LiteralPath $SetupExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$sha = $facts.Sha256
 $size = if ($bytes -lt 1MB) { '{0:N0} KB' -f [math]::Ceiling($bytes / 1KB) } else { '{0:N1} MB' -f ($bytes / 1MB) }
 Write-Host "Publishing Orbit Setup $version ($size, SHA-256 $sha)"
 

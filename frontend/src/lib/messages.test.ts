@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { durationText, messageError, normalizeMessage, targetText } from './messages'
+import { durationText, messageError, normalizeMessage, senderLine, targetText } from './messages'
 
 describe('message text', () => {
   it('shows what msg.exe can show: one line, no double quotes', () => {
@@ -22,5 +22,11 @@ describe('message text', () => {
     expect(targetText('branches', 1)).toBe('1 branch')
     expect(durationText(1)).toBe('Shown for 1 minute, or until the user clicks OK.')
     expect(durationText(5)).toBe('Shown for 5 minutes, or until the user clicks OK.')
+  })
+
+  it('names the sender first, like the backend', () => {
+    expect(senderLine({ full_name: 'Ravi "R"\nVerma', username: 'ravi' })).toBe("Orbit message from Ravi 'R' Verma:")
+    expect(senderLine({ full_name: '', username: 'neha' })).toBe('Orbit message from neha:')
+    expect(senderLine(null)).toBe('Orbit message from IT:')
   })
 })

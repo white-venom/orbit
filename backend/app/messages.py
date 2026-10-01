@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from .errors import ApiError, forbidden
 from .jobs import Handler, JobContext, TargetOutcome, register
 from .mesh import CommandResult
-from .models import Branch, Device, Room
+from .models import Branch, Device, Room, User
 from .scope import Scope
 from .software import CONTROL_CHARS, ps_quote
 
@@ -67,6 +67,14 @@ def check_text(text: str) -> str:
     if len(t) > MAX_TEXT:
         raise ApiError(422, "validation_error", f"text: at most {MAX_TEXT} characters")
     return t
+
+
+def shown_text(text: str, user: User) -> str:
+    """What the PC shows: the sender first. Windows titles every msg.exe box "Message from SYSTEM", and anyone able to
+    run msg.exe could imitate that, so the name says who in IT sent it (security review B13). The dashboard's
+    preview builds the same line (lib/messages.ts)."""
+    who = normalize_text((user.full_name or "").strip() or user.username)[:60].strip() or "IT"
+    return f"Orbit message from {who}: {text}"
 
 
 # ---- targets -------------------------------------------------------------------------------------------------------

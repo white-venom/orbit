@@ -37,7 +37,10 @@ def send_message(body: MessageIn, request: Request, db: DbDep, bulk: SendDep, sc
     ids = core.resolve_targets(db, scope, body.device_ids, body.branch_ids, body.room_ids)
     devices = bulk.check(ids)
     params = core.job_params(
-        text, body.minutes, list(dict.fromkeys(body.branch_ids)), list(dict.fromkeys(body.room_ids))
+        core.shown_text(text, bulk.user),
+        body.minutes,
+        list(dict.fromkeys(body.branch_ids)),
+        list(dict.fromkeys(body.room_ids)),
     )
     job = create_job(
         db,

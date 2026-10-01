@@ -235,10 +235,10 @@ How: code reading, plus small local experiments against the backend in demo mode
 | B7 | A user-created `C:\ProgramData\Orbit` is locked in place, not replaced. A handle the user opened earlier keeps its rights and allows a swap of the setup folder while it runs as admin. | Medium | open (plausible) |
 | B8 | 30 wrong install codes in 10 minutes from one LAN device block every valid code in the whole office. | Low-Medium | open (confirmed) |
 | B9 | Discovery poisoning: one agent (or anyone sending as one while PSK is "both") can add about 1,000 fake devices every 30 minutes. Retired rows are never deleted. | Low-Medium | open (confirmed in code) |
-| B10 | "Trading PC" and "never switch off" can be cleared by anyone with `power.control`, without step-up. After that the market-hours rule no longer protects the PC. | Low | open |
-| B11 | Public page: the publish and upload scripts accept any `Orbit-Setup-<v>.exe` in Downloads that carries the right version strings, and the page teaches "Run anyway". | Low | open |
+| B10 | "Trading PC" and "never switch off" can be cleared by anyone with `power.control`, without step-up. After that the market-hours rule no longer protects the PC. | Low | **fixed 2026-10-01**: clearing either flag needs "Confirm it's you" and leaves a warning event (`power_rule_cleared`) |
+| B11 | Public page: the publish and upload scripts accept any `Orbit-Setup-<v>.exe` in Downloads that carries the right version strings, and the page teaches "Run anyway". | Low | **fixed 2026-10-01**: `New-OrbitSetupExe.ps1` writes `<exe>.build.json` (SHA-256, root CA, update keys); `-UploadOnly` and `Publish-OrbitSetupSite.ps1` refuse a file that changed since its build or carries another root CA or other update keys. 2-step verification for the Vercel and GitHub accounts: the user's step |
 | B12 | Orbit Setup accepts any signed release, including an older one. A stolen super-admin session can make new installs get an old version. | Low | open |
-| B13 | Pop-up messages show "Message from SYSTEM" with no sender, which makes phishing easy. `power.schedule` alone can switch PCs off at once ("Run now"). | Low | open (design) |
+| B13 | Pop-up messages show "Message from SYSTEM" with no sender, which makes phishing easy. `power.schedule` alone can switch PCs off at once ("Run now"). | Low | **fixed 2026-10-01**: every pop-up starts with "Orbit message from <name>:" (the preview shows it too); the `power.schedule` right says that "Run now" acts at once. `details.json` stays readable for the tray (no secrets in it): accepted |
 
 ### Details
 

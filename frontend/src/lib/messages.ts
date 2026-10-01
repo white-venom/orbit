@@ -38,6 +38,15 @@ export function normalizeMessage(text: string): string {
     .trimEnd()
 }
 
+/**
+ * The pop-up's first words: who in IT sent it (the backend's shown_text). Windows titles every such box "Message from
+ * SYSTEM", which anyone could imitate, so the text names the sender.
+ */
+export function senderLine(user: { full_name?: string | null; username: string } | null | undefined): string {
+  const who = normalizeMessage((user?.full_name ?? '').trim() || user?.username || '').slice(0, 60).trim() || 'IT'
+  return `Orbit message from ${who}:`
+}
+
 /** Why the message can't be sent yet, or null. */
 export function messageError(text: string, minutes: number): string | null {
   const t = normalizeMessage(text)

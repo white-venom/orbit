@@ -147,3 +147,67 @@ function Write-OrbitNoBom {
     param([string]$Path, [string]$Text)
     [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding($false)))
 }
+
+# ---- Orbit Setup build records (security review B11) -------------------------------------------------------------
+# New-OrbitSetupExe.ps1 writes <exe>.build.json next to each build; -UploadOnly and Publish-OrbitSetupSite.ps1 only
+# hand out a file that still matches its record and that has this repo's Orbit root CA and update keys built in, so a
+# swapped or foreign Orbit-Setup-<v>.exe in Downloads is never uploaded or published.
+
+function Get-OrbitSetupFacts {
+    # What an Orbit Setup program carries, read from its bytes (nothing is loaded or run): its SHA-256, the root CA
+    # (the PEM resource Orbit.RootCa.crt) and the update key ids (Orbit.UpdateKeys.txt).
+    param([string]$Path)
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $text = [Text.Encoding]::ASCII.GetString($bytes)
+    $cas = @([regex]::Matches($text, '-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----') | ForEach-Object {
+        (New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (, [Text.Encoding]::ASCII.GetBytes($_.Value))).Thumbprint
+    })
+    $ids = @([regex]::Matches($text, '"key_id":"([0-9a-f]{16})"') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    return [pscustomobject]@{ Sha256 = (Get-OrbitSha256Hex $bytes); RootCa = $cas; UpdateKeyIds = $ids }
+}
+
+function Get-OrbitTrustedKeyIds {
+    # The update key ids the PCs trust: agent\installer\update-pubkey.txt (+ update-pubkey.previous.txt in a rotation).
+    param([string]$AgentDir)
+    $ids = @()
+    foreach ($name in 'update-pubkey.txt', 'update-pubkey.previous.txt') {
+        $f = Join-Path $AgentDir "installer\$name"
+        if (Test-Path -LiteralPath $f) {
+            $k = ([IO.File]::ReadAllText($f)).Trim().TrimStart([char]0xFEFF) | ConvertFrom-Json
+            $ids += Get-OrbitKeyId ([Convert]::FromBase64String($k.n))
+        }
+    }
+    return @($ids | Sort-Object -Unique)
+}
+
+function Write-OrbitSetupRecord {
+    param([string]$Path, [string]$Version)
+    $f = Get-OrbitSetupFacts $Path
+    $record = [ordered]@{
+        file = (Split-Path -Leaf $Path); version = $Version; sha256 = $f.Sha256
+        built_at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); built_by = $env:USERNAME
+        root_ca = @($f.RootCa); update_keys = @($f.UpdateKeyIds)
+    }
+    Write-OrbitNoBom ($Path + '.build.json') ((ConvertTo-Json -InputObject $record -Depth 3) + "`n")
+}
+
+function Assert-OrbitSetupExe {
+    # Refuses an Orbit Setup program that changed since its build, or that trusts another root CA or other update keys
+    # than this repo. Returns its facts.
+    param([string]$Path, [string]$AgentDir)
+    $rec = $Path + '.build.json'
+    if (-not (Test-Path -LiteralPath $rec)) {
+        throw "$(Split-Path -Leaf $Path) has no build record ($(Split-Path -Leaf $rec)). Build it with New-OrbitSetupExe.ps1 (that writes the record), then upload / publish that file."
+    }
+    $r = ([IO.File]::ReadAllText($rec)).Trim().TrimStart([char]0xFEFF) | ConvertFrom-Json
+    $f = Get-OrbitSetupFacts $Path
+    if ($r.sha256 -ne $f.Sha256) { throw "$(Split-Path -Leaf $Path) changed since it was built (SHA-256 $($f.Sha256), the build record says $($r.sha256))." }
+    $caFile = Join-Path $AgentDir 'installer\bin\orbit-root-ca.crt'
+    if (Test-Path -LiteralPath $caFile) {
+        $want = (New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $caFile).Thumbprint
+        if (@($f.RootCa).Count -ne 1 -or $f.RootCa[0] -ne $want) { throw "$(Split-Path -Leaf $Path) has another Orbit root CA built in ($(@($f.RootCa) -join ', ')) than $caFile ($want)." }
+    }
+    $keys = Get-OrbitTrustedKeyIds $AgentDir
+    if (($f.UpdateKeyIds -join ',') -ne ($keys -join ',')) { throw "$(Split-Path -Leaf $Path) trusts update keys $($f.UpdateKeyIds -join ', '); this repo trusts $($keys -join ', '). Rebuild it." }
+    return $f
+}

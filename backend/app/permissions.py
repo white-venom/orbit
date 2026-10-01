@@ -31,7 +31,12 @@ CATALOG: list[dict[str, Any]] = [
     },
     {"key": "remote.screenshot", "label": "Take a screenshot of a PC's screen", "group": "Remote", "phase": 2},
     {"key": "power.control", "label": "Restart, shut down, sleep and wake PCs", "group": "Power", "phase": 2},
-    {"key": "power.schedule", "label": "Create and change power schedules", "group": "Power", "phase": 2},
+    {
+        "key": "power.schedule",
+        "label": 'Create and change power schedules ("Run now" switches PCs off at once)',
+        "group": "Power",
+        "phase": 2,
+    },
     {"key": "scripts.run", "label": "Run scripts from the library on PCs", "group": "Scripts and software", "phase": 2},
     {
         "key": "software.install",

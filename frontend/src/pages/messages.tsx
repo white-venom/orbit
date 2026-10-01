@@ -17,9 +17,11 @@ import {
   normalizeMessage,
   recentMessages,
   sendMessage,
+  senderLine,
   targetText,
   type TargetMode,
 } from '@/lib/messages'
+import { useAuth } from '@/lib/auth'
 import { useTree } from '@/lib/queries'
 import { Button } from '@/components/ui/button'
 import { Card, CardHeader } from '@/components/ui/card'
@@ -92,6 +94,7 @@ function PlacePicker({ mode, value, onChange }: { mode: 'branches' | 'rooms'; va
 }
 
 function Preview({ text, minutes }: { text: string; minutes: number }) {
+  const { user } = useAuth()
   const shown = normalizeMessage(text)
   return (
     <div className="flex flex-col gap-1.5">
@@ -102,7 +105,7 @@ function Preview({ text, minutes }: { text: string; minutes: number }) {
           <X className="size-3.5" aria-hidden />
         </div>
         <p className="min-h-12 whitespace-pre-wrap break-words px-3 py-3 text-sm text-text">
-          {shown || <span className="text-subtle">Your message appears here.</span>}
+          {senderLine(user)} {shown || <span className="text-subtle">Your message appears here.</span>}
         </p>
         <div className="flex justify-end border-t border-border px-3 py-2">
           <span className="rounded-sm border border-border-strong px-4 py-0.5 text-xs text-text" aria-hidden>

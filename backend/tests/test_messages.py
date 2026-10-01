@@ -81,7 +81,9 @@ def test_send_to_pcs_runs_msg_exe_and_audits_each_pc(admin: TestClient) -> None:
         job["kind"] == "message"
         and job["title"] == "Message to 3 devices: \"Server restart at 7 pm. Save your 'work'.\""
     )
-    assert job["params"]["text"] == "Server restart at 7 pm. Save your 'work'." and job["params"]["minutes"] == 10
+    # The PC shows who sent it first (security review B13); the job title keeps the message itself.
+    shown = "Orbit message from Super Admin: Server restart at 7 pm. Save your 'work'."
+    assert job["params"]["text"] == shown and job["params"]["minutes"] == 10
     with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
         j = db.get(ControlJob, job["id"])
         assert j is not None and j.expires_at is not None
@@ -97,11 +99,13 @@ def test_send_to_pcs_runs_msg_exe_and_audits_each_pc(admin: TestClient) -> None:
     }
     call = mesh.calls_of("run_command")[0]
     assert call.args["as_user"] is False and "$Seconds = 600" in call.args["script"]
-    assert "$Text = 'Server restart at 7 pm. Save your ''work''.'" in call.args["script"]
+    assert (
+        "$Text = 'Orbit message from Super Admin: Server restart at 7 pm. Save your ''work''.'" in call.args["script"]
+    )
 
     entries = [e for e in audit_rows(admin, "message") if e.get("job_id") == job["id"]]
     assert len(entries) == 3 and {e["target"]["name"] for e in entries} == set(pcs)
-    assert all(e["text"] == "Server restart at 7 pm. Save your 'work'." and e["minutes"] == 10 for e in entries)
+    assert all(e["text"] == shown and e["minutes"] == 10 for e in entries)
 
 
 def test_branch_and_room_targets_and_scope(admin: TestClient) -> None:
@@ -173,7 +177,9 @@ def test_jobs_page_and_retry(admin: TestClient) -> None:
 
     staff = staff_client(admin, "sender", ["devices.view", "messages.send"], {"all": True})
     listed = staff.get("/api/jobs", params={"kind": "message"}).json()["items"]
-    assert [j["id"] for j in listed] == [job["id"]] and listed[0]["params"]["text"] == "Hello"
+    assert [j["id"] for j in listed] == [job["id"]] and listed[0]["params"][
+        "text"
+    ] == "Orbit message from Super Admin: Hello"
     assert staff.get("/api/control/devices", params={"right": "messages.send"}).status_code == 200
 
     mesh.fail_nodes.clear()
@@ -184,4 +190,13 @@ def test_jobs_page_and_retry(admin: TestClient) -> None:
     run_jobs(admin)
     assert admin.get(f"/api/jobs/{retry['id']}").json()["targets"][0]["status"] == "ok"
     entry = audit_rows(admin, "message")[-1]
-    assert entry["retry_of"] == job["id"] and entry["text"] == "Hello"
+    assert entry["retry_of"] == job["id"] and entry["text"] == "Orbit message from Super Admin: Hello"
+
+
+def test_the_pop_up_names_the_sender_first() -> None:
+    """Windows titles every msg.exe box "Message from SYSTEM": the text itself says who in IT sent it (B13)."""
+    from app.models import User
+
+    odd = User(username="ravi", full_name='Ravi "R"\nVerma')
+    assert core.shown_text("Hi", odd) == "Orbit message from Ravi 'R' Verma: Hi"
+    assert core.shown_text("Hi", User(username="neha", full_name="")) == "Orbit message from neha: Hi"
