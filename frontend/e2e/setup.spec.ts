@@ -109,14 +109,16 @@ test.describe('Orbit Setup', () => {
     const pending = ((await (await page.request.get('/api/devices/pending')).json()).items as Pending[]).filter(
       (d) => d.type !== 'unknown' && d.discovered_by === 'agent',
     )
-    // Three pending agent PCs: these demo PCs when still pending (other spec files may approve some of them), else
-    // other plain PCs (never the shared PC / server guesses that later spec files approve themselves).
+    // Pending agent PCs: these demo PCs when still pending, else other plain or RDP-connected PCs (never the shared PC
+    // / server guesses that later spec files approve themselves). features.spec approves 4 of the 6 demo PCs before
+    // this file runs, so two are enough; a third, when left, shows two PCs going to two different rooms.
     const preferred = ['HO-R3-PC16', 'LAPTOP-SALES04', 'HO-R2-PC26']
     const [first, second, third] = [
       ...preferred.flatMap((h) => pending.filter((d) => d.hostname === h)),
-      ...pending.filter((d) => !preferred.includes(d.hostname) && !d.alias && d.type === 'pc'),
-    ]
-    expect(first && second && third, 'three pending demo PCs').toBeTruthy()
+      ...pending.filter((d) => !preferred.includes(d.hostname) && !d.alias && ['pc', 'rdp_client'].includes(d.type)),
+    ] as (Pending | undefined)[]
+    expect(first && second, 'two pending demo PCs').toBeTruthy()
+    if (!first || !second) return
     const info = await pc.request.get(`/api/setup/info?code=${encodeURIComponent(code)}`)
     expect(info.status()).toBe(200)
     const body = await info.json()
@@ -146,15 +148,13 @@ test.describe('Orbit Setup', () => {
     const ok = await enroll(first, 'Front desk')
     expect(ok.status()).toBe(200)
     expect((await ok.json()).state).toBe('pending')
-    // Two more PCs with the demo code (any Head Office room), asking for different rooms.
+    // More PCs with the demo code (any Head Office room), asking for different rooms.
     const demo = await (await pc.request.get('/api/setup/info?code=DEM-0RB-1T')).json()
     const hoRooms = demo.branches[0].rooms as { id: number; name: string }[]
     const itRoom = hoRooms.find((r) => r.name === 'IT')!
     const accounts = hoRooms.find((r) => r.name === 'Accounts')!
-    for (const [d, r] of [
-      [second, itRoom],
-      [third, accounts],
-    ] as const) {
+    const asked: [Pending, { id: number; name: string }][] = [[second, itRoom], ...(third ? [[third, accounts] as [Pending, typeof accounts]] : [])]
+    for (const [d, r] of asked) {
       const res = await pc.request.post('/api/setup/enroll', {
         data: {
           code: 'DEM-0RB-1T',
@@ -185,16 +185,19 @@ test.describe('Orbit Setup', () => {
     await page.getByRole('button', { name: 'Approve to room' }).click()
     await expect(page.getByText('1 device approved')).toBeVisible()
 
-    // PCs that asked for different rooms: each goes to its own.
-    await page.getByLabel(`Select ${second.hostname}`).check()
-    await page.getByLabel(`Select ${third.hostname}`).check()
-    await expect(page.getByRole('combobox', { name: 'Room' })).toHaveValue('')
-    await page.getByRole('button', { name: 'Approve to requested rooms' }).click()
-    await expect(page.getByText('2 devices approved')).toBeVisible()
-    for (const [d, r] of [
-      [second, itRoom],
-      [third, accounts],
-    ] as const) {
+    // PCs that asked for (different) rooms: each goes to its own.
+    for (const [d] of asked) await page.getByLabel(`Select ${d.hostname}`).check()
+    if (asked.length > 1) {
+      // Different rooms: no single room to pre-select, one button sends each PC to its own.
+      await expect(page.getByRole('combobox', { name: 'Room' })).toHaveValue('')
+      await page.getByRole('button', { name: 'Approve to requested rooms' }).click()
+    } else {
+      // One PC: its requested room is pre-selected for "Approve to room".
+      await expect(page.getByRole('combobox', { name: 'Room' })).toHaveValue(String(itRoom.id))
+      await page.getByRole('button', { name: 'Approve to room' }).click()
+    }
+    await expect(page.getByText(asked.length > 1 ? `${asked.length} devices approved` : '1 device approved').last()).toBeVisible()
+    for (const [d, r] of asked) {
       const dev = await (await page.request.get(`/api/devices/${d.id}`)).json()
       expect([dev.state, dev.room_id, dev.alias]).toEqual(['approved', r.id, `${r.name} PC`])
     }

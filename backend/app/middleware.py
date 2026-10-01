@@ -6,9 +6,9 @@ and old browsers:
 - POST/PATCH/PUT/DELETE with an Origin header must come from the request's own host (what the browser
   typed, e.g. https://orbit:8443 or https://192.168.5.67:8443) or from ORBIT_ALLOWED_ORIGINS / ORBIT_CORS_ORIGINS.
 - Without an Origin header, a browser's Sec-Fetch-Site must not say cross-site/same-site.
-- A request body must be JSON, so an HTML form or text/plain post can never reach an endpoint. The two binary
-  uploads in BINARY_UPLOADS are the only exceptions, and only with their own content types (an HTML form can't
-  send application/octet-stream or image/*).
+- A request body must be JSON, so an HTML form or text/plain post can never reach an endpoint. The binary uploads
+  in BINARY_UPLOADS are the only exceptions, and only with their own content types (an HTML form can't send
+  application/octet-stream or image/*).
 """
 
 from __future__ import annotations
@@ -26,11 +26,13 @@ ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 DOCS_PATHS = ("/api/docs", "/api/openapi.json")
-# The only writes that may send a non-JSON body (Phase 2): a super admin uploading an installer to the software
-# library, and a PC uploading a screenshot with its one-time token. The Origin check still applies to both.
+# The only writes that may send a non-JSON body: a super admin uploading an installer to the software library or a
+# signed agent release bundle, and a PC uploading a screenshot with its one-time token. The Origin check still
+# applies to all of them.
 BINARY_UPLOADS: dict[str, set[str]] = {
     "/api/software/upload": {"application/octet-stream"},
     "/api/agent/screenshots": {"application/octet-stream", "image/jpeg", "image/png"},
+    "/api/agent-updates/releases": {"application/octet-stream"},
 }
 
 API_HEADERS: list[tuple[bytes, bytes]] = [

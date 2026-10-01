@@ -138,7 +138,7 @@ PCs Orbit already knows without the agent (RDP-connected PCs, scan finds, PCs ad
    ```
    .\infra\tools\New-OrbitInstallerZip.ps1 -Upload
    ```
-   - It builds the zip (or reuses `Downloads\Orbit-Agent-Installer-<version>.zip`; `-Force` builds it again), copies it into the VM (`/opt/orbit/agent-installer/`) over SSH and checks the SHA-256. Only the newest 3 zips stay there. `-Name orbit-live` for the live VM.
+   - It builds the zip (or reuses `Downloads\Orbit-Agent-Installer-<version>.zip`; `-Force` builds it again), copies it into the VM (`/opt/orbit/agent-installer/`) over SSH and checks the SHA-256. Every version stays there (`-Keep N` keeps only the newest N). `-Name orbit-live` for the live VM. Orbit Setup only installs a zip that is part of a **signed release**: the usual way is `New-OrbitRelease.ps1` and an upload in Admin → Agent updates → Releases (guide 07).
    - First time only: the backend needs the new read-only mount from `infra/docker-compose.yml`, so redeploy the VM (`Update-OrbitVM.ps1`) once.
    - Until a zip is uploaded, the dialog says "No installer on the Orbit server yet" and shows this command.
 2. **On the dashboard**, open the PC's page → **Install agent**. The dialog shows the four steps with copy buttons:

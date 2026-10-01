@@ -17,10 +17,14 @@
          Install-Orbit.ps1 installs them to C:\Program Files\Orbit\tray\ (the tray's "Change details..." runs
          Orbit-Setup.exe /details). Build this BEFORE New-OrbitInstallerZip.ps1.
 
-    The EXEs hold no secrets: the root CA certificate is public. The Zabbix key and the MeshCentral agent come
-    from the Orbit server (installer zip) at install time, after a valid install code. The EXEs are not
-    code-signed (no certificate): a web download shows "Windows protected your PC" once (More info -> Run anyway).
-    Rebuild when the Orbit root CA changes (a new VM): Setup refuses a server whose certificate is not from it.
+    The EXEs hold no secrets: the root CA certificate is public, and so are the update public keys built into
+    Orbit-Setup.exe (agent\installer\update-pubkey.txt, plus agent\installer\update-pubkey.previous.txt during a key
+    rotation). Setup installs only an installer zip whose signed release (release.json + release.sig from
+    New-OrbitRelease.ps1, uploaded in Admin -> Agent updates -> Releases) verifies with one of them. The Zabbix key and
+    the MeshCentral agent come from the Orbit server (installer zip) at install time, after a valid install code. The
+    EXEs are not code-signed (no certificate): a web download shows "Windows protected your PC" once (More info -> Run
+    anyway). Rebuild when the Orbit root CA changes (a new VM): Setup refuses a server whose certificate is not from
+    it. Rebuild after a signing key rotation, too.
 
     -Upload copies Orbit-Setup-<version>.exe into the Orbit VM (/opt/orbit/agent-installer/) over SSH, like
     New-OrbitInstallerZip.ps1 -Upload, and checks its SHA-256. The backend serves the newest one at
@@ -31,6 +35,10 @@
 .PARAMETER RootCaPath
     The Orbit root CA to build in. Default: agent\installer\bin\orbit-root-ca.crt (copied from the VM, see
     docs\setup\05-first-test-pcs.md).
+.PARAMETER UpdateKeyPath
+    The update public key file(s) Setup trusts for signed releases (update-pubkey.txt format; several: an array or
+    separated by ;). Default: agent\installer\update-pubkey.txt, and agent\installer\update-pubkey.previous.txt when
+    it exists.
 .PARAMETER NoPackageCopy
     Don't copy the EXEs into agent\installer\bin\tray\ (the build test uses this).
 .PARAMETER Upload
@@ -46,6 +54,7 @@
 param(
     [string]$OutDir,
     [string]$RootCaPath,
+    [string[]]$UpdateKeyPath,
     [string]$Version,
     [switch]$NoPackageCopy,
     [switch]$Upload,
@@ -58,11 +67,19 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
+. (Join-Path $PSScriptRoot 'OrbitSigning.Common.ps1')
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Agent = Join-Path $Repo 'agent'
 $Src = Join-Path $Agent 'setup'
 if (-not $OutDir) { $OutDir = Join-Path $env:USERPROFILE 'Downloads' }
 if (-not $RootCaPath) { $RootCaPath = Join-Path $Agent 'installer\bin\orbit-root-ca.crt' }
+if (-not $UpdateKeyPath) {
+    $UpdateKeyPath = @(Join-Path $Agent 'installer\update-pubkey.txt')
+    $prevKey = Join-Path $Agent 'installer\update-pubkey.previous.txt'
+    if (Test-Path -LiteralPath $prevKey) { $UpdateKeyPath += $prevKey }
+}
+# 'powershell.exe -File' passes "a;b" as one string: several files may also be given separated by ';'.
+$UpdateKeyPath = @($UpdateKeyPath | ForEach-Object { $_ -split ';' } | Where-Object { $_ })
 if (-not $SshKey) { $SshKey = Join-Path $env:USERPROFILE '.ssh\orbit_ed25519' }
 if ($SshPort -eq 0) { $SshPort = 2222 }   # 2223 for the test VM on the Alt port set
 if (-not $Version) { $Version = ([IO.File]::ReadAllText((Join-Path $Agent 'VERSION'))).Trim() }
@@ -101,6 +118,23 @@ $ca = New-Object Security.Cryptography.X509Certificates.X509Certificate2 -Argume
 if ($ca.Subject -ne $ca.Issuer) { throw "$RootCaPath is not a root CA ($($ca.Subject))." }
 if ($ca.HasPrivateKey) { throw "$RootCaPath carries a private key; only the public certificate may be built in." }
 if ($ca.NotAfter -lt (Get-Date).AddDays(30)) { Write-Warning "The Orbit root CA expires on $($ca.NotAfter.ToString('yyyy-MM-dd'))." }
+# The update public keys Setup checks release.sig with: each one parsed and its key_id checked here, one line each.
+$keyLines = New-Object System.Collections.Generic.List[string]
+$keyIds = New-Object System.Collections.Generic.List[string]
+foreach ($kp in $UpdateKeyPath) {
+    if (-not (Test-Path -LiteralPath $kp)) { throw "Update public key not found: $kp. Create the signing key first (New-OrbitAgentSigningKey.ps1)." }
+    $k = ([IO.File]::ReadAllText($kp)).Trim().TrimStart([char]0xFEFF) | ConvertFrom-Json
+    if ($k.alg -ne 'RSA-PKCS1-SHA256') { throw "$kp is not an Orbit update key (RSA-PKCS1-SHA256)." }
+    $n = [Convert]::FromBase64String($k.n)
+    $id = Get-OrbitKeyId $n
+    if ($k.key_id -and $k.key_id -ne $id) { throw "$kp`: key_id $($k.key_id) does not match the key ($id)." }
+    $lead = 0; while ($lead -lt $n.Length - 1 -and $n[$lead] -eq 0) { $lead++ }
+    if (($n.Length - $lead) * 8 -lt 3072) { throw "$kp is shorter than 3072 bits." }
+    if ($keyIds -notcontains $id) {
+        $keyIds.Add($id)
+        $keyLines.Add((ConvertTo-Json -InputObject ([ordered]@{ alg = 'RSA-PKCS1-SHA256'; key_id = $id; n = $k.n; e = $k.e }) -Compress))
+    }
+}
 $csc = Get-Csc
 
 $work = Join-Path $env:TEMP "orbit-setup-build-$PID"
@@ -138,10 +172,13 @@ using System.Reflection;
     $traySrc = @(Get-ChildItem -LiteralPath (Join-Path $Src 'src\Tray') -Filter '*.cs' -File | ForEach-Object { $_.FullName })
 
     # ---- 3. Orbit-Setup.exe
+    $keysFile = Join-Path $work 'update-keys.txt'
+    [IO.File]::WriteAllText($keysFile, (($keyLines -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
     $setupExe = Join-Path $work 'Orbit-Setup.exe'
     $setupArgs = $common + $refs + @('/r:System.IO.Compression.dll', '/target:winexe', "/out:$setupExe",
         "/win32manifest:$(Join-Path $Src 'Setup.manifest')", "/win32icon:$ico",
-        "/resource:$RootCaPath,Orbit.RootCa.crt", "/resource:$ico,Orbit.Icon.ico", '/main:Orbit.Setup.Program') + $shared + $setupSrc + @($setupInfo)
+        "/resource:$RootCaPath,Orbit.RootCa.crt", "/resource:$keysFile,Orbit.UpdateKeys.txt", "/resource:$ico,Orbit.Icon.ico",
+        '/main:Orbit.Setup.Program') + $shared + $setupSrc + @($setupInfo)
     Invoke-Csc $csc $setupArgs 'Orbit-Setup.exe'
 
     # ---- 4. Orbit.exe (tray)
@@ -175,6 +212,7 @@ using System.Reflection;
         Write-Host ("Built {0} ({1:N0} bytes, SHA-256 {2})" -f $f, (Get-Item -LiteralPath $f).Length, $h) -ForegroundColor Green
     }
     Write-Host "Orbit root CA inside: $($ca.Subject) ($($ca.Thumbprint)), valid until $($ca.NotAfter.ToString('yyyy-MM-dd'))"
+    Write-Host "Update keys inside (signed releases only): $($keyIds -join ', ')"
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

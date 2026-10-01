@@ -77,6 +77,11 @@ class Settings(BaseSettings):
     # host by infra/tools/New-OrbitInstallerZip.ps1 and copied here over SSH with -Upload. The backend only
     # reads it and offers the newest version on the device page ("Install agent").
     agent_installer_dir: str = "./agent-installer"
+    # Signed release bundles uploaded on the dashboard (Admin > Agent updates > Releases, app/agent_releases.py):
+    # packages/<version>/ (the update package, like the folder above) and installers/ (installer zips with their
+    # signed release.json / .sig). Read-write for the backend only; the two folders above stay read-only. Everything
+    # that serves packages or installers looks in the host-published folder first, then here.
+    agent_releases_dir: str = "./agent-releases"
 
     # ---- Phase 2: control through MeshCentral (app/mesh/) ----
     # MeshCentral inside the Docker network (plain HTTP; Caddy does TLS for everyone else).

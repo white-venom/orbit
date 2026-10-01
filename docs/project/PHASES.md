@@ -77,7 +77,7 @@ Added by the user on 2026-09-30, after the Phase 2 build. It comes before the de
 | P | Staff rights for every new feature (added by the user) | Own toggle each: install codes (`devices.install`), power schedules (`power.schedule`), messages, Windows updates, work hours, app usage, compliance report; existing staff keep what they had | 0.2 | ✅ built (migration `0015`) |
 | Q | Network scan fix (found live) | VirtualBox NAT answers every address, so a scan from the VM "found" 484 devices: agents now report the PCs they see (ARP), a sanity check stops such runs, and a purge tool removes the bad run | 0.5 | ✅ built · ⏳ purge on live, scan back on after agent 0.2.4 |
 | S | Live-QA fixes (found by the ops session's read-only check of live Phase 2) | Screenshot + Disks for RDP-connected agent PCs, "Trading PC" flag + market hours for every segment, power actions blocked without a link, staff dialog notes, wording, power schedules on phones | 0.5 | ✅ built |
-| R | Agent releases (added by the user) | Upload a release built and signed on the host in Admin → Agent updates; release history with an installer zip per version; "Use for new installs"; Orbit Setup checks the installer's signature | 1 | 🔨 building (after the Phase 2b push) |
+| R | Agent releases (added by the user) | Upload a release built and signed on the host in Admin → Agent updates; release history with an installer zip per version; "Use for new installs"; Orbit Setup checks the installer's signature | 1 | ✅ built 2026-10-01 · ⏳ deploy, first release upload |
 
 **Total:** about 8–10 working days (≈ 2 weeks). Not done, on purpose: keylogging, reading chats or email, recording the screen all day.
 

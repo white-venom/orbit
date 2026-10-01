@@ -3,6 +3,12 @@
 Agent routes (/api/agent/*) have no user session. A PC identifies itself with its device_key and the random
 update identity its installer created (Authorization: Orbit-Agent <secret>), trusted on first use. They
 never return anything secret: packages are public but signed, and PCs verify the signature themselves.
+
+Releases (super admins, app/agent_releases.py):
+- GET  /agent-updates/releases            every known version: update package, installer zip, signed or not
+- POST /agent-updates/releases/preflight  {size_bytes} "confirm it's you" and size / disk checks before an upload
+- POST /agent-updates/releases            the bundle as application/octet-stream (streamed to disk, at most 300 MB)
+- POST /agent-updates/installer-version   {version | null}: the installer new installs get (null = the newest)
 """
 
 from __future__ import annotations
@@ -10,16 +16,23 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+import os
 import re
-from typing import Annotated, Literal
+import secrets
+from typing import Annotated, BinaryIO, Literal
 
 from fastapi import APIRouter, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
+from starlette.requests import ClientDisconnect
 
+from .. import agent_installer as ai
+from .. import agent_releases as ar
 from .. import agent_updates as au
 from .. import audit
+from ..app_settings import set_setting
 from ..audit import client_ip
 from ..deps import DbDep, SettingsDep, SuperAdminDep, SuperAdminStepUpDep, check_step_up
 from ..errors import ApiError, not_found
@@ -119,7 +132,7 @@ def update_check(
     row.last_check_at = now
     row.checks = (row.checks or 0) + 1
     rollout = au.governing_rollout(au.load_rollouts(db), device)
-    offer = au.decide_offer(rollout, version, now, settings.agent_packages_dir)
+    offer = au.decide_offer(rollout, version, now, au.package_dirs(settings))
     if offer.update:
         row.target_version = offer.version
     stale = au.zabbix_stale(device, now)
@@ -173,16 +186,16 @@ def agent_report(body: AgentReportIn, request: Request, db: DbDep) -> Response:
 
 @agent_router.get("/files/{version}/{name}")
 def agent_file(version: str, name: str, db: DbDep, settings: SettingsDep) -> FileResponse:
-    """Package files of registered versions only. Public on the LAN: every file is signed or hashed."""
+    """Package files of registered versions only (host-published folder first, then uploaded releases). Public on
+    the LAN: every file is signed or hashed."""
     if au.parse_version(version) is None:
         raise not_found("File")
     v = db.scalar(select(AgentVersion).where(AgentVersion.version == version))
     allowed = {"manifest.json", "manifest.sig", "rollback.json", "rollback.sig"}
     if v is None or (name not in allowed and name != v.package_file):
         raise not_found("File")
-    root = au.version_folder(settings.agent_packages_dir, version).resolve()
-    path = (root / name).resolve()
-    if path.parent != root or not path.is_file():
+    path = au.find_file(au.package_dirs(settings), version, name)
+    if path is None:
         raise not_found("File")
     media = "application/zip" if name.endswith(".zip") else "application/octet-stream"
     return FileResponse(path, media_type=media, filename=name)
@@ -356,7 +369,7 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
                 min_installer_version=v.min_installer_version,
                 source_commit=v.source_commit,
                 demo=v.demo,
-                files_present=au.files_present(settings.agent_packages_dir, v),
+                files_present=au.files_present(au.package_dirs(settings), v),
                 rollback_available=au.rollback_valid(v, now),
                 rollback_expires_at=v.rollback_expires_at,
                 devices_on=on_version.get(v.version, 0),
@@ -550,3 +563,304 @@ def reset_identity(device_id: int, request: Request, db: DbDep, admin: SuperAdmi
     row.identity_mismatch_at = None
     audit.record(db, request, admin, "agent_update.reset_identity", "device", device_id, {"hostname": device.hostname})
     return Response(status_code=204)
+
+
+# ---------------------------------------------------------------------------------------------- releases
+
+WRITE_CHUNK = 1024 * 1024  # bytes gathered before each write to disk (in a worker thread)
+
+
+class ReleaseInstallerOut(BaseModel):
+    filename: str
+    size_bytes: int
+    sha256: str
+    built_at: Ts  # the zip's file time
+    source: Literal["host", "uploaded"]
+    # A release.json signed with a key Orbit trusts names exactly this zip: Orbit Setup accepts it. False: Setup
+    # refuses it (an old-style upload without a release); the dashboard's manual download still works.
+    signed: bool
+
+
+class AgentReleaseOut(BaseModel):
+    version: str
+    source: Literal["host", "uploaded"]  # published over SSH on the host PC, or uploaded here as a release bundle
+    published_at: Ts | None  # when the update package was registered
+    published_by: str | None
+    built_at: Ts | None  # release.json created_at, else the package's build time
+    built_by: str | None  # the Windows user on the host PC who built and signed the release
+    notes: str
+    key_id: str | None
+    demo: bool
+    update_registered: bool  # a published version that can be rolled out
+    update_present: bool  # its package files are on the server
+    installer: ReleaseInstallerOut | None
+    used_for_new_installs: bool
+    devices_on: int
+    rollouts: int
+
+
+class AgentReleasesOut(BaseModel):
+    as_of: Ts
+    installer_version: str | None  # the super admin's choice for new installs; null = always the newest
+    installer_in_use: str | None  # what new installs get now
+    warning: str | None  # the chosen version's zip is gone (new installs get the newest), or it is not signed
+    trusted_key_ids: list[str]
+    max_upload_bytes: int
+    releases: list[AgentReleaseOut]
+
+
+class ReleaseUploadOut(BaseModel):
+    version: str
+    result: Literal["uploaded", "already_uploaded"]
+    message: str
+    registered: bool  # a new published version (roll it out under Published versions)
+    update: Literal["added", "same"]
+    installer: Literal["added", "same"]
+    key_id: str
+    installer_sha256: str
+
+
+class ReleasePreflightIn(BaseModel):
+    size_bytes: int = Field(ge=0)
+    filename: str = Field(default="", max_length=255)
+
+
+class ReleasePreflightOut(BaseModel):
+    ok: bool
+    max_bytes: int
+
+
+class InstallerVersionIn(BaseModel):
+    version: str | None = Field(default=None, max_length=32)  # null or "" = always the newest
+
+
+def _devices_on(db: DbDep) -> dict[str, int]:
+    reported = {s.device_id: s.reported_version for s in db.scalars(select(AgentUpdateStatus))}
+    counts: dict[str, int] = {}
+    for d in au.agent_devices(db):
+        current = reported.get(d.id) or d.agent_version
+        if current:
+            counts[current] = counts.get(current, 0) + 1
+    return counts
+
+
+def build_releases(db: DbDep, settings: SettingsDep) -> AgentReleasesOut:
+    keys = ar.trusted_keys(settings)
+    files = ai.list_installers(ai.installer_dirs(settings))
+    choice = ai.choose(files, ai.installer_setting(db))
+    rows = {v.version: v for v in db.scalars(select(AgentVersion))}
+    by_file = {f.version: f for f in files}
+    rollouts = dict(
+        db.execute(
+            select(AgentVersion.version, func.count(AgentRollout.id))
+            .join(AgentRollout, AgentRollout.version_id == AgentVersion.id)
+            .group_by(AgentVersion.version)
+        ).all()
+    )
+    on_version = _devices_on(db)
+    dirs = au.package_dirs(settings)
+    out: list[AgentReleaseOut] = []
+    for ver in sorted(set(rows) | set(by_file), key=lambda x: au.parse_version(x) or (0, 0, 0), reverse=True):
+        v, f = rows.get(ver), by_file.get(ver)
+        doc = (ar.release_doc(f) if f is not None else None) or ar.stored_release(settings, ver)
+        uploaded = ar.uploaded_package(settings, ver) or (f is not None and f.source == ai.UPLOADED)
+        out.append(
+            AgentReleaseOut(
+                version=ver,
+                source="uploaded" if uploaded else "host",
+                published_at=v.published_at if v else None,
+                published_by=v.published_by if v else None,
+                built_at=(doc.created_at if doc else None) or (v.built_at if v else None),
+                built_by=doc.created_by if doc and doc.created_by else None,
+                notes=(v.notes if v else "") or (doc.notes if doc else ""),
+                key_id=(v.key_id if v else None) or (doc.key_id if doc else None),
+                demo=bool(v and v.demo),
+                update_registered=v is not None,
+                update_present=v is not None and not v.demo and au.files_present(dirs, v),
+                installer=(
+                    ReleaseInstallerOut(
+                        filename=f.filename,
+                        size_bytes=f.size_bytes,
+                        sha256=f.sha256,
+                        built_at=f.built_at,
+                        source="uploaded" if f.source == ai.UPLOADED else "host",
+                        signed=ar.signed_by_trusted(f, keys),
+                    )
+                    if f is not None
+                    else None
+                ),
+                used_for_new_installs=choice.file is not None and choice.file.version == ver,
+                devices_on=on_version.get(ver, 0),
+                rollouts=int(rollouts.get(ver, 0)),
+            )
+        )
+    warning = choice.warning
+    if warning is None and choice.file is not None and not ar.signed_by_trusted(choice.file, keys):
+        warning = (
+            f"The installer {choice.file.version} that new installs get has no signed release, so Orbit Setup refuses "
+            "it. Upload a release, or choose a signed version. The manual zip download still works."
+        )
+    return AgentReleasesOut(
+        as_of=utcnow(),
+        installer_version=choice.setting or None,
+        installer_in_use=choice.file.version if choice.file else None,
+        warning=warning,
+        trusted_key_ids=[k.key_id for k in keys],
+        max_upload_bytes=ar.MAX_BUNDLE_BYTES,
+        releases=out,
+    )
+
+
+@router.get("/releases", response_model=AgentReleasesOut)
+def releases_page(db: DbDep, settings: SettingsDep, _: SuperAdminDep) -> AgentReleasesOut:
+    return build_releases(db, settings)
+
+
+def _too_large() -> ApiError:
+    return ApiError(
+        413, "too_large", f"The file is too large: a release bundle is at most {ar.MAX_BUNDLE_BYTES // 2**20} MB"
+    )
+
+
+def _no_space() -> ApiError:
+    return ApiError(507, "not_enough_space", "Not enough free disk space on the Orbit server for this release")
+
+
+@router.post("/releases/preflight", response_model=ReleasePreflightOut)
+def release_preflight(body: ReleasePreflightIn, settings: SettingsDep, _: SuperAdminStepUpDep) -> ReleasePreflightOut:
+    """Asks "confirm it's you" (and checks the size) before the browser sends the big file, so it is sent once."""
+    if body.size_bytes == 0:
+        raise ApiError(422, "validation_error", "The file is empty")
+    if body.size_bytes > ar.MAX_BUNDLE_BYTES:
+        raise _too_large()
+    if not ar.free_space_ok(settings, body.size_bytes):
+        raise _no_space()
+    return ReleasePreflightOut(ok=True, max_bytes=ar.MAX_BUNDLE_BYTES)
+
+
+def _write(f: BinaryIO, data: bytes) -> None:
+    f.write(data)
+
+
+@router.post("/releases", response_model=ReleaseUploadOut, status_code=201)
+async def upload_release(
+    request: Request, response: Response, db: DbDep, settings: SettingsDep, admin: SuperAdminStepUpDep
+) -> ReleaseUploadOut:
+    """A signed release bundle (Orbit-Release-<version>.zip) as application/octet-stream. Nothing is signed here:
+    the bundle is checked with the update key(s) the backend trusts, then stored and registered (201), or found
+    identical to what is already there (200, "already uploaded")."""
+    wait = _limiter(request).hit(f"release-upload:{admin.id}", *ar.UPLOADS_PER_USER)
+    if wait:
+        raise ApiError(429, "too_many_requests", "Too many release uploads; try later", {"Retry-After": str(wait)})
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit():
+        if int(declared) > ar.MAX_BUNDLE_BYTES:
+            raise _too_large()
+        if not ar.free_space_ok(settings, int(declared)):
+            raise _no_space()
+    root = ar.ensure_dirs(settings)
+    tmp = root / f".upload-{secrets.token_hex(12)}.part"
+    size = 0
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        with os.fdopen(fd, "wb") as f:
+            buf = bytearray()
+            try:
+                async for chunk in request.stream():
+                    if not chunk:
+                        continue
+                    size += len(chunk)
+                    if size > ar.MAX_BUNDLE_BYTES:
+                        raise _too_large()
+                    buf += chunk
+                    if len(buf) >= WRITE_CHUNK:
+                        await run_in_threadpool(_write, f, bytes(buf))
+                        buf.clear()
+            except ClientDisconnect as exc:
+                raise ApiError(400, "upload_cancelled", "The upload was cancelled") from exc
+            if buf:
+                await run_in_threadpool(_write, f, bytes(buf))
+        if size == 0:
+            raise ApiError(422, "validation_error", "The file is empty")
+        try:
+            result = await run_in_threadpool(ar.import_release, db, settings, tmp, admin.username)
+        except ar.ReleaseError as exc:
+            db.rollback()
+            audit.record(
+                db,
+                request,
+                admin,
+                "agent_update.release_refused",
+                None,
+                None,
+                {"code": exc.code, "reason": exc.detail[:500], "size_bytes": size},
+            )
+            raise ApiError(exc.status, exc.code, exc.detail) from exc
+    finally:
+        tmp.unlink(missing_ok=True)
+
+    created = result.created
+    audit.record(
+        db,
+        request,
+        admin,
+        "agent_update.release_upload",
+        "agent_version",
+        result.row.id,
+        {
+            "version": result.version,
+            "result": "uploaded" if created else "already_uploaded",
+            "registered": result.registered,
+            "update": result.update,
+            "installer": result.installer,
+            "installer_sha256": result.doc.installer_sha256,
+            "manifest_sha256": result.doc.manifest_sha256,
+            "key_id": result.key_id,
+            "built_by": result.doc.created_by,
+            "size_bytes": size,
+        },
+    )
+    if not created:
+        response.status_code = 200
+    if created:
+        message = f"Release {result.version} uploaded and checked." + (
+            " Roll it out under Published versions (test PCs first)." if result.registered else ""
+        )
+    else:
+        message = f"Release {result.version} was already uploaded. Nothing changed."
+    return ReleaseUploadOut(
+        version=result.version,
+        result="uploaded" if created else "already_uploaded",
+        message=message,
+        registered=result.registered,
+        update=result.update,  # type: ignore[arg-type]
+        installer=result.installer,  # type: ignore[arg-type]
+        key_id=result.key_id,
+        installer_sha256=result.doc.installer_sha256,
+    )
+
+
+@router.post("/installer-version", response_model=AgentReleasesOut)
+def set_installer_version(
+    body: InstallerVersionIn, request: Request, db: DbDep, settings: SettingsDep, admin: SuperAdminStepUpDep
+) -> AgentReleasesOut:
+    """Which installer version "Install agent", new 1-hour links and Orbit Setup offer. null / "" = the newest."""
+    value = (body.version or "").strip()
+    if value:
+        if au.parse_version(value) is None:
+            raise ApiError(422, "validation_error", "version must look like 1.2.3")
+        if ai.by_version(ai.installer_dirs(settings), value) is None:
+            raise ApiError(404, "no_installer", f"There is no installer zip {value} on the Orbit server.")
+    before = ai.installer_setting(db)
+    if before != value:
+        set_setting(db, ai.INSTALLER_VERSION_KEY, value, admin)
+        audit.record(
+            db,
+            request,
+            admin,
+            "agent_update.installer_version",
+            None,
+            None,
+            {"from": before or None, "to": value or None},
+        )
+    return build_releases(db, settings)

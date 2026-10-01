@@ -47,6 +47,7 @@ namespace Orbit.Setup
     {
         public readonly SetupLog Log;
         public X509Certificate2 Ca;   // the CA the Orbit server's certificate must chain to
+        public List<UpdateKey> UpdateKeys;   // the keys a release must be signed with (built in, ReleaseCheck.cs)
         public static readonly string Version = typeof(SetupEngine).Assembly.GetName().Version.ToString(3);
 
         public SetupEngine(SetupLog log, X509Certificate2 ca)
@@ -54,6 +55,13 @@ namespace Orbit.Setup
             Log = log;
             Ca = ca;
             OrbitHttp.UserAgent = "OrbitSetup/" + Version;
+            try { UpdateKeys = ReleaseCheck.EmbeddedKeys(); }
+            catch (Exception e)
+            {
+                // Not fatal here: /details needs no key; installing refuses every package (ReleaseCheck.Check).
+                UpdateKeys = new List<UpdateKey>();
+                Log.Warn("Update keys: " + e.Message);
+            }
         }
 
         // ------------------------------------------------------------------ the root CA built into this program
@@ -159,7 +167,9 @@ namespace Orbit.Setup
             Log.Info("Code accepted: " + info.CodeSummary + " Orbit " + info.OrbitVersion + ", package " + info.PackageVersion +
                      ", " + info.Branches.Count + " branches, consent version " + info.ConsentVersion);
             if (!info.HasPackage)
-                throw new SetupError("The Orbit server has no installer package yet. Ask IT to upload it (New-OrbitInstallerZip.ps1 -Upload).", "setup info: no package", ExitCodes.Failed);
+                throw new SetupError("The Orbit server has no installer package yet. Ask IT to upload a release (Admin > Agent updates > Releases).", "setup info: no package", ExitCodes.Failed);
+            // Only a package IT signed on the host PC: checked before the person fills in anything.
+            info.Release = ReleaseCheck.Check(info, UpdateKeys, Log);
             if (info.Branches.Count == 0)
                 throw new SetupError("This install code allows no branch. Ask IT for another code.", "setup info: no branches", ExitCodes.CodeRefused);
             EnrollDetails.ApplyLimits(info.Limits);
@@ -208,34 +218,12 @@ namespace Orbit.Setup
                 string zip = Path.Combine(run, "package.zip");
 
                 // 1. Download (0-30 %)
-                step("Downloading Orbit (" + Mb(info.PackageSize) + ")\u2026", 2);
-                line("Downloading the Orbit package " + (info.PackageFilename ?? "") + " (" + Mb(info.PackageSize) + ") from " + server.Display);
-                HttpResult r;
-                int lastPct = -1;
-                using (var fs = new FileStream(zip, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
-                {
-                    r = OrbitHttp.Send(server, Ca, "GET", "/api/setup/package?" + CodeQuery(code), null, null, fs,
-                        info.PackageSize, 5000, 60000,
-                        delegate(long done, long total)
-                        {
-                            long t = total > 0 ? total : info.PackageSize;
-                            int pct = t > 0 ? (int)(done * 100 / t) : 0;
-                            if (pct != lastPct) { lastPct = pct; step("Downloading Orbit: " + pct + " %", 2 + pct * 28 / 100); }
-                        }, cancel);
-                }
-                if (r.Error == "cancelled") throw new SetupError("Setup was stopped.", "cancelled during download", ExitCodes.Failed);
-                if (!r.Ok) throw CodeError(r, "download the package");
+                DownloadPackage(server, code, info, zip, step, line, cancel);
 
-                // 2. Check (30-32 %)
+                // 2. Check (30-32 %): the size and hash the server named, and the signed release
                 step("Checking the download\u2026", 30);
-                long size = new FileInfo(zip).Length;
-                string sha;
-                using (var fs = File.OpenRead(zip)) sha = OrbitHttp.Sha256Hex(fs);
-                Log.Info("Package: " + size + " bytes, SHA-256 " + sha);
-                if (size != info.PackageSize || sha != info.PackageSha256)
-                    throw new SetupError("The downloaded package is damaged (its size or checksum does not match). Try again; if it happens again, tell IT.",
-                        "package size " + size + " / expected " + info.PackageSize + ", SHA-256 " + sha + " / expected " + info.PackageSha256, ExitCodes.InstallFailed);
-                line("Download checked (SHA-256 " + sha.Substring(0, 16) + "\u2026)");
+                string sha = CheckPackage(zip, info);
+                line("Download checked (SHA-256 " + sha.Substring(0, 16) + "\u2026, signed by IT)");
 
                 // 3. Extract (32-35 %)
                 step("Unpacking\u2026", 32);
@@ -272,6 +260,43 @@ namespace Orbit.Setup
                 // The package holds the Zabbix key: never leave it behind.
                 SafeFiles.RemoveRunDir(run, Log);
             }
+        }
+
+        // The package into `zip` (a new file); progress 2-30 %.
+        public void DownloadPackage(OrbitServer server, string code, SetupInfo info, string zip, Action<string, int> step, Action<string> line, Func<bool> cancel)
+        {
+            step("Downloading Orbit (" + Mb(info.PackageSize) + ")…", 2);
+            line("Downloading the Orbit package " + (info.PackageFilename ?? "") + " (" + Mb(info.PackageSize) + ") from " + server.Display);
+            HttpResult r;
+            int lastPct = -1;
+            using (var fs = new FileStream(zip, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                r = OrbitHttp.Send(server, Ca, "GET", "/api/setup/package?" + CodeQuery(code), null, null, fs,
+                    info.PackageSize, 5000, 60000,
+                    delegate(long done, long total)
+                    {
+                        long t = total > 0 ? total : info.PackageSize;
+                        int pct = t > 0 ? (int)(done * 100 / t) : 0;
+                        if (pct != lastPct) { lastPct = pct; step("Downloading Orbit: " + pct + " %", 2 + pct * 28 / 100); }
+                    }, cancel);
+            }
+            if (r.Error == "cancelled") throw new SetupError("Setup was stopped.", "cancelled during download", ExitCodes.Failed);
+            if (!r.Ok) throw CodeError(r, "download the package");
+        }
+
+        // The downloaded file has the size and SHA-256 the server named, and is exactly the file the signed release
+        // names. Returns its SHA-256.
+        public string CheckPackage(string zip, SetupInfo info)
+        {
+            long size = new FileInfo(zip).Length;
+            string sha;
+            using (var fs = File.OpenRead(zip)) sha = OrbitHttp.Sha256Hex(fs);
+            Log.Info("Package: " + size + " bytes, SHA-256 " + sha);
+            if (size != info.PackageSize || sha != info.PackageSha256)
+                throw new SetupError("The downloaded package is damaged (its size or checksum does not match). Try again; if it happens again, tell IT.",
+                    "package size " + size + " / expected " + info.PackageSize + ", SHA-256 " + sha + " / expected " + info.PackageSha256, ExitCodes.InstallFailed);
+            ReleaseCheck.CheckFile(zip, info.Release, Log);
+            return sha;
         }
 
         static string StepText(string m)

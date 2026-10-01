@@ -10,6 +10,7 @@
 #   meshcentral.tar.gz   MeshCentral data + files (device list, agent certs, users)
 #   caddy-data.tar.gz    Caddy local CA (keep it: a new CA means re-trusting the root cert on every PC)
 #   n8n.tar.gz           n8n data (only if the n8n container exists)
+#   agent-packages.tar.gz, orbit-releases-packages.tar.gz   signed agent update packages (host-published, uploaded)
 #   orbit-secrets.tar.gz /opt/orbit/.env + rendered configs  (SECRETS: the backup folder is root:orbit 0750)
 #   SHA256SUMS
 # Keeps ORBIT_BACKUP_KEEP_DAYS (14) days. Also deletes firewall syslog files older than ORBIT_SYSLOG_KEEP_DAYS (30),
@@ -74,6 +75,11 @@ fi
 # --- signed agent update packages (public files; the DB rows point at them)
 if [[ -d /opt/orbit/agent-packages ]]; then
     tar czf "$work/agent-packages.tar.gz" -C /opt/orbit agent-packages
+fi
+# The update packages of release bundles uploaded on the dashboard (volume orbit-releases). Their installer zips are
+# left out (large, and they carry the Zabbix key): the host PC keeps every Orbit-Release-<version>.zip to upload again.
+if $COMPOSE exec -T orbit-backend test -d /srv/orbit-releases/packages; then
+    $COMPOSE exec -T orbit-backend tar czf - -C /srv/orbit-releases packages > "$work/orbit-releases-packages.tar.gz"
 fi
 
 # --- secrets and rendered config

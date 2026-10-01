@@ -10,9 +10,11 @@ Server 2016+ with nothing extra installed. Build: `infra\tools\New-OrbitSetupExe
 | `Orbit-Setup.exe` | The installer window for non-technical staff (and `/quiet` for IT) | Windows admin (UAC once) |
 | `Orbit.exe` | The Orbit icon near the clock, one per signed-in session | The signed-in user |
 
-Neither holds a secret. The only thing built in is the **public** Orbit root CA certificate
-(`agent\installer\bin\orbit-root-ca.crt`). Neither is code-signed: a web download shows "Windows protected your PC"
-once (More info → Run anyway).
+Neither holds a secret. Built in are only **public** things: the Orbit root CA certificate
+(`agent\installer\bin\orbit-root-ca.crt`) and, in Orbit Setup, the agent update public key(s) that signed releases
+are checked with (`agent\installer\update-pubkey.txt`, plus `update-pubkey.previous.txt` when it exists; resource
+`Orbit.UpdateKeys.txt`). Neither is code-signed: a web download shows "Windows protected your PC" once (More info →
+Run anyway). Rebuild Setup after a new VM (root CA) or a signing key rotation.
 
 ## Orbit Setup: what happens
 
@@ -26,6 +28,12 @@ once (More info → Run anyway).
 3. **Install code** (`K7P-4QX-M2`; case, spaces and dashes don't matter) → `GET /api/setup/info?code=`. On a PC
    that already has Orbit, `&device_key=` is added (from `installed.json`), so Setup again on the same PC works
    with a used-up code and doesn't count twice.
+   **Signed release check** (`ReleaseCheck.cs`): `info.package.release` (`release.json` as base64 + `release.sig`,
+   uploaded by IT in Admin → Agent updates → Releases, built with `infra\tools\New-OrbitRelease.ps1`) must verify
+   with a built-in update key (RSA-PKCS1-SHA256, `RSACryptoServiceProvider`) and name exactly the package offered:
+   version, file name, size, SHA-256. Otherwise Setup stops here with "This installer package is not signed by IT.
+   Ask IT to upload it as a release." (exit code 6; the technical reason goes to the log). An installer zip copied
+   the old way (`New-OrbitInstallerZip.ps1 -Upload`) has no release, so Setup refuses it.
 4. **PC details**: computer name (read-only), alias, branch, room (required); user's name, department, asset tag,
    notes (optional). Defaults: the code's branch/room, `orbit-setup.ini`, the command line. Lengths follow the
    server's `limits`.
@@ -35,7 +43,8 @@ once (More info → Run anyway).
    - A fresh folder `C:\ProgramData\Orbit\setup\run-<time>-<random>`. `C:\ProgramData\Orbit` is locked first
      (SYSTEM + Administrators, users may only pass through, like `Install-Orbit.ps1` does); a link or an item a
      normal user prepared there is removed first.
-   - `GET /api/setup/package?code=` → `package.zip`, size and SHA-256 must match `info.package`.
+   - `GET /api/setup/package?code=` → `package.zip`, size and SHA-256 must match `info.package` and the signed
+     release.
    - Extraction checks every name first: no `..`, no absolute paths, no drive letters or `:` streams, no device
      names, no duplicates, at most 400 MB. Nothing is written if one name is bad.
    - `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <run>\pkg\agent\installer\Install-Orbit.ps1 -OrbitServer <ip> [-PortSet Alt]`,
@@ -117,6 +126,7 @@ No install code, no device key, no update identity, no keys. `source`: `setup`, 
 | `src\Setup\SetupModel.cs` | Options, `orbit-setup.ini`, install code, addresses, setup info |
 | `src\Setup\SetupSystem.cs` | Locked folders, log, safe zip extraction, running `Install-Orbit.ps1`, `installed.json` |
 | `src\Setup\SetupEngine.cs` | The steps, shared by the window and `/quiet` |
+| `src\Setup\ReleaseCheck.cs` | The signed release check: built-in update keys, `release.sig`, the package against `release.json` |
 | `src\Setup\SetupForm.cs` | The window |
 | `src\Setup\Program.cs`, `SelfTest.cs` | Entry point, `/quiet`, `/selftest` |
 | `src\Tray\TrayApp.cs` | The tray app |
@@ -131,4 +141,6 @@ system code page.
 `Orbit-Setup.exe /selftest /render=<folder>` and `Orbit.exe /selftest /render=<folder>` draw every page and window
 (sample data, nothing runs) into PNG files. `Test-SetupBuild.ps1` does this too, and also checks the real TLS and HTTP
 client against a local HTTPS server (`agent\tests\setup-test-server.js`, 127.0.0.1 only) with an ECDSA chain like
-Caddy's.
+Caddy's. For the signed release check it builds the EXE with the repo's update key plus a throw-away test key (in
+memory, never saved) and checks that a release signed with it is accepted, and that unsigned, changed, foreign-key and
+other-file releases are refused, offline and through that server.

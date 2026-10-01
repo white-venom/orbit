@@ -1,8 +1,10 @@
 """Orbit Setup (Phase 2b, app/setup.py). No user session on any of these routes.
 
 For Orbit Setup.exe on a new PC (the install code is the key):
-- GET  /setup/info              branch / room lists, the consent text, the installer package's version and hash
-- GET  /setup/package           the installer zip (it carries the Zabbix PSK and the MeshCentral agent)
+- GET  /setup/info              branch / room lists, the consent text, the installer package's version and hash, and
+                                its signed release (release.json + release.sig), which Setup checks itself
+- GET  /setup/package           the installer zip chosen for new installs (it carries the Zabbix PSK and the
+                                MeshCentral agent)
 - POST /setup/enroll            the PC's details and its user's consent, after the install
 For the public /get page:
 - GET  /setup/download-info     is Orbit Setup.exe on the server (version, size, SHA-256)
@@ -24,6 +26,7 @@ from sqlalchemy.exc import IntegrityError
 
 from .. import __version__, audit
 from .. import agent_installer as ai
+from .. import agent_releases as ar
 from .. import setup as st
 from ..agent_updates import find_device
 from ..deps import DbDep, SettingsDep
@@ -81,11 +84,19 @@ class ConsentTextOut(BaseModel):
     agree: str
 
 
+class SetupReleaseOut(BaseModel):
+    json_b64: str  # release.json, base64 of the exact signed bytes
+    sig: str  # release.sig: {"alg": "RSA-PKCS1-SHA256", "key_id": "...", "sig": "<base64>"}
+
+
 class SetupPackageOut(BaseModel):
     version: str
     sha256: str
     size_bytes: int
     filename: str
+    # The signed release that names this zip (Admin > Agent updates > Releases). Orbit Setup checks it with the update
+    # key(s) built into it and refuses the installer when it is null or does not match.
+    release: SetupReleaseOut | None = None
 
 
 class OrbitVersionOut(BaseModel):
@@ -242,7 +253,8 @@ def setup_info(
 ) -> SetupInfoOut:
     c, creator = _checked_code(request, db, code, device_key)
     groups = st.offered_rooms(db, c, creator)
-    f = ai.latest(settings.agent_installer_dir)
+    f = ai.chosen(db, settings).file
+    release = ar.setup_release(f) if f is not None else None
     return SetupInfoOut(
         orbit=OrbitVersionOut(version=__version__),
         code=SetupCodeOut(label=c.label, expires_at=c.expires_at, uses_left=max(0, c.max_uses - c.uses)),
@@ -250,7 +262,13 @@ def setup_info(
         defaults=SetupDefaultsOut(**st.defaults_for(c, groups)),
         consent=ConsentTextOut.model_validate(st.consent_text()),
         package=(
-            SetupPackageOut(version=f.version, sha256=f.sha256, size_bytes=f.size_bytes, filename=f.filename)
+            SetupPackageOut(
+                version=f.version,
+                sha256=f.sha256,
+                size_bytes=f.size_bytes,
+                filename=f.filename,
+                release=SetupReleaseOut(**release) if release is not None else None,
+            )
             if f is not None
             else None
         ),
@@ -263,7 +281,7 @@ def setup_package(
     request: Request, db: DbDep, settings: SettingsDep, code: CodeQuery, device_key: KeyQuery = None
 ) -> FileResponse:
     c, _ = _checked_code(request, db, code, device_key)
-    f = ai.latest(settings.agent_installer_dir)
+    f = ai.chosen(db, settings).file
     if f is None:
         raise ApiError(404, "no_installer", "The Orbit server has no installer package yet. Ask IT to upload it.")
     lim = st.limiter_for(request.app.state)

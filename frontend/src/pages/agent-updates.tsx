@@ -1,6 +1,7 @@
 // Admin → Agent updates (super admins only): signed agent versions, staged rollouts, pause / resume / roll back,
-// and every PC's update state. Packages are built and signed on the host PC (Publish-OrbitAgentUpdate.ps1);
-// this page only decides who gets which version.
+// and every PC's update state. Packages are built and signed on the host PC (Publish-OrbitAgentUpdate.ps1, or a
+// release bundle from New-OrbitRelease.ps1 uploaded under Releases, pages/agent-releases.tsx); this page only checks
+// signatures and decides who gets which version.
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -39,6 +40,7 @@ import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { OverflowList } from '@/components/overflow-list'
+import { ReleasesCard } from './agent-releases'
 
 const QUERY_KEY = ['agent-updates']
 
@@ -610,10 +612,12 @@ export function AgentUpdatesPage() {
         <StatTile label="No update planned" value={t?.no_rollout} loading={q.isLoading} />
       </div>
 
+      <ReleasesCard />
+
       <Card>
         <CardHeader
           title="Published versions"
-          description="Built and signed on the host PC with Publish-OrbitAgentUpdate.ps1. A version never changes after it is published."
+          description="Built and signed on the host PC (an uploaded release, or Publish-OrbitAgentUpdate.ps1). A version never changes after it is published."
         />
         <DataTable
           caption="Published agent versions"
@@ -624,7 +628,7 @@ export function AgentUpdatesPage() {
           initialSort={{ key: 'version', dir: 'desc' }}
           empty={
             <EmptyState title="No versions published yet">
-              Run infra\tools\Publish-OrbitAgentUpdate.ps1 on the host PC. See docs/setup/07-agent-updates.md.
+              Upload a release built with infra\tools\New-OrbitRelease.ps1 on the host PC. See docs/setup/07-agent-updates.md.
             </EmptyState>
           }
         />

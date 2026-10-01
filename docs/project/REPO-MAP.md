@@ -1,6 +1,6 @@
 # Orbit — repository map
 
-*Last updated: 2026-09-30 (Phase 2b: Orbit Setup, consent, PC data, reports)*
+*Last updated: 2026-10-01 (Phase 2b; Agent releases)*
 
 ```
 Orbit/
@@ -30,7 +30,7 @@ Orbit/
 │       │                  device-pending = "Waiting for approval" banner); Phase 2 control pages: jobs
 │       │                  (/control/jobs + job detail), scripts, software, power-schedules, messages, windows-updates;
 │       │                  Phase 2b: get (public /get install page, no sign-in), install-codes, work-hours, app-usage,
-│       │                  compliance
+│       │                  compliance; agent-releases (the Releases card on Agent updates)
 │       ├── components/    ui/ (buttons, tables, dialogs, badges, Banner…), layout/ (sidebar, top bar),
 │       │                  charts, hierarchy tree, column-chooser ("Columns" menu of a table),
 │       │                  data-usage (Data used / Sites cards, daily bar chart, Top data users), purpose-split,
@@ -75,6 +75,8 @@ Orbit/
 │   │   ├── site_usage.py  Data used per site from firewall traffic / web filter logs (syslog reader, parsers)
 │   │   │                  · usage_schemas.py + routers/usage.py: /devices/{id}/data-usage, /sites, /usage/top
 │   │   ├── agent_updates.py  Signed agent updates: package checks, rollouts (+ agent_update_cli.py), watchdog flag
+│   │   ├── agent_releases.py  Signed release bundles uploaded in Agent updates → Releases (verify only, never sign;
+│   │   │                  stored in the `orbit-releases` volume), release history, "Use for new installs"
 │   │   ├── mesh/          Phase 2: MeshCentral. base.py (the MeshApi interface), client.py (control WebSocket,
 │   │   │                  self-signed login cookies), fake.py (demo + tests), sync.py (node list → mesh_nodes),
 │   │   │                  check.py (`python -m app.mesh.check`)
@@ -100,7 +102,8 @@ Orbit/
 │   │                      restarts a silent Zabbix agent when Orbit says so (watchdog)
 │   ├── VERSION            Agent version (0.2.4)
 │   ├── setup/             Orbit Setup.exe (the installer window) + Orbit.exe (tray icon): C# for .NET Framework 4,
-│   │                      built by infra/tools/New-OrbitSetupExe.ps1 with Windows' own csc.exe (README inside)
+│   │                      built by infra/tools/New-OrbitSetupExe.ps1 with Windows' own csc.exe (README inside);
+│   │                      the update public key(s) are built in, ReleaseCheck.cs refuses unsigned installers
 │   ├── zabbix/            Agent 2 config template + UserParameters
 │   ├── installer/         Install-Orbit.ps1 (+ .cmd), Push-OrbitInstall.ps1 (mass install)
 │   └── tests/             Test-Collectors.ps1 (read-only local test), Test-Updater.ps1 (temp folder only),
@@ -122,7 +125,8 @@ Orbit/
     │                      orbit-meshlink-check.sh, orbit-clear-scan-finds.sh (run by Clear-OrbitScanFinds.ps1)
     ├── tools/             Test-ScriptParameters.ps1; New-OrbitInstallerZip.ps1 (zip for the PCs; -Upload puts it
     │                      in the VM for the dashboard's "Install agent"); agent update
-    │                      signing: New-OrbitAgentSigningKey.ps1, New-OrbitAgentPackage.ps1, Publish-OrbitAgentUpdate.ps1;
+    │                      signing: New-OrbitAgentSigningKey.ps1, New-OrbitAgentPackage.ps1, Publish-OrbitAgentUpdate.ps1,
+    │                      New-OrbitRelease.ps1 (one signed Orbit-Release-<v>.zip to upload in Agent updates → Releases);
     │                      New-OrbitSetupExe.ps1 (builds Orbit Setup.exe + the tray, -Upload), Publish-OrbitSetupSite.ps1
     │                      (the public Vercel page from web/setup-site/)
     ├── docker-compose.yml The stack: Postgres, Zabbix, MeshCentral, backend, Caddy, n8n (later)
@@ -136,5 +140,6 @@ Orbit/
 | `C:\Users\SUJEET\tools\` | Portable Node.js, Git and GitHub CLI (no admin needed) |
 | `C:\Users\SUJEET\Downloads\Orbit-installers\` | VirtualBox + VC++ installers and the admin run script |
 | `E:\Orbit-VM\` | VM files, backups and control folder (created by the admin script); `secrets\orbit-agent-signing.*` = the update signing key (back it up offline), `agent-packages\` = built update packages |
+| `%USERPROFILE%\Orbit-releases\` | Signed release bundles `Orbit-Release-<v>.zip` made by `New-OrbitRelease.ps1` (on C:, not E:), uploaded in Agent updates → Releases |
 | GitHub | https://github.com/white-venom/orbit (private) |
 | Vercel | Project `orbit-setup` (account white-venom): the public Orbit Setup download page, published by `infra\tools\Publish-OrbitSetupSite.ps1` |

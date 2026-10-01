@@ -8,14 +8,17 @@ Update the Orbit agent on every PC from the dashboard, without visiting the PCs.
 - the HTTPS certificate comes from the Orbit root CA pinned at install time;
 - a lower version comes with a separately signed rollback permission that has not expired.
 
-A stolen dashboard login can only move PCs between versions you have already signed. It can't add code: the dashboard has no upload button.
+A stolen dashboard login can only move PCs between versions you have already signed. It can't add code: the dashboard's **Upload release** accepts only files signed with the host PC's key, and Orbit never signs anything itself.
 
 ## Who does what
 | Step | Where | Who |
 |---|---|---|
 | Create the signing key (once) | Host PC, PowerShell, no admin | Operator (Windows user `sujeet`) |
-| Build, sign and publish a version | Host PC | Operator |
+| Build and sign a release | Host PC (`New-OrbitRelease.ps1`) | Operator |
+| Upload the release, choose the installer for new installs | Dashboard → Admin → **Agent updates** → Releases | Super admin |
 | Roll out, pause, roll back | Dashboard → Admin → **Agent updates** | Super admin |
+
+The older way still works: `Publish-OrbitAgentUpdate.ps1` publishes an update package over SSH (section 3), and `New-OrbitInstallerZip.ps1 -Upload` copies an installer zip. A zip copied that way has no signed release, so **Orbit Setup refuses it**; the dashboard's manual download still works.
 
 ## 1. Create the signing key (once)
 ```powershell
@@ -33,7 +36,7 @@ Agents older than 0.2.0 have no updater, so install 0.2.0 once, the usual way (`
 - On the dashboard, the PC changes from **Not checking in** to **No update planned** within 20 minutes.
 
 ## 3. Publish a new version
-1. Change the agent code, raise `agent\VERSION` (for example `0.2.0` → `0.2.1`), test, and commit.
+1. Change the agent code, raise `agent\VERSION` (for example `0.2.0` → `0.2.1`), test, and commit. Then build the tray app with `.\infra\tools\New-OrbitSetupExe.ps1` (no `-NoPackageCopy`): it puts `Orbit.exe` and `Orbit-Setup.exe` into `agent\installer\bin\tray\`, which is not in git, and a package built without them has no tray icon (0.2.4 went out that way).
 2. Publish:
    ```powershell
    .\infra\tools\Publish-OrbitAgentUpdate.ps1 -Notes "Fixes the idle helper on Windows 11 24H2"
@@ -42,6 +45,33 @@ Agents older than 0.2.0 have no updater, so install 0.2.0 once, the usual way (`
    - `-IncludeZabbixMsi` also ships a newer Zabbix Agent 2 MSI (about 18 MB). Leave out the MeshCentral agent: MeshCentral updates it by itself.
    - A version can't be published twice with different content. If something is wrong, raise the version again.
 3. The version appears under **Published versions**. Nothing changes on the PCs yet.
+4. **New Zabbix items** (a new `orbit.*` key in the template): run `.\infra\host\Import-OrbitZabbixTemplates.ps1` **after** the PCs run the new version. Imported earlier, Zabbix asks the old agent, marks the item "Not supported" ("Unknown metric") and only asks again after its retry time (about 10 minutes); harmless, but the data starts later.
+
+## Releases: upload in the dashboard
+A **release** is one file, `Orbit-Release-<version>.zip`, built and signed on the host PC. It holds the signed update package (for PCs that have Orbit) and the installer zip for new PCs (the one "Install agent", 1-hour links and Orbit Setup hand out), tied together by a signed `release.json`. Nothing is copied over SSH, and no admin rights are needed.
+
+**Before the first release:** the Orbit server must know the update public key. It reads it from `/opt/orbit/agent-packages/update-pubkey.txt`, which `Publish-OrbitAgentUpdate.ps1` puts there (the live server has it since 0.2.1). During a key rotation it also trusts `update-pubkey.previous.txt` next to it.
+
+1. On the host PC, raise `agent\VERSION`, build the tray app (`.\infra\tools\New-OrbitSetupExe.ps1`), make sure `agent\installer\bin\orbit-zabbix.psk` is there, and commit.
+2. Build and sign the release:
+   ```powershell
+   .\infra\tools\New-OrbitRelease.ps1 -Notes "0.2.5: tray app; Orbit Setup checks signed releases"
+   ```
+   - It asks for the signing key's passphrase, builds the update package and the installer zip in `%TEMP%`, signs `manifest.json` and `release.json` with the same key, checks the finished bundle like the server will, and writes `%USERPROFILE%\Orbit-releases\Orbit-Release-0.2.5.zip` (on C:).
+   - It refuses to build without the tray app (`-AllowNoTray` for a test), without the Zabbix key (`-AllowNoPsk`; or give it with `-ZabbixPskPath`), or with a signing key that is not the one in `agent\installer\update-pubkey.txt` (`-UsePreviousKey` during a key rotation).
+   - A version that was already published over SSH: `-PackageDir E:\Orbit-VM\agent-packages\0.2.4 -InstallerZip <the zip you built>` makes a release of exactly those files, so Orbit Setup accepts that installer too.
+   - The bundle carries the Zabbix key (inside the installer zip). Keep it on the host PC only, and keep every release file: it can be uploaded again after a restore.
+3. On the dashboard: **Admin → Agent updates → Releases → Upload release**, pick the file, **Upload**. Orbit asks "Confirm it's you" first, then shows a progress bar and checks:
+   - `release.sig` with the trusted update key, then the update package (signature, package hash, every file) and the installer zip (name, size, SHA-256 from `release.json`, the agent version inside, the update key it gives new PCs);
+   - the bundle itself: only the 6 expected file names, no `..` or absolute paths, size limits (300 MB in total);
+   - versions never change: the same file again says "already uploaded"; another file with the same version is refused.
+   A refused upload stores nothing and says why in plain English. Every upload, refusal and choice is in the audit log.
+4. The version appears under **Published versions**: roll it out as in section 4 (test PCs first).
+5. **Use for new installs** on a release row decides which installer "Install agent", new 1-hour links and Orbit Setup give out. Without a choice they get the newest. If the chosen zip disappears, they get the newest and the page shows a warning. Each row also has **Download** and **Copy 1-hour link** for that version.
+
+**What Orbit Setup checks:** it has the update public key(s) built in when it is compiled (`New-OrbitSetupExe.ps1` takes `agent\installer\update-pubkey.txt`, and `update-pubkey.previous.txt` if it exists). Before the person fills in anything, it checks the server's `release.json` + `release.sig` with that key and that they name exactly the package offered (version, file name, size, SHA-256); after the download it checks the file again. An unsigned or changed package is refused with "This installer package is not signed by IT. Ask IT to upload it as a release." (the technical reason goes to `C:\ProgramData\Orbit\setup.log`). Rebuild Orbit Setup after a signing key rotation.
+
+**Where uploaded releases live:** the Docker volume `orbit-releases` (`/srv/orbit-releases` in the backend: `packages/<version>/` and `installers/`). Nothing there is ever deleted. The nightly backup keeps the update packages; the installer zips are left out (large, and they hold the Zabbix key), so keep the release files on the host PC.
 
 ## 4. Roll it out: test PCs → one branch → everyone
 On **Admin → Agent updates**:
@@ -73,6 +103,10 @@ The newest rollout that includes a device decides its version. PCs only move up 
 | No update planned | No rollout includes it | Nothing |
 | Not checking in | No updater has called yet | Install 0.2.0 once (step 2), or the PC is off |
 
+## What agents 0.2.4 and 0.2.5 bring
+- **0.2.4 (Phase 2b):** new items `orbit.activity` (work hours and app usage per user, from the session helper), `orbit.events` (USB drives, blue screens, app crashes / hangs) and `orbit.neighbors` (the PC's ARP table for network discovery); inventory adds monitors, keyboards / mice, printers and cable or Wi-Fi; security adds BitLocker, local admins, screen lock and Windows Firewall. The tray task is registered but 0.2.4 shipped without the tray app (see section 3, step 1). Session helpers of older agents keep running until the user signs out once, so work hours start after that.
+- **0.2.5:** the tray app (`Orbit.exe`, "Orbit" near the clock) and the Orbit Setup that checks signed releases; the first version meant to go out as a release (`New-OrbitRelease.ps1`).
+
 ## What agent 0.2.3 brings
 - **Disk health (req 28):** `orbit.inventory` now reports each physical disk's health, predictive failure and, as SYSTEM, its reliability counters (temperature, wear, power-on hours, uncorrected errors). Orbit shows them on the device "Disks" card and on the Security page. Devices still on an older agent read "Needs agent 0.2.3".
 - **Agent watchdog:** on every 15-minute check the updater reads `zabbix_stale` from Orbit's answer. When Orbit says this PC's Zabbix data is older than 20 minutes while the updater can clearly reach Orbit (the 34-hour silence of 27-28 Sep), the updater restarts the **Zabbix Agent 2** service, at most once an hour (logged in `C:\ProgramData\Orbit\update.log`). This runs even when there is no new version to install.
@@ -94,8 +128,9 @@ Get-Content C:\ProgramData\Orbit\update.log -Tail 20
 
 ## Rotate the signing key (rarely)
 1. `.\infra\tools\New-OrbitAgentSigningKey.ps1 -Rotate -WithPassphrase` keeps the old key as *previous* and writes the new public key to the repo. Commit it.
-2. Raise `agent\VERSION` and run `Publish-OrbitAgentUpdate.ps1 -UsePreviousKey`. This package is signed with the old key, which the PCs trust, and it carries the new public key.
+2. Raise `agent\VERSION` and run `Publish-OrbitAgentUpdate.ps1 -UsePreviousKey` (or `New-OrbitRelease.ps1 -UsePreviousKey`). This package is signed with the old key, which the PCs trust, and it carries the new public key.
 3. Roll it out to all devices. When every PC is **Up to date**, delete the `orbit-agent-signing.previous.*` files.
+4. Rebuild Orbit Setup (`New-OrbitSetupExe.ps1`), so it trusts the new key. While old releases must still install, copy the old public key to `agent\installer\update-pubkey.previous.txt` before you build: Setup then trusts both.
 
 ## Files and places
 | What | Where |
@@ -103,7 +138,10 @@ Get-Content C:\ProgramData\Orbit\update.log -Tail 20
 | Signing key (private) | `E:\Orbit-VM\secrets\orbit-agent-signing.key.dpapi` (+ `.json` info) |
 | Public key | `agent\installer\update-pubkey.txt` → PCs: `C:\Program Files\Orbit\update-pubkey.txt` |
 | Built packages (local archive) | `E:\Orbit-VM\agent-packages\<version>\` |
+| Release bundles (local archive) | `%USERPROFILE%\Orbit-releases\Orbit-Release-<version>.zip` (from `New-OrbitRelease.ps1`) |
 | Packages in the VM | `/opt/orbit/agent-packages/<version>/` (read-only in the backend, in the nightly backup) |
+| Uploaded releases in the VM | Docker volume `orbit-releases` → `/srv/orbit-releases/packages/<version>/`, `/srv/orbit-releases/installers/` |
+| Installer zips copied with `-Upload` | `/opt/orbit/agent-installer/` (every version is kept; `-Keep N` keeps only the newest N) |
 | Updater on a PC | `C:\Program Files\Orbit\updater\updater.ps1`, task `\Orbit\Orbit Agent Update` |
 | Updater log and state | `C:\ProgramData\Orbit\update.log`, `update-state.json`, staging in `update\` |
 | Test (no install, temp folder only) | `powershell -ExecutionPolicy Bypass -File agent\tests\Test-Updater.ps1` |

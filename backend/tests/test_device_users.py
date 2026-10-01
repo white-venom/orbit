@@ -150,12 +150,15 @@ def _device(id_: int, hostid: str, dtype: str = "rdp_server") -> Device:
 
 def test_zabbix_provider_prefers_orbit_users() -> None:
     legacy = [{"session_id": 9, "username": "old", "state": "active", "logon_at": "2026-09-25T01:00:00Z"}]
+    # The provider judges freshness by the real clock: stamp the values now, not when this file was imported (the
+    # full suite reaches this test many minutes after collection).
+    fresh = int(time.time())
     provider = _provider(
         [
-            item("1", "orbit.users", USERS),
-            item("1", "orbit.sessions", legacy),
-            item("2", "orbit.sessions", legacy),  # older agent: only orbit.sessions
-            item("3", "orbit.users", USERS, clock=NOW - 3600),  # stale
+            item("1", "orbit.users", USERS, clock=fresh),
+            item("1", "orbit.sessions", legacy, clock=fresh),
+            item("2", "orbit.sessions", legacy, clock=fresh),  # older agent: only orbit.sessions
+            item("3", "orbit.users", USERS, clock=fresh - 3600),  # stale
         ]
     )
     servers = [_device(1, "1"), _device(2, "2"), _device(3, "3")]

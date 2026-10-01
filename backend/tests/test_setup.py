@@ -139,6 +139,7 @@ def test_info_lists_what_the_code_offers(c: TestClient) -> None:
         "sha256": hashlib.sha256(data).hexdigest(),
         "size_bytes": len(data),
         "filename": "Orbit-Agent-Installer-0.2.4.zip",
+        "release": None,  # copied the old way (no signed release): Orbit Setup refuses it (test_agent_releases.py)
     }
 
     # A room code offers that room only, preselected.

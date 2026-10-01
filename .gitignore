@@ -39,6 +39,8 @@ data/
 backend/agent-installer/
 # Software library installers uploaded in dev (ORBIT_PACKAGE_STORE_DIR default)
 backend/package-store/
+# Agent release bundles uploaded in dev (ORBIT_AGENT_RELEASES_DIR default)
+backend/agent-releases/
 
 # OS / editor
 Thumbs.db

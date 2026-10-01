@@ -74,6 +74,15 @@ namespace Orbit.Setup
                 Check("embedded root CA is valid now", ca.NotBefore <= DateTime.Now && ca.NotAfter > DateTime.Now, ca.NotAfter.ToString("u"));
             }
 
+            // ---- the update keys signed releases are checked with
+            List<UpdateKey> keys = null;
+            try { keys = ReleaseCheck.EmbeddedKeys(); } catch (Exception e) { Check("update keys: built in and valid", false, e.Message); }
+            if (keys != null)
+            {
+                Check("update keys: built in and valid", keys.Count > 0 && keys.All(k => k.Modulus.Length * 8 >= 3072), null);
+                outw.WriteLine("INFO update keys " + string.Join(", ", keys.Select(k => k.KeyId).ToArray()));
+            }
+
             // ---- setup information from the server
             SetupInfo info = SetupInfo.Parse(SampleInfo);
             Check("info: Orbit version", info.OrbitVersion == "0.3.0", info.OrbitVersion);
@@ -253,6 +262,11 @@ namespace Orbit.Setup
             if (!string.IsNullOrEmpty(opts.CertsDir)) CertChecks(opts.CertsDir);
             else outw.WriteLine("INFO certificate pinning checks skipped (no /certs=<folder>)");
 
+            // ---- signed releases (test releases from the test script, signed with a test key built into this EXE)
+            if (!string.IsNullOrEmpty(opts.CertsDir) && keys != null && Directory.Exists(Path.Combine(opts.CertsDir, "release")))
+                ReleaseChecks(Path.Combine(opts.CertsDir, "release"), keys);
+            else outw.WriteLine("INFO signed release checks skipped (no /certs=<folder>\\release)");
+
             // ---- real TLS + HTTP against the test script's local server (loopback only)
             if (!string.IsNullOrEmpty(opts.TlsTest) && !string.IsNullOrEmpty(opts.CertsDir)) LiveChecks(opts.TlsTest, opts.CertsDir);
 
@@ -286,6 +300,90 @@ namespace Orbit.Setup
             Check("tls: a name mismatch is refused", !OrbitHttp.Validate(leaf, null, SslPolicyErrors.RemoteCertificateNameMismatch, ca, out why), why);
             Check("tls: no certificate is refused", !OrbitHttp.Validate(null, null, SslPolicyErrors.RemoteCertificateNotAvailable, ca, out why), why);
             Check("tls: untrusted-root flag alone is fine (the pin decides)", OrbitHttp.Validate(leaf, null, SslPolicyErrors.RemoteCertificateChainErrors, ca, out why), why);
+        }
+
+        // The test package the test script signed a release for: 1.5 MB of (i % 251), like the test server sends.
+        internal static byte[] Pattern(int length, int mod)
+        {
+            byte[] b = new byte[length];
+            for (int i = 0; i < b.Length; i++) b[i] = (byte)(i % mod);
+            return b;
+        }
+
+        static SetupInfo Offer(byte[] payload)
+        {
+            return new SetupInfo
+            {
+                PackageVersion = "9.9.9",
+                PackageFilename = "Orbit-Agent-Installer-9.9.9.zip",
+                PackageSize = payload.Length,
+                PackageSha256 = ReleaseCheck.Sha256Hex(payload)
+            };
+        }
+
+        static void Refused(string name, SetupInfo info, IList<UpdateKey> keys, string plain)
+        {
+            try { ReleaseCheck.Check(info, keys, null); Check(name, false, "accepted"); }
+            catch (SetupError e) { Check(name, e.Plain == plain && e.ExitCode == ExitCodes.InstallFailed, e.Plain + " / " + e.Message); }
+        }
+
+        // <dir>: signed.json + signed.sig (the test key), other.sig (a key not built in), tampered.json (signed.json
+        // changed after signing), wrongsha.json + wrongsha.sig (signed, but for other bytes).
+        static void ReleaseChecks(string dir, List<UpdateKey> keys)
+        {
+            Func<string, byte[]> bytes = n => File.ReadAllBytes(Path.Combine(dir, n));
+            Func<string, string> text = n => File.ReadAllText(Path.Combine(dir, n));
+            byte[] payload = Pattern(1500000, 251);
+
+            var ok = Offer(payload);
+            ok.ReleaseJson = bytes("signed.json");
+            ok.ReleaseSig = text("signed.sig");
+            ReleaseInfo r = null;
+            string err = null;
+            try { r = ReleaseCheck.Check(ok, keys, null); } catch (SetupError e) { err = e.Message; }
+            Check("release: a release signed with a built-in key is accepted", r != null && r.Sha256 == ok.PackageSha256 && r.KeyId != null, err);
+
+            string wire = "{\"branches\": [], \"package\": {\"version\": \"9.9.9\", \"sha256\": \"" + ok.PackageSha256 + "\", \"size_bytes\": 1500000, " +
+                "\"filename\": \"Orbit-Agent-Installer-9.9.9.zip\", \"release\": {\"json_b64\": \"" + Convert.ToBase64String(ok.ReleaseJson) +
+                "\", \"sig\": " + Json.Write(ok.ReleaseSig) + "}}}";
+            var parsed = SetupInfo.Parse(wire);
+            Check("release: read from the setup information (exact bytes)", parsed.ReleaseJson != null && parsed.ReleaseJson.SequenceEqual(ok.ReleaseJson) && parsed.ReleaseSig == ok.ReleaseSig, null);
+
+            Refused("release: a package without a release (an old-style upload) is refused", Offer(payload), keys, ReleaseCheck.NotSigned);
+            var t = Offer(payload);
+            t.ReleaseJson = bytes("tampered.json");
+            t.ReleaseSig = text("signed.sig");
+            Refused("release: release.json changed after signing is refused", t, keys, ReleaseCheck.NotSigned);
+            var o = Offer(payload);
+            o.ReleaseJson = ok.ReleaseJson;
+            o.ReleaseSig = text("other.sig");
+            Refused("release: a release signed with a key not built in is refused", o, keys, ReleaseCheck.NotSigned);
+            var w = Offer(payload);
+            w.ReleaseJson = bytes("wrongsha.json");
+            w.ReleaseSig = text("wrongsha.sig");
+            Refused("release: a signed release for another file is refused", w, keys, ReleaseCheck.Mismatch);
+            var v = Offer(payload);
+            v.PackageVersion = "9.9.8";
+            v.ReleaseJson = ok.ReleaseJson;
+            v.ReleaseSig = ok.ReleaseSig;
+            Refused("release: a signed release for another version is refused", v, keys, ReleaseCheck.Mismatch);
+            try { ReleaseCheck.Check(ok, new List<UpdateKey>(), null); Check("release: a Setup without update keys refuses", false, "accepted"); }
+            catch (SetupError e) { Check("release: a Setup without update keys refuses", e.Plain.Contains("built without the update key"), e.Plain); }
+
+            // The downloaded file against the release.
+            string tmp = Path.Combine(Path.GetTempPath(), "orbit-setup-release-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".zip");
+            try
+            {
+                File.WriteAllBytes(tmp, payload);
+                string ferr = null;
+                try { ReleaseCheck.CheckFile(tmp, r, null); } catch (SetupError e) { ferr = e.Message; }
+                Check("release: the downloaded file matches the signed release", r != null && ferr == null, ferr);
+                payload[123456] ^= 0xFF;
+                File.WriteAllBytes(tmp, payload);
+                try { ReleaseCheck.CheckFile(tmp, r, null); Check("release: a changed download is refused", false, "accepted"); }
+                catch (SetupError e) { Check("release: a changed download is refused", e.Plain == ReleaseCheck.Mismatch, e.Plain); }
+            }
+            finally { try { File.Delete(tmp); } catch (Exception) { } }
         }
 
         // The test server (agent\tests\Test-SetupBuild.ps1, Node on 127.0.0.1) uses an ECDSA chain like Caddy's:
@@ -339,6 +437,43 @@ namespace Orbit.Setup
             engine.Ca = other;
             var fr2 = engine.Find(new List<OrbitServer> { srv }, null);
             Check("live: Find reports a server with the wrong certificate", fr2.Server == null && fr2.TlsRejectedAt == srv.Display, string.Join(" | ", fr2.Tries.ToArray()));
+
+            // Signed releases through the real client: the server offers a release per test code (setup-test-server.js).
+            if (!Directory.Exists(Path.Combine(dir, "release"))) return;
+            var eng = new SetupEngine(new SetupLog(), ca);
+            SetupInfo si = null;
+            string err = null;
+            try { si = eng.GetInfo(srv, "SIGNED01"); } catch (SetupError e) { err = e.Plain + " / " + e.Message; }
+            Check("live: a package with a signed release is accepted", si != null && si.Release != null, err);
+            if (si != null)
+            {
+                string tmp = Path.Combine(Path.GetTempPath(), "orbit-setup-dl-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".zip");
+                try
+                {
+                    eng.DownloadPackage(srv, "SIGNED01", si, tmp, (s, p) => { }, s => { }, null);
+                    string sha = eng.CheckPackage(tmp, si);
+                    Check("live: the download is the file the signed release names", sha == si.Release.Sha256, null);
+                }
+                catch (SetupError e) { Check("live: the download is the file the signed release names", false, e.Message); }
+                finally { try { File.Delete(tmp); } catch (Exception) { } }
+            }
+            foreach (var c2 in new[] { new[] { "UNSIGNED1", "live: a package without a signed release is refused" },
+                                       new[] { "TAMPERED1", "live: a release changed after signing is refused" } })
+            {
+                try { eng.GetInfo(srv, c2[0]); Check(c2[1], false, "accepted"); }
+                catch (SetupError e) { Check(c2[1], e.Plain == ReleaseCheck.NotSigned, e.Plain + " / " + e.Message); }
+            }
+            // The info and its release match, but the server then sends other bytes: the download check refuses it.
+            string swapTmp = Path.Combine(Path.GetTempPath(), "orbit-setup-dl-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".zip");
+            try
+            {
+                var sw = eng.GetInfo(srv, "SWAPPED01");
+                eng.DownloadPackage(srv, "SWAPPED01", sw, swapTmp, (s, p) => { }, s => { }, null);
+                eng.CheckPackage(swapTmp, sw);
+                Check("live: a package swapped after signing is refused", false, "accepted");
+            }
+            catch (SetupError e) { Check("live: a package swapped after signing is refused", e.ExitCode == ExitCodes.InstallFailed, e.Plain); }
+            finally { try { File.Delete(swapTmp); } catch (Exception) { } }
         }
 
         static void MakeZip(string path, string[] names)

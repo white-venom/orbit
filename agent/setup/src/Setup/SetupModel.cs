@@ -310,6 +310,11 @@ namespace Orbit.Setup
         public Dictionary<string, long> Limits = new Dictionary<string, long>();
         public string PackageVersion, PackageSha256, PackageFilename;
         public long PackageSize;
+        // The signed release for the package (release.json bytes and release.sig), null when the server sent none.
+        // ReleaseCheck.Check fills Release; Setup refuses a package without a valid one.
+        public byte[] ReleaseJson;
+        public string ReleaseSig;
+        public ReleaseInfo Release;
 
         public static SetupInfo Parse(string json)
         {
@@ -340,6 +345,13 @@ namespace Orbit.Setup
                 i.PackageSha256 = (Json.Str(pkg, "sha256") ?? "").ToLowerInvariant();
                 i.PackageFilename = Json.Str(pkg, "filename");
                 i.PackageSize = Json.Long(pkg, "size_bytes") ?? -1;
+                var rel = Json.Obj(pkg, "release");
+                string b64 = Json.Str(rel, "json_b64");
+                if (b64 != null && b64.Length <= ReleaseCheck.MaxReleaseBytes * 2)
+                {
+                    try { i.ReleaseJson = Convert.FromBase64String(b64); } catch (FormatException) { i.ReleaseJson = null; }
+                    i.ReleaseSig = Json.Str(rel, "sig");
+                }
             }
             return i;
         }

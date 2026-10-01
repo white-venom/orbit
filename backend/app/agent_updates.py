@@ -5,8 +5,10 @@ Trust model (docs/project/DECISIONS.md, "Agent auto-update"):
   never enters the repo or the VM. A PC verifies manifest.sig with the public key its installer put in
   C:\\Program Files\\Orbit, then the package hash and every file hash, before anything runs.
   This backend stores, targets and serves packages; it cannot make one a PC would accept.
-- Packages reach the backend only through the CLI (`python -m app.agent_update_cli`) that the publish
-  script runs over SSH. There is no upload endpoint, so a stolen dashboard session can't add code.
+- Packages reach the backend through the CLI (`python -m app.agent_update_cli`) that the publish script runs
+  over SSH, or as a signed release bundle a super admin uploads on the dashboard (app/agent_releases.py). The
+  upload is checked with the same trusted public key(s) as here and never signed by the server, so a stolen
+  dashboard session can't add code a PC would run.
 - Going back to an older version needs a separately signed rollback authorization with an expiry.
 """
 
@@ -271,6 +273,29 @@ def version_folder(packages_dir: str | Path, version: str) -> Path:
     return Path(packages_dir) / version
 
 
+# Package folders: the host-published one (read-only, ORBIT_AGENT_PACKAGES_DIR) first, then the packages of uploaded
+# release bundles (<ORBIT_AGENT_RELEASES_DIR>/packages). One path or a list of them.
+PackageDirs = str | Path | Sequence[str | Path]
+
+
+def package_dirs(settings: Any) -> list[Path]:
+    return [Path(settings.agent_packages_dir), Path(settings.agent_releases_dir) / "packages"]
+
+
+def _dirs(dirs: PackageDirs) -> list[Path]:
+    return [Path(dirs)] if isinstance(dirs, (str, Path)) else [Path(d) for d in dirs]
+
+
+def find_file(dirs: PackageDirs, version: str, name: str) -> Path | None:
+    """<dir>/<version>/<name> in the first folder that has it (never a path outside that version folder)."""
+    for d in _dirs(dirs):
+        root = version_folder(d, version).resolve()
+        path = (root / name).resolve()
+        if path.parent == root and path.is_file():
+            return path
+    return None
+
+
 def register_version(db: Session, folder: Path, pub: PublicKey, published_by: str = "") -> tuple[AgentVersion, bool]:
     """Registers a checked package. Versions are immutable: the same version with other content is refused.
     Returns (row, created)."""
@@ -317,12 +342,11 @@ def rollback_valid(v: AgentVersion, now: datetime | None = None) -> bool:
     return v.rollback_expires_at is not None and as_utc(v.rollback_expires_at) > now
 
 
-def files_present(packages_dir: str | Path, v: AgentVersion, rollback: bool = False) -> bool:
-    folder = version_folder(packages_dir, v.version)
+def files_present(packages_dir: PackageDirs, v: AgentVersion, rollback: bool = False) -> bool:
     names = ["manifest.json", "manifest.sig", v.package_file]
     if rollback:
         names += ["rollback.json", "rollback.sig"]
-    return all((folder / n).is_file() for n in names)
+    return all(find_file(packages_dir, v.version, n) is not None for n in names)
 
 
 def file_urls(v: AgentVersion, rollback: bool) -> dict[str, str | None]:
@@ -381,7 +405,7 @@ class Offer:
     kind: str | None = None  # upgrade | rollback
 
 
-def decide_offer(rollout: AgentRollout | None, current: str, now: datetime, packages_dir: str | Path) -> Offer:
+def decide_offer(rollout: AgentRollout | None, current: str, now: datetime, packages_dir: PackageDirs) -> Offer:
     if rollout is None:
         return Offer(False, "no_rollout")
     v = rollout.version

@@ -1,9 +1,15 @@
 // Local HTTPS server for agent\tests\Test-SetupBuild.ps1 (loopback only, stops by itself after 2 minutes).
 // It serves a test ECDSA chain like Caddy's (root -> intermediate -> leaf "orbit") from a PFX, so Orbit Setup's
-// pinned TLS and HTTP client are checked for real without the Orbit server. Usage: node setup-test-server.js <pfx>
+// pinned TLS and HTTP client are checked for real without the Orbit server.
+// Usage: node setup-test-server.js <pfx> [<release folder>]
+// With a release folder (signed.json + signed.sig, tampered.json, made by the test script with a test key), the
+// setup information offers the test package with a signed release (code SIGNED01), without one (UNSIGNED1), with
+// release.json changed after signing (TAMPERED1), or signed but then sends other bytes (SWAPPED01).
 'use strict';
 const https = require('https');
 const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 
 const send = (res, code, obj, extra) => {
   const b = JSON.stringify(obj);
@@ -11,15 +17,56 @@ const send = (res, code, obj, extra) => {
   res.end(b);
 };
 
+const pattern = (mod) => {
+  const buf = Buffer.alloc(1500000);
+  for (let i = 0; i < buf.length; i++) buf[i] = i % mod;
+  return buf;
+};
+const pkg = pattern(251);
+const swapped = pattern(241);
+
+const relDir = process.argv[3];
+const rel = relDir
+  ? {
+      signed: fs.readFileSync(path.join(relDir, 'signed.json')),
+      sig: fs.readFileSync(path.join(relDir, 'signed.sig'), 'utf8'),
+      tampered: fs.readFileSync(path.join(relDir, 'tampered.json')),
+    }
+  : null;
+
+const setupInfo = (code) => {
+  const p = {
+    version: '9.9.9',
+    sha256: crypto.createHash('sha256').update(pkg).digest('hex'),
+    size_bytes: pkg.length,
+    filename: 'Orbit-Agent-Installer-9.9.9.zip',
+  };
+  if (code === 'SIGNED01' || code === 'SWAPPED01') p.release = { json_b64: rel.signed.toString('base64'), sig: rel.sig };
+  if (code === 'TAMPERED1') p.release = { json_b64: rel.tampered.toString('base64'), sig: rel.sig };
+  return {
+    orbit: { version: '9.9.9' },
+    code: { label: 'Test', expires_at: '2030-01-01T00:00:00Z', uses_left: 5 },
+    branches: [{ id: 1, name: 'Head office', code: 'HO', rooms: [{ id: 10, name: 'Server room', code: 'SR' }] }],
+    defaults: { branch_id: 1, room_id: 10 },
+    consent: { version: '2026-09-30', title: 'Test', sections: [], text: ['Test'], agree: 'I agree.' },
+    limits: { alias: 64 },
+    package: p,
+  };
+};
+
 const srv = https.createServer({ pfx: fs.readFileSync(process.argv[2]), passphrase: 'orbit-test', minVersion: 'TLSv1.2' }, (req, res) => {
+  const url = new URL(req.url, 'https://orbit');
+  const code = url.searchParams.get('code');
   if (req.url === '/api/health') {
     return send(res, 200, { status: 'ok', version: '9.9.9', sni: req.socket.servername || null, host: req.headers.host, tls: req.socket.getProtocol() });
+  }
+  if (url.pathname === '/api/setup/info' && rel && ['SIGNED01', 'UNSIGNED1', 'TAMPERED1', 'SWAPPED01'].includes(code)) {
+    return send(res, 200, setupInfo(code));
   }
   if (req.url.startsWith('/api/setup/package')) {
     // No Content-Length: chunked, like an answer passed on by a proxy.
     res.writeHead(200, { 'Content-Type': 'application/zip' });
-    const buf = Buffer.alloc(1500000);
-    for (let i = 0; i < buf.length; i++) buf[i] = i % 251;
+    const buf = code === 'SWAPPED01' ? swapped : pkg;
     let off = 0;
     const w = () => {
       while (off < buf.length) {

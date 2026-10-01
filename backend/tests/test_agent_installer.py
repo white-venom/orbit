@@ -156,7 +156,7 @@ def test_link_works_without_a_session(c: TestClient) -> None:
     # A newer upload does not break the link: it keeps serving the version it was made for.
     put_zip(c, "0.2.2")
     assert anon.get(body["url"]).content == data
-    # The version it was made for is gone (only the newest 3 are kept): 404, plain message.
+    # The version it was made for is gone (deleted by hand on the server): 404, plain message.
     (folder(c) / "Orbit-Agent-Installer-0.2.1.zip").unlink()
     gone = anon.get(body["url"])
     assert gone.status_code == 404 and "no longer on the Orbit server" in gone.json()["detail"]

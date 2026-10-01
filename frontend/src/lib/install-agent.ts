@@ -11,6 +11,12 @@ export interface AgentInstallerInfo {
   built_at: string | null
   /** Plain English, when `available` is false. */
   reason: string | null
+  /** A super admin picked this version for new installs (else it is the newest). Older backends: missing. */
+  chosen?: boolean
+  /** It comes with a signed release, so Orbit Setup accepts it. */
+  signed?: boolean
+  /** The version chosen for new installs is gone; new installs get the newest. */
+  warning?: string | null
 }
 
 export interface AgentInstallerLink {

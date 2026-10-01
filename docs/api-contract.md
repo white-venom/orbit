@@ -607,7 +607,7 @@ DiscoveryStatus = { enabled, running, interval_minutes, sources: ("agents"|"prob
 - Every write (POST/PATCH/DELETE), every login (success or fail) and every logout is audited.
 
 ## Agent updates
-Signed, staged updates of the Orbit agent (operator guide: `docs/setup/07-agent-updates.md`). Packages are built and signed on the host PC and registered with `python -m app.agent_update_cli register <folder>` inside the backend container. **There is no upload endpoint.** Files live in `ORBIT_AGENT_PACKAGES_DIR/<version>/` (`orbit-agent-<v>.zip`, `manifest.json`, `manifest.sig`, optional `rollback.json` + `rollback.sig`).
+Signed, staged updates of the Orbit agent (operator guide: `docs/setup/07-agent-updates.md`). Packages are built and signed on the host PC and registered with `python -m app.agent_update_cli register <folder>` inside the backend container, or uploaded as a signed release bundle (checked, never signed, by the server: see **Agent releases** at the end of this file). Files live in `ORBIT_AGENT_PACKAGES_DIR/<version>/` (`orbit-agent-<v>.zip`, `manifest.json`, `manifest.sig`, optional `rollback.json` + `rollback.sig`).
 
 ### Signed files (checked by the backend when registering, and again by every PC)
 ```
@@ -679,7 +679,7 @@ AgentDevice  = { device_id, hostname, type, branch_id|null, branch_name|null, ro
 - Demo mode seeds versions 0.1.0 (with a rollback authorization) and 0.2.0 (both `demo: true`, no files), a rollout of 0.2.0 to three test PCs and status rows.
 
 ## Agent installer ("Install agent" on PCs without the agent)
-The installer zip `Orbit-Agent-Installer-<x.y.z>.zip` (built by `infra/tools/New-OrbitInstallerZip.ps1`, copied into the VM with `-Upload`, newest 3 kept) lives in `ORBIT_AGENT_INSTALLER_DIR` (VM: `/opt/orbit/agent-installer`, mounted read-only). The backend only reads it; the newest version (by version number) is offered. Other files, folders and zips over 200 MB are ignored. **There is no upload endpoint.** Errors never show folder or file paths.
+The installer zip `Orbit-Agent-Installer-<x.y.z>.zip` (built by `infra/tools/New-OrbitInstallerZip.ps1`, copied into the VM with `-Upload`, every version kept) lives in `ORBIT_AGENT_INSTALLER_DIR` (VM: `/opt/orbit/agent-installer`, mounted read-only). The backend only reads it; the newest version (by version number) is offered. Other files, folders and zips over 200 MB are ignored. Installer zips also come from signed release bundles uploaded on the dashboard, and a super admin can choose the version new installs get: see **Agent releases** at the end of this file. Errors never show folder or file paths.
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
@@ -1162,3 +1162,29 @@ UpdatesPage = { as_of, guard: bool, can_force: bool, can_restart: bool,
 
 ## Health
 `GET /health` → `{status: "ok", version, data_source: "demo"|"zabbix", db: "ok"}`
+
+## Agent releases (signed release bundles uploaded on the dashboard)
+Admin → Agent updates → **Releases** (`app/agent_releases.py`, routes in `routers/agent_updates.py`). The operator builds `Orbit-Release-<x.y.z>.zip` on the host PC with `infra/tools/New-OrbitRelease.ps1`; a super admin uploads it. **The server never signs anything**: it checks the bundle with the update public key(s) it already trusts for `manifest.sig` (`<ORBIT_AGENT_PACKAGES_DIR>/update-pubkey.txt`, plus `update-pubkey.previous.txt` during a key rotation; both in the read-only host-published folder).
+
+**The bundle** (exact member names; nothing else is unpacked):
+| Member | What |
+|---|---|
+| `release.json` | `{format: 1, kind: "release", product: "orbit-agent", version, created_at, created_by, notes, key_id, update: {manifest_sha256}, installer: {filename: "Orbit-Agent-Installer-<v>.zip", size, sha256}}` |
+| `release.sig` | `{alg: "RSA-PKCS1-SHA256", key_id, sig}` over the exact bytes of `release.json` (same key and scheme as `manifest.sig`) |
+| `update/manifest.json`, `update/manifest.sig`, `update/orbit-agent-<v>.zip` | the signed update package, checked exactly like `agent_update_cli register` |
+| `installer/Orbit-Agent-Installer-<v>.zip` | the installer zip for new PCs: size and SHA-256 as `release.json` names; it must hold `agent/VERSION` = `<v>` and an `agent/installer/update-pubkey.txt` Orbit trusts |
+
+Storage: the Docker volume `orbit-releases` (`ORBIT_AGENT_RELEASES_DIR`, `/srv/orbit-releases`, read-write for the backend only): `packages/<v>/` and `installers/Orbit-Agent-Installer-<v>.zip` + `.release.json` / `.release.sig`. Nothing is pruned. Everything that serves packages or installers (update check, `/agent/files/{version}/{name}`, `/agent-installer*`, `/setup/*`) looks in the host-published folder first, then here; for installers, a copy with a matching signed release wins.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/agent-updates/releases` | – | `{as_of, installer_version\|null, installer_in_use\|null, warning\|null, trusted_key_ids[], max_upload_bytes, releases[]}`. Each release: `{version, source: "host"\|"uploaded", published_at\|null, published_by\|null, built_at\|null, built_by\|null, notes, key_id\|null, demo, update_registered, update_present, installer: {filename, size_bytes, sha256, built_at, source, signed}\|null, used_for_new_installs, devices_on, rollouts}`, newest version first, every version known from the published versions and the installer zips. No IPs. Super admin. |
+| POST | `/agent-updates/releases/preflight` | `{size_bytes, filename?}` | `{ok: true, max_bytes}`. Asks "confirm it's you" before the browser sends the big file (super admin + step-up); 413 `too_large`, 507 `not_enough_space`, 422 for 0 bytes. |
+| POST | `/agent-updates/releases` | the bundle, `Content-Type: application/octet-stream` (streamed to disk, at most 300 MB) | `201 {version, result: "uploaded", message, registered, update: "added"\|"same", installer: "added"\|"same", key_id, installer_sha256}`, or `200` with `result: "already_uploaded"` for an identical upload. Super admin + step-up; 10 uploads per admin per hour (429). Refusals (nothing is stored): 422 `not_a_release`, `bad_signature`, `bad_release`, `wrong_files`, `bad_package`, `release_mismatch`, `installer_mismatch`, `bad_installer`, `unsafe_path`, `unexpected_file`, `damaged`; 413 `too_large`; 409 `version_exists` / `release_exists` / `installer_exists` (that version is already on the server with other content, host-published or uploaded), 409 `no_trusted_key`. Audit `agent_update.release_upload` (target `agent_version`) or `agent_update.release_refused` (`code`, `reason`). |
+| POST | `/agent-updates/installer-version` | `{version: "x.y.z"\|null}` | The releases page. Which installer "Install agent", new 1-hour links and Orbit Setup give out (`null` = always the newest; app setting `agent.installer_version`). Super admin + step-up; 404 `no_installer` for a version with no zip. Audit `agent_update.installer_version` (`from`, `to`). If the chosen zip disappears later, everything falls back to the newest and `warning` says so. |
+
+Changes to existing routes:
+- `GET /agent-installer` adds `chosen` (a super admin picked this version), `signed` (it has a signed release) and `warning` (the chosen zip is gone). It, the download and new links use the version chosen for new installs, else the newest.
+- `GET /agent-installer/download?version=x.y.z` and `POST /agent-installer/link {version}`: super admins only (others 403), a specific version from the history; 404 `no_installer` when it has no zip. Audit details carry `source: "host"|"uploaded"`.
+- `GET /setup/info`: `package` adds `release: {json_b64, sig}|null` (the exact `release.json` bytes as base64, and `release.sig`). Orbit Setup checks it with the update key(s) built into it and refuses a package without a valid release that names exactly its version, file name, size and SHA-256 ("This installer package is not signed by IT. Ask IT to upload it as a release."). `/setup/package` serves the zip chosen for new installs.
+- The API's JSON-only body rule allows `application/octet-stream` on `POST /agent-updates/releases` (as on `/software/upload` and `/agent/screenshots`).

@@ -1,10 +1,12 @@
 """Agent installer download for PCs without the Orbit agent ("Install agent" on the dashboard).
 
-- GET  /agent-installer            what is on the server (devices.install)
+- GET  /agent-installer            what new installs get now (devices.install)
 - GET  /agent-installer/download   the zip: with a session (devices.install), or ?token=<1-hour link>
 - POST /agent-installer/link       a 1-hour download link for a browser on the PC itself (devices.install)
-Every download and every link is audited. See app/agent_installer.py for the rules. devices.install ("Install Orbit
-on PCs") is its own right since Phase 2b; approving and editing devices stays devices.manage.
+The version is the one chosen for new installs (Admin > Agent updates > Releases), else the newest. Super admins
+may ask for another version (?version= / {"version"}) from the release history. Every download and every link is
+audited. See app/agent_installer.py for the rules. devices.install ("Install Orbit on PCs") is its own right since
+Phase 2b; approving and editing devices stays devices.manage.
 """
 
 from __future__ import annotations
@@ -14,9 +16,10 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .. import agent_installer as ai
+from .. import agent_updates as au
 from .. import audit
 from ..deps import DbDep, SettingsDep, current_user, require_permission, session_user
 from ..errors import ApiError, forbidden, not_found
@@ -39,10 +42,14 @@ class AgentInstallerOut(BaseModel):
     sha256: str | None = None
     built_at: Ts | None = None
     reason: str | None = None  # plain English, when available is false
+    chosen: bool = False  # a super admin picked this version for new installs (else: the newest)
+    signed: bool = False  # it comes with a signed release (Orbit Setup refuses an installer without one)
+    warning: str | None = None  # the chosen version's zip is gone: new installs get the newest
 
 
 class InstallerLinkIn(BaseModel):
     device_id: int | None = None  # the PC the dialog was opened for (audit only)
+    version: str | None = Field(default=None, max_length=32)  # super admins: another version from the history
 
 
 class InstallerLinkOut(BaseModel):
@@ -72,7 +79,7 @@ def _device(db: DbDep, user: User, device_id: int | None) -> Device | None:
 
 
 def _detail(f: ai.InstallerFile, d: Device | None, via: str, **extra: object) -> dict[str, object]:
-    out: dict[str, object] = {"version": f.version, "filename": f.filename, "via": via, **extra}
+    out: dict[str, object] = {"version": f.version, "filename": f.filename, "via": via, "source": f.source, **extra}
     if d is not None:
         out["hostname"] = d.hostname
     return out
@@ -83,11 +90,29 @@ def _file_response(f: ai.InstallerFile) -> FileResponse:
     return FileResponse(f.path, media_type="application/zip", filename=f.filename)
 
 
-@router.get("", response_model=AgentInstallerOut)
-def installer_info(settings: SettingsDep, _: ManageDep) -> AgentInstallerOut:
-    f = ai.latest(settings.agent_installer_dir)
+def _pick(db: DbDep, settings: SettingsDep, user: User, version: str | None) -> ai.InstallerFile:
+    """The zip new installs get, or (super admins only) the version asked for. 404 no_installer when missing."""
+    if version:
+        if user.role != "super_admin":
+            raise forbidden("Only a super admin can pick another installer version")
+        if au.parse_version(version) is None:
+            raise ApiError(422, "validation_error", "version must look like 1.2.3")
+        f = ai.by_version(ai.installer_dirs(settings), version)
+        if f is None:
+            raise ApiError(404, "no_installer", f"The installer {version} is not on the Orbit server.")
+        return f
+    f = ai.chosen(db, settings).file
     if f is None:
-        return AgentInstallerOut(available=False, reason=ai.NO_INSTALLER)
+        raise ApiError(404, "no_installer", ai.NO_INSTALLER)
+    return f
+
+
+@router.get("", response_model=AgentInstallerOut)
+def installer_info(db: DbDep, settings: SettingsDep, _: ManageDep) -> AgentInstallerOut:
+    choice = ai.chosen(db, settings)
+    f = choice.file
+    if f is None:
+        return AgentInstallerOut(available=False, reason=ai.NO_INSTALLER, warning=choice.warning)
     return AgentInstallerOut(
         available=True,
         version=f.version,
@@ -95,6 +120,9 @@ def installer_info(settings: SettingsDep, _: ManageDep) -> AgentInstallerOut:
         size_bytes=f.size_bytes,
         sha256=f.sha256,
         built_at=f.built_at,
+        chosen=bool(choice.setting) and choice.warning is None,
+        signed=f.has_release,
+        warning=choice.warning,
     )
 
 
@@ -103,9 +131,7 @@ def make_link(
     body: InstallerLinkIn, request: Request, db: DbDep, settings: SettingsDep, user: ManageDep
 ) -> InstallerLinkOut:
     d = _device(db, user, body.device_id)
-    f = ai.latest(settings.agent_installer_dir)
-    if f is None:
-        raise ApiError(404, "no_installer", ai.NO_INSTALLER)
+    f = _pick(db, settings, user, body.version)
     _limit(request, f"installer:user:{user.id}", ai.USER_LIMIT)
     now = utcnow()
     link_id = uuid.uuid4().hex[:16]
@@ -132,17 +158,16 @@ def download(
     settings: SettingsDep,
     token: Annotated[str | None, Query(max_length=4096)] = None,
     device_id: int | None = None,
+    version: Annotated[str | None, Query(max_length=32)] = None,
 ) -> FileResponse:
     if token is not None:
         return _download_with_link(request, db, settings, token)
-    # No link: a signed-in user with devices.manage (the dashboard's "Download installer" button).
+    # No link: a signed-in user with devices.install (the dashboard's "Download installer" button).
     user = current_user(session_user(request, db, settings))
     if not has_permission(user, PERMISSION):
         raise forbidden(f"Missing permission: {PERMISSION}")
     d = _device(db, user, device_id)
-    f = ai.latest(settings.agent_installer_dir)
-    if f is None:
-        raise ApiError(404, "no_installer", ai.NO_INSTALLER)
+    f = _pick(db, settings, user, version)
     _limit(request, "installer:global", ai.GLOBAL_LIMIT)
     _limit(request, f"installer:user:{user.id}", ai.USER_LIMIT)
     audit.record(
@@ -172,7 +197,7 @@ def _download_with_link(request: Request, db: DbDep, settings: SettingsDep, toke
         raise ApiError(
             403, "link_revoked", "This download link no longer works. Make a new one on the Orbit dashboard."
         )
-    f = ai.by_version(settings.agent_installer_dir, str(claims["ver"]))
+    f = ai.by_version(ai.installer_dirs(settings), str(claims["ver"]))
     if f is None:
         raise ApiError(
             404,

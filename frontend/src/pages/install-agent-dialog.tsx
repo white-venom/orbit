@@ -121,15 +121,22 @@ function InstallerStep({ target }: { target?: InstallTarget | null }) {
           No installer on the Orbit server yet
         </p>
         <p>
-          {d.reason ?? 'The operator uploads it from the host PC.'} On the host PC, in the Orbit folder, the operator runs:
+          {d.reason ?? 'The operator uploads it from the host PC.'} On the host PC, in the Orbit folder, the operator builds
+          a signed release, which a super admin uploads in Admin → Agent updates:
         </p>
-        <CommandLine command=".\infra\tools\New-OrbitInstallerZip.ps1 -Upload" what="the upload command" />
+        <CommandLine command=".\infra\tools\New-OrbitRelease.ps1" what="the release command" />
         <p className="text-xs text-subtle">Until then, copy the zip to the PC by hand (USB stick or a shared folder).</p>
       </div>
     )
 
   return (
     <div ref={box} className="flex flex-col gap-2">
+      {d.warning ? (
+        <p role="note" className="flex items-start gap-1.5 text-xs text-warn">
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          {d.warning}
+        </p>
+      ) : null}
       <div className="flex flex-wrap gap-2">
         <Button
           variant="primary"

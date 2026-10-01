@@ -17,6 +17,9 @@
          admin rights; /selftest needs none): embedded root CA, setup info parsing, install code normaliser,
          addresses, command line + orbit-setup.ini, JSON, details.json, HTTP answers, zip paths and extraction,
          install.log following, certificate pinning; every page of the window is drawn into a picture.
+         Signed releases: the EXE is built with the repo's update key plus a throw-away test key (in memory, never
+         saved); test releases signed with it must be accepted, unsigned / changed / foreign-key / other-file ones
+         refused, offline and through the real HTTPS client against the local test server.
       5. Orbit-Setup.exe /quiet without admin rights stops with exit code 5 and changes nothing; bad arguments give 2.
       6. Orbit.exe /selftest /render=<temp>: icons, status rules, hosts line, details rows, both windows drawn.
       7. Install-Orbit.ps1 (dot-sourced): the tray functions exist and the tray task is removed on -Uninstall.
@@ -74,10 +77,59 @@ $isAdmin = (New-Object Security.Principal.WindowsPrincipal([Security.Principal.W
 $version = ([IO.File]::ReadAllText((Join-Path $Agent 'VERSION'))).Trim()
 
 try {
+    # ---------------------------------------------------------------- 0. a test signing key and test releases
+    # The release checks need releases signed with a key the EXE trusts: a throw-away RSA-3072 key (memory only), built
+    # in next to the repo's key. The test package is 1.5 MB of (i % 251), like setup-test-server.js sends.
+    $certs = Join-Path $Root 'certs'
+    $relDir = Join-Path $certs 'release'
+    New-Item -ItemType Directory -Path $relDir -Force | Out-Null
+    $signing = Join-Path $Repo 'infra\tools\OrbitSigning.Common.ps1'
+    $testKey = & {
+        . $signing   # its StrictMode stays inside this block
+        function PatternSha([int]$Mod) {
+            $buf = New-Object byte[] 1500000
+            $pat = [byte[]](0..($Mod - 1))
+            for ($o = 0; $o -lt $buf.Length; $o += $Mod) { [Array]::Copy($pat, 0, $buf, $o, [Math]::Min($Mod, $buf.Length - $o)) }
+            return (Get-OrbitSha256Hex $buf)
+        }
+        function ReleaseBytes([string]$KeyId, [string]$Sha, [string]$Notes) {
+            $doc = [ordered]@{ format = 1; kind = 'release'; product = 'orbit-agent'; version = '9.9.9'; created_at = '2026-09-30T10:00:00Z'
+                created_by = 'test'; notes = $Notes; key_id = $KeyId; update = [ordered]@{ manifest_sha256 = ('0' * 64) }
+                installer = [ordered]@{ filename = 'Orbit-Agent-Installer-9.9.9.zip'; size = 1500000; sha256 = $Sha } }
+            return (New-Object Text.UTF8Encoding($false)).GetBytes((ConvertTo-Json -InputObject $doc -Depth 4))
+        }
+        $rsa = New-OrbitRsa
+        $other = New-OrbitRsa
+        try {
+            $pub = ConvertTo-OrbitPublicKeyJson -Rsa $rsa
+            $id = ($pub | ConvertFrom-Json).key_id
+            $signed = ReleaseBytes $id (PatternSha 251) 'Test release'
+            [IO.File]::WriteAllBytes((Join-Path $relDir 'signed.json'), $signed)
+            Write-OrbitNoBom -Path (Join-Path $relDir 'signed.sig') -Text (New-OrbitSignatureJson -Rsa $rsa -Data $signed)
+            Write-OrbitNoBom -Path (Join-Path $relDir 'other.sig') -Text (New-OrbitSignatureJson -Rsa $other -Data $signed)
+            [IO.File]::WriteAllBytes((Join-Path $relDir 'tampered.json'), (ReleaseBytes $id (PatternSha 251) 'Test release (changed)'))
+            $wrong = ReleaseBytes $id (PatternSha 241) 'Test release'
+            [IO.File]::WriteAllBytes((Join-Path $relDir 'wrongsha.json'), $wrong)
+            Write-OrbitNoBom -Path (Join-Path $relDir 'wrongsha.sig') -Text (New-OrbitSignatureJson -Rsa $rsa -Data $wrong)
+            $pubFile = Join-Path $Root 'test-update-pubkey.txt'
+            Write-OrbitNoBom -Path $pubFile -Text $pub
+            [pscustomobject]@{ File = $pubFile; KeyId = $id }
+        } finally { $rsa.Dispose(); $other.Dispose() }
+    }
+    $repoKey = Join-Path $Agent 'installer\update-pubkey.txt'
+    $keyFiles = @($testKey.File)
+    $repoKeyId = $null
+    if (Test-Path -LiteralPath $repoKey) {
+        $keyFiles = @($repoKey) + $keyFiles
+        $repoKeyId = (([IO.File]::ReadAllText($repoKey)).Trim().TrimStart([char]0xFEFF) | ConvertFrom-Json).key_id
+    }
+    Add-Result 'test signing key and test releases made' ((Get-ChildItem -LiteralPath $relDir).Count -eq 6) "key $($testKey.KeyId)"
+
     # ---------------------------------------------------------------- 1. build
     $out = Join-Path $Root 'out'
     $ca = Join-Path $Agent 'installer\bin\orbit-root-ca.crt'
-    $buildArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Repo 'infra\tools\New-OrbitSetupExe.ps1'), '-OutDir', $out, '-NoPackageCopy')
+    $buildArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Repo 'infra\tools\New-OrbitSetupExe.ps1'), '-OutDir', $out, '-NoPackageCopy',
+        '-UpdateKeyPath', ('"' + ($keyFiles -join ';') + '"'))
     if (-not (Test-Path -LiteralPath $ca)) {
         # A fresh checkout without the VM's root CA: build with a test root instead.
         Add-Result 'real Orbit root CA present (agent\installer\bin\orbit-root-ca.crt)' $true 'missing: using a test root CA for this build'
@@ -121,13 +173,13 @@ try {
                 (Test-BytesContain $trayBytes $ascii.GetBytes($pskText))
         Add-Result 'secrets: the Zabbix key is in neither EXE' (-not $leak)
     } else { Add-Result 'secrets: the Zabbix key is in neither EXE' $true '(no bin\orbit-zabbix.psk here)' }
-    $pk = (Test-BytesContain $setupBytes $ascii.GetBytes('PRIVATE KEY')) -or (Test-BytesContain $trayBytes $ascii.GetBytes('PRIVATE KEY'))
+    $pk = (Test-BytesContain $setupBytes $ascii.GetBytes('PRIVATE KEY')) -or (Test-BytesContain $trayBytes $ascii.GetBytes('PRIVATE KEY')) -or
+          (Test-BytesContain $setupBytes $ascii.GetBytes('<RSAKeyValue>'))
     Add-Result 'secrets: no private key in either EXE' (-not $pk)
     Add-Result 'root CA: the certificate inside Orbit-Setup.exe is the one built from' (Test-BytesContain $setupBytes ([IO.File]::ReadAllBytes($ca)))
 
     # ---------------------------------------------------------------- 3. test certificates
-    $certs = Join-Path $Root 'certs'
-    New-Item -ItemType Directory -Path $certs | Out-Null
+    New-Item -ItemType Directory -Path $certs -Force | Out-Null   # made in step 0 (it holds release\ too)
     $sha = [Security.Cryptography.HashAlgorithmName]::SHA256
     $pad = [Security.Cryptography.RSASignaturePadding]::Pkcs1
     $now = [DateTimeOffset]::Now
@@ -163,7 +215,7 @@ try {
         'leaf.crt' = (New-LeafCert $tRoot); 'leaf-other.crt' = (New-LeafCert $tOther); 'leaf-inter.crt' = (New-LeafCert $tInter); 'leaf-self.crt' = (New-LeafCert $null)
     }
     foreach ($n in $files.Keys) { [IO.File]::WriteAllBytes((Join-Path $certs $n), $files[$n].Export('Cert')) }
-    Add-Result 'test certificates made' ((Get-ChildItem -LiteralPath $certs).Count -eq 7)
+    Add-Result 'test certificates made' (@(Get-ChildItem -LiteralPath $certs -File).Count -eq 7)
 
     # ---------------------------------------------------------------- 3b. a local HTTPS server like Caddy (loopback only)
     $tlsArg = ''
@@ -198,7 +250,7 @@ try {
         [void]$coll.Add((New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (, $ecInter.Export('Cert'))))
         $pfx = Join-Path $Root 'server.pfx'
         [IO.File]::WriteAllBytes($pfx, $coll.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx, 'orbit-test'))
-        $npsi = New-Object Diagnostics.ProcessStartInfo $node, ('"{0}" "{1}"' -f (Join-Path $PSScriptRoot 'setup-test-server.js'), $pfx)
+        $npsi = New-Object Diagnostics.ProcessStartInfo $node, ('"{0}" "{1}" "{2}"' -f (Join-Path $PSScriptRoot 'setup-test-server.js'), $pfx, $relDir)
         $npsi.UseShellExecute = $false; $npsi.RedirectStandardOutput = $true; $npsi.RedirectStandardError = $true; $npsi.CreateNoWindow = $true
         $script:NodeProc = [Diagnostics.Process]::Start($npsi)
         $portLine = $script:NodeProc.StandardOutput.ReadLine()
@@ -216,8 +268,14 @@ try {
     $tls = @($lines | Where-Object { $_ -like 'PASS tls:*' })
     Add-Result 'Orbit-Setup.exe /selftest' ($r.Code -eq 0 -and ($lines -match '^SELFTEST OK').Count -eq 1) ("exit $($r.Code); " + ($lines | Select-Object -Last 1) + ' ' + ($fails -join ' | ') + $r.Err)
     Add-Result 'Orbit-Setup.exe /selftest ran the certificate pinning checks' ($tls.Count -eq 9) "$($tls.Count) of 9"
+    $release = @($lines | Where-Object { $_ -like 'PASS release:*' })
+    Add-Result 'Orbit-Setup.exe /selftest ran the signed release checks (signed OK; unsigned, changed, foreign key, other file refused)' ($release.Count -eq 10) "$($release.Count) of 10"
+    $keysLine = @($lines | Where-Object { $_ -like 'INFO update keys *' }) | Select-Object -First 1
+    $wantIds = @($testKey.KeyId) + @($(if ($repoKeyId) { $repoKeyId }))
+    $haveIds = if ($keysLine) { @(($keysLine -replace '^INFO update keys ', '') -split ',\s*') } else { @() }
+    Add-Result "update keys inside Orbit-Setup.exe: the repo's key$(if (-not $repoKeyId) { ' (none in this checkout)' }) and the test key" (@($wantIds | Where-Object { $haveIds -notcontains $_ }).Count -eq 0) "$keysLine"
     $live = @($lines | Where-Object { $_ -like 'PASS live:*' })
-    if ($tlsArg) { Add-Result 'Orbit-Setup.exe /selftest ran the live HTTPS checks' ($live.Count -eq 11) "$($live.Count) of 11" }
+    if ($tlsArg) { Add-Result 'Orbit-Setup.exe /selftest ran the live HTTPS checks (signed releases included)' ($live.Count -eq 16) "$($live.Count) of 16" }
     foreach ($l in @($lines | Where-Object { $_ -like 'INFO *' })) { Write-Host "      $l" }
 
     # ---------------------------------------------------------------- 5. /quiet guards

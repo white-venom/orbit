@@ -107,7 +107,7 @@ test.describe('Install agent', () => {
     for (const ip of orbitIpsFor(pc.primary_ip)) await expect(dialog.getByText(`Test-NetConnection ${ip} -Port 10051`)).toBeVisible()
     await expect(dialog.getByText(/^Test-NetConnection /)).toHaveCount(orbitIpsFor(pc.primary_ip).length)
     await expect(dialog.getByText('No installer on the Orbit server yet')).toBeVisible()
-    await expect(dialog.getByText('.\\infra\\tools\\New-OrbitInstallerZip.ps1 -Upload')).toBeVisible()
+    await expect(dialog.getByText('.\\infra\\tools\\New-OrbitRelease.ps1')).toBeVisible()
     await expect(dialog.getByRole('button', { name: /Download installer/ })).toHaveCount(0)
     await expect(dialog.getByText('& C:\\Orbit-Agent\\agent\\installer\\Install-Orbit.cmd')).toBeVisible()
     await expect(dialog.getByText('Get-Content C:\\ProgramData\\Orbit\\install.log -Tail 1')).toBeVisible()

@@ -17,11 +17,20 @@
     Orbit.exe and Orbit-Setup.exe of the same version into agent\installer\bin\tray\, which goes into the zip with
     the rest of installer\bin\. -AllowNoTray builds without it (PCs then get no icon).
 
+    The Zabbix key: agent\installer\bin\orbit-zabbix.psk goes into the zip when it is there, or the file given with
+    -ZabbixPskPath (copied into the zip only, never into the repo). -RequirePsk refuses to build without one
+    (New-OrbitRelease.ps1 uses it: with Zabbix in PSK-only mode, a PC installed without the key can't report).
+
+    Orbit Setup installs only signed releases: build them with New-OrbitRelease.ps1 (it runs this script) and upload
+    them on the dashboard (Admin -> Agent updates -> Releases). A zip copied with -Upload works for the dashboard's
+    manual download and the PowerShell steps, but Orbit Setup refuses it.
+
     -Upload also copies the zip to the Orbit VM over SSH (127.0.0.1:2222, key ~\.ssh\orbit_ed25519), into
     /opt/orbit/agent-installer/, which the backend reads (read-only) for the dashboard's "Install agent"
-    download. Only the newest 3 installer zips (-Keep) stay there. When the zip of this version already exists
-    and -Force is not given, -Upload sends that zip without building it again. sudo in the VM uses the guest
-    password from the DPAPI file in <VmRoot>\secrets (sent on stdin, never printed), like Update-OrbitVM.ps1.
+    download. Every version stays there (the release history lists them; -Keep N keeps only the newest N). When the
+    zip of this version already exists and -Force is not given, -Upload sends that zip without building it again.
+    sudo in the VM uses the guest password from the DPAPI file in <VmRoot>\secrets (sent on stdin, never printed),
+    like Update-OrbitVM.ps1.
 
 .EXAMPLE
     .\infra\tools\New-OrbitInstallerZip.ps1
@@ -34,6 +43,9 @@
 [CmdletBinding()]
 param(
     [string]$OutDir,
+    [string]$AgentDir,
+    [string]$ZabbixPskPath,
+    [switch]$RequirePsk,
     [switch]$AllowNoUpdateKey,
     [switch]$AllowNoTray,
     [switch]$Force,
@@ -42,13 +54,13 @@ param(
     [string]$VmRoot = 'E:\Orbit-VM',
     [int]$SshPort = 0,
     [string]$SshKey,
-    [ValidateRange(1, 10)][int]$Keep = 3
+    [ValidateRange(0, 1000)][int]$Keep = 0
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$Agent = Join-Path $Repo 'agent'
+$Agent = if ($AgentDir) { (Resolve-Path -LiteralPath $AgentDir).Path } else { Join-Path $Repo 'agent' }
 if (-not $OutDir) { $OutDir = Join-Path $env:USERPROFILE 'Downloads' }
 if (-not $SshKey) { $SshKey = Join-Path $env:USERPROFILE '.ssh\orbit_ed25519' }
 if ($SshPort -eq 0) { $SshPort = 2222 }   # 2223 for the test VM on the Alt port set
@@ -86,6 +98,9 @@ function Test-InstallerZip([string]$Path) {
         if (-not $AllowNoUpdateKey -and $names -notcontains 'agent/installer/update-pubkey.txt') {
             throw "$Path has no update key (built with -AllowNoUpdateKey). Build it again with -Force."
         }
+        if ($RequirePsk -and $names -notcontains 'agent/installer/bin/orbit-zabbix.psk') {
+            throw "$Path has no Zabbix key (agent/installer/bin/orbit-zabbix.psk). Build it again with -Force."
+        }
     } finally { $z.Dispose() }
 }
 
@@ -111,9 +126,11 @@ function Send-InstallerToVm([string]$Path) {
         # Copy under a name the backend ignores, then rename: a PC never downloads a half-written zip.
         'S install -p -m 0644 "$SRC" "$DST/$F.part"',
         'S mv -f "$DST/$F.part" "$DST/$F"',
-        # Keep only the newest $KEEP installer zips (by version).
-        'ls -1 "$DST" | sed -nE ''s/^Orbit-Agent-Installer-([0-9]+\.[0-9]+\.[0-9]+)\.zip$/\1/p'' | sort -rV | tail -n +$((KEEP + 1)) |',
-        '  while read -r v; do S rm -f "$DST/Orbit-Agent-Installer-$v.zip"; echo "removed old installer $v"; done',
+        # Every version stays (the dashboard's release history lists them) unless -Keep N asks for the newest N only.
+        'if [ "$KEEP" -gt 0 ]; then',
+        '  ls -1 "$DST" | sed -nE ''s/^Orbit-Agent-Installer-([0-9]+\.[0-9]+\.[0-9]+)\.zip$/\1/p'' | sort -rV | tail -n +$((KEEP + 1)) |',
+        '    while read -r v; do S rm -f "$DST/Orbit-Agent-Installer-$v.zip"; echo "removed old installer $v"; done',
+        'fi',
         'unset PW',
         'rm -rf "$HOME/orbit-installer-upload" "$HOME/orbit-installer-upload.sh"',
         'echo "SHA256 $(sha256sum "$DST/$F" | cut -d" " -f1)"'
@@ -154,6 +171,21 @@ if (-not (Test-Path -LiteralPath $pub)) {
 foreach ($f in 'installer\bin\zabbix_agent2-7.0.31-windows-amd64-openssl.msi', 'installer\bin\meshagent64-Orbit.exe', 'installer\bin\orbit-root-ca.crt') {
     if (-not (Test-Path -LiteralPath (Join-Path $Agent $f))) { throw "Missing agent\$f (see agent\installer\bin\README.md)." }
 }
+# The Zabbix key for the zip: -ZabbixPskPath, else agent\installer\bin\orbit-zabbix.psk. Checked, never printed.
+$pskSource = if ($ZabbixPskPath) { $ZabbixPskPath } else { Join-Path $Agent 'installer\bin\orbit-zabbix.psk' }
+$hasPsk = Test-Path -LiteralPath $pskSource -PathType Leaf
+if ($ZabbixPskPath -and -not $hasPsk) { throw "ZabbixPskPath not found: $ZabbixPskPath" }
+if ($hasPsk) {
+    $pskText = ([IO.File]::ReadAllText($pskSource)).Trim()
+    $pskOk = $pskText -cmatch '^[0-9a-fA-F]{32,512}$' -and ($pskText.Length % 2) -eq 0
+    $pskText = $null
+    if (-not $pskOk) { throw "$pskSource is not a Zabbix PSK (an even number of 32-512 hex digits)." }
+} elseif ($RequirePsk) {
+    throw ("No Zabbix key: agent\installer\bin\orbit-zabbix.psk is missing (or give -ZabbixPskPath). PCs installed " +
+        "without it can't report once Zabbix accepts only encrypted agents.")
+} else {
+    Write-Warning 'No Zabbix key (agent\installer\bin\orbit-zabbix.psk): PCs installed from this zip talk to Zabbix unencrypted.'
+}
 # The tray app (Orbit.exe + Orbit-Setup.exe from New-OrbitSetupExe.ps1) must be this agent version.
 $trayProblem = $null
 foreach ($t in 'Orbit.exe', 'Orbit-Setup.exe') {
@@ -184,6 +216,7 @@ try {
         Where-Object { $_.Name -like 'Push-Results-*.csv' -or $_.Extension -eq '.log' } |
         ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
     if ($trayProblem) { Remove-Item -LiteralPath (Join-Path $stageAgent 'installer\bin\tray') -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($ZabbixPskPath) { Copy-Item -LiteralPath $ZabbixPskPath -Destination (Join-Path $stageAgent 'installer\bin\orbit-zabbix.psk') -Force }
     foreach ($must in 'installer\Install-Orbit.ps1', 'installer\bin\zabbix_agent2-7.0.31-windows-amd64-openssl.msi', 'collectors\inventory.ps1') {
         if (-not (Test-Path -LiteralPath (Join-Path $stageAgent $must))) { throw "Staging lost agent\$must; not building a broken zip." }
     }
@@ -222,5 +255,5 @@ To remove Orbit from a PC: run  agent\installer\Install-Orbit.cmd -Uninstall  as
     Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
 }
 $size = [math]::Round((Get-Item -LiteralPath $zip).Length / 1MB, 1)
-Write-Host "Built $zip ($size MB, agent $version, automatic updates: $(if (Test-Path -LiteralPath $pub) { 'on' } else { 'OFF' }))"
+Write-Host "Built $zip ($size MB, agent $version, automatic updates: $(if (Test-Path -LiteralPath $pub) { 'on' } else { 'OFF' }), Zabbix key: $(if ($hasPsk) { 'in the zip' } else { 'NONE' }))"
 if ($Upload) { Send-InstallerToVm $zip }

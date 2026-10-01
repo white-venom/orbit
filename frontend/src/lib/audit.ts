@@ -58,6 +58,9 @@ const ACTION_LABEL: Record<string, string> = {
   'agent_update.reset_identity': "Reset a PC's update identity",
   'agent.installer_download': 'Downloaded the agent installer',
   'agent.installer_link': 'Made a 1-hour installer download link',
+  'agent_update.release_upload': 'Uploaded a signed agent release',
+  'agent_update.release_refused': 'Agent release refused (signature or file check)',
+  'agent_update.installer_version': 'Chose the installer for new installs',
   // Phase 2: scripts, software and jobs
   'script.create': 'Added a script to the library',
   'script.update': 'Changed a script',
@@ -122,6 +125,7 @@ const TARGET_LABEL: Record<string, string> = {
   network: 'Network',
   user: 'Staff account',
   agent_rollout: 'Agent rollout',
+  agent_version: 'Agent version',
   power_schedule: 'Power schedule',
   script: 'Script',
   software_package: 'Software package',

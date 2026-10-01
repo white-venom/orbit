@@ -36,6 +36,9 @@ DEFAULTS: dict[str, Any] = {
     "reports.firm_name": "",
     # The public Orbit Setup page (Vercel), shown next to install codes ("" = none). app/setup.py reads and writes it.
     "setup.public_url": "",
+    # The agent installer version new installs get ("Install agent", 1-hour links, Orbit Setup); "" = the newest.
+    # Set on Admin > Agent updates > Releases (app/agent_releases.py).
+    "agent.installer_version": "",
 }
 
 
