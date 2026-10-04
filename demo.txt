@@ -1,7 +1,7 @@
 ORBIT - PHASE 2 DEMO GUIDE
 ==========================
-Last updated: 2026-10-01 (late night) - screenshot fix is live, the disk-space script is added,
-              a ready demo PC (ORBIT-LAB-02) exists
+Last updated: 2026-10-04 - agent 0.2.6 is live (security fixes, first-install fix); screenshot fix and the
+              disk-space script are live; a ready demo PC (ORBIT-LAB-02) exists
 Same content as docs\project\DEMO-GUIDE.md. Kept up to date when anything changes.
 
 Orbit is running with everything the demo needs (the screenshot fix was deployed on 1 Oct night).
@@ -46,10 +46,8 @@ The trader PC only outside market hours. You need that PC's Windows admin passwo
  3. Run it. "Windows protected your PC" -> More info -> Run anyway -> Yes (admin password).
  4. Type the install code -> PC name (alias), branch, room (user / department optional) -> read the consent -> Install.
     Takes 2-3 minutes.
- 5. IF IT FAILS with "Zabbix Agent 2 cannot be stopped" (known first-install bug, fixed in the next version):
-    run Orbit Setup again, THEN in an ADMIN PowerShell on that PC run:
-        Restart-Service 'Zabbix Agent 2'
-    Without this restart the PC never appears in Orbit.
+ 5. (The old "Zabbix Agent 2 cannot be stopped" first-install bug is fixed in 0.2.6, live since 4 Oct.)
+    Use the Orbit Setup from the page above: older copies (0.2.5) install but can't send the PC's details.
  6. Dashboard -> Pending -> tick the PC -> Approve to room.
     Data appears within 5-10 minutes. Remote and Screenshot work once the device page no longer says
     "No remote-control link yet" (a few minutes).
@@ -108,8 +106,7 @@ The live dashboard has only 2-3 real PCs. To show how it looks for the whole off
 6. IF SOMETHING GOES WRONG
 --------------------------
 - Dashboard does not load        -> Get-OrbitLiveStatus.ps1 (section 1); check drive E:
-- Demo PC not on Pending (10 min)-> on that PC see C:\ProgramData\Orbit\install.log; run Orbit Setup again,
-                                    then Restart-Service 'Zabbix Agent 2' (admin PowerShell)
+- Demo PC not on Pending (10 min)-> on that PC see C:\ProgramData\Orbit\install.log; run Orbit Setup again
 - "No remote-control link yet"   -> wait 5 minutes; the MeshCentral agent links itself
 - A control action is refused    -> the reason is shown (users logged in, market hours, never switch off).
                                     That is the safety rule working - say so.

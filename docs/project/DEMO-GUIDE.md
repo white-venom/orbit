@@ -1,6 +1,6 @@
 # Orbit — demo guide (Phase 1 + Phase 2)
 
-*Updated 2026-10-01 (late night): the screenshot fix is live (commit `4d7ba2a`), the script "Show free disk space" is in the live library, and a ready demo PC (ORBIT-LAB-02) exists. A plain-text copy is `demo.txt` in the repo root; keep both the same.*
+*Updated 2026-10-04: agent 0.2.6 is live (security fixes, first-install fix). Before that, 2026-10-01 (late night): the screenshot fix is live (commit `4d7ba2a`), the script "Show free disk space" is in the live library, and a ready demo PC (ORBIT-LAB-02) exists. A plain-text copy is `demo.txt` in the repo root; keep both the same.*
 
 > **Drive E: fills up around 2–3 pm on 2 Oct.** Another program writes market-data files to `E:\nsedata` (about 3.4 GB per hour in market hours); when E: is full the Orbit VM pauses. Do the demo in the morning, or have the owner of `E:\nsedata` delete old captures, or ask the ops session to move the Orbit VM to C: after office hours. Check: `Get-PSDrive E` (Free well above 10 GB).
 
@@ -22,7 +22,7 @@
 2. On the demo PC open **https://orbit-setup-taupe.vercel.app** (or `https://192.168.5.67:8443/get`; at the certificate warning click Advanced → Continue) → **Download Orbit Setup**.
 3. Run it. Windows says "Windows protected your PC" → **More info → Run anyway** → **Yes** (admin password).
 4. Type the install code → fill in the PC's name (alias), branch, room (user / department optional) → read the consent → **Install**. Takes 2–3 minutes.
-5. **If it ends with an error about "Zabbix Agent 2 cannot be stopped"** (a known first-install bug, fixed in the next version): run Orbit Setup again, then in an **admin PowerShell** on that PC run `Restart-Service 'Zabbix Agent 2'`. Without the restart the PC never appears in Orbit.
+5. The old "Zabbix Agent 2 cannot be stopped" first-install bug is fixed in 0.2.6 (live since 4 Oct). Use the Orbit Setup from the page above: older copies (0.2.5) install but can't send the PC's details.
 6. Dashboard → **Pending** → tick the PC → **Approve to room**. Data shows within 5–10 minutes; **Remote** and **Screenshot** work once the device page no longer says "No remote-control link yet" (a few minutes).
 
 Other way if Setup won't run: the PC's page **Install agent** (zip + 3 PowerShell lines), guide `docs/setup/05-first-test-pcs.md`.
@@ -71,7 +71,7 @@ Open **http://localhost:5173**, sign in `admin` / `orbit-admin-123` (demo only).
 | Problem | Do |
 |---|---|
 | Dashboard doesn't load | `Get-OrbitLiveStatus.ps1` (section 1); check drive E: |
-| Demo PC not on Pending after 10 min | On the PC: `C:\ProgramData\Orbit\install.log`; run Orbit Setup again, then `Restart-Service 'Zabbix Agent 2'` (admin PowerShell) |
+| Demo PC not on Pending after 10 min | On the PC: `C:\ProgramData\Orbit\install.log`; run Orbit Setup again |
 | Remote says "No remote-control link yet" | Wait 5 minutes; the MeshCentral agent links itself |
 | A control action is refused | The reason is shown (users logged in, market hours, never switch off). That is the safety rule working — say so. |
 | ORBIT-LAB-02 not reachable | Ask the ops session to start it (it runs only when needed) |
