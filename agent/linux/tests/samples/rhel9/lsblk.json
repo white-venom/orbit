@@ -1,0 +1,17 @@
+{
+   "blockdevices": [
+      {"name":"sda", "kname":"sda", "type":"disk", "size":479559942144, "rota":false, "tran":"sas", "model":"PERC H755 Front", "serial":"0012345678abcdef2c00d0ef", "mountpoint":null, "fstype":null,
+         "children": [
+            {"name":"sda1", "kname":"sda1", "type":"part", "size":629145600, "rota":false, "tran":null, "model":null, "serial":null, "mountpoint":"/boot/efi", "fstype":"vfat"},
+            {"name":"sda2", "kname":"sda2", "type":"part", "size":1073741824, "rota":false, "tran":null, "model":null, "serial":null, "mountpoint":"/boot", "fstype":"xfs"},
+            {"name":"sda3", "kname":"sda3", "type":"part", "size":477856546816, "rota":false, "tran":null, "model":null, "serial":null, "mountpoint":null, "fstype":"LVM2_member",
+               "children": [
+                  {"name":"rl-root", "kname":"dm-0", "type":"lvm", "size":75161927680, "rota":false, "tran":null, "model":null, "serial":null, "mountpoint":"/", "fstype":"xfs"},
+                  {"name":"rl-swap", "kname":"dm-1", "type":"lvm", "size":8455716864, "rota":false, "tran":null, "model":null, "serial":null, "mountpoint":"[SWAP]", "fstype":"swap"},
+                  {"name":"rl-home", "kname":"dm-2", "type":"lvm", "size":394238902272, "rota":false, "tran":null, "model":null, "serial":null, "mountpoint":"/home", "fstype":"xfs"}
+               ]
+            }
+         ]
+      }
+   ]
+}

@@ -2,7 +2,7 @@
 // and mice, printers; disk encryption (BitLocker), local admin accounts, screen lock and Windows Firewall per profile.
 // A row whose data has not arrived says why ("Not reported yet (needs agent 0.2.4)", "device is offline", ...).
 // Plain functions that return rows for <KeyValue> (not components), so the cards keep one list of rows.
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import type { DeviceDetail } from '@/lib/types'
 import {
   ADMIN_SOURCE_LABEL,
@@ -138,7 +138,21 @@ export function pcSecurityRows(d: DeviceDetail): Row[] {
             key: a.name,
             node: (
               <span className="flex flex-wrap items-baseline gap-x-1.5">
-                <span className="break-all font-mono text-[12.5px]">{a.name}</span>
+                {/* "WIN-OBU4J742GQC\Administrator" breaks after the backslash, never inside a word (it broke as
+                    "…\Admini / strator"); a single over-long word still wraps rather than widen the card. */}
+                <span className="break-words font-mono text-[12.5px]">
+                  {a.name.split('\\').map((part, i) => (
+                    <Fragment key={i}>
+                      {i > 0 ? (
+                        <>
+                          {'\\'}
+                          <wbr />
+                        </>
+                      ) : null}
+                      {part}
+                    </Fragment>
+                  ))}
+                </span>
                 {note(detail(a))}
               </span>
             ),

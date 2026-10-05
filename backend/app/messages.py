@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 
 from .errors import ApiError, forbidden
 from .jobs import Handler, JobContext, TargetOutcome, register
+from .linux import os_family
 from .mesh import CommandResult
 from .models import Branch, Device, Room, User
 from .scope import Scope
@@ -115,7 +116,7 @@ def resolve_targets(
         if room_ids:
             place.append(Device.room_id.in_(room_ids))
         q = (
-            select(Device.id)
+            select(Device.id, Device.os)
             .where(
                 Device.state == "approved",
                 Device.type.in_(TARGET_TYPES),
@@ -124,7 +125,8 @@ def resolve_targets(
             )
             .order_by(Device.hostname)
         )
-        ids.extend(i for i in db.scalars(q) if i not in ids)
+        # Messages and Windows updates are Windows-only: a branch or room leaves out its Linux devices (app/linux.py).
+        ids.extend(i for i, os_ in db.execute(q).tuples() if i not in ids and os_family(os_) != "linux")
         if not ids:
             raise ApiError(422, "validation_error", "No PCs with the Orbit agent in the chosen branches and rooms")
     return ids

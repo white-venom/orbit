@@ -30,9 +30,13 @@ No inbound port is opened on the PCs. Everything works with Windows PowerShell 5
 | `collectors/activity.ps1` | `orbit.activity` (0.2.4): today's work hours (first / last activity, active / idle time) and foreground app time per user, added up from the session helper's `.activity` files |
 | `collectors/events.ps1` | `orbit.events` (0.2.4): USB drives plugged in, blue screens, app crashes and hangs since the last run (Windows event logs) |
 | `collectors/neighbors.ps1` | `orbit.neighbors` (0.2.4): the PC's IPv4 neighbour (ARP) table on its LAN cards, for network discovery |
+| `collectors/policy.ps1` | `orbit.policy` (0.3.0): the restrictions on the PC, read-only (required vs actual and state per setting, USB devices present, what was blocked). See "Restrictions" below |
+| `policy/Orbit-Policy.ps1` | The restriction engine (0.3.0, task `Orbit Policy`): fetches the dashboard's policy, applies it, keeps it in place, undoes it |
+| `policy/OrbitPolicy.Common.ps1` | The fixed setting map (which registry values, service start types, Wi-Fi filters and programs each setting uses), shared by the engine and `policy.ps1` |
 | `helper/OrbitSessionHelper.ps1` | Runs in each user session and writes `C:\ProgramData\Orbit\idle\<session>.json` (idle time, window titles) and `<session>-<user SID>.activity` (today's active time and apps) every 30 s. Screenshots don't use it: a SYSTEM job over MeshCentral takes them (`backend/app/screenshots.py`) |
 | `helper/OrbitSessionHelper.vbs` | Starts the helper without a window flash |
 | `updater/updater.ps1` | Signed auto-update (task `Orbit Agent Update`, SYSTEM, every 15 min): checks the dashboard, verifies the signature, the package hash and every file, then runs the package's `Install-Orbit.ps1 -Upgrade`. Also restarts a silent Zabbix agent when Orbit says so (watchdog). See "Automatic updates" below |
+| `updater/SessionRelaunch.ps1` | Run as SYSTEM at the end of an install / update: restarts the session helpers and tray icons that still run the old files in signed-in (also disconnected) sessions, as their users. See "Signed-in sessions get the new helper and tray right away" |
 | `setup/` | Orbit Setup (the installer window) and the tray app `Orbit.exe`: C# sources, built by `infra/tools/New-OrbitSetupExe.ps1` into `installer/bin/tray/` (`setup/README.md`) |
 | `VERSION` | The agent version (`0.2.5`). The installer writes it to `C:\Program Files\Orbit\version.txt` at the end of a successful run; `orbit.inventory` reports it as `agent_version` |
 | `zabbix/zabbix_agent2.conf.template` | Agent config: active checks, auto-registration metadata, timeouts, persistent buffer |
@@ -45,8 +49,10 @@ No inbound port is opened on the PCs. Everything works with Windows PowerShell 5
 | `installer/bin/` | Not in git: the Zabbix MSI, the MeshCentral agent, the Orbit root CA, the Zabbix PSK key and `tray/` (`installer/bin/README.md`) |
 | `tests/Test-Collectors.ps1` | Read-only test: syntax check, runs every collector, validates the JSON, measures time |
 | `tests/Test-Updater.ps1` | End-to-end test of signed updates in a %TEMP% folder (test keys, a local HTTPS backend, tampered packages, wrong CA, rollback). Installs nothing |
+| `tests/Test-Relaunch.ps1` | `SessionRelaunch.ps1` with fake process lists and sessions (what is ended / started, session 0, no token, dry run, failures), how the updater and installer call it, the helper's version check. `-Live` adds read-only checks on this PC and one throwaway ping.exe. Touches no real session |
 | `tests/Test-AgentHardening.ps1` | Checks the agent config allow-list (every template key allowed, nothing else), the PSK settings and the data-folder repair |
 | `tests/Test-SetupBuild.ps1` | Builds Orbit Setup + the tray app and checks them (self-test, TLS pinning and the signed-release check against `setup-test-server.js` on 127.0.0.1). Installs nothing |
+| `tests/Test-Policy.ps1` | Tests the restriction engine and `orbit.policy` against a throw-away `HKCU\Software\OrbitPolicyTest-*` key (every setting and value, undo, report mode, unlocks, change window, pause, drift / conflict, cache, the pinned-CA fetch against a local Node server). No admin; changes nothing on the PC |
 
 The item keys, intervals, sample output and contract mapping are in `../docs/zabbix-items.md`.
 
@@ -89,6 +95,7 @@ It runs as Administrator or SYSTEM, and it is idempotent, so a re-run upgrades i
    - `Orbit Tray` starts the tray app at logon of any user, with that user's limited rights, one per session.
    - `Orbit WU Scan` runs as SYSTEM every 6 h and 15 min after boot, and counts pending Windows updates.
    - `Orbit Agent Update` runs `updater\updater.ps1` as SYSTEM every 15 min and 5 min after boot (plus a random 0–5 min wait). `-Upgrade` keeps an existing task as it is, because the updater itself runs in it.
+   - `Orbit Policy` (0.3.0) runs `policy\Orbit-Policy.ps1` as SYSTEM at start-up (1 min delay), at every user sign-in and every 15 min (random start minute), hidden, restarted on failure, parallel instances allowed ("Apply now" while the program guard runs).
    - Update trust: `installer\update-pubkey.txt` → `C:\Program Files\Orbit\update-pubkey.txt`; the root CA is also pinned as `C:\Program Files\Orbit\orbit-root-ca.crt` (thumbprint in `installed.json`); a random update identity is created once in `C:\ProgramData\Orbit\update-id.txt`.
 8. **MeshCentral agent:** runs `meshagent.exe -fullinstall` with the only `bin\meshagent*.exe` (or `-MeshAgentPath`, or a download from `-MeshInstallUrl` such as `https://mesh.orbit:8443/meshagents?id=4&meshid=...&installflags=0`). This is skipped if the "Mesh Agent" service already exists; `-ForceMesh` reinstalls it.
 9. **Log:** everything is logged to `C:\ProgramData\Orbit\install.log`. `installed.json` records the chosen IP, port set, metadata and interface.
@@ -98,7 +105,7 @@ It runs as Administrator or SYSTEM, and it is idempotent, so a re-run upgrades i
 - Pick a branch PC whose internet goes out through its **own broadband**, not through a head-office line, or the check is not "from outside".
 - Re-runs without the switch (GPO, push) keep the role while the targets file exists. `-RemoveOutsideChecker` turns it off; unlink the template in Zabbix by hand.
 
-Uninstall: `Install-Orbit.cmd -Uninstall` removes the tasks, Mesh agent, Zabbix agent, `C:\Program Files\Orbit`, the hosts entry, the root CA (only if the installer added it) and the data folder. It keeps `install.log`.
+Uninstall: `Install-Orbit.cmd -Uninstall` first undoes Orbit's restrictions (`Orbit-Policy.ps1 -RestoreAll`: the values the PC had before come back), then removes the tasks, Mesh agent, Zabbix agent, `C:\Program Files\Orbit`, the hosts entry, the root CA (only if the installer added it) and the data folder. It keeps `install.log`.
 
 ## Deployment options
 **Admin rights needed on the target:** local Administrator, or SYSTEM, for every method.
@@ -139,6 +146,29 @@ Operator steps: `docs/setup/07-agent-updates.md`. What happens on the PC, every 
 Log: `C:\ProgramData\Orbit\update.log`. A manual check (admin): `updater.ps1 -VerifyOnly -NoJitter` verifies without installing.
 Agents older than 0.2.0 have no updater: install 0.2.0 once by hand or with the push script.
 
+### Signed-in sessions get the new helper and tray right away (agent 0.3.0)
+People on the RDP servers and shared PCs stay signed in (disconnected / reconnected) for weeks, so their session helper and tray icon kept running the old code after an update (no work hours / app usage for them). Helpers before 0.2.4 never notice an update, and the file-time check of 0.2.4–0.2.6 never fires for update packages, because every file in a package carries the same fixed time.
+- At the end of every install run, `Install-Orbit.ps1` runs `updater\SessionRelaunch.ps1` (a separate PowerShell, SYSTEM); the updater runs it once more after an update as a safety net (it then finds nothing).
+- In every session with a signed-in user, active or disconnected (never session 0), it ends only Orbit's own processes started before the new files were copied: `powershell.exe -File "C:\Program Files\Orbit\helper\OrbitSessionHelper.ps1"`, `wscript.exe` running `OrbitSessionHelper.vbs`, and `Orbit.exe` from `C:\Program Files\Orbit\tray\` (also its renamed old copy). A process is ended only while its pid and start time still match.
+- It first checks that it can get the session user's token (`WTSQueryUserToken`), so a session never loses its helper when nothing can be started. Then it starts the logon task's command line (`wscript //B` the .vbs, else hidden PowerShell) and the tray in that session as that user (`CreateProcessAsUser`, the user's environment, no window). Where a current copy already runs, nothing new is started.
+- Without SYSTEM (an admin's double-click) it changes nothing and logs that the old ones keep running until the next sign-in. A tray icon that was ended may stay as a ghost icon until the mouse moves over it.
+- From 0.3.0 the helper also watches `version.txt` (written last by every install) and restarts itself; the tray app checks its own `Orbit.exe` file version every minute and hands over to the new file. The helper writes `helper_version` into its file, and `orbit.users` reports it per session.
+- Log lines start with `Session relaunch:` in `install.log` / `update.log`. By hand: `SessionRelaunch.ps1 -DryRun` shows the plan and changes nothing.
+
+## Restrictions (agent 0.3.0, Phase 3)
+Plan: `docs/project/PHASE3-PLAN.md`; format between agent and server: `docs/policy-contract.md`. What happens on the PC:
+1. The task `Orbit Policy` fetches `GET /api/agent/policy?device_key=…` over the updater's channel (HTTPS pinned to the Orbit root CA, `Authorization: Orbit-Agent <update identity>`, no proxy or redirects). The answer is checked strictly: unknown keys, settings, modes and values are ignored and listed in `errors`; a bad format refuses the whole answer.
+2. The last good answer is cached in `C:\ProgramData\Orbit\policy\policy.json` (SYSTEM and Administrators only). If the server can't be reached the cached policy stays in force, and unlocks end on the PC's own clock. Any answer other than 200 (also 404 `unknown_device`) keeps the cache.
+3. Each setting is applied per its mode through the fixed map in `policy\OrbitPolicy.Common.ps1`: `off` undoes Orbit's changes, `report` changes nothing (the item says what would change), `enforce` writes the machine policies (the same values a domain GPO would write). The server can only switch these known settings; it never names a key or a program.
+4. Before-values: the value each slot had before Orbit first managed it is kept in `policy\before.json` and comes back on `off`, an unlock, a pause and uninstall (also a value the PC had of its own).
+5. `stricter_allowed: false` (a Trading PC in market hours or outside the change window): only loosening changes are applied; stricter ones wait (`waiting_window`). A missing `stricter_allowed` counts as false.
+6. Drift: a changed value is put back at the next run; 3 or more times in 24 h shows as `conflict`. Storage access rules show `restart_pending` until the next boot.
+7. Remote tools and cloud drives: AppLocker deny rules when the PC's own AppLocker policy is empty (an existing allow-list is never widened), plus the program guard, which stays running until the next run and ends the listed programs within seconds; each is reported in `blocked`.
+8. Not supported (reported, nothing applied): Windows Home (only `usb_storage` `allowed` / `blocked`, by turning the USB storage drivers off), per-direction RDP clipboard before Server 2022 KB5040437, `rdp_*` on a PC that is not an RDP host, Wi-Fi rules without a Wi-Fi adapter, company pendrives without BitLocker.
+- Files in `C:\ProgramData\Orbit\policy\`: `policy.json`, `state.json` (the last run, read by `orbit.policy`), `before.json`, `blocked.json`, `guard.json` (program guard heartbeat), `policy.log`.
+- By hand (admin): `Orbit-Policy.ps1 -PlanOnly -PolicyFile <file> -Json` lists what a policy would change on this PC and changes nothing; `-RestoreAll` undoes everything.
+- Lab checks still open (need admin, so not run on the dev PC): AppLocker path rules `*\<name>.exe`, `netsh wlan show filters` parsing (English Windows), whether a re-plug is enough for the storage rules, Firefox `AllowFileSelectionDialogs`, NCM / RNDIS deny list vs USB Ethernet dongles.
+
 ## Antivirus whitelist
 Add these if the antivirus flags PowerShell running from these folders or blocks the agents:
 - `C:\Program Files\Orbit\` (collectors, helper)
@@ -167,7 +197,7 @@ Add these if the antivirus flags PowerShell running from these folders or blocks
 - **Login history:** `orbit.logons` needs LocalSystem or admin to read the Security log. Run by hand as a normal user it prints `[]` plus a note on stderr, and the test runner marks that as expected. Lock/unlock events (4800/4801) only appear when the "Audit Other Logon/Logoff Events" policy is on (it is off by default); logon, logoff and failed logons are audited by default.
 - **Per-user resources (`orbit.users`):** CPU and I/O are averages since the previous run (about 60 s), so the first run after a restart shows them empty. The I/O numbers are the Windows per-process I/O counters (files, disks, devices and some network I/O), not pure disk. GPU is empty on machines without "GPU Engine" counters. There is **no per-user network speed**: Windows has no reliable per-user byte counter, so Orbit shows the number of open TCP connections per user as an activity hint and keeps the machine's traffic from the NIC counters. Run as a normal user, only your own processes have CPU and I/O values; the agent runs as SYSTEM and sees all users.
 - **Outside checker:** `orbit.outside` makes one HTTPS call to `https://api.ipify.org` per run to learn the checker's public IP (best effort, `null` if blocked). The test runner probes only `192.0.2.1` (TEST-NET, never answers) and `127.0.0.1`.
-- **Helper start:** users who are already logged on during the install get the helper at their next logon. The installer also tries to start it right away.
+- **Helper start:** on a first install, users who are already logged on get the helper at their next logon (the installer also tries to start it right away). On an update or re-run as SYSTEM, the helpers and tray icons in signed-in sessions are restarted with the new files ("Signed-in sessions get the new helper and tray right away").
 - **VBScript:** the hidden launcher uses wscript. If a future Windows removes VBScript, the installer falls back to hidden PowerShell, which may flash a window once at logon.
 - **Screenshots** need no agent change: an Orbit control job runs one SYSTEM script over MeshCentral that captures each signed-in session with that user's token and uploads the pictures (`backend/app/screenshots.py`).
-- **Work hours after an update from 0.2.3 or older:** the old session helper keeps running until the user signs out once; from 0.2.4 on, a helper restarts itself when an update replaces its script.
+- **Work hours after an update:** up to 0.2.6 the old session helper kept running until the user signed out once (the 0.2.4 self-restart compared file times, which update packages don't change). From 0.3.0 the install restarts old helpers in every signed-in session, and helpers watch `version.txt`.

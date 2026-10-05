@@ -60,7 +60,7 @@ The project was called **FlashControl** in the early planning chat. It is now **
 
 - NICs are on **two different LANs**, both with fixed IPs: `Ethernet` 192.168.5.67/24 (Private, has internet) and `Ethernet 2` 192.168.72.67/24 (Public profile, LAN only). Neither NIC is free.
 - The user's account `sujeet` is a **standard user** (Users + Remote Desktop Users), not an admin. The admins are non-coders. An admin password can be had, but keep admin use to a minimum.
-- Windows Firewall is on for all profiles, and inbound traffic is blocked by default. WSL isn't installed. There's no VMware, Docker, or system-wide PostgreSQL or Node (VirtualBox 7.2.20 was installed by the admin step on 2026-09-25; Node is the portable one under Tools).
+- Windows Firewall was on for all profiles in planning (2026-09-24), but the live QA on 2026-10-04 found it **off** on this host. Keep the Orbit inbound rules anyway, so nothing breaks if someone turns it back on. WSL isn't installed. There's no VMware, Docker, or system-wide PostgreSQL or Node (VirtualBox 7.2.20 was installed by the admin step on 2026-09-25; Node is the portable one under Tools).
 - This is a powerful PC, so it's handed to heavy users. **Never do anything that risks a reboot, a boot failure or a network drop for them.**
 
 **Networks (checked 2026-09-24):** the office has many subnets and IP ranges. Bringing them together in one view is the point of the dashboard. This PC is just one member on 2 of them; no PCs hang off it.

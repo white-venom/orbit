@@ -1,0 +1,15 @@
+# orbit-root-collect.timer - starts orbit-root-collect.service 1 minute after the timer starts, 2 minutes after
+# boot, then every 5 minutes. Each run refreshes only the parts that are due (ports, failed logons, firewall,
+# admins every run; hardware and SMART hourly; pending updates every 6 hours).
+[Unit]
+Description=Orbit: refresh the root data for the Orbit collectors every 5 minutes
+
+[Timer]
+OnActiveSec=1min
+OnBootSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target

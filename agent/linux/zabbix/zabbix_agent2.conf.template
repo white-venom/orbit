@@ -1,0 +1,86 @@
+# zabbix_agent2.conf - Orbit template for Linux. install-orbit-linux.sh (through orbit_setup.py render) replaces
+# the placeholders (names in double curly braces) and writes the result to /etc/zabbix/zabbix_agent2.conf. The package's own file is kept
+# once as /etc/zabbix/zabbix_agent2.conf.orbit-orig and put back by "install-orbit-linux.sh --uninstall".
+# Same settings as the Windows template (agent/zabbix/zabbix_agent2.conf.template); keep the two in step.
+#
+# Placeholders (named here without braces on purpose):
+#   SERVER_ACTIVE    orbit:10051 (Main port set) or orbit:20051 (Alt). "orbit" is the /etc/hosts line the installer
+#                    writes; <IP>:<port> when the hosts file can't be used (cloud-init rewrites it at boot).
+#   HOSTNAME         this machine's short host name (Orbit identifies devices by device_key, not by this name)
+#   HOST_METADATA    orbit;linux;<pc|server>;key=<device_key>. Auto-registration matches "orbit;linux".
+#   HOST_INTERFACE   this machine's own IPv4 towards Orbit. REQUIRED: the Orbit VM is behind VirtualBox NAT, so the
+#                    server sees every agent as the NAT gateway. A comment line when it could not be found.
+#   DATA_DIR         /var/lib/orbit
+#   TLS_SETTINGS     the PSK lines when the package has bin/orbit-zabbix.psk, else a comment line
+#   PLUGINS_INCLUDE  the include line of the package's plugins.d folder (a comment when the folder is missing)
+# Marker the installer looks for: Orbit-Linux-Agent-Config
+
+### Connection: active checks only, the agent connects out to the Zabbix port. No inbound port.
+# Server is empty on purpose: passive checks are OFF and the agent listens on no TCP port at all, not even on
+# 127.0.0.1 (security review 2026-09-28). Test an item by hand as root with
+#   zabbix_agent2 -c /etc/zabbix/zabbix_agent2.conf -t orbit.inventory
+# or as the agent's own user:
+#   runuser -u zabbix -- /usr/bin/python3 -I /opt/orbit/collectors/orbit_collect.py orbit.inventory
+Server=
+ServerActive={{SERVER_ACTIVE}}
+RefreshActiveChecks=60
+
+### Identity and auto-registration
+Hostname={{HOSTNAME}}
+HostMetadata={{HOST_METADATA}}
+HostInterface={{HOST_INTERFACE}}
+
+### Timeouts and buffering
+# Zabbix 7.0 servers send each active item's own timeout (set in the Orbit Linux template); this is the fallback.
+Timeout=10
+BufferSend=5
+BufferSize=1000
+# Keep values in a local file while the server can't be reached (e.g. branch VPN down) and send them later.
+EnablePersistentBuffer=1
+PersistentBufferFile={{DATA_DIR}}/agent/zabbix_agent2.buffer.db
+PersistentBufferPeriod=24h
+
+### Files of the package (same paths as its own config)
+PidFile=/run/zabbix/zabbix_agent2.pid
+LogType=file
+LogFile=/var/log/zabbix/zabbix_agent2.log
+LogFileSize=5
+DebugLevel=3
+ControlSocket=/run/zabbix/agent.sock
+
+### Security: an allow-list of item keys. Rules are checked in order; the first match wins.
+# Only the keys the Orbit Linux template uses are allowed, so even someone who controls the Zabbix server or its API
+# can't make the agent read files (vfs.file.*), list processes with their command lines, or run commands
+# (system.run). A new built-in key in the template must get an AllowKey line here too.
+# "orbit.*" = keys without parameters, "orbit.*[*]" = with.
+DenyKey=system.run[*]
+AllowKey=orbit.*
+AllowKey=orbit.*[*]
+AllowKey=agent.ping
+AllowKey=agent.hostname
+AllowKey=agent.version
+AllowKey=system.uptime
+AllowKey=system.boottime
+AllowKey=system.cpu.util
+AllowKey=system.cpu.util[*]
+AllowKey=system.cpu.load
+AllowKey=system.cpu.load[*]
+AllowKey=system.cpu.num
+AllowKey=system.cpu.num[*]
+AllowKey=vm.memory.size[*]
+AllowKey=vm.memory.utilization
+AllowKey=system.swap.size[*]
+AllowKey=net.if.discovery
+AllowKey=net.if.in[*]
+AllowKey=net.if.out[*]
+AllowKey=net.if.total[*]
+AllowKey=vfs.fs.discovery
+AllowKey=vfs.fs.get
+AllowKey=vfs.fs.size[*]
+AllowKey=vfs.fs.inode[*]
+DenyKey=*
+{{TLS_SETTINGS}}
+
+### Includes
+Include=/etc/zabbix/zabbix_agent2.d/*.conf
+{{PLUGINS_INCLUDE}}

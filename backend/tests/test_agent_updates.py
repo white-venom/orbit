@@ -652,3 +652,77 @@ def test_shared_pc_gets_agent_updates(app_client: TestClient) -> None:
     assert body["update"] is True and body["version"] == "0.3.0"
     row = next(d for d in c.get("/api/agent-updates").json()["devices"] if d["device_id"] == spc.id)
     assert row["target_version"] == "0.3.0"
+
+
+def test_newest_version_rule() -> None:
+    assert au.newest_version("0.2.5", "0.2.6") == "0.2.6"
+    assert au.newest_version("0.10.0", "0.9.9") == "0.10.0"
+    assert au.newest_version(None, "0.2.6") == "0.2.6"
+    assert au.newest_version("0.2.6", None) == "0.2.6"
+    assert au.newest_version("garbage", "0.2.1") == "0.2.1"  # a value that parses wins
+    assert au.newest_version("7.0.4", None) == "7.0.4"
+    assert au.newest_version(None, "") is None
+
+
+def test_rollout_state_rule() -> None:
+    # matched, governed, updated
+    assert au.rollout_state(False, 1, 0, 0) == "superseded"  # newer rollouts decide for its only device
+    assert au.rollout_state(True, 2, 0, 0) == "superseded"  # paused, but nothing left to resume
+    assert au.rollout_state(True, 1, 1, 0) == "paused"
+    assert au.rollout_state(True, 1, 1, 1) == "paused"  # can still be resumed
+    assert au.rollout_state(False, 2, 2, 2) == "finished"
+    assert au.rollout_state(False, 2, 2, 1) == "active"
+    assert au.rollout_state(False, 0, 0, 0) == "active"  # covers nobody yet (an empty room): may still get devices
+
+
+def test_rollouts_superseded_and_finished(app_client: TestClient) -> None:
+    """QA 2026-10-04 (B3): an older rollout to the same PC showed "Active" with a Pause button although a newer one
+    decides for that PC; a rollout whose PCs all updated showed "Done" with Pause."""
+    c = app_client
+    register(c, "0.3.0")
+    register(c, "0.4.0")
+    dev = pick_device(c)
+    old = c.post("/api/agent-updates/rollouts", json={"version": "0.3.0", "target": "devices", "target_ids": [dev.id]})
+    new = c.post("/api/agent-updates/rollouts", json={"version": "0.4.0", "target": "devices", "target_ids": [dev.id]})
+    assert old.status_code == 201 and new.status_code == 201
+    page = c.get("/api/agent-updates").json()
+    states = {r["id"]: r["state"] for r in page["rollouts"]}
+    assert states[old.json()["id"]] == "superseded"
+    assert states[new.json()["id"]] == "active"
+
+    reset_limits(c)
+    assert check(c, dev).json()["version"] == "0.4.0"  # the PC checks in and gets the newer rollout's version
+    ok = {"device_key": dev.device_key, "version": "0.4.0", "target_version": "0.4.0", "status": "updated"}
+    assert c.post("/api/agent/report", json=ok, headers=AUTH).status_code == 204
+    page = c.get("/api/agent-updates").json()
+    assert next(r for r in page["rollouts"] if r["id"] == new.json()["id"])["state"] == "finished"
+    paused = c.post(f"/api/agent-updates/rollouts/{new.json()['id']}/pause").json()
+    assert paused["state"] == "paused"  # a paused one can always be resumed
+
+
+def test_agent_version_is_the_newest_of_inventory_and_updater(app_client: TestClient) -> None:
+    """QA 2026-10-04 (B4): right after an update the device page showed the old version for ~10 minutes (the Zabbix
+    inventory item had not caught up) while Agent updates already showed the new one."""
+    c = app_client
+    dev = pick_device(c)
+    reset_limits(c)
+    ok = {"device_key": dev.device_key, "version": "0.3.0", "target_version": "0.3.0", "status": "updated"}
+    assert c.post("/api/agent/report", json=ok, headers=AUTH).status_code == 204
+    with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        d = db.get(Device, dev.id)
+        assert d is not None
+        d.agent_version = "0.2.0"  # the next Zabbix sync writes the inventory's (older) value back
+        db.commit()
+    assert c.get(f"/api/devices/{dev.id}").json()["agent_version"] == "0.3.0"
+    row = next(x for x in c.get("/api/agent-updates").json()["devices"] if x["device_id"] == dev.id)
+    assert row["current_version"] == "0.3.0"
+
+    # A reinstall with a newer installer: the inventory knows first, the updater reports at its next check.
+    with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        d = db.get(Device, dev.id)
+        assert d is not None
+        d.agent_version = "0.5.0"
+        db.commit()
+    assert c.get(f"/api/devices/{dev.id}").json()["agent_version"] == "0.5.0"
+    row = next(x for x in c.get("/api/agent-updates").json()["devices"] if x["device_id"] == dev.id)
+    assert row["current_version"] == "0.5.0"

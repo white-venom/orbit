@@ -188,7 +188,10 @@ describe('trading line form', () => {
 
   it('labels market hours and group states in words', () => {
     expect(marketHoursLabel({ start: '09:00', end: '23:30', days: [0, 1, 2, 3, 4] })).toBe('Mon–Fri 09:00–23:30 IST')
-    expect(marketHoursLabel({ start: '10:00', end: '12:00', days: [0, 2] })).toBe('Mon, Wed 10:00–12:00 IST')
+    expect(marketHoursLabel({ start: '09:00', end: '23:30', days: [0, 1, 2, 3, 4], winter_end: '23:55' })).toBe(
+      'Mon–Fri 09:00–23:30 IST (to 23:55 Nov–Mar)',
+    )
+    expect(marketHoursLabel({ start: '10:00', end: '12:00', days: [0, 2], winter_end: null })).toBe('Mon, Wed 10:00–12:00 IST')
     expect(marketHoursLabel(null)).toBe('Not set')
     expect(pairStatus.lost).toEqual({ kind: 'crit', label: 'Connectivity lost' })
     expect(pairStatus.backup.kind).toBe('warn')

@@ -9,7 +9,8 @@ reported as "no picture". The session helper is not involved (its old screenshot
 
 The handler returns "running"; the PC finishes the job by posting `done=1` once every picture is uploaded (the job
 also times out after two minutes). Uploads are validated only by the one-time token, kept a short time
-(app_settings "screenshots.keep_days") and pruned on every new upload.
+(app_settings "screenshots.keep_days") and pruned on every new upload. The stored width and height are read from the
+picture itself (picture_size: the JPEG frame header or the PNG IHDR).
 
 Demo mode has no PC, so the take-screenshot endpoint makes a placeholder picture per session itself (see
 `make_demo_screenshots`); the job runner and the real handler are never reached.
@@ -283,6 +284,57 @@ register(KIND, Handler(run=_run, needs_online=True, needs_token=True, timeout_se
 
 # ---- upload bookkeeping ---------------------------------------------------------------------------------------
 
+# JPEG start-of-frame markers (baseline, progressive, ...): every 0xC0-0xCF except DHT (C4), JPG (C8) and DAC (CC).
+_SOF_MARKERS = frozenset(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
+# Markers without a length: TEM, RST0-7, SOI, EOI.
+_BARE_MARKERS = frozenset({0x01, *range(0xD0, 0xDA)})
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_MAX_SIDE = 100_000
+
+
+def _jpeg_size(data: bytes) -> tuple[int, int] | None:
+    """(width, height) from a JPEG's start-of-frame segment; None when there is none before the image data."""
+    if not data.startswith(b"\xff\xd8"):
+        return None
+    i, n = 2, len(data)
+    while i + 4 <= n:
+        if data[i] != 0xFF:
+            return None  # not at a marker: a broken file
+        marker = data[i + 1]
+        if marker == 0xFF:  # fill byte before a marker
+            i += 1
+            continue
+        if marker in _BARE_MARKERS:
+            i += 2
+            continue
+        if marker == 0xDA:  # start of scan: the image data follows, no frame header came first
+            return None
+        length = int.from_bytes(data[i + 2 : i + 4], "big")
+        if length < 2:
+            return None
+        if marker in _SOF_MARKERS:
+            if i + 9 > n:
+                return None
+            height = int.from_bytes(data[i + 5 : i + 7], "big")
+            width = int.from_bytes(data[i + 7 : i + 9], "big")
+            return width, height
+        i += 2 + length
+    return None
+
+
+def picture_size(data: bytes, width: int | None = None, height: int | None = None) -> tuple[int, int]:
+    """The picture's real size, read from its bytes (JPEG frame header, PNG IHDR); else the size the PC sent; else
+    (0, 0). Lab bug L8: the capture script sends no size, so every picture was stored as 0 x 0."""
+    size: tuple[int, int] | None = None
+    if data.startswith(_PNG_SIGNATURE) and len(data) >= 24 and data[12:16] == b"IHDR":
+        size = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    else:
+        size = _jpeg_size(data)
+    if size is not None and 0 < size[0] <= _MAX_SIDE and 0 < size[1] <= _MAX_SIDE:
+        return size
+    w, h = int(width or 0), int(height or 0)
+    return (w, h) if w > 0 and h > 0 else (0, 0)
+
 
 def keep_days(db: Session) -> int:
     try:
@@ -353,6 +405,7 @@ def make_demo_screenshots(db: Session, device: Device, job: ControlJob, target: 
         sessions.append((2, "branch-user"))
     width, height = 640, 400
     for i, (sid, user) in enumerate(sessions):
+        data = make_placeholder_png(width, height, i)
         db.add(
             Screenshot(
                 device_id=device.id,
@@ -364,12 +417,11 @@ def make_demo_screenshots(db: Session, device: Device, job: ControlJob, target: 
                 width=width,
                 height=height,
                 mime="image/png",
-                data=make_placeholder_png(width, height, i),
-                size_bytes=0,  # filled below once the bytes exist
+                data=data,
+                # Set here: the session doesn't autoflush, so a query for the new rows would find none (sizes were 0).
+                size_bytes=len(data),
             )
         )
-    for row in db.scalars(select(Screenshot).where(Screenshot.job_id == job.id)):
-        row.size_bytes = len(row.data or b"")
     prune_old(db)
     finish_target(db, target, "ok", output=f"{len(sessions)} picture(s) (demo)")
     return len(sessions)

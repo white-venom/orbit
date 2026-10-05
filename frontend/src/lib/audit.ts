@@ -14,6 +14,9 @@ const ACTION_LABEL: Record<string, string> = {
   'auth.step_up': 'Confirmed it was them (password or 2FA code)',
   'auth.step_up_denied': 'Confirmation refused (wrong password or code)',
   'auth.step_up_locked': 'Confirmation blocked (too many tries)',
+  'auth.change_password_locked': 'Password change blocked (too many tries)',
+  'auth.totp_disable_locked': 'Turning off 2-step verification blocked (too many tries)',
+  'auth.options': 'Changed the sign-in options ("Remember me")',
   'branch.create': 'Added a branch',
   'branch.update': 'Changed a branch',
   'branch.delete': 'Deleted a branch',
@@ -50,6 +53,7 @@ const ACTION_LABEL: Record<string, string> = {
   'user.update': 'Changed a staff account',
   'user.reset_password': "Reset someone's password",
   'user.reset_password_denied': 'Password reset refused',
+  'user.reset_password_locked': 'Password reset blocked (too many tries)',
   'agent_update.rollout': 'Started an agent rollout',
   'agent_update.rollback': 'Started an agent rollback',
   'agent_update.pause': 'Paused an agent rollout',
@@ -75,6 +79,7 @@ const ACTION_LABEL: Record<string, string> = {
   'job.cancel': 'Cancelled a job',
   'remote.screenshot': 'Took a screenshot',
   'remote.screenshot_view': 'Viewed a screenshot',
+  screenshot: 'Took a screenshot again (retry)',
   // Phase 2: remote sessions
   'remote.session': 'Started a remote session',
   'remote.session_end': 'Ended a remote session early',
@@ -96,6 +101,7 @@ const ACTION_LABEL: Record<string, string> = {
   'install_code.create': 'Made an install code',
   'install_code.revoke': 'Cancelled an install code',
   'setup.enroll': 'Orbit Setup installed on a PC',
+  'setup.enroll_refused': 'Orbit Setup refused on a PC',
   'setup.settings': 'Changed the public download page',
   // Phase 2b: messages, Windows updates, reports
   message: 'Sent a message to a PC',
@@ -104,6 +110,20 @@ const ACTION_LABEL: Record<string, string> = {
   'report.app_usage_download': 'Downloaded the app usage report',
   'report.compliance_download': 'Downloaded the compliance report',
   'report.settings': "Changed the firm's name on reports",
+  // Restrictions (USB, downloads, copy-paste and the other blocks)
+  'restrictions.settings': 'Changed the restriction settings',
+  'restrictions.profile_create': 'Added a restriction profile',
+  'restrictions.profile_update': 'Changed a restriction profile',
+  'restrictions.profile_delete': 'Deleted a restriction profile',
+  'restrictions.assign': 'Assigned restriction profiles',
+  'restrictions.pause': 'Paused all restrictions',
+  'restrictions.resume': 'Turned restrictions back on',
+  'restrictions.exception': 'Added a restriction exception',
+  'restrictions.exception_delete': 'Removed a restriction exception',
+  'restrictions.unlock': 'Unlocked a restriction for a while',
+  'restrictions.unlock_end': 'Ended a restriction unlock early',
+  'policy.apply': 'Sent the restrictions to PCs now',
+  'retention.settings': 'Changed how long history is kept',
 }
 
 /** "device.approve" → "Approved a device"; unknown keys become "Device: approve". */

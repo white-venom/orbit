@@ -1,14 +1,25 @@
-"""Login, logout, current user, password change, step-up confirmation and TOTP."""
+"""Login, logout, current user, password change, step-up confirmation, TOTP and the sign-in options."""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Request, Response
+from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import audit
+from ..app_settings import set_setting
 from ..config import Settings
-from ..deps import DbDep, SessionUserDep, SettingsDep, UserDep, step_up_expires
+from ..deps import (
+    REMEMBER_SETTING,
+    DbDep,
+    SessionUserDep,
+    SettingsDep,
+    SuperAdminStepUpDep,
+    UserDep,
+    remember_allowed,
+    step_up_expires,
+)
 from ..errors import ApiError
 from ..models import User
 from ..permissions import effective_permissions, effective_scope
@@ -36,11 +47,13 @@ from ..security import (
     LoginLimiter,
     TotpReplayGuard,
     hash_password,
+    is_remembered,
     make_device_token,
     make_session_token,
     make_step_up_token,
     new_totp_secret,
     read_device_nonce,
+    read_session_token,
     totp_counter,
     totp_uri,
     verify_password,
@@ -148,11 +161,13 @@ def _delete_step_up_cookie(response: Response, settings: Settings) -> None:
     )
 
 
-def _set_session_cookie(response: Response, settings: Settings, user: User) -> None:
+def _set_session_cookie(response: Response, settings: Settings, user: User, remember: bool = False) -> None:
+    """The session cookie. Without "Remember me" it has no Max-Age, so it ends when the browser closes (the token
+    still expires after session_hours); with it, it lasts remember_days in the cookie and in the token."""
     response.set_cookie(
         COOKIE_NAME,
-        make_session_token(settings, user.id, user.session_version),
-        max_age=settings.session_hours * 3600,
+        make_session_token(settings, user.id, user.session_version, remember),
+        max_age=settings.remember_days * 86400 if remember else None,
         httponly=True,
         secure=settings.cookie_secure,
         samesite="strict",
@@ -202,9 +217,10 @@ def login(body: LoginIn, request: Request, response: Response, db: DbDep, settin
 
     limiter.success(body.username, bucket)
     user.last_login_at = utcnow()
-    audit.record(db, request, user, "auth.login", "user", user.id, commit=False)
+    remember = body.remember and remember_allowed(db)  # ignored while a super admin has the option off
+    audit.record(db, request, user, "auth.login", "user", user.id, {"remember": remember}, commit=False)
     db.commit()
-    _set_session_cookie(response, settings, user)
+    _set_session_cookie(response, settings, user, remember)
     _set_device_cookie(response, request, settings, user)  # kept on logout: it is not a session
     return LoginOut(user=user_out(user))
 
@@ -285,6 +301,8 @@ def change_password(
     if body.new_password == body.current_password:
         raise ApiError(400, "same_password", "The new password must be different from the current one")
     was_temporary = bool(user.must_change_password)
+    # The fresh cookie keeps this session's kind (remembered or ends with the browser).
+    remember = is_remembered(read_session_token(settings, request.cookies.get(COOKIE_NAME) or ""))
     user.password_hash = hash_password(body.new_password)
     user.must_change_password = False
     user.session_version += 1
@@ -294,7 +312,7 @@ def change_password(
     db.commit()
     # Keep this browser logged in with a fresh cookie; other sessions are logged out.
     resp = Response(status_code=204)
-    _set_session_cookie(resp, settings, user)
+    _set_session_cookie(resp, settings, user, remember)
     _delete_step_up_cookie(resp, settings)  # bound to the old session: confirm again after a password change
     return resp
 
@@ -341,3 +359,46 @@ def totp_disable(body: PasswordIn, request: Request, db: DbDep, user: UserDep) -
     audit.record(db, request, user, "auth.totp_disable", "user", user.id, commit=False)
     db.commit()
     return Response(status_code=204)
+
+
+# ---- Sign-in options (the sign-in page reads them without a session; super admins change them) ----------------
+
+
+class AuthOptionsOut(BaseModel):
+    # Show "Remember me on this computer" on the sign-in page.
+    allow_remember: bool
+    # How long a remembered sign-in lasts (ORBIT_REMEMBER_DAYS).
+    remember_days: int
+    # How long any other sign-in lasts at most (ORBIT_SESSION_HOURS); it also ends when the browser closes.
+    session_hours: int
+
+
+class AuthOptionsIn(BaseModel):
+    allow_remember: bool
+
+
+def _options_out(db: Session, settings: Settings) -> AuthOptionsOut:
+    return AuthOptionsOut(
+        allow_remember=remember_allowed(db), remember_days=settings.remember_days, session_hours=settings.session_hours
+    )
+
+
+@router.get("/options", response_model=AuthOptionsOut)
+def auth_options(db: DbDep, settings: SettingsDep) -> AuthOptionsOut:
+    """What the sign-in page offers. No session needed (the page shows it before anyone signs in)."""
+    return _options_out(db, settings)
+
+
+@router.patch("/options", response_model=AuthOptionsOut)
+def update_auth_options(
+    body: AuthOptionsIn, request: Request, db: DbDep, settings: SettingsDep, user: SuperAdminStepUpDep
+) -> AuthOptionsOut:
+    """Turn "Remember me on this computer" on or off (super admins, after "Confirm it's you"). Off also ends the
+    sign-ins already remembered (deps.session_user), so a shared PC or RDP server doesn't stay signed in."""
+    before = remember_allowed(db)
+    if body.allow_remember != before:
+        set_setting(db, REMEMBER_SETTING, body.allow_remember, user)
+        detail = {"allow_remember": {"from": before, "to": body.allow_remember}}
+        audit.record(db, request, user, "auth.options", detail=detail, commit=False)
+    db.commit()
+    return _options_out(db, settings)

@@ -35,6 +35,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from .config import Settings
+from .linux import family_of
 from .mesh import MeshApi, MeshError, MeshUnavailableError
 from .models import ControlJob, ControlJobTarget, Device, MeshNode, User
 from .timeutil import as_utc, utcnow
@@ -81,6 +82,7 @@ class JobContext:
     settings: Settings
     token: str | None = None  # one-time token for this device (Handler.needs_token)
     created_by: str = ""
+    os_family: str | None = None  # "linux" for a Linux device (app/linux.py): power and scripts run in bash there
 
 
 @dataclass
@@ -317,6 +319,7 @@ class JobRunner:
                         settings=self.settings,
                         token=token,
                         created_by=job.created_by,
+                        os_family=family_of(device),
                     )
                 )
             db.flush()

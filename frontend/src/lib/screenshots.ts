@@ -34,6 +34,8 @@ export interface ScreenshotJob {
   target_status: ScreenshotTargetStatus
   reason: string | null
   taken: number
+  /** The PC's notes on sessions it could not capture ("session 1: could not capture the screen (lock screen …)"). */
+  skipped?: string[]
 }
 
 export interface ScreenshotList {
@@ -64,10 +66,24 @@ export function progressText(job: ScreenshotJob | null): string {
   return 'Taking the picture on the PC…'
 }
 
+/** A PC's skip note in plain words. */
+export function skipText(note: string): string {
+  const n = note.toLowerCase()
+  if (n.includes('lock screen') || n.includes('secure desktop'))
+    return 'The screen is locked, or a Windows security prompt is open. Windows allows no picture of it: try again while someone is working on the PC.'
+  if (n.includes('disconnected')) return 'The user’s session is disconnected, so it has no screen to capture.'
+  if (n.includes('upload failed')) return 'The PC took the picture but could not send it to Orbit.'
+  if (n.includes('too large')) return 'The picture was too large to send.'
+  return note
+}
+
 /** Why a finished take produced no pictures, or null when it did. */
 export function failureText(job: ScreenshotJob | null, pictures: number): boolean | string {
   if (!job || pictures > 0) return false
-  if (job.target_status === 'ok' || job.status === 'done') return 'The PC reported no signed-in session to capture.'
+  if (job.target_status === 'ok' || job.status === 'done') {
+    const why = [...new Set((job.skipped ?? []).map(skipText))]
+    return why.length ? why.join(' ') : 'No one is signed in on this PC right now, so there is no screen to capture.'
+  }
   return job.reason || 'The screenshot could not be taken. Open the job for details.'
 }
 

@@ -13,6 +13,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 
 from .. import disk_health as dh
+from .. import linux as linux_os
 from .. import risk
 from ..deps import DbDep, ScopeDep, require_permission
 from ..errors import not_found
@@ -31,8 +32,9 @@ router = APIRouter(tags=["disk-health"])
 ViewDep = Annotated[User, Depends(require_permission("devices.view"))]
 
 
-def _reports_out(hardware: object) -> list[DiskHealthOut]:
-    return [DiskHealthOut(**r) for r in dh.disk_reports(hardware)]
+def _reports_out(hardware: object, os_family: str | None = None) -> list[DiskHealthOut]:
+    # os_family: the reasons say "SMART reports …" on Linux, "Windows reports …" otherwise.
+    return [DiskHealthOut(**r) for r in dh.disk_reports(hardware, os_family)]
 
 
 @router.get("/devices/{device_id}/disk-health", response_model=DeviceDiskHealthOut)
@@ -46,7 +48,7 @@ def device_disk_health(device_id: int, db: DbDep, scope: ScopeDep, _: ViewDep) -
         state=dh.device_state(d.hardware),  # type: ignore[arg-type]
         has_data=has,
         needs_agent=not has,
-        disks=_reports_out(d.hardware),
+        disks=_reports_out(d.hardware, linux_os.family_of(d)),
     )
 
 
@@ -84,8 +86,8 @@ def fleet_disk_health(db: DbDep, scope: ScopeDep, _: ViewDep) -> FleetDiskHealth
                 branch_name=room.branch.name if room else None,
                 room_name=room.name if room else None,
                 state=state,  # type: ignore[arg-type]
-                disks=_reports_out(d.hardware),
-                reasons=dh.device_reasons(d.hardware),
+                disks=_reports_out(d.hardware, linux_os.family_of(d)),
+                reasons=dh.device_reasons(d.hardware, linux_os.family_of(d)),
             )
         )
     items.sort(key=lambda i: (0 if i.state == "critical" else 1, i.hostname))

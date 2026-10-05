@@ -260,6 +260,18 @@ zabbix_export:
           tags:
             - tag: component
               value: network
+        - uuid: 0004a08263bd46eba8d48219b2ff0d65
+          name: 'Orbit: restrictions (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.policy
+          delay: 5m
+          timeout: 30s
+          history: 7d
+          value_type: TEXT
+          description: 'Agent 0.3.0: the restrictions on the PC (docs/policy-contract.md section 3): per setting the mode and value the dashboard asked for, the value read now and the state (ok / drift / conflict / restart_pending / waiting_window / report_only / unlocked / not_supported / error / off), plus the USB devices present now and what was blocked since the previous run. The task "Orbit Policy" applies them. The Orbit backend reads the history (blocked items appear once).'
+          tags:
+            - tag: component
+              value: security
       discovery_rules:
         - uuid: 794852969e044d90abdabbe559fe800b
           name: 'Network interfaces discovery'

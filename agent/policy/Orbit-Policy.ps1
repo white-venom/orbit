@@ -1,0 +1,816 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Orbit policy engine (agent 0.3.0): applies the restrictions set on the dashboard and keeps them in place.
+
+.DESCRIPTION
+    Runs as SYSTEM from the scheduled task "\Orbit\Orbit Policy" (at start-up, at every user sign-in and every 15
+    minutes; "Apply now" on the dashboard starts the task). Windows PowerShell 5.1, no modules.
+      1. Fetches GET <dashboard>/api/agent/policy?device_key=<key> over the updater's channel: HTTPS pinned to the Orbit
+         root CA (C:\Program Files\Orbit\orbit-root-ca.crt, thumbprint in installed.json), the header
+         "Authorization: Orbit-Agent <update identity>", no proxy, no redirects (docs/policy-contract.md section 2). The
+         TLS pinning code is the updater's own C# helper (read from updater\updater.ps1, compiled once and cached).
+      2. Checks the answer strictly (format 1, known keys and values only; anything unknown is ignored and reported)
+         and caches the last good one in C:\ProgramData\Orbit\policy\policy.json (SYSTEM and Administrators only). When
+         the server can't be reached the cached policy stays in force, and unlocks still end on this PC's own clock.
+      3. Applies each setting per its mode through the fixed map in OrbitPolicy.Common.ps1: off = Orbit's changes are
+         undone (the values the PC had before come back), report = nothing changes (the report says what would),
+         enforce = the fixed registry values / service start types / Wi-Fi filters / AppLocker rules. The value each
+         slot had before Orbit first managed it is kept in policy\before.json.
+      4. stricter_allowed = false (a Trading PC in market hours or outside the change window): only changes that loosen
+         are applied; stricter ones wait ("waiting_window"). An unlock ending, an undo or a pause is never held back.
+      5. Drift: a value changed on the PC is put back at the next run and counted; 3 or more re-applies in 24 hours
+         show as "conflict" (a local admin or a local Group Policy keeps changing it back).
+      6. Remote tools / cloud drives: AppLocker deny rules where AppLocker can be used, plus the program guard, which
+         stays running until the next run of the task and ends the named programs within seconds of their start.
+      7. "Ask IT for USB access": writes policy\usb-status.json and policy\request-token.txt for the tray app (readable for
+         Users; the token comes fresh with every answer and is never logged or reported; policy-contract section 5).
+    The result goes to policy\state.json, which collectors\policy.ps1 (Zabbix key orbit.policy) reports.
+    Log: C:\ProgramData\Orbit\policy\policy.log.
+
+.PARAMETER RestoreAll
+    Undo every change Orbit made (the uninstaller runs this before it removes the task).
+.PARAMETER PlanOnly
+    List every change this run would make (JSON on stdout) and change nothing. Safe as a normal user (with
+    -PolicyFile to preview a policy file on this PC).
+.PARAMETER RegistryRoot
+    HKLM (default). Tests only: HKCU\Software\OrbitPolicyTest-<name>; every registry write goes there, and services,
+    netsh, AppLocker and programs are only simulated (policy\sim.json).
+.PARAMETER PolicyFile
+    Tests and -PlanOnly: read the server's answer from this file instead of HTTPS (a missing file = server unreachable).
+.PARAMETER Offline
+    Tests: the server is unreachable (the cached policy is used).
+.PARAMETER FactsFile
+    Tests and -PlanOnly: JSON that overrides what was detected about this PC (edition, build, rdp_host, wlan, ...).
+.PARAMETER NowUtc
+    Tests and -PlanOnly: this PC's clock, e.g. 2026-10-04T12:00:00Z.
+.PARAMETER GuardSeconds
+    How long the program guard stays running after the run (default 840 = 14 minutes; the task runs every 15). 0 = no guard.
+.PARAMETER Json
+    Print a JSON summary (states, changes, errors) at the end.
+.PARAMETER DataDir
+    Default C:\ProgramData\Orbit. Only for tests.
+.PARAMETER ProgramDir
+    Default C:\Program Files\Orbit. Only for tests.
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File "C:\Program Files\Orbit\policy\Orbit-Policy.ps1" -PlanOnly -PolicyFile .\policy.json
+#>
+[CmdletBinding()]
+param(
+    [string]$DataDir,
+    [string]$ProgramDir,
+    [string]$RegistryRoot = 'HKLM',
+    [string]$PolicyFile,
+    [switch]$Offline,
+    [string]$FactsFile,
+    [string]$NowUtc,
+    [ValidateRange(0, 900)][int]$GuardSeconds = 840,
+    [switch]$PlanOnly,
+    [switch]$RestoreAll,
+    [switch]$Json
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2
+
+if (-not $ProgramDir) { $ProgramDir = Join-Path $env:ProgramFiles 'Orbit' }
+if (-not $DataDir) { $DataDir = Join-Path $env:ProgramData 'Orbit' }
+else { $env:ORBIT_DATA_DIR = $DataDir }   # OrbitCommon's compile cache follows the data folder
+
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'collectors\OrbitCommon.ps1')
+. (Join-Path $PSScriptRoot 'OrbitPolicy.Common.ps1')
+
+$script:PolicyDir = Join-Path $DataDir 'policy'
+$script:LogFile = Join-Path $script:PolicyDir 'policy.log'
+$script:Errors = New-Object System.Collections.Generic.List[string]
+$script:NewBlocked = New-Object System.Collections.Generic.List[object]
+$script:Now = [datetime]::UtcNow
+$script:TestRun = ($RegistryRoot -ne 'HKLM')
+$script:FreshPolicy = $false   # this run got a fresh answer from the server (not the cache)
+$script:FreshToken = $null     # its request_token (the tray's "Ask IT for USB access"; never logged, never in state.json)
+
+# ---------------------------------------------------------------- small helpers
+function Write-PolLog {
+    param([string]$Message, [ValidateSet('INFO', 'WARN', 'ERROR')][string]$Level = 'INFO')
+    $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message
+    if (-not $Json) { Write-Host $line }
+    if ($PlanOnly) { return }
+    try {
+        if (-not (Test-Path -LiteralPath $script:PolicyDir)) { return }
+        if ((Test-Path -LiteralPath $script:LogFile) -and (Get-Item -LiteralPath $script:LogFile).Length -gt 1MB) {
+            Move-Item -LiteralPath $script:LogFile -Destination ($script:LogFile + '.1') -Force
+        }
+        Add-Content -LiteralPath $script:LogFile -Value $line -Encoding UTF8
+    } catch { }
+}
+
+function Add-PolError {
+    param([string]$Text)
+    if ($script:Errors.Count -lt 20 -and $script:Errors -notcontains $Text) { $script:Errors.Add((Get-PolClip $Text 250)) }
+}
+
+function Add-PolBlocked {
+    param([string]$Setting, [string]$What, [datetime]$AtUtc = $script:Now)
+    $script:NewBlocked.Add([ordered]@{ at = (ConvertTo-PolIso $AtUtc); setting = $Setting; what = (Get-PolClip $What 200) })
+}
+
+function Save-PolBlocked {
+    # Appends blocked items to policy\blocked.json (numbered, so the collector reports each once); keeps 7 days / 200.
+    param($Items)
+    if (@($Items).Count -eq 0 -or $PlanOnly) { return }
+    $file = Join-Path $script:PolicyDir 'blocked.json'
+    $b = Read-PolJsonFile $file
+    $seq = [long](Get-PolProp $b 'seq')
+    $list = @(Get-PolProp $b 'items')
+    foreach ($i in $Items) { $seq++; $list += [ordered]@{ seq = $seq; at = $i.at; setting = $i.setting; what = $i.what } }
+    $cut = [datetime]::UtcNow.AddDays(-7)
+    $list = @($list | Where-Object { $a = ConvertFrom-PolIso (Get-PolProp $_ 'at'); $a -and $a -gt $cut } | Select-Object -Last 200)
+    Save-PolJsonFile $file ([ordered]@{ seq = $seq; items = $list })
+}
+
+function Get-PolSettingOf {
+    # Which setting a blocked program name belongs to.
+    param([string]$Name)
+    foreach ($set in $script:PolicyPrograms.Keys) { if ($script:PolicyPrograms[$set].Contains($Name)) { return $set } }
+    return 'remote_tools'
+}
+
+function Get-PolProgramLabel {
+    param([string]$Name)
+    $set = Get-PolSettingOf $Name
+    return ('{0} ({1}.exe)' -f $script:PolicyPrograms[$set][$Name], $Name)
+}
+
+# ---------------------------------------------------------------- the server's answer
+function Get-OrbitHttpHelperSource {
+    # The pinned-CA HTTPS client is the updater's own C# helper (one copy of the TLS pinning code). It is read from
+    # updater\updater.ps1 next to this folder with the PowerShell parser; nothing in that file is run here.
+    $p = Join-Path (Split-Path -Parent $PSScriptRoot) 'updater\updater.ps1'
+    if (-not (Test-Path -LiteralPath $p)) { throw "no updater\updater.ps1 next to the policy folder ($p)" }
+    $tokens = $null; $errs = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile($p, [ref]$tokens, [ref]$errs)
+    $a = $ast.Find({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -ieq '$script:HelperSource' }, $true)
+    if (-not $a) { throw "updater.ps1 has no HTTPS helper" }
+    $v = $a.Right.Find({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] }, $true)
+    if (-not $v -or $v.Value -notmatch 'class UpdateHttp') { throw "updater.ps1's HTTPS helper was not found" }
+    return $v.Value
+}
+
+function Get-OrbitPolicyAnswer {
+    # GET /api/agent/policy. Returns @{ Ok; Status; Text; Error; RetryAfter }.
+    if ($Offline) { return @{ Ok = $false; Status = 0; Error = 'server not reachable (-Offline)' } }
+    if ($PolicyFile) {
+        if (-not (Test-Path -LiteralPath $PolicyFile)) { return @{ Ok = $false; Status = 0; Error = "server not reachable (no $PolicyFile)" } }
+        return @{ Ok = $true; Status = 200; Text = [IO.File]::ReadAllText($PolicyFile) }
+    }
+    $inst = Read-PolJsonFile (Join-Path $DataDir 'installed.json')
+    if ($null -eq $inst) { return @{ Ok = $false; Status = 0; Error = 'no installed.json (Orbit is not fully installed)' } }
+    $deviceKey = [string](Get-PolProp $inst 'device_key')
+    if (-not $deviceKey) { $meta = [string](Get-PolProp $inst 'host_metadata'); if ($meta -match '(^|;)key=([^;]+)') { $deviceKey = $Matches[2] } }
+    $base = [string](Get-PolProp $inst 'dashboard')
+    if ($base -notmatch '^https://[A-Za-z0-9.-]+(:\d{1,5})?$') { return @{ Ok = $false; Status = 0; Error = "installed.json: bad dashboard address '$(Get-PolClip $base 60)'" } }
+    if (-not $deviceKey) { return @{ Ok = $false; Status = 0; Error = 'installed.json has no device_key' } }
+    $caPath = Join-Path $ProgramDir 'orbit-root-ca.crt'
+    if (-not (Test-Path -LiteralPath $caPath)) { return @{ Ok = $false; Status = 0; Error = "no pinned Orbit root CA ($caPath)" } }
+    $ca = New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $caPath
+    $pin = [string](Get-PolProp $inst 'ca_thumbprint')
+    if ($pin -and $pin -ne $ca.Thumbprint) { return @{ Ok = $false; Status = 0; Error = "pinned CA file does not match installed.json ($pin)" } }
+    $idFile = Join-Path $DataDir 'update-id.txt'
+    if (-not (Test-Path -LiteralPath $idFile)) { return @{ Ok = $false; Status = 0; Error = 'no update identity yet (update-id.txt; the updater creates it)' } }
+    $identity = ([IO.File]::ReadAllText($idFile)).Trim()
+    if ($identity -notmatch '^[0-9a-f]{64}$') { return @{ Ok = $false; Status = 0; Error = 'update-id.txt is damaged' } }
+
+    Import-OrbitType -Name 'OrbitAgent.UpdateHttp' -Source (Get-OrbitHttpHelperSource)
+    [OrbitAgent.UpdateHttp]::PinnedCa = $ca
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $url = '{0}/api/agent/policy?device_key={1}' -f $base, [uri]::EscapeDataString($deviceKey)
+    $r = [OrbitAgent.UpdateHttp]::Send('GET', $url, "Orbit-Agent $identity", $null, $script:PolicyMaxBytes, 30000)
+    if ($r.Error) { return @{ Ok = $false; Status = 0; Error = "server not reachable: $($r.Error)" } }
+    $text = ''
+    if ($r.Body) { $text = (New-Object Text.UTF8Encoding($false)).GetString($r.Body) }
+    if ($r.Status -ne 200) {
+        $code = ''
+        try { $code = [string](Get-PolProp ($text | ConvertFrom-Json) 'code') } catch { }
+        return @{ Ok = $false; Status = $r.Status; Error = ('HTTP {0}{1}' -f $r.Status, $(if ($code) { " ($(Get-PolClip $code 40))" } else { '' })); RetryAfter = $r.RetryAfter }
+    }
+    return @{ Ok = $true; Status = 200; Text = $text }
+}
+
+function Get-OrbitPolicyInput {
+    # The policy to apply: the server's fresh answer, else the cached one, else $null (nothing known: keep what is applied).
+    param($Ctx, $State)
+    $cacheFile = Join-Path $Ctx.PolicyDir 'policy.json'
+    $retryAt = ConvertFrom-PolIso (Get-PolProp $State 'server_retry_at')
+    $ans = $null
+    if ($retryAt -and $script:Now -lt $retryAt -and -not $PolicyFile -and -not $Offline) {
+        Add-PolError "the server asked to wait until $(ConvertTo-PolIso $retryAt); the cached policy stays in force"
+    } else { $ans = Get-OrbitPolicyAnswer }
+    if ($ans -and $ans.Ok) {
+        $parsed = ConvertFrom-OrbitPolicyText $ans.Text
+        foreach ($e in $parsed.Errors) { Add-PolError $e }
+        if ($parsed.Policy) {
+            $State['server_retry_at'] = $null
+            $State['fetched_at'] = ConvertTo-PolIso $script:Now
+            if (-not $Ctx.PlanOnly) {
+                $tmp = $cacheFile + '.tmp'
+                [IO.File]::WriteAllText($tmp, $ans.Text, (New-Object Text.UTF8Encoding($false)))
+                if (Test-Path -LiteralPath $cacheFile) { [IO.File]::Replace($tmp, $cacheFile, [NullString]::Value) } else { [IO.File]::Move($tmp, $cacheFile) }
+            }
+            Write-PolLog ("policy {0} fetched (profile '{1}', paused {2}, stricter_allowed {3}, {4} setting(s), {5} unlock(s))" -f $parsed.Policy.policy_version,
+                $parsed.Policy.profile, $parsed.Policy.paused, $parsed.Policy.stricter_allowed, $parsed.Policy.settings.Count, @($parsed.Policy.unlocks).Count)
+            $script:FreshPolicy = $true
+            $script:FreshToken = $parsed.Policy.request_token
+            return $parsed.Policy
+        }
+        Write-PolLog ('the server''s policy was refused: ' + ($parsed.Errors -join '; ')) 'ERROR'
+    } elseif ($ans) {
+        if ($ans.Status -eq 429) {
+            $wait = 600; [void][int]::TryParse([string]$ans.RetryAfter, [ref]$wait)
+            $State['server_retry_at'] = ConvertTo-PolIso ($script:Now.AddSeconds([Math]::Min([Math]::Max($wait, 60), 86400)))
+        }
+        Add-PolError "policy fetch: $($ans.Error); the cached policy stays in force"
+        Write-PolLog "policy fetch: $($ans.Error)" 'WARN'
+    }
+    if (Test-Path -LiteralPath $cacheFile) {
+        $parsed = ConvertFrom-OrbitPolicyText ([IO.File]::ReadAllText($cacheFile))
+        if ($parsed.Policy) { return $parsed.Policy }
+        Add-PolError 'the cached policy is damaged; the applied state is kept'
+    }
+    return $null
+}
+
+# ---------------------------------------------------------------- apply / restore one setting
+function Set-OrbitSetting {
+    # Applies one setting's desired map. The value a slot had before Orbit first managed it is recorded once (also when
+    # it already matched), so an undo brings back exactly that. Returns @{ Writes; Restart }.
+    param($Ctx, [string]$Setting, $Desired, $Before)
+    if (-not $Before.Contains($Setting)) { $Before[$Setting] = [ordered]@{} }
+    $rec = $Before[$Setting]
+    $writes = 0; $restart = $false
+    $ids = @{}
+    foreach ($slot in $Desired.Slots) {
+        $ids[$slot.Id] = $true
+        if (-not $rec.Contains($slot.Id)) { $rec[$slot.Id] = New-PolBeforeRecord $Ctx $slot }
+        if (Test-OrbitSlotMatch $slot (Read-OrbitRegValue $Ctx $slot.Path $slot.Name)) { continue }
+        Set-OrbitSlot $Ctx $Setting $slot $slot.Data $slot.Type
+        $writes++
+        if ($Desired.Restart) { $restart = $true }
+    }
+    if ($null -ne $Desired.Wlan) {
+        # Allow the office networks first, then "deny all": the PC is never cut from an allowed network in between.
+        $w = Get-OrbitWlanState $Ctx
+        if (-not $w.Ok) { throw $w.Error }
+        foreach ($s in @($Desired.Wlan)) {
+            $id = "wlan:allow:$s"; $ids[$id] = $true
+            if (-not $rec.Contains($id)) { $rec[$id] = [ordered]@{ kind = 'wlan'; filter = 'allow'; ssid = $s; existed = ($w.Allow -ccontains $s) } }
+            if ($w.Allow -cnotcontains $s) {
+                Invoke-OrbitNetsh $Ctx $Setting ('wlan add filter permission=allow ssid="{0}" networktype=infrastructure' -f $s) 'allow' $s $true
+                $writes++; $w = Get-OrbitWlanState $Ctx
+            }
+        }
+        $id = 'wlan:denyall'; $ids[$id] = $true
+        if (-not $rec.Contains($id)) { $rec[$id] = [ordered]@{ kind = 'wlan'; filter = 'denyall'; ssid = $null; existed = [bool]$w.DenyAll } }
+        if (-not $w.DenyAll) { Invoke-OrbitNetsh $Ctx $Setting 'wlan add filter permission=denyall networktype=infrastructure' 'denyall' $null $true; $writes++ }
+    }
+    # Orbit's earlier changes this value no longer needs go back to what the PC had ("deny all" first).
+    foreach ($id in @(@($rec.Keys) | Where-Object { -not $ids.ContainsKey($_) } | Sort-Object { if ($_ -eq 'wlan:denyall') { 0 } else { 1 } })) {
+        $r = $rec[$id]
+        if ((Restore-OrbitRecord $Ctx $Setting $r) -and [string]$r['kind'] -ne 'wlan' -and ([string]$r['path']).StartsWith($script:PolRsd, [StringComparison]::OrdinalIgnoreCase)) { $restart = $true }
+        $rec.Remove($id)
+    }
+    if ($rec.Count -eq 0) { $Before.Remove($Setting) }
+    return @{ Writes = $writes; Restart = $restart }
+}
+
+function Restore-OrbitSetting {
+    # Undoes every change Orbit made for one setting. Returns @{ Changed; Restart }. A record is dropped only once it
+    # is restored, so a failure is retried at the next run.
+    param($Ctx, [string]$Setting, $Before)
+    $out = @{ Changed = 0; Restart = $false }
+    if (-not $Before.Contains($Setting)) { return $out }
+    $rec = $Before[$Setting]
+    foreach ($id in @(@($rec.Keys) | Sort-Object { if ($_ -eq 'wlan:denyall') { 0 } else { 1 } })) {
+        $r = $rec[$id]
+        if (Restore-OrbitRecord $Ctx $Setting $r) {
+            $out.Changed++
+            if ([string]$r['kind'] -ne 'wlan' -and ([string]$r['path']).StartsWith($script:PolRsd, [StringComparison]::OrdinalIgnoreCase)) { $out.Restart = $true }
+        }
+        $rec.Remove($id)
+    }
+    $Before.Remove($Setting)
+    if ($out.Changed -gt 0) { Write-PolLog "$Setting`: Orbit's changes undone ($($out.Changed) value(s) back to what the PC had)" }
+    return $out
+}
+
+# ---------------------------------------------------------------- AppLocker
+function Update-PolAppLockerXml {
+    # Orbit's rules in the Exe collection of a local AppLocker policy: its old ones out, the wanted ones in.
+    param([xml]$Doc, $Want, [string[]]$Universe, [string]$Enforcement)
+    $root = $Doc.DocumentElement
+    $coll = $null
+    foreach ($c in @($root.ChildNodes)) { if ($c.NodeType -eq 'Element' -and $c.LocalName -eq 'RuleCollection' -and $c.GetAttribute('Type') -eq 'Exe') { $coll = $c } }
+    if (-not $coll) { $coll = $Doc.CreateElement('RuleCollection'); $coll.SetAttribute('Type', 'Exe'); [void]$root.AppendChild($coll) }
+    foreach ($r in @($coll.ChildNodes)) { if ($r.NodeType -eq 'Element' -and $Universe -contains $r.GetAttribute('Id')) { [void]$coll.RemoveChild($r) } }
+    foreach ($id in $Want.Keys) {
+        $w = $Want[$id]
+        $e = $Doc.CreateElement('FilePathRule')
+        $e.SetAttribute('Id', $id); $e.SetAttribute('Name', $w.Name); $e.SetAttribute('Description', 'Set by the Orbit agent (restrictions)')
+        $e.SetAttribute('UserOrGroupSid', 'S-1-1-0'); $e.SetAttribute('Action', $w.Action)
+        $cond = $Doc.CreateElement('Conditions'); $p = $Doc.CreateElement('FilePathCondition'); $p.SetAttribute('Path', $w.Path)
+        [void]$cond.AppendChild($p); [void]$e.AppendChild($cond); [void]$coll.AppendChild($e)
+    }
+    $coll.SetAttribute('EnforcementMode', $Enforcement)
+}
+
+function Sync-OrbitAppLocker {
+    # AppLocker deny rules for the programs of the enforced settings (remote_tools / cloud_drives) plus one "allow all
+    # other programs" rule (a collection with any rule blocks everything it doesn't allow). Used only when the PC's
+    # local AppLocker policy has no rules of its own: an existing allow-list is never widened. The program guard runs
+    # in any case. Returns @{ Active; Sets; Detail }.
+    param($Ctx, [string[]]$Sets, $Before)
+    $Sets = @($Sets | Where-Object { $_ } | Select-Object -Unique)
+    $hadOrbit = $Before.Contains('_applocker')
+    if ($Sets.Count -eq 0 -and -not $hadOrbit) { return @{ Active = $false; Sets = @(); Detail = $null } }
+    if (-not $Ctx.Facts.applocker) {
+        return @{ Active = $false; Sets = @(); Detail = 'AppLocker is not available on this PC: the Orbit program guard ends these programs' }
+    }
+    $want = Get-PolAppLockerRules $Sets
+    $universe = Get-PolAllAppLockerIds
+    $label = $(if ($Sets.Count) { $Sets -join '+' } else { 'remote_tools' })
+    try {
+        $doc = $null
+        if ($Ctx.Production) {
+            Import-Module AppLocker -ErrorAction Stop
+            $doc = New-Object Xml.XmlDocument
+            $doc.LoadXml([string](Get-AppLockerPolicy -Local -Xml -ErrorAction Stop))
+            $present = @(); $foreign = 0; $enforcement = 'NotConfigured'
+            foreach ($c in @($doc.DocumentElement.ChildNodes)) {
+                if ($c.NodeType -ne 'Element' -or $c.GetAttribute('Type') -ne 'Exe') { continue }
+                if ($c.GetAttribute('EnforcementMode')) { $enforcement = $c.GetAttribute('EnforcementMode') }
+                foreach ($r in @($c.ChildNodes)) { if ($r.NodeType -eq 'Element') { if ($universe -contains $r.GetAttribute('Id')) { $present += $r.GetAttribute('Id') } else { $foreign++ } } }
+            }
+            $svc = Get-Service -Name 'AppIDSvc' -ErrorAction SilentlyContinue
+            $svcRunning = ($svc -and $svc.Status -eq 'Running')
+            $startNow = Get-PolLmValue 'SYSTEM\CurrentControlSet\Services\AppIDSvc' 'Start'
+        } else {
+            $present = @($Ctx.Sim.applocker['rules'] | Where-Object { $universe -contains $_ })
+            $foreign = $(if ([bool]$Ctx.Sim.applocker['foreign']) { 1 } else { 0 })
+            $enforcement = [string]$Ctx.Sim.applocker['enforcement']
+            $startNow = [int]$Ctx.Sim['appidsvc_start']
+            $svcRunning = ($startNow -eq 2)
+        }
+        $wantIds = @($want.Keys)
+        if ($foreign -gt 0 -and $wantIds.Count -gt 0) {
+            $wantIds = @(); $want = [ordered]@{}   # never mix Orbit's "allow all" into someone else's allow-list
+            $foreignNote = 'this PC has AppLocker rules of its own; Orbit leaves AppLocker alone and its program guard ends these programs'
+        } else { $foreignNote = $null }
+        $same = ($present.Count -eq $wantIds.Count) -and (@($wantIds | Where-Object { $present -notcontains $_ }).Count -eq 0)
+        if ($same -and ($wantIds.Count -eq 0 -or ($enforcement -eq 'Enabled' -and $svcRunning))) {
+            if ($wantIds.Count -eq 0 -and $hadOrbit) { $Before.Remove('_applocker') }
+            return @{ Active = ($wantIds.Count -gt 0); Sets = $(if ($wantIds.Count) { $Sets } else { @() }); Detail = $foreignNote }
+        }
+        if (-not $hadOrbit -and $wantIds.Count -gt 0) {
+            $Before['_applocker'] = [ordered]@{ enforcement = $enforcement; appidsvc_start = $(if ($null -ne $startNow) { [int]$startNow } else { 3 }) }
+        }
+        $b = $Before['_applocker']
+        $newEnf = 'Enabled'
+        if ($wantIds.Count -eq 0) { $newEnf = $(if ($b -and [string]$b['enforcement']) { [string]$b['enforcement'] } else { 'NotConfigured' }); if ($present.Count -eq 0) { $newEnf = $enforcement } }
+        Add-PolAction $Ctx $label 'applocker' ('Set-AppLockerPolicy (local): Exe rules {0} -> {1} Orbit rule(s), enforcement {2}' -f $present.Count, $wantIds.Count, $newEnf) $true
+        $startWant = $(if ($wantIds.Count -gt 0) { 2 } elseif ($b) { [int]$b['appidsvc_start'] } else { $null })
+        if ($null -ne $startWant) { Add-PolAction $Ctx $label 'service' ('sc.exe config AppIDSvc start= {0}' -f (Get-PolStartWord $startWant $false)) $true }
+        if ($Ctx.PlanOnly) { return @{ Active = $false; Sets = @(); Detail = 'planned only' } }
+        if ($Ctx.Production) {
+            if ($present.Count -gt 0 -or $wantIds.Count -gt 0) {
+                Update-PolAppLockerXml -Doc $doc -Want $want -Universe $universe -Enforcement $newEnf
+                $file = Join-Path $Ctx.PolicyDir 'applocker.xml'
+                $doc.Save($file)
+                try { Set-AppLockerPolicy -XmlPolicy $file -ErrorAction Stop } finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+            }
+            if ($null -ne $startWant) {
+                $r = Invoke-PolExe 'sc.exe' ('config AppIDSvc start= {0}' -f (Get-PolStartWord $startWant $false))
+                if ($r.Code -ne 0) { throw ('sc.exe config AppIDSvc failed: ' + (Get-PolClip $r.Out 120)) }
+            }
+            if ($wantIds.Count -gt 0) { Start-Service -Name 'AppIDSvc' -ErrorAction Stop }
+        } else {
+            $Ctx.Sim.applocker['rules'] = $wantIds
+            $Ctx.Sim.applocker['enforcement'] = $newEnf
+            if ($null -ne $startWant) { $Ctx.Sim['appidsvc_start'] = $startWant }
+        }
+        if ($wantIds.Count -eq 0) { $Before.Remove('_applocker') }
+        Write-PolLog ("AppLocker: {0} Orbit rule(s) for {1}" -f $wantIds.Count, $label)
+        return @{ Active = ($wantIds.Count -gt 0); Sets = $(if ($wantIds.Count) { $Sets } else { @() }); Detail = $foreignNote }
+    } catch {
+        Write-PolLog ('AppLocker could not be set: ' + $_.Exception.Message) 'WARN'
+        return @{ Active = $false; Sets = @(); Detail = 'AppLocker could not be set (' + (Get-PolClip $_.Exception.Message 120) + '): the Orbit program guard ends these programs' }
+    }
+}
+
+# ---------------------------------------------------------------- programs
+function Get-PolRunningPrograms {
+    # Running processes whose name is on the list (outside HKLM: the simulated list in sim.json, nothing real is touched).
+    param($Ctx, [string[]]$Names)
+    $out = @()
+    if (@($Names).Count -eq 0) { return $out }
+    if (-not $Ctx.Production) {
+        foreach ($n in @($Ctx.Sim['processes'])) { $l = ([string]$n).ToLowerInvariant(); if ($Names -contains $l) { $out += @{ Name = $l; Pid = 0; Process = $null } } }
+        return $out
+    }
+    foreach ($p in [Diagnostics.Process]::GetProcesses()) {
+        $n = $p.ProcessName.ToLowerInvariant()
+        if ($Names -contains $n) { $out += @{ Name = $n; Pid = $p.Id; Process = $p } } else { $p.Dispose() }
+    }
+    return $out
+}
+
+function Stop-PolPrograms {
+    # Ends the named programs that run now and lists each as blocked.
+    param($Ctx, [string[]]$Names)
+    foreach ($r in @(Get-PolRunningPrograms $Ctx $Names)) {
+        $setting = Get-PolSettingOf $r.Name
+        $label = Get-PolProgramLabel $r.Name
+        Add-PolAction $Ctx $setting 'program' ('end {0}, process {1}' -f $label, $r.Pid) $true
+        if ($Ctx.PlanOnly) { continue }
+        if ($Ctx.Production) {
+            try { $r.Process.Kill() } catch { Write-PolLog "could not end $label (process $($r.Pid)): $($_.Exception.Message)" 'WARN'; continue } finally { $r.Process.Dispose() }
+        }
+        Write-PolLog "ended $label (process $($r.Pid))"
+        Add-PolBlocked $setting $label
+    }
+}
+
+function Invoke-OrbitProgramGuard {
+    # Stays running until shortly before the next run of the task and ends the named programs within seconds of their
+    # start: the backstop to AppLocker, and the only block where AppLocker can't be used. It re-reads the list from
+    # state.json every 30 s (a newer run may have changed it) and writes a heartbeat (guard.json) every minute.
+    param([int]$Seconds)
+    $guardLock = $null
+    $waitUntil = (Get-Date).AddSeconds(60)
+    while (-not $guardLock) {
+        try { $guardLock = [IO.File]::Open((Join-Path $script:PolicyDir 'guard.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
+        catch {
+            if ((Get-Date) -gt $waitUntil) { Write-PolLog 'program guard: the previous one is still running; it keeps going'; return }
+            Start-Sleep -Seconds 2
+        }
+    }
+    $ctx = @{ Production = $true; PlanOnly = $false; Actions = (New-Object System.Collections.Generic.List[object]) }
+    try {
+        $end = (Get-Date).AddSeconds($Seconds)
+        $names = @(); $loaded = [datetime]::MinValue; $beat = [datetime]::MinValue
+        $pending = New-Object System.Collections.Generic.List[object]
+        Write-PolLog "program guard started for $Seconds s"
+        while ((Get-Date) -lt $end) {
+            if (((Get-Date) - $loaded).TotalSeconds -ge 30) {
+                $names = @(Get-PolProp (Read-PolJsonFile (Join-Path $script:PolicyDir 'state.json')) 'programs')
+                $loaded = Get-Date
+                if ($names.Count -eq 0) { break }
+            }
+            if (((Get-Date) - $beat).TotalSeconds -ge 60) {
+                try { Save-PolJsonFile (Join-Path $script:PolicyDir 'guard.json') ([ordered]@{ at = (ConvertTo-PolIso ([datetime]::UtcNow)); names = $names; pid = $PID }) } catch { }
+                $beat = Get-Date
+            }
+            foreach ($r in @(Get-PolRunningPrograms $ctx $names)) {
+                $label = Get-PolProgramLabel $r.Name
+                try { $r.Process.Kill(); Write-PolLog "program guard: ended $label (process $($r.Pid))" }
+                catch { Write-PolLog "program guard: could not end $label`: $($_.Exception.Message)" 'WARN'; continue }
+                finally { $r.Process.Dispose() }
+                $pending.Add([ordered]@{ at = (ConvertTo-PolIso ([datetime]::UtcNow)); setting = (Get-PolSettingOf $r.Name); what = $label })
+            }
+            if ($pending.Count -gt 0) {
+                $lock = $null
+                try { $lock = [IO.File]::Open((Join-Path $script:PolicyDir 'policy.lock'), 'OpenOrCreate', 'ReadWrite', 'None'); Save-PolBlocked $pending.ToArray(); $pending.Clear() }
+                catch { } finally { if ($lock) { $lock.Dispose() } }
+            }
+            Start-Sleep -Seconds 3
+        }
+    } finally {
+        $guardLock.Dispose()
+        Write-PolLog 'program guard stopped'
+    }
+}
+
+# ---------------------------------------------------------------- the tray's files ("Ask IT for USB access")
+# The tray app (Orbit.exe) runs as the signed-in user and can't read installed.json or the update identity (admins
+# only). Two small files in the policy folder are readable for Users (SYSTEM and Administrators full control, nothing
+# inherited; the policy folder gets "Users: traverse" like the data folder):
+#   usb-status.json    is USB storage blocked here, until when it is unlocked, the dashboard address, the device key
+#   request-token.txt  the token the tray sends as "Authorization: Orbit-Request <token>" (docs/policy-contract.md
+#                      section 5). A fresh one comes with every policy answer; it only proves "someone on this PC".
+$script:TrayStatusFile = 'usb-status.json'
+$script:TrayTokenFile = 'request-token.txt'
+$script:UsbRequestable = @('read_only', 'company_only', 'blocked')
+
+function New-OrbitUsersReadSecurity {
+    $sec = New-Object Security.AccessControl.FileSecurity
+    $sec.SetAccessRuleProtection($true, $false)
+    foreach ($e in @(@('S-1-5-18', 'FullControl'), @('S-1-5-32-544', 'FullControl'), @('S-1-5-32-545', 'ReadAndExecute, Synchronize'))) {
+        $sid = New-Object Security.Principal.SecurityIdentifier($e[0])
+        $sec.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid, [Security.AccessControl.FileSystemRights]$e[1], 'Allow')))
+    }
+    return $sec
+}
+
+function Grant-OrbitPolicyDirTraverse {
+    # Users may pass through the policy folder (not list it), like the data folder above it. Production only.
+    param([string]$Dir)
+    $users = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')
+    $di = New-Object IO.DirectoryInfo($Dir)
+    $acl = $di.GetAccessControl([Security.AccessControl.AccessControlSections]::Access)
+    foreach ($r in $acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])) {
+        if ($r.IdentityReference -eq $users -and $r.AccessControlType -eq 'Allow' -and ($r.FileSystemRights -band [Security.AccessControl.FileSystemRights]::Traverse)) { return }
+    }
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($users, [Security.AccessControl.FileSystemRights]'Traverse, ReadAttributes, Synchronize', 'None', 'None', 'Allow')))
+    $di.SetAccessControl($acl)
+}
+
+function Write-OrbitUserFile {
+    # Writes next to the file and swaps it in (a reader never sees half a file); in production the file is readable
+    # for Users and writable only by SYSTEM and Administrators.
+    param([string]$Path, [string]$Text, [bool]$Production)
+    $tmp = $Path + '.tmp'
+    [IO.File]::WriteAllText($tmp, $Text, (New-Object Text.UTF8Encoding($false)))
+    if ($Production) { [IO.File]::SetAccessControl($tmp, (New-OrbitUsersReadSecurity)) }
+    if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) } else { [IO.File]::Move($tmp, $Path) }
+    if ($Production) { [IO.File]::SetAccessControl($Path, (New-OrbitUsersReadSecurity)) }
+}
+
+function Get-OrbitUsbTrayStatus {
+    # usb-status.json from this run's state: what is in force for usb_storage (before unlocks), and its unlock.
+    param($State)
+    $acc = Get-PolProp (Get-PolProp $State 'accepted') 'usb_storage'
+    $set = Get-PolProp (Get-PolProp $State 'settings') 'usb_storage'
+    $mode = [string](Get-PolProp $acc 'mode'); if (-not $mode) { $mode = 'off' }
+    $value = Get-PolProp $acc 'value'
+    $st = [string](Get-PolProp $set 'state'); if (-not $st) { $st = 'off' }
+    $paused = [bool](Get-PolProp $State 'paused')
+    $until = $null
+    foreach ($u in @(Get-PolProp $State 'unlocks')) {
+        if ($null -eq $u -or [string](Get-PolProp $u 'setting') -cne 'usb_storage') { continue }
+        $t = ConvertFrom-PolIso (Get-PolProp $u 'until')
+        if ($t -and $t -gt $script:Now -and ($null -eq $until -or $t -gt $until)) { $until = $t }
+    }
+    $inst = Read-PolJsonFile (Join-Path $DataDir 'installed.json')
+    $key = [string](Get-PolProp $inst 'device_key')
+    if (-not $key) { $meta = [string](Get-PolProp $inst 'host_metadata'); if ($meta -match '(^|;)key=([^;]+)') { $key = $Matches[2] } }
+    $dash = [string](Get-PolProp $inst 'dashboard')
+    if ($dash -notmatch '^https://[A-Za-z0-9.-]+(:\d{1,5})?$') { $dash = $null }
+    $can = (-not $paused) -and $mode -eq 'enforce' -and ($script:UsbRequestable -ccontains [string]$value) -and (@('not_supported', 'error', 'off') -notcontains $st)
+    return [ordered]@{
+        v = 1; updated_at = (ConvertTo-PolIso $script:Now); device_key = $(if ($key) { $key } else { $null }); dashboard = $dash
+        usb = [ordered]@{ mode = $mode; value = $(if ($mode -eq 'off') { $null } else { $value }); state = $st }
+        can_request = [bool]$can; unlocked_until = $(if ($until) { ConvertTo-PolIso $until } else { $null })
+    }
+}
+
+function Save-OrbitTrayFiles {
+    # After a run: usb-status.json always; request-token.txt only after a fresh answer (the new token, or removed when the
+    # server sent none: the PC gets no policy any more). -Remove (uninstall / restore-all): both go.
+    param($Ctx, $State, [switch]$Remove)
+    $statusPath = Join-Path $script:PolicyDir $script:TrayStatusFile
+    $tokenPath = Join-Path $script:PolicyDir $script:TrayTokenFile
+    try {
+        if ($Remove) {
+            foreach ($f in @($statusPath, $tokenPath)) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
+            return
+        }
+        if ($Ctx.Production) { Grant-OrbitPolicyDirTraverse $script:PolicyDir }
+        $doc = Get-OrbitUsbTrayStatus $State
+        Write-OrbitUserFile $statusPath (ConvertTo-Json -InputObject $doc -Depth 4 -Compress) $Ctx.Production
+        if ($script:FreshPolicy) {
+            if ($script:FreshToken) { Write-OrbitUserFile $tokenPath ([string]$script:FreshToken) $Ctx.Production }
+            elseif (Test-Path -LiteralPath $tokenPath) { Remove-Item -LiteralPath $tokenPath -Force }
+        }
+    } catch {
+        Add-PolError ('the tray''s USB request files could not be written: ' + (Get-PolClip $_.Exception.Message 150))
+        Write-PolLog ('tray files: ' + $_.Exception.Message) 'WARN'
+    }
+}
+
+# ---------------------------------------------------------------- one run
+function Invoke-OrbitPolicyApply {
+    param($Ctx, $State, $Before)
+    $now = $script:Now
+    $policy = Get-OrbitPolicyInput $Ctx $State
+    $oldSettings = Get-PolProp $State 'settings'
+    $oldAccepted = Get-PolProp $State 'accepted'
+    $stricterAllowed = $true; $paused = $false; $unlocks = @()
+    if ($policy) { $stricterAllowed = [bool]$policy.stricter_allowed; $paused = [bool]$policy.paused; $unlocks = @($policy.unlocks) }
+    else { $unlocks = @(Get-PolProp $State 'unlocks'); $paused = [bool](Get-PolProp $State 'paused') }
+    $active = @($unlocks | Where-Object { $u = ConvertFrom-PolIso (Get-PolProp $_ 'until'); $u -and $u -gt $now })
+
+    $newSettings = [ordered]@{}; $newAccepted = [ordered]@{}
+    $programSets = @(); $programNames = @(); $wouldNames = @()
+    foreach ($name in $script:PolicySettings.Keys) {
+        $prev = Get-PolProp $oldSettings $name
+        $prevAcc = ConvertTo-PolTarget (Get-PolProp $oldAccepted $name)
+        $prevTarget = $(if ($prev) { ConvertTo-PolTarget (Get-PolProp $prev 'target') } else { $null })
+        $invalid = $null
+        if ($policy) {
+            $e = $policy.settings[$name]
+            if ($null -eq $e) { $asked = New-PolTarget 'off' }
+            elseif ($e.Contains('invalid')) { $invalid = [string]$e['why']; $asked = $(if ($prev) { New-PolTarget ([string](Get-PolProp $prev 'mode')) (Get-PolProp $prev 'required') @(Get-PolProp $prev 'ssids') } else { $prevAcc }) }
+            else { $asked = $e }
+        } else {
+            # No policy known at all (never fetched, no cache): keep what is applied, report what was asked before.
+            $asked = $(if ($prev) { New-PolTarget ([string](Get-PolProp $prev 'mode')) (Get-PolProp $prev 'required') @(Get-PolProp $prev 'ssids') } else { New-PolTarget 'off' })
+        }
+        if ($script:PolicyModes -cnotcontains $asked.mode) { $asked = New-PolTarget 'off' }
+        $req = $(if ($invalid -or -not $policy) { $prevAcc } else { $asked })
+        if ($paused) { $req = New-PolTarget 'off' }
+        $waiting = (-not $stricterAllowed) -and (Test-PolStricter $name $req $prevAcc)
+        $acc = $(if ($waiting) { $prevAcc } else { $req })
+        $unlock = @($active | Where-Object { (Get-PolProp $_ 'setting') -ceq $name } | Sort-Object { ConvertFrom-PolIso (Get-PolProp $_ 'until') } -Descending) | Select-Object -First 1
+        $eff = $(if ($unlock) { New-PolTarget 'off' } else { $acc })
+
+        $st = 'off'; $detail = $null; $writes = 0; $restart = $false; $desired = $null
+        try {
+            if ($eff.mode -eq 'enforce') {
+                $desired = Get-OrbitDesired -Setting $name -Value $eff.value -Ssids @($eff.ssids) -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir
+                if (-not $desired.Supported) {
+                    $r = Restore-OrbitSetting $Ctx $name $Before
+                    $st = 'not_supported'; $detail = $desired.Detail; $restart = $r.Restart
+                } else {
+                    $r = Set-OrbitSetting $Ctx $name $desired $Before
+                    $writes = $r.Writes; $restart = $r.Restart
+                    $st = 'ok'; $detail = $desired.Detail
+                    if (@($desired.Programs).Count -gt 0) { $programSets += $desired.AppLockerSet; $programNames += $desired.Programs }
+                }
+            } else {
+                $r = Restore-OrbitSetting $Ctx $name $Before
+                $restart = $r.Restart
+                $st = $(if ($eff.mode -eq 'report') { 'report_only' } else { 'off' })
+                if ($st -eq 'report_only') {
+                    $dd = Get-OrbitDesired -Setting $name -Value $eff.value -Ssids @($eff.ssids) -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir
+                    if (-not $dd.Supported) { $detail = 'not supported here: ' + $dd.Detail }
+                    else { $detail = Get-OrbitWouldChange $Ctx $dd $name $State $now }
+                    if (@($dd.Programs).Count -gt 0) { $wouldNames += $dd.Programs }
+                }
+            }
+        } catch {
+            $st = 'error'; $detail = 'applying failed: ' + (Get-PolClip $_.Exception.Message 200)
+            Add-PolError "$name`: $detail"
+            Write-PolLog "$name`: $detail" 'ERROR'
+        }
+        if ($invalid -and $st -ne 'error') { $st = 'error'; $detail = "the dashboard's entry is not valid ($invalid); the last applied state is kept" }
+        if ($waiting -and $st -ne 'error') { $st = 'waiting_window'; $detail = 'a stricter change waits for the change window; in force now: ' + (Format-PolTarget $acc) }
+        if ($unlock -and $st -ne 'error') {
+            $st = 'unlocked'; $detail = 'unlocked until ' + (Get-PolProp $unlock 'until')
+            $dd = Get-OrbitDesired -Setting $name -Value $acc.value -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir
+            if ($acc.mode -eq 'enforce' -and $dd.Restart) { $detail += ' (Windows may need a re-plug or a restart to allow it)' }
+        }
+        if ($paused -and $st -ne 'error') { $st = 'off'; $detail = 'emergency pause: Orbit''s restrictions are off' }
+
+        # Drift: the same target as last run, applied OK then, and still a value had to be written again.
+        $reapplies = @(@(Get-PolProp $prev 'reapplies') | Where-Object { $c = ConvertFrom-PolIso $_; $c -and ($now - $c).TotalHours -lt 24 })
+        if ($st -eq 'ok' -and $writes -gt 0 -and $prevTarget -and (Test-PolSameTarget $prevTarget $eff) -and [bool](Get-PolProp $prev 'applied_ok')) {
+            $reapplies += ConvertTo-PolIso $now
+            Write-PolLog ("{0}: changed on this PC; put back ({1} time(s) in 24 h)" -f $name, $reapplies.Count) 'WARN'
+        }
+        $restartBoot = Get-PolProp $prev 'restart_boot'
+        if ($restart) { $restartBoot = [string]$Ctx.Facts.boot_id }
+        $changedAt = Get-PolProp $prev 'changed_at'
+        if ($writes -gt 0 -or $restart -or -not (Test-PolSameTarget $prevTarget $eff)) { $changedAt = ConvertTo-PolIso $now }
+        $newSettings[$name] = [ordered]@{
+            mode = $asked.mode; required = $asked.value; ssids = @($asked.ssids)
+            target = $eff; state = $st; detail = $(if ($detail) { Get-PolClip $detail 250 } else { $null })
+            applied_ok = ($st -eq 'ok'); restart_boot = $restartBoot; reapplies = $reapplies; changed_at = $changedAt
+        }
+        $newAccepted[$name] = $acc
+    }
+
+    # Programs: AppLocker where possible, and the program guard; anything running now is ended.
+    $al = Sync-OrbitAppLocker $Ctx $programSets $Before
+    $programNames = @($programNames | Select-Object -Unique)
+    foreach ($set in @($programSets | Select-Object -Unique)) {
+        $s = $newSettings[$set]
+        if ($s.state -eq 'ok' -and -not $s.detail) {
+            if ($al.Active -and @($al.Sets) -contains $set) { $s.detail = 'AppLocker rules and the Orbit program guard' }
+            elseif ($al.Detail) { $s.detail = Get-PolClip $al.Detail 250 }
+        }
+    }
+    Stop-PolPrograms $Ctx $programNames
+    # Report mode: programs that would be blocked, once a day per program.
+    $seen = Get-PolProp $State 'would_seen'; if ($null -eq $seen) { $seen = [ordered]@{} }
+    $seenNew = [ordered]@{}
+    foreach ($k in @($seen.Keys)) { $t = ConvertFrom-PolIso $seen[$k]; if ($t -and ($now - $t).TotalHours -lt 24) { $seenNew[$k] = $seen[$k] } }
+    foreach ($r in @(Get-PolRunningPrograms $Ctx @($wouldNames | Select-Object -Unique))) {
+        if ($seenNew.Contains($r.Name)) { continue }
+        Add-PolBlocked (Get-PolSettingOf $r.Name) ((Get-PolProgramLabel $r.Name) + ' (would be blocked)')
+        $seenNew[$r.Name] = ConvertTo-PolIso $now
+    }
+
+    $State['v'] = 1
+    $State['agent'] = $script:OrbitVersion
+    if ($policy) {
+        $State['policy_version'] = $policy.policy_version; $State['profile'] = $policy.profile
+        $State['stricter_allowed'] = $stricterAllowed
+    }
+    $State['paused'] = $paused
+    $State['applied_at'] = ConvertTo-PolIso $now
+    $State['accepted'] = $newAccepted
+    $State['settings'] = $newSettings
+    $State['unlocks'] = @($active | ForEach-Object { [ordered]@{ id = (Get-PolProp $_ 'id'); setting = (Get-PolProp $_ 'setting'); until = (Get-PolProp $_ 'until') } })
+    $State['applocker'] = [ordered]@{ active = [bool]$al.Active; sets = @($al.Sets); detail = $al.Detail }
+    $State['programs'] = $programNames
+    $State['would_seen'] = $seenNew
+    $f = $Ctx.Facts
+    $State['facts'] = [ordered]@{ edition = $f.edition; home = $f.home; build = $f.build; ubr = $f.ubr; role = $f.role; rdp_host = $f.rdp_host
+                                 wlan = $f.wlan; applocker = $f.applocker; bitlocker = $f.bitlocker; boot_id = $f.boot_id }
+}
+
+function Invoke-OrbitRestoreAllRun {
+    # Undo everything Orbit changed (uninstall): every recorded before-value, Orbit's AppLocker rules, the program list.
+    param($Ctx, $State, $Before)
+    foreach ($name in @(@($Before.Keys) | Where-Object { $_ -ne '_applocker' })) {
+        try { [void](Restore-OrbitSetting $Ctx $name $Before) }
+        catch { Add-PolError "$name`: undo failed: $($_.Exception.Message)"; Write-PolLog "$name`: undo failed: $($_.Exception.Message)" 'ERROR' }
+    }
+    $al = Sync-OrbitAppLocker $Ctx @() $Before
+    $off = [ordered]@{}
+    foreach ($name in $script:PolicySettings.Keys) {
+        $off[$name] = [ordered]@{ mode = 'off'; required = $null; ssids = @(); target = (New-PolTarget 'off'); state = 'off'; detail = 'restrictions removed (Orbit uninstall)'
+                                  applied_ok = $false; restart_boot = $null; reapplies = @(); changed_at = (ConvertTo-PolIso $script:Now) }
+    }
+    $State['settings'] = $off
+    $State['accepted'] = [ordered]@{}
+    $State['programs'] = @()
+    $State['applocker'] = [ordered]@{ active = [bool]$al.Active; sets = @($al.Sets); detail = $al.Detail }
+    $State['applied_at'] = ConvertTo-PolIso $script:Now
+    Write-PolLog 'restore-all: every Orbit restriction undone'
+}
+
+function Invoke-OrbitPolicy {
+    if (-not (Test-Path -LiteralPath $DataDir)) { if (-not $Json) { Write-Host "No Orbit data folder ($DataDir); nothing to do." }; return 0 }
+    if (-not $PlanOnly -and -not (Test-Path -LiteralPath $script:PolicyDir)) { New-Item -ItemType Directory -Path $script:PolicyDir -Force | Out-Null }
+    if ($NowUtc) {
+        $t = ConvertFrom-PolIso $NowUtc
+        if ($null -eq $t) { throw "-NowUtc '$NowUtc' is not a UTC time like 2026-10-04T12:00:00Z" }
+        $script:Now = $t
+    }
+    # One run at a time: a lock file in the admin-only folder (a named mutex could be squatted by any user).
+    $lock = $null
+    if (-not $PlanOnly) {
+        try { $lock = [IO.File]::Open((Join-Path $script:PolicyDir 'policy.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
+        catch { Write-PolLog 'another policy run is in progress; skipped'; return 0 }
+    }
+    $programs = @()
+    $ctx = $null
+    try {
+        $ctx = New-OrbitPolicyContext -Root $RegistryRoot -DataDir $DataDir -PlanOnly:$PlanOnly -FactsFile $FactsFile
+        if ($ctx.Production -and -not $PlanOnly) {
+            # Firefox's locked download folder for "block all": inherits the data folder's ACL (SYSTEM and Administrators).
+            $nd = Join-Path $script:PolicyDir 'no-downloads'
+            if (-not (Test-Path -LiteralPath $nd)) { New-Item -ItemType Directory -Path $nd -Force | Out-Null }
+        }
+        $stateFile = Join-Path $script:PolicyDir 'state.json'
+        $beforeFile = Join-Path $script:PolicyDir 'before.json'
+        $state = Read-PolJsonFile $stateFile; if ($null -eq $state) { $state = [ordered]@{} }
+        $before = Read-PolJsonFile $beforeFile; if ($null -eq $before) { $before = [ordered]@{} }
+        if ((Test-Path -LiteralPath $beforeFile) -and $before.Count -eq 0 -and ([IO.File]::ReadAllText($beforeFile)).Trim().Length -gt 2) {
+            throw 'before.json is damaged; nothing is changed until it is fixed (the values Orbit would restore are in it)'
+        }
+        if ($RestoreAll) { Invoke-OrbitRestoreAllRun $ctx $state $before | Out-Null }
+        else { Invoke-OrbitPolicyApply $ctx $state $before | Out-Null }
+        $programs = @($state['programs'] | Where-Object { $_ })
+        # The tray's "Ask IT for USB access" files (before errors are stored, so a failure shows in orbit.policy).
+        if (-not $PlanOnly) { Save-OrbitTrayFiles $ctx $state -Remove:$RestoreAll }
+        $state['errors'] = $script:Errors.ToArray()
+        if (-not $PlanOnly) {
+            Save-PolJsonFile $beforeFile $before
+            Save-PolJsonFile $stateFile $state
+            Save-PolBlocked $script:NewBlocked.ToArray()
+            Save-PolSim $ctx
+            # Outside HKLM the guard is never run (it would end real programs): a heartbeat stands in for it.
+            if (-not $ctx.Production -and $programs.Count -gt 0) {
+                Save-PolJsonFile (Join-Path $script:PolicyDir 'guard.json') ([ordered]@{ at = (ConvertTo-PolIso $script:Now); names = $programs; pid = 0; simulated = $true })
+            }
+        }
+        $summary = @($state['settings'].Keys | ForEach-Object { '{0}={1}' -f $_, $state['settings'][$_].state }) -join ' '
+        Write-PolLog ("{0} done{1}: {2}" -f $(if ($RestoreAll) { 'restore-all' } else { 'policy run' }), $(if ($PlanOnly) { ' (plan only)' } else { '' }), $summary)
+        if ($Json) {
+            $states = [ordered]@{}
+            foreach ($k in $state['settings'].Keys) { $s = $state['settings'][$k]; $states[$k] = [ordered]@{ state = $s.state; mode = $s.mode; required = $s.required; target = (Format-PolTarget $s.target); detail = $s.detail } }
+            Write-OrbitJson ([ordered]@{ policy_version = [string](Get-PolProp $state 'policy_version'); states = $states; actions = $ctx.Actions.ToArray()
+                                         errors = $script:Errors.ToArray(); applocker = $state['applocker']; programs = $programs }) -Depth 8
+        }
+    } catch {
+        Write-PolLog ("policy run failed: {0} (line {1})" -f $_.Exception.Message, $_.InvocationInfo.ScriptLineNumber) 'ERROR'
+        if ($Json) { Write-OrbitJson ([ordered]@{ failed = $_.Exception.Message; line = $_.InvocationInfo.ScriptLineNumber }) }
+        return 1
+    } finally {
+        if ($lock) { $lock.Dispose() }
+    }
+    if ($programs.Count -gt 0 -and $ctx.Production -and -not $PlanOnly -and -not $RestoreAll -and $GuardSeconds -gt 0) {
+        Invoke-OrbitProgramGuard -Seconds $GuardSeconds
+    }
+    return 0
+}
+
+# Dot-sourced (tests): define the functions only.
+if ($MyInvocation.InvocationName -eq '.') { return }
+if (-not $script:TestRun -and -not $PlanOnly -and ($FactsFile -or $NowUtc -or $PolicyFile -or $Offline)) {
+    [Console]::Error.WriteLine('-FactsFile, -NowUtc, -PolicyFile and -Offline are for tests (a test -RegistryRoot) or -PlanOnly')
+    exit 2
+}
+$code = @(Invoke-OrbitPolicy)
+exit ([int]$code[-1])

@@ -62,6 +62,27 @@ CATALOG: list[dict[str, Any]] = [
         "phase": 2,
     },
     {"key": "audit.view", "label": "View the audit log", "group": "Admin", "phase": 2},
+    # Phase 3 restrictions (USB, downloads, copy-paste...). Editing profiles and the emergency pause stay super admin
+    # only (they reach every PC). Assign and unlock also need the device / room / branch in the user's manage scope
+    # and a fresh step-up confirmation (app/restrictions.py).
+    {
+        "key": "restrictions.view",
+        "label": "See restrictions and compliance (USB, downloads, copy-paste)",
+        "group": "Restrictions",
+        "phase": 3,
+    },
+    {
+        "key": "restrictions.assign",
+        "label": "Give rooms and PCs a restriction profile or an exception, and apply it now",
+        "group": "Restrictions",
+        "phase": 3,
+    },
+    {
+        "key": "restrictions.unlock",
+        "label": "Unlock a restriction on a PC for a short time (with a reason)",
+        "group": "Restrictions",
+        "phase": 3,
+    },
     {"key": "firewall.control", "label": "Change firewall rules and block IPs", "group": "Firewalls", "phase": 4},
 ]
 

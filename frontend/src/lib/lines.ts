@@ -54,13 +54,14 @@ export function defaultMarketHours(segs: Segment[]): MarketHours {
   return { start, end, days: [...WEEKDAYS] }
 }
 
-/** "Mon–Fri 09:00–15:30 IST" */
+/** "Mon–Fri 09:00–15:30 IST", or "Mon–Fri 09:00–23:30 IST (to 23:55 Nov–Mar)" when the close moves in the US winter (MCX). */
 export function marketHoursLabel(mh: MarketHours | null | undefined): string {
   if (!mh) return 'Not set'
   const days = [...mh.days].sort((a, b) => a - b)
   const contiguous = days.length > 1 && days.every((d, i) => i === 0 || d === days[i - 1] + 1)
   const dayText = contiguous ? `${DAY_SHORT[days[0]]}–${DAY_SHORT[days[days.length - 1]]}` : days.map((d) => DAY_SHORT[d]).join(', ')
-  return `${dayText} ${mh.start}–${mh.end} IST`
+  const winter = mh.winter_end && mh.winter_end !== mh.end ? ` (to ${mh.winter_end} Nov–Mar)` : ''
+  return `${dayText} ${mh.start}–${mh.end} IST${winter}`
 }
 
 export interface LineForm {

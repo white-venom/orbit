@@ -1,10 +1,11 @@
 """Re-import Orbit's Zabbix templates after a change (no token rotation, unlike zabbix-api-setup.py).
 
 Imports orbit-windows-template.yaml (Orbit Windows, Orbit RDP Server, Orbit Outside Checker, Orbit Line
-Checker), and the
-Sophos and switch templates if present. Items, triggers and discovery rules that are no longer in a
-template are deleted from that template (so a renamed key doesn't linger as "not supported"). It also makes sure the "Orbit API" user
-group has read-write on the Orbit host groups and read on the templates (see ensure_api_rights).
+Checker), orbit-linux-template.yaml (Orbit Linux), and the Sophos and switch templates if present. Items, triggers
+and discovery rules that are no longer in a template are deleted from that template (so a renamed key doesn't linger
+as "not supported"). It also makes sure the "Orbit API" user group has read-write on the Orbit host groups and read
+on the templates (see ensure_api_rights), and that the auto-registration action for Linux agents exists ("Orbit -
+Linux"; the Windows actions exclude "orbit;linux"; see orbit_autoreg.py).
 The Zabbix Admin password is read from the first line of stdin. Talks to Zabbix through Caddy
 (https://<host>:<port>, Host header zabbix.orbit); TLS is not verified (local VM only).
 
@@ -19,8 +20,15 @@ import os
 import ssl
 import sys
 
+from orbit_autoreg import ensure_linux_actions  # next to this file
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-FILES = ["orbit-windows-template.yaml", "orbit-sophos-sfos-snmp.yaml", "orbit-switch-snmp.yaml"]
+FILES = [
+    "orbit-windows-template.yaml",
+    "orbit-linux-template.yaml",
+    "orbit-sophos-sfos-snmp.yaml",
+    "orbit-switch-snmp.yaml",
+]
 # Host groups the backend uses. Only a super admin may create host groups, so they are made here.
 API_GROUPS = ["Orbit", "Orbit/Pending", "Orbit/Infrastructure", "Orbit/Firewalls", "Orbit/Switches", "Orbit/Lines"]
 
@@ -85,6 +93,12 @@ def main() -> int:
             call(c, "configuration.import", {"format": "yaml", "source": f.read(), "rules": rules}, token)
         print(f"imported {name}", flush=True)
     ensure_api_rights(c, token)
+    pending = call(c, "hostgroup.get", {"output": ["groupid"], "filter": {"name": ["Orbit/Pending"]}}, token)
+    ensure_linux_actions(
+        lambda method, params: call(c, method, params, token),
+        str(pending[0]["groupid"]),
+        lambda *a: print(*a, flush=True),
+    )
     call(c, "user.logout", [], token)
     return 0
 

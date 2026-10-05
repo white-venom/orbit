@@ -36,9 +36,25 @@ DEFAULTS: dict[str, Any] = {
     "reports.firm_name": "",
     # The public Orbit Setup page (Vercel), shown next to install codes ("" = none). app/setup.py reads and writes it.
     "setup.public_url": "",
+    # Offer "Remember me on this computer" on the sign-in page (Settings > Sign-in, super admins; GET / PATCH
+    # /api/auth/options). Off: the box is hidden, the server ignores it, and remembered sign-ins end (deps.py).
+    "auth.allow_remember": True,
     # The agent installer version new installs get ("Install agent", 1-hour links, Orbit Setup); "" = the newest.
     # Set on Admin > Agent updates > Releases (app/agent_releases.py).
     "agent.installer_version": "",
+    # Days each kind of history is kept before the nightly clean-up deletes it (app/retention.py; Settings > Data
+    # kept, super admins). A kind missing from a stored value keeps its default.
+    "retention.days": {
+        "logons": 365,
+        "events": 365,
+        "audit": 730,
+        "rdp_sessions": 365,
+        "jobs": 180,
+        "device_events": 365,
+        "pc_activity": 400,
+    },
+    # The last nightly clean-up (app/retention.py): {at, seconds, removed: {kind: rows}, more: [kinds]}; None = never.
+    "retention.last_run": None,
 }
 
 

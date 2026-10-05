@@ -12,6 +12,40 @@ describe('audit log labels', () => {
     expect(auditTargetLabel('mesh_node')).toBe('Mesh node')
   })
 
+  it('has a label for every action the server records (QA B14: raw codes in the log)', () => {
+    const recorded = [
+      'power.trading_pc',
+      'agent_update.rollout',
+      'agent_update.release_upload',
+      'agent_update.installer_version',
+      'setup.enroll',
+      'setup.enroll_refused',
+      'setup.settings',
+      'restrictions.settings',
+      'restrictions.profile_create',
+      'restrictions.profile_update',
+      'restrictions.profile_delete',
+      'restrictions.assign',
+      'restrictions.pause',
+      'restrictions.resume',
+      'restrictions.exception',
+      'restrictions.exception_delete',
+      'restrictions.unlock',
+      'restrictions.unlock_end',
+      'policy.apply',
+      'retention.settings',
+      'screenshot',
+      'auth.change_password_locked',
+      'auth.totp_disable_locked',
+      'user.reset_password_locked',
+    ]
+    for (const a of recorded) {
+      const label = auditActionLabel(a)
+      expect(label, a).not.toContain(':') // the fallback "Area: words" means no label
+      expect(label, a).not.toContain('_')
+    }
+  })
+
   it('shows detail values as short text', () => {
     expect(auditValue(['a', 'b'])).toBe('a, b')
     expect(auditValue({ room_id: 4, ok: true })).toBe('room id: 4; ok: yes')

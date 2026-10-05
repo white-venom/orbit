@@ -34,6 +34,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
+from .linux import is_linux
 from .models import AgentRollout, AgentUpdateStatus, AgentVersion, Device
 from .timeutil import as_utc, parse_ts, utcnow
 
@@ -84,6 +85,43 @@ def compare_versions(a: str, b: str) -> int:
 def sanitize_key(value: str) -> str:
     """The installer strips these characters from device_key in HostMetadata; match both spellings."""
     return _KEY_CHARS_RE.sub("", value)
+
+
+def newest_version(*versions: str | None) -> str | None:
+    """The newest of these agent versions ("1.2.3"); a value that doesn't parse loses to one that does, and the first
+    non-empty value wins when none parses. None when all are empty."""
+    best: str | None = None
+    for v in versions:
+        if not v:
+            continue
+        if best is None or (parse_version(v) is not None and compare_versions(v, best) > 0):
+            best = v
+    return best
+
+
+def reported_versions(db: Session, device_ids: Iterable[int] | None = None) -> dict[int, str]:
+    """device id -> the version the updater last reported (AgentUpdateStatus.reported_version)."""
+    q = select(AgentUpdateStatus.device_id, AgentUpdateStatus.reported_version).where(
+        AgentUpdateStatus.reported_version.is_not(None)
+    )
+    if device_ids is not None:
+        ids = list(device_ids)
+        if not ids:
+            return {}
+        q = q.where(AgentUpdateStatus.device_id.in_(ids))
+    return {int(i): str(v) for i, v in db.execute(q).all() if v}
+
+
+def agent_version_of(device: Device, reported: str | None) -> str | None:
+    """The one rule for a device's Orbit agent version everywhere it is shown (device page, Agent updates, reports):
+    the newest of the Zabbix inventory's agent_version and the updater's reported_version. Right after an update the
+    updater reports the new version at once, while the inventory item still says the old one for a few minutes."""
+    return newest_version(device.agent_version, reported)
+
+
+def agent_version_for(db: Session, device: Device) -> str | None:
+    """agent_version_of for one device (one small query)."""
+    return agent_version_of(device, reported_versions(db, [device.id]).get(device.id))
 
 
 # ---------------------------------------------------------------------------------------------- crypto
@@ -426,7 +464,7 @@ def decide_offer(rollout: AgentRollout | None, current: str, now: datetime, pack
     return Offer(True, None, v.version, kind)
 
 
-def agent_devices(db: Session) -> list[Device]:
+def _agent_device_rows(db: Session) -> list[Device]:
     return list(
         db.scalars(
             select(Device)
@@ -439,6 +477,18 @@ def agent_devices(db: Session) -> list[Device]:
             .order_by(Device.hostname)
         )
     )
+
+
+def agent_devices(db: Session) -> list[Device]:
+    """The devices the Windows agent updates reach. Linux devices are left out: their agent has no updater (a newer
+    Linux installer is run again instead; app/linux.py AGENT_UPDATE_REASON)."""
+    return [d for d in _agent_device_rows(db) if not is_linux(d)]
+
+
+def linux_agent_devices(db: Session) -> list[Device]:
+    """Devices with the Orbit Linux agent. Its versions are a line of their own (0.1.x), not comparable with the
+    Windows releases, so the Agent updates page lists them apart and no Windows rollout ever covers them."""
+    return [d for d in _agent_device_rows(db) if is_linux(d)]
 
 
 def zabbix_stale(device: Device, now: datetime | None = None) -> bool:
@@ -500,6 +550,22 @@ def device_state(
     if row.target_version == target and row.status == "started":
         return "updating", target
     return "pending", target
+
+
+ROLLOUT_STATES = ("active", "paused", "finished", "superseded")
+
+
+def rollout_state(paused: bool, matched: int, governed: int, updated: int) -> str:
+    """The Rollouts table's status. superseded: it covers devices, but newer rollouts decide for every one of them
+    (nothing left to pause or resume); finished: every device it decides for runs its version; paused; else active.
+    A finished rollout to branches, rooms or everyone becomes active again when a new device joins its target."""
+    if matched > 0 and governed == 0:
+        return "superseded"
+    if paused:
+        return "paused"
+    if governed > 0 and updated == governed:
+        return "finished"
+    return "active"
 
 
 def target_labels(r: AgentRollout, names: dict[str, dict[int, str]]) -> list[str]:

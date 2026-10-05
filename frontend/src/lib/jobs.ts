@@ -87,7 +87,11 @@ export interface ControlDevice {
   linked: boolean
   /** MeshCentral agent connected now; null without a link. */
   online: boolean | null
+  /** The PC itself by the monitoring: on / off / not known (older backends: missing). */
+  pc_online?: boolean | null
   power_protect: boolean
+  /** windows | linux (null: not known yet). Scripts: bash runs on Linux, PowerShell / cmd on Windows. */
+  os_family?: 'windows' | 'linux' | null
 }
 
 export interface JobQuery {
@@ -125,6 +129,29 @@ export function filterDevices(
   )
 }
 
+/** The devices a script can run on: bash on Linux devices only, PowerShell / cmd on the others (Windows, or OS not
+ * known yet). `os` undefined = every device (power, and the Windows-only rights the backend already filters). */
+export function devicesForOs(devices: ControlDevice[], os: 'windows' | 'linux' | undefined): ControlDevice[] {
+  if (!os) return devices
+  return devices.filter((d) => (d.os_family === 'linux') === (os === 'linux'))
+}
+
+/**
+ * A picked device's state in the pickers (Run on…, Messages, Windows updates). Jobs run through the remote-control
+ * link (MeshCentral), so "offline" there says which one is off: the link while the PC is on (the device page shows it
+ * online), or the PC itself (QA 2026-10-04: a bare "Offline" disagreed with the device page).
+ */
+export function linkStateText(
+  d: Pick<ControlDevice, 'linked' | 'online' | 'pc_online'>,
+  whenBack = 'runs when it comes back',
+): string {
+  if (!d.linked) return 'No remote-control link yet'
+  if (d.online) return 'Online'
+  if (d.pc_online === true) return `Remote-control link offline (the PC is on): ${whenBack}`
+  if (d.pc_online === false) return `PC offline: ${whenBack}`
+  return `Remote-control link offline: ${whenBack}`
+}
+
 // ---- labels ----------------------------------------------------------------------------------------------------
 
 const KIND_LABEL: Record<string, string> = {
@@ -138,6 +165,7 @@ const KIND_LABEL: Record<string, string> = {
   screenshot: 'Screenshot',
   message: 'Message',
   'windows.update': 'Windows updates',
+  'policy.apply': 'Apply restrictions',
 }
 
 /** "power.restart" → "Restart"; an unknown kind → "Power: something new". */
@@ -159,6 +187,7 @@ export const KIND_FILTERS: { value: string; label: string }[] = [
   { value: 'screenshot', label: 'Screenshots' },
   { value: 'message', label: 'Messages' },
   { value: 'windows.update', label: 'Windows updates' },
+  { value: 'policy.apply', label: 'Restrictions' },
 ]
 
 export const targetStatus: Record<TargetStatus, StatusView & { help: string }> = {

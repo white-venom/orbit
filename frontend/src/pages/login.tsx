@@ -1,27 +1,35 @@
 import { useState, type FormEvent } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertCircle, LockKeyhole } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
+import { loginBody, REMEMBER_LABEL, rememberHint, signInApi } from '@/lib/sign-in'
 import { Button } from '@/components/ui/button'
-import { Field, Input } from '@/components/ui/form'
+import { Checkbox, Field, Input } from '@/components/ui/form'
+import { PasswordInput } from '@/components/ui/password-input'
 
 export function LoginPage() {
   const qc = useQueryClient()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [remember, setRemember] = useState(false)
   const [totp, setTotp] = useState('')
   const [needTotp, setNeedTotp] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // Whether "Remember me" is offered (a super admin can turn it off). The box stays hidden until the answer comes.
+  const options = useQuery({ queryKey: ['auth-options'], queryFn: signInApi.options, staleTime: 60_000, retry: false })
+  const allowRemember = options.data?.allow_remember === true
 
   async function submit(e: FormEvent) {
     e.preventDefault()
     setError(null)
     setBusy(true)
     try {
-      const res = await api.login({ username: username.trim(), password, totp_code: needTotp ? totp.trim() : undefined })
+      const res = await api.login(loginBody({ username, password, totp, needTotp, remember }, allowRemember))
       qc.setQueryData(['me'], res.user)
     } catch (err) {
+      setShowPassword(false) // never leave a password on screen after a failed try
       if (err instanceof ApiError) {
         if (err.code === 'totp_required') {
           setNeedTotp(true)
@@ -78,16 +86,25 @@ export function LoginPage() {
                 </Field>
                 <Field label="Password">
                   {(p) => (
-                    <Input
+                    <PasswordInput
                       {...p}
-                      type="password"
                       autoComplete="current-password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
+                      shown={showPassword}
+                      onShownChange={setShowPassword}
                       required
                     />
                   )}
                 </Field>
+                {allowRemember ? (
+                  <Checkbox
+                    checked={remember}
+                    onCheckedChange={setRemember}
+                    label={REMEMBER_LABEL}
+                    description={rememberHint(options.data?.remember_days ?? 0)}
+                  />
+                ) : null}
               </>
             ) : (
               <Field label="2FA code">

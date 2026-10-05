@@ -106,8 +106,9 @@ const needsStepUp = (e: unknown) => e instanceof ApiError && e.status === 403 &&
 const stepUpCancelled = () => new ApiError(403, STEP_UP_CANCELLED_MESSAGE, STEP_UP_CANCELLED)
 
 function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
-  // Sign-in, sign-out and the confirmation itself never go through the gate.
-  if (path.startsWith('/auth/')) return send<T>(method, path, body, query)
+  // Sign-in, sign-out and the confirmation itself never go through the gate. The sign-in options (a super admin's
+  // PATCH /auth/options needs "Confirm it's you") do.
+  if (path.startsWith('/auth/') && path !== '/auth/options') return send<T>(method, path, body, query)
   return stepUpGate.run(() => send<T>(method, path, body, query), needsStepUp, stepUpCancelled)
 }
 
@@ -155,7 +156,9 @@ export const apiDelete = del
 
 export const api = {
   // auth
-  login: (b: { username: string; password: string; totp_code?: string }) => post<{ user: User }>('/auth/login', b),
+  /** `remember`: "Remember me on this computer" (send it with the 2FA step too). */
+  login: (b: { username: string; password: string; totp_code?: string; remember?: boolean }) =>
+    post<{ user: User }>('/auth/login', b),
   logout: () => post<void>('/auth/logout'),
   me: () => get<User>('/auth/me'),
   changePassword: (b: { current_password: string; new_password: string }) => post<void>('/auth/change-password', b),

@@ -12,7 +12,7 @@ test.describe('sign in and sign out', () => {
     await expect(page.getByRole('alert')).toHaveText('Wrong username or password.')
     await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
 
-    await page.getByLabel('Password').fill(ADMIN.password)
+    await page.getByLabel('Password', { exact: true }).fill(ADMIN.password)
     await page.getByRole('button', { name: 'Sign in' }).click()
     await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible()
     await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible()
@@ -30,7 +30,7 @@ test.describe('sign in and sign out', () => {
     await expect(button).toBeDisabled()
     await page.getByLabel('Username').fill('admin')
     await expect(button).toBeDisabled()
-    await page.getByLabel('Password').fill('x')
+    await page.getByLabel('Password', { exact: true }).fill('x')
     await expect(button).toBeEnabled()
   })
 

@@ -161,10 +161,13 @@ def test_fleet_shape_and_demo_variety(admin: TestClient) -> None:
         "screen_lock",
         "firewall",
         "local_admins",
+        # Phase 3: devices by restriction state (test_restrictions.py)
+        "restrictions",
     }
     assert body["as_of"].endswith("Z")
     t = body["totals"]
-    assert set(t) == {"devices", "with_issues", "critical", "warning"}
+    assert set(t) == {"devices", "with_issues", "critical", "warning", "linux"}  # linux: test_linux_devices.py
+    assert t["linux"] == 0  # the demo has no Linux devices
     assert t["devices"] >= 140  # agentless RDP clients (seen only via RDP) are left out
     assert 0 < t["with_issues"] < t["devices"]
     assert t["critical"] + t["warning"] == t["with_issues"]
@@ -234,7 +237,7 @@ def test_fleet_scope_and_permission(admin: TestClient) -> None:
 
     empty = staff_client(admin, "nosec", ["devices.view"], {"all": False, "branch_ids": [], "room_ids": []})
     eb = empty.get("/api/security").json()
-    assert eb["totals"] == {"devices": 0, "with_issues": 0, "critical": 0, "warning": 0}
+    assert eb["totals"] == {"devices": 0, "with_issues": 0, "critical": 0, "warning": 0, "linux": 0}
     assert eb["issues"] == [] and eb["risky_ports"] == []
 
     denied = staff_client(admin, "nodevices", ["rdp.view"], {"all": True})

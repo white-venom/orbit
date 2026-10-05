@@ -167,6 +167,8 @@ DeviceSummary = {
                                      // only while it hosts sessions from other machines; null otherwise
   users_count|null,                  // logged-in user sessions now (agent item orbit.users); null = unknown / no agent data
   guessed_kind|null,                 // scan-found devices only: printer|windows|camera|network_device|linux|web_device|unknown
+  discovery_listed_at|null,          // scan-found devices only: the last scan that still listed it (a PC's neighbour
+                                     // table keeps old "stale" entries for days); last_seen_at = last confirmed answer
   discovered_by,                     // "agent" | "scan" | "manual" | "rdp" ("rdp" = agentless PC seen only as an RDP client)
   serves_branch_id|null, serves_branch_name|null,   // server/rdp_server: the branch whose PCs use it
   serves_room_id|null, serves_room_name|null,       // …and the default room for its new RDP clients
@@ -270,7 +272,10 @@ DeviceUser = {
   gpu_pct|null,                      // busiest GPU engine used by the session; null without GPU counters
   connections|null,                  // established TCP connections of the user's programs: a network-activity
                                      // proxy, NOT bytes (Windows has no reliable per-user network counter)
-  top_apps: [{ name, count, cpu_pct|null, mem_mb|null }]   // up to 8, busiest CPU first
+  top_apps: [{ name, count, cpu_pct|null, mem_mb|null }],  // up to 8, busiest CPU first
+  helper_version|null,               // agent 0.3.0: the session helper's agent version (null: older helper or none)
+  helper_note|null                   // "Old session helper: work hours for this user may be missing until they sign
+                                     // out once" when that helper is older than the device's agent, or missing
 }
 UsersTotals = { cpu_count|null, mem_total_mb|null, gpu_available: bool|null, collected_at|null,
                 cpu_window_s|null }  // seconds CPU / disk / GPU are averaged over (~60; ~2 = a short in-run sample)
@@ -463,8 +468,10 @@ Who logged in on which PC and when (req 24). Source: the agent item `orbit.logon
 logon_event = "logon" | "logoff" | "failed" | "lock" | "unlock"
 LogonEvent = {
   id, at, event: logon_event, username, domain|null,
-  logon_type|null,                   // Windows logon type: 2, 7, 10, 11 (null for logoff via 4647, lock, unlock)
-  logon_type_label|null,             // "Console" (2), "Unlock" (7), "Remote Desktop" (10), "Cached" (11), else "Type N";
+  logon_type|null,                   // Windows logon type: 2, 7, 10, 11 (null for logoff via 4647, lock, unlock);
+                                     // 100 = an SSH logon on a Linux device (Orbit's own code, app/linux.py)
+  logon_type_label|null,             // "Console" (2), "Unlock" (7), "Remote Desktop" (10), "Cached" (11),
+                                     // "Remote (SSH)" (100), else "Type N";
                                      // "Password prompt" on a wrong password inside an RDP session (logon_type stays 2)
   source_ip|null,                    // Remote Desktop: the client PC's IP
   source_host|null,                  // the other machine: WorkstationName, never the device itself (Windows often puts
@@ -505,7 +512,7 @@ Line = {
   segments: segment[],                // exchanges carried, fixed order NSE, BSE, MCX, NCDEX
   probe_ips: string[],                // gateway / exchange-side IPv4s that are pinged (max 8)
   latency_threshold_ms|null,          // effective "degraded" limit (default 50)
-  market_hours: {start: "HH:MM", end: "HH:MM", days: int[]}|null,   // IST, 0 = Monday; effective value
+  market_hours: {start: "HH:MM", end: "HH:MM", days: int[], winter_end: "HH:MM"|null}|null,   // IST, 0 = Monday; effective value
   market_hours_custom: bool,          // false = the default of the segments (union of their sessions)
   market_open: bool|null,
   pair_group|null,                    // effective group key: pair_group, else member, else "NSE+MCX"…
@@ -530,7 +537,7 @@ A leased circuit from the office to a trading member's or an exchange's network 
 - `kind: "leased"` (before migration 0008) is still accepted on input and stored as `internet`.
 - **State** per line from its probe IPs: `down` = no IP answers; `degraded` = one IP fails, average loss > 2 % or average latency above `latency_threshold_ms`; `unknown` = no data (older than 3 min).
 - **Group state** (`pair_state = "ok" | "degraded" | "backup" | "lost" | "unknown"`): lost = every line down; backup = a line down, another works ("Share India running on backup (Tata)"; a down backup line: "… backup line down (Airtel), running on Tata"); degraded = all work, one degraded.
-- **Market hours:** IST, Monday–Friday by default: NSE/BSE 09:00–15:30, MCX 09:00–23:30, NCDEX 09:00–17:00; a line carrying several segments uses the union (earliest open, latest close). Exchange holidays are not known (a weekday holiday counts as open).
+- **Market hours:** IST, Monday–Friday by default: NSE/BSE 09:00–15:30, MCX 09:00–23:30 (23:55 while US daylight saving is off, early November to mid March: `market_hours.winter_end`), NCDEX 09:00–17:00; a line carrying several segments uses the union (earliest open, latest close). The `until` times of the power and Windows-update rules name that day's close. Exchange holidays are not known (a weekday holiday counts as open).
 - **Who pings** (`check_method`):
   - `agent` (default; the Orbit host can't reach the trading gateways): the checker device's Zabbix host gets the template "Orbit Line Checker" and the host macro `{$ORBIT.LINE.TARGETS}` = every probe IP of the agent-method lines assigned to it; it is updated on every line save / delete, so IP changes need no reinstall. Collector `orbit.linecheck` (5 pings per IP every 30 s).
   - `server`: host `orbit-line-<id>` (group `Orbit/Lines`, `ORBIT_ZABBIX_LINE_GROUP`) with simple checks `icmpping`, `icmppingsec` (avg, max), `icmppingloss` per IP every 30 s. Removed again when the line is deleted or switched to `agent` (only a host Orbit created: name `orbit-line-<id>` + tag `orbit=line`).
@@ -674,14 +681,23 @@ Everything that sends code to PCs needs a step-up (`403 step_up_required`, see A
 ```
 AgentUpdatesPage = { as_of, latest_version|null, versions: AgentVersion[], rollouts: AgentRollout[] (newest first),
                      devices: AgentDevice[], totals: {devices, updated, pending, failed, not_checking_in, no_rollout,
-                     no_agent_version} }
+                     no_agent_version},
+                     linux_devices: LinuxAgentDevice[],   // Linux devices, apart: never in devices, totals or rollouts
+                     linux_installer_version|null }       // the newest Orbit-Agent-Linux-<v>.tar.gz on the server
+LinuxAgentDevice = { device_id, hostname, type, branch_name|null, room_name|null,
+                     current_version|null,     // the Linux agent's own version line (0.1.x), not a Windows release
+                     newer_installer: bool|null, last_seen_at|null }  // true: re-run the newer Linux installer on it
 AgentVersion = { id, version, built_at|null, published_at, published_by, notes, file_count, package_size, package_sha256,
                  key_id, min_installer_version, source_commit|null, demo: bool, files_present: bool,
                  rollback_available: bool, rollback_expires_at|null, devices_on: int }
 AgentRollout = { id, version, kind, target, target_ids, target_labels: string[], percent, paused, created_at, created_by,
-                 updated_at, devices_governed, devices_updated, devices_failed }
+                 updated_at, devices_governed, devices_updated, devices_failed,
+                 state: "active"|"paused"|"finished"|"superseded" }  // superseded: newer rollouts decide for all the
+                 // devices it covers; finished: every device it decides for runs its version (no Pause on either)
 AgentDevice  = { device_id, hostname, type, branch_id|null, branch_name|null, room_id|null, room_name|null,
-                 current_version|null, target_version|null,
+                 current_version|null,  // the newest of the Zabbix inventory's and the updater's version (also the
+                                        // device page's agent_version, reports and remote-control checks)
+                 target_version|null,
                  state: "identity_mismatch"|"rejected"|"failed"|"updating"|"pending"|"paused"|"updated"|"no_rollout"|"not_checking_in",
                  error|null, rollout_id|null, last_check_at|null, last_report_at|null }
 ```
@@ -731,7 +747,7 @@ mesh = { linked: bool,        // the device's own Orbit agent reported its MeshC
          online: bool|null,   // its MeshCentral agent is connected (null while not seen)
          reason|null }        // why a remote session can't start now; null = it can
 ```
-Reasons: "Remote control works only for Windows PCs and servers with the Orbit agent" (switch, printer, …), "No Orbit agent on this PC: …" (agentless), "This PC's Orbit agent is older than 0.2.1: update it to link remote control", "The Orbit agent hasn't reported a MeshCentral id yet: is the MeshCentral agent installed on this PC?", "MeshCentral hasn't seen this PC yet", "The PC is off, or its MeshCentral agent isn't connected" ("server" instead of "PC" for servers and RDP servers).
+Reasons: "Remote control works only for PCs and servers with the Orbit agent (Windows or Linux)" (switch, printer, …), "No Orbit agent on this PC: …" (agentless), "This PC's Orbit agent is older than 0.2.1: update it to link remote control", "The Orbit agent hasn't reported a MeshCentral id yet: is the MeshCentral agent installed on this PC?", "MeshCentral hasn't seen this PC yet", "The PC is off, or its MeshCentral agent isn't connected" ("server" instead of "PC" for servers and RDP servers).
 
 **Remote sessions** (req 7, 16). A session is a MeshCentral guest link for that one device, made by Orbit's account: staff never get a MeshCentral account. The link ends, and MeshCentral closes the session, at `expires_at` or when it is ended early. The link is returned only to the requester; Orbit never stores or logs it.
 
@@ -837,6 +853,9 @@ Job           = the model above + { devices_label }            // "A, B, C and 4
 ControlDevice = { id, hostname, type, branch_id|null, branch_name|null, room_id|null, room_name|null,
                   linked: bool,          // its agent reported a MeshCentral node id; without it nothing can run there
                   online: bool|null,     // MeshCentral agent connected now; null without a link
+                  pc_online: bool|null,  // the PC itself by the monitoring (on / off / not known): with online false it
+                                         // tells "remote-control link offline" (PC on) from "PC offline". Also on the
+                                         // Windows updates page's devices.
                   power_protect: bool }
 ```
 - **Retry support** is per kind: `Handler.extra["retry"]` is `True`, or a check `(db, job, devices, user) -> {device_id: reason}` that raises an `ApiError` to refuse the whole retry and returns the devices its guard rules refuse (they start `refused`). `script.run` and `software.install` opt in.
@@ -885,7 +904,9 @@ SoftwarePackage = { id, name, version, kind: "msi"|"exe", file_name,   // the up
 ### Screenshots (req 17)
 One picture per signed-in user session. The take is a control job of kind `screenshot`; the PC captures each
 session and uploads the pictures itself, so an offline PC waits like any other job. Pictures are kept
-`screenshots.keep_days` (app_settings, default 7) and pruned on every new upload.
+`screenshots.keep_days` (app_settings, default 7) and pruned on every new upload and by the nightly clean-up (see
+**Data kept**). `width` / `height` are read from the picture itself (the JPEG frame header, SOF0/SOF2…, or the PNG
+IHDR); only when the bytes can't be read the upload's `w` / `h` are used, else 0 (lab bug L8: every picture showed 0×0).
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
@@ -1111,6 +1132,7 @@ ComplianceDevice = { id, hostname, alias, type, branch_name, room_name, assigned
 - `overdue` = 10+ pending updates or none installed in 30 days (the Security page's critical rule). `reporting` = seen within 24 hours. The status fields use the Security page's rules (`risk.py`).
 - Logins count like the Login history page (duplicates, RDP reconnect checks and password checks left out).
 - Excel: strings are always text cells (a value like `=cmd` never becomes a formula), characters Excel can't store are dropped, times are IST, the header row is frozen and has a filter.
+- The work-hours and app-usage files are written by a small streaming writer (`reports.XlsxStream`: plain SpreadsheetML, inline strings, rows streamed into the zip): a month of the whole office (57,000 app rows) takes about 0.6 s instead of 3.8 s with openpyxl. Same sheets, headers, formats and column widths. The compliance file keeps openpyxl.
 
 ### Message to PCs, Windows Update install
 Two more control job kinds with the control guard rails (right → devices → approved → manage scope → step-up), the Jobs page (`kind=message` → `messages.send`, `windows.update` → `updates.install`; `GET /control/devices?right=` takes both) and **Retry**.
@@ -1140,6 +1162,33 @@ UpdatesPage = { as_of, guard: bool, can_force: bool, can_restart: bool,
 **Guard rule** (setting `updates.market_hours_guard`, default on): a device marked "Trading PC" or with an address on a trading network is `refused` while a segment the office trades is open (the segments of the trading lines; with no trading line entered, NSE only, `windows_updates.market_sessions`), with power's wording "Trading PC during market hours (MCX open until 23:30)" ("Trading server" for servers). The job keeps a snapshot (`params.guard` = the trading device ids and the market sessions), so a PC that was off and comes back during market hours is refused then too. A super admin's `force` marks the job `forced` and skips the rule (also on the PC's turn); a retry re-checks the rule, and the force carries over only for a super admin.
 
 **Restart after install:** `restart_followups()` (run every minute by `restart_followup_loop`) makes one `power.restart` job per update job for its devices that finished with "…a restart is needed to finish" in the last hour and have no follow-up yet: params `{action: "restart", warn_minutes: <power.warn_minutes>, after_update_job}`, titled "Restart after Windows updates: …", created by the update job's creator, expiring after 30 minutes. The power rules decide, never forced ("Marked never switch off", users on an RDP server or shared PC, trading PCs in market hours → `refused`; "The PC is off" → `skipped`). Audit `power.restart` per device `{target, result, reason?, job_id, after_update_job, warn_minutes}`.
+
+### Data kept (retention; Settings → Data kept)
+Old history is deleted once a night (`app/retention.py`, `retention_loop`, demo and zabbix mode): the first check after **01:30 IST** (until 06:00), once per night, in batches of 5,000 rows (each its own short transaction, a short pause after a full one), at most 200 batches per kind and night (the rest goes the next night). Days per kind: app_settings `retention.days`.
+
+| Kind (`key`) | Rows | Default | Min | Counted from |
+|---|---|---|---|---|
+| `logons` | `logon_events` (login history) | 365 | 30 | the event |
+| `events` | `events` (online / offline, lines, new devices …) | 365 | 30 | the event |
+| `audit` | `audit_log` | 730 | 365 | the entry |
+| `rdp_sessions` | `rdp_sessions` that ended (open ones never) | 365 | 30 | `ended_at` |
+| `jobs` | finished `control_jobs` (done / cancelled, no device queued, waiting or running) + their `control_job_targets` | 180 | 30 | `created_at` |
+| `device_events` | `device_events` (USB, crashes, admin changes) | 365 | 30 | the event |
+| `pc_activity` | `user_activity_days` + `app_usage_days` (work hours, app usage) | 400 | 30 | the IST day |
+
+Maximum 3650 days each. Jobs kept whatever their age: one a stored screenshot points at, and the newest job of each power schedule. The same night also deletes screenshots older than `screenshots.keep_days`. Kept by their own rule (not here): sites per device 90 days, data used per card 400 days. `pc_data`'s daily clean-up (zabbix mode) uses the same settings.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/settings/retention` | – | `Retention` (super admin; staff `403 forbidden`) |
+| PATCH | `/settings/retention` | `{days: {<key>: n}}` (only the kinds to change) | `Retention`. Super admin + step-up. 422 `validation_error` for an unknown kind, a value that isn't a whole number, or one out of range ("Audit log: a whole number of days from 365 to 3650"). Audit `retention.settings` `{<key>: {from, to}}` (changed kinds only). |
+
+```
+Retention = { kinds: [{ key, label, help, days, default_days, min_days, max_days }],
+              fixed: [{ label, days }],            // kept by their own rule: sites, data used, screenshots
+              run_at: "01:30",                     // IST
+              last_run: { at, seconds, removed, more: bool } | null }   // removed = rows, every kind together
+```
 
 ## Implementation notes (v0.1 backend)
 - **Extra error codes:**
@@ -1206,3 +1255,78 @@ Changes to existing routes:
 - `GET /agent-installer/download?version=x.y.z` and `POST /agent-installer/link {version}`: super admins only (others 403), a specific version from the history; 404 `no_installer` when it has no zip. Audit details carry `source: "host"|"uploaded"`.
 - `GET /setup/info`: `package` adds `release: {json_b64, sig}|null` (the exact `release.json` bytes as base64, and `release.sig`). Orbit Setup checks it with the update key(s) built into it and refuses a package without a valid release that names exactly its version, file name, size and SHA-256 ("This installer package is not signed by IT. Ask IT to upload it as a release."). `/setup/package` serves the zip chosen for new installs.
 - The API's JSON-only body rule allows `application/octet-stream` on `POST /agent-updates/releases` (as on `/software/upload` and `/agent/screenshots`).
+
+## Linux devices
+
+Linux PCs and servers run the Orbit Linux agent (`agent/linux`): Zabbix Agent 2 with the same `orbit.*` keys and JSON shapes as Windows (`docs/zabbix-items.md`), except `orbit.activity` and `orbit.events` (not on Linux yet), plus MeshCentral's Linux agent. Backend: `app/linux.py`; risk rules: `app/risk.py` ("Linux devices").
+
+**Is it Linux?** No database column: `Device.os.family` (`"linux"` from `orbit.inventory os.family`), else a distribution name in `os.name` ("Ubuntu …", "Debian …", "Rocky Linux …"). An OS that is not known yet is never treated as Linux.
+
+**Zabbix.** Template **Orbit Linux** (`infra/zabbix/orbit-linux-template.yaml`): `agent.ping`, `system.uptime`, `system.cpu.util`, `vm.memory.size[pused]`, the `orbit.*` items with the Windows intervals and timeouts, and `net.if.discovery` with `net.if.in/out["{#IFNAME}"]` (tag `interface` = the Linux interface name, e.g. `enp3s0`; data used per card matches it to `orbit.ips`). Auto-registration action **Orbit - Linux**: host metadata contains `orbit;linux` (`orbit;linux;<pc|server>;key=<device_key>`) → add host, group `Orbit/Pending`, link "Orbit Linux", inventory automatic. The Windows actions also get "does not contain `orbit;linux`". `zabbix-api-setup.py` (first setup) and `import-templates.py` (re-import) both create / fix them (`infra/zabbix/orbit_autoreg.py`); `zabbix-psk-setup.py` sets PSK on "Orbit Linux" hosts too. Linux hosts sync like Windows ones (device_key, Pending, approval).
+
+**Changed responses**
+- `DeviceSummary.os_family`: `"windows" | "linux" | null` (every device list, the device page).
+- `DeviceDetail.os` adds, for Linux only: `family: "linux"`, `kernel` (e.g. `"6.8.0-45-generic"`), `desktop` (desktop environment or null). `build` holds the kernel on Linux.
+- `DeviceDetail.security` adds (Linux only; `null` / missing = not reported): `linux_updates {pending_count, security_count|null, reboot_required, last_upgrade_at, manager}`, `linux_firewall {enabled|null, tool|null}`, `luks {root: "on"|"off"|"unknown", volumes: [{device, mount, encrypted}]}`. `local_admins` holds the sudo / wheel / admin members (and root when its password can be used). `antivirus` and `windows_update` are always null on Linux.
+- Linux devices: `antivirus` and `windows_activation` (list columns) are null; `remote.rdp_address` is null (no Remote Desktop: the Remote button opens MeshCentral's desktop / terminal / files).
+- `GET /security`: `totals.linux` = Linux devices among `totals.devices`. They count in `updates` (from `linux_updates`), `encryption` (LUKS), `firewall`, `local_admins`, risky ports / software and disks, never in `antivirus`, `activation` or `screen_lock`. `/devices?not_reported=antivirus` never lists them; `not_reported=updates` uses `linux_updates`.
+- `GET /control/devices`: items add `os_family`. For the Windows-only rights (`remote.screenshot`, `messages.send`, `updates.install`, `software.install`) Linux devices are left out.
+- `GET /windows-updates` leaves Linux devices out. `GET /agent-updates` (devices) and rollouts by device: Windows devices only (a Linux device id → 422 "Unknown Windows devices with the Orbit agent"); a Linux agent is updated by running the newer Linux installer again.
+- `GET /devices/{id}` type guess (Pending): Linux is `server` (product type "server" / server distribution, rack chassis, no desktop, a virtual machine without desktop data) or `pc` (a desktop, a graphical session in `orbit.users` (`session_type` x11 / wayland), product type "workstation", a laptop). Never `rdp_server` or `shared_pc`.
+
+**Security issues on Linux** (same kinds as Windows): `updates_pending` (security updates waiting, or every pending update when the distribution can't tell; warning, critical at 10+ or no upgrade in 30 days; only non-security updates: info), `firewall_off` (warning), `disk_not_encrypted` (root not on LUKS: info, warning on a laptop), `too_many_admins` (more than 2 sudo members: warning), plus risky ports, risky software and low disk space. Antivirus, Windows Update, Windows activation, BitLocker, screen lock and Windows Firewall profiles never apply.
+
+**Control on Linux**
+- Remote desktop / terminal / files, sleep, wake and power "at once": MeshCentral, like Windows.
+- Warned restart / shutdown: bash as root `shutdown -r|-h +<minutes> "<message>"` (job output "Restarting in 5 min (the logged-in users get a warning)"); a pending systemd shutdown → "A restart or shutdown is already pending on this PC (cancel it first)". Cancel: `shutdown -c` ("Nothing to cancel" when none is pending).
+- Scripts: `shell` `"bash"` (new) runs only on Linux devices, `"powershell"` / `"cmd"` only on Windows ones: `POST /scripts/{id}/run` (and the Jobs page retry) answers 409 `wrong_os` naming the devices ("This is a bash script: it runs only on Linux devices. Not Linux: …"); audit reason `wrong_os`. MeshCentral `runcommands` type 3 (Linux shell); "run as SYSTEM" is root there.
+- Windows-only actions answer 409 `windows_only` for a Linux device, before the step-up, with what to use instead: screenshot ("…open Remote and choose Desktop…"), message ("…run a bash script (wall or notify-send)…"), Windows updates ("…apt-get upgrade or dnf upgrade…"), software install ("…apt-get install or dnf install…"); audit reason `windows_only`. A message or Windows-update request by branch / room leaves its Linux devices out.
+
+**Installer.** `infra/tools/New-OrbitLinuxInstaller.ps1` builds `Orbit-Agent-Linux-<version>.tar.gz` (folder `Orbit-Agent-Linux-<version>/` with `install-orbit-linux.sh`, `bin/orbit-root-ca.crt`, `bin/orbit-zabbix.psk`, Linux file modes); `-Upload` copies it into the server's installer folder (as for the zip).
+- `GET /agent-installer` adds `linux: {available, version, filename, size_bytes, sha256, built_at, reason}` (the newest tarball; `reason` when none).
+- `GET /agent-installer/download?os=linux` (`application/gzip`) and `POST /agent-installer/link {os: "linux"}` (the token carries `os: "linux"`): the same right (`devices.install`), 1-hour links, rate limits and audit (`os: "linux"` in the details) as the zip; `version=` for super admins only.
+- The dashboard's Install agent dialog has a Linux tab: the network check (`timeout 3 bash -c '</dev/tcp/<orbit>/10051' && echo "Orbit reachable"`), the download or `curl -fkLo <file> '<1-hour link>'`, `echo '<sha256>  <file>' | sha256sum -c -`, `tar -xzf <file> && cd <folder>`, `sudo bash install-orbit-linux.sh`.
+
+## Restrictions (Phase 3)
+USB storage, downloads, copy-paste in RDP sessions and the other blocks (`app/restrictions.py`, `routers/restrictions.py`, migration `0017`). The agent side (the fixed setting list, the policy format, the `orbit.policy` report) is **docs/policy-contract.md**; this section is the dashboard API.
+
+**Model.** A *profile* holds all 15 settings, each `{mode: "off"|"report"|"enforce", value, ssids?}` (`ssids` for `wifi_office_only` only). *Assignments*: `default` (everyone), `rdp_hosts` (RDP servers and shared PCs), `branch`, `room`, `device`. A device's profile is the first match of **device → RDP-host profile (types `rdp_server`, `shared_pc`) → room → branch → default** (`restrictions.PRECEDENCE`); then *exceptions* replace single settings of one device. RDP-only settings (`rdp_clipboard`, `rdp_drives`, `rdp_devices`) apply to RDP hosts only. Restrictions apply to approved Windows devices with the Orbit agent (`applies_to`); Linux hosts get none.
+
+**First start** (no profile yet, `ensure_defaults`): the plan's five profiles **IT (open)**, **Standard office**, **Back office / KYC**, **Dealer desk (Trading PC)**, **RDP servers / shared PCs**, every setting in **report** mode; `default` = Standard office, `rdp_hosts` = RDP servers / shared PCs. Nothing is enforced until a super admin switches a setting to Enforce.
+
+**App settings** (super admin + step-up): `restrictions.change_window` `{start: "23:45", end: "08:00", weekends: true}` (IST; start after end = overnight), `restrictions.unlock_max_minutes` (240; 5–1440), `restrictions.paused` `{on, by, at, reason}`.
+
+**Rights.** Reading (summary, profiles, assignments, compliance, device detail, exceptions, unlocks, blocked): any of `restrictions.view`, `restrictions.assign`, `restrictions.unlock` (else 403), with devices in the user's **see** scope. `restrictions.assign`: assignments on branches the user fully owns, rooms and devices in the **manage** scope, exceptions and "Apply now" (control guard rails: approved, manage scope; step-up last; refusals audited). `restrictions.unlock`: unlocks (same guard rails, reason required). Profiles, the `default` / `rdp_hosts` assignments, the emergency pause and the settings: super admins + step-up.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/agent/policy?device_key=` | header `Authorization: Orbit-Agent <update identity>` | The policy (policy-contract §2). The identity must be the one the device already has (never claimed: 403 `agent_identity_unknown` / `agent_identity_mismatch`); 401 without it; 404 `unknown_device` for an unknown key; 429 after 12 fetches in 10 minutes per key. A device Orbit knows that gets no policy (retired, pending, Linux) gets an **all-off policy** (`settings: {}`), because the agent keeps its cached policy on any error answer. Paused: `paused: true`, `settings: {}`. Records `last_fetch_at` / `served_version`. |
+| GET | `/restrictions/summary` | – | `{as_of, paused: {on, by, at, reason}, window: {start, end, weekends}, in_window, unlock_max_minutes, market: {open, segments[], until}, catalog: [{key, label, help, rdp_only, values: [{value, label}]}], rights: {view, assign, unlock, edit_profiles}}` |
+| PATCH | `/restrictions/settings` | `{window?, unlock_max_minutes?}` | Summary. Super admin + step-up; audit `restrictions.settings {window?: {from, to}, unlock_max_minutes?: {from, to}}`; 422 for a bad time. |
+| POST | `/restrictions/pause` | `{on, reason}` (reason ≥ 3 characters to pause) | `{paused, job_id|null, devices}`. Pausing starts a `policy.apply` job on every online linked device (the rest within 15 minutes). Audit `restrictions.pause` / `restrictions.resume {reason, job_id, devices}`. |
+| GET | `/restrictions/profiles` | – | `{items: [{id, name, description, settings: {key: {mode, value, ssids}}, version, created_by, created_at, updated_by, updated_at, used_by: ["Room: Head Office → IT", …] (the ones the user sees), devices}], catalog}` |
+| POST | `/restrictions/profiles` | `{name, description?, settings?}` (missing settings = off) | `201 Profile`. 409 `name_taken` (any case); 422 for an unknown setting or value, or `wifi_office_only` enforced "on" without an SSID (it would cut every PC off its Wi-Fi). Audit `restrictions.profile_create`. |
+| PATCH | `/restrictions/profiles/{id}` | `{name?, description?, settings?}` (settings merge into the stored ones) | Profile; `version` +1 when something changed. Audit `restrictions.profile_update {name, renamed?, description?, settings: {key: {from, to}}}`. |
+| DELETE | `/restrictions/profiles/{id}` | – | 204; 409 `profile_in_use` while assigned anywhere. Audit `restrictions.profile_delete`. |
+| GET | `/restrictions/assignments` | – | `{default, rdp_hosts: {profile_id, profile_name, source}, can_assign_base, branches: [{id, name, code, profile_id|null, effective, can_assign, rooms: [{id, name, code, profile_id|null, effective, devices, can_assign}]}], devices: [{device_id, hostname, type, branch_name, room_name, profile_id, profile_name, can_assign}], profiles: [{id, name}]}` |
+| POST | `/restrictions/assignments` | `{target, target_id?, profile_id|null}` (null clears; `default` can't be cleared: 422) | The tree again. Step-up. Audit `restrictions.assign {target, label, from, to}`. A branch the user owns only partly: 403 ("set the profile on those rooms"); a device must be approved with the agent (409 `not_applicable`). |
+| GET | `/restrictions/compliance` | `state?, branch_id?, room_id?, profile_id?, setting?` | `{as_of, items: [{device_id, hostname, alias, type, branch_id, branch_name, room_id, room_name, profile_id, profile, profile_source, state, settings: {key: {mode, required, actual, state, detail}}, checked_at, policy_current, agent_version, unlocks, trading, can_manage}], totals: {devices, compliant, drift, error, pending, not_supported, not_reported, paused, report_only, off}}`. `state` filters the device's overall state, or with `setting` that setting's state (`not_reported` when the PC sent nothing). `totals` count before the state / profile / setting filters. |
+| GET | `/restrictions/devices/{id}` | – | `{device_id, hostname, applies, reason, profile_id, profile, profile_source, profile_source_label, state, reported, agent_version, edition, checked_at, last_fetch_at, policy_version, applied_version, policy_current, paused, trading, stricter_allowed, settings: [{key, label, mode, value, ssids, source, source_label, note, exception_id, required, actual, state, detail, checked_at, unlock_id, unlocked_until}], unlocks (active), unlock_history (20), exceptions, history (the last 50 state changes), blocked (20), usb_devices, errors, unlock_max_minutes, can_assign, can_unlock}` |
+| GET | `/restrictions/exceptions?device_id=` | – | `[{id, device_id, hostname, branch_name, room_name, setting, setting_label, mode, value, value_label, ssids, note, created_by, created_at, can_change}]` |
+| POST | `/restrictions/devices/{id}/exceptions` | `{setting, mode, value, ssids?, note}` (note ≥ 3) | `201 Exception` (one per device and setting; a second replaces it). Audit `restrictions.exception {target, result, setting, from, to}`. |
+| DELETE | `/restrictions/devices/{id}/exceptions/{setting}` | – | 204. Audit `restrictions.exception_delete`. |
+| GET | `/restrictions/unlocks?status=active|history&device_id=` | – | `{items: [Unlock], as_of}` (history: newest first, ≤ 500). `Unlock = {id, device_id, hostname, branch_name, room_name, setting, setting_label, starts_at, until, reason, created_by, created_at, ended_at, ended_by, active, can_end, job_id?}` |
+| POST | `/restrictions/devices/{id}/unlocks` | `{setting, minutes | until, reason}` | `201 Unlock`. Only an **enforced** setting (409 `nothing_to_unlock` for report / off); 5 minutes to the limit (422); reason ≥ 3. An active unlock of the same setting is ended and replaced. Starts a `policy.apply` job when the PC has a remote-control link (`job_id`), raises event `restriction_unlocked` (info). Audit `restrictions.unlock {setting, minutes, until, reason, unlock_id, replaced, job_id}`. The PC ends it on its own clock. |
+| POST | `/restrictions/devices/{id}/unlocks/{unlock_id}/end` | – | Unlock (ended now); 409 `unlock_ended`. Starts a `policy.apply` job when linked. Audit `restrictions.unlock_end`. |
+| GET | `/restrictions/blocked?device_id&setting&days=30` | – | `{items: [{id, device_id, hostname, branch_name, room_name, at, setting, setting_label, what, would}], as_of}` newest first, ≤ 500; `would` = report mode ("would have been blocked"). |
+| POST | `/restrictions/apply` | `{device_ids?, branch_ids?, room_ids?}` | `201 Job` of kind **`policy.apply`** ("Apply restrictions now on 12 devices"): MeshCentral runs `schtasks /run /tn "\Orbit\Orbit Policy"` as SYSTEM; exit 0 → ok, 1 → failed "The Orbit Policy task is not on this PC (it comes with Orbit agent 0.3.0)". Linux hosts are skipped. Expires after 30 minutes; Retry works. Audit `policy.apply` per device. Jobs page right: `restrictions.assign`. |
+
+**Device states** (`state`): `compliant` (every enforced setting OK) · `drift` (a setting in drift or conflict) · `error` · `pending` (restart pending / waiting for the window) · `not_supported` (an *enforced* setting can't work there) · `report_only` (nothing enforced) · `off` (every setting off) · `paused` · `not_reported` (no `orbit.policy` yet, or from an agent older than 0.3.0). `policy_current`: the version the PC applied equals the one it should have now.
+
+**`stricter_allowed`** = not (Trading PC — the "Trading PC" flag or an address on a trading network, the power rule — and (a segment is open, `power.market_open_now`, which knows MCX's 23:30 / 23:55 close, or now is outside the change window)).
+
+**The `orbit.policy` loop** (zabbix mode, every 5 minutes, `policy_loop`): every value since the previous run, oldest first (the first run: the latest). Per device the status row, the latest state per setting (all 15 are stored; views show the ones that apply), a `restriction_state_changes` row on every state change, and blocked items once each (key = SHA-256 of time, setting, what). **Events only on a change**: into `drift` → `restriction_drift` (warning; critical at the third drift in 24 hours), into `conflict` → critical; new blocked storage items (`usb_storage`, `cd_dvd`, `phones_storage`, not in report mode) → one `usb_blocked` (info) per device and run. A device whose inventory says agent < 0.3.0 and whose last report is over an hour old is reset to "not reported". State changes and blocked rows are kept 400 days. Demo mode seeds believable states instead (no events).
+
+**Security page** (`GET /security`): `restrictions: {devices, compliant, drift, error, pending, not_supported, report_only, off, not_reported, paused}` and issues of kind `restriction_drift` (warning; critical for a conflict), one per drifting setting.
+
+**Compliance Excel**: Summary rows "Restrictions: compliant / drift or error / not supported / report only / not reported", and the sheets **Restrictions** (Name, Branch → Room, Profile, PC state, Setting, Mode, Required, Actual, State, Last checked (IST); one row per PC and active setting, one row for a PC without a report) and **Unlocks** (Name, Branch → Room, Setting, Unlocked by, From, Until, Ended early, Ended by, Minutes, Reason; the last 365 days).

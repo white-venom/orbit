@@ -29,6 +29,9 @@ from .middleware import ApiHardeningMiddleware
 from .pc_data import pc_data_loop
 from .power import schedule_loop
 from .providers import build_provider
+from .restrictions import ensure_defaults as ensure_restriction_profiles
+from .restrictions import policy_loop
+from .retention import retention_loop
 from .routers import (
     agent_installer,
     agent_updates,
@@ -52,6 +55,7 @@ from .routers import (
     rdp,
     remote,
     reports,
+    restrictions,
     screenshots,
     scripts,
     setup,
@@ -63,6 +67,8 @@ from .routers import (
 )
 from .routers import discovery as discovery_routes
 from .routers import logons as logons_routes
+from .routers import restriction_requests as restriction_request_routes
+from .routers import retention as retention_routes
 from .security import LoginLimiter, SecretBox, TotpReplayGuard
 from .windows_updates import restart_followup_loop
 
@@ -113,6 +119,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         warn_insecure(settings)
         with app.state.sessionmaker() as db:
             ensure_admin(db, settings)
+            # Phase 3: the example restriction profiles on the first start, every setting report only.
+            ensure_restriction_profiles(db)
             if settings.data_source == "demo" and settings.auto_seed:
                 from .seed import is_empty, seed_demo
 
@@ -144,11 +152,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ),
                 # Windows updates with "restart after install": the restart goes through the power rules.
                 asyncio.create_task(restart_followup_loop(factory, app.state.provider, control_stop)),
+                # Data kept: old history is deleted once a night (01:30 IST), in small batches.
+                asyncio.create_task(retention_loop(factory, control_stop)),
             ]
             if settings.data_source == "zabbix":
                 # Work hours, app usage and PC events from agent 0.2.4 (demo mode seeds them instead).
                 control_tasks.append(
                     asyncio.create_task(pc_data_loop(factory, app.state.provider, settings, control_stop))
+                )
+                # Phase 3: restriction states from agent 0.3.0's orbit.policy (demo mode seeds them instead).
+                control_tasks.append(
+                    asyncio.create_task(policy_loop(factory, app.state.provider, settings, control_stop))
                 )
         try:
             yield
@@ -218,6 +232,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Phase 2b: Orbit Setup, PC data from agent 0.2.4, reports, messages and Windows updates
     for r in (setup, install_codes, pc_data, reports, compliance, messages, updates):
         app.include_router(r.router, prefix="/api")
+    # Phase 3: restrictions (the agent's GET /api/agent/policy and the dashboard API)
+    app.include_router(restrictions.agent_router, prefix="/api")
+    app.include_router(restrictions.router, prefix="/api")
+    # Phase 3: "Ask IT for USB access" (the tray's /api/agent/usb-requests, Restrictions -> Requests)
+    app.include_router(restriction_request_routes.agent_router, prefix="/api")
+    app.include_router(restriction_request_routes.router, prefix="/api")
+    # Settings > Data kept (how long history is kept)
+    app.include_router(retention_routes.router, prefix="/api")
     return app
 
 

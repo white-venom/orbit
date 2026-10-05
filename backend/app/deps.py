@@ -9,6 +9,7 @@ from typing import Annotated
 from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
+from .app_settings import get_setting
 from .config import Settings
 from .db import get_db
 from .errors import ApiError, forbidden
@@ -16,9 +17,16 @@ from .models import User
 from .permissions import has_permission
 from .providers.base import Provider
 from .scope import Scope
-from .security import COOKIE_NAME, STEP_UP_COOKIE, read_session_token, read_step_up
+from .security import COOKIE_NAME, STEP_UP_COOKIE, is_remembered, read_session_token, read_step_up
 
 DbDep = Annotated[Session, Depends(get_db)]
+
+# app_settings key: offer "Remember me on this computer" on the sign-in page (Settings > Sign-in, super admins).
+REMEMBER_SETTING = "auth.allow_remember"
+
+
+def remember_allowed(db: Session) -> bool:
+    return bool(get_setting(db, REMEMBER_SETTING))
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -52,6 +60,9 @@ def session_user(request: Request, db: DbDep, settings: SettingsDep) -> User:
         raise _not_authenticated() from exc
     user = db.get(User, user_id)
     if user is None or not user.is_active or payload.get("sv") != user.session_version:
+        raise _not_authenticated()
+    if is_remembered(payload) and not remember_allowed(db):
+        # A super admin turned "Remember me" off (e.g. Orbit is opened on shared PCs): remembered sign-ins end too.
         raise _not_authenticated()
     return user
 

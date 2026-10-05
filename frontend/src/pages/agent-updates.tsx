@@ -8,11 +8,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Pause, Play, RotateCcw, Rocket, Search, ShieldCheck, SlidersHorizontal, UserRoundX } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { useTree } from '@/lib/queries'
-import { absoluteTime, relativeTime } from '@/lib/format'
+import { absoluteTime, DASH, relativeTime } from '@/lib/format'
 import {
   agentStateStatus,
+  canPauseRollout,
   canRollBackTo,
   formatSize,
+  linuxAgentNote,
   locationLabel,
   notCheckingInHint,
   PERCENT_OPTIONS,
@@ -25,6 +27,7 @@ import {
   type AgentRollout,
   type AgentUpdatesPage,
   type AgentVersion,
+  type LinuxAgentDevice,
   type RolloutKind,
   type RolloutTarget,
 } from '@/lib/agent-updates'
@@ -318,6 +321,51 @@ function PercentDialog({ rollout, onOpenChange }: { rollout: AgentRollout; onOpe
   )
 }
 
+/** Linux devices: the Linux agent has its own versions (0.1.x) and is updated by its installer, never by a rollout. */
+function LinuxDevicesCard({ devices, installer }: { devices: LinuxAgentDevice[]; installer: string | null }) {
+  const cols: Column<LinuxAgentDevice>[] = [
+    {
+      key: 'host',
+      header: 'Device',
+      sort: (d) => d.hostname,
+      cell: (d) => (
+        <Link to={`/devices/${d.device_id}`} className="font-mono text-[12.5px] text-link hover:underline">
+          {d.hostname}
+        </Link>
+      ),
+    },
+    {
+      key: 'where',
+      header: 'Location',
+      sort: (d) => `${d.branch_name ?? ''} ${d.room_name ?? ''}`,
+      cell: (d) => <span className="text-muted">{locationLabel(d)}</span>,
+      hideBelow: 'lg',
+    },
+    {
+      key: 'current',
+      header: 'Linux agent',
+      mono: true,
+      sort: (d) => d.current_version,
+      cell: (d) => d.current_version ?? <span className="font-sans text-subtle">Not reported</span>,
+    },
+    {
+      key: 'how',
+      header: 'Updates',
+      className: 'whitespace-normal',
+      cell: (d) => <span className="block max-w-[420px] text-xs text-muted">{linuxAgentNote(d, installer)}</span>,
+    },
+  ]
+  return (
+    <Card>
+      <CardHeader
+        title="Linux devices"
+        description={`The Linux agent has its own versions${installer ? ` (newest Linux installer on the server: ${installer})` : ''}. The Windows versions and rollouts above don't apply to it.`}
+      />
+      <DataTable caption="Linux agent per device" rows={devices} columns={cols} rowKey={(d) => d.device_id} initialSort={{ key: 'host', dir: 'asc' }} />
+    </Card>
+  )
+}
+
 // ---------------------------------------------------------------------------------------------- page
 
 export function AgentUpdatesPage() {
@@ -401,6 +449,7 @@ export function AgentUpdatesPage() {
     {
       key: 'rollback',
       header: 'Rollback',
+      // Whether PCs may be taken back to this version: only with a signed rollback authorization (never the newest).
       cell: (v) =>
         v.rollback_available ? (
           <Tooltip content={`Signed rollback valid until ${absoluteTime(v.rollback_expires_at)}`}>
@@ -408,8 +457,12 @@ export function AgentUpdatesPage() {
               <StatusBadge status={{ kind: 'ok', label: `Allowed until ${absoluteTime(v.rollback_expires_at).split(',')[0]}` }} />
             </span>
           </Tooltip>
+        ) : v.version === latest ? (
+          DASH
         ) : (
-          <span className="text-subtle">Not signed</span>
+          <span className="text-subtle" title="PCs can't be taken back to this version: it has no signed rollback authorization">
+            No rollback
+          </span>
         ),
       hideBelow: 'md',
     },
@@ -439,11 +492,28 @@ export function AgentUpdatesPage() {
   ]
 
   const rolloutCols: Column<AgentRollout>[] = [
-    { key: 'version', header: 'Version', mono: true, sort: (r) => r.id, cell: (r) => <span className="font-medium text-text">{r.version}</span> },
+    {
+      key: 'version',
+      header: 'Version',
+      mono: true,
+      sort: (r) => r.id,
+      cell: (r) => (
+        <span className="flex flex-col items-start gap-0.5">
+          <span className="font-medium text-text">{r.version}</span>
+          {/* Phones: the Kind column is hidden, a rollback still says so. */}
+          {r.kind === 'rollback' ? (
+            <span className="font-sans sm:hidden">
+              <StatusBadge status={{ kind: 'warn', label: 'Rollback' }} />
+            </span>
+          ) : null}
+        </span>
+      ),
+    },
     {
       key: 'kind',
       header: 'Kind',
       cell: (r) => (r.kind === 'rollback' ? <StatusBadge status={{ kind: 'warn', label: 'Rollback' }} /> : <span className="text-muted">Update</span>),
+      hideBelow: 'sm',
     },
     {
       key: 'target',
@@ -476,16 +546,32 @@ export function AgentUpdatesPage() {
     {
       key: 'progress',
       header: 'Progress',
-      cell: (r) => (
-        <span className="flex flex-col leading-tight">
-          <span className="tabular-nums">
-            {r.devices_updated} of {r.devices_governed} updated
+      cell: (r) =>
+        r.state === 'superseded' ? (
+          <span className="text-subtle">A newer rollout decides</span>
+        ) : (
+          <span className="flex flex-col leading-tight">
+            <span className="tabular-nums">
+              {r.devices_updated} of {r.devices_governed} updated
+            </span>
+            {r.devices_failed > 0 ? <span className="text-xs text-crit">{r.devices_failed} failed</span> : null}
           </span>
-          {r.devices_failed > 0 ? <span className="text-xs text-crit">{r.devices_failed} failed</span> : null}
-        </span>
-      ),
+        ),
     },
-    { key: 'status', header: 'Status', cell: (r) => <StatusBadge status={rolloutStatus(r)} /> },
+    {
+      key: 'status',
+      header: 'Status',
+      cell: (r) => {
+        const s = rolloutStatus(r)
+        return (
+          <Tooltip content={s.help}>
+            <span tabIndex={0} className="inline-flex rounded-sm">
+              <StatusBadge status={s} />
+            </span>
+          </Tooltip>
+        )
+      },
+    },
     {
       key: 'started',
       header: 'Started',
@@ -509,15 +595,18 @@ export function AgentUpdatesPage() {
               Share
             </Button>
           ) : null}
-          <Button
-            size="sm"
-            icon={r.paused ? <Play /> : <Pause />}
-            onClick={() => pause.mutate(r)}
-            loading={pause.isPending && pause.variables?.id === r.id}
-            aria-label={`${r.paused ? 'Resume' : 'Pause'} the ${r.version} rollout`}
-          >
-            {r.paused ? 'Resume' : 'Pause'}
-          </Button>
+          {/* A finished or superseded rollout has nothing to pause (QA 2026-10-04). */}
+          {canPauseRollout(r) ? (
+            <Button
+              size="sm"
+              icon={r.paused ? <Play /> : <Pause />}
+              onClick={() => pause.mutate(r)}
+              loading={pause.isPending && pause.variables?.id === r.id}
+              aria-label={`${r.paused ? 'Resume' : 'Pause'} the ${r.version} rollout`}
+            >
+              {r.paused ? 'Resume' : 'Pause'}
+            </Button>
+          ) : null}
         </span>
       ),
     },
@@ -628,7 +717,7 @@ export function AgentUpdatesPage() {
           initialSort={{ key: 'version', dir: 'desc' }}
           empty={
             <EmptyState title="No versions published yet">
-              Upload a release built with infra\tools\New-OrbitRelease.ps1 on the host PC. See docs/setup/07-agent-updates.md.
+              Upload a release built with New-OrbitRelease.ps1 on the host PC (setup guide 07, agent updates).
             </EmptyState>
           }
         />
@@ -687,6 +776,8 @@ export function AgentUpdatesPage() {
           empty={<EmptyState title="No devices found">{stateFilter || search ? 'Clear the filter to see every device.' : 'Devices appear once the Orbit agent reports.'}</EmptyState>}
         />
       </Card>
+
+      {page?.linux_devices?.length ? <LinuxDevicesCard devices={page.linux_devices} installer={page.linux_installer_version ?? null} /> : null}
 
       {dialog && page ? (
         <RolloutDialog

@@ -1,0 +1,993 @@
+# OrbitPolicy.Common.ps1 - the fixed restriction map of agent 0.3.0 (Phase 3), shared by the policy engine
+# (policy\Orbit-Policy.ps1, scheduled task "\Orbit\Orbit Policy", SYSTEM) and the read-only collector
+# (collectors\policy.ps1, Zabbix key orbit.policy). Dot-sourced after collectors\OrbitCommon.ps1.
+# Windows PowerShell 5.1 (Windows 10/11, Server 2016+), no modules.
+#
+# The server sends intent only (docs/policy-contract.md): a known setting, a mode (off / report / enforce) and a value
+# from a fixed list. HOW a value is applied lives here, in signed agent code: fixed registry values (the machine
+# policies a domain GPO would write), service start types, Wi-Fi filters and AppLocker rules for a fixed list of
+# programs. A taken-over Orbit server can only switch these known restrictions; it can't name a key, a program or a
+# command. Paths, values and reasons: docs/project/PHASE3-PLAN.md sections 4-6 and 9.
+#
+# Registry access goes through a context (New-OrbitPolicyContext): HKLM in production, or a throw-away key under
+# HKCU\Software\OrbitPolicyTest-<name> for tests, so every write of the map can be tested without admin rights.
+# Outside HKLM, services, netsh, AppLocker and ending programs are only simulated (policy\sim.json) and listed as
+# planned actions. -PlanOnly (engine) lists every change and makes none.
+
+# ---------------------------------------------------------------- the fixed list (contract section 1)
+# Values in order from the loosest to the strictest ("stricter" in contract section 2 follows this order).
+$script:PolicySettings = [ordered]@{
+    usb_storage       = @('allowed', 'no_execute', 'read_only', 'company_only', 'blocked')
+    cd_dvd            = @('allowed', 'blocked')
+    phones_storage    = @('allowed', 'blocked')
+    autorun           = @('allowed', 'off')
+    downloads         = @('allowed', 'block_malware', 'block_programs', 'block_all')
+    uploads           = @('allowed', 'blocked')
+    rdp_clipboard     = @('allowed', 'text_in', 'blocked')
+    rdp_drives        = @('allowed', 'blocked')
+    rdp_devices       = @('allowed', 'blocked')
+    clipboard_history = @('allowed', 'off')
+    remote_tools      = @('allowed', 'blocked')
+    wifi_office_only  = @('off', 'on')
+    tethering         = @('allowed', 'blocked')
+    cloud_drives      = @('allowed', 'blocked')
+    screen_lock       = @('off')    # or the minutes '1'..'120' as a string; a smaller number is stricter
+}
+$script:PolicyModes = @('off', 'report', 'enforce')
+$script:PolicyStates = @('ok', 'drift', 'conflict', 'restart_pending', 'waiting_window', 'report_only', 'unlocked', 'not_supported', 'error', 'off')
+
+# Registry locations, relative to HKLM (64-bit view).
+$script:PolRsd       = 'SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices'
+$script:PolDisk      = $script:PolRsd + '\{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}'    # Removable Disks
+$script:PolCd        = $script:PolRsd + '\{53f56308-b6bf-11d0-94f2-00a0c91efb8b}'    # CD and DVD
+$script:PolWpd       = @(($script:PolRsd + '\{6AC27878-A6FA-4155-BA85-F98F491D4F33}'), ($script:PolRsd + '\{F33FDC04-D1AC-4E8E-9A30-19BBD4B108AE}'))  # WPD: phones, cameras (MTP)
+$script:PolFveSys    = 'SYSTEM\CurrentControlSet\Policies\Microsoft\FVE'                # BitLocker: deny write to drives without BitLocker
+$script:PolFveSw     = 'SOFTWARE\Policies\Microsoft\FVE'                                # BitLocker: the organisation's identification field
+$script:PolExplorer  = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer'
+$script:PolSystem    = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'      # "Machine inactivity limit"
+$script:PolWinSystem = 'SOFTWARE\Policies\Microsoft\Windows\System'
+$script:PolTs        = 'SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+$script:PolBrowsers  = [ordered]@{ chrome = 'SOFTWARE\Policies\Google\Chrome'; edge = 'SOFTWARE\Policies\Microsoft\Edge'; brave = 'SOFTWARE\Policies\BraveSoftware\Brave' }
+$script:PolFirefox   = 'SOFTWARE\Policies\Mozilla\Firefox'
+$script:PolOneDrive  = 'SOFTWARE\Policies\Microsoft\Windows\OneDrive'
+$script:PolDevInst   = 'SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions'
+# Phone USB tethering adapters (device installation "deny" list; compatible IDs): RNDIS (Android), RNDIS (misc class),
+# RNDIS by Microsoft OS descriptor, NCM. Value names are fixed and high so they don't clash with a list the PC has.
+$script:TetherIds    = [ordered]@{ '9001' = 'USB\Class_E0&SubClass_01&Prot_03'; '9002' = 'USB\Class_EF&SubClass_04&Prot_01'; '9003' = 'USB\MS_COMP_RNDIS'; '9004' = 'USB\Class_02&SubClass_0D' }
+# BitLocker To Go identification field of company pendrives (company_only): IT stamps approved pendrives on a PC with
+# this field (manage-bde -SetIdentifier), every PC writes only to drives that carry it.
+$script:CompanyDriveId = 'ORBIT'
+$script:DownloadValues = @{ allowed = 0; block_malware = 4; block_programs = 1; block_all = 3 }   # Chromium DownloadRestrictions
+# Programs blocked by name (process name = file name without .exe, lower case) -> what the report shows.
+$script:PolicyPrograms = [ordered]@{
+    remote_tools = [ordered]@{
+        'anydesk' = 'AnyDesk'; 'teamviewer' = 'TeamViewer'; 'teamviewer_service' = 'TeamViewer'; 'tv_w32' = 'TeamViewer'; 'tv_x64' = 'TeamViewer'
+        'teamviewer_desktop' = 'TeamViewer'; 'ultraviewer' = 'UltraViewer'; 'ultraviewer_desktop' = 'UltraViewer'; 'ultraviewer_service' = 'UltraViewer'
+        'rustdesk' = 'RustDesk'; 'utorrent' = 'uTorrent'; 'utorrentie' = 'uTorrent'; 'bittorrent' = 'BitTorrent'; 'bittorrentie' = 'BitTorrent'
+        'qbittorrent' = 'qBittorrent'; 'vuze' = 'Vuze'; 'azureus' = 'Vuze'; 'deluge' = 'Deluge'; 'deluged' = 'Deluge'
+        'transmission-qt' = 'Transmission'; 'transmission-daemon' = 'Transmission'; 'tixati' = 'Tixati'; 'bitcomet' = 'BitComet'; 'frostwire' = 'FrostWire'
+    }
+    cloud_drives = [ordered]@{ 'googledrivefs' = 'Google Drive'; 'googledrivesync' = 'Google Drive'; 'dropbox' = 'Dropbox' }
+}
+$script:PolicyMaxBytes = 256KB
+
+# ---------------------------------------------------------------- small helpers
+function Get-PolProp {
+    # Property of ConvertFrom-Json output or a hashtable, exact name (JSON keys are case-sensitive), strict-mode safe.
+    # A list comes back unrolled like any PowerShell output: wrap the call in @() where a list is expected.
+    param($Object, [string]$Name)
+    if ($null -eq $Object) { return $null }
+    if ($Object -is [Collections.IDictionary]) {
+        foreach ($k in @($Object.Keys)) { if ([string]$k -ceq $Name) { return $Object[$k] } }
+        return $null
+    }
+    foreach ($p in $Object.PSObject.Properties) { if ($p.Name -ceq $Name) { return $p.Value } }
+    return $null
+}
+
+function Get-PolPropRaw {
+    # Like Get-PolProp, but a list comes back whole (to tell a list from a single value). Assign it; don't pipe it.
+    param($Object, [string]$Name)
+    if ($null -eq $Object) { return $null }
+    foreach ($p in $Object.PSObject.Properties) { if ($p.Name -ceq $Name) { Write-Output -NoEnumerate $p.Value; return } }
+    return $null
+}
+
+function Test-PolObject {
+    # A JSON object from ConvertFrom-Json (a string wrapped in a PSObject also passes "-is [pscustomobject]").
+    param($Value)
+    return ($null -ne $Value -and $Value.PSObject.BaseObject -is [Management.Automation.PSCustomObject])
+}
+
+function Invoke-PolExe {
+    # Runs a Windows tool by its full path without a window; returns @{ Code; Out }. Throws when it hangs.
+    param([string]$Exe, [string]$Arguments, [int]$TimeoutMs = 30000)
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = Join-Path $env:SystemRoot "System32\$Exe"
+    $psi.Arguments = $Arguments
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $p = [Diagnostics.Process]::Start($psi)
+    $errTask = $p.StandardError.ReadToEndAsync()
+    $o = $p.StandardOutput.ReadToEnd()
+    if (-not $p.WaitForExit($TimeoutMs)) { try { $p.Kill() } catch { }; throw "$Exe $Arguments did not finish" }
+    return @{ Code = $p.ExitCode; Out = (($o + ' ' + $errTask.Result) -replace '\s+', ' ').Trim() }
+}
+
+function ConvertTo-PolPlain {
+    # ConvertFrom-Json output -> ordered hashtables and arrays (easy to change and to write back).
+    param($Object)
+    if ($null -eq $Object) { return $null }
+    if ($Object -is [Management.Automation.PSCustomObject]) {
+        $h = [ordered]@{}
+        foreach ($p in $Object.PSObject.Properties) { $h[$p.Name] = ConvertTo-PolPlain $p.Value }
+        return $h
+    }
+    if ($Object -is [Collections.IDictionary]) {
+        $h = [ordered]@{}
+        foreach ($k in @($Object.Keys)) { $h[[string]$k] = ConvertTo-PolPlain $Object[$k] }
+        return $h
+    }
+    if ($Object -is [Collections.IList] -and $Object -isnot [string]) {
+        $list = New-Object System.Collections.Generic.List[object]
+        foreach ($i in $Object) { $list.Add((ConvertTo-PolPlain $i)) }
+        return , $list.ToArray()
+    }
+    return $Object
+}
+
+function Get-PolClip {
+    param($Value, [int]$Max = 80)
+    if ($null -eq $Value) { return '' }
+    $t = ([string]$Value) -replace '[\x00-\x1f\x7f]', ' '
+    if ($t.Length -gt $Max) { $t = $t.Substring(0, $Max) + '...' }
+    return $t
+}
+
+function ConvertTo-PolIso {
+    param([datetime]$Utc)
+    return $Utc.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+}
+
+function ConvertFrom-PolIso {
+    # "2026-10-04T12:30:00Z" (or with an offset) -> a UTC DateTime; anything else -> $null.
+    param($Text)
+    if ($Text -isnot [string] -or $Text -notmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?(Z|[+-]\d{2}:\d{2})$') { return $null }
+    $d = [datetime]::MinValue
+    $styles = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
+    if ([datetime]::TryParse($Text, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$d)) { return [datetime]::SpecifyKind($d, [DateTimeKind]::Utc) }
+    return $null
+}
+
+function Read-PolJsonFile {
+    # A JSON file as ordered hashtables; $null when it is missing or unreadable.
+    param([string]$Path)
+    try {
+        if (-not (Test-Path -LiteralPath $Path)) { return $null }
+        $text = [IO.File]::ReadAllText($Path).TrimStart([char]0xFEFF)
+        if (-not $text.Trim()) { return $null }
+        return (ConvertTo-PolPlain ($text | ConvertFrom-Json))
+    } catch { return $null }
+}
+
+function Save-PolJsonFile {
+    # Writes the JSON next to the file and swaps it in, so a reader never sees half a file.
+    param([string]$Path, $Object, [int]$Depth = 10)
+    $tmp = $Path + '.tmp'
+    [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $Object -Depth $Depth -Compress), (New-Object Text.UTF8Encoding($false)))
+    if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) } else { [IO.File]::Move($tmp, $Path) }
+}
+
+function New-PolTarget {
+    # What Orbit applies for one setting: mode, value, Wi-Fi names.
+    param([string]$Mode = 'off', $Value = $null, $Ssids = @())
+    if ($Mode -eq 'off') { $Value = $null; $Ssids = @() }
+    return [ordered]@{ mode = $Mode; value = $Value; ssids = @($Ssids | Where-Object { $null -ne $_ }) }
+}
+
+function ConvertTo-PolTarget {
+    # A stored target (hashtable from JSON) -> a clean target; anything odd -> off.
+    param($Object)
+    $m = [string](Get-PolProp $Object 'mode')
+    if ($script:PolicyModes -cnotcontains $m) { return (New-PolTarget 'off') }
+    return (New-PolTarget $m (Get-PolProp $Object 'value') @(Get-PolProp $Object 'ssids'))
+}
+
+function Test-PolSameTarget {
+    param($A, $B)
+    if ($null -eq $A -or $null -eq $B) { return $false }
+    if ([string]$A.mode -cne [string]$B.mode -or [string]$A.value -cne [string]$B.value) { return $false }
+    $sa = @(@($A.ssids) | Sort-Object); $sb = @(@($B.ssids) | Sort-Object)
+    if ($sa.Count -ne $sb.Count) { return $false }
+    for ($i = 0; $i -lt $sa.Count; $i++) { if ([string]$sa[$i] -cne [string]$sb[$i]) { return $false } }
+    return $true
+}
+
+function Format-PolTarget {
+    param($Target)
+    if ($null -eq $Target -or $Target.mode -eq 'off') { return 'off' }
+    $t = '{0} {1}' -f $Target.mode, $Target.value
+    if (@($Target.ssids).Count -gt 0) { $t += ' (' + ((@($Target.ssids) | ForEach-Object { Get-PolClip $_ 32 }) -join ', ') + ')' }
+    return $t
+}
+
+# ---------------------------------------------------------------- strict check of the server's answer (contract 2)
+function Test-PolSsid {
+    # An office Wi-Fi name that is safe to hand to netsh: 1-32 bytes, no control characters, no quote, no trailing \.
+    param($Ssid)
+    if ($Ssid -isnot [string] -or $Ssid.Length -eq 0) { return $false }
+    if ([Text.Encoding]::UTF8.GetByteCount($Ssid) -gt 32) { return $false }
+    if ($Ssid -match '[\x00-\x1f\x7f"]' -or $Ssid.EndsWith('\')) { return $false }
+    return $true
+}
+
+function Test-PolValue {
+    param([string]$Setting, $Value)
+    if ($Value -isnot [string]) { return $false }
+    if ($Setting -eq 'screen_lock') { return ($Value -cmatch '^(off|[1-9]|[1-9][0-9]|1[01][0-9]|120)$') }
+    return (@($script:PolicySettings[$Setting]) -ccontains $Value)
+}
+
+function ConvertFrom-OrbitPolicyText {
+    # Checks the server's answer strictly. Returns @{ Policy; Errors }. Policy is $null (the whole answer refused, the
+    # cached one stays in force) when it isn't JSON, isn't format 1, or a core field is wrong. An unknown key, setting,
+    # mode or value is ignored and reported; a known setting with an unknown mode / value / Wi-Fi list keeps what the PC
+    # applied before (marked invalid).
+    param([string]$Text)
+    $errs = New-Object System.Collections.Generic.List[string]
+    $refuse = { param([string]$Why) $errs.Add("policy refused: $Why"); return [pscustomobject]@{ Policy = $null; Errors = $errs.ToArray() } }
+    if ($null -eq $Text -or [Text.Encoding]::UTF8.GetByteCount($Text) -gt $script:PolicyMaxBytes) { return (& $refuse 'empty or larger than 256 KB') }
+    $doc = $null
+    try { $doc = $Text.TrimStart([char]0xFEFF) | ConvertFrom-Json } catch { return (& $refuse ('not JSON: ' + (Get-PolClip $_.Exception.Message 120))) }
+    if (-not (Test-PolObject $doc)) { return (& $refuse 'not a JSON object') }
+    $known = @('format', 'policy_version', 'generated_at', 'profile', 'paused', 'settings', 'unlocks', 'stricter_allowed', 'request_token')
+    foreach ($p in $doc.PSObject.Properties) { if ($known -cnotcontains $p.Name) { $errs.Add("unknown key '$(Get-PolClip $p.Name 40)' ignored") } }
+
+    $format = Get-PolProp $doc 'format'
+    if (-not (($format -is [int] -or $format -is [long]) -and $format -eq 1)) { return (& $refuse "format is '$(Get-PolClip $format 20)', not 1") }
+    $version = Get-PolProp $doc 'policy_version'
+    if ($version -isnot [string] -or $version -cnotmatch '^[0-9a-f]{16}$') { return (& $refuse 'policy_version is not 16 hex characters') }
+    $paused = Get-PolProp $doc 'paused'
+    if ($null -eq $paused) { $paused = $false } elseif ($paused -isnot [bool]) { return (& $refuse 'paused is not true or false') }
+    $stricter = Get-PolProp $doc 'stricter_allowed'
+    if ($null -eq $stricter) { $stricter = $false; $errs.Add('stricter_allowed missing: only loosening changes are applied') }
+    elseif ($stricter -isnot [bool]) { return (& $refuse 'stricter_allowed is not true or false') }
+    $settingsObj = Get-PolProp $doc 'settings'
+    if (-not (Test-PolObject $settingsObj)) { return (& $refuse 'settings is not an object') }
+    $generated = Get-PolProp $doc 'generated_at'
+    $generatedAt = ConvertFrom-PolIso $generated
+    if ($null -eq $generatedAt) { $errs.Add('generated_at is not a UTC time; ignored') }
+    $profile = Get-PolProp $doc 'profile'
+    if ($null -ne $profile -and $profile -isnot [string]) { $errs.Add('profile is not text; ignored'); $profile = $null }
+    # The tray's "Ask IT for USB access" token (contract section 5): 64 lower-case hex, or left out.
+    $requestToken = Get-PolProp $doc 'request_token'
+    if ($null -ne $requestToken -and ($requestToken -isnot [string] -or $requestToken -cnotmatch '^[0-9a-f]{64}$')) {
+        $errs.Add('request_token is not 64 hex characters; ignored'); $requestToken = $null
+    }
+
+    $names = @($script:PolicySettings.Keys)
+    $settings = [ordered]@{}
+    foreach ($p in $settingsObj.PSObject.Properties) {
+        $name = $p.Name
+        if ($names -cnotcontains $name) { $errs.Add("unknown setting '$(Get-PolClip $name 40)' ignored"); continue }
+        $e = $p.Value
+        $why = $null
+        if (-not (Test-PolObject $e)) { $why = 'not an object' }
+        else {
+            $allowedKeys = @('mode', 'value'); if ($name -eq 'wifi_office_only') { $allowedKeys += 'ssids' }
+            foreach ($k in $e.PSObject.Properties) { if ($allowedKeys -cnotcontains $k.Name) { $errs.Add("setting '$name': unknown key '$(Get-PolClip $k.Name 40)' ignored") } }
+            $mode = Get-PolProp $e 'mode'
+            $value = Get-PolProp $e 'value'
+            $ssids = @()
+            if ($script:PolicyModes -cnotcontains $mode) { $why = "unknown mode '$(Get-PolClip $mode 30)'" }
+            elseif ($mode -ne 'off' -and -not (Test-PolValue $name $value)) { $why = "unknown value '$(Get-PolClip $value 30)'" }
+            elseif ($name -eq 'wifi_office_only' -and $mode -ne 'off' -and $value -eq 'on') {
+                $raw = Get-PolPropRaw $e 'ssids'
+                if ($raw -isnot [array]) { $why = 'value "on" needs the list of office Wi-Fi names (ssids)' }
+                else {
+                    foreach ($s in $raw) {
+                        if (-not (Test-PolSsid $s)) { $why = "Wi-Fi name '$(Get-PolClip $s 40)' is not allowed (1-32 bytes, no quote or control character)"; break }
+                        if ($ssids -cnotcontains $s) { $ssids += $s }
+                    }
+                    if (-not $why -and ($ssids.Count -eq 0 -or $ssids.Count -gt 32)) { $why = 'ssids must list 1 to 32 office Wi-Fi names' }
+                }
+            }
+        }
+        if ($why) { $errs.Add("setting '$name': $why; the last applied state is kept"); $settings[$name] = [ordered]@{ invalid = $true; why = $why }; continue }
+        $settings[$name] = New-PolTarget $mode $value $ssids
+    }
+
+    $unlocks = @()
+    $rawU = Get-PolPropRaw $doc 'unlocks'
+    if ($null -ne $rawU) {
+        if ($rawU -isnot [array]) { $errs.Add('unlocks is not a list; ignored') }
+        else {
+            foreach ($u in $rawU) {
+                if ($unlocks.Count -ge 100) { $errs.Add('more than 100 unlocks; the rest ignored'); break }
+                if (-not (Test-PolObject $u)) { $errs.Add('an unlock is not an object; ignored'); continue }
+                foreach ($k in $u.PSObject.Properties) { if (@('id', 'setting', 'until') -cnotcontains $k.Name) { $errs.Add("unlock: unknown key '$(Get-PolClip $k.Name 40)' ignored") } }
+                $id = Get-PolProp $u 'id'; $set = Get-PolProp $u 'setting'; $until = ConvertFrom-PolIso (Get-PolProp $u 'until')
+                if (-not ($id -is [int] -or $id -is [long])) { $errs.Add('an unlock has no numeric id; ignored'); continue }
+                if ($names -cnotcontains $set) { $errs.Add("unlock $id names an unknown setting '$(Get-PolClip $set 40)'; ignored"); continue }
+                if ($null -eq $until) { $errs.Add("unlock $id has no valid UTC end time; ignored"); continue }
+                $unlocks += [ordered]@{ id = [long]$id; setting = [string]$set; until = (ConvertTo-PolIso $until) }
+            }
+        }
+    }
+    $policy = [ordered]@{
+        format = 1; policy_version = $version
+        generated_at = $(if ($generatedAt) { ConvertTo-PolIso $generatedAt } else { $null })
+        profile = $(if ($profile) { Get-PolClip $profile 200 } else { $null })
+        paused = [bool]$paused; stricter_allowed = [bool]$stricter
+        settings = $settings; unlocks = $unlocks
+        request_token = $requestToken
+    }
+    return [pscustomobject]@{ Policy = $policy; Errors = $errs.ToArray() }
+}
+
+# ---------------------------------------------------------------- "stricter" (contract section 2)
+function Get-PolModeRank { param([string]$Mode) if ($Mode -eq 'enforce') { return 1 }; return 0 }
+
+function Get-PolValueRank {
+    param([string]$Setting, $Value)
+    if ($Setting -eq 'screen_lock') { if (-not $Value -or $Value -eq 'off') { return 0 }; return (1000 - [int]$Value) }
+    $i = [array]::IndexOf([string[]]@($script:PolicySettings[$Setting]), [string]$Value)
+    return [Math]::Max(0, $i)
+}
+
+function Test-PolStricter {
+    # True when going from the applied target $Old to $New tightens this PC: mode off/report -> enforce, a value further
+    # right in the fixed list (screen_lock: fewer minutes), or an office Wi-Fi network dropped from the list. Report mode
+    # changes nothing on the PC, so off <-> report is never stricter; an unlock, a pause or a looser value never is.
+    param([string]$Setting, $New, $Old)
+    $nm = Get-PolModeRank $New.mode; $om = Get-PolModeRank $Old.mode
+    if ($nm -ne $om) { return ($nm -gt $om) }
+    if ($nm -eq 0) { return $false }
+    $nv = Get-PolValueRank $Setting $New.value; $ov = Get-PolValueRank $Setting $Old.value
+    if ($nv -ne $ov) { return ($nv -gt $ov) }
+    if ($Setting -eq 'wifi_office_only' -and $New.value -eq 'on') {
+        foreach ($s in @($Old.ssids)) { if (@($New.ssids) -cnotcontains $s) { return $true } }
+    }
+    return $false
+}
+
+# ---------------------------------------------------------------- context, facts, simulation
+function New-OrbitPolicyContext {
+    # Root 'HKLM' = this PC (production). Root 'HKCU\Software\OrbitPolicyTest-<name>' = tests: every registry write
+    # lands in that key, and services / netsh / AppLocker / programs are simulated in <DataDir>\policy\sim.json.
+    param([string]$Root = 'HKLM', [Parameter(Mandatory = $true)][string]$DataDir, [switch]$PlanOnly, [string]$FactsFile)
+    if ($Root -eq 'HKLM') {
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+        $prefix = ''; $production = $true
+    } elseif ($Root -match '^HKCU\\Software\\OrbitPolicyTest-[A-Za-z0-9-]{1,40}$') {
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser, [Microsoft.Win32.RegistryView]::Registry64)
+        $prefix = $Root.Substring(5) + '\'; $production = $false
+    } else { throw "RegistryRoot must be HKLM or HKCU\Software\OrbitPolicyTest-<name>, not '$Root'" }
+    $ctx = @{
+        Root = $Root; Base = $base; Prefix = $prefix; Production = $production; PlanOnly = [bool]$PlanOnly
+        DataDir = $DataDir; PolicyDir = (Join-Path $DataDir 'policy')
+        Actions = (New-Object System.Collections.Generic.List[object])
+        Sim = $null; WlanState = $null; ReadCache = $null; Facts = $null
+    }
+    if (-not $production) {
+        $sim = Read-PolJsonFile (Join-Path $ctx.PolicyDir 'sim.json')
+        if ($null -eq $sim) { $sim = [ordered]@{} }
+        foreach ($k in @('wlan', 'applocker')) { if ($null -eq $sim[$k]) { $sim[$k] = [ordered]@{} } }
+        if ($null -eq $sim.wlan['denyall']) { $sim.wlan['denyall'] = $false }
+        if ($null -eq $sim.wlan['allow']) { $sim.wlan['allow'] = @() }
+        if ($null -eq $sim.applocker['rules']) { $sim.applocker['rules'] = @() }
+        if ($null -eq $sim.applocker['enforcement']) { $sim.applocker['enforcement'] = 'NotConfigured' }
+        if ($null -eq $sim.applocker['foreign']) { $sim.applocker['foreign'] = $false }
+        if ($null -eq $sim['appidsvc_start']) { $sim['appidsvc_start'] = 3 }
+        if ($null -eq $sim['processes']) { $sim['processes'] = @() }
+        $ctx.Sim = $sim
+    }
+    $ctx.Facts = Get-OrbitPolicyFacts -Ctx $ctx -FactsFile $FactsFile
+    return $ctx
+}
+
+function Save-PolSim {
+    param($Ctx)
+    if ($Ctx.Production -or $Ctx.PlanOnly -or $null -eq $Ctx.Sim) { return }
+    if (-not (Test-Path -LiteralPath $Ctx.PolicyDir)) { New-Item -ItemType Directory -Path $Ctx.PolicyDir -Force | Out-Null }
+    Save-PolJsonFile (Join-Path $Ctx.PolicyDir 'sim.json') $Ctx.Sim
+}
+
+function Add-PolAction {
+    # One change Orbit makes (or would make): for the -Json summary, -PlanOnly and the tests.
+    param($Ctx, [string]$Setting, [string]$Kind, [string]$Text, [bool]$System = $false)
+    $done = -not $Ctx.PlanOnly
+    if ($System -and -not $Ctx.Production) { $done = $false }   # simulated outside HKLM
+    $Ctx.Actions.Add([ordered]@{ setting = $Setting; kind = $Kind; text = $Text; done = $done })
+}
+
+function Get-PolLmValue {
+    # One value from this PC's HKLM (64-bit view), read-only, $null when missing.
+    param([string]$Path, [string]$Name)
+    $k = $null
+    try {
+        $lm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+        $k = $lm.OpenSubKey($Path, $false)
+        if (-not $k) { return $null }
+        return $k.GetValue($Name, $null)
+    } catch { return $null } finally { if ($k) { $k.Close() } }
+}
+
+function Test-PolLmKey {
+    param([string]$Path)
+    $k = $null
+    try {
+        $lm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+        $k = $lm.OpenSubKey($Path, $false)
+        return [bool]$k
+    } catch { return $false } finally { if ($k) { $k.Close() } }
+}
+
+function Get-OrbitPolicyFacts {
+    # What this PC can do (all fast registry reads): edition (Home = "Core*"), build, RDP host, Wi-Fi, AppLocker,
+    # BitLocker, the boot id (restart detection) and which services exist. A -FactsFile (tests, -PlanOnly) overrides.
+    param($Ctx, [string]$FactsFile)
+    $cv = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $f = [ordered]@{}
+    $f.edition = [string](Get-PolLmValue $cv 'EditionID'); if (-not $f.edition) { $f.edition = 'unknown' }
+    $f.home = ($f.edition -match '^Core')
+    $f.server = ([string](Get-PolLmValue $cv 'InstallationType') -like 'Server*')
+    $b = 0; [void][int]::TryParse([string](Get-PolLmValue $cv 'CurrentBuildNumber'), [ref]$b); $f.build = $b
+    $u = Get-PolLmValue $cv 'UBR'; $f.ubr = $(if ($null -ne $u) { [int]$u } else { 0 })
+    $role = $null
+    try {
+        $inst = Read-PolJsonFile (Join-Path $Ctx.DataDir 'installed.json')
+        $r = [string](Get-PolProp $inst 'role'); if (@('pc', 'server', 'rdp_server') -contains $r) { $role = $r }
+    } catch { }
+    if (-not $role) { $role = $(if ($f.server) { 'server' } else { 'pc' }) }
+    $f.role = $role
+    # Remote Desktop allowed: the policy value wins over the local setting (0 = connections allowed).
+    $deny = Get-PolLmValue 'SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' 'fDenyTSConnections'
+    if ($null -eq $deny) { $deny = Get-PolLmValue 'SYSTEM\CurrentControlSet\Control\Terminal Server' 'fDenyTSConnections' }
+    $f.rdp_host = ($role -eq 'rdp_server') -or ($null -ne $deny -and [int]$deny -eq 0)
+    $wifi = $false
+    try { $wifi = @([Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { $_.NetworkInterfaceType -eq 'Wireless80211' }).Count -gt 0 } catch { }
+    $f.wlan = $wifi -and (Test-PolLmKey 'SYSTEM\CurrentControlSet\Services\WlanSvc')
+    $f.applocker = (-not $f.home) -and (Test-PolLmKey 'SYSTEM\CurrentControlSet\Services\AppIDSvc') -and
+        (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules\AppLocker\AppLocker.psd1'))
+    $f.bitlocker = Test-PolLmKey 'SYSTEM\CurrentControlSet\Services\BDESVC'
+    $boot = Get-PolLmValue 'SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters' 'BootId'
+    if ($null -ne $boot) { $f.boot_id = [string]$boot }
+    else {
+        try { $f.boot_id = ConvertTo-PolIso (Get-CimInstance -ClassName Win32_OperatingSystem -Property LastBootUpTime -ErrorAction Stop).LastBootUpTime } catch { $f.boot_id = 'unknown' }
+    }
+    # Per-direction RDP clipboard: Server 2022 with the July 2024 update (KB5040437, build 20348.2582), Windows 11
+    # 22H2 / 23H2 with the July 2024 update, Windows 11 24H2 / Server 2025 and newer (lab-checked per build).
+    $f.clip_direction = ($f.build -eq 20348 -and $f.ubr -ge 2582) -or (($f.build -eq 22621 -or $f.build -eq 22631) -and $f.ubr -ge 3880) -or ($f.build -ge 26100)
+    $svc = [ordered]@{}
+    foreach ($s in @('USBSTOR', 'UASPStor', 'icssvc', 'SharedAccess')) { $svc[$s] = $(if ($Ctx.Production) { Test-PolLmKey "SYSTEM\CurrentControlSet\Services\$s" } else { $true }) }
+    $f.services = $svc
+    if ($FactsFile) {
+        $o = Read-PolJsonFile $FactsFile
+        if ($null -eq $o) { throw "FactsFile is not readable JSON: $FactsFile" }
+        foreach ($k in @($o.Keys)) {
+            if ($k -eq 'services') { foreach ($s in @($o[$k].Keys)) { $f.services[$s] = [bool]$o[$k][$s] } }
+            else { $f[$k] = $o[$k] }
+        }
+    }
+    return $f
+}
+
+# ---------------------------------------------------------------- registry slots
+function New-PolRegSlot {
+    param([string]$Path, [string]$Name, $Data, [string]$Type = 'DWord', [switch]$NoActual)
+    return @{ Kind = 'reg'; Path = $Path; Name = $Name; Type = $Type; Data = $Data; Service = $null; Stop = $false; NoActual = [bool]$NoActual; Id = "reg:$Path\$Name" }
+}
+
+function New-PolSvcSlot {
+    # A service's start type (0 boot, 1 system, 2 auto, 3 manual, 4 disabled). Stop = also stop it when disabling.
+    param([string]$Service, [int]$Start, [switch]$Stop)
+    return @{ Kind = 'svc'; Path = "SYSTEM\CurrentControlSet\Services\$Service"; Name = 'Start'; Type = 'DWord'; Data = $Start; Service = $Service; Stop = [bool]$Stop; NoActual = $false; Id = "svc:$Service" }
+}
+
+function Read-OrbitRegValue {
+    # @{ Exists; Type (RegistryValueKind name); Data } of one value under the context's root.
+    param($Ctx, [string]$Path, [string]$Name)
+    $key = "$Path|$Name"
+    if ($null -ne $Ctx.ReadCache -and $Ctx.ReadCache.ContainsKey($key)) { return $Ctx.ReadCache[$key] }
+    $out = @{ Exists = $false; Type = $null; Data = $null }
+    $k = $null
+    try {
+        $k = $Ctx.Base.OpenSubKey($Ctx.Prefix + $Path, $false)
+        if ($k -and @($k.GetValueNames()) -contains $Name) {
+            $out = @{ Exists = $true; Type = [string]$k.GetValueKind($Name); Data = $k.GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
+        }
+    } catch { } finally { if ($k) { $k.Close() } }
+    if ($null -ne $Ctx.ReadCache) { $Ctx.ReadCache[$key] = $out }
+    return $out
+}
+
+function Write-OrbitRegValue {
+    # Sets one value under the context's root ($Data $null = deletes the value). Throws on failure.
+    param($Ctx, [string]$Path, [string]$Name, [string]$Type, $Data)
+    if ($null -ne $Ctx.ReadCache) { $Ctx.ReadCache.Clear() }
+    if ($null -eq $Data) {
+        $k = $Ctx.Base.OpenSubKey($Ctx.Prefix + $Path, $true)
+        if ($k) { try { $k.DeleteValue($Name, $false) } finally { $k.Close() } }
+        return
+    }
+    $k = $Ctx.Base.CreateSubKey($Ctx.Prefix + $Path)
+    if (-not $k) { throw "cannot open $Path for writing" }
+    try {
+        $kind = [Microsoft.Win32.RegistryValueKind]$Type
+        switch ($Type) {
+            'DWord' { $v = [int]$Data }
+            'QWord' { $v = [long]$Data }
+            'MultiString' { $v = [string[]]@($Data) }
+            'Binary' { $v = [byte[]]$Data }
+            default { $v = [string]$Data }
+        }
+        $k.SetValue($Name, $v, $kind)
+    } finally { $k.Close() }
+}
+
+function Test-OrbitSlotMatch {
+    # Does the current value ($Current from Read-OrbitRegValue) equal what the slot wants? Data $null = must be absent.
+    param($Slot, $Current)
+    if ($null -eq $Slot.Data) { return (-not $Current.Exists) }
+    if (-not $Current.Exists) { return $false }
+    if ($Slot.Type -eq 'DWord') { return ($Current.Type -eq 'DWord' -and [int64]$Current.Data -eq [int64]$Slot.Data) }
+    return ($Current.Type -eq $Slot.Type -and [string]$Current.Data -ceq [string]$Slot.Data)
+}
+
+function Format-PolData {
+    param($Data)
+    if ($null -eq $Data) { return 'missing' }
+    if ($Data -is [array]) { return (Get-PolClip ($Data -join ';') 60) }
+    return (Get-PolClip $Data 60)
+}
+
+function Format-PolSlotDiff {
+    param($Slot, $Current)
+    $now = if ($Current.Exists) { Format-PolData $Current.Data } else { 'missing' }
+    if ($Slot.Kind -eq 'svc') { return ('{0} start type is {1}, should be {2}' -f $Slot.Service, $now, (Format-PolData $Slot.Data)) }
+    return ('{0} is {1}, should be {2}' -f $Slot.Name, $now, (Format-PolData $Slot.Data))
+}
+
+function Get-PolStartWord {
+    param([int]$Start, [bool]$Delayed)
+    switch ($Start) { 0 { return 'boot' } 1 { return 'system' } 2 { if ($Delayed) { return 'delayed-auto' }; return 'auto' } 3 { return 'demand' } default { return 'disabled' } }
+}
+
+function Set-OrbitSlot {
+    # Writes one slot. In production a service's start type goes through sc.exe (the service manager keeps its own copy
+    # of it) and a disabled service with Stop is stopped; everything else is a registry write under the root.
+    param($Ctx, [string]$Setting, $Slot, $Data, [string]$Type, [bool]$Delayed = $false)
+    $where = '{0}\{1}\{2}' -f $Ctx.Root, $Slot.Path, $Slot.Name
+    if ($Slot.Kind -eq 'svc') {
+        if ($null -eq $Data) { return }   # a service start type is never deleted
+        $args1 = 'config {0} start= {1}' -f $Slot.Service, (Get-PolStartWord ([int]$Data) $Delayed)
+        Add-PolAction $Ctx $Setting 'service' ('sc.exe ' + $args1) $true
+        if ($Ctx.PlanOnly) { return }
+        if ($Ctx.Production) {
+            $r = Invoke-PolExe 'sc.exe' $args1
+            if ($r.Code -ne 0) { throw ('sc.exe {0} failed (exit {1}): {2}' -f $args1, $r.Code, (Get-PolClip $r.Out 160)) }
+            if ($null -ne $Ctx.ReadCache) { $Ctx.ReadCache.Clear() }
+        } else { Write-OrbitRegValue $Ctx $Slot.Path 'Start' 'DWord' $Data }
+        if ($Slot.Stop -and [int]$Data -eq 4) {
+            Add-PolAction $Ctx $Setting 'service' ('stop service {0}' -f $Slot.Service) $true
+            if ($Ctx.Production) { try { Stop-Service -Name $Slot.Service -Force -ErrorAction Stop } catch { } }
+        }
+        if ([int]$Data -eq 2 -and $Ctx.Production) { try { Start-Service -Name $Slot.Service -ErrorAction Stop } catch { } }
+        return
+    }
+    if ($null -eq $Data) { Add-PolAction $Ctx $Setting 'registry' "delete $where" }
+    else { Add-PolAction $Ctx $Setting 'registry' ('set {0} = {1} ({2})' -f $where, (Format-PolData $Data), $Type) }
+    if ($Ctx.PlanOnly) { return }
+    Write-OrbitRegValue $Ctx $Slot.Path $Slot.Name $Type $Data
+}
+
+function ConvertTo-PolStored {
+    # Registry data as JSON can keep it (binary as base64).
+    param([string]$Type, $Data)
+    if ($null -eq $Data) { return $null }
+    switch ($Type) {
+        'Binary' { return [Convert]::ToBase64String([byte[]]$Data) }
+        'MultiString' { return , @([string[]]$Data) }
+        'DWord' { return [int64]$Data }
+        'QWord' { return [int64]$Data }
+        default { return [string]$Data }
+    }
+}
+
+function ConvertFrom-PolStored {
+    param([string]$Type, $Data)
+    if ($null -eq $Data) { return $null }
+    if ($Type -eq 'Binary') { return , ([Convert]::FromBase64String([string]$Data)) }
+    if ($Type -eq 'MultiString') { return , @([string[]]@($Data)) }
+    if ($Type -eq 'DWord') { return [int]([int64]$Data) }
+    return $Data
+}
+
+function New-PolBeforeRecord {
+    # The value a slot had before Orbit first managed it (restored on off / undo / pause / uninstall).
+    param($Ctx, $Slot)
+    $cur = Read-OrbitRegValue $Ctx $Slot.Path $Slot.Name
+    $rec = [ordered]@{ kind = $Slot.Kind; path = $Slot.Path; name = $Slot.Name; service = $Slot.Service; existed = [bool]$cur.Exists
+                       type = $cur.Type; data = (ConvertTo-PolStored $cur.Type $cur.Data); delayed = $false }
+    if ($Slot.Kind -eq 'svc') {
+        $d = Read-OrbitRegValue $Ctx $Slot.Path 'DelayedAutostart'
+        $rec.delayed = ($d.Exists -and [int64]$d.Data -eq 1)
+    }
+    return $rec
+}
+
+function Restore-OrbitRecord {
+    # Puts one before-value back. Returns $true when something changed. Wi-Fi filters: Orbit removes only the ones it
+    # added (a filter the PC already had is never touched).
+    param($Ctx, [string]$Setting, $Rec)
+    $kind = [string]$Rec['kind']
+    if ($kind -eq 'wlan') {
+        if ([bool]$Rec['existed']) { return $false }
+        $w = Get-OrbitWlanState $Ctx
+        if ($Rec['filter'] -eq 'denyall') {
+            if (-not $w.DenyAll) { return $false }
+            Invoke-OrbitNetsh $Ctx $Setting 'wlan delete filter permission=denyall networktype=infrastructure' 'denyall' $null $false
+        } else {
+            if ($w.Allow -cnotcontains [string]$Rec['ssid']) { return $false }
+            Invoke-OrbitNetsh $Ctx $Setting ('wlan delete filter permission=allow ssid="{0}" networktype=infrastructure' -f $Rec['ssid']) 'allow' ([string]$Rec['ssid']) $false
+        }
+        return $true
+    }
+    $slot = @{ Kind = $kind; Path = [string]$Rec['path']; Name = [string]$Rec['name']; Service = $Rec['service']; Stop = $false; Type = $Rec['type']; Data = $null; Id = '' }
+    $cur = Read-OrbitRegValue $Ctx $slot.Path $slot.Name
+    if ([bool]$Rec['existed']) {
+        $slot.Type = [string]$Rec['type']; $slot.Data = ConvertFrom-PolStored $slot.Type $Rec['data']
+        if (Test-OrbitSlotMatch $slot $cur) { return $false }
+        Set-OrbitSlot $Ctx $Setting $slot $slot.Data $slot.Type ([bool]$Rec['delayed'])
+        return $true
+    }
+    if ($kind -eq 'svc' -or -not $cur.Exists) { return $false }
+    Set-OrbitSlot $Ctx $Setting $slot $null 'DWord'
+    return $true
+}
+
+# ---------------------------------------------------------------- Wi-Fi filters (netsh wlan)
+function Get-OrbitWlanState {
+    # The PC's user Wi-Fi filters ("netsh wlan show filters"; Group Policy filters are not Orbit's): the SSIDs on the
+    # allow list and whether "deny all" is on. English Windows output (lab-checked); anything else gives Ok = $false.
+    param($Ctx)
+    if ($null -ne $Ctx.WlanState) { return $Ctx.WlanState }
+    if (-not $Ctx.Production) {
+        $s = @{ Ok = $true; DenyAll = [bool]$Ctx.Sim.wlan['denyall']; Allow = @($Ctx.Sim.wlan['allow'] | Where-Object { $_ }); Error = $null }
+        $Ctx.WlanState = $s; return $s
+    }
+    $s = @{ Ok = $false; DenyAll = $false; Allow = @(); Error = $null }
+    try {
+        $psi = New-Object Diagnostics.ProcessStartInfo
+        $psi.FileName = Join-Path $env:SystemRoot 'System32\netsh.exe'
+        $psi.Arguments = 'wlan show filters'
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
+        $p = [Diagnostics.Process]::Start($psi)
+        $lines = @($p.StandardOutput.ReadToEnd() -split "`r?`n")
+        if (-not $p.WaitForExit(15000)) { try { $p.Kill() } catch { } }
+        $section = $null; $seen = 0
+        foreach ($l in $lines) {
+            $l = [string]$l
+            if ($l -match '^\s*(Allow|Block) list on the system \((user|group policy)\)') { $section = '{0}-{1}' -f $Matches[1], $Matches[2]; $seen++; continue }
+            $t = $l.Trim()
+            if (-not $t -or $t -match '^-+$' -or $t -eq '<None>') { continue }
+            if ($section -eq 'Allow-user' -and $t -match '^SSID: "(.*)", Type: Infrastructure') { $s.Allow += $Matches[1] }
+            elseif ($section -eq 'Block-user' -and $t -notmatch '^SSID:' -and $t -match 'Infrastructure') { $s.DenyAll = $true }
+        }
+        if ($seen -eq 0) { $s.Error = 'netsh wlan show filters gave no filter lists (no WLAN service, or not English Windows)' } else { $s.Ok = $true }
+    } catch { $s.Error = 'netsh wlan show filters failed: ' + (Get-PolClip $_.Exception.Message 120) }
+    $Ctx.WlanState = $s
+    return $s
+}
+
+function Invoke-OrbitNetsh {
+    # One "netsh wlan add/delete filter" call. The SSID was checked (no quote or control character), so quoting it is safe.
+    param($Ctx, [string]$Setting, [string]$Arguments, [string]$Filter, [string]$Ssid, [bool]$Add)
+    Add-PolAction $Ctx $Setting 'wifi' ('netsh ' + $Arguments) $true
+    if ($Ctx.PlanOnly) { return }
+    if (-not $Ctx.Production) {
+        if ($Filter -eq 'denyall') { $Ctx.Sim.wlan['denyall'] = $Add }
+        else {
+            $list = @($Ctx.Sim.wlan['allow'] | Where-Object { $_ -cne $Ssid })
+            if ($Add) { $list += $Ssid }
+            $Ctx.Sim.wlan['allow'] = $list
+        }
+    } else {
+        $r = Invoke-PolExe 'netsh.exe' $Arguments
+        if ($r.Code -ne 0) { throw ('netsh {0} failed (exit {1}): {2}' -f $Arguments, $r.Code, (Get-PolClip $r.Out 160)) }
+    }
+    $Ctx.WlanState = $null
+}
+
+# ---------------------------------------------------------------- the map: setting + value -> how
+function Get-OrbitDesired {
+    # The fixed "how" for one setting and value on this PC:
+    #   Slots    registry values / service start types (Data $null = the value must be absent)
+    #   Wlan     office SSIDs (Wi-Fi filters), Programs: process names to block (AppLocker + program guard)
+    #   Restart  Windows applies the change fully only after a restart (storage access rights, per-direction clipboard)
+    #   Supported = $false + Detail when this PC can't do it (edition, Windows version, not an RDP host, no Wi-Fi).
+    # Slots are filled even when not supported, so the actual state can still be read.
+    param([string]$Setting, [string]$Value, [string[]]$Ssids = @(), $Facts, [string]$PolicyDir)
+    $d = @{ Supported = $true; Detail = $null; Slots = @(); Wlan = $null; Programs = @(); AppLockerSet = $null; Restart = $false }
+    $one = { param($on) if ($on) { 1 } else { $null } }
+    switch ($Setting) {
+        'usb_storage' {
+            $deny = @{ allowed = @(0, 0, 0); no_execute = @(0, 0, 1); read_only = @(0, 1, 1); company_only = @(0, 0, 1); blocked = @(1, 1, 1) }[$Value]
+            if ($null -eq $deny) { $deny = @(0, 0, 0) }
+            if ($Facts.home) {
+                # Windows Home has no storage access policies: the USB storage drivers are turned off instead (KB823732;
+                # UASPStor for USB 3 disks). Works at the next plug-in, "blocked" only.
+                if ($Value -eq 'blocked') {
+                    foreach ($s in @('USBSTOR', 'UASPStor')) { if ($Facts.services[$s]) { $d.Slots += New-PolSvcSlot $s 4 } }
+                    $d.Detail = 'Windows Home: the USB storage drivers are off (applies at the next plug-in)'
+                } elseif ($Value -ne 'allowed') {
+                    $d.Supported = $false; $d.Detail = 'Windows Home has no USB read-only rules: only "allowed" or "blocked" (upgrade to Pro for the other modes)'
+                }
+                return $d
+            }
+            $d.Slots = @(
+                (New-PolRegSlot $script:PolDisk 'Deny_Read' (& $one $deny[0])),
+                (New-PolRegSlot $script:PolDisk 'Deny_Write' (& $one $deny[1])),
+                (New-PolRegSlot $script:PolDisk 'Deny_Execute' (& $one $deny[2])))
+            if ($Value -eq 'company_only') {
+                # Write only to BitLocker To Go pendrives stamped with the firm's identification field; read-only elsewhere.
+                $d.Slots += New-PolRegSlot $script:PolFveSys 'RDVDenyWriteAccess' 1
+                $d.Slots += New-PolRegSlot $script:PolFveSys 'RDVDenyCrossOrg' 1
+                $d.Slots += New-PolRegSlot $script:PolFveSw 'IdentificationField' 1
+                $d.Slots += New-PolRegSlot $script:PolFveSw 'IdentificationFieldString' $script:CompanyDriveId 'String'
+                if (-not $Facts.bitlocker) { $d.Supported = $false; $d.Detail = 'BitLocker is not available on this PC (company pendrives need it)' }
+            }
+            $d.Restart = $true
+        }
+        'cd_dvd' {
+            $on = ($Value -eq 'blocked')
+            $d.Slots = @((New-PolRegSlot $script:PolCd 'Deny_Read' (& $one $on)), (New-PolRegSlot $script:PolCd 'Deny_Write' (& $one $on)))
+            if ($on -and $Facts.home) { $d.Supported = $false; $d.Detail = 'Windows Home has no CD/DVD access rules' }
+            $d.Restart = $true
+        }
+        'phones_storage' {
+            $on = ($Value -eq 'blocked')
+            foreach ($p in $script:PolWpd) { $d.Slots += New-PolRegSlot $p 'Deny_Read' (& $one $on); $d.Slots += New-PolRegSlot $p 'Deny_Write' (& $one $on) }
+            if ($on -and $Facts.home) { $d.Supported = $false; $d.Detail = 'Windows Home has no phone (MTP) access rules' }
+            $d.Restart = $true
+        }
+        'autorun' {
+            $on = ($Value -eq 'off')
+            $d.Slots = @((New-PolRegSlot $script:PolExplorer 'NoDriveTypeAutoRun' $(if ($on) { 255 } else { $null })), (New-PolRegSlot $script:PolExplorer 'NoAutorun' (& $one $on)))
+        }
+        'downloads' {
+            $n = $script:DownloadValues[$Value]; if ($null -eq $n) { $n = 0 }
+            foreach ($b in $script:PolBrowsers.Values) { $d.Slots += New-PolRegSlot $b 'DownloadRestrictions' $n }
+            if ($Value -eq 'block_all') {
+                # Firefox has no download block: its download folder is locked to one users can't write.
+                $d.Slots += New-PolRegSlot $script:PolFirefox 'DownloadDirectory' (Join-Path $PolicyDir 'no-downloads') 'String' -NoActual
+                $d.Slots += New-PolRegSlot $script:PolFirefox 'PromptForDownloadLocation' 0 -NoActual
+            }
+        }
+        'uploads' {
+            $on = ($Value -eq 'blocked')
+            foreach ($b in @($script:PolBrowsers.Values) + $script:PolFirefox) { $d.Slots += New-PolRegSlot $b 'AllowFileSelectionDialogs' $(if ($on) { 0 } else { $null }) }
+        }
+        'rdp_clipboard' {
+            switch ($Value) {
+                'blocked' { $d.Slots = @((New-PolRegSlot $script:PolTs 'fDisableClip' 1), (New-PolRegSlot $script:PolTs 'CSClipLevel' $null), (New-PolRegSlot $script:PolTs 'SCClipLevel' $null)) }
+                'text_in' {
+                    # Text may go into the server (client -> server level 1), nothing comes out (server -> client level 0).
+                    $d.Slots = @((New-PolRegSlot $script:PolTs 'fDisableClip' $null), (New-PolRegSlot $script:PolTs 'CSClipLevel' 1), (New-PolRegSlot $script:PolTs 'SCClipLevel' 0))
+                    $d.Restart = $true
+                    if (-not $Facts.clip_direction) { $d.Supported = $false; $d.Detail = 'per-direction RDP clipboard needs Windows Server 2022 with the July 2024 update (KB5040437) or newer' }
+                }
+                default { $d.Slots = @((New-PolRegSlot $script:PolTs 'fDisableClip' $null), (New-PolRegSlot $script:PolTs 'CSClipLevel' $null), (New-PolRegSlot $script:PolTs 'SCClipLevel' $null)) }
+            }
+            if (-not $Facts.rdp_host) { $d.Supported = $false; $d.Detail = 'not an RDP host (Remote Desktop is off on this PC)' }
+        }
+        'rdp_drives' {
+            $d.Slots = @(New-PolRegSlot $script:PolTs 'fDisableCdm' (& $one ($Value -eq 'blocked')))
+            if (-not $Facts.rdp_host) { $d.Supported = $false; $d.Detail = 'not an RDP host (Remote Desktop is off on this PC)' }
+        }
+        'rdp_devices' {
+            # Phones and cameras passed into the session; smart cards (DSC tokens) are a separate setting and stay on.
+            $d.Slots = @(New-PolRegSlot $script:PolTs 'fDisablePNPRedir' (& $one ($Value -eq 'blocked')))
+            if (-not $Facts.rdp_host) { $d.Supported = $false; $d.Detail = 'not an RDP host (Remote Desktop is off on this PC)' }
+        }
+        'clipboard_history' {
+            $on = ($Value -eq 'off')
+            $d.Slots = @((New-PolRegSlot $script:PolWinSystem 'AllowClipboardHistory' $(if ($on) { 0 } else { $null })), (New-PolRegSlot $script:PolWinSystem 'AllowCrossDeviceClipboard' $(if ($on) { 0 } else { $null })))
+        }
+        'remote_tools' {
+            if ($Value -eq 'blocked') { $d.Programs = @($script:PolicyPrograms.remote_tools.Keys); $d.AppLockerSet = 'remote_tools' }
+        }
+        'wifi_office_only' {
+            if ($Value -eq 'on') { $d.Wlan = @($Ssids) }
+            if (-not $Facts.wlan -and $Value -eq 'on') { $d.Supported = $false; $d.Detail = 'no Wi-Fi adapter on this PC' }
+        }
+        'tethering' {
+            if ($Value -eq 'blocked') {
+                # Mobile hotspot (icssvc) and Internet Connection Sharing (SharedAccess) off; phone USB network adapters
+                # (RNDIS / NCM) may not install. Note: SharedAccess off also stops Hyper-V's Default Switch NAT.
+                foreach ($s in @('icssvc', 'SharedAccess')) { if ($Facts.services[$s]) { $d.Slots += New-PolSvcSlot $s 4 -Stop } }
+                $d.Slots += New-PolRegSlot $script:PolDevInst 'DenyDeviceIDs' 1
+                foreach ($k in $script:TetherIds.Keys) { $d.Slots += New-PolRegSlot ($script:PolDevInst + '\DenyDeviceIDs') $k $script:TetherIds[$k] 'String' }
+            }
+        }
+        'cloud_drives' {
+            $on = ($Value -eq 'blocked')
+            $d.Slots = @(New-PolRegSlot $script:PolOneDrive 'DisableFileSyncNGSC' (& $one $on))
+            if ($on) { $d.Programs = @($script:PolicyPrograms.cloud_drives.Keys); $d.AppLockerSet = 'cloud_drives' }
+        }
+        'screen_lock' {
+            if ($Value -and $Value -ne 'off') { $d.Slots = @(New-PolRegSlot $script:PolSystem 'InactivityTimeoutSecs' ([int]$Value * 60)) }
+        }
+    }
+    return $d
+}
+
+function Test-PolRsdSlot { param($Slot) return ([string]$Slot.Path).StartsWith($script:PolRsd, [StringComparison]::OrdinalIgnoreCase) }
+
+# ---------------------------------------------------------------- programs: AppLocker + the program guard
+function Get-PolRuleId {
+    # A fixed AppLocker rule id per rule (derived from its name), so Orbit always finds its own rules again.
+    param([string]$Key)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $h = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes('orbit-policy-applocker:' + $Key)) } finally { $sha.Dispose() }
+    return ([guid]::new([byte[]]$h[0..15])).ToString()
+}
+
+function Get-PolAppLockerRules {
+    # Orbit's AppLocker rules for the given settings: one deny path rule per program name, plus "allow everything
+    # else" (an AppLocker collection with any rule blocks what it doesn't allow). Returns id -> @{ Name; Action; Path }.
+    param([string[]]$Sets)
+    $rules = [ordered]@{}
+    if (@($Sets).Count -eq 0) { return $rules }
+    $rules[(Get-PolRuleId 'allow-all')] = @{ Name = 'Orbit: allow all other programs'; Action = 'Allow'; Path = '*' }
+    foreach ($set in $Sets) {
+        foreach ($n in $script:PolicyPrograms[$set].Keys) {
+            $rules[(Get-PolRuleId "deny:$n")] = @{ Name = ('Orbit: block {0} ({1}.exe)' -f $script:PolicyPrograms[$set][$n], $n); Action = 'Deny'; Path = ('*\{0}.exe' -f $n) }
+        }
+    }
+    return $rules
+}
+
+function Get-PolAllAppLockerIds {
+    $all = @((Get-PolRuleId 'allow-all'))
+    foreach ($set in $script:PolicyPrograms.Keys) { foreach ($n in $script:PolicyPrograms[$set].Keys) { $all += Get-PolRuleId "deny:$n" } }
+    return $all
+}
+
+function Read-PolGuardHeartbeat {
+    # The program guard's heartbeat (policy\guard.json, written every minute while it runs).
+    param($Ctx, [datetime]$NowUtc)
+    $g = Read-PolJsonFile (Join-Path $Ctx.PolicyDir 'guard.json')
+    $at = ConvertFrom-PolIso (Get-PolProp $g 'at')
+    if ($null -eq $at -or [Math]::Abs(($NowUtc - $at).TotalSeconds) -gt 150) { return @() }
+    return @(Get-PolProp $g 'names')
+}
+
+function Test-OrbitProgramsBlocked {
+    # True when this setting's programs are blocked now: by Orbit's AppLocker rules (engine state) or by the running
+    # program guard (heartbeat). -AssumeGuard: the engine is about to start the guard.
+    param($Ctx, [string]$Setting, $State, [datetime]$NowUtc, [switch]$AssumeGuard)
+    if ($AssumeGuard) { return $true }
+    $al = Get-PolProp $State 'applocker'
+    if ([bool](Get-PolProp $al 'active') -and @(Get-PolProp $al 'sets') -contains $Setting) { return $true }
+    $names = @(Read-PolGuardHeartbeat $Ctx $NowUtc)
+    $want = @($script:PolicyPrograms[$Setting].Keys)
+    return ($want.Count -gt 0 -and @($want | Where-Object { $names -notcontains $_ }).Count -eq 0)
+}
+
+# ---------------------------------------------------------------- compliance and actual values (read-only)
+function Test-OrbitDesiredState {
+    # This PC against a desired map: @{ Ok; Detail = the first difference }.
+    param($Ctx, [string]$Setting, $Desired, $State, [datetime]$NowUtc, [switch]$AssumeGuard)
+    foreach ($slot in $Desired.Slots) {
+        $cur = Read-OrbitRegValue $Ctx $slot.Path $slot.Name
+        if (-not (Test-OrbitSlotMatch $slot $cur)) { return @{ Ok = $false; Detail = (Format-PolSlotDiff $slot $cur) } }
+    }
+    if ($null -ne $Desired.Wlan) {
+        $w = Get-OrbitWlanState $Ctx
+        if (-not $w.Ok) { return @{ Ok = $false; Detail = $w.Error } }
+        foreach ($s in @($Desired.Wlan)) { if ($w.Allow -cnotcontains $s) { return @{ Ok = $false; Detail = "Wi-Fi allow filter for '$(Get-PolClip $s 32)' is missing" } } }
+        if (-not $w.DenyAll) { return @{ Ok = $false; Detail = 'Wi-Fi filter "deny all other networks" is missing' } }
+    }
+    if (@($Desired.Programs).Count -gt 0 -and -not (Test-OrbitProgramsBlocked $Ctx $Setting $State $NowUtc -AssumeGuard:$AssumeGuard)) {
+        return @{ Ok = $false; Detail = 'programs are not blocked (no Orbit AppLocker rule and the Orbit program guard is not running)' }
+    }
+    return @{ Ok = $true; Detail = $null }
+}
+
+function Get-OrbitActualValue {
+    # The value this PC has now for a setting, in the setting's own words ('other' when it matches none of them).
+    param($Ctx, [string]$Setting, $State, [datetime]$NowUtc)
+    switch ($Setting) {
+        'screen_lock' {
+            $v = Read-OrbitRegValue $Ctx $script:PolSystem 'InactivityTimeoutSecs'
+            if ($v.Exists -and $v.Type -eq 'DWord' -and [int64]$v.Data -gt 0) { return [string][int][Math]::Ceiling([int64]$v.Data / 60.0) }
+            return 'off'
+        }
+        'wifi_office_only' {
+            if (-not $Ctx.Facts.wlan) { return 'off' }
+            $w = Get-OrbitWlanState $Ctx
+            if (-not $w.Ok) { return $null }
+            if ($w.DenyAll) { return 'on' }; return 'off'
+        }
+        'downloads' {
+            # Chrome / Edge / Brave must agree; no value = 0 (the browsers' default, "allowed").
+            $nums = @(foreach ($b in $script:PolBrowsers.Values) {
+                $v = Read-OrbitRegValue $Ctx $b 'DownloadRestrictions'
+                if (-not $v.Exists) { 0 } elseif ($v.Type -eq 'DWord') { [int64]$v.Data } else { -1 }
+            })
+            $u = @($nums | Select-Object -Unique)
+            if ($u.Count -eq 1) { foreach ($k in $script:PolicySettings.downloads) { if ($script:DownloadValues[$k] -eq $u[0]) { return $k } } }
+            return 'other'
+        }
+        'remote_tools' { if (Test-OrbitProgramsBlocked $Ctx $Setting $State $NowUtc) { return 'blocked' }; return 'allowed' }
+        'cloud_drives' {
+            $od = Read-OrbitRegValue $Ctx $script:PolOneDrive 'DisableFileSyncNGSC'
+            $odOn = ($od.Exists -and $od.Type -eq 'DWord' -and [int64]$od.Data -eq 1)
+            $pOn = Test-OrbitProgramsBlocked $Ctx $Setting $State $NowUtc
+            if ($odOn -and $pOn) { return 'blocked' }; if (-not $odOn -and -not $pOn) { return 'allowed' }; return 'other'
+        }
+    }
+    $values = @($script:PolicySettings[$Setting]); [array]::Reverse($values)   # the strictest match wins
+    foreach ($v in $values) {
+        $d = Get-OrbitDesired -Setting $Setting -Value $v -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir
+        $ok = $true
+        foreach ($slot in $d.Slots) {
+            if ($slot.NoActual) { continue }
+            if (-not (Test-OrbitSlotMatch $slot (Read-OrbitRegValue $Ctx $slot.Path $slot.Name))) { $ok = $false; break }
+        }
+        if ($ok) { return $v }
+    }
+    return 'other'
+}
+
+function Get-OrbitWouldChange {
+    # Report mode: what enforcing would change, as short text ("Deny_Write is missing, should be 1; ...").
+    param($Ctx, $Desired, [string]$Setting, $State, [datetime]$NowUtc)
+    $diff = @()
+    foreach ($slot in $Desired.Slots) {
+        $cur = Read-OrbitRegValue $Ctx $slot.Path $slot.Name
+        if (-not (Test-OrbitSlotMatch $slot $cur)) { $diff += Format-PolSlotDiff $slot $cur }
+    }
+    if ($null -ne $Desired.Wlan) {
+        $w = Get-OrbitWlanState $Ctx
+        if ($w.Ok -and -not $w.DenyAll) { $diff += 'Wi-Fi limited to ' + ((@($Desired.Wlan) | ForEach-Object { Get-PolClip $_ 32 }) -join ', ') }
+    }
+    if (@($Desired.Programs).Count -gt 0 -and -not (Test-OrbitProgramsBlocked $Ctx $Setting $State $NowUtc)) { $diff += 'named programs blocked' }
+    if ($diff.Count -eq 0) { return 'nothing would change' }
+    $t = 'would change: ' + (($diff | Select-Object -First 4) -join '; ')
+    if ($diff.Count -gt 4) { $t += "; and $($diff.Count - 4) more" }
+    return (Get-PolClip $t 250)
+}
+
+function Get-OrbitPolicySettingsReport {
+    # The "settings" part of orbit.policy (contract section 3) from the engine's state.json and the values read now.
+    # Every known setting is listed (mode "off" ones too, with their actual value).
+    param($Ctx, $State, [datetime]$NowUtc)
+    $out = [ordered]@{}
+    $ss = Get-PolProp $State 'settings'
+    foreach ($name in $script:PolicySettings.Keys) {
+        $s = Get-PolProp $ss $name
+        $mode = [string](Get-PolProp $s 'mode'); if ($script:PolicyModes -cnotcontains $mode) { $mode = 'off' }
+        $required = Get-PolProp $s 'required'; if ($mode -eq 'off') { $required = $null }
+        $target = ConvertTo-PolTarget (Get-PolProp $s 'target')
+        $engine = [string](Get-PolProp $s 'state')
+        $detail = Get-PolProp $s 'detail'
+        $actual = $null
+        try { $actual = Get-OrbitActualValue $Ctx $name $State $NowUtc } catch { $detail = 'reading the actual value failed: ' + (Get-PolClip $_.Exception.Message 120) }
+        $st = 'off'
+        if (@('not_supported', 'waiting_window', 'unlocked', 'error') -contains $engine) { $st = $engine }
+        elseif ($target.mode -eq 'enforce') {
+            $d = Get-OrbitDesired -Setting $name -Value $target.value -Ssids @($target.ssids) -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir
+            $re = @(Get-PolProp $s 'reapplies' | Where-Object { $c = ConvertFrom-PolIso $_; $c -and ($NowUtc - $c).TotalHours -lt 24 })
+            $chk = Test-OrbitDesiredState $Ctx $name $d $State $NowUtc
+            if ($re.Count -ge 3) { $st = 'conflict'; $detail = "re-applied $($re.Count) times in 24 h; something on the PC keeps changing it back" + $(if (-not $chk.Ok) { ' (' + $chk.Detail + ')' } else { '' }) }
+            elseif (-not $chk.Ok) { $st = 'drift'; $detail = $chk.Detail }
+            elseif ($d.Restart -and [string](Get-PolProp $s 'restart_boot') -eq [string]$Ctx.Facts.boot_id) { $st = 'restart_pending'; $detail = 'Windows applies this fully after the next restart' }
+            else { $st = 'ok' }
+        } elseif ($target.mode -eq 'report') { $st = 'report_only' }
+        if ($null -ne $required) { $required = [string]$required }
+        $out[$name] = [ordered]@{ mode = $mode; required = $required; actual = $actual; state = $st; detail = $(if ($detail) { Get-PolClip $detail 250 } else { $null }) }
+    }
+    return $out
+}

@@ -9,11 +9,13 @@ import {
   outputPreview,
   progressParts,
   targetStatus,
+  linkStateText,
   type ControlDevice,
   type JobCounts,
   type TargetStatus,
 } from './jobs'
 import { auditActionLabel, auditTargetLabel } from './audit'
+import { onlyListedSince } from './unknown-devices'
 
 const counts = (c: Partial<JobCounts>): JobCounts => {
   const base: JobCounts = { queued: 0, waiting: 0, running: 0, ok: 0, failed: 0, refused: 0, skipped: 0, cancelled: 0, expired: 0, total: 0 }
@@ -34,6 +36,30 @@ const device = (over: Partial<ControlDevice>): ControlDevice => ({
   online: true,
   power_protect: false,
   ...over,
+})
+
+describe('picker state (QA B8: say which link is offline)', () => {
+  it('tells the remote-control link from the PC itself', () => {
+    expect(linkStateText(device({ linked: false, online: null }))).toBe('No remote-control link yet')
+    expect(linkStateText(device({}))).toBe('Online')
+    expect(linkStateText(device({ online: false, pc_online: true }))).toBe(
+      'Remote-control link offline (the PC is on): runs when it comes back',
+    )
+    expect(linkStateText(device({ online: false, pc_online: false }))).toBe('PC offline: runs when it comes back')
+    expect(linkStateText(device({ online: false }))).toBe('Remote-control link offline: runs when it comes back')
+    expect(linkStateText(device({ online: false, pc_online: false }), 'later')).toBe('PC offline: later')
+  })
+})
+
+describe('unknown devices: "Last seen" vs an old entry the scan still lists (QA B9)', () => {
+  const at = (h: number) => new Date(Date.UTC(2026, 9, 4, h)).toISOString()
+  it('notes an old entry only when the scan found it well after the last confirmation', () => {
+    expect(onlyListedSince({ last_seen_at: at(1), discovery_listed_at: at(10) })).toBe(true)
+    expect(onlyListedSince({ last_seen_at: at(10), discovery_listed_at: at(10) })).toBe(false)
+    expect(onlyListedSince({ last_seen_at: null, discovery_listed_at: at(10) })).toBe(true)
+    expect(onlyListedSince({ last_seen_at: at(1), discovery_listed_at: null })).toBe(false)
+    expect(onlyListedSince({ last_seen_at: at(1) })).toBe(false) // older backend
+  })
 })
 
 describe('job labels', () => {

@@ -15,7 +15,9 @@ import {
   type Screenshot,
 } from '@/lib/screenshots'
 import { absoluteTime, relativeTime } from '@/lib/format'
+import { remoteBlocker } from '@/lib/remote'
 import { Button } from '@/components/ui/button'
+import { UnavailableButton } from '@/components/remote-button'
 import { Dialog } from '@/components/ui/dialog'
 import { Banner, Skeleton } from '@/components/ui/feedback'
 
@@ -23,6 +25,10 @@ export function ScreenshotButton({ d }: { d: DeviceDetail }) {
   const { can } = useAuth()
   const [open, setOpen] = useState(false)
   if (!can('remote.screenshot') || d.view_only || d.state !== 'approved' || !showsScreenshotButton(d)) return null
+  // The picture is taken through the MeshCentral link, like Remote: the same state and reason (QA 2026-10-04: Remote
+  // said "unavailable" while Screenshot looked ready).
+  const blocker = remoteBlocker(d)
+  if (blocker) return <UnavailableButton icon={<Camera />} label="Screenshot" title="Screenshot unavailable" reason={blocker} />
   return (
     <>
       <Button icon={<Camera />} onClick={() => setOpen(true)}>

@@ -198,7 +198,12 @@ export function RdpPage() {
             </NativeSelect>
           }
         />
-        <div role="group" aria-label="RDP host tiles" className="grid grid-cols-2 gap-2 p-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-10">
+        {/* Phones: one tile per row (two were half-width and cut the session counts). */}
+        <div
+          role="group"
+          aria-label="RDP host tiles"
+          className="grid grid-cols-1 gap-2 p-3 min-[480px]:grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-10"
+        >
           {servers.isError && !servers.data ? (
             <div className="col-span-full">
               <ErrorState error={servers.error} onRetry={() => void servers.refetch()} />

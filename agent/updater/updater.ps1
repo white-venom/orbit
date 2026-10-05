@@ -20,6 +20,9 @@
       4. Stages the files in C:\ProgramData\Orbit\update\<version> (SYSTEM and Administrators only) and runs
          the package's own installer\Install-Orbit.ps1 -Upgrade (keeps role, server and settings).
       5. Reports started / updated / failed / rejected to <dashboard>/api/agent/report.
+      6. After an update: runs the installed updater\SessionRelaunch.ps1, which restarts session helpers and tray
+         icons still running the old code in signed-in (also disconnected) sessions. The new Install-Orbit.ps1
+         already does this; here it is a safety net.
     Nothing that failed a check is ever run. On failure the old version stays and the same version is
     retried with a growing wait (15 min, 30 min, ... up to 24 h). Log: C:\ProgramData\Orbit\update.log.
 
@@ -437,6 +440,25 @@ function Invoke-OrbitZabbixWatchdog {
     return 'restarted'
 }
 
+function Invoke-OrbitUpdaterRelaunch {
+    # After an update: session helpers and tray icons that still run the old code in signed-in sessions (RDP users stay
+    # signed in for weeks) are restarted with the new files by the INSTALLED updater\SessionRelaunch.ps1, as a separate
+    # PowerShell. Install-Orbit.ps1 (0.3.0+) already does it at the end of its run, so this second pass normally finds
+    # nothing; it covers an installer that could not. Never fails the update. Tests dot-source the updater and call it.
+    param([datetime]$SinceUtc)
+    $relaunch = Join-Path $ProgramDir 'updater\SessionRelaunch.ps1'
+    if (-not (Test-Path -LiteralPath $relaunch)) { return }
+    try {
+        $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $since = $SinceUtc.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+        # PS 5.1 turns a child's stderr into error records; with 'Stop' that would abort here.
+        $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try { $out = @(& $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $relaunch -SinceUtc $since -OrbitProgramDir $ProgramDir 2>$null) }
+        finally { $ErrorActionPreference = $old }
+        foreach ($l in $out) { if ("$l".Trim()) { Write-UpdLog "$l" } }
+    } catch { Write-UpdLog "session relaunch failed: $($_.Exception.Message)" 'WARN' }
+}
+
 function Get-InstallError {
     $log = Join-Path $DataDir 'install.log'
     if (-not (Test-Path -LiteralPath $log)) { return 'no install.log' }
@@ -600,6 +622,7 @@ function Invoke-OrbitUpdate {
             $state['pending'] = @{ version = $target; from = $current; started_at = (Get-NowIso) }
             Save-UpdState $state
             Send-OrbitReport -Version $current -Target $target -Status 'started'
+            $installStartedUtc = [datetime]::UtcNow   # helpers / tray icons started before this run the old files
             $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
             $psi = New-Object Diagnostics.ProcessStartInfo
             $psi.FileName = $ps
@@ -619,6 +642,7 @@ function Invoke-OrbitUpdate {
             foreach ($k in @('failed_version', 'failures', 'next_try_at')) { $state.Remove($k) }
             $state['last_update_at'] = Get-NowIso
             Save-UpdState $state
+            Invoke-OrbitUpdaterRelaunch -SinceUtc $installStartedUtc
             return 0
         } catch {
             $msg = $_.Exception.Message

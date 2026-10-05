@@ -93,7 +93,7 @@ def test_mesh_link_reasons(admin: TestClient) -> None:
     }
 
     switch = dev(admin, "HO-SR-SW01")
-    assert "only for Windows PCs" in admin.get(f"/api/devices/{switch.id}").json()["remote"]["mesh"]["reason"]
+    assert "only for PCs and servers" in admin.get(f"/api/devices/{switch.id}").json()["remote"]["mesh"]["reason"]
     with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
         agentless = db.scalar(select(Device).where(Device.discovered_by == "rdp", Device.state == "approved"))
         assert agentless is not None
@@ -194,7 +194,7 @@ def test_no_link_offline_and_meshcentral_errors(admin: TestClient) -> None:
     switch = dev(admin, "HO-SR-SW01")
     r = admin.post(f"/api/devices/{switch.id}/remote", json={"kinds": ["desktop"]})
     assert r.status_code == 409 and r.json()["code"] == "no_mesh_link"
-    assert "only for Windows PCs" in r.json()["detail"]
+    assert "only for PCs and servers" in r.json()["detail"]
 
     pc = dev(admin, "HO-R1-PC03")
     mesh.fail_nodes.add(str(pc.mesh_node_id))

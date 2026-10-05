@@ -7,6 +7,7 @@ import hashlib
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEV_SECRET = "orbit-dev-secret-change-me-before-going-live"
@@ -42,6 +43,9 @@ class Settings(BaseSettings):
     # Host header is always allowed, so this is only needed behind proxies that rewrite Host.
     allowed_origins: str = ""
     session_hours: int = 12
+    # Days a sign-in with "Remember me on this computer" lasts (1-30). Without it the cookie ends when the browser
+    # closes, and after session_hours at most.
+    remember_days: int = Field(default=7, ge=1, le=30)
     # Fernet key for firewall secrets. Empty = derived from secret_key (fine for dev only).
     encryption_key: str = ""
     bootstrap_admin_user: str | None = None

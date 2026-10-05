@@ -28,6 +28,7 @@ import {
   ScrollText,
   Settings,
   ShieldAlert,
+  ShieldBan,
   ShieldCheck,
   Sun,
   UserCog,
@@ -35,11 +36,13 @@ import {
   Waypoints,
   X,
 } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
 import { cn } from '@/lib/utils'
+import { apiGet } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { useTheme } from '@/lib/theme'
 import { usePending } from '@/lib/queries'
-import { JOB_PERMS } from '@/lib/control'
+import { JOB_PERMS, RESTRICTION_PERMS } from '@/lib/control'
 import type { Permission } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -86,6 +89,7 @@ const NAV: { section?: string; items: NavItem[] }[] = [
       { to: '/control/power', label: 'Power schedules', icon: CalendarClock, perm: 'power.schedule' },
       { to: '/control/messages', label: 'Messages', icon: MessageSquare, perm: 'messages.send' },
       { to: '/control/windows-updates', label: 'Windows updates', icon: RefreshCw, perm: 'updates.install' },
+      { to: '/control/restrictions', label: 'Restrictions', icon: ShieldBan, anyPerm: RESTRICTION_PERMS },
     ],
   },
   {
@@ -186,6 +190,13 @@ function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: (
 
 function UserMenu() {
   const { user, logout } = useAuth()
+  // The server's version ("Orbit 0.2.6") at the bottom of the menu, so anyone can tell which build is running.
+  const health = useQuery({
+    queryKey: ['health'],
+    queryFn: () => apiGet<{ version: string }>('/health'),
+    staleTime: 10 * 60_000,
+    enabled: !!user,
+  })
   if (!user) return null
   const initials = (user.full_name || user.username)
     .split(/\s+/)
@@ -225,6 +236,12 @@ function UserMenu() {
           >
             <LogOut className="size-4" /> Log out
           </Dropdown.Item>
+          {health.data?.version ? (
+            <>
+              <Dropdown.Separator className="my-1 h-px bg-border" />
+              <Dropdown.Label className="px-2 py-1 text-xs text-subtle">Orbit {health.data.version}</Dropdown.Label>
+            </>
+          ) : null}
         </Dropdown.Content>
       </Dropdown.Portal>
     </Dropdown.Root>

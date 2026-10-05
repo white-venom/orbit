@@ -3,6 +3,7 @@ job, size and type limits), viewing rights and scope, prune, and the demo placeh
 
 from __future__ import annotations
 
+import base64
 import re
 from datetime import timedelta
 
@@ -19,6 +20,19 @@ from app.models import ControlJob, Device, Screenshot
 from app.timeutil import utcnow
 
 PNG = shots.make_placeholder_png(8, 8, 0)
+# A real 37 x 23 JPEG from the encoder the PCs use (System.Drawing, quality 10): JFIF APP0, two DQT, SOF0, DHT, SOS.
+JPEG = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAFk9Q05DOFlOSE5kXllphd6QhXp6hf/CzaHe////////////////////////////////"
+    "////////////////////2wBDAV5kZIV1hf+QkP//////////////////////////////////////////////////////////////"
+    "////////////wAARCAAXACUDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUF"
+    "BAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVW"
+    "V1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi"
+    "4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAEC"
+    "AxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVm"
+    "Z2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq"
+    "8vP09fb3+Pn6/9oADAMBAAIRAxEAPwAAzS7D7UJ1p2R6iplKSegRSa1G7D7U2pMj1FMPU04Sb3CSS2EooorQgKKKKACiiigAoooo"
+    "A//Z"
+)
 _PC = select(Device).where(Device.state == "approved", Device.type == "pc").order_by(Device.id)
 
 
@@ -75,7 +89,8 @@ def test_handler_captures_and_the_pc_uploads_once(admin: TestClient) -> None:
         rows = db.scalars(select(Screenshot).where(Screenshot.device_id == d.id)).all()
         assert {r.session_id for r in rows} == {1, 2}
         alice = next(r for r in rows if r.session_id == 1)
-        assert alice.width == 800 and alice.height == 600 and alice.size_bytes == len(PNG) and alice.mime == "image/png"
+        # The size comes from the picture itself (8 x 8), not from the w / h the PC sent.
+        assert alice.width == 8 and alice.height == 8 and alice.size_bytes == len(PNG) and alice.mime == "image/png"
 
     # The list shows the pictures and the job is still running until the PC says done.
     lst = admin.get(f"/api/devices/{d.id}/screenshots", params={"job_id": job_id}).json()
@@ -93,6 +108,9 @@ def test_handler_captures_and_the_pc_uploads_once(admin: TestClient) -> None:
         job = db.get(ControlJob, job_id)
         assert job is not None and job.status == "done"
         assert "disconnected" in (job.targets[0].output or "")
+    # The dialog gets the PC's notes, so it can say why a session has no picture.
+    lst = admin.get(f"/api/devices/{d.id}/screenshots", params={"job_id": job_id}).json()
+    assert lst["job"]["skipped"] == ["session 3: disconnected, no picture"]
     # The token works only once: after done it is gone.
     assert _upload(admin, token, session=9, user="late").status_code == 403
 
@@ -109,6 +127,41 @@ def test_upload_rejects_bad_token_type_and_size(admin: TestClient) -> None:
     assert _upload(admin, token, session=1, ctype="application/octet-stream").status_code == 415  # not an image
     too_big = b"\x00" * (shots.MAX_IMAGE_BYTES + 1)
     assert _upload(admin, token, session=1, body=too_big).status_code == 413
+
+
+def test_a_jpeg_upload_stores_its_real_size(admin: TestClient) -> None:
+    """Lab bug L8: the capture script sends no w / h, so every picture was stored (and shown) as 0 x 0."""
+    mesh, d = _online_pc(admin)
+    app = admin.app
+    with app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        create_job(db, kind=shots.KIND, title="Shot", devices=[db.get(Device, d.id)], user=None)
+    app.state.jobs.run_due(wait_for_results=True)  # type: ignore[attr-defined]
+    token = _token_from(mesh)
+    assert _upload(admin, token, session=1, user="alice", body=JPEG, ctype="image/jpeg").status_code == 204
+    # Bytes that are no picture at all: the size the PC sent, else 0 x 0.
+    assert _upload(admin, token, session=2, user="bob", body=b"not a picture", ctype="image/jpeg").status_code == 204
+    assert _upload(admin, token, session=3, body=b"junk", ctype="image/jpeg", w=1280, h=720).status_code == 204
+    items = {i["session_id"]: i for i in admin.get(f"/api/devices/{d.id}/screenshots").json()["items"]}
+    assert (items[1]["width"], items[1]["height"]) == (37, 23)
+    assert (items[2]["width"], items[2]["height"]) == (0, 0)
+    assert (items[3]["width"], items[3]["height"]) == (1280, 720)
+
+
+def test_picture_size_reads_the_frame_header() -> None:
+    assert shots.picture_size(JPEG) == (37, 23)
+    assert shots.picture_size(PNG) == (8, 8)
+    # Progressive JPEG (SOF2) and fill bytes before a marker.
+    sof0 = JPEG.index(b"\xff\xc0")
+    assert shots.picture_size(JPEG[:sof0] + b"\xff\xc2" + JPEG[sof0 + 2 :]) == (37, 23)
+    assert shots.picture_size(JPEG[:sof0] + b"\xff\xff" + JPEG[sof0:]) == (37, 23)
+    # Cut before the frame header, no frame header before the scan, broken, empty: unknown.
+    assert shots.picture_size(JPEG[: sof0 + 5]) == (0, 0)
+    assert shots.picture_size(b"\xff\xd8\xff\xda\x00\x08" + b"\x00" * 20) == (0, 0)
+    assert shots.picture_size(b"\xff\xd8\x00\x00\x00\x00") == (0, 0)
+    assert shots.picture_size(b"") == (0, 0)
+    # Unknown bytes fall back to the size the PC sent (only a whole one).
+    assert shots.picture_size(b"junk", 800, 600) == (800, 600)
+    assert shots.picture_size(b"junk", 800, None) == (0, 0)
 
 
 def test_a_token_cannot_be_used_for_another_job(admin: TestClient) -> None:
@@ -167,8 +220,10 @@ def test_demo_take_makes_placeholder_pictures(admin: TestClient) -> None:
     job_id = r.json()["job_id"]
     lst = admin.get(f"/api/devices/{dev_id}/screenshots", params={"job_id": job_id}).json()
     assert lst["job"]["status"] == "done" and len(lst["items"]) >= 1
-    img = admin.get(f"/api/screenshots/{lst['items'][0]['id']}/image")
+    item = lst["items"][0]
+    img = admin.get(f"/api/screenshots/{item['id']}/image")
     assert img.status_code == 200 and img.content.startswith(b"\x89PNG")
+    assert item["size_bytes"] == len(img.content) and (item["width"], item["height"]) == (640, 400)
 
 
 def test_viewing_needs_the_right_and_scope(admin: TestClient) -> None:

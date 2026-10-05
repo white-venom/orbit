@@ -1,5 +1,5 @@
-import { useMemo, useState, type ReactNode } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp } from 'lucide-react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronsRight, ChevronsUpDown, ChevronUp } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { DASH } from '@/lib/format'
 import { Button } from './button'
@@ -39,6 +39,23 @@ const stickyCls = 'sticky left-0 shadow-[inset_-1px_0_0_var(--border)]'
 // A "fill" column: 100% width with a zero max-width takes only the space the other columns leave.
 const fillCls = 'w-full max-w-0'
 
+/** True while the table is wider than its scroll box (phones, or many columns): then a hint says it scrolls
+ *  sideways, so action columns past the edge are not missed (QA 2026-10-04). */
+function useSideOverflow(): [(el: HTMLDivElement | null) => void, boolean] {
+  const [el, setEl] = useState<HTMLDivElement | null>(null)
+  const [overflow, setOverflow] = useState(false)
+  useEffect(() => {
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const check = () => setOverflow(el.scrollWidth > el.clientWidth + 1)
+    const ro = new ResizeObserver(check)
+    ro.observe(el)
+    if (el.firstElementChild) ro.observe(el.firstElementChild) // the table: rows arriving change its width
+    check()
+    return () => ro.disconnect()
+  }, [el])
+  return [setEl, overflow]
+}
+
 export function DataTable<T>({
   rows,
   columns,
@@ -71,6 +88,7 @@ export function DataTable<T>({
   const [sort, setSort] = useState(initialSort ?? null)
   const [page, setPage] = useState(0)
   const hasSticky = columns.some((c) => c.sticky)
+  const [scrollRef, sideways] = useSideOverflow()
 
   const sorted = useMemo(() => {
     if (!rows) return []
@@ -102,7 +120,13 @@ export function DataTable<T>({
 
   return (
     <div className="min-w-0">
-      <div className="overflow-x-auto">
+      {sideways ? (
+        <p className="flex items-center gap-1 border-b border-border px-3 py-1 text-xs text-subtle" aria-hidden data-scroll-hint>
+          <ChevronsRight className="size-3.5 shrink-0" />
+          Scroll sideways to see every column
+        </p>
+      ) : null}
+      <div ref={scrollRef} className="overflow-x-auto">
         <table className="w-full border-collapse text-sm">
           {caption ? <caption className="sr-only">{caption}</caption> : null}
           <thead>

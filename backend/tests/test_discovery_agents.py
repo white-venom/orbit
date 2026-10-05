@@ -737,3 +737,66 @@ def test_untouched_unknowns_retired_30_days_ago_are_deleted(
     stats = runner(tmp_path, factory, zbx).run()
     assert stats is not None and stats.deleted == 0
     assert not any("deleted" in e for e in stats.errors)
+
+
+# ---- QA 2026-10-04 -------------------------------------------------------------------------------------------------
+
+
+def nat_agent(db: Session, n: int) -> Device:
+    """A lab VM behind VirtualBox NAT: 10.0.2.15/24 with the gateway 10.0.2.2."""
+    d = add_agent(db, n, "10.0.2.15", f"08:00:27:00:00:{n:02X}")
+    d.ips = [{"interface": "Ethernet", "ip": "10.0.2.15", "prefix": 24, "mac": d.ips[0]["mac"], "gateway": "10.0.2.2"}]
+    db.flush()
+    return d
+
+
+def test_virtualbox_nat_neighbours_and_networks_are_ignored(tmp_path: Path, factory: sessionmaker[Session]) -> None:
+    """B7: two lab VMs behind VirtualBox NAT listed the NAT engine (10.0.2.2, 10.0.2.3) as unknown devices."""
+    from app.agent_networks import is_vbox_nat, subnet_of
+
+    with factory() as db:
+        nat_agent(db, 1)
+        nat_agent(db, 2)
+        db.commit()
+    now = utcnow()
+    zbx = FakeZabbix()
+    table = [nb("10.0.2.2", "52:54:00:12:35:02"), nb("10.0.2.3", "52:54:00:12:35:03")]
+    zbx.set("101", now, table)
+    zbx.set("102", now, table)
+    stats = runner(tmp_path, factory, zbx).run()
+    assert stats is not None and stats.agents == 2 and stats.found == 0 and stats.new == 0
+    with factory() as db:
+        assert scan_rows(db) == []
+
+    # No "10.0.2.0/24" network either; the same range with another gateway is an office network as usual.
+    nat = {"interface": "Ethernet", "ip": "10.0.2.15", "prefix": 24, "gateway": "10.0.2.2"}
+    assert is_vbox_nat(nat) and subnet_of(nat) is None
+    office_net = {**nat, "gateway": "10.0.2.1"}
+    assert not is_vbox_nat(office_net) and str(subnet_of(office_net)) == "10.0.2.0/24"
+
+
+def test_listed_at_shows_an_old_entry_the_scan_still_finds(
+    tmp_path: Path, factory: sessionmaker[Session], office: dict[str, Device]
+) -> None:
+    """B9: "Last seen" 2-3 days old while "Last scan: 20m ago, 68 found": the PCs list the device only as an old
+    (stale) entry. last_seen_at stays at the last confirmation; discovery_listed_at says the scan still found it."""
+    from app.views import _listed_at
+
+    now = utcnow()
+    zbx = FakeZabbix()
+    zbx.set("101", now - timedelta(minutes=10), [nb("192.168.5.40", HP_MAC)])
+    zbx.set("102", now - timedelta(minutes=10), [nb("192.168.5.40", HP_MAC)])
+    r = runner(tmp_path, factory, zbx)
+    r.run()
+    with factory() as db:
+        d = scan_rows(db)[0]
+        d.last_seen_at = now - timedelta(days=3)  # confirmed three days ago
+        db.commit()
+    zbx.set("101", now, [nb("192.168.5.40", HP_MAC, "stale")])
+    zbx.set("102", now, [nb("192.168.5.40", HP_MAC, "stale")])
+    r.run()
+    with factory() as db:
+        d = scan_rows(db)[0]
+        listed = _listed_at(d)
+        assert d.last_seen_at is not None and d.last_seen_at < now - timedelta(days=2)
+        assert listed is not None and listed > now - timedelta(minutes=5)

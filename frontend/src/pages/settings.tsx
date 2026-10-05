@@ -11,16 +11,19 @@ import { KeyValue, PageHeader } from '@/components/ui/feedback'
 import { StatusBadge } from '@/components/ui/status'
 import { useToast } from '@/components/ui/toast'
 import { RemoteControlCard } from '@/components/remote-settings-card'
+import { RetentionCard } from '@/components/retention-settings-card'
+import { SignInCard } from '@/components/sign-in-settings-card'
 
 export function SettingsPage() {
   const { user } = useAuth()
   const { theme, setTheme } = useTheme()
   if (!user) return null
   const superAdmin = user.role === 'super_admin'
-  // The subtitle names the cards this user really gets (2-step verification and Remote control are for super admins).
+  // The subtitle names the cards this user really gets (2-step verification, Sign-in, Remote control and Data kept
+  // are for super admins).
   const sections = ['Your account', 'theme', 'password']
   if (superAdmin || user.totp_enabled) sections.push('2-step verification')
-  if (superAdmin) sections.push('remote control')
+  if (superAdmin) sections.push('sign-in', 'remote control', 'how long data is kept')
   const description = `${sections.slice(0, -1).join(', ')} and ${sections[sections.length - 1]}.`
   return (
     <div className="mx-auto max-w-[900px]">
@@ -53,8 +56,12 @@ export function SettingsPage() {
         <PasswordCard />
         {/* Optional 2-step verification is for super admins only. Anyone who still has it on can turn it off. */}
         {superAdmin || user.totp_enabled ? <TotpCard /> : null}
+        {/* "Remember me on this computer" on the sign-in page: offered or not. */}
+        {superAdmin ? <SignInCard /> : null}
         {/* Remote sessions for everyone: MeshCentral connection, consent per device type, link minutes. */}
         {superAdmin ? <RemoteControlCard /> : null}
+        {/* How long each kind of history is kept before the nightly clean-up deletes it. */}
+        {superAdmin ? <RetentionCard /> : null}
       </div>
     </div>
   )

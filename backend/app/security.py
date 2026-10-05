@@ -42,18 +42,32 @@ def verify_password(password_hash: str, password: str) -> bool:
 DUMMY_HASH = _hasher.hash("orbit-dummy-password")
 
 
-def make_session_token(settings: Settings, user_id: int, session_version: int) -> str:
+def session_lifetime(settings: Settings, remember: bool) -> timedelta:
+    """How long a session token is valid: remember_days with "Remember me on this computer", else session_hours."""
+    return timedelta(days=settings.remember_days) if remember else timedelta(hours=settings.session_hours)
+
+
+def make_session_token(settings: Settings, user_id: int, session_version: int, remember: bool = False) -> str:
     now = utcnow()
-    payload = {
+    payload: dict[str, Any] = {
         "sub": str(user_id),
         "sv": session_version,
         "iat": int(now.timestamp()),
-        "exp": int((now + timedelta(hours=settings.session_hours)).timestamp()),
+        "exp": int((now + session_lifetime(settings, remember)).timestamp()),
         # Random per sign-in: two sign-ins in the same second get different cookies, so a step-up grant
         # (bound to the session cookie) never carries over to another browser.
         "jti": secrets.token_hex(8),
     }
+    if remember:
+        # "Remember me on this computer": a persistent cookie. A cookie issued again for this session (after a
+        # password change) keeps the kind, and turning the option off ends such sessions (deps.session_user).
+        payload["rem"] = True
     return jwt.encode(payload, settings.secret_key, algorithm=JWT_ALG)
+
+
+def is_remembered(payload: dict[str, Any] | None) -> bool:
+    """True for the claims of a session signed in with "Remember me on this computer"."""
+    return bool(payload and payload.get("rem") is True)
 
 
 def read_session_token(settings: Settings, token: str) -> dict[str, Any] | None:

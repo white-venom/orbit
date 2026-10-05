@@ -50,7 +50,12 @@ export interface AgentRollout {
   devices_governed: number
   devices_updated: number
   devices_failed: number
+  /** finished: every device it decides for runs its version; superseded: newer rollouts decide for all its devices.
+   *  Neither has anything to pause. Older backends: missing. */
+  state?: RolloutState
 }
+
+export type RolloutState = 'active' | 'paused' | 'finished' | 'superseded'
 
 export interface AgentDevice {
   device_id: number
@@ -85,6 +90,29 @@ export interface AgentUpdatesPage {
     /** Left out of `devices`: never reported an Orbit agent version and never checked in (older backends: missing). */
     no_agent_version?: number
   }
+  /** Devices with the Orbit Linux agent, listed apart: their own version line, never in a Windows rollout. */
+  linux_devices?: LinuxAgentDevice[]
+  /** The newest Linux installer on the server (null: none uploaded). */
+  linux_installer_version?: string | null
+}
+
+export interface LinuxAgentDevice {
+  device_id: number
+  hostname: string
+  type: string
+  branch_name: string | null
+  room_name: string | null
+  current_version: string | null
+  /** The newest Linux installer on the server is newer than this device's agent (null: not known). */
+  newer_installer: boolean | null
+  last_seen_at: string | null
+}
+
+/** One line for a Linux device's agent: its version and how it gets updated (no Windows release applies). */
+export function linuxAgentNote(d: Pick<LinuxAgentDevice, 'newer_installer'>, installer: string | null | undefined): string {
+  if (d.newer_installer && installer)
+    return `Linux installer ${installer} is on the server: run install-orbit-linux.sh from it on this device to update`
+  return 'Updated by the Linux installer (run a newer install-orbit-linux.sh on the device)'
 }
 
 export interface AgentRolloutInput {
@@ -182,10 +210,33 @@ export function targetSummary(r: Pick<AgentRollout, 'target' | 'target_labels' |
   return `${n === 1 ? r.target_labels[0] : `${n} ${noun[1]}`}${share}`
 }
 
-export function rolloutStatus(r: Pick<AgentRollout, 'paused' | 'devices_governed' | 'devices_updated'>): StatusView {
-  if (r.paused) return { kind: 'warn', label: 'Paused' }
-  if (r.devices_governed > 0 && r.devices_updated === r.devices_governed) return { kind: 'ok', label: 'Done' }
-  return { kind: 'info', label: 'Active' }
+/** The rollout's state: the server's when it sends one, else worked out the old way (no "superseded" then). */
+export function rolloutState(r: Pick<AgentRollout, 'paused' | 'devices_governed' | 'devices_updated' | 'state'>): RolloutState {
+  if (r.state) return r.state
+  if (r.paused) return 'paused'
+  if (r.devices_governed > 0 && r.devices_updated === r.devices_governed) return 'finished'
+  return 'active'
+}
+
+const ROLLOUT_STATUS: Record<RolloutState, StatusView & { help: string }> = {
+  active: { kind: 'info', label: 'Active', help: 'PCs in its target get this version at their next check.' },
+  paused: { kind: 'warn', label: 'Paused', help: 'No new installs; PCs keep what they have until it is resumed.' },
+  finished: { kind: 'ok', label: 'Finished', help: 'Every PC it decides for runs this version.' },
+  superseded: {
+    kind: 'unknown',
+    label: 'Superseded',
+    help: 'A newer rollout includes all of its PCs, so that one decides their version. Nothing is left to pause.',
+  },
+}
+
+export function rolloutStatus(r: Pick<AgentRollout, 'paused' | 'devices_governed' | 'devices_updated' | 'state'>): StatusView & { help: string } {
+  return ROLLOUT_STATUS[rolloutState(r)]
+}
+
+/** Pause / Resume only where it changes something: not on a finished or superseded rollout. */
+export function canPauseRollout(r: Pick<AgentRollout, 'paused' | 'devices_governed' | 'devices_updated' | 'state'>): boolean {
+  const s = rolloutState(r)
+  return s === 'active' || s === 'paused'
 }
 
 export function formatSize(bytes: number): string {

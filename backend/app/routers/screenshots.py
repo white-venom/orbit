@@ -39,6 +39,13 @@ def _seen_device(db: DbDep, scope: Scope, device_id: int) -> Device:
     return d
 
 
+def _skip_notes(output: str | None) -> list[str]:
+    """The PC's skip notes from a finished target's output ("0 picture(s). session 1: …; session 3: …")."""
+    if not output or ". " not in output:
+        return []
+    return [s.strip() for s in output.split(". ", 1)[1].split("; ") if s.strip()]
+
+
 def _row_out(r: Screenshot) -> ScreenshotOut:
     return ScreenshotOut(
         id=r.id,
@@ -109,6 +116,7 @@ def list_screenshots(
                     target_status=t.status,
                     reason=t.reason,
                     taken=shots.count_for_job(db, j.id),
+                    skipped=_skip_notes(t.output) if t.status == "ok" else [],
                 )
     return ScreenshotListOut(as_of=utcnow(), items=[_row_out(r) for r in rows], job=job)
 
@@ -181,6 +189,7 @@ async def upload_screenshot(
         # One picture per session: ignore a repeat instead of failing the PC's run.
         return Response(status_code=204)
 
+    width, height = shots.picture_size(body, w, h)  # from the picture itself (lab bug L8: was always 0 x 0)
     db.add(
         Screenshot(
             device_id=t.device_id,
@@ -189,8 +198,8 @@ async def upload_screenshot(
             username=(user or None) and user[:128],
             taken_at=utcnow(),
             taken_by=(t.job.created_by or "")[:64],
-            width=int(w or 0),
-            height=int(h or 0),
+            width=width,
+            height=height,
             size_bytes=len(body),
             mime=shots.ALLOWED_MIME[ctype],
             data=body,

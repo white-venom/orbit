@@ -18,7 +18,8 @@ export async function apiLogin(page: Page, username = ADMIN.username, password =
 /** Logs in through the sign-in form. */
 export async function uiLogin(page: Page, username = ADMIN.username, password = ADMIN.password) {
   await page.getByLabel('Username').fill(username)
-  await page.getByLabel('Password').fill(password)
+  // exact: the eye button inside the field is labelled "Show password".
+  await page.getByLabel('Password', { exact: true }).fill(password)
   await page.getByRole('button', { name: 'Sign in' }).click()
 }
 

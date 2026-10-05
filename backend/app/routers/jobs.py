@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from .. import audit
 from .. import jobs as jobs_core
+from .. import linux as linux_os
 from .. import messages as messages_core
 from .. import scripts as scripts_core
 from .. import software as software_core
@@ -51,6 +52,7 @@ KIND_RIGHTS = {
     "screenshot": "remote.screenshot",
     messages_core.KIND: "messages.send",
     updates_core.KIND: "updates.install",
+    "policy.apply": "restrictions.assign",  # Phase 3 "Apply now" (app/restrictions.py)
 }
 JOB_RIGHTS = (
     "power.control",
@@ -59,6 +61,7 @@ JOB_RIGHTS = (
     "remote.screenshot",
     "messages.send",
     "updates.install",
+    "restrictions.assign",
 )
 OUTPUT_PREVIEW = 4000  # characters of output per device in the job page; the rest via /targets/{id}
 CONTROL_TYPES = ("pc", "server", "rdp_server", "shared_pc", "rdp_client")  # devices with an Orbit agent
@@ -153,7 +156,11 @@ class ControlDeviceOut(BaseModel):
     room_name: str | None
     linked: bool  # its Orbit agent reported a MeshCentral node id; without it nothing can run there
     online: bool | None  # MeshCentral agent connected now (None: no link)
+    # The PC itself by the monitoring (Zabbix): True on, False off, None unknown. With online False it tells
+    # "the remote-control link is offline" (PC on) from "the PC is off".
+    pc_online: bool | None = None
     power_protect: bool
+    os_family: Literal["windows", "linux"] | None = None  # scripts: bash for Linux, PowerShell / cmd for Windows
 
 
 class ControlDeviceList(BaseModel):
@@ -490,7 +497,8 @@ def retry_job(job_id: int, body: RetryIn, request: Request, db: DbDep, user: Use
 def control_devices(right: ControlRight, db: DbDep, user: UserDep, scope: ScopeDep) -> ControlDeviceList:
     """Approved devices with the Orbit agent that the user manages, for the "Run on…" / "Install on…" pickers.
     Agentless rows (found in RDP sessions, by the network scan or added by hand) can never get a link, so they are
-    left out."""
+    left out, and so are Linux devices for the Windows-only rights (screenshots, messages, Windows updates, software
+    installs; app/linux.py)."""
     if not has_permission(user, right):
         raise forbidden(f"Missing permission: {right}")
     q = device_query().where(
@@ -500,6 +508,8 @@ def control_devices(right: ControlRight, db: DbDep, user: UserDep, scope: ScopeD
     if mf is not None:
         q = q.where(mf)
     devices = list(db.scalars(q.order_by(Device.hostname)).unique())
+    if linux_os.windows_only_reason(right):
+        devices = [d for d in devices if not linux_os.is_linux(d)]
     nodes = [d.mesh_node_id for d in devices if d.mesh_node_id]
     online: dict[str, bool] = {}
     if nodes:
@@ -515,7 +525,9 @@ def control_devices(right: ControlRight, db: DbDep, user: UserDep, scope: ScopeD
             room_name=d.room.name if d.room is not None else None,
             linked=bool(d.mesh_node_id),
             online=online.get(d.mesh_node_id, False) if d.mesh_node_id else None,
+            pc_online={"online": True, "offline": False}.get(d.last_online_state or ""),
             power_protect=bool(d.power_protect),
+            os_family=linux_os.family_of(d),
         )
         for d in devices
     ]

@@ -3,6 +3,7 @@
 import { useCallback } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { apiGet, apiPatch } from './api'
+import type { DeviceState as RestrictionState } from './restrictions'
 import type { DeviceType, Ts } from './types'
 
 // ---- filters -------------------------------------------------------------------------------------------------------
@@ -272,12 +273,15 @@ export function barWidths(apps: { seconds: number }[]): number[] {
 
 // ---- compliance ----------------------------------------------------------------------------------------------------
 
+// Linux devices (os_family "linux") get their own updates (packages), encryption (LUKS), firewall and sudo members;
+// the Windows-only checks (antivirus, screen lock, Windows activation) are "not_applicable" for them.
 export type UpdatesState = 'up_to_date' | 'pending' | 'overdue' | 'unknown'
-export type AvState = 'ok' | 'off' | 'outdated' | 'none' | 'not_reported'
+export type AvState = 'ok' | 'off' | 'outdated' | 'none' | 'not_reported' | 'not_applicable'
 export type EncryptionState = 'on' | 'off' | 'unknown' | 'not_reported'
 export type AdminsState = 'ok' | 'too_many' | 'unknown' | 'not_reported'
-export type LockState = 'ok' | 'off' | 'long' | 'unknown' | 'not_reported'
+export type LockState = 'ok' | 'off' | 'long' | 'unknown' | 'not_reported' | 'not_applicable'
 export type FirewallState = 'on' | 'off' | 'unknown' | 'not_reported'
+export type ActivationState = 'licensed' | 'not_licensed' | 'unknown' | 'not_applicable'
 
 export interface ComplianceDevice {
   id: number
@@ -297,6 +301,8 @@ export interface ComplianceDevice {
   disk_gb: number | null
   os_name: string | null
   os_build: string | null
+  /** Older backends: missing. */
+  os_family?: 'windows' | 'linux' | null
   ips: string[]
   last_seen_at: Ts | null
   reporting: boolean
@@ -305,12 +311,14 @@ export interface ComplianceDevice {
   antivirus: { state: AvState; name: string | null }
   encryption: {
     state: EncryptionState
+    /** Linux: drive = the mount point, status = the device, method "LUKS". */
     volumes: { drive: string; protection: 'on' | 'off' | 'unknown'; status: string | null; method: string | null }[]
   }
   local_admins: { state: AdminsState; count: number | null; members: { name: string; kind: 'user' | 'group'; source: string }[] }
   screen_lock: { state: LockState; minutes: number | null }
-  firewall: { state: FirewallState; off_profiles: string[]; profiles: Record<string, boolean | null> }
-  activation: 'licensed' | 'not_licensed' | 'unknown'
+  /** Linux: its own firewall (tool: ufw, firewalld...), no profiles. */
+  firewall: { state: FirewallState; off_profiles: string[]; profiles: Record<string, boolean | null>; tool?: string | null }
+  activation: ActivationState
   risky_ports: { port: number; name: string; severity: 'critical' | 'warning' | 'info'; protos: string[]; process: string }[]
   logins: number
   failed_logins: number
@@ -320,6 +328,8 @@ export interface ComplianceDevice {
 
 export interface ComplianceSummary {
   devices: number
+  /** Linux devices among `devices` (older backends: missing). */
+  linux?: number
   by_type: Record<string, number>
   os: { name: string; count: number }[]
   not_reporting: number
@@ -329,11 +339,38 @@ export interface ComplianceSummary {
   local_admins: Record<AdminsState, number>
   screen_lock: Record<LockState, number>
   firewall: Record<FirewallState, number>
-  activation: Record<'licensed' | 'not_licensed' | 'unknown', number>
+  activation: Record<ActivationState, number>
   logins: number
   failed_logins: number
   risky_port_devices: number
   risky_port_critical: number
+}
+
+/** Phase 3: one device that gets a restriction policy (Windows, approved, Orbit agent). */
+export interface ComplianceRestrictionDevice {
+  id: number
+  hostname: string
+  alias: string | null
+  type: DeviceType
+  branch_name: string | null
+  room_name: string | null
+  profile: string | null
+  profile_source: string
+  state: RestrictionState
+  /** Changes into drift or conflict in the last `drift_days` days. */
+  drift_count: number
+  /** The settings in drift or conflict now (labels). */
+  drifting: string[]
+  active_unlocks: { setting: string; setting_label: string; until: Ts }[]
+  checked_at: Ts | null
+  silent_since: Ts | null
+}
+
+export interface ComplianceRestrictions {
+  drift_days: number
+  unlock_days: number
+  summary: Record<RestrictionState | 'devices' | 'not_applicable' | 'drift_changes' | 'active_unlocks' | 'unlocks', number>
+  devices: ComplianceRestrictionDevice[]
 }
 
 export interface Compliance {
@@ -350,6 +387,8 @@ export interface Compliance {
   summary: ComplianceSummary
   devices: ComplianceDevice[]
   logins: { device_id: number; hostname: string; username: string; logins: number; failed: number; last_login_at: Ts | null }[]
+  /** Phase 3 restriction compliance (older backends: missing). */
+  restrictions?: ComplianceRestrictions | null
 }
 
 export const getCompliance = () => apiGet<Compliance>('/reports/compliance')
@@ -358,10 +397,24 @@ export const setFirmName = (firmName: string) => apiPatch<{ firm_name: string }>
 
 export const complianceText = {
   updates: { up_to_date: 'Up to date', pending: 'Pending', overdue: 'Overdue', unknown: 'Not reported' },
-  antivirus: { ok: 'On and up to date', off: 'Off', outdated: 'Out of date', none: 'None found', not_reported: 'Not reported' },
+  antivirus: {
+    ok: 'On and up to date',
+    off: 'Off',
+    outdated: 'Out of date',
+    none: 'None found',
+    not_reported: 'Not reported',
+    not_applicable: 'Not applicable (Linux)',
+  },
   encryption: { on: 'Encrypted', off: 'Not encrypted', unknown: 'Could not read', not_reported: 'Not reported' },
   admins: { ok: 'OK', too_many: 'Too many', unknown: 'Could not read', not_reported: 'Not reported' },
-  lock: { ok: 'OK', off: 'Off', long: 'Too long', unknown: 'Could not read', not_reported: 'Not reported' },
+  lock: {
+    ok: 'OK',
+    off: 'Off',
+    long: 'Too long',
+    unknown: 'Could not read',
+    not_reported: 'Not reported',
+    not_applicable: 'Not applicable (Linux)',
+  },
   firewall: { on: 'On', off: 'Off', unknown: 'Could not read', not_reported: 'Not reported' },
 } as const
 

@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, object_session
 
 from .. import device_identity as identity
 from .. import exchange_lines as exl
+from .. import linux as linux_os
 from .. import market_hours as mhours
 from .. import pc_inventory
 from ..agent_networks import ensure_agent_networks
@@ -117,7 +118,8 @@ ORBIT_ITEM_PREFIXES = [
     "orbit.linecheck.",  # KEY_LINECHECK_PREFIX (defined further down)
     "orbit.switch.",
 ]
-SEPARATELY_READ_KEYS = ("orbit.neighbors", "orbit.activity", "orbit.events")
+# orbit.policy (agent 0.3.0, restriction states) is read by app/restrictions.py's loop.
+SEPARATELY_READ_KEYS = ("orbit.neighbors", "orbit.activity", "orbit.events", "orbit.policy")
 ITEM_SEARCH_PREFIXES = [
     "agent.ping",
     "system.",
@@ -468,6 +470,16 @@ def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
         if "windows_activation" in inv:  # agent 0.2.1+; older agents send nothing ("not reported")
             out["os"]["windows_activation"] = map_windows_activation(inv.get("windows_activation"))
         out["os_product_type"] = str(os_.get("product_type") or "")
+        if linux_os.os_family(os_) == "linux":
+            # The Linux agent (app/linux.py): the family, the kernel and the desktop environment are kept; whether it
+            # has a desktop at all feeds the type guess (os_desktop, not stored).
+            desktop = os_.get("desktop")
+            out["os"].update(
+                family="linux",
+                kernel=_str_or_none(os_.get("kernel")),
+                desktop=(_text(desktop)[:60] or None) if isinstance(desktop, str) else None,
+            )
+            out["os_desktop"] = linux_os.desktop_signal(os_)
         # Clip agent strings to the column sizes: PostgreSQL rejects longer values (SQLite would not).
         if device_key:
             out["device_key"] = device_key[:128]
@@ -523,7 +535,19 @@ def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
             if isinstance(p, dict) and str(p.get("proto") or "tcp").lower() in ("tcp", "udp")
         ]
     sec = parse_json_value(items[KEY_SECURITY].get("lastvalue")) if KEY_SECURITY in items else None
-    if isinstance(sec, dict):
+    # The Linux agent says "platform": "linux" in orbit.security too (it can arrive before the first inventory).
+    linux = (out.get("os") or {}).get("family") == "linux" or (
+        isinstance(sec, dict)
+        and (
+            sec.get("platform") == "linux"
+            or any(k in sec for k in ("linux_updates", "linux_firewall", "luks", "sudo_members"))
+        )
+    )
+    if isinstance(sec, dict) and linux:
+        # Linux: pending package updates, the firewall, LUKS and the sudo / wheel members (app/linux.py). No
+        # antivirus or Windows Update there.
+        out["security"] = {"antivirus": None, "windows_update": None, **linux_os.security_fields(sec)}
+    elif isinstance(sec, dict):
         av = sec.get("antivirus")
         wu = sec.get("windows_update")
         out["security"] = {
@@ -645,6 +669,9 @@ def map_users(value: Any) -> LiveUsers | None:
                     for p in u.get("processes") or []
                     if isinstance(p, dict)
                 ],
+                # Agent 0.3.0 (null: an older helper or none); older agents don't send the key.
+                helper_version=(_str_or_none(u.get("helper_version")) or "")[:32] or None,
+                helper_reported="helper_version" in u,
             )
         )
     cpu_count = _int(data.get("cpu_count"))
@@ -675,7 +702,8 @@ def users_count_from(items: dict[str, dict[str, Any]], now: datetime) -> int | N
 
 
 def map_logons(value: Any) -> list[LiveLogon]:
-    """orbit.logons: [{at, event, user, domain, logon_type, source_ip, source_host, logon_id}]."""
+    """orbit.logons: [{at, event, user, domain, logon_type, source_ip, source_host, logon_id}] (+ `method` from the
+    Linux agent: its SSH logons are stored as linux.SSH_LOGON_TYPE, never as Remote Desktop)."""
     data = parse_json_value(value)
     if not isinstance(data, list):
         return []
@@ -693,6 +721,7 @@ def map_logons(value: Any) -> list[LiveLogon]:
             logon_type = int(lt) if lt is not None else None
         except (TypeError, ValueError):
             logon_type = None
+        logon_type = linux_os.logon_type_for(logon_type, e.get("method"))
         out.append(
             LiveLogon(
                 at=at,
@@ -1418,6 +1447,13 @@ def guess_for_host(
     client_seen = (
         db.scalar(select(RdpSession.id).where(func.upper(RdpSession.client_name).in_(names)).limit(1)) is not None
     )
+    family = str((inv.get("os") or {}).get("family") or "")
+    desktop = inv.get("os_desktop")
+    if family == "linux" and desktop is not True and KEY_USERS in host_items:
+        # A graphical session now (X11 / Wayland in orbit.users) shows a desktop too.
+        raw = parse_json_value(host_items[KEY_USERS].get("lastvalue"))
+        if linux_os.desktop_signal({}, raw.get("users") if isinstance(raw, dict) else None):
+            desktop = True
     return guess_device_type(
         os_name=str((inv.get("os") or {}).get("name") or ""),
         product_type=str(inv.get("os_product_type") or ""),
@@ -1426,6 +1462,8 @@ def guess_for_host(
         users_seen=len(users),
         rdp_users=len(remote),
         rdp_client_seen=client_seen,
+        os_family=family,
+        desktop=desktop if isinstance(desktop, bool) else None,
     )
 
 
@@ -1960,7 +1998,7 @@ class ZabbixProvider(Provider):
         mh = exl.market(line)
         itemids = sorted(str(i["itemid"]) for i in ok_items)
         vt = int(ok_items[0].get("value_type", VALUE_TYPE_UINT))
-        key = f"{','.join(itemids)}:{mh.start}-{mh.end}:{mh.days}"
+        key = f"{','.join(itemids)}:{mh.start}-{mh.end}/{mh.winter_end}:{mh.days}"
         today_win = mhours.today_window(mh, now)
 
         def load_today() -> float | None:
@@ -2122,19 +2160,21 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
     for h in hosts:
         hid = str(h["hostid"])
         host_items = items.get(hid, {})
-        # Only hosts with the Orbit Windows template (orbit.* items exist as soon as the template is
-        # linked, before any value arrives). Skipped: lines, firewalls, switches, the probe, and the
-        # Orbit VM itself (Linux template: agent.ping but no orbit.* items).
+        # Only hosts with the Orbit Windows or Orbit Linux template (orbit.* items exist as soon as the
+        # template is linked, before any value arrives). Skipped: lines, firewalls, switches, the probe, and
+        # the Orbit VM itself (Zabbix's own Linux template: agent.ping but no orbit.* items).
         if hid in linked or not any(k.startswith("orbit.") for k in host_items):
             continue
         inv = map_inventory(host_items)
         host_name = str(h.get("host") or h.get("name"))[:128]
         device_key = (inv.get("device_key") or f"ZABBIX-{host_name}")[:128]
         device = db.scalar(select(Device).where(Device.device_key == device_key))
+        key_arrived = False
         if device is None:
             device = db.scalar(select(Device).where(Device.zabbix_host_id == hid))
             if device is not None and device.device_key.startswith("ZABBIX-") and inv.get("device_key"):
                 device.device_key = device_key  # inventory arrived after the first sync
+                key_arrived = True
         if device is None:
             guess = guess_for_host(db, None, host_name, host_items, inv)
             device = Device(
@@ -2229,8 +2269,10 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
                 )
             )
             result.revived += 1
-        if device.state == "pending":
-            apply_setup_enrollment(db, device)  # once per enrollment: an admin's later edit is kept
+        # Once per enrollment: an admin's later edit is kept. An approved device too, right when its real key arrives:
+        # approved before its first inventory, the enrollment couldn't be matched then (lab bug L9).
+        if device.state == "pending" or (key_arrived and device.state == "approved"):
+            apply_setup_enrollment(db, device)
         if seen and (device.last_seen_at is None or seen > device.last_seen_at):
             device.last_seen_at = seen
     db.flush()

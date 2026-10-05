@@ -52,6 +52,8 @@ Security status (agent 0.2.4, orbit.security)
   every profile is off.
 - `too_many_admins`: more than MAX_LOCAL_ADMINS members in the local Administrators group. Warning.
 An older agent sends none of these: the device gets no issue and counts as "not reported" on the Security page.
+
+Linux devices (app/linux.py) get their own rules instead of the Windows-only ones: see "Linux devices" at the end.
 """
 
 from __future__ import annotations
@@ -797,13 +799,18 @@ def security_issues(
     now: datetime,
     activation: dict[str, Any] | None = None,
     software: list[dict[str, Any]] | None = None,
+    linux: bool = False,
 ) -> list[dict[str, Any]]:
     """All security issues for one device, most severe first. `activation` = Device.os["windows_activation"],
-    `software` = Device.software (installed programs, for the risky-software rules)."""
+    `software` = Device.software (installed programs, for the risky-software rules). `linux`: a Linux device
+    (app/linux.py): the Windows-only checks (antivirus, Windows Update, activation, BitLocker, screen lock, Windows
+    Firewall profiles) never apply; the Linux checks (linux_issues) run instead. Ports, software and disks: both."""
     issues: list[dict[str, Any]] = []
     sec = security if isinstance(security, dict) else {}
+    if linux:
+        issues.extend(linux_issues(device_type, sec, hardware, now))
 
-    av = sec.get("antivirus")
+    av = sec.get("antivirus") if not linux else None
     if isinstance(av, dict):
         name = str(av.get("name") or "Antivirus")
         if not av.get("enabled"):
@@ -825,7 +832,7 @@ def security_issues(
                 )
             )
 
-    wu = sec.get("windows_update")
+    wu = sec.get("windows_update") if not linux else None
     if isinstance(wu, dict) and wu.get("pending_count") is not None:
         pending = int(_num(wu.get("pending_count")))
         if pending > 0:
@@ -839,7 +846,7 @@ def security_issues(
                 detail += f" Last update installed {days_ago_text(last, now)}."
             issues.append(_issue("updates_pending", severity, f"{pending} Windows {noun} pending", detail))
 
-    act = activation if isinstance(activation, dict) else {}
+    act = activation if isinstance(activation, dict) and not linux else {}
     status = act.get("status")
     if status in ACTIVATION_NOT_LICENSED:
         channel = str(act.get("channel") or "")
@@ -875,7 +882,8 @@ def security_issues(
             _issue("risky_software", s["severity"], f"{s['rule']} installed", f"{label}. {s['reason']} Fix: {s['fix']}")
         )
 
-    issues.extend(status_issues(device_type, sec, hardware))
+    if not linux:
+        issues.extend(status_issues(device_type, sec, hardware))
 
     hw = hardware if isinstance(hardware, dict) else {}
     for disk in hw.get("disks") or []:
@@ -899,4 +907,169 @@ def security_issues(
         )
 
     issues.sort(key=lambda i: SEVERITY_ORDER[i["severity"]])
+    return issues
+
+
+# ---- Linux devices (app/linux.py) ----------------------------------------------------------------------------------
+# The Linux agent's security report in Device.security: linux_updates, linux_firewall, luks, and local_admins (the
+# members of the sudo / wheel / admin groups). The Windows-only checks never apply to Linux devices
+# (security_issues(linux=True)); the Security page counts Linux devices only in the tiles whose rule applies
+# (routers/fleet_security.py). The issue kinds are the same as on Windows, so filters and reports need nothing new:
+#
+# - updates_pending: security updates waiting (every pending update when the distribution can't tell them apart).
+#   Warning; critical at UPDATES_CRITICAL_COUNT or more, or no upgrade for UPDATES_CRITICAL_DAYS. Only other
+#   (non-security) updates waiting: info.
+# - firewall_off: the firewall (ufw / firewalld / nftables / iptables) is not active. Warning.
+# - disk_not_encrypted: the root file system is not on LUKS. Info; warning on a laptop (servers and desktops rarely
+#   use LUKS: it needs a passphrase at every boot).
+# - too_many_admins: more than MAX_LOCAL_ADMINS accounts in the sudo / wheel / admin groups. Warning.
+
+LINUX_UPDATES_FIX = (
+    "Install them with a bash script from Control → Scripts (for example apt-get -y upgrade, or dnf -y upgrade "
+    "--security), then restart when the system asks for it."
+)
+LINUX_FIREWALL_FIX = (
+    "Turn the firewall on (ufw enable on Ubuntu / Debian, systemctl enable --now firewalld on Red Hat, Rocky or "
+    "Fedora) and allow only the services this device needs."
+)
+LINUX_ENCRYPTION_FIX = (
+    'Linux encrypts a disk with LUKS when the system is installed ("Encrypt the disk"); an existing system needs a '
+    "reinstall or an offline conversion (cryptsetup reencrypt). Keep the passphrase somewhere safe, away from the "
+    "device."
+)
+LINUX_ADMINS_FIX = (
+    "Keep only the IT accounts in the sudo / wheel group (gpasswd -d <user> sudo, or wheel). Anyone with sudo can stop "
+    "the Orbit agent and change anything on the device."
+)
+LinuxUpdatesState = Literal["up_to_date", "pending", "unknown"]
+
+
+def linux_pending(security: dict[str, Any] | None) -> tuple[int | None, bool]:
+    """(updates that count, whether they are security updates): the security updates when the agent could tell them
+    apart, else every pending update. (None, False) when nothing was reported."""
+    upd = _sec(security).get("linux_updates")
+    if not isinstance(upd, dict):
+        return None, False
+    sec_n, all_n = upd.get("security_count"), upd.get("pending_count")
+    if isinstance(sec_n, int) and not isinstance(sec_n, bool):
+        return sec_n, True
+    if isinstance(all_n, int) and not isinstance(all_n, bool):
+        return all_n, False
+    return None, False
+
+
+def linux_updates_state(security: dict[str, Any] | None) -> LinuxUpdatesState:
+    """up_to_date / pending (updates that count, see linux_pending) / unknown (not reported)."""
+    n, _ = linux_pending(security)
+    if n is None:
+        return "unknown"
+    return "pending" if n > 0 else "up_to_date"
+
+
+def linux_encryption_state(security: dict[str, Any] | None) -> EncryptionState:
+    """LUKS on the root file system: on / off / unknown, or not_reported (no such field)."""
+    luks = _sec(security).get("luks")
+    if not isinstance(luks, dict):
+        return "not_reported"
+    root = luks.get("root")
+    return root if root in ("on", "off") else "unknown"  # type: ignore[return-value]
+
+
+def linux_firewall_state(security: dict[str, Any] | None) -> FirewallState:
+    """The Linux firewall: on / off / unknown (the agent could not tell), or not_reported (nothing sent)."""
+    fw = _sec(security).get("linux_firewall")
+    if not isinstance(fw, dict):
+        return "not_reported"
+    enabled = fw.get("enabled")
+    if enabled is True:
+        return "on"
+    if enabled is False:
+        return "off"
+    return "unknown"
+
+
+def linux_issues(
+    device_type: str, security: dict[str, Any] | None, hardware: dict[str, Any] | None, now: datetime
+) -> list[dict[str, Any]]:
+    """The Linux security issues of one device (see the table above)."""
+    issues: list[dict[str, Any]] = []
+    sec = _sec(security)
+    hw = hardware if isinstance(hardware, dict) else {}
+    server = device_type in SERVER_TYPES
+
+    upd = sec.get("linux_updates") if isinstance(sec.get("linux_updates"), dict) else {}
+    n, security_only = linux_pending(sec)
+    total = upd.get("pending_count") if isinstance(upd.get("pending_count"), int) else None
+    last = parse_ts(upd.get("last_upgrade_at")) if isinstance(upd.get("last_upgrade_at"), str) else None
+    when = f" Last upgrade {days_ago_text(last, now)}." if last is not None else ""
+    restart = " A restart is needed to finish the last upgrade." if upd.get("reboot_required") is True else ""
+    if n is not None and n > 0:
+        days = (now - last).days if last is not None else None
+        severity: Severity = (
+            "critical"
+            if n >= UPDATES_CRITICAL_COUNT or (days is not None and days > UPDATES_CRITICAL_DAYS)
+            else "warning"
+        )
+        what = "security update" if security_only else "package update"
+        noun = what if n == 1 else f"{what}s"
+        more = f" ({total} package updates in all)" if security_only and total is not None and total > n else ""
+        issues.append(
+            _issue(
+                "updates_pending",
+                severity,
+                f"{n} {noun} pending",
+                f"{n} {noun}{more} waiting to install.{when}{restart} Fix: {LINUX_UPDATES_FIX}",
+            )
+        )
+    elif n == 0 and security_only and total:
+        noun = "package update" if total == 1 else "package updates"
+        issues.append(
+            _issue(
+                "updates_pending",
+                "info",
+                f"{total} {noun} pending (none for security)",
+                f"{total} {noun} waiting to install, none of them a security fix.{when}{restart} "
+                f"Fix: {LINUX_UPDATES_FIX}",
+            )
+        )
+
+    if linux_firewall_state(sec) == "off":
+        fw = sec.get("linux_firewall") if isinstance(sec.get("linux_firewall"), dict) else {}
+        tool = str(fw.get("tool") or "").strip()
+        issues.append(
+            _issue(
+                "firewall_off",
+                "warning",
+                f"Firewall off ({tool})" if tool else "Firewall off",
+                f"The firewall{f' ({tool})' if tool else ''} is not active: every program listening on this "
+                f"{'server' if server else 'PC'} can be reached from the network. Fix: {LINUX_FIREWALL_FIX}",
+            )
+        )
+
+    if linux_encryption_state(sec) == "off":
+        laptop = str(hw.get("chassis") or "").strip().lower() in LAPTOP_CHASSIS
+        what = "this laptop" if laptop else "this server" if server else "this PC"
+        issues.append(
+            _issue(
+                "disk_not_encrypted",
+                "warning" if laptop else "info",
+                "Disk not encrypted",
+                f"The root file system is not encrypted (no LUKS). Anyone who takes {what} or its disk can read every "
+                f"file on it.{' Laptops leave the office, so this matters most here.' if laptop else ''} "
+                f"Fix: {LINUX_ENCRYPTION_FIX}",
+            )
+        )
+
+    admins = local_admins(sec)
+    if admins is not None and len(admins) > MAX_LOCAL_ADMINS:
+        names = [a["name"] for a in admins]
+        issues.append(
+            _issue(
+                "too_many_admins",
+                "warning",
+                f"{len(admins)} accounts can use sudo",
+                f"More than {MAX_LOCAL_ADMINS} accounts are in the sudo / wheel group: {_names_text(names)}. "
+                f"Fix: {LINUX_ADMINS_FIX}",
+            )
+        )
     return issues

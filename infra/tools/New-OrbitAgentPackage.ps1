@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     The package holds what a PC needs for Install-Orbit.ps1 -Upgrade:
-        VERSION (written from -Version), collectors\*.ps1, helper\*, updater\*.ps1,
+        VERSION (written from -Version), collectors\*.ps1, helper\*, updater\*.ps1, policy\*.ps1 (agent 0.3.0),
         zabbix\zabbix_agent2.conf.template, zabbix\zabbix_agent2.d\*.conf,
         installer\Install-Orbit.ps1, installer\Install-Orbit.cmd, installer\update-pubkey.txt,
         installer\bin\orbit-root-ca.crt (when present), installer\bin\tray\Orbit.exe + Orbit-Setup.exe (when built)
@@ -84,6 +84,7 @@ function Add-PkgFolder {
 Add-PkgFolder 'collectors' @('*.ps1')
 Add-PkgFolder 'helper' @('*.ps1', '*.vbs')
 Add-PkgFolder 'updater' @('*.ps1')
+if (Test-Path -LiteralPath (Join-Path $AgentDir 'policy')) { Add-PkgFolder 'policy' @('*.ps1') }   # restrictions engine (agent 0.3.0)
 Add-PkgFile 'zabbix/zabbix_agent2.conf.template' (Join-Path $AgentDir 'zabbix\zabbix_agent2.conf.template')
 Add-PkgFolder 'zabbix\zabbix_agent2.d' @('*.conf')
 Add-PkgFile 'installer/Install-Orbit.ps1' (Join-Path $AgentDir 'installer\Install-Orbit.ps1')

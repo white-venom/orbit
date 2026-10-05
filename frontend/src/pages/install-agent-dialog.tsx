@@ -12,16 +12,21 @@ import {
   installCommands,
   installerFilename,
   linkUrl,
+  linuxInstallerDownloadUrl,
+  linuxInstallerLink,
   networkCheckCommands,
   orbitAddressesFor,
+  zabbixPortFor,
 } from '@/lib/install-agent'
+import { linuxInstallCommands, linuxInstallerFilename, linuxNetworkCheckCommands } from '@/lib/linux'
 import { SETUP_EXE_URL } from '@/lib/setup'
 import { isRdpOnly } from '@/lib/status'
-import type { DiscoveredBy } from '@/lib/types'
+import type { DiscoveredBy, OsFamily } from '@/lib/types'
 import { Button, type ButtonProps } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/feedback'
 import { Input } from '@/components/ui/form'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Mono } from '@/components/domain'
 
 /** The PC the dialog is for (a device without the agent). Without one it explains the steps for any PC. */
@@ -32,6 +37,9 @@ export interface InstallTarget {
   discovered_by?: DiscoveredBy
   branch_name?: string | null
   room_name?: string | null
+  /** A Linux device (or one the network scan thinks is Linux) opens on the Linux tab. */
+  os_family?: OsFamily | null
+  guessed_kind?: string | null
 }
 
 /** A command in a box with a Copy button. The text wraps, so the dialog never scrolls sideways. */
@@ -269,6 +277,8 @@ export function InstallAgentDialog({
 }) {
   // The PowerShell way is for IT: folded away under "Advanced".
   const [advanced, setAdvanced] = useState(false)
+  // Windows first, unless the device is (or looks like) a Linux machine.
+  const linuxTarget = target?.os_family === 'linux' || target?.guessed_kind === 'linux'
 
   return (
     <Dialog
@@ -276,30 +286,151 @@ export function InstallAgentDialog({
       onOpenChange={onOpenChange}
       size="detail"
       title={target ? `Install the Orbit agent on ${target.hostname}` : 'Install the Orbit agent on a PC'}
-      description="You need a Windows administrator account on that PC."
+      description="You need an administrator account on that PC (Windows) or sudo (Linux)."
       footer={<Button onClick={() => onOpenChange(false)}>Close</Button>}
     >
-      <div className="flex flex-col gap-4">
-        <OrbitSetupWay target={target} onClose={() => onOpenChange(false)} />
-        <div className="rounded-lg border border-border">
-          <button
-            type="button"
-            aria-expanded={advanced}
-            aria-controls="install-advanced"
-            onClick={() => setAdvanced((v) => !v)}
-            className="flex w-full items-center gap-2 rounded-lg px-4 py-3 text-left text-base font-medium text-text hover:bg-surface-2"
-          >
-            <span className="flex-1">Advanced: install with PowerShell</span>
-            <ChevronDown className={advanced ? 'size-4 rotate-180 text-subtle transition-transform' : 'size-4 text-subtle transition-transform'} aria-hidden />
-          </button>
-          {advanced ? (
-            <div id="install-advanced" className="border-t border-border px-4 py-4">
-              <PowerShellSteps target={target} onClose={() => onOpenChange(false)} />
-            </div>
-          ) : null}
-        </div>
-      </div>
+      <Tabs defaultValue={linuxTarget ? 'linux' : 'windows'}>
+        <TabsList>
+          <TabsTrigger value="windows">Windows</TabsTrigger>
+          <TabsTrigger value="linux">Linux</TabsTrigger>
+        </TabsList>
+        <TabsContent value="windows" className="mt-4 flex flex-col gap-4">
+          <OrbitSetupWay target={target} onClose={() => onOpenChange(false)} />
+          <div className="rounded-lg border border-border">
+            <button
+              type="button"
+              aria-expanded={advanced}
+              aria-controls="install-advanced"
+              onClick={() => setAdvanced((v) => !v)}
+              className="flex w-full items-center gap-2 rounded-lg px-4 py-3 text-left text-base font-medium text-text hover:bg-surface-2"
+            >
+              <span className="flex-1">Advanced: install with PowerShell</span>
+              <ChevronDown className={advanced ? 'size-4 rotate-180 text-subtle transition-transform' : 'size-4 text-subtle transition-transform'} aria-hidden />
+            </button>
+            {advanced ? (
+              <div id="install-advanced" className="border-t border-border px-4 py-4">
+                <PowerShellSteps target={target} onClose={() => onOpenChange(false)} />
+              </div>
+            ) : null}
+          </div>
+        </TabsContent>
+        <TabsContent value="linux" className="mt-4">
+          <LinuxSteps target={target} onClose={() => onOpenChange(false)} />
+        </TabsContent>
+      </Tabs>
     </Dialog>
+  )
+}
+
+/**
+ * The Linux way (Ubuntu / Debian, Red Hat / Rocky / Alma / Fedora, SUSE): the Orbit-Agent-Linux tarball from the
+ * server, three lines in a terminal with sudo. infra/tools/New-OrbitLinuxInstaller.ps1 builds and uploads it.
+ */
+function LinuxSteps({ target, onClose }: { target?: InstallTarget | null; onClose: () => void }) {
+  const info = useQuery({ queryKey: ['agent-installer'], queryFn: api.agentInstaller, staleTime: 30_000 })
+  const lx = info.data?.linux ?? null
+  const filename = lx?.filename ?? linuxInstallerFilename(lx?.version)
+  const ip = target?.primary_ip ?? null
+  const addresses = orbitAddressesFor(ip)
+  const checks = linuxNetworkCheckCommands(addresses, zabbixPortFor(window.location.port))
+  const [link, setLink] = useState<{ url: string; expires: string; copied: boolean } | null>(null)
+  const box = useRef<HTMLDivElement>(null)
+  const make = useMutation({
+    mutationFn: () => linuxInstallerLink(target?.id),
+    onSuccess: async (l) => {
+      const url = linkUrl(l.url, window.location, ip)
+      const copied = await copyText(url, box.current)
+      setLink({ url, expires: l.expires_at, copied })
+    },
+  })
+  const available = !!(lx?.available && lx.version && lx.filename)
+  return (
+    <ol className="flex flex-col gap-5">
+      <Step n={1} title="Check the network">
+        <p>
+          On {target ? <Mono className="text-text">{target.hostname}</Mono> : 'the Linux device'}, open a terminal and run{' '}
+          {checks.length > 1 ? 'both lines' : 'this line'}:
+        </p>
+        {checks.map((command, i) => (
+          <CommandLine
+            key={command}
+            command={command}
+            what={checks.length > 1 ? `the Linux network check command for ${addresses[i]}` : 'the Linux network check command'}
+          />
+        ))}
+        <p className="text-xs text-subtle">
+          {checks.length > 1 ? 'At least one must print' : 'It must print'} <Mono>Orbit reachable</Mono>. Nothing printed means the
+          device can't reach Orbit yet: ask IT to add the firewall allow rule.
+        </p>
+      </Step>
+      <Step n={2} title="Get the Linux installer">
+        {info.isLoading ? (
+          <Skeleton className="h-8 w-64" />
+        ) : !available ? (
+          <div className="flex flex-col gap-2 rounded-md border border-warn-dot bg-warn-soft px-3 py-2.5 text-text">
+            <p className="flex items-center gap-1.5 font-medium">
+              <AlertTriangle className="size-4 shrink-0 text-warn" aria-hidden />
+              No Linux installer on the Orbit server yet
+            </p>
+            <p>{lx?.reason ?? 'The operator builds it on the host PC and uploads it:'}</p>
+            <CommandLine command=".\infra\tools\New-OrbitLinuxInstaller.ps1 -Upload" what="the Linux installer command" />
+          </div>
+        ) : (
+          <div ref={box} className="flex flex-col gap-2">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="primary"
+                icon={<Download />}
+                className="h-auto min-h-8 whitespace-normal py-1.5 text-left"
+                onClick={() => saveFrom(linuxInstallerDownloadUrl(target?.id), filename)}
+              >
+                Download Linux installer ({lx?.version}
+                {lx?.size_bytes ? `, ${formatSize(lx.size_bytes)}` : ''})
+              </Button>
+              <Button icon={<Link2 />} loading={make.isPending} onClick={() => make.mutate()}>
+                Copy 1-hour link
+              </Button>
+            </div>
+            {make.isError ? (
+              <p role="alert" className="text-xs text-crit">
+                {make.error instanceof Error ? make.error.message : 'Could not make the link'}
+              </p>
+            ) : null}
+            {link ? (
+              <p aria-live="polite" className="text-xs text-subtle">
+                {link.copied ? 'Link copied. ' : ''}The download line below uses it; it works for 1 hour, until{' '}
+                {clockTime(link.expires)}, without signing in.
+              </p>
+            ) : (
+              <p>Make a 1-hour link to download it on the device itself, or copy the file there by hand (scp or a USB stick).</p>
+            )}
+          </div>
+        )}
+      </Step>
+      <Step n={3} title="Install it with sudo">
+        <p>In the folder with the installer, run these lines one at a time:</p>
+        {linuxInstallCommands(filename, link?.url ?? null, available ? (lx?.sha256 ?? null) : null).map((c, i) => (
+          <div key={c.label} className="flex flex-col gap-1">
+            <span className="text-xs font-medium text-muted">
+              {i + 1}. {c.label}
+            </span>
+            <CommandLine command={c.command} what={`Linux line ${i + 1}: ${c.label.toLowerCase()}`} />
+          </div>
+        ))}
+        <p className="text-xs text-subtle">
+          The check line must print <Mono>OK</Mono>. On a device that already has Orbit, the same steps upgrade it.
+        </p>
+      </Step>
+      <Step n={4} title="Approve it on the dashboard">
+        <p>
+          Within about 2 minutes the device appears under{' '}
+          <Link to="/pending" className="font-medium text-link hover:underline" onClick={onClose}>
+            Pending
+          </Link>{' '}
+          (as a Linux PC or server). Approve it into a room.
+        </p>
+      </Step>
+    </ol>
   )
 }
 
@@ -342,8 +473,8 @@ function PowerShellSteps({ target, onClose }: { target?: InstallTarget | null; o
         ))}
         <p className="text-xs text-subtle">
           {checks.length > 1 ? 'At least one must show' : 'It must show'} <Mono>TcpTestSucceeded : True</Mono>.{' '}
-          {checks.length > 1 ? 'False on both' : 'False'} means the PC can't reach Orbit yet: its firewall needs the allow
-          rule (setup guide 04).
+          {checks.length > 1 ? 'False on both' : 'False'} means the PC can't reach Orbit yet: ask IT to add the firewall
+          allow rule.
         </p>
       </Step>
       <Step n={2} title="Get the installer">

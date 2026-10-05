@@ -88,6 +88,11 @@ try {
     $confText = [IO.File]::ReadAllText($OrbitConf)
     $missing = @($newKeys | Where-Object { ($keys -notcontains $_) -or -not (Test-KeyAllowed $rules $_) -or ($confText -notmatch ('(?m)^UserParameter=' + [regex]::Escape($_) + ',')) })
     Add-Result "agent 0.2.4 keys ($($newKeys -join ', ')): in the template, allowed and in orbit.conf" ($missing.Count -eq 0) ($missing -join ', ')
+    # Agent 0.3.0: orbit.policy (restrictions, read-only), the same way, with the template's 5 min / 30 s settings.
+    $polBlock = [regex]::Match([IO.File]::ReadAllText($TemplateYaml), '(?ms)^\s+key: orbit\.policy\s*$.*?(?=^\s+- uuid:|^\s+discovery_rules:)').Value
+    $polOk = ($keys -contains 'orbit.policy') -and (Test-KeyAllowed $rules 'orbit.policy') -and ($confText -match '(?m)^UserParameter=orbit\.policy,.*\\collectors\\policy\.ps1"\s*$') -and
+             ($polBlock -match 'delay: 5m') -and ($polBlock -match 'timeout: 30s') -and ($polBlock -match 'history: 7d') -and ($polBlock -match 'value_type: TEXT')
+    Add-Result 'agent 0.3.0 key orbit.policy: in the template (5m, 30s, 7d, text), allowed and in orbit.conf' $polOk
 
     # ------------------------------------------------------------ 3. orbit.conf
     $ups = @(Get-Content -LiteralPath $OrbitConf | Where-Object { $_ -match '^UserParameter=' })

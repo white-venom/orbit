@@ -1,0 +1,8 @@
+root:x:0:
+adm:x:4:syslog,sujeet
+sudo:x:27:sujeet,pankaj
+users:x:100:
+zabbix:x:118:
+sujeet:x:1000:
+pankaj:x:1001:
+lpadmin:x:122:sujeet

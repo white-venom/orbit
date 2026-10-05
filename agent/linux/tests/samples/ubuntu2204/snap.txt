@@ -1,0 +1,8 @@
+Name               Version           Rev    Tracking         Publisher     Notes
+bare               1.0               5      latest/stable    canonical✓    base
+core22             20240809          1586   latest/stable    canonical✓    base
+firefox            130.0-2           4848   latest/stable/…  mozilla✓      -
+gnome-42-2204      0+git.510a601     176    latest/stable/…  canonical✓    -
+snapd              2.63              21759  latest/stable    canonical✓    snapd
+spotify            1.2.42.290        79     latest/stable    spotify✓      disabled
+zoom-client        6.2.0.1855        238    latest/stable    zoom**        -

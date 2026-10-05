@@ -144,14 +144,19 @@ export function pcDataMissing(d: DeviceDetail): string {
 
 // ---- hardware ---------------------------------------------------------------------------------------------------
 
+/** "HP" + "HP ProDesk 600 G3" → "HP ProDesk 600 G3": the maker once, even when the model repeats it (any case);
+ *  "" when neither is known. The maker counts as repeated only as a whole word ("HP" is not in "HPE …"). */
+export function makerAndModel(manufacturer: string | null | undefined, model: string | null | undefined): string {
+  const maker = manufacturer?.trim() ?? ''
+  const mdl = model?.trim() ?? ''
+  if (maker && mdl.toLowerCase().startsWith(maker.toLowerCase()) && !/[A-Za-z0-9]/.test(mdl.charAt(maker.length)))
+    return `${maker} ${mdl.slice(maker.length).trim()}`.trim()
+  return [maker, mdl].filter(Boolean).join(' ')
+}
+
 /** "Dell P2419H · 2021 · serial CN0ABC": the maker once, even when the model repeats it. */
 export function monitorText(m: Monitor): string {
-  const maker = m.manufacturer?.trim() ?? ''
-  const model = m.model?.trim() ?? ''
-  const name =
-    maker && model.toLowerCase().startsWith(maker.toLowerCase())
-      ? `${maker} ${model.slice(maker.length).trim()}`.trim()
-      : [maker, model].filter(Boolean).join(' ')
+  const name = makerAndModel(m.manufacturer, m.model)
   const parts = [name || 'Monitor']
   if (m.year) parts.push(String(m.year))
   if (m.serial) parts.push(`serial ${m.serial}`)
@@ -263,13 +268,14 @@ export function activityDayLabel(day: string, today: string): string {
   return `${wd} ${String(dd).padStart(2, '0')} ${months[m - 1] ?? '?'}`
 }
 
-/** Totals of a range: days with activity, and the active / idle seconds added up. */
+/** Totals of a range: days with activity, and the active / idle seconds added up. A day counts only when its active
+ *  time shows as at least one minute ("0m" days, e.g. only signed in and idle, don't count: QA 2026-10-04). */
 export function activitySummary(days: ActivityDay[]): { daysActive: number; active: number; idle: number } {
   let daysActive = 0
   let active = 0
   let idle = 0
   for (const d of days) {
-    if (d.totals.users > 0) daysActive++
+    if (Math.round(d.totals.active_seconds / 60) > 0) daysActive++
     active += d.totals.active_seconds
     idle += d.totals.idle_seconds
   }

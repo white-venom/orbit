@@ -59,6 +59,7 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from .agent_networks import vbox_nat_networks
 from .config import Settings
 from .models import AppSetting, AuditLog, Device, Event, Firewall, Network
 from .timeutil import iso, parse_ts, utcnow
@@ -676,7 +677,10 @@ def agent_finds(
         if rows is None:
             continue
         stats.agents += 1
+        nat = vbox_nat_networks(dev.ips)
         for ip, mac, state in rows:
+            if nat and any(ipaddress.ip_address(ip) in n for n in nat):
+                continue  # a lab VM's VirtualBox NAT (10.0.2.2, 10.0.2.3): not a device on an office network
             seen.setdefault(mac, _Sighting(mac)).add(ip, state, at, dev)
     finds = [s.to_find() for s in seen.values()]
     if len(finds) > max_finds:

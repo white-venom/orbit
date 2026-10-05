@@ -84,11 +84,15 @@ export function logonDomain(e: Pick<LogonEvent, 'domain' | 'hostname'>): string 
   return e.domain.trim().toUpperCase() === e.hostname.trim().toUpperCase() ? null : e.domain
 }
 
+/** Orbit's own code for a Linux SSH logon (the Linux agent sends type 10 + method "ssh"; backend app/linux.py). */
+export const SSH_LOGON_TYPE = 100
+
 const LOGON_TYPE_LABELS: Record<number, string> = {
   2: 'Console',
   7: 'Unlock',
   10: 'Remote Desktop',
   11: 'Cached',
+  [SSH_LOGON_TYPE]: 'Remote (SSH)',
 }
 
 /** The backend sends logon_type_label; this is the fallback when it is missing. */
@@ -96,6 +100,11 @@ export function logonTypeLabel(e: Pick<LogonEvent, 'logon_type' | 'logon_type_la
   if (e.logon_type_label) return e.logon_type_label
   if (e.logon_type === null || e.logon_type === undefined) return DASH
   return LOGON_TYPE_LABELS[e.logon_type] ?? `Type ${e.logon_type}`
+}
+
+/** The tooltip of the logon type column: the Windows logon type number, or that it was SSH on a Linux device. */
+export function logonTypeHint(logonType: number): string {
+  return logonType === SSH_LOGON_TYPE ? 'SSH logon on a Linux device' : `Windows logon type ${logonType}`
 }
 
 export type LogonRange = 'today' | '7d' | '30d'

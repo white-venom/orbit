@@ -26,6 +26,7 @@ from ..control import MAX_BULK_DEVICES, BulkControl, record_control, require_bul
 from ..deps import DbDep, ScopeDep, UserDep
 from ..errors import forbidden
 from ..jobs import create_job
+from ..linux import is_linux
 from ..models import Device, MeshNode
 from ..net_purpose import load_index
 from ..permissions import has_permission
@@ -51,7 +52,8 @@ class UpdateDeviceOut(BaseModel):
     last_installed_at: Ts | None
     state: Literal["up_to_date", "pending", "overdue", "unknown"]  # overdue: 10+ pending or none in 30 days
     linked: bool  # its agent reported a MeshCentral id (nothing runs without it)
-    online: bool | None
+    online: bool | None  # MeshCentral agent connected now (None: no link)
+    pc_online: bool | None = None  # the PC by the monitoring: True on, False off, None unknown
     trading: bool  # has an address on a trading network
     refusal: str | None  # why the market-hours rule refuses it right now
 
@@ -99,7 +101,8 @@ def windows_updates_page(db: DbDep, user: UserDep, scope: ScopeDep) -> UpdatesPa
     mf = scope.manage_filter()
     if mf is not None:
         q = q.where(mf)
-    devices = list(db.scalars(q.order_by(Device.hostname)).unique())
+    # Linux devices have no Windows Update (their package updates are on the Security page; app/linux.py).
+    devices = [d for d in db.scalars(q.order_by(Device.hostname)).unique() if not is_linux(d)]
     nodes = [d.mesh_node_id for d in devices if d.mesh_node_id]
     online: dict[str, bool] = {}
     for i in range(0, len(nodes), 500):
@@ -132,6 +135,7 @@ def windows_updates_page(db: DbDep, user: UserDep, scope: ScopeDep) -> UpdatesPa
                 state=wu["state"],
                 linked=bool(d.mesh_node_id),
                 online=online.get(d.mesh_node_id, False) if d.mesh_node_id else None,
+                pc_online={"online": True, "offline": False}.get(d.last_online_state or ""),
                 trading=trading,
                 refusal=core.refusal_text(d.type, market) if guard and market and trading else None,
             )

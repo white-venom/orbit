@@ -45,7 +45,12 @@
          Tray app: when the package has bin\tray\Orbit.exe (built by infra\tools\New-OrbitSetupExe.ps1), it and
          Orbit-Setup.exe go to C:\Program Files\Orbit\tray\ and the task "Orbit Tray" starts the Orbit icon near
          the clock in every user session at logon. A package without them keeps the installed ones.
+         Restrictions (agent 0.3.0): policy\ -> C:\Program Files\Orbit\policy\ and the task "Orbit Policy" (SYSTEM, at
+         start-up, at every sign-in and every 15 min) applies the restrictions set on the dashboard
+         (policy\Orbit-Policy.ps1; docs/policy-contract.md). -Uninstall first undoes them (-RestoreAll).
       8. Install the MeshCentral agent (skipped if already installed, unless -ForceMesh).
+      9. Restart the session helpers and tray icons that still run the old files in signed-in (also disconnected)
+         sessions, as their users (updater\SessionRelaunch.ps1; needs SYSTEM, so in practice on -Upgrade).
     Everything is logged to C:\ProgramData\Orbit\install.log. The version comes from ..\VERSION.
     C:\ProgramData\Orbit\details.json (the PC's alias, branch, room, ... and the consent; every user may read it)
     is written by Orbit Setup after it sent the details to Orbit; this script keeps it (and -Uninstall removes it).
@@ -99,7 +104,8 @@
     port set, server and outside-checker settings from C:\ProgramData\Orbit\installed.json and fails when the
     agent is not installed. The update task itself is only created when missing (it may be the caller).
 .PARAMETER Uninstall
-    Removes everything this installer added.
+    Removes everything this installer added. Orbit's restrictions are undone first (the values the PC had before
+    come back), then the tasks are removed.
 
 .EXAMPLE
     .\Install-Orbit.ps1
@@ -138,7 +144,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $BoundParams = $PSBoundParameters
 
-$OrbitVersion   = '0.2.6'   # replaced by ..\VERSION below
+$OrbitVersion   = '0.3.0'   # replaced by ..\VERSION below
 $DefaultServers = @('192.168.5.67', '192.168.72.67')
 # Host ports of the VirtualBox NAT forwards (infra/host/OrbitVM.Common.ps1, $OrbitPortSets).
 $PortSets       = @{
@@ -167,6 +173,7 @@ $HelperTaskName = 'Orbit Session Helper'
 $WuTaskName     = 'Orbit WU Scan'
 $UpdateTaskName = 'Orbit Agent Update'
 $TrayTaskName   = 'Orbit Tray'
+$PolicyTaskName = 'Orbit Policy'   # agent 0.3.0: policy\Orbit-Policy.ps1 applies the dashboard's restrictions
 $TrayDir        = Join-Path $ProgramDir 'tray'            # Orbit.exe (the icon near the clock) + Orbit-Setup.exe (its "Change details")
 $TrayFiles      = @('Orbit.exe', 'Orbit-Setup.exe')
 $UpdateIdFile   = Join-Path $DataDir 'update-id.txt'   # random update identity, trusted on first use by the server
@@ -628,10 +635,11 @@ function New-OrbitDataDir {
 }
 
 function Copy-OrbitFiles {
-    foreach ($sub in @('collectors', 'helper', 'updater')) {
+    foreach ($sub in @('collectors', 'helper', 'updater', 'policy')) {
         $src = Join-Path $SourceDir $sub
         $dst = Join-Path $ProgramDir $sub
         if ($sub -eq 'updater' -and -not (Test-Path -LiteralPath $src)) { Write-Log 'Package has no updater folder: auto-update not installed' 'WARN'; continue }
+        if ($sub -eq 'policy' -and -not (Test-Path -LiteralPath $src)) { Write-Log 'Package has no policy folder: restrictions are not applied on this PC' 'WARN'; continue }
         if (-not (Test-Path -LiteralPath $src)) { throw "Missing package folder: $src" }
         if (-not (Test-Path -LiteralPath $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }
         # Remove files that no longer exist in the package, then copy the new set.
@@ -948,6 +956,8 @@ function Register-OrbitTasks {
         -Principal $wuPrincipal -Settings $wuSettings -Description 'Orbit: counts pending Windows updates for the dashboard.' -Force | Out-Null
     Write-Log "Scheduled task registered: $TaskPath$WuTaskName"
 
+    Register-OrbitPolicyTask
+
     # Signed auto-update as SYSTEM: every 15 min (the script adds a random 0-5 min wait) and 5 min after boot.
     $upd = Join-Path $ProgramDir 'updater\updater.ps1'
     if (-not (Test-Path -LiteralPath $upd)) { return }
@@ -967,6 +977,48 @@ function Register-OrbitTasks {
     Register-ScheduledTask -TaskPath $TaskPath -TaskName $UpdateTaskName -Action $uAction -Trigger @($u1, $u2) `
         -Principal $wuPrincipal -Settings $uSettings -Description 'Orbit: installs signed agent updates rolled out on the dashboard.' -Force | Out-Null
     Write-Log "Scheduled task registered: $TaskPath$UpdateTaskName"
+}
+
+# ---------------------------------------------------------------- restrictions (agent 0.3.0)
+function Register-OrbitPolicyTask {
+    # policy\Orbit-Policy.ps1 as SYSTEM: at start-up (the cached policy is enforced even before the network is up), at
+    # every user sign-in and every 15 minutes (a random start minute spreads the PCs). Parallel instances: "Apply now"
+    # on the dashboard starts the task while the previous run's program guard still runs (the script's own lock files
+    # keep one apply and one guard at a time). Re-registered on -Upgrade too: this task is never the caller.
+    $ps1 = Join-Path $ProgramDir 'policy\Orbit-Policy.ps1'
+    if (-not (Test-Path -LiteralPath $ps1)) { return }
+    $action = New-ScheduledTaskAction -Execute $PowerShellExe -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $ps1)
+    $start = (Get-Date).Date.AddMinutes((Get-Random -Minimum 0 -Maximum 15)).AddSeconds((Get-Random -Minimum 0 -Maximum 60))
+    $t1 = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Minutes 15)
+    $t2 = New-ScheduledTaskTrigger -AtStartup
+    $t2.Delay = 'PT1M'
+    $t3 = New-ScheduledTaskTrigger -AtLogOn        # any user
+    $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet -MultipleInstances Parallel -ExecutionTimeLimit (New-TimeSpan -Minutes 20) `
+        -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -Hidden -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+    Register-ScheduledTask -TaskPath $TaskPath -TaskName $PolicyTaskName -Action $action -Trigger @($t1, $t2, $t3) `
+        -Principal $principal -Settings $settings -Description 'Orbit: applies the restrictions set on the Orbit dashboard (USB, downloads, RDP clipboard, ...) and keeps them in place.' -Force | Out-Null
+    Write-Log "Scheduled task registered: $TaskPath$PolicyTaskName"
+    try { Start-ScheduledTask -TaskPath $TaskPath -TaskName $PolicyTaskName } catch { }
+}
+
+function Invoke-OrbitPolicyRestore {
+    # Uninstall, before anything is removed: stop the policy task and its program guard, then undo every restriction
+    # Orbit set (Orbit-Policy.ps1 -RestoreAll brings back the values the PC had before). Waits up to 3 minutes.
+    $ps1 = Join-Path $ProgramDir 'policy\Orbit-Policy.ps1'
+    try { Disable-ScheduledTask -TaskPath $TaskPath -TaskName $PolicyTaskName -ErrorAction Stop | Out-Null } catch { }
+    try { Stop-ScheduledTask -TaskPath $TaskPath -TaskName $PolicyTaskName -ErrorAction Stop } catch { }
+    Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like '*Orbit-Policy.ps1*' } |
+        ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch { } }
+    if (-not (Test-Path -LiteralPath $ps1)) { Write-Log 'Restrictions: no policy engine installed; nothing to undo'; return }
+    $p = Start-Process -FilePath $PowerShellExe -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$ps1`"", '-RestoreAll') -PassThru -WindowStyle Hidden
+    if (-not $p.WaitForExit(180000)) { try { $p.Kill() } catch { }; Write-Log 'Restrictions: the undo did not finish within 3 minutes' 'WARN'; return }
+    if ($p.ExitCode -eq 0) { Write-Log 'Restrictions: every Orbit restriction undone (the values the PC had before are back)'; return }
+    $last = $null
+    $plog = Join-Path $DataDir 'policy\policy.log'
+    if (Test-Path -LiteralPath $plog) { $last = @(Get-Content -LiteralPath $plog -Tail 20 | Where-Object { $_ -match '\[ERROR\]' }) | Select-Object -Last 1 }
+    Write-Log "Restrictions: the undo exited with $($p.ExitCode)$(if ($last) { ": $last" })" 'WARN'
 }
 
 # ---------------------------------------------------------------- tray app (the Orbit icon near the clock)
@@ -1048,6 +1100,22 @@ function Install-OrbitTray {
     # Users signed in now get the icon at their next sign-in; try to start it now as well (one per session).
     try { Start-ScheduledTask -TaskPath $TaskPath -TaskName $TrayTaskName } catch { }
     return $true
+}
+
+function Invoke-OrbitSessionRelaunchStep {
+    # Users stay signed in for weeks (RDP servers, shared PCs), so their session helper and tray icon would keep running
+    # the old code. updater\SessionRelaunch.ps1 (a separate PowerShell) restarts the ones started before -SinceUtc in
+    # every signed-in session, as that user. Needs SYSTEM (the updater); otherwise it only reports. Never fails the run.
+    param([datetime]$SinceUtc)
+    $relaunch = Join-Path $ProgramDir 'updater\SessionRelaunch.ps1'
+    if (-not (Test-Path -LiteralPath $relaunch)) { Write-Log 'Session relaunch: not in this package; old helpers keep running until the next sign-in' 'WARN'; return }
+    try {
+        $since = $SinceUtc.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+        $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try { $out = @(& $PowerShellExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $relaunch -SinceUtc $since 2>$null) }
+        finally { $ErrorActionPreference = $old }
+        foreach ($l in $out) { if ("$l".Trim()) { Write-Log "$l" } }
+    } catch { Write-Log "Session relaunch: $($_.Exception.Message)" 'WARN' }
 }
 
 # ---------------------------------------------------------------- MeshCentral
@@ -1158,7 +1226,9 @@ function Set-OutsideChecker {
 # ---------------------------------------------------------------- uninstall
 function Invoke-Uninstall {
     Write-Log '=== Orbit uninstall started ==='
-    foreach ($t in @($HelperTaskName, $WuTaskName, $UpdateTaskName, $TrayTaskName)) {
+    # Restrictions first, while the engine and its before-values are still there; then the tasks go.
+    try { Invoke-OrbitPolicyRestore } catch { Write-Log "Restrictions: undo failed: $($_.Exception.Message)" 'WARN' }
+    foreach ($t in @($HelperTaskName, $WuTaskName, $UpdateTaskName, $TrayTaskName, $PolicyTaskName)) {
         try { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $t -Confirm:$false -ErrorAction Stop; Write-Log "Task removed: $t" } catch { }
     }
     Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
@@ -1242,6 +1312,7 @@ try {
     $caTrusted = $false
     try { $caTrusted = [bool](Install-OrbitRootCa) } catch { Write-Log "Root CA: $($_.Exception.Message)" 'WARN' }
 
+    $filesSinceUtc = [datetime]::UtcNow   # session helpers / tray icons started before this run the old files
     Copy-OrbitFiles
     $deviceKey = Get-DeviceKey
     $hostMetadata = "orbit;$deviceRole"
@@ -1271,6 +1342,9 @@ try {
         installed_at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     }
     Write-TextNoBom -Path $InstalledFile -Text (ConvertTo-Json -InputObject $state -Compress)
+    # Signed-in (also disconnected) sessions get the new helper and tray icon now, not at their next sign-in (upgrades
+    # and re-runs; a first install finds nothing to restart).
+    Invoke-OrbitSessionRelaunchStep -SinceUtc $filesSinceUtc
     Write-Log '=== Orbit install finished OK ==='
     exit 0
 } catch {

@@ -5,20 +5,43 @@ remote session is matched like RDP sessions: on an RDP host through the open Rdp
 live refresh already resolved), else by host name (also the first 15 characters, a NetBIOS name).
 Network use per user is not measured (Windows has no reliable per-user byte counter): `connections`
 counts the user's established TCP connections as an activity hint.
+
+Session helper version (agent 0.3.0): each session says which agent version its session helper runs. A helper older
+than the device's agent (or none) still writes the old way until the user signs out, so the Users tab shows a short
+note for that session (`helper_note`). Older agents don't send the field: nothing is said for them.
 """
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
+from .agent_updates import agent_version_for, parse_version
 from .models import Device, RdpSession, Room
 from .providers.base import LiveUser, LiveUsers, Provider
 from .rdp_clients import NETBIOS_LEN, is_rdp_only
 from .schemas import DeviceUserOut, UserAppOut, UserLoadOut, UsersTotalsOut
+from .timeutil import as_utc, utcnow
 
 # Device types that run Windows with the Orbit agent (and so can report logged-in users).
 USER_DEVICE_TYPES = ("pc", "server", "rdp_server", "shared_pc", "rdp_client")
+
+HELPER_NOTE = "Old session helper: work hours for this user may be missing until they sign out once"
+# A new session's helper writes its first file within a minute: no note before that.
+HELPER_GRACE = timedelta(minutes=3)
+
+
+def helper_note(u: LiveUser, agent_version: str | None, now: datetime | None = None) -> str | None:
+    """HELPER_NOTE when the session's helper is older than the device's agent, or missing (agent 0.3.0+)."""
+    if not u.helper_reported:
+        return None  # an agent older than 0.3.0 doesn't say
+    if u.helper_version is None:
+        fresh = u.logon_at is not None and (now or utcnow()) - as_utc(u.logon_at) < HELPER_GRACE
+        return None if fresh else HELPER_NOTE
+    have, want = parse_version(u.helper_version), parse_version(agent_version)
+    return HELPER_NOTE if have is not None and want is not None and have < want else None
 
 
 def has_users(d: Device) -> bool:
@@ -77,7 +100,7 @@ def _client_devices(db: Session, d: Device, lu: LiveUsers) -> dict[int, Device]:
     return out
 
 
-def user_out(u: LiveUser, total_mb: float | None, client: Device | None) -> DeviceUserOut:
+def user_out(u: LiveUser, total_mb: float | None, client: Device | None, note: str | None = None) -> DeviceUserOut:
     room = client.room if client is not None else None
     return DeviceUserOut(
         session_id=u.session_id,
@@ -100,6 +123,8 @@ def user_out(u: LiveUser, total_mb: float | None, client: Device | None) -> Devi
         gpu_pct=u.gpu_pct,
         connections=u.connections,
         top_apps=[UserAppOut(name=a.name, count=a.count, cpu_pct=a.cpu_pct, mem_mb=a.mem_mb) for a in u.top_apps],
+        helper_version=u.helper_version,
+        helper_note=note,
     )
 
 
@@ -121,7 +146,12 @@ def users_info(db: Session, provider: Provider, d: Device) -> tuple[list[DeviceU
     if lu is None:
         return [], None
     clients = _client_devices(db, d, lu)
-    users = [user_out(u, lu.mem_total_mb, clients.get(u.session_id)) for u in busiest_first(lu.users)]
+    agent = agent_version_for(db, d) if any(u.helper_reported for u in lu.users) else None
+    now = utcnow()
+    users = [
+        user_out(u, lu.mem_total_mb, clients.get(u.session_id), helper_note(u, agent, now))
+        for u in busiest_first(lu.users)
+    ]
     return users, totals_out(lu)
 
 

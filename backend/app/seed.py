@@ -50,6 +50,8 @@ from .providers.demo import (
 )
 from .providers.zabbix import map_windows_activation
 from .rdp_clients import RDP_SOURCE, device_key_for
+from .restriction_requests import seed_demo as seed_usb_requests_demo
+from .restrictions import seed_demo as seed_restrictions_demo
 from .setup import seed_demo as seed_demo_setup
 from .timeutil import iso, utcnow
 from .type_guess import guess_device_type
@@ -898,6 +900,11 @@ def seed_demo(db: Session) -> None:
         apply_pc_fields(d)
     db.flush()
     seed_pc_data(db, now)
+    # Phase 3: restriction profiles (a small pilot enforces a few settings), assignments, reported states, drift
+    # history, blocked USB drives and unlocks (app/restrictions.py; no RNG draws, no events).
+    seed_restrictions_demo(db, now)
+    # "Ask IT for USB access": two requests waiting for IT, one approved, one declined, one expired (no events).
+    seed_usb_requests_demo(db, now)
     db.commit()
 
 
@@ -973,6 +980,35 @@ def wipe_inventory(db: Session) -> None:
     # devices, rooms and branches (Phase 2b).
     setup_rows = (Enrollment, InstallCode)
     pc_rows = (UserActivityDay, AppUsageDay, DeviceEvent)  # agent 0.2.4 data, per device
+    from .models import (
+        RestrictionAssignment,
+        RestrictionBlocked,
+        RestrictionDeviceStatus,
+        RestrictionException,
+        RestrictionProfile,
+        RestrictionRequest,
+        RestrictionRequestToken,
+        RestrictionState,
+        RestrictionStateChange,
+        RestrictionUnlock,
+    )
+
+    # Phase 3 restrictions: per device rows, and the assignments / profiles (the demo seed makes them again). USB access
+    # requests first: an approved one points at its unlock.
+    restriction_rows = (
+        RestrictionRequest,
+        RestrictionRequestToken,
+        RestrictionState,
+        RestrictionStateChange,
+        RestrictionBlocked,
+        RestrictionDeviceStatus,
+        RestrictionUnlock,
+        RestrictionException,
+        RestrictionAssignment,
+        RestrictionProfile,
+    )
+    for model in restriction_rows:
+        db.execute(delete(model))
     for model in (*setup_rows, *pc_rows, LogonEvent, RdpSession, Event, Line, Device, Network, Firewall, Room, Branch):
         db.execute(delete(model))
     db.execute(delete(AuditLog).where(AuditLog.action.like("seed.%")))

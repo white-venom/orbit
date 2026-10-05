@@ -24,7 +24,10 @@ export interface UpdateDevice {
   state: UpdateState
   /** Its agent reported a MeshCentral link; nothing runs without it. */
   linked: boolean
+  /** MeshCentral agent connected now; null without a link. */
   online: boolean | null
+  /** The PC itself by the monitoring (older backends: missing). */
+  pc_online?: boolean | null
   /** Has an address on a trading network. */
   trading: boolean
   /** Why the market-hours rule refuses it right now. */

@@ -206,8 +206,8 @@ test.describe('Live-audit fixes', () => {
     const badges = page.getByRole('table', { name: 'Risky ports' }).locator('tbody tr td:nth-child(3)')
     for (const cut of await badges.evaluateAll((els) => els.map((e) => e.scrollWidth > e.clientWidth + 1))) expect(cut).toBe(false)
     // "of N" on issues, antivirus (new), updates, activation and disk health (Phase 2), and the four security-status
-    // tiles (Phase 2b: disk encryption, screen lock, Windows Firewall, local admins).
-    await expect(page.getByText(/^of \d+$/)).toHaveCount(9)
+    // tiles (Phase 2b: disk encryption, screen lock, Windows Firewall, local admins), and restrictions (Phase 3).
+    await expect(page.getByText(/^of \d+$/)).toHaveCount(10)
     await expect(page.getByRole('combobox', { name: 'Issue type' }).locator('option', { hasText: 'Risky software' })).toHaveCount(1)
     await a11yBothThemes(page, 'security')
     await expectEnglishOnly(page, 'security')
@@ -247,7 +247,7 @@ test.describe('Live-audit fixes', () => {
     await page.goto('/firewalls')
     await settle(page)
     await expect(page.getByText('No firewalls added yet')).toBeVisible()
-    await expect(page.getByText('docs/setup/04-firewall-prep.md')).toBeVisible()
+    await expect(page.getByText(/setup guide 04/).first()).toBeVisible() // plain words, no file path (QA 2026-10-04)
     await a11yBothThemes(page, 'firewalls empty')
     await expectEnglishOnly(page, 'firewalls empty')
     watch.expectClean()

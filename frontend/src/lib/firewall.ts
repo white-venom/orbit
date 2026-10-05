@@ -28,7 +28,8 @@ export const CONNECT_STEPS: Record<FirewallBrand, string[]> = {
     'Click Test connection here. CPU, memory and uptime appear within 5 minutes.',
   ],
 }
-export const CONNECT_GUIDE = 'docs/setup/04-firewall-prep.md'
+/** Where the full steps are, in plain words (the file is docs/setup/04-firewall-prep.md in the Orbit folder). */
+export const CONNECT_GUIDE = 'setup guide 04 (firewall preparation)'
 
 const IPV4_RE = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/
 const IFACE_RE = /^[A-Za-z0-9._:/@-]+$/

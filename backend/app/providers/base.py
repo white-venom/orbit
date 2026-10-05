@@ -98,6 +98,10 @@ class LiveUser:
     connections: int | None = None
     top_apps: list[LiveApp] = field(default_factory=list)
     processes: list[LiveProcess] = field(default_factory=list)  # running apps with window titles (RDP view)
+    # Agent 0.3.0: the agent version of the session helper running in this session (None: older helper, none, or an
+    # older agent that doesn't send the field). helper_reported: the agent sends the field at all (0.3.0+).
+    helper_version: str | None = None
+    helper_reported: bool = False
 
 
 @dataclass

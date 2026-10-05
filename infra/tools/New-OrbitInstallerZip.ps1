@@ -4,7 +4,7 @@
     Builds the Orbit agent installer zip that is copied to each PC (operator, no admin).
 
 .DESCRIPTION
-    Puts the agent files (collectors, helper, installer with bin\, updater, Zabbix config, VERSION) and a
+    Puts the agent files (collectors, helper, installer with bin\, updater, policy, Zabbix config, VERSION) and a
     short README-INSTALL.txt into Orbit-Agent-Installer-<version>.zip in your Downloads folder.
     Tests and docs are left out.
 
@@ -206,7 +206,7 @@ $stage = Join-Path $env:TEMP "orbit-installer-zip-$PID"
 $stageAgent = Join-Path $stage 'agent'
 New-Item -ItemType Directory -Path $stageAgent -Force | Out-Null
 try {
-    foreach ($d in 'collectors', 'helper', 'installer', 'updater', 'zabbix') {
+    foreach ($d in 'collectors', 'helper', 'installer', 'updater', 'policy', 'zabbix') {
         Copy-Item -LiteralPath (Join-Path $Agent $d) -Destination $stageAgent -Recurse
     }
     Copy-Item -LiteralPath (Join-Path $Agent 'VERSION') -Destination $stageAgent
@@ -217,7 +217,7 @@ try {
         ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
     if ($trayProblem) { Remove-Item -LiteralPath (Join-Path $stageAgent 'installer\bin\tray') -Recurse -Force -ErrorAction SilentlyContinue }
     if ($ZabbixPskPath) { Copy-Item -LiteralPath $ZabbixPskPath -Destination (Join-Path $stageAgent 'installer\bin\orbit-zabbix.psk') -Force }
-    foreach ($must in 'installer\Install-Orbit.ps1', 'installer\bin\zabbix_agent2-7.0.31-windows-amd64-openssl.msi', 'collectors\inventory.ps1') {
+    foreach ($must in 'installer\Install-Orbit.ps1', 'installer\bin\zabbix_agent2-7.0.31-windows-amd64-openssl.msi', 'collectors\inventory.ps1', 'policy\Orbit-Policy.ps1') {
         if (-not (Test-Path -LiteralPath (Join-Path $stageAgent $must))) { throw "Staging lost agent\$must; not building a broken zip." }
     }
     $readme = @"

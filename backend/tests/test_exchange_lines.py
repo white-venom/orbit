@@ -4,7 +4,7 @@ line checker targets and Zabbix host setup."""
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +18,7 @@ from sqlalchemy import select, text
 from alembic import command
 from app import exchange_lines as exl
 from app import market_hours as mh
+from app import windows_updates as wu
 from app.db import BACKEND_DIR, make_engine, make_sessionmaker
 from app.exchange_lines import ProbeResult
 from app.live import LiveState, refresh
@@ -126,6 +127,32 @@ def test_market_hours_defaults_and_mcx_evening() -> None:
     assert not mh.is_open(mcx, datetime(2026, 9, 28, 18, 0, tzinfo=UTC))
     assert not mh.is_open(mcx, datetime(2026, 9, 28, 3, 29, tzinfo=UTC))
     assert not mh.is_open(nse, SAT_11_IST) and not mh.is_open(mcx, SAT_11_IST)
+
+
+def test_mcx_closes_at_23_55_in_the_us_winter() -> None:
+    mcx = mh.default_for("MCX")
+    assert (mcx.end, mcx.winter_end) == ("23:30", "23:55")
+    assert mh.default_for("NSE").winter_end is None and mh.default_for(["NSE", "MCX"]).winter_end == "23:55"
+
+    def ist(*a: int) -> datetime:
+        return datetime(*a, tzinfo=mh.IST)
+
+    # US summer time ends Sunday 1 Nov 2026 and starts again Sunday 14 Mar 2027.
+    assert not mh.is_open(mcx, ist(2026, 10, 30, 23, 40))  # Friday, summer: closed at 23:30
+    assert mh.is_open(mcx, ist(2026, 11, 2, 23, 40)) and not mh.is_open(mcx, ist(2026, 11, 2, 23, 55))
+    assert mh.is_open(mcx, ist(2027, 3, 12, 23, 40)) and not mh.is_open(mcx, ist(2027, 3, 15, 23, 40))
+    assert (mh.close_on(mcx, date(2026, 11, 2)), mh.close_on(mcx, date(2026, 10, 5))) == ("23:55", "23:30")
+    # The power and Windows-update rules name today's close.
+    assert wu.open_now([("NSE", mh.default_for("NSE")), ("MCX", mcx)], ist(2026, 11, 2, 23, 40)) == (["MCX"], "23:55")
+    # Own hours that keep the default close keep the shift; other own hours don't. Saving the default is "not set".
+    sat = mh.effective(["MCX"], {"start": "09:00", "end": "23:30", "days": [0, 1, 2, 3, 4, 5]})
+    assert sat.winter_end == "23:55" and sat.days == [0, 1, 2, 3, 4, 5]
+    assert mh.effective(["MCX"], {"start": "10:00", "end": "22:00", "days": [0]}).winter_end is None
+    assert mh.validate({"start": "09:00", "end": "23:30", "days": [0, 1, 2, 3, 4]}) == mcx
+    # Job snapshots keep it (as_dict -> validate).
+    assert mh.validate(mcx.as_dict()).winter_end == "23:55"
+    with pytest.raises(ValueError, match="HH:MM"):
+        mh.validate({**mcx.as_dict(), "winter_end": "late"})
 
 
 def test_market_hours_validation_and_windows() -> None:
@@ -305,7 +332,12 @@ def test_api_demo_trading_lines_and_groups(admin: TestClient) -> None:
     assert by["Member A Airtel"]["state"] == "degraded" and by["Member A Airtel"]["loss_pct"] > 2
     assert all(by[n]["state"] == "up" for n in by if n != "Member A Airtel")
     assert by["Member A Tata"]["segments"] == ["NSE", "BSE", "MCX"]
-    assert by["Member A Tata"]["market_hours"] == {"start": "09:00", "end": "23:30", "days": [0, 1, 2, 3, 4]}
+    assert by["Member A Tata"]["market_hours"] == {
+        "start": "09:00",
+        "end": "23:30",
+        "days": [0, 1, 2, 3, 4],
+        "winter_end": "23:55",
+    }
     assert by["Member B Tata"]["market_hours"]["end"] == "15:30"
     pairs = {p["group"]: p for p in body["pairs"]}
     assert [p["group"] for p in body["pairs"]] == ["Member A", "Member B", "BSE colo"]
@@ -323,7 +355,7 @@ def test_api_create_edit_validate_and_audit(admin: TestClient) -> None:
     ln = r.json()
     assert ln["kind"] == "exchange" and ln["probe_ips"] == ["192.0.2.10", "192.0.2.11"]
     assert ln["segments"] == ["NSE", "MCX"] and ln["member"] == "Member C" and ln["pair_group"] == "Member C"
-    assert ln["market_hours"] == {"start": "09:00", "end": "23:30", "days": [0, 1, 2, 3, 4]}
+    assert ln["market_hours"] == {"start": "09:00", "end": "23:30", "days": [0, 1, 2, 3, 4], "winter_end": "23:55"}
     assert ln["market_hours_custom"] is False and ln["check_method"] == "agent" and ln["check_device_name"] == CHECKER
     audit = admin.get("/api/audit?action=line.create").json()["items"][0]
     assert audit["target_id"] == ln["id"] and audit["detail"]["probe_ips"] == ["192.0.2.10", "192.0.2.11"]
@@ -334,7 +366,7 @@ def test_api_create_edit_validate_and_audit(admin: TestClient) -> None:
         f"/api/lines/{ln['id']}", json={"market_hours": hours, "latency_threshold_ms": 20, "pair_role": "primary"}
     )
     assert r.status_code == 200, r.text
-    assert r.json()["market_hours"] == hours and r.json()["market_hours_custom"] is True
+    assert r.json()["market_hours"] == {**hours, "winter_end": None} and r.json()["market_hours_custom"] is True
     assert r.json()["latency_threshold_ms"] == 20 and r.json()["pair_role"] == "primary"
     default = {"start": "09:00", "end": "23:30", "days": [0, 1, 2, 3, 4]}
     assert admin.patch(f"/api/lines/{ln['id']}", json={"market_hours": default}).json()["market_hours_custom"] is False

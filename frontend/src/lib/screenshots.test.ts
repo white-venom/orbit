@@ -38,7 +38,15 @@ describe('screenshot helpers', () => {
 
   it('explains a take that produced no pictures', () => {
     expect(failureText(job({ status: 'done', target_status: 'ok' }), 1)).toBe(false)
-    expect(failureText(job({ status: 'done', target_status: 'ok' }), 0)).toMatch(/no signed-in session/i)
+    expect(failureText(job({ status: 'done', target_status: 'ok' }), 0)).toMatch(/no one is signed in/i)
+    // The PC's own reason wins over the general text, in plain words, each reason once.
+    const locked = 'session 1: could not capture the screen (lock screen or secure desktop)'
+    expect(failureText(job({ status: 'done', target_status: 'ok', skipped: [locked, locked.replace('1', '2')] }), 0)).toBe(
+      'The screen is locked, or a Windows security prompt is open. Windows allows no picture of it: try again while someone is working on the PC.',
+    )
+    expect(failureText(job({ status: 'done', target_status: 'ok', skipped: ['session 3: disconnected, no picture'] }), 0)).toMatch(
+      /disconnected/,
+    )
     expect(failureText(job({ status: 'running', target_status: 'failed', reason: 'PC offline' }), 0)).toBe('PC offline')
   })
 })

@@ -203,9 +203,14 @@ class FakeMeshCentral:
         if not (nodes[node].get("conn", 0) & 1):
             return [{"action": "runcommands", "responseid": rid, "result": "Agent not connected"}]
         cmds = str(m.get("cmds") or "")
-        payload = re.search(r"FromBase64String\('([A-Za-z0-9+/=]+)'\)", cmds)
-        marker = re.search(r"WriteLine\('(ORBIT-EXIT-[0-9a-f]+=)'\+\$c\)", cmds)
-        shell = "cmd" if "cmd.exe" in cmds else "powershell"
+        if m.get("type") == 3:  # the Linux shell: the bash launcher (app/mesh/client.py build_sh_launcher)
+            payload = re.search(r"printf '%s' '([A-Za-z0-9+/=]*)'\|base64 -d", cmds)
+            marker = re.search(r"echo '(ORBIT-EXIT-[0-9a-f]+=)'\"\$c\"", cmds)
+            shell = "bash"
+        else:
+            payload = re.search(r"FromBase64String\('([A-Za-z0-9+/=]+)'\)", cmds)
+            marker = re.search(r"WriteLine\('(ORBIT-EXIT-[0-9a-f]+=)'\+\$c\)", cmds)
+            shell = "cmd" if "cmd.exe" in cmds else "powershell"
         if payload is None or marker is None:
             return [{"action": "msg", "type": "runcommands", "result": "garbled", "responseid": rid, "nodeid": node}]
         script = base64.b64decode(payload.group(1)).decode("utf-8-sig")

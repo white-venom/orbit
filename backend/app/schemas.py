@@ -56,6 +56,9 @@ Permission = Literal[
     "reports.work_hours",
     "reports.app_usage",
     "reports.compliance",
+    "restrictions.view",
+    "restrictions.assign",
+    "restrictions.unlock",
     "firewall.control",
     "audit.view",
 ]
@@ -106,6 +109,9 @@ class LoginIn(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
     totp_code: str | None = Field(default=None, max_length=16)
+    # "Remember me on this computer" (sent with both the password and the 2FA step). Ignored when a super admin
+    # turned the option off.
+    remember: bool = False
 
 
 class LoginOut(BaseModel):
@@ -395,6 +401,10 @@ class DeviceUserOut(BaseModel):
     gpu_pct: float | None = None
     connections: int | None = None
     top_apps: list[UserAppOut] = Field(default_factory=list)
+    # Agent 0.3.0: the session helper's agent version in this session (null: older helper, none, or older agent), and
+    # a short note when it is older than the device's agent or missing (app/device_users.py helper_note).
+    helper_version: str | None = None
+    helper_note: str | None = None
 
 
 class UsersTotalsOut(BaseModel):
@@ -480,6 +490,8 @@ class DeviceSummary(BaseModel):
     room_name: str | None
     primary_ip: str | None
     os_name: str | None
+    # windows | linux (app/linux.py: the Linux agent's os.family, else the OS name); null = not known yet.
+    os_family: Literal["windows", "linux"] | None = None
     logged_in_user: str | None
     uptime_seconds: int | None
     last_seen_at: Ts | None
@@ -491,6 +503,9 @@ class DeviceSummary(BaseModel):
     users_count: int | None = None
     # Scan-found devices only: printer | windows | camera | network_device | linux | web_device | unknown
     guessed_kind: str | None = None
+    # Scan-found devices only: the last network scan that still listed it (a PC's neighbour table may keep an old,
+    # unconfirmed entry for days). last_seen_at moves only when a PC confirms it answered (discovery.py).
+    discovery_listed_at: Ts | None = None
     # How Orbit learned about the device. "rdp" = agentless PC seen only as an RDP client.
     discovered_by: DiscoveredBy = "agent"
     # server / rdp_server only: the branch whose PCs use it, and the default room for its new clients.
@@ -533,6 +548,8 @@ class DeviceSummary(BaseModel):
     department: str | None = None
     asset_tag: str | None = None
     consent: DeviceConsentOut | None = None  # null = no consent recorded
+    # Pending list only: when the PC asked to join (its newest Orbit Setup enrollment, else when Orbit first saw it).
+    requested_at: Ts | None = None
 
 
 class DiskOut(BaseModel):
@@ -603,6 +620,11 @@ class OsOut(BaseModel):
     build: str = ""
     install_date: str | None = None
     last_boot_at: str | None = None
+    # Linux devices (app/linux.py): family "linux", the kernel ("6.8.0-45-generic") and the desktop environment
+    # ("GNOME"; null = none). Windows devices: not sent.
+    family: Literal["windows", "linux"] | None = None
+    kernel: str | None = None
+    desktop: str | None = None
 
 
 class IpOut(BaseModel):
@@ -674,6 +696,30 @@ class WindowsFirewallOut(BaseModel):
     active: list[Literal["domain", "private", "public"]] = Field(default_factory=list)  # the profiles in use now
 
 
+class LinuxUpdatesOut(BaseModel):
+    pending_count: int | None = None  # every package update waiting
+    security_count: int | None = None  # of those, security fixes (null: the distribution can't tell)
+    reboot_required: bool | None = None
+    last_upgrade_at: str | None = None
+    manager: str | None = None  # apt | dnf | yum | zypper | pacman
+
+
+class LinuxFirewallOut(BaseModel):
+    enabled: bool | None = None
+    tool: str | None = None  # ufw | firewalld | nftables | iptables
+
+
+class LuksVolumeOut(BaseModel):
+    device: str | None = None
+    mount: str | None = None
+    encrypted: bool | None = None
+
+
+class LuksOut(BaseModel):
+    root: Literal["on", "off", "unknown"] = "unknown"  # LUKS under the root file system
+    volumes: list[LuksVolumeOut] = Field(default_factory=list)
+
+
 class SecurityOut(BaseModel):
     antivirus: AntivirusOut | None = None
     windows_update: WindowsUpdateOut | None = None
@@ -683,6 +729,11 @@ class SecurityOut(BaseModel):
     local_admins: list[LocalAdminOut] | None = None
     screen_lock: ScreenLockOut | None = None
     firewall: WindowsFirewallOut | None = None
+    # Linux agent (app/linux.py): pending package updates, the firewall, LUKS disk encryption. null = not reported.
+    # local_admins holds the sudo / wheel members there.
+    linux_updates: LinuxUpdatesOut | None = None
+    linux_firewall: LinuxFirewallOut | None = None
+    luks: LuksOut | None = None
 
 
 RiskSeverity = Literal["critical", "warning", "info"]
@@ -699,6 +750,8 @@ SecurityIssueKind = Literal[
     "screen_lock_off",
     "firewall_off",
     "too_many_admins",
+    # Phase 3: an enforced restriction found changed on the PC (risk.restriction_issues)
+    "restriction_drift",
 ]
 
 
@@ -739,6 +792,9 @@ class SecurityTotals(BaseModel):
     with_issues: int
     critical: int
     warning: int
+    # Linux devices among `devices`: they count only in the rules that apply to them (updates, disk encryption,
+    # firewall, admins, ports, software, disks), never in antivirus, Windows activation or screen lock.
+    linux: int = 0
 
 
 class AntivirusCount(BaseModel):
@@ -1186,6 +1242,8 @@ class MarketHoursModel(BaseModel):
     start: str = Field(pattern=r"^\d{2}:\d{2}$")
     end: str = Field(pattern=r"^\d{2}:\d{2}$")
     days: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4], max_length=7)
+    # The close while US daylight saving is off (MCX: "23:55", early November to mid March); null = `end` all year.
+    winter_end: str | None = Field(default=None, pattern=r"^\d{2}:\d{2}$")
 
 
 class ProbeCheckOut(BaseModel):
@@ -1497,6 +1555,9 @@ class ScreenshotJobOut(BaseModel):
     target_status: Literal["queued", "waiting", "running", "ok", "failed", "refused", "skipped", "cancelled", "expired"]
     reason: str | None = None
     taken: int  # pictures uploaded so far for this job
+    # The PC's notes on sessions it could not capture, e.g. "session 1: could not capture the screen (lock screen or
+    # secure desktop)" or "session 3: disconnected, no picture". Empty when every session was captured.
+    skipped: list[str] = Field(default_factory=list)
 
 
 class ScreenshotListOut(BaseModel):

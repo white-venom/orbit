@@ -101,7 +101,7 @@ function Push-ViaTask {
         # The UNC path (not the PS drive) so Set-Acl talks to the target directly.
         $remoteDir = Join-Path $root 'Temp\OrbitSetup'
         New-LockedStagingDir -Path $remoteDir
-        foreach ($sub in @('collectors', 'helper', 'updater', 'zabbix', 'installer', 'VERSION')) {
+        foreach ($sub in @('collectors', 'helper', 'updater', 'policy', 'zabbix', 'installer', 'VERSION')) {
             if (-not (Test-Path -LiteralPath (Join-Path $PackagePath $sub))) { continue }
             Copy-Item -LiteralPath (Join-Path $PackagePath $sub) -Destination $remoteDir -Recurse -Force
         }
@@ -141,7 +141,7 @@ function Push-ViaWinRM {
     try {
         $remoteDir = 'C:\Windows\Temp\OrbitSetup'
         Invoke-Command -Session $s -ScriptBlock ${function:New-LockedStagingDir} -ArgumentList $remoteDir
-        foreach ($sub in @('collectors', 'helper', 'updater', 'zabbix', 'installer', 'VERSION')) {
+        foreach ($sub in @('collectors', 'helper', 'updater', 'policy', 'zabbix', 'installer', 'VERSION')) {
             if (-not (Test-Path -LiteralPath (Join-Path $PackagePath $sub))) { continue }
             Copy-Item -LiteralPath (Join-Path $PackagePath $sub) -Destination $remoteDir -ToSession $s -Recurse -Force
         }

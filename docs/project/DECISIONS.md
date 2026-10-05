@@ -2,6 +2,11 @@
 
 *Newest first. Each entry records what was decided, why, and what else was considered.*
 
+### 2026-10-05 · MCX's evening close follows US daylight saving
+- **MCX trades until 23:55 IST while the US is on standard time** (early November to mid March) and until 23:30 the rest of the year; Orbit used 23:30 all year, so from 2 Nov 2026 the market-hours rules (power, Windows updates, the Phase 3 change window) would have let a trading PC restart in the last 25 minutes of the session. Found while writing the Phase 4 plan.
+- **How:** the MCX default carries a second close (`winter_end` 23:55) used on days outside US daylight saving (second Sunday of March to the first Sunday of November; exchanges switch on the Monday after). A line's own hours that keep the default close keep the shift; other own hours are used as typed. The Lines page shows "(to 23:55 Nov–Mar)".
+- Considered: a time-zone database for New York (not needed: the rule is two Sundays a year, and the container has no tzdata); exchange holiday calendars (still not modelled).
+
 ### 2026-10-01 · Security batch 0.2.6: the PC's update identity binds Orbit Setup's enrollment, and other review fixes
 - **The update identity is the PC's proof** (review B1/B2): the random secret in `C:\ProgramData\Orbit\update-id.txt` (admins only, made by the installer) authenticated only the updater. Orbit Setup runs as admin after the install, so it now sends it with enroll; the server claims it when the device has none (the install code authenticates that first claim) and otherwise requires a match. `/agent/details` (the tray) never claims an identity. Considered: a per-PC certificate (too much for now; noted as D3 with binding the identity to the Zabbix channel). Left: before a new PC's updater checks in, the first valid claim wins.
 - **Old enrollments keep working** (made by Setup 0.2.5, no identity): they still apply on Pending, but give branch staff no scope; a new enroll needs the identity. Setup 0.2.5 can still install after the deploy but can't send details (426 `setup_outdated`), so the new Setup and a 0.2.6 release go live together.

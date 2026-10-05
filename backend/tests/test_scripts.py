@@ -62,7 +62,7 @@ def test_library_versions_hash_and_validation(admin: TestClient) -> None:
     for bad in (
         {"timeout_seconds": 5},
         {"timeout_seconds": 4000},
-        {"shell": "bash"},
+        {"shell": "zsh"},  # bash is a shell for Linux devices (test_linux_devices.py); others are not
         {"run_as": "admin"},
         {"body": "   "},
         {"name": "two\nlines"},

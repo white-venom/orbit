@@ -10,6 +10,7 @@ import {
   istDay,
   noCountersText,
   periodLabel,
+  periodRanges,
   periodStart,
   purposeShort,
   purposeSplit,
@@ -105,6 +106,13 @@ describe('data usage formatting', () => {
     expect(periodLabel('30d', null, today)).toBe('30 days')
     expect(shortHistoryNote(null, today)).toBeNull()
     expect(shortHistoryNote('2026-08-30', today)).toBeNull()
+  })
+
+  it('shows one "Since" total, not two identical ones, under 7 days of history (QA B12)', () => {
+    const today = '2026-10-04'
+    expect(periodRanges('2026-10-01', today)).toEqual(['30d'])
+    expect(periodRanges('2026-09-20', today)).toEqual(['7d', '30d'])
+    expect(periodRanges(null, today)).toEqual(['7d', '30d'])
   })
 
   it('keeps days in order and nulls as gaps', () => {

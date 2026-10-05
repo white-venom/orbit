@@ -1,0 +1,8 @@
+{"__REALTIME_TIMESTAMP":"1759641000000000","SYSLOG_IDENTIFIER":"sshd","MESSAGE":"Invalid user admin from 203.0.113.50 port 51122"}
+{"__REALTIME_TIMESTAMP":"1759641001000000","SYSLOG_IDENTIFIER":"sshd","MESSAGE":"Failed password for invalid user admin from 203.0.113.50 port 51122 ssh2"}
+{"__REALTIME_TIMESTAMP":"1759641100000000","SYSLOG_IDENTIFIER":"sshd","MESSAGE":"Failed password for pankaj from 192.168.5.101 port 50001 ssh2"}
+{"__REALTIME_TIMESTAMP":"1759641200000000","SYSLOG_IDENTIFIER":"sshd","MESSAGE":"Accepted password for pankaj from 192.168.5.101 port 50002 ssh2"}
+{"__REALTIME_TIMESTAMP":"1759641300000000","SYSLOG_IDENTIFIER":"gdm-password]","MESSAGE":"pam_unix(gdm-password:auth): authentication failure; logname= uid=0 euid=0 tty=/dev/tty1 ruser= rhost=  user=sujeet"}
+{"__REALTIME_TIMESTAMP":"1759641400000000","SYSLOG_IDENTIFIER":"sudo","MESSAGE":"pam_unix(sudo:auth): authentication failure; logname=sujeet uid=1000 euid=0 tty=/dev/pts/1 ruser=sujeet rhost=  user=sujeet"}
+{"__REALTIME_TIMESTAMP":"1759641500000000","SYSLOG_IDENTIFIER":"sshd","MESSAGE":[70,97,105,108,101,100,32,112,97,115,115,119,111,114,100,32,102,111,114,32,114,111,111,116,32,102,114,111,109,32,49,57,56,46,53,49,46,49,48,48,46,57,32,112,111,114,116,32,52,52,52,52,32,115,115,104,50]}
+not json at all

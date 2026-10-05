@@ -109,6 +109,10 @@ $specs = @(
     @{ Key = 'orbit.linecheck'; Script = 'linecheck.ps1'; Kind = 'object'; Fields = @('checked_at','targets'); ItemFields = @() }
     @{ Key = 'orbit.linecheck (test target)'; Script = 'linecheck.ps1'; Kind = 'object'; Args = @('-TargetsFile', $lineTargets)
        Fields = @('checked_at','targets'); ItemFields = @() }
+    # Agent 0.3.0: restrictions, read-only. No policy state in the temp folder: every setting "off" with the value this PC
+    # has now (the real HKLM is only read). The engine itself is tested by Test-Policy.ps1.
+    @{ Key = 'orbit.policy'; Script = 'policy.ps1'; Kind = 'object'; ItemFields = @()
+       Fields = @('v','agent','edition','policy_version','fetched_at','applied_at','paused','settings','unlocks','usb_devices','blocked','errors') }
 )
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
@@ -283,6 +287,20 @@ foreach ($s in $specs) {
                     if ($warm.Ms -gt 1500) { $problems += "slow for this item: $($warm.Ms) ms" }
                     $summary = '{0} neighbours ({1} reachable, {2} stale, {3} permanent) on {4}' -f $ns.Count, @($ns | Where-Object { $_.state -eq 'reachable' }).Count,
                         @($ns | Where-Object { $_.state -eq 'stale' }).Count, @($ns | Where-Object { $_.state -eq 'permanent' }).Count, ((@($ns | ForEach-Object { $_.interface }) | Sort-Object -Unique) -join ', ')
+                }
+                if ($s.Key -eq 'orbit.policy') {
+                    # Contract section 3: all 15 settings, each with mode / required / actual / state / detail; no policy here.
+                    $set = @($obj.settings.PSObject.Properties)
+                    if ($set.Count -ne 15) { $problems += "$($set.Count) settings, expected 15" }
+                    foreach ($p in $set) {
+                        $problems += Test-Fields $p.Value @('mode', 'required', 'actual', 'state', 'detail') "settings.$($p.Name)."
+                        if ([string]$p.Value.state -ne 'off' -or [string]$p.Value.mode -ne 'off') { $problems += "settings.$($p.Name): $($p.Value.mode)/$($p.Value.state), expected off without a policy" }
+                    }
+                    foreach ($u in @($obj.usb_devices)) { $problems += Test-Fields $u @('name', 'class', 'storage', 'vid_pid') 'usb_devices.' }
+                    if ([string]$obj.policy_version -ne '' -or @($obj.blocked).Count -ne 0) { $problems += 'expected no policy and nothing blocked' }
+                    if ($text.Length -gt 60000) { $problems += "output $($text.Length) bytes > 60000" }
+                    $summary = '{0} settings (all off), edition {1}, {2} USB devices, actual: usb={3} downloads={4} screen_lock={5}' -f $set.Count, $obj.edition, @($obj.usb_devices).Count,
+                        $obj.settings.usb_storage.actual, $obj.settings.downloads.actual, $obj.settings.screen_lock.actual
                 }
             }
         }

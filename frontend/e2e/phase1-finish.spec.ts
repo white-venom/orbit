@@ -197,7 +197,7 @@ test.describe('Phase 1 finish', () => {
     await page.getByRole('button', { name: 'How to connect' }).click()
     const pop = page.getByRole('dialog', { name: 'How to connect BR3-FGT-NEW' })
     await expect(pop).toContainText('FortiGate by SNMP')
-    await expect(pop).toContainText('docs/setup/04-firewall-prep.md')
+    await expect(pop).toContainText('setup guide 04 (firewall preparation)') // plain words, no file path
     await a11yBothThemes(page, 'firewall how to connect')
     await expectEnglishOnly(page, 'firewall how to connect')
     await screenshot(page, 'phase1-firewall-no-data')

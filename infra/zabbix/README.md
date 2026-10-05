@@ -25,6 +25,7 @@
   - **Orbit RDP Server**: `orbit.sessions` (60s, timeout 10s, a JSON array) plus the dependent item `orbit.sessions.count` (`$.length()`). It is the same user list as `orbit.users`; the agent reuses the last `orbit.users` result, and the backend uses the item to recognise RDP servers.
   - **Orbit Outside Checker** (the one branch PC that checks the static IPs from outside): `orbit.outside` (2m, timeout 15s, a JSON object, 7d history) and the trigger *outside checker sent no data for `{$ORBIT.OUTSIDE.NODATA}`* (10m).
   - **Orbit Line Checker** (the PC on the trading network that pings the trading gateways; linked by the Orbit backend): `orbit.linecheck["{$ORBIT.LINE.TARGETS}"]` (30s) + per-IP discovery. See "Trading lines" below.
+- `orbit-linux-template.yaml`: template **Orbit Linux** for Linux PCs and servers with the Orbit Linux agent (`agent/linux`): the same `orbit.*` keys, intervals and timeouts as "Orbit Windows" (without `orbit.activity` and `orbit.events`), `vm.memory.size[pused]`, and interface discovery by name (`net.if.in/out["{#IFNAME}"]`, e.g. `enp3s0`). Linked by auto-registration action 6 below. Shapes of the Linux-only security fields: `docs/api-contract.md` → "Linux devices".
 - `orbit-sophos-sfos-snmp.yaml`: template **Orbit Sophos SFOS by SNMP** for the Sophos firewalls (Zabbix 7.0 has none). FortiGates use Zabbix's own **FortiGate by SNMP**. See "Firewalls" below.
 - `orbit-switch-snmp.yaml`: template **Orbit Switch SNMP** for managed switches. See "Managed switches" below.
 - Scripts: `zabbix-api-setup.py` (the first setup: templates, groups, auto-registration actions, the `orbit-api` user and token), `import-templates.py` (re-import + API rights; run by `infra\host\Import-OrbitZabbixTemplates.ps1`), `zabbix-psk-setup.py` (agent encryption; run by `infra\host\Set-OrbitZabbixPsk.ps1`).
@@ -62,6 +63,9 @@ They can't be exported inside a template, so create them by hand (or later throu
 | 3 | Orbit – PCs | contains `orbit;pc` | Add host · group `Orbit/Pending` · link `Orbit Windows` · inventory *Automatic* |
 | 4 | Orbit – VM itself | contains `orbit;orbit_vm` | Add host · group `Orbit/Infrastructure` · link `Linux by Zabbix agent active` |
 | 5 | Orbit – outside checker | contains `;outside_checker` | Add host · Link template `Orbit Outside Checker` |
+| 6 | Orbit - Linux | contains `orbit;linux` | Add host · group `Orbit/Pending` · link `Orbit Linux` · inventory *Automatic* |
+
+- Action 6 and the extra condition "does not contain `orbit;linux`" on actions 1-3 are made by `zabbix-api-setup.py` and by `import-templates.py` (`orbit_autoreg.py`), so a running system gets them with the next template import. Linux metadata is `orbit;linux;<pc|server>;key=<device_key>`; it never contains `orbit;pc` or `orbit;server`, and the extra condition keeps it that way if the order ever changes.
 
 - Condition type: *Host metadata* → *contains*. The order doesn't matter, because none of the role strings is part of another (`orbit;server` is not inside `orbit;rdp_server`), and the `key=` part can't contain `;`.
 - Zabbix runs **every** matching action, so the outside-checker PC gets action 3 (or 1/2) **and** action 5: "Orbit Windows" plus "Orbit Outside Checker".

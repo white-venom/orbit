@@ -21,7 +21,7 @@ ShareKind = Literal["desktop", "terminal", "files"]
 #   prompt - the person at the PC must click Allow (the session fails when nobody is there)
 Consent = Literal["none", "notify", "prompt"]
 PowerAction = Literal["restart", "shutdown", "sleep"]
-Shell = Literal["powershell", "cmd"]
+Shell = Literal["powershell", "cmd", "bash"]  # bash: Linux devices (MeshCentral's Linux agent, app/linux.py)
 
 
 class MeshError(Exception):

@@ -28,6 +28,8 @@ SHEETS = [
     "Screen lock + firewall",
     "Logins (30 days)",
     "Risky ports",
+    "Restrictions",  # Phase 3 (tests/test_restrictions.py checks them)
+    "Unlocks",
 ]
 
 

@@ -249,6 +249,9 @@ class AgentRolloutOut(BaseModel):
     devices_governed: int  # devices this rollout decides for now (newer rollouts win)
     devices_updated: int
     devices_failed: int
+    # active | paused | finished (every device it decides for runs its version) | superseded (newer rollouts decide
+    # for all the devices it covers). Finished and superseded rollouts have nothing to pause.
+    state: Literal["active", "paused", "finished", "superseded"] = "active"
 
 
 AgentDeviceState = Literal[
@@ -293,6 +296,21 @@ class AgentUpdatesTotals(BaseModel):
     no_agent_version: int = 0
 
 
+class LinuxAgentDeviceOut(BaseModel):
+    """A device with the Orbit Linux agent: its own version line (0.1.x), never compared with the Windows releases
+    and never in a Windows rollout. It is updated by running a newer Linux installer on it (it upgrades in place)."""
+
+    device_id: int
+    hostname: str
+    type: str
+    branch_name: str | None
+    room_name: str | None
+    current_version: str | None  # the Linux agent's version (orbit.inventory agent_version)
+    # True when the newest Linux installer on the server is newer than this device's agent (null: not known).
+    newer_installer: bool | None = None
+    last_seen_at: Ts | None = None
+
+
 class AgentUpdatesOut(BaseModel):
     as_of: Ts
     latest_version: str | None
@@ -300,6 +318,9 @@ class AgentUpdatesOut(BaseModel):
     rollouts: list[AgentRolloutOut]
     devices: list[AgentDeviceOut]
     totals: AgentUpdatesTotals
+    # Linux devices, listed apart (see LinuxAgentDeviceOut) with the newest Linux installer on the server.
+    linux_devices: list[LinuxAgentDeviceOut] = Field(default_factory=list)
+    linux_installer_version: str | None = None
 
 
 def _names(db: DbDep) -> dict[str, dict[int, str]]:
@@ -324,14 +345,18 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
 
     rows: list[AgentDeviceOut] = []
     per_rollout: dict[int, list[str]] = {}
+    matched: dict[int, int] = {}  # rollout id -> listed devices it covers (newer rollouts may decide for them)
     on_version: dict[str, int] = {}
     no_agent_version = 0
     for d in au.agent_devices(db):
         s = status.get(d.id)
-        current = (s.reported_version if s else None) or d.agent_version
+        current = au.agent_version_of(d, s.reported_version if s else None)
         if s is None and not current:
             no_agent_version += 1  # nothing to update: it never reported an Orbit agent
             continue
+        for x in rollouts:
+            if au.rollout_matches(x, d):
+                matched[x.id] = matched.get(x.id, 0) + 1
         r = au.governing_rollout(rollouts, d)
         state, target = au.device_state(s, r, current)
         if current:
@@ -361,6 +386,7 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
     def count(*states: str) -> int:
         return sum(1 for x in rows if x.state in states)
 
+    linux_rows, linux_newest = _linux_rows(db, settings, names["branches"])
     return AgentUpdatesOut(
         as_of=now,
         latest_version=versions[0].version if versions else None,
@@ -402,6 +428,12 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
                 devices_governed=len(per_rollout.get(r.id, [])),
                 devices_updated=sum(1 for s in per_rollout.get(r.id, []) if s == "updated"),
                 devices_failed=sum(1 for s in per_rollout.get(r.id, []) if s in ("failed", "rejected")),
+                state=au.rollout_state(  # type: ignore[arg-type]
+                    r.paused,
+                    matched.get(r.id, 0),
+                    len(per_rollout.get(r.id, [])),
+                    sum(1 for s in per_rollout.get(r.id, []) if s == "updated"),
+                ),
             )
             for r in rollouts
         ],
@@ -415,7 +447,39 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
             no_rollout=count("no_rollout"),
             no_agent_version=no_agent_version,
         ),
+        linux_devices=linux_rows,
+        linux_installer_version=linux_newest,
     )
+
+
+def _linux_rows(
+    db: DbDep, settings: SettingsDep, branches: dict[int, str]
+) -> tuple[list[LinuxAgentDeviceOut], str | None]:
+    """The Linux agent devices (apart from the Windows ones) and the newest Linux installer on the server."""
+    try:
+        newest_file = ai.latest_linux(ai.installer_dirs(settings))
+    except OSError:
+        newest_file = None
+    newest = newest_file.version if newest_file is not None else None
+    out: list[LinuxAgentDeviceOut] = []
+    for d in au.linux_agent_devices(db):
+        current = d.agent_version or None
+        newer = None
+        if newest and au.parse_version(current) is not None:
+            newer = au.compare_versions(newest, current or "") > 0
+        out.append(
+            LinuxAgentDeviceOut(
+                device_id=d.id,
+                hostname=d.hostname,
+                type=d.type,
+                branch_name=branches.get(d.room.branch_id) if d.room else None,
+                room_name=d.room.name if d.room else None,
+                current_version=current,
+                newer_installer=newer,
+                last_seen_at=d.last_seen_at,
+            )
+        )
+    return out, newest
 
 
 class RolloutIn(BaseModel):
@@ -439,7 +503,8 @@ def _check_target_ids(db: DbDep, target: str, ids: list[int]) -> list[int]:
     else:
         found = set(db.scalars(select(Room.id).where(Room.id.in_(ids))))
     if missing := [i for i in ids if i not in found]:
-        what = "devices with the Orbit agent" if target == "devices" else target
+        # Linux devices are not in agent_devices: their agent is updated by running a newer Linux installer.
+        what = "Windows devices with the Orbit agent" if target == "devices" else target
         raise ApiError(422, "validation_error", f"Unknown {what}: {missing[:20]}")
     return ids
 
@@ -645,10 +710,10 @@ class InstallerVersionIn(BaseModel):
 
 
 def _devices_on(db: DbDep) -> dict[str, int]:
-    reported = {s.device_id: s.reported_version for s in db.scalars(select(AgentUpdateStatus))}
+    reported = au.reported_versions(db)
     counts: dict[str, int] = {}
     for d in au.agent_devices(db):
-        current = reported.get(d.id) or d.agent_version
+        current = au.agent_version_of(d, reported.get(d.id))
         if current:
             counts[current] = counts.get(current, 0) + 1
     return counts

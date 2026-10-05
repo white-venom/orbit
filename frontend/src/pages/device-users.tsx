@@ -89,20 +89,30 @@ export function UsersTab({ d }: { d: DeviceDetail }) {
       header: 'User',
       sort: (u) => u.username.toLowerCase(),
       cell: (u) => (
-        <Stack
-          main={
-            <Tooltip content={u.domain ? `${u.domain}\\${u.username} · session ${u.session_id}` : `Session ${u.session_id}`}>
-              <span className="font-medium">{u.username}</span>
-            </Tooltip>
-          }
-          sub={
-            u.logon_at ? (
-              <Tooltip content={`Logged in ${absoluteTime(u.logon_at)}`}>
-                <span>since {formatDuration((now - Date.parse(u.logon_at)) / 1000)}</span>
+        <>
+          <Stack
+            main={
+              <Tooltip content={u.domain ? `${u.domain}\\${u.username} · session ${u.session_id}` : `Session ${u.session_id}`}>
+                <span className="font-medium">{u.username}</span>
               </Tooltip>
-            ) : null
-          }
-        />
+            }
+            sub={
+              u.logon_at ? (
+                <Tooltip content={`Logged in ${absoluteTime(u.logon_at)}`}>
+                  <span>since {formatDuration((now - Date.parse(u.logon_at)) / 1000)}</span>
+                </Tooltip>
+              ) : null
+            }
+          />
+          {/* Agent 0.3.0: this session's helper is older than the agent (or missing) until the user signs out once. */}
+          {u.helper_note ? (
+            <Tooltip content={u.helper_version ? `Session helper ${u.helper_version}` : 'No session helper version reported for this session'}>
+              <span tabIndex={0} className="mt-0.5 block max-w-[260px] rounded-sm text-xs leading-tight text-warn">
+                {u.helper_note}
+              </span>
+            </Tooltip>
+          ) : null}
+        </>
       ),
     },
     {

@@ -1,0 +1,24 @@
+# orbit-root-collect.service - Orbit: reads what only root can read for the Orbit collectors.
+# Installed to /etc/systemd/system/ by install-orbit-linux.sh ({{PYTHON}} is filled in). Started by
+# orbit-root-collect.timer every 5 minutes. Writes /var/lib/orbit/root/*.json (mode 0640, group zabbix), which the
+# collectors read as the zabbix user. It runs only fixed, read-only commands (ss, dmidecode, smartctl, ufw / nft /
+# iptables listing, apt list / dnf -C check-update, meshagent -nodeid) and reads btmp, sudoers and shadow (only the
+# state of root's password, never a hash is stored). It takes no input from the zabbix user.
+[Unit]
+Description=Orbit: root data for the Orbit collectors
+Documentation=file:///opt/orbit/README.md
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart={{PYTHON}} -I /opt/orbit/collectors/orbit_collect.py --root-refresh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=20min
+UMask=0027
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes

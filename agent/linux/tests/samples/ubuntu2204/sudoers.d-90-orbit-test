@@ -1,0 +1,4 @@
+# sudoers.d sample (one file per line of business)
+deploy ALL=(ALL) NOPASSWD: ALL
+zabbix ALL=(root) NOPASSWD: /usr/bin/systemctl restart nginx
+%domain\ admins@corp.local ALL=(ALL) ALL

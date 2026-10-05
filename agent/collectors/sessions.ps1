@@ -9,6 +9,7 @@
 #     {session_id, username, domain, state, winstation, client_name, client_ip, logon_at, connect_at,
 #      disconnect_at, last_input_at, idle_seconds, cpu_pct, mem_mb, process_count, disk_read_bps,
 #      disk_write_bps, gpu_pct, connections, top_apps:[{name,count,cpu_pct,mem_mb}], foreground,
+#      helper_version (0.3.0: the session helper's agent version, null when unknown),
 #      processes:[{name,title,cpu_pct,mem_mb,count}]}]}
 # no switch (orbit.sessions): the same user entries as a bare JSON array (backward compatible).
 #
@@ -558,6 +559,8 @@ foreach ($s in $sessions) {
         connections    = $conns
         top_apps       = $top
         foreground     = if ($h -and $h.PSObject.Properties['foreground'] -and $h.foreground) { $h.foreground } else { $null }
+        # The agent version of the session helper that runs there (0.3.0; null for older helpers or none).
+        helper_version = if ($h -and $h.PSObject.Properties['helper_version'] -and $h.helper_version) { [string]$h.helper_version } else { $null }
         processes      = $apps
     })
 }

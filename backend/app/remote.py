@@ -17,8 +17,9 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .agent_updates import parse_version
+from .agent_updates import agent_version_for, parse_version
 from .app_settings import DEFAULTS, get_setting
+from .linux import is_linux
 from .mesh import Consent
 from .models import AuditLog, Device, MeshNode, User
 from .schemas import MeshLinkOut
@@ -29,7 +30,7 @@ CONSENT_TYPES = ("pc", "rdp_client", "shared_pc", "server", "rdp_server", "defau
 MIN_MINUTES, MAX_MINUTES = 5, 480
 # The first Orbit agent that reports its MeshCentral node id (orbit.inventory mesh_node_id).
 MESH_ID_AGENT = (0, 2, 1)
-# Devices remote control never applies to (no Windows agent).
+# Devices remote control never applies to (no Orbit agent: Windows or Linux).
 NO_REMOTE_TYPES = ("switch", "printer", "firewall", "other", "unknown")
 
 
@@ -81,12 +82,13 @@ def mesh_link(db: Session, d: Device) -> MeshLinkOut:
     noun = _noun(d)
     if not d.mesh_node_id:
         if d.type in NO_REMOTE_TYPES:
-            reason = "Remote control works only for Windows PCs and servers with the Orbit agent"
+            reason = "Remote control works only for PCs and servers with the Orbit agent (Windows or Linux)"
         elif d.discovered_by != "agent":
             reason = f"No Orbit agent on this {noun}: remote control needs the Orbit agent (with MeshCentral)"
         else:
-            version = parse_version(d.agent_version)
-            if version is None or version < MESH_ID_AGENT:
+            version = parse_version(agent_version_for(db, d))
+            # The Linux agent reports its MeshCentral id from its first version (app/linux.py).
+            if not is_linux(d) and (version is None or version < MESH_ID_AGENT):
                 reason = f"This {noun}'s Orbit agent is older than 0.2.1: update it to link remote control"
             else:
                 reason = (

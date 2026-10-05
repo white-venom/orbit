@@ -35,14 +35,71 @@ namespace Orbit.Tray
             using (var m = new Mutex(true, @"Local\Orbit.Tray", out created))
             {
                 if (!created) return 0;
+                SelfUpdate.Start();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Application.Run(new TrayContext());
+                if (SelfUpdate.HandOver)
+                {
+                    // An update replaced Orbit.exe: free the one-per-session mutex first (the new copy would find it and
+                    // end at once), then start the new file; this one ends here.
+                    try { m.ReleaseMutex(); } catch (Exception) { }
+                    m.Dispose();
+                    SelfUpdate.StartNew();
+                }
             }
             return 0;
         }
 
         public static string Version { get { return typeof(Program).Assembly.GetName().Version.ToString(3); } }
+    }
+
+    // ---------------------------------------------------------------------- following agent updates
+    // An update copies a new Orbit.exe over this one (the running file is renamed first), and people stay signed in for
+    // weeks on the RDP servers. Every minute the tray reads the file version at its own path; when it differs from the
+    // version this process started from on two checks in a row (the copy has finished), it starts that file and ends.
+    // Trays before 0.3.0 don't do this; updater\SessionRelaunch.ps1 restarts them from outside.
+    public static class SelfUpdate
+    {
+        static string path, startVersion, seen;
+        public static bool HandOver;
+
+        public static void Start()
+        {
+            try { path = Application.ExecutablePath; } catch (Exception) { path = null; }
+            startVersion = FileVersionOf(path);
+        }
+
+        public static string FileVersionOf(string file)
+        {
+            try { return file != null && File.Exists(file) ? FileVersionInfo.GetVersionInfo(file).FileVersion : null; }
+            catch (Exception) { return null; }
+        }
+
+        // True when the file now has another version than the one this process started from (a missing or half-copied
+        // file without a version is not a new version).
+        public static bool Replaced(string started, string now)
+        {
+            return !string.IsNullOrEmpty(started) && !string.IsNullOrEmpty(now) &&
+                !string.Equals(started.Trim(), now.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Called every minute; true once the same new version was seen twice in a row.
+        public static bool Check()
+        {
+            string now = FileVersionOf(path);
+            if (!Replaced(startVersion, now)) { seen = null; return false; }
+            if (seen == now) return true;
+            seen = now;
+            return false;
+        }
+
+        public static void StartNew()
+        {
+            if (path == null) return;
+            try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = false, WorkingDirectory = Environment.SystemDirectory }); }
+            catch (Exception) { }   // the logon task starts it at the next sign-in
+        }
     }
 
     // ---------------------------------------------------------------------- status from local facts
@@ -162,7 +219,19 @@ namespace Orbit.Tray
             icon.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowDetails(); };
 
             timer = new System.Windows.Forms.Timer { Interval = 60000 };
-            timer.Tick += delegate { Refresh(); };
+            timer.Tick += delegate
+            {
+                if (SelfUpdate.Check())
+                {
+                    // A new Orbit.exe is in place: Main starts it once this context has ended.
+                    SelfUpdate.HandOver = true;
+                    timer.Stop();
+                    icon.Visible = false;
+                    ExitThread();
+                    return;
+                }
+                Refresh();
+            };
             timer.Start();
             Refresh();
             Trim();
@@ -456,6 +525,12 @@ namespace Orbit.Tray
                 string problem;
                 Check("details: a missing file is not an error", PcDetails.TryLoad(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json"), out problem) == null && problem == "missing", problem);
                 Check("status: reading this PC works without admin rights", TrayStatus.Read() != null, null);
+
+                Check("self-update: the same version keeps running", !SelfUpdate.Replaced("0.3.0.0", "0.3.0.0"), null);
+                Check("self-update: another version on disk hands over", SelfUpdate.Replaced("0.2.6.0", "0.3.0.0") && SelfUpdate.Replaced("0.3.0.0", "0.2.6.0"), null);
+                Check("self-update: a missing or half-copied file is not a new version",
+                    !SelfUpdate.Replaced("0.3.0.0", null) && !SelfUpdate.Replaced("0.3.0.0", "") && !SelfUpdate.Replaced(null, "0.3.0.0"), null);
+                Check("self-update: reads this program's file version", SelfUpdate.FileVersionOf(Application.ExecutablePath) != null, Application.ExecutablePath);
                 if (!string.IsNullOrEmpty(render))
                 {
                     // Draws the two windows into PNG files (only these windows; no screen capture).
