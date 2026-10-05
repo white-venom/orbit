@@ -302,9 +302,12 @@ try {
     $r = Invoke-Exe $setupExe '/quiet /colour=blue' -AsInvoker
     Add-Result 'Orbit-Setup.exe: unknown arguments stop with exit code 2' ($r.Code -eq 2 -and $r.Err -match "unknown setting '/colour=blue'") "exit $($r.Code)"
     if (-not $isAdmin) {
-        $before = Test-Path -LiteralPath (Join-Path $env:ProgramData 'Orbit\setup.log')
+        # On a PC with Orbit installed the folder is admin-only, so a standard user can't even look ("no access"):
+        # then Setup couldn't have written there either. A missing log reads as the year 1601, no error.
+        $logState = { try { [IO.File]::GetLastWriteTimeUtc((Join-Path $env:ProgramData 'Orbit\setup.log')).Ticks } catch { 'no access' } }
+        $before = & $logState
         $r = Invoke-Exe $setupExe '/quiet /code=K7P-4QX-M2 /branch=HO /room=R2' -AsInvoker
-        $after = Test-Path -LiteralPath (Join-Path $env:ProgramData 'Orbit\setup.log')
+        $after = & $logState
         Add-Result 'Orbit-Setup.exe /quiet without admin rights stops with exit code 5, nothing written' ($r.Code -eq 5 -and $before -eq $after) "exit $($r.Code) $($r.Err.Trim())"
     }
 
@@ -344,7 +347,9 @@ $u = (Get-Command Invoke-Uninstall).ScriptBlock.ToString()
     Add-Result 'page: no external addresses (fonts, trackers, CDNs)' ($ext.Count -eq 0) ($ext -join ' ')
     Add-Result 'page: download link next to the page' ($html -match 'href="Orbit-Setup\.exe"')
     Add-Result 'page: placeholders for version, size, SHA-256' ($html.Contains('{{VERSION}}') -and $html.Contains('{{SIZE}}') -and $html.Contains('{{SHA256}}'))
-    Add-Result 'page: light and dark, small screens, reduced motion' ($css -match 'prefers-color-scheme: dark' -and $css -match 'max-width: 640px' -and $css -match 'prefers-reduced-motion')
+    # The page is a night sky on purpose (dark only, 5 Oct 2026); its motion stops when the PC asks for less motion.
+    Add-Result 'page: dark night-sky theme, small screens, reduced motion' ($css -match 'color-scheme: dark' -and $css -match 'max-width: 640px' -and $css -match 'prefers-reduced-motion' -and $html -match 'class="still"')
+    Add-Result 'page: no inline styles (the CSP allows none)' ($html -notmatch '\sstyle\s*=' -and $html -notmatch '<style')
     $nonAscii = @([IO.File]::ReadAllBytes((Join-Path $site 'index.html')) | Where-Object { $_ -gt 127 }).Count
     Add-Result 'page: plain ASCII source (typography as HTML entities)' ($nonAscii -eq 0) "$nonAscii bytes"
     $vj = [IO.File]::ReadAllText((Join-Path $site 'vercel.json')) | ConvertFrom-Json
