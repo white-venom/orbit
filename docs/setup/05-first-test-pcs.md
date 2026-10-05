@@ -141,7 +141,7 @@ vercel login                                   # once: opens the browser to sign
 .\infra\tools\Publish-OrbitSetupSite.ps1       # the page (web\setup-site) + the newest Downloads\Orbit-Setup-<version>.exe
 ```
 - It publishes the newest `Downloads\Orbit-Setup-<version>.exe` (or `-SetupExe <file>`): use the same file that went to the Orbit server in step 4 above.
-- It prints the link to share and checks the download from it (SHA-256). The live page is **https://orbit-setup-taupe.vercel.app** (Orbit Setup 0.2.5 since 2026-10-01).
+- It prints the link to share and checks the download from it (SHA-256). The live page is **https://orbitsetup.vercel.app** (Orbit Setup 0.2.5 since 2026-10-01).
 - Save that link once on **Admin → Install codes → Public page** (super admins): staff then see it next to every new code.
 - `-StageOnly` only prepares the folder (open its `index.html` to look at the page); nothing is published.
 - Share the short production link. The long per-deployment link may ask for a Vercel login (Vercel's deployment protection).

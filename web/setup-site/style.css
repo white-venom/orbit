@@ -1,6 +1,23 @@
 /* Orbit Setup download page: a night-sky theme (stars, stardust, a ringed planet in orbit).
-   No web fonts, scripts or trackers: one HTML file and this CSS file. The site's CSP allows no inline styles,
-   so every style lives here. Motion stops when the PC asks for less motion. */
+   No scripts or trackers: one HTML file, this CSS file and two self-hosted fonts (fonts/, SIL Open Font License:
+   Inter for text, Space Grotesk for headings; Latin, variable weight). The site's CSP allows no inline styles and
+   fonts only from the site itself, so everything lives here. Motion stops when the PC asks for less motion. */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/inter-latin-var.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("fonts/space-grotesk-latin-var.woff2") format("woff2");
+}
 
 :root {
   --space: #050914;
@@ -38,7 +55,8 @@
   --space-6: 24px;
   --space-8: 32px;
   --space-10: 40px;
-  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-display: "Space Grotesk", "Inter", "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", Consolas, "SFMono-Regular", Menlo, monospace;
   --ease: 160ms ease-out;
   color-scheme: dark;
@@ -60,7 +78,8 @@ body {
   overflow-x: hidden;
 }
 
-h1, h2, h3 { margin: 0; letter-spacing: -0.01em; line-height: 1.2; }
+h1, h2, h3 { margin: 0; letter-spacing: -0.01em; line-height: 1.2; font-family: var(--font-display); }
+.brand-name, .btn-title, .step-num { font-family: var(--font-display); }
 p { margin: 0; }
 a { color: var(--link); text-underline-offset: 3px; }
 a:hover { text-decoration-thickness: 2px; }

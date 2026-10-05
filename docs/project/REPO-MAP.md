@@ -161,4 +161,4 @@ Orbit/
 | `C:\Orbit-Backups\backups\` | The VM's nightly backups pulled to the host (`Pull-OrbitBackup.ps1 -Destination …`; on C: because E: is filling up) |
 | `C:\Orbit-Lab\` | Disks of the ops session's Windows lab VMs `ORBIT-LAB-01/02` (tests only; never on E:) |
 | GitHub | https://github.com/white-venom/orbit (private) |
-| Vercel | Project `orbit-setup` (account white-venom): the public Orbit Setup download page https://orbit-setup-taupe.vercel.app, published by `infra\tools\Publish-OrbitSetupSite.ps1` |
+| Vercel | Project `orbit-setup` (account white-venom): the public Orbit Setup download page https://orbitsetup.vercel.app, published by `infra\tools\Publish-OrbitSetupSite.ps1` |

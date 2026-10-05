@@ -8,15 +8,16 @@
     office network and an install code from IT (docs\project\DECISIONS.md, 2026-09-30).
 
       1. Picks the newest Downloads\Orbit-Setup-<version>.exe (built by New-OrbitSetupExe.ps1), or -SetupExe.
-      2. Copies index.html (version, size and SHA-256 filled in), style.css, vercel.json and the EXE as
-         Orbit-Setup.exe into a temp folder named after the project (orbit-setup).
+      2. Copies index.html (version, size and SHA-256 filled in), style.css, the fonts folder, vercel.json and the
+         EXE as Orbit-Setup.exe into a temp folder named after the project (orbit-setup).
       3. Stops with a clear message when the Vercel CLI is not logged in (run "vercel login" once).
       4. Links the folder to the Vercel project "orbit-setup" (created on the first run) and runs
-         vercel deploy --prod --yes. Prints the short address (https://orbit-setup.vercel.app when the name is
-         free on Vercel) and checks that the EXE downloads from it with the same SHA-256.
+         vercel deploy --prod --yes.
+      5. Points the short, easy address (-Alias, default https://orbitsetup.vercel.app) at the new deployment and
+         checks that the EXE downloads from it with the same SHA-256.
 
-    Share the short production address. The long per-deployment address may ask for a Vercel login
-    (Vercel's deployment protection).
+    Share the short address. The project's own address (https://orbit-setup-taupe.vercel.app) keeps working.
+    The long per-deployment address may ask for a Vercel login (Vercel's deployment protection).
 
 .PARAMETER SetupExe
     The Orbit Setup program to publish. Default: the newest Orbit-Setup-<version>.exe in your Downloads folder.
@@ -24,6 +25,8 @@
     Vercel project name, and the first part of the address. Default: orbit-setup.
 .PARAMETER Scope
     Vercel team (slug) when the project should not live in your personal account.
+.PARAMETER Alias
+    The short address to share (a free <name>.vercel.app). Default: orbitsetup.vercel.app. Empty: no alias.
 .PARAMETER StageOnly
     Only prepare the folder and print where it is (no Vercel call). For checking the page locally.
 
@@ -37,6 +40,7 @@ param(
     [string]$SetupExe,
     [ValidatePattern('^[a-z0-9]([a-z0-9-]{0,98}[a-z0-9])?$')][string]$Project = 'orbit-setup',
     [string]$Scope,
+    [ValidatePattern('^$|^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.vercel\.app$')][string]$Alias = 'orbitsetup.vercel.app',
     [switch]$StageOnly
 )
 
@@ -81,6 +85,7 @@ $html = $html.Replace('{{VERSION}}', $version).Replace('{{SIZE}}', $size).Replac
 if ($html -match '\{\{[A-Z0-9_]+\}\}') { throw "index.html has a placeholder that this script does not fill: $($Matches[0])" }
 [IO.File]::WriteAllText((Join-Path $stage 'index.html'), $html, (New-Object Text.UTF8Encoding($false)))
 Copy-Item -LiteralPath (Join-Path $Site 'style.css') -Destination $stage
+Copy-Item -LiteralPath (Join-Path $Site 'fonts') -Destination $stage -Recurse   # self-hosted fonts + their licences
 Copy-Item -LiteralPath (Join-Path $Site 'vercel.json') -Destination $stage
 Copy-Item -LiteralPath $SetupExe -Destination (Join-Path $stage 'Orbit-Setup.exe')
 
@@ -145,6 +150,15 @@ $aliased = @([regex]::Matches($dep.Err, '(?im)^\s*.*Aliased:\s*(https://\S+?)(\s
 $short = @($aliased + $urls | Where-Object { $_ -match "^https://$([regex]::Escape($Project))(-[a-z0-9-]+)?\.vercel\.app$" } | Sort-Object Length) | Select-Object -First 1
 if (-not $short) { $short = @($urls | Sort-Object Length) | Select-Object -First 1 }
 if (-not $short) { Write-Host $all; throw 'Deployed, but no address was found in the Vercel output. Check the project on vercel.com.' }
+
+# The short address to share follows every new deployment (vercel alias set <deployment> <alias>).
+if ($Alias) {
+    $deployment = @([regex]::Matches($dep.Out, 'https://[a-z0-9.-]+\.vercel\.app') | ForEach-Object { $_.Value }) | Select-Object -Last 1
+    if (-not $deployment) { $deployment = @($urls | Sort-Object Length -Descending) | Select-Object -First 1 }
+    $al = Invoke-Vercel (@('alias', 'set', $deployment, $Alias) + $scopeArgs) 120
+    if ($al.Code -eq 0) { $short = "https://$Alias" }
+    else { Write-Host "Could not point https://$Alias at the new deployment (name taken?): $($al.Err.Trim())" -ForegroundColor Yellow }
+}
 
 # Check the download from the published address.
 $check = 'not checked'
