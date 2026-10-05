@@ -24,6 +24,8 @@ import { CONSENT_SUMMARY, codeFromHash, SETUP_EXE_URL, setupApi } from '@/lib/se
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/feedback'
+import { GetSky } from './get-sky'
+import './get-page.css'
 
 function OrbitMark({ className }: { className?: string }) {
   return (
@@ -57,7 +59,7 @@ function CodeCard({ code }: { code: string | null }) {
     if (ok) setTimeout(() => setState('idle'), 2000)
   }
   return (
-    <div ref={box} className="flex w-full flex-col gap-3 rounded-lg border border-border bg-surface p-5 md:w-80">
+    <div ref={box} className="get-glass flex w-full flex-col gap-3 rounded-lg border border-border bg-surface p-5 md:w-80">
       <div className="flex items-center gap-2 text-muted">
         <KeyRound className="size-4" aria-hidden />
         <h2 className="text-xs font-medium uppercase tracking-[0.04em]">Your install code</h2>
@@ -109,7 +111,7 @@ function DownloadArea() {
           <a
             href={SETUP_EXE_URL}
             className={cn(
-              'inline-flex items-center justify-center gap-2 rounded-md bg-primary font-medium text-on-primary transition-colors duration-[120ms] ease-out hover:bg-primary-hover',
+              'get-cta inline-flex items-center justify-center gap-2 rounded-md bg-primary font-medium text-on-primary transition-colors duration-[120ms] ease-out hover:bg-primary-hover',
               big,
             )}
           >
@@ -169,7 +171,7 @@ function Step({
   picture: ReactNode
 }) {
   return (
-    <li className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-4">
+    <li className="get-glass flex flex-col gap-3 rounded-lg border border-border bg-surface p-4">
       <div className="flex items-center gap-2.5">
         <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-info-soft text-info">
           <Icon className="size-4" aria-hidden />
@@ -282,7 +284,7 @@ const CONSENT_ICONS: LucideIcon[] = [Wrench, Eye, Ban]
 
 function Questions() {
   return (
-    <div className="rounded-lg border border-border bg-surface">
+    <div className="get-glass rounded-lg border border-border bg-surface">
       <Question icon={ShieldAlert} title="Why does Windows warn about Orbit Setup?">
         <p>
           Orbit Setup comes from your IT team and isn't signed with a paid certificate, so Windows doesn't recognise it
@@ -337,8 +339,9 @@ export function GetAgentPage() {
   }, [])
 
   return (
-    <div className="flex min-h-full flex-col bg-bg text-text">
-      <header className="border-b border-border bg-surface">
+    <div className="get-page flex min-h-full flex-col bg-bg text-text">
+      <GetSky />
+      <header className="get-glass border-b border-border bg-surface">
         <div className="mx-auto flex max-w-5xl items-center gap-2.5 px-4 py-3 sm:px-6">
           <OrbitMark className="size-7" />
           <div className="leading-tight">
@@ -353,7 +356,7 @@ export function GetAgentPage() {
           <div className="flex max-w-[60ch] flex-col gap-5">
             <div className="flex flex-col gap-2">
               <p className="text-sm font-medium text-link">Orbit Setup</p>
-              <h1 id="get-title" className="text-2xl font-semibold tracking-[-0.01em]">
+              <h1 id="get-title" className="get-title text-2xl font-semibold tracking-[-0.01em]">
                 Install Orbit on this PC
               </h1>
               <p className="text-md text-muted">
@@ -381,7 +384,7 @@ export function GetAgentPage() {
         </section>
       </main>
 
-      <footer className="border-t border-border bg-surface">
+      <footer className="get-glass border-t border-border bg-surface">
         <p className="mx-auto max-w-5xl px-4 py-4 text-xs text-subtle sm:px-6">
           Orbit works only on the office network. Something not working? Ask your IT team.
         </p>

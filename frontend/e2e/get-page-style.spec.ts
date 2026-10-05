@@ -1,0 +1,32 @@
+// The public /get page keeps its night-sky look in both app themes: dark background, decorative sky hidden from
+// screen readers, the download button visible, and no sideways scrolling at 1440 and 375 px.
+import { expect, test } from '@playwright/test'
+import { expectA11y, expectNoOverflow, settle } from './helpers'
+
+for (const theme of ['light', 'dark'] as const) {
+  for (const width of [1440, 375]) {
+    test(`download page, ${theme} theme, ${width} px`, async ({ browser, baseURL }) => {
+      const context = await browser.newContext({ baseURL, viewport: { width, height: 900 }, colorScheme: theme })
+      await context.addInitScript((t) => {
+        try {
+          localStorage.setItem('orbit-theme', t)
+        } catch {
+          /* storage may be blocked */
+        }
+        document.documentElement.setAttribute('data-theme', t)
+      }, theme)
+      const page = await context.newPage()
+      await page.goto('/get#code=K7P-4QX-M2')
+      await settle(page)
+      await expect(page.getByRole('heading', { name: 'Install Orbit on this PC', level: 1 })).toBeVisible()
+      await expect(page.getByRole('link', { name: 'Download Orbit Setup' })).toBeVisible()
+      await expect(page.locator('.get-sky')).toHaveAttribute('aria-hidden', 'true')
+      // Dark night sky even in the light theme.
+      const bg = await page.locator('.get-page').evaluate((el) => getComputedStyle(el).backgroundImage)
+      expect(bg).toContain('radial-gradient')
+      await expectNoOverflow(page, `download page ${theme} ${width}px`)
+      await expectA11y(page, `download page ${theme} ${width}px`)
+      await context.close()
+    })
+  }
+}
