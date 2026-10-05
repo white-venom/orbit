@@ -151,22 +151,29 @@ $short = @($aliased + $urls | Where-Object { $_ -match "^https://$([regex]::Esca
 if (-not $short) { $short = @($urls | Sort-Object Length) | Select-Object -First 1 }
 if (-not $short) { Write-Host $all; throw 'Deployed, but no address was found in the Vercel output. Check the project on vercel.com.' }
 
-# The short address to share follows every new deployment (vercel alias set <deployment> <alias>).
+# The short address to share is a PROJECT domain: it follows every production deploy by itself and stays public.
+# (A per-deployment alias, "vercel alias set", falls under Vercel's Deployment Protection and asks for a Vercel
+# login: found on 5 Oct 2026.) Added once; later runs find it in place.
 if ($Alias) {
-    $deployment = @([regex]::Matches($dep.Out, 'https://[a-z0-9.-]+\.vercel\.app') | ForEach-Object { $_.Value }) | Select-Object -Last 1
-    if (-not $deployment) { $deployment = @($urls | Sort-Object Length -Descending) | Select-Object -First 1 }
-    $al = Invoke-Vercel (@('alias', 'set', $deployment, $Alias) + $scopeArgs) 120
-    if ($al.Code -eq 0) { $short = "https://$Alias" }
-    else { Write-Host "Could not point https://$Alias at the new deployment (name taken?): $($al.Err.Trim())" -ForegroundColor Yellow }
+    $dom = Invoke-Vercel (@('domains', 'add', $Alias, $Project) + $scopeArgs) 120
+    $domText = ($dom.Out + ' ' + $dom.Err)
+    if ($dom.Code -eq 0 -or $domText -match '(?i)already (exists|assigned|in use by (this|your) project)') { $short = "https://$Alias" }
+    else { Write-Host "Could not add https://$Alias to the project $Project (name taken?): $($dom.Err.Trim())" -ForegroundColor Yellow }
 }
 
 # Check the download from the published address.
 $check = 'not checked'
 try {
     $tmp = Join-Path $stageRoot 'downloaded.exe'
-    Invoke-WebRequest -Uri "$short/Orbit-Setup.exe" -OutFile $tmp -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 120
-    $got = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant()
-    $check = if ($got -eq $sha) { 'the download matches (SHA-256)' } else { "WARNING: the download has SHA-256 $got, not $sha" }
+    $resp = Invoke-WebRequest -Uri "$short/Orbit-Setup.exe" -OutFile $tmp -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 120 -PassThru -ErrorAction SilentlyContinue
+    $loc = if ($resp -and $resp.Headers['Location']) { [string]$resp.Headers['Location'] } else { '' }
+    if ($resp -and [int]$resp.StatusCode -ge 300 -and [int]$resp.StatusCode -lt 400) {
+        $check = if ($loc -match 'vercel\.com/sso') { "WARNING: $short asks for a Vercel login (Deployment Protection): it must be a project domain (vercel domains add $Alias $Project), not a deployment alias." }
+                 else { "WARNING: $short/Orbit-Setup.exe redirects to $loc" }
+    } else {
+        $got = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant()
+        $check = if ($got -eq $sha) { 'the download matches (SHA-256)' } else { "WARNING: the download has SHA-256 $got, not $sha" }
+    }
 } catch {
     $check = "WARNING: could not download $short/Orbit-Setup.exe ($($_.Exception.Message)). If it asks for a Vercel login, turn off Deployment Protection for production in the project settings."
 }

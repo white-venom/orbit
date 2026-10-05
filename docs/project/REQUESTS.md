@@ -34,6 +34,10 @@ Status key: ✅ done and live · 🟢 done in code (tested in parts, not live ye
 | 24 | Security check (the user's note: dashboard, network, connected PCs) | 🔨 | A full review is running; findings go to `docs/security-review.md` section 6. |
 | 25 | Resume the other session's helpers too | ✅ | The ops session runs its lab list (E3 done; Phase 3 lab PC; remaining checks). |
 | 26 | Alerts (Telegram / WhatsApp / email, n8n): move to the last phase, do the other work first | ✅ | Research stopped, nothing built; Phase 5 stays last (PHASES.md). |
+| 27 | Landing page: better font; a short address IT staff can remember | ✅ | Fonts Inter + Space Grotesk (self-hosted); **https://orbitsetup.vercel.app** live (a project domain; the publish script now adds it that way). Dashboard link setting → ops asks the user. |
+| 28 | Save the alerts research for the last phase | ✅ | `docs/project/PHASE5-RESEARCH.md` (partial; gaps marked). |
+| 29 | "Remote" and "Open RDP": why only on some devices, keep both? | ✅ | Answered: Remote = the PC's own screen (all agent PCs); Open RDP = a separate login, only on servers and shared PCs (on a normal PC it would sign the person out). Keep both. |
+| 30 | Linux installer on the landing page | 🔨 | A public Linux setup script (no secrets, install code + office network, like Orbit Setup) and a Linux section on the page. |
 | — | Found by us: MCX trades until 23:55 from November to March | 🟢 | Power, Windows-update and Phase 3 rules now know it. |
 | — | Found by us: data clean-up, faster Excel, screenshot size | 🟢 | Nightly clean-up with Settings → Data kept; app-usage Excel 4.1 s → 0.8 s. |
 | — | Found in the lab (L10): a copied PC image keeps the original PC's Orbit identity | 🔨 | Copies detected and given their own identity (agent + server + imaging guide). |
