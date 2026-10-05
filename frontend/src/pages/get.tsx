@@ -92,7 +92,7 @@ function DownloadArea() {
   const meta = info.data?.available
     ? [info.data.filename, info.data.size_bytes ? formatSize(info.data.size_bytes) : null, info.data.version ? `version ${info.data.version}` : null]
         .filter(Boolean)
-        .join(' Â· ')
+        .join(' · ')
     : null
   const big = 'h-12 px-6 text-md [&_svg]:size-5'
   return (
@@ -201,7 +201,7 @@ function Steps({ code }: { code: string | null }) {
       <Step
         n={2}
         icon={ShieldAlert}
-        title="â€œWindows protected your PCâ€"
+        title="“Windows protected your PC”"
         picture={
           <Window title="Windows protected your PC" tone="info">
             <span>An unrecognised app was stopped from starting.</span>
@@ -247,7 +247,7 @@ function Steps({ code }: { code: string | null }) {
           <Window title="Orbit Setup">
             <span>Install code</span>
             <span className="rounded-sm border border-border-strong bg-surface-2 px-2 py-1 font-mono text-text">{code ?? 'K7P-4QX-M2'}</span>
-            <span>Name Â· Branch Â· Room</span>
+            <span>Name · Branch · Room</span>
           </Window>
         }
       >
