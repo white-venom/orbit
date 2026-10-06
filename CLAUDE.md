@@ -11,13 +11,17 @@ The project was called **FlashControl** in the early planning chat. It is now **
 - **Several working sessions and their helper agents may work at the same time.** Every session and every helper reads **`docs/project/COORDINATION.md`** first, takes its live lock before any live step, claims shared files there before editing, and adds a log line when done (rules at the top of that file).
 - **Project documents live in `docs/project/`**: OVERVIEW, PHASES, PROGRESS, DECISIONS and REPO-MAP.
   - Start a new session by reading `docs/project/PROGRESS.md` ("Right now" and "Next steps").
-  - **After every completed piece of work**, update them before committing:
+  - **After each batch of work** (not after every small edit; user, 6 Oct 2026), update them before committing:
     - PROGRESS: status, next steps, a dated log line
     - PHASES: if a phase's status changed
     - DECISIONS: if a real choice was made
     - REPO-MAP: if the layout changed
   - Then commit and push.
 - Commit messages: plain human language, and never mention Claude, including a co-author line. Push to the private repo `white-venom/orbit` after every commit.
+- **Commit identity:** every commit is made as `white-venom <kansalsujeetdps@gmail.com>`, the GitHub owner (set in the repo config, shared by all worktrees). Never use another account's email (user, 6 Oct 2026).
+- **Queue, don't jump (user, 6 Oct 2026):** an ask that arrives while a task is running goes to the end of the numbered queue in `docs/project/REQUESTS.md` ("Queue"), with a one-line reply ("queued as #N"). The running task finishes first. Start a new ask at once only when the user says "now" or "urgent". Plain questions are answered straight away. After each task, take the top queue item.
+- **Progress board:** the user tracks progress in `Desktop\Orbit-Progress.html`. After each task or ask, edit `C:\Users\SUJEET\Documents\Orbit-Progress\data.js` and run `build.ps1` in that folder.
+- **Token use (user, 6 Oct 2026):** one job per session (start a fresh session for a new job); 1–2 sessions at a time; helper briefs name only the files the helper needs; the cheapest model that fits.
 - Relate every answer to the dashboard. Keep side topics (security etc.) to one line. The user dislikes tangents.
 - Never answer "not possible". Say how it will be done, what the issue is, and the workaround.
 - Don't start building until the user says "start".

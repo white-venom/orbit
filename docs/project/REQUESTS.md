@@ -4,6 +4,21 @@
 
 Status key: ✅ done and live · 🟢 done in code (tested in parts, not live yet) · 🔨 being built now · ⏳ waiting on the user or the office · ⚪ not started
 
+## Queue (work in this order; a new ask goes to the end unless the user says "now")
+| # | Work | Who | State |
+|---|---|---|---|
+| 1 | Ship everything that's done: the build session's batch + `outside-networks` + `ui/scrollbars`, tested, on `main`, pushed, deployed; old commits relabelled if the permission check allows | orbit-d6 | 🟡 in progress (L9 already live, 6 Oct 14:20) |
+| 2 | Agent release with the Phase 3 engine (and the Linux agent): lab PCs first, then this PC, then the rest; the user OKs each stage | after 1 | ⚪ |
+| 3 | Finish the half-written items the ship sets aside (its report lists them: L10, Files explorer, install code switch/dashes, PC category, Linux installer on the page, security fixes, backup copy…) | after 1 | ⚪ |
+| 4 | Alerts tab, PC placement (wrong room / wrong job), USB events | orbit-45 | 🟡 unfinished, held until 1 is committed |
+| 5 | Token saving: slim CLAUDE.md, archive old COORDINATION log lines | after 1 | ⚪ |
+| 6 | Firewalls on the dashboard + read-only firewall panel | firewall team's details | ⚪ waiting |
+| 7 | Outside PC (192.168.0.247): a local link (office Wi-Fi, a Windows hotspot from an office laptop, or the firewall team's link) | user / office | ⚪ waiting |
+| 8 | Website block and allow lists | user's "start" | ⚪ |
+| 9 | Phase 3: lab test, pilot, go live, demo | after 2 | ⚪ |
+| 10 | Planned: USB/peripheral alerts incl. plug-in while off, instant PC → dashboard updates, helper self-update, copy-paste report, router/switch details | after 4 | ⚪ |
+| 11 | Phase 5 automations (last phase) | last | ⚪ |
+
 ## Requests since 4 Oct 2026
 
 | # | Asked | Status | Notes |
@@ -75,6 +90,9 @@ Status key: ✅ done and live · 🟢 done in code (tested in parts, not live ye
 | 53 | (6 Oct) After the user adds the firewalls: check which IPs and ports are on them | ⚪ planned | The dashboard shows stats, model and firmware today; IPs, port-forwards and open ports need the read-only firewall panel (`PHASE4-PLAN.md` §3.6, step 0b, 1.5 days). |
 | 55 | (6 Oct) Website block list and allow list, per PC | ✅ added to the Phase 3 plan (`PHASE3-PLAN.md` §9a) · ⚪ not built | Two ways: (a) Phase 3 engine writes browser site lists (Chrome/Edge `URLBlocklist` / `URLAllowlist`, Firefox `WebsiteFilter`) per PC or per group (block list, or "only these sites"); browsers only, works outside the office too, ~1–1.5 days (PHASE3-PLAN rows 6 and 15); (b) Phase 4 on the firewall ("Block site" button, site lists / categories; every app; categories need a FortiGuard licence). Suggested: (a) in Phase 3 now, (b) later. Waiting for the user's "start" |
 | 54 | (6 Oct) A panel in the dashboard to handle the firewalls; add it to Phase 4 and move it all from Phase 4 to the current phase | ✅ docs · ⚪ build | Moved up in `PHASES.md` / `PHASE4-PLAN.md` / `DECISIONS.md`; "Publish a server" added (§3.7, step 4b). Not built: waits for "start". |
+| 56 | (6 Oct) A progress board: every feature of every phase and every ask of every session, done or not; it keeps updating as work moves on; as an HTML file on the desktop (no link), with bar graphs, in the dashboard's look | ✅ | `Desktop\Orbit-Progress.html`, built from `Documents\Orbit-Progress\` (`data.js` + template, `build.ps1`). Every session updates `data.js` and reruns `build.ps1` after each task, ask or change. Outside the repo. |
+| 58 | (6 Oct) Commits must carry the GitHub owner's email kansalsujeetdps@gmail.com, not another account's; relabel the old ones "whenever safe" | ✅ new commits · ⛔ old commits | Day 1 set the Claude login email (shivam.shivammogha@gmail.com) as the commit identity. Now `white-venom <kansalsujeetdps@gmail.com>` in the repo config, shared by every worktree. Relabelling the 89 old commits needs a history rewrite and a force-push of every branch; the permission check blocked it, so it waits for the user's decision. |
+| 57 | (6 Oct) No generic grey scrollbars: thin scrollbars in the dashboard's colours | ✅ built · ⚪ live with the next deploy | Dashboard: global rule in `frontend/src/styles/index.css`, branch `ui/scrollbars` `f93db7b` (the build session merges it). The progress board uses the same rule. |
 
 ## Waiting on the user or the office
 - That PC's `ipconfig` + `Test-NetConnection 192.168.5.67 -Port 10051` / `-Port 8443` (request 23).
