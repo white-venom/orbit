@@ -140,11 +140,12 @@ def test_silent_after_a_drift_while_the_agent_runs(admin: TestClient) -> None:
 
 def test_silent_rules(admin: TestClient) -> None:
     """Soon after a drift and then switched off: silent. Switched off long after the drift (a normal shutdown), a
-    "would be blocked" item, a PC back online only minutes ago, a drift older than 24 hours: not silent. Silence
-    Orbit did not watch itself (just restarted) never counts. One event per device."""
+    "would be blocked" item, a pendrive blocked just before a normal shutdown, a PC back online only minutes ago, a
+    drift older than 24 hours: not silent. Silence Orbit did not watch itself (just restarted) never counts. One event
+    per device."""
     now = utcnow()
     last = now - timedelta(minutes=40)
-    names = ("HO-R2-PC12", "HO-R2-PC13", "HO-R2-PC14", "HO-R2-PC15", "HO-R2-PC16")
+    names = ("HO-R2-PC12", "HO-R2-PC13", "HO-R2-PC14", "HO-R2-PC15", "HO-R2-PC16", "HO-R2-PC17")
     ids = {h: _fresh(admin, h) for h in names}
     running = {"HO-R2-PC14", "HO-R2-PC15", "HO-R2-PC16"}
     with _db(admin) as db:
@@ -194,6 +195,7 @@ def test_silent_rules(admin: TestClient) -> None:
         drift("HO-R2-PC14", timedelta(hours=5))  # agent running, but back online only 10 minutes ago
         blocked("HO-R2-PC15", timedelta(hours=5), would=False)  # agent running for hours: silent
         drift("HO-R2-PC16", timedelta(hours=30))  # older than 24 hours before its last report
+        blocked("HO-R2-PC17", timedelta(minutes=20), would=False)  # a pendrive blocked at 17:40, shut down at 18:00
         for hostname, device_id in ids.items():
             d = db.get(Device, device_id)
             on = hostname in running

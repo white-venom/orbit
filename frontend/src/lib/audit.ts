@@ -86,6 +86,13 @@ const ACTION_LABEL: Record<string, string> = {
   'remote.session': 'Started a remote session',
   'remote.session_end': 'Ended a remote session early',
   'remote.settings': 'Changed the remote control settings',
+  // Remote > Files (Orbit's file explorer)
+  'files.open': "Opened a PC's files",
+  'files.mkdir': 'Made a folder on a PC',
+  'files.rename': 'Renamed a file or folder on a PC',
+  'files.delete': 'Deleted files on a PC',
+  'files.upload': 'Uploaded a file to a PC',
+  'files.download': 'Downloaded a file from a PC',
   // Phase 2: power
   'power.restart': 'Restarted a device',
   'power.shutdown': 'Shut down a device',
@@ -102,6 +109,8 @@ const ACTION_LABEL: Record<string, string> = {
   // Phase 2b: Orbit Setup
   'install_code.create': 'Made an install code',
   'install_code.revoke': 'Cancelled an install code',
+  'install_code.reveal': 'Showed an install code again',
+  'agent.push_install_download': 'A relay PC downloaded the installer (Install by IP)',
   'setup.enroll': 'Orbit Setup installed on a PC',
   'setup.enroll_refused': 'Orbit Setup refused on a PC',
   'setup.settings': 'Changed the public download page',
@@ -126,6 +135,8 @@ const ACTION_LABEL: Record<string, string> = {
   'restrictions.unlock_end': 'Ended a restriction unlock early',
   'restrictions.request_approve': 'Approved a USB access request',
   'restrictions.request_decline': 'Declined a USB access request',
+  'restrictions.assign_refused': 'Restriction change refused',
+  'retention.run': 'Nightly clean-up of old history',
   'policy.apply': 'Sent the restrictions to PCs now',
   'retention.settings': 'Changed how long history is kept',
 }

@@ -1115,7 +1115,8 @@ def forget_old_agents(db: Session, devices: list[Device], now: datetime) -> int:
 # orbit.policy may have had its policy task stopped or its agent tampered with by a local admin. Two cases:
 # - its Zabbix agent keeps running (it has sent data for SILENT_AFTER since it was last back online) but no orbit.policy
 #   for SILENT_AFTER, with a drift or a block in the SILENT_LOOKBACK before its last report;
-# - the PC itself goes silent (offline) soon after: the drift or the block within SILENT_SOON before its last report.
+# - the PC itself goes silent (offline) soon after a drift: the drift within SILENT_SOON before its last report. A block
+#   alone doesn't count here: a user who plugs in a pendrive (blocked) and then shuts down is not tampering.
 # One critical restriction_drift event per silence (RestrictionDeviceStatus.silent_at); the next report clears it.
 # Only silence that Orbit watched itself counts (LoopState.watching_since): after an Orbit restart or a paused VM the
 # reports Zabbix still has to pass on never look like silence.
@@ -1134,10 +1135,10 @@ def agent_running(d: Device, now: datetime) -> bool | None:
     return d.last_online_state != "offline" and as_utc(d.last_seen_at) >= now - ALIVE_WINDOW
 
 
-def _silence_causes(db: Session, ids: list[int], since: datetime) -> dict[int, list[tuple[datetime, str]]]:
-    """Per device: (when, what) of every change into drift / conflict and every item really blocked (not "would")
-    since `since`. A blocked item counts from when Orbit stored it (the PC's own clock may be wrong)."""
-    out: dict[int, list[tuple[datetime, str]]] = {}
+def _silence_causes(db: Session, ids: list[int], since: datetime) -> dict[int, list[tuple[datetime, str, bool]]]:
+    """Per device: (when, what, is a drift) of every change into drift / conflict and every item really blocked (not
+    "would") since `since`. A blocked item counts from when Orbit stored it (the PC's own clock may be wrong)."""
+    out: dict[int, list[tuple[datetime, str, bool]]] = {}
     for i in range(0, len(ids), 500):
         chunk = ids[i : i + 500]
         drift_q = select(
@@ -1149,14 +1150,14 @@ def _silence_causes(db: Session, ids: list[int], since: datetime) -> dict[int, l
         )
         for device_id, at, setting in db.execute(drift_q):
             label = BY_KEY[setting].label if setting in BY_KEY else setting
-            out.setdefault(device_id, []).append((as_utc(at), f"{label} was changed on it"))
+            out.setdefault(device_id, []).append((as_utc(at), f"{label} was changed on it", True))
         blocked_q = select(RestrictionBlocked.device_id, RestrictionBlocked.created_at, RestrictionBlocked.what).where(
             RestrictionBlocked.device_id.in_(chunk),
             RestrictionBlocked.would.is_(False),
             RestrictionBlocked.created_at >= since,
         )
         for device_id, at, what in db.execute(blocked_q):
-            out.setdefault(device_id, []).append((as_utc(at), f"{what} was blocked"))
+            out.setdefault(device_id, []).append((as_utc(at), f"{what} was blocked", False))
     return out
 
 
@@ -1212,8 +1213,9 @@ def check_silent(db: Session, devices: list[Device], now: datetime, watching_sin
         found = sorted(c for c in causes.get(device_id, []) if c[0] >= last - SILENT_LOOKBACK)
         if not found:
             continue
-        cause_at, cause = found[-1]
+        cause = found[-1][1]
         running = agent_running(d, now)
+        drifts = [c for c in found if c[2]]
         if running:
             # Sending for SILENT_AFTER since it was last back online (a PC that has just started reports soon).
             since = back_online.get(device_id)
@@ -1223,9 +1225,10 @@ def check_silent(db: Session, devices: list[Device], now: datetime, watching_sin
                 f"Restrictions silent on {device_label(d)}: the Orbit agent runs, but no restriction report since "
                 f"{_ist(last)} IST, after {cause}"
             )
-        elif running is False and min(cause_at, last) >= last - SILENT_SOON:
+        elif running is False and drifts and min(drifts[-1][0], last) >= last - SILENT_SOON:
             title = (
-                f"Restrictions silent on {device_label(d)}: the PC went silent at {_ist(last)} IST, soon after {cause}"
+                f"Restrictions silent on {device_label(d)}: the PC went silent at {_ist(last)} IST, "
+                f"soon after {drifts[-1][1]}"
             )
         else:
             continue

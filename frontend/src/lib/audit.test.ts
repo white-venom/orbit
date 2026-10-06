@@ -40,6 +40,16 @@ describe('audit log labels', () => {
       'auth.change_password_locked',
       'auth.totp_disable_locked',
       'user.reset_password_locked',
+      'files.open',
+      'files.mkdir',
+      'files.rename',
+      'files.delete',
+      'files.upload',
+      'files.download',
+      'install_code.reveal',
+      'agent.push_install_download',
+      'restrictions.assign_refused',
+      'retention.run',
     ]
     for (const a of recorded) {
       const label = auditActionLabel(a)
