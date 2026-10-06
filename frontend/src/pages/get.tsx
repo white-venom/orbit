@@ -5,25 +5,22 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   AlertTriangle,
-  Ban,
   Check,
-  ChevronDown,
   Copy,
   Download,
-  Eye,
   KeyRound,
   ShieldAlert,
   ShieldCheck,
-  Usb,
-  Wrench,
   type LucideIcon,
 } from 'lucide-react'
 import { formatSize } from '@/lib/agent-updates'
 import { copyText } from '@/lib/install-agent'
-import { CONSENT_SUMMARY, codeFromHash, SETUP_EXE_URL, setupApi } from '@/lib/setup'
+import { codeFromHash, SETUP_EXE_URL, setupApi } from '@/lib/setup'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/feedback'
+import { GetSky } from './get-sky'
+import './get-page.css'
 
 function OrbitMark({ className }: { className?: string }) {
   return (
@@ -57,7 +54,7 @@ function CodeCard({ code }: { code: string | null }) {
     if (ok) setTimeout(() => setState('idle'), 2000)
   }
   return (
-    <div ref={box} className="flex w-full flex-col gap-3 rounded-lg border border-border bg-surface p-5 md:w-80">
+    <div ref={box} className="get-glass flex w-full flex-col gap-3 rounded-lg border border-border bg-surface p-5 md:w-80">
       <div className="flex items-center gap-2 text-muted">
         <KeyRound className="size-4" aria-hidden />
         <h2 className="text-xs font-medium uppercase tracking-[0.04em]">Your install code</h2>
@@ -109,7 +106,7 @@ function DownloadArea() {
           <a
             href={SETUP_EXE_URL}
             className={cn(
-              'inline-flex items-center justify-center gap-2 rounded-md bg-primary font-medium text-on-primary transition-colors duration-[120ms] ease-out hover:bg-primary-hover',
+              'get-cta inline-flex items-center justify-center gap-2 rounded-md bg-primary font-medium text-on-primary transition-colors duration-[120ms] ease-out hover:bg-primary-hover',
               big,
             )}
           >
@@ -169,7 +166,7 @@ function Step({
   picture: ReactNode
 }) {
   return (
-    <li className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-4">
+    <li className="get-glass flex flex-col gap-3 rounded-lg border border-border bg-surface p-4">
       <div className="flex items-center gap-2.5">
         <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-info-soft text-info">
           <Icon className="size-4" aria-hidden />
@@ -263,64 +260,13 @@ function Steps({ code }: { code: string | null }) {
   )
 }
 
-// ---- questions ------------------------------------------------------------------------------------------------------
-
-function Question({ icon: Icon, title, children }: { icon: LucideIcon; title: string; children: ReactNode }) {
+/** The file's SHA-256 for IT, from the same download-info call as the button (shared cache). */
+function FooterHash() {
+  const info = useQuery({ queryKey: ['setup-download-info'], queryFn: setupApi.downloadInfo, staleTime: 60_000, retry: 1 })
+  const sha = info.data?.available ? info.data.sha256 : null
+  if (!sha) return null
   return (
-    <details className="group border-b border-border last:border-b-0">
-      <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3.5 text-base font-medium text-text hover:bg-surface-2 [&::-webkit-details-marker]:hidden">
-        <Icon className="size-4 shrink-0 text-muted" aria-hidden />
-        <span className="flex-1">{title}</span>
-        <ChevronDown className="size-4 shrink-0 text-subtle transition-transform duration-[120ms] group-open:rotate-180" aria-hidden />
-      </summary>
-      <div className="flex flex-col gap-3 px-4 pb-4 pl-11 text-sm text-muted">{children}</div>
-    </details>
-  )
-}
-
-const CONSENT_ICONS: LucideIcon[] = [Wrench, Eye, Ban]
-
-function Questions() {
-  return (
-    <div className="rounded-lg border border-border bg-surface">
-      <Question icon={ShieldAlert} title="Why does Windows warn about Orbit Setup?">
-        <p>
-          Orbit Setup comes from your IT team and isn't signed with a paid certificate, so Windows doesn't recognise it
-          yet. It is safe to run: it works only on the office network, only with an install code from IT, and it installs
-          only Orbit.
-        </p>
-      </Question>
-      <Question icon={Eye} title="What can IT see and do on this PC?">
-        <p>Before anything is installed, Orbit Setup shows this list, and the PC's user agrees once:</p>
-        <div className="grid gap-4 md:grid-cols-3">
-          {CONSENT_SUMMARY.map((s, i) => {
-            const Icon = CONSENT_ICONS[i] ?? Check
-            return (
-              <div key={s.title} className="flex flex-col gap-2">
-                <h3 className="flex items-center gap-1.5 text-sm font-semibold text-text">
-                  <Icon className="size-4 text-muted" aria-hidden />
-                  {s.title}
-                </h3>
-                <ul className="flex flex-col gap-1.5">
-                  {s.items.map((item) => (
-                    <li key={item} className="flex gap-2">
-                      <span aria-hidden className="mt-2 size-1 shrink-0 rounded-full bg-subtle" />
-                      <span>{item}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )
-          })}
-        </div>
-      </Question>
-      <Question icon={Usb} title="Installing on many PCs? Use a pendrive">
-        <p>
-          Copy Orbit Setup.exe to a pendrive once, then run it from the pendrive on each PC. Windows usually doesn't warn
-          about files from a pendrive. Each PC still needs the office network and an install code.
-        </p>
-      </Question>
-    </div>
+    <p className="mx-auto max-w-5xl break-all px-4 pb-4 font-mono text-xs text-subtle sm:px-6">For IT: SHA-256 {sha}</p>
   )
 }
 
@@ -337,8 +283,9 @@ export function GetAgentPage() {
   }, [])
 
   return (
-    <div className="flex min-h-full flex-col bg-bg text-text">
-      <header className="border-b border-border bg-surface">
+    <div className="get-page flex min-h-full flex-col bg-bg text-text">
+      <GetSky />
+      <header className="get-glass border-b border-border bg-surface">
         <div className="mx-auto flex max-w-5xl items-center gap-2.5 px-4 py-3 sm:px-6">
           <OrbitMark className="size-7" />
           <div className="leading-tight">
@@ -353,7 +300,7 @@ export function GetAgentPage() {
           <div className="flex max-w-[60ch] flex-col gap-5">
             <div className="flex flex-col gap-2">
               <p className="text-sm font-medium text-link">Orbit Setup</p>
-              <h1 id="get-title" className="text-2xl font-semibold tracking-[-0.01em]">
+              <h1 id="get-title" className="get-title text-2xl font-semibold tracking-[-0.01em]">
                 Install Orbit on this PC
               </h1>
               <p className="text-md text-muted">
@@ -372,19 +319,13 @@ export function GetAgentPage() {
           </h2>
           <Steps code={code} />
         </section>
-
-        <section aria-labelledby="get-questions" className="flex flex-col gap-4">
-          <h2 id="get-questions" className="text-lg font-semibold">
-            Questions
-          </h2>
-          <Questions />
-        </section>
       </main>
 
-      <footer className="border-t border-border bg-surface">
+      <footer className="get-glass border-t border-border bg-surface">
         <p className="mx-auto max-w-5xl px-4 py-4 text-xs text-subtle sm:px-6">
           Orbit works only on the office network. Something not working? Ask your IT team.
         </p>
+        <FooterHash />
       </footer>
     </div>
   )
