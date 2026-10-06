@@ -141,7 +141,7 @@ function Invoke-Watchdog {
 function Invoke-OneRequest($req) {
     $vm = [string]$req.vm
     $act = [string]$req.action
-    $needsVm = @('start', 'stop', 'poweroff', 'register', 'unregister', 'setautostart', 'setports', 'export')
+    $needsVm = @('start', 'stop', 'poweroff', 'register', 'unregister', 'setautostart', 'setports', 'addports', 'delport', 'export')
     if ($needsVm -contains $act -and $vm -notmatch $VmNameRegex) { throw "Invalid VM name '$vm'." }
 
     switch ($act) {
@@ -199,6 +199,25 @@ function Invoke-OneRequest($req) {
             if (@('Main', 'Alt') -notcontains $ps) { throw "portSet must be Main or Alt." }
             Set-OrbitNatRules -Name $vm -PortSet $ps
             return "NAT rules of $vm set to $ps"
+        }
+        'addports' {
+            # Adds the port set's rules that the VM lacks (e.g. "outside", 2026-10-06) while it runs: no restart.
+            $s = Get-OrbitVmState -Name $vm
+            if ($s -ne 'running') { throw "VM '$vm' is '$s'. 'addports' works on a running VM; use 'setports' on a stopped one." }
+            $ps = [string]$req.portSet
+            if (@('Main', 'Alt') -notcontains $ps) { throw "portSet must be Main or Alt." }
+            $added = @(Add-OrbitNatRulesLive -Name $vm -PortSet $ps)
+            if ($added.Count -eq 0) { return "$vm already has every $ps rule" }
+            return ("added to {0} ({1}): {2}" -f $vm, $ps, ($added -join ', '))
+        }
+        'delport' {
+            # Undo for PCs on other networks: removes the "outside" rule while the VM runs. Office rules never go.
+            $s = Get-OrbitVmState -Name $vm
+            if ($s -ne 'running') { throw "VM '$vm' is '$s'. 'delport' works on a running VM." }
+            $rule = [string]$req.rule
+            if ($rule -ne 'outside') { throw "Only the 'outside' rule can be removed this way." }
+            if (Remove-OrbitNatRuleLive -Name $vm -Rule $rule) { return "removed rule '$rule' from $vm" }
+            return "$vm has no '$rule' rule"
         }
         'export' {
             $s = Get-OrbitVmState -Name $vm

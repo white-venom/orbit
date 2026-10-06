@@ -51,7 +51,8 @@
     is written by Orbit Setup after it sent the details to Orbit; this script keeps it (and -Uninstall removes it).
 
 .PARAMETER OrbitServer
-    Candidate IPs of the Orbit host. Default: 192.168.5.67, 192.168.72.67.
+    Candidate IPs of the Orbit host. Default: 192.168.5.67, 192.168.72.67, then the office's public address from
+    orbit-public-address.txt next to this script (PCs on other networks, docs/setup/outside-networks.md).
 .PARAMETER PortSet
     Main (Zabbix 10051, HTTPS 8443, default) or Alt (Zabbix 20051, HTTPS 9443: the test VM while
     orbit-live also runs).
@@ -314,6 +315,25 @@ function Test-OnLocalSubnet {
         if (((ConvertTo-UInt32Ip $l.Ip) -band $m) -eq ($ci -band $m)) { return $true }
     }
     return $false
+}
+
+function Get-OrbitPublicServer {
+    # The office's public address for PCs on other networks: the first line of orbit-public-address.txt next to this
+    # script that isn't a comment (the same file Orbit Setup is built with). Returns its IPv4, or nothing. A name is
+    # resolved here, because the hosts file maps the Orbit names to an IP. The port is the port set's (8443 / 10051).
+    param([string]$Path = (Join-Path $PSScriptRoot 'orbit-public-address.txt'))
+    if (-not (Test-Path -LiteralPath $Path)) { return @() }
+    $line = @([IO.File]::ReadAllLines($Path) | ForEach-Object { $_.Trim().TrimStart([char]0xFEFF) } |
+        Where-Object { $_ -and -not $_.StartsWith('#') -and -not $_.StartsWith(';') }) | Select-Object -First 1
+    if (-not $line) { return @() }
+    $h = ($line -replace '^https?://', '' -split '/')[0]
+    if ($h -match '^(.+):(\d+)$') { $h = $Matches[1] }
+    if (Test-IsIp $h) { return @($h) }
+    if ($h -notmatch '^[A-Za-z0-9.-]{1,253}$') { Write-Log "orbit-public-address.txt: '$line' is not an address; ignored" 'WARN'; return @() }
+    $ips = @()
+    try { $ips = @([Net.Dns]::GetHostAddresses($h) | Where-Object { $_.AddressFamily -eq 'InterNetwork' } | ForEach-Object { $_.ToString() }) } catch { }
+    if ($ips.Count -eq 0) { Write-Log "Public address '$h' (orbit-public-address.txt) does not resolve now; office addresses only" 'WARN'; return @() }
+    return @($ips[0])
 }
 
 function Select-OrbitServer {
@@ -1215,11 +1235,17 @@ try {
         if (-not $BoundParams.ContainsKey('Role') -and @('pc', 'server', 'rdp_server') -contains $pv['role']) { $Role = $pv['role'] }
         if (-not $BoundParams.ContainsKey('PortSet') -and @('Main', 'Alt') -contains $pv['port_set']) { $PortSet = $pv['port_set'] }
         if ((-not $OrbitServer -or $OrbitServer.Count -eq 0) -and $pv['server_ip'] -and (Test-IsIp $pv['server_ip'])) {
+            # The address it had first, then the office ones, then the public one: a laptop installed in the office
+            # that now updates outside switches to the public address (and back, since its own subnet comes first).
             $OrbitServer = @($pv['server_ip']) + @($DefaultServers | Where-Object { $_ -ne $pv['server_ip'] })
+            $OrbitServer += @(Get-OrbitPublicServer | Where-Object { $OrbitServer -notcontains $_ })
         }
         Write-Log "Upgrade $($pv['version']) -> $OrbitVersion (role $Role, port set $PortSet)"
     }
-    if (-not $OrbitServer -or $OrbitServer.Count -eq 0) { $OrbitServer = $DefaultServers }
+    if (-not $OrbitServer -or $OrbitServer.Count -eq 0) {
+        # The office addresses, then the public one for PCs on other networks (tried last by Select-OrbitServer).
+        $OrbitServer = @($DefaultServers) + @(Get-OrbitPublicServer | Where-Object { $DefaultServers -notcontains $_ })
+    }
     foreach ($s in $OrbitServer) { if (-not (Test-IsIp $s)) { throw "OrbitServer must be IP addresses (the installer maps the Orbit names to them): '$s'" } }
     $zabbixPort = $PortSets[$PortSet].Zabbix
     $httpsPort  = $PortSets[$PortSet].Https

@@ -26,6 +26,7 @@ namespace Orbit.Setup
         public IPAddress Ip;
         public int Port;
         public string Typed;   // what the person typed, or the candidate address
+        public bool IsPublic;  // the built-in public address for PCs on other networks (tried last)
 
         public OrbitServer(IPAddress ip, int port, string typed) { Ip = ip; Port = port; Typed = typed; }
 

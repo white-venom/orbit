@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
-from .. import __version__, audit
+from .. import __version__, audit, entrance
 from .. import agent_installer as ai
 from .. import agent_releases as ar
 from .. import setup as st
@@ -204,7 +204,7 @@ def _checked_code(
     wrong codes wait but valid codes keep working (B8), and the moment it runs out raises one warning event an hour.
     device_key + identity (enroll only): a PC that already enrolled with this code may send its details again when
     the code is used up."""
-    lim = st.limiter_for(request.app.state)
+    lim = entrance.limiter(request, st.limiter_for(request.app.state))  # outside: own buckets (app/entrance.py)
     wait = lim.hit("setup:all", *st.ALL_CALLS)
     if wait:
         raise _too_many(wait, "Too many tries with install codes just now. Wait a few minutes, then try again.")
@@ -319,7 +319,7 @@ def setup_package(
     f = ai.chosen(db, settings).file
     if f is None:
         raise ApiError(404, "no_installer", "The Orbit server has no installer package yet. Ask IT to upload it.")
-    wait = request.app.state.agent_limiter.hit("installer:global", *ai.GLOBAL_LIMIT)
+    wait = entrance.limiter(request, request.app.state.agent_limiter).hit("installer:global", *ai.GLOBAL_LIMIT)
     if wait:
         raise _too_many(wait, "Too many installer downloads just now. Wait a few minutes, then try again.")
     if not st.count_download(db, c):

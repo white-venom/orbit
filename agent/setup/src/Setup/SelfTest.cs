@@ -136,9 +136,21 @@ namespace Orbit.Setup
             {
                 new KeyValuePair<System.Net.IPAddress, System.Net.IPAddress>(System.Net.IPAddress.Parse("192.168.72.40"), System.Net.IPAddress.Parse("255.255.255.0"))
             };
-            var order = ServerAddress.DefaultOrder(local);
+            var order = ServerAddress.DefaultOrder(local, null);
             Check("address: own subnet first", order.Count == 2 && order[0].Ip.ToString() == "192.168.72.67" && order[1].Ip.ToString() == "192.168.5.67", string.Join(",", order.Select(s => s.Display).ToArray()));
-            Check("address: default order without a match", ServerAddress.DefaultOrder(new List<KeyValuePair<System.Net.IPAddress, System.Net.IPAddress>>())[0].Ip.ToString() == "192.168.5.67", null);
+            Check("address: default order without a match", ServerAddress.DefaultOrder(new List<KeyValuePair<System.Net.IPAddress, System.Net.IPAddress>>(), null)[0].Ip.ToString() == "192.168.5.67", null);
+            // PCs on other networks: the built-in public address comes last, after both office addresses.
+            var outside = ServerAddress.DefaultOrder(local, "203.0.113.10");
+            Check("address: public address last (other networks)", outside.Count == 3 && outside[2].Ip.ToString() == "203.0.113.10" && outside[2].Port == 8443 && outside[0].Ip.ToString() == "192.168.72.67",
+                string.Join(",", outside.Select(s => s.Display).ToArray()));
+            Check("address: public address with its port", ServerAddress.PublicCandidates("https://203.0.113.10:8443/").Count == 1, null);
+            Check("address: unusable public address ignored", ServerAddress.PublicCandidates("203.0.113.10:80").Count == 0 && ServerAddress.PublicCandidates("  ").Count == 0
+                && ServerAddress.DefaultOrder(local, "not an address!").Count == 2, null);
+            Check("address: public address file (comments, BOM, first line)", ServerAddress.ParsePublicAddressFile(((char)0xFEFF) + "# office static IP\r\n\r\n203.0.113.10\r\n198.51.100.1\r\n") == "203.0.113.10"
+                && ServerAddress.ParsePublicAddressFile("# only a comment\n") == null && ServerAddress.ParsePublicAddressFile(null) == null, null);
+            Check("address: an office address is never added twice", ServerAddress.DefaultOrder(local, "192.168.5.67").Count == 2, null);
+            string builtIn = ServerAddress.EmbeddedPublicAddress();
+            outw.WriteLine("INFO public address built in: " + (builtIn ?? "(none: office networks only)"));
 
             // ---- command line and orbit-setup.ini
             var o = SetupOptions.Parse(new[] { "/quiet", "/code=k7p-4qx-m2", "-branch=HO", "--room=R2", "/notes=\"Front desk PC\"", "/agree-name=Pankaj Kumar" }, null);

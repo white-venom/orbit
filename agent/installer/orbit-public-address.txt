@@ -1,0 +1,7 @@
+# The office's public address for PCs on other networks (docs/setup/outside-networks.md).
+# The office firewall forwards this address's TCP 8443 to 192.168.5.67:8444 (Orbit's agents-only entrance) and
+# its TCP 10051 to 192.168.5.67:10051 (Zabbix). Orbit Setup (built in by infra\tools\New-OrbitSetupExe.ps1) and
+# Install-Orbit.ps1 try it LAST, after 192.168.5.67 and 192.168.72.67, so a PC in the office never uses it.
+# One line: an IP or a name. Only comments here = office networks only.
+# 115.241.72.138 is where the Orbit host goes out to the internet (6 Oct 2026); to be confirmed as a static IP.
+115.241.72.138

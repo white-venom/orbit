@@ -47,6 +47,11 @@
     Upload this existing Orbit-Setup-<version>.exe without building (no rebuild: two builds of the same code
     differ byte for byte, so this keeps the Orbit server's copy identical to the one on the public Vercel page).
     The file name must be Orbit-Setup-<version>.exe and match the program's own file version.
+.PARAMETER PublicAddress
+    The office's public address for PCs on other networks (docs/setup/outside-networks.md): an IP or a name,
+    optionally with :8443. Setup tries it last, after 192.168.5.67 and 192.168.72.67, so office PCs never use it.
+    Default: the first line of agent\installer\orbit-public-address.txt (the installer zip carries the same file).
+    'none' builds a Setup for the office networks only.
 
 .EXAMPLE
     .\infra\tools\New-OrbitSetupExe.ps1
@@ -70,7 +75,8 @@ param(
     [string]$VmRoot = 'E:\Orbit-VM',
     [int]$SshPort = 0,
     [string]$SshKey,
-    [ValidateRange(1, 10)][int]$Keep = 3
+    [ValidateRange(1, 10)][int]$Keep = 3,
+    [string]$PublicAddress
 )
 
 $ErrorActionPreference = 'Stop'
@@ -92,6 +98,30 @@ if (-not $SshKey) { $SshKey = Join-Path $env:USERPROFILE '.ssh\orbit_ed25519' }
 if ($SshPort -eq 0) { $SshPort = 2222 }   # 2223 for the test VM on the Alt port set
 if (-not $Version) { $Version = ([IO.File]::ReadAllText((Join-Path $Agent 'VERSION'))).Trim() }
 if ($Version -notmatch '^\d{1,4}\.\d{1,4}\.\d{1,6}$') { throw "Version must look like 1.2.3, not '$Version'" }
+# The public address for PCs on other networks: -PublicAddress, else the repo file (first line that isn't a comment).
+if (-not $PublicAddress) {
+    $paFile = Join-Path $Agent 'installer\orbit-public-address.txt'
+    if (Test-Path -LiteralPath $paFile) {
+        $PublicAddress = @([IO.File]::ReadAllLines($paFile) | ForEach-Object { $_.Trim().TrimStart([char]0xFEFF) } |
+            Where-Object { $_ -and -not $_.StartsWith('#') -and -not $_.StartsWith(';') }) | Select-Object -First 1
+    }
+}
+if ($PublicAddress -eq 'none') { $PublicAddress = $null }
+if ($PublicAddress) {
+    # The same rules as Setup's address box (ServerAddress.TryParse): a host, optionally :8443 (or :9443 for the test VM).
+    $paHost = ($PublicAddress.Trim() -replace '^https?://', '' -split '/')[0]
+    $paPort = 8443
+    if ($paHost -match '^(.+):(\d+)$') { $paHost = $Matches[1]; $paPort = [int]$Matches[2] }
+    if ($paHost -notmatch '^[A-Za-z0-9.-]{1,253}$') { throw "PublicAddress '$PublicAddress' is not an address (an IP or a name, optionally with :8443)." }
+    if (@(8443, 9443) -notcontains $paPort) { throw "PublicAddress '$PublicAddress': Orbit Setup only connects on port 8443 (or 9443 for the test VM)." }
+    $paIp = $null
+    if ([Net.IPAddress]::TryParse($paHost, [ref]$paIp)) {
+        $b = $paIp.GetAddressBytes()
+        if ($b[0] -eq 10 -or ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) -or ($b[0] -eq 192 -and $b[1] -eq 168)) {
+            Write-Warning "PublicAddress $paHost is a private address: PCs on other networks can only use it over a VPN."
+        }
+    }
+}
 
 function Invoke-Native([string]$exe, [string[]]$argv) {
     & $exe @argv
@@ -258,10 +288,16 @@ using System.Reflection;
     $keysFile = Join-Path $work 'update-keys.txt'
     [IO.File]::WriteAllText($keysFile, (($keyLines -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
     $setupExe = Join-Path $work 'Orbit-Setup.exe'
+    $publicRes = @()
+    if ($PublicAddress) {
+        $paFileWork = Join-Path $work 'public-address.txt'
+        [IO.File]::WriteAllText($paFileWork, ($PublicAddress.Trim() + "`n"), (New-Object Text.UTF8Encoding($false)))
+        $publicRes = @("/resource:$paFileWork,Orbit.PublicAddress.txt")
+    }
     $setupArgs = $common + $refs + @('/r:System.IO.Compression.dll', '/target:winexe', "/out:$setupExe",
         "/win32manifest:$(Join-Path $Src 'Setup.manifest')", "/win32icon:$ico",
-        "/resource:$RootCaPath,Orbit.RootCa.crt", "/resource:$keysFile,Orbit.UpdateKeys.txt", "/resource:$ico,Orbit.Icon.ico",
-        '/main:Orbit.Setup.Program') + $shared + $setupSrc + @($setupInfo)
+        "/resource:$RootCaPath,Orbit.RootCa.crt", "/resource:$keysFile,Orbit.UpdateKeys.txt", "/resource:$ico,Orbit.Icon.ico") +
+        $publicRes + @('/main:Orbit.Setup.Program') + $shared + $setupSrc + @($setupInfo)
     Invoke-Csc $csc $setupArgs 'Orbit-Setup.exe'
 
     # ---- 4. Orbit.exe (tray)
@@ -298,6 +334,7 @@ using System.Reflection;
     }
     Write-Host "Orbit root CA inside: $($ca.Subject) ($($ca.Thumbprint)), valid until $($ca.NotAfter.ToString('yyyy-MM-dd'))"
     Write-Host "Update keys inside (signed releases only): $($keyIds -join ', ')"
+    Write-Host ("Public address for PCs on other networks: " + $(if ($PublicAddress) { "$PublicAddress (tried last)" } else { 'none (office networks only)' }))
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

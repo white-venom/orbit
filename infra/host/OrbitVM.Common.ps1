@@ -5,15 +5,17 @@
 
 Set-StrictMode -Version 2.0
 
-# Host ports forwarded into the VM (guest ports are always 443/10051/514/162/22).
+# Host ports forwarded into the VM (guest ports are always 443/10051/514/162/22/8444).
 # Host 443 is NOT used: IIS on this PC serves RD Web Access / RD Gateway on 443 (http.sys). Orbit uses 8443.
+# "outside" is the agents-only entrance for PCs on other networks (Caddy's 8444 site; the office firewall
+# forwards its public 8443 there, docs/setup/outside-networks.md).
 # Only ONE VM may own a port set at a time.
 $script:OrbitPortSets = @{
-    Main = [ordered]@{ https = 8443; zabbix = 10051; syslog = 514;  traps = 162;  ssh = 2222 }
-    Alt  = [ordered]@{ https = 9443; zabbix = 20051; syslog = 5514; traps = 5162; ssh = 2223 }
+    Main = [ordered]@{ https = 8443; zabbix = 10051; syslog = 514;  traps = 162;  ssh = 2222; outside = 8444 }
+    Alt  = [ordered]@{ https = 9443; zabbix = 20051; syslog = 5514; traps = 5162; ssh = 2223; outside = 9444 }
 }
-$script:OrbitGuestPorts = [ordered]@{ https = 443; zabbix = 10051; syslog = 514; traps = 162; ssh = 22 }
-$script:OrbitRuleProto  = [ordered]@{ https = 'tcp'; zabbix = 'tcp'; syslog = 'udp'; traps = 'udp'; ssh = 'tcp' }
+$script:OrbitGuestPorts = [ordered]@{ https = 443; zabbix = 10051; syslog = 514; traps = 162; ssh = 22; outside = 8444 }
+$script:OrbitRuleProto  = [ordered]@{ https = 'tcp'; zabbix = 'tcp'; syslog = 'udp'; traps = 'udp'; ssh = 'tcp'; outside = 'tcp' }
 
 $script:OrbitVmDefaults = @{
     # 6 GB, not 8: the host is also an RDP server and has only ~9.5 GB free (2026-09-25).
@@ -176,6 +178,54 @@ function Set-OrbitNatRules {
         $spec = '{0},{1},{2},{3},,{4}' -f $rule, $script:OrbitRuleProto[$rule], $hostIp, $set[$rule], $script:OrbitGuestPorts[$rule]
         Invoke-OrbitVBox -Arguments @('modifyvm', $Name, "--nat-pf1=$spec") -DryRun:$DryRun | Out-Null
     }
+}
+
+function Add-OrbitNatRulesLive {
+    # Adds the Orbit NAT rules that a RUNNING VM lacks (e.g. "outside", added on 2026-10-06), without a restart:
+    # "VBoxManage controlvm <vm> natpf1 <spec>". Rules that exist keep their ports; nothing is deleted.
+    # Returns the names of the rules it added (empty when nothing was missing).
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][ValidateSet('Main', 'Alt')][string]$PortSet,
+        [switch]$DryRun
+    )
+    $set = $script:OrbitPortSets[$PortSet]
+    $have = @()
+    if (-not $DryRun) {
+        $info = Get-OrbitVmInfo -Name $Name
+        if ($null -eq $info) { throw "VM '$Name' is not registered for this user." }
+        $have = @(Get-OrbitVmHostPorts -Info $info)
+    }
+    $added = @()
+    foreach ($rule in $set.Keys) {
+        if (@($have | Where-Object { $_.Rule -eq $rule }).Count -gt 0) { continue }
+        $proto = $script:OrbitRuleProto[$rule]
+        $taken = @($have | Where-Object { $_.Proto -eq $proto -and $_.HostPort -eq $set[$rule] })
+        if ($taken.Count -gt 0) { throw ("Host port {0}/{1} is already forwarded by rule '{2}'." -f $proto, $set[$rule], $taken[0].Rule) }
+        $hostIp = ''
+        if ($rule -eq 'ssh') { $hostIp = '127.0.0.1' }
+        $spec = '{0},{1},{2},{3},,{4}' -f $rule, $proto, $hostIp, $set[$rule], $script:OrbitGuestPorts[$rule]
+        Invoke-OrbitVBox -Arguments @('controlvm', $Name, 'natpf1', $spec) -DryRun:$DryRun | Out-Null
+        $added += $rule
+    }
+    return $added
+}
+
+function Remove-OrbitNatRuleLive {
+    # Removes one Orbit NAT rule from a RUNNING VM without a restart ("controlvm <vm> natpf1 delete <rule>").
+    # Only "outside" may go this way (undo for PCs on other networks); the office rules stay. Returns $true when removed.
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][ValidateSet('outside')][string]$Rule,
+        [switch]$DryRun
+    )
+    if (-not $DryRun) {
+        $info = Get-OrbitVmInfo -Name $Name
+        if ($null -eq $info) { throw "VM '$Name' is not registered for this user." }
+        if (@(Get-OrbitVmHostPorts -Info $info | Where-Object { $_.Rule -eq $Rule }).Count -eq 0) { return $false }
+    }
+    Invoke-OrbitVBox -Arguments @('controlvm', $Name, 'natpf1', 'delete', $Rule) -DryRun:$DryRun | Out-Null
+    return $true
 }
 
 function Test-OrbitPortConflict {

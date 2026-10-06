@@ -549,7 +549,10 @@ namespace Orbit.Setup
             else
             {
                 findStatus.Text = "Orbit was not found.";
-                findHelp.Text = "Orbit only works inside the office network. Check that this PC is connected to it (network cable or office Wi-Fi), then click Try again. If IT gave you the Orbit address, type it below.";
+                // With a built-in public address (PCs on other networks) the PC may also be outside the office.
+                findHelp.Text = ServerAddress.EmbeddedPublicAddress() != null
+                    ? "Check that this PC is connected to the network (cable or Wi-Fi): the office network, or the internet when it is outside the office. Then click Try again. If IT gave you the Orbit address, type it below."
+                    : "Orbit only works inside the office network. Check that this PC is connected to it (network cable or office Wi-Fi), then click Try again. If IT gave you the Orbit address, type it below.";
             }
             findHelp.Visible = true;
             findAddressRow.Visible = true;

@@ -8,9 +8,11 @@
         VERSION (written from -Version), collectors\*.ps1, helper\*, updater\*.ps1,
         zabbix\zabbix_agent2.conf.template, zabbix\zabbix_agent2.d\*.conf,
         installer\Install-Orbit.ps1, installer\Install-Orbit.cmd, installer\update-pubkey.txt,
+        installer\orbit-public-address.txt (when present: PCs on other networks),
         installer\bin\orbit-root-ca.crt (when present), installer\bin\tray\Orbit.exe + Orbit-Setup.exe (when built)
     Optional, large: -IncludeZabbixMsi (newest bin\zabbix_agent2-*.msi, signer must be Zabbix SIA) and
-    -IncludeMeshAgent (bin\meshagent*.exe). MeshCentral normally updates its own agent, so leave it out.
+    -IncludeMeshAgent (bin\meshagent*.exe). MeshCentral normally updates its own agent, so leave it out; it is refused
+    while a public address is set (packages can be downloaded through the outside entrance).
     Not included: tests, READMEs, Push-OrbitInstall.ps1, the local settings file.
 
     manifest.json lists every file with its SHA-256 plus the package SHA-256. It is NOT signed here:
@@ -91,6 +93,14 @@ Add-PkgFile 'installer/Install-Orbit.cmd' (Join-Path $AgentDir 'installer\Instal
 $pubkey = Join-Path $AgentDir 'installer\update-pubkey.txt'
 if (-not (Test-Path -LiteralPath $pubkey)) { throw "No installer\update-pubkey.txt. Create the signing key first (New-OrbitAgentSigningKey.ps1)." }
 Add-PkgFile 'installer/update-pubkey.txt' $pubkey
+# The office's public address for PCs on other networks (docs/setup/outside-networks.md): an upgrade on a PC that
+# can't reach the office addresses switches to it (Install-Orbit.ps1 -Upgrade tries it last).
+$publicFile = Join-Path $AgentDir 'installer\orbit-public-address.txt'
+$hasPublic = $false
+if (Test-Path -LiteralPath $publicFile) {
+    Add-PkgFile 'installer/orbit-public-address.txt' $publicFile
+    $hasPublic = @([IO.File]::ReadAllLines($publicFile) | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') -and -not $_.StartsWith(';') }).Count -gt 0
+}
 $bin = Join-Path $AgentDir 'installer\bin'
 $ca = Join-Path $bin 'orbit-root-ca.crt'
 if (Test-Path -LiteralPath $ca) { Add-PkgFile 'installer/bin/orbit-root-ca.crt' $ca }
@@ -110,6 +120,10 @@ if ($IncludeZabbixMsi) {
     Add-PkgFile ('installer/bin/' + $msi.Name) $msi.FullName
 }
 if ($IncludeMeshAgent) {
+    # Update packages are served at /api/agent/files, which the outside entrance passes. The MeshCentral agent carries
+    # the group id (the reason the entrance keeps /meshagents closed), so it never goes into a package once outside
+    # PCs exist.
+    if ($hasPublic) { throw '-IncludeMeshAgent: refused while installer\orbit-public-address.txt is set (update packages can be downloaded from outside, and the MeshCentral agent carries the group id). MeshCentral updates its own agent.' }
     $mesh = @(Get-ChildItem -LiteralPath $bin -Filter 'meshagent*.exe' -File)
     if ($mesh.Count -ne 1) { throw "Exactly one bin\meshagent*.exe is needed for -IncludeMeshAgent (found $($mesh.Count))" }
     Add-PkgFile ('installer/bin/' + $mesh[0].Name) $mesh[0].FullName

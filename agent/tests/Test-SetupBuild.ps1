@@ -286,6 +286,14 @@ try {
     Add-Result 'Orbit-Setup.exe /selftest: package unpacked under Program Files, trusted owners, a user-made folder moved aside' ($n -eq 3) "$n of 3"
     $n = & $count 'enroll:'
     Add-Result 'Orbit-Setup.exe /selftest: enroll without the PC''s identity sends nothing' ($n -eq 1) "$n of 1"
+    # PCs on other networks: the public address is tried last, and the build put the repo file's address inside.
+    $n = & $count 'address: public address'
+    Add-Result 'Orbit-Setup.exe /selftest: the public address for other networks comes last; bad ones are ignored' ($n -eq 3) "$n of 3"
+    $paRepo = Join-Path $Repo 'agent\installer\orbit-public-address.txt'
+    $paWant = if (Test-Path -LiteralPath $paRepo) { @([IO.File]::ReadAllLines($paRepo) | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') -and -not $_.StartsWith(';') }) | Select-Object -First 1 } else { $null }
+    $paLine = @($lines | Where-Object { $_ -like 'INFO public address built in: *' }) | Select-Object -First 1
+    $paHave = if ($paLine) { $paLine -replace '^INFO public address built in: ', '' } else { '' }
+    Add-Result "public address inside Orbit-Setup.exe: $(if ($paWant) { $paWant } else { 'none (no repo file)' })" ($(if ($paWant) { $paHave -eq $paWant } else { $paHave -like '(none*' })) "$paLine"
     $keysLine = @($lines | Where-Object { $_ -like 'INFO update keys *' }) | Select-Object -First 1
     $wantIds = @($testKey.KeyId) + @($(if ($repoKeyId) { $repoKeyId }))
     $haveIds = if ($keysLine) { @(($keysLine -replace '^INFO update keys ', '') -split ',\s*') } else { @() }

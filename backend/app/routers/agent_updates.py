@@ -31,7 +31,7 @@ from starlette.requests import ClientDisconnect
 from .. import agent_installer as ai
 from .. import agent_releases as ar
 from .. import agent_updates as au
-from .. import audit
+from .. import audit, entrance
 from .. import setup as orbit_setup
 from ..app_settings import set_setting
 from ..audit import client_ip
@@ -49,7 +49,8 @@ _SECRET_RE = re.compile(r"^[A-Fa-f0-9]{32,128}$")
 
 
 def _limiter(request: Request) -> au.RateLimiter:
-    return request.app.state.agent_limiter  # type: ignore[no-any-return]
+    # Requests from the outside entrance count in their own buckets (app/entrance.py).
+    return entrance.limiter(request, request.app.state.agent_limiter)  # type: ignore[no-any-return]
 
 
 def _limit(request: Request, key: str, limit: tuple[int, float]) -> None:
