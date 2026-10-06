@@ -175,6 +175,42 @@ def test_sync_applies_the_enrollment_once(db: Session) -> None:
     assert db.scalar(select(Device.alias).where(Device.device_key == "KEY-PC-0001")) == "Accounts 1 again"
 
 
+def test_an_early_approval_still_gets_the_details_when_the_inventory_arrives(db: Session) -> None:
+    """Lab bug L9: the PC showed on Pending before its first inventory (placeholder key ZABBIX-<host>) and was approved
+    at once; when the real key arrived the enrollment must still be applied (details it has none of + consent), and the
+    device keeps the room it was approved into."""
+    code, room = _world_code(db)
+    assert _enroll(db, code, room, "KEY-PC-0005", "Early approved").state == "waiting"
+    other = Room(branch_id=room.branch_id, name="Dealing", code="R9")
+    db.add(other)
+    db.commit()
+    w = World()
+    w.add("E", "DESKTOP-EEE", key="")  # no inventory yet
+    w.sync(db)
+    d = db.scalar(select(Device).where(Device.hostname == "DESKTOP-EEE"))
+    assert d is not None and d.device_key.startswith("ZABBIX-") and d.alias is None
+    d.state, d.room_id = "approved", other.id  # an admin approves it right away
+    db.commit()
+
+    w.hosts["E"]["key"] = "KEY-PC-0005"  # the first inventory arrives
+    w.sync(db)
+    db.commit()
+    db.expire_all()
+    d = db.scalar(select(Device).where(Device.hostname == "DESKTOP-EEE"))
+    assert d is not None and d.device_key == "KEY-PC-0005"
+    assert d.alias == "Early approved" and d.consent_by == "Asha" and d.consent_at is not None
+    assert d.room_id == other.id  # never moved by the enrollment
+    assert _identity(db, d) == PC_ID  # the enrollment's identity is the device's now
+
+    # A later admin edit is kept: the enrollment is applied once, not on every sync.
+    d.alias = "Renamed by IT"
+    db.commit()
+    w.sync(db)
+    db.commit()
+    db.expire_all()
+    assert db.scalar(select(Device.alias).where(Device.hostname == "DESKTOP-EEE")) == "Renamed by IT"
+
+
 def test_sync_matches_the_installers_key_spelling(db: Session) -> None:
     code, room = _world_code(db)
     _enroll(db, code, room, "KEY PC/0002", "Spelled differently")

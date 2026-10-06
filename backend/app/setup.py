@@ -504,8 +504,10 @@ def apply_pending(db: Session, d: Device) -> list[str]:
     """The Zabbix sync's and the approval's hook: a pending device gets its enrollment once. Returns the changed
     fields ([] when there is none, or it was applied before: a later admin edit stays). An enrollment sent with an
     identity reaches the device only when the device has that identity, or none yet (then it gets this one); from
-    another identity it is never used (one warning event)."""
-    if d.state != "pending" or d.discovered_by != "agent":
+    another identity it is never used (one warning event). An approved device (the sync calls this when its real
+    key arrives after an early approval, lab bug L9) gets only the consent and the details it has none of, like
+    apply_enrollment; its room never changes."""
+    if d.state not in ("pending", "approved") or d.discovered_by != "agent":
         return []
     e = enrollment_for(db, d)
     if e is None or e.device_id == d.id:
@@ -517,7 +519,7 @@ def apply_pending(db: Session, d: Device) -> list[str]:
         elif not same_identity(known, e.identity_hash):
             _identity_refused(db, d)
             return []
-    return _apply(e, d, only_empty=False)
+    return _apply(e, d, only_empty=d.state == "approved")
 
 
 def requested_room(db: Session, d: Device) -> Room | None:

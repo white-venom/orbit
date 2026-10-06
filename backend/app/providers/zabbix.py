@@ -2131,10 +2131,12 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
         host_name = str(h.get("host") or h.get("name"))[:128]
         device_key = (inv.get("device_key") or f"ZABBIX-{host_name}")[:128]
         device = db.scalar(select(Device).where(Device.device_key == device_key))
+        key_arrived = False
         if device is None:
             device = db.scalar(select(Device).where(Device.zabbix_host_id == hid))
             if device is not None and device.device_key.startswith("ZABBIX-") and inv.get("device_key"):
                 device.device_key = device_key  # inventory arrived after the first sync
+                key_arrived = True
         if device is None:
             guess = guess_for_host(db, None, host_name, host_items, inv)
             device = Device(
@@ -2229,8 +2231,10 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
                 )
             )
             result.revived += 1
-        if device.state == "pending":
-            apply_setup_enrollment(db, device)  # once per enrollment: an admin's later edit is kept
+        # Once per enrollment (an admin's later edit is kept). An approved device gets it once, when its real key
+        # arrives after it was approved early (lab bug L9): the consent and the details it has none of.
+        if device.state == "pending" or (key_arrived and device.state == "approved"):
+            apply_setup_enrollment(db, device)
         if seen and (device.last_seen_at is None or seen > device.last_seen_at):
             device.last_seen_at = seen
     db.flush()
