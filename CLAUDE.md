@@ -7,16 +7,21 @@ The project was called **FlashControl** in the early planning chat. It is now **
 ## Working with the user
 - The user may write in Hinglish, but **reply in simple English** (user asked on 2026-09-25). Use short lists and no long explanations.
 - **Everything in the repo is English only**: UI text, error messages, docs, setup guides, READMEs, comments and commit messages.
+- **Helpers (the user's rules, 5 Oct 2026):** the lead picks each helper's model and effort from the task (cheap model for simple work, mid for clear single-area changes, top for cross-cutting, security-sensitive or audit work) and stays token-efficient. A helper stopped by a safety filter is restarted on another model with a narrower, plain brief; one stopped by a usage limit is resumed after the reset. A continuous auditor checks finished work and keeps `docs/project/AUDIT.md`; weak work is redone with a stronger model or more effort. Every user request goes into `docs/project/REQUESTS.md`. Details: `docs/project/COORDINATION.md`.
 - **Several working sessions and their helper agents may work at the same time.** Every session and every helper reads **`docs/project/COORDINATION.md`** first, takes its live lock before any live step, claims shared files there before editing, and adds a log line when done (rules at the top of that file).
 - **Project documents live in `docs/project/`**: OVERVIEW, PHASES, PROGRESS, DECISIONS and REPO-MAP.
   - Start a new session by reading `docs/project/PROGRESS.md` ("Right now" and "Next steps").
-  - **After every completed piece of work**, update them before committing:
+  - **After each batch of work** (not after every small edit; user, 6 Oct 2026), update them before committing:
     - PROGRESS: status, next steps, a dated log line
     - PHASES: if a phase's status changed
     - DECISIONS: if a real choice was made
     - REPO-MAP: if the layout changed
   - Then commit and push.
 - Commit messages: plain human language, and never mention Claude, including a co-author line. Push to the private repo `white-venom/orbit` after every commit.
+- **Commit identity:** every commit is made as `white-venom <kansalsujeetdps@gmail.com>`, the GitHub owner (set in the repo config, shared by all worktrees). Never use another account's email (user, 6 Oct 2026).
+- **Queue, don't jump (user, 6 Oct 2026):** an ask that arrives while a task is running goes to the end of the numbered queue in `docs/project/REQUESTS.md` ("Queue"), with a one-line reply ("queued as #N"). The running task finishes first. Start a new ask at once only when the user says "now" or "urgent". Plain questions are answered straight away. After each task, take the top queue item.
+- **Progress board:** the user tracks progress in `Desktop\Orbit-Progress.html`. After each task or ask, edit `C:\Users\SUJEET\Documents\Orbit-Progress\data.js` and run `build.ps1` in that folder.
+- **Token use (user, 6 Oct 2026):** one job per session (start a fresh session for a new job); 1–2 sessions at a time; helper briefs name only the files the helper needs; the cheapest model that fits.
 - Relate every answer to the dashboard. Keep side topics (security etc.) to one line. The user dislikes tangents.
 - Never answer "not possible". Say how it will be done, what the issue is, and the workaround.
 - Don't start building until the user says "start".
@@ -60,7 +65,7 @@ The project was called **FlashControl** in the early planning chat. It is now **
 
 - NICs are on **two different LANs**, both with fixed IPs: `Ethernet` 192.168.5.67/24 (Private, has internet) and `Ethernet 2` 192.168.72.67/24 (Public profile, LAN only). Neither NIC is free.
 - The user's account `sujeet` is a **standard user** (Users + Remote Desktop Users), not an admin. The admins are non-coders. An admin password can be had, but keep admin use to a minimum.
-- Windows Firewall is on for all profiles, and inbound traffic is blocked by default. WSL isn't installed. There's no VMware, Docker, or system-wide PostgreSQL or Node (VirtualBox 7.2.20 was installed by the admin step on 2026-09-25; Node is the portable one under Tools).
+- Windows Firewall was on for all profiles in planning (2026-09-24), but the live QA on 2026-10-04 found it **off** on this host. Keep the Orbit inbound rules anyway, so nothing breaks if someone turns it back on. WSL isn't installed. There's no VMware, Docker, or system-wide PostgreSQL or Node (VirtualBox 7.2.20 was installed by the admin step on 2026-09-25; Node is the portable one under Tools).
 - This is a powerful PC, so it's handed to heavy users. **Never do anything that risks a reboot, a boot failure or a network drop for them.**
 
 **Networks (checked 2026-09-24):** the office has many subnets and IP ranges. Bringing them together in one view is the point of the dashboard. This PC is just one member on 2 of them; no PCs hang off it.
@@ -211,6 +216,8 @@ The user agreed to this plan on 2026-09-24 and is committing it to their head/bo
 | 3 | Restrictions: USB, downloads, copy-paste (RDP clipboard reliable; in-PC copy-paste is weak) and the other blocks per group, with a compliance view | 2–3 weeks |
 | 4 | Firewall control | 2 weeks |
 | 5 | n8n automations: alerts to Telegram/WhatsApp/email with escalation to admin 2, hardware-change and new-software alerts, auto email to the ISP when a line is down, daily reports and the monthly lease line report, nightly firewall config backups, Google Sheets inventory sync | 1–2 weeks |
+
+**Change (user, 2026-10-06):** Phase 4 (firewall control) moved up to run now, alongside Phase 3. Added to it: a read-only firewall panel (IPs, port-forwards, open ports), a "Publish a server" action, and PCs on other networks reaching Orbit through one port-forward per office firewall instead of a step per PC (`docs/project/PHASES.md` "Phase 4 moved up", `PHASE4-PLAN.md`).
 
 n8n runs as one more container on the Orbit server. Orbit and Zabbix send it events by webhook. n8n handles automations **only**. Monitoring, control, screenshots and firewall actions stay in the Orbit backend, and Orbit must keep working if n8n is down.
 
