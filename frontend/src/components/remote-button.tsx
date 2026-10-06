@@ -3,6 +3,7 @@
 // tab, and a small panel next to the button keeps it at hand: until when the link works, open it again, copy it, end
 // it now. Without a MeshCentral link, or with the device off, the button looks disabled and tells why when pressed.
 import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useNavigate } from 'react-router-dom'
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import * as P from '@radix-ui/react-popover'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -103,6 +104,7 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
   const { can } = useAuth()
   const toast = useToast()
   const qc = useQueryClient()
+  const navigate = useNavigate()
   const options = remoteOptions(can)
   const [sessions, setSessions] = useState<RemoteSession[]>([])
   const [panelOpen, setPanelOpen] = useState(false)
@@ -186,7 +188,13 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
                   options.map((o) => {
                     const Icon = ICONS[o.key]
                     return (
-                      <Dropdown.Item key={o.key} className={menuItem} onSelect={() => start.mutate(o)}>
+                      <Dropdown.Item
+                        key={o.key}
+                        className={menuItem}
+                        // Files open Orbit's own file explorer (pages/device-files.tsx); MeshCentral's page is a
+                        // fallback link there.
+                        onSelect={() => (o.key === 'files' ? navigate(`/devices/${d.id}/files`) : start.mutate(o))}
+                      >
                         <Icon className="mt-0.5 size-4 shrink-0 text-subtle" aria-hidden />
                         <span className="flex min-w-0 flex-col">
                           <span>{o.label}</span>

@@ -18,12 +18,18 @@ param(
     [securestring]$NewPassword
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'OrbitPrivateFolder.ps1')
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Key = Join-Path $env:USERPROFILE '.ssh\orbit_ed25519'
 
 function Get-Plain([securestring]$s) {
     $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)
     try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
+}
+if ($UserName -eq 'admin') {
+    # The DPAPI copy goes only into a folder no other account can open; checked before anything changes (security review C1).
+    $locked = New-OrbitPrivateFolder -Path (Join-Path $VmRoot 'secrets') -AllowSid (Get-OrbitHostAccountSids -VmRoot $VmRoot)
+    if ($locked.Fixed) { Write-Host $locked.Message -ForegroundColor Yellow }
 }
 if (-not $NewPassword) { $NewPassword = Read-Host -AsSecureString "New password for '$UserName' (min 10 characters)" }
 $new = Get-Plain $NewPassword

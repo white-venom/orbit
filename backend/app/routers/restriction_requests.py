@@ -21,18 +21,20 @@ from typing import Literal
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, select, update
 from sqlalchemy.orm import Session, joinedload
 
 from .. import agent_updates as au
 from .. import restriction_requests as rq
 from .. import restrictions as rx
+from ..agent_limits import count_failures
 from ..agent_updates import find_device
 from ..control import record_control, require_device_control
-from ..deps import DbDep, ScopeDep
+from ..deps import DbDep, ProviderDep, ScopeDep
 from ..errors import ApiError, forbidden, not_found
 from ..models import Device, RestrictionRequest, RestrictionUnlock, Room, User
 from ..permissions import has_permission
+from ..providers.base import Provider
 from ..restrictions_schemas import UnlockIn
 from ..scope import Scope
 from ..timeutil import Ts, as_utc, utcnow
@@ -88,6 +90,9 @@ class UsbRequestOut(BaseModel):
     until: Ts | None
     active: bool
     can_decide: bool
+    # The name is typed on the PC by whoever asks (the tray, not checked by Windows). True / False: that user has /
+    # has no open session on the PC now (orbit.users); None: not known (answered request, or no recent user data).
+    username_signed_in: bool | None = None
 
 
 class UsbRequestList(BaseModel):
@@ -161,12 +166,14 @@ def _hhmm(at: datetime) -> str:
 def create_usb_request(body: UsbRequestIn, request: Request, db: DbDep) -> UsbRequestStatusOut:
     """A PC user asks IT for USB access (the tray's "Ask IT for USB access..."). The messages are shown to that user."""
     token = _request_token(request)
+    # The limits count only after the token is verified (C21.7); failed checks have their own small bucket.
+    with count_failures(request, f"usbreq:{body.device_key}"):
+        d = find_device(db, body.device_key)
+        if d is None or d.discovered_by != "agent":
+            raise ApiError(404, "unknown_device", "Orbit does not know this PC yet")
+        if not rq.token_ok(db, d.id, token):
+            raise _bad_token()
     _limit(request, f"usbreq:{body.device_key}", CREATE_LIMIT)
-    d = find_device(db, body.device_key)
-    if d is None or d.discovered_by != "agent":
-        raise ApiError(404, "unknown_device", "Orbit does not know this PC yet")
-    if not rq.token_ok(db, d.id, token):
-        raise _bad_token()
     if not rx.applies_to(d):
         raise ApiError(409, "not_applicable", "Orbit sets no restrictions on this PC, so there is nothing to unlock")
     username = _clean_text(body.username, "username", 1)
@@ -204,12 +211,13 @@ def create_usb_request(body: UsbRequestIn, request: Request, db: DbDep) -> UsbRe
 @agent_router.get("/usb-requests/{request_id}", response_model=UsbRequestStatusOut)
 def usb_request_status(request_id: int, request: Request, db: DbDep) -> UsbRequestStatusOut:
     token = _request_token(request)
+    with count_failures(request, f"usbpoll:{request_id}"):
+        r = db.get(RestrictionRequest, request_id)
+        if r is None:
+            raise ApiError(404, "unknown_request", "Orbit has no such request")
+        if not rq.token_ok(db, r.device_id, token):
+            raise _bad_token()
     _limit(request, f"usbpoll:{request_id}", POLL_LIMIT)
-    r = db.get(RestrictionRequest, request_id)
-    if r is None:
-        raise ApiError(404, "unknown_request", "Orbit has no such request")
-    if not rq.token_ok(db, r.device_id, token):
-        raise _bad_token()
     now = utcnow()
     if r.state == "pending" and rq.effective_state(r, now) == "expired":
         r.state = "expired"
@@ -220,8 +228,27 @@ def usb_request_status(request_id: int, request: Request, db: DbDep) -> UsbReque
 # ---------------------------------------------------------------------------------------------- dashboard
 
 
+def _plain_name(name: str) -> str:
+    """ "DOMAIN\\user" and "user@domain" read as "user", lower case."""
+    return name.strip().rsplit("\\", 1)[-1].split("@", 1)[0].casefold()
+
+
+def _signed_in(provider: Provider, rows: list[tuple[RestrictionRequest, Device]]) -> dict[int, set[str]]:
+    """Device id -> the user names with an open session now (orbit.users), for the devices of waiting requests. A
+    device without fresh data is left out (unknown)."""
+    devices = list({d.id: d for r, d in rows if r.state == "pending"}.values())
+    if not devices:
+        return {}
+    return {did: {_plain_name(u.username) for u in lu.users} for did, lu in provider.users(devices).items()}
+
+
 def _rows_out(
-    db: Session, rows: list[tuple[RestrictionRequest, Device]], user: User, scope: Scope, now: datetime
+    db: Session,
+    rows: list[tuple[RestrictionRequest, Device]],
+    user: User,
+    scope: Scope,
+    now: datetime,
+    signed: dict[int, set[str]] | None = None,
 ) -> list[UsbRequestOut]:
     ids = [r.unlock_id for r, _ in rows if r.unlock_id is not None]
     unlocks = (
@@ -254,6 +281,9 @@ def _rows_out(
                 until=until if state == "approved" else None,
                 active=active and state == "approved",
                 can_decide=can and state == "pending" and scope.manages_device(d),
+                username_signed_in=(
+                    _plain_name(r.username) in signed[d.id] if signed is not None and d.id in signed else None
+                ),
             )
         )
     return out
@@ -272,6 +302,7 @@ def _scoped(scope: Scope) -> Select[tuple[RestrictionRequest, Device]]:
 @router.get("/restrictions/requests", response_model=UsbRequestList)
 def list_requests(
     db: DbDep,
+    provider: ProviderDep,
     scope: ScopeDep,
     user: ReadDep,
     status: Literal["pending", "history"] = "pending",
@@ -298,7 +329,8 @@ def list_requests(
     if filt is not None:
         count_q = count_q.where(filt)
     pending = int(db.scalar(count_q.where(RestrictionRequest.state == "pending")) or 0)
-    return UsbRequestList(items=_rows_out(db, rows, user, scope, now), pending=pending, as_of=now)
+    signed = _signed_in(provider, rows) if status == "pending" else None
+    return UsbRequestList(items=_rows_out(db, rows, user, scope, now, signed), pending=pending, as_of=now)
 
 
 def _visible(db: Session, scope: Scope, request_id: int) -> tuple[RestrictionRequest, Device]:
@@ -323,6 +355,25 @@ def _still_open(db: Session, r: RestrictionRequest, now: datetime) -> None:
         raise ApiError(409, "request_decided", f"This request was already {state}{who}")
 
 
+def _claim(db: Session, r: RestrictionRequest, now: datetime, state: str, user: User, note: str | None) -> None:
+    """Changes the request's state only while it is still pending: UPDATE ... WHERE state = 'pending', then the row
+    count says whether this approver won (C21.9). Two people who click at the same moment cannot both decide; the
+    other one gets 409. The caller commits (or the whole change is rolled back)."""
+    res = db.execute(
+        update(RestrictionRequest)
+        .where(
+            RestrictionRequest.id == r.id, RestrictionRequest.state == "pending", RestrictionRequest.expires_at > now
+        )
+        .values(state=state, decided_by=user.username, decided_at=now, note=note)
+        .execution_options(synchronize_session="fetch")
+    )
+    if res.rowcount != 1:
+        db.rollback()
+        db.refresh(r)
+        _still_open(db, r, now)  # says why: expired, or already approved / declined (and by whom)
+        raise ApiError(409, "request_decided", "This request was already answered")
+
+
 def _one(db: Session, r: RestrictionRequest, d: Device, user: User, scope: Scope) -> UsbRequestOut:
     return _rows_out(db, [(r, d)], user, scope, utcnow())[0]
 
@@ -341,7 +392,7 @@ def approve_request(
     note = _clean_text(body.note, "note", 0) or None
     minutes = body.minutes or r.minutes
     reason = f"Asked on the PC by {r.username}: {r.reason}"[:500]
-    r.state, r.decided_by, r.decided_at, r.note = "approved", user.username, now, note
+    _claim(db, r, now, "approved", user, note)
     # create_unlock checks the rules (USB still enforced, the limit) and commits the unlock with this decision; when
     # it refuses, nothing is stored and the request stays open.
     unlock = create_unlock(
@@ -388,7 +439,7 @@ def decline_request(
         record_control(db, request, user, action, d, "refused", "view_only")
         raise forbidden("You can view this PC because it serves your branch, but you can't decide its requests")
     note = _clean_text(body.note, "note", 0) or None
-    r.state, r.decided_by, r.decided_at, r.note = "declined", user.username, now, note
+    _claim(db, r, now, "declined", user, note)
     record_control(
         db,
         request,

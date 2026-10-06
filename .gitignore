@@ -28,6 +28,9 @@ agent/installer/Install-Orbit.settings.psd1
 agent/installer/Push-Results-*.csv
 agent/installer/bin/*
 !agent/installer/bin/README.md
+# Linux agent local files (site settings; Mesh agent, Mesh settings and Zabbix packages for the tarball)
+agent/linux/bin/
+agent/linux/install-orbit-linux.settings
 
 # Runtime data
 *.db
@@ -41,6 +44,9 @@ backend/agent-installer/
 backend/package-store/
 # Agent release bundles uploaded in dev (ORBIT_AGENT_RELEASES_DIR default)
 backend/agent-releases/
+# The restriction policy's private signing key (ORBIT_POLICY_KEY_DIR default)
+backend/policy-key/
+*policy-sign-private.pem
 
 # OS / editor
 Thumbs.db

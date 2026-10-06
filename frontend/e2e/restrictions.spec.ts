@@ -63,6 +63,12 @@ test.describe('restrictions', () => {
     const rows = table.locator('tbody tr')
     expect(await rows.count()).toBeGreaterThan(0)
     for (const row of await rows.all()) await expect(row.getByText('Drift', { exact: true }).first()).toBeVisible()
+    // A PC that stopped reporting after a drift has its own state (the demo has one).
+    await page.getByLabel('State').selectOption({ label: 'Silent' })
+    await expect(page).toHaveURL(/state=silent/)
+    await settle(page)
+    await expect(rows).toHaveCount(1)
+    await expect(rows.first().getByText('No report since then')).toBeVisible()
     await page.getByLabel('Setting').selectOption({ label: 'USB storage' })
     await expect(page).toHaveURL(/setting=usb_storage/)
     await expect(page).not.toHaveURL(/state=/)
@@ -177,6 +183,21 @@ test.describe('restrictions', () => {
     await expect(page.getByRole('region', { name: 'Active unlocks' })).toHaveCount(0)
     await expectEnglishOnly(page, 'device restrictions card')
     await at375(page, 'device restrictions card')
+    watch.expectClean()
+  })
+
+  test('a PC that went silent after a drift: a banner on its Restrictions card', async ({ page }) => {
+    const watch = watchPage(page)
+    const res = await page.request.get('/api/restrictions/compliance', { params: { state: 'silent' } })
+    const items = ((await res.json()) as { items: { device_id: number }[] }).items
+    expect(items).toHaveLength(1)
+    await page.goto(`/devices/${items[0].device_id}`)
+    await settle(page)
+    await page.getByRole('tab', { name: 'Restrictions' }).click()
+    await settle(page)
+    await expect(page.getByText('Stopped reporting after a drift')).toBeVisible()
+    await expect(page.getByText(/stopped reporting at|sent no restriction report since/)).toBeVisible()
+    await bothThemes(page, 'silent device card')
     watch.expectClean()
   })
 

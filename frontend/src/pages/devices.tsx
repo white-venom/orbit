@@ -20,8 +20,11 @@ import {
   cpuLabel,
   formatRam,
   formatStorage,
+  hasMultipleMonitors,
+  MONITOR_FILTERS,
   readActivationFilter,
   readAntivirusFilter,
+  readMonitorsFilter,
   type ColumnEntry,
 } from '@/lib/device-columns'
 import type { DeviceSummary, DeviceType } from '@/lib/types'
@@ -58,11 +61,13 @@ export function DevicesPage() {
   const notReported = readNotReported(params.get('not_reported'))
   const antivirus = readAntivirusFilter(params.get('antivirus'))
   const activation = readActivationFilter(params.get('activation'))
+  // "2 or more monitors": applied in the browser to the loaded list (monitors_count comes with every row).
+  const monitorsFilter = readMonitorsFilter(params.get('monitors'))
   // From a Networks page row: devices with any IP in this network (GET /devices?network=).
   const network = params.get('network') ?? ''
   // "Top data users" (Overview link): ?sort=data_today shows the Data today column, biggest first.
   const dataSort = readDataSort(params.get('sort'))
-  const filtered = !!(branchId || roomId || type || online || internet || q || notReported || antivirus || activation || network)
+  const filtered = !!(branchId || roomId || type || online || internet || q || notReported || antivirus || activation || monitorsFilter || network)
 
   // Optional columns: remembered per browser; the default is the compact set from the registry.
   const [shownCols, setShownCols] = useState<string[]>(choice.load)
@@ -97,6 +102,10 @@ export function DevicesPage() {
     sort: dataSort,
     limit: 500,
   })
+  const rows = useMemo(
+    () => (monitorsFilter ? devices.data?.items.filter(hasMultipleMonitors) : devices.data?.items),
+    [devices.data, monitorsFilter],
+  )
 
   // Picked columns show at every width (the table scrolls sideways in its card, the hostname stays pinned);
   // the default set hides its less important columns on small screens. Status always hides on phones,
@@ -208,6 +217,14 @@ export function DevicesPage() {
                 </option>
               ))}
             </NativeSelect>
+            <NativeSelect aria-label="Monitors" className="w-48" value={monitorsFilter} onChange={(e) => set('monitors', e.target.value)}>
+              <option value="">Any number of monitors</option>
+              {MONITOR_FILTERS.map((f) => (
+                <option key={f.value} value={f.value}>
+                  {f.label}
+                </option>
+              ))}
+            </NativeSelect>
             {notReported ? (
               <Button size="sm" variant="secondary" icon={<X />} onClick={() => set('not_reported', null)}>
                 <span className="sr-only">Clear filter: </span>
@@ -227,7 +244,7 @@ export function DevicesPage() {
               </Button>
             ) : null}
             <div className="ml-auto flex items-center gap-2">
-              <span className="text-xs text-subtle">{devices.data ? `${devices.data.total} devices` : null}</span>
+              <span className="text-xs text-subtle">{devices.data ? `${monitorsFilter ? (rows?.length ?? 0) : devices.data.total} devices` : null}</span>
               <ColumnChooser
                 columns={DEVICE_COLUMNS}
                 visible={shownCols}
@@ -267,7 +284,7 @@ export function DevicesPage() {
               // A new sort preset from the URL starts the table on it (initialSort is read once).
               key={dataSort || 'default'}
               caption="Devices"
-              rows={devices.data?.items}
+              rows={rows}
               loading={devices.isLoading}
               columns={columns}
               rowKey={(d) => d.id}
@@ -527,6 +544,16 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
       ) : (
         <Dash />
       ),
+  },
+  {
+    // EDID count of the connected monitors, else the most screens a session reports (trading desks: 2 to 6).
+    key: 'monitors',
+    header: 'Monitors',
+    label: 'Monitors',
+    align: 'right',
+    sortDescFirst: true, // desks with the most screens first
+    sort: (d) => d.monitors_count,
+    cell: (d) => (d.monitors_count != null ? d.monitors_count : <Dash />),
   },
   {
     key: 'antivirus',

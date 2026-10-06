@@ -17,13 +17,14 @@ namespace Orbit.Setup
     {
         public bool Quiet, Details, SelfTest, Help;
         public string Code, Server, Alias, Branch, Room, User, Department, Asset, Notes, AgreeName;
-        public string CertsDir;    // /selftest only: test certificates made by agent\tests\Test-SetupBuild.ps1
+        public string Category;    // the PC category's ID or name; "none" = Not set (used only when the server has categories)
+        public string CertsDir;   // /selftest only: test certificates made by agent\tests\Test-SetupBuild.ps1
         public string RenderDir;   // /selftest only: draw every page of the window into PNG files there
         public string TlsTest;     // /selftest only: 127.0.0.1:<port> of the test script's local HTTPS server
         public List<string> Errors = new List<string>();
         public List<string> Warnings = new List<string>();
 
-        public static readonly string[] ValueKeys = { "code", "server", "alias", "branch", "room", "user", "department", "asset", "notes", "agree-name" };
+        public static readonly string[] ValueKeys = { "code", "server", "alias", "branch", "room", "user", "department", "asset", "notes", "agree-name", "category" };
 
         // Applies key=value pairs (from orbit-setup.ini or the command line). Later calls win.
         public void Apply(string key, string value, string source)
@@ -42,6 +43,7 @@ namespace Orbit.Setup
                 case "asset": case "asset-tag": case "asset_tag": Asset = v; break;
                 case "notes": Notes = v; break;
                 case "agree-name": case "agree_name": AgreeName = v; break;
+                case "category": Category = v; break;
                 case "certs": CertsDir = v; break;
                 case "render": RenderDir = v; break;
                 case "tlstest": TlsTest = v; break;
@@ -145,6 +147,8 @@ namespace Orbit.Setup
                     "  Orbit-Setup.exe /quiet /code=K7P-4QX-M2 /alias=\"Front desk\" /branch=HO /room=R2\r\n" +
                     "      [/user=\"Name\"] [/department=Accounts] [/asset=AT-0042] [/notes=\"...\"]\r\n" +
                     "      [/agree-name=\"Name of the person who agrees\"] [/server=192.168.5.67]\r\n" +
+                    "      [/category=Trading]\r\n" +
+                    "  /category takes the ID or the name (none = not set).\r\n" +
                     "  /branch and /room take the ID, the code or the name. Exit code 0 = done;\r\n" +
                     "  the log is C:\\ProgramData\\Orbit\\setup.log.\r\n\r\n" +
                     "orbit-setup.ini next to this program on a pendrive (or a CD) can hold the same\r\n" +
@@ -325,6 +329,83 @@ namespace Orbit.Setup
         }
     }
 
+    // A PC category from the Orbit server: what the PC is used for (Trading, Accounts, IT ...). Optional everywhere: an
+    // older server sends no list, and then the Category field is hidden and "category_id" is never sent.
+    public sealed class CategoryItem
+    {
+        public long Id;
+        public string Name;
+        public string Color;   // the dashboard's colour slot ("blue"); not used here
+
+        public const string NotSet = "Not set";
+        public const string Help = "What this PC is used for, e.g. Trading, Accounts, IT. IT may change it.";
+
+        public override string ToString() { return Name; }
+
+        // root["categories"] in the server's order. Null when the answer has no such list (an older Orbit server);
+        // entries without an ID or a name, and repeated IDs, are skipped.
+        public static List<CategoryItem> Parse(object root)
+        {
+            var d = Json.Obj(root);
+            object v;
+            if (d == null || !d.TryGetValue("categories", out v) || !(v is List<object>)) return null;
+            var list = new List<CategoryItem>();
+            foreach (object c in (List<object>)v)
+            {
+                long? id = Json.Long(c, "id");
+                string name = Json.Str(c, "name");
+                if (id == null || string.IsNullOrWhiteSpace(name) || list.Any(x => x.Id == id.Value)) continue;
+                list.Add(new CategoryItem { Id = id.Value, Name = name.Trim(), Color = Json.Str(c, "color") });
+            }
+            return list;
+        }
+
+        // Something to choose from: only then the field is shown and "category_id" is sent.
+        public static bool Offered(List<CategoryItem> list) { return list != null && list.Count > 0; }
+
+        public static CategoryItem ById(IEnumerable<CategoryItem> list, long? id)
+        {
+            if (list == null || id == null) return null;
+            return list.FirstOrDefault(c => c.Id == id.Value);
+        }
+
+        // /category=: "none", "not set" or "-" mean no category.
+        public static bool IsNone(string token)
+        {
+            if (token == null) return false;
+            string t = token.Trim();
+            return t == "-" || string.Equals(t, "none", StringComparison.OrdinalIgnoreCase) || string.Equals(t, NotSet, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // "3" (ID) or "Trading" (name), case-insensitive. Null when nothing matches.
+        public static CategoryItem Find(IEnumerable<CategoryItem> list, string token)
+        {
+            if (list == null || string.IsNullOrWhiteSpace(token)) return null;
+            string t = token.Trim();
+            long id;
+            if (long.TryParse(t, NumberStyles.None, CultureInfo.InvariantCulture, out id))
+            {
+                var byId = ById(list, id);
+                if (byId != null) return byId;
+            }
+            return list.FirstOrDefault(c => string.Equals(c.Name, t, StringComparison.OrdinalIgnoreCase));
+        }
+
+        // What Setup preselects: /category= (or orbit-setup.ini) when it names one; else, when Setup runs again, the
+        // category this PC had (details.json) if it is still in the list; else Not set (null).
+        public static CategoryItem Preselect(List<CategoryItem> offered, string token, PcDetails existing)
+        {
+            if (!Offered(offered)) return null;
+            if (!string.IsNullOrWhiteSpace(token))
+            {
+                if (IsNone(token)) return null;
+                var named = Find(offered, token);
+                if (named != null) return named;
+            }
+            return existing == null ? null : ById(offered, existing.CategoryId);
+        }
+    }
+
     public sealed class SetupInfo
     {
         public string OrbitVersion;
@@ -339,6 +420,7 @@ namespace Orbit.Setup
         public List<string> ConsentText = new List<string>();
         public List<ConsentSection> ConsentSections = new List<ConsentSection>();
         public Dictionary<string, long> Limits = new Dictionary<string, long>();
+        public List<CategoryItem> Categories;   // PC categories to choose from; null when the server sent none (older Orbit)
         public string PackageVersion, PackageSha256, PackageFilename;
         public long PackageSize;
         // The signed release for the package (release.json bytes and release.sig), null when the server sent none.
@@ -369,6 +451,7 @@ namespace Orbit.Setup
             i.ConsentSections = ConsentSection.Parse(consent);
             var lim = Json.Obj(root, "limits");
             if (lim != null) foreach (var kv in lim) { long? n = Json.Long(lim, kv.Key); if (n != null && n.Value > 0) i.Limits[kv.Key] = n.Value; }
+            i.Categories = CategoryItem.Parse(root);
             var pkg = Json.Obj(root, "package");
             if (pkg != null)
             {
@@ -397,6 +480,8 @@ namespace Orbit.Setup
             }
         }
 
+        public bool HasCategories { get { return CategoryItem.Offered(Categories); } }
+
         public PlaceItem BranchById(long? id)
         {
             if (id == null) return null;
@@ -423,6 +508,11 @@ namespace Orbit.Setup
         public string Hostname, Alias, AssignedUser, Department, AssetTag, Notes;
         public PlaceItem Branch, Room;
         public string ConsentName;
+        // The PC's category; null = Not set. CategoryOffered: the server offered categories to choose from. Only then
+        // "category_id" goes into the request: an older server never sees it, and "Change details" keeps the PC's
+        // category on the server when there was nothing to choose.
+        public CategoryItem Category;
+        public bool CategoryOffered;
 
         // The database limits; the server sends its own ("limits"), which win (ApplyLimits).
         public static int AliasMax = 64, UserMax = 120, DepartmentMax = 80, AssetMax = 64, NotesMax = 2000, ConsentNameMax = 120;

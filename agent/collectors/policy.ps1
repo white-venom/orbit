@@ -15,7 +15,8 @@ param([string]$RegistryRoot = 'HKLM', [string]$FactsFile, [string]$NowUtc)
 . (Join-Path $PSScriptRoot 'OrbitCommon.ps1')
 
 $out = [ordered]@{
-    v = 1; agent = $script:OrbitVersion; edition = $null; policy_version = ''; fetched_at = $null; applied_at = $null; paused = $false
+    v = 1; agent = $script:OrbitVersion; edition = $null; policy_version = ''; fetched_at = $null; last_fetch_at = $null; policy_age_seconds = $null
+    clock_skew_seconds = $null; stopped = $null; last_error = $null; last_run_failed_at = $null; applied_at = $null; paused = $false
     settings = [ordered]@{}; unlocks = @(); usb_devices = @(); blocked = @(); errors = @()
 }
 $errors = New-Object System.Collections.Generic.List[string]
@@ -85,10 +86,29 @@ try {
         $out.applied_at = Get-PolProp $state 'applied_at'
         $out.paused = [bool](Get-PolProp $state 'paused')
         foreach ($e in @(Get-PolProp $state 'errors')) { if ($e) { $errors.Add([string]$e) } }
-        $out.unlocks = @(@(Get-PolProp $state 'unlocks') | Where-Object { $u = ConvertFrom-PolIso (Get-PolProp $_ 'until'); $u -and $u -gt $now } |
+        # Age of the policy in force (C21.4): a PC that can't reach the server keeps its cached policy; the dashboard flags an old one.
+        $out.last_fetch_at = $out.fetched_at
+        $fa = ConvertFrom-PolIso $out.fetched_at
+        if ($fa) { $out.policy_age_seconds = [int][Math]::Max(0, ($now - $fa).TotalSeconds) }
+        # Clock difference to the server (C21.5), reported when it is over 5 minutes; unlocks end by the server's clock.
+        $skew = [int](Get-PolProp $state 'clock_skew_seconds')
+        if ([Math]::Abs($skew) -ge 300) { $out.clock_skew_seconds = $skew }
+        $unlockNow = $now.AddSeconds($skew)
+        $out.unlocks = @(@(Get-PolProp $state 'unlocks') | Where-Object { $u = ConvertFrom-PolIso (Get-PolProp $_ 'until'); $u -and $u -gt $unlockNow } |
             ForEach-Object { [ordered]@{ id = (Get-PolProp $_ 'id'); setting = (Get-PolProp $_ 'setting'); until = (Get-PolProp $_ 'until') } })
+        $stopped = [string](Get-PolProp $state 'stopped')
+        if ($stopped) { $out.stopped = $stopped; $errors.Add($stopped) }
+        $lastError = [string](Get-PolProp $state 'last_error')
+        if ($lastError) { $out.last_error = $lastError; $out.last_run_failed_at = Get-PolProp $state 'last_run_failed_at' }
     }
     $out.settings = Get-OrbitPolicySettingsReport $ctx $state $now
+    if ($out.last_error) {
+        # The engine failed (damaged before.json, a locked data folder, a bad update...): nothing can be trusted as "ok".
+        foreach ($k in @($out.settings.Keys)) {
+            if ($out.settings[$k].mode -ne 'off') { $out.settings[$k].state = 'error'; $out.settings[$k].detail = Get-PolClip ('the policy engine failed: ' + $out.last_error) 250 }
+        }
+        $errors.Add('the policy engine failed: ' + $out.last_error)
+    }
 
     # ---- what was blocked since the previous run: the engine's list (numbered) + storage plugged in while blocked
     $cursorFile = Join-Path (Get-OrbitCacheDir) 'policy-cursor.json'

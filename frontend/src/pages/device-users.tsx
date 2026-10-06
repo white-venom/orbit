@@ -5,6 +5,7 @@ import { absoluteTime, DASH, formatDuration, relativeTime } from '@/lib/format'
 import { sessionStatus } from '@/lib/status'
 import { appItems, formatBytesRate, formatMemMb, formatShare, measuredOver, sortUsersByCpu, sumKnown } from '@/lib/users'
 import { clientPlaceText, noClientText } from '@/lib/rdp-hosts'
+import { screensText } from '@/lib/pc-data'
 import type { DeviceDetail, DeviceUser } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -174,6 +175,16 @@ export function UsersTab({ d }: { d: DeviceDetail }) {
       align: 'right',
       sort: (u) => u.connections,
       cell: (u) => <span className="text-muted">{u.connections ?? DASH}</span>,
+      hideBelow: 'lg',
+    },
+    {
+      key: 'screens',
+      header: 'Screens',
+      sort: (u) => u.screens?.length ?? null,
+      cell: (u) => {
+        const text = screensText(u.screens)
+        return text ? <span className="block max-w-[220px] text-xs text-muted">{text}</span> : <span className="text-subtle">{DASH}</span>
+      },
       hideBelow: 'lg',
     },
     { key: 'apps', header: 'Top apps', cell: (u) => <AppsCell u={u} />, className: 'max-w-[200px]', hideBelow: 'md' },

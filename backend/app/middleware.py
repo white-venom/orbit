@@ -14,6 +14,7 @@ and old browsers:
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
 from urllib.parse import urlsplit
@@ -34,6 +35,17 @@ BINARY_UPLOADS: dict[str, set[str]] = {
     "/api/agent/screenshots": {"application/octet-stream", "image/jpeg", "image/png"},
     "/api/agent-updates/releases": {"application/octet-stream"},
 }
+# The file explorer's upload (Remote -> Files): a file to a PC, the path carries the device and the file session.
+FILES_UPLOAD = re.compile(r"^/api/devices/\d+/files/sessions/[A-Za-z0-9_-]{8,64}/upload$")
+
+
+def binary_types(path: str) -> set[str] | None:
+    """The non-JSON body types this POST path may send (None: JSON only)."""
+    clean = path.rstrip("/")
+    if FILES_UPLOAD.match(clean):
+        return {"application/octet-stream"}
+    return BINARY_UPLOADS.get(clean)
+
 
 API_HEADERS: list[tuple[bytes, bytes]] = [
     (b"x-content-type-options", b"nosniff"),
@@ -43,6 +55,20 @@ API_HEADERS: list[tuple[bytes, bytes]] = [
     (b"cache-control", b"no-store"),
 ]
 API_CSP = (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+# Request state key (scope["state"]): a ready Set-Cookie header value that a dependency wants on the response, e.g. a
+# remembered session's renewed cookie (deps.session_user). Added only when the response doesn't set that cookie
+# itself, so login, logout and a password change keep the cookie they chose.
+SET_COOKIE_STATE = "orbit_set_cookie"
+
+
+def _with_state_cookie(scope: Scope, raw: list[tuple[bytes, bytes]]) -> None:
+    state = scope.get("state")
+    cookie = state.get(SET_COOKIE_STATE) if isinstance(state, dict) else None
+    if not isinstance(cookie, bytes) or b"=" not in cookie:
+        return
+    prefix = cookie.split(b"=", 1)[0] + b"="
+    if not any(k.lower() == b"set-cookie" and v.startswith(prefix) for k, v in raw):
+        raw.append((b"set-cookie", cookie))
 
 
 def _origin_key(value: str) -> str | None:
@@ -88,7 +114,7 @@ class ApiHardeningMiddleware:
         method = str(scope.get("method", "GET")).upper()
 
         if method not in SAFE_METHODS:
-            problem = self._check_write(headers, BINARY_UPLOADS.get(path.rstrip("/")) if method == "POST" else None)
+            problem = self._check_write(headers, binary_types(path) if method == "POST" else None)
             if problem is not None:
                 await self._reject(send, *problem)
                 return
@@ -101,6 +127,7 @@ class ApiHardeningMiddleware:
                 present = {k.lower() for k, _ in raw}
                 extra = API_HEADERS if is_docs else [*API_HEADERS, API_CSP]
                 raw.extend((k, v) for k, v in extra if k not in present)
+                _with_state_cookie(scope, raw)
                 message["headers"] = raw
             await send(message)
 

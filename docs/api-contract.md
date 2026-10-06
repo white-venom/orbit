@@ -6,7 +6,7 @@ This contract is shared by the backend (`backend/`) and the frontend (`frontend/
 - **Base path:** `/api`. JSON keys use `snake_case`. Timestamps are ISO-8601 strings in UTC (`2026-09-25T04:12:00Z`). IDs are integers.
 - **Auth:** a session cookie `orbit_session` (httpOnly, SameSite=Strict, Secure outside dev) that holds a signed JWT. The browser never reads it.
   - Every route needs a session, except:
-    - `POST /api/auth/login` and `GET /api/health`;
+    - `POST /api/auth/login`, `GET /api/auth/options` (what the sign-in page offers) and `GET /api/health`;
     - the PC's own routes with its update identity: `/api/agent/update-check`, `/api/agent/report`, `/api/agent/files/*`, `/api/agent/details` (see "Agent updates", "Orbit Setup");
     - the PC's routes with a one-time job token: `GET /api/agent/packages/download`, `POST /api/agent/screenshots`;
     - `GET /api/agent-installer/download?token=` (a 1-hour link);
@@ -20,7 +20,7 @@ This contract is shared by the backend (`backend/`) and the frontend (`frontend/
 - **Temporary passwords:** while the user's `must_change_password` is true, every route except `GET /auth/me`, `POST /auth/logout` and `POST /auth/change-password` returns `403 {code:"password_change_required"}`.
 - **Writes from browsers (CSRF):**
   - `POST`/`PATCH`/`PUT`/`DELETE` with an `Origin` header must come from the request's own host (for example `https://orbit:8443` or `https://<host-ip>:8443`) or from `ORBIT_ALLOWED_ORIGINS` / `ORBIT_CORS_ORIGINS`. Otherwise: `403 {code:"bad_origin"}`. A request without `Origin` is refused the same way when `Sec-Fetch-Site` is `cross-site` or `same-site`.
-  - A request body must be JSON (`Content-Type: application/json`), otherwise `415 {code:"unsupported_media_type"}`. Three exceptions, each only with its own types (`middleware.py` `BINARY_UPLOADS`): `POST /api/software/upload` (`application/octet-stream`, an installer from a super admin), `POST /api/agent/screenshots` (`application/octet-stream`, `image/jpeg`, `image/png`, a PC with a one-time token) and `POST /api/agent-updates/releases` (`application/octet-stream`, a signed release bundle from a super admin). The `Origin` check still applies to all three.
+  - A request body must be JSON (`Content-Type: application/json`), otherwise `415 {code:"unsupported_media_type"}`. Three exceptions, each only with its own types (`middleware.py` `BINARY_UPLOADS`): `POST /api/software/upload` (`application/octet-stream`, an installer from a super admin), `POST /api/agent/screenshots` (`application/octet-stream`, `image/jpeg`, `image/png`, a PC with a one-time token) and `POST /api/agent-updates/releases` (`application/octet-stream`, a signed release bundle from a super admin); plus the file explorer's `POST /api/devices/{id}/files/sessions/{sid}/upload` (`application/octet-stream`, `middleware.py` `FILES_UPLOAD`, see "Files"). The `Origin` check still applies to all of them.
 - **Response headers on `/api`:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy: same-origin`, `Cache-Control: no-store` and a `Content-Security-Policy` of `default-src 'none'; frame-ancestors 'none'; base-uri 'none'`. Unexpected server errors return `500 {code:"server_error"}` with no details.
 - **API docs:** `/api/docs` and `/api/openapi.json` exist only when `ORBIT_ENV` is not `prod`.
 
@@ -60,15 +60,23 @@ permission      = "devices.view" | "devices.manage" | "rdp.view" | "lines.view" 
 ## Auth
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| POST | `/auth/login` | `{username, password, totp_code?}` | `200 {user: User}` and sets the cookie. If 2FA is on and no code was sent: `401 {code:"totp_required"}`. Bad login: `401 {code:"invalid_credentials"}`. |
+| POST | `/auth/login` | `{username, password, totp_code?, remember?: bool}` | `200 {user: User}` and sets the cookie (see "Remember me" below). If 2FA is on and no code was sent: `401 {code:"totp_required"}`; the dashboard sends `remember` again with the code. Bad login: `401 {code:"invalid_credentials"}`. Audit `auth.login` with `{remember: bool}` (what was granted). |
 | POST | `/auth/logout` | – | `204` (also allowed while `must_change_password`) |
 | GET | `/auth/me` | – | `User` (also allowed while `must_change_password`) |
-| POST | `/auth/change-password` | `{current_password, new_password}` | `204`. Wrong current password: 400 `wrong_password`. Same as the current one: 400 `same_password`. Clears `must_change_password`. Other sessions are logged out; this browser gets a fresh cookie. |
+| POST | `/auth/change-password` | `{current_password, new_password}` | `204`. Wrong current password: 400 `wrong_password`. Same as the current one: 400 `same_password`. Clears `must_change_password`. Other sessions are logged out; this browser gets a fresh cookie of the same kind (remembered or not). |
 | POST | `/auth/totp/setup` | – | `{secret, otpauth_uri}` (not active until verified). **Super admins only** (403 `forbidden` for staff; `/auth/totp/enable` too). 409 `totp_already_enabled` when 2FA is on (turn it off first). Disable works for anyone who has it on. |
 | POST | `/auth/totp/enable` | `{code}` | `204` |
 | POST | `/auth/totp/disable` | `{password}` | `204`. Wrong password: 400 `wrong_password`. |
 | POST | `/auth/step-up` | `{password}` or `{totp_code}` (exactly one) | "Confirm it's you". `200 {expires_at}` and sets the cookie `orbit_stepup`. Wrong password: 400 `wrong_password`; wrong or reused code: 400 `invalid_totp`; `totp_code` without 2FA on: 400 `totp_not_enabled`; both or neither: 422. Audit `auth.step_up` / `auth.step_up_denied` (`{method, reason}`) / `auth.step_up_locked`. |
 | GET | `/auth/step-up` | – | `{active: bool, expires_at\|null, methods: ("password"\|"totp")[]}` — `totp` only for a super admin with 2FA on. |
+| GET | `/auth/options` | – | **No session needed** (the sign-in page reads it). `{allow_remember: bool, remember_days: int, session_hours: int}` |
+| PATCH | `/auth/options` | `{allow_remember: bool}` | Super admins + step-up (staff: 403 `forbidden`). Same shape as GET. Audit `auth.options` with `{allow_remember: {from, to}}` (only when it changes). Settings → Sign-in. |
+
+- **Remember me ("Remember me on this computer" on the sign-in page):**
+  - Not ticked (default): `orbit_session` has no Max-Age/Expires, so it ends when the browser closes; the token inside still expires after `ORBIT_SESSION_HOURS` (12).
+  - Ticked: a persistent cookie with Max-Age `ORBIT_REMEMBER_DAYS` days (default 7, allowed 1–30) and a token of the same length carrying the claim `rem: true`.
+  - Unchanged either way: httpOnly, SameSite=Strict, Secure outside dev, the 5-minute step-up for sensitive actions, and `session_version` (logout, a password change and an admin's reset end remembered sessions too).
+  - App setting `auth.allow_remember` (default on). Off: the sign-in page hides the box, the server ignores `remember: true`, and sessions with `rem: true` stop working at once (401 `not_authenticated`), so a shared PC or RDP server doesn't stay signed in.
 
 - **Step-up ("confirm it's you"):** sensitive actions answer `403 {code:"step_up_required", detail:"Confirm it's you: enter your password"}` without a fresh confirmation. The dashboard then opens one password dialog (shared by all waiting requests) and sends each request again once.
   - Needed for: a super admin changing another super admin (see Users), agent update actions that push code (see Agent updates), identity decisions on a device, and every Phase 2 control action.
@@ -190,6 +198,9 @@ DeviceSummary = {
                                      // none = security report without an antivirus product; not_reported = no report
   windows_activation: { status: activation_status, channel|null }|null
                                      // Windows agent devices that reported it (agent 0.2.1+); null otherwise
+  monitors_count|null,               // connected monitors: the EDID count (hardware.monitors) when it has entries,
+                                     // else the most screens any signed-in session reports (DeviceUser.screens),
+                                     // else null (the "Monitors" column; the list filter "2 or more" runs in the browser)
   data_today: DataTotals|null,       // data used (ALL traffic of the network cards, see "Data used"), IST today;
   data_7d: DataTotals|null,          // the last 7 IST days incl. today; the last 30 days incl. today;
   data_30d: DataTotals|null,         // null = no data (agentless, switches, printers, not worked out yet), never 0
@@ -276,6 +287,8 @@ DeviceUser = {
   helper_version|null,               // agent 0.3.0: the session helper's agent version (null: older helper or none)
   helper_note|null                   // "Old session helper: work hours for this user may be missing until they sign
                                      // out once" when that helper is older than the device's agent, or missing
+  screens|null                       // [{w, h, primary}]: this session's screens (a Remote Desktop session with
+                                     // several monitors lists them too); null = not reported (older agent or helper)
 }
 UsersTotals = { cpu_count|null, mem_total_mb|null, gpu_available: bool|null, collected_at|null,
                 cpu_window_s|null }  // seconds CPU / disk / GPU are averaged over (~60; ~2 = a short in-run sample)
@@ -291,7 +304,7 @@ UsersTotals = { cpu_count|null, mem_total_mb|null, gpu_available: bool|null, col
 |---|---|---|---|
 | GET | `/devices/{id}` | – | `DeviceDetail` |
 | GET | `/devices/{id}/metrics?metric=cpu\|ram\|rx\|tx\|latency&range=1h\|24h\|7d` | – | `{metric, unit, points: [[ts, value]]}`. `rx` / `tx` add up every network card (like `rx_bps` / `tx_bps`), per time bucket of the item interval (history for 1h / 24h, hourly trends for 7d). Series of one chart are a few seconds apart; the chart lines them up. |
-| GET | `/devices/pending` | – | `{items: DeviceSummary[], total}` |
+| GET | `/devices/pending` | – | `{items: DeviceSummary[], total}`; here each item has `requested_at` (when the PC asked to join: its newest Orbit Setup enrollment, else when Orbit first saw it; null in every other list) |
 | POST | `/devices/{id}/approve` | `{room_id, type?, hostname?}` | `DeviceSummary`. Needs `devices.manage`. `hostname` renames it in Orbit (e.g. a printer the scan listed by its IP); the audit entry then has `hostname_from`. |
 | GET | `/devices/ignored` | – | `{items: [{id, hostname, primary_ip\|null, guessed_kind\|null, ignored_at\|null, ignored_by\|null, last_seen_at\|null}], total}`: scan-found devices an admin ignored, newest first. Needs `devices.view`; scope-filtered (roomless, so only "all branches" users see them). |
 | POST | `/devices/{id}/ignore` | – | The ignored row (as above). Only a pending scan-found device (409 `not_unknown` otherwise, 409 `not_pending` when it isn't pending). It becomes `state: "retired"` with `hardware.discovery.ignored`, leaves Pending, and the network scan never lists its IP again (only its `last_seen_at` moves). Audit `device.ignore`. Needs `devices.manage`. |
@@ -301,12 +314,15 @@ UsersTotals = { cpu_count|null, mem_total_mb|null, gpu_available: bool|null, col
 | PATCH | `/devices/{id}` | `{hostname?, type?, room_id?, notes?, serves_branch_id?, serves_room_id?}` | `serves_*`: see "RDP server serves a branch". 403 on a server the user sees only through its served branch. |
 | POST | `/devices/{id}/serves-rule` | `{dry_run: bool}` | Re-apply the placement rules to this server's RDP clients (last 30 days) that are pending or have no room → `{moves: [{id, hostname, from_label\|null, to_room_id, to_label, rule: "naming"\|"server"\|"general", multi_branch}], stay_pending: [{id, hostname, reason, multi_branch}], applied}`. 409 `not_serving` if the server serves no branch. Needs `devices.manage`, manage rights on the server and the served branch fully in scope. A target room outside the scope → listed in `stay_pending`. Audit `device.serves_rule` (not on dry runs). |
 | DELETE | `/devices/{id}` | – | Retire (soft delete, history kept) |
+| POST | `/devices/{id}/purge` | `{ confirm_hostname }` | Delete a RETIRED device and everything tied to it for good: control job targets (and jobs left empty), screenshots, device/logon events, RDP sessions, data usage, activity/app usage, enrollments, restriction rows, identity claims, agent update status, MeshCentral node row; links from other tables (`rdp_sessions.client_device_id`, `lines.check_device_id`) are cleared. One transaction. Returns `{ hostname, deleted: {table: count}, zabbix_note }`. Super admin + "Confirm it's you" (403 `step_up_required`); 409 `not_retired`; 422 `hostname_mismatch`. The audit log is kept and gets one `device.purge` row. The Zabbix host is NOT touched. |
 | POST | `/devices/{id}/identity` | `{action: "keep"\|"move"\|"accept_mesh", claim_id?}` | `DeviceDetail`. An admin's decision on an identity alert. `keep` = ignore that claim for good (no more events); `move` = link the device to the other Zabbix host (a real rename or reinstall: takes its IPs, agent version and MeshCentral node id; the old host is then ignored); `accept_mesh` = use the claimed MeshCentral node id. Needs `devices.manage`, the device in the manage scope (404 / 403) and a step-up. 409 `no_identity_claim` when no open claim fits the action; 422 when several fit and `claim_id` is missing. Audit `device.identity_keep` / `device.identity_move` / `device.identity_accept_mesh` with the claim's facts and the old values. |
 
 ### Device identity (security review D1)
 The Zabbix sync (`providers/zabbix.py` `sync_hosts`, `app/device_identity.py`) matches agents by `device_key`:
 - A second Zabbix host that reports the key of a device already linked to another host is **never linked automatically** when the device is approved or retired: nothing is copied from it; its facts are kept as an `IdentityClaim` and ONE `duplicate_device` event is raised per device and host (not on every sync). A pending device follows the new host only when its old host has been silent for 30+ minutes (or is gone from Zabbix): a reinstall.
 - `mesh_node_id` is set automatically only while it is empty. A different value (from any host) is kept as a `mesh_node` claim with one `mesh_link_changed` event; it is not used until an admin accepts it.
+- Copied PCs (lab bug L10): a node id that another (not retired) device already has is never set automatically either (a `mesh_node` claim; the event title starts "Possible copied PC:"). A host whose `orbit.inventory` reports another real `device_key` than the device bound to it (a second PC with the same Windows name) never overwrites that device: a `zabbix_host` claim with `host_id` = the same host, `host_name` "<host> (other hardware: <serial>)" and one `copied_pc` warning event; `move` on it gives the device the new key (409 `device_key_in_use` when another device has it). A retired device lets the host go (the other PC becomes a new pending device). `orbit.inventory` `copied_from` (agent 0.3.0+) is kept in `hardware.copied_from` / `hardware.identity_renewed`; a pending device with it gets `placement_note` "Copy of <original>? Its Orbit identity is being renewed" (or "… was renewed") and no `suggested_room_id`.
+- `/agent/update-check`, `/agent/report` and `/setup/enroll`: an update identity that another device (not retired, another key) already has is never claimed: 409 `identity_in_use` and one `copied_pc` warning "Possible copied PC: <name> uses the Orbit identity of <original>" (per device and text; again only after a good check-in). The agent 0.3.0+ updater then makes a new identity and checks in once more.
 - IPs from the linked host keep updating (DHCP). A new primary IP of a `server`, `rdp_server` or `shared_pc` (the "Open RDP" targets) raises one `ip_changed` info event per change.
 - Known limit: an agent that uses the same Zabbix host *name* sends into the same Zabbix host, so Orbit sees one host. The Zabbix PSK `psk-only` mode and the pinned `mesh_node_id` limit that.
 
@@ -719,6 +735,19 @@ The installer zip `Orbit-Agent-Installer-<x.y.z>.zip` (built by `infra/tools/New
 - Rate limits (in memory, never per IP because of the VirtualBox NAT): 10 downloads per link per hour, 30 downloads + links per user per 10 min, 120 installer downloads in total per 10 min → `429 too_many_requests` with `Retry-After`.
 - The dashboard builds the link for the PC's own LAN: `https://192.168.72.67:<port>` for a 192.168.72.x PC, else `https://192.168.5.67:<port>` (the PC has no `orbit` hosts entry before the install).
 
+### Install Orbit by IP (push install through a relay PC, `app/push_install.py`, `routers/agent_push.py`)
+Installs the agent on PCs that have **no** Orbit yet, by their IP/hostname, without touching them. A **relay** (an approved Windows PC that already runs the Orbit agent, has a MeshCentral link, is online now, and is in the user's manage scope) runs one SYSTEM PowerShell through MeshCentral that, per target PC: tests TCP 445 + 135, downloads the installer zip from Orbit (the one-time token below, pinned to the Orbit root CA), copies it to `\\target\ADMIN$\Temp\OrbitSetup-<guid>` over a temporary SMB mapping with the typed credentials, runs `Install-Orbit.ps1` through a one-time SYSTEM scheduled task (`schtasks /S /U /P`), waits for the result, cleans up, and reports `ok` / `unreachable` / `access_denied` / `install_failed`. It reuses `agent/installer/Push-OrbitInstall.ps1`'s logic. A PC that installs then lands on **Pending** by itself (normal auto-registration).
+
+The push is a **control job** of kind `agent.push_install` on the relay (one target = the relay). The per-PC results are in that job target's `output`; the target is `ok` when every PC installed, else `failed` with a one-line count. Right: `devices.install` + step-up ("Confirm it's you"). At most **50** targets per job; **one** push per relay at a time.
+
+**Credentials never persist.** The typed Windows admin password is never stored, logged, audited or returned: the job params keep a **redacted** copy (`username`, `targets`, `relay_device_id`, `installer_version`; no password), the real credentials live only in the job runner's memory for that one run (`JobRunner.put_job_secret`, TTL ~35 min; a restart loses them and the job fails with "credentials no longer available"), the relay script carries them base64-encoded inside the MeshCentral run-command (never logged) and prints them nowhere, and the handler scrubs the password from the output/error before anything is stored. Audit `agent.push_install` holds `{targets, relay, installer_version}`, never the credentials.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/agent-push/relays` | `?target=<ip\|host>` (optional) | `{items: Relay[], suggested_id\|null, as_of}`, `Relay = {id, hostname, primary_ip\|null, branch_name\|null, room_name\|null, online, same_subnet}`. Online + same-`/24`-as-target first; `suggested_id` is the best online one. Needs `devices.install`. |
+| POST | `/agent-push` | `{targets: string[], username, password, relay_id?}` | A `Job` (kind `agent.push_install`). `relay_id` omitted → the suggested online relay. Needs `devices.install` + step-up. Errors: 422 `validation_error` (bad/empty targets, >50, no username), 404 `not_found` (relay outside scope) / `no_installer`, 409 `bad_relay` / `no_relay` / `relay_offline` / `relay_busy`, 403 `step_up_required`. |
+| GET | `/agent/push-installer` | `?token=` | The installer zip (`application/zip`), **no session** — for the relay's SYSTEM script only. One-time, 15-minute signed token (own key, audience `orbit:push-install`). 403 `token_expired` / `invalid_token` / `token_used`; 404 `no_installer`. Audit `agent.push_install_download`. |
+
 ## Phase 2 control
 Every control action goes through the guard rails above (`app/control.py`: right → device → approved → manage scope → step-up) and becomes a **control job** (`app/jobs.py`): one job, one target per device, each with its own state. Devices that are off wait (`waiting`) until they come back or the job expires (24 h by default). Remote sessions are the exception: they give a link at once, no job.
 
@@ -727,7 +756,7 @@ MeshCentral is reached through one interface (`app/mesh/base.py` `MeshApi`): the
 ### Jobs
 Model (shared by every kind):
 ```
-Job = { id, kind: "power.restart"|"power.shutdown"|"power.sleep"|"power.wake"|"power.cancel"|"script.run"|"software.install"|"screenshot"|"message"|"windows.update",
+Job = { id, kind: "power.restart"|"power.shutdown"|"power.sleep"|"power.wake"|"power.cancel"|"script.run"|"software.install"|"screenshot"|"message"|"windows.update"|"agent.push_install",
         title, status: "queued"|"running"|"done"|"cancelled", forced: bool, created_by, created_at, started_at|null,
         finished_at|null, expires_at|null, schedule_id|null, params: {…kind-specific},
         counts: {queued, waiting, running, ok, failed, refused, skipped, cancelled, expired, total} }
@@ -777,6 +806,37 @@ RemoteSettings = { consent: { pc, rdp_client, shared_pc, server, rdp_server, def
 - **Link lifetime:** `remote.session_minutes` (default 60).
 - **Audit detail** (`remote.session`): `{kinds, view_only, consent, minutes, expires_at, share_id}`; `remote.session_end`: `{share_id}`. Never the link.
 - **Demo mode:** the fake MeshCentral answers with a link `https://mesh.orbit:<port>/sharing?c=demo-…` that opens nothing real.
+- **Files** in the dashboard's Remote menu open Orbit's own file explorer (next section); a `{kinds: ["files"]}` link stays available as its fallback ("Open the basic MeshCentral view").
+
+### Files (Remote → Files, Orbit's file explorer)
+Browse, upload, download, rename and delete files on one PC from the dashboard (`/devices/{id}/files`, `routers/files.py`, `app/remote_files.py`, `app/mesh/files.py`). It works through MeshCentral the way MeshCentral's own guest file page does (checked in 1.2.6): Orbit makes a **files-only device share** (same consent flags and guest name "Orbit: <name>" as a Files link, valid `remote.session_minutes`), then opens MeshCentral's relay (`meshrelay.ashx?p=5`) with the relay cookie the sharing page would get for that share, and speaks the agent's file protocol (`ls`, `mkdir`, `rename`, `rm`, chunked `upload` with acks, block `download` with acks). The person at the PC sees the same notice (or Allow prompt) once per session. Closing the session removes the share; MeshCentral then closes the relay too.
+
+A **file session** belongs to one user and one device and lives in the backend process: it ends when closed, after `idle_minutes` (10) without use (a running transfer counts as use), at `expires_at`, or when the PC goes away (`410 files_session_ended`; the page offers "Reconnect"). At most 3 per user (the oldest closes) and 30 on the server (`429 too_many_sessions`).
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| POST | `/devices/{id}/files/sessions` | – | `201 FilesSession`. Rights: `remote.control` + the guard rails (device visible, approved, manage scope, **step-up**). Waits while the person at the PC is asked to click Allow (consent `prompt`). Audit `files.open`. |
+| DELETE | `/devices/{id}/files/sessions/{sid}` | – | `204` (also for a session that already ended). Another user's session: 404. |
+| GET | `/devices/{id}/files/sessions/{sid}/list?path=` | – | `FilesListing`. `path` "" = the drives (Windows), "/" (Linux). |
+| POST | `/devices/{id}/files/sessions/{sid}/folders` | `{path, name}` | `201 FileEntry`. Audit `files.mkdir {path}`. |
+| POST | `/devices/{id}/files/sessions/{sid}/rename` | `{path, name, new_name}` | `FileEntry` (the renamed item). Audit `files.rename {path, new_name}`. |
+| POST | `/devices/{id}/files/sessions/{sid}/delete` | `{path, names: [1–500], recursive}` | `{deleted, failed, missing}` (`failed`: still there afterwards, e.g. open in a program). A folder needs `recursive: true` (else `422 confirm_recursive`); folders go with everything in them. Audit `files.delete {path, names (≤50), count, recursive, failed}`. |
+| POST | `/devices/{id}/files/sessions/{sid}/upload?path=&name=&overwrite=` | the file, `application/octet-stream` | `201 FileEntry`. Streamed to the PC as it arrives, at most 2 GiB (`413 too_large`). A file of that name: `409 file_exists` unless `overwrite=true`; a folder of that name: `409 exists`. Cancelled by the browser: the PC deletes the part. Audit `files.upload {path, size, overwrite}` (and failures with the bytes sent). |
+| GET | `/devices/{id}/files/sessions/{sid}/download?path=` | – | The file, streamed (`application/octet-stream`, `Content-Length`, `Content-Disposition: attachment` with the UTF-8 name). Files only (a folder: 422). Audit `files.download {path, size}` when it starts (a break later adds a `failed` entry with the bytes sent). |
+
+```
+FilesSession = { session_id, device_id, hostname, os: "windows"|"linux", root: ""|"/", consent: "none"|"notify"|"prompt",
+                 opened_at, expires_at, idle_minutes: 10, max_upload_bytes: 2147483648,
+                 drives: FileEntry[],                 // Windows: the drives; Linux: []
+                 places: [{ user, signed_in: bool, home, folders: [{label: "Desktop"|"Documents"|"Downloads", path}] }] }
+FilesListing = { path, parent|null, entries: FileEntry[], as_of }   // drives and folders first, then by name
+FileEntry    = { name, kind: "drive"|"folder"|"file", path, size|null, modified|null, free|null, drive_type|null }
+```
+- **Paths:** Windows `C:\Users\x` (a drive is `C:\`; `/` is accepted and turned into `\`; no `..`, no `\\server\share`), Linux `/home/x`. Names that Orbit creates follow Windows' rules (no `<>:"/\|?*`, no trailing dot or space, not CON/PRN/AUX/NUL/COMn/LPTn). Windows names compare without case. Nothing can be created, renamed or deleted in the drive list. Bad paths or names: `422 validation_error`.
+- **Quick folders (`places`):** the Desktop / Documents / Downloads of the people who use the PC (open Remote Desktop sessions = signed in now, then logons of the last 7 days, then the assigned user), when their profile folder is found under `C:\Users` (or `/home`), including `name.DOMAIN` folders; with nobody known, the most recently used profiles.
+- **Every later call** checks `remote.control`, the device (visible, approved, manage scope) and that the session is the caller's own (another user's or another device's: 404); no new step-up (the session is the confirmation, like a remote link).
+- **What the PC answers:** the agent sends no answer to new folder, rename or delete, so Orbit lists the folder again: not done → `409 windows_refused` ("the PC did not …"). A folder that is missing or that the PC may not open: `404 path_not_found`. An upload or download the PC refuses at the start: `409 windows_refused`; one that breaks: `502 transfer_failed`. One transfer at a time per session (`409 transfer_busy`; the dashboard queues them). Opening: the PC's agent does not join → `409 device_offline`; the person at the PC refuses (or nobody clicks Allow in time) → `409 consent_denied`; MeshCentral not set up / unreachable → 503 `mesh_unavailable`; MeshCentral refuses the share → 502 `mesh_error`. A PC that stops answering a call: `504 pc_timeout`.
+- **Demo mode:** the fake MeshCentral gives every device an in-memory PC (drives C: and D:, `C:\Users\<users>\Desktop|Documents|Downloads` with a few files; `C:\Windows` refuses writes, `~$…` files are "open in a program").
 
 ### Power
 Restart, shut down, sleep, wake-on-LAN, cancel a pending restart / shutdown, "never switch off", "Trading PC", and power schedules (`app/power.py`, `routers/power.py`). Rights: `power.control` for the actions, "never switch off" and "Trading PC"; `power.schedule` for the schedules (Phase 2b; the dashboard's schedule dialog also uses `GET /control/devices?right=power.schedule`). Every action becomes a job (kinds `power.restart|shutdown|sleep|wake|cancel`) that **expires after 30 minutes**: a PC that is off is not switched later (a PC off at 21:00 must not shut down the next morning).
@@ -917,7 +977,10 @@ IHDR); only when the bytes can't be read the upload's `w` / `h` are used, else 0
 
 ```
 Screenshot   = { id, job_id|null, session_id|null, username|null, taken_at, taken_by|null, width, height, size_bytes, mime }
-ScreenshotJob = { id, status: JobStatus, target_status: TargetStatus, reason|null, taken }   // taken = pictures so far
+ScreenshotJob = { id, status: JobStatus, target_status: TargetStatus, reason|null, taken,   // taken = pictures so far
+                  skipped: string[] }   // the PC's notes on sessions without a picture ("session 1: could not capture the
+                                        // screen (lock screen or secure desktop)", "… disconnected, no picture", "… the
+                                        // picture could not be saved", …), only once the target finished ok
 ```
 - A disconnected session has no rendered desktop → "no picture"; the lock screen / UAC secure desktop is reported the same way. RDP servers give one picture per active session.
 
@@ -969,9 +1032,11 @@ InstallCode = { id, label, hint,              // hint: the code's last 2 charact
 |---|---|---|---|
 | GET | `/setup/info` | `?code=` (a `device_key` is ignored since 0.2.6) | `SetupInfo`. The EXE's first call after the code is typed. |
 | GET | `/setup/package` | `?code=` (a used-up or expired code no longer serves it, whatever device comes with it) | The installer zip chosen for new installs, else the newest (`application/zip`, attachment, same file as "Install agent"; see "Agent releases"). 404 `no_installer`. Audit `agent.installer_download` (`via: "setup"`, as "Orbit Setup (code …M2)"). |
+| GET | `/setup/package?os=linux` | `?os=windows\|linux` (default `windows`: the row above, unchanged), with `code=` as above | **Orbit Linux Setup:** the newest `Orbit-Agent-Linux-<version>.tar.gz` (`application/gzip`, attachment; it carries the Zabbix PSK, so the same code rules, the same per-code download count (`max_uses × 3`, shared with the zip) and the same limits as the zip). 404 `no_installer` ("…no Linux installer yet…"); another `os` → 422. Audit `agent.installer_download` as above plus `os: "linux"`. |
 | POST | `/setup/enroll` | `EnrollIn` + header `Authorization: Orbit-Agent <id>` (the PC's update identity from `C:\ProgramData\Orbit\update-id.txt`, readable by admins only; Orbit Setup 0.2.6+) | `EnrollOut`. Sent after the install, when `C:\ProgramData\Orbit\installed.json` has the PC's `device_key`. No header: 426 `setup_outdated` (an older Orbit Setup); malformed: 401 `agent_auth_required`; another identity than the device's: 403 `agent_identity_mismatch` (audit `setup.enroll_refused`, the device's `identity_mismatch_at` is set, no use counted). |
 | GET | `/setup/download-info` | – | `{available, filename: "Orbit Setup.exe", version\|null, size_bytes\|null, sha256\|null, built_at\|null}` for the public `/get` page. |
 | GET | `/setup/Orbit-Setup.exe` | – | The newest `Orbit-Setup*.exe` in `ORBIT_AGENT_INSTALLER_DIR` (`Orbit-Setup.exe` or `Orbit-Setup-<x.y.z>.exe`; highest version, then newest file; at most 100 MB) as the attachment `Orbit Setup.exe`. Missing: 404 with a plain-text message (a browser shows it). 120 downloads per 10 minutes in total. |
+| GET | `/setup/orbit-linux-setup.py` | – | **Orbit Linux Setup** (`agent/linux/orbit-linux-setup.py`) with this server's Orbit root CA in place of `{{ORBIT_ROOT_CA}}`, both read from the newest Linux tarball that has them (`<top>/orbit-linux-setup.py`, `<top>/bin/orbit-root-ca.crt`; nothing else of the tarball is read; the CA must be one PEM certificate without a key, else that tarball is skipped). `text/plain; charset=utf-8`, `Content-Disposition: inline; filename="orbit-linux-setup.py"`, nosniff. No secrets inside, so no code or session. Missing: 404 plain text. 120 downloads per 10 minutes in total (its own count). The public page serves the same script (CA filled in by `Publish-OrbitSetupSite.ps1`). |
 
 ```
 SetupInfo = { orbit: {version},                                 // the Orbit backend's version
@@ -980,6 +1045,8 @@ SetupInfo = { orbit: {version},                                 // the Orbit bac
               defaults: {branch_id|null, room_id|null},          // the code's branch / room (or the only one offered)
               consent: {version, title, sections: [{title, items: string[]}], text: string[], agree},
               package: {version, sha256, size_bytes, filename}|null,     // null: no installer zip on the server yet
+              package_linux: {version, sha256, size_bytes, filename}|null,   // the newest Linux agent tarball, for
+                                                                 // Orbit Linux Setup (checks size + SHA-256); null: none
               limits: {alias: 64, assigned_user: 120, department: 80, asset_tag: 64, notes: 2000, consent_name: 120} }
 EnrollIn  = { code, device_key (1–128), hostname (1–128), alias (1–64), branch_id, room_id,
               assigned_user?, department?, asset_tag?, notes?,   // optional; empty = not given
@@ -1089,7 +1156,7 @@ Filters (work hours and app usage): `from`, `to` = IST days `YYYY-MM-DD`, both i
 | GET | `/reports/app-usage` | `AppUsage` |
 | GET | `/reports/app-usage.xlsx` | Excel: **Top apps** (App, Name, Hours, Share %, Users, PCs), **By user** (User, App, Name, Hours, Share of the user's time %), **Daily** (Date, User, PC, Branch, Room, App, Name, Minutes), **About** |
 | GET | `/reports/compliance` | `Compliance` |
-| GET | `/reports/compliance.xlsx` | Excel: **Summary**, **Assets** (Name, Alias, Type, Branch → Room, User, Department, Asset tag, Serial, Make, Model, CPU, RAM GB, Disk GB, OS, OS build, IP addresses, Last seen (IST)), **Patches**, **Antivirus**, **Encryption** (a row per BitLocker volume), **Local admins** (a row per member), **Screen lock + firewall** (per profile), **Logins (30 days)** (per PC and user), **Risky ports** |
+| GET | `/reports/compliance.xlsx` | Excel: **Summary**, **Assets** (Name, Alias, Type, Branch → Room, User, Department, Asset tag, Serial, Make, Model, CPU, RAM GB, Disk GB, OS, OS build, IP addresses, Last seen (IST)), **Patches**, **Antivirus**, **Encryption** (a row per BitLocker / LUKS volume), **Local admins** (a row per member), **Screen lock + firewall** (per profile), **Logins (30 days)** (per PC and user), **Risky ports**, **Restrictions**, **Unlocks** (Phase 3: see "Restrictions" → "Compliance report") |
 | PATCH | `/reports/settings` | `{firm_name}` (≤ 120, one line; spaces collapsed) → `{firm_name}`. Super admin + step-up. Audit `report.settings` `{firm_name: {from, to}}`. |
 
 ```
@@ -1108,26 +1175,30 @@ AppUsage  = { start, end, as_of, total_seconds,
               note }
 Compliance = { as_of, firm_name, generated_by, scope,   // scope: "All branches" or "Branch 1; Head Office → Dealing"
                login_days: 30, not_reporting_hours: 24, max_local_admins, screen_lock_max_minutes, can_edit_firm_name,
-               summary: { devices, by_type, os: [{name, count}], not_reporting,
-                          updates: {up_to_date, pending, overdue, unknown}, antivirus: {ok, off, outdated, none, not_reported},
+               summary: { devices, linux, by_type, os: [{name, count}], not_reporting,
+                          updates: {up_to_date, pending, overdue, unknown},
+                          antivirus: {ok, off, outdated, none, not_reported, not_applicable},
                           encryption: {on, off, unknown, not_reported}, local_admins: {ok, too_many, unknown, not_reported},
-                          screen_lock: {ok, off, long, unknown, not_reported}, firewall: {on, off, unknown, not_reported},
-                          activation: {licensed, not_licensed, unknown}, logins, failed_logins,
+                          screen_lock: {ok, off, long, unknown, not_reported, not_applicable},
+                          firewall: {on, off, unknown, not_reported},
+                          activation: {licensed, not_licensed, unknown, not_applicable}, logins, failed_logins,
                           risky_port_devices, risky_port_critical },
                devices: ComplianceDevice[],   // the Security page's devices, by branch, room, name
-               logins: [{ device_id, hostname, username, logins, failed, last_login_at|null }] }   // most failed first
+               logins: [{ device_id, hostname, username, logins, failed, last_login_at|null }],   // most failed first
+               restrictions: ComplianceRestrictions|null }   // Phase 3 ("Restrictions" → "Compliance report")
 ComplianceDevice = { id, hostname, alias, type, branch_name, room_name, assigned_user, department, asset_tag, serial,
-                     manufacturer, model, cpu, ram_gb, disk_gb, os_name, os_build, ips: string[], last_seen_at,
-                     reporting: bool, agent_version,
+                     manufacturer, model, cpu, ram_gb, disk_gb, os_name, os_build, os_family: "windows"|"linux"|null,
+                     ips: string[], last_seen_at, reporting: bool, agent_version,
                      updates: { pending|null, last_installed_at|null, state: "up_to_date"|"pending"|"overdue"|"unknown" },
                      antivirus: { state, name|null }, encryption: { state, volumes: [{drive, protection, status, method}] },
                      local_admins: { state, count|null, members: [{name, kind, source}] },
-                     screen_lock: { state: "ok"|"off"|"long"|"unknown"|"not_reported", minutes|null },
-                     firewall: { state, off_profiles: string[], profiles: {domain, private, public: bool|null} },
-                     activation: "licensed"|"not_licensed"|"unknown",
+                     screen_lock: { state: "ok"|"off"|"long"|"unknown"|"not_reported"|"not_applicable", minutes|null },
+                     firewall: { state, off_profiles: string[], profiles: {domain, private, public: bool|null}, tool|null },
+                     activation: "licensed"|"not_licensed"|"unknown"|"not_applicable",
                      risky_ports: [{ port, name, severity, protos, process }],   // critical and warning only
                      logins, failed_logins, login_users, last_login_at|null }    // the last 30 days
 ```
+- **Linux devices** (`os_family: "linux"`, `app/linux.py`) get their own rules, never the Windows ones: `updates` from `linux_updates` (the security updates when the distribution tells them apart, else every pending update; `overdue` = 10+ or no upgrade for 30 days, the Security page's rule; `last_installed_at` = the last upgrade), `encryption` = LUKS on `/` (`volumes`: `drive` = mount point, `status` = device, `method` "LUKS"), `firewall` = the Linux firewall (`tool` ufw / firewalld / nftables / iptables; `profiles` all null, `off_profiles` empty), `local_admins` = the sudo / wheel / admin members. `antivirus.state`, `screen_lock.state` and `activation` are `"not_applicable"`. Excel: "Not applicable (Linux)" in those cells, firewall "Off (ufw)" with empty profile cells. When the report has Linux devices, the Summary says so ("Linux devices (the Windows-only checks are not applicable)") and the rows that count both systems are named for both ("Updates (Windows and Linux): …", "Disk encrypted (BitLocker / LUKS)", "Firewall off (Windows: any profile; Linux)"); a Windows-only report keeps the Windows names. The page does the same with its tile and section labels.
 - Work hours summary: a day on two PCs counts once (start = the earliest, end = the latest). Its active time is at most the day's span (first to last activity + 5 minutes), so a PC and the RDP server it works on, which both see the same keyboard, are not added up; idle fills at most the rest. The daily rows stay per PC as the agents sent them.
 - `overdue` = 10+ pending updates or none installed in 30 days (the Security page's critical rule). `reporting` = seen within 24 hours. The status fields use the Security page's rules (`risk.py`).
 - Logins count like the Login history page (duplicates, RDP reconnect checks and password checks left out).
@@ -1285,22 +1356,34 @@ Linux PCs and servers run the Orbit Linux agent (`agent/linux`): Zabbix Agent 2 
 **Installer.** `infra/tools/New-OrbitLinuxInstaller.ps1` builds `Orbit-Agent-Linux-<version>.tar.gz` (folder `Orbit-Agent-Linux-<version>/` with `install-orbit-linux.sh`, `bin/orbit-root-ca.crt`, `bin/orbit-zabbix.psk`, Linux file modes); `-Upload` copies it into the server's installer folder (as for the zip).
 - `GET /agent-installer` adds `linux: {available, version, filename, size_bytes, sha256, built_at, reason}` (the newest tarball; `reason` when none).
 - `GET /agent-installer/download?os=linux` (`application/gzip`) and `POST /agent-installer/link {os: "linux"}` (the token carries `os: "linux"`): the same right (`devices.install`), 1-hour links, rate limits and audit (`os: "linux"` in the details) as the zip; `version=` for super admins only.
+- **Orbit Linux Setup** (`agent/linux/orbit-linux-setup.py`, on the public page and at `GET /setup/orbit-linux-setup.py`) installs from the same tarball the way Orbit Setup.exe does: `GET /setup/info` (`code_required`, `package_linux`), `GET /setup/package?os=linux`, then `POST /setup/enroll` with the update identity from `/var/lib/orbit/update-id` (see "Orbit Setup: install codes and enrollment").
 - The dashboard's Install agent dialog has a Linux tab: the network check (`timeout 3 bash -c '</dev/tcp/<orbit>/10051' && echo "Orbit reachable"`), the download or `curl -fkLo <file> '<1-hour link>'`, `echo '<sha256>  <file>' | sha256sum -c -`, `tar -xzf <file> && cd <folder>`, `sudo bash install-orbit-linux.sh`.
 
 ## Restrictions (Phase 3)
 USB storage, downloads, copy-paste in RDP sessions and the other blocks (`app/restrictions.py`, `routers/restrictions.py`, migration `0017`). The agent side (the fixed setting list, the policy format, the `orbit.policy` report) is **docs/policy-contract.md**; this section is the dashboard API.
 
-**Model.** A *profile* holds all 15 settings, each `{mode: "off"|"report"|"enforce", value, ssids?}` (`ssids` for `wifi_office_only` only). *Assignments*: `default` (everyone), `rdp_hosts` (RDP servers and shared PCs), `branch`, `room`, `device`. A device's profile is the first match of **device → RDP-host profile (types `rdp_server`, `shared_pc`) → room → branch → default** (`restrictions.PRECEDENCE`); then *exceptions* replace single settings of one device. RDP-only settings (`rdp_clipboard`, `rdp_drives`, `rdp_devices`) apply to RDP hosts only. Restrictions apply to approved Windows devices with the Orbit agent (`applies_to`); Linux hosts get none.
+**Model.** A *profile* holds all 15 settings, each `{mode: "off"|"report"|"enforce", value, ssids?}` (`ssids` for `wifi_office_only` only). *Assignments*: `default` (everyone), `rdp_hosts` (RDP servers and shared PCs), `branch`, `room`, `device`. RDP-only settings (`rdp_clipboard`, `rdp_drives`, `rdp_devices`) apply to RDP hosts only. Restrictions apply to approved Windows devices with the Orbit agent (`applies_to`); Linux hosts get none.
+
+**Precedence** (`restrictions.PRECEDENCE = ("device", "rdp_hosts", "room", "branch", "default")`, `Assignments.for_device`). A device takes **one whole profile**, the first that exists in this order:
+1. **device**: the profile set on this PC itself;
+2. **rdp_hosts**: the RDP-host profile, for types `rdp_server` and `shared_pc` only;
+3. **room**: its room's profile;
+4. **branch**: its branch's profile;
+5. **default**: the profile for everyone (always set; it can't be cleared).
+
+The RDP-host profile comes **before** room and branch on purpose: RDP servers sit in the server room and shared PCs in ordinary rooms, and a room profile written for desk PCs (no RDP clipboard rules, Wi-Fi only, screen lock) must never land on a server many people work on; a profile set on that one server still wins. Profiles never merge: settings a profile has "off" stay off even if a less specific profile enforces them. Then **exceptions** (`restriction_exceptions`, one per device and setting, with a note) replace **single settings** of that one device on top of whichever profile won (source `exception`); everything else comes from the profile. The device page and the compliance list show where each setting came from (`source`: `exception`, `device`, `rdp_hosts`, `room`, `branch`, `default`, `none`). Last, while an **unlock** is active the agent treats that one setting as off until its end time, and the **emergency pause** sends every PC an empty policy.
 
 **First start** (no profile yet, `ensure_defaults`): the plan's five profiles **IT (open)**, **Standard office**, **Back office / KYC**, **Dealer desk (Trading PC)**, **RDP servers / shared PCs**, every setting in **report** mode; `default` = Standard office, `rdp_hosts` = RDP servers / shared PCs. Nothing is enforced until a super admin switches a setting to Enforce.
 
 **App settings** (super admin + step-up): `restrictions.change_window` `{start: "23:45", end: "08:00", weekends: true}` (IST; start after end = overnight), `restrictions.unlock_max_minutes` (240; 5–1440), `restrictions.paused` `{on, by, at, reason}`.
 
-**Rights.** Reading (summary, profiles, assignments, compliance, device detail, exceptions, unlocks, blocked): any of `restrictions.view`, `restrictions.assign`, `restrictions.unlock` (else 403), with devices in the user's **see** scope. `restrictions.assign`: assignments on branches the user fully owns, rooms and devices in the **manage** scope, exceptions and "Apply now" (control guard rails: approved, manage scope; step-up last; refusals audited). `restrictions.unlock`: unlocks (same guard rails, reason required). Profiles, the `default` / `rdp_hosts` assignments, the emergency pause and the settings: super admins + step-up.
+**Rights.** Reading (summary, profiles, assignments, compliance, device detail, exceptions, unlocks, blocked): any of `restrictions.view`, `restrictions.assign`, `restrictions.unlock` (else 403), with devices in the user's **see** scope. `restrictions.assign`: assignments on branches the user fully owns, rooms and devices in the **manage** scope, exceptions and "Apply now" (control guard rails: approved, manage scope; step-up last; refusals audited). `restrictions.unlock`: unlocks (same guard rails, reason required) and deciding USB access requests from the tray (approve = an unlock with step-up; decline without). Profiles, the `default` / `rdp_hosts` assignments, the emergency pause and the settings: super admins + step-up.
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| GET | `/agent/policy?device_key=` | header `Authorization: Orbit-Agent <update identity>` | The policy (policy-contract §2). The identity must be the one the device already has (never claimed: 403 `agent_identity_unknown` / `agent_identity_mismatch`); 401 without it; 404 `unknown_device` for an unknown key; 429 after 12 fetches in 10 minutes per key. A device Orbit knows that gets no policy (retired, pending, Linux) gets an **all-off policy** (`settings: {}`), because the agent keeps its cached policy on any error answer. Paused: `paused: true`, `settings: {}`. Records `last_fetch_at` / `served_version`. |
+| GET | `/agent/policy?device_key=` | header `Authorization: Orbit-Agent <update identity>` | The policy (policy-contract §2). The identity must be the one the device already has (never claimed: 403 `agent_identity_unknown` / `agent_identity_mismatch`); 401 without it; 404 `unknown_device` for an unknown key; 429 after 12 fetches in 10 minutes per key. A device Orbit knows that gets no policy (retired, pending, Linux) gets an **all-off policy** (`settings: {}`), because the agent keeps its cached policy on any error answer. Paused: `paused: true`, `settings: {}`. Records `last_fetch_at` / `served_version`. A device that gets a policy also gets `request_token` (fresh each answer, hashed on the server, the one before stays valid; policy-contract §5); an all-off answer has none and deletes the stored one. |
+| POST | `/agent/usb-requests` | `{device_key, username, reason, minutes}` (minutes 30 / 60 / 120 / 240), header `Authorization: Orbit-Request <request_token>` | The tray's "Ask IT for USB access" (policy-contract §5). `201 {id, state: "pending", minutes, created_at, expires_at, decided_at, note, until, active, poll_seconds}`. 401 `request_token_required`, 403 `request_token_invalid`, 404 `unknown_device`, 409 `not_applicable` / `usb_not_blocked` (USB storage not enforced as read only, company only or blocked here, or paused) / `already_unlocked`, 422 (minutes, the unlock limit, reason 3–200), 429 `too_many_open` (3 open per device) / `daily_limit` (10 per device in 24 hours) / `too_many_requests` (6 tries per key in 10 minutes). Event `usb_access_requested` (info). Messages are for the PC user. Expires after an hour unanswered. |
+| GET | `/agent/usb-requests/{id}` | same header (the token of the request's device) | The request's status as above: `approved` (`until`, `active`, IT's `note`), `declined` (`note`), `expired`; never who decided. 404 `unknown_request`; 429 after 40 checks in 10 minutes. |
 | GET | `/restrictions/summary` | – | `{as_of, paused: {on, by, at, reason}, window: {start, end, weekends}, in_window, unlock_max_minutes, market: {open, segments[], until}, catalog: [{key, label, help, rdp_only, values: [{value, label}]}], rights: {view, assign, unlock, edit_profiles}}` |
 | PATCH | `/restrictions/settings` | `{window?, unlock_max_minutes?}` | Summary. Super admin + step-up; audit `restrictions.settings {window?: {from, to}, unlock_max_minutes?: {from, to}}`; 422 for a bad time. |
 | POST | `/restrictions/pause` | `{on, reason}` (reason ≥ 3 characters to pause) | `{paused, job_id|null, devices}`. Pausing starts a `policy.apply` job on every online linked device (the rest within 15 minutes). Audit `restrictions.pause` / `restrictions.resume {reason, job_id, devices}`. |
@@ -1310,23 +1393,50 @@ USB storage, downloads, copy-paste in RDP sessions and the other blocks (`app/re
 | DELETE | `/restrictions/profiles/{id}` | – | 204; 409 `profile_in_use` while assigned anywhere. Audit `restrictions.profile_delete`. |
 | GET | `/restrictions/assignments` | – | `{default, rdp_hosts: {profile_id, profile_name, source}, can_assign_base, branches: [{id, name, code, profile_id|null, effective, can_assign, rooms: [{id, name, code, profile_id|null, effective, devices, can_assign}]}], devices: [{device_id, hostname, type, branch_name, room_name, profile_id, profile_name, can_assign}], profiles: [{id, name}]}` |
 | POST | `/restrictions/assignments` | `{target, target_id?, profile_id|null}` (null clears; `default` can't be cleared: 422) | The tree again. Step-up. Audit `restrictions.assign {target, label, from, to}`. A branch the user owns only partly: 403 ("set the profile on those rooms"); a device must be approved with the agent (409 `not_applicable`). |
-| GET | `/restrictions/compliance` | `state?, branch_id?, room_id?, profile_id?, setting?` | `{as_of, items: [{device_id, hostname, alias, type, branch_id, branch_name, room_id, room_name, profile_id, profile, profile_source, state, settings: {key: {mode, required, actual, state, detail}}, checked_at, policy_current, agent_version, unlocks, trading, can_manage}], totals: {devices, compliant, drift, error, pending, not_supported, not_reported, paused, report_only, off}}`. `state` filters the device's overall state, or with `setting` that setting's state (`not_reported` when the PC sent nothing). `totals` count before the state / profile / setting filters. |
-| GET | `/restrictions/devices/{id}` | – | `{device_id, hostname, applies, reason, profile_id, profile, profile_source, profile_source_label, state, reported, agent_version, edition, checked_at, last_fetch_at, policy_version, applied_version, policy_current, paused, trading, stricter_allowed, settings: [{key, label, mode, value, ssids, source, source_label, note, exception_id, required, actual, state, detail, checked_at, unlock_id, unlocked_until}], unlocks (active), unlock_history (20), exceptions, history (the last 50 state changes), blocked (20), usb_devices, errors, unlock_max_minutes, can_assign, can_unlock}` |
+| GET | `/restrictions/compliance` | `state?, branch_id?, room_id?, profile_id?, setting?` | `{as_of, items: [{device_id, hostname, alias, type, branch_id, branch_name, room_id, room_name, profile_id, profile, profile_source, state, settings: {key: {mode, required, actual, state, detail}}, checked_at, policy_current, agent_version, unlocks, trading, can_manage, silent_since|null}], totals: {devices, silent, compliant, drift, error, pending, not_supported, not_reported, paused, report_only, off}}`. `state` filters the device's overall state (also `silent`), or with `setting` that setting's state (`not_reported` when the PC sent nothing). `totals` count before the state / profile / setting filters. `silent_since`: state `silent`, the PC's last report. |
+| GET | `/restrictions/devices/{id}` | – | `{device_id, hostname, applies, reason, profile_id, profile, profile_source, profile_source_label, state, reported, agent_version, edition, checked_at, last_fetch_at, policy_version, applied_version, policy_current, paused, trading, stricter_allowed, settings: [{key, label, mode, value, ssids, source, source_label, note, exception_id, required, actual, state, detail, checked_at, unlock_id, unlocked_until}], unlocks (active), unlock_history (20), exceptions, history (the last 50 state changes), blocked (20), usb_devices, errors, unlock_max_minutes, can_assign, can_unlock, silent_since|null, silent_detail|null}` (`silent_detail`: state `silent` in plain English with what to do; the card shows it as a red banner) |
 | GET | `/restrictions/exceptions?device_id=` | – | `[{id, device_id, hostname, branch_name, room_name, setting, setting_label, mode, value, value_label, ssids, note, created_by, created_at, can_change}]` |
 | POST | `/restrictions/devices/{id}/exceptions` | `{setting, mode, value, ssids?, note}` (note ≥ 3) | `201 Exception` (one per device and setting; a second replaces it). Audit `restrictions.exception {target, result, setting, from, to}`. |
 | DELETE | `/restrictions/devices/{id}/exceptions/{setting}` | – | 204. Audit `restrictions.exception_delete`. |
 | GET | `/restrictions/unlocks?status=active|history&device_id=` | – | `{items: [Unlock], as_of}` (history: newest first, ≤ 500). `Unlock = {id, device_id, hostname, branch_name, room_name, setting, setting_label, starts_at, until, reason, created_by, created_at, ended_at, ended_by, active, can_end, job_id?}` |
 | POST | `/restrictions/devices/{id}/unlocks` | `{setting, minutes | until, reason}` | `201 Unlock`. Only an **enforced** setting (409 `nothing_to_unlock` for report / off); 5 minutes to the limit (422); reason ≥ 3. An active unlock of the same setting is ended and replaced. Starts a `policy.apply` job when the PC has a remote-control link (`job_id`), raises event `restriction_unlocked` (info). Audit `restrictions.unlock {setting, minutes, until, reason, unlock_id, replaced, job_id}`. The PC ends it on its own clock. |
 | POST | `/restrictions/devices/{id}/unlocks/{unlock_id}/end` | – | Unlock (ended now); 409 `unlock_ended`. Starts a `policy.apply` job when linked. Audit `restrictions.unlock_end`. |
+| GET | `/restrictions/requests?status=pending|history&device_id=` | – | USB access requests from the tray (Restrictions → USB requests). `{items: [Request], pending, as_of}`; pending oldest first, history (approved / declined / expired) newest first, ≤ 500; `pending` = waiting now in the user's view (the tab's count). Stale pending requests are marked expired on read. `Request = {id, device_id, hostname, alias, branch_name, room_name, username, reason, minutes, state, created_at, expires_at, decided_by, decided_at, note, unlock_id, until, active, can_decide}` (`can_decide`: `restrictions.unlock`, manage scope, still pending). |
+| POST | `/restrictions/requests/{id}/approve` | `{minutes?, note?}` (minutes default: what was asked; note ≤ 200, shown to the PC user) | Request (`approved`, `unlock_id`, `until`). Makes the unlock through `POST /restrictions/devices/{id}/unlocks` (right `restrictions.unlock`, guard rails, step-up, limit, `restriction_unlocked` event, `policy.apply` job, audit `restrictions.unlock` with reason "Asked on the PC by <user>: <reason>") plus audit `restrictions.request_approve {request_id, username, reason, asked_minutes, minutes, note, unlock_id, job_id}`. 409 `request_decided` / `request_expired`; a refused unlock (e.g. 409 `nothing_to_unlock`) leaves the request pending. |
+| POST | `/restrictions/requests/{id}/decline` | `{note?}` (≤ 200, shown to the PC user) | Request (`declined`). `restrictions.unlock` + manage scope (refusals audited), no step-up (nothing changes on the PC). Audit `restrictions.request_decline {request_id, username, reason, note}`. 409 `request_decided` / `request_expired`. |
 | GET | `/restrictions/blocked?device_id&setting&days=30` | – | `{items: [{id, device_id, hostname, branch_name, room_name, at, setting, setting_label, what, would}], as_of}` newest first, ≤ 500; `would` = report mode ("would have been blocked"). |
 | POST | `/restrictions/apply` | `{device_ids?, branch_ids?, room_ids?}` | `201 Job` of kind **`policy.apply`** ("Apply restrictions now on 12 devices"): MeshCentral runs `schtasks /run /tn "\Orbit\Orbit Policy"` as SYSTEM; exit 0 → ok, 1 → failed "The Orbit Policy task is not on this PC (it comes with Orbit agent 0.3.0)". Linux hosts are skipped. Expires after 30 minutes; Retry works. Audit `policy.apply` per device. Jobs page right: `restrictions.assign`. |
 
-**Device states** (`state`): `compliant` (every enforced setting OK) · `drift` (a setting in drift or conflict) · `error` · `pending` (restart pending / waiting for the window) · `not_supported` (an *enforced* setting can't work there) · `report_only` (nothing enforced) · `off` (every setting off) · `paused` · `not_reported` (no `orbit.policy` yet, or from an agent older than 0.3.0). `policy_current`: the version the PC applied equals the one it should have now.
+**Device states** (`state`, worst first): `silent` (it stopped reporting after a drift, see below) · `compliant` (every enforced setting OK) · `drift` (a setting in drift or conflict) · `error` · `pending` (restart pending / waiting for the window) · `not_supported` (an *enforced* setting can't work there) · `report_only` (nothing enforced) · `off` (every setting off) · `paused` · `not_reported` (no `orbit.policy` yet, or from an agent older than 0.3.0). `policy_current`: the version the PC applied equals the one it should have now.
 
 **`stricter_allowed`** = not (Trading PC — the "Trading PC" flag or an address on a trading network, the power rule — and (a segment is open, `power.market_open_now`, which knows MCX's 23:30 / 23:55 close, or now is outside the change window)).
 
-**The `orbit.policy` loop** (zabbix mode, every 5 minutes, `policy_loop`): every value since the previous run, oldest first (the first run: the latest). Per device the status row, the latest state per setting (all 15 are stored; views show the ones that apply), a `restriction_state_changes` row on every state change, and blocked items once each (key = SHA-256 of time, setting, what). **Events only on a change**: into `drift` → `restriction_drift` (warning; critical at the third drift in 24 hours), into `conflict` → critical; new blocked storage items (`usb_storage`, `cd_dvd`, `phones_storage`, not in report mode) → one `usb_blocked` (info) per device and run. A device whose inventory says agent < 0.3.0 and whose last report is over an hour old is reset to "not reported". State changes and blocked rows are kept 400 days. Demo mode seeds believable states instead (no events).
+**The `orbit.policy` loop** (zabbix mode, every 5 minutes, `policy_loop`): every value since the previous run, oldest first (the first run: the latest). Per device the status row, the latest state per setting (all 15 are stored; views show the ones that apply), a `restriction_state_changes` row on every state change, and blocked items once each (key = SHA-256 of time, setting, what). **Events only on a change**: into `drift` → `restriction_drift` (warning; critical at the third drift in 24 hours), into `conflict` → critical; new blocked storage items (`usb_storage`, `cd_dvd`, `phones_storage`, not in report mode) → one `usb_blocked` (info) per device and run. A device whose inventory says agent < 0.3.0 and whose last report is over an hour old is reset to "not reported". State changes and blocked rows are kept 400 days. Demo mode seeds believable states instead (no events; one PC, the first drifting office PC, is `silent`).
 
-**Security page** (`GET /security`): `restrictions: {devices, compliant, drift, error, pending, not_supported, report_only, off, not_reported, paused}` and issues of kind `restriction_drift` (warning; critical for a conflict), one per drifting setting.
+**Agent silent after a drift** (PHASE3-PLAN §8 and §10; `restrictions.check_silent`, run by the loop after the reports). A PC that changed a restriction back (drift / conflict) or really blocked something (not "would be blocked"), and then stops sending `orbit.policy`, may have had its policy task stopped or its agent tampered with by a local admin. Thresholds (constants in `app/restrictions.py`):
 
-**Compliance Excel**: Summary rows "Restrictions: compliant / drift or error / not supported / report only / not reported", and the sheets **Restrictions** (Name, Branch → Room, Profile, PC state, Setting, Mode, Required, Actual, State, Last checked (IST); one row per PC and active setting, one row for a PC without a report) and **Unlocks** (Name, Branch → Room, Setting, Unlocked by, From, Until, Ended early, Ended by, Minutes, Reason; the last 365 days).
+| Constant | Value | Meaning |
+|---|---|---|
+| `SILENT_AFTER` | 30 minutes | no `orbit.policy` for this long (6 missed 5-minute reports) |
+| `SILENT_LOOKBACK` | 24 hours | Zabbix agent still running: a drift / conflict or a blocked item in the 24 hours before the PC's last report counts |
+| `SILENT_SOON` | 1 hour | the PC went fully silent (offline): only a drift or a blocked item in the last hour before its last report counts (a PC switched off at the end of the day hours after a drift is not flagged) |
+| `ALIVE_WINDOW` | 10 minutes | the Zabbix agent counts as running when `Device.last_seen_at` is this recent and the device isn't offline; it must also have been back online (its latest `device_online` event) for `SILENT_AFTER`, so a PC that has just started has time to report |
+| `LOOP_GAP` | 10 minutes | only silence Orbit watched itself counts: after an Orbit restart, a paused VM or two failed loop runs the 30 minutes start again (a backlog Zabbix still has to pass on never looks like silence) |
+
+When it applies: `restriction_device_status.silent_at` is set and **one** event `restriction_drift`, severity **critical**, is raised ("Restrictions silent on HO-R2-PC11: the Orbit agent runs, but no restriction report since 05 Oct 14:05 IST, after USB storage was changed on it" / "…: the PC went silent at 05 Oct 14:05 IST, soon after SanDisk Cruzer 32 GB was blocked"). No repeats while it stays silent; the PC's next report clears `silent_at` (a later silence is a new one). The device's state is `silent` (worst first) on Control → Restrictions (own filter and total), on its Restrictions card (banner with `silent_detail`), in the compliance report and on the Security page.
+
+**Security page** (`GET /security`): `restrictions: {devices, silent, compliant, drift, error, pending, not_supported, report_only, off, not_reported, paused}` and issues of kind `restriction_drift`: one per drifting setting (warning; critical for a conflict) and one critical "Stopped reporting restrictions after a drift" for a `silent` device.
+
+**Compliance report** (`GET /reports/compliance`, `reports.compliance` right and scope; `restrictions.report_rows`). `restrictions` (null on older servers):
+```
+ComplianceRestrictions = { drift_days: 30, unlock_days: 365,
+  summary: { devices, silent, drift, error, pending, not_supported, not_reported, paused, report_only, compliant, off,
+             not_applicable,     // Linux devices of the report (no restriction engine)
+             drift_changes,      // changes into drift or conflict in the last drift_days, all devices
+             active_unlocks, unlocks },   // unlocks: started in the last unlock_days
+  devices: [{ id, hostname, alias, type, branch_name, room_name, profile|null, profile_source, state,
+              drift_count,       // this device's changes into drift or conflict in the last drift_days
+              drifting: string[],   // the settings in drift or conflict now (labels)
+              active_unlocks: [{setting, setting_label, until}], checked_at|null, silent_since|null }] }
+```
+The device states and counts are the same as Control → Restrictions (`totals`). The page shows a "Restrictions compliant" tile and a **Restrictions** table (state worst first, drifts, unlocked now, last checked; printable like the rest). Excel: Summary rows "Restrictions: compliant / drift (changed on the PC) or error / silent after a drift (stopped reporting) / waiting (restart or change window) / not supported / report only / not reported (agent older than 0.3.0)", "Restrictions: not applicable (Linux)" (only with Linux devices), "Restriction drifts in the last 30 days", "Restrictions unlocked now", "Restriction unlocks in the last 365 days"; the sheets **Restrictions** (Name, Branch → Room, Profile, PC state, Setting, Mode, Required, Actual, State, Last checked (IST); one row per PC and active setting, one row for a PC without a report, one "Not applicable (Linux: no restriction engine)" row per Linux device) and **Unlocks** (Name, Branch → Room, Setting, Unlocked by, From, Until, Ended early, Ended by, Minutes, Reason; the last 365 days).

@@ -5,22 +5,26 @@ from __future__ import annotations
 import ipaddress
 import re
 import uuid
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
 from .. import audit, device_identity, rdp_clients, risk
+from .. import device_categories as dc
 from .. import setup as orbit_setup
 from ..data_usage import DATA_SORTS, DeviceSort
 from ..data_usage import sort_value as data_sort_value
 from ..db import LIKE_ESCAPE, contains_pattern
-from ..deps import DbDep, ProviderDep, ScopeDep, check_step_up, require_permission
+from ..deps import DbDep, ProviderDep, ScopeDep, SuperAdminStepUpDep, check_step_up, require_permission
+from ..device_purge import purge_device
 from ..device_users import users_info
 from ..errors import ApiError, not_found
 from ..live import ensure_fresh
-from ..models import Branch, Device, Enrollment, Network, Room, User
+from ..models import Branch, Device, DeviceCategory, Enrollment, Event, Network, Room, User
 from ..net_purpose import IpNet, effective_internet, in_network
 from ..providers.base import METRIC_UNITS
 from ..providers.zabbix import ZabbixError
@@ -125,6 +129,28 @@ def _room_or_404(db: DbDep, room_id: int) -> Room:
     return room
 
 
+def _category(db: DbDep, category_id: int | None) -> DeviceCategory | None:
+    """The category for an id (None for None); 422 invalid_category when it doesn't exist."""
+    try:
+        return dc.find(db, category_id)
+    except dc.CategoryError as exc:
+        raise ApiError(exc.status, exc.code, exc.detail) from exc
+
+
+def _categories_by_id(db: DbDep, ids: Iterable[int | None]) -> dict[int, DeviceCategory]:
+    """Every category asked for, checked before anything changes (422 invalid_category for one that doesn't exist)."""
+    out: dict[int, DeviceCategory] = {}
+    for cid in {i for i in ids if i}:
+        cat = _category(db, cid)
+        if cat is not None:
+            out[cid] = cat
+    return out
+
+
+def _who(user: User) -> str:
+    return (user.full_name or "").strip() or user.username
+
+
 def _set_serves(db: DbDep, scope: Scope, d: Device, changes: dict[str, Any], dtype: str) -> dict[str, Any]:
     """PATCH serves_branch_id / serves_room_id. Returns audit detail (old values)."""
     if dtype not in SERVING_TYPES:
@@ -181,6 +207,7 @@ def list_devices(
     antivirus: AntivirusState | None = None,
     network: str | None = None,
     sort: DeviceSort | None = None,
+    category_id: Annotated[int | None, Query(ge=0)] = None,  # 0 = devices without a category
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> DeviceList:
@@ -198,6 +225,8 @@ def list_devices(
         query = query.where(Device.room_id.in_(select(Room.id).where(Room.branch_id == branch_id)))
     if type is not None:
         query = query.where(Device.type == type)
+    if category_id is not None:
+        query = query.where(Device.category_id.is_(None) if category_id == 0 else Device.category_id == category_id)
     if q:
         like = contains_pattern(q)
         query = query.where(
@@ -251,6 +280,16 @@ def _requested_at(db: DbDep, devices: list[Device]) -> dict[int, datetime]:
     out: dict[int, datetime] = {}
     for device_id, key, at in rows:
         did = device_id if device_id in ids else by_key.get(key)
+        if did is not None and at is not None and (did not in out or at > out[did]):
+            out[did] = at
+    # A retired PC that reports again comes back to Pending with a "new_device" event: that is its new request
+    # (otherwise it would show the day Orbit first saw it, months ago).
+    back = db.execute(
+        select(Event.device_id, func.max(Event.at))
+        .where(Event.kind == "new_device", Event.device_id.in_(ids))
+        .group_by(Event.device_id)
+    ).all()
+    for did, at in back:
         if did is not None and at is not None and (did not in out or at > out[did]):
             out[did] = at
     return out
@@ -360,6 +399,7 @@ def restore_device(
 @router.post("/approve-bulk", response_model=ApproveBulkOut)
 def approve_bulk(body: ApproveBulkIn, request: Request, db: DbDep, scope: ScopeDep, user: ManageDep) -> ApproveBulkOut:
     fallback_room = _room_or_404(db, body.room_id) if body.room_id is not None else None
+    categories = _categories_by_id(db, (body.categories or {}).values())
     rooms_by_code = {
         (b_code.upper(), r_code.upper()): r
         for r, b_code, r_code in db.execute(select(Room, Branch.code, Room.code).join(Branch)).tuples().all()
@@ -367,6 +407,7 @@ def approve_bulk(body: ApproveBulkIn, request: Request, db: DbDep, scope: ScopeD
     now = utcnow()
     approved: list[int] = []
     skipped: list[SkippedOut] = []
+    category_changes: dict[int, dict[str, Any] | None] = {}
     for device_id in dict.fromkeys(body.ids):
         d = db.get(Device, device_id)
         if d is None or not scope.manages_device(d):
@@ -393,6 +434,10 @@ def approve_bulk(body: ApproveBulkIn, request: Request, db: DbDep, scope: ScopeD
             skipped.append(SkippedOut(id=device_id, reason=reason))
             continue
         orbit_setup.apply_pending(db, d)  # Orbit Setup's details and consent, if the sync hasn't copied them yet
+        if body.categories and device_id in body.categories:
+            # Still pending: the admin's choice wins over Orbit Setup's (no market-hours warning before approval).
+            cid = body.categories[device_id]
+            category_changes[d.id] = dc.set_category(db, d, categories.get(cid) if cid else None, _who(user))
         d.state = "approved"
         d.room_id = room.id
         d.approved_at = now
@@ -414,6 +459,11 @@ def approve_bulk(body: ApproveBulkIn, request: Request, db: DbDep, scope: ScopeD
             **({"use_requested_room": True} if body.use_requested_room else {}),
             "room_id": body.room_id,
             **({"types": {str(k): v for k, v in body.types.items() if k in approved}} if body.types else {}),
+            **(
+                {"categories": {str(k): v for k, v in category_changes.items() if v is not None and k in approved}}
+                if any(v is not None for v in category_changes.values())
+                else {}
+            ),
         },
         commit=False,
     )
@@ -533,7 +583,11 @@ def approve_device(
         room = asked
     if not scope.sees_room(room.id, room.branch_id):
         raise ApiError(404, "room_not_found", "Room not found")
+    picked = "category_id" in body.model_fields_set
+    category = _category(db, body.category_id) if picked else None
     setup_fields = orbit_setup.apply_pending(db, d)  # Orbit Setup's details and consent, if not copied yet
+    # The admin's category wins over Orbit Setup's; still pending here, so no market-hours warning.
+    category_change = dc.set_category(db, d, category, _who(user)) if picked else None
     d.state = "approved"
     d.room_id = room.id
     d.approved_at = utcnow()
@@ -544,6 +598,8 @@ def approve_device(
     detail["room_id"] = room.id
     if setup_fields:
         detail["setup_fields"] = setup_fields
+    if category_change is not None:
+        detail["category"] = category_change
     if body.hostname and body.hostname.strip() and body.hostname.strip() != d.hostname:
         detail["hostname_from"] = d.hostname
         d.hostname = body.hostname.strip()
@@ -567,6 +623,26 @@ def update_device(
     d = _get_managed(db, scope, device_id)
     changes = body.model_dump(exclude_unset=True)
     detail = dict(changes)
+    category: DeviceCategory | None = None
+    if "category_id" in changes:
+        category = _category(db, changes["category_id"])
+        detail.pop("category_id")
+        if d.state == "approved" and dc.lowers_guard(d, category):
+            # Taking "protected during market hours" away lowers the power rules: "Confirm it's you" first (B10).
+            try:
+                check_step_up(request, user)
+            except ApiError:
+                db.rollback()
+                audit.record(
+                    db,
+                    request,
+                    user,
+                    "device.update",
+                    "device",
+                    d.id,
+                    {"category_id": changes["category_id"], "result": "refused", "reason": "step_up_required"},
+                )
+                raise
     if "serves_branch_id" in changes or "serves_room_id" in changes:
         detail.update(_set_serves(db, scope, d, changes, changes.get("type") or d.type))
     if changes.get("room_id") is not None:
@@ -592,6 +668,10 @@ def update_device(
                 raise ApiError(exc.status, exc.code, exc.detail) from exc
             setattr(d, field, value)
             detail[field] = value
+    if "category_id" in changes:
+        moved = dc.set_category(db, d, category, _who(user))
+        if moved is not None:
+            detail["category"] = moved
     audit.record(db, request, user, "device.update", "device", d.id, detail, commit=False)
     db.commit()
     db.expire_all()
@@ -681,6 +761,49 @@ def resolve_identity(
     db.expire_all()
     d = _get_visible(db, scope, d.id)
     return _detail(db, provider, scope, d)
+
+
+class PurgeIn(BaseModel):
+    confirm_hostname: str = Field(max_length=128)
+
+
+class PurgeOut(BaseModel):
+    hostname: str
+    deleted: dict[str, int]
+    zabbix_note: str
+
+
+@router.post("/{device_id}/purge", response_model=PurgeOut)
+def purge_device_route(
+    device_id: int, body: PurgeIn, request: Request, db: DbDep, user: SuperAdminStepUpDep
+) -> PurgeOut:
+    """Delete a RETIRED device and everything tied to it, for good (super admin + "Confirm it's you"). The body must
+    repeat the hostname. The audit log stays; one `device.purge` row is added. The Zabbix host is not touched."""
+    d = db.get(Device, device_id)
+    if d is None:
+        raise not_found("Device")
+    if d.state != "retired":
+        raise ApiError(409, "not_retired", "Only a retired device can be deleted for good. Retire it first.")
+    if body.confirm_hostname != d.hostname:
+        raise ApiError(422, "hostname_mismatch", "The hostname you typed does not match this device")
+    hostname, serial, dev_id = d.hostname, d.serial, d.id
+    counts = purge_device(db, d)
+    audit.record(
+        db,
+        request,
+        user,
+        "device.purge",
+        "device",
+        dev_id,
+        {"hostname": hostname, "serial": serial, "deleted": counts},
+        commit=False,
+    )
+    db.commit()
+    return PurgeOut(
+        hostname=hostname,
+        deleted=counts,
+        zabbix_note="The Zabbix host was not touched. Remove it in Zabbix if it is still there.",
+    )
 
 
 @router.delete("/{device_id}", status_code=204)

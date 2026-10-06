@@ -73,6 +73,7 @@ from .models import (
 from .net_purpose import NetIndex, load_index
 from .power import market_open_now, on_trading_network
 from .providers.base import Provider
+from .text_rules import ssid_problem
 from .timeutil import as_utc, iso, parse_ts, utcnow
 
 log = logging.getLogger("orbit.restrictions")
@@ -274,9 +275,34 @@ DEFAULTS.setdefault(WINDOW_KEY, dict(DEFAULT_WINDOW))
 DEFAULTS.setdefault(UNLOCK_MAX_KEY, DEFAULT_UNLOCK_MAX)
 
 MAX_SSIDS = 20
-MAX_SSID_BYTES = 32
-_BAD_SSID = re.compile(r'["\x00-\x1f\x7f]')
 POLICY_FORMAT = 1
+EXCEPTION_MAX_DAYS = 30  # an exception always ends; then the setting falls back to the profile (C21.6)
+EXCEPTION_MIN_MINUTES = 5
+
+
+def strictness(key: str, entry: dict[str, Any]) -> int:
+    """How much a setting blocks: 0 = nothing (off, report only, or the loosest value), higher = stricter."""
+    if entry.get("mode") != "enforce":
+        return 0
+    value = str(entry.get("value") or "")
+    if key == "screen_lock":
+        return 1000 - int(value) if value.isdigit() else 0  # a smaller number of minutes is stricter
+    d = BY_KEY.get(key)
+    return d.values.index(value) if d is not None and value in d.values else 0
+
+
+def is_looser(key: str, before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """True when `after` blocks less than `before` (also: more Wi-Fi names allowed under office-Wi-Fi-only)."""
+    if strictness(key, after) < strictness(key, before):
+        return True
+    if key == "wifi_office_only" and strictness(key, after) > 0 and strictness(key, before) > 0:
+        return not set(after.get("ssids") or []) <= set(before.get("ssids") or [])
+    return False
+
+
+def loosened(before: dict[str, dict[str, Any]], after: dict[str, dict[str, Any]]) -> list[str]:
+    """Keys of the settings that `after` makes looser than `before` (both: effective settings of one device)."""
+    return [k for k, a in after.items() if k in before and is_looser(k, before[k], a)]
 
 
 def value_label(key: str, value: str | None) -> str:
@@ -310,8 +336,9 @@ def clean_ssids(raw: Any) -> list[str]:
         name = str(s or "").strip()
         if not name:
             continue
-        if _BAD_SSID.search(name) or len(name.encode("utf-8")) > MAX_SSID_BYTES:
-            raise ValueError(f'Wi-Fi network "{name[:40]}": at most 32 bytes, no quotes or control characters')
+        problem = ssid_problem(name)  # the one rule list (app/text_rules.py), equal to the agent's Test-PolSsid
+        if problem is not None:
+            raise ValueError(f'Wi-Fi network "{name[:40]}" is refused: {problem}')
         if name not in out:
             out.append(name)
     if len(out) > MAX_SSIDS:
@@ -665,7 +692,9 @@ class PolicyContext:
             market=market_open_now(db, now),
         )
 
-    def effective(self, d: Device) -> Effective:
+    def effective(self, d: Device, skip_exception: str | None = None) -> Effective:
+        """The device's settings now. An exception that has ended counts no more (the profile applies again);
+        `skip_exception` leaves one setting's exception out (what removing it would give)."""
         profile_id, source = self.assignments.for_device(d)
         profile = self.profiles.get(profile_id) if profile_id is not None else None
         raw = profile.settings if profile is not None and isinstance(profile.settings, dict) else {}
@@ -676,10 +705,17 @@ class PolicyContext:
             entry = stored_entry(sd.key, raw.get(sd.key)) if sd.key in raw else {"mode": "off", "value": sd.values[0]}
             settings[sd.key] = {**entry, "source": source if profile is not None else "none"}
         for e in self.exceptions.get(d.id, []):
-            if e.setting not in settings:
+            if e.setting not in settings or e.setting == skip_exception or as_utc(e.until) <= self.now:
                 continue
             entry = stored_entry(e.setting, {"mode": e.mode, "value": e.value, "ssids": e.ssids or []})
-            settings[e.setting] = {**entry, "source": "exception", "exception_id": e.id, "note": e.note}
+            settings[e.setting] = {
+                **entry,
+                "source": "exception",
+                "exception_id": e.id,
+                "note": e.note,
+                "exception_until": e.until,
+                "exception_by": e.created_by,
+            }
         return Effective(profile_id, profile.name if profile is not None else "", source, settings)
 
     def trading(self, d: Device) -> bool:
@@ -1736,6 +1772,7 @@ def seed_demo(db: Session, now: datetime | None = None) -> None:
                 value="allowed",
                 ssids=[],
                 note="Uploads KYC documents to the KRA portal",
+                until=now + timedelta(days=20),
                 created_by="admin",
                 created_at=now - timedelta(days=2),
                 updated_at=now - timedelta(days=2),

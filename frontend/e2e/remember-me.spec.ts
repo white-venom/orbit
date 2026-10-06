@@ -4,7 +4,8 @@
 import { expect, test, type Page } from '@playwright/test'
 import { ADMIN, apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, uiLogin, watchPage } from './helpers'
 
-const HINT = "Stay signed in for 7 days. Don't tick this on a shared PC."
+// The server's defaults: 7 days at most, and 3 days without use (auth.remember_idle_days).
+const HINT = "Stay signed in for 7 days (or until it is not used for 3 days). Don't tick this on a shared PC."
 
 const rememberBox = (page: Page) => page.getByRole('checkbox', { name: /Remember me on this computer/ })
 const passwordField = (page: Page) => page.getByLabel('Password', { exact: true })
@@ -178,7 +179,7 @@ test.describe('remember me and show password', () => {
     const card = page.locator('div.rounded-lg', { has: page.getByRole('heading', { name: 'Sign-in', exact: true }) })
     const allow = card.getByRole('checkbox', { name: /Offer "Remember me on this computer" on the sign-in page/ })
     await expect(allow).toBeChecked()
-    await expect(card.getByText(/^Ticked, the browser stays signed in for 7 days\./)).toBeVisible()
+    await expect(card.getByText(/^Ticked, the browser stays signed in for 7 days, or until it is not used for 3 days\./)).toBeVisible()
     const save = card.getByRole('button', { name: 'Save' })
     await expect(save).toBeDisabled()
     await allow.click()

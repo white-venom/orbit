@@ -12,6 +12,7 @@ import {
   progressText,
   screenshotApi,
   showsScreenshotButton,
+  skipLine,
   type Screenshot,
 } from '@/lib/screenshots'
 import { absoluteTime, relativeTime } from '@/lib/format'
@@ -130,6 +131,14 @@ function ScreenshotDialog({ d, onClose }: { d: DeviceDetail; onClose: () => void
               <Shot key={s.id} shot={s} />
             ))}
           </div>
+        ) : null}
+
+        {finished && current.length > 0 && (data?.job?.skipped ?? []).length > 0 ? (
+          <ul className="flex flex-col gap-0.5 text-xs text-muted">
+            {[...new Set((data?.job?.skipped ?? []).map(skipLine))].map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
         ) : null}
 
         {earlier.length > 0 ? (

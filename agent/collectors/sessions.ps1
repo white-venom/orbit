@@ -10,7 +10,8 @@
 #      disconnect_at, last_input_at, idle_seconds, cpu_pct, mem_mb, process_count, disk_read_bps,
 #      disk_write_bps, gpu_pct, connections, top_apps:[{name,count,cpu_pct,mem_mb}], foreground,
 #      helper_version (0.3.0: the session helper's agent version, null when unknown),
-#      processes:[{name,title,cpu_pct,mem_mb,count}]}]}
+#      processes:[{name,title,cpu_pct,mem_mb,count}],
+#      screens (from the session helper; null for old helpers): [{w,h,primary}]}]}
 # no switch (orbit.sessions): the same user entries as a bare JSON array (backward compatible).
 #
 # state: active | idle (active but idle > 15 min) | disconnected.
@@ -479,6 +480,16 @@ foreach ($s in $sessions) {
         try { $hl = ([datetime]::Parse([string]$h.last_input_at, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal)); if (-not $lastInput -or $hl -gt $lastInput) { $lastInput = $hl } } catch { }
     }
 
+    $screens = $null
+    if ($h -and $h.PSObject.Properties['screens'] -and $null -ne $h.screens) {
+        try {
+            $screens = @(@($h.screens) | Select-Object -First 16 | ForEach-Object {
+                    [ordered]@{ w = [int]$_.w; h = [int]$_.h; primary = [bool]$_.primary }
+                })
+            if ($screens.Count -eq 0) { $screens = $null }
+        } catch { $screens = $null }
+    }
+
     $isDisc = ($s.State -eq 4)
     $idle = $null
     if ($isDisc) {
@@ -562,6 +573,8 @@ foreach ($s in $sessions) {
         # The agent version of the session helper that runs there (0.3.0; null for older helpers or none).
         helper_version = if ($h -and $h.PSObject.Properties['helper_version'] -and $h.helper_version) { [string]$h.helper_version } else { $null }
         processes      = $apps
+        # The session's screens from the helper file: [{w,h,primary}] (null when the helper is old or absent).
+        screens        = $screens
     })
 }
 

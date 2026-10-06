@@ -211,3 +211,27 @@ function Assert-OrbitSetupExe {
     if (($f.UpdateKeyIds -join ',') -ne ($keys -join ',')) { throw "$(Split-Path -Leaf $Path) trusts update keys $($f.UpdateKeyIds -join ', '); this repo trusts $($keys -join ', '). Rebuild it." }
     return $f
 }
+
+# ---- Orbit Linux Setup (agent\linux\orbit-linux-setup.py, on the public page) -------------------------------------
+function Get-OrbitLinuxSetupScript {
+    # The setup script with the Orbit root CA in place of its one {{ORBIT_ROOT_CA}}: the certificate only, rebuilt as
+    # PEM from its own bytes (nothing else from the file can come along), LF line ends, UTF-8 without BOM.
+    # Returns Text, Bytes, Sha256 and CaThumbprint. The script holds nothing else secret (no Zabbix key, no token).
+    param([string]$ScriptPath, [string]$CaPath)
+    if (-not (Test-Path -LiteralPath $ScriptPath)) { throw "Orbit Linux Setup not found: $ScriptPath" }
+    if (-not (Test-Path -LiteralPath $CaPath)) { throw "Orbit root CA not found: $CaPath (copy it from the VM first, docs\setup\05-first-test-pcs.md)." }
+    $raw = [IO.File]::ReadAllBytes($CaPath)
+    if ([Text.Encoding]::ASCII.GetString($raw) -match 'PRIVATE KEY') { throw "$CaPath holds a private key: only the public certificate may go into the setup script." }
+    $ca = New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (, $raw)
+    if ($ca.HasPrivateKey) { throw "$CaPath carries a private key; only the public certificate may go into the setup script." }
+    if ($ca.Subject -ne $ca.Issuer) { throw "$CaPath is not a root CA ($($ca.Subject))." }
+    $b64 = [Convert]::ToBase64String($ca.RawData)
+    $lines = for ($i = 0; $i -lt $b64.Length; $i += 64) { $b64.Substring($i, [Math]::Min(64, $b64.Length - $i)) }
+    $pem = "-----BEGIN CERTIFICATE-----`n" + (@($lines) -join "`n") + "`n-----END CERTIFICATE-----"
+    $src = ([IO.File]::ReadAllText($ScriptPath)).TrimStart([char]0xFEFF).Replace("`r`n", "`n")
+    $n = [regex]::Matches($src, [regex]::Escape('{{ORBIT_ROOT_CA}}')).Count
+    if ($n -ne 1) { throw "$ScriptPath must hold the placeholder {{ORBIT_ROOT_CA}} exactly once (found $n)." }
+    $text = $src.Replace('{{ORBIT_ROOT_CA}}', $pem)
+    $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($text)
+    return [pscustomobject]@{ Text = $text; Bytes = $bytes; Sha256 = (Get-OrbitSha256Hex $bytes); CaThumbprint = $ca.Thumbprint }
+}

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -11,6 +11,7 @@ from .. import audit
 from ..app_settings import set_setting
 from ..config import Settings
 from ..deps import (
+    REMEMBER_IDLE_SETTING,
     REMEMBER_SETTING,
     DbDep,
     SessionUserDep,
@@ -18,6 +19,7 @@ from ..deps import (
     SuperAdminStepUpDep,
     UserDep,
     remember_allowed,
+    remember_idle_days,
     step_up_expires,
 )
 from ..errors import ApiError
@@ -27,11 +29,11 @@ from ..schemas import (
     ChangePasswordIn,
     LoginIn,
     LoginOut,
-    PasswordIn,
     StepUpIn,
     StepUpOut,
     StepUpStateOut,
     TotpCodeIn,
+    TotpDisableIn,
     TotpSetupOut,
     UserOut,
 )
@@ -59,6 +61,11 @@ from ..security import (
     verify_password,
 )
 from ..timeutil import utcnow
+from ..totp_secrets import UNREADABLE_MESSAGE as TOTP_UNREADABLE_MESSAGE
+from ..totp_secrets import TotpSecretUnreadableError
+from ..totp_secrets import is_encrypted as totp_is_encrypted
+from ..totp_secrets import seal as seal_totp
+from ..totp_secrets import unseal as unseal_totp
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -139,6 +146,20 @@ def check_own_password(request: Request, db: Session, user: User, password: str,
     return False
 
 
+def _totp_plain(request: Request, stored: str) -> str:
+    """The plain TOTP secret of a stored value. Fails closed (409) when it can't be decrypted (key changed)."""
+    try:
+        return unseal_totp(request.app.state.secret_box, stored)
+    except TotpSecretUnreadableError:
+        raise ApiError(409, "totp_unreadable", TOTP_UNREADABLE_MESSAGE) from None
+
+
+def _reseal_totp(request: Request, user: User) -> None:
+    """A legacy plain secret that just verified is stored encrypted from now on (the caller commits)."""
+    if user.totp_secret and not totp_is_encrypted(user.totp_secret):
+        user.totp_secret = seal_totp(request.app.state.secret_box, user.totp_secret)
+
+
 def check_own_totp(request: Request, db: Session, user: User, code: str, action: str) -> str | None:
     """Step-up check with a 2FA code instead of the password (super admins with 2FA on). None when accepted,
     else the reason (invalid_totp, totp_reused). Same lockout as check_own_password; a code works only once."""
@@ -148,8 +169,11 @@ def check_own_totp(request: Request, db: Session, user: User, code: str, action:
     if wait:
         audit.record(db, request, user, f"{action}_locked", "user", user.id)
         raise _locked_error(wait)
-    step = totp_counter(user.totp_secret or "", code) if user.totp_secret else None
+    plain = _totp_plain(request, user.totp_secret) if user.totp_secret else None
+    step = totp_counter(plain, code) if plain else None
     if step is not None and _totp_guard(request).accept(user.id, step):
+        _reseal_totp(request, user)
+        db.commit()
         return None
     limiter.failure(user.username, bucket)
     return "invalid_totp" if step is None else "totp_reused"
@@ -207,13 +231,14 @@ def login(body: LoginIn, request: Request, response: Response, db: DbDep, settin
     if user.totp_enabled and user.totp_secret:
         if not body.totp_code:
             raise ApiError(401, "totp_required", "Enter the 6-digit code from your authenticator app")
-        step = totp_counter(user.totp_secret, body.totp_code)
+        step = totp_counter(_totp_plain(request, user.totp_secret), body.totp_code)
         # A code is accepted once: a replayed (e.g. shoulder-surfed) code is refused like a wrong one.
         if step is None or not _totp_guard(request).accept(user.id, step):
             limiter.failure(body.username, bucket)
             reason = "invalid_totp" if step is None else "totp_reused"
             audit.record(db, request, user, "auth.login_failed", "user", user.id, {"reason": reason})
             raise ApiError(401, "invalid_totp", "The 2FA code is wrong or expired")
+        _reseal_totp(request, user)  # committed below
 
     limiter.success(body.username, bucket)
     user.last_login_at = utcnow()
@@ -241,8 +266,14 @@ def me(user: SessionUserDep) -> UserOut:
     return user_out(user)
 
 
+def has_totp(user: User) -> bool:
+    return bool(user.totp_enabled and user.totp_secret)
+
+
 def _step_up_methods(user: User) -> list[str]:
-    return ["password", "totp"] if user.totp_enabled and user.totp_secret else ["password"]
+    # With 2-step verification on, "Confirm it's you" needs the code: a stolen session plus a shoulder-surfed
+    # password is not enough for control actions (security review C16).
+    return ["totp"] if has_totp(user) else ["password"]
 
 
 @router.get("/step-up", response_model=StepUpStateOut)
@@ -260,6 +291,13 @@ def step_up(
     towards the login lockout (429 while locked). Success: a 5-minute grant for this session only."""
     if (body.password is None) == (body.totp_code is None):
         raise ApiError(422, "validation_error", "Send either your password or a 2FA code")
+    if body.password is not None and "password" not in _step_up_methods(user):
+        audit.record(
+            db, request, user, "auth.step_up_denied", "user", user.id, {"method": "password", "reason": "totp_required"}
+        )
+        raise ApiError(
+            400, "totp_required", "2-step verification is on for your account. Enter the 6-digit code from the app."
+        )
     if body.totp_code is not None:
         if "totp" not in _step_up_methods(user):
             raise ApiError(
@@ -326,7 +364,7 @@ def totp_setup(request: Request, db: DbDep, user: UserDep) -> TotpSetupOut:
         # Replacing the secret would let a stolen session move 2FA to another phone without the password.
         raise ApiError(409, "totp_already_enabled", "2-step verification is already on. Turn it off first.")
     secret = new_totp_secret()
-    user.totp_pending_secret = secret
+    user.totp_pending_secret = seal_totp(request.app.state.secret_box, secret)
     audit.record(db, request, user, "auth.totp_setup", "user", user.id, commit=False)
     db.commit()
     return TotpSetupOut(secret=secret, otpauth_uri=totp_uri(secret, user.username))
@@ -338,9 +376,10 @@ def totp_enable(body: TotpCodeIn, request: Request, db: DbDep, user: UserDep) ->
         raise ApiError(403, "forbidden", "2-step verification is only available for super admins")
     if not user.totp_pending_secret:
         raise ApiError(400, "totp_not_setup", "Start 2FA setup first")
-    if totp_counter(user.totp_pending_secret, body.code) is None:
+    pending = _totp_plain(request, user.totp_pending_secret)
+    if totp_counter(pending, body.code) is None:
         raise ApiError(400, "invalid_totp", "The 2FA code is wrong or expired")
-    user.totp_secret = user.totp_pending_secret
+    user.totp_secret = seal_totp(request.app.state.secret_box, pending)
     user.totp_pending_secret = None
     user.totp_enabled = True
     audit.record(db, request, user, "auth.totp_enable", "user", user.id, commit=False)
@@ -349,10 +388,17 @@ def totp_enable(body: TotpCodeIn, request: Request, db: DbDep, user: UserDep) ->
 
 
 @router.post("/totp/disable", status_code=204)
-def totp_disable(body: PasswordIn, request: Request, db: DbDep, user: UserDep) -> Response:
+def totp_disable(body: TotpDisableIn, request: Request, db: DbDep, user: UserDep) -> Response:
+    # Both the password and a current code (security review C16): a stolen session plus the password alone can't
+    # remove 2FA. Wrong ones count towards the sign-in lockout; a code works once.
     if not check_own_password(request, db, user, body.password, "auth.totp_disable"):
         audit.record(db, request, user, "auth.totp_disable_denied", "user", user.id, {"reason": "wrong_password"})
         raise ApiError(400, "wrong_password", "Password is wrong")
+    if has_totp(user):
+        reason = check_own_totp(request, db, user, body.code, "auth.totp_disable")
+        if reason is not None:
+            audit.record(db, request, user, "auth.totp_disable_denied", "user", user.id, {"reason": reason})
+            raise ApiError(400, "invalid_totp", "The 2FA code is wrong or expired")
     user.totp_enabled = False
     user.totp_secret = None
     user.totp_pending_secret = None
@@ -371,15 +417,21 @@ class AuthOptionsOut(BaseModel):
     remember_days: int
     # How long any other sign-in lasts at most (ORBIT_SESSION_HOURS); it also ends when the browser closes.
     session_hours: int
+    # A remembered sign-in also ends after this many days without use (auth.remember_idle_days).
+    remember_idle_days: int
 
 
 class AuthOptionsIn(BaseModel):
-    allow_remember: bool
+    allow_remember: bool | None = None
+    remember_idle_days: int | None = Field(default=None, ge=1, le=30)
 
 
 def _options_out(db: Session, settings: Settings) -> AuthOptionsOut:
     return AuthOptionsOut(
-        allow_remember=remember_allowed(db), remember_days=settings.remember_days, session_hours=settings.session_hours
+        allow_remember=remember_allowed(db),
+        remember_days=settings.remember_days,
+        session_hours=settings.session_hours,
+        remember_idle_days=remember_idle_days(db),
     )
 
 
@@ -394,11 +446,18 @@ def update_auth_options(
     body: AuthOptionsIn, request: Request, db: DbDep, settings: SettingsDep, user: SuperAdminStepUpDep
 ) -> AuthOptionsOut:
     """Turn "Remember me on this computer" on or off (super admins, after "Confirm it's you"). Off also ends the
-    sign-ins already remembered (deps.session_user), so a shared PC or RDP server doesn't stay signed in."""
+    sign-ins already remembered (deps.session_user), so a shared PC or RDP server doesn't stay signed in.
+    remember_idle_days: a remembered sign-in also ends after that many days without use."""
+    detail: dict[str, dict[str, object]] = {}
     before = remember_allowed(db)
-    if body.allow_remember != before:
+    if body.allow_remember is not None and body.allow_remember != before:
         set_setting(db, REMEMBER_SETTING, body.allow_remember, user)
-        detail = {"allow_remember": {"from": before, "to": body.allow_remember}}
+        detail["allow_remember"] = {"from": before, "to": body.allow_remember}
+    idle_before = remember_idle_days(db)
+    if body.remember_idle_days is not None and body.remember_idle_days != idle_before:
+        set_setting(db, REMEMBER_IDLE_SETTING, body.remember_idle_days, user)
+        detail["remember_idle_days"] = {"from": idle_before, "to": body.remember_idle_days}
+    if detail:
         audit.record(db, request, user, "auth.options", detail=detail, commit=False)
     db.commit()
     return _options_out(db, settings)

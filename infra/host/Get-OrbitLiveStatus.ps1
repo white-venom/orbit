@@ -22,6 +22,12 @@ $ErrorActionPreference = 'Stop'
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Key = Join-Path $env:USERPROFILE '.ssh\orbit_ed25519'
 $SshArgs = @('-o', 'BatchMode=yes', '-p', "$SshPort", '-i', $Key)
+if ($SaveAdminPassword) {
+    # The DPAPI copy goes only into a folder no other account can open; checked before anything runs (security review C1).
+    . (Join-Path $PSScriptRoot 'OrbitPrivateFolder.ps1')
+    $locked = New-OrbitPrivateFolder -Path (Join-Path $VmRoot 'secrets') -AllowSid (Get-OrbitHostAccountSids -VmRoot $VmRoot)
+    if ($locked.Fixed) { Write-Host $locked.Message -ForegroundColor Yellow }
+}
 
 & scp -o BatchMode=yes -P $SshPort -i $Key (Join-Path $Repo 'infra\vm\orbit-livecheck.sh') 'orbit@127.0.0.1:~/orbit-livecheck.sh' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'scp failed' }

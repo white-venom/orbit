@@ -236,6 +236,9 @@ namespace Orbit.Setup
             string pj = pd.ToJson();
             Check("details.json: holds no secrets", !pj.Contains("install_code") && !pj.Contains("device_key") && !pj.Contains("identity") && !pj.Contains("psk"), pj);
 
+            // ---- PC categories (optional): parsing, request bodies, details.json, preselection
+            CategoryChecks(info, ca);
+
             // ---- HTTP answers (read in 3-byte pieces, so header and chunk edges fall anywhere)
             var r1 = Read("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}", 1000);
             Check("http: content-length body", r1.Status == 200 && r1.Text == "{\"ok\":true}" && r1.Headers["content-type"] == "application/json", r1.Error);
@@ -330,6 +333,90 @@ namespace Orbit.Setup
                 int pages = SetupForm.RenderPages(new SetupEngine(new SetupLog(), ca), info, opts.RenderDir, outw);
                 Check("window: every page drawn", pages == 11, pages + " pictures");
             }
+        }
+
+        // PC categories (server contract: "categories" in GET /api/setup/info and GET /api/agent/details, "category_id"
+        // in both POSTs). "category_id" goes out only when the server offered categories; null = Not set.
+        static void CategoryChecks(SetupInfo info, X509Certificate2 ca)
+        {
+            var ci = SetupInfo.Parse(@"{""branches"": [], ""categories"": [
+                {""id"": 3, ""name"": ""Trading"", ""color"": ""blue""}, {""id"": 1, ""name"": "" Accounts "", ""color"": ""green""}, {""id"": 7, ""name"": ""IT""},
+                {""name"": ""no id""}, {""id"": 8, ""name"": """"}, {""id"": 3, ""name"": ""Trading again""}]}");
+            Check("category: parsed in the server's order (bad and repeated entries skipped)",
+                ci.HasCategories && ci.Categories.Count == 3 && ci.Categories[0].Id == 3 && ci.Categories[0].Name == "Trading" && ci.Categories[0].Color == "blue" &&
+                ci.Categories[1].Name == "Accounts" && ci.Categories[2].Id == 7,
+                string.Join(", ", (ci.Categories ?? new List<CategoryItem>()).Select(c => c.Id + "=" + c.Name).ToArray()));
+            var older = SetupInfo.Parse(@"{""branches"": []}");
+            Check("category: an older server sends no list (the field is hidden)", older.Categories == null && !older.HasCategories, null);
+            var none = SetupInfo.Parse(@"{""branches"": [], ""categories"": []}");
+            Check("category: an empty list hides the field", none.Categories != null && none.Categories.Count == 0 && !none.HasCategories, null);
+            Check("category: a value that is not a list is ignored", SetupInfo.Parse(@"{""categories"": {""id"": 1, ""name"": ""IT""}}").Categories == null, null);
+
+            // Request bodies.
+            Func<CategoryItem, bool, EnrollDetails> det = (c, offered) => new EnrollDetails
+            {
+                Hostname = "PC-01", Alias = "Front desk", Branch = new PlaceItem { Id = 1, Name = "Head office" }, Room = new PlaceItem { Id = 10, Name = "Server room" },
+                ConsentName = "Pankaj", Category = c, CategoryOffered = offered
+            };
+            var plain = SetupEngine.EnrollBody("K7P4QXM2", older, det(null, older.HasCategories), "KEY-1");
+            Check("category: enroll sends no category_id when the server offered none", !plain.ContainsKey("category_id") && !Json.Write(plain).Contains("category"), Json.Write(plain));
+            var chosen = SetupEngine.EnrollBody("K7P4QXM2", ci, det(ci.Categories[2], ci.HasCategories), "KEY-1");
+            Check("category: enroll sends the chosen category_id", object.Equals(chosen["category_id"], 7L) && Json.Long(Json.Parse(Json.Write(chosen)), "category_id") == 7, Json.Write(chosen));
+            var notSet = SetupEngine.EnrollBody("K7P4QXM2", ci, det(null, ci.HasCategories), "KEY-1");
+            Check("category: Not set is sent as null", notSet.ContainsKey("category_id") && notSet["category_id"] == null && Json.Write(notSet).Contains("\"category_id\":null"), Json.Write(notSet));
+
+            var agent = SetupEngine.ParseAgentDetails(@"{""alias"": ""Front desk"", ""branch_id"": 1, ""room_id"": 10, ""category_id"": 3,
+                ""categories"": [{""id"": 3, ""name"": ""Trading""}, {""id"": 7, ""name"": ""IT""}]}");
+            Check("category: Change details reads the PC's category and the list", agent.CategoryId == 3 && agent.HasCategories && agent.Categories.Count == 2 &&
+                CategoryItem.ById(agent.Categories, agent.CategoryId).Name == "Trading", null);
+            var oldAgent = SetupEngine.ParseAgentDetails(@"{""alias"": ""Front desk"", ""branch_id"": 1, ""room_id"": 10}");
+            var keep = SetupEngine.DetailsBody("KEY-1", det(null, oldAgent.HasCategories));
+            Check("category: Change details omits category_id when the server sent no categories (the PC keeps its category)",
+                oldAgent.Categories == null && oldAgent.CategoryId == null && !keep.ContainsKey("category_id"), Json.Write(keep));
+            var set = SetupEngine.DetailsBody("KEY-1", det(agent.Categories[1], agent.HasCategories));
+            var clear = SetupEngine.DetailsBody("KEY-1", det(null, agent.HasCategories));
+            Check("category: Change details sets (ID) or clears (null) the category", object.Equals(set["category_id"], 7L) && clear.ContainsKey("category_id") && clear["category_id"] == null,
+                Json.Write(set) + " " + Json.Write(clear));
+
+            // details.json.
+            var pd = new PcDetails { Hostname = "PC-01", Alias = "Dealer 4", CategoryId = 3, CategoryName = "Trading", UpdatedAt = "2026-10-05T10:00:00Z", Source = "setup" };
+            var back = PcDetails.FromJson(pd.ToJson());
+            Check("category: details.json round trip with a category", back.CategoryId == 3 && back.CategoryName == "Trading" && pd.ToJson().Contains("\"category\":{\"id\":3,\"name\":\"Trading\"}"), pd.ToJson());
+            var noCat = new PcDetails { Alias = "Dealer 4" };
+            var back2 = PcDetails.FromJson(noCat.ToJson());
+            var before = PcDetails.FromJson(@"{""format"": 1, ""alias"": ""Dealer 4""}");
+            var odd = PcDetails.FromJson(@"{""alias"": ""Dealer 4"", ""category"": ""Trading""}");
+            Check("category: details.json without a category (null, a file from before categories, a bad value)",
+                noCat.ToJson().Contains("\"category\":null") && back2.CategoryId == null && back2.CategoryName == null && before.CategoryId == null && odd.CategoryId == null && odd.CategoryName == null,
+                noCat.ToJson());
+
+            // What Setup preselects, and what details.json gets.
+            var had = new PcDetails { CategoryId = 7, CategoryName = "IT" };
+            var gone = new PcDetails { CategoryId = 99, CategoryName = "Old" };
+            Check("category: a fresh PC starts at Not set", CategoryItem.Preselect(ci.Categories, null, null) == null, null);
+            Check("category: Setup again preselects this PC's category while it is still in the list",
+                CategoryItem.Preselect(ci.Categories, null, had) == ci.Categories[2] && CategoryItem.Preselect(ci.Categories, null, gone) == null && CategoryItem.Preselect(none.Categories, null, had) == null, null);
+            var withOpt = SetupOptions.Parse(new[] { "/quiet", "/category=Trading" }, null);
+            Check("category: /category= by ID or name wins; none = Not set; unknown falls back",
+                withOpt.Errors.Count == 0 && withOpt.Category == "Trading" && CategoryItem.Preselect(ci.Categories, "trading", had).Id == 3 && CategoryItem.Preselect(ci.Categories, "1", had).Id == 1 &&
+                CategoryItem.Preselect(ci.Categories, "none", had) == null && CategoryItem.Preselect(ci.Categories, "Mumbai", had) == ci.Categories[2],
+                string.Join("; ", withOpt.Errors.ToArray()));
+            Check("category: details.json follows the choice, else Orbit's answer, else (an older server) the old file",
+                SetupEngine.DetailsCategory(det(ci.Categories[0], true), agent.Categories, 7, had).Id == 3 &&
+                SetupEngine.DetailsCategory(det(null, true), agent.Categories, 7, had) == null &&
+                SetupEngine.DetailsCategory(det(null, false), agent.Categories, 7, had).Name == "IT" &&
+                SetupEngine.DetailsCategory(det(null, false), new List<CategoryItem>(), null, had) == null &&
+                SetupEngine.DetailsCategory(det(null, false), null, null, had).Id == 7 &&
+                SetupEngine.DetailsCategory(det(null, false), null, null, null) == null, null);
+
+            // A category deleted meanwhile: the server's 422 words, and a code the window recognises.
+            var refused = new HttpResult { Status = 422, Body = Encoding.UTF8.GetBytes("{\"detail\": \"Choose a category from the list.\", \"code\": \"invalid_category\"}") };
+            var ce = new SetupEngine(new SetupLog(), ca).CodeError(refused, "send the PC details");
+            Check("category: a deleted category (422 invalid_category) shows the server's words", ce.Plain == "Choose a category from the list." && ce.Message == SetupEngine.InvalidCategory &&
+                ce.ExitCode == ExitCodes.BadArguments, ce.Plain + " / " + ce.Message);
+
+            // The window drawings show the Category field.
+            info.Categories = ci.Categories;
         }
 
         static void CertChecks(string dir)

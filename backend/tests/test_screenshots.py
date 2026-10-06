@@ -4,9 +4,14 @@ job, size and type limits), viewing rights and scope, prune, and the demo placeh
 from __future__ import annotations
 
 import base64
+import os
 import re
+import subprocess
+import sys
 from datetime import timedelta
+from pathlib import Path
 
+import pytest
 from conftest import staff_client
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -269,3 +274,98 @@ def test_the_capture_waits_on_the_process_handle() -> None:
     assert "Process.GetProcessById(" not in script and "p.ExitCode" not in script
     for call in ("WaitForSingleObject(pi.hProcess", "GetExitCodeProcess(pi.hProcess", "TerminateProcess(pi.hProcess"):
         assert call in script
+
+
+def test_the_capture_uses_a_private_folder_per_session() -> None:
+    """Live bug ("no picture" on a PC with a standard user): the child capture runs as the signed-in user, but its
+    script and picture were in C:\\ProgramData\\Orbit\\shots, which the agent locks to SYSTEM + Administrators. Only
+    an admin's capture could read the script and save the picture there."""
+    script = shots.build_capture_script("https://orbit:8443", "t" * 40)
+    # Never C:\ProgramData\Orbit (it is not opened to users) and no shared temp folder.
+    assert "$env:ProgramData" not in script and "Orbit\\shots" not in script
+    assert "$env:TEMP" not in script and "orbit-shots" not in script
+    # A new folder per session under C:\Windows\Temp with a random name; CreateDirectory refuses an existing path.
+    assert "$TempRoot = Join-Path $env:SystemRoot 'Temp'" in script
+    assert "'OrbitShot-' + [guid]::NewGuid().ToString('N')" in script
+    assert "CreateDirectory(path, ref sa) ? 0 : Marshal.GetLastWin32Error()" in script
+    assert "if ($err -ne 0) { throw" in script
+    # The ACL is set in the create call: nothing inherited (P), SYSTEM + Administrators full, the session's user may
+    # list and add files (no delete, no folders: 0x1200ab) and change the files in it (Modify, inherit-only).
+    sddl = '"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200ab;;;" + sid + ")(A;OIIO;0x1301bf;;;" + sid + ")"'
+    assert sddl in script
+    # The user's SID comes from that session's own token.
+    fn = script[script.index("public static string SessionUserSid") :][:400]
+    assert "WTSQueryUserToken(id, out token)" in fn and "new WindowsIdentity(token)" in fn and "wi.User.Value" in fn
+    assert "$sid = [OrbitShot.Native]::SessionUserSid([uint32]$s.Id)" in script
+    assert "$dir = New-ShotDir -UserSid $sid" in script
+    # The script and the picture live in that folder, which is also the child's working folder.
+    assert "$childFile = Join-Path $dir 'capture.ps1'" in script and "$jpg = Join-Path $dir 'shot.jpg'" in script
+    assert "RunInSession([uint32]$s.Id, $cmd, $dir, 30000)" in script
+    assert "CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, env, dir, ref si, out pi)" in script
+    # Always removed afterwards: only the folder's own entries, then the folder; nothing recursive.
+    assert "} finally { Remove-ShotDir $dir }" in script
+    assert "-Recurse" not in script
+    assert "[IO.Directory]::Delete($e.FullName, $false)" in script and "[IO.File]::Delete($e.FullName)" in script
+    assert "[IO.Directory]::Delete($di.FullName, $false)" in script
+    # A link in place of the picture is never read.
+    assert "$fi.Attributes -band [IO.FileAttributes]::ReparsePoint" in script
+
+
+def test_the_lock_screen_note_is_only_for_a_real_capture_failure() -> None:
+    script = shots.build_capture_script("https://orbit:8443", "t" * 40)
+    lock = "could not capture the screen (lock screen or secure desktop)"
+    lines = [ln.strip() for ln in script.splitlines() if lock in ln]
+    assert len(lines) == 1 and lines[0].startswith("if ($code -eq 3 -or $code -eq 4)")
+    # A picture that could not be saved (or no private folder) has its own note.
+    saved = "elseif ($code -eq 5 -or $code -eq -400) { $meta = 'not_saved'; $why = 'the picture could not be saved' }"
+    assert saved in script
+    # The child reports a failed save itself instead of exiting 0 without a picture.
+    assert "try { $img.Save($out, $enc, $ps) } catch { exit 5 }" in script
+    assert "if (-not (Test-Path -LiteralPath $out)) { exit 5 }" in script
+    # The other notes stay as they were.
+    for note in ("disconnected, no picture", "'picture too large'", "upload failed (HTTP {1})"):
+        assert note in script
+
+
+def test_script_skips_sessions_without_a_user_and_notes_only_state_4():
+    script = shots.build_capture_script("https://orbit:8443", "t" * 40)
+    assert "public const int WTSDisconnected = 4;" in script
+    # Sessions with no user are skipped silently, before any state check.
+    assert script.index("if (-not $hasUser) { continue }") < script.index("[OrbitShot.Native]::WTSDisconnected)")
+    # Only state 4 gets the disconnected note.
+    assert "if ($s.State -eq [OrbitShot.Native]::WTSDisconnected) {" in script
+    # One note when nobody is signed in at all.
+    assert "if ($signed -eq 0) { $skips.Add('nobody is signed in') }" in script
+
+
+_CHECK_PS = r"""
+$t = $null; $e = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($args[0], [ref]$t, [ref]$e)
+if ($e.Count) { $e | ForEach-Object { 'PARSE {0}: {1}' -f $_.Extent.StartLineNumber, $_.Message }; exit 2 }
+function Get-Assigned([string]$name) {
+    $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+        $n.Left.Extent.Text -eq $name }, $true).Right.Expression.Value
+}
+[void][System.Management.Automation.Language.Parser]::ParseInput((Get-Assigned '$child'), [ref]$t, [ref]$e)
+if ($e.Count) { $e | ForEach-Object { 'CHILD {0}: {1}' -f $_.Extent.StartLineNumber, $_.Message }; exit 3 }
+Add-Type -TypeDefinition (Get-Assigned '$src') -Language CSharp -ReferencedAssemblies System.dll
+'OK'
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows PowerShell")
+def test_the_capture_script_parses_and_its_csharp_compiles(tmp_path: Path) -> None:
+    """The generated SYSTEM script and its child parse in Windows PowerShell 5.1, and its C# compiles."""
+    script = tmp_path / "capture.ps1"
+    script.write_text(shots.build_capture_script("https://orbit:8443", "t" * 40), encoding="utf-8-sig")
+    check = tmp_path / "check.ps1"
+    check.write_text(_CHECK_PS, encoding="utf-8-sig")
+    exe = os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), r"System32\WindowsPowerShell\v1.0\powershell.exe")
+    done = subprocess.run(
+        [exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(check), str(script)],
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+    out = (done.stdout + done.stderr).decode("utf-8", "replace")
+    assert done.returncode == 0 and out.strip().endswith("OK"), out

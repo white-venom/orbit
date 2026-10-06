@@ -1,6 +1,6 @@
 # Orbit — phase plan
 
-*Last updated: 2026-10-01 (Phase 2, Phase 2b and Agent releases live; Phase 2 closes after the live check on real PCs and the demo)*
+*Last updated: 2026-10-06 (the user moved firewall control (Phase 4) up to now, together with "PCs on other networks reach Orbit"; Phase 2, Phase 2b and Agent releases live; Phase 2 closes after the live check on real PCs)*
 
 This plan was agreed on 2026-09-24 and committed to management. Each phase ends with a **demo**. Finish one phase before starting the next.
 
@@ -8,9 +8,9 @@ This plan was agreed on 2026-09-24 and committed to management. Each phase ends 
 |---|---|---|---|
 | **1. Monitoring** | Server setup, Zabbix, agents, lines, firewalls; read-only dashboard (up/down counts, RDP sessions, line and firewall stats) | 3–4 weeks | ✅ **Closed from the software side (2026-09-28).** Built, tested and live on `orbit-test` with real PCs; audited twice on live data. Still open (waiting on the office/user, run alongside Phase 2): firewalls (logins), the 5 trading lines (a checker PC on the trading network), a 3rd test PC, the Phase 1 demo. The network scan is on since 2026-10-01 (from the agents' ARP tables). See `PROGRESS.md` → "Phase 1 closing items". |
 | **2. Control** | Remote access, screenshots, restart/shutdown/wake-on-LAN, scheduled shutdown, bulk install/scripts, staff roles, audit log, login history, update/antivirus views | 3–4 weeks | 🔨 **Built and live, not closed yet.** Steps 0–6 live 2026-09-30 (767a4c9). **Phase 2b** (easy install, consent, more PC data, reports) and **Agent releases** live 2026-10-01 (deployed `7ceeac1`; agent 0.2.5 is the first signed release). Left: the live check on real PCs (`BEFORE-ROLLOUT.md` rows 13, 16, 17; the ops session tests on 2 lab VMs meanwhile) and the Phase 2 demo. Done early: staff roles, audit log, update/antivirus views, login history, "Open RDP" for servers and shared PCs |
-| **3. Restrictions** | Block USB, downloads, copy-paste and other items per group, with a compliance view | 2–3 weeks | ⚪ Not started. The list of "other blocks" is still to be confirmed; plan draft for the user's choice: `PHASE3-PLAN.md` (2026-10-01). |
-| **4. Firewall control** | Block IP, toggle rules, reboot, back up config (FortiGate + Sophos) | 2 weeks | ⚪ Not started |
-| **5. Automations (n8n)** | Alerts to Telegram/WhatsApp/email with escalation, ISP auto-email, daily/monthly reports, firewall config backups, Google Sheets sync, hardware and software change alerts | 1–2 weeks | ⚪ Not started. Data for the change alerts is already collected. |
+| **3. Restrictions** | Block USB, downloads, copy-paste and other items per group, with a compliance view; **website block list / allow list per PC or group (added 6 Oct, `PHASE3-PLAN.md` §9a)** | 2–3 weeks (+1–1.5 days for the website lists) | 🔨 **Being built** (started 4 Oct with `PHASE3-PLAN.md`'s defaults; every profile starts report-only). The code is in the build session's working tree: not tested as a whole, not committed to `main`, not live. |
+| **4. Firewall control** | Block IP, toggle rules, reboot, back up config (FortiGate + Sophos). **Added 6 Oct:** a firewall panel in the dashboard (interfaces and IPs, routes, port-forwards, rules and the ports they open), a "publish" action for port-forwards, and PCs on other networks reaching Orbit (below) | 2 weeks + about 3 days | ▶️ **Moved up to now by the user (6 Oct 2026)**, alongside Phase 3; it no longer waits for Phase 3's demo. First the user adds the firewalls on the Firewalls page (`docs/setup/04-firewall-prep.md`, "field by field"). Nothing built yet: building starts on the user's "start". Plan: `PHASE4-PLAN.md` |
+| **5. Automations (n8n)** | Alerts to Telegram/WhatsApp/email with escalation, ISP auto-email, daily/monthly reports, firewall config backups, Google Sheets sync, hardware and software change alerts | 1–2 weeks | ⚪ Not started. Data for the change alerts is already collected. The user kept alerts for the last phase (5 Oct 2026: "do the other work first"); the early research was stopped, nothing built. |
 
 **Total:** about 3–3.5 months. It depends on how much time goes in, and how fast server and firewall access is available.
 
@@ -80,6 +80,19 @@ Added by the user on 2026-09-30, after the Phase 2 build. It comes before the de
 | R | Agent releases (added by the user) | Upload a release built and signed on the host in Admin → Agent updates; release history with an installer zip per version; "Use for new installs"; Orbit Setup checks the installer's signature | 1 | ✅ built and live 2026-10-01: release 0.2.5 uploaded and used for new installs |
 
 **Total:** about 8–10 working days (≈ 2 weeks). Not done, on purpose: keylogging, reading chats or email, recording the screen all day.
+
+## Phase 4 moved up: firewalls and PCs on other networks (user, 2026-10-06)
+**Why:** a PC on another router (lab check: 192.168.0.247, gateway 192.168.0.1, its own internet line, public IP 103.163.63.199) can't reach the Orbit server: Orbit Setup timed out on 192.168.5.67 and 192.168.72.67. Orbit lists every network by itself, but each network needs a route to 192.168.5.67 (TCP 8443 + 10051). 192.168.5.1 is a FortiGate (its network card is made by Fortinet); its admin page didn't answer from this PC on 443, 80, 4444, 8443 or 10443. Most office PCs will be in this case, so the fix must be one step per office, not per PC.
+
+**Order (user, 6 Oct):** step 3 (PCs on other networks) is built **first**, as soon as the user says go; the firewall details come from the firewall admin (the user sent them the field table).
+
+| # | Step | Who | Days | Status |
+|---|---|---|---|---|
+| 1 | Add every firewall on the Firewalls page (name, brand, management IP, branch; read-only SNMPv3 and API login) | User + the firewall admin (guide 04) | — | ⏳ the user |
+| 2 | Read-only firewall panel: interfaces and their IPs, routes, port-forwards (VIP / NAT), rules with the ports and addresses they open; interface subnets fill the Networks page (`PHASE4-PLAN.md` §3.6, §3.7) | Build | 1.5 | ⚪ on "start" |
+| 3 | Outside PCs reach Orbit: one port-forward on the office firewall (static public IP 115.241.72.138, **TCP 8443 → 192.168.5.67:8444** and 10051 → 10051); Orbit Setup and the agent try the office addresses first, then that public address, by themselves (nobody types it); the outside entrance (port 8444) serves only what PCs need and the dashboard login stays office-only; outside requests have their own rate limits; Zabbix `psk-only` before it opens | Build + the firewall admin (or Orbit's own "publish" button, step 4) + user (psk-only) | 1.5 | 🟢 **Orbit side built and live (6 Oct)**: branch `outside-networks` (`9467774`, pushed; audited, fixes applied; all tests green) deployed, VM port 8444 added, all checks OK; lab test of the whole path passed. Not merged into `main` yet. **Then the firewall team and the user decided: local network only, nothing on the internet** (`DECISIONS.md` 2026-10-06): no port-forward; outside PCs join over a VPN (site-to-site, or Windows' built-in VPN client) or the office LAN / Wi-Fi, and then work like office PCs. The 8444 entrance stays unused (removable with `delport`). Originally it waited for: the firewall admin's port-forward, `psk-only` + admin password / 2FA, then the go-live steps in `docs/setup/outside-networks.md` (on the branch) |
+| 4 | Firewall control from the dashboard (the Phase 4 plan: block / unblock, rules on/off, reboot, config backups) **plus "Publish a server"**: Orbit's own port-forward objects, starting with "Let PCs on other networks reach Orbit" | Build | ≈ 10 | ⚪ on "start"; needs a control login on each firewall |
+| — | Fallback if the office firewall can't be changed: a relay on a small cloud server (Orbit connects out to it, outside PCs connect to it) | Build + user (sign-up) | 1–2 | ⚪ only if chosen |
 
 ## Build steps for every rollout
 1. Test VM with 2–3 PCs

@@ -45,7 +45,7 @@ $RegName = "OrbitPolicyTest-$Rand"
 $RegRoot = "HKCU\Software\$RegName"
 $Pd = Join-Path $Root 'pd'
 $Pf = Join-Path $Root 'pf'
-New-Item -ItemType Directory -Path $Pd, $Pf -Force | Out-Null
+New-Item -ItemType Directory -Path $Pd, $Pf -Force | Out-Null   # Reset-Test also writes the test policy public key
 $script:Results = New-Object System.Collections.Generic.List[object]
 $script:VerN = 4096
 $script:Now0 = '2026-10-04T10:00:00Z'
@@ -93,7 +93,7 @@ function Get-Expected([string]$Setting, [string]$Value) {
         'phones_storage' { $v = $(if ($Value -eq 'blocked') { 1 }); $o = @(@($P.wpd1, 'Deny_Read', $v), @($P.wpd1, 'Deny_Write', $v), @($P.wpd2, 'Deny_Read', $v), @($P.wpd2, 'Deny_Write', $v)) }
         'autorun' { $on = ($Value -eq 'off'); $o = @(@($P.exp, 'NoDriveTypeAutoRun', $(if ($on) { 255 })), @($P.exp, 'NoAutorun', $(if ($on) { 1 }))) }
         'downloads' {
-            $n = @{ allowed = 0; block_malware = 4; block_programs = 1; block_all = 3 }[$Value]
+            $n = @{ allowed = $null; block_malware = 4; block_programs = 1; block_all = 3 }[$Value]   # "allowed" writes nothing (a clean PC keeps no value)
             $o = @(@($P.chrome, 'DownloadRestrictions', $n), @($P.edge, 'DownloadRestrictions', $n), @($P.brave, 'DownloadRestrictions', $n))
             $all = ($Value -eq 'block_all')
             $o += @(, @($P.firefox, 'DownloadDirectory', $(if ($all) { Join-Path $Pd 'policy\no-downloads' })))
@@ -171,12 +171,28 @@ function Set-Facts([hashtable]$Over = @{}) {
     foreach ($k in $Over.Keys) { $f[$k] = $Over[$k] }
     [IO.File]::WriteAllText($FactsFile, (ConvertTo-Json -InputObject $f -Depth 4 -Compress))
 }
-function New-PolicyText([hashtable]$Settings = @{}, [object[]]$Unlocks = @(), [bool]$Paused = $false, [bool]$Stricter = $true, [string]$Token) {
+# The test server's signing key (RSA-3072, made once per run): the engine applies only a policy signed with the key in
+# <data folder>\policy-pubkey.txt, so every answer the tests serve is signed like the real server does it.
+$script:SignKey = New-Object Security.Cryptography.RSACryptoServiceProvider(3072)
+$script:SignKey.PersistKeyInCsp = $false
+function Get-TestKeyText([Security.Cryptography.RSACryptoServiceProvider]$Key = $script:SignKey) {
+    $pp = $Key.ExportParameters($false)
+    return (ConvertTo-Json -InputObject ([ordered]@{ alg = 'RSA-PKCS1-SHA256'; key_id = 'test'; n = [Convert]::ToBase64String($pp.Modulus); e = [Convert]::ToBase64String($pp.Exponent) }) -Compress)
+}
+function Write-TestKey { [IO.File]::WriteAllText((Join-Path $Pd 'policy-pubkey.txt'), (Get-TestKeyText)) }
+function New-SignedText([string]$Inner, [Security.Cryptography.RSACryptoServiceProvider]$Key = $script:SignKey) {
+    $sig = $Key.SignData((New-Object Text.UTF8Encoding($false)).GetBytes($Inner), 'SHA256')
+    return (ConvertTo-Json -InputObject ([ordered]@{ policy = $Inner; sig = [Convert]::ToBase64String($sig); key_id = 'test' }) -Compress)
+}
+function New-PolicyInner([hashtable]$Settings = @{}, [object[]]$Unlocks = @(), [bool]$Paused = $false, [bool]$Stricter = $true, [string]$Token) {
     $script:VerN++
     $doc = [ordered]@{ format = 1; policy_version = ('{0:x16}' -f $script:VerN); generated_at = '2026-10-04T10:00:00Z'; profile = 'Test profile'
         paused = $Paused; settings = $Settings; unlocks = @($Unlocks); stricter_allowed = $Stricter }
     if ($Token) { $doc['request_token'] = $Token }
     return (ConvertTo-Json -InputObject $doc -Depth 6 -Compress)
+}
+function New-PolicyText([hashtable]$Settings = @{}, [object[]]$Unlocks = @(), [bool]$Paused = $false, [bool]$Stricter = $true, [string]$Token) {
+    return (New-SignedText (New-PolicyInner $Settings $Unlocks $Paused $Stricter $Token))
 }
 function Invoke-Child([string]$File, [string[]]$ArgList) {
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
@@ -208,6 +224,7 @@ function Reset-Test {
     foreach ($s in @('USBSTOR', 'UASPStor', 'icssvc', 'SharedAccess')) { Set-TestValue "$($P.svc)\$s" 'Start' 3 }
     if (Test-Path -LiteralPath $Pd) { Remove-Item -LiteralPath $Pd -Recurse -Force }
     New-Item -ItemType Directory -Path $Pd | Out-Null
+    Write-TestKey
     Set-Facts
 }
 
@@ -284,6 +301,23 @@ $bad = @(('0F' * 32), ('0f' * 31), 'not a token', 42) | ForEach-Object { $b = Ba
 Emit 'request_token not 64 lower-case hex: ignored and reported, the policy still applies' (@($bad | Where-Object { $null -eq $_.Policy -or $null -ne $_.Policy.request_token -or ($_.Errors -join ';') -notmatch 'request_token is not 64 hex' }).Count -eq 0)
 $r = ConvertFrom-OrbitPolicyText (J (Base))
 Emit 'request_token left out: none (an older server or an all-off answer)' ($null -eq $r.Policy.request_token -and $r.Errors.Count -eq 0)
+# C21.15: the Wi-Fi name rule (the server's clean_ssids refuses the same strings)
+$zw = [string][char]0x200B; $lrm = [string][char]0x200E
+Emit 'C21.15 Wi-Fi name: trailing backslash, quote, control and Unicode format characters are refused' (-not (Test-PolSsid 'OFFICE\') -and -not (Test-PolSsid 'OFF"ICE') -and -not (Test-PolSsid "OFF`tICE") -and
+    -not (Test-PolSsid "OFFICE$zw") -and -not (Test-PolSsid "$($lrm)OFFICE") -and -not (Test-PolSsid '') -and -not (Test-PolSsid ('x' * 33)))
+Emit 'C21.15 Wi-Fi name: normal names (spaces, dots, accents, a backslash inside) pass' ((Test-PolSsid 'OFFICE-HO') -and (Test-PolSsid 'Office BR1.5G') -and (Test-PolSsid ('B' + [char]0xFC + 'ro')) -and (Test-PolSsid 'A\B'))
+$b = Base; $b.settings = [ordered]@{ wifi_office_only = [ordered]@{ mode = 'enforce'; value = 'on'; ssids = @('GOOD', 'BAD\') } }
+$r = ConvertFrom-OrbitPolicyText (J $b)
+Emit 'C21.15 a policy with a refused Wi-Fi name marks the entry invalid' ($r.Policy.settings.wifi_office_only.Contains('invalid'))
+# C21.3: a hung tool is ended after the timeout (the output is read asynchronously, the wait comes first)
+$sw = [Diagnostics.Stopwatch]::StartNew(); $msg = ''
+try { [void](Invoke-PolExe 'ping.exe' '-n 30 127.0.0.1' 1500) } catch { $msg = $_.Exception.Message }
+$sw.Stop()
+Emit 'C21.3 Invoke-PolExe: a tool that does not finish is ended at the timeout and reported (not after 30 s)' ($msg -match 'did not finish' -and $sw.Elapsed.TotalSeconds -lt 10) ("{0:N1} s: $msg" -f $sw.Elapsed.TotalSeconds)
+$ok = Invoke-PolExe 'cmd.exe' '/c echo hello'
+Emit 'C21.3 Invoke-PolExe: a normal call returns its exit code and text' ($ok.Code -eq 0 -and $ok.Out -eq 'hello') "$($ok.Code) '$($ok.Out)'"
+$bad = Invoke-PolExe 'cmd.exe' '/c echo oops 1>&2 & exit 3'
+Emit 'C21.3 Invoke-PolExe: a failing call returns its exit code and error text' ($bad.Code -eq 3 -and $bad.Out -match 'oops') "$($bad.Code) '$($bad.Out)'"
 '@
     $unitFile = Join-Path $Root 'unit.ps1'
     [IO.File]::WriteAllText($unitFile, $unit, (New-Object Text.UTF8Encoding($true)))
@@ -443,8 +477,50 @@ Emit 'request_token left out: none (an older server or an all-off answer)' ($nul
     $bad = New-PolicyText @{ usb_storage = @{ mode = 'enforce'; value = 'Blocked' } }
     $r = Invoke-Engine $bad
     Add-Result 'an invalid value keeps the last applied state (read_only stays) and shows error' ((Get-St $r 'usb_storage') -eq 'error' -and @(Test-Expected 'usb_storage' 'read_only').Count -eq 0 -and (@($r.Json.errors) -join ';') -match "unknown value 'Blocked'")
-    $r = Invoke-Engine '{"format":2}'
+    $r = Invoke-Engine (New-SignedText '{"format":2}')
     Add-Result 'a refused answer keeps the cached policy in force' ($r.Code -eq 0 -and @(Test-Expected 'usb_storage' 'read_only').Count -eq 0 -and (@($r.Json.errors) -join ';') -match 'policy refused')
+
+    # ============================================================ 9b. integrity signature: only a policy the Orbit server signed is applied
+    Reset-Test
+    $initial = Get-Snapshot
+    $good = New-PolicyText @{ usb_storage = @{ mode = 'enforce'; value = 'read_only' } }
+    $r = Invoke-Engine $good
+    Add-Result 'signature: a correctly signed policy is applied' ((Get-St $r 'usb_storage') -eq 'ok' -and @(Test-Expected 'usb_storage' 'read_only').Count -eq 0 -and -not ((@($r.Json.errors) -join ';') -match 'signature'))
+    $tampered = $good.Replace('read_only', 'blocked')
+    $r = Invoke-Engine $tampered
+    Add-Result 'signature: a changed policy is refused (error "policy signature not valid"), the cached policy stays in force' ((@($r.Json.errors) -join ';') -match 'policy signature not valid' -and
+        @(Test-Expected 'usb_storage' 'read_only').Count -eq 0 -and (Get-St $r 'usb_storage') -eq 'ok') (@($r.Json.errors) -join '; ')
+    $plain = New-PolicyInner @{ usb_storage = @{ mode = 'enforce'; value = 'blocked' } }
+    $r = Invoke-Engine $plain
+    Add-Result 'signature: an unsigned policy (plain JSON, no sig) is never applied' ((@($r.Json.errors) -join ';') -match 'policy signature not valid.*no signature' -and @(Test-Expected 'usb_storage' 'read_only').Count -eq 0) (@($r.Json.errors) -join '; ')
+    $noSig = (ConvertTo-Json -InputObject ([ordered]@{ policy = $plain; sig = '' }) -Compress)
+    $r = Invoke-Engine $noSig
+    Add-Result 'signature: an empty signature is refused' ((@($r.Json.errors) -join ';') -match 'policy signature not valid' -and @(Test-Expected 'usb_storage' 'read_only').Count -eq 0)
+    $other = New-Object Security.Cryptography.RSACryptoServiceProvider(3072); $other.PersistKeyInCsp = $false
+    $r = Invoke-Engine (New-SignedText $plain $other)
+    Add-Result 'signature: a policy signed with another key is refused' ((@($r.Json.errors) -join ';') -match 'policy signature not valid.*does not match' -and @(Test-Expected 'usb_storage' 'read_only').Count -eq 0) (@($r.Json.errors) -join '; ')
+    $r = Invoke-Engine ($good.Replace('"sig":"', '"sig":"AAAA'))
+    Add-Result 'signature: a damaged signature is refused' ((@($r.Json.errors) -join ';') -match 'policy signature not valid' -and @(Test-Expected 'usb_storage' 'read_only').Count -eq 0)
+    # The cached copy is verified too: a changed policy\policy.json is not applied (the file is a way in for a local admin tool or malware).
+    $cache = Join-Path $Pd 'policy\policy.json'
+    [IO.File]::WriteAllText($cache, ([IO.File]::ReadAllText($cache)).Replace('read_only', 'blocked'))
+    Set-TestValue $P.sys 'InactivityTimeoutSecs' 900   # something to put back if the cache were used
+    $r = Invoke-Engine $null $script:Now0 @('-Offline')
+    Add-Result 'signature: a changed cache file is refused (read_only stays, nothing blocked)' ((@($r.Json.errors) -join ';') -match 'cached policy signature not valid' -and @(Test-Expected 'usb_storage' 'read_only').Count -eq 0 -and $null -eq (Get-TestValue $P.disk 'Deny_Read')) (@($r.Json.errors) -join '; ')
+    # No key file on this PC: nothing is applied, on a clean PC nothing changes.
+    Reset-Test
+    Remove-Item -LiteralPath (Join-Path $Pd 'policy-pubkey.txt') -Force
+    $initial = Get-Snapshot
+    $r = Invoke-Engine (New-PolicyText @{ usb_storage = @{ mode = 'enforce'; value = 'blocked' } })
+    $diff = Compare-Snapshot $initial (Get-Snapshot)
+    Add-Result 'signature: no policy-pubkey.txt -> a signed policy is not applied either, error says why' ($diff.Count -eq 0 -and (@($r.Json.errors) -join ';') -match 'policy signature not valid.*policy public key') ((@($r.Json.errors) -join '; ') + ($diff -join '; '))
+    [IO.File]::WriteAllText((Join-Path $Pd 'policy-pubkey.txt'), '{"alg":"RSA-PKCS1-SHA256","n":"AQAB","e":"AQAB"}')
+    $r = Invoke-Engine (New-PolicyText @{ usb_storage = @{ mode = 'enforce'; value = 'blocked' } })
+    Add-Result 'signature: a too short or damaged key file is refused' ((@($r.Json.errors) -join ';') -match 'policy signature not valid.*shorter than 3072' -and (Compare-Snapshot $initial (Get-Snapshot)).Count -eq 0) (@($r.Json.errors) -join '; ')
+    Reset-Test
+    $base = Get-Snapshot
+    $r = Invoke-Engine $plain $script:Now0 @('-PlanOnly')
+    Add-Result 'signature: -PlanOnly with -PolicyFile may preview a plain unsigned file (it changes nothing)' ($r.Code -eq 0 -and -not ((@($r.Json.errors) -join ';') -match 'signature') -and (Get-St $r 'usb_storage') -eq 'ok' -and (Compare-Snapshot $base (Get-Snapshot)).Count -eq 0) ("code $($r.Code) " + (@($r.Json.errors) -join '; ') + ' ' + (@(Compare-Snapshot $base (Get-Snapshot)) -join '; '))
 
     # ============================================================ 10. not supported
     Reset-Test
@@ -521,6 +597,194 @@ Emit 'request_token left out: none (an older server or an all-off answer)' ($nul
     $st = Get-State
     Add-Result '-RestoreAll (uninstall): every value, filter and rule back; program list empty' ($r.Code -eq 0 -and $diff.Count -eq 0 -and -not [bool]$sim.wlan.denyall -and @($sim.applocker.rules).Count -eq 0 -and @($st.programs).Count -eq 0 -and
         ([IO.File]::ReadAllText((Join-Path $Pd 'policy\before.json')).Trim() -eq '{}')) ($diff -join '; ')
+
+    # ============================================================ 12b. the most permissive value never removes the PC's own setting
+    Reset-Test
+    Set-TestValue $P.exp 'NoDriveTypeAutoRun' 145
+    Set-TestValue $P.chrome 'DownloadRestrictions' 2
+    Set-TestValue $P.disk 'Deny_Write' 1
+    $initial = Get-Snapshot
+    $allowAll = @{ autorun = @{ mode = 'enforce'; value = 'allowed' }; downloads = @{ mode = 'enforce'; value = 'allowed' }; usb_storage = @{ mode = 'enforce'; value = 'allowed' } }
+    $r = Invoke-Engine (New-PolicyText $allowAll)
+    $diff = Compare-Snapshot $initial (Get-Snapshot)
+    Add-Result 'allowed over the PC''s own values: nothing deleted or overwritten, state ok with a note' ($r.Code -eq 0 -and $diff.Count -eq 0 -and (Get-St $r 'autorun') -eq 'ok' -and (Get-St $r 'downloads') -eq 'ok' -and
+        "$($r.Json.states.autorun.detail)" -match 'kept the PC''s own setting' -and "$($r.Json.states.downloads.detail)" -match 'kept the PC''s own setting') ($diff -join '; ')
+    $rep = Invoke-Report
+    Add-Result 'allowed over the PC''s own values: orbit.policy shows ok (not drift) with the note' ($rep.Json.settings.autorun.state -eq 'ok' -and $rep.Json.settings.downloads.state -eq 'ok' -and $rep.Json.settings.usb_storage.state -eq 'ok' -and
+        "$($rep.Json.settings.autorun.detail)" -match 'kept the PC''s own setting') "$($rep.Json.settings.autorun.state) $($rep.Json.settings.autorun.detail)"
+    $r = Invoke-Engine (New-PolicyText @{ autorun = @{ mode = 'enforce'; value = 'off' }; downloads = @{ mode = 'enforce'; value = 'block_all' }; usb_storage = @{ mode = 'enforce'; value = 'blocked' } })
+    $r = Invoke-Engine (New-PolicyText $allowAll)
+    $diff = Compare-Snapshot $initial (Get-Snapshot)
+    Add-Result 'enforce then allowed: the PC''s own values are restored, values Orbit created are deleted' ($r.Code -eq 0 -and $diff.Count -eq 0 -and (Get-TestValue $P.exp 'NoDriveTypeAutoRun') -eq 145 -and $null -eq (Get-TestValue $P.exp 'NoAutorun') -and
+        (Get-TestValue $P.chrome 'DownloadRestrictions') -eq 2 -and $null -eq (Get-TestValue $P.edge 'DownloadRestrictions') -and (Get-TestValue $P.disk 'Deny_Write') -eq 1 -and $null -eq (Get-TestValue $P.disk 'Deny_Read')) ($diff -join '; ')
+    Reset-Test
+    $initial = Get-Snapshot
+    $r = Invoke-Engine (New-PolicyText $allowAll)
+    $diff = Compare-Snapshot $initial (Get-Snapshot)
+    Add-Result 'allowed on a clean PC: nothing written, state ok, no note' ((Get-St $r 'autorun') -eq 'ok' -and $diff.Count -eq 0 -and -not ("$($r.Json.states.autorun.detail)" -match 'kept')) ($diff -join '; ')
+
+    # wifi_office_only: not added when it would cut the PC off the network
+    Reset-Test
+    $simFile = Join-Path $Pd 'policy\sim.json'
+    New-Item -ItemType Directory -Path (Join-Path $Pd 'policy') -Force | Out-Null
+    $wifi = New-PolicyText @{ wifi_office_only = @{ mode = 'enforce'; value = 'on'; ssids = @('OFFICE-HO', 'OFFICE-BR1') } }
+    [IO.File]::WriteAllText($simFile, '{"wlan":{"denyall":false,"allow":[]},"net":{"wired":false,"ssid":"CAFE-GUEST"}}')
+    $r = Invoke-Engine $wifi
+    $sim = Get-Sim
+    Add-Result 'Wi-Fi limit: no wired link and not on an office network -> no filters, waiting with a note' ((Get-St $r 'wifi_office_only') -eq 'waiting_window' -and -not [bool]$sim.wlan.denyall -and @($sim.wlan.allow).Count -eq 0 -and
+        "$($r.Json.states.wifi_office_only.detail)" -match 'cut this PC off') "$(Get-St $r 'wifi_office_only') $($r.Json.states.wifi_office_only.detail)"
+    [IO.File]::WriteAllText($simFile, '{"wlan":{"denyall":false,"allow":[]},"net":{"wired":false,"ssid":""}}')
+    $r = Invoke-Engine $wifi
+    Add-Result 'Wi-Fi limit: not connected to anything -> still waiting' ((Get-St $r 'wifi_office_only') -eq 'waiting_window' -and -not [bool](Get-Sim).wlan.denyall)
+    [IO.File]::WriteAllText($simFile, '{"wlan":{"denyall":false,"allow":[]},"net":{"wired":false,"ssid":"OFFICE-BR1"}}')
+    $r = Invoke-Engine $wifi
+    $sim = Get-Sim
+    Add-Result 'Wi-Fi limit: connected to an office network -> filters added' ((Get-St $r 'wifi_office_only') -eq 'ok' -and [bool]$sim.wlan.denyall -and @($sim.wlan.allow).Count -eq 2)
+    $r = Invoke-Engine (New-PolicyText @{})
+    [IO.File]::WriteAllText($simFile, '{"wlan":{"denyall":false,"allow":[]},"net":{"wired":true,"ssid":"CAFE-GUEST"}}')
+    $r = Invoke-Engine $wifi
+    $sim = Get-Sim
+    Add-Result 'Wi-Fi limit: a working wired connection -> filters added' ((Get-St $r 'wifi_office_only') -eq 'ok' -and [bool]$sim.wlan.denyall -and @($sim.wlan.allow).Count -eq 2)
+    $sim = Get-Sim; $sim.net.wired = $false; $sim.net.ssid = 'CAFE-GUEST'
+    [IO.File]::WriteAllText($simFile, (ConvertTo-Json -InputObject $sim -Depth 6 -Compress))
+    $r = Invoke-Engine $wifi
+    Add-Result 'Wi-Fi limit: filters already in place stay (no re-check, still ok)' ((Get-St $r 'wifi_office_only') -eq 'ok' -and [bool](Get-Sim).wlan.denyall)
+    $r = Invoke-Engine (New-PolicyText @{})
+    $sim = Get-Sim
+    Add-Result 'Wi-Fi limit: off removes Orbit''s filters' (-not [bool]$sim.wlan.denyall -and @($sim.wlan.allow).Count -eq 0)
+
+    # ============================================================ 12c. reliability (security review C21)
+    $bf = Join-Path $Pd 'policy\before.json'
+    # C21.1: -RestoreAll exits 1 when a setting can't be restored; before.json keeps that record
+    Reset-Test
+    $r = Invoke-Engine (New-PolicyText @{ screen_lock = @{ mode = 'enforce'; value = '10' } })
+    $badRec = '{"usb_storage":{"bad":{"kind":"reg","path":"' + ('a' * 300) + '","name":"v","existed":true,"type":"DWord","data":1,"delayed":false}}}'
+    [IO.File]::WriteAllText($bf, $badRec)
+    $r = Invoke-Engine $null $script:Now0 @('-RestoreAll')
+    $st = Get-State
+    Add-Result 'C21.1 -RestoreAll: a setting that can''t be restored -> exit 1, its record stays in before.json, state says error' ($r.Code -eq 1 -and ([IO.File]::ReadAllText($bf)).Contains('aaaaaaaaaa') -and
+        @($r.Json.restore_failed) -contains 'usb_storage' -and $st.settings.usb_storage.state -eq 'error' -and "$($st.last_error)" -match 'usb_storage' -and
+        ([IO.File]::ReadAllText((Join-Path $Pd 'policy\policy.log'))) -match 'NOT everything is undone') "code $($r.Code) $($r.Out)"
+    [IO.File]::WriteAllText($bf, '{}')
+    $r = Invoke-Engine $null $script:Now0 @('-RestoreAll')
+    Add-Result 'C21.1 -RestoreAll: exit 0 again once nothing is left to undo' ($r.Code -eq 0 -and @($r.Json.restore_failed).Count -eq 0)
+    $instText = [IO.File]::ReadAllText((Join-Path $Agent 'installer\Install-Orbit.ps1'))
+    Add-Result 'C21.1 installer: a failed undo stops the uninstall (exit 3, before.json kept, -Force allowed with a warning)' ($instText -match 'Uninstall STOPPED' -and $instText -match 'UninstallStopped\) \{ exit 3' -and $instText -match 'if \(\$Force\)')
+
+    # C21.2: before.json is on disk before the first write (a crash right after it loses nothing); .bak copy kept
+    Reset-Test
+    Set-TestValue $P.sys 'InactivityTimeoutSecs' 1200
+    $probe = Join-Path $Root 'writeahead-probe.ps1'
+    [IO.File]::WriteAllText($probe, @'
+param($Engine, $Dir, $Reg, $Facts)
+$ErrorActionPreference = 'Stop'
+. $Engine -DataDir $Dir -RegistryRoot $Reg
+New-Item -ItemType Directory -Path (Join-Path $Dir 'policy') -Force | Out-Null
+$ctx = New-OrbitPolicyContext -Root $Reg -DataDir $Dir -FactsFile $Facts
+$script:BeforeFile = Join-Path $Dir 'policy\before.json'
+function Set-OrbitSlot { throw 'simulated crash at the first write' }
+$d = Get-OrbitDesired -Setting 'screen_lock' -Value '10' -Facts $ctx.Facts -PolicyDir $ctx.PolicyDir
+$b = [ordered]@{}
+$msg = ''
+try { [void](Set-OrbitSetting $ctx 'screen_lock' $d $b) } catch { $msg = $_.Exception.Message }
+'crash=' + $msg
+'saved=' + [IO.File]::ReadAllText($script:BeforeFile)
+'@, (New-Object Text.UTF8Encoding($true)))
+    $a = Invoke-Child $probe @($Engine, $Pd, $RegRoot, $FactsFile)
+    Add-Result 'C21.2 write-ahead: before.json holds the PC''s own value although the first write crashed' ($a.Out -match 'crash=simulated crash' -and $a.Out -match 'saved=\{"screen_lock"' -and $a.Out -match '"data":1200') "$($a.Out) $($a.Err)"
+    Reset-Test
+    $r = Invoke-Engine (New-PolicyText @{ usb_storage = @{ mode = 'enforce'; value = 'blocked' } })
+    $r = Invoke-Engine (New-PolicyText @{ usb_storage = @{ mode = 'enforce'; value = 'blocked' }; screen_lock = @{ mode = 'enforce'; value = '10' } })
+    Add-Result 'C21.2 before.json.bak: a copy of the last good file is kept' ((Test-Path -LiteralPath "$bf.bak") -and $null -ne ([IO.File]::ReadAllText("$bf.bak") | ConvertFrom-Json))
+
+    # C21.10: a damaged before.json is restored from the .bak; when both are damaged the failure is stored and reported
+    [IO.File]::WriteAllText($bf, '{"usb_storage": GARBAGE')
+    $r = Invoke-Engine (New-PolicyText @{ usb_storage = @{ mode = 'enforce'; value = 'blocked' }; screen_lock = @{ mode = 'enforce'; value = '10' } })
+    $okBefore = $null -ne ([IO.File]::ReadAllText($bf) | ConvertFrom-Json)
+    Add-Result 'C21.10 a damaged before.json is replaced by the .bak copy and the run goes on (reported once)' ($r.Code -eq 0 -and $okBefore -and (@($r.Json.errors) -join ';') -match 'restored from the last good copy' -and (Get-St $r 'usb_storage') -eq 'ok') "$($r.Code) $($r.Out)"
+    $r = Invoke-Engine (New-PolicyText @{ usb_storage = @{ mode = 'enforce'; value = 'blocked' } })
+    [IO.File]::WriteAllText($bf, '{"usb_storage": GARBAGE'); [IO.File]::WriteAllText("$bf.bak", 'also {bad')
+    $before = Get-Snapshot
+    $r = Invoke-Engine (New-PolicyText @{ usb_storage = @{ mode = 'enforce'; value = 'read_only' } })
+    $st = Get-State
+    $rep = Invoke-Report
+    Add-Result 'C21.10 before.json and .bak both damaged: nothing changes, exit 1, state.json gets last_error, orbit.policy reports error' ($r.Code -eq 1 -and "$($r.Json.failed)" -match 'damaged' -and "$($st.last_error)" -match 'damaged' -and
+        (Compare-Snapshot $before (Get-Snapshot)).Count -eq 0 -and $rep.Json.settings.usb_storage.state -eq 'error' -and "$($rep.Json.last_error)" -match 'damaged' -and "$($rep.Json.settings.usb_storage.detail)" -match 'engine failed') "$($r.Code) $($r.Out)"
+    Remove-Item -LiteralPath "$bf.bak" -Force
+    [IO.File]::WriteAllText($bf, '{}')
+    $r = Invoke-Engine (New-PolicyText @{ usb_storage = @{ mode = 'enforce'; value = 'blocked' } })
+    $rep = Invoke-Report
+    Add-Result 'C21.10 after the fix: the next run clears last_error' ($r.Code -eq 0 -and $null -eq (Get-State).last_error -and $null -eq $rep.Json.last_error)
+
+    # C21.4: last_fetch_at / age in orbit.policy; 7 days of 404 -> originals back, "stopped"
+    Reset-Test
+    Set-TestValue $P.sys 'InactivityTimeoutSecs' 1200
+    $initial = Get-Snapshot
+    $enf = New-PolicyText @{ screen_lock = @{ mode = 'enforce'; value = '10' }; usb_storage = @{ mode = 'enforce'; value = 'blocked' } }
+    $r = Invoke-Engine $enf
+    $r = Invoke-Engine $null '2026-10-05T10:00:00Z' @('-SimulateStatus', '404')
+    $rep = Invoke-Report '2026-10-05T10:00:00Z'
+    Add-Result 'C21.4 a 404 for one day: the cached policy stays; orbit.policy shows last_fetch_at and the policy age (86400 s)' ((Get-TestValue $P.sys 'InactivityTimeoutSecs') -eq 600 -and $rep.Json.last_fetch_at -eq $script:Now0 -and
+        $rep.Json.policy_age_seconds -eq 86400 -and $null -eq $rep.Json.stopped) "$($rep.Json.last_fetch_at) $($rep.Json.policy_age_seconds)"
+    $r = Invoke-Engine $null '2026-10-13T10:00:00Z' @('-SimulateStatus', '403')
+    $rep = Invoke-Report '2026-10-13T10:00:00Z'
+    $diff = Compare-Snapshot $initial (Get-Snapshot)
+    Add-Result 'C21.4 after 7 days of 404/403: the originals are restored and orbit.policy says "stopped: this PC is no longer known to Orbit"' ($diff.Count -eq 0 -and (Get-TestValue $P.sys 'InactivityTimeoutSecs') -eq 1200 -and
+        "$($rep.Json.stopped)" -match 'no longer known to Orbit' -and $rep.Json.settings.usb_storage.state -eq 'off' -and (@($r.Json.errors) -join ';') -match 'no longer known to Orbit') (($diff + "$($rep.Json.stopped)") -join '; ')
+    $r = Invoke-Engine $null '2026-10-13T11:00:00Z' @('-Offline')
+    Add-Result 'C21.4 stopped stays stopped while the server is not reachable' ((Get-TestValue $P.sys 'InactivityTimeoutSecs') -eq 1200 -and (Get-St $r 'usb_storage') -eq 'off')
+    $r = Invoke-Engine $enf '2026-10-14T10:00:00Z'
+    $rep = Invoke-Report '2026-10-14T10:00:00Z'
+    Add-Result 'C21.4 a good answer from the server ends "stopped" and the restrictions are enforced again' ((Get-TestValue $P.sys 'InactivityTimeoutSecs') -eq 600 -and $null -eq $rep.Json.stopped -and $rep.Json.settings.usb_storage.state -ne 'off')
+    $readme = [IO.File]::ReadAllText((Join-Path $Agent 'README.md'))
+    Add-Result 'C21.4 README documents the -RestoreAll emergency run' ($readme -match 'Orbit-Policy\.ps1 -RestoreAll' -and $readme -match '(?i)emergency')
+
+    # C21.5: unlock end times follow the server's clock when the PC's clock is wrong
+    Reset-Test
+    $pol = New-PolicyText @{ usb_storage = @{ mode = 'enforce'; value = 'blocked' } } -Unlocks @(@{ id = 31; setting = 'usb_storage'; until = '2026-10-04T10:30:00Z' })
+    $r = Invoke-Engine $pol '2026-10-01T10:00:00Z'      # this PC's clock is 3 days behind the server (generated_at 2026-10-04T10:00:00Z)
+    $rep = Invoke-Report '2026-10-01T10:00:00Z'
+    Add-Result 'C21.5 a PC clock 3 days behind: the unlock is active, and orbit.policy reports the clock difference (259200 s)' ((Get-St $r 'usb_storage') -eq 'unlocked' -and $rep.Json.clock_skew_seconds -eq 259200) "$(Get-St $r 'usb_storage') $($rep.Json.clock_skew_seconds)"
+    $r = Invoke-Engine $null '2026-10-01T10:40:00Z' @('-Offline')    # 40 minutes later on that clock = after the unlock's end on the server's clock
+    Add-Result 'C21.5 the unlock ends 30 minutes after it was sent, not days later (restriction back on)' ((Get-St $r 'usb_storage') -eq 'ok' -and (Get-TestValue $P.disk 'Deny_Read') -eq 1) "$(Get-St $r 'usb_storage')"
+    Reset-Test
+    $r = Invoke-Engine $pol '2026-10-04T10:01:00Z'
+    $rep = Invoke-Report '2026-10-04T10:01:00Z'
+    Add-Result 'C21.5 a PC clock that is right: no difference reported, unlock follows the end time' ((Get-St $r 'usb_storage') -eq 'unlocked' -and $null -eq $rep.Json.clock_skew_seconds)
+
+    # C21.12: "Apply now" while a run holds the lock leaves a marker; the run in progress goes through once more
+    Reset-Test
+    $r = Invoke-Engine (New-PolicyText @{ screen_lock = @{ mode = 'enforce'; value = '10' } })
+    $lockPath = Join-Path $Pd 'policy\policy.lock'
+    $marker = Join-Path $Pd 'policy\rerun.flag'
+    $held = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+    try { $r = Invoke-Engine (New-PolicyText @{ screen_lock = @{ mode = 'enforce'; value = '5' } }) } finally { $held.Dispose() }
+    Add-Result 'C21.12 lock held: the run exits 0 without applying, and leaves rerun.flag' ($r.Code -eq 0 -and (Test-Path -LiteralPath $marker) -and (Get-TestValue $P.sys 'InactivityTimeoutSecs') -eq 600 -and
+        ([IO.File]::ReadAllText((Join-Path $Pd 'policy\policy.log'))) -match 'will run once more') "code $($r.Code)"
+    $r = Invoke-Engine (New-PolicyText @{ screen_lock = @{ mode = 'enforce'; value = '5' } })
+    $runs = @(([IO.File]::ReadAllLines((Join-Path $Pd 'policy\policy.log')) | Where-Object { $_ -match 'policy run done' })).Count
+    Add-Result 'C21.12 a run that finds rerun.flag at its end runs once more and removes it (never more than once)' ($r.Code -eq 0 -and -not (Test-Path -LiteralPath $marker) -and
+        ([IO.File]::ReadAllText((Join-Path $Pd 'policy\policy.log'))) -match 'running once more' -and (Get-TestValue $P.sys 'InactivityTimeoutSecs') -eq 300 -and $runs -ge 3) "runs $runs"
+    # a RestoreAll must not say "done" when a run holds the lock
+    $held = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+    try { $r = Invoke-Engine $null $script:Now0 @('-RestoreAll') } finally { $held.Dispose() }
+    Add-Result 'C21.12 -RestoreAll while another run holds the lock: exit 1 (nothing undone), not a false "undone"' ($r.Code -eq 1 -and (Get-TestValue $P.sys 'InactivityTimeoutSecs') -eq 300) "code $($r.Code)"
+
+    # C21.13: the sign-in run is skipped when the last run is under 2 minutes old
+    Reset-Test
+    $pol = New-PolicyText @{ screen_lock = @{ mode = 'enforce'; value = '10' } }
+    $r = Invoke-Engine $pol '2026-10-04T10:00:00Z'
+    $r = Invoke-Engine $pol '2026-10-04T10:01:00Z' @('-OnSignIn')
+    $a1 = (Get-State).applied_at
+    $r = Invoke-Engine $pol '2026-10-04T10:03:00Z' @('-OnSignIn')
+    $a2 = (Get-State).applied_at
+    Add-Result 'C21.13 sign-in run: skipped when the last run is under 2 minutes old, runs when it is older' ($a1 -eq '2026-10-04T10:00:00Z' -and $a2 -eq '2026-10-04T10:03:00Z' -and $r.Code -eq 0) "$a1 $a2"
+    $instText = [IO.File]::ReadAllText((Join-Path $Agent 'installer\Install-Orbit.ps1'))
+    Add-Result 'C21.13 installer: the sign-in trigger is its own task that passes -OnSignIn' ($instText -match "PolicySignInTaskName = 'Orbit Policy Sign-in'" -and $instText -match '-OnSignIn')
+
+    # C21.11: an upgrade disables the policy tasks and waits for the run lock before replacing the files
+    $copy = [regex]::Match($instText, '(?s)function Copy-OrbitFiles \{.*?\n\}').Value
+    Add-Result 'C21.11 installer: Copy-OrbitFiles suspends the policy tasks (and waits for the lock) and enables them again in a finally' ($copy -match 'Suspend-OrbitPolicyTasks' -and $copy -match 'finally \{ if \(\$policyPaused\) \{ Resume-OrbitPolicyTasks' -and $instText -match '(?s)function Suspend-OrbitPolicyTasks.*policy\.lock')
 
     # ============================================================ 13. guards
     $r = Invoke-Child $Engine @('-RegistryRoot', 'HKCU\Software\SomethingElse', '-DataDir', $Pd, '-Json', '-GuardSeconds', '0', '-Offline')
@@ -671,7 +935,7 @@ setTimeout(() => process.exit(0), 180000);
             }
             Set-Install $ca $identity
             $r = Invoke-Engine $null
-            $ver = ($policyText | ConvertFrom-Json).policy_version
+            $ver = (($policyText | ConvertFrom-Json).policy | ConvertFrom-Json).policy_version
             Add-Result 'HTTPS fetch: pinned CA + update identity -> policy applied and cached' ($r.Code -eq 0 -and $r.Json.policy_version -eq $ver -and (Get-St $r 'clipboard_history') -eq 'ok' -and
                 (Get-TestValue $P.winsys 'AllowClipboardHistory') -eq 0 -and (Test-Path -LiteralPath (Join-Path $Pd 'policy\policy.json'))) "$($r.Json.policy_version) $(@($r.Json.errors) -join '; ') $($r.Err)"
             [IO.File]::WriteAllText($served, (New-PolicyText @{}))

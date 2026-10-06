@@ -49,8 +49,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { RangeSwitch } from '@/components/data-usage'
+import { RequestsTab, RequestsTabLabel } from '@/components/restriction-requests'
 
-const TABS = ['profiles', 'assignments', 'compliance', 'unlocks', 'blocked'] as const
+const TABS = ['profiles', 'assignments', 'compliance', 'unlocks', 'requests', 'blocked'] as const
 type Tab = (typeof TABS)[number]
 const MODES: Mode[] = ['off', 'report', 'enforce']
 const textareaCls =
@@ -131,6 +132,9 @@ export function RestrictionsPage() {
               <TabsTrigger value="assignments">Assignments</TabsTrigger>
               <TabsTrigger value="compliance">Compliance</TabsTrigger>
               <TabsTrigger value="unlocks">Unlocks</TabsTrigger>
+              <TabsTrigger value="requests">
+                <RequestsTabLabel />
+              </TabsTrigger>
               <TabsTrigger value="blocked">Blocked activity</TabsTrigger>
             </TabsList>
             <TabsContent value="profiles" className="mt-4">
@@ -144,6 +148,9 @@ export function RestrictionsPage() {
             </TabsContent>
             <TabsContent value="unlocks" className="mt-4">
               <UnlocksTab />
+            </TabsContent>
+            <TabsContent value="requests" className="mt-4">
+              <RequestsTab summary={s} />
             </TabsContent>
             <TabsContent value="blocked" className="mt-4">
               <BlockedTab />

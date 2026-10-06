@@ -41,7 +41,8 @@ Same channel as the update check: pinned HTTPS (Orbit root CA), header `Authoriz
     // only settings whose mode is not "off" need to be listed; a missing key = mode "off"
   },
   "unlocks": [ {"id": 12, "setting": "usb_storage", "until": "2026-10-04T12:30:00Z"} ],   // the agent treats that setting as mode "off" until `until` on ITS OWN clock, then re-applies
-  "stricter_allowed": true                     // false on a Trading PC in market hours / outside the change window: the agent applies only changes that LOOSEN (less strict value, mode report/off, unlocks) and keeps the stricter ones pending ("waiting_window")
+  "stricter_allowed": true,                    // false on a Trading PC in market hours / outside the change window: the agent applies only changes that LOOSEN (less strict value, mode report/off, unlocks) and keeps the stricter ones pending ("waiting_window")
+  "request_token": "5a5a…(64 hex)"             // the tray's "Ask IT for USB access" token (section 5): fresh in every answer, NOT part of policy_version; left out of all-off answers
 }
 ```
 - "Stricter" order per setting is the order of the values in §1 (left = loosest), `off` < `report` < `enforce` for modes; for `screen_lock` a smaller number is stricter, `off` loosest.
@@ -70,7 +71,24 @@ Same channel as the update check: pinned HTTPS (Orbit root CA), header `Authoriz
 **States** (`state`): `ok` · `drift` (actual ≠ required although enforced; the agent re-applies within 15 min) · `conflict` (re-applied 3+ times in 24 h and it keeps changing back) · `restart_pending` · `waiting_window` · `report_only` (mode report; `actual` is the current value, `required` what would be set) · `unlocked` · `not_supported` (edition / Windows version / not an RDP host / no Wi-Fi) · `error` (detail says why) · `off`.
 
 ## 4. Backend side (summary; details in docs/api-contract.md "Restrictions")
-- Effective setting for a device: per setting, the most specific of device exception → device profile → room → branch → default profile; plus the RDP-host profile for `rdp_server` / `shared_pc` when none is assigned more specifically.
+- Effective setting for a device: device profile → RDP-host profile (`rdp_server` / `shared_pc`) → room → branch → default profile (`PRECEDENCE` in restrictions.py; the RDP-host profile comes before room and branch so a server never takes a profile meant for PCs); device exceptions then replace single settings.
 - `stricter_allowed` = not (device is a Trading PC — the "Trading PC" flag or an address on a trading network, the power rule — and (a segment is open now (power.market_open_now) or now is outside the change window: default weeknights 23:45–08:00 IST and weekends)).
 - Compliance per device and setting is read from `orbit.policy`; devices on agents older than 0.3.0 show `not_reported`.
 - Events: `restriction_drift` (warning; critical after 3 in 24 h), `restriction_unlocked` (info), `usb_blocked` (info).
+- **Silent after a drift** (possible tampering): a PC that had a drift, conflict or a real block and then sends no `orbit.policy` for 30 minutes gets state `silent` and one critical `restriction_drift` event (Zabbix agent still alive: a drift or block in the 24 h before its last report counts; the whole PC offline: only one in its last hour, so a normal shutdown isn't flagged). Its next report clears it. Thresholds in docs/api-contract.md.
+
+## 5. "Ask IT for USB access" (tray ⇄ server; added 2026-10-05)
+The tray app (`Orbit.exe`, the signed-in user, no admin rights) can't read the update identity. So:
+- **Server → PC.** Every `GET /api/agent/policy` answer of a device that gets a policy carries `request_token`: 64 lower-case hex, random, **fresh in every answer**, not part of `policy_version`. The server keeps only SHA-256 hashes: the newest and the one before it (both are accepted). An all-off answer (retired, Pending, Linux) has no token and the stored one is deleted. The token only proves "someone on this PC": it can ask IT, nothing else.
+- **Policy engine (SYSTEM)** after each run writes two files in `C:\ProgramData\Orbit\policy\` that **Users may read** (protected ACL: SYSTEM + Administrators full control, Users read; the policy folder gets "Users: traverse" like the data folder). Never in `state.json`, the log or `orbit.policy`.
+  - `request-token.txt`: the token. Written after a fresh answer that has one; removed after a fresh answer without one; kept while the server is unreachable (the cached policy is in force). `-RestoreAll` removes it.
+  - `usb-status.json`:
+    ```json
+    {"v": 1, "updated_at": "2026-10-05T09:00:00Z", "device_key": "…", "dashboard": "https://orbit:8443",
+     "usb": {"mode": "enforce", "value": "blocked", "state": "ok"},   // what is in force for usb_storage (before unlocks)
+     "can_request": true,                                             // enforce + read_only / company_only / blocked, not paused, not not_supported / error
+     "unlocked_until": null}                                          // or the end of an active usb_storage unlock (UTC)
+    ```
+- **Tray.** Menu item **Ask IT for USB access…** only while `can_request` and not unlocked now (while unlocked: "USB unlocked until 14:30"). Window: reason (3–200 characters) + how long (30, 60, 120 or 240 minutes) →
+  `POST /api/agent/usb-requests {device_key, username, reason, minutes}` with header `Authorization: Orbit-Request <token>` over the pinned HTTPS of Orbit Setup (Orbit root CA from `C:\Program Files\Orbit\orbit-root-ca.crt`, TLS name `orbit`, the address from `dashboard`). Answer `201 {id, state: "pending", minutes, created_at, expires_at, decided_at, note, until, active, poll_seconds: 30}`. Then `GET /api/agent/usb-requests/{id}` (same header) every 30 s for up to an hour: `approved` (`until`, `active`, IT's optional `note`), `declined` (`note`), `expired` (nobody answered within the hour). On 403 `request_token_invalid` the tray reads the file again once.
+- **Rules (server).** 401 `request_token_required` (no / malformed header), 403 `request_token_invalid`, 404 `unknown_device` / `unknown_request`, 409 `not_applicable` (no policy for this PC), 409 `usb_not_blocked`, 409 `already_unlocked`, 422 (minutes not one of the four, or above the unlock limit; reason under 3 characters), 429 `too_many_open` (3 open requests per device), 429 `daily_limit` (10 per device in 24 hours), 429 `too_many_requests` (6 tries per device key in 10 minutes; 40 status checks per request in 10 minutes). Event `usb_access_requested` (info) once per request. The messages are written for the PC user (the tray shows them as they are).

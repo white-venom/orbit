@@ -10,9 +10,13 @@ MeshCentral raises MeshUnavailableError; one that MeshCentral refuses raises Mes
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
+
+if TYPE_CHECKING:
+    from .files import FilesChannel
 
 ShareKind = Literal["desktop", "terminal", "files"]
 # How the person at the PC is told about a remote session (app_settings "remote.consent"):
@@ -116,4 +120,20 @@ class MeshApi(Protocol):
 
     def wake(self, node_ids: list[str]) -> None:
         """Wake-on-LAN: MeshCentral asks other online agents on the same network to send the magic packet."""
+        ...
+
+    def open_files(
+        self,
+        node_id: str,
+        *,
+        consent: Consent,
+        minutes: int,
+        guest_name: str,
+        linux: bool = False,
+        users: Sequence[str] = (),
+    ) -> FilesChannel:
+        """A file session with one online device for Orbit's file explorer (app/mesh/files.py): a files-only device
+        share (same consent and guest name as a Files link) and a relay tunnel to its agent. It waits while the person
+        at the PC is asked to allow access. `linux` and `users` (usernames Orbit knows on the device) only shape the
+        demo PC's folders in the fake MeshCentral."""
         ...

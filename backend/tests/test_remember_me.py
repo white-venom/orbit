@@ -95,7 +95,7 @@ def test_remember_days_comes_from_the_setting(tmp_path: Path) -> None:
         assert f"max-age={3 * DAY}" in session_cookie_header(r).lower()
         payload = claims(c)
         assert payload["exp"] - payload["iat"] == 3 * DAY
-        assert c.get("/api/auth/options").json() == {"allow_remember": True, "remember_days": 3, "session_hours": 12}
+        assert c.get("/api/auth/options").json() == {"allow_remember": True, "remember_days": 3, "session_hours": 12, "remember_idle_days": 3}
 
 
 @pytest.mark.parametrize("days", [0, 31, -1])
@@ -172,11 +172,11 @@ def test_a_remembered_session_still_needs_step_up(client: TestClient) -> None:
 def test_options_are_public_and_default_on(client: TestClient) -> None:
     r = client.get("/api/auth/options")  # no session
     assert r.status_code == 200
-    assert r.json() == {"allow_remember": True, "remember_days": 7, "session_hours": 12}
+    assert r.json() == {"allow_remember": True, "remember_days": 7, "session_hours": 12, "remember_idle_days": 3}
 
 
 def test_turning_it_off_hides_and_ignores_remember(admin: TestClient) -> None:
-    assert set_allow_remember(admin, False) == {"allow_remember": False, "remember_days": 7, "session_hours": 12}
+    assert set_allow_remember(admin, False) == {"allow_remember": False, "remember_days": 7, "session_hours": 12, "remember_idle_days": 3}
     assert options_audit(admin) == [("admin", {"allow_remember": {"from": True, "to": False}})]
     assert new_client(admin).get("/api/auth/options").json()["allow_remember"] is False  # the page hides the box
 

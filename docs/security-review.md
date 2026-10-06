@@ -412,3 +412,613 @@ How: code reading, plus small local experiments against the backend in demo mode
 - **Vercel page:** strict CSP (`default-src 'none'`), no scripts, `noindex`. Nothing secret is published.
 - **New-OrbitRelease.ps1:** the private key stays in DPAPI. Staging in `%TEMP%` is removed in `finally`. The bundle is checked like the server checks it. It carries the Zabbix key in `$HOME\Orbit-releases` (see N4).
 - **PC data ingestion:** values are capped (apps per user, events, detail keys, string lengths).
+
+---
+
+## 6. Review of 5 Oct 2026 (dashboard, network, connected PCs)
+Scope: the current working tree (the live `af93f33` plus today's unreleased work) and the live setup as documented. This pass covered:
+- sign-in and "Remember me"
+- the API hardening
+- secrets and `.gitignore`
+- the VM stack (compose, Caddy, MeshCentral, syslog, Zabbix PSK, backups)
+- the host scripts and the public download page
+- the agent's Zabbix config
+- read-only checks of this host: folder permissions, Windows Firewall profiles, listening ports
+
+The Linux agent (`agent/linux/**`) and its server side (Linux scripts, power, installer download) were reviewed in depth: C10–C13 and C20.
+
+Nothing was changed, scanned or attacked. Not reviewed in depth in this pass:
+- the Phase 3 policy engine (`agent/policy/**`), `SessionRelaunch.ps1` and the tray's USB request (`UsbAccess.cs`)
+- the new restriction / USB-request / retention routes
+- the Files explorer: it is claimed on the board but not in the backend yet
+
+Review them before agent 0.3.0 is released (C21).
+
+**Short answer**
+1. **How secure is the dashboard?** The code is in good shape. Sessions, step-up, CSRF and origin checks, CSP and scope checks are solid, and the earlier fixes still hold. Two weak spots are live settings, not code:
+   - the `admin` account still has the short test password, and 2FA is not on for the super admins or for MeshCentral
+   - a super admin, or a MeshCentral admin, can run anything as SYSTEM on every PC
+2. **How secure is the network, and what does Orbit open?**
+   - Orbit opens TCP 8443 and 10051, and UDP 514 and 162, on this PC. With the Windows Firewall **off** (checked today on all three profiles), every device that can route to this PC reaches them, on both LANs, including the trading LAN.
+   - Zabbix still accepts unencrypted agents (PSK mode "both"). Any LAN device can send fake data in a PC's name: line checks, inventory, restriction compliance.
+   - Syslog accepts anything from anyone.
+3. **Is Orbit opening a hole on the connected systems?**
+   - On the PCs themselves: no new listening port, and the earlier fixes hold.
+   - **On this PC (the shared RDP server) there is one critical hole.** The backup copies in `C:\Orbit-Backups` hold every Orbit secret, and every Windows user here can read them: Pankaj, JJ BHAI, Administrator and any process running as them. With them, a person can take over MeshCentral and run commands as SYSTEM on every PC. **Fix it today (C1).**
+   - A stale agent 0.2.0 copy in `C:\Orbit-Agent` would bring back the old "read any file as SYSTEM" hole if an admin ran it (C5).
+   - The unreleased Linux agent opens no port and doesn't add the Orbit CA to the system trust store. Its installer still needs fixes before release (C11–C13).
+   - A forged inventory can make Orbit treat a Windows PC as Linux, which switches its Phase 3 restrictions off (C10).
+
+**Top risks, in order:** C1 (secrets readable on this PC) → C3 (test password, no 2FA) → C2 (unencrypted Zabbix) → C4 (host firewall off).
+
+### Summary
+| # | Severity | Problem | Fix type |
+|---|---|---|---|
+| C1 | **Critical** | Pulled backups in `C:\Orbit-Backups` (all secrets, CA key, MeshCentral keys) are readable by every user of this RDP server | User step now + code fix + key rotation |
+| C2 | High | Zabbix PSK still "both": unencrypted agents and auto-registration accepted; one shared key, also exposed by C1 | User step (reinstall 2 PCs, new key) + live setting (`psk-only`) |
+| C3 | High | `admin` has the short test password; no 2FA on the dashboard super admins or the MeshCentral accounts; both login pages reachable from every LAN | User step |
+| C4 | High | Windows Firewall off on this host: all Orbit ports (and everything else here) open to every routable address | Admin step (after hours) |
+| C5 | Medium | Stale agent 0.2.0 in `C:\Orbit-Agent` (user-writable, `Server=127.0.0.1`, README says "run as administrator") | User step (delete) |
+| C6 | Medium | Syslog UDP 514: no source check, no rate or disk limit; one new folder per forged `devname` | Live setting + config fix |
+| C7 | Medium | Agent identity is still trust-on-first-use (D3); it now also guards the policy channel and USB requests | Code fix |
+| C8 | Medium | Restriction policies are not signed; their integrity rests on the TLS pin to the root CA, whose key is exposed by C1 | Code fix (before 0.3.0) |
+| C9 | Medium | Update signing key: 12-digit passphrase, only copy on this PC (rows 1–2) | User step |
+| C10 | Medium | A forged `orbit.inventory` can mark a Windows PC as Linux, which switches off its restrictions and updates | Code fix |
+| C11 | Medium | Linux install commands on the dashboard use `curl -k`, and they keep going after a failed hash check | Code fix |
+| C12 | Medium | Linux installer installs Zabbix packages with no signature or hash check | Code fix |
+| C13 | Medium | Linux: root follows zabbix-owned links when an item is tested with `sudo zabbix_agent2 -t` (as the guide says) | Code + doc fix |
+| C14 | Low-Medium | Container images on moving tags (`latest`, `alpine-7.0-latest`) | Live setting |
+| C15 | Low | Dashboard used by IP with a certificate warning, so users learn to click through; HSTS does nothing for an IP | User step |
+| C16 | Low | 2FA adds nothing to step-up, and turning 2FA off needs only the password | Code fix |
+| C17 | Low | "Remember me" offered by default (7 days, no idle timeout); the password rule is length only (10) | Live setting / code fix |
+| C18 | Low | Still open from section 1: D4, D5, D6, D7 | As in section 1 |
+| C19 | Low (Phase 4) | Firewalls will trust 192.168.5.67 = this shared RDP server; firewall tokens will be encrypted with a key derived from `ORBIT_SECRET_KEY` | Design note + live setting |
+| C20 | Low | Linux small items: PSK left on disk after install, helper code run from the unpack folder, install-log link race, `agent/linux/bin` not git-ignored, timer hardening, no signed updater, uninstall removes a Mesh agent Orbit didn't install | Code fix |
+| C21 | Open | Deep review of the policy engine, session relaunch, USB request and the new routes | Review before release |
+
+### Details
+
+**C1. Every Orbit secret is readable by every user of this RDP server (Critical, confirmed)**
+- Where: `C:\Orbit-Backups\backups\2026-09-26_0131` … `2026-09-30_0133`, pulled by hand on 30 Sep with `Pull-OrbitBackup.ps1 -Destination C:\Orbit-Backups\backups` because E: was filling.
+  - A folder made under `C:\` inherits **BUILTIN\Users: Read**. Checked today on the folder and on `orbit-secrets.tar.gz`.
+  - `infra/host/Pull-OrbitBackup.ps1:72` creates the destination with no ACL of its own.
+  - `infra/backup/orbit-backup.sh:65-88` puts these in each backup:
+    - `/opt/orbit/.env`: `ORBIT_SECRET_KEY`, `ORBIT_MESH_TOKEN_KEY`, the database passwords, the bootstrap admin password
+    - `caddy-data.tar.gz`: the Orbit root CA private key
+    - `meshcentral.tar.gz`: MeshCentral's database with its login-cookie key, and its server private keys
+    - `orbit.dump`: users, TOTP secrets, `session_version`
+    - `zabbix.dump`: the Zabbix PSK
+- Who can read them: every account that signs in to this server (profiles today: Administrator, JJ BHAI, Pankaj, SUJEET), and any program running as them. The VM folder `E:\Orbit-VM` is locked correctly; only this copy is open.
+- Risk for this office:
+  - With MeshCentral's login-cookie key, a person can sign in to `https://mesh.orbit:8443` as Orbit's MeshCentral admin, which skips 2FA. They then get desktop, terminal and files as SYSTEM on every PC and server with the agent, including the trading PCs. They need only this server and a browser.
+  - With `ORBIT_SECRET_KEY`, they can forge a super-admin session and a step-up grant (`backend/app/security.py:50-65, 89-100`). That gives scripts as SYSTEM through the dashboard.
+  - With the root CA key, they can impersonate the dashboard on the LAN. Update packages stay safe, because they are signed separately.
+  - With the MeshCentral server keys, a LAN man-in-the-middle can again send commands to agents (N1 relies on these keys staying private).
+  - Windows doesn't log file reads, so nobody can tell whether the files were copied.
+- Fix:
+  1. **Today (operator, no admin; the operator account created the folder):**
+     - Remove the inherited Users access: `icacls C:\Orbit-Backups /inheritance:r /grant:r "SUJEET:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"`
+     - Or move the folders into `E:\Orbit-VM\backups`, which is already locked, now that E: has space.
+     - Check with `icacls C:\Orbit-Backups\backups\*\orbit-secrets.tar.gz`: no `BUILTIN\Users` line.
+  2. **Rotate what is cheap to rotate** (assume a copy was taken):
+     - **MeshCentral login-cookie key:** set a new random `settings.loginCookieEncryptionKey` in the rendered MeshCentral config. `bootstrap.sh` reads a config key first, so re-running it brings `ORBIT_MESH_TOKEN_KEY` along. Then `Test-OrbitMeshLink.ps1` must say OK. This needs a small `bootstrap.sh` / config-template change.
+     - **`ORBIT_SECRET_KEY`:** everyone signs in again. Set `ORBIT_ENCRYPTION_KEY` at the same time. No firewall secrets are stored yet, so nothing is lost.
+     - **Passwords:** the dashboard `admin` password (C3) and the MeshCentral account passwords.
+     - **A new Zabbix PSK** before the two pending reinstalls (C2). Only this PC, the trader PC and the lab use it today.
+  3. **Rotate the expensive ones at the move to `orbit-live`** (BEFORE-ROLLOUT row 4): start that VM fresh, with a new Caddy CA and new MeshCentral server keys, rather than copying the old secrets. Until then, the risk left over from step 2 is a LAN man-in-the-middle by someone who copied the files.
+  4. **Code:**
+     - `Pull-OrbitBackup.ps1` creates the destination with a protected ACL (SYSTEM, Administrators, operator), like `Setup-OrbitHost.ps1:630-643`. It refuses, or fixes, a destination where Users, Everyone or Authenticated Users can read. It warns when `-CopyTo` is readable by others.
+     - `orbit-backup.sh` encrypts `orbit-secrets`, `caddy-data` and `meshcentral` with a key that is kept offline.
+
+**C2. Zabbix still accepts unencrypted agents (High, confirmed; N2 still open since 30 Sep)**
+- Where: live mode "both" (`infra/zabbix/zabbix-psk-setup.py:35`, `tls_accept=3` on auto-registration and on the Orbit hosts). BEFORE-ROLLOUT row 7 and queue rows 6–7.
+- Risk:
+  - Any device on either LAN can register as a new PC (it lands in Pending) or send values in an existing PC's name. Active checks need only the host name.
+  - For a broker this includes `orbit.linecheck`: a trading line can be shown **up** while it is down. It also includes `orbit.policy` (Phase 3 compliance shows "ok" while a PC is open), inventory, sessions and the neighbour tables.
+  - Even in `psk-only`, one key for all PCs lets any holder (a local admin on any PC, anyone with a valid install code: B6, and C1) send as any PC.
+- Fix:
+  1. Make a new key (C1 step 2).
+  2. Reinstall this PC and the trader PC with the 0.2.6 installer or Orbit Setup.
+  3. `Set-OrbitZabbixPsk.ps1 -Mode psk-only`.
+  4. Later: a per-PC PSK set after enroll, so the package no longer carries a shared key (B6).
+
+**C3. Test password and no 2FA on the two master keys (High, live settings)**
+- Where:
+  - BEFORE-ROLLOUT row 3: the `admin` account has the short test password, no 2FA.
+  - Row 11: MeshCentral accounts not enrolled in 2FA.
+  - Queue row 8.
+  - The password rule is only `min_length=10` (`backend/app/schemas.py:123, 162, 177`).
+- Risk:
+  - Both login pages are reachable from every LAN device: `https://<host>:8443` and `https://mesh.orbit:8443`.
+  - Behind the NAT, unknown browsers share one lockout bucket. A guesser gets about 1,440 tries a day per username on the dashboard. MeshCentral has its own throttle.
+  - MeshCentral's API accepts a password without 2FA until the account enrols (N3).
+  - Either account means SYSTEM on every PC.
+- Fix (user):
+  - A long random `admin` password. Never reuse one that appears in the repo (the dev and e2e default `orbit-admin-123`).
+  - 2FA for both super admins.
+  - 2FA enrolment on every MeshCentral account (Live steps 6).
+  - Optional code fix: refuse passwords from a short list of common ones.
+
+**C4. The host's Windows Firewall is off (High, confirmed today)**
+- Where:
+  - `Get-NetFirewallProfile`: Domain, Private and Public all disabled.
+  - VirtualBox listens on `0.0.0.0` for 8443, 10051, UDP 514 and UDP 162 (`infra/host/OrbitVM.Common.ps1:174-177`: only SSH is bound to `127.0.0.1`).
+- Risk:
+  - The Orbit rules ("private ranges only", and the planned syslog source limit in Live steps 5) do nothing while the firewall is off.
+  - The trading LAN 192.168.72.x reaches Orbit, and so does anything the office firewalls route to this PC.
+  - Everything else on this RDP server is equally open (RDP, SMB, IIS). That is outside Orbit, but it is the host Orbit runs on.
+- Fix (admin, after office hours; it can cut RDP if done wrong):
+  - First list the inbound allow rules for RDP (3389), IIS / RD Gateway (443) and anything users rely on.
+  - Then turn the firewall on for all profiles.
+  - Then apply Live steps 5 (syslog and traps only from the firewall IPs).
+  - Check from a second PC that RDP and the dashboard still work.
+
+**C5. A stale agent 0.2.0 sits in a user-writable folder (Medium, confirmed)**
+- Where: `C:\Orbit-Agent`, from 28 Sep.
+  - Its `agent\zabbix\zabbix_agent2.conf.template:20` has `Server=127.0.0.1`: the old High finding, any local user reads any file as SYSTEM.
+  - Its `README-INSTALL.txt` tells an admin to run `Install-Orbit.cmd` "as administrator", and says it also upgrades a PC that already has Orbit.
+  - The folder inherits **Users: create files and folders** from `C:\`, so a user can add `agent\installer\Install-Orbit.settings.psd1`. The old installer reads it (`Install-Orbit.ps1:184-196`), and its `MeshAgentPath` is run as SYSTEM.
+- Risk: an admin following that README on this server (queue row 6 asks for an admin reinstall here) would either downgrade the agent and reopen the SYSTEM file-read hole, or run a user's planted program as SYSTEM.
+- Fix (user):
+  - Delete `C:\Orbit-Agent`. The admin reinstall uses the 0.2.6 installer or Orbit Setup.
+  - Guide 05 should say: extract an installer zip only into a folder that users can't write to (not under `C:\` directly, not a shared Desktop), or use Orbit Setup, which unpacks under Program Files (B7).
+
+**C6. Syslog is open to anyone and unbounded (Medium, confirmed in config)**
+- Where: `infra/syslog/syslog-ng.conf:28` (64 KB messages), `:31-37` (UDP, no source filter), `:63-73` (one folder per `devname` / `device_serial_id`). `docker-compose.yml:296-300` has no disk quota.
+- Risk:
+  - With C4, any device can flood port 514 and fill the VM's disk. PostgreSQL, Zabbix and Orbit then stop, and VirtualBox pauses the VM when the host disk fills.
+  - Forged lines can also fake "threats blocked" and "data used per site".
+- Fix:
+  - C4 plus Live steps 5 (source IPs).
+  - In syslog-ng: a rate limit (`throttle()` on the source, or `log-fetch-limit`), a size cap per day file, and a filter that keeps only known firewall `devname` / serial values (from Orbit's firewall list) for `by-firewall/`.
+  - A Zabbix trigger on the VM's free disk space.
+
+**C7. Agent identity is still trust-on-first-use (Medium, confirmed; D3 still open)**
+- Where: `backend/app/routers/agent_updates.py:70-99` (`_status_row` claims an identity on the first update check). `backend/app/agent_updates.py:504-514` (`find_device` returns any non-retired device, including RDP-only clients, switches and scan finds).
+- Since Phase 3, the same identity guards `GET /api/agent/policy` (`docs/policy-contract.md` §2) and the USB requests.
+- Risk: someone who knows a new PC's `device_key` and checks in before its updater does:
+  - locks the real PC out of updates **and of new policies** (it keeps enforcing its cached one)
+  - reports fake versions
+  - reads that PC's policy, including the office Wi-Fi SSIDs of `wifi_office_only`
+- Fix:
+  - Claim identities only for agent devices (`discovered_by = "agent"`), never for RDP / scan / manual rows.
+  - Bind the claim to the Zabbix channel, as planned in D3: the agent reports the SHA-256 of its update identity in `orbit.inventory`, and the server accepts only that one. It is strong once C2 is `psk-only`.
+
+**C8. Restriction policies are not signed (Medium, plausible; before agent 0.3.0)**
+- Where: `docs/policy-contract.md` §2. The policy comes over HTTPS pinned to the Orbit root CA, and its integrity is only that pin. `stricter_allowed` (the Trading PC / market-hours guard) is decided by the server and sent to the agent.
+- Risk:
+  - A forged policy can set `paused: true` (every restriction lifted) or enforce Wi-Fi deny-all, USB block or screen lock on trading PCs during market hours. Forging it takes someone who can man-in-the-middle a PC on its LAN segment and has the root CA key (C1).
+  - The same holds for anyone who controls the backend, which is by design.
+- Fix:
+  - Before 0.3.0, sign each policy answer with a key of its own whose public half ships in the agent package. A CA-key holder then can't forge policies; only the backend can.
+  - Add a local guard in the agent: on a Trading PC (flag cached at install / last good policy), apply stricter changes only outside the market window by the agent's own clock.
+
+**C9. Update signing key (Medium, open; rows 1–2)**
+- The passphrase is 12 digits, and the only copy is DPAPI under `sujeet` on this shared server.
+- Whoever runs code as `sujeet` can sign an "update" that every PC installs as SYSTEM.
+- Fix (user): `New-OrbitAgentSigningKey.ps1 -Rotate -WithPassphrase` with a long passphrase, plus an offline copy. Do it before the department rollout, while few PCs need the new key.
+
+**C10. A forged inventory can switch a Windows PC's restrictions off (Medium, plausible)**
+- Where:
+  - `backend/app/providers/zabbix.py:473-482, 539-549` (the OS is taken from `orbit.inventory`) and `:2224-2235` (`Device.os` is overwritten on every sync).
+  - `backend/app/linux.py:45-62`: `is_linux()` reads the reported `os.family`.
+  - That flag decides:
+    - `restrictions.py:590-593` and `routers/restrictions.py:184-187`: the PC is sent the all-off policy
+    - `agent_updates.py:482-485`: no Windows updates
+    - `control.py:100-102`: no screenshots, no PowerShell
+- Risk: anyone who can send `orbit.inventory` for a host can mark a Windows PC as Linux with `{"os":{"family":"linux"}}`. While C2 is open, that is any LAN device; later, any holder of the shared PSK. The PC then drops its USB / download / clipboard rules, stops getting updates, and the compliance report says "Not applicable".
+- Fix (code):
+  - Fix the OS family at approval, from the registration metadata or template (`orbit;linux` vs `orbit;pc|server`).
+  - Treat a later change like the MeshCentral-id change (`zabbix.py:2236-2242`): keep the old value, raise a critical event, and let an admin decide.
+  - A device whose Windows updater ever checked in stays Windows for restrictions.
+
+**C11. Linux install commands skip TLS checking (Medium, confirmed)**
+- Where: `frontend/src/lib/linux.ts:74-77` builds `curl -fkLo <file> 'https://192.168.5.67:8443/api/agent-installer/download?token=…'`, then `sha256sum -c`, `tar` and `sudo bash` as separate lines.
+- Risk:
+  - A LAN man-in-the-middle gets the 1-hour token (10 downloads). With it they get the tarball, which holds the office-wide Zabbix PSK and possibly the MeshCentral enrolment file.
+  - Because the lines aren't chained, a failed hash check doesn't stop `sudo bash`.
+- Fix (code): the dialog writes the public Orbit root CA to a file first, then runs one chain: `umask 077 && curl -fL --cacert orbit-ca.crt --resolve orbit:8443:<ip> -o F 'https://orbit:8443/…' && echo '<sha>  F' | sha256sum -c - && tar -xzf F && cd D && sudo bash install-orbit-linux.sh`.
+
+**C12. Linux installer: Zabbix packages are not verified (Medium, confirmed)**
+- Where: `agent/linux/install-orbit-linux.sh`
+  - `:320-326`: bundled `.deb` / `.rpm` go through `apt-get install ./pkg` or `dnf install ./pkg`, which don't check signatures for local files.
+  - `:336-345`: `zabbix-release` is downloaded using the system CAs (`orbit_setup.py:364`; a redirect to http is followed, `:365`), installed with `dpkg -i` / `rpm -Uvh`, and its repository key is imported by `dnf -y`.
+  - The Windows installer checks the Zabbix MSI's signature.
+- Risk: a tampered bundled package, or a TLS break (for example a firewall's SSL inspection CA), gives root on every Linux machine installed this way.
+- Fix (code):
+  - Ship Zabbix's repository key in the tarball, with its fingerprint pinned in the script.
+  - Write the repository definition yourself (`signed-by=` / `gpgcheck=1`) instead of installing the downloaded release package.
+  - Check bundled packages first (`rpm -K` or a SHA-256 list).
+  - Refuse any download whose final URL is not https.
+
+**C13. Linux: root can be tricked through the zabbix user's state folder (Medium, confirmed in code; a race)**
+- Where: `agent/linux/collectors/orbit_collect.py`
+  - `:241-263`: `write_file_atomic` calls `chmod` / `chown` by path after the open.
+  - `:266-280`: `write_state` writes into the zabbix-owned `/var/lib/orbit/agent`, even when it runs as root.
+  - Callers: `:2217, 2226, 2466`.
+  - `docs/setup/08-linux-agent.md:70` tells admins to test items with `sudo zabbix_agent2 -t …`, which runs them as root.
+- Risk: code running as the zabbix user swaps the temp file for a link to, say, `/etc/shadow` between the open and the `chown`. Root then gives that file to zabbix, which leads to root.
+- Fix:
+  - Code: `os.fchmod` / `os.fchown` on the open file, and `write_state` returns at once when it runs as root (as `log_error` does at `:3063`).
+  - Doc: test items with `sudo runuser -u zabbix -- zabbix_agent2 -t …`.
+
+**C14. Moving image tags (Low-Medium, open; row 12)**
+- Where: `infra/docker-compose.yml:167` (MeshCentral `latest`), `:297` (syslog-ng `latest`), `:313` (n8n `latest`), `:75` (Zabbix `alpine-7.0-latest`).
+- Risk: a deploy can pull a changed or broken image with no review. The MeshCentral certificate check relies on its log text.
+- Fix (live): pin tested tags, or digests, in `/opt/orbit/.env`. Update them on purpose.
+
+**C15. Certificate warnings teach users to click through (Low)**
+- Where: the dashboard answers on `https://192.168.5.67:8443` (`infra/caddy/Caddyfile:63`). The Orbit root CA is not on the admin PCs (row 6). HSTS (`Caddyfile:38`) is ignored for IP addresses.
+- Risk: users used to "Proceed anyway" will also accept an attacker's certificate on the LAN, and type the admin password into it.
+- Fix (user): install the root CA on the PCs of dashboard users (installer `-TrustRootCa`, or a GPO). Always use `https://orbit:8443`. Treat any warning as an alarm.
+
+**C16. 2FA doesn't strengthen step-up (Low)**
+- Where: `backend/app/routers/auth.py:261-273` (a super admin with 2FA can still step up with the password alone) and `:351-361` (turning 2FA off needs only the password).
+- Risk: a stolen session plus the password (shoulder-surfed) is enough for control actions and to remove 2FA.
+- Fix (code): for a super admin with 2FA on, require the 2FA code for step-up and for `/totp/disable`, or both the password and the code.
+
+**C17. "Remember me" and password rule (Low)**
+- Where: `backend/app/app_settings.py:41` (`auth.allow_remember` default **on**), `config.py:48` (7 days); the box starts unticked. There is no idle timeout. The password rule is length only.
+- Risk: on a PC where several people share one Windows login, a remembered dashboard session stays signed in for a week. Step-up still guards control actions.
+- Fix:
+  - Live: turn "Allow Remember me" off unless it is needed.
+  - Code: default off, and an idle timeout (e.g. 60 minutes without a request) for remembered sessions.
+
+**C18. Still open from section 1 (Low)**
+- D4: `ensure_switch_host` still links any existing Zabbix host with the same name and takes any vendor template (`backend/app/providers/zabbix.py:1033-1039`).
+- D5 / D6:
+  - `uvicorn --forwarded-allow-ips "*"` (`backend/Dockerfile`, last line).
+  - The audit log is not limited to the user's branches (`backend/app/routers/audit.py:22-46`; it includes failed-login usernames).
+- D7: unchanged.
+
+**C19. Phase 4 note (Low)**
+- Guide 04 makes 192.168.5.67 the firewalls' trusted host for SNMP and the API. Behind the NAT that address is this shared RDP server, so every user here shares it.
+- Live: `ORBIT_ENCRYPTION_KEY` is not set (`infra/docker-compose.yml` does not pass it), so firewall tokens would be encrypted with a key derived from `ORBIT_SECRET_KEY` (`backend/app/config.py:121-126`). Both keys are exposed by C1 today.
+- Fix:
+  - Set `ORBIT_ENCRYPTION_KEY` before any firewall secret is saved.
+  - Keep firewall API accounts read-only until the VM has its own IP (bridged network on the Xeon, D5 option C).
+
+**C20. Linux agent: smaller items (Low)**
+- **The PSK stays on disk after install:**
+  - `install-orbit-linux.sh:479-497` never removes `bin/orbit-zabbix.psk` (or `bin/meshagent.msh`) from the unpack folder.
+  - `curl -o` makes the tarball 0644. On Ubuntu 20.04 / Debian 11 home folders are 0755, so other users can read it.
+  - Fix: delete them after a good install, end the dashboard chain with `rm -rf`, and use `umask 077`.
+- **Helper code runs from the unpack folder as root** (`:103-104, 462-463, 521-526`). This is the Linux form of the old `C:\Windows\Temp\OrbitSetup` finding.
+  - Fix: refuse a folder that is group- or world-writable or owned by someone else, or copy the package to a fresh root-only `mktemp -d` first.
+- **Install-log link race** (`:108-112`: `rm`, then `touch` / `chmod` / `chown` by path in `/var/log`, which is root:syslog 0775 on Ubuntu).
+  - Fix: use `/var/log/orbit/` (0700, refused if it isn't a root-owned folder), or open the log with `O_EXCL | O_NOFOLLOW`.
+- **`agent/linux/bin/` and `agent/linux/install-orbit-linux.settings` are not in `.gitignore`.** `New-OrbitLinuxInstaller.ps1:17-19` puts `meshagent.msh` and packages there.
+  - Fix: add both to `.gitignore`.
+- **The root timer could be tighter** (`systemd/orbit-root-collect.service:12-24`).
+  - Fix: add `ProtectSystem=full`, `ReadWritePaths=/var/lib/orbit/root`, `ProtectKernelModules`, `RestrictNamespaces` and similar; test that `meshagent -nodeid` still works.
+- **No Linux updater yet.** A new version is checked only against the SHA-256 the same server shows.
+  - Fix: when an updater comes, reuse the Windows model (signed release, pinned key, CA-pinned download, root-only staging).
+- **Uninstall removes any MeshCentral agent**, even one that was there before Orbit (`:716` ignores `MESH_BY_ORBIT`).
+- **Fine:**
+  - no listening port (`Server=` empty); the allow-list ends with `DenyKey=*` before the includes
+  - user parameters take no parameters; no `shell=True` or `bash -c` in the collectors; Python runs with `-I` from root-owned `/opt/orbit`
+  - the agent runs as zabbix with no sudo rule
+  - the PSK file is 0640 root:zabbix
+  - the Orbit CA is only a pinned copy, **not** added to the system trust store
+  - no `curl | bash`; no changes to the firewall, SELinux, AppArmor or sudoers
+  - server side, bash scripts travel base64-encoded, the power commands take no user text (`mesh/client.py:155-172`, `power.py:127-144`), and the tarball download has the same rights, token and audit as the Windows zip
+
+**C21. Still to review before release (open)**
+- These were not covered in depth here:
+  - `agent/policy/**`: the SYSTEM registry writes, AppLocker, `netsh wlan` filters, fail-open / fail-closed, and the before-value restore
+  - `agent/updater/SessionRelaunch.ps1`: which binary is started in each user session, from which path, with which token
+  - `agent/setup/src/Tray/UsbAccess.cs` and `routers/restriction_requests.py`: request token storage and binding, whether a user can unlock USB without IT
+  - `restrictions.py` / `retention.py` routers: scope, step-up, audit
+  - the Files explorer, once it exists: path rules, rights, audit, size limits
+- Do this before agent 0.3.0 leaves the lab.
+- Note: the existing remote "files" guest link already gives SYSTEM-level file access to anyone with `remote.control` on that device (by design, like the terminal).
+
+### Earlier findings: status today
+| Item | Status |
+|---|---|
+| Section 3 agent hardening (no port, key allow-list, `system.run` denied) | **Holds** in `agent/zabbix/zabbix_agent2.conf.template:25, 61-74`; the only `[*]` user parameter (`orbit.linecheck`) is protected by Zabbix's default `UnsafeUserParameters=0` |
+| N1 MeshCentral certificate check | Holds in `infra/meshcentral/config.json:11`; weakened by C1 (server keys in the readable backups) |
+| N2 Zabbix PSK | Open → C2 |
+| N3 / P2 MeshCentral 2FA | Forced in config; accounts not enrolled → C3 |
+| N4 operator account holds every key | Open; made worse by C1 |
+| B11 public page supply chain | Holds (`Publish-OrbitSetupSite.ps1:71-72` requires the build record) |
+| D2 step-up for super-admin changes | Holds (`deps.py:119-140`, `auth.py:255-291`) |
+| D3, D4, D5, D6, D7 | Open → C7, C18 |
+| BEFORE-ROLLOUT rows 1, 2, 3, 5, 7, 9, 10, 11, 12 | Open |
+
+### Checked and fine
+- **Sign-in:**
+  - JWT HS256 with required `exp/iat/sub/sv`
+  - cookies `Secure`, `HttpOnly`, `SameSite=Strict`
+  - logout and password change end every session (`session_version`)
+  - turning "Remember me" off ends remembered sessions (`deps.py:64-66`)
+  - step-up is bound to the exact session cookie and lasts 5 minutes
+  - wrong step-up passwords count towards the lockout
+  - 2FA codes work once
+- **API:**
+  - same-origin check and JSON-only bodies, with binary uploads on a fixed list (`middleware.py:32-36`)
+  - `/api` responses carry `default-src 'none'` CSP, no framing, no-store
+  - the dashboard CSP is `script-src 'self'`
+  - no `dangerouslySetInnerHTML` in the frontend
+  - production refuses a weak secret and hides the API docs
+- **Secrets in git:**
+  - no private key in the tree
+  - the PSK file is in the ignored `agent/installer/bin/`
+  - `.gitignore` covers `*.psk *.key *.pem .env secrets/`
+  - the repo folder is SYSTEM / Administrators / `sujeet` only
+  - the e2e password is the dev default only
+- **Host:**
+  - VM SSH is key-only (`ubuntu-autoinstall-user-data.template:30-34`) on `127.0.0.1:2222`
+  - `E:\Orbit-VM`, `C:\Orbit-Lab` and `C:\Users\SUJEET\Orbit-releases` are locked to admins, SYSTEM and the operator
+  - `C:\ProgramData\Orbit` is not readable by a standard user
+- **VM:**
+  - `.env` is 0600 root
+  - in-VM backups are root:orbit 0750
+  - ufw is on
+  - the backend container runs as uid 10001
+  - Python dependencies are pinned
+  - the Zabbix API user has no web UI access
+  - the templates have no trapper items
+- **Public page:**
+  - CSP `default-src 'none'`, no scripts, `noindex`
+  - the EXE carries no secrets: the package needs an install code
+- **Excel export:** XML-escaped, and text cells are never formulas (`reports.py:863-879`).
+
+### Do now (in order)
+1. Lock or move `C:\Orbit-Backups`, and delete `C:\Orbit-Agent` (C1, C5). Operator, 2 minutes, no admin.
+2. Rotate the cheap keys: MeshCentral login-cookie key, `ORBIT_SECRET_KEY` + set `ORBIT_ENCRYPTION_KEY`, the `admin` and MeshCentral passwords, a new Zabbix PSK (C1).
+3. Turn on 2FA: both super admins and every MeshCentral account (C3).
+4. Reinstall this PC and the trader PC with the new key, then `psk-only` (C2).
+5. After hours, as admin: Windows Firewall on, then the syslog/trap source limits (C4, C6).
+6. Before the department rollout:
+   - new signing-key passphrase + offline copy (C9)
+   - pinned images (C14)
+   - C10 fixed before Phase 3 enforces anything
+   - C11–C13 and C20 fixed before the first Linux install
+   - the C21 review before agent 0.3.0 (done: section 6.1; fix C21.1 to C21.7 first)
+
+### 6.1 Review of the Phase 3 engine, session relaunch, USB requests and new routes (C21)
+Date: 5 Oct 2026. Read-only review of the working tree. Nothing was run, changed or scanned.
+
+Read in full:
+- `agent/policy/Orbit-Policy.ps1`, `agent/policy/OrbitPolicy.Common.ps1`, `agent/collectors/policy.ps1`
+- `agent/updater/SessionRelaunch.ps1`, with its call sites in `updater.ps1` (`Invoke-OrbitUpdaterRelaunch`) and `Install-Orbit.ps1` (`Invoke-OrbitSessionRelaunchStep`, `Register-OrbitPolicyTask`, `Invoke-OrbitPolicyRestore`, `Invoke-Uninstall`, `Copy-OrbitFiles`)
+- `agent/setup/src/Tray/UsbAccess.cs` and the USB parts of `TrayApp.cs`
+- `backend/app/routers/restrictions.py`, `restriction_requests.py`, `retention.py`
+- `backend/app/restrictions.py`, `restriction_requests.py`, `retention.py`
+
+Already known and not repeated here:
+- (a) the temp folder handling in `Push-OrbitInstall.ps1`
+- (b) "enforce" with the loosest value removing settings Orbit never set
+- (c) `wifi_office_only` cutting off a Wi-Fi-only PC
+- (d) unsigned policies (C8)
+
+Short answer:
+- **Can a standard Windows user gain rights through the engine, the tasks or the tray?** No path found. Every file or folder that SYSTEM reads or writes is admin-only, and the session relaunch starts only fixed files from `C:\Program Files\Orbit` with the session user's own token.
+- **What is weak is the failure behaviour.** Several failure paths leave a PC restricted for good (C21.1 to C21.5), or let a single LAN host stop policy changes from reaching PCs (C21.7).
+- **One rights gap on the server:** the `restrictions.assign` right can do what only `restrictions.unlock` and super admins are meant to do (C21.6).
+
+| # | Severity | Status | Problem |
+|---|---|---|---|
+| C21.1 | **High** | confirmed | Uninstall says "restrictions undone" even when the undo failed, then deletes the before-values |
+| C21.2 | Medium | confirmed | The before-values are saved only at the very end of a run; a crash or kill after the first write loses them |
+| C21.3 | Medium | confirmed | `sc.exe` / `netsh` calls can hang forever (the timeout never fires), which brings on C21.2 |
+| C21.4 | Medium | confirmed | The cached policy never expires: a PC the server answers 403 / 404 for, or can't reach, can't be paused or unlocked |
+| C21.5 | Medium | confirmed | Unlocks end on the PC's own clock; a PC with a wrong clock keeps USB open for days |
+| C21.6 | Medium | confirmed | `restrictions.assign` is a permanent unlock: "off" exceptions, loose profiles, and RDP hosts of other branches |
+| C21.7 | Medium | confirmed | Anyone on the LAN can use up the shared agent rate limit (and any one PC's) before identity is checked |
+| C21.8 | Low-Medium | confirmed | The request's user name is self-declared, and the request token is shared by everyone on the PC |
+| C21.9 | Low-Medium | confirmed | Two approvers can approve the same request twice (no guard on the state change) |
+| C21.10 | Low-Medium | confirmed | The engine fails silently: nothing is stored, and the dashboard keeps showing the old good state |
+| C21.11 | Low-Medium | plausible | The policy task keeps running while its own files are being replaced during an upgrade |
+| C21.12 | Low | confirmed | "Apply now" reports "ok" when the PC skipped the run because another run held the lock |
+| C21.13 | Low | plausible | Sign-in storms on RDP servers: one PowerShell per sign-in and the 12-per-10-minutes fetch limit |
+| C21.14 | Low | confirmed | `GET /restrictions/unlocks` cuts the list at 2000 rows before the scope filter |
+| C21.15 | Low | confirmed | The server accepts Wi-Fi names the agent refuses (trailing backslash); Unicode controls pass the text check |
+| C21.16 | Low | plausible | Program blocking is by file name: a renamed program passes, an unrelated program with the same name is ended |
+| C21.17 | Low | plausible | Data kept: the audit log can be cut to 365 days by one super admin; the nightly deletion leaves no audit row |
+
+**C21.1. Uninstall hides a failed undo, then deletes the before-values (High, confirmed)**
+- Where:
+  - `Install-Orbit.ps1:1005-1022` (`Invoke-OrbitPolicyRestore`)
+  - `Install-Orbit.ps1:1230` and `:1247-1252` (`Invoke-Uninstall`)
+  - `Orbit-Policy.ps1:721-740` (`Invoke-OrbitRestoreAllRun`) and `:806` (`return 0`)
+- What goes wrong:
+  - `-RestoreAll` catches every per-setting error (`:725-727`, only logged) and still exits 0.
+  - The installer reads exit 0 and logs "every Orbit restriction undone" (`:1017`).
+  - It then removes the task, the engine and the whole data folder (`:1231-1252`), including `policy\before.json`.
+  - Nothing is left that knows what Orbit changed. A `netsh` or `sc.exe` error, a locked registry value, or the 3-minute timeout (`:1016`) leaves behind:
+    - Group Policy registry values (USB, CD, clipboard, downloads)
+    - a disabled USBSTOR / ICS service
+    - a **Wi-Fi "deny all" filter** that nobody will think to look for
+  - On a trader PC this surfaces as "USB / Wi-Fi stopped working after Orbit was removed".
+- Fix:
+  - Make `-RestoreAll` exit 1 when any record could not be restored.
+  - In `Invoke-Uninstall`, when the undo failed, keep `C:\ProgramData\Orbit\policy\before.json` and `Orbit-Policy.ps1`, do not remove the data folder, exit non-zero, and tell the admin. Allow `-Uninstall -Force` only with a written warning.
+  - Also handle the same case for a damaged `before.json` (C21.10): the engine refuses to run, so the uninstall cannot undo either.
+
+**C21.2. Before-values are saved only at the end of the run (Medium, confirmed)**
+- Where: `Orbit-Policy.ps1:249-256` (a before-record is made in memory, then the value is written) against `:776-781` (`before.json` saved once, at the end; `:796-799` the outer catch returns without saving).
+- What goes wrong:
+  - The run can end between the first registry / service / netsh write and the final save: power loss, a reboot (the task also starts at boot), the 20-minute task limit (C21.3), `Stop-ScheduledTask`, the uninstaller's `Stop-Process` (`Install-Orbit.ps1:1011-1013`), a full disk, or any exception outside the per-setting try (for example in `Sync-OrbitAppLocker`, `Stop-PolPrograms`, or building the state).
+  - The values are changed but not recorded. At the next run `New-PolBeforeRecord` reads the value Orbit itself wrote and stores it as "what the PC had".
+  - When the admin later sets the setting to Off, or pauses, or uninstalls, Orbit "restores" its own value. The restriction stays, and no log line says so.
+- Fix: write-ahead. Save `before.json` (the existing atomic temp + replace) right after a new before-record is made and before the first write of that slot, and again in a `finally`. The file is small and a run makes at most a few dozen writes.
+
+**C21.3. A hung `sc.exe` or `netsh` blocks the run until the task is killed (Medium, confirmed)**
+- Where:
+  - `OrbitPolicy.Common.ps1:109-113` (`Invoke-PolExe`): `StandardOutput.ReadToEnd()` comes before `WaitForExit($TimeoutMs)`, so the 30 s timeout never fires while the child holds its pipe open.
+  - `:665-667` (`Get-OrbitWlanState`): the same, with 15 s.
+- What goes wrong:
+  - `netsh wlan ...` is known to hang when the WLAN service is stuck, and `sc.exe` can wait on the service manager.
+  - The run then holds `policy.lock` (`Orbit-Policy.ps1:753`) until the task's 20-minute limit kills it. Every other run in that time says "skipped" (`:754`).
+  - The kill leaves exactly the state in C21.2.
+- Fix: read stdout and stderr with `ReadToEndAsync()`, call `WaitForExit` first, and kill the process on timeout (the code already does this for stderr). Use a 20 s limit for `netsh` and a 30 s limit for `sc.exe`.
+
+**C21.4. A cached policy never expires and can't be changed from the dashboard (Medium, confirmed)**
+- Where: `Orbit-Policy.ps1:227-239` (any non-200 answer, or no connection, keeps the cache in force without limit). Server side, `routers/restrictions.py:177-181`.
+- What goes wrong:
+  - **Pause and unlock don't reach such a PC.** The emergency pause and the unlock live only in the server's answer.
+  - A PC that gets 404 `unknown_device` (the device was deleted, its `device_key` changed after a board swap or re-image), 403 `agent_identity_mismatch` (reinstall, trust-on-first-use, C7), or no connection (branch VPN down, this host off) cannot see them.
+  - The row on the dashboard may not exist any more, so nobody can unlock it from there.
+  - For a trader PC the cost is highest at the moment the exchange line fails and a phone hotspot is the backup (tethering is blocked) or when a pendrive is needed urgently.
+- Fix: keep the strict behaviour for short outages, but:
+  - show "last successful fetch" on the device page and flag a PC that has not fetched for more than a day
+  - on 404 / 403, count the answers and, after N days (for example 7), restore the before-values and report "not managed any more"
+  - add a local, admin-only off switch that does not need the server: `Orbit-Policy.ps1 -RestoreAll` run through MeshCentral as SYSTEM already exists, so document it as the break-glass step in the runbook
+
+**C21.5. Unlocks end on the PC clock (Medium, confirmed)**
+- Where: `Orbit-Policy.ps1:88` and `:599` (`$script:Now = [datetime]::UtcNow`, the unlock is active while `until > now`), `OrbitPolicy.Common.ps1:256-258` (`generated_at` is read and then not used).
+- What goes wrong:
+  - The server sends an absolute `until` (at most 4 h by default). A PC whose clock is days behind (dead BIOS battery, a restored VM, a manually changed clock by a local admin) keeps USB open for days.
+  - A standard user cannot set the system time, so this is mainly an error case. On this fleet it is a real one: the boards report "Default string" serials, and several PCs are cheap builds.
+- Fix: compute the remaining time from the server's clock when the answer arrives (`until - generated_at`), keep an end time based on a monotonic clock (`Stopwatch` / boot time) and the PC clock together, and use the earlier end. Refuse to extend an unlock when the PC clock is more than 10 minutes away from `generated_at`, and report the skew.
+
+**C21.6. `restrictions.assign` is a permanent unlock, and reaches RDP hosts (Medium, confirmed)**
+- Where:
+  - `routers/restrictions.py:951-990` (`set_exception`)
+  - `:582-656` (`set_assignment`), `:605-611` (device level)
+  - `app/permissions.py:75-85` (the right names)
+- What goes wrong:
+  - **An "off" exception is an unlock with no end.** `ExceptionTarget` needs only `restrictions.assign`, the device in the manage scope, step-up and a note of 3 characters.
+    - It has no time limit (the unlock path has a 5-minute to 4-hour limit) and no separate right.
+    - The same staff user can give a room or device the "IT (open)" profile.
+    - So the split `assign` / `unlock`, and the 4-hour limit, can be bypassed by anyone who holds `assign`.
+    - Trading rooms are only protected for stricter changes (the change window); loosening is never held back.
+  - **Shared servers of other branches.** The rule "default and RDP hosts: super admins" (`:585-587`) applies to the two base targets only.
+    - A device-level assignment or exception on an RDP server or shared PC needs only the manage scope of the room it sits in.
+    - A branch admin whose scope includes the head-office room with the RDP servers can turn off clipboard, drive and device blocking for every branch working on that server.
+    - Audit is written (`restrictions.exception`, `restrictions.assign`), so it is visible afterwards, not prevented.
+- Fix:
+  - Give exceptions an end time (default 24 h, or the unlock limit) or make "off" / looser exceptions need `restrictions.unlock`.
+  - A looser profile than the current one, or any change on `rdp_server` / `shared_pc` devices, needs a super admin (or a second approval).
+  - Offer exception and assignment changes on RDP hosts to super admins only, as for the base targets.
+
+**C21.7. Unauthenticated calls can use up the agent rate limits (Medium, confirmed)**
+- Where:
+  - `routers/restriction_requests.py:111-117` and `:163-165` (`_limit` before the token is checked)
+  - `routers/restrictions.py:177-178` (`policy:{device_key}` before the identity is checked)
+  - `routers/agent_updates.py:55-59` and `app/agent_updates.py:581-617` (`GLOBAL_LIMIT` 1200 per minute, one counter for all agents)
+- What goes wrong:
+  - The checks that run before the limiter are only the **format** of the header (a 64-character hex string; any value passes).
+  - A device on the LAN (Windows Firewall is off, C4) can send 1200 calls a minute and every PC then gets 429 on policy, update checks and USB requests.
+  - Or it can send 12 calls to `/api/agent/policy?device_key=<victim>` in 10 minutes and the victim PC never gets its answer. Device keys are not secret: `usb-status.json` shows each PC's key to every user of that PC.
+  - **Unlock and pause are delivered through this fetch**, so the attacker can keep a PC (or all PCs) from receiving them.
+  - The agent honours `Retry-After` for up to a day (`Orbit-Policy.ps1:228-231`), though the server sends at most 600 s.
+  - The same calls also tell the attacker which device keys exist (404 vs 403) and which request ids exist.
+  - The limiter also drops "the oldest half" of its keys when it is full (`agent_updates.py:609-611`), which resets the global counter.
+- Fix:
+  - Count the global and the per-key limits only after the secret or token has been verified. Keep a separate, small bucket for failed checks, and answer unknown and wrong-token cases the same way.
+  - For anything arriving from the VM's NAT address, limit on the verified identity, never on the claimed key.
+  - Cap the number of keys per bucket and never drop the global counter.
+
+**C21.8. Request user name is self-declared; the token is shared (Low-Medium, confirmed)**
+- Where: `UsbAccess.cs:177-184` (`UserName()`), `:186-194` (body), `routers/restriction_requests.py:49-53` and `:172`, `app/restriction_requests.py:58-80` (one token per device).
+- What goes wrong:
+  - The token file is readable by every account on the PC. The server cannot tell which Windows user is asking, and it believes the `username` in the body.
+  - On an RDP server or a shared PC (many users, one device) anybody can send a request in a colleague's or a manager's name, with any reason. IT approves "Asked on the PC by <name>: <reason>" (`restriction_requests.py:343`).
+  - The tray itself is not needed to do this: one HTTPS call with the token is enough.
+  - `_clean_text` blocks only ASCII control characters (`software.py:49`). Bidirectional and zero-width characters pass and can change how the name or reason reads on the dashboard and in the Events list.
+  - The token cannot be used for anything but asking (bound to one device, SHA-256 stored, previous one also valid), so the damage is a wrong approval, not more rights.
+- Fix:
+  - Show next to each request whether that user name has an open session on the PC (from `orbit.users` / `orbit.sessions`), and mark it "not signed in" if not.
+  - Send the Windows session id from the tray and have the engine write the token and status per session. Alternatively, accept the request only for a user who is signed in, according to the last session data.
+  - Strip Unicode format characters (category Cf) in `_clean_text`.
+
+**C21.9. Double approval (Low-Medium, confirmed)**
+- Where: `routers/restriction_requests.py:330-371`.
+- What goes wrong:
+  - `_still_open` reads the state, and the change is written much later, with no row lock and no `WHERE state = 'pending'`.
+  - Two approvers who click within the same second each create an unlock and an audit entry. The second overwrites `unlock_id`.
+  - The same happens for approve against decline.
+  - The same gap exists in `create_usb_request` (the open-request count, `:188-198`), which only lets 1 or 2 extra requests through.
+- Fix: update with `UPDATE ... SET state='approved' WHERE id=:id AND state='pending'` and continue only when one row changed, or lock the request row with `SELECT ... FOR UPDATE`.
+
+**C21.10. The engine fails silently (Low-Medium, confirmed)**
+- Where: `Orbit-Policy.ps1:769-771` (a damaged `before.json` stops the whole run) and `:796-799` (the outer catch writes only the log and returns 1).
+- What goes wrong:
+  - `state.json` is not updated, so `orbit.policy` (`collectors/policy.ps1`) keeps reporting the last good state with an old `applied_at` and no error.
+  - A PC that cannot apply anything (a damaged `before.json`, a locked data folder, a missing Common file after a bad update) looks compliant until a value drifts.
+  - `-RestoreAll` stops at the same check, so the uninstall can't undo either (C21.1).
+- Fix:
+  - On the outer failure, write the error into `state.json` (a small `last_error` and `last_run_failed_at`) before returning.
+  - Make the collector report `error` for every setting when `applied_at` is older than 45 minutes.
+  - For a damaged `before.json`, keep a `.bak` copy of the last good file and restore from it automatically.
+
+**C21.11. The policy task keeps running during an upgrade (Low-Medium, plausible)**
+- Where: `Install-Orbit.ps1:637-649` (`Copy-OrbitFiles`) against `:992-998` (triggers at start-up, at every sign-in, every 15 minutes; `MultipleInstances Parallel`).
+- What goes wrong:
+  - Files are removed and copied while a run (SYSTEM) may start. A run that reads the new `Orbit-Policy.ps1` with the old `OrbitPolicy.Common.ps1` (or the other way round) fails early, or, if the before-record format has changed, mis-restores. `Get-OrbitHttpHelperSource` also parses `updater.ps1` while it is being replaced (`:149-157`).
+  - The task is disabled only for uninstall (`:1009`).
+- Fix: disable the policy task and wait for `policy.lock` (and `guard.lock`) before copying, then enable it after `Register-OrbitPolicyTask`. Write new files to a staging folder and rename.
+
+**C21.12. "Apply now" can report success when nothing ran (Low, confirmed)**
+- Where: `Orbit-Policy.ps1:751-755` (a run that finds the lock held returns 0) and `app/restrictions.py:1628-1649` (the job treats a started task as "ok").
+- What goes wrong: an approved unlock or a pause is shown as applied, but the PC skipped that run. It gets the change only at the next 15-minute run or sign-in.
+- Fix: when the lock is held, write a marker file; the run in progress re-reads the policy after it ends. Or have the job script wait for the task to finish and read `state.json`'s `applied_at` before it reports.
+
+**C21.13. Sign-in storms on RDP servers (Low, plausible)**
+- Where: `Install-Orbit.ps1:995` (any user, at sign-in), `routers/restrictions.py:111` (`POLICY_LIMIT` 12 per 10 minutes), `app/restriction_requests.py:58-69` (a new token on every fetch).
+- What goes wrong:
+  - At the start of the day 20 or more users sign in to one RDP server within minutes. Each sign-in starts a PowerShell process (about a second of CPU, plus the 60 s guard-lock wait loop, `Orbit-Policy.ps1:449-455`).
+  - The runs that get the lock each fetch the policy, so the per-device limit of 12 can be hit, the fetch is delayed, and the cached policy stays in force (an unlock is late).
+- Fix: do the sign-in run only when the last successful run is older than 2 minutes (read `applied_at` first); the per-device limit stays as it is.
+
+**C21.14. Unlock list is cut before the scope filter (Low, confirmed)**
+- Where: `routers/restrictions.py:1041-1049` (`q.limit(2000)`, then a Python filter by scope).
+- What goes wrong: once the table holds more than 2000 unlocks, a branch-scoped user's history misses their own older rows, because the newest 2000 of all branches are read first. Only the history view is affected.
+- Fix: apply `scope.device_filter()` in the query, as `blocked_activity` and `_scoped` already do.
+
+**C21.15. Validators differ between server and agent (Low, confirmed)**
+- Where: `app/restrictions.py:278` and `:307-319` (`clean_ssids`) against `OrbitPolicy.Common.ps1:214-221` (`Test-PolSsid` refuses a name that ends in a backslash).
+- What goes wrong:
+  - The dashboard accepts such an SSID. The agent refuses the whole `wifi_office_only` entry ("invalid", keeps the last applied state), so the setting stays at its old value with an error that nobody sees on the policy page.
+  - The same goes for text fields that use `_clean_text` (see C21.8): the control-character rule is ASCII only.
+- Fix: reject a trailing backslash on the server, and keep one shared rule list for both sides (a test that feeds the same strings to both).
+
+**C21.16. Program blocking by file name (Low, plausible)**
+- Where: `OrbitPolicy.Common.ps1:62-71` and `:836-849` (rules `*\<name>.exe`); `Orbit-Policy.ps1:410-440` (kill by process name).
+- What goes wrong:
+  - A renamed copy of AnyDesk or a torrent client is not matched. On Windows Pro, AppLocker policy can be set but is not enforced (AppLocker enforcement needs Enterprise / Education / Server), so there only the guard (up to 3 seconds late) works.
+  - The other way round, any program called `deluge`, `vuze`, `dropbox`, `rustdesk` and so on is ended in every session, whatever its path.
+  - The effect is limited to one's own processes (no rights are gained), but it should be said to the department heads as a speed bump, not a lock. This is expected for the plan; it is written here so nobody counts on it.
+- Fix: also match on the file's signature or the original file name (version resource) in the guard, and show "AppLocker not enforced on this edition" in the device's detail.
+
+**C21.17. Data kept (Low, plausible)**
+- Where: `app/retention.py:93` (audit floor 365 days), `routers/retention.py:100-109`, `app/retention.py:316-334`.
+- What to know:
+  - One super admin (with step-up) can lower the audit log to 365 days. The change is audited, and the entry is itself removed after that period.
+  - The nightly run deletes up to 1,000,000 rows per kind and writes no audit row, only `retention.last_run` (overwritten each night) and a log line.
+  - For a broking firm check the retention the firm's own audit and exchange rules ask for, and raise the floor if needed.
+- Fix: raise the audit floor to the firm's rule (730 days is the default), write one audit row per night with the counts per kind, and keep the audit log's own deletion in a second table or a nightly export.
+
+**Checked and fine (this pass)**
+- **Files and folders SYSTEM uses**
+  - `C:\ProgramData\Orbit\policy` is made by the engine under the admin-only data folder. Users get only "traverse" on it (`Orbit-Policy.ps1:513-524`, `Install-Orbit.ps1:584-588`).
+  - Only `usb-status.json` and `request-token.txt` are readable by Users, and both are written next to the file and swapped in. Their ACL is set on the temp file before the swap and again after (`:526-535`).
+  - Nothing in a user-writable place is read, executed or parsed by SYSTEM. `state.json`, `before.json`, `policy.json`, `guard.*`, `applocker.xml`, and the program-guard lock files are all admin-only.
+  - The Firefox `no-downloads` folder inherits the admin-only ACL, so Users can't write there. That is the intent.
+- **The task**
+  - It runs as SYSTEM from `C:\Program Files\Orbit\policy\Orbit-Policy.ps1`, with the path quoted (`Install-Orbit.ps1:990`). The task definition is admin-only.
+  - The test switches (`-RegistryRoot`, `-FactsFile`, `-PolicyFile`, `-Offline`, `-NowUtc`) are refused for the real registry unless `-PlanOnly` is used (`Orbit-Policy.ps1:811-814`).
+  - The collector takes no parameters from Zabbix, and it ignores `-FactsFile` for HKLM (`policy.ps1:31`).
+- **The map**
+  - Server answers are checked strictly (known keys, modes, values; Wi-Fi names to 1-32 bytes, no quote or control character; size 256 KB).
+  - The server cannot name a registry key, a program or a command; everything is the fixed map in `OrbitPolicy.Common.ps1`.
+  - An existing AppLocker allow-list of the PC is never widened (`:364-367`).
+- **Fetching the policy:** HTTPS pinned to the Orbit root CA, update identity in the header, no proxy and no redirect, the CA file compared with the pinned thumbprint (`Get-OrbitPolicyAnswer`).
+- **Session relaunch**
+  - It runs only as SYSTEM and starts only `wscript.exe` + the installed `.vbs`, the installed helper `.ps1` with `-File`, or the installed `tray\Orbit.exe` (`SessionRelaunch.ps1:191-227`, `:266-281`). All are under `C:\Program Files\Orbit` (admin-only).
+  - The process is started with the session user's own token (`WTSQueryUserToken`), from `System32`, with that user's environment and no window. It is never SYSTEM in the user's session.
+  - It ends only Orbit's own processes, never session 0, only when pid and start time still match, and only after the token test. A copy of the helper elsewhere, `Orbit-Setup.exe` and unrelated programs are not matched.
+  - A second helper is blocked by the helper's own mutex; the tray also holds `Local\Orbit.Tray`.
+- **The tray's request**
+  - The request goes over the pinned HTTPS client only, to the dashboard address from a SYSTEM-written file, and the token is checked as 64 hex characters.
+  - The token is not logged and not reported (`Orbit-Policy.ps1:91`; `state.json` has none).
+  - The server keeps only the SHA-256 of the newest and the previous token, compares in constant time, and binds the token to the device: PC A cannot ask for PC B (`restriction_requests.py:58-80`).
+  - A request needs USB to be enforced (read only, company only or blocked) and not already unlocked. Per device: 3 open requests and 10 per day. The tray cannot unlock anything itself: only an approval through the unlock endpoint can.
+- **Routes**
+  - Approve, decline and the list use the manage or view scope of the device, the right `restrictions.unlock`, step-up (approve), and write an audit entry for each decision and each refusal (`require_device_control`).
+  - The profile, pause, settings and retention routes need a super admin with step-up and write an audit entry with the old and the new values. Request bodies have length limits; no SQL is built from text.
+  - `retention`: GET and PATCH are super admin only (PATCH with step-up), values are whole numbers within the limits per kind, unknown kinds are refused, and the change is audited.
+- **Nothing found** for: SQL injection, a standard user changing another user's or another branch's PC through these routes, or the tray being sent to a server other than Orbit.

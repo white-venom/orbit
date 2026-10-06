@@ -110,7 +110,9 @@ class PowerInfoOut(BaseModel):
     device_id: int
     hostname: str
     power_protect: bool
-    trading_pc: bool  # marked "Trading PC" (the market-hours rule applies on any network)
+    # Protected during market hours by its category (or the old "Trading PC" flag): the market-hours rule applies on
+    # any network. An address on a trading network counts too, but is not shown here.
+    trading_pc: bool
     warn_minutes: int  # the default warning (setting power.warn_minutes)
     market_hours_guard: bool
     linked: bool  # the device's Orbit agent reported its MeshCentral node id
@@ -411,14 +413,16 @@ def set_power_protect(
 def set_trading_pc(
     device_id: int, body: ProtectIn, request: Request, db: DbDep, user: UserDep, scope: ScopeDep
 ) -> TradingPcOut:
-    """Mark a dealer PC as a trading PC: restart, shutdown and sleep are refused in market hours on any network."""
+    """Legacy (before device categories, 0019): the old "Trading PC" flag. The dashboard now sets a category that is
+    "protected during market hours" (PATCH /devices/{id} category_id); this route stays for older clients and only
+    sets or clears the flag. The answer's trading_pc is the device's protection (its category or the flag)."""
     d = _power_device(db, request, user, scope, device_id, "power.trading_pc")
-    before = d.trading_pc
+    before = d.trading_flag
     if before and not body.on:
         _clearing_rule(
             request, db, user, d, "power.trading_pc", "Trading PC", "it can be restarted in market hours again"
         )
-    d.trading_pc = body.on
+    d.trading_flag = body.on
     record_control(db, request, user, "power.trading_pc", d, "ok", None, {"on": body.on, "was": before}, commit=False)
     db.commit()
     return TradingPcOut(device_id=d.id, trading_pc=d.trading_pc)

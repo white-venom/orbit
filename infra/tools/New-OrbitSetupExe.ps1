@@ -253,6 +253,9 @@ using System.Reflection;
     $shared = @(Get-ChildItem -LiteralPath (Join-Path $Src 'src\Shared') -Filter '*.cs' -File | ForEach-Object { $_.FullName })
     $setupSrc = @(Get-ChildItem -LiteralPath (Join-Path $Src 'src\Setup') -Filter '*.cs' -File | ForEach-Object { $_.FullName })
     $traySrc = @(Get-ChildItem -LiteralPath (Join-Path $Src 'src\Tray') -Filter '*.cs' -File | ForEach-Object { $_.FullName })
+    # The tray's "Ask IT for USB access" uses Setup's pinned HTTPS client (one copy of the TLS pinning code). OrbitHttp.cs
+    # must keep needing nothing but src\Shared.
+    $traySrc += (Join-Path $Src 'src\Setup\OrbitHttp.cs')
 
     # ---- 3. Orbit-Setup.exe
     $keysFile = Join-Path $work 'update-keys.txt'

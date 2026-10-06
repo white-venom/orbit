@@ -16,9 +16,37 @@ Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=20min
 UMask=0027
+# Hardening (docs/security-review.md C20), each line checked against what --root-refresh runs. Older systemd
+# (Ubuntu 18.04: 237, RHEL 8: 239) skips the options it doesn't know yet with a note in the journal.
+# Nothing it starts can gain rights through setuid / setgid files, or create such files.
 NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectHome=read-only
-ProtectKernelTunables=yes
-ProtectControlGroups=yes
 RestrictSUIDSGID=yes
+# /usr, /boot, /efi and /etc read-only. "strict" would make /var read-only too, but dnf -C writes its logs and
+# cache there and apt may refresh its package cache files; the only place Orbit writes, /var/lib/orbit/root, is
+# under /var as well.
+ProtectSystem=full
+# "meshagent -nodeid" opens the Mesh agent's own database next to the program (under /usr/local), so that folder
+# stays writable. "-": ignored when the folder is not there.
+ReadWritePaths=-/usr/local/mesh_services -/usr/local/mesh
+# Home folders: nothing is written there.
+ProtectHome=read-only
+PrivateTmp=yes
+# Kernel: no module loading (a firewall listing must never load a module as a side effect), /proc/sys and /sys
+# read-only (reading them still works), no kernel log buffer (journalctl reads the journal files, not /dev/kmsg),
+# cgroups read-only.
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+# None of the commands needs new namespaces, another execution domain or realtime scheduling.
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+# Left out on purpose:
+# - PrivateDevices and DevicePolicy: smartctl reads /dev/sd* and /dev/nvme*, dmidecode may read /dev/mem.
+# - ProtectClock: it implies DeviceAllow=char-rtc, which would block every other device (smartctl, dmidecode).
+# - PrivateNetwork, ProtectProc: ss -p must see the machine's own sockets and every process.
+# - RestrictAddressFamilies, SystemCallFilter, CapabilityBoundingSet, MemoryDenyWriteExecute: smartctl, dmidecode,
+#   ss -p, nft / iptables and meshagent need raw disk I/O, /proc of every process and network admin rights; a
+#   narrower set is not tested on every supported distribution yet.

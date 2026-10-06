@@ -166,6 +166,7 @@ const KIND_LABEL: Record<string, string> = {
   message: 'Message',
   'windows.update': 'Windows updates',
   'policy.apply': 'Apply restrictions',
+  'agent.push_install': 'Install Orbit by IP',
 }
 
 /** "power.restart" → "Restart"; an unknown kind → "Power: something new". */
@@ -188,6 +189,7 @@ export const KIND_FILTERS: { value: string; label: string }[] = [
   { value: 'message', label: 'Messages' },
   { value: 'windows.update', label: 'Windows updates' },
   { value: 'policy.apply', label: 'Restrictions' },
+  { value: 'agent.push_install', label: 'Install Orbit by IP' },
 ]
 
 export const targetStatus: Record<TargetStatus, StatusView & { help: string }> = {
@@ -289,6 +291,13 @@ export function jobFacts(j: Pick<Job, 'kind' | 'params'>): [string, string][] {
   } else if (j.kind === 'windows.update') {
     out.push(['Updates', p.scope === 'security' ? 'Security, critical and antivirus definition updates' : 'All pending updates'])
     out.push(['Restart after install', p.restart_after ? 'Yes, through the power rules' : 'No'])
+  } else if (j.kind === 'agent.push_install') {
+    // The per-PC results are in the relay's output below; the password is never stored.
+    const targets = Array.isArray(p.targets) ? p.targets.map(String) : []
+    if (targets.length) out.push(['PCs', targets.join(', ')])
+    if (s('relay_hostname')) out.push(['Relay PC', String(p.relay_hostname)])
+    if (s('username')) out.push(['Windows account', `${s('username')} (password not stored)`])
+    if (s('installer_version')) out.push(['Orbit version', String(p.installer_version)])
   }
   if (typeof p.after_update_job === 'number') out.push(['Restart after the Windows updates of', `Job #${p.after_update_job}`])
   if (typeof p.retry_of === 'number') out.push(['Retry of', `Job #${p.retry_of}`])

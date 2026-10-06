@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Inbox, MapPinned, Radar, Search, Wand2 } from 'lucide-react'
+import { Check, Inbox, MapPinned, MonitorDown, Radar, Search, Wand2 } from 'lucide-react'
 import { usePending, useTree } from '@/lib/queries'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
@@ -25,6 +25,7 @@ import { DeviceTypeIcon, Mono, NoAgentBadge } from '@/components/domain'
 import { KIND_LABEL, onlyListedSince, unknownDisplayName } from '@/lib/unknown-devices'
 import { ApproveUnknownDialog, IgnoreButton, IgnoredDevicesCard } from './unknown-devices'
 import { InstallAgentButton } from './install-agent-dialog'
+import { PushInstallDialog } from './push-install-dialog'
 
 // Plain-English text for the bulk-approve skip codes (docs/api-contract.md).
 const SKIP_REASON: Record<string, string> = {
@@ -154,8 +155,11 @@ export function PendingPage() {
   // Type picked per device on this page; devices not listed use Orbit's guess (approveTypeDefault).
   const [types, setTypes] = useState<Record<number, DeviceType>>({})
   const [approving, setApproving] = useState<DeviceSummary | null>(null)
+  // A scan-found Windows PC to install Orbit on by its IP (PushInstallDialog).
+  const [pushing, setPushing] = useState<DeviceSummary | null>(null)
   const { can } = useAuth()
   const canManage = can('devices.manage')
+  const canInstall = can('devices.install')
   const typeFor = (d: DeviceSummary): DeviceType => types[d.id] ?? approveTypeDefault(d)
 
   // The search box filters both lists (names, IP, users, Orbit Setup details, the room asked for, …).
@@ -511,6 +515,12 @@ export function PendingPage() {
             align: 'right' as const,
             cell: (d: DeviceSummary) => (
               <span className="inline-flex gap-1">
+                {/* A Windows PC the scan found: install Orbit on it by its IP, through an Orbit PC on its network. */}
+                {canInstall && d.guessed_kind === 'windows' && d.primary_ip ? (
+                  <Button size="sm" icon={<MonitorDown />} aria-label={`Install Orbit on ${unknownDisplayName(d)}`} onClick={() => setPushing(d)}>
+                    Install Orbit…
+                  </Button>
+                ) : null}
                 <Button size="sm" icon={<Check />} aria-label={`Approve ${unknownDisplayName(d)}`} onClick={() => setApproving(d)}>
                   Approve…
                 </Button>
@@ -548,7 +558,12 @@ export function PendingPage() {
               placeholder="Search name, IP, user, room…"
               className="pl-8"
               value={q}
-              onChange={(e) => setQ(e.target.value)}
+              onChange={(e) => {
+                const v = e.target.value
+                setQ(v)
+                // Bulk approve acts only on rows you can see: a search drops ticked rows it hides.
+                setSelected((s) => new Set([...s].filter((id) => multiDevices.some((d) => d.id === id && matchesPending(d, v)))))
+              }}
             />
           </div>
           <Card>
@@ -677,6 +692,9 @@ export function PendingPage() {
         </div>
       )}
       {approving ? <ApproveUnknownDialog key={approving.id} device={approving} branches={tree.data ?? []} onClose={() => setApproving(null)} /> : null}
+      {pushing?.primary_ip ? (
+        <PushInstallDialog key={pushing.id} open initialTargets={[pushing.primary_ip]} onOpenChange={(v) => !v && setPushing(null)} />
+      ) : null}
     </div>
   )
 }

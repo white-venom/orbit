@@ -19,7 +19,8 @@ Orbit/
 │   ├── security-review.md How safe the dashboard, network and PCs are; what is left; live steps
 │   └── setup/             Step-by-step guides: 01 admin one-time · 02 create VM · 03 inside VM ·
 │                          04 firewall prep · 05 agent on the PCs (Orbit Setup, zip, discovery) · 06 move to Xeon ·
-│                          07 agent updates and releases
+│                          07 agent updates and releases · outside-networks.md (PCs on other networks: the office
+│                          port-forward, preconditions, go-live steps; on branch `outside-networks` until merged)
 │
 ├── design-system/orbit/MASTER.md   Colours, type, spacing, components, rules (source of truth)
 │
@@ -128,6 +129,10 @@ Orbit/
 │                          + vercel.json
 │
 └── infra/                 Server side
+    │                      (Branch `outside-networks`, not merged yet: caddy/Caddyfile's agents-only :8444 entrance +
+    │                      caddy/Test-OutsideEntrance.ps1 (real Caddy, stand-in services); backend/app/entrance.py
+    │                      (separate rate limits for outside requests) + backend/tests/test_outside_entrance.py;
+    │                      agent/installer/orbit-public-address.txt (the office's public address, built into Setup))
     ├── host/              Windows host: Setup-OrbitHost.ps1 (admin, once), New-OrbitVM.ps1,
     │                      VM control, backup pull; live tools: Update-OrbitVM.ps1 (deploy HEAD),
     │                      Import-OrbitZabbixTemplates.ps1, Get-OrbitLiveStatus.ps1, Get-OrbitZabbixItems.ps1,
@@ -161,4 +166,4 @@ Orbit/
 | `C:\Orbit-Backups\backups\` | The VM's nightly backups pulled to the host (`Pull-OrbitBackup.ps1 -Destination …`; on C: because E: is filling up) |
 | `C:\Orbit-Lab\` | Disks of the ops session's Windows lab VMs `ORBIT-LAB-01/02` (tests only; never on E:) |
 | GitHub | https://github.com/white-venom/orbit (private) |
-| Vercel | Project `orbit-setup` (account white-venom): the public Orbit Setup download page https://orbit-setup-taupe.vercel.app, published by `infra\tools\Publish-OrbitSetupSite.ps1` |
+| Vercel | Project `orbit-setup` (account white-venom): the public Orbit Setup download page https://orbitsetup.vercel.app, published by `infra\tools\Publish-OrbitSetupSite.ps1` |

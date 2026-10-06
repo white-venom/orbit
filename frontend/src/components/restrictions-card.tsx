@@ -39,6 +39,13 @@ import { useToast } from '@/components/ui/toast'
 const textareaCls =
   'min-h-20 w-full resize-y rounded-md border border-border-strong bg-surface px-2.5 py-2 text-base text-text placeholder:text-subtle transition-colors duration-[120ms] hover:border-muted focus-visible:border-ring dark:bg-surface-2 aria-[invalid=true]:border-crit-dot'
 
+const DAY_MS = 86_400_000
+
+/** A datetime-local input value ("2026-10-05T14:30") for a time, in the browser's time zone. */
+function localInput(ms: number): string {
+  return new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+}
+
 /** Re-renders every 30 s, so countdowns move. */
 function useNow(ms = 30_000): number {
   const [now, setNow] = useState(() => Date.now())
@@ -149,7 +156,9 @@ function RestrictionsBody({ r, catalog }: { r: DeviceRestrictions; catalog: Cata
         <span className="flex flex-col">
           <span className="font-medium text-text">{s.label}</span>
           <span className="text-xs text-subtle">
-            {s.source === 'exception' ? `Exception${s.note ? `: ${s.note}` : ''}` : s.source_label}
+            {s.source === 'exception'
+              ? `Exception${s.exception_until ? ` until ${absoluteTime(s.exception_until)}` : ''}${s.exception_by ? ` (set by ${s.exception_by})` : ''}${s.note ? `: ${s.note}` : ''}`
+              : s.source_label}
           </span>
         </span>
       ),
@@ -340,7 +349,12 @@ function RestrictionsBody({ r, catalog }: { r: DeviceRestrictions; catalog: Cata
                         {MODE_LABEL[e.mode]}: {e.value_label}
                       </span>
                       <span className="block text-xs text-subtle">
-                        {e.note} · {e.created_by}, {absoluteTime(e.created_at)}
+                        {e.note} · set by {e.created_by}, {absoluteTime(e.created_at)}
+                      </span>
+                      <span className={`block text-xs ${e.active ? 'text-subtle' : 'text-warn'}`}>
+                        {e.active
+                          ? `Ends ${absoluteTime(e.until)}, then the profile applies again`
+                          : `Ended ${absoluteTime(e.until)}: the profile applies again`}
                       </span>
                     </span>
                     {e.can_change ? (
@@ -577,8 +591,15 @@ function ExceptionDialog({
   const [value, setValue] = useState(current?.value ?? def?.values[0]?.value ?? '')
   const [ssids, setSsids] = useState((current?.ssids ?? []).join(', '))
   const [note, setNote] = useState('')
+  const [openedAt] = useState(() => Date.now())
+  const [until, setUntil] = useState(() => localInput(openedAt + 7 * DAY_MS))
   const [touched, setTouched] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const untilMs = new Date(until).getTime()
+  const untilError =
+    Number.isNaN(untilMs) || untilMs < openedAt + 5 * 60_000 || untilMs > openedAt + 30 * DAY_MS
+      ? 'Pick an end time from 5 minutes to 30 days from now'
+      : null
   const noteError = touched && note.trim().length < 3 ? 'Say why this PC is different (at least 3 characters)' : null
   const go = useMutation({
     mutationFn: () =>
@@ -588,6 +609,7 @@ function ExceptionDialog({
         value,
         ssids: setting === 'wifi_office_only' ? ssids.split(',').map((s) => s.trim()).filter(Boolean) : [],
         note: note.trim(),
+        until: new Date(until).toISOString(),
       }),
     onSuccess: (e) => {
       onDone()
@@ -612,7 +634,7 @@ function ExceptionDialog({
             loading={go.isPending}
             onClick={() => {
               setTouched(true)
-              if (note.trim().length >= 3) go.mutate()
+              if (note.trim().length >= 3 && !untilError) go.mutate()
             }}
           >
             Save exception
@@ -670,6 +692,22 @@ function ExceptionDialog({
             {(p) => <Input {...p} value={ssids} onChange={(e) => setSsids(e.target.value)} />}
           </Field>
         ) : null}
+        <Field
+          label="Ends on"
+          error={untilError}
+          help="An exception always ends (at most 30 days). Then the profile applies again."
+        >
+          {(p) => (
+            <Input
+              {...p}
+              type="datetime-local"
+              value={until}
+              min={localInput(openedAt)}
+              max={localInput(openedAt + 30 * DAY_MS)}
+              onChange={(e) => setUntil(e.target.value)}
+            />
+          )}
+        </Field>
         <Field label="Note" error={noteError} help="Why this PC is different. Kept with the exception and in the audit log.">
           {(p) => (
             <textarea

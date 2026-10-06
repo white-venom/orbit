@@ -433,10 +433,10 @@ export function CompliancePage() {
       cell: (d) => (
         <span className="flex flex-col items-start gap-0.5 py-0.5">
           <StatusBadge status={deviceStateView[d.state] ?? { kind: 'unknown', label: d.state }} />
-          {d.silent_since ? (
-            <span className="text-xs text-subtle">No report since {absoluteTime(d.silent_since)}</span>
-          ) : d.drifting.length ? (
-            <span className="text-xs text-subtle">{d.drifting.join(', ')}</span>
+          {d.drifting.length || d.silent_since ? (
+            <span className="text-xs text-subtle">
+              {[...d.drifting, ...(d.silent_since ? ['stopped reporting since then'] : [])].join('; ')}
+            </span>
           ) : null}
         </span>
       ),

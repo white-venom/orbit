@@ -21,7 +21,9 @@
          manifest.json, and the installer zip's name, size and SHA-256. release.sig: release.json signed with the
          same key and scheme as manifest.sig (RSA-PKCS1-SHA256).
       5. Orbit-Release-<version>.zip in <OutDir> (default: $HOME\Orbit-releases, on C:): written under a temporary
-         name, checked again like the server checks it (every signature and hash), then renamed.
+         name, checked again like the server checks it (every signature and hash), then renamed. <OutDir> and the
+         staging folder are private (only you, SYSTEM and Administrators): created locked, or locked when others can
+         open them; the build stops when that fails.
 
     The private key never leaves this PC. The bundle holds public, signed files and the installer zip, which carries
     the Zabbix key: keep the bundle like the installer zip (only on this PC and the Orbit server). Upload it on the
@@ -64,6 +66,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot 'OrbitSigning.Common.ps1')
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'host\OrbitPrivateFolder.ps1')
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 # $PSScriptRoot is empty inside param() defaults under 'powershell.exe -File' (PS 5.1): set defaults here.
@@ -187,7 +190,7 @@ try {
         throw "The signing key ($signerId) is not the key in agent\installer\update-pubkey.txt ($repoId). PCs and Orbit Setup would refuse the release."
     } else { Write-Host "   Key id: $signerId" }
 
-    New-Item -ItemType Directory -Path $stage -Force | Out-Null
+    [void](New-OrbitPrivateFolder -Path $stage)   # it will hold the installer zip with the Zabbix key (security review C1)
     $upd = Join-Path $stage 'update'
     $instDir = Join-Path $stage 'installer'
     New-Item -ItemType Directory -Path $upd, $instDir -Force | Out-Null
@@ -258,7 +261,9 @@ try {
 
     # ------------------------------------------------------------ the bundle
     Step "5. Write Orbit-Release-$ver.zip"
-    New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+    # The bundle carries the Zabbix key: <OutDir> is created locked, or locked when others can open it (security review C1).
+    $locked = New-OrbitPrivateFolder -Path $OutDir -AllowSid (Get-OrbitHostAccountSids -VmRoot $VmRoot) -Recurse
+    if ($locked.Fixed) { Write-Host "   $($locked.Message)" -ForegroundColor Yellow }
     $tmpZip = "$final.tmp"
     if (Test-Path -LiteralPath $tmpZip) { [IO.File]::Delete($tmpZip) }
     $fs = [IO.File]::Open($tmpZip, 'CreateNew', 'ReadWrite', 'None')

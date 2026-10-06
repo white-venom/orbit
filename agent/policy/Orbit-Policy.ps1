@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Orbit policy engine (agent 0.3.0): applies the restrictions set on the dashboard and keeps them in place.
@@ -38,6 +38,8 @@
     netsh, AppLocker and programs are only simulated (policy\sim.json).
 .PARAMETER PolicyFile
     Tests and -PlanOnly: read the server's answer from this file instead of HTTPS (a missing file = server unreachable).
+    The answer must be signed ({"policy","sig"}, verified with policy-pubkey.txt in the data folder); only -PlanOnly
+    also accepts a plain unsigned policy file, because it changes nothing.
 .PARAMETER Offline
     Tests: the server is unreachable (the cached policy is used).
 .PARAMETER FactsFile
@@ -46,6 +48,12 @@
     Tests and -PlanOnly: this PC's clock, e.g. 2026-10-04T12:00:00Z.
 .PARAMETER GuardSeconds
     How long the program guard stays running after the run (default 840 = 14 minutes; the task runs every 15). 0 = no guard.
+.PARAMETER OnSignIn
+    Set by the sign-in task only: the run is skipped when the last run is under 2 minutes old (many users sign in to an
+    RDP server within minutes; C21.13). Exit code of -RestoreAll: 0 = everything undone, 1 = something could not be undone
+    (before.json and the engine stay; run it again as SYSTEM, e.g. through MeshCentral).
+.PARAMETER SimulateStatus
+    Tests: pretend the server answered with this HTTP status (e.g. 404).
 .PARAMETER Json
     Print a JSON summary (states, changes, errors) at the end.
 .PARAMETER DataDir
@@ -68,6 +76,8 @@ param(
     [ValidateRange(0, 900)][int]$GuardSeconds = 840,
     [switch]$PlanOnly,
     [switch]$RestoreAll,
+    [switch]$OnSignIn,
+    [ValidateRange(0, 599)][int]$SimulateStatus = 0,
     [switch]$Json
 )
 
@@ -89,6 +99,11 @@ $script:Now = [datetime]::UtcNow
 $script:TestRun = ($RegistryRoot -ne 'HKLM')
 $script:FreshPolicy = $false   # this run got a fresh answer from the server (not the cache)
 $script:FreshToken = $null     # its request_token (the tray's "Ask IT for USB access"; never logged, never in state.json)
+$script:ClockSkewSec = 0       # server time minus this PC's clock (from the last fresh answer's generated_at; C21.5)
+$script:Stopped = $false       # 7 days of 404 / 403: this PC is not known to Orbit any more; the originals were put back (C21.4)
+$script:BeforeFile = $null     # policy\before.json (saved before each first write, C21.2)
+$script:BeforeLast = $null
+$script:UnknownDays = 7
 
 # ---------------------------------------------------------------- small helpers
 function Write-PolLog {
@@ -142,6 +157,53 @@ function Get-PolProgramLabel {
     return ('{0} ({1}.exe)' -f $script:PolicyPrograms[$set][$Name], $Name)
 }
 
+# ---------------------------------------------------------------- before.json (C21.2, C21.10)
+function Test-PolBeforeDamaged {
+    # A before.json that has content but can't be read as JSON.
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    $t = ([IO.File]::ReadAllText($Path)).Trim()
+    if ($t.Length -le 2) { return $false }
+    $o = Read-PolJsonFile $Path
+    return ($null -eq $o)
+}
+
+function Read-PolBefore {
+    # The before-values: before.json, or its .bak copy when the main file is damaged (the good copy is then written back).
+    # Throws when both are damaged: nothing is changed until it is fixed.
+    param([string]$Path)
+    $before = Read-PolJsonFile $Path
+    if ($null -eq $before) { $before = [ordered]@{} }
+    if (-not (Test-PolBeforeDamaged $Path)) { return $before }
+    $bak = $Path + '.bak'
+    if ((Test-Path -LiteralPath $bak) -and -not (Test-PolBeforeDamaged $bak)) {
+        $b = Read-PolJsonFile $bak
+        if ($null -eq $b) { $b = [ordered]@{} }
+        Write-PolLog 'before.json was damaged; the last good copy (before.json.bak) is used' 'WARN'
+        Add-PolError 'before.json was damaged; restored from the last good copy'
+        if (-not $PlanOnly) { [IO.File]::Copy($bak, $Path, $true) }
+        return $b
+    }
+    throw 'before.json is damaged and has no good .bak copy; nothing is changed until it is fixed (the values Orbit would restore are in it)'
+}
+
+function Save-PolBefore {
+    # Atomic save of before.json (temp + replace); the replaced good file stays as before.json.bak. Called before the
+    # first write of every slot and in a finally, so a crash or reboot never loses the PC's original values. Skips the
+    # write when nothing changed since the last save.
+    param($Before, $Ctx = $null)
+    if ($PlanOnly -or ($Ctx -and $Ctx.PlanOnly) -or -not $script:BeforeFile) { return }
+    $text = ConvertTo-Json -InputObject $Before -Depth 10 -Compress
+    if ($text -ceq $script:BeforeLast) { return }
+    $tmp = $script:BeforeFile + '.tmp'
+    [IO.File]::WriteAllText($tmp, $text, (New-Object Text.UTF8Encoding($false)))
+    if (Test-Path -LiteralPath $script:BeforeFile) {
+        $bak = $(if (Test-PolBeforeDamaged $script:BeforeFile) { [NullString]::Value } else { $script:BeforeFile + '.bak' })
+        [IO.File]::Replace($tmp, $script:BeforeFile, $bak)
+    } else { [IO.File]::Move($tmp, $script:BeforeFile) }
+    $script:BeforeLast = $text
+}
+
 # ---------------------------------------------------------------- the server's answer
 function Get-OrbitHttpHelperSource {
     # The pinned-CA HTTPS client is the updater's own C# helper (one copy of the TLS pinning code). It is read from
@@ -160,6 +222,7 @@ function Get-OrbitHttpHelperSource {
 function Get-OrbitPolicyAnswer {
     # GET /api/agent/policy. Returns @{ Ok; Status; Text; Error; RetryAfter }.
     if ($Offline) { return @{ Ok = $false; Status = 0; Error = 'server not reachable (-Offline)' } }
+    if ($SimulateStatus -gt 0) { return @{ Ok = $false; Status = $SimulateStatus; Error = "HTTP $SimulateStatus (simulated)" } }
     if ($PolicyFile) {
         if (-not (Test-Path -LiteralPath $PolicyFile)) { return @{ Ok = $false; Status = 0; Error = "server not reachable (no $PolicyFile)" } }
         return @{ Ok = $true; Status = 200; Text = [IO.File]::ReadAllText($PolicyFile) }
@@ -197,21 +260,43 @@ function Get-OrbitPolicyAnswer {
     return @{ Ok = $true; Status = 200; Text = $text }
 }
 
+function ConvertFrom-OrbitServerPolicy {
+    # The server's signed answer (or the cache file, which holds the same text) -> @{ Policy; Errors}. Only a policy signed
+    # by the Orbit server (policy-pubkey.txt in the data folder) is parsed; an unsigned or changed one is never applied.
+    # Exception: -PlanOnly with -PolicyFile (a preview that changes nothing) also reads a plain, unsigned policy file.
+    param([string]$Text)
+    if ($PlanOnly -and $PolicyFile -and $Text -and $Text -notmatch '"sig"\s*:') { return (ConvertFrom-OrbitPolicyText $Text) }
+    return (ConvertFrom-OrbitSignedPolicy $Text (Join-Path $DataDir 'policy-pubkey.txt'))
+}
+
 function Get-OrbitPolicyInput {
     # The policy to apply: the server's fresh answer, else the cached one, else $null (nothing known: keep what is applied).
     param($Ctx, $State)
     $cacheFile = Join-Path $Ctx.PolicyDir 'policy.json'
     $retryAt = ConvertFrom-PolIso (Get-PolProp $State 'server_retry_at')
     $ans = $null
+    $script:ClockSkewSec = [int](Get-PolProp $State 'clock_skew_seconds')
+    $script:Stopped = [bool](Get-PolProp $State 'stopped_at')
     if ($retryAt -and $script:Now -lt $retryAt -and -not $PolicyFile -and -not $Offline) {
         Add-PolError "the server asked to wait until $(ConvertTo-PolIso $retryAt); the cached policy stays in force"
     } else { $ans = Get-OrbitPolicyAnswer }
     if ($ans -and $ans.Ok) {
-        $parsed = ConvertFrom-OrbitPolicyText $ans.Text
+        $parsed = ConvertFrom-OrbitServerPolicy $ans.Text
         foreach ($e in $parsed.Errors) { Add-PolError $e }
         if ($parsed.Policy) {
             $State['server_retry_at'] = $null
             $State['fetched_at'] = ConvertTo-PolIso $script:Now
+            $State['unknown_since'] = $null; $State['stopped_at'] = $null; $script:Stopped = $false
+            # The server's clock (C21.5): unlock end times are server times; this PC's clock may be wrong. A difference
+            # under 2 minutes is noise (the server may have built the answer a moment ago) and is not corrected.
+            $gen = ConvertFrom-PolIso $parsed.Policy.generated_at
+            if ($gen) {
+                $sk = [int][Math]::Round(($gen - $script:Now).TotalSeconds)
+                if ([Math]::Abs($sk) -lt 120) { $sk = 0 }
+                $script:ClockSkewSec = $sk
+                $State['clock_skew_seconds'] = $sk
+                if ([Math]::Abs($sk) -ge 300) { Write-PolLog ("this PC's clock differs from the server's by {0} s; unlock end times follow the server" -f $sk) 'WARN' }
+            }
             if (-not $Ctx.PlanOnly) {
                 $tmp = $cacheFile + '.tmp'
                 [IO.File]::WriteAllText($tmp, $ans.Text, (New-Object Text.UTF8Encoding($false)))
@@ -229,12 +314,27 @@ function Get-OrbitPolicyInput {
             $wait = 600; [void][int]::TryParse([string]$ans.RetryAfter, [ref]$wait)
             $State['server_retry_at'] = ConvertTo-PolIso ($script:Now.AddSeconds([Math]::Min([Math]::Max($wait, 60), 86400)))
         }
+        if ($ans.Status -eq 404 -or $ans.Status -eq 403) {
+            # The server doesn't know this PC (deleted device, changed device key, reinstall): after N days the originals come back.
+            if (-not (ConvertFrom-PolIso (Get-PolProp $State 'unknown_since'))) { $State['unknown_since'] = ConvertTo-PolIso $script:Now }
+            $since = ConvertFrom-PolIso (Get-PolProp $State 'unknown_since')
+            if (-not $State['stopped_at'] -and $since -and ($script:Now - $since).TotalDays -ge $script:UnknownDays) {
+                $State['stopped_at'] = ConvertTo-PolIso $script:Now; $script:Stopped = $true
+                Write-PolLog "the server has answered $($ans.Status) for $($script:UnknownDays) days: this PC is no longer known to Orbit; restrictions are removed" 'WARN'
+            }
+        }
         Add-PolError "policy fetch: $($ans.Error); the cached policy stays in force"
         Write-PolLog "policy fetch: $($ans.Error)" 'WARN'
     }
+    if ($script:Stopped) {
+        Add-PolError 'stopped: this PC is no longer known to Orbit (the server has refused it for 7 days); the restrictions are removed'
+        return [ordered]@{ format = 1; policy_version = ''; generated_at = $null; profile = $null; paused = $false; stricter_allowed = $true
+                           settings = [ordered]@{}; unlocks = @(); request_token = $null }
+    }
     if (Test-Path -LiteralPath $cacheFile) {
-        $parsed = ConvertFrom-OrbitPolicyText ([IO.File]::ReadAllText($cacheFile))
+        $parsed = ConvertFrom-OrbitServerPolicy ([IO.File]::ReadAllText($cacheFile))   # the cache is verified again: a changed file is not applied
         if ($parsed.Policy) { return $parsed.Policy }
+        foreach ($e in $parsed.Errors) { if ($e -like 'policy signature not valid*') { Add-PolError "cached $e" } }
         Add-PolError 'the cached policy is damaged; the applied state is kept'
     }
     return $null
@@ -243,35 +343,52 @@ function Get-OrbitPolicyInput {
 # ---------------------------------------------------------------- apply / restore one setting
 function Set-OrbitSetting {
     # Applies one setting's desired map. The value a slot had before Orbit first managed it is recorded once (also when
-    # it already matched), so an undo brings back exactly that. Returns @{ Writes; Restart }.
+    # it already matched), so an undo brings back exactly that. The most permissive value (Desired.Permissive) writes
+    # nothing: only what Orbit changed earlier is put back, and a value the PC had before Orbit is never removed.
+    # Returns @{ Writes; Restart; Kept (the PC's own value stays); Waiting (a reason text when the change was held back) }.
     param($Ctx, [string]$Setting, $Desired, $Before)
     if (-not $Before.Contains($Setting)) { $Before[$Setting] = [ordered]@{} }
     $rec = $Before[$Setting]
-    $writes = 0; $restart = $false
+    $writes = 0; $restart = $false; $waiting = $null
     $ids = @{}
-    foreach ($slot in $Desired.Slots) {
-        $ids[$slot.Id] = $true
-        if (-not $rec.Contains($slot.Id)) { $rec[$slot.Id] = New-PolBeforeRecord $Ctx $slot }
-        if (Test-OrbitSlotMatch $slot (Read-OrbitRegValue $Ctx $slot.Path $slot.Name)) { continue }
-        Set-OrbitSlot $Ctx $Setting $slot $slot.Data $slot.Type
-        $writes++
-        if ($Desired.Restart) { $restart = $true }
+    if (-not $Desired.Permissive) {
+        foreach ($slot in $Desired.Slots) {
+            $ids[$slot.Id] = $true
+            if (-not $rec.Contains($slot.Id)) { $rec[$slot.Id] = New-PolBeforeRecord $Ctx $slot }
+            if (Test-OrbitSlotMatch $slot (Read-OrbitRegValue $Ctx $slot.Path $slot.Name)) { continue }
+            Save-PolBefore $Before $Ctx   # write-ahead: the PC's own value is on disk before Orbit changes it
+            Set-OrbitSlot $Ctx $Setting $slot $slot.Data $slot.Type
+            $writes++
+            if ($Desired.Restart) { $restart = $true }
+        }
     }
     if ($null -ne $Desired.Wlan) {
         # Allow the office networks first, then "deny all": the PC is never cut from an allowed network in between.
         $w = Get-OrbitWlanState $Ctx
         if (-not $w.Ok) { throw $w.Error }
+        $needAdd = (-not $w.DenyAll) -or (@(@($Desired.Wlan) | Where-Object { $w.Allow -cnotcontains $_ }).Count -gt 0)
+        if ($needAdd) {
+            $safe = Test-OrbitNetworkSafeForWifiLimit $Ctx @($Desired.Wlan)
+            if (-not $safe.Ok) {
+                # Nothing is added; filters Orbit added earlier stay as they are.
+                $waiting = $safe.Detail
+                foreach ($k in @($rec.Keys)) { if ($k -like 'wlan:*') { $ids[$k] = $true } }
+            }
+        }
+    }
+    if ($null -ne $Desired.Wlan -and -not $waiting) {
         foreach ($s in @($Desired.Wlan)) {
             $id = "wlan:allow:$s"; $ids[$id] = $true
             if (-not $rec.Contains($id)) { $rec[$id] = [ordered]@{ kind = 'wlan'; filter = 'allow'; ssid = $s; existed = ($w.Allow -ccontains $s) } }
             if ($w.Allow -cnotcontains $s) {
+                Save-PolBefore $Before $Ctx
                 Invoke-OrbitNetsh $Ctx $Setting ('wlan add filter permission=allow ssid="{0}" networktype=infrastructure' -f $s) 'allow' $s $true
                 $writes++; $w = Get-OrbitWlanState $Ctx
             }
         }
         $id = 'wlan:denyall'; $ids[$id] = $true
         if (-not $rec.Contains($id)) { $rec[$id] = [ordered]@{ kind = 'wlan'; filter = 'denyall'; ssid = $null; existed = [bool]$w.DenyAll } }
-        if (-not $w.DenyAll) { Invoke-OrbitNetsh $Ctx $Setting 'wlan add filter permission=denyall networktype=infrastructure' 'denyall' $null $true; $writes++ }
+        if (-not $w.DenyAll) { Save-PolBefore $Before $Ctx; Invoke-OrbitNetsh $Ctx $Setting 'wlan add filter permission=denyall networktype=infrastructure' 'denyall' $null $true; $writes++ }
     }
     # Orbit's earlier changes this value no longer needs go back to what the PC had ("deny all" first).
     foreach ($id in @(@($rec.Keys) | Where-Object { -not $ids.ContainsKey($_) } | Sort-Object { if ($_ -eq 'wlan:denyall') { 0 } else { 1 } })) {
@@ -280,7 +397,16 @@ function Set-OrbitSetting {
         $rec.Remove($id)
     }
     if ($rec.Count -eq 0) { $Before.Remove($Setting) }
-    return @{ Writes = $writes; Restart = $restart }
+    $kept = $false
+    if ($Desired.Permissive) {
+        # The PC has its own value that differs from the permissive one (another admin's or an older setting): it stays.
+        foreach ($slot in $Desired.Slots) {
+            if ($slot.NoActual) { continue }
+            $cur = Read-OrbitRegValue $Ctx $slot.Path $slot.Name
+            if ($cur.Exists -and -not (Test-OrbitSlotMatch $slot $cur)) { $kept = $true; break }
+        }
+    }
+    return @{ Writes = $writes; Restart = $restart; Kept = $kept; Waiting = $waiting }
 }
 
 function Restore-OrbitSetting {
@@ -380,6 +506,7 @@ function Sync-OrbitAppLocker {
         $startWant = $(if ($wantIds.Count -gt 0) { 2 } elseif ($b) { [int]$b['appidsvc_start'] } else { $null })
         if ($null -ne $startWant) { Add-PolAction $Ctx $label 'service' ('sc.exe config AppIDSvc start= {0}' -f (Get-PolStartWord $startWant $false)) $true }
         if ($Ctx.PlanOnly) { return @{ Active = $false; Sets = @(); Detail = 'planned only' } }
+        Save-PolBefore $Before $Ctx
         if ($Ctx.Production) {
             if ($present.Count -gt 0 -or $wantIds.Count -gt 0) {
                 Update-PolAppLockerXml -Doc $doc -Want $want -Universe $universe -Enforcement $newEnf
@@ -547,8 +674,9 @@ function Get-OrbitUsbTrayStatus {
     foreach ($u in @(Get-PolProp $State 'unlocks')) {
         if ($null -eq $u -or [string](Get-PolProp $u 'setting') -cne 'usb_storage') { continue }
         $t = ConvertFrom-PolIso (Get-PolProp $u 'until')
-        if ($t -and $t -gt $script:Now -and ($null -eq $until -or $t -gt $until)) { $until = $t }
+        if ($t -and $t -gt $script:Now.AddSeconds($script:ClockSkewSec) -and ($null -eq $until -or $t -gt $until)) { $until = $t }
     }
+    if ($until) { $until = $until.AddSeconds(-$script:ClockSkewSec) }   # shown in this PC's own clock
     $inst = Read-PolJsonFile (Join-Path $DataDir 'installed.json')
     $key = [string](Get-PolProp $inst 'device_key')
     if (-not $key) { $meta = [string](Get-PolProp $inst 'host_metadata'); if ($meta -match '(^|;)key=([^;]+)') { $key = $Matches[2] } }
@@ -579,7 +707,7 @@ function Save-OrbitTrayFiles {
         if ($script:FreshPolicy) {
             if ($script:FreshToken) { Write-OrbitUserFile $tokenPath ([string]$script:FreshToken) $Ctx.Production }
             elseif (Test-Path -LiteralPath $tokenPath) { Remove-Item -LiteralPath $tokenPath -Force }
-        }
+        } elseif ($script:Stopped -and (Test-Path -LiteralPath $tokenPath)) { Remove-Item -LiteralPath $tokenPath -Force }
     } catch {
         Add-PolError ('the tray''s USB request files could not be written: ' + (Get-PolClip $_.Exception.Message 150))
         Write-PolLog ('tray files: ' + $_.Exception.Message) 'WARN'
@@ -596,7 +724,9 @@ function Invoke-OrbitPolicyApply {
     $stricterAllowed = $true; $paused = $false; $unlocks = @()
     if ($policy) { $stricterAllowed = [bool]$policy.stricter_allowed; $paused = [bool]$policy.paused; $unlocks = @($policy.unlocks) }
     else { $unlocks = @(Get-PolProp $State 'unlocks'); $paused = [bool](Get-PolProp $State 'paused') }
-    $active = @($unlocks | Where-Object { $u = ConvertFrom-PolIso (Get-PolProp $_ 'until'); $u -and $u -gt $now })
+    # Unlocks end by the server's clock (C21.5): this PC's clock plus the skew seen at the last fresh answer.
+    $unlockNow = $now.AddSeconds($script:ClockSkewSec)
+    $active = @($unlocks | Where-Object { $u = ConvertFrom-PolIso (Get-PolProp $_ 'until'); $u -and $u -gt $unlockNow })
 
     $newSettings = [ordered]@{}; $newAccepted = [ordered]@{}
     $programSets = @(); $programNames = @(); $wouldNames = @()
@@ -633,6 +763,8 @@ function Invoke-OrbitPolicyApply {
                     $r = Set-OrbitSetting $Ctx $name $desired $Before
                     $writes = $r.Writes; $restart = $r.Restart
                     $st = 'ok'; $detail = $desired.Detail
+                    if ($r.Kept) { $detail = $(if ($detail) { "$detail; " } else { '' }) + 'kept the PC''s own setting' }
+                    if ($r.Waiting) { $st = 'waiting_window'; $detail = $r.Waiting }
                     if (@($desired.Programs).Count -gt 0) { $programSets += $desired.AppLockerSet; $programNames += $desired.Programs }
                 }
             } else {
@@ -659,6 +791,7 @@ function Invoke-OrbitPolicyApply {
             if ($acc.mode -eq 'enforce' -and $dd.Restart) { $detail += ' (Windows may need a re-plug or a restart to allow it)' }
         }
         if ($paused -and $st -ne 'error') { $st = 'off'; $detail = 'emergency pause: Orbit''s restrictions are off' }
+        if ($script:Stopped -and $st -ne 'error') { $st = 'off'; $detail = 'stopped: this PC is no longer known to Orbit; the restrictions are removed' }
 
         # Drift: the same target as last run, applied OK then, and still a value had to be written again.
         $reapplies = @(@(Get-PolProp $prev 'reapplies') | Where-Object { $c = ConvertFrom-PolIso $_; $c -and ($now - $c).TotalHours -lt 24 })
@@ -706,6 +839,8 @@ function Invoke-OrbitPolicyApply {
         $State['stricter_allowed'] = $stricterAllowed
     }
     $State['paused'] = $paused
+    $State['stopped'] = $(if ($script:Stopped) { 'stopped: this PC is no longer known to Orbit' } else { $null })
+    $State['last_error'] = $null; $State['last_run_failed_at'] = $null
     $State['applied_at'] = ConvertTo-PolIso $now
     $State['accepted'] = $newAccepted
     $State['settings'] = $newSettings
@@ -720,15 +855,24 @@ function Invoke-OrbitPolicyApply {
 
 function Invoke-OrbitRestoreAllRun {
     # Undo everything Orbit changed (uninstall): every recorded before-value, Orbit's AppLocker rules, the program list.
+    # Returns the list of settings that could not be undone (empty = everything is back); their records stay in $Before
+    # (C21.1). A failed restore ends the run with exit code 1.
     param($Ctx, $State, $Before)
+    $failed = New-Object System.Collections.Generic.List[string]
     foreach ($name in @(@($Before.Keys) | Where-Object { $_ -ne '_applocker' })) {
         try { [void](Restore-OrbitSetting $Ctx $name $Before) }
-        catch { Add-PolError "$name`: undo failed: $($_.Exception.Message)"; Write-PolLog "$name`: undo failed: $($_.Exception.Message)" 'ERROR' }
+        catch {
+            $failed.Add($name)
+            Add-PolError "$name`: undo failed: $($_.Exception.Message)"; Write-PolLog "$name`: undo failed: $($_.Exception.Message)" 'ERROR'
+        }
     }
     $al = Sync-OrbitAppLocker $Ctx @() $Before
+    if ($Before.Contains('_applocker')) { $failed.Add('_applocker'); Add-PolError "AppLocker: undo failed: $($al.Detail)"; Write-PolLog "AppLocker: undo failed: $($al.Detail)" 'ERROR' }
     $off = [ordered]@{}
     foreach ($name in $script:PolicySettings.Keys) {
-        $off[$name] = [ordered]@{ mode = 'off'; required = $null; ssids = @(); target = (New-PolTarget 'off'); state = 'off'; detail = 'restrictions removed (Orbit uninstall)'
+        $bad = ($failed -contains $name)
+        $off[$name] = [ordered]@{ mode = 'off'; required = $null; ssids = @(); target = (New-PolTarget 'off'); state = $(if ($bad) { 'error' } else { 'off' })
+                                  detail = $(if ($bad) { 'the undo failed; the original values are kept in before.json' } else { 'restrictions removed (Orbit uninstall)' })
                                   applied_ok = $false; restart_boot = $null; reapplies = @(); changed_at = (ConvertTo-PolIso $script:Now) }
     }
     $State['settings'] = $off
@@ -736,25 +880,38 @@ function Invoke-OrbitRestoreAllRun {
     $State['programs'] = @()
     $State['applocker'] = [ordered]@{ active = [bool]$al.Active; sets = @($al.Sets); detail = $al.Detail }
     $State['applied_at'] = ConvertTo-PolIso $script:Now
-    Write-PolLog 'restore-all: every Orbit restriction undone'
+    if ($failed.Count -gt 0) {
+        $State['last_error'] = 'restore-all failed for: ' + ($failed -join ', ')
+        $State['last_run_failed_at'] = ConvertTo-PolIso $script:Now
+        Write-PolLog ('restore-all: NOT everything is undone; failed: ' + ($failed -join ', ') + '. before.json is kept; run -RestoreAll again') 'ERROR'
+    } else { Write-PolLog 'restore-all: every Orbit restriction undone' }
+    return $failed.ToArray()
 }
 
-function Invoke-OrbitPolicy {
-    if (-not (Test-Path -LiteralPath $DataDir)) { if (-not $Json) { Write-Host "No Orbit data folder ($DataDir); nothing to do." }; return 0 }
-    if (-not $PlanOnly -and -not (Test-Path -LiteralPath $script:PolicyDir)) { New-Item -ItemType Directory -Path $script:PolicyDir -Force | Out-Null }
-    if ($NowUtc) {
-        $t = ConvertFrom-PolIso $NowUtc
-        if ($null -eq $t) { throw "-NowUtc '$NowUtc' is not a UTC time like 2026-10-04T12:00:00Z" }
-        $script:Now = $t
-    }
-    # One run at a time: a lock file in the admin-only folder (a named mutex could be squatted by any user).
-    $lock = $null
-    if (-not $PlanOnly) {
-        try { $lock = [IO.File]::Open((Join-Path $script:PolicyDir 'policy.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
-        catch { Write-PolLog 'another policy run is in progress; skipped'; return 0 }
-    }
-    $programs = @()
-    $ctx = $null
+function Write-PolFailureState {
+    # The engine failed outside a single setting: say so in state.json (last_error), so orbit.policy reports "error" and
+    # the dashboard stops showing the last good state as if all were well (C21.10). Best effort; never throws.
+    param([string]$Message)
+    if ($PlanOnly) { return }
+    try {
+        $stateFile = Join-Path $script:PolicyDir 'state.json'
+        $st = Read-PolJsonFile $stateFile; if ($null -eq $st) { $st = [ordered]@{} }
+        $st['last_error'] = Get-PolClip $Message 250
+        $st['last_run_failed_at'] = ConvertTo-PolIso $script:Now
+        $st['errors'] = @($script:Errors.ToArray() + @((Get-PolClip $Message 250)) | Select-Object -Unique | Select-Object -First 20)
+        Save-PolJsonFile $stateFile $st
+    } catch { Write-PolLog ('could not store the failure in state.json: ' + $_.Exception.Message) 'WARN' }
+}
+
+function Open-PolRunLock {
+    try { return [IO.File]::Open((Join-Path $script:PolicyDir 'policy.lock'), 'OpenOrCreate', 'ReadWrite', 'None') } catch { return $null }
+}
+
+function Invoke-OrbitPolicyPass {
+    # One run of the engine while the run lock is held. Returns @{ Exit; Programs; Ctx }.
+    $script:Errors.Clear(); $script:NewBlocked.Clear(); $script:FreshPolicy = $false; $script:FreshToken = $null
+    $script:BeforeFile = $null; $script:BeforeLast = $null
+    $programs = @(); $ctx = $null; $before = $null; $beforeReady = $false; $exit = 0; $jsonOut = $null
     try {
         $ctx = New-OrbitPolicyContext -Root $RegistryRoot -DataDir $DataDir -PlanOnly:$PlanOnly -FactsFile $FactsFile
         if ($ctx.Production -and -not $PlanOnly) {
@@ -765,18 +922,19 @@ function Invoke-OrbitPolicy {
         $stateFile = Join-Path $script:PolicyDir 'state.json'
         $beforeFile = Join-Path $script:PolicyDir 'before.json'
         $state = Read-PolJsonFile $stateFile; if ($null -eq $state) { $state = [ordered]@{} }
-        $before = Read-PolJsonFile $beforeFile; if ($null -eq $before) { $before = [ordered]@{} }
-        if ((Test-Path -LiteralPath $beforeFile) -and $before.Count -eq 0 -and ([IO.File]::ReadAllText($beforeFile)).Trim().Length -gt 2) {
-            throw 'before.json is damaged; nothing is changed until it is fixed (the values Orbit would restore are in it)'
-        }
-        if ($RestoreAll) { Invoke-OrbitRestoreAllRun $ctx $state $before | Out-Null }
+        $before = Read-PolBefore $beforeFile      # throws when before.json and its .bak are both damaged
+        $beforeReady = $true
+        if (-not $PlanOnly) { $script:BeforeFile = $beforeFile }
+        $failed = @()
+        if ($RestoreAll) { $failed = @(Invoke-OrbitRestoreAllRun $ctx $state $before) }
         else { Invoke-OrbitPolicyApply $ctx $state $before | Out-Null }
+        if ($failed.Count -gt 0) { $exit = 1 }
         $programs = @($state['programs'] | Where-Object { $_ })
         # The tray's "Ask IT for USB access" files (before errors are stored, so a failure shows in orbit.policy).
-        if (-not $PlanOnly) { Save-OrbitTrayFiles $ctx $state -Remove:$RestoreAll }
+        if (-not $PlanOnly -and -not ($RestoreAll -and $failed.Count -gt 0)) { Save-OrbitTrayFiles $ctx $state -Remove:$RestoreAll }
         $state['errors'] = $script:Errors.ToArray()
         if (-not $PlanOnly) {
-            Save-PolJsonFile $beforeFile $before
+            Save-PolBefore $before
             Save-PolJsonFile $stateFile $state
             Save-PolBlocked $script:NewBlocked.ToArray()
             Save-PolSim $ctx
@@ -790,26 +948,86 @@ function Invoke-OrbitPolicy {
         if ($Json) {
             $states = [ordered]@{}
             foreach ($k in $state['settings'].Keys) { $s = $state['settings'][$k]; $states[$k] = [ordered]@{ state = $s.state; mode = $s.mode; required = $s.required; target = (Format-PolTarget $s.target); detail = $s.detail } }
-            Write-OrbitJson ([ordered]@{ policy_version = [string](Get-PolProp $state 'policy_version'); states = $states; actions = $ctx.Actions.ToArray()
-                                         errors = $script:Errors.ToArray(); applocker = $state['applocker']; programs = $programs }) -Depth 8
+            $jsonOut = ([ordered]@{ policy_version = [string](Get-PolProp $state 'policy_version'); states = $states; actions = $ctx.Actions.ToArray()
+                                         errors = $script:Errors.ToArray(); applocker = $state['applocker']; programs = $programs
+                                         restore_failed = @($failed); clock_skew_seconds = $script:ClockSkewSec })
         }
     } catch {
-        Write-PolLog ("policy run failed: {0} (line {1})" -f $_.Exception.Message, $_.InvocationInfo.ScriptLineNumber) 'ERROR'
-        if ($Json) { Write-OrbitJson ([ordered]@{ failed = $_.Exception.Message; line = $_.InvocationInfo.ScriptLineNumber }) }
-        return 1
+        $msg = $_.Exception.Message
+        Write-PolLog ("policy run failed: {0} (line {1})" -f $msg, $_.InvocationInfo.ScriptLineNumber) 'ERROR'
+        Write-PolFailureState $msg
+        if ($Json) { $jsonOut = ([ordered]@{ failed = $msg; line = $_.InvocationInfo.ScriptLineNumber }) }
+        $exit = 1
+    } finally {
+        # Whatever happened, the PC's original values reach the disk (C21.2).
+        if ($beforeReady -and -not $PlanOnly) { try { Save-PolBefore $before } catch { Write-PolLog ('before.json could not be saved: ' + $_.Exception.Message) 'ERROR' } }
+    }
+    return @{ Exit = $exit; Programs = $programs; Ctx = $ctx; Json = $jsonOut }
+}
+
+function Invoke-OrbitPolicy {
+    if (-not (Test-Path -LiteralPath $DataDir)) { if (-not $Json) { Write-Host "No Orbit data folder ($DataDir); nothing to do." }; return 0 }
+    if (-not $PlanOnly -and -not (Test-Path -LiteralPath $script:PolicyDir)) { New-Item -ItemType Directory -Path $script:PolicyDir -Force | Out-Null }
+    if ($NowUtc) {
+        $t = ConvertFrom-PolIso $NowUtc
+        if ($null -eq $t) { throw "-NowUtc '$NowUtc' is not a UTC time like 2026-10-04T12:00:00Z" }
+        $script:Now = $t
+    }
+    # One run at a time: a lock file in the admin-only folder (a named mutex could be squatted by any user).
+    $lock = $null
+    $marker = Join-Path $script:PolicyDir 'rerun.flag'
+    if (-not $PlanOnly) {
+        $lock = Open-PolRunLock
+        if (-not $lock -and $RestoreAll) {
+            # An undo must not report "done" because another run was busy: wait for the lock (up to 60 s).
+            $until = (Get-Date).AddSeconds(60)
+            while (-not $lock -and (Get-Date) -lt $until) { Start-Sleep -Seconds 2; $lock = Open-PolRunLock }
+            if (-not $lock) { Write-PolLog 'restore-all: another policy run holds the lock; nothing was undone' 'ERROR'; return 1 }
+        } elseif (-not $lock) {
+            # "Apply now" (or any run) while another run is busy: leave a marker, so the run in progress goes through
+            # the policy once more when it ends (C21.12). A second try after a moment closes the gap at the very end.
+            if (-not $OnSignIn) {
+                try { [IO.File]::WriteAllText($marker, (ConvertTo-PolIso $script:Now)) } catch { }
+                Start-Sleep -Seconds 2
+                $lock = Open-PolRunLock
+                if ($lock) { Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue }
+            }
+            if (-not $lock) { Write-PolLog $(if ($OnSignIn) { 'another policy run is in progress; sign-in run skipped' } else { 'another policy run is in progress; it will run once more when it ends' }); return 0 }
+        }
+    }
+    # Sign-in storms on RDP servers (C21.13): the sign-in task skips when the last run is under 2 minutes old.
+    if ($OnSignIn -and -not $PlanOnly) {
+        $applied = ConvertFrom-PolIso (Get-PolProp (Read-PolJsonFile (Join-Path $script:PolicyDir 'state.json')) 'applied_at')
+        if ($applied -and [Math]::Abs(($script:Now - $applied).TotalSeconds) -lt 120) {
+            Write-PolLog 'sign-in run skipped: the last run is under 2 minutes old'
+            if ($lock) { $lock.Dispose() }
+            return 0
+        }
+    }
+    $res = @{ Exit = 0; Programs = @(); Ctx = $null }
+    try {
+        for ($pass = 1; $pass -le 2; $pass++) {
+            if ($pass -gt 1 -and -not $NowUtc) { $script:Now = [datetime]::UtcNow }
+            $o = @(Invoke-OrbitPolicyPass); $res = $o[-1]
+            if ($PlanOnly -or $RestoreAll -or $res.Exit -ne 0 -or -not (Test-Path -LiteralPath $marker)) { break }
+            Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+            Write-PolLog 'a run was asked for while this one was busy; running once more'
+        }
+        if ($RestoreAll -or $res.Exit -eq 0) { Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue }
     } finally {
         if ($lock) { $lock.Dispose() }
     }
-    if ($programs.Count -gt 0 -and $ctx.Production -and -not $PlanOnly -and -not $RestoreAll -and $GuardSeconds -gt 0) {
+    if ($Json -and $res.Json) { Write-OrbitJson $res.Json -Depth 8 }
+    if ($res.Exit -eq 0 -and $res.Programs.Count -gt 0 -and $res.Ctx.Production -and -not $PlanOnly -and -not $RestoreAll -and $GuardSeconds -gt 0) {
         Invoke-OrbitProgramGuard -Seconds $GuardSeconds
     }
-    return 0
+    return $res.Exit
 }
 
 # Dot-sourced (tests): define the functions only.
 if ($MyInvocation.InvocationName -eq '.') { return }
-if (-not $script:TestRun -and -not $PlanOnly -and ($FactsFile -or $NowUtc -or $PolicyFile -or $Offline)) {
-    [Console]::Error.WriteLine('-FactsFile, -NowUtc, -PolicyFile and -Offline are for tests (a test -RegistryRoot) or -PlanOnly')
+if (-not $script:TestRun -and -not $PlanOnly -and ($FactsFile -or $NowUtc -or $PolicyFile -or $Offline -or $SimulateStatus)) {
+    [Console]::Error.WriteLine('-FactsFile, -NowUtc, -PolicyFile, -Offline and -SimulateStatus are for tests (a test -RegistryRoot) or -PlanOnly')
     exit 2
 }
 $code = @(Invoke-OrbitPolicy)

@@ -1,6 +1,8 @@
 # Orbit — Phase 4 plan: firewall control
 
-*Draft 2026-10-04, for the user's choice. Nothing is built until the user says "start". Phase 3 (restrictions) finishes first.*
+*Draft 2026-10-04, for the user's choice. Nothing is built until the user says "start".*
+
+> **Moved up on 2026-10-06 (user):** firewall control no longer waits for Phase 3; it runs now, alongside it. The user adds the firewalls on the Firewalls page first (guide 04, "field by field"). Added to the scope the same day: a **read-only firewall panel** that shows each firewall's IPs and ports (§3.6), a **"Publish a server"** action for port-forwards (§3.7), and **PCs on other networks reaching Orbit** (§3.7, `PHASES.md` "Phase 4 moved up"). Found the same day: 192.168.5.1 is a FortiGate (Fortinet network card); its admin page didn't answer from 192.168.5.67 on 443, 80, 4444, 8443 or 10443, so HTTPS admin access for 192.168.5.67 has to be switched on (or the right port given) before any API login works.
 
 Requirement 10 (firewall stats) is read-only today. Phase 4 adds control on FortiGate and Sophos: block an IP, switch rules on and off, reboot, back up the config. Agreed estimate: **2 weeks**.
 
@@ -9,7 +11,7 @@ Based on the ops session's API research of 2026-10-04. That was desk research on
 ## 1. Summary
 | Item | Proposal |
 |---|---|
-| **Scope** | Block or unblock an IP, a small range or a site, with a reason and an expiry. Switch firewall rules on and off. Reboot. Nightly config backups with history and a diff. The firewalls' interfaces, routes and HA state in Orbit (this fills the network list from Phase 1). |
+| **Scope** | Block or unblock an IP, a small range or a site, with a reason and an expiry. Switch firewall rules on and off. Reboot. Nightly config backups with history and a diff. The firewalls' interfaces, routes and HA state in Orbit (this fills the network list from Phase 1). **Added 6 Oct:** the firewall panel also lists the public IPs, port-forwards and the ports each rule opens (§3.6); "Publish a server" creates Orbit's own port-forward, first of all "Let PCs on other networks reach Orbit" (§3.7). |
 | **How** | The Orbit backend calls each firewall's own API, over the pinned HTTPS that "Test connection" already uses. FortiGate: FortiOS REST API with tokens. Sophos: XML API (`/webconsole/APIController`) with an API admin. Orbit creates and edits only its own `orbit-*` objects: one address group and two deny rules at the top. A block adds one member to that group. |
 | **Safety** | Separate least-privilege logins per firewall. A never-block list in code. Every change runs: preview → "Confirm it's you" → one change at a time per firewall → snapshot → check after → one-click undo. No reboot and no changes to other rules in market hours (09:00 until the MCX close). Read-only first, then test blocks on test addresses at night. |
 | **Backups** | A nightly job in the Orbit backend (not n8n). FortiGate through its API. Sophos to a small FTP drop box in the Orbit VM (recommended). Files are encrypted and kept as 30 nightly + 12 monthly copies, with a diff and an alert when the config changed outside Orbit. |
@@ -185,6 +187,9 @@ For each action: the call, the permission, the risk, the preview checks, the che
 | HA | `cmdb/system/ha`, `monitor/system/ha-peer`, `monitor/system/ha-checksums` | SNMP, SFOS MIB: HA status, current and peer state ([MIB](https://mibs.observium.org/mib/SFOS-FIREWALL-MIB/)) |
 | CPU / memory / sessions / uptime | SNMP (Phase 1, unchanged); `monitor/system/resource/usage` as the fallback | SNMP (Phase 1) |
 | Config revision, admins logged in | `monitor/system/config-revision`, `monitor/system/current-admins` | — |
+| **Public IPs and port-forwards** (added 6 Oct) | `cmdb/firewall/vip` (external IP and port → internal IP and port) + the WAN interfaces' IPs from `cmdb/system/interface` | `<Get><NATRule/>` (DNAT rules) + the WAN port IPs (check) |
+| **Rules and the ports they open** (added 6 Oct) | `cmdb/firewall/policy` (from → to, addresses, services, action, on/off) + `cmdb/firewall.service/custom` (the ports behind each service name) + `monitor/firewall/policy` (hits) | `<Get><FirewallRule/>` + `<Services/>` (check) |
+| **The firewall's own admin access** (added 6 Oct) | `allowaccess` per interface, `admin-sport` / `admin-port`, trusted hosts | Device access per zone, admin port (check) |
 
 The FortiOS endpoints, including `policy-lookup`, `network/arp` and `system/dhcp`, are listed in [Fortinet's Ansible docs](https://ansible-galaxy-fortios-docs.readthedocs.io/en/galaxy-2.1.6/fortios_monitor_fact.html).
 
@@ -198,6 +203,28 @@ The FortiOS endpoints, including `policy-lookup`, `network/arp` and `system/dhcp
 - **Firewall card:** HA state and "in sync", config revision, admins logged in.
 - **Never-block list:** the interface IPs and next hops come from here.
 - **Polling:** state at most every 60 s, config tables every 15 minutes, one request at a time per firewall (the 40F is a small box).
+- **Firewall panel, "Addresses and ports" (added 6 Oct):** one screen per firewall that answers "which IPs and which ports are there": every interface with its IP and subnet, the public (WAN) IPs, every port-forward (public IP:port → which device, linked to its Orbit device page), and every rule that lets traffic in with its ports. Read login only; it changes nothing. It is the first thing built after the user has added the firewalls, so the real setup can be checked before any control.
+
+### 3.7 Publish a server (port-forward) and PCs on other networks (added 6 Oct)
+**The problem.** A PC on another router or internet line can't reach 192.168.5.67, a private address behind the office FortiGate (lab check on 6 Oct: a PC on 192.168.0.247 behind 192.168.0.1 → 192.168.2.1 → its ISP, public IP 103.163.63.199; Orbit Setup timed out on both Orbit addresses). Orbit lists every network by itself; only the route is missing. Outgoing traffic is allowed on every normal router, so nothing changes on the other routers.
+
+**The fix, once per office firewall (not per PC):**
+1. A port-forward on the office firewall: one office **static** public IP (the Orbit host goes out on 115.241.72.138; to be confirmed as static), TCP 8443 → 192.168.5.67:8443 and TCP 10051 → 192.168.5.67:10051, and a WAN → LAN rule for only these two services to this one server. Done by the firewall admin by hand, or later by Orbit's "Publish" button.
+2. **Orbit Setup and the agent find it by themselves:** Setup tries 192.168.5.67, 192.168.72.67, then the public address (built into the EXE when it is made); the installer writes whichever answered into the PC's hosts file (`orbit`). Nobody types an address. Setup already sends the TLS name `orbit` to any address, so the Orbit certificate works through the forward.
+3. **Before the forward opens:**
+   - the public path serves only what PCs need (Orbit Setup's routes, agent updates and policies, the MeshCentral agent connection, Zabbix); the dashboard login and API stay office-only. The VM's NAT shows every client as the same address, so this needs its own listener: the forward points at a second host port that reaches an agent-only site in Caddy;
+   - Zabbix `psk-only` (all PC data encrypted), after this PC and the trader PC are reinstalled;
+   - install codes stay on (the ON/OFF switch at ON) and Pending approval stays the gate;
+   - Orbit's Windows Firewall rules on the host allow only private sources today (the firewall itself is off): the public sources need adding, an admin step.
+4. Per network afterwards: Orbit Setup on one PC by hand, the rest with "Install by IP" from the dashboard (built, not live yet).
+
+**"Publish a server" (control login, super admins only):**
+- Orbit creates only its own `orbit-pub-*` objects: one VIP / DNAT rule per published service and one allow rule, with a fixed list of what may be published (first: Orbit itself, 8443 + 10051 → 192.168.5.67). Never an admin port of the firewall, never RDP (3389) to the internet, never "any port".
+- The same pipeline as every write (§4.3): preview (which public IP and port, what it reaches, whether that public port is already used by another forward), "Confirm it's you", snapshot, check after (a test connection from Orbit), audit, one-click undo. In the change window unless it only adds Orbit's own objects.
+- Optional source limit: the public IPs of known branch lines (from the Lines page); open to all only when the user chooses it.
+- Sophos: a DNAT rule + a firewall rule (the "server access" pattern) through the XML API (check).
+
+**If the office firewall can't be changed:** a relay on a small cloud server: Orbit keeps a tunnel out to it and outside PCs connect to its public IP (the same built-in second address in Setup). Free tiers exist but need a sign-up with a card; 1–2 days of work; one more machine to watch. Only if the user chooses it.
 
 ## 4. Safety rules
 1. **Orbit's own objects only.** Orbit creates, edits and deletes only `orbit-*` objects, and moves only its own two rules (to the top). For any other rule it only switches it on or off. It never edits another field of such a rule, never deletes it and never reorders it.
@@ -260,6 +287,8 @@ The FortiOS endpoints, including `policy-lookup`, `network/arp` and `system/dhcp
 | Rules | <ul><li>Every rule in order: id, name, from → to, service, action, on/off, hits, last used.</li><li>Badges "Orbit" and "staff may switch".</li><li>On/off switches.</li></ul> | <ul><li>See: `firewalls.view`</li><li>Switch: §3.3</li></ul> |
 | Backups | <ul><li>Date, size, SHA-256, "changed" (+/− lines), "changed outside Orbit".</li><li>Buttons: Diff, Backup now, Keep forever, Download.</li></ul> | <ul><li>List and diff: `firewall.backup`</li><li>Download: super admin + step-up</li></ul> |
 | Networks | The interfaces and routes found, and the Orbit networks they link to | `firewalls.view` |
+| **Addresses and ports** (added 6 Oct) | <ul><li>Interfaces with IP and subnet, the public IPs.</li><li>Port-forwards: public IP:port → device (link to its page).</li><li>Rules that let traffic in, with their ports.</li><li>Summary first (counts per public IP), details on click.</li></ul> | `firewalls.view` |
+| **Published** (added 6 Oct) | <ul><li>Orbit's own port-forwards: what, public IP:port, source limit, since, by whom, last test.</li><li>Buttons: "Let PCs on other networks reach Orbit", Test, Remove.</li></ul> | Super admins |
 | Changes | Every Orbit change on this firewall: state, before and after, undo | `firewalls.view` |
 | Setup | <ul><li>The logins (read / control / backup / reboot): saved, tested, age, rotation reminder.</li><li>The pin.</li><li>"Prepare this firewall" and "Remove Orbit from this firewall".</li><li>Checks: version, mode, VDOMs, HA, central management.</li></ul> | Super admins |
 
@@ -348,18 +377,21 @@ Days are working days with parallel helpers, as in Phases 2 and 3. Steps 3–5 c
 |---|---|---|---|
 | 0 | Answers + a read-only look at the real boxes | <ul><li>The user's answers (§8).</li><li>With the read login: versions, NGFW mode, VDOMs, HA, central management, licences, admin ports, and which interface 192.168.5.67 arrives on.</li><li>Guide 04 updated with the Phase 4 accounts.</li></ul> | 0.5 |
 | 1 | Logins and connectors | <ul><li>Per-firewall logins (read / control / backup / reboot), each tested read-only before saving; the rotation reminder.</li><li>FortiOS and SFOS write clients on the existing pinned HTTPS: one request at a time, 15 s timeout (120 s for backups).</li><li>The dedicated `ORBIT_ENCRYPTION_KEY` and the re-encrypt command.</li><li>Fake FortiOS and SFOS servers for the tests.</li></ul> | 1.5 |
-| 2 | Change pipeline | <ul><li>`firewall_changes` / `firewall_blocks` / `firewall_backups` tables (migration `0018`; `0017` is Phase 3).</li><li>The per-firewall lock, the never / protected lists, the change window and Freeze, step-up.</li><li>Snapshot, check after, audit, undo.</li><li>Reconcile, events, rights.</li></ul> | 1.5 |
+| 0b | **Read-only firewall panel** (added 6 Oct; first, right after the user adds the firewalls) | <ul><li>Interfaces, IPs, routes, public IPs, port-forwards and rules with their ports (§3.6) on the firewall's page; interface subnets into Networks.</li><li>Read login only.</li></ul> | 1.5 |
+| 0c | **PCs on other networks** (added 6 Oct) | <ul><li>The public address built into Orbit Setup and the installer as the last automatic try (§3.7).</li><li>The agent-only public listener (second host port, Caddy site without the dashboard).</li><li>Guide: the port-forward for the firewall admin; `psk-only` first.</li></ul> | 1.5 |
+| 2 | Change pipeline | <ul><li>`firewall_changes` / `firewall_blocks` / `firewall_backups` tables (one migration, the next free number: `0017`–`0021` are taken in the build tree on 6 Oct).</li><li>The per-firewall lock, the never / protected lists, the change window and Freeze, step-up.</li><li>Snapshot, check after, audit, undo.</li><li>Reconcile, events, rights.</li></ul> | 1.5 |
 | 3 | Block / unblock | <ul><li>"Prepare this firewall" and "Remove Orbit".</li><li>Block an IP, range or site with a reason and expiry; unblock; the expiry job.</li><li>Bulk blocks as one transaction.</li><li>Buttons on the device page and the Internet usage page.</li></ul> | 2 |
 | 4 | Rules, reboot, network list | <ul><li>Rule list with hits; switches per §3.3; "Pause all blocks".</li><li>FortiOS reboot by API; Sophos guided steps.</li><li>Interfaces, routes and HA into Networks and the firewall card.</li></ul> | 1.5 |
+| 4b | **Publish a server** (added 6 Oct) | <ul><li>Orbit's own `orbit-pub-*` port-forward + allow rule from a fixed list (first: Orbit, 8443 + 10051); preview, step-up, check after, undo.</li><li>The "Published" tab.</li></ul> | 1 |
 | 5 | Config backups | <ul><li>The nightly backend job and the FortiOS backup login.</li><li>The Sophos FTP drop box: container, port-forwards, the admin's firewall-rule script.</li><li>Encrypted store, retention, masked diff, "changed outside Orbit", download.</li></ul> | 1.5 |
 | 6 | Tests, lab, live, demo | <ul><li>Full suites; the lab FortiGate-VM.</li><li>Live: read-only first, then Prepare and TEST-NET blocks after the MCX close.</li><li>An operator guide; the Phase 4 demo.</li></ul> | 1.5 |
-| | **Total** | | **≈ 10 (≈ 2 weeks)** |
+| | **Total** | | **≈ 10 (≈ 2 weeks), plus ≈ 4 for the 6 Oct additions (0b, 0c, 4b)** |
 | opt | Website lists / categories on the firewalls | Phase 3 row 15. An Orbit web filter profile / URL group that the admin attaches once to the internet rules. Categories need FortiGuard web filtering or Sophos Web Protection licences. | +2 |
 | opt | Block traffic to the firewall itself | FortiOS local-in policy / Sophos local service ACL exception | +1 |
 | opt | FortiOS temporary ban list · firewall ARP + DHCP tables into the network scan · live "config changed by <admin>" from syslog · SFOS v22 REST with keys (only if a box runs v22) | | +0.5 each |
 
 **Dependencies:**
-- **Phase 3 is done and demoed first** (one phase at a time).
+- ~~**Phase 3 is done and demoed first** (one phase at a time).~~ The user moved firewall control up on 6 Oct: it runs alongside Phase 3. Shared files (models, permissions, migrations, the menu) follow the coordination board's claims.
 - **The firewall logins** (the open question since Phase 1) and the Phase 1 firewall prep (guide 04: SNMP, syslog, read-only API). A working read login is where Phase 4 starts.
 - **How many FortiGates and Sophos boxes:**
   - With only FortiGates, the Sophos drop box and its admin step drop out (about −1 day).
@@ -399,6 +431,10 @@ If the user says "start" without answers, the suggested default in brackets is b
 10. **Website lists or categories on the firewalls** (Phase 3 row 15)? Which licences do the boxes have (FortiGuard web filtering / Sophos Web Protection)? *(Default: not in Phase 4. Single sites are blocked by name only.)*
 11. **Will both super admins turn on 2FA** before firewall control goes live? *(Default: recommended. Step-up with the password still works without it.)*
 12. **Admin PCs, and the brokers' / exchanges' server IPs,** for the protected list. *(Default: empty; added later in Settings.)*
+13. **(6 Oct) Which office static IP may carry Orbit's port-forward?** Is 115.241.72.138 (where the Orbit host goes out) one of the 15 static IPs? *(No default: needed for §3.7.)*
+14. **(6 Oct) The port-forward by hand now, or wait for the "Publish" button?** *(Default: by hand now, so outside PCs work at once; the button takes it over later.)*
+15. **(6 Oct) Limit the port-forward to known branch IPs, or open it to all?** *(Default: open to all, because branch and broadband IPs change; the agent-only listener, `psk-only`, install codes and approval protect it.)*
+16. **(6 Oct) Who manages the office firewall, and may they switch on HTTPS admin access for 192.168.5.67** (it didn't answer on the usual ports)? *(No default.)*
 
 ## Sources
 **Fortinet:**

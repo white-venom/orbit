@@ -163,6 +163,19 @@ export function monitorText(m: Monitor): string {
   return parts.join(' · ')
 }
 
+/** "1 monitor" / "3 monitors"; "" when the count is not known. */
+export function monitorsCountText(n: number | null | undefined): string {
+  if (n === null || n === undefined || n < 1) return ''
+  return n === 1 ? '1 monitor' : `${n} monitors`
+}
+
+/** One session's screens: "2 screens: 1920×1080, 1920×1080"; "" when none were reported. */
+export function screensText(screens: { w: number; h: number }[] | null | undefined): string {
+  if (!screens || screens.length === 0) return ''
+  const sizes = screens.map((s) => `${s.w}×${s.h}`).join(', ')
+  return screens.length === 1 ? `1 screen: ${sizes}` : `${screens.length} screens: ${sizes}`
+}
+
 /** "HID Keyboard Device" or "2 keyboards: A, B". */
 export function namesText(items: { name: string }[], many: string): string {
   if (items.length === 0) return `No ${many}`

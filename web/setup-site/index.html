@@ -76,10 +76,6 @@
         <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><ellipse cx="16" cy="16" rx="14.5" ry="5" fill="none" stroke="#A5B4FC" stroke-width="1.6" transform="rotate(-24 16 16)"/><circle cx="16" cy="16" r="8.5" fill="url(#mk)"/><path d="M1.5 16a14.5 5 0 0 0 29 0" fill="none" stroke="#E0E7FF" stroke-width="1.6" stroke-linecap="round" transform="rotate(-24 16 16)"/></svg>
         <span class="brand-name">Orbit</span>
       </span>
-      <span class="pill">
-        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></svg>
-        Office network only
-      </span>
     </div>
   </header>
 
@@ -100,6 +96,7 @@
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></svg>
           <span>This PC must be connected to the <strong>office network</strong>. IT approves it in Orbit after the install.</span>
         </p>
+        <p class="hero-alt">A Linux PC or server? <a href="#linux">Use the Linux setup</a>.</p>
       </div>
 
       <div class="hero-visual">
@@ -311,6 +308,41 @@
           <figcaption><span class="cap-num">2</span><span>Click <strong>Run anyway</strong>.</span></figcaption>
         </figure>
       </div>
+    </section>
+
+    <section class="section wrap" id="linux" aria-labelledby="linux-title">
+      <h2 id="linux-title">Linux PCs and servers</h2>
+      <p class="section-lead">Orbit also runs on Ubuntu 20.04 or newer, Debian 11 or newer, and Red Hat, Rocky Linux or AlmaLinux 8 or newer. One command sets it up. The script asks a few questions and works only on the office network.</p>
+      <div class="cmd">
+        <p class="cmd-label">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg>
+          <span>Run this in a terminal on the Linux computer</span>
+        </p>
+        <pre class="cmd-box"><span class="cmd-prompt" aria-hidden="true">$ </span><code>curl -fsSLO {{SITE_URL}}/orbit-linux-setup.py &amp;&amp; sudo python3 orbit-linux-setup.py</code></pre>
+        <p class="cmd-hint">Click the command once to select all of it, then copy it.</p>
+      </div>
+      <ol class="steps steps-3">
+        <li class="step">
+          <span class="step-top"><span class="step-num">1</span><svg class="ico ico-step" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/></svg></span>
+          <h3>Open a terminal</h3>
+          <p>On the Linux PC or server, open a terminal (or connect with SSH) as a user who may use <code>sudo</code>.</p>
+        </li>
+        <li class="step">
+          <span class="step-top"><span class="step-num">2</span><svg class="ico ico-step" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg></span>
+          <h3>Run the command</h3>
+          <p>Paste the command above and press <strong>Enter</strong>. Type your password when <code>sudo</code> asks for it.</p>
+        </li>
+        <li class="step">
+          <span class="step-top"><span class="step-num">3</span><svg class="ico ico-step" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg></span>
+          <h3>Answer a few questions</h3>
+          <p>Pick the branch and room, give the computer a name and agree to what Orbit may do. Orbit installs itself.</p>
+        </li>
+      </ol>
+      <p class="after-steps">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+        <span>Done: the computer waits in Orbit until IT approves it.</span>
+      </p>
+      <p class="linux-it">For IT: the script holds no passwords or keys; it downloads the Orbit agent from the Orbit server inside the office and trusts only that server. <code>python3 orbit-linux-setup.py --help</code> lists the options for unattended installs. SHA-256 of the script: <code>{{LINUX_SHA256}}</code></p>
     </section>
   </main>
 

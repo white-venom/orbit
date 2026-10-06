@@ -134,11 +134,31 @@ def _had_session(db: Session, row: Any) -> Any:
         .correlate_except(prior)
         .scalar_subquery()
     )
+    # The logon id of that latest logon ("" when unknown): a logoff with another, known logon id belongs to another
+    # logon session (e.g. a background sign-in of the same user) and does not end it.
+    last = aliased(LogonEvent)
+    latest_id = (
+        select(last.logon_id)
+        .where(*_same_user(last, row), last.event == "logon", _type(last).in_(SESSION_TYPES), last.at == latest)
+        .order_by(last.id.desc())
+        .limit(1)
+        .correlate_except(last)
+        .scalar_subquery()
+    )
+    same_session = or_(
+        func.coalesce(off.logon_id, "") == "", func.coalesce(latest_id, "") == "", off.logon_id == latest_id
+    )
     check_logoff = _exists(
         check, *_same_user(check, row), check.event == "logon", *_within(db, off, check, RECONNECT_SECONDS)
     )
     ended = _exists(
-        off, *_same_user(off, row), off.event == "logoff", off.at > latest, off.at < row.at, not_(check_logoff)
+        off,
+        *_same_user(off, row),
+        off.event == "logoff",
+        off.at > latest,
+        off.at < row.at,
+        same_session,
+        not_(check_logoff),
     )
     return and_(latest.is_not(None), not_(ended))
 

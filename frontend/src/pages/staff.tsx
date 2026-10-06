@@ -5,6 +5,7 @@ import { usePermissionCatalog, useTree, useUsers } from '@/lib/queries'
 import { api, ApiError } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { relativeTime, absoluteTime } from '@/lib/format'
+import { hidePasswords } from '@/lib/hide-passwords'
 import { isStepUpCancelled } from '@/lib/step-up'
 import { groupRights, needsConfirmation, rightPhaseNote, staffChanges } from '@/lib/staff'
 import type { Branch, Permission, Role, Scope, User } from '@/lib/types'
@@ -12,6 +13,7 @@ import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Checkbox, Field, Input, NativeSelect } from '@/components/ui/form'
+import { PasswordInput } from '@/components/ui/password-input'
 import { EmptyState, ErrorState, PageHeader } from '@/components/ui/feedback'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { StatusBadge } from '@/components/ui/status'
@@ -307,6 +309,7 @@ function UserDialog({
             onClick={() => {
               setTouched(true)
               setServerError(null)
+              hidePasswords()
               if (valid && !errors.scope) m.mutate()
             }}
           >
@@ -330,7 +333,7 @@ function UserDialog({
           </Field>
           {isNew ? (
             <Field label="Temporary password" error={errors.password} help="At least 10 characters. They must choose their own at first sign-in.">
-              {(p) => <Input {...p} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />}
+              {(p) => <PasswordInput {...p} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />}
             </Field>
           ) : (
             <Field label="Role">
@@ -490,6 +493,7 @@ function ResetPasswordDialog({ user, onClose }: { user: User; onClose: () => voi
   function submit() {
     setTouched(true)
     setServerError(null)
+    hidePasswords() // Reset password sits in the footer, outside the form
     if (valid) m.mutate()
   }
   return (
@@ -515,16 +519,16 @@ function ResetPasswordDialog({ user, onClose }: { user: User; onClose: () => voi
         }}
       >
         <Field label="New password" error={errors.pw}>
-          {(p) => <Input {...p} type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus />}
+          {(p) => <PasswordInput {...p} autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus />}
         </Field>
         <Field label="Confirm new password" error={errors.confirm}>
-          {(p) => <Input {...p} type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />}
+          {(p) => <PasswordInput {...p} autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />}
         </Field>
         <div className="border-t border-border pt-4">
           <p className="mb-3 text-sm text-muted">Confirm it's you</p>
           <Field label="Your password" error={errors.adminPw}>
             {(p) => (
-              <Input {...p} type="password" autoComplete="current-password" value={adminPw} onChange={(e) => setAdminPw(e.target.value)} />
+              <PasswordInput {...p} autoComplete="current-password" value={adminPw} onChange={(e) => setAdminPw(e.target.value)} />
             )}
           </Field>
         </div>

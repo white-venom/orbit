@@ -7,7 +7,7 @@
     Only the computers you list are contacted (no scanning). Two methods:
 
     -Method Task  (default; works in a WORKGROUP, no WinRM needed)
-        1. Copies the package to \\PC\ADMIN$\Temp\OrbitSetup  (SMB, TCP 445)
+        1. Copies the package to \\PC\ADMIN$\Temp\OrbitSetup-<guid>  (SMB, TCP 445; a fresh random folder)
         2. Creates a one-time scheduled task running as SYSTEM with schtasks.exe /S (RPC, TCP 135 + dynamic)
         3. Starts it, waits for the result file, deletes the task and the package copy.
         Target prerequisites:
@@ -47,13 +47,6 @@ $ErrorActionPreference = 'Stop'
 # PS 5.1 leaves $PSScriptRoot empty in param() defaults under 'powershell.exe -File', so the default is set here.
 if (-not $PackagePath) { $PackagePath = Split-Path -Parent $PSScriptRoot }
 
-$targets = @()
-if ($ComputerName) { $targets += $ComputerName }
-if ($ComputerListFile) { $targets += @(Get-Content -LiteralPath $ComputerListFile | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') }) }
-$targets = @($targets | Select-Object -Unique)
-if ($targets.Count -eq 0) { throw 'Give -ComputerName or -ComputerListFile.' }
-if (-not (Test-Path -LiteralPath (Join-Path $PackagePath 'installer\Install-Orbit.ps1'))) { throw "Package not found at $PackagePath" }
-
 function Test-TcpPort {
     param([string]$HostName, [int]$Port, [int]$TimeoutMs = 1500)
     $c = New-Object Net.Sockets.TcpClient
@@ -62,21 +55,21 @@ function Test-TcpPort {
 
 function New-LockedStagingDir {
     # C:\Windows\Temp lets every user create files in any sub-folder. A user of the target PC could otherwise
-    # drop e.g. installer\Install-Orbit.settings.psd1 (pointing MeshAgentPath at their own .exe) into the copy
-    # before the SYSTEM task runs it. So the staging folder is created fresh and locked to SYSTEM +
-    # Administrators BEFORE anything is copied into it. Works on a local path (WinRM) and on \\PC\ADMIN$.
+    # pre-create our folder as a junction (which we would then follow and delete the target of), or keep write
+    # access in the gap between creating the folder and locking it, to drop e.g.
+    # installer\Install-Orbit.settings.psd1 (pointing MeshAgentPath at their own .exe) before the SYSTEM task runs.
+    # So the caller uses a fresh, random folder name; we refuse if it already exists (never follow / delete a
+    # pre-existing path), and create it WITH its SYSTEM + Administrators-only ACL in one call (no window). Only the
+    # folder we created is removed later. Works on a local path (WinRM) and on \\PC\ADMIN$.
     param([string]$Path)
-    if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Recurse -Force }   # fails (Stop) if someone else's copy can't be removed
-    New-Item -ItemType Directory -Path $Path | Out-Null
+    if (Test-Path -LiteralPath $Path) { throw "Staging folder $Path already exists; not following it" }
     $acl = New-Object Security.AccessControl.DirectorySecurity
     $acl.SetAccessRuleProtection($true, $false)
     foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
         $id = New-Object Security.Principal.SecurityIdentifier($sid)
         $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($id, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
     }
-    Set-Acl -LiteralPath $Path -AclObject $acl
-    # Anything that appeared between creating and locking the folder came from someone else: stop.
-    if (@(Get-ChildItem -LiteralPath $Path -Force).Count -gt 0) { throw "Staging folder $Path was changed by someone else before it was locked; not installing" }
+    [void][IO.Directory]::CreateDirectory($Path, $acl)
 }
 
 function Invoke-Schtasks {
@@ -98,29 +91,31 @@ function Push-ViaTask {
     if ($Credential) { $p.Credential = $Credential }
     New-PSDrive @p | Out-Null
     try {
-        # The UNC path (not the PS drive) so Set-Acl talks to the target directly.
-        $remoteDir = Join-Path $root 'Temp\OrbitSetup'
+        # A fresh, random folder name (never a fixed path a user could pre-create as a junction).
+        $folder = 'OrbitSetup-' + [guid]::NewGuid().ToString('N')
+        # The UNC path (not the PS drive) so the one-call ACL create talks to the target directly.
+        $remoteDir = Join-Path $root "Temp\$folder"
         New-LockedStagingDir -Path $remoteDir
         foreach ($sub in @('collectors', 'helper', 'updater', 'policy', 'zabbix', 'installer', 'VERSION')) {
             if (-not (Test-Path -LiteralPath (Join-Path $PackagePath $sub))) { continue }
             Copy-Item -LiteralPath (Join-Path $PackagePath $sub) -Destination $remoteDir -Recurse -Force
         }
         # run.cmd keeps the schtasks /TR short (it is limited to 261 characters).
-        $localDir = 'C:\Windows\Temp\OrbitSetup'
+        $localDir = "C:\Windows\Temp\$folder"
         # Full path: the task runs as SYSTEM, and a bare name is looked up in the current folder and PATH first.
         $cmd = "@echo off`r`n`"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$localDir\installer\Install-Orbit.ps1`" $InstallArguments > `"$localDir\run.log`" 2>&1`r`necho %ERRORLEVEL% > `"$localDir\result.txt`"`r`n"
-        [IO.File]::WriteAllText((Join-Path (Get-PSDrive $drive).Root 'Temp\OrbitSetup\run.cmd'), $cmd, [Text.Encoding]::ASCII)
+        [IO.File]::WriteAllText((Join-Path $remoteDir 'run.cmd'), $cmd, [Text.Encoding]::ASCII)
 
-        $task = 'OrbitInstall'
+        $task = "OrbitInstall-$folder"
         Invoke-Schtasks $Computer @('/Create', '/TN', $task, '/TR', "$localDir\run.cmd", '/SC', 'ONCE', '/ST', '23:59', '/RU', 'SYSTEM', '/RL', 'HIGHEST', '/F') | Out-Null
         Invoke-Schtasks $Computer @('/Run', '/TN', $task) | Out-Null
 
-        $resultFile = Join-Path (Get-PSDrive $drive).Root 'Temp\OrbitSetup\result.txt'
+        $resultFile = Join-Path $remoteDir 'result.txt'
         $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
         while (-not (Test-Path -LiteralPath $resultFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 5 }
         $code = $null
         if (Test-Path -LiteralPath $resultFile) { $code = ([IO.File]::ReadAllText($resultFile)).Trim() }
-        $log = Join-Path (Get-PSDrive $drive).Root 'Temp\OrbitSetup\run.log'
+        $log = Join-Path $remoteDir 'run.log'
         $tail = if (Test-Path -LiteralPath $log) { (Get-Content -LiteralPath $log -Tail 3) -join ' | ' } else { '' }
 
         try { Invoke-Schtasks $Computer @('/Delete', '/TN', $task, '/F') | Out-Null } catch { }
@@ -139,7 +134,8 @@ function Push-ViaWinRM {
     if ($Credential) { $p.Credential = $Credential }
     $s = New-PSSession @p
     try {
-        $remoteDir = 'C:\Windows\Temp\OrbitSetup'
+        # A fresh, random folder name (never a fixed path a user could pre-create as a junction).
+        $remoteDir = 'C:\Windows\Temp\OrbitSetup-' + [guid]::NewGuid().ToString('N')
         Invoke-Command -Session $s -ScriptBlock ${function:New-LockedStagingDir} -ArgumentList $remoteDir
         foreach ($sub in @('collectors', 'helper', 'updater', 'policy', 'zabbix', 'installer', 'VERSION')) {
             if (-not (Test-Path -LiteralPath (Join-Path $PackagePath $sub))) { continue }
@@ -155,6 +151,16 @@ function Push-ViaWinRM {
         return $r
     } finally { Remove-PSSession $s }
 }
+
+# Dot-sourced (agent\tests\Test-PushInstall.ps1): define the functions only, run nothing.
+if ($MyInvocation.InvocationName -eq '.') { return }
+
+$targets = @()
+if ($ComputerName) { $targets += $ComputerName }
+if ($ComputerListFile) { $targets += @(Get-Content -LiteralPath $ComputerListFile | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') }) }
+$targets = @($targets | Select-Object -Unique)
+if ($targets.Count -eq 0) { throw 'Give -ComputerName or -ComputerListFile.' }
+if (-not (Test-Path -LiteralPath (Join-Path $PackagePath 'installer\Install-Orbit.ps1'))) { throw "Package not found at $PackagePath" }
 
 $results = New-Object System.Collections.ArrayList
 foreach ($pc in $targets) {

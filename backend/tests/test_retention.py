@@ -238,3 +238,33 @@ def test_only_super_admins(admin: TestClient) -> None:
     staff = staff_client(admin, "retstaff", ["devices.view", "audit.view"], {"all": True})
     assert staff.get("/api/settings/retention").status_code == 403
     assert staff.patch("/api/settings/retention", json={"days": {"logons": 90}}).status_code == 403
+
+
+def test_nightly_run_writes_one_audit_row_with_counts_per_kind(admin: TestClient) -> None:
+    """C21.17: every nightly run leaves one audit row with the rows deleted per kind."""
+    seed_old_and_new(admin)
+    with _sm(admin)() as db:
+        before = db.scalar(select(func.count(AuditLog.id)).where(AuditLog.action == "retention.run")) or 0
+        res = retention.run_nightly(db, NOW)
+        rows = db.scalars(select(AuditLog).where(AuditLog.action == "retention.run")).all()
+    assert res.total > 0 and len(rows) == before + 1
+    row = rows[-1]
+    assert row.username == "system" and row.detail["removed"] == res.removed and row.detail["total"] == res.total
+    assert row.detail["more"] == [] and set(res.removed) >= {"logons", "events"}
+    with _sm(admin)() as db:  # a second run on an empty backlog still leaves its own row
+        retention.run_nightly(db, NOW + timedelta(days=1))
+        assert db.scalar(select(func.count(AuditLog.id)).where(AuditLog.action == "retention.run")) == before + 2
+
+
+def test_lowering_a_retention_value_raises_a_warning_event(admin: TestClient) -> None:
+    """C21.17: fewer days kept = a warning event; raising a value or leaving it alone raises none."""
+    step_up(admin, DEV_ADMIN_PASSWORD)
+    assert admin.patch("/api/settings/retention", json={"days": {"logons": 400, "jobs": 180}}).status_code == 200
+    with _sm(admin)() as db:
+        assert db.scalar(select(func.count(Event.id)).where(Event.kind == "retention_lowered")) == 0
+    assert admin.patch("/api/settings/retention", json={"days": {"logons": 90, "events": 200}}).status_code == 200
+    with _sm(admin)() as db:
+        events = db.scalars(select(Event).where(Event.kind == "retention_lowered")).all()
+    assert len(events) == 2 and {e.severity for e in events} == {"warning"}
+    titles = " | ".join(e.title for e in events)
+    assert "Login history is now kept 90 days instead of 400" in titles and "Events is now kept 200 days" in titles

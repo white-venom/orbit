@@ -25,6 +25,7 @@ other users' ports, failed logons, firewall rules, pending updates, sudoers) com
 Other commands (installer and troubleshooting):
     --root-refresh [--force] [--skip-slow] [--only part,part]   root only: refresh /var/lib/orbit/root/*.json
     --device-key      print the device key (line 1) and where it came from (line 2)
+    --copy-check      print the key installed.json has when it is another machine's (a copied disk image), else ''
     --role            print pc or server
     --version         print the agent version
     --list            print the item keys
@@ -43,6 +44,7 @@ import os
 import re
 import signal
 import socket
+import stat as statmod
 import struct
 import subprocess
 import sys
@@ -80,6 +82,11 @@ class ItemTimeout(Exception):
 
 def is_root():
     return hasattr(os, 'geteuid') and os.geteuid() == 0
+
+
+def euid():
+    """The effective user id, or None where there is none (the unit tests on Windows)."""
+    return os.geteuid() if hasattr(os, 'geteuid') else None
 
 
 def now_iso(ts=None):
@@ -239,21 +246,29 @@ def run(args, timeout=5.0, cwd=None):
 
 
 def write_file_atomic(path, text, mode=0o640, gid=None, uid=0):
-    """Writes a file through a temporary file in the same folder (never follows a link at the target)."""
+    """Writes a file through a new temporary file in the same folder:
+    - the temporary file is created with O_EXCL | O_NOFOLLOW, so a link planted under its name makes the open fail
+      instead of being followed;
+    - mode and owner are set on the open file (fchmod / fchown), never by path, so swapping the name for a link
+      afterwards changes nothing (docs/security-review.md C13);
+    - the rename replaces whatever is at the target (also a link) and never writes through it."""
     d = os.path.dirname(path) or '.'
     tmp = os.path.join(d, '.%s.%d.tmp' % (os.path.basename(path), os.getpid()))
     try:
-        os.unlink(tmp)
+        os.unlink(tmp)   # left by a killed run; unlink removes a link itself, never its target
     except OSError:
         pass
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
     fd = os.open(tmp, flags, mode)
     try:
         with os.fdopen(fd, 'wb') as f:
+            if hasattr(os, 'fchmod'):
+                os.fchmod(f.fileno(), mode)
+            else:
+                os.chmod(tmp, mode)   # Windows (unit tests only): no fchmod there, and no links either
+            if gid is not None and hasattr(os, 'fchown'):
+                os.fchown(f.fileno(), uid, gid)
             f.write(text.encode('utf-8'))
-        os.chmod(tmp, mode)
-        if gid is not None and hasattr(os, 'chown'):
-            os.chown(tmp, uid, gid)
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -264,20 +279,59 @@ def write_file_atomic(path, text, mode=0o640, gid=None, uid=0):
 
 
 def write_state(name, text):
-    """A file of the zabbix user's own state (STATE_DIR). When root runs an item by hand (installer self-check),
-    the file still goes to the folder's owner, so the agent can read it later."""
-    path = os.path.join(STATE_DIR, name)
-    owner = None
+    """A file of the zabbix user's own state (STATE_DIR). Root never writes there: the folder belongs to the zabbix
+    user, who could swap a name for a link between root's steps (docs/security-review.md C13). A run by hand as root
+    (zabbix_agent2 -t without runuser) keeps no state, like log_error. The zabbix user writes only into its own real
+    folder."""
     if is_root():
-        try:
-            st = os.stat(STATE_DIR)
-            owner = (st.st_uid, st.st_gid)
-        except OSError:
-            owner = None
-    if owner and owner[0] != 0:
-        write_file_atomic(path, text, 0o600, owner[1], owner[0])
-    else:
-        write_file_atomic(path, text, 0o600)
+        return
+    me = euid()
+    if me is not None:
+        st = os.lstat(STATE_DIR)
+        if not statmod.S_ISDIR(st.st_mode) or st.st_uid != me:
+            raise OSError('%s is not a folder of this user' % STATE_DIR)
+    write_file_atomic(os.path.join(STATE_DIR, name), text, 0o600)
+
+
+def read_state(name, limit=8 * 1024 * 1024):
+    """(text, mtime) of a file in STATE_DIR, or (None, None). Root never reads this folder (a link planted there
+    could make root read any file). Otherwise the file is opened without following a link and used only when it is a
+    plain file owned by this user (O_NONBLOCK: a planted FIFO can't make the item hang)."""
+    if is_root():
+        return None, None
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
+    try:
+        fd = os.open(os.path.join(STATE_DIR, name), flags)
+    except OSError:
+        return None, None
+    try:
+        st = os.fstat(fd)
+        me = euid()
+        if not statmod.S_ISREG(st.st_mode) or (me is not None and st.st_uid != me):
+            return None, None
+        chunks, size = [], 0
+        while size < limit:
+            chunk = os.read(fd, min(65536, limit - size))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        return b''.join(chunks).decode('utf-8', 'replace'), st.st_mtime
+    except OSError:
+        return None, None
+    finally:
+        os.close(fd)
+
+
+def load_state_json(name, max_age_s=None):
+    """A JSON state file (read_state), or None when it is missing, not JSON or older than max_age_s."""
+    text, mtime = read_state(name)
+    if not text or (max_age_s is not None and (mtime is None or time.time() - mtime >= max_age_s)):
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
 
 
 def agent_version():
@@ -389,6 +443,31 @@ def pick_device_key(bios_serial, uuid, board_serial, mac, dt_serial=None):
     if mac:
         return mac, 'mac'
     return None, None
+
+
+MAC_KEY_RE = re.compile(r'^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$')
+
+
+def key_text(v):
+    """A device key the way HostMetadata spells it (only A-Z a-z 0-9 . _ : -), in lower case."""
+    return re.sub(r'[^A-Za-z0-9._:-]', '', str(v or '')).lower()
+
+
+def copied_from_key(installed_key, ident, nics, current_key, dt_serial=None):
+    """Lab bug L10 (same rule as the Windows agent): the key this machine was installed with (installed.json) when it is
+    none of this machine's own identity values, so the machine was made from a disk image of that one. None when it is
+    its own key, or when that can't be told (no key, a placeholder, or the serials could not be read)."""
+    ident = ident or {}
+    if not installed_key or not current_key or ident.get('source') is None or not is_real_id(installed_key):
+        return None
+    mine = [current_key, clean_uuid(ident.get('system_uuid'))]
+    mine += [str(v).strip() for v in (ident.get('bios_serial'), ident.get('baseboard_serial'), dt_serial) if is_real_id(v)]
+    if MAC_KEY_RE.match(str(installed_key).strip()):
+        mine += [n.get('mac') for n in nics or []]
+    want = key_text(installed_key)
+    if any(m and key_text(m) == want for m in mine):
+        return None
+    return str(installed_key).strip()
 
 
 SERVER_CHASSIS = {17, 18, 19, 20, 21, 22, 25, 28, 29}
@@ -934,6 +1013,11 @@ def build_inventory(raw):
     else:
         key, key_source = pick_device_key(bios_serial, uuid, board, pick_first_mac(raw.get('nics') or []),
                                           raw.get('devicetree_serial'))
+    # L10: installed with another machine's key = a copy of its disk image (the installer renews the identity).
+    copied = copied_from_key(raw.get('installed_key'), ident, raw.get('nics'), key if key_source != 'installed' else None,
+                             raw.get('devicetree_serial'))
+    renewed = not copied and bool(raw.get('installed_copied_from'))
+    copied = copied or raw.get('installed_copied_from') or None
     types = [int(dmi['chassis_type'])] if (dmi.get('chassis_type') or '').isdigit() else []
     chassis = chassis_name(types, '%s %s' % (dmi.get('sys_vendor') or '', dmi.get('product_name') or ''),
                            raw.get('virt'))
@@ -1008,6 +1092,8 @@ def build_inventory(raw):
         'network_link': {'kind': kind, 'wifi': wifi},
         'uptime_seconds': uptime,
         'mesh_node_id': raw.get('mesh_node_id'),
+        'copied_from': copied,
+        'identity_renewed': renewed,
         'agent_version': raw.get('agent_version') or AGENT_VERSION_FALLBACK,
         'platform': 'linux',
         'role': role,
@@ -1088,6 +1174,7 @@ def collect_inventory():
         'dmi': g.get('dmi', parse_dmi_public, {}),
         'identity': ident,
         'installed_key': installed_state().get('device_key'),
+        'installed_copied_from': installed_state().get('copied_from'),
         'nics': g.get('nics', list_physical_nics, []),
         'devicetree_serial': g.get('dt serial', devicetree_serial),
         'virt': g.get('virt', lambda: run(['systemd-detect-virt', '--vm'], 3)[1].strip()),
@@ -2181,15 +2268,10 @@ def size_guard_users(doc, limit=MAX_JSON):
 
 
 def collect_users(reuse_max_s=10):
-    last = os.path.join(STATE_DIR, 'users-last.json')
     if reuse_max_s:
-        try:
-            if time.time() - os.stat(last).st_mtime < reuse_max_s:
-                o = load_json(last)
-                if isinstance(o, dict) and isinstance(o.get('users'), list):
-                    return o
-        except OSError:
-            pass
+        o = load_state_json('users-last.json', reuse_max_s)
+        if isinstance(o, dict) and isinstance(o.get('users'), list):
+            return o
     now = time.time()
     sessions, _src = list_sessions()
     clk = os.sysconf('SC_CLK_TCK')
@@ -2198,8 +2280,7 @@ def collect_users(reuse_max_s=10):
     procs = scan_processes()
     by_sid = assign_processes(sessions, procs)
     wanted = [p for rows in by_sid.values() for p in rows]
-    cache_file = os.path.join(STATE_DIR, 'users-cpu.json')
-    res, note = cpu_window(load_json(cache_file), now, wanted, clk, btime)
+    res, note = cpu_window(load_state_json('users-cpu.json'), now, wanted, clk, btime)
     if res:
         cpu, window = res
     else:
@@ -2448,8 +2529,7 @@ def failed_logons_now(hostname, since):
 def collect_logons():
     now = time.time()
     host = short_hostname()
-    cursor_file = os.path.join(STATE_DIR, 'logons-cursor.json')
-    cursor = load_json(cursor_file)
+    cursor = load_state_json('logons-cursor.json')   # none as root: a test by hand never moves the agent's cursor
     cursor = cursor if isinstance(cursor, dict) else {}
     sources = {}
     data = read_tail('/var/log/wtmp', 8 * 1024 * 1024)
@@ -2990,6 +3070,15 @@ ROOT_PARTS = (('ports', 0, root_part_ports), ('failed', 0, root_part_failed), ('
 SLOW_PARTS = ('smart', 'updates')
 
 
+def root_only_dir(path):
+    """True for a real folder (not a link) owned by root that neither its group nor others can write."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return statmod.S_ISDIR(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022
+
+
 def root_refresh(force=False, skip_slow=False, only=None):
     """Runs as root from orbit-root-collect.service: refreshes each part of the root data whose file is older than
     its period, fast parts first. Each file is written atomically, mode 0640, group zabbix."""
@@ -2999,6 +3088,10 @@ def root_refresh(force=False, skip_slow=False, only=None):
     gid = zabbix_gid()
     if not os.path.isdir(ROOT_DIR):
         os.makedirs(ROOT_DIR, 0o750)
+    for d in (DATA_DIR, ROOT_DIR):
+        if not root_only_dir(d):   # root writes here: only into real folders nobody else can change
+            sys.stderr.write('%s must be a folder owned by root that only root can write (run the installer again)\n' % d)
+            return 2
     os.chmod(ROOT_DIR, 0o750)
     if gid is not None:
         os.chown(ROOT_DIR, 0, gid)
@@ -3125,6 +3218,15 @@ def main(argv):
         key, source = device_key_now()
         sys.stdout.write('%s\n%s\n' % (key or '', source or ''))
         return 0 if key else 1
+    if cmd == '--copy-check':
+        # L10, for the installer (root): the key installed.json has when it is another machine's (a copied disk image).
+        ident = identity_inputs()
+        nics = list_physical_nics()
+        key, source = device_key_now(ident, nics)
+        old = copied_from_key(installed_state().get('device_key'), ident, nics, key if source != 'installed' else None,
+                              devicetree_serial())
+        sys.stdout.write((old or '') + '\n')
+        return 0
     if cmd == '--role':
         dmi = parse_dmi_public()
         types = [int(dmi['chassis_type'])] if (dmi.get('chassis_type') or '').isdigit() else []

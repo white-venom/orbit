@@ -17,6 +17,8 @@
          admin rights; /selftest needs none): embedded root CA, setup info parsing, install code normaliser,
          addresses, command line + orbit-setup.ini, JSON, details.json, HTTP answers, zip paths and extraction,
          install.log following, certificate pinning; every page of the window is drawn into a picture.
+         PC categories (optional): the server's list parsed (none / empty = field hidden), "category_id" sent only
+         when categories were offered (null = Not set), details.json with and without one, preselection.
          Signed releases: the EXE is built with the repo's update key plus a throw-away test key (in memory, never
          saved); test releases signed with it must be accepted, unsigned / changed / foreign-key / other-file ones
          and ones older than Setup itself refused, offline and through the real HTTPS client against the local test
@@ -24,9 +26,12 @@
          the package unpacked under Program Files and a user-made folder moved aside (B7), enroll sends the PC's
          identity and stops with a clear message when Orbit refuses it (B1/B2), older releases refused (B12).
       5. Orbit-Setup.exe /quiet without admin rights stops with exit code 5 and changes nothing; bad arguments give 2.
-      6. Orbit.exe /selftest /render=<temp>: icons, status rules, hosts line, details rows, both windows drawn.
+      6. Orbit.exe /selftest /render=<temp>: icons, status rules, hosts line, details rows, both windows drawn; "Ask IT for
+         USB access" (menu item only while USB is blocked here, request body, Orbit-Request header, answers, its window).
       7. Install-Orbit.ps1 (dot-sourced): the tray functions exist and the tray task is removed on -Uninstall.
-      8. web\setup-site: no scripts, no external addresses, the placeholders the publish script fills.
+      8. web\setup-site: no scripts, no external addresses, the placeholders the publish script fills. Orbit Linux
+         Setup (agent\linux\orbit-linux-setup.py): no private key, PSK or token; the publish step fills in the EXE's
+         root CA only; the page's Linux command; no install code wording on the page.
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File agent\tests\Test-SetupBuild.ps1
@@ -184,6 +189,12 @@ try {
           (Test-BytesContain $setupBytes $ascii.GetBytes('<RSAKeyValue>'))
     Add-Result 'secrets: no private key in either EXE' (-not $pk)
     Add-Result 'root CA: the certificate inside Orbit-Setup.exe is the one built from' (Test-BytesContain $setupBytes ([IO.File]::ReadAllBytes($ca)))
+    # PC category (optional): the details page has the Category field and the requests can carry "category_id"
+    # (C# string literals are stored as UTF-16 in the EXE).
+    $u16 = [Text.Encoding]::Unicode
+    Add-Result 'category: Orbit-Setup.exe has the Category field, its help text and "category_id"' ((Test-BytesContain $setupBytes $u16.GetBytes('Ca&tegory')) -and
+        (Test-BytesContain $setupBytes $u16.GetBytes('What this PC is used for')) -and (Test-BytesContain $setupBytes $u16.GetBytes('category_id')) -and (Test-BytesContain $setupBytes $u16.GetBytes('invalid_category')))
+    Add-Result 'category: the tray shows a "Category" line' (Test-BytesContain $trayBytes $u16.GetBytes('Category'))
 
     # ---------------------------------------------------------------- 3. test certificates
     New-Item -ItemType Directory -Path $certs -Force | Out-Null   # made in step 0 (it holds release\ too)
@@ -286,6 +297,8 @@ try {
     Add-Result 'Orbit-Setup.exe /selftest: package unpacked under Program Files, trusted owners, a user-made folder moved aside' ($n -eq 3) "$n of 3"
     $n = & $count 'enroll:'
     Add-Result 'Orbit-Setup.exe /selftest: enroll without the PC''s identity sends nothing' ($n -eq 1) "$n of 1"
+    $n = & $count 'category:'
+    Add-Result 'Orbit-Setup.exe /selftest: PC category (list parsed, field hidden without one, category_id only when offered, null = Not set, details.json, preselect, 422 invalid_category)' ($n -eq 17) "$n of 17"
     $keysLine = @($lines | Where-Object { $_ -like 'INFO update keys *' }) | Select-Object -First 1
     $wantIds = @($testKey.KeyId) + @($(if ($repoKeyId) { $repoKeyId }))
     $haveIds = if ($keysLine) { @(($keysLine -replace '^INFO update keys ', '') -split ',\s*') } else { @() }
@@ -317,6 +330,14 @@ try {
     Add-Result 'Orbit.exe /selftest' ($r.Code -eq 0 -and ($lines -match '^SELFTEST OK').Count -eq 1) ("exit $($r.Code); " + ($lines | Select-Object -Last 1) + ' ' + (@($lines | Where-Object { $_ -like 'FAIL *' }) -join ' | ') + $r.Err)
     $png = @(Get-ChildItem -LiteralPath $pages -Filter '*.png' -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 5000 })
     Add-Result 'windows: every Setup page and both tray windows draw (13 pictures, no screen capture)' ($png.Count -eq 13) "$($png.Count) pictures"
+    # "Ask IT for USB access" (Tray\UsbAccess.cs): the menu item only while USB is blocked, the request body and header,
+    # the answers; its window is drawn into pages\usb.
+    $usb = @($lines | Where-Object { $_ -like 'PASS usb:*' })
+    Add-Result 'Orbit.exe /selftest ran the USB request checks (menu item hidden when not enforced, request body, Orbit-Request header)' ($usb.Count -eq 18) "$($usb.Count) of 18"
+    $catRows = @($lines | Where-Object { $_ -like 'PASS details: category row*' })
+    Add-Result 'Orbit.exe /selftest: PC details show the category (a "-" without one)' ($catRows.Count -eq 2) "$($catRows.Count) of 2"
+    $usbPng = Join-Path $pages 'usb\tray-usb.png'
+    Add-Result 'windows: the tray''s "Ask IT for USB access" window draws' ((Test-Path -LiteralPath $usbPng) -and (Get-Item -LiteralPath $usbPng).Length -gt 5000)
 
     # ---------------------------------------------------------------- 7. Install-Orbit.ps1 knows the tray
     $probe = Join-Path $Root 'probe.ps1'
@@ -350,11 +371,49 @@ $u = (Get-Command Invoke-Uninstall).ScriptBlock.ToString()
     # The page is a night sky on purpose (dark only, 5 Oct 2026); its motion stops when the PC asks for less motion.
     Add-Result 'page: dark night-sky theme, small screens, reduced motion' ($css -match 'color-scheme: dark' -and $css -match 'max-width: 640px' -and $css -match 'prefers-reduced-motion' -and $html -match 'class="still"')
     Add-Result 'page: no inline styles (the CSP allows none)' ($html -notmatch '\sstyle\s*=' -and $html -notmatch '<style')
+    $fontsOk = @('inter-latin-var.woff2', 'space-grotesk-latin-var.woff2', 'LICENSE-Inter.txt', 'LICENSE-SpaceGrotesk.txt' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $site "fonts\$_")) }).Count -eq 0
+    Add-Result 'page: fonts self-hosted with their licences, allowed by the CSP' ($fontsOk -and $css -match 'url\("fonts/inter-latin-var\.woff2"\)' -and ([IO.File]::ReadAllText((Join-Path $site 'vercel.json')) -match "font-src 'self'"))
     $nonAscii = @([IO.File]::ReadAllBytes((Join-Path $site 'index.html')) | Where-Object { $_ -gt 127 }).Count
     Add-Result 'page: plain ASCII source (typography as HTML entities)' ($nonAscii -eq 0) "$nonAscii bytes"
     $vj = [IO.File]::ReadAllText((Join-Path $site 'vercel.json')) | ConvertFrom-Json
     Add-Result 'page: vercel.json sends the EXE as a download and a strict CSP' ((($vj.headers | ForEach-Object { $_.headers } | Where-Object { $_.key -eq 'Content-Security-Policy' }).value -match "default-src 'none'") -and
         (($vj.headers | ForEach-Object { $_.headers } | Where-Object { $_.key -eq 'Content-Disposition' }).value -match 'attachment'))
+
+    # Linux PCs and servers: the public setup script (agent\linux\orbit-linux-setup.py) holds no secrets; the Linux agent
+    # tarball (with the Zabbix key) only ever comes from the Orbit server. The page never mentions install codes (user,
+    # 5 Oct 2026); the script itself asks for one when the Orbit server wants it.
+    $pyPath = Join-Path $Agent 'linux\orbit-linux-setup.py'
+    $py = if (Test-Path -LiteralPath $pyPath) { [IO.File]::ReadAllText($pyPath) } else { '' }
+    Add-Result 'Linux setup script: present, with one {{ORBIT_ROOT_CA}} placeholder' ($py.Length -gt 0 -and [regex]::Matches($py, '\{\{ORBIT_ROOT_CA\}\}').Count -eq 1)
+    $pySecrets = @()
+    if ($py -match '-----BEGIN [A-Z ]*PRIVATE KEY-----') { $pySecrets += 'a private key' }
+    if ($py -cmatch '(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])') { $pySecrets += '64 hex digits (a PSK or an identity?)' }
+    if ($py -match '(?i)(psk|secret|password|token)\s*=\s*[''"][^''"\s]{8,}') { $pySecrets += 'a secret value' }
+    Add-Result 'Linux setup script: no private key, PSK or token inside' ($pySecrets.Count -eq 0) ($pySecrets -join ', ')
+    $filled = & {
+        . $signing
+        $l = Get-OrbitLinuxSetupScript $pyPath $ca
+        $f = Get-OrbitSetupFacts $setupExe
+        [pscustomobject]@{ Linux = $l; ExeCa = @($f.RootCa); BuildCa = (New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $ca).Thumbprint }
+    }
+    $ft = $filled.Linux.Text
+    # The EXE's CA is read as PEM from its bytes (a test CA built in as DER is not found that way: then the build CA).
+    $exeCaOk = $filled.Linux.CaThumbprint -eq $filled.BuildCa -and ($filled.ExeCa.Count -eq 0 -or
+        ($filled.ExeCa.Count -eq 1 -and $filled.ExeCa[0] -eq $filled.Linux.CaThumbprint))
+    Add-Result 'Linux setup script: publish fills in the same root CA as the EXE, certificate only, LF' (
+        $ft -notmatch '\{\{ORBIT_ROOT_CA\}\}' -and
+        ([regex]::Matches($ft, '-----BEGIN CERTIFICATE-----').Count - [regex]::Matches($py, '-----BEGIN CERTIFICATE-----').Count) -eq 1 -and
+        $ft -notmatch '-----BEGIN [A-Z ]*PRIVATE KEY-----' -and -not $ft.Contains("`r") -and $exeCaOk) "CA $($filled.Linux.CaThumbprint), EXE $($filled.ExeCa -join ', ')"
+    Add-Result 'page: Linux section with the one-line command from the page''s own address' (
+        $html -match 'id="linux"' -and
+        $html.Contains('curl -fsSLO {{SITE_URL}}/orbit-linux-setup.py &amp;&amp; sudo python3 orbit-linux-setup.py') -and
+        $html.Contains('{{LINUX_SHA256}}') -and $html -match 'href="#linux"')
+    $codeWords = @([regex]::Matches($html, '(?i)\binstall(ation)?(\s|&nbsp;|-)+codes?\b') | ForEach-Object { $_.Value })
+    Add-Result 'page: no install code wording' ($codeWords.Count -eq 0) ($codeWords -join ' | ')
+    $pyRule = @($vj.headers | Where-Object { $_.source -eq '/orbit-linux-setup.py' })
+    Add-Result 'page: vercel.json serves the Linux script as text/plain with nosniff' ($pyRule.Count -eq 1 -and
+        (($pyRule[0].headers | Where-Object { $_.key -eq 'Content-Type' }).value -match '^text/plain; charset=utf-8$') -and
+        (($pyRule[0].headers | Where-Object { $_.key -eq 'X-Content-Type-Options' }).value -eq 'nosniff'))
 } catch {
     Add-Result 'test run finished' $false $_.Exception.Message
 } finally {

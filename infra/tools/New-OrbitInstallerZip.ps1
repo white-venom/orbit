@@ -20,6 +20,8 @@
     The Zabbix key: agent\installer\bin\orbit-zabbix.psk goes into the zip when it is there, or the file given with
     -ZabbixPskPath (copied into the zip only, never into the repo). -RequirePsk refuses to build without one
     (New-OrbitRelease.ps1 uses it: with Zabbix in PSK-only mode, a PC installed without the key can't report).
+    Because of the key, <OutDir> must be private (only you, SYSTEM and Administrators, like Downloads): a missing
+    folder is created locked; an existing one that others can open is refused, not changed.
 
     Orbit Setup installs only signed releases: build them with New-OrbitRelease.ps1 (it runs this script) and upload
     them on the dashboard (Admin -> Agent updates -> Releases). A zip copied with -Upload works for the dashboard's
@@ -59,6 +61,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'host\OrbitPrivateFolder.ps1')
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Agent = if ($AgentDir) { (Resolve-Path -LiteralPath $AgentDir).Path } else { Join-Path $Repo 'agent' }
 if (-not $OutDir) { $OutDir = Join-Path $env:USERPROFILE 'Downloads' }
@@ -202,8 +205,12 @@ if ($trayProblem) {
     Write-Warning "$trayProblem; building without the tray app (no Orbit icon near the clock)."
 }
 
+# The zip and its staging folder carry the Zabbix key (security review C1): the staging folder is created locked, and
+# <OutDir> must be private (created locked when missing; an existing folder others can open is refused, not changed).
+[void](New-OrbitPrivateFolder -Path $OutDir -AllowSid (Get-OrbitHostAccountSids -VmRoot $VmRoot) -NoFix)
 $stage = Join-Path $env:TEMP "orbit-installer-zip-$PID"
 $stageAgent = Join-Path $stage 'agent'
+[void](New-OrbitPrivateFolder -Path $stage)
 New-Item -ItemType Directory -Path $stageAgent -Force | Out-Null
 try {
     foreach ($d in 'collectors', 'helper', 'installer', 'updater', 'policy', 'zabbix') {

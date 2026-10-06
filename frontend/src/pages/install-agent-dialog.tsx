@@ -18,8 +18,8 @@ import {
   orbitAddressesFor,
   zabbixPortFor,
 } from '@/lib/install-agent'
-import { linuxInstallCommands, linuxInstallerFilename, linuxNetworkCheckCommands } from '@/lib/linux'
-import { SETUP_EXE_URL } from '@/lib/setup'
+import { cleanCaPem, linuxInstallCommands, linuxInstallerFilename, linuxNetworkCheckCommands } from '@/lib/linux'
+import { SETUP_EXE_URL, setupApi, setupSteps } from '@/lib/setup'
 import { isRdpOnly } from '@/lib/status'
 import type { DiscoveredBy, OsFamily } from '@/lib/types'
 import { Button, type ButtonProps } from '@/components/ui/button'
@@ -28,6 +28,7 @@ import { Skeleton } from '@/components/ui/feedback'
 import { Input } from '@/components/ui/form'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Mono } from '@/components/domain'
+import { PushInstallWay } from './push-install-dialog'
 
 /** The PC the dialog is for (a device without the agent). Without one it explains the steps for any PC. */
 export interface InstallTarget {
@@ -196,12 +197,15 @@ function InstallerStep({ target }: { target?: InstallTarget | null }) {
 }
 
 /**
- * The easy way (Phase 2b): the PC opens Orbit's download page, runs Orbit Setup and types an install code. The PC then
- * lands on Pending with its name, room and the user's consent filled in.
+ * The easy way (Phase 2b): the PC opens Orbit's download page, runs Orbit Setup and types an install code (unless the
+ * install code switch is off). The PC then lands on Pending with its name, room and the user's consent filled in.
  */
 function OrbitSetupWay({ target, onClose }: { target?: InstallTarget | null; onClose: () => void }) {
   // The page address for that PC's own LAN (a new PC has no "orbit" hosts entry yet).
   const page = linkUrl('/get', window.location, target?.primary_ip)
+  // The install code switch (Admin → Install codes): off = Orbit Setup asks for no code, a code only preselects a room.
+  const settings = useQuery({ queryKey: ['install-code-settings'], queryFn: setupApi.settings, staleTime: 30_000 })
+  const steps = setupSteps(settings.data?.require_code)
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const box = useRef<HTMLDivElement>(null)
   const copy = async () => {
@@ -216,10 +220,9 @@ function OrbitSetupWay({ target, onClose }: { target?: InstallTarget | null; onC
         Use Orbit Setup (recommended)
       </h3>
       <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm text-muted">
-        <li>Make an install code (it works for a set time and number of PCs).</li>
+        <li>{steps.code}</li>
         <li>
-          On {target ? <Mono className="text-text">{target.hostname}</Mono> : 'the PC'}, open the download page, download
-          Orbit Setup and type the code. It asks for the PC's name, branch and room, and its user agrees once.
+          On {target ? <Mono className="text-text">{target.hostname}</Mono> : 'the PC'}, open the download page, {steps.run}
         </li>
         <li>The PC appears under Pending with those details. Approve it there.</li>
       </ol>
@@ -249,10 +252,14 @@ function OrbitSetupWay({ target, onClose }: { target?: InstallTarget | null; onC
         <Link
           to="/admin/install-codes"
           onClick={onClose}
-          className="inline-flex h-8 items-center gap-2 rounded-md bg-primary px-3 text-base font-medium text-on-primary hover:bg-primary-hover"
+          className={
+            steps.codeOptional
+              ? 'inline-flex h-8 items-center gap-2 rounded-md border border-border-strong bg-surface px-3 text-base font-medium text-text hover:bg-surface-2'
+              : 'inline-flex h-8 items-center gap-2 rounded-md bg-primary px-3 text-base font-medium text-on-primary hover:bg-primary-hover'
+          }
         >
           <KeyRound className="size-4" aria-hidden />
-          Make an install code
+          {steps.button}
         </Link>
         <a
           href={SETUP_EXE_URL}
@@ -296,6 +303,7 @@ export function InstallAgentDialog({
         </TabsList>
         <TabsContent value="windows" className="mt-4 flex flex-col gap-4">
           <OrbitSetupWay target={target} onClose={() => onOpenChange(false)} />
+          <PushInstallWay initialTargets={target?.primary_ip ? [target.primary_ip] : undefined} />
           <div className="rounded-lg border border-border">
             <button
               type="button"
@@ -344,6 +352,13 @@ function LinuxSteps({ target, onClose }: { target?: InstallTarget | null; onClos
     },
   })
   const available = !!(lx?.available && lx.version && lx.filename)
+  // The 1-hour link is offered only when the download can be pinned to the Orbit root CA (never curl -k; C11).
+  const canLink = available && !!cleanCaPem(lx?.root_ca_pem) && !!lx?.sha256
+  const lines = linuxInstallCommands(filename, canLink ? (link?.url ?? null) : null, available ? (lx?.sha256 ?? null) : null, {
+    caPem: lx?.root_ca_pem,
+    siteName: lx?.site_name,
+  })
+  const oneBlock = lines.length === 1
   return (
     <ol className="flex flex-col gap-5">
       <Step n={1} title="Check the network">
@@ -387,29 +402,40 @@ function LinuxSteps({ target, onClose }: { target?: InstallTarget | null; onClos
                 Download Linux installer ({lx?.version}
                 {lx?.size_bytes ? `, ${formatSize(lx.size_bytes)}` : ''})
               </Button>
-              <Button icon={<Link2 />} loading={make.isPending} onClick={() => make.mutate()}>
-                Copy 1-hour link
-              </Button>
+              {canLink ? (
+                <Button icon={<Link2 />} loading={make.isPending} onClick={() => make.mutate()}>
+                  Copy 1-hour link
+                </Button>
+              ) : null}
             </div>
             {make.isError ? (
               <p role="alert" className="text-xs text-crit">
                 {make.error instanceof Error ? make.error.message : 'Could not make the link'}
               </p>
             ) : null}
-            {link ? (
+            {link && canLink ? (
               <p aria-live="polite" className="text-xs text-subtle">
-                {link.copied ? 'Link copied. ' : ''}The download line below uses it; it works for 1 hour, until{' '}
+                {link.copied ? 'Link copied. ' : ''}The download block below uses it; it works for 1 hour, until{' '}
                 {clockTime(link.expires)}, without signing in.
               </p>
-            ) : (
+            ) : canLink ? (
               <p>Make a 1-hour link to download it on the device itself, or copy the file there by hand (scp or a USB stick).</p>
+            ) : (
+              <p>Copy the file to the device by hand (scp or a USB stick). This installer has no Orbit certificate to check a download with.</p>
             )}
           </div>
         )}
       </Step>
       <Step n={3} title="Install it with sudo">
-        <p>In the folder with the installer, run these lines one at a time:</p>
-        {linuxInstallCommands(filename, link?.url ?? null, available ? (lx?.sha256 ?? null) : null).map((c, i) => (
+        {oneBlock ? (
+          <p>
+            Paste this block into the terminal. It works in a private temporary folder, checks the download against the
+            Orbit certificate and its SHA-256, installs, and stops at the first error. sudo asks for your password.
+          </p>
+        ) : (
+          <p>In the folder with the installer, run these lines one at a time:</p>
+        )}
+        {lines.map((c, i) => (
           <div key={c.label} className="flex flex-col gap-1">
             <span className="text-xs font-medium text-muted">
               {i + 1}. {c.label}
@@ -418,7 +444,8 @@ function LinuxSteps({ target, onClose }: { target?: InstallTarget | null; onClos
           </div>
         ))}
         <p className="text-xs text-subtle">
-          The check line must print <Mono>OK</Mono>. On a device that already has Orbit, the same steps upgrade it.
+          The check must print <Mono>OK</Mono>; nothing is installed when it doesn't. On a device that already has Orbit,
+          the same steps upgrade it.
         </p>
       </Step>
       <Step n={4} title="Approve it on the dashboard">

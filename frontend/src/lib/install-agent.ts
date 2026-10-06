@@ -14,6 +14,10 @@ export interface LinuxInstallerInfo {
   built_at: string | null
   /** Plain English, when `available` is false. */
   reason: string | null
+  /** The Orbit root CA from the tarball (PEM, public): the download line pins it with curl --cacert, never -k. */
+  root_ca_pem?: string | null
+  /** The name the dashboard's certificate is for ("orbit"): curl --resolve <name>:<port>:<host IP>. */
+  site_name?: string | null
 }
 
 export interface AgentInstallerInfo {

@@ -45,6 +45,9 @@ class Room(Base):
     branch_id: Mapped[int] = mapped_column(ForeignKey("branches.id"), index=True)
     name: Mapped[str] = mapped_column(String(120))
     code: Mapped[str] = mapped_column(String(20))
+    # What the room is for: office | trading | server | other (0021). PC placement (app/placement.py) uses it: a PC
+    # that is not a trading PC must not be used for trading outside a trading room, above all in a server room.
+    kind: Mapped[str] = mapped_column(String(20), default="office", server_default="office")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     branch: Mapped[Branch] = relationship(back_populates="rooms")
@@ -66,6 +69,23 @@ class Network(Base):
     # are all in trading networks is not expected to reach the internet ("LAN only" is normal there).
     purpose: Mapped[str] = mapped_column(String(20), default="office", server_default="office")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class DeviceCategory(Base):
+    """What a PC is used for (Trading, Accounts, IT, Server...): a list super admins keep (app/device_categories.py).
+    The PC's user picks one in Orbit Setup; admins change it on the device page and on Pending. `color` is a palette
+    slot name (device_categories.COLORS). market_hours_guard = "protect during market hours": the power, Windows
+    update and Phase 3 market-hours rules treat its devices as trading PCs (replaces Device.trading_pc, 0018)."""
+
+    __tablename__ = "device_categories"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(40), unique=True)
+    color: Mapped[str] = mapped_column(String(16), default="slate", server_default="slate")
+    market_hours_guard: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    sort: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
 class Device(Base):
@@ -111,9 +131,13 @@ class Device(Base):
     # Phase 2: "never switch off" (e.g. trading PCs, servers). Shutdown / restart / scheduled shutdown skip it
     # unless a super admin forces the action (app/power.py).
     power_protect: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
-    # Phase 2b: a trading PC for the market-hours power rule even when none of its addresses is on a trading
-    # network (e.g. a dealer PC on the office LAN).
-    trading_pc: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # Phase 2b's "Trading PC" mark (column trading_pc): a trading PC for the market-hours rules even when none of its
+    # addresses is on a trading network. Since 0018 the device category says it (DeviceCategory.market_hours_guard);
+    # the migration moved every marked device to the category "Trading" and cleared this flag. Read it only through
+    # `trading_pc` below (the old POST /devices/{id}/trading-pc still sets the flag).
+    trading_flag: Mapped[bool] = mapped_column("trading_pc", Boolean, default=False, server_default=false())
+    # What the PC is used for (0018); null = no category.
+    category_id: Mapped[int | None] = mapped_column(ForeignKey("device_categories.id"), nullable=True, index=True)
     # Phase 2b: details entered in Orbit Setup (or edited later). `alias` is the friendly name shown next to the
     # Windows name; `hostname` stays the Windows name (RDP sessions are matched by it).
     alias: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -128,6 +152,21 @@ class Device(Base):
     room: Mapped[Room | None] = relationship(foreign_keys=[room_id])
     serves_branch: Mapped[Branch | None] = relationship(foreign_keys=[serves_branch_id])
     serves_room: Mapped[Room | None] = relationship(foreign_keys=[serves_room_id])
+    category: Mapped[DeviceCategory | None] = relationship(foreign_keys=[category_id])
+
+    @property
+    def trading_pc(self) -> bool:
+        """Marked as a trading PC: its category is "protect during market hours", or the old "Trading PC" flag. The
+        market-hours rules (power.on_trading_network) read this; an address on a trading network counts there too."""
+        if self.trading_flag:
+            return True
+        cat = self.category
+        return bool(cat is not None and cat.market_hours_guard)
+
+    @trading_pc.setter
+    def trading_pc(self, on: bool) -> None:
+        # The old flag only (the legacy POST /devices/{id}/trading-pc and tests); the category is set with category_id.
+        self.trading_flag = bool(on)
 
 
 class RdpSession(Base):
@@ -225,8 +264,9 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     permissions: Mapped[list[str]] = mapped_column(JSON, default=list)
     scope: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    totp_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    totp_pending_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Fernet-encrypted with the app's secret box (app/totp_secrets.py); a plain legacy value is re-encrypted.
+    totp_secret: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    totp_pending_secret: Mapped[str | None] = mapped_column(String(512), nullable=True)
     totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     session_version: Mapped[int] = mapped_column(Integer, default=1)
@@ -615,8 +655,9 @@ class AppSetting(Base):
 
 
 class InstallCode(Base):
-    """A code IT makes on the dashboard so Orbit Setup may install on a PC (app/setup.py). Only its SHA-256 is
-    stored; the code is shown once. Valid until expires_at and for max_uses installs; revoked ends it early."""
+    """A code IT makes on the dashboard so Orbit Setup may install on a PC (app/setup.py). Found by its SHA-256;
+    the code itself is kept only encrypted (code_secret). Valid until expires_at and for max_uses installs; revoked
+    ends it early."""
 
     __tablename__ = "install_codes"
 
@@ -635,6 +676,9 @@ class InstallCode(Base):
     created_by: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    # The code itself, encrypted with the app's secret box (Fernet, ORBIT_ENCRYPTION_KEY), so the people who may see
+    # the code can show it again ("Show code", after "Confirm it's you"). None: made before migration 0018.
+    code_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class Enrollment(Base):
@@ -659,6 +703,8 @@ class Enrollment(Base):
     department: Mapped[str | None] = mapped_column(String(80), nullable=True)
     asset_tag: Mapped[str | None] = mapped_column(String(64), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The device category chosen in Orbit Setup or "Change details" (0018); null = none chosen.
+    category_id: Mapped[int | None] = mapped_column(ForeignKey("device_categories.id"), nullable=True)
     consent_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     consent_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
     consent_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
@@ -766,6 +812,7 @@ class RestrictionException(Base):
     value: Mapped[str] = mapped_column(String(32))
     ssids: Mapped[list[str]] = mapped_column(JSON, default=list)
     note: Mapped[str] = mapped_column(String(255), default="")
+    until: Mapped[datetime] = mapped_column(UTCDateTime)  # always ends (at most 30 days); then the profile applies
     created_by: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
@@ -899,3 +946,99 @@ class RestrictionRequest(Base):
     decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     note: Mapped[str | None] = mapped_column(String(200), nullable=True)
     unlock_id: Mapped[int | None] = mapped_column(ForeignKey("restriction_unlocks.id"), nullable=True)
+
+
+# ---- In-dashboard alerts (app/alerts.py) -------------------------------------------------------------------------
+
+
+class Alert(Base):
+    """One thing that needs a person's eye. `key` groups repeats: while an alert with that key is open or acknowledged,
+    a new raise only bumps last_at / count. status: open | acked | resolved."""
+
+    __tablename__ = "alerts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    rule: Mapped[str] = mapped_column(String(48), index=True)
+    severity: Mapped[str] = mapped_column(String(12))  # critical | warning | info
+    status: Mapped[str] = mapped_column(String(12), index=True, default="open")
+    key: Mapped[str] = mapped_column(String(160), index=True)
+    title: Mapped[str] = mapped_column(String(255))
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    device_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    room_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    branch_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    line_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    firewall_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    first_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
+    count: Mapped[int] = mapped_column(Integer, default=1)
+    acked_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    acked_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ack_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    resolve_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    muted_until: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+
+# ---- PC placement: wrong room and wrong role (app/placement.py) ---------------------------------------------------
+
+
+class RoomIpRange(Base):
+    """IPv4 addresses that belong to one room ("add IPs room wise"), first to last address included. Ranges of
+    different rooms never overlap (routers/placement.py refuses it). A PC with an address inside is seen in that room."""
+
+    __tablename__ = "room_ip_ranges"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    room_id: Mapped[int] = mapped_column(ForeignKey("rooms.id"), index=True)
+    start_ip: Mapped[str] = mapped_column(String(45))
+    end_ip: Mapped[str] = mapped_column(String(45))
+    label: Mapped[str] = mapped_column(String(80), default="")
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class DevicePlacement(Base):
+    """Where a PC seems to be compared to its assigned room, from the last check (app/placement.py).
+
+    baseline: what the PC looked like when it was last known in place ({room_id, ips, gateways, monitors, switch});
+    observed: the same from the last check plus the room scores and the role check. status: ok | possible_move |
+    moved | role_misuse | unknown. evidence: [{signal, room_id, weight, text, against}] in plain English.
+    mismatch_streak: checks in a row with strong evidence for another room (2 make it "moved")."""
+
+    __tablename__ = "device_placement"
+
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), primary_key=True)
+    baseline: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    baseline_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    observed: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    observed_room_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="unknown", index=True)
+    confidence: Mapped[int] = mapped_column(Integer, default=0)
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    mismatch_streak: Mapped[int] = mapped_column(Integer, default=0)
+    first_mismatch_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    last_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    snooze_until: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    snooze_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    snoozed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    move_back_requested_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    move_back_requested_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class PlacementHistory(Base):
+    """What happened to a PC's placement: detected | resolved | move_back_requested | room_changed | snoozed |
+    rebaselined | role_misuse. by_user is "" for Orbit's own checks."""
+
+    __tablename__ = "placement_history"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
+    kind: Mapped[str] = mapped_column(String(24))
+    from_room_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    to_room_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    by_user: Mapped[str] = mapped_column(String(64), default="")
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)

@@ -1,7 +1,8 @@
 """Phase 3 API: restrictions (app/restrictions.py; docs/api-contract.md "Restrictions"; docs/policy-contract.md).
 
 Agent (no user session; the update identity like the update check, never claimed here):
-- GET  /agent/policy?device_key=                          the PC's policy (contract §2)
+- GET  /agent/policy?device_key=                          the PC's policy (contract §2): {"policy": "<json>", "sig": ...}
+- GET  /agent/policy-key[?format=json]                    the public key that verifies `sig` (public route)
 
 Dashboard. Reading needs one of restrictions.view / .assign / .unlock and shows the devices in the user's view:
 - GET    /restrictions/summary                             catalog, pause, change window, unlock limit, market now
@@ -29,6 +30,7 @@ Every write is audited.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
@@ -39,11 +41,14 @@ from sqlalchemy.orm import Session, joinedload
 from .. import audit
 from .. import messages as messages_core
 from .. import restriction_requests as rq
+from .. import policy_signing
 from .. import restrictions as rx
 from ..agent_updates import find_device
+from ..agent_limits import count_failures
 from ..app_settings import set_setting
 from ..control import BulkControl, ControlTarget, record_control, require_bulk_control, require_device_control
-from ..deps import DbDep, ScopeDep, SuperAdminStepUpDep, UserDep, check_step_up
+from ..config import Settings
+from ..deps import DbDep, ScopeDep, SettingsDep, SuperAdminStepUpDep, UserDep, check_step_up
 from ..errors import ApiError, forbidden, not_found
 from ..jobs import create_job
 from ..models import (
@@ -64,6 +69,7 @@ from ..models import (
 from ..permissions import has_permission
 from ..restrictions_schemas import (
     AgentPolicyOut,
+    AgentSignedPolicyOut,
     ApplyIn,
     AssignmentIn,
     AssignmentsOut,
@@ -99,6 +105,7 @@ from ..restrictions_schemas import (
 )
 from ..scope import Scope
 from ..software import CONTROL_CHARS
+from ..text_rules import strip_invisible
 from ..timeutil import as_utc, utcnow
 from ..views import device_query
 from .agent_updates import _agent_secret, _limit, _status_row
@@ -148,9 +155,11 @@ def _visible_device(db: Session, scope: Scope, device_id: int) -> Device:
 
 
 def _clean_text(text: str, what: str, min_len: int = 3) -> str:
-    t = " ".join(text.replace("\r", " ").replace("\n", " ").split())
-    if CONTROL_CHARS.search(t):
+    # Invisible characters (Unicode format characters, zero-width and bidirectional marks) are removed (C21.8).
+    spaced = text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    if CONTROL_CHARS.search(spaced):
         raise ApiError(422, "validation_error", f"{what}: plain text only")
+    t = " ".join(strip_invisible(spaced).split())
     if len(t) < min_len:
         raise ApiError(422, "validation_error", f"{what}: write at least {min_len} characters")
     return t
@@ -166,32 +175,56 @@ def _settings_or_422(raw: dict[str, Any]) -> dict[str, dict[str, Any]]:
 # ---------------------------------------------------------------------------------------------- the agent
 
 
-@agent_router.get("/policy", response_model=AgentPolicyOut, response_model_exclude_none=True)
+def _signed(settings: Settings, policy: dict[str, Any]) -> dict[str, str]:
+    """{"policy": "<JSON text>", "sig": "...", "key_id": "..."}: the same fields as before, now signed (contract §2)."""
+    body = AgentPolicyOut(**policy).model_dump(exclude_none=True)
+    return policy_signing.sign_policy(settings.policy_key_dir, body)
+
+
+@agent_router.get("/policy-key")
+def agent_policy_key(
+    settings: SettingsDep, fmt: Annotated[Literal["pem", "json"], Query(alias="format")] = "pem"
+) -> Response:
+    """The public key that verifies the policy signature. Public (it is a public key): the installer fetches it over
+    the pinned connection and stores it as C:\\ProgramData\\Orbit\\policy-pubkey.txt (format=json) or the package ships it."""
+    if fmt == "json":
+        return Response(
+            json.dumps(policy_signing.public_json(settings.policy_key_dir)), media_type="application/json"
+        )
+    return Response(policy_signing.public_pem(settings.policy_key_dir), media_type="text/plain; charset=utf-8")
+
+
+@agent_router.get("/policy", response_model=AgentSignedPolicyOut)
 def agent_policy(
-    request: Request, db: DbDep, device_key: Annotated[str, Query(min_length=1, max_length=128)]
-) -> dict[str, Any]:
+    request: Request,
+    db: DbDep,
+    settings: SettingsDep,
+    device_key: Annotated[str, Query(min_length=1, max_length=128)],
+) -> dict[str, str]:
     """The PC's restriction policy (docs/policy-contract.md §2), with the update identity the device already has
     (401 / 403 / 404 / 429 like the update check). Approved Windows devices with the Orbit agent get their policy; a
     device Orbit knows but that gets none (retired, back in Pending, a Linux host) gets an all-off policy, because the
     agent keeps its cached policy on any error answer. Only an unknown key is 404."""
     secret = _agent_secret(request)
+    # The limits count only after the identity is verified (C21.7); a failed check goes to its own small bucket.
+    with count_failures(request, f"policy:{device_key}"):
+        d = find_device(db, device_key) or db.scalar(select(Device).where(Device.device_key == device_key))
+        if d is None or d.discovered_by != "agent":
+            raise ApiError(404, "unknown_device", "Orbit has no device with this key")
+        _status_row(db, request, d, secret, claim=False)
     _limit(request, f"policy:{device_key}", POLICY_LIMIT)
-    d = find_device(db, device_key) or db.scalar(select(Device).where(Device.device_key == device_key))
-    if d is None or d.discovered_by != "agent":
-        raise ApiError(404, "unknown_device", "Orbit has no device with this key")
-    _status_row(db, request, d, secret, claim=False)
     now = utcnow()
     if not rx.applies_to(d):
         rq.clear_token(db, d)  # no policy, no "Ask IT for USB access" (app/restriction_requests.py)
         db.commit()
-        return rx.all_off_policy(now)
+        return _signed(settings, rx.all_off_policy(now))
     ctx = rx.PolicyContext.load(db, now, [d.id])
     policy = rx.device_policy(ctx, d)
     rx.note_fetch(db, d, policy["policy_version"], now)
     # The tray's token for "Ask IT for USB access": fresh with every answer, not part of policy_version (contract §5).
     policy["request_token"] = rq.issue_token(db, d, now)
     db.commit()
-    return policy
+    return _signed(settings, policy)
 
 
 # ---------------------------------------------------------------------------------------------- summary + settings
@@ -579,6 +612,53 @@ def _target_label(db: Session, target: str, target_id: int) -> str:
     return f"PC: {d.hostname}" if d else f"Device #{target_id}"
 
 
+RDP_HOST_MSG = "Only a super admin can change the restrictions of an RDP server or a shared PC"
+
+
+def _may_loosen(user: User) -> bool:
+    """Making a device or room looser than it is now needs the unlock right (or a super admin), not only assign."""
+    return user.role == "super_admin" or has_permission(user, UNLOCK)
+
+
+def _loosen_message(keys: list[str]) -> str:
+    names = ", ".join(rx.BY_KEY[k].label for k in keys[:5] if k in rx.BY_KEY)
+    return (
+        f"This would make {names} looser (less is blocked) than it is now. That needs the "
+        f"{UNLOCK} right, like an unlock: ask a super admin or someone who can unlock"
+    )
+
+
+def _assignment_loosens(db: Session, target: str, tid: int, new_pid: int | None) -> list[str]:
+    """Settings that giving `new_pid` (None: clearing) at this branch / room / device makes looser for some device."""
+    q = device_query().where(
+        Device.state == "approved", Device.discovered_by == "agent", Device.type.in_(rx.AGENT_TYPES)
+    )
+    if target == "device":
+        q = q.where(Device.id == tid)
+    elif target == "room":
+        q = q.where(Device.room_id == tid)
+    else:
+        q = q.where(Device.room_id.in_(select(Room.id).where(Room.branch_id == tid)))
+    devices = [d for d in db.scalars(q).unique() if rx.applies_to(d)]
+    if not devices:
+        return []
+    ctx = rx.PolicyContext.load(db, utcnow(), [d.id for d in devices])
+    before = {d.id: ctx.effective(d).settings for d in devices}
+    store = {"branch": ctx.assignments.branches, "room": ctx.assignments.rooms, "device": ctx.assignments.devices}[
+        target
+    ]
+    if new_pid is None:
+        store.pop(tid, None)
+    else:
+        store[tid] = new_pid
+    found: list[str] = []
+    for d in devices:
+        for k in rx.loosened(before[d.id], ctx.effective(d).settings):
+            if k not in found:
+                found.append(k)
+    return found
+
+
 @router.post("/restrictions/assignments", response_model=AssignmentsOut)
 def set_assignment(body: AssignmentIn, request: Request, db: DbDep, scope: ScopeDep, user: UserDep) -> AssignmentsOut:
     target, tid = body.target, int(body.target_id or 0)
@@ -606,12 +686,27 @@ def set_assignment(body: AssignmentIn, request: Request, db: DbDep, scope: Scope
         else:
             require_device_control(ASSIGN, "restrictions.assign")(tid, request, db, user, scope)
             d = db.get(Device, tid)
+            if d is not None and d.type in rx.RDP_HOST_TYPES and user.role != "super_admin":
+                raise forbidden(RDP_HOST_MSG)
             if d is None or not rx.applies_to(d):
                 raise ApiError(
                     409, "not_applicable", "Restrictions apply only to approved PCs and servers with the Orbit agent"
                 )
     if body.profile_id is not None:
         _get_profile(db, body.profile_id)
+    if target in ("branch", "room", "device") and not _may_loosen(user):
+        keys = _assignment_loosens(db, target, tid, body.profile_id)
+        if keys:
+            audit.record(
+                db,
+                request,
+                user,
+                "restrictions.assign_refused",
+                "device" if target == "device" else target,
+                tid or None,
+                {"target": target, "label": _target_label(db, target, tid), "looser": keys},
+            )
+            raise forbidden(_loosen_message(keys))
     check_step_up(request, user)
     row = db.scalar(
         select(RestrictionAssignment).where(
@@ -792,6 +887,8 @@ def _exception_out(e: RestrictionException, d: Device, can_change: bool) -> Exce
         note=e.note,
         created_by=e.created_by,
         created_at=e.created_at,
+        until=e.until,
+        active=as_utc(e.until) > utcnow(),
         can_change=can_change,
     )
 
@@ -848,6 +945,8 @@ def device_restrictions(device_id: int, db: DbDep, scope: ScopeDep, user: ReadDe
                 source_label=rx.SOURCE_LABELS.get(s["source"], s["source"]),
                 note=s.get("note"),
                 exception_id=s.get("exception_id"),
+                exception_until=s.get("exception_until"),
+                exception_by=s.get("exception_by"),
                 required=row.required if row is not None else None,
                 actual=row.actual if row is not None else None,
                 state=(row.state if row is not None else ("off" if s["mode"] == "off" else "not_reported")),  # type: ignore[arg-type]
@@ -963,17 +1062,40 @@ def set_exception(
         raise ApiError(422, "validation_error", str(exc)) from exc
     note = _clean_text(body.note, "note")
     now = utcnow()
+    until = as_utc(body.until).replace(microsecond=0)
+    if until < now + timedelta(minutes=rx.EXCEPTION_MIN_MINUTES) or until > now + timedelta(
+        days=rx.EXCEPTION_MAX_DAYS, minutes=1
+    ):
+        raise ApiError(
+            422,
+            "validation_error",
+            f"until: an exception ends in {rx.EXCEPTION_MIN_MINUTES} minutes to {rx.EXCEPTION_MAX_DAYS} days; "
+            "then the profile applies again",
+        )
+    user = target.user
+    if d.type in rx.RDP_HOST_TYPES and user.role != "super_admin":
+        record_control(db, request, user, "restrictions.exception", d, "refused", "rdp_host_super_admin")
+        raise forbidden(RDP_HOST_MSG)
+    ctx = rx.PolicyContext.load(db, now, [d.id])
+    current = ctx.effective(d).settings.get(body.setting)
+    if current is not None and rx.is_looser(body.setting, current, entry) and not _may_loosen(user):
+        record_control(db, request, user, "restrictions.exception", d, "refused", f"needs:{UNLOCK}")
+        raise forbidden(_loosen_message([body.setting]))
     e = db.scalar(
         select(RestrictionException).where(
             RestrictionException.device_id == d.id, RestrictionException.setting == body.setting
         )
     )
-    before = {"mode": e.mode, "value": e.value, "note": e.note} if e is not None else None
+    before = (
+        {"mode": e.mode, "value": e.value, "note": e.note, "until": e.until.isoformat()} if e is not None else None
+    )
     if e is None:
         e = RestrictionException(device_id=d.id, setting=body.setting, created_at=now)
         db.add(e)
     e.mode, e.value, e.ssids, e.note = entry["mode"], entry["value"], entry.get("ssids", []), note
+    e.until = until
     e.created_by = target.user.username
+    e.created_at = now
     e.updated_at = now
     db.flush()
     record_control(
@@ -983,7 +1105,7 @@ def set_exception(
         "restrictions.exception",
         d,
         "ok",
-        detail={"setting": body.setting, "from": before, "to": {**entry, "note": note}},
+        detail={"setting": body.setting, "from": before, "to": {**entry, "note": note, "until": until.isoformat()}},
         commit=False,
     )
     db.commit()
@@ -999,7 +1121,18 @@ def delete_exception(device_id: int, setting: str, request: Request, db: DbDep, 
     )
     if e is None:
         raise not_found("Exception")
-    before = {"mode": e.mode, "value": e.value, "note": e.note}
+    d, user = target.device, target.user
+    if d.type in rx.RDP_HOST_TYPES and user.role != "super_admin":
+        record_control(db, request, user, "restrictions.exception_delete", d, "refused", "rdp_host_super_admin")
+        raise forbidden(RDP_HOST_MSG)
+    now = utcnow()
+    if as_utc(e.until) > now and not _may_loosen(user):  # an ended one changes nothing
+        ctx = rx.PolicyContext.load(db, now, [d.id])
+        eff, without = ctx.effective(d).settings, ctx.effective(d, skip_exception=setting).settings
+        if rx.loosened(eff, without):
+            record_control(db, request, user, "restrictions.exception_delete", d, "refused", f"needs:{UNLOCK}")
+            raise forbidden(_loosen_message([setting]))
+    before = {"mode": e.mode, "value": e.value, "note": e.note, "until": e.until.isoformat()}
     db.delete(e)
     record_control(
         db,
@@ -1027,7 +1160,11 @@ def list_unlocks(
     device_id: int | None = None,
 ) -> UnlockList:
     now = utcnow()
-    q = select(RestrictionUnlock)
+    # The scope filter is part of the query, so the limit counts only rows the user may see (C21.14).
+    q = select(RestrictionUnlock, Device).join(Device, Device.id == RestrictionUnlock.device_id)
+    filt = scope.device_filter()
+    if filt is not None:
+        q = q.where(filt)
     if device_id is not None:
         q = q.where(RestrictionUnlock.device_id == device_id)
     if status == "active":
@@ -1035,19 +1172,14 @@ def list_unlocks(
             RestrictionUnlock.until
         )
     else:
-        q = q.order_by(RestrictionUnlock.created_at.desc(), RestrictionUnlock.id.desc())
+        q = q.where(~(RestrictionUnlock.ended_at.is_(None) & (RestrictionUnlock.until > now))).order_by(
+            RestrictionUnlock.created_at.desc(), RestrictionUnlock.id.desc()
+        )
     can = has_permission(user, UNLOCK)
-    out = []
-    for u in db.scalars(q.limit(2000)):
-        active = u.ended_at is None and as_utc(u.until) > now
-        if status == "history" and active:
-            continue
-        d = db.get(Device, u.device_id)
-        if d is None or not scope.sees_device(d):
-            continue
-        out.append(_unlock_out(u, d, now, can and scope.manages_device(d)))
-        if len(out) >= 500:
-            break
+    out = [
+        _unlock_out(u, d, now, can and scope.manages_device(d))
+        for u, d in db.execute(q.options(joinedload(Device.room).joinedload(Room.branch)).limit(500)).unique().all()
+    ]
     return UnlockList(items=out, as_of=now)
 
 

@@ -7,6 +7,7 @@ import { useTheme } from '@/lib/theme'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/form'
+import { PasswordInput } from '@/components/ui/password-input'
 import { KeyValue, PageHeader } from '@/components/ui/feedback'
 import { StatusBadge } from '@/components/ui/status'
 import { useToast } from '@/components/ui/toast'
@@ -110,13 +111,13 @@ function PasswordCard() {
           }}
         >
           <Field label="Current password" error={errors.current}>
-            {(p) => <Input {...p} type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />}
+            {(p) => <PasswordInput {...p} autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />}
           </Field>
           <Field label="New password" error={errors.next}>
-            {(p) => <Input {...p} type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />}
+            {(p) => <PasswordInput {...p} autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />}
           </Field>
           <Field label="Confirm new password" error={errors.confirm}>
-            {(p) => <Input {...p} type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />}
+            {(p) => <PasswordInput {...p} autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />}
           </Field>
           {err ? (
             <p role="alert" className="text-sm text-crit">
@@ -153,15 +154,21 @@ function TotpCard() {
     },
     onError: () => setErr('Wrong code. Enter the current code from the app.'),
   })
+  // Turning it off needs the password and a current code (the same code field as the setup; only one form shows).
   const disable = useMutation({
-    mutationFn: () => api.totpDisable(password),
+    mutationFn: () => api.totpDisable(password, code),
     onSuccess: async () => {
       toast.success('2-step verification turned off')
       setPassword('')
+      setCode('')
       await refresh()
     },
-    onError: (e) =>
-      setErr(e instanceof ApiError && e.code === 'too_many_attempts' ? 'Too many wrong attempts. Try again in 5 minutes.' : 'Wrong password'),
+    onError: (e) => {
+      setCode('')
+      if (e instanceof ApiError && e.code === 'too_many_attempts') setErr('Too many wrong attempts. Try again in 5 minutes.')
+      else if (e instanceof ApiError && e.code === 'invalid_totp') setErr('The code is wrong or already used. Wait for the next code.')
+      else setErr('Wrong password')
+    },
   })
 
   if (!user) return null
@@ -178,7 +185,8 @@ function TotpCard() {
         </p>
         <p className="text-sm text-muted">
           Sensitive actions (changing the other super admin, agent updates, remote control) ask you to confirm it's you.
-          With 2-step verification on, you can use a code there instead of your password. Each code works only once.
+          With 2-step verification on, they ask for a code from the app instead of your password. Each code works only
+          once.
         </p>
         {user.totp_enabled ? (
           <form
@@ -190,9 +198,22 @@ function TotpCard() {
             }}
           >
             <Field label="Enter your password to turn it off" className="min-w-64 flex-1">
-              {(p) => <Input {...p} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />}
+              {(p) => <PasswordInput {...p} autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />}
             </Field>
-            <Button type="submit" variant="danger" loading={disable.isPending} disabled={!password}>
+            <Field label="6-digit code from the app" className="w-48">
+              {(p) => (
+                <Input
+                  {...p}
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  className="font-mono tracking-[0.3em]"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+                />
+              )}
+            </Field>
+            <Button type="submit" variant="danger" loading={disable.isPending} disabled={!password || code.length !== 6}>
               Turn off
             </Button>
           </form>

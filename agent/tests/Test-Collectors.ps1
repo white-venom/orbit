@@ -398,7 +398,8 @@ $mySession = [Diagnostics.Process]::GetCurrentProcess().SessionId
 $nowIso = [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
 function Write-HelperFile([int]$Session, [string]$App) {
     $doc = [ordered]@{ user = $myName; session_id = $Session; last_input_at = $nowIso; idle_seconds = 0; helper_pid = 0
-        foreground = [ordered]@{ pid = 0; name = $App; title = $App }; windows = @(); written_at = $nowIso }
+        foreground = [ordered]@{ pid = 0; name = $App; title = $App }; windows = @(); written_at = $nowIso
+        screens = @([ordered]@{ w = 1920; h = 1080; primary = $true }, [ordered]@{ w = 2560; h = 1440; primary = $false }) }
     [IO.File]::WriteAllText((Join-Path $trustDir ('{0}.json' -f $Session)), (ConvertTo-Json -InputObject $doc -Depth 4 -Compress))
 }
 $before = Invoke-Collector -Script 'sessions.ps1' -ExtraArgs @('-IdleDir', $trustDir, '-Users', '-NoReuse')
@@ -410,6 +411,11 @@ try {
     $us = @((ConvertFrom-Json -InputObject $after.StdOut).users)
     $mine = @($us | Where-Object { [int]$_.session_id -eq $mySession })
     if ($mine.Count -eq 1 -and ($null -eq $mine[0].foreground -or [string]$mine[0].foreground.name -ne 'orbit-own-test')) { throw 'the own session lost its helper data' }
+    # Agent 0.3.0: the helper's screens ([{w,h,primary}]) reach the session entry (the 2 screens written above).
+    if ($mine.Count -eq 1) {
+        $sc = @($mine[0].screens)
+        if ($sc.Count -ne 2 -or [int]$sc[0].w -ne 1920 -or [int]$sc[1].h -ne 1440 -or $sc[0].primary -ne $true) { throw "screens not passed through: $(ConvertTo-Json -InputObject $mine[0].screens -Compress)" }
+    }
     $spoofed = @($us | Where-Object { $null -ne $_.foreground -and [string]$_.foreground.name -eq 'orbit-spoof-test' })
     if ($spoofed.Count -gt 0) { throw "a file of $myName changed the session of $($spoofed[0].username)" }
     $what = if ($others.Count -gt 0) { "$($others.Count) other users' sessions untouched" } else { 'no other user signed in, cross-session part not run' }

@@ -102,7 +102,7 @@ export function LoginPage() {
                     checked={remember}
                     onCheckedChange={setRemember}
                     label={REMEMBER_LABEL}
-                    description={rememberHint(options.data?.remember_days ?? 0)}
+                    description={rememberHint(options.data?.remember_days ?? 0, options.data?.remember_idle_days)}
                   />
                 ) : null}
               </>

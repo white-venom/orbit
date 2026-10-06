@@ -4,7 +4,8 @@ import { AlertCircle, KeyRound } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { Button } from '@/components/ui/button'
-import { Field, Input } from '@/components/ui/form'
+import { Field } from '@/components/ui/form'
+import { PasswordInput } from '@/components/ui/password-input'
 
 /**
  * Shown instead of the app while the user still has a temporary password
@@ -67,14 +68,14 @@ export function SetPasswordPage() {
           <div className="flex flex-col gap-4">
             <Field label="Temporary password" error={errors.current}>
               {(p) => (
-                <Input {...p} type="password" autoComplete="current-password" autoFocus value={current} onChange={(e) => setCurrent(e.target.value)} />
+                <PasswordInput {...p} autoComplete="current-password" autoFocus value={current} onChange={(e) => setCurrent(e.target.value)} />
               )}
             </Field>
             <Field label="New password" error={errors.next} help="At least 10 characters">
-              {(p) => <Input {...p} type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />}
+              {(p) => <PasswordInput {...p} autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />}
             </Field>
             <Field label="Confirm new password" error={errors.confirm}>
-              {(p) => <Input {...p} type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />}
+              {(p) => <PasswordInput {...p} autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />}
             </Field>
             {error ? (
               <div role="alert" className="flex items-start gap-2 rounded-md bg-crit-soft px-3 py-2 text-sm text-crit">

@@ -33,7 +33,7 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -57,6 +57,9 @@ from .base import (
     ShareLink,
     Shell,
 )
+from .files import CONNECT_TIMEOUT as FILES_CONNECT_TIMEOUT
+from .files import CONSENT_TIMEOUT as FILES_CONSENT_TIMEOUT
+from .files import FILES_PROTOCOL, RelayFiles, relay_cookie
 
 log = logging.getLogger("orbit.mesh")
 # The websockets library logs the request line (with the login cookie) at debug level: keep it quiet.
@@ -606,6 +609,71 @@ class MeshClient:
                     failed.append(why if len(node_ids) == 1 else f"{node_id}: {why}")
         if failed:
             raise MeshError("; ".join(failed)[:500])
+
+    # Orbit's file explorer (app/mesh/files.py). Tests shorten the waits.
+    files_connect_timeout: float = FILES_CONNECT_TIMEOUT
+    files_consent_timeout: float = FILES_CONSENT_TIMEOUT
+
+    def open_files(
+        self,
+        node_id: str,
+        *,
+        consent: Consent,
+        minutes: int,
+        guest_name: str,
+        linux: bool = False,
+        users: Sequence[str] = (),
+    ) -> RelayFiles:
+        """A files-only device share (like the Files link, same consent and guest name), then a relay tunnel to the
+        PC's agent with the cookie MeshCentral's sharing page would get for that share. Closing the session removes
+        the share (MeshCentral then closes the tunnel too). `linux` / `users` only matter to the fake."""
+        if self._key is None:
+            raise MeshUnavailableError(self.key_error or "The MeshCentral login token key is missing")
+        guest = (guest_name.strip() or "Orbit")[:128]
+        share = self.share_link(
+            node_id, kinds={"files"}, view_only=False, consent=consent, minutes=minutes, guest_name=guest
+        )
+        share_id = share.share_id
+        if not share_id:
+            raise MeshError("MeshCentral answered without a share id")
+        cookie = relay_cookie(
+            self._key,
+            user_id=self.user_id,
+            node_id=node_id,
+            share_id=share_id,
+            consent_flags=consent_flags({"files"}, consent),
+            guest_name=guest,
+            expires_at=share.expires_at,
+        )
+        url = (
+            f"{self.ws_url}/meshrelay.ashx?browser=1&p={FILES_PROTOCOL}&id={secrets.token_hex(8)}"
+            f"&auth={quote(cookie, safe='')}"
+        )
+
+        def remove() -> None:
+            # In the background: closing a file session must not wait for MeshCentral.
+            def run() -> None:
+                with contextlib.suppress(MeshError):
+                    self.remove_share(node_id, share_id)
+
+            threading.Thread(target=run, name="orbit-files-unshare", daemon=True).start()
+
+        channel = RelayFiles(
+            url,
+            share_id=share_id,
+            expires_at=share.expires_at,
+            connect_timeout=self.files_connect_timeout,
+            call_timeout=self.call_timeout,
+            consent_timeout=self.files_consent_timeout,
+            on_close=remove,
+            secret=cookie,
+        )
+        try:
+            channel.connect()
+        except BaseException:
+            channel.close()  # removes the share
+            raise
+        return channel
 
 
 def _wake_problem(result: str) -> str | None:

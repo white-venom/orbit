@@ -33,6 +33,13 @@ $script:PolicySettings = [ordered]@{
     cloud_drives      = @('allowed', 'blocked')
     screen_lock       = @('off')    # or the minutes '1'..'120' as a string; a smaller number is stricter
 }
+# The most permissive value of each setting. Enforcing it never writes or deletes anything of its own: Orbit only puts
+# back what it recorded before it changed something (a PC's own setting from before Orbit is never removed).
+$script:PolPermissive = @{
+    usb_storage = 'allowed'; cd_dvd = 'allowed'; phones_storage = 'allowed'; autorun = 'allowed'; downloads = 'allowed'; uploads = 'allowed'
+    rdp_clipboard = 'allowed'; rdp_drives = 'allowed'; rdp_devices = 'allowed'; clipboard_history = 'allowed'; remote_tools = 'allowed'
+    wifi_office_only = 'off'; tethering = 'allowed'; cloud_drives = 'allowed'; screen_lock = 'off'
+}
 $script:PolicyModes = @('off', 'report', 'enforce')
 $script:PolicyStates = @('ok', 'drift', 'conflict', 'restart_pending', 'waiting_window', 'report_only', 'unlocked', 'not_supported', 'error', 'off')
 
@@ -101,16 +108,25 @@ function Test-PolObject {
 
 function Invoke-PolExe {
     # Runs a Windows tool by its full path without a window; returns @{ Code; Out }. Throws when it hangs.
+    # Both pipes are read asynchronously and the wait comes first, so the timeout really fires (C21.3); a hung child is
+    # ended and reported as an error for that setting.
     param([string]$Exe, [string]$Arguments, [int]$TimeoutMs = 30000)
     $psi = New-Object Diagnostics.ProcessStartInfo
     $psi.FileName = Join-Path $env:SystemRoot "System32\$Exe"
     $psi.Arguments = $Arguments
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $p = [Diagnostics.Process]::Start($psi)
-    $errTask = $p.StandardError.ReadToEndAsync()
-    $o = $p.StandardOutput.ReadToEnd()
-    if (-not $p.WaitForExit($TimeoutMs)) { try { $p.Kill() } catch { }; throw "$Exe $Arguments did not finish" }
-    return @{ Code = $p.ExitCode; Out = (($o + ' ' + $errTask.Result) -replace '\s+', ' ').Trim() }
+    try {
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        $errTask = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit($TimeoutMs)) {
+            try { $p.Kill() } catch { }
+            throw ('{0} {1} did not finish within {2} s and was ended' -f $Exe, $Arguments, [int]($TimeoutMs / 1000))
+        }
+        [void]$outTask.Wait(5000); [void]$errTask.Wait(5000)
+        $o = $(if ($outTask.IsCompleted) { $outTask.Result } else { '' }); $e = $(if ($errTask.IsCompleted) { $errTask.Result } else { '' })
+        return @{ Code = $p.ExitCode; Out = (($o + ' ' + $e) -replace '\s+', ' ').Trim() }
+    } finally { $p.Dispose() }
 }
 
 function ConvertTo-PolPlain {
@@ -212,11 +228,13 @@ function Format-PolTarget {
 
 # ---------------------------------------------------------------- strict check of the server's answer (contract 2)
 function Test-PolSsid {
-    # An office Wi-Fi name that is safe to hand to netsh: 1-32 bytes, no control characters, no quote, no trailing \.
+    # An office Wi-Fi name that is safe to hand to netsh: 1-32 bytes, no control characters, no quote, no trailing \, no
+    # Unicode format characters (category Cf: zero-width, bidirectional marks). The server (restrictions.clean_ssids)
+    # uses the same rule (C21.15).
     param($Ssid)
     if ($Ssid -isnot [string] -or $Ssid.Length -eq 0) { return $false }
     if ([Text.Encoding]::UTF8.GetByteCount($Ssid) -gt 32) { return $false }
-    if ($Ssid -match '[\x00-\x1f\x7f"]' -or $Ssid.EndsWith('\')) { return $false }
+    if ($Ssid -match '[\x00-\x1f\x7f"]' -or $Ssid -match '\p{Cf}' -or $Ssid.EndsWith('\')) { return $false }
     return $true
 }
 
@@ -225,6 +243,61 @@ function Test-PolValue {
     if ($Value -isnot [string]) { return $false }
     if ($Setting -eq 'screen_lock') { return ($Value -cmatch '^(off|[1-9]|[1-9][0-9]|1[01][0-9]|120)$') }
     return (@($script:PolicySettings[$Setting]) -ccontains $Value)
+}
+
+function Read-OrbitPolicyKey {
+    # policy-pubkey.txt (C:\ProgramData\Orbit, SYSTEM + Administrators): {"alg":"RSA-PKCS1-SHA256","key_id":"..","n":"<base64>","e":"<base64>"},
+    # the format of update-pubkey.txt. Returns @{ Key; Error }; Key is $null with the reason in Error.
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return @{ Key = $null; Error = 'no policy public key on this PC (policy-pubkey.txt); reinstall or upgrade the Orbit agent' } }
+    try {
+        $k = ([IO.File]::ReadAllText($Path)).TrimStart([char]0xFEFF) | ConvertFrom-Json
+        if ((Get-PolProp $k 'alg') -ne 'RSA-PKCS1-SHA256') { return @{ Key = $null; Error = 'policy public key is not RSA-PKCS1-SHA256' } }
+        $n = [Convert]::FromBase64String([string](Get-PolProp $k 'n'))
+        $e = [Convert]::FromBase64String([string](Get-PolProp $k 'e'))
+        $start = 0; while ($start -lt $n.Length - 1 -and $n[$start] -eq 0) { $start++ }
+        $n = [byte[]]($n[$start..($n.Length - 1)])
+        if ($n.Length * 8 -lt 3072) { return @{ Key = $null; Error = 'policy public key is shorter than 3072 bits' } }
+        return @{ Key = [pscustomobject]@{ Modulus = $n; Exponent = $e }; Error = $null }
+    } catch { return @{ Key = $null; Error = ('policy public key is damaged: ' + (Get-PolClip $_.Exception.Message 80)) } }
+}
+
+function Test-OrbitPolicySignature {
+    # RSASSA-PKCS1-v1_5 / SHA-256 over the exact UTF-8 bytes of the policy text. False on any problem.
+    param([string]$PolicyText, [string]$SigBase64, $Key)
+    try {
+        $sig = [Convert]::FromBase64String($SigBase64)
+        $data = (New-Object Text.UTF8Encoding($false)).GetBytes($PolicyText)
+        $rsa = New-Object Security.Cryptography.RSACryptoServiceProvider
+        try {
+            $rsa.PersistKeyInCsp = $false
+            $p = New-Object Security.Cryptography.RSAParameters
+            $p.Modulus = $Key.Modulus; $p.Exponent = $Key.Exponent
+            $rsa.ImportParameters($p)
+            if ($rsa.KeySize -lt 3072) { return $false }
+            return [bool]$rsa.VerifyData($data, 'SHA256', $sig)
+        } finally { $rsa.Dispose() }
+    } catch { return $false }
+}
+
+function ConvertFrom-OrbitSignedPolicy {
+    # The server's answer is {"policy": "<JSON text>", "sig": "<base64>", "key_id": ".."}. Only a policy whose signature
+    # verifies with the PC's policy public key is parsed (then by ConvertFrom-OrbitPolicyText, the strict check). A missing
+    # or bad signature, or no key file, gives Policy = $null and the error "policy signature not valid ...": the caller
+    # keeps the cached policy. Returns the same shape as ConvertFrom-OrbitPolicyText: @{ Policy; Errors }.
+    param([string]$Text, [string]$KeyPath)
+    $fail = { param([string]$Why) return [pscustomobject]@{ Policy = $null; Errors = @("policy signature not valid: $Why") } }
+    if ($null -eq $Text -or [Text.Encoding]::UTF8.GetByteCount($Text) -gt $script:PolicyMaxBytes) { return (& $fail 'empty or larger than 256 KB') }
+    $doc = $null
+    try { $doc = $Text.TrimStart([char]0xFEFF) | ConvertFrom-Json } catch { return (& $fail 'the answer is not JSON') }
+    if (-not (Test-PolObject $doc)) { return (& $fail 'the answer is not a JSON object') }
+    $inner = Get-PolProp $doc 'policy'
+    $sig = Get-PolProp $doc 'sig'
+    if ($inner -isnot [string] -or $sig -isnot [string] -or -not $inner -or -not $sig) { return (& $fail 'the answer has no signature') }
+    $k = Read-OrbitPolicyKey $KeyPath
+    if (-not $k.Key) { return (& $fail $k.Error) }
+    if (-not (Test-OrbitPolicySignature $inner $sig $k.Key)) { return (& $fail 'the signature does not match the policy') }
+    return (ConvertFrom-OrbitPolicyText $inner)
 }
 
 function ConvertFrom-OrbitPolicyText {
@@ -371,7 +444,9 @@ function New-OrbitPolicyContext {
     if (-not $production) {
         $sim = Read-PolJsonFile (Join-Path $ctx.PolicyDir 'sim.json')
         if ($null -eq $sim) { $sim = [ordered]@{} }
-        foreach ($k in @('wlan', 'applocker')) { if ($null -eq $sim[$k]) { $sim[$k] = [ordered]@{} } }
+        foreach ($k in @('wlan', 'applocker', 'net')) { if ($null -eq $sim[$k]) { $sim[$k] = [ordered]@{} } }
+        if ($null -eq $sim.net['wired']) { $sim.net['wired'] = $true }    # a working wired connection (simulated)
+        if ($null -eq $sim.net['ssid']) { $sim.net['ssid'] = '' }         # the Wi-Fi network connected right now (simulated)
         if ($null -eq $sim.wlan['denyall']) { $sim.wlan['denyall'] = $false }
         if ($null -eq $sim.wlan['allow']) { $sim.wlan['allow'] = @() }
         if ($null -eq $sim.applocker['rules']) { $sim.applocker['rules'] = @() }
@@ -624,6 +699,7 @@ function Restore-OrbitRecord {
     if ($kind -eq 'wlan') {
         if ([bool]$Rec['existed']) { return $false }
         $w = Get-OrbitWlanState $Ctx
+        if (-not $w.Ok) { throw ('the Wi-Fi filters could not be read: ' + $w.Error) }   # never drop a record we could not check
         if ($Rec['filter'] -eq 'denyall') {
             if (-not $w.DenyAll) { return $false }
             Invoke-OrbitNetsh $Ctx $Setting 'wlan delete filter permission=denyall networktype=infrastructure' 'denyall' $null $false
@@ -663,8 +739,11 @@ function Get-OrbitWlanState {
         $psi.Arguments = 'wlan show filters'
         $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
         $p = [Diagnostics.Process]::Start($psi)
-        $lines = @($p.StandardOutput.ReadToEnd() -split "`r?`n")
-        if (-not $p.WaitForExit(15000)) { try { $p.Kill() } catch { } }
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        if (-not $p.WaitForExit(20000)) { try { $p.Kill() } catch { }; $p.Dispose(); throw 'netsh wlan show filters did not finish within 20 s and was ended' }
+        [void]$outTask.Wait(5000)
+        $lines = @($(if ($outTask.IsCompleted) { $outTask.Result } else { '' }) -split "`r?`n")
+        $p.Dispose()
         $section = $null; $seen = 0
         foreach ($l in $lines) {
             $l = [string]$l
@@ -693,10 +772,62 @@ function Invoke-OrbitNetsh {
             $Ctx.Sim.wlan['allow'] = $list
         }
     } else {
-        $r = Invoke-PolExe 'netsh.exe' $Arguments
+        $r = Invoke-PolExe 'netsh.exe' $Arguments 20000
         if ($r.Code -ne 0) { throw ('netsh {0} failed (exit {1}): {2}' -f $Arguments, $r.Code, (Get-PolClip $r.Out 160)) }
     }
     $Ctx.WlanState = $null
+}
+
+function Test-OrbitWiredUp {
+    # A working wired connection: an Ethernet adapter that is up and has a usable IPv4 address (a trading LAN without a
+    # gateway counts). Virtual, tunnel and Bluetooth adapters don't.
+    param($Ctx)
+    if (-not $Ctx.Production) { return [bool]$Ctx.Sim.net['wired'] }
+    try {
+        foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($n.OperationalStatus -ne 'Up') { continue }
+            if ($n.NetworkInterfaceType -notin @('Ethernet', 'GigabitEthernet', 'FastEthernet', 'Ethernet3Megabit')) { continue }
+            if ($n.Description -match 'Virtual|VMware|VirtualBox|Hyper-V|vEthernet|TAP-|Loopback|Bluetooth|Pseudo|Miniport|WAN') { continue }
+            foreach ($a in $n.GetIPProperties().UnicastAddresses) {
+                if ($a.Address.AddressFamily -eq 'InterNetwork' -and -not $a.Address.ToString().StartsWith('169.254.')) { return $true }
+            }
+        }
+    } catch { }
+    return $false
+}
+
+function Get-OrbitConnectedSsid {
+    # The Wi-Fi network this PC is connected to right now ('netsh wlan show interfaces'; English Windows output), or ''.
+    param($Ctx)
+    if (-not $Ctx.Production) { return [string]$Ctx.Sim.net['ssid'] }
+    try {
+        $psi = New-Object Diagnostics.ProcessStartInfo
+        $psi.FileName = Join-Path $env:SystemRoot 'System32\netsh.exe'
+        $psi.Arguments = 'wlan show interfaces'
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
+        $p = [Diagnostics.Process]::Start($psi)
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        if (-not $p.WaitForExit(20000)) { try { $p.Kill() } catch { }; $p.Dispose(); return '' }
+        [void]$outTask.Wait(5000)
+        $lines = @($(if ($outTask.IsCompleted) { $outTask.Result } else { '' }) -split "`r?`n")
+        $p.Dispose()
+        $connected = $false; $ssid = ''
+        foreach ($l in $lines) {
+            if ($l -match '^\s*State\s*:\s*(.+?)\s*$') { $connected = ($Matches[1] -eq 'connected'); $ssid = '' }
+            elseif ($connected -and $l -match '^\s*SSID\s*:\s*(.*?)\s*$') { return $Matches[1] }
+        }
+    } catch { }
+    return ''
+}
+
+function Test-OrbitNetworkSafeForWifiLimit {
+    # Before "only office Wi-Fi" is applied: the PC keeps its network when the filters go on only if it has a working
+    # wired connection or is connected to one of the office networks right now. @{ Ok; Detail }.
+    param($Ctx, [string[]]$Ssids)
+    if (Test-OrbitWiredUp $Ctx) { return @{ Ok = $true; Detail = $null } }
+    $cur = Get-OrbitConnectedSsid $Ctx
+    if ($cur -and @($Ssids) -ccontains $cur) { return @{ Ok = $true; Detail = $null } }
+    return @{ Ok = $false; Detail = 'waiting: this PC has no working wired connection and is not on an office Wi-Fi network now; limiting Wi-Fi would cut this PC off the network' }
 }
 
 # ---------------------------------------------------------------- the map: setting + value -> how
@@ -708,7 +839,8 @@ function Get-OrbitDesired {
     #   Supported = $false + Detail when this PC can't do it (edition, Windows version, not an RDP host, no Wi-Fi).
     # Slots are filled even when not supported, so the actual state can still be read.
     param([string]$Setting, [string]$Value, [string[]]$Ssids = @(), $Facts, [string]$PolicyDir)
-    $d = @{ Supported = $true; Detail = $null; Slots = @(); Wlan = $null; Programs = @(); AppLockerSet = $null; Restart = $false }
+    $d = @{ Supported = $true; Detail = $null; Slots = @(); Wlan = $null; Programs = @(); AppLockerSet = $null; Restart = $false
+            Permissive = ($script:PolPermissive[$Setting] -ceq $Value) }   # Permissive: Slots describe the value, but Orbit writes none of them
     $one = { param($on) if ($on) { 1 } else { $null } }
     switch ($Setting) {
         'usb_storage' {
@@ -879,9 +1011,11 @@ function Test-OrbitProgramsBlocked {
 function Test-OrbitDesiredState {
     # This PC against a desired map: @{ Ok; Detail = the first difference }.
     param($Ctx, [string]$Setting, $Desired, $State, [datetime]$NowUtc, [switch]$AssumeGuard)
-    foreach ($slot in $Desired.Slots) {
-        $cur = Read-OrbitRegValue $Ctx $slot.Path $slot.Name
-        if (-not (Test-OrbitSlotMatch $slot $cur)) { return @{ Ok = $false; Detail = (Format-PolSlotDiff $slot $cur) } }
+    if (-not $Desired.Permissive) {
+        foreach ($slot in $Desired.Slots) {
+            $cur = Read-OrbitRegValue $Ctx $slot.Path $slot.Name
+            if (-not (Test-OrbitSlotMatch $slot $cur)) { return @{ Ok = $false; Detail = (Format-PolSlotDiff $slot $cur) } }
+        }
     }
     if ($null -ne $Desired.Wlan) {
         $w = Get-OrbitWlanState $Ctx
@@ -945,9 +1079,11 @@ function Get-OrbitWouldChange {
     # Report mode: what enforcing would change, as short text ("Deny_Write is missing, should be 1; ...").
     param($Ctx, $Desired, [string]$Setting, $State, [datetime]$NowUtc)
     $diff = @()
-    foreach ($slot in $Desired.Slots) {
-        $cur = Read-OrbitRegValue $Ctx $slot.Path $slot.Name
-        if (-not (Test-OrbitSlotMatch $slot $cur)) { $diff += Format-PolSlotDiff $slot $cur }
+    if (-not $Desired.Permissive) {
+        foreach ($slot in $Desired.Slots) {
+            $cur = Read-OrbitRegValue $Ctx $slot.Path $slot.Name
+            if (-not (Test-OrbitSlotMatch $slot $cur)) { $diff += Format-PolSlotDiff $slot $cur }
+        }
     }
     if ($null -ne $Desired.Wlan) {
         $w = Get-OrbitWlanState $Ctx

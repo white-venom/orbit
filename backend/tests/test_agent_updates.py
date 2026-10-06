@@ -162,6 +162,8 @@ def pick_device(c: TestClient, index: int = 0) -> Device:
 
 
 AUTH = {"Authorization": "Orbit-Agent " + "ab" * 32}
+# A second PC's own identity: one identity on two devices is refused (409 identity_in_use, a copied PC).
+AUTH2 = {"Authorization": "Orbit-Agent " + "ef" * 32}
 
 
 def check(c: TestClient, dev: Device, version: str = "0.2.0", headers: dict[str, str] | None = None) -> Any:
@@ -336,7 +338,7 @@ def test_update_check_offer_download_and_report(app_client: TestClient) -> None:
 
     # Other devices are not offered it; a device already on 0.3.0 is up to date.
     other = pick_device(c, 1)
-    assert check(c, other).json()["reason"] == "no_rollout"
+    assert check(c, other, headers=AUTH2).json()["reason"] == "no_rollout"  # each PC has its own identity
     assert check(c, dev, "0.3.0").json()["reason"] == "up_to_date"
     assert check(c, dev, "0.4.0").json()["reason"] == "newer_installed"  # an update never goes back
 
@@ -530,7 +532,7 @@ def test_rate_limits(app_client: TestClient) -> None:
         assert check(c, dev).status_code == 200
     r = check(c, dev)
     assert r.status_code == 429 and int(r.headers["Retry-After"]) > 0
-    assert check(c, pick_device(c, 1)).status_code == 200  # per device, not per IP (NAT)
+    assert check(c, pick_device(c, 1), headers=AUTH2).status_code == 200  # per device, not per IP (NAT)
 
     lim = au.RateLimiter(max_keys=4)
     assert lim.hit("a", 2, 60) == 0 and lim.hit("a", 2, 60) == 0 and lim.hit("a", 2, 60) > 0

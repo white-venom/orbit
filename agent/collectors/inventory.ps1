@@ -218,28 +218,18 @@ $productType = if ($os) { [int]$os.ProductType } else { 0 }   # 1 workstation, 2
 # "Default string" or "To be filled by O.E.M.". Then bios_serial is NOT unique, so we also send
 # the SMBIOS UUID, the baseboard serial and a device_key = the first real value of
 # bios_serial > system_uuid > baseboard_serial > MAC of the first physical NIC.
-$placeholder = '^(|default string|to be filled by o\.e\.m\.?|system serial number|chassis serial number|base board serial number|serialnumber|none|n/?a|not specified|not applicable|invalid|oem|o\.e\.m\.?|0+|1234567890|123456789|x+|\.+)$'
-function Test-RealId { param($v) if ($null -eq $v) { return $false }; return -not (([string]$v).Trim().ToLowerInvariant() -match $placeholder) }
+# The rules live in OrbitCommon.ps1 (Get-OrbitIdentityFacts): the updater and the installer use the same ones.
+function Test-RealId { param($v) return (Test-OrbitRealId $v) }
 $csp = @(Get-Cim1 'Win32_ComputerSystemProduct') | Select-Object -First 1
 $bb  = @(Get-Cim1 'Win32_BaseBoard') | Select-Object -First 1
-$uuid = if ($csp) { Get-Trim $csp.UUID } else { $null }
-if ($uuid -and ($uuid -match '^[0F-]+$' -or $uuid -eq '03000200-0400-0500-0006-000700080009')) { $uuid = $null }
-$bbSerial = if ($bb) { Get-Trim $bb.SerialNumber } else { $null }
-$biosSerial = if ($bios) { Get-Trim $bios.SerialNumber } else { $null }
-$firstMac = $null
-try {
-    foreach ($n in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
-        if ($n.NetworkInterfaceType -eq 'Ethernet' -or $n.NetworkInterfaceType -eq 'Wireless80211') {
-            $b = $n.GetPhysicalAddress().GetAddressBytes()
-            if ($b.Length -eq 6 -and $n.Description -notmatch 'Virtual|Hyper-V|VPN|TAP|Loopback|Bluetooth') { $firstMac = (($b | ForEach-Object { $_.ToString('X2') }) -join ':'); break }
-        }
-    }
-} catch { }
-$deviceKey = $null; $deviceKeySource = $null
-if (Test-RealId $biosSerial) { $deviceKey = $biosSerial; $deviceKeySource = 'bios_serial' }
-elseif ($uuid) { $deviceKey = $uuid; $deviceKeySource = 'system_uuid' }
-elseif (Test-RealId $bbSerial) { $deviceKey = $bbSerial; $deviceKeySource = 'baseboard_serial' }
-elseif ($firstMac) { $deviceKey = $firstMac; $deviceKeySource = 'mac' }
+$idFacts = Get-OrbitIdentityFacts -Bios $bios -Product $csp -BaseBoard $bb
+$uuid = $idFacts.Uuid
+$bbSerial = $idFacts.BaseboardSerial
+$biosSerial = $idFacts.BiosSerial
+$deviceKey = $idFacts.DeviceKey; $deviceKeySource = $idFacts.Source
+# Agent 0.3.0 (lab bug L10): installed with another PC's key = this PC is a copy of that PC (a disk image). The updater
+# and the installer (SYSTEM) renew its Orbit identity; this item only tells Orbit, so the Pending page can say so.
+$copyReport = Get-OrbitCopyReport -State (Read-OrbitInstalledState) -Facts $idFacts
 
 # ---- Chassis (Pending-page type guess: rack server vs desktop "shared PC") ----
 # Win32_SystemEnclosure.ChassisTypes (SMBIOS): 23 rack; 17 main system, 22 storage, 25 multi-system,
@@ -457,6 +447,8 @@ $result = [ordered]@{
     windows_activation = Get-WindowsActivation   # collected last: the query ran in parallel
     uptime_seconds  = $uptime
     mesh_node_id    = $meshNodeId
+    copied_from     = $copyReport.copied_from
+    identity_renewed = $copyReport.identity_renewed
     agent_version   = $script:OrbitVersion
     collected_at    = Get-OrbitNowIso
 }

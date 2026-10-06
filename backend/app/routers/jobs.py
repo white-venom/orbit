@@ -53,6 +53,7 @@ KIND_RIGHTS = {
     messages_core.KIND: "messages.send",
     updates_core.KIND: "updates.install",
     "policy.apply": "restrictions.assign",  # Phase 3 "Apply now" (app/restrictions.py)
+    "agent.push_install": "devices.install",  # "Install Orbit by IP" (app/push_install.py)
 }
 JOB_RIGHTS = (
     "power.control",
@@ -62,6 +63,7 @@ JOB_RIGHTS = (
     "messages.send",
     "updates.install",
     "restrictions.assign",
+    "devices.install",
 )
 OUTPUT_PREVIEW = 4000  # characters of output per device in the job page; the rest via /targets/{id}
 CONTROL_TYPES = ("pc", "server", "rdp_server", "shared_pc", "rdp_client")  # devices with an Orbit agent

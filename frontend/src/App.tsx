@@ -16,9 +16,12 @@ import { OverviewPage } from '@/pages/overview'
 
 const DevicesPage = lazy(() => import('@/pages/devices').then((m) => ({ default: m.DevicesPage })))
 const DeviceDetailPage = lazy(() => import('@/pages/device-detail').then((m) => ({ default: m.DeviceDetailPage })))
+// Remote → Files: Orbit's file explorer for one PC.
+const DeviceFilesPage = lazy(() => import('@/pages/device-files').then((m) => ({ default: m.DeviceFilesPage })))
 const PendingPage = lazy(() => import('@/pages/pending').then((m) => ({ default: m.PendingPage })))
 const RdpPage = lazy(() => import('@/pages/rdp').then((m) => ({ default: m.RdpPage })))
 const LoginsPage = lazy(() => import('@/pages/logins').then((m) => ({ default: m.LoginsPage })))
+const AlertsPage = lazy(() => import('@/pages/alerts').then((m) => ({ default: m.AlertsPage })))
 const SecurityPage = lazy(() => import('@/pages/security').then((m) => ({ default: m.SecurityPage })))
 const LinesPage = lazy(() => import('@/pages/lines').then((m) => ({ default: m.LinesPage })))
 const FirewallsPage = lazy(() => import('@/pages/firewalls').then((m) => ({ default: m.FirewallsPage })))
@@ -127,6 +130,16 @@ function Routed() {
           }
         />
         <Route
+          path="devices/:id/files"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate perm="remote.control">
+                <DeviceFilesPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
           path="pending"
           element={
             <Suspense fallback={<PageFallback />}>
@@ -162,6 +175,16 @@ function Routed() {
             <Suspense fallback={<PageFallback />}>
               <Gate perm="devices.view">
                 <SecurityPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="alerts"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate perm="alerts.view">
+                <AlertsPage />
               </Gate>
             </Suspense>
           }

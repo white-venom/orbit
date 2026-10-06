@@ -16,6 +16,8 @@ from . import linux as linux_os
 from . import market_hours as mhours
 from . import risk
 from .data_usage import attach_totals as attach_data_totals
+from .device_categories import ref as category_ref
+from .device_identity import copy_notes
 from .logons import logon_query, logons_out, visible_conditions
 from .models import Device, Firewall, Line, LogonEvent, RdpSession, Room
 from .net_purpose import internet_expected, load_index
@@ -65,7 +67,7 @@ FIRST_REPORT_NOTE = "Waiting for the PC's first report (usually 1 to 5 minutes):
 
 
 def device_query() -> Any:
-    return select(Device).options(joinedload(Device.room).joinedload(Room.branch))
+    return select(Device).options(joinedload(Device.room).joinedload(Room.branch), joinedload(Device.category))
 
 
 # A real PC reports about 100 installed programs and 40 open ports: most of a device row. Only the device page, the
@@ -172,9 +174,21 @@ def device_summary(
         department=d.department,
         asset_tag=d.asset_tag,
         consent=consent_of(d),
+        category=category_ref(d.category),
+        monitors_count=monitors_count(d.hardware, lv.screens_max),
         **_serves_fields(d),
         **_inventory_fields(d),
     )
+
+
+def monitors_count(hardware: Any, screens_max: int | None) -> int | None:
+    """Connected monitors: the EDID list of orbit.inventory when it has entries, else the most screens any session
+    reports, else None (unknown). An empty EDID list (a VM, an RDP-only box) falls back to the sessions' screens."""
+    mons = hardware.get("monitors") if isinstance(hardware, dict) else None
+    edid = sum(1 for m in mons if isinstance(m, dict)) if isinstance(mons, list) else 0
+    if edid > 0:
+        return edid
+    return screens_max if screens_max is not None and screens_max > 0 else None
 
 
 def _serves_fields(d: Device) -> dict[str, Any]:
@@ -294,13 +308,17 @@ def summaries(db: Session, provider: Provider, devices: list[Device]) -> list[tu
     index = load_index(db)
     carried = carried_rooms(db, devices)  # pending agent PCs that replaced a placed RDP-only record
     requested = requested_rooms(db, devices)  # pending PCs that asked for a room in Orbit Setup (wins over carried)
+    copies = copy_notes(db, devices)  # pending PCs whose agent says they are a copy of another PC (wins over all)
     out = []
     for d in devices:
         lv = live.get(d.id, DeviceLive())
         # Open RDP sessions on it: RDP servers and shared PCs always (0 = none), a PC / server only while it hosts some.
         sc = sum(counts.get(d.id, {}).values()) if is_session_host(d, set(counts)) else None
         s = device_summary(d, lv, sc, internet_expected(d, index))
-        if d.id in requested:
+        if d.id in copies:
+            # "Copy of <original>? ...": no room is suggested, an admin looks at it first.
+            s.suggested_room_id, s.placement_note = None, copies[d.id]
+        elif d.id in requested:
             s.suggested_room_id, s.placement_note = requested[d.id]
         elif d.id in carried:
             s.suggested_room_id, s.placement_note = carried[d.id]

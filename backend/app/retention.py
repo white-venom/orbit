@@ -322,6 +322,20 @@ def run_nightly(db: Session, now: datetime | None = None, stop: Callable[[], boo
         {"at": iso(res.at), "seconds": res.seconds, "removed": res.removed, "more": res.more, "stopped": res.stopped},
         None,
     )
+    # One audit row per run with the rows deleted per kind (C21.17): the last-run setting is overwritten every night.
+    db.add(
+        AuditLog(
+            username="system",
+            action="retention.run",
+            detail={
+                "removed": res.removed,
+                "total": res.total,
+                "more": res.more,
+                "stopped": res.stopped,
+                "seconds": res.seconds,
+            },
+        )
+    )
     db.commit()
     if res.total or res.more:
         log.info(

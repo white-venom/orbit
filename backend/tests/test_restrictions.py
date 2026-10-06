@@ -6,8 +6,10 @@ sheets and migration 0017."""
 
 from __future__ import annotations
 
+import base64
 import io
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,9 @@ import pytest
 from alembic.config import Config
 from conftest import STAFF_PASSWORD, db_url_for, login, make_settings, room_id, staff_client
 from control_helpers import audit_rows, dev_id, link_devices, run_jobs, step_up
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from sqlalchemy import inspect, select, text
@@ -45,6 +50,10 @@ from app.timeutil import utcnow
 
 SECRET = "ab" * 32
 AUTH = {"Authorization": f"Orbit-Agent {SECRET}"}
+
+
+def _until(days: float) -> str:
+    return (utcnow() + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _db(c: TestClient) -> Any:
@@ -184,7 +193,13 @@ def test_precedence_default_branch_room_rdp_host_device(admin: TestClient) -> No
 
 def test_exception_replaces_one_setting(admin: TestClient) -> None:
     pc = dev_id(admin, "BR2-R1-PC02")
-    body = {"setting": "usb_storage", "mode": "enforce", "value": "company_only", "note": "KYC scans to pendrive"}
+    body = {
+        "setting": "usb_storage",
+        "mode": "enforce",
+        "value": "company_only",
+        "note": "KYC scans to pendrive",
+        "until": _until(7),
+    }
     assert admin.post(f"/api/restrictions/devices/{pc}/exceptions", json=body).json()["code"] == "step_up_required"
     step_up(admin, DEV_ADMIN_PASSWORD)
     r = admin.post(f"/api/restrictions/devices/{pc}/exceptions", json=body)
@@ -212,6 +227,51 @@ def test_exception_replaces_one_setting(admin: TestClient) -> None:
 # ---- the agent's policy ------------------------------------------------------------------------------------------
 
 
+def _verified(c: TestClient, body: dict[str, Any]) -> dict[str, Any]:
+    """The policy of a signed answer ({"policy", "sig", "key_id"}), after its signature checked out with the public key
+    the installer would fetch (GET /api/agent/policy-key)."""
+    assert set(body) == {"policy", "sig", "key_id"}
+    pem = TestClient(c.app).get("/api/agent/policy-key").text  # public route, no identity
+    pub = serialization.load_pem_public_key(pem.encode())
+    pub.verify(base64.b64decode(body["sig"], validate=True), body["policy"].encode("utf-8"), padding.PKCS1v15(), hashes.SHA256())
+    return json.loads(body["policy"])  # type: ignore[no-any-return]
+
+
+def test_policy_signature_verifies_and_a_changed_policy_fails(admin: TestClient) -> None:
+    c = TestClient(admin.app)
+    key = _device(admin, "HO-R2-PC07").device_key
+    _set_identity(admin, "HO-R2-PC07")
+    r = c.get("/api/agent/policy", params={"device_key": key}, headers=AUTH)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert len(base64.b64decode(body["sig"])) == 384  # RSA-3072
+    pem = c.get("/api/agent/policy-key")  # public: no identity header
+    assert pem.status_code == 200 and pem.text.startswith("-----BEGIN PUBLIC KEY-----")
+    pub = serialization.load_pem_public_key(pem.text.encode())
+    sig = base64.b64decode(body["sig"])
+    pub.verify(sig, body["policy"].encode("utf-8"), padding.PKCS1v15(), hashes.SHA256())  # raises when it is wrong
+    # One changed byte of the policy, or a signature from another policy, fails.
+    tampered = body["policy"].replace('"enforce"', '"off"', 1)
+    assert tampered != body["policy"]
+    with pytest.raises(InvalidSignature):
+        pub.verify(sig, tampered.encode("utf-8"), padding.PKCS1v15(), hashes.SHA256())
+    # The JSON form has the update-pubkey.txt format and the same key id as the answer.
+    kj = c.get("/api/agent/policy-key", params={"format": "json"}).json()
+    assert kj["alg"] == "RSA-PKCS1-SHA256" and kj["key_id"] == body["key_id"] and len(kj["key_id"]) == 16
+    n, e = int.from_bytes(base64.b64decode(kj["n"]), "big"), int.from_bytes(base64.b64decode(kj["e"]), "big")
+    assert n == pub.public_numbers().n and e == pub.public_numbers().e and n.bit_length() == 3072
+    # The key is made once and kept: a second answer uses the same key; the private file is never served.
+    r2 = c.get("/api/agent/policy", params={"device_key": key}, headers=AUTH)
+    assert r2.json()["key_id"] == body["key_id"]
+    key_dir = Path(admin.app.state.settings.policy_key_dir)  # type: ignore[attr-defined]
+    private = key_dir / "policy-sign-private.pem"
+    assert private.exists() and "PRIVATE KEY" in private.read_text()
+    if os.name == "posix":
+        assert (private.stat().st_mode & 0o777) == 0o600 and (key_dir.stat().st_mode & 0o777) == 0o700
+    assert "PRIVATE" not in pem.text and "PRIVATE" not in json.dumps(kj)
+    assert c.get("/api/agent/policy-key", params={"format": "xml"}).status_code == 422
+
+
 def test_agent_policy_identity_rules_and_format(admin: TestClient) -> None:
     c = TestClient(admin.app)
     key = _device(admin, "HO-R2-PC07").device_key
@@ -227,7 +287,7 @@ def test_agent_policy_identity_rules_and_format(admin: TestClient) -> None:
     _set_identity(admin, "HO-R2-PC07")
     r = c.get("/api/agent/policy", params={"device_key": key}, headers=AUTH)
     assert r.status_code == 200, r.text
-    p = r.json()
+    p = _verified(admin, r.json())
     assert set(p) == {
         "format",
         "policy_version",
@@ -257,21 +317,22 @@ def test_agent_policy_identity_rules_and_format(admin: TestClient) -> None:
     pending = _device(admin, "HO-R2-PC26")
     _set_identity(admin, "HO-R2-PC26")
     r = c.get("/api/agent/policy", params={"device_key": pending.device_key}, headers=AUTH)
-    assert r.status_code == 200 and {k: r.json()[k] for k in all_off} == all_off
+    assert r.status_code == 200 and {k: _verified(admin, r.json())[k] for k in all_off} == all_off
     retired = _device(admin, "HO-R2-PC08")
     _set_identity(admin, "HO-R2-PC08")
     with _db(admin) as db:
         db.get(Device, retired.id).state = "retired"
         db.commit()
     r = c.get("/api/agent/policy", params={"device_key": retired.device_key}, headers=AUTH)
-    assert r.status_code == 200 and r.json()["settings"] == {} and len(r.json()["policy_version"]) == 16
+    got = _verified(admin, r.json())
+    assert r.status_code == 200 and got["settings"] == {} and len(got["policy_version"]) == 16
     linux = _device(admin, "HO-R2-PC09")
     _set_identity(admin, "HO-R2-PC09")
     with _db(admin) as db:
         db.get(Device, linux.id).os = {"family": "linux", "name": "Ubuntu 24.04.1 LTS"}
         db.commit()
     r = c.get("/api/agent/policy", params={"device_key": linux.device_key}, headers=AUTH)
-    assert r.status_code == 200 and r.json()["settings"] == {}
+    assert r.status_code == 200 and _verified(admin, r.json())["settings"] == {}
     assert linux.id not in {i["device_id"] for i in admin.get("/api/restrictions/compliance").json()["items"]}
     # Rate limit per device key
     codes = [c.get("/api/agent/policy", params={"device_key": key}, headers=AUTH).status_code for _ in range(12)]
@@ -837,3 +898,4 @@ def test_agentless_and_pending_devices_get_no_policy(admin: TestClient) -> None:
         assert db.scalar(select(RestrictionAssignment).where(RestrictionAssignment.target == "default")) is not None
         assert db.scalar(select(RestrictionBlocked.id).limit(1)) is not None  # demo blocked USB drives
     assert login(TestClient(admin.app), "nobody", "x").status_code == 401
+

@@ -16,6 +16,7 @@ from fastapi import Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from . import alerts
 from .exchange_lines import exchange_events, is_exchange
 from .linux import is_linux
 from .logons import sync_logons
@@ -88,6 +89,7 @@ async def live_loop(factory: Callable[[], Session], provider: Provider, state: L
     def run_once() -> None:
         with factory() as db:
             refresh(db, provider, state)
+            alerts.maybe_sync(db, provider)  # the Alerts tab: at most once a minute, never raises
 
     while not stop.is_set():
         try:

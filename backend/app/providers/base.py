@@ -43,6 +43,17 @@ class DeviceLive:
     # Health without the "LAN only" (scope=internet) triggers. Used when internet isn't expected on the
     # device (all its IPs in trading networks); None = same as health.
     health_lan_ok: str | None = None
+    # The most screens any signed-in session reports (orbit.users screens, session helper); None = not reported.
+    screens_max: int | None = None
+
+
+@dataclass
+class LiveScreen:
+    """One screen of a user's session (session helper: [System.Windows.Forms.Screen]::AllScreens)."""
+
+    w: int
+    h: int
+    primary: bool = False
 
 
 @dataclass
@@ -102,6 +113,8 @@ class LiveUser:
     # older agent that doesn't send the field). helper_reported: the agent sends the field at all (0.3.0+).
     helper_version: str | None = None
     helper_reported: bool = False
+    # The session's screens (agent 0.3.0+ helper); None = not reported (older helper or agent), [] never used.
+    screens: list[LiveScreen] | None = None
 
 
 @dataclass

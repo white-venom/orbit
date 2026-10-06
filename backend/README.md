@@ -39,7 +39,8 @@ All of them use the `ORBIT_` prefix. They can also go in `backend/.env`.
 | `ORBIT_SECRET_KEY` | dev value | Signs the session JWT. **Set a long random value in production.** |
 | `ORBIT_ENCRYPTION_KEY` | derived | Fernet key for firewall secrets. Set it in production and never change it afterwards. |
 | `ORBIT_COOKIE_SECURE` | `false` | `true` when served over HTTPS (Caddy) |
-| `ORBIT_SESSION_HOURS` | `12` | How long a login lasts |
+| `ORBIT_SESSION_HOURS` | `12` | How long a login lasts at most (the cookie also ends when the browser closes) |
+| `ORBIT_REMEMBER_DAYS` | `7` | How long a login with "Remember me on this computer" lasts (1–30). Super admins can turn the box off in Settings → Sign-in |
 | `ORBIT_DATA_SOURCE` | `demo` | `demo` or `zabbix` |
 | `ORBIT_ZABBIX_URL` | – | e.g. `http://zabbix-web:8080` (`/api_jsonrpc.php` is added automatically) |
 | `ORBIT_ZABBIX_TOKEN` | – | A Zabbix API token (Users → API tokens) |

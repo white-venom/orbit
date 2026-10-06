@@ -12,10 +12,12 @@ import {
   linkText,
   makerAndModel,
   monitorText,
+  monitorsCountText,
   namesText,
   pcDataMissing,
   printerFlags,
   screenLockView,
+  screensText,
   topApps,
   wifiSignalStatus,
   type ActivityDay,
@@ -75,6 +77,17 @@ describe('hardware text', () => {
     expect(monitorText({ manufacturer: 'Dell', model: 'DELL P2419H', serial: 'CN0AB', year: 2021 })).toBe('Dell P2419H · 2021 · serial CN0AB')
     expect(monitorText({ manufacturer: 'LG', model: '22MK400', serial: null, year: null })).toBe('LG 22MK400')
     expect(monitorText({ manufacturer: null, model: null, serial: null, year: null })).toBe('Monitor')
+  })
+
+  it('words the monitor count and a session\'s screens', () => {
+    expect(monitorsCountText(3)).toBe('3 monitors')
+    expect(monitorsCountText(1)).toBe('1 monitor')
+    expect(monitorsCountText(0)).toBe('')
+    expect(monitorsCountText(null)).toBe('')
+    expect(screensText([{ w: 1920, h: 1080 }, { w: 1920, h: 1080 }])).toBe('2 screens: 1920×1080, 1920×1080')
+    expect(screensText([{ w: 2560, h: 1440 }])).toBe('1 screen: 2560×1440')
+    expect(screensText(null)).toBe('')
+    expect(screensText([])).toBe('')
   })
 
   it('names the maker once in "make and model" (QA B6: "HP HP ProDesk")', () => {

@@ -38,4 +38,17 @@ describe('remember texts', () => {
     expect(rememberSummary({ remember_days: 30, session_hours: 1 })).toContain('30 days')
     expect(rememberSummary({ remember_days: 30, session_hours: 1 })).toContain('after 1 hour at most')
   })
+
+  it('mentions the idle limit when it is shorter than the remembered sign-in', () => {
+    expect(rememberHint(7, 3)).toBe("Stay signed in for 7 days (or until it is not used for 3 days). Don't tick this on a shared PC.")
+    expect(rememberHint(7, 1)).toContain('not used for 1 day)')
+    expect(rememberSummary({ remember_days: 7, session_hours: 12, remember_idle_days: 3 })).toBe(
+      'Ticked, the browser stays signed in for 7 days, or until it is not used for 3 days. Not ticked, the sign-in ends ' +
+        'when the browser closes, and after 12 hours at most.',
+    )
+    // Not shorter (or unknown): nothing to add.
+    expect(rememberHint(3, 3)).toBe("Stay signed in for 3 days. Don't tick this on a shared PC.")
+    expect(rememberHint(7, 0)).toBe("Stay signed in for 7 days. Don't tick this on a shared PC.")
+    expect(rememberSummary({ remember_days: 2, session_hours: 12, remember_idle_days: 5 })).not.toContain('not used')
+  })
 })

@@ -1,6 +1,23 @@
 /* Orbit Setup download page: a night-sky theme (stars, stardust, a ringed planet in orbit).
-   No web fonts, scripts or trackers: one HTML file and this CSS file. The site's CSP allows no inline styles,
-   so every style lives here. Motion stops when the PC asks for less motion. */
+   No scripts or trackers: one HTML file, this CSS file and two self-hosted fonts (fonts/, SIL Open Font License:
+   Inter for text, Space Grotesk for headings; Latin, variable weight). The site's CSP allows no inline styles and
+   fonts only from the site itself, so everything lives here. Motion stops when the PC asks for less motion. */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/inter-latin-var.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("fonts/space-grotesk-latin-var.woff2") format("woff2");
+}
 
 :root {
   --space: #050914;
@@ -38,7 +55,8 @@
   --space-6: 24px;
   --space-8: 32px;
   --space-10: 40px;
-  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-display: "Space Grotesk", "Inter", "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", Consolas, "SFMono-Regular", Menlo, monospace;
   --ease: 160ms ease-out;
   color-scheme: dark;
@@ -60,7 +78,8 @@ body {
   overflow-x: hidden;
 }
 
-h1, h2, h3 { margin: 0; letter-spacing: -0.01em; line-height: 1.2; }
+h1, h2, h3 { margin: 0; letter-spacing: -0.01em; line-height: 1.2; font-family: var(--font-display); }
+.brand-name, .btn-title, .step-num { font-family: var(--font-display); }
 p { margin: 0; }
 a { color: var(--link); text-underline-offset: 3px; }
 a:hover { text-decoration-thickness: 2px; }
@@ -146,13 +165,6 @@ strong { font-weight: 600; color: var(--text); }
 }
 .top-inner { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 64px; }
 .brand { display: inline-flex; align-items: center; gap: var(--space-3); font-weight: 650; font-size: 19px; letter-spacing: .01em; }
-.pill {
-  display: inline-flex; align-items: center; gap: var(--space-2);
-  font-size: 13px; font-weight: 500; line-height: 18px; color: var(--text-muted);
-  background: rgb(15 23 42 / .55); border: 1px solid var(--glass-border); border-radius: 999px;
-  padding: 4px 12px;
-}
-.pill .ico { width: 15px; height: 15px; color: var(--ok); }
 
 /* ------------------------------------------------------------------ hero */
 .hero {
@@ -275,6 +287,28 @@ figcaption { display: flex; align-items: center; gap: var(--space-2); margin-top
   background: var(--ss-mark); color: var(--ss-mark-text); font-size: 12px; font-weight: 700;
 }
 
+/* ------------------------------------------------------------------ Linux PCs and servers */
+.hero-alt { margin-top: var(--space-3); color: var(--text-subtle); font-size: 14px; }
+.cmd { margin-top: var(--space-6); max-width: 900px; }
+.cmd-label { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); font-size: 14px; color: var(--text-muted); }
+.cmd-label .ico { color: #A5B4FC; }
+/* One command, copied by selecting it (the page has no scripts, so no copy button). It wraps on small screens; a
+   copy still gets one line. */
+.cmd-box {
+  margin: 0; padding: var(--space-4) var(--space-5);
+  background: rgb(2 6 23 / .8); border: 1px solid var(--glass-border-strong); border-radius: var(--radius-lg);
+  font-family: var(--mono); font-size: 15px; line-height: 1.65; color: #E0E7FF;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .05), 0 14px 36px -14px rgb(0 0 0 / .7);
+}
+.cmd-box code { -webkit-user-select: all; user-select: all; }
+.cmd-prompt { color: var(--text-subtle); -webkit-user-select: none; user-select: none; }
+.cmd-hint { margin-top: var(--space-2); font-size: 13px; color: var(--text-subtle); }
+.steps.steps-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.step code { font-size: 14px; color: var(--text); }
+.linux-it { margin-top: var(--space-5); font-size: 13px; color: var(--text-subtle); max-width: 90ch; overflow-wrap: anywhere; }
+.linux-it code { font-size: 12px; }
+
 /* ------------------------------------------------------------------ the planet's edge + footer */
 .horizon { position: relative; height: 200px; margin-top: var(--space-8); pointer-events: none; }
 .horizon svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
@@ -296,6 +330,7 @@ figcaption { display: flex; align-items: center; gap: var(--space-2); margin-top
   .hero { grid-template-columns: 1fr; gap: var(--space-4); padding-top: var(--space-10); padding-bottom: var(--space-6); }
   .system { max-width: 420px; }
   .ss-pair { grid-template-columns: 1fr; }
+  .steps.steps-3 { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 640px) {
@@ -305,7 +340,7 @@ figcaption { display: flex; align-items: center; gap: var(--space-2); margin-top
   .section h2 { font-size: 23px; }
   .steps { grid-template-columns: 1fr; }
   .btn-primary { display: flex; width: 100%; }
-  .pill { font-size: 12px; padding: 3px 10px; }
+  .cmd-box { font-size: 13.5px; padding: var(--space-3) var(--space-4); }
   .ss-title { font-size: 21px; }
   .ss-body { padding: 18px 18px 10px; }
   .foot-help { margin-left: 0; }

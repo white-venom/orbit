@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DeviceDetail } from './types'
-import { failureText, jobFinished, progressText, showsScreenshotButton, type ScreenshotJob } from './screenshots'
+import { failureText, jobFinished, progressText, showsScreenshotButton, skipLine, skipText, type ScreenshotJob } from './screenshots'
 
 const dev = (over: Partial<DeviceDetail>): DeviceDetail =>
   ({ id: 1, hostname: 'BR1-R1-PC01', type: 'pc', discovered_by: 'agent', ...over }) as DeviceDetail
@@ -47,6 +47,22 @@ describe('screenshot helpers', () => {
     expect(failureText(job({ status: 'done', target_status: 'ok', skipped: ['session 3: disconnected, no picture'] }), 0)).toMatch(
       /disconnected/,
     )
+    expect(failureText(job({ status: 'done', target_status: 'ok', skipped: ['session 1: the picture could not be saved'] }), 0)).toMatch(
+      /could not save the picture/,
+    )
+    expect(failureText(job({ status: 'done', target_status: 'ok', skipped: ['session 1: the capture took longer than 30 seconds'] }), 0)).toMatch(
+      /too long/,
+    )
     expect(failureText(job({ status: 'running', target_status: 'failed', reason: 'PC offline' }), 0)).toBe('PC offline')
+    expect(failureText(job({ status: 'done', target_status: 'ok', skipped: ['nobody is signed in'] }), 0)).toBe(
+      'No one is signed in on this PC right now, so there is no screen to capture.',
+    )
+  })
+
+  it('writes one plain line per skipped session', () => {
+    expect(skipText('nobody is signed in')).toMatch(/^No one is signed in/)
+    expect(skipLine('session 3 (anil): disconnected, no picture')).toBe('Session 3 (anil): disconnected')
+    expect(skipLine('session 2: the picture could not be saved')).toMatch(/^Session 2: The PC could not save/)
+    expect(skipLine('nobody is signed in')).toMatch(/^No one is signed in/)
   })
 })

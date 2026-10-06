@@ -19,7 +19,7 @@
 **Or your own PC** (looks more real; do it before the demo, about 10 minutes, Windows admin password needed). A normal Windows 10/11 PC on the office LAN (192.168.5.x) — **not** this PC (WIN-OBU4J742GQC already has it); the trader PC only outside market hours.
 
 1. Dashboard → **Admin → Install codes** → **New code**: pick the branch / room, valid 1 day, a few PCs → copy the code (like `K7P-4QX-M2`).
-2. On the demo PC open **https://orbit-setup-taupe.vercel.app** (or `https://192.168.5.67:8443/get`; at the certificate warning click Advanced → Continue) → **Download Orbit Setup**.
+2. On the demo PC open **https://orbitsetup.vercel.app** (or `https://192.168.5.67:8443/get`; at the certificate warning click Advanced → Continue) → **Download Orbit Setup**.
 3. Run it. Windows says "Windows protected your PC" → **More info → Run anyway** → **Yes** (admin password).
 4. Type the install code → fill in the PC's name (alias), branch, room (user / department optional) → read the consent → **Install**. Takes 2–3 minutes.
 5. The old "Zabbix Agent 2 cannot be stopped" first-install bug is fixed in 0.2.6 (live since 4 Oct). Use the Orbit Setup from the page above: older copies (0.2.5) install but can't send the PC's details.

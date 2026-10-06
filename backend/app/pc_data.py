@@ -44,6 +44,7 @@ from . import pc_inventory
 from .agent_updates import agent_version_for
 from .config import Settings
 from .data_usage import ist_today
+from .linux import is_linux
 from .models import AppSetting, AppUsageDay, Device, DeviceEvent, Event, UserActivityDay
 from .providers.base import Provider
 from .timeutil import parse_ts, utcnow
@@ -587,7 +588,7 @@ def activity_view(
         "device_id": device.id,
         "work_hours": work_hours,
         "app_usage": app_usage,
-        "needs_agent": not has_any and not agent_at_least(agent_version_for(db, device)),
+        "needs_agent": not has_any and not is_linux(device) and not agent_at_least(agent_version_for(db, device)),
         "last_update": db.scalar(
             select(func.max(UserActivityDay.updated_at)).where(UserActivityDay.device_id == device.id)
         ),
@@ -615,5 +616,7 @@ def event_list(db: Session, device: Device, kinds: list[str] | None, limit: int,
         "items": [{"id": e.id, "at": e.at, "kind": e.kind, "title": e.title, "detail": e.detail or {}} for e in items],
         "total": int(db.scalar(tq) or 0),
         "counts": counts,
-        "needs_agent": sum(counts.values()) == 0 and not agent_at_least(agent_version_for(db, device)),
+        "needs_agent": sum(counts.values()) == 0
+        and not is_linux(device)
+        and not agent_at_least(agent_version_for(db, device)),
     }

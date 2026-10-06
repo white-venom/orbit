@@ -7,6 +7,7 @@ The project was called **FlashControl** in the early planning chat. It is now **
 ## Working with the user
 - The user may write in Hinglish, but **reply in simple English** (user asked on 2026-09-25). Use short lists and no long explanations.
 - **Everything in the repo is English only**: UI text, error messages, docs, setup guides, READMEs, comments and commit messages.
+- **Helpers (the user's rules, 5 Oct 2026):** the lead picks each helper's model and effort from the task (cheap model for simple work, mid for clear single-area changes, top for cross-cutting, security-sensitive or audit work) and stays token-efficient. A helper stopped by a safety filter is restarted on another model with a narrower, plain brief; one stopped by a usage limit is resumed after the reset. A continuous auditor checks finished work and keeps `docs/project/AUDIT.md`; weak work is redone with a stronger model or more effort. Every user request goes into `docs/project/REQUESTS.md`. Details: `docs/project/COORDINATION.md`.
 - **Several working sessions and their helper agents may work at the same time.** Every session and every helper reads **`docs/project/COORDINATION.md`** first, takes its live lock before any live step, claims shared files there before editing, and adds a log line when done (rules at the top of that file).
 - **Project documents live in `docs/project/`**: OVERVIEW, PHASES, PROGRESS, DECISIONS and REPO-MAP.
   - Start a new session by reading `docs/project/PROGRESS.md` ("Right now" and "Next steps").
@@ -211,6 +212,8 @@ The user agreed to this plan on 2026-09-24 and is committing it to their head/bo
 | 3 | Restrictions: USB, downloads, copy-paste (RDP clipboard reliable; in-PC copy-paste is weak) and the other blocks per group, with a compliance view | 2–3 weeks |
 | 4 | Firewall control | 2 weeks |
 | 5 | n8n automations: alerts to Telegram/WhatsApp/email with escalation to admin 2, hardware-change and new-software alerts, auto email to the ISP when a line is down, daily reports and the monthly lease line report, nightly firewall config backups, Google Sheets inventory sync | 1–2 weeks |
+
+**Change (user, 2026-10-06):** Phase 4 (firewall control) moved up to run now, alongside Phase 3. Added to it: a read-only firewall panel (IPs, port-forwards, open ports), a "Publish a server" action, and PCs on other networks reaching Orbit through one port-forward per office firewall instead of a step per PC (`docs/project/PHASES.md` "Phase 4 moved up", `PHASE4-PLAN.md`).
 
 n8n runs as one more container on the Orbit server. Orbit and Zabbix send it events by webhook. n8n handles automations **only**. Monitoring, control, screenshots and firewall actions stay in the Orbit backend, and Orbit must keep working if n8n is down.
 

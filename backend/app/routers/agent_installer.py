@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 
 from .. import agent_installer as ai
 from .. import agent_updates as au
-from .. import audit
+from .. import audit, linux_installer_ca
 from ..deps import DbDep, SettingsDep, current_user, require_permission, session_user
 from ..errors import ApiError, forbidden, not_found
 from ..models import Device, User
@@ -48,6 +48,11 @@ class LinuxInstallerOut(BaseModel):
     sha256: str | None = None  # the dialog's `sha256sum -c` line checks the download with it
     built_at: Ts | None = None
     reason: str | None = None  # plain English, when available is false
+    # The Orbit root CA in the tarball (public; PEM). The dialog's download line pins it with curl --cacert instead of
+    # curl -k (security review C11). None: no download line, the file is copied to the device by hand.
+    root_ca_pem: str | None = None
+    # The name the dashboard's certificate is for (ORBIT_PUBLIC_URL's host): curl --resolve <name>:<port>:<host IP>.
+    site_name: str | None = None
 
 
 class AgentInstallerOut(BaseModel):
@@ -150,6 +155,8 @@ def _linux_out(settings: SettingsDep) -> LinuxInstallerOut:
         size_bytes=f.size_bytes,
         sha256=f.sha256,
         built_at=f.built_at,
+        root_ca_pem=linux_installer_ca.root_ca(f),
+        site_name=linux_installer_ca.site_name(settings.public_url),
     )
 
 

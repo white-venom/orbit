@@ -61,6 +61,10 @@ Permission = Literal[
     "restrictions.unlock",
     "firewall.control",
     "audit.view",
+    "alerts.view",
+    "alerts.manage",
+    "placement.view",
+    "placement.manage",
 ]
 
 
@@ -136,8 +140,15 @@ class PasswordIn(BaseModel):
     password: str = Field(max_length=256)
 
 
+class TotpDisableIn(BaseModel):
+    """Turning 2-step verification off needs both the password and a current code (security review C16)."""
+
+    password: str = Field(max_length=256)
+    code: str = Field(default="", max_length=16)
+
+
 class StepUpIn(BaseModel):
-    """Confirm it's you before a sensitive action: your password, or (super admins with 2FA on) a 2FA code."""
+    """Confirm it's you before a sensitive action: your password, or a 2FA code (required when 2FA is on)."""
 
     password: str | None = Field(default=None, max_length=256)
     totp_code: str | None = Field(default=None, max_length=16)
@@ -150,7 +161,7 @@ class StepUpOut(BaseModel):
 class StepUpStateOut(BaseModel):
     active: bool
     expires_at: Ts | None = None
-    # "password", plus "totp" for a super admin who has 2-step verification on.
+    # ["password"], or ["totp"] for someone who has 2-step verification on (then the code is required).
     methods: list[Literal["password", "totp"]]
 
 
@@ -376,6 +387,14 @@ class UserAppOut(BaseModel):
     mem_mb: float | None = None
 
 
+class ScreenOut(BaseModel):
+    """One screen of a signed-in session (session helper, agent 0.3.0+): resolution in pixels."""
+
+    w: int
+    h: int
+    primary: bool = False
+
+
 class DeviceUserOut(BaseModel):
     """One logged-in user session on a device. cpu_pct / mem_pct are shares of the whole machine.
     connections = established TCP connections of the user's programs: a network-activity proxy,
@@ -405,6 +424,8 @@ class DeviceUserOut(BaseModel):
     # a short note when it is older than the device's agent or missing (app/device_users.py helper_note).
     helper_version: str | None = None
     helper_note: str | None = None
+    # This session's screens (a Remote Desktop session with several monitors lists them too); null = not reported.
+    screens: list[ScreenOut] | None = None
 
 
 class UsersTotalsOut(BaseModel):
@@ -463,6 +484,16 @@ class DeviceConsentOut(BaseModel):
     at: Ts
     by: str | None
     version: str | None
+
+
+class DeviceCategoryRef(BaseModel):
+    """The device's category (app/device_categories.py): what the PC is used for. market_hours_guard = protected
+    during market hours (restart, shutdown, sleep and Windows updates refused while the market is open)."""
+
+    id: int
+    name: str
+    color: str  # a palette slot: blue | teal | violet | pink | amber | green | orange | slate
+    market_hours_guard: bool
 
 
 class EnrollmentOut(BaseModel):
@@ -534,6 +565,9 @@ class DeviceSummary(BaseModel):
     storage_free_gb: float | None = None
     antivirus: AntivirusBriefOut | None = None
     windows_activation: WindowsActivationOut | None = None
+    # Connected monitors: the EDID count from orbit.inventory, else the most screens any signed-in session reports
+    # (orbit.users screens); null = neither is known.
+    monitors_count: int | None = None
     # Data used (all traffic of the network cards, agent counters, IST days; app/data_usage.py). null = no data.
     data_today: DataTotalsOut | None = None
     data_7d: DataTotalsOut | None = None  # the last 7 days including today
@@ -550,6 +584,8 @@ class DeviceSummary(BaseModel):
     consent: DeviceConsentOut | None = None  # null = no consent recorded
     # Pending list only: when the PC asked to join (its newest Orbit Setup enrollment, else when Orbit first saw it).
     requested_at: Ts | None = None
+    # What the PC is used for (Admin > Categories); null = no category. Pending: what Orbit Setup asked for.
+    category: DeviceCategoryRef | None = None
 
 
 class DiskOut(BaseModel):
@@ -943,7 +979,8 @@ class ReplacedByOut(BaseModel):
     discovered_by: DiscoveredBy
 
 
-IdentityClaimKind = Literal["zabbix_host", "mesh_node"]
+# os_family: the device reports another OS family than Orbit keeps (app/os_family.py, security review C10).
+IdentityClaimKind = Literal["zabbix_host", "mesh_node", "os_family"]
 
 
 class IdentityClaimOut(BaseModel):
@@ -964,13 +1001,16 @@ class IdentityClaimOut(BaseModel):
     current_mesh_node_id: str | None = None
     first_seen_at: Ts
     last_seen_at: Ts | None = None  # the other host's last agent report
+    os_family: Literal["windows", "linux"] | None = None  # os_family: the reported family
+    current_os_family: Literal["windows", "linux"] | None = None  # os_family: the family Orbit keeps now
 
 
 class IdentityResolveIn(BaseModel):
     """keep = ignore the claim for good; move = link the device to the other Zabbix host (a real rename or
-    reinstall); accept_mesh = use the claimed MeshCentral node id. claim_id is needed when several claims fit."""
+    reinstall); accept_mesh = use the claimed MeshCentral node id; accept_os = use the reported OS family (keep pins
+    the current one). claim_id is needed when several claims fit."""
 
-    action: Literal["keep", "move", "accept_mesh"]
+    action: Literal["keep", "move", "accept_mesh", "accept_os"]
     claim_id: int | None = None
 
 
@@ -1035,6 +1075,8 @@ class ApproveIn(BaseModel):
     type: DeviceType | None = None
     # Optional name shown in Orbit (e.g. "HO-R1-PRN02" for a printer the scan found as "192.168.5.201").
     hostname: str | None = Field(default=None, min_length=1, max_length=128)
+    # The device category (Admin > Categories). Missing = keep the one chosen in Orbit Setup; null = no category.
+    category_id: int | None = None
 
 
 class IgnoredDeviceOut(BaseModel):
@@ -1062,6 +1104,9 @@ class ApproveBulkIn(BaseModel):
     use_requested_room: bool = False
     # Optional type per device id (the Pending page's type select); ids not listed keep their type.
     types: dict[int, DeviceType] | None = None
+    # Optional category per device id (the Pending page's category select; null = no category); ids not listed keep
+    # the one chosen in Orbit Setup.
+    categories: dict[int, int | None] | None = None
 
 
 class SkippedOut(BaseModel):
@@ -1114,6 +1159,9 @@ class DevicePatchIn(BaseModel):
     assigned_user: str | None = Field(default=None, max_length=120)
     department: str | None = Field(default=None, max_length=80)
     asset_tag: str | None = Field(default=None, max_length=64)
+    # The device category (Admin > Categories); null = no category. Taking "protected during market hours" away from
+    # a device needs "Confirm it's you" (app/device_categories.py).
+    category_id: int | None = None
 
 
 class ServesRuleIn(BaseModel):

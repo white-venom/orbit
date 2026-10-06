@@ -201,8 +201,10 @@ export interface RestrictionException {
   value_label: string
   ssids: string[]
   note: string
-  created_by: string
+  created_by: string // who set it
   created_at: Ts
+  until: Ts // when it ends; then the profile applies again
+  active: boolean // false: ended (history)
   can_change: boolean
 }
 
@@ -229,6 +231,8 @@ export interface DeviceSetting {
   source_label: string
   note: string | null
   exception_id: number | null
+  exception_until?: Ts | null
+  exception_by?: string | null
   required: string | null
   actual: string | null
   state: SettingState
@@ -316,7 +320,7 @@ export const restrictionsApi = {
   unlock: (deviceId: number, b: { setting: string; minutes: number; reason: string }) =>
     apiPost<Unlock>(`${BASE}/devices/${deviceId}/unlocks`, b),
   endUnlock: (deviceId: number, unlockId: number) => apiPost<Unlock>(`${BASE}/devices/${deviceId}/unlocks/${unlockId}/end`),
-  setException: (deviceId: number, b: { setting: string; mode: Mode; value: string; ssids?: string[]; note: string }) =>
+  setException: (deviceId: number, b: { setting: string; mode: Mode; value: string; ssids?: string[]; note: string; until: string }) =>
     apiPost<RestrictionException>(`${BASE}/devices/${deviceId}/exceptions`, b),
   deleteException: (deviceId: number, setting: string) => apiDelete<void>(`${BASE}/devices/${deviceId}/exceptions/${setting}`),
   exceptions: () => apiGet<RestrictionException[]>(`${BASE}/exceptions`),

@@ -179,6 +179,31 @@ class IdentityTests(unittest.TestCase):
         inv = oc.build_inventory(raw)
         self.assertEqual(inv['device_key'], '03FF0210-04E0-0506-9E06-850700080009')
         self.assertEqual(inv['device_key_source'], 'installed')
+        self.assertIsNone(inv['copied_from'])   # without the serials no copy decision
+
+    def test_copied_disk_image(self):
+        """Lab bug L10: installed with another machine's key = a copy of that machine's disk image."""
+        own = '03FF0210-04E0-0506-9E06-850700080009'
+        other = 'A1B2C3D4-0000-1111-2222-333344445555'
+        ident = {'bios_serial': 'Default string', 'system_uuid': own.lower(), 'baseboard_serial': 'MB-77',
+                 'source': 'dmi'}
+        nics = [{'name': 'enp3s0', 'mac': '10:FF:E0:06:9E:85'}, {'name': 'enp4s0', 'mac': '10:FF:E0:06:9E:86'}]
+        self.assertEqual(oc.copied_from_key(other, ident, nics, own), other)
+        self.assertIsNone(oc.copied_from_key(own, ident, nics, own))
+        self.assertIsNone(oc.copied_from_key(own.lower() + ' ', ident, nics, own))   # another spelling
+        self.assertIsNone(oc.copied_from_key('MB-77', ident, nics, own))             # another source of this machine
+        self.assertIsNone(oc.copied_from_key('10:ff:e0:06:9e:86', ident, nics, own))  # MAC of a second card
+        self.assertEqual(oc.copied_from_key('10:FF:E0:00:00:01', ident, nics, own), '10:FF:E0:00:00:01')
+        self.assertIsNone(oc.copied_from_key('Default string', ident, nics, own))     # a placeholder decides nothing
+        self.assertIsNone(oc.copied_from_key(other, {'source': None}, nics, own))     # serials not readable
+        self.assertIsNone(oc.copied_from_key(None, ident, nics, own))
+
+        inv = oc.build_inventory(ubuntu_inventory_raw(installed_key=other))
+        self.assertEqual((inv['copied_from'], inv['identity_renewed']), (other, False))
+        inv = oc.build_inventory(ubuntu_inventory_raw(installed_key=own, installed_copied_from=other))
+        self.assertEqual((inv['copied_from'], inv['identity_renewed']), (other, True))   # repaired by the installer
+        inv = oc.build_inventory(ubuntu_inventory_raw(installed_key=own))
+        self.assertEqual((inv['copied_from'], inv['identity_renewed']), (None, False))
 
 
 # ================================================================ inventory

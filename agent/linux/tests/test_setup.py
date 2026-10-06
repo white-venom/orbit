@@ -237,6 +237,12 @@ class ValueTests(unittest.TestCase):
             self.assertRegex(first, r'^[0-9a-f]{64}$')
             self.assertEqual(run_main('update-id', '--file', u), (0, 'kept\n'))
             self.assertEqual(read(u), first)
+            # A copied disk image (lab bug L10): --renew makes a new identity.
+            self.assertEqual(run_main('update-id', '--file', u, '--renew', '--dry-run'), (0, 'would renew\n'))
+            self.assertEqual(read(u), first)
+            self.assertEqual(run_main('update-id', '--file', u, '--renew'), (0, 'renewed\n'))
+            self.assertRegex(read(u), r'^[0-9a-f]{64}$')
+            self.assertNotEqual(read(u), first)
         finally:
             shutil.rmtree(d)
 
@@ -286,6 +292,18 @@ class InstallerScriptTests(unittest.TestCase):
         self.assertIn('alt) ZPORT=20051; HPORT=9443 ;;', self.sh)
         self.assertIn('Main = @{ Zabbix = 10051; Https = 8443 }', ps)
         self.assertIn('Alt  = @{ Zabbix = 20051; Https = 9443 }', ps)
+
+    def test_copied_machine_gets_its_own_identity(self):
+        # Lab bug L10: the copy check runs after the device key and before HostMetadata, the Mesh step after install_mesh,
+        # and installed.json keeps copied_from.
+        main = self.sh[self.sh.index('\nmain() {'):]
+        self.assertLess(main.index('DEVICE_KEY=$('), main.index('    check_copy'))
+        self.assertLess(main.index('    check_copy'), main.index('HOST_METADATA=$('))
+        self.assertLess(main.index('    install_mesh'), main.index('    reset_mesh_identity'))
+        self.assertLess(main.index('    reset_mesh_identity'), main.index('    write_state'))
+        self.assertIn('collect_py --copy-check', self.sh)
+        self.assertIn('update-id --renew --file "$DATA_DIR/update-id"', self.sh)
+        self.assertIn('"copied_from=$COPIED_FROM"', self.sh)
 
     def test_every_file_it_needs_exists(self):
         for rel in re.findall(r'"\$SCRIPT_DIR/([A-Za-z0-9_./-]+)"', self.sh):

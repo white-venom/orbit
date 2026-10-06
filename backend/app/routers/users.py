@@ -14,7 +14,7 @@ from ..models import Branch, Event, Room, User
 from ..permissions import CATALOG, MAX_SUPER_ADMINS, normalize_permissions
 from ..schemas import PermissionOut, ResetPasswordIn, ScopeModel, UserCreateIn, UserList, UserOut, UserPatchIn
 from ..security import hash_password
-from .auth import check_own_password, user_out
+from .auth import check_own_password, has_totp, user_out
 
 router = APIRouter(tags=["users"])
 
@@ -190,6 +190,9 @@ def reset_password(user_id: int, body: ResetPasswordIn, request: Request, db: Db
     if user.id == admin.id:
         # Your own password is changed in Settings, which asks for the current password.
         raise ApiError(409, "cannot_modify_self", "Use Settings > Change password to change your own password")
+    if has_totp(admin):
+        # With 2FA on, the password alone is not enough: "Confirm it's you" with a code first (security review C16).
+        check_step_up(request, admin)
     # Step-up check: the admin must re-enter their own password (shares the login lockout).
     if not check_own_password(request, db, admin, body.admin_password, "user.reset_password"):
         audit.record(db, request, admin, "user.reset_password_denied", "user", user.id, {"reason": "wrong_password"})

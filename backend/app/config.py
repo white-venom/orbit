@@ -101,6 +101,9 @@ class Settings(BaseSettings):
     mesh_public_url: str = "https://mesh.orbit:8443"
     # The address PCs use for Orbit itself (software downloads, screenshot uploads with one-time tokens).
     public_url: str = "https://orbit:8443"
+    # The restriction policy's signing key (app/policy_signing.py): made on first start, private file mode 600. In
+    # Docker its own volume. Never in git, never served; only the public key is (GET /api/agent/policy-key).
+    policy_key_dir: str = "./policy-key"
     # Uploaded software installers (app/software.py). Read-write for the backend only.
     package_store_dir: str = "./package-store"
     # Seconds between control job runs (app/jobs.py) and MeshCentral device syncs.

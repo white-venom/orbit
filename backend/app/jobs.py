@@ -83,6 +83,9 @@ class JobContext:
     token: str | None = None  # one-time token for this device (Handler.needs_token)
     created_by: str = ""
     os_family: str | None = None  # "linux" for a Linux device (app/linux.py): power and scripts run in bash there
+    # Short-lived, in-memory only secrets for this job (JobRunner.put_job_secret), e.g. the Windows admin
+    # credentials of an "install by IP" push. Never stored, never logged (app/push_install.py).
+    secrets: dict[str, Any] | None = None
 
 
 @dataclass
@@ -248,6 +251,10 @@ class JobRunner:
         self.pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="orbit-job")
         self._inflight: dict[int, Future[None]] = {}
         self._lock = threading.Lock()
+        # Secrets a handler needs for one run but that must never reach the database, the audit log or a log line
+        # (e.g. the typed Windows admin password of an "install by IP" push): job_id -> (expires_at, value). They
+        # are read into the JobContext when the job runs and pruned by their own expiry; a restart loses them.
+        self._job_secrets: dict[int, tuple[datetime, dict[str, Any]]] = {}
         # Results are written one at a time: two devices of one job finishing together would otherwise each see
         # the other still "running" in _settle, and the job would never be marked done. run_due also settles every
         # open job each round (_sweep), which repairs a job finished from outside (an upload) the same way.
@@ -255,10 +262,33 @@ class JobRunner:
 
     def shutdown(self) -> None:
         self.pool.shutdown(wait=False, cancel_futures=True)
+        with self._lock:
+            self._job_secrets.clear()
+
+    def put_job_secret(self, job_id: int, value: dict[str, Any], ttl: timedelta) -> None:
+        """Keep a secret for `job_id` in memory only, for at most `ttl`. The handler reads it when the job runs."""
+        with self._lock:
+            self._job_secrets[job_id] = (utcnow() + ttl, dict(value))
+
+    def get_job_secret(self, job_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            entry = self._job_secrets.get(job_id)
+            if entry is None:
+                return None
+            if utcnow() > entry[0]:
+                self._job_secrets.pop(job_id, None)
+                return None
+            return dict(entry[1])
+
+    def _prune_secrets(self, now: datetime) -> None:
+        with self._lock:
+            for jid in [j for j, (exp, _) in self._job_secrets.items() if now > exp]:
+                self._job_secrets.pop(jid, None)
 
     def run_due(self, wait_for_results: bool = False) -> int:
         """One round. Returns how many targets were started. Tests pass wait_for_results=True."""
         now = utcnow()
+        self._prune_secrets(now)
         started: list[JobContext] = []
         with self.factory() as db:
             self._time_out(db, now)
@@ -320,6 +350,7 @@ class JobRunner:
                         token=token,
                         created_by=job.created_by,
                         os_family=family_of(device),
+                        secrets=self.get_job_secret(job.id),
                     )
                 )
             db.flush()

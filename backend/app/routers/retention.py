@@ -17,6 +17,7 @@ from .. import audit, data_usage, site_usage
 from .. import retention as core
 from ..deps import DbDep, SuperAdminDep, SuperAdminStepUpDep
 from ..errors import ApiError
+from ..models import Event
 from ..screenshots import keep_days as screenshot_days
 from ..timeutil import Ts, parse_ts
 
@@ -105,5 +106,17 @@ def update_retention(body: RetentionIn, request: Request, db: DbDep, user: Super
     changes = core.set_days(db, body.days, user)
     if changes:
         audit.record(db, request, user, "retention.settings", detail=changes, commit=False)
+        # Keeping data for fewer days deletes history at the next night's clean-up: a warning event (C21.17).
+        for key, c in changes.items():
+            if c["to"] < c["from"]:
+                label = core.KIND_BY_KEY[key].label
+                db.add(
+                    Event(
+                        severity="warning",
+                        kind="retention_lowered",
+                        title=f"{label} is now kept {c['to']} days instead of {c['from']} (by {user.username}): "
+                        "older history goes at the next nightly clean-up"[:255],
+                    )
+                )
     db.commit()
     return _out(db)

@@ -1,6 +1,6 @@
 # Orbit — Phase 3 plan: restrictions
 
-*Draft 2026-10-01, for the user's choice. Nothing is built until the user picks the blocks and says "start". Phase 2 (live check + demo) finishes first.*
+*Draft 2026-10-01, for the user's choice. Nothing is built until the user picks the blocks and says "start". Phase 2 (live check + demo) finishes first. Updated 2026-10-06: website block list and allow list per PC or group added (§9a).*
 
 Requirement 27: block USB, downloads and copy-paste "and other things", per group, with a compliance view. Agreed estimate: **2–3 weeks**.
 
@@ -9,7 +9,8 @@ Requirement 27: block USB, downloads and copy-paste "and other things", per grou
 |---|---|
 | **Core (always)** | USB storage (with CD/DVD, phones as storage, autorun off), downloads (Chrome, Edge, Brave, Firefox), copy-paste and drives in RDP sessions (on the RDP servers and shared PCs), clipboard history / phone sync off |
 | **Recommended extras** (small, high value for a broker) | Block named programs (AnyDesk, TeamViewer, torrent…), Wi-Fi to office networks only + no phone tethering / PC hotspot, block cloud drives and personal webmail, enforce screen lock (not on trading PCs) |
-| **Optional** (pick if wanted) | "Approved software only" (AppLocker allow-list, +3–4 days), print log, lock Control Panel / cmd / registry editor for users, Windows Firewall always on, website lists (better done on the firewalls in Phase 4) |
+| **Added by the user (6 Oct)** | **Website block list and allow list, per PC or per group** in the browsers (§9a); the firewall's site categories for every app follow in Phase 4 |
+| **Optional** (pick if wanted) | "Approved software only" (AppLocker allow-list, +3–4 days), print log, lock Control Panel / cmd / registry editor for users, Windows Firewall always on |
 | **How** | No Active Directory needed. The Orbit agent (SYSTEM) writes Windows' own machine policies (registry) from a profile chosen on the dashboard, re-applies them, and reports the real state |
 | **Safety** | Report-only first, pilot group first, trading PCs only outside market hours, one-click undo that restores the old values, unlocks that end on the PC even when it is offline |
 | **Estimate** | About **16 working days (≈ 3 weeks)** for core + recommended extras; core only ≈ 13–14 days |
@@ -162,9 +163,40 @@ Effort = working days on top of the engine. Risk = chance of breaking someone's 
 | 12 | Changing date and time | Medium (trade and audit logs) | Standard users already can't change the clock, only the time zone. Orbit sets India time, alerts on clock changes from the System log; admins can't be stopped | 0.5 | Low |
 | 13 | Windows Firewall always on | Medium (Phase 2b already reports it) | `…\Policies\Microsoft\WindowsFirewall\<profile>\EnableFirewall` = 1 | 0.25 | **High on trading PCs** (market-data feeds may need inbound traffic): office PCs only |
 | 14 | Screen capture tools | Low (a phone camera beats it) | AppLocker rules for Snipping Tool / recorders. The PrtSc key can't be switched off by a policy (a key remap needs a restart) | 0.5 | Low |
-| 15 | Websites in general | Medium–high | Browser lists now (all browsers need their own); **better in Phase 4** on the firewalls (every app, every device) | 1 | Medium |
+| 15 | Websites in general | Medium–high | **Chosen by the user (6 Oct): browser block list / allow list per PC or group, §9a.** The firewall's categories for every app in Phase 4 | 1–1.5 | Medium |
 
-**Recommended set:** 1, 2, 3, 4, 5, 6, 7 (≈ 3.25 days; 1–2 are part of the USB core step). **Optional:** 9 (+3–4 days, ≈ 4 weeks in total), 10, 11 (after staff become standard users), 12, 13 (office PCs), 8, 14, 15 → Phase 4.
+**Recommended set:** 1, 2, 3, 4, 5, 6, 7 (≈ 3.25 days; 1–2 are part of the USB core step) **+ 15 (§9a, the user's choice)**. **Optional:** 9 (+3–4 days, ≈ 4 weeks in total), 10, 11 (after staff become standard users), 12, 13 (office PCs), 8, 14.
+
+### 9a. Website block list and allow list, per PC or per group (added 2026-10-06, the user)
+**What the admin gets:** in a restriction profile, a **Websites** setting with three modes, and the profile (or a device exception) decides which PCs it covers:
+- **Off:** no change.
+- **Block list:** these sites never open (e.g. `youtube.com`, `*.facebook.com`, torrent sites); everything else works.
+- **Allow only:** only these sites open; every other site is blocked (for strict desks, e.g. a back-office PC that needs only the broker's back-office portal and the exchange sites).
+
+**Per PC:** a device exception adds sites to, or removes sites from, its group's list (for example one dealer who may open a news site). The device page shows the effective list for that PC.
+
+**How Orbit enforces it** (the same engine as the other blocks; machine policies the browsers read, no Active Directory needed):
+| Browser | Block list | Allow only |
+|---|---|---|
+| Chrome | `HKLM\SOFTWARE\Policies\Google\Chrome\URLBlocklist\1..n` | `URLBlocklist\1` = `*` + `URLAllowlist\1..n` |
+| Edge | `…\Policies\Microsoft\Edge\URLBlocklist` | `URLBlocklist` = `*` + `URLAllowlist` |
+| Brave | `…\Policies\BraveSoftware\Brave\URLBlocklist` | the same pair |
+| Firefox | `…\Policies\Mozilla\Firefox\WebsiteFilter\Block` | `Block` = `<all_urls>` + `WebsiteFilter\Exceptions` |
+
+- **Always allowed**, whatever the list says: Orbit itself (`orbit`, `mesh.orbit`) and the sites the admin marks as "never block" (the brokers' and exchanges' portals); Orbit refuses an allow-only list that would cut a Trading PC off from them.
+- **Format:** one site per line (`site.com` covers its subdomains; `*.site.com`, a full address, or a path where needed); checked on save; at most 1,000 entries (Chrome's limit).
+- **States and compliance:** like every setting (OK / drift / report only); report-only shows the list that *would* apply. Browsers don't log blocked visits, so "blocked attempts per PC" comes from the firewall's web filter logs (Phase 4, syslog) where available.
+- **Trading PCs:** a stricter list waits for the change window (§11), like other stricter changes; loosening goes at once.
+
+**Limits (said in the UI):**
+- Covers Chrome, Edge, Brave and Firefox. Other browsers (Opera, portable copies) are blocked by name (row 3) or by "approved software only" (row 9).
+- Apps that aren't browsers aren't covered: that is the firewall's job (Phase 4: "Block site" and site categories, every app and device; categories need a FortiGuard / Sophos Web Protection licence).
+- A local admin on the PC could remove the policy (as with every block; the local-admin question in §13).
+- Works on and off the office network, because it sits on the PC.
+
+**Contract:** a new setting `websites` (mode off / report / enforce; `list_mode` block / allow; `sites` list; `always_allow` list) in `docs/policy-contract.md` and the agent engine's fixed setting map (the build session owns both files).
+
+**Days:** about 1–1.5 (engine setting + profile and device-exception UI + tests), inside step 5 below.
 
 ## 10. Compliance view
 - **New page Control → Restrictions:**
@@ -203,9 +235,9 @@ Days are working days with parallel helpers, as in Phase 2. Steps 2–4 can run 
 | 2 | Backend + dashboard | Profiles, assignment, exceptions, unlocks, pause, rights, step-up, audit, window rule, "Apply now" job; migration `0016` | 3 |
 | 3 | Core blocks | USB storage modes + CD/DVD + phones + autorun (1.25), downloads (0.75), RDP clipboard/drives (0.75), clipboard history (0.25) | 3 |
 | 4 | Compliance view | Restrictions page, device card, Security tile, events, Excel sheets | 2 |
-| 5 | Recommended extras | Rows 3–7 of §9 (rows 1–2 come with step 3) | 2.75 |
+| 5 | Recommended extras | Rows 3–7 of §9 (rows 1–2 come with step 3), **plus website block / allow lists per PC or group (§9a, added 6 Oct)** | 2.75 + 1–1.5 |
 | 6 | Tests, lab, pilot, demo | Full suites, lab checks, report-only pilot (calendar week runs alongside), enforce on the pilot, Phase 3 demo | 2 |
-| | **Total** | | **≈ 16 (≈ 3 weeks)** |
+| | **Total** | | **≈ 16 (≈ 3 weeks)**, plus 1–1.5 for the website lists |
 | opt | Approved software only (AppLocker allow-list) | §9 row 9 | +3–4 |
 | opt | Print log · user tools lockdown · tray "Ask IT for USB access" | §9 rows 10, 11; §3 | +0.5 · +1.5 · +0.5 |
 

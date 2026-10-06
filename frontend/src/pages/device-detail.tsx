@@ -50,6 +50,8 @@ import { SwitchPortLink, SwitchPortsTab } from './switch-ports'
 import { ChangeTypeDialog, RenameDeviceDialog } from './locations-dialogs'
 import { InstallAgentButton } from './install-agent-dialog'
 import { RetiredNotice } from './device-retired'
+import { PurgeDeviceDialog } from './device-purge-dialog'
+import { canPurge } from '@/lib/device-purge'
 import { PendingNotice } from './device-pending'
 import { DeviceIdentityAlert } from '@/components/device-identity-alert'
 import { DeviceControls } from '@/components/device-controls'
@@ -61,7 +63,7 @@ import { ActivityTab } from '@/components/pc-activity'
 import { EventsTab } from '@/components/pc-events'
 import { pcHardwareRows, pcSecurityRows } from '@/components/pc-hardware'
 import { linuxHardwareRows, linuxSecurityRows } from '@/components/linux-security'
-import { hasPcDataTabs } from '@/lib/pc-data'
+import { hasPcDataTabs, monitorsCountText } from '@/lib/pc-data'
 import { needsAgent } from '@/lib/install-agent'
 
 const CHASSIS_LABEL: Record<string, string> = {
@@ -266,11 +268,12 @@ function windowsRows(d: DeviceDetail, rows: [string, React.ReactNode, boolean?][
 }
 
 function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: string | null; onRefresh: () => void; refreshing: boolean }) {
-  const { can } = useAuth()
+  const { can, isSuperAdmin } = useAuth()
   const navigate = useNavigate()
   const qc = useQueryClient()
   const toast = useToast()
   const [confirm, setConfirm] = useState(false)
+  const [purging, setPurging] = useState(false)
   const [editing, setEditing] = useState(false)
   const retire = useMutation({
     mutationFn: () => api.retireDevice(d.id),
@@ -387,7 +390,13 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
             Retire
           </Button>
         ) : null}
+        {canPurge(d, isSuperAdmin) ? (
+          <Button variant="danger" icon={<Trash2 />} onClick={() => setPurging(true)}>
+            Delete for good…
+          </Button>
+        ) : null}
       </div>
+      {purging ? <PurgeDeviceDialog device={d} onClose={() => setPurging(false)} /> : null}
       {retired ? <RetiredNotice d={d} /> : null}
       {d.state === 'pending' ? <PendingNotice /> : null}
       {editing ? (
@@ -556,7 +565,7 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
           </CardBody>
         </Card>
         <Card>
-          <CardHeader title="Hardware" />
+          <CardHeader title="Hardware" description={monitorsCountText(d.monitors_count) || undefined} />
           <CardBody>
             <KeyValue
               items={[

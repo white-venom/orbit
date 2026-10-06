@@ -28,8 +28,13 @@
 # options win.
 #
 # Package layout (agent/linux/README.md): install-orbit-linux.sh, orbit_setup.py, VERSION, collectors/,
-# zabbix/, systemd/ and bin/ (orbit-root-ca.crt, orbit-zabbix.psk, optional packages/zabbix-agent2 .deb / .rpm,
-# optional meshagent + meshagent.msh). Log: /var/log/orbit-install.log (root only).
+# zabbix/ (configs and Zabbix's repository key), systemd/ and bin/ (orbit-root-ca.crt, orbit-zabbix.psk, optional
+# packages/ with zabbix-agent2 .deb / .rpm files and their SHA256SUMS,
+# optional meshagent + meshagent.msh). Log: /var/log/orbit/install.log (root only).
+#
+# The installer never runs code from the folder it was unpacked in: it checks that only root or the user who started
+# sudo can change that folder, copies the package to a new root-only folder (/var/tmp/orbit-install.*, 0700) and runs
+# from there. After a good install it deletes bin/orbit-zabbix.psk and bin/meshagent.msh from the unpacked folder.
 
 set -Eeuo pipefail
 umask 022
@@ -50,10 +55,26 @@ ZBX_CONF_BACKUP=$ZBX_CONF.orbit-orig
 ZBX_USERPARAM=$ZBX_DIR/zabbix_agent2.d/orbit-linux.conf
 PSK_FILE=$ZBX_DIR/orbit-zabbix.psk
 UNIT_DIR=/etc/systemd/system
-LOG_FILE=/var/log/orbit-install.log
+LOG_DIR=/var/log/orbit
+LOG_FILE=$LOG_DIR/install.log
+STAGE_PREFIX=/var/tmp/orbit-install.
 DEFAULT_SERVERS=192.168.5.67,192.168.72.67
 ORBIT_NAMES="orbit mesh.orbit zabbix.orbit n8n.orbit"
 CONF_MARKER=Orbit-Linux-Agent-Config
+
+# Zabbix packages are checked the way the distribution checks its own (docs/security-review.md C12). The repository
+# key ships in this package (the same file as https://repo.zabbix.com/RPM-GPG-KEY-ZABBIX-B5333005) and must be exactly
+# the key pinned here: "Zabbix LLC (Apr 2024) <packager@zabbix.com>", valid until 2034-04. It signs the Zabbix 7.0 apt
+# repositories (InRelease of bionic, jammy, noble, bookworm) and the 7.0 rpm packages (el8, el9); both signatures were
+# checked against this key on 2026-10-05. When Zabbix changes its key, replace the file and these two values together.
+ZBX_KEY_FILE=zabbix/zabbix-repo-key-B5333005.asc
+ZBX_KEY_FPR=4C3D6F2CC75F5146754FC374D913219AB5333005
+ZBX_KEY_SUBKEYS=A0EB744BA39F62BD1DA13D3D942D85F987AC46E0
+ZBX_REPO_URL=https://repo.zabbix.com/zabbix/7.0
+APT_KEYRING=/etc/apt/keyrings/orbit-zabbix.gpg
+APT_SOURCE=/etc/apt/sources.list.d/orbit-zabbix.list
+RPM_KEY=/etc/pki/rpm-gpg/RPM-GPG-KEY-ORBIT-ZABBIX-B5333005
+RPM_REPO=/etc/yum.repos.d/orbit-zabbix.repo
 
 MODE=install
 DRY=0
@@ -66,12 +87,14 @@ FORCE_MESH=0
 PSK_IDENTITY=""
 WARNINGS=0
 DRY_ARGS=()
+ORIG_DIR=""
 
 PY=""
-OS_ID=""; OS_LIKE=""; OS_VERSION_ID=""; OS_MAJOR=""; OS_PRETTY=""; UBUNTU_CODENAME=""
+OS_ID=""; OS_LIKE=""; OS_VERSION_ID=""; OS_MAJOR=""; OS_PRETTY=""; UBUNTU_CODENAME=""; OS_CODENAME=""
 PKG_FAMILY=unknown; PKG_TOOL=""; ARCH=""; DEB_ARCH=""
 ZBX_BY_ORBIT=0; ZBX_REPO_BY_ORBIT=0; MESH_BY_ORBIT=0; CLOUD_HOSTS=0
 PREV_SERVER=""; PREV_PSK_IDENTITY=""
+COPIED_FROM=""; COPIED_AT=""; MESH_RESET=0   # L10: this machine is a copy of the one with key COPIED_FROM
 PICKED=""; SRC_IP=""; SERVER_ACTIVE=""; HOST_METADATA=""; DEVICE_KEY=""; ZBX_HOSTNAME=""; ZPORT=10051; HPORT=8443
 TLS_TEXT=""; PSK_ID_USED=""; CONFIG_CHANGED=0
 
@@ -103,13 +126,153 @@ do_run() {
 setup_py() { "$PY" -I "$SCRIPT_DIR/orbit_setup.py" "$@"; }
 collect_py() { "$PY" -I "$SCRIPT_DIR/collectors/orbit_collect.py" "$@"; }
 
+# The log is /var/log/orbit/install.log (folder root 0700, file 0600). /var/log itself can be group-writable
+# (root:syslog 0775 on Ubuntu), so the checks are made on the folder the shell has entered, never by path: inside a
+# folder only root can write nothing can be a planted link, and swapping the path afterwards changes nothing.
 start_log() {
+    local here st
     [ "$DRY" -eq 1 ] && return 0
-    if [ -L "$LOG_FILE" ]; then rm -f "$LOG_FILE"; fi
-    touch "$LOG_FILE"
-    chmod 600 "$LOG_FILE"
-    chown root:root "$LOG_FILE"
-    exec > >(tee -a "$LOG_FILE") 2>&1
+    if [ ! -e "$LOG_DIR" ] && [ ! -L "$LOG_DIR" ]; then mkdir -m 0700 "$LOG_DIR" 2>/dev/null || true; fi
+    if [ -L "$LOG_DIR" ] || [ ! -d "$LOG_DIR" ]; then
+        echo "$LOG_DIR is a link or a file, not a folder: remove it, then run the installer again" >&2
+        exit 1
+    fi
+    here=$(pwd -P)
+    cd -P -- "$LOG_DIR"
+    if [ "$(stat -c %u .)" != 0 ]; then
+        cd -- "$here"
+        echo "$LOG_DIR does not belong to root: remove it, then run the installer again" >&2
+        exit 1
+    fi
+    chmod 0700 .
+    # From here only root can add or rename anything in this folder. A name someone left while it was open to
+    # others (a link, a hard link to another file, a file of another user) is removed, never written through.
+    st=$(stat -c '%u %h %F' install.log 2>/dev/null || true)
+    case "$st" in ""|"0 1 regular file"|"0 1 regular empty file") ;; *) rm -f install.log ;; esac
+    umask 077
+    : >> install.log
+    chmod 0600 install.log
+    exec > >(tee -a install.log) 2>&1
+    umask 022
+    cd -- "$here"
+}
+
+# ---------------------------------------------------------------- package folder (docs/security-review.md C20)
+# Everything runs from a fresh root-only copy of the package (mktemp -d, 0700), never from the folder it was
+# unpacked in, so nobody can change a file between a check and its use. That folder must not be open to other users
+# either: they could have changed a file before the copy.
+
+# True for a group that only root or the user who started sudo can be in: gid 0, or that user's own private group
+# (Ubuntu gives every user one, and folders like ~/Downloads are group-writable for it).
+gid_trusted() {
+    local gid=$1 line
+    [ "$gid" = 0 ] && return 0
+    { [ -n "${SUDO_GID:-}" ] && [ "$gid" = "$SUDO_GID" ] && [ -n "${SUDO_USER:-}" ]; } || return 1
+    line=$(getent group "$gid" 2>/dev/null) || return 1
+    case "${line##*:}" in ""|"$SUDO_USER") ;; *) return 1 ;; esac
+    ! awk -F: -v g="$gid" -v u="$SUDO_USER" '$4 == g && $1 != u { found = 1 } END { exit !found }' /etc/passwd
+}
+
+# Prints why the package folder must not be used, or nothing when it is fine:
+# - nothing in it is a link, device or pipe (the Orbit tarball has none);
+# - it and everything in it belongs to root or the user who started sudo, and nobody else can write to it (group
+#   write only for a group of gid_trusted);
+# - every folder above it belongs to root or that user, and others can write to it only with the sticky bit (like
+#   /tmp, where nobody can rename or replace a folder that isn't theirs).
+untrusted_reason() {
+    local top d st rest uid gid mode m bad
+    local -a others=(! -uid 0)
+    top=$(cd -P -- "$1" 2>/dev/null && pwd) || { echo "cannot open $1"; return 0; }
+    if [ -n "${SUDO_UID:-}" ]; then others+=(! -uid "$SUDO_UID"); fi
+    bad=$(find "$top" -mindepth 1 ! -type f ! -type d -print -quit 2>/dev/null || true)
+    if [ -n "$bad" ]; then echo "$bad is a link or a special file (the Orbit package has none)"; return 0; fi
+    bad=$(find "$top" "${others[@]}" -print -quit 2>/dev/null || true)
+    if [ -n "$bad" ]; then echo "$bad belongs to another user"; return 0; fi
+    bad=$(find "$top" -perm -0002 -print -quit 2>/dev/null || true)
+    if [ -n "$bad" ]; then echo "every user can change $bad"; return 0; fi
+    for gid in $(find "$top" -perm -0020 -printf '%G\n' 2>/dev/null | sort -u); do
+        if ! gid_trusted "$gid"; then echo "the group $gid can change files in $top"; return 0; fi
+    done
+    d=$top
+    while [ "$d" != / ]; do
+        d=$(dirname -- "$d")
+        st=$(stat -c '%u %g %a' -- "$d" 2>/dev/null) || { echo "cannot check $d"; return 0; }
+        uid=${st%% *}; rest=${st#* }; gid=${rest%% *}; mode=${rest#* }
+        if [ "$uid" != 0 ] && [ "$uid" != "${SUDO_UID:-0}" ]; then echo "$d belongs to another user (uid $uid)"; return 0; fi
+        m=$((8#$mode))
+        if (( m & 8#1000 )); then continue; fi
+        if (( m & 8#0002 )); then echo "every user can change $d"; return 0; fi
+        if (( m & 8#0020 )) && ! gid_trusted "$gid"; then echo "the group $gid can change $d"; return 0; fi
+    done
+    return 0
+}
+
+# Checks the unpacked folder, copies it to a new root-only folder and runs the copy (exec: this process never reads
+# another line from the unpacked folder).
+stage_package() {
+    local reason stage bad
+    reason=$(untrusted_reason "$SCRIPT_DIR")
+    if [ -n "$reason" ]; then
+        echo "Not run from $SCRIPT_DIR: $reason." >&2
+        echo "Other users could have changed the installer there. Unpack the tarball into a folder only you (or root)" >&2
+        echo "can change, for example a new folder in your home folder, and run it again from there." >&2
+        exit 1
+    fi
+    stage=$(mktemp -d "${STAGE_PREFIX}XXXXXX") || { echo "Could not create a work folder in /var/tmp" >&2; exit 1; }
+    chmod 0700 "$stage"
+    if ! cp -R -P -- "$SCRIPT_DIR/." "$stage/"; then
+        rm -rf -- "$stage"
+        echo "Could not copy the package to $stage (disk full?)" >&2
+        exit 1
+    fi
+    bad=$(find "$stage" -mindepth 1 ! -type f ! -type d -print -quit 2>/dev/null || true)
+    if [ -n "$bad" ]; then
+        rm -rf -- "$stage"
+        echo "The package holds a link or a special file (${bad#"$stage"/}): unpack the tarball again" >&2
+        exit 1
+    fi
+    chown -R root:root -- "$stage"
+    chmod -R go-rwx -- "$stage"
+    exec "$BASH" "$stage/install-orbit-linux.sh" --staged-from "$SCRIPT_DIR" "$@"
+}
+
+# The run from the root-only copy: it must be one made by stage_package. It is deleted when the run ends (it holds
+# the Zabbix key); a stop by Ctrl+C or a signal ends the run the same way.
+enter_stage() {
+    local st
+    case "$SCRIPT_DIR" in "$STAGE_PREFIX"*) ;; *) echo "--staged-from is used by the installer itself only" >&2; exit 2 ;; esac
+    st=$(stat -c '%u %a' -- "$SCRIPT_DIR" 2>/dev/null || true)
+    if [ -L "$SCRIPT_DIR" ] || [ "$st" != "0 700" ]; then echo "$SCRIPT_DIR is not a root-only work folder" >&2; exit 2; fi
+    trap 'cd /; rm -rf -- "$SCRIPT_DIR"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
+    cd -- "$SCRIPT_DIR"
+}
+
+# After a good install the Zabbix key and the Mesh settings are not needed in the unpacked folder any more (the
+# root-only copy is deleted anyway). They are deleted there as the folder's owner, never as root in a folder that
+# belongs to someone else.
+remove_package_secrets() {
+    local d="$ORIG_DIR/bin" uid f gone=""
+    { [ "$DRY" -eq 0 ] && [ -n "$ORIG_DIR" ] && [ "$ORIG_DIR" != "$PREFIX" ]; } || return 0
+    { [ -d "$d" ] && [ ! -L "$d" ]; } || return 0
+    uid=$(stat -c %u -- "$d" 2>/dev/null) || return 0
+    for f in orbit-zabbix.psk meshagent.msh; do
+        [ -f "$d/$f" ] || continue
+        if [ "$uid" = 0 ]; then
+            rm -f -- "$d/$f" || { warn "Could not delete $d/$f: delete it by hand"; continue; }
+        elif [ -n "${SUDO_USER:-}" ] && [ "$uid" = "${SUDO_UID:-}" ]; then
+            runuser -u "$SUDO_USER" -- rm -f -- "$d/$f" || { warn "Could not delete $d/$f: delete it by hand"; continue; }
+        else
+            warn "$d/$f is still there (the folder belongs to uid $uid): delete it by hand"
+            continue
+        fi
+        gone="$gone $f"
+    done
+    if [ -n "$gone" ]; then log "Deleted from $d (not needed after the install):$gone"; fi
+    case "$gone" in
+        *orbit-zabbix.psk*) log "The tarball still holds the Zabbix key: delete it too (rm -f Orbit-Agent-Linux-*.tar.gz)" ;;
+    esac
 }
 
 # ---------------------------------------------------------------- arguments and settings
@@ -130,6 +293,7 @@ parse_args() {
             --upgrade) MODE=upgrade; shift ;;
             --uninstall) MODE=uninstall; shift ;;
             --dry-run) DRY=1; DRY_ARGS=(--dry-run); shift ;;
+            --staged-from) need_value "$@"; ORIG_DIR=$2; shift 2 ;;   # set by stage_package only
             -h|--help) usage; exit 0 ;;
             *) echo "Unknown option: $1 (try --help)" >&2; exit 2 ;;
         esac
@@ -194,6 +358,8 @@ detect_os() {
     OS_PRETTY=$(. /etc/os-release && printf '%s' "${PRETTY_NAME:-Linux}")
     # shellcheck disable=SC1091
     UBUNTU_CODENAME=$(. /etc/os-release && printf '%s' "${UBUNTU_CODENAME:-}")
+    # shellcheck disable=SC1091
+    OS_CODENAME=$(. /etc/os-release && printf '%s' "${VERSION_CODENAME:-}")
     OS_MAJOR=${OS_VERSION_ID%%.*}
     ARCH=$(uname -m)
     case "$OS_ID" in
@@ -275,38 +441,132 @@ bundled_zabbix_package() {
     esac
 }
 
-ubuntu_version_of() {
-    case "$1" in
-        bionic) echo 18.04 ;; focal) echo 20.04 ;; jammy) echo 22.04 ;; noble) echo 24.04 ;;
-        *) return 1 ;;
-    esac
+# Exit 0 when the shipped key file is exactly the pinned Zabbix key (that primary key, only the pinned subkey).
+# With an argument it also writes the key there, unarmored, for apt's signed-by=.
+zabbix_key_ok() {
+    setup_py pgp-key --file "$SCRIPT_DIR/$ZBX_KEY_FILE" --fingerprint "$ZBX_KEY_FPR" --subkeys "$ZBX_KEY_SUBKEYS" \
+        ${1:+--keyring-out "$1"} >/dev/null
 }
 
-# The zabbix-release package of the official Zabbix 7.0 repository for this distribution (repo.zabbix.com).
-zabbix_release_url() {
-    local dir ver suffix=""
+# rpm -K against the pinned Zabbix key only: a temporary rpm database holds just that key, so a package signed by
+# any other key, or not signed, fails. "digests signatures OK" is the wording of rpm 4.14+ (RHEL 8 and newer).
+rpm_signed_by_zabbix() {
+    local db out rc=0
+    db=$(mktemp -d /var/tmp/orbit-rpmdb.XXXXXX) || return 1
+    if rpm --dbpath "$db" --define "_keyringpath $db/pubkeys" --initdb &&
+       rpm --dbpath "$db" --define "_keyringpath $db/pubkeys" --import "$SCRIPT_DIR/$ZBX_KEY_FILE"; then
+        out=$(LC_ALL=C rpm --dbpath "$db" --define "_keyringpath $db/pubkeys" -K "$1" 2>&1) || rc=1
+    else
+        rc=1
+    fi
+    rm -rf -- "$db"
+    [ "$rc" -eq 0 ] || return 1
+    case "$out" in
+        *"NOT OK"*|*NOKEY*|*MISSING*) return 1 ;;
+        *": digests signatures OK"*) return 0 ;;
+    esac
+    return 1
+}
+
+# A package from bin/packages is used only when it is the one listed in bin/packages/SHA256SUMS (written when the
+# tarball is built; .deb files carry no signature of their own), and an .rpm only when it also carries a valid
+# signature of the pinned Zabbix key.
+check_bundled_package() {
+    local pkg=$1 out
+    out=$(setup_py sha256-check --sums "$SCRIPT_DIR/bin/packages/SHA256SUMS" --file "$pkg" 2>&1) ||
+        die "$(basename "$pkg") failed its check (${out#orbit_setup: }). Build the tarball again with New-OrbitLinuxInstaller.ps1, which lists the packages in SHA256SUMS."
+    log "$(basename "$pkg"): SHA-256 matches bin/packages/SHA256SUMS (${out#ok })"
+    if [ "$PKG_FAMILY" = rpm ]; then
+        rpm_signed_by_zabbix "$pkg" || die "$(basename "$pkg") is not signed by the Zabbix key $ZBX_KEY_FPR: not installed"
+        log "$(basename "$pkg"): signed by the Zabbix key $ZBX_KEY_FPR"
+    fi
+}
+
+# The official Zabbix 7.0 repository for this distribution: "<base URL> <suite>" (apt) or the base URL (dnf).
+zabbix_repo() {
+    local dir suite="" suffix=""
     case "$PKG_FAMILY" in
         deb)
-            [ "$DEB_ARCH" = arm64 ] && suffix=-arm64
+            if [ "$DEB_ARCH" = arm64 ]; then suffix=-arm64; fi
             case "$OS_ID" in
-                ubuntu) ver=$OS_VERSION_ID; dir=ubuntu ;;
-                debian) ver=$OS_MAJOR; dir=debian ;;
-                *) [ -n "$UBUNTU_CODENAME" ] || return 1
-                   ver=$(ubuntu_version_of "$UBUNTU_CODENAME") || return 1; dir=ubuntu ;;
+                ubuntu) dir=ubuntu; suite=${UBUNTU_CODENAME:-$OS_CODENAME} ;;
+                debian) dir=debian; suite=$OS_CODENAME ;;
+                *) dir=ubuntu; suite=$UBUNTU_CODENAME ;;   # Ubuntu-based (Mint, Pop!_OS): Ubuntu's suite
             esac
-            echo "https://repo.zabbix.com/zabbix/7.0/$dir$suffix/pool/main/z/zabbix-release/zabbix-release_latest_7.0+$dir${ver}_all.deb" ;;
+            [[ "$suite" =~ ^[a-z]{2,20}$ ]] || return 1
+            echo "$ZBX_REPO_URL/$dir$suffix $suite" ;;
         rpm)
             case "$OS_ID" in
                 rhel) dir=rhel ;; rocky) dir=rocky ;; almalinux) dir=alma ;; ol) dir=oracle ;; centos) dir=centos ;;
                 *) return 1 ;;
             esac
-            echo "https://repo.zabbix.com/zabbix/7.0/$dir/$OS_MAJOR/$ARCH/zabbix-release-latest-7.0.el$OS_MAJOR.noarch.rpm" ;;
+            [[ "$OS_MAJOR" =~ ^[0-9]{1,3}$ ]] || return 1
+            # shellcheck disable=SC2016  # $basearch is filled in by dnf
+            echo "$ZBX_REPO_URL/$dir/$OS_MAJOR/"'$basearch/' ;;
         *) return 1 ;;
     esac
 }
 
+# A Zabbix 7.0 repository this machine already has (not Orbit's) is used as it is: a second apt source for the same
+# address with another key would make apt refuse every source ("Conflicting values set for option Signed-By").
+existing_zabbix_repo() {
+    local f
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources /etc/yum.repos.d/*.repo; do
+        [ -f "$f" ] || continue
+        if [ "$f" = "$APT_SOURCE" ] || [ "$f" = "$RPM_REPO" ]; then continue; fi
+        if grep -qsE '^[^#]*repo\.zabbix\.com/zabbix/7\.0([/[:space:]]|$)' "$f"; then echo "$f"; return 0; fi
+    done
+    return 1
+}
+
+# Adds the official Zabbix 7.0 repository, trusting only the pinned key from this package (never a key or a
+# zabbix-release package downloaded at install time).
+add_zabbix_repo() {
+    local repo tmp
+    repo=$(zabbix_repo) || die "No zabbix-agent2 package in bin/packages and no official Zabbix 7.0 repository for $OS_PRETTY. Install zabbix-agent2 7.0 by hand, then run this installer again."
+    zabbix_key_ok || die "$ZBX_KEY_FILE is missing or is not the pinned Zabbix key $ZBX_KEY_FPR: the package is damaged, build it again"
+    log "Zabbix repository key checked: $ZBX_KEY_FPR (shipped in the package, pinned in this script)"
+    if [ "$DRY" -eq 1 ]; then
+        log "DRY-RUN: add the Zabbix 7.0 repository $repo, trusting only that key"
+        ZBX_REPO_BY_ORBIT=1
+        return 0
+    fi
+    tmp=$(mktemp -p "$SCRIPT_DIR" .orbit-zabbix-repo.XXXXXX)
+    case "$PKG_FAMILY" in
+        deb)
+            install -d -m 0755 -o root -g root /etc/apt/keyrings
+            zabbix_key_ok "$APT_KEYRING" || die "Could not write $APT_KEYRING"
+            chown root:root "$APT_KEYRING"
+            printf '%s\n' "# Zabbix 7.0, added by the Orbit installer (removed by its --uninstall)." \
+                "# Trusts only the Zabbix key $ZBX_KEY_FPR ($APT_KEYRING)." \
+                "deb [signed-by=$APT_KEYRING] ${repo% *} ${repo##* } main" > "$tmp"
+            install -m 0644 -o root -g root "$tmp" "$APT_SOURCE"
+            log "apt source $APT_SOURCE: ${repo% *} ${repo##* } main (signed-by $APT_KEYRING)" ;;
+        rpm)
+            install -d -m 0755 -o root -g root /etc/pki/rpm-gpg
+            install -m 0644 -o root -g root "$SCRIPT_DIR/$ZBX_KEY_FILE" "$RPM_KEY"
+            # The same key dnf would import from Zabbix's own zabbix-release package; kept by --uninstall, because
+            # another Zabbix repository may use it too.
+            rpm --import "$RPM_KEY"
+            printf '%s\n' "# Zabbix 7.0, added by the Orbit installer (removed by its --uninstall)." \
+                "# Every package must carry a signature of the Zabbix key $ZBX_KEY_FPR (gpgcheck=1). Zabbix does not sign" \
+                "# the repository metadata (there is no repomd.xml.asc), so repo_gpgcheck stays off." \
+                "[orbit-zabbix]" "name=Zabbix 7.0 (official repository, added by Orbit)" "baseurl=$repo" \
+                "enabled=1" "gpgcheck=1" "repo_gpgcheck=0" "gpgkey=file://$RPM_KEY" > "$tmp"
+            install -m 0644 -o root -g root "$tmp" "$RPM_REPO"
+            log "dnf repository $RPM_REPO: $repo (gpgcheck=1 with $RPM_KEY)" ;;
+    esac
+    rm -f -- "$tmp"
+    ZBX_REPO_BY_ORBIT=1
+}
+
+# Removes what add_zabbix_repo added (the key imported into the rpm database stays, see above).
+remove_zabbix_repo() {
+    do_run rm -f -- "$APT_SOURCE" "$APT_KEYRING" "$RPM_REPO" "$RPM_KEY"
+}
+
 install_zabbix() {
-    local v pkg url tmp
+    local v pkg existing="" ok=1
     local -a epel=()
     v=$(zbx_version || true)
     if [ -n "$v" ]; then
@@ -319,33 +579,33 @@ install_zabbix() {
     fi
     pkg=$(bundled_zabbix_package || true)
     if [ -n "$pkg" ]; then
-        log "Installing Zabbix Agent 2 from the package in bin/packages: $(basename "$pkg") (SHA-256 $(sha256sum "$pkg" | cut -c1-16)...)"
+        log "Installing Zabbix Agent 2 from the package in bin/packages: $(basename "$pkg")"
+        check_bundled_package "$pkg"
         case "$PKG_FAMILY" in
             deb) do_run env DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o Dpkg::Options::=--force-confold "$pkg" ;;
             rpm) do_run "$PKG_TOOL" install -y ${epel[@]+"${epel[@]}"} "$pkg" ;;
         esac
     else
-        url=$(zabbix_release_url || true)
-        [ -n "$url" ] || die "No zabbix-agent2 package in bin/packages and no official Zabbix 7.0 repository for $OS_PRETTY. Install zabbix-agent2 7.0 by hand, then run this installer again."
-        log "Adding the official Zabbix 7.0 repository: $url"
+        existing=$(existing_zabbix_repo || true)
+        if [ -n "$existing" ]; then
+            log "This machine already has a Zabbix 7.0 repository ($existing): used as it is"
+        else
+            add_zabbix_repo
+        fi
         if [ "$DRY" -eq 1 ]; then
-            log "DRY-RUN: download $url, install it, then install zabbix-agent2"
-            ZBX_BY_ORBIT=1; ZBX_REPO_BY_ORBIT=1
+            log "DRY-RUN: install zabbix-agent2 from the Zabbix repository"
+            ZBX_BY_ORBIT=1
             return 0
         fi
-        tmp=$(mktemp -d /var/tmp/orbit-zbx.XXXXXX)
-        setup_py download --url "$url" --out "$tmp/$(basename "$url")" --timeout 120 >/dev/null ||
-            die "Could not download $url (no internet here? Put the zabbix-agent2 7.0 package into bin/packages instead)"
         case "$PKG_FAMILY" in
-            deb) dpkg -i "$tmp/$(basename "$url")"
-                 apt-get update -q || warn "apt-get update reported errors (another repository?)"
-                 DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o Dpkg::Options::=--force-confold zabbix-agent2 ;;
-            rpm) rpm -Uvh --replacepkgs "$tmp/$(basename "$url")"
-                 "$PKG_TOOL" clean all >/dev/null 2>&1 || true
-                 "$PKG_TOOL" install -y ${epel[@]+"${epel[@]}"} zabbix-agent2 ;;
+            deb) apt-get update -q || warn "apt-get update reported errors (another repository?)"
+                 DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o Dpkg::Options::=--force-confold zabbix-agent2 || ok=0 ;;
+            rpm) "$PKG_TOOL" install -y ${epel[@]+"${epel[@]}"} zabbix-agent2 || ok=0 ;;
         esac
-        rm -rf "$tmp"
-        ZBX_REPO_BY_ORBIT=1
+        if [ "$ok" -eq 0 ]; then
+            if [ -z "$existing" ]; then remove_zabbix_repo; ZBX_REPO_BY_ORBIT=0; fi
+            die "zabbix-agent2 could not be installed from the Zabbix repository (no internet here? Put the zabbix-agent2 7.0 package into bin/packages instead)"
+        fi
     fi
     ZBX_BY_ORBIT=1
     [ "$DRY" -eq 1 ] && return 0
@@ -620,12 +880,50 @@ install_mesh() {
     "$PY" -I "$PREFIX/collectors/orbit_collect.py" --root-refresh --force --only mesh || true
 }
 
+# Only a MeshCentral agent that Orbit installed is removed (mesh_installed_by_orbit in installed.json): one that was
+# there before Orbit, or one Orbit can't tell about (no state file), is kept.
 uninstall_mesh() {
     local bin
     if ! bin=$(find_mesh_binary); then log "MeshCentral agent not found; nothing to remove"; return 0; fi
+    if [ "$MESH_BY_ORBIT" -ne 1 ]; then
+        log "MeshCentral agent kept: Orbit did not install it (to remove it: cd $(dirname "$bin") && sudo ./meshagent -fulluninstall)"
+        return 0
+    fi
     if [ "$DRY" -eq 1 ]; then log "DRY-RUN: $bin -fulluninstall"; return 0; fi
     if (cd "$(dirname "$bin")" && timeout 120 "$bin" -fulluninstall); then log "MeshCentral agent removed"
     else warn "MeshCentral agent uninstall returned an error"; fi
+}
+
+# ---------------------------------------------------------------- copied machines (lab bug L10)
+# A machine made from a disk image with Orbit installed carries the original's identity: installed.json and the HostMetadata
+# key=, the update identity and the MeshCentral node id. When installed.json's key is none of this machine's own serials,
+# UUID or MACs (orbit_collect.py --copy-check), it gets its own: a new update-id, HostMetadata key= of this machine (written
+# below as always), copied_from in installed.json (orbit.inventory reports it, Orbit's Pending page says "Copy of ...?").
+check_copy() {
+    local copied st
+    copied=$(collect_py --copy-check 2>/dev/null | sed -n 1p || true)
+    [ -n "$copied" ] || return 0
+    st=$(setup_py update-id --renew --file "$DATA_DIR/update-id" ${DRY_ARGS[@]+"${DRY_ARGS[@]}"})
+    COPIED_FROM=$copied
+    COPIED_AT=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+    MESH_RESET=1
+    warn "This machine is a copy of $copied: new Orbit identity made (update identity $st, device key ${DEVICE_KEY:-none})"
+}
+
+# The MeshCentral agent of a copy still has the original's node id. At its next start it makes a new one by itself when
+# its network cards' MAC addresses are not the ones it recorded (the agent's own check, the normal case for a copy); a
+# copy that kept the original's MAC addresses needs its Mesh agent reinstalled (-fulluninstall, then --force-mesh).
+reset_mesh_identity() {
+    [ "$MESH_RESET" -eq 1 ] || return 0
+    if [ "$SKIP_MESH" -eq 1 ] || ! mesh_installed; then return 0; fi
+    if [ "$DRY" -eq 1 ]; then log "DRY-RUN: restart the MeshCentral agent (new node id for this copy)"; return 0; fi
+    if systemctl restart meshagent >/dev/null 2>&1; then
+        log "MeshCentral agent restarted: with other network cards than the original it makes a new node id by itself"
+    else
+        warn "MeshCentral agent restart failed (systemctl restart meshagent)"
+    fi
+    warn "If this copy kept the original's MAC addresses, reinstall its MeshCentral agent: run 'meshagent -fulluninstall' in its folder, then sudo $PREFIX/install-orbit-linux.sh --force-mesh"
+    "$PY" -I "$PREFIX/collectors/orbit_collect.py" --root-refresh --force --only mesh >/dev/null 2>&1 || true
 }
 
 # ---------------------------------------------------------------- state, self-check
@@ -637,6 +935,8 @@ load_previous_state() {
     [ "$(setup_py state-get --file "$STATE_FILE" zabbix_repo_by_orbit 2>/dev/null || true)" = true ] && ZBX_REPO_BY_ORBIT=1
     [ "$(setup_py state-get --file "$STATE_FILE" mesh_installed_by_orbit 2>/dev/null || true)" = true ] && MESH_BY_ORBIT=1
     [ "$(setup_py state-get --file "$STATE_FILE" hosts_cloud_template 2>/dev/null || true)" = true ] && CLOUD_HOSTS=1
+    COPIED_FROM=$(setup_py state-get --file "$STATE_FILE" copied_from 2>/dev/null || true)
+    COPIED_AT=$(setup_py state-get --file "$STATE_FILE" copied_at 2>/dev/null || true)
     if [ "$MODE" = upgrade ]; then
         local v
         v=$(setup_py state-get --file "$STATE_FILE" role 2>/dev/null || true)
@@ -650,7 +950,9 @@ load_previous_state() {
 }
 
 write_state() {
-    setup_py state-write --file "$STATE_FILE" ${DRY_ARGS[@]+"${DRY_ARGS[@]}"} \
+    local -a copy_args=()
+    [ -n "$COPIED_FROM" ] && copy_args=("copied_from=$COPIED_FROM" "copied_at=$COPIED_AT")
+    setup_py state-write --file "$STATE_FILE" ${DRY_ARGS[@]+"${DRY_ARGS[@]}"} ${copy_args[@]+"${copy_args[@]}"} \
         "platform=linux" "version=$ORBIT_VERSION" "role=$ROLE" "port_set=$PORT_SET" "server_ip=$PICKED" \
         "server_active=$SERVER_ACTIVE" "host_metadata=$HOST_METADATA" "host_interface=$SRC_IP" \
         "hostname=$ZBX_HOSTNAME" "device_key=$DEVICE_KEY" "dashboard=https://orbit:$HPORT" \
@@ -676,7 +978,8 @@ self_check() {
     if systemctl is-active --quiet zabbix-agent2; then log "Self-check: zabbix-agent2 is running"
     else warn "Self-check: zabbix-agent2 is not running (journalctl -u zabbix-agent2)"; fi
     zbx=$(zbx_binary || true)
-    out=$(timeout 60 "$zbx" -c "$ZBX_CONF" -t orbit.inventory 2>/dev/null || true)
+    # As the zabbix user, like the agent itself: root never runs the collectors on the zabbix user's files (C13).
+    out=$(timeout 60 runuser -u zabbix -- "$zbx" -c "$ZBX_CONF" -t orbit.inventory 2>/dev/null || true)
     case "$out" in
         *'[s|{'*device_key*) log "Self-check: zabbix_agent2 -t orbit.inventory OK ($(printf '%s' "$out" | wc -c) bytes)" ;;
         *) warn "Self-check: zabbix_agent2 -t orbit.inventory gave no inventory: ${out:0:300}" ;;
@@ -702,7 +1005,7 @@ self_check() {
 
 # ---------------------------------------------------------------- uninstall
 uninstall() {
-    local t pkg units
+    local t units
     log "=== Orbit uninstall started on $(hostname) ==="
     load_previous_state
     units=$(systemctl list-unit-files 2>/dev/null || true)
@@ -718,12 +1021,8 @@ uninstall() {
     if [ "$ZBX_BY_ORBIT" -eq 1 ]; then
         do_run systemctl disable --now zabbix-agent2 || true
         case "$PKG_FAMILY" in
-            deb) pkg=zabbix-agent2; [ "$ZBX_REPO_BY_ORBIT" -eq 1 ] && pkg="zabbix-agent2 zabbix-release"
-                 # shellcheck disable=SC2086
-                 do_run env DEBIAN_FRONTEND=noninteractive apt-get purge -y -q $pkg || warn "Package removal reported an error" ;;
-            rpm) pkg=zabbix-agent2; [ "$ZBX_REPO_BY_ORBIT" -eq 1 ] && pkg="zabbix-agent2 zabbix-release"
-                 # shellcheck disable=SC2086
-                 do_run "$PKG_TOOL" remove -y $pkg || warn "Package removal reported an error" ;;
+            deb) do_run env DEBIAN_FRONTEND=noninteractive apt-get purge -y -q zabbix-agent2 || warn "Package removal reported an error" ;;
+            rpm) do_run "$PKG_TOOL" remove -y zabbix-agent2 || warn "Package removal reported an error" ;;
         esac
         do_run rm -f "$ZBX_USERPARAM" "$PSK_FILE" "$ZBX_CONF_BACKUP"
         if [ -f "$ZBX_CONF" ] && grep -q "$CONF_MARKER" "$ZBX_CONF"; then do_run rm -f "$ZBX_CONF"; fi
@@ -736,6 +1035,10 @@ uninstall() {
         fi
         if systemctl is-active --quiet zabbix-agent2; then do_run systemctl restart zabbix-agent2 || true; fi
         log "Zabbix Agent 2 kept (it was there before Orbit)"
+    fi
+    if [ "$ZBX_REPO_BY_ORBIT" -eq 1 ]; then
+        remove_zabbix_repo
+        log "Zabbix repository definition and key file removed (Orbit had added them)"
     fi
 
     setup_py hosts --remove ${DRY_ARGS[@]+"${DRY_ARGS[@]}"} >/dev/null && log "hosts: Orbit line removed"
@@ -755,10 +1058,13 @@ main() {
         echo "Run the Orbit installer as root, e.g.: sudo $0 $*" >&2
         exit 1
     fi
+    if [ -z "$ORIG_DIR" ]; then stage_package "$@"; fi   # does not return: runs the root-only copy
+    enter_stage
     start_log
     local how=""
     [ "$DRY" -eq 0 ] || how=" (dry run: nothing is changed)"
     log "=== Orbit Linux agent $ORBIT_VERSION: $MODE$how on $(hostname) ==="
+    log "Package: $ORIG_DIR (run from the root-only copy $SCRIPT_DIR)"
     detect_os
     ensure_python
     if [ "$MODE" = uninstall ]; then uninstall; exit 0; fi
@@ -786,6 +1092,7 @@ main() {
     DEVICE_KEY=$(printf '%s\n' "$keyinfo" | sed -n 1p)
     [ -n "$DEVICE_KEY" ] || warn "device_key not available; HostMetadata without key"
     log "Device key: ${DEVICE_KEY:-none} (from $(printf '%s\n' "$keyinfo" | sed -n 2p))"
+    check_copy
     HOST_METADATA=$(setup_py metadata --role "$ROLE" --key "$DEVICE_KEY")
     ZBX_HOSTNAME=$(setup_py hostname-clean "$(hostname -s 2>/dev/null || hostname)")
     log "Zabbix host name: $ZBX_HOSTNAME; HostMetadata: $HOST_METADATA"
@@ -793,8 +1100,10 @@ main() {
     setup_psk
     configure_zabbix
     install_mesh
+    reset_mesh_identity
     write_state
     self_check
+    remove_package_secrets
     if [ "$WARNINGS" -gt 0 ]; then log "Finished with $WARNINGS warning(s); see above"; fi
     log "Dashboard: https://orbit:$HPORT (the machine appears under Pending once Zabbix registers it)"
     log "=== Orbit install finished OK ==="

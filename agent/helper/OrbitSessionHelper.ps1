@@ -128,6 +128,17 @@ function Import-HelperType {
     }
 }
 
+function Get-ScreenList {
+    # This session's screens: [{w,h,primary}] (also for Remote Desktop sessions with several monitors); $null on failure.
+    try {
+        if (-not ('System.Windows.Forms.Screen' -as [type])) { Add-Type -AssemblyName System.Windows.Forms }
+        $list = @(foreach ($s in [System.Windows.Forms.Screen]::AllScreens) {
+                [ordered]@{ w = [int]$s.Bounds.Width; h = [int]$s.Bounds.Height; primary = [bool]$s.Primary }
+            })
+        return $list
+    } catch { return $null }
+}
+
 function Write-Atomic {
     param([string]$Path, [string]$Text)
     $tmp = '{0}.{1}.tmp' -f $Path, $PID
@@ -351,7 +362,8 @@ while ($true) {
             helper_version = $selfVersion
             foreground    = $fg
             windows       = $wins
-            written_at    = $now.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+            screens       = @(Get-ScreenList)
+            written_at   = $now.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
         }
         $json = ConvertTo-Json -InputObject $doc -Depth 4 -Compress
         try { Write-Atomic -Path $target -Text $json }

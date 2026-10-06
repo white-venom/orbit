@@ -130,6 +130,7 @@ def upgrade() -> None:
         sa.Column("value", sa.String(length=32), nullable=False),
         sa.Column("ssids", sa.JSON(), nullable=False),
         sa.Column("note", sa.String(length=255), nullable=False),
+        sa.Column("until", app.timeutil.UTCDateTime(), nullable=False),
         sa.Column("created_by", sa.String(length=64), nullable=False),
         sa.Column("created_at", app.timeutil.UTCDateTime(), nullable=False),
         sa.Column("updated_at", app.timeutil.UTCDateTime(), nullable=False),

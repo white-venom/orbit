@@ -32,6 +32,8 @@ describe('audit log labels', () => {
       'restrictions.exception_delete',
       'restrictions.unlock',
       'restrictions.unlock_end',
+      'restrictions.request_approve',
+      'restrictions.request_decline',
       'policy.apply',
       'retention.settings',
       'screenshot',

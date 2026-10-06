@@ -31,7 +31,7 @@ from starlette.requests import ClientDisconnect
 from .. import agent_installer as ai
 from .. import agent_releases as ar
 from .. import agent_updates as au
-from .. import audit
+from .. import audit, device_identity
 from .. import setup as orbit_setup
 from ..app_settings import set_setting
 from ..audit import client_ip
@@ -46,6 +46,12 @@ agent_router = APIRouter(prefix="/agent", tags=["agent"])
 router = APIRouter(prefix="/agent-updates", tags=["agent-updates"])
 
 _SECRET_RE = re.compile(r"^[A-Fa-f0-9]{32,128}$")
+
+IDENTITY_IN_USE = (
+    "This PC's Orbit identity already belongs to another PC, so this PC looks like a copy of it (a copied disk image). "
+    "Orbit agent 0.3.0 or newer makes a new identity by itself within 15 minutes; older agents need the newest Orbit "
+    "installer run once on this PC."
+)
 
 
 def _limiter(request: Request) -> au.RateLimiter:
@@ -71,7 +77,8 @@ def _status_row(db: DbDep, request: Request, device: Device, secret: str, *, cla
     """Trust on first use: the first identity seen for a device is kept; another one is refused (403) until a
     super admin resets it on the Agent updates page (e.g. after an uninstall and reinstall). Orbit Setup's enroll
     also sets it (app/setup.py). claim=False (the tray's /agent/details): never take a new identity, the device
-    must already have this one (403 agent_identity_unknown while it has none)."""
+    must already have this one (403 agent_identity_unknown while it has none). An identity another device (with
+    another key) already has is never claimed: 409 identity_in_use and one "Possible copied PC" warning."""
     digest = orbit_setup.identity_hash(secret)
     row = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == device.id))
     if (row is None or row.secret_hash is None) and not claim:
@@ -81,6 +88,25 @@ def _status_row(db: DbDep, request: Request, device: Device, secret: str, *, cla
             "Orbit has no identity for this PC yet. Wait about 15 minutes after the installation (until its "
             "updater has checked in), then try again.",
         )
+    if row is None or row.secret_hash is None:
+        # Lab bug L10: a copied disk image carries the original PC's update identity. It is never taken over by a
+        # device with another key (409; the agent 0.3.0+ makes a new identity by itself and checks in again).
+        other = device_identity.identity_owner(db, digest, device.device_key, device.id)
+        if other is not None:
+            since = row.last_check_at if row is not None else None
+            if row is not None:
+                row.identity_mismatch_at = utcnow()
+            device_identity.note_copied_pc(
+                db, device.id, device_identity.identity_in_use_title(device.hostname, other), since=since
+            )
+            db.commit()
+            log.warning(
+                "agent update identity of %s is already used by %s (copied PC?) from %s",
+                device.hostname,
+                other.hostname,
+                client_ip(request),
+            )
+            raise ApiError(409, "identity_in_use", IDENTITY_IN_USE)
     if row is None:
         row = AgentUpdateStatus(device_id=device.id, secret_hash=digest, checks=0)
         db.add(row)

@@ -109,6 +109,7 @@ def keep_reason(d: Device, run_id: str, audited: set[int]) -> str | None:
             d.serves_branch_id,
             d.serves_room_id,
             d.power_protect,
+            d.category_id,
             d.zabbix_host_id,
             d.mesh_node_id,
             d.agent_version,

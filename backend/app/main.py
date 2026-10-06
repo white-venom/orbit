@@ -12,13 +12,15 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import __version__
+from . import __version__, policy_signing
 from .agent_updates import RateLimiter
 from .agent_updates import seed_demo as seed_demo_agent_updates
 from .bootstrap import ensure_admin, warn_insecure
 from .config import Settings, get_settings
 from .data_usage import usage_loop
 from .db import Base, make_engine, make_sessionmaker, run_migrations
+from .device_categories import ensure_defaults as ensure_device_categories
+from .device_categories import seed_demo as seed_demo_categories
 from .discovery import build_runner, discovery_loop
 from .errors import install_error_handlers
 from .jobs import JobRunner, jobs_loop
@@ -34,6 +36,7 @@ from .restrictions import policy_loop
 from .retention import retention_loop
 from .routers import (
     agent_installer,
+    agent_push,
     agent_updates,
     audit,
     auth,
@@ -65,11 +68,14 @@ from .routers import (
     usage,
     users,
 )
+from .routers import device_categories as device_category_routes
 from .routers import discovery as discovery_routes
 from .routers import logons as logons_routes
 from .routers import restriction_requests as restriction_request_routes
 from .routers import retention as retention_routes
+from .routers import alerts as alert_routes
 from .security import LoginLimiter, SecretBox, TotpReplayGuard
+from .totp_secrets import encrypt_plain_secrets as encrypt_plain_totp_secrets
 from .windows_updates import restart_followup_loop
 
 log = logging.getLogger("orbit")
@@ -117,16 +123,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             Base.metadata.create_all(app.state.engine)
         warn_insecure(settings)
+        try:
+            policy_signing.ensure_key(settings.policy_key_dir)  # the restriction policy's signing key (first start)
+        except OSError:
+            log.exception("Policy signing key: cannot read or create it in %s", settings.policy_key_dir)
         with app.state.sessionmaker() as db:
             ensure_admin(db, settings)
+            try:
+                encrypt_plain_totp_secrets(db, app.state.secret_box)  # 2-step secrets from older versions
+            except Exception:
+                db.rollback()
+                log.exception("2-step secrets: could not encrypt the plain values")
             # Phase 3: the example restriction profiles on the first start, every setting report only.
             ensure_restriction_profiles(db)
+            # Device categories (Trading, Accounts, IT...) on the first start of a database made without migrations.
+            ensure_device_categories(db)
             if settings.data_source == "demo" and settings.auto_seed:
                 from .seed import is_empty, seed_demo
 
                 if is_empty(db):
                     log.info("Empty database: seeding demo data")
                     seed_demo(db)
+                    seed_demo_categories(db)
                 seed_demo_agent_updates(db)
         task = usage_task = live_task = None
         live_stop = asyncio.Event()
@@ -225,6 +243,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(agent_updates.agent_router, prefix="/api")
     app.include_router(agent_updates.router, prefix="/api")
     app.include_router(agent_installer.router, prefix="/api")
+    # Install Orbit on a PC by its IP, through a relay PC (importing agent_push registers the job handler).
+    app.include_router(agent_push.router, prefix="/api")
+    app.include_router(agent_push.agent_router, prefix="/api")
     app.include_router(usage.router, prefix="/api")
     # Phase 2 control
     for r in (remote, power, jobs, scripts, software, screenshots, disk_health):
@@ -240,6 +261,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(restriction_request_routes.router, prefix="/api")
     # Settings > Data kept (how long history is kept)
     app.include_router(retention_routes.router, prefix="/api")
+    app.include_router(alert_routes.router, prefix="/api")  # the Alerts tab
+    # Admin > Categories: what each PC is used for (Trading, Accounts, IT...)
+    app.include_router(device_category_routes.router, prefix="/api")
     return app
 
 

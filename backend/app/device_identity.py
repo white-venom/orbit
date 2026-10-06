@@ -13,14 +13,28 @@ other machine. Now (providers/zabbix.py, sync_hosts):
   `mesh_link_changed` event (warning) per device and node id.
 - An admin decides on the device page (POST /devices/{id}/identity): keep (ignore the claim for good), move
   (link the device to the other host: a real rename or reinstall) or accept_mesh (use the new node id).
+- A report of another OS family (Windows <-> Linux) that nothing confirms is a claim of kind `os_family` with one
+  critical event (app/os_family.py, security review C10): keep (pin the current family) or accept_os.
 
 Known limit: an agent that uses the same Zabbix host *name* sends its data into the same Zabbix host, so Orbit
 sees one host. The Zabbix PSK switch-over (only agents with the office key can connect) and the pinned
 mesh_node_id limit that.
+
+Copied PCs (lab bug L10: offices copy disk images, so a PC can carry another PC's Orbit identity):
+- A second PC that reports through a device's own Zabbix host (the same Windows name) with another device key
+  never overwrites the device: its facts become a claim (claim_key "<host id>#key=<its key>") with ONE
+  `copied_pc` warning. "Use the new agent" (move) then takes over the new key (new hardware of the same PC);
+  "Keep current" ignores it. A retired device just lets go of the host (the other PC lands on Pending).
+- An update identity (update-id.txt) already bound to another device with another key is refused (409
+  identity_in_use, routers/agent_updates.py and Orbit Setup's enroll) with one `copied_pc` warning.
+- A MeshCentral node id that another device already uses is never linked by itself (a claim and a warning).
+- A PC whose agent reports `copied_from` (agent 0.3.0+: its installed key is not its hardware) shows on Pending
+  with "Copy of <original>? Its Orbit identity is being renewed"; the agent renews its identity by itself.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -29,13 +43,21 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import audit
+from .agent_updates import sanitize_key
 from .errors import ApiError
-from .models import Device, DeviceIdentityClaim, Event, User
+from .models import AgentUpdateStatus, Device, DeviceIdentityClaim, Event, User
 from .schemas import IdentityClaimOut
 from .timeutil import utcnow
 
 KIND_HOST = "zabbix_host"
 KIND_MESH = "mesh_node"
+# The device reports another OS family than Orbit keeps (claim_key = the reported family; app/os_family.py, C10).
+KIND_OS = "os_family"
+OS_EVENT = "os_family_changed"
+# "Possible copied PC" warnings (one per device and text, see note_copied_pc).
+COPIED_EVENT = "copied_pc"
+# claim_key of a second PC that reports through the device's own Zabbix host: "<host id>#key=<its device key>".
+OTHER_KEY_MARK = "#key="
 # A pending device follows a new Zabbix host with its key only when the old host was silent this long.
 FOLLOW_AFTER_SILENT = timedelta(minutes=30)
 # "Open RDP" targets: a new primary IP on these raises an info event.
@@ -114,9 +136,20 @@ def record_host_claim(
     return new
 
 
-def record_mesh_claim(db: Session, device: Device, mesh_node_id: str, host_id: str, host_name: str) -> bool:
-    """A different MeshCentral node id for a device that already has one: kept as a claim, not applied.
-    True when it is new (one warning event)."""
+def record_mesh_claim(
+    db: Session,
+    device: Device,
+    mesh_node_id: str,
+    host_id: str,
+    host_name: str,
+    *,
+    copied_of: str | None = None,
+    copied: bool = False,
+) -> bool:
+    """A different MeshCentral node id for a device that already has one (or one that another device already uses):
+    kept as a claim, not applied. True when it is new (one warning event). copied_of: the other device that has this
+    node id; copied: the reporting agent says this PC is a copy (orbit.inventory copied_from). Both make the event a
+    "Possible copied PC" one, so nobody accepts the link of another PC by mistake."""
     key = mesh_node_id[:128]
     now = utcnow()
     claim, new = _open_or_reuse(db, device, _claim(db, device, KIND_MESH, key), KIND_MESH, key, now)
@@ -127,13 +160,193 @@ def record_mesh_claim(db: Session, device: Device, mesh_node_id: str, host_id: s
     claim.bound_host_name = host_name[:128]  # reported through the device's own host
     claim.updated_at = now
     if new:
-        title = (
-            f"Remote control link of {device.hostname} changed (reported by {host_name}); "
-            "not used until an admin accepts it"
-        )
+        if copied_of:
+            title = (
+                f"Possible copied PC: {device.hostname} reports the remote control link of {copied_of}; "
+                "not used until an admin accepts it"
+            )
+        elif copied:
+            title = (
+                f"Possible copied PC: remote control link of {device.hostname} changed (reported by {host_name}); "
+                "not used until an admin accepts it"
+            )
+        else:
+            title = (
+                f"Remote control link of {device.hostname} changed (reported by {host_name}); "
+                "not used until an admin accepts it"
+            )
         db.add(Event(severity="warning", kind="mesh_link_changed", title=title[:255], device_id=device.id))
     db.flush()
     return new
+
+
+_OS_LABEL = {"windows": "Windows", "linux": "Linux"}
+
+
+def record_os_claim(
+    db: Session,
+    device: Device,
+    reported: str,
+    kept: str,
+    host_id: str,
+    host_name: str,
+    inv: dict[str, Any],
+    reason: str,
+) -> bool:
+    """The device reports another OS family than Orbit keeps, and nothing confirms the change (app/os_family.py,
+    security review C10). Nothing of the new family is used; ONE critical event per device and family. True when new."""
+    now = utcnow()
+    claim, new = _open_or_reuse(db, device, _claim(db, device, KIND_OS, reported), KIND_OS, reported, now)
+    claim.zabbix_host_id = host_id
+    claim.host_name = host_name[:128]
+    claim.bound_host_id = device.zabbix_host_id
+    claim.bound_host_name = _OS_LABEL.get(kept, kept)[:128]  # the family Orbit keeps
+    if inv.get("agent_version"):
+        claim.agent_version = str(inv["agent_version"])[:32]
+    claim.updated_at = now
+    if new:
+        title = (
+            f"{device.hostname} reports {_OS_LABEL.get(reported, reported)}, but Orbit keeps it as "
+            f"{_OS_LABEL.get(kept, kept)} ({reason}); its {_OS_LABEL.get(kept, kept)} rules stay on until an admin "
+            "decides on its page"
+        )
+        db.add(Event(severity="critical", kind=OS_EVENT, title=title[:255], device_id=device.id))
+    db.flush()
+    return new
+
+
+# ---- Copied PCs (lab bug L10) ------------------------------------------------------------------------------------
+
+
+def same_key(a: str | None, b: str | None) -> bool:
+    """Two device keys of the same PC: equal after the installer's HostMetadata clean-up, ignoring case."""
+    if not a or not b:
+        return False
+    return sanitize_key(a).lower() == sanitize_key(b).lower()
+
+
+def other_hardware(device: Device, reported_key: str | None) -> bool:
+    """True when a Zabbix host bound to `device` reports another real device key in orbit.inventory: another PC sends
+    through this host (the same Windows name, e.g. a copied disk image). A placeholder key (ZABBIX-<host>, before the
+    first inventory) is no identity yet."""
+    if not reported_key or device.device_key.startswith("ZABBIX-"):
+        return False
+    return not same_key(device.device_key, reported_key)
+
+
+def note_copied_pc(db: Session, device_id: int | None, title: str, *, since: datetime | None = None) -> bool:
+    """One warning event "Possible copied PC: ..." per device and text: raised when it starts, not on every check-in
+    or sync. With `since` (e.g. the device's last good check-in) a repeat after that time counts as new."""
+    title = title[:255]
+    q = select(Event.id).where(Event.kind == COPIED_EVENT, Event.title == title)
+    q = q.where(Event.device_id == device_id) if device_id is not None else q.where(Event.device_id.is_(None))
+    if since is not None:
+        q = q.where(Event.at > since)
+    if db.scalar(q.limit(1)) is not None:
+        return False
+    db.add(Event(severity="warning", kind=COPIED_EVENT, title=title, device_id=device_id))
+    return True
+
+
+def identity_owner(db: Session, digest: str, device_key: str, exclude_device_id: int | None = None) -> Device | None:
+    """The other device (not retired) whose update identity (AgentUpdateStatus.secret_hash) is `digest`, when its key
+    is not `device_key`: the PC that sends it is a copy of that device. None when the identity is free."""
+    rows = db.scalars(
+        select(Device)
+        .join(AgentUpdateStatus, AgentUpdateStatus.device_id == Device.id)
+        .where(AgentUpdateStatus.secret_hash == digest, Device.state != "retired")
+        .order_by(Device.id)
+    ).all()
+    for d in rows:
+        if d.id != exclude_device_id and not same_key(d.device_key, device_key):
+            return d
+    return None
+
+
+def identity_in_use_title(hostname: str, other: Device) -> str:
+    return f"Possible copied PC: {hostname} uses the Orbit identity of {other.alias or other.hostname}"
+
+
+def mesh_owner(db: Session, mesh_node_id: str, exclude_device_id: int) -> Device | None:
+    """Another device (not retired) that is already linked to this MeshCentral node id."""
+    return db.scalar(
+        select(Device)
+        .where(Device.mesh_node_id == mesh_node_id, Device.id != exclude_device_id, Device.state != "retired")
+        .order_by(Device.id)
+        .limit(1)
+    )
+
+
+def record_other_hardware(
+    db: Session, device: Device, host_id: str, host_name: str, inv: dict[str, Any], seen: datetime | None
+) -> bool:
+    """A second PC reports through the device's own Zabbix host with another device key (copied disk image with the
+    same Windows name, or new hardware under the old disk). Nothing from it is used: its facts are kept as a claim
+    and ONE "Possible copied PC" warning is raised per device and key. True when that claim is new."""
+    other_key = str(inv.get("device_key") or "")[:128]
+    claim_key = f"{host_id}{OTHER_KEY_MARK}{other_key}"[:128]
+    now = utcnow()
+    claim, new = _open_or_reuse(db, device, _claim(db, device, KIND_HOST, claim_key), KIND_HOST, claim_key, now)
+    serial = str(inv.get("serial") or other_key)
+    claim.zabbix_host_id = host_id
+    claim.host_name = f"{host_name} (other hardware: {serial})"[:128]
+    claim.bound_host_id = device.zabbix_host_id
+    claim.bound_host_name = host_name[:128]
+    if "ips" in inv:
+        claim.ips = _ipv4s(inv["ips"])
+    if inv.get("agent_version"):
+        claim.agent_version = str(inv["agent_version"])[:32]
+    if inv.get("mesh_node_id"):
+        claim.mesh_node_id = str(inv["mesh_node_id"])[:128]
+    if seen is not None and (claim.last_seen_at is None or seen > claim.last_seen_at):
+        claim.last_seen_at = seen
+    claim.updated_at = now
+    if new:
+        db.add(
+            Event(
+                severity="warning",
+                kind=COPIED_EVENT,
+                title=(
+                    f"Possible copied PC: a second PC reports as {host_name} (serial {serial}); Orbit keeps the data "
+                    f"of {device.hostname} until an admin decides on its page"
+                )[:255],
+                device_id=device.id,
+            )
+        )
+    db.flush()
+    return new
+
+
+def claimed_key(claim: DeviceIdentityClaim) -> str | None:
+    """The other device key of a "second PC on the same host" claim (record_other_hardware), else None."""
+    if claim.kind != KIND_HOST or OTHER_KEY_MARK not in claim.claim_key or len(claim.claim_key) >= 128:
+        return None  # a cut claim_key (a very long key) cannot be taken over safely
+    return claim.claim_key.split(OTHER_KEY_MARK, 1)[1] or None
+
+
+COPY_NOTE = "Copy of {name}? Its Orbit identity is being renewed"
+COPY_NOTE_RENEWED = "Copy of {name}? Its Orbit identity was renewed"
+
+
+def copy_notes(db: Session, devices: Iterable[Device]) -> dict[int, str]:
+    """Pending agent devices whose agent reports `copied_from` (hardware["copied_from"], agent 0.3.0+): device id ->
+    the Pending page's note "Copy of <original>? ...". The original is looked up by its key (any state)."""
+    found: dict[int, tuple[str, bool]] = {}
+    for d in devices:
+        hw = d.hardware if isinstance(d.hardware, dict) else {}
+        src = hw.get("copied_from")
+        if d.state == "pending" and d.discovered_by == "agent" and isinstance(src, str) and src.strip():
+            found[d.id] = (src.strip(), bool(hw.get("identity_renewed")))
+    if not found:
+        return {}
+    keys = {k for k, _ in found.values()}
+    originals = {o.device_key: o for o in db.scalars(select(Device).where(Device.device_key.in_(keys)))}
+    out: dict[int, str] = {}
+    for dev_id, (src, renewed) in found.items():
+        o = originals.get(src)
+        name = (o.alias or o.hostname) if o is not None and o.id != dev_id else "another PC"
+        out[dev_id] = (COPY_NOTE_RENEWED if renewed else COPY_NOTE).format(name=name)
+    return out
 
 
 def primary_ip_event(db: Session, device: Device, old: str | None, new: str | None) -> None:
@@ -163,7 +376,7 @@ def open_claims(db: Session, device: Device) -> list[IdentityClaimOut]:
         IdentityClaimOut(
             id=c.id,
             kind=c.kind,  # type: ignore[arg-type]
-            severity="critical" if c.kind == KIND_HOST else "warning",
+            severity="critical" if c.kind in (KIND_HOST, KIND_OS) else "warning",
             host_id=c.zabbix_host_id,
             host_name=c.host_name,
             bound_host_id=c.bound_host_id,
@@ -174,17 +387,30 @@ def open_claims(db: Session, device: Device) -> list[IdentityClaimOut]:
             current_mesh_node_id=device.mesh_node_id,
             first_seen_at=c.first_seen_at,
             last_seen_at=c.last_seen_at,
+            os_family=c.claim_key if c.kind == KIND_OS else None,  # type: ignore[arg-type]
+            current_os_family=_current_family(device) if c.kind == KIND_OS else None,
         )
         for c in rows
     ]
 
 
-Action = Literal["keep", "move", "accept_mesh"]
+def _current_family(device: Device) -> str | None:
+    from .linux import family_of
+
+    return family_of(device)
+
+
+Action = Literal["keep", "move", "accept_mesh", "accept_os"]
 
 
 def pick_claim(db: Session, device: Device, action: Action, claim_id: int | None) -> DeviceIdentityClaim:
     """The open claim the admin's choice applies to: 409 when there is none, 422 when several fit."""
-    kinds = {"keep": (KIND_HOST, KIND_MESH), "move": (KIND_HOST,), "accept_mesh": (KIND_MESH,)}[action]
+    kinds = {
+        "keep": (KIND_HOST, KIND_MESH, KIND_OS),
+        "move": (KIND_HOST,),
+        "accept_mesh": (KIND_MESH,),
+        "accept_os": (KIND_OS,),
+    }[action]
     q = select(DeviceIdentityClaim).where(
         DeviceIdentityClaim.device_id == device.id,
         DeviceIdentityClaim.status == "open",
@@ -216,9 +442,33 @@ def resolve(
             "mesh_node_id": claim.mesh_node_id,
         },
     }
-    if action == "keep":
+    if claim.kind == KIND_OS:
+        # app/os_family.py: the admin's choice is pinned, so later reports can't change the family by themselves.
+        from .linux import family_of
+        from .os_family import pin
+
+        kept = family_of(device)
+        family = claim.claim_key if action == "accept_os" else kept
+        detail["os_family"] = {"from": kept, "to": family}
+        if family in ("windows", "linux"):
+            pin(device, family)  # type: ignore[arg-type]
+        claim.status = "accepted" if action == "accept_os" else "ignored"
+    elif action == "keep":
         claim.status = "ignored"
     elif action == "move":
+        new_key = claimed_key(claim)
+        if new_key is not None and not same_key(new_key, device.device_key):
+            # A second PC on the device's own host (record_other_hardware): "use the new agent" means this device now
+            # is that hardware (e.g. a new mainboard under the old disk). Its key must not belong to another device.
+            taken = db.scalar(select(Device).where(Device.device_key == new_key, Device.id != device.id).limit(1))
+            if taken is not None:
+                raise ApiError(
+                    409,
+                    "device_key_in_use",
+                    f"Another device in Orbit ({taken.hostname}) already has this hardware. Retire or remove it first.",
+                )
+            detail["from_device_key"] = device.device_key
+            device.device_key = new_key
         old_host = device.zabbix_host_id
         detail["from_zabbix_host_id"] = old_host
         device.zabbix_host_id = claim.zabbix_host_id

@@ -56,6 +56,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'host\OrbitPrivateFolder.ps1')
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Agent = Join-Path $Repo 'agent'
 $Linux = if ($AgentDir) { (Resolve-Path -LiteralPath $AgentDir).Path } else { Join-Path $Agent 'linux' }
@@ -97,7 +98,7 @@ function Get-TarNames([string]$Path) {
 function Test-LinuxTarball([string]$Path) {
     # A tarball built earlier: it must hold this version's folder, the install script and (with -RequirePsk) the key.
     $names = Get-TarNames $Path
-    foreach ($must in "$top/install-orbit-linux.sh", "$top/bin/orbit-root-ca.crt") {
+    foreach ($must in "$top/install-orbit-linux.sh", "$top/bin/orbit-root-ca.crt", "$top/zabbix/zabbix-repo-key-B5333005.asc") {
         if ($names -notcontains $must) { throw "$Path has no $must. Build it again with -Force." }
     }
     if ($RequirePsk -and $names -notcontains "$top/bin/orbit-zabbix.psk") {
@@ -187,8 +188,12 @@ if ($hasPsk) {
 $pythonExe = (Get-Command $Python -ErrorAction SilentlyContinue)
 if (-not $pythonExe) { throw "Python 3 is needed to write the tarball with Linux file modes ('$Python' not found; give -Python)." }
 
+# The tarball and its staging folder carry the Zabbix key (security review C1): the staging folder is created locked,
+# and <OutDir> must be private (created locked when missing; an existing folder others can open is refused, not changed).
+[void](New-OrbitPrivateFolder -Path $OutDir -AllowSid (Get-OrbitHostAccountSids -VmRoot $VmRoot) -NoFix)
 $stage = Join-Path $env:TEMP "orbit-linux-installer-$PID"
 $stageTop = Join-Path $stage $top
+[void](New-OrbitPrivateFolder -Path $stage)
 New-Item -ItemType Directory -Path $stageTop -Force | Out-Null
 try {
     foreach ($item in Get-ChildItem -LiteralPath $Linux -Force) {
@@ -197,6 +202,15 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $stageTop 'bin') -Force | Out-Null
     Copy-Item -LiteralPath $CaPath -Destination (Join-Path $stageTop 'bin\orbit-root-ca.crt') -Force
     if ($hasPsk) { Copy-Item -LiteralPath $pskSource -Destination (Join-Path $stageTop 'bin\orbit-zabbix.psk') -Force }
+    # Zabbix packages for machines without internet: install-orbit-linux.sh installs one only when it matches this
+    # list (a .deb has no signature of its own; an .rpm must also carry the pinned Zabbix signature). Security review C12.
+    $pkgDir = Join-Path $stageTop 'bin\packages'
+    if (Test-Path -LiteralPath $pkgDir -PathType Container) {
+        $sums = @(Get-ChildItem -LiteralPath $pkgDir -File | Where-Object { $_.Name -ne 'SHA256SUMS' } | Sort-Object Name |
+            ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name })
+        [IO.File]::WriteAllText((Join-Path $pkgDir 'SHA256SUMS'), (($sums -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
+        Write-Host "bin\packages: $($sums.Count) package(s) listed in SHA256SUMS"
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $stageTop 'VERSION'))) {
         [IO.File]::WriteAllText((Join-Path $stageTop 'VERSION'), "$version`n", (New-Object Text.UTF8Encoding $false))
     }

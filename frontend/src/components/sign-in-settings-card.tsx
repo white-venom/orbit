@@ -8,7 +8,7 @@ import { isStepUpCancelled } from '@/lib/step-up'
 import { REMEMBER_LABEL, rememberSummary, signInApi, type SignInOptions } from '@/lib/sign-in'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/form'
+import { Checkbox, Field, Input } from '@/components/ui/form'
 import { Banner, Skeleton } from '@/components/ui/feedback'
 import { useToast } from '@/components/ui/toast'
 
@@ -16,9 +16,18 @@ function SignInForm({ current }: { current: SignInOptions }) {
   const toast = useToast()
   const qc = useQueryClient()
   const [allow, setAllow] = useState(current.allow_remember)
-  const changed = allow !== current.allow_remember
+  // A remembered sign-in also ends after this many days without use (backend auth.remember_idle_days).
+  const savedIdle = current.remember_idle_days ?? 3
+  const [idle, setIdle] = useState(String(savedIdle))
+  const idleDays = Number(idle)
+  const idleValid = /^\d+$/.test(idle) && idleDays >= 1 && idleDays <= 30
+  const changed = allow !== current.allow_remember || (idleValid && idleDays !== savedIdle)
   const save = useMutation({
-    mutationFn: () => signInApi.update({ allow_remember: allow }),
+    mutationFn: () =>
+      signInApi.update({
+        allow_remember: allow,
+        ...(idleValid && idleDays !== savedIdle ? { remember_idle_days: idleDays } : {}),
+      }),
     onSuccess: (saved) => {
       qc.setQueryData(['auth-options'], saved)
       toast.success('Sign-in settings saved')
@@ -44,6 +53,18 @@ function SignInForm({ current }: { current: SignInOptions }) {
         label={`Offer "${REMEMBER_LABEL}" on the sign-in page`}
         description={rememberSummary(current)}
       />
+      {allow ? (
+        <Field
+          label="End a remembered sign-in after this many days without use"
+          help="1 to 30 days. It ends after the full time above in any case."
+          error={idleValid ? null : 'Enter a number from 1 to 30'}
+          className="max-w-xs"
+        >
+          {(p) => (
+            <Input {...p} type="number" inputMode="numeric" min={1} max={30} value={idle} onChange={(e) => setIdle(e.target.value)} />
+          )}
+        </Field>
+      ) : null}
       {changed && !allow ? (
         <Banner kind="warn" title="Remembered sign-ins end">
           Everyone who ticked the box is signed out and must sign in again, you too if you ticked it.

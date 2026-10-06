@@ -193,6 +193,15 @@ export const ACTIVATION_FILTERS: { value: ActivationFilter; label: string }[] = 
   { value: 'unknown', label: 'Activation not reported' },
 ]
 
+/** Monitors filter (URL param `monitors`, applied in the browser on the loaded list): 2 or more connected screens. */
+export const MONITOR_FILTERS: { value: 'multi'; label: string }[] = [{ value: 'multi', label: '2 or more monitors' }]
+export function readMonitorsFilter(v: string | null): 'multi' | '' {
+  return v === 'multi' ? 'multi' : ''
+}
+export function hasMultipleMonitors(d: { monitors_count?: number | null }): boolean {
+  return (d.monitors_count ?? 0) >= 2
+}
+
 export function readAntivirusFilter(v: string | null): AntivirusState | '' {
   return ANTIVIRUS_FILTERS.some((f) => f.value === v) ? (v as AntivirusState) : ''
 }

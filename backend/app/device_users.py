@@ -22,7 +22,7 @@ from .agent_updates import agent_version_for, parse_version
 from .models import Device, RdpSession, Room
 from .providers.base import LiveUser, LiveUsers, Provider
 from .rdp_clients import NETBIOS_LEN, is_rdp_only
-from .schemas import DeviceUserOut, UserAppOut, UserLoadOut, UsersTotalsOut
+from .schemas import DeviceUserOut, ScreenOut, UserAppOut, UserLoadOut, UsersTotalsOut
 from .timeutil import as_utc, utcnow
 
 # Device types that run Windows with the Orbit agent (and so can report logged-in users).
@@ -125,6 +125,7 @@ def user_out(u: LiveUser, total_mb: float | None, client: Device | None, note: s
         top_apps=[UserAppOut(name=a.name, count=a.count, cpu_pct=a.cpu_pct, mem_mb=a.mem_mb) for a in u.top_apps],
         helper_version=u.helper_version,
         helper_note=note,
+        screens=[ScreenOut(w=s.w, h=s.h, primary=s.primary) for s in u.screens] if u.screens else None,
     )
 
 

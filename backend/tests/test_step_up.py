@@ -164,7 +164,8 @@ def test_super_admin_with_2fa_can_use_a_code_once(admin: TestClient) -> None:
     secret = admin.post("/api/auth/totp/setup").json()["secret"]
     totp = pyotp.TOTP(secret)
     assert admin.post("/api/auth/totp/enable", json={"code": totp.now()}).status_code == 204
-    assert admin.get("/api/auth/step-up").json()["methods"] == ["password", "totp"]
+    # With 2FA on, the code is required: the password alone no longer confirms (security review C16).
+    assert admin.get("/api/auth/step-up").json()["methods"] == ["totp"]
 
     code = totp.now()
     r = admin.post("/api/auth/step-up", json={"totp_code": code})
@@ -176,8 +177,10 @@ def test_super_admin_with_2fa_can_use_a_code_once(admin: TestClient) -> None:
     assert r.status_code == 400 and r.json()["code"] == "invalid_totp"
     assert audit_entries(admin, "auth.step_up_denied")[-1]["detail"] == {"method": "totp", "reason": "totp_reused"}
     assert admin.post("/api/auth/step-up", json={"totp_code": "000000"}).status_code == 400
-    # The password works too.
-    assert step_up(admin).status_code == 200
+    # The password alone is refused (and audited).
+    r = step_up(admin)
+    assert r.status_code == 400 and r.json()["code"] == "totp_required"
+    assert audit_entries(admin, "auth.step_up_denied")[-1]["detail"] == {"method": "password", "reason": "totp_required"}
 
 
 # ---- Super admin accounts (D2) --------------------------------------------------------------------------------

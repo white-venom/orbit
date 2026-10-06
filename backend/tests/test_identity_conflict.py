@@ -273,6 +273,8 @@ def test_admin_decides_keep_move_and_accept_mesh(app_client: TestClient) -> None
         "current_mesh_node_id": "node//real",
         "first_seen_at": "",
         "last_seen_at": "",
+        "os_family": None,
+        "current_os_family": None,
     }
     url = f"/api/devices/{dev_id}/identity"
 

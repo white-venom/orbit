@@ -6,6 +6,7 @@ rights and scope, migration 0017."""
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -59,7 +60,7 @@ def _fetch(c: TestClient, hostname: str) -> tuple[str, dict[str, Any]]:
         key = str(d.device_key)
     r = TestClient(c.app).get("/api/agent/policy", params={"device_key": key}, headers=AUTH)
     assert r.status_code == 200, r.text
-    return key, r.json()
+    return key, json.loads(r.json()["policy"])  # the signature itself is checked in test_restrictions.py
 
 
 def _tray(token: str) -> dict[str, str]:
@@ -99,7 +100,8 @@ def test_policy_answer_carries_a_fresh_hashed_token(admin: TestClient) -> None:
         db.get(Device, pc).state = "retired"
         db.commit()
     r = TestClient(admin.app).get("/api/agent/policy", params={"device_key": key}, headers=AUTH)
-    assert r.status_code == 200 and "request_token" not in r.json() and r.json()["settings"] == {}
+    off = json.loads(r.json()["policy"])
+    assert r.status_code == 200 and "request_token" not in off and off["settings"] == {}
     with _db(admin) as db:
         assert db.scalar(select(RestrictionRequestToken).where(RestrictionRequestToken.device_id == pc)) is None
 

@@ -51,6 +51,13 @@
       8. Install the MeshCentral agent (skipped if already installed, unless -ForceMesh).
       9. Restart the session helpers and tray icons that still run the old files in signed-in (also disconnected)
          sessions, as their users (updater\SessionRelaunch.ps1; needs SYSTEM, so in practice on -Upgrade).
+     10. A normal install (not -Upgrade) checks in once with the new updater (-IdentityCheck), so Orbit knows this PC's
+         update identity before Orbit Setup sends its details.
+    Copied PCs (lab bug L10): when installed.json still has the key of another PC (none of this PC's own BIOS serial,
+    UUID, board serial or MACs: the PC was made from a disk image with Orbit installed), every run gives the PC its own
+    identity: a new update-id.txt, HostMetadata key=<this PC's key>, installed.json copied_from, and, as the very last
+    step, a new MeshCentral node id ("MeshAgent.exe -resetnodeid" + service restart; updater\CopyGuard.ps1). install.log
+    says "This PC is a copy of <key>: new Orbit identity made". The updater does the same on its own.
     Everything is logged to C:\ProgramData\Orbit\install.log. The version comes from ..\VERSION.
     C:\ProgramData\Orbit\details.json (the PC's alias, branch, room, ... and the consent; every user may read it)
     is written by Orbit Setup after it sent the details to Orbit; this script keeps it (and -Uninstall removes it).
@@ -105,7 +112,11 @@
     agent is not installed. The update task itself is only created when missing (it may be the caller).
 .PARAMETER Uninstall
     Removes everything this installer added. Orbit's restrictions are undone first (the values the PC had before
-    come back), then the tasks are removed.
+    come back), then the tasks are removed. When an undo fails the uninstall STOPS (exit 3): Orbit, its engine and
+    policy\before.json stay, so nothing is lost.
+.PARAMETER Force
+    With -Uninstall: remove Orbit even though some restrictions could not be undone (they stay on the PC and the
+    original values are lost; a warning is written to the install log).
 
 .EXAMPLE
     .\Install-Orbit.ps1
@@ -137,7 +148,8 @@ param(
     [string[]]$OutsidePorts,
     [switch]$RemoveOutsideChecker,
     [switch]$Upgrade,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$Force
 )
 
 $ErrorActionPreference = 'Stop'
@@ -174,6 +186,7 @@ $WuTaskName     = 'Orbit WU Scan'
 $UpdateTaskName = 'Orbit Agent Update'
 $TrayTaskName   = 'Orbit Tray'
 $PolicyTaskName = 'Orbit Policy'   # agent 0.3.0: policy\Orbit-Policy.ps1 applies the dashboard's restrictions
+$PolicySignInTaskName = 'Orbit Policy Sign-in'   # the same engine at user sign-in (-OnSignIn)
 $TrayDir        = Join-Path $ProgramDir 'tray'            # Orbit.exe (the icon near the clock) + Orbit-Setup.exe (its "Change details")
 $TrayFiles      = @('Orbit.exe', 'Orbit-Setup.exe')
 $UpdateIdFile   = Join-Path $DataDir 'update-id.txt'   # random update identity, trusted on first use by the server
@@ -193,6 +206,11 @@ if (Test-Path -LiteralPath $VersionFile) {
     if ($vt -match '^\d{1,4}\.\d{1,4}\.\d{1,6}$') { $OrbitVersion = $vt }
 }
 $script:RawDeviceKey = $null
+# Lab bug L10: inventory.ps1 says this PC was installed with another PC's key (a copied disk image): $script:CopiedFrom.
+$script:CopiedFrom = $null
+# updater\CopyGuard.ps1 (agent 0.3.0): the repair steps for a copied PC, shared with the updater. Functions only.
+$CopyGuardFile = Join-Path $SourceDir 'updater\CopyGuard.ps1'
+if (Test-Path -LiteralPath $CopyGuardFile) { . $CopyGuardFile }
 # install.log lines wait in memory until the data folder is known to be ours (New-OrbitDataDir): this script, running
 # as admin, never creates or writes into a C:\ProgramData\Orbit that a normal user made (security review B7).
 $script:LogReady = $false
@@ -635,6 +653,13 @@ function New-OrbitDataDir {
 }
 
 function Copy-OrbitFiles {
+    # C21.11: the policy task is disabled and its run lock awaited before its files are replaced, then enabled again.
+    $policyPaused = (Test-Path -LiteralPath (Join-Path $ProgramDir 'policy')) -and (Test-Path -LiteralPath (Join-Path $SourceDir 'policy'))
+    if ($policyPaused) { Suspend-OrbitPolicyTasks }
+    try { Copy-OrbitFilesInner } finally { if ($policyPaused) { Resume-OrbitPolicyTasks } }
+}
+
+function Copy-OrbitFilesInner {
     foreach ($sub in @('collectors', 'helper', 'updater', 'policy')) {
         $src = Join-Path $SourceDir $sub
         $dst = Join-Path $ProgramDir $sub
@@ -697,6 +722,66 @@ function Set-UpdateTrust {
         Write-Log 'Update identity created'
     }
     return $thumb
+}
+
+function Test-PolicyKeyText {
+    # policy-pubkey.txt: {"alg":"RSA-PKCS1-SHA256","key_id":"..","n":"<base64>","e":"<base64>"}, 3072 bits or more.
+    param([string]$Text)
+    try {
+        $k = $Text.TrimStart([char]0xFEFF) | ConvertFrom-Json
+        if ($k.alg -ne 'RSA-PKCS1-SHA256' -or -not $k.n -or -not $k.e) { return $false }
+        $n = [Convert]::FromBase64String([string]$k.n); [void][Convert]::FromBase64String([string]$k.e)
+        $i = 0; while ($i -lt $n.Length - 1 -and $n[$i] -eq 0) { $i++ }
+        return (($n.Length - $i) * 8 -ge 3072)
+    } catch { return $false }
+}
+
+function Get-PolicyKeyFromServer {
+    # GET https://orbit:<port>/api/agent/policy-key?format=json over the pinned Orbit root CA (the updater's own HTTPS
+    # client, read from updater\updater.ps1 with the parser; nothing in that file runs). Returns the key text or $null.
+    param([int]$HttpsPort)
+    $caPath = Join-Path $ProgramDir 'orbit-root-ca.crt'
+    $upd = Join-Path $SourceDir 'updater\updater.ps1'
+    if (-not (Test-Path -LiteralPath $caPath) -or -not (Test-Path -LiteralPath $upd)) { return $null }
+    if (-not ('OrbitAgent.UpdateHttp' -as [type])) {
+        $tokens = $null; $errs = $null
+        $ast = [Management.Automation.Language.Parser]::ParseFile($upd, [ref]$tokens, [ref]$errs)
+        $a = $ast.Find({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -ieq '$script:HelperSource' }, $true)
+        $v = if ($a) { $a.Right.Find({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] }, $true) }
+        if (-not $v -or $v.Value -notmatch 'class UpdateHttp') { return $null }
+        Add-Type -TypeDefinition $v.Value -Language CSharp
+    }
+    [OrbitAgent.UpdateHttp]::PinnedCa = (New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $caPath)
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $r = [OrbitAgent.UpdateHttp]::Send('GET', ('https://orbit:{0}/api/agent/policy-key?format=json' -f $HttpsPort), $null, $null, 16384, 20000)
+    if ($r.Error -or $r.Status -ne 200 -or -not $r.Body) { Write-Log ("Policy key fetch: " + $(if ($r.Error) { $r.Error } else { "HTTP $($r.Status)" })) 'WARN'; return $null }
+    return (New-Object Text.UTF8Encoding($false)).GetString($r.Body)
+}
+
+function Set-PolicyKey {
+    # The public key that verifies the signature of every restriction policy (agent 0.3.1+): the engine applies only a
+    # policy the Orbit server signed. C:\ProgramData\Orbit\policy-pubkey.txt (SYSTEM + Administrators, like update-id.txt).
+    # Source, first match: installer\policy-pubkey.txt in the package (offline installs, or a key pinned by the operator),
+    # else the server (GET /api/agent/policy-key over the connection pinned to the Orbit root CA, so nothing on the LAN can
+    # hand out another key). When neither works an installed key is kept; with none, no policy is applied (it says so
+    # in the policy state) until the next install or upgrade has the key. Key change: the new key replaces the old one.
+    param([int]$HttpsPort)
+    $dst = Join-Path $DataDir 'policy-pubkey.txt'
+    $pkg = Join-Path $SourceDir 'installer\policy-pubkey.txt'
+    $text = $null; $from = $null
+    if (Test-Path -LiteralPath $pkg) { $text = [IO.File]::ReadAllText($pkg); $from = 'the package' }
+    else { $text = Get-PolicyKeyFromServer -HttpsPort $HttpsPort; $from = 'the Orbit server' }
+    if ($text -and (Test-PolicyKeyText $text)) {
+        $old = if (Test-Path -LiteralPath $dst) { [IO.File]::ReadAllText($dst) } else { '' }
+        if ($old.Trim() -ne $text.Trim()) { Write-TextNoBom -Path $dst -Text $text.Trim(); Write-Log "Policy public key installed from $from" }
+        else { Write-Log 'Policy public key unchanged' }
+    } elseif ($text) {
+        Write-Log "The policy public key from $from is not valid; restrictions use the installed key (if any)" 'WARN'
+    } elseif (Test-Path -LiteralPath $dst) {
+        Write-Log 'Policy public key not available now; keeping the installed one'
+    } else {
+        Write-Log 'No policy public key (not in the package, server not reached): restrictions are not applied until an install or upgrade gets it' 'WARN'
+    }
 }
 
 # ---------------------------------------------------------------- Zabbix PSK
@@ -819,6 +904,10 @@ function Get-DeviceKey {
         $j = (@($out | Where-Object { $_ -is [string] }) -join "`n") | ConvertFrom-Json
         $k = [string]$j.device_key
         if ($k) { $script:RawDeviceKey = $k.Trim() }   # exact identity for the update check (installed.json)
+        # L10: installed.json still has another PC's key, none of this PC's own values: a copy of that PC's disk image.
+        if ($k -and $j.PSObject.Properties['copied_from'] -and [string]$j.copied_from -and -not $j.identity_renewed) {
+            $script:CopiedFrom = ([string]$j.copied_from).Trim()
+        }
         # Only characters that are safe inside HostMetadata (';' separates fields).
         $k = ($k -replace '[^A-Za-z0-9._:-]', '')
         if ($k) { return $k }
@@ -992,33 +1081,61 @@ function Register-OrbitPolicyTask {
     $t1 = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Minutes 15)
     $t2 = New-ScheduledTaskTrigger -AtStartup
     $t2.Delay = 'PT1M'
-    $t3 = New-ScheduledTaskTrigger -AtLogOn        # any user
+    $t3 = New-ScheduledTaskTrigger -AtLogOn        # any user: a second task (-OnSignIn skips when the last run is under 2 minutes old, C21.13)
     $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -MultipleInstances Parallel -ExecutionTimeLimit (New-TimeSpan -Minutes 20) `
         -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -Hidden -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
-    Register-ScheduledTask -TaskPath $TaskPath -TaskName $PolicyTaskName -Action $action -Trigger @($t1, $t2, $t3) `
+    Register-ScheduledTask -TaskPath $TaskPath -TaskName $PolicyTaskName -Action $action -Trigger @($t1, $t2) `
         -Principal $principal -Settings $settings -Description 'Orbit: applies the restrictions set on the Orbit dashboard (USB, downloads, RDP clipboard, ...) and keeps them in place.' -Force | Out-Null
-    Write-Log "Scheduled task registered: $TaskPath$PolicyTaskName"
+    $signAction = New-ScheduledTaskAction -Execute $PowerShellExe -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -OnSignIn' -f $ps1)
+    Register-ScheduledTask -TaskPath $TaskPath -TaskName $PolicySignInTaskName -Action $signAction -Trigger @($t3) `
+        -Principal $principal -Settings $settings -Description 'Orbit: runs the restriction engine at user sign-in (skipped when it ran in the last 2 minutes).' -Force | Out-Null
+    Write-Log "Scheduled task registered: $TaskPath$PolicyTaskName (+ $PolicySignInTaskName)"
     try { Start-ScheduledTask -TaskPath $TaskPath -TaskName $PolicyTaskName } catch { }
 }
 
 function Invoke-OrbitPolicyRestore {
     # Uninstall, before anything is removed: stop the policy task and its program guard, then undo every restriction
     # Orbit set (Orbit-Policy.ps1 -RestoreAll brings back the values the PC had before). Waits up to 3 minutes.
+    # Returns $true when everything is undone (or there was nothing to undo), $false when the uninstall must stop (C21.1).
     $ps1 = Join-Path $ProgramDir 'policy\Orbit-Policy.ps1'
-    try { Disable-ScheduledTask -TaskPath $TaskPath -TaskName $PolicyTaskName -ErrorAction Stop | Out-Null } catch { }
-    try { Stop-ScheduledTask -TaskPath $TaskPath -TaskName $PolicyTaskName -ErrorAction Stop } catch { }
+    foreach ($t in @($PolicyTaskName, $PolicySignInTaskName)) {
+        try { Disable-ScheduledTask -TaskPath $TaskPath -TaskName $t -ErrorAction Stop | Out-Null } catch { }
+        try { Stop-ScheduledTask -TaskPath $TaskPath -TaskName $t -ErrorAction Stop } catch { }
+    }
     Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -like '*Orbit-Policy.ps1*' } |
         ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch { } }
-    if (-not (Test-Path -LiteralPath $ps1)) { Write-Log 'Restrictions: no policy engine installed; nothing to undo'; return }
+    $beforeFile = Join-Path $DataDir 'policy\before.json'
+    if (-not (Test-Path -LiteralPath $ps1)) {
+        $left = (Test-Path -LiteralPath $beforeFile) -and (([IO.File]::ReadAllText($beforeFile)).Trim().Length -gt 2)
+        if ($left) { Write-Log 'Restrictions: the policy engine is missing but before.json still holds values to put back' 'ERROR'; return $false }
+        Write-Log 'Restrictions: no policy engine installed; nothing to undo'; return $true
+    }
     $p = Start-Process -FilePath $PowerShellExe -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$ps1`"", '-RestoreAll') -PassThru -WindowStyle Hidden
-    if (-not $p.WaitForExit(180000)) { try { $p.Kill() } catch { }; Write-Log 'Restrictions: the undo did not finish within 3 minutes' 'WARN'; return }
-    if ($p.ExitCode -eq 0) { Write-Log 'Restrictions: every Orbit restriction undone (the values the PC had before are back)'; return }
+    if (-not $p.WaitForExit(180000)) { try { $p.Kill() } catch { }; Write-Log 'Restrictions: the undo did not finish within 3 minutes' 'ERROR'; return $false }
+    if ($p.ExitCode -eq 0) { Write-Log 'Restrictions: every Orbit restriction undone (the values the PC had before are back)'; return $true }
     $last = $null
     $plog = Join-Path $DataDir 'policy\policy.log'
     if (Test-Path -LiteralPath $plog) { $last = @(Get-Content -LiteralPath $plog -Tail 20 | Where-Object { $_ -match '\[ERROR\]' }) | Select-Object -Last 1 }
-    Write-Log "Restrictions: the undo exited with $($p.ExitCode)$(if ($last) { ": $last" })" 'WARN'
+    Write-Log "Restrictions: the undo exited with $($p.ExitCode)$(if ($last) { ": $last" })" 'ERROR'
+    return $false
+}
+
+function Suspend-OrbitPolicyTasks {
+    # Upgrade (C21.11): no policy run may start, or still run, while the engine's files are replaced.
+    foreach ($t in @($PolicyTaskName, $PolicySignInTaskName)) { try { Disable-ScheduledTask -TaskPath $TaskPath -TaskName $t -ErrorAction Stop | Out-Null } catch { } }
+    $lockPath = Join-Path $DataDir 'policy\policy.lock'
+    if (-not (Test-Path -LiteralPath $lockPath)) { return }
+    $until = (Get-Date).AddSeconds(120)
+    while ((Get-Date) -lt $until) {
+        try { $fs = [IO.File]::Open($lockPath, 'Open', 'ReadWrite', 'None'); $fs.Dispose(); return } catch { Start-Sleep -Seconds 2 }
+    }
+    Write-Log 'Policy task still running after 2 minutes; the files are replaced anyway' 'WARN'
+}
+
+function Resume-OrbitPolicyTasks {
+    foreach ($t in @($PolicyTaskName, $PolicySignInTaskName)) { try { Enable-ScheduledTask -TaskPath $TaskPath -TaskName $t -ErrorAction Stop | Out-Null } catch { } }
 }
 
 # ---------------------------------------------------------------- tray app (the Orbit icon near the clock)
@@ -1116,6 +1233,32 @@ function Invoke-OrbitSessionRelaunchStep {
         finally { $ErrorActionPreference = $old }
         foreach ($l in $out) { if ("$l".Trim()) { Write-Log "$l" } }
     } catch { Write-Log "Session relaunch: $($_.Exception.Message)" 'WARN' }
+}
+
+# ---------------------------------------------------------------- copied PCs (lab bug L10)
+function Invoke-OrbitIdentityCheckStep {
+    # One check-in with the installed updater (-IdentityCheck: no download, no install, at most a few seconds when Orbit
+    # answers): Orbit binds this PC's update identity now, and a PC whose identity Orbit refuses because it belongs to
+    # another PC (409 identity_in_use: a copied disk image the key check could not tell) gets its own at once. Never
+    # fails the run; the updater logs to update.log as well.
+    $upd = Join-Path $ProgramDir 'updater\updater.ps1'
+    if (-not (Test-Path -LiteralPath $upd)) { return }
+    try {
+        $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try { $out = @(& $PowerShellExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $upd -IdentityCheck -NoJitter -MaxMinutes 5 2>$null) }
+        finally { $ErrorActionPreference = $old }
+        foreach ($l in $out) { if ("$l".Trim()) { Write-Log ("Identity check: {0}" -f ("$l" -replace '^\S+ \S+ \[\w+\] ', '')) } }
+    } catch { Write-Log "Identity check: $($_.Exception.Message)" 'WARN' }
+}
+
+function Invoke-OrbitCopyMeshStep {
+    # The MeshCentral agent of a copied PC still has the original's node id: it makes a new one (CopyGuard.ps1,
+    # "MeshAgent.exe -resetnodeid" + service restart). Skipped with -SkipMesh (the Mesh agent is then left alone).
+    if ($SkipMesh) { Write-Log 'MeshCentral agent of this copy left alone (-SkipMesh): it may still use the original PC''s remote control link' 'WARN'; return }
+    if (-not (Get-Command Reset-OrbitMeshIdentity -ErrorAction SilentlyContinue)) { return }
+    Write-Log 'MeshCentral agent: making a new node id for this copy (the agent restarts)'
+    $r = Reset-OrbitMeshIdentity
+    if ($r -like 'failed*') { Write-Log "MeshCentral agent: $r" 'WARN' } else { Write-Log "MeshCentral agent: $r" }
 }
 
 # ---------------------------------------------------------------- MeshCentral
@@ -1227,8 +1370,20 @@ function Set-OutsideChecker {
 function Invoke-Uninstall {
     Write-Log '=== Orbit uninstall started ==='
     # Restrictions first, while the engine and its before-values are still there; then the tasks go.
-    try { Invoke-OrbitPolicyRestore } catch { Write-Log "Restrictions: undo failed: $($_.Exception.Message)" 'WARN' }
-    foreach ($t in @($HelperTaskName, $WuTaskName, $UpdateTaskName, $TrayTaskName, $PolicyTaskName)) {
+    $restored = $false
+    try { $restored = [bool](Invoke-OrbitPolicyRestore) } catch { Write-Log "Restrictions: undo failed: $($_.Exception.Message)" 'WARN' }
+    if (-not $restored) {
+        # C21.1: never delete the engine and the before-values while restrictions may still be in force.
+        if ($Force) {
+            Write-Log 'WARNING: -Force given: Orbit is removed although some restrictions could not be undone. USB, CD, clipboard, download or Wi-Fi settings set by Orbit may stay on this PC; the original values are lost.' 'ERROR'
+        } else {
+            foreach ($t in @($PolicyTaskName, $PolicySignInTaskName)) { try { Enable-ScheduledTask -TaskPath $TaskPath -TaskName $t -ErrorAction Stop | Out-Null } catch { } }
+            Write-Log 'Uninstall STOPPED: some Orbit restrictions could not be undone. Orbit stays installed, and the original values are kept in C:\ProgramData\Orbit\policy\before.json. See C:\ProgramData\Orbit\policy\policy.log, fix the cause (or run Orbit-Policy.ps1 -RestoreAll as SYSTEM), then run -Uninstall again. -Uninstall -Force removes Orbit anyway and leaves the restrictions in place.' 'ERROR'
+            $script:UninstallStopped = $true
+            return
+        }
+    }
+    foreach ($t in @($HelperTaskName, $WuTaskName, $UpdateTaskName, $TrayTaskName, $PolicyTaskName, $PolicySignInTaskName)) {
         try { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $t -Confirm:$false -ErrorAction Stop; Write-Log "Task removed: $t" } catch { }
     }
     Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
@@ -1262,6 +1417,7 @@ try {
     if ($Uninstall) {
         if (Test-OrbitDataDirOurs) { Open-OrbitLog }   # never write into a data folder a normal user made
         Invoke-Uninstall
+        if ($script:UninstallStopped) { exit 3 }
         exit 0
     }
 
@@ -1271,10 +1427,15 @@ try {
     # First the data folder (made or checked, locked): installed.json is read from it only once it is ours.
     New-OrbitDataDir
     $prevPskIdentity = $null
+    $prevCopy = [ordered]@{}
     if (Test-Path -LiteralPath $InstalledFile) {
         try {
             $pj = [IO.File]::ReadAllText($InstalledFile) | ConvertFrom-Json
             if ($pj.PSObject.Properties['zabbix_psk_identity'] -and (Test-ZabbixPskIdentity ([string]$pj.zabbix_psk_identity))) { $prevPskIdentity = [string]$pj.zabbix_psk_identity }
+            # L10: a copy that was repaired before keeps saying so (orbit.inventory copied_from, the Pending note).
+            foreach ($n in @('copied_from', 'copied_at', 'identity_renewed_at')) {
+                if ($pj.PSObject.Properties[$n] -and [string]$pj.$n) { $prevCopy[$n] = [string]$pj.$n }
+            }
         } catch { }
     }
     if ($Upgrade) {
@@ -1315,6 +1476,16 @@ try {
     $filesSinceUtc = [datetime]::UtcNow   # session helpers / tray icons started before this run the old files
     Copy-OrbitFiles
     $deviceKey = Get-DeviceKey
+    if ($script:CopiedFrom) {
+        # Lab bug L10: installed with another PC's key = a copy of that PC's disk image. It gets its own update identity
+        # now (Set-UpdateTrust keeps an existing update-id.txt), its own HostMetadata key (below) and, at the end of this
+        # run, a new MeshCentral node id. Orbit trusts the new identity at the PC's next check-in.
+        if (Get-Command Reset-OrbitUpdateIdentity -ErrorAction SilentlyContinue) { Reset-OrbitUpdateIdentity -DataDir $DataDir }
+        else { Remove-Item -LiteralPath $UpdateIdFile -Force -ErrorAction SilentlyContinue }
+        $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $prevCopy = [ordered]@{ copied_from = $script:CopiedFrom; copied_at = $now; identity_renewed_at = $now }
+        Write-Log "This PC is a copy of $($script:CopiedFrom): new Orbit identity made (device key $($script:RawDeviceKey))" 'WARN'
+    }
     $hostMetadata = "orbit;$deviceRole"
     # Extra role: auto-registration links "Orbit Outside Checker" when the metadata contains ";outside_checker".
     if ($isOutsideChecker) { $hostMetadata += ';outside_checker' }
@@ -1323,6 +1494,7 @@ try {
     Install-ZabbixAgent -ServerActive $serverActive -HostMetadata $hostMetadata -HostInterface $hostInterface -TlsSettings $tls.Text
     $caThumb = $null
     try { $caThumb = Set-UpdateTrust } catch { Write-Log "Auto-update setup: $($_.Exception.Message)" 'WARN' }
+    try { Set-PolicyKey -HttpsPort $httpsPort } catch { Write-Log "Policy key: $($_.Exception.Message)" 'WARN' }
     Register-OrbitTasks
     try { [void](Install-OrbitTray) } catch { Write-Log "Tray app: $($_.Exception.Message)" 'WARN' }   # the icon is optional
     try { Install-MeshAgent -ServerIp $picked -HttpsPort $httpsPort } catch { Write-Log "MeshCentral agent: $($_.Exception.Message)" 'ERROR' }
@@ -1341,10 +1513,17 @@ try {
         auto_update = [bool]($caThumb -and (Test-Path -LiteralPath (Join-Path $ProgramDir 'update-pubkey.txt')) -and (Test-Path -LiteralPath (Join-Path $ProgramDir 'updater\updater.ps1')))
         installed_at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     }
+    foreach ($n in $prevCopy.Keys) { $state[$n] = $prevCopy[$n] }   # L10: copied_from, copied_at, identity_renewed_at
     Write-TextNoBom -Path $InstalledFile -Text (ConvertTo-Json -InputObject $state -Compress)
     # Signed-in (also disconnected) sessions get the new helper and tray icon now, not at their next sign-in (upgrades
     # and re-runs; a first install finds nothing to restart).
     Invoke-OrbitSessionRelaunchStep -SinceUtc $filesSinceUtc
+    # A normal install checks in once now, so Orbit knows this PC's identity before Orbit Setup sends its details; a copy
+    # whose identity Orbit refuses (409) gets its own at once (L10). The updater itself runs this with -Upgrade.
+    if (-not $Upgrade -and $state.auto_update) { Invoke-OrbitIdentityCheckStep }
+    # L10, last step (restarting the MeshCentral agent ends a remote session that may have started this installer):
+    # the copy's MeshCentral agent makes a new node id, so remote control of the original never reaches this PC.
+    if ($script:CopiedFrom) { Invoke-OrbitCopyMeshStep }
     Write-Log '=== Orbit install finished OK ==='
     exit 0
 } catch {

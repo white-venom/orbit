@@ -9,12 +9,19 @@ export interface SignInOptions {
   remember_days: number
   /** How long any other sign-in lasts at most (ORBIT_SESSION_HOURS); it also ends when the browser closes. */
   session_hours: number
+  /** A remembered sign-in also ends after this many days without use (1–30; super admins change it). */
+  remember_idle_days?: number
 }
 
 export const signInApi = {
   options: () => apiGet<SignInOptions>('/auth/options'),
   /** Super admins. Needs "Confirm it's you" (asked by lib/api.ts). Off also ends the sign-ins already remembered. */
-  update: (b: { allow_remember: boolean }) => apiPatch<SignInOptions>('/auth/options', b),
+  update: (b: { allow_remember?: boolean; remember_idle_days?: number }) => apiPatch<SignInOptions>('/auth/options', b),
+}
+
+/** The idle limit that actually applies (none when it is not shorter than the remembered sign-in itself). */
+function idleLimit(rememberDays: number, idleDays: number | undefined): number | null {
+  return idleDays !== undefined && Number.isInteger(idleDays) && idleDays > 0 && idleDays < rememberDays ? idleDays : null
 }
 
 export const REMEMBER_LABEL = 'Remember me on this computer'
@@ -49,14 +56,18 @@ function hours(n: number): string {
 }
 
 /** The hint under the box on the sign-in page. */
-export function rememberHint(rememberDays: number): string {
-  return `Stay signed in for ${days(rememberDays)}. Don't tick this on a shared PC.`
+export function rememberHint(rememberDays: number, idleDays?: number): string {
+  const idle = idleLimit(rememberDays, idleDays)
+  const unused = idle === null ? '' : ` (or until it is not used for ${days(idle)})`
+  return `Stay signed in for ${days(rememberDays)}${unused}. Don't tick this on a shared PC.`
 }
 
 /** What the box does, for Settings → Sign-in. */
-export function rememberSummary(o: Pick<SignInOptions, 'remember_days' | 'session_hours'>): string {
+export function rememberSummary(o: Pick<SignInOptions, 'remember_days' | 'session_hours' | 'remember_idle_days'>): string {
+  const idle = idleLimit(o.remember_days, o.remember_idle_days)
+  const unused = idle === null ? '' : `, or until it is not used for ${days(idle)}`
   return (
-    `Ticked, the browser stays signed in for ${days(o.remember_days)}. Not ticked, the sign-in ends when the browser ` +
-    `closes, and after ${hours(o.session_hours)} at most.`
+    `Ticked, the browser stays signed in for ${days(o.remember_days)}${unused}. Not ticked, the sign-in ends when the ` +
+    `browser closes, and after ${hours(o.session_hours)} at most.`
   )
 }

@@ -13,12 +13,22 @@ Python 3.6+). The logic lives here instead of in bash so the unit tests can chec
     hostname-clean NAME                                      print a name Zabbix accepts as Hostname
     state-get KEY [--file F]                                 print one value of installed.json
     state-write --file F [--dry-run] KEY=VALUE ...           write installed.json (true/false become booleans)
-    update-id --file F [--dry-run]                           create the random update identity once (64 hex)
-    download --url U --out O [--ca F] [--timeout S]          HTTPS download (with --ca: only that CA is trusted)
+    update-id --file F [--renew] [--dry-run]                 create the random update identity once (64 hex);
+                                                             --renew: a new one (a copied disk image, L10)
+    download --url U --out O [--ca F] [--timeout S]          HTTPS download (with --ca: only that CA is trusted);
+                                                             a redirect to anything but https:// is refused
     cloud-hosts-managed                                      exit 0 when cloud-init rewrites /etc/hosts at boot
+    pgp-key --file K --fingerprint FPR [--subkeys F,F] [--keyring-out O]
+                                                             exit 0 when K holds exactly the pinned OpenPGP key (that
+                                                             primary key, only the listed subkeys); --keyring-out
+                                                             writes it unarmored for apt's signed-by= (mode 0644)
+    sha256-check --sums S --file P                           exit 0 when P's SHA-256 is the one listed for its name in
+                                                             S (a SHA256SUMS file written when the tarball was built)
 """
 
+import base64
 import glob
+import hashlib
 import ipaddress
 import json
 import os
@@ -26,7 +36,9 @@ import re
 import secrets
 import socket
 import ssl
+import struct
 import sys
+import urllib.error
 import urllib.request
 
 ORBIT_NAMES = ('orbit', 'mesh.orbit', 'zabbix.orbit', 'n8n.orbit')
@@ -335,23 +347,44 @@ def cmd_update_id(args):
     path = opt(args, '--file')
     if not path:
         die('update-id needs --file')
+    renew = flag(args, '--renew')   # L10: a copied disk image gets its own identity
     try:
         with open(path, 'r') as f:
-            if re.match(r'^[0-9a-f]{64}$', f.read().strip()):
+            if re.match(r'^[0-9a-f]{64}$', f.read().strip()) and not renew:
                 print('kept')
                 return 0
     except OSError:
-        pass
+        renew = False
     if flag(args, '--dry-run'):
-        print('would create')
+        print('would renew' if renew else 'would create')
         return 0
     tmp = path + '.new'
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w') as f:
         f.write(secrets.token_hex(32))
     os.replace(tmp, path)
-    print('created')
+    print('renewed' if renew else 'created')
     return 0
+
+
+def is_https_url(url):
+    return isinstance(url, str) and url.lower().startswith('https://') and len(url) > len('https://')
+
+
+class HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to another https:// address (urllib would also follow one to http://, where anyone on
+    the path could swap the file)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_https_url(newurl):
+            raise urllib.error.URLError('redirect to a non-https address refused: %s' % newurl)
+        return urllib.request.HTTPRedirectHandler.redirect_request(self, req, fp, code, msg, headers, newurl)
+
+
+def https_opener(ca=None):
+    ctx = ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
+    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), urllib.request.ProxyHandler({}),
+                                       HttpsOnlyRedirect())
 
 
 def cmd_download(args):
@@ -359,19 +392,21 @@ def cmd_download(args):
     out = opt(args, '--out')
     ca = opt(args, '--ca')
     timeout = float(opt(args, '--timeout', '60'))
-    if not url or not out or not url.startswith('https://'):
+    if not url or not out or not is_https_url(url):
         die('download needs --url https://... and --out')
-    ctx = ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
-    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), urllib.request.ProxyHandler({}))
+    opener = https_opener(ca)
     req = urllib.request.Request(url, headers={'User-Agent': 'OrbitLinuxInstaller'})
     try:
         resp = opener.open(req, timeout=timeout)
+        final = resp.geturl()
+        if not is_https_url(final):
+            raise urllib.error.URLError('the final address is not https: %s' % final)
         data = resp.read(200 * 1024 * 1024)
     except Exception as e:
         die('download failed: %s (%s)' % (url, e))
     if not data:
         die('download is empty: %s' % url)
-    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0), 0o600)
     with os.fdopen(fd, 'wb') as f:
         f.write(data)
     print('%d bytes' % len(data))
@@ -392,6 +427,181 @@ def cloud_hosts_managed(files=None):
         except OSError:
             continue
     return managed
+
+
+# ---------------------------------------------------------------- package trust (Zabbix key, SHA256SUMS)
+
+ARMOR_RE = re.compile(r'-----BEGIN PGP PUBLIC KEY BLOCK-----\r?\n(.*?)-----END PGP PUBLIC KEY BLOCK-----', re.S)
+
+
+def crc24(data):
+    """The OpenPGP armor checksum (RFC 4880, 6.1)."""
+    crc = 0xB704CE
+    for b in bytearray(data):
+        crc ^= b << 16
+        for _ in range(8):
+            crc <<= 1
+            if crc & 0x1000000:
+                crc ^= 0x1864CFB
+    return crc & 0xFFFFFF
+
+
+def pgp_dearmor(data):
+    """The binary packets of an OpenPGP public key: unarmored as given, or from exactly one ASCII-armored block whose
+    checksum (if present) must match."""
+    if not data.lstrip().startswith(b'-----BEGIN'):
+        return bytes(data)
+    text = data.decode('ascii', 'strict')
+    blocks = ARMOR_RE.findall(text)
+    if len(blocks) != 1:
+        raise ValueError('expected one armored public key block, found %d' % len(blocks))
+    lines = [l.strip() for l in blocks[0].replace('\r', '').split('\n')]
+    if '' in lines:               # armor headers ("Version: ...") end with an empty line
+        lines = lines[lines.index('') + 1:]
+    body = [l for l in lines if l and not l.startswith('=')]
+    sums = [l[1:] for l in lines if l.startswith('=')]
+    raw = base64.b64decode(''.join(body).encode('ascii'), validate=True)
+    if sums and base64.b64decode(sums[0]) != struct.pack('>I', crc24(raw))[1:]:
+        raise ValueError('the armor checksum does not match (the key file is damaged)')
+    return raw
+
+
+def pgp_packets(data):
+    """(tag, body) of each OpenPGP packet (old and new header formats; partial lengths are not used in keys)."""
+    data = bytes(data)
+    i = 0
+    while i < len(data):
+        h = data[i]
+        if not h & 0x80:
+            raise ValueError('not an OpenPGP packet at byte %d' % i)
+        if h & 0x40:
+            tag = h & 0x3F
+            o = data[i + 1]
+            if o < 192:
+                ln, i = o, i + 2
+            elif o < 224:
+                ln, i = ((o - 192) << 8) + data[i + 2] + 192, i + 3
+            elif o == 255:
+                ln, i = struct.unpack('>I', data[i + 2:i + 6])[0], i + 6
+            else:
+                raise ValueError('partial packet lengths are not allowed in a key')
+        else:
+            tag, kind = (h >> 2) & 0x0F, h & 3
+            if kind == 3:
+                raise ValueError('packets of unknown length are not allowed in a key')
+            size = (1, 2, 4)[kind]
+            ln = int.from_bytes(data[i + 1:i + 1 + size], 'big')
+            i += 1 + size
+        if i + ln > len(data):
+            raise ValueError('the key file is cut short')
+        yield tag, data[i:i + ln]
+        i += ln
+
+
+def pgp_key_ids(binary):
+    """(primary key fingerprints, subkey fingerprints), upper-case hex. Version 4 keys only (SHA-1 over the key
+    packet, RFC 4880 12.2): every Zabbix repository key is one."""
+    primaries, subkeys = [], []
+    for tag, body in pgp_packets(binary):
+        if tag not in (6, 14):    # 6 public key, 14 public subkey; user ids and signatures are kept as they are
+            continue
+        if not body or body[0] != 4:
+            raise ValueError('only version 4 keys are supported (found version %s)' % (body[0] if body else '?'))
+        fpr = hashlib.sha1(b'\x99' + struct.pack('>H', len(body)) + body).hexdigest().upper()
+        (primaries if tag == 6 else subkeys).append(fpr)
+    return primaries, subkeys
+
+
+def clean_fpr(text):
+    return re.sub(r'[\s:]', '', text or '').upper()
+
+
+def check_pinned_key(data, fingerprint, subkeys=()):
+    """The binary key when `data` holds exactly the pinned key: one primary key with that fingerprint and no subkey
+    outside `subkeys`. Anything else (another key added to the file, a swapped subkey) raises ValueError."""
+    want = clean_fpr(fingerprint)
+    if not re.match(r'^[0-9A-F]{40}$', want):
+        raise ValueError('the pinned fingerprint must be 40 hex digits')
+    allowed = set(clean_fpr(s) for s in subkeys if clean_fpr(s))
+    binary = pgp_dearmor(data)
+    primaries, subs = pgp_key_ids(binary)
+    if primaries != [want]:
+        raise ValueError('the key file holds %s, not only the pinned key %s' % (', '.join(primaries) or 'no key', want))
+    extra = [s for s in subs if s not in allowed]
+    if extra:
+        raise ValueError('the key file holds a subkey that is not pinned: %s' % ', '.join(extra))
+    return binary
+
+
+def cmd_pgp_key(args):
+    path = opt(args, '--file')
+    fpr = opt(args, '--fingerprint')
+    out = opt(args, '--keyring-out')
+    if not path or not fpr:
+        die('pgp-key needs --file and --fingerprint')
+    try:
+        with open(path, 'rb') as f:
+            data = f.read(1024 * 1024)
+        binary = check_pinned_key(data, fpr, (opt(args, '--subkeys', '') or '').split(','))
+    except (OSError, ValueError) as e:
+        die('%s is not the pinned Zabbix key: %s' % (path, e))
+    if out:
+        tmp = '%s.orbit-new' % out
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o644)
+        with os.fdopen(fd, 'wb') as f:
+            if hasattr(os, 'fchmod'):
+                os.fchmod(f.fileno(), 0o644)
+            f.write(binary)
+        os.replace(tmp, out)
+    print('ok %s' % clean_fpr(fpr))
+    return 0
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def sums_lookup(text, name):
+    """The SHA-256 listed for `name` in a SHA256SUMS text ("<64 hex>  <name>" or "<64 hex> *<name>"), or None."""
+    found = None
+    for line in (text or '').splitlines():
+        m = re.match(r'^([0-9a-fA-F]{64}) [ *](.+?)\s*$', line)
+        if m and m.group(2) == name:
+            if found is not None and found != m.group(1).lower():
+                return None    # listed twice with different hashes: trust neither
+            found = m.group(1).lower()
+    return found
+
+
+def cmd_sha256_check(args):
+    sums = opt(args, '--sums')
+    path = opt(args, '--file')
+    if not sums or not path:
+        die('sha256-check needs --sums and --file')
+    name = os.path.basename(path)
+    try:
+        with open(sums, 'r', encoding='utf-8', errors='replace') as f:
+            want = sums_lookup(f.read(), name)
+    except OSError:
+        die('no %s: the package list of the tarball is missing (build the tarball again)' % sums)
+    if not want:
+        die('%s is not listed in %s' % (name, sums))
+    try:
+        got = sha256_file(path)
+    except OSError as e:
+        die('cannot read %s: %s' % (path, e))
+    if got != want:
+        die('%s: SHA-256 %s, but %s lists %s (the file was changed or damaged)' % (name, got, sums, want))
+    print('ok %s' % got)
+    return 0
 
 
 def main(argv):
@@ -449,6 +659,10 @@ def main(argv):
         return cmd_download(args)
     if cmd == 'cloud-hosts-managed':
         return 0 if cloud_hosts_managed() else 1
+    if cmd == 'pgp-key':
+        return cmd_pgp_key(args)
+    if cmd == 'sha256-check':
+        return cmd_sha256_check(args)
     die('unknown command %s (try --help)' % cmd, 2)
 
 

@@ -16,6 +16,29 @@ Each firewall needs 5 tasks. The Orbit host IP is **192.168.5.67**. The firewall
 - Below, replace each `<...>` with your own values.
 - Nothing here is opened on the WAN side.
 
+## Orbit's "Add firewall" form, field by field (added 2026-10-06)
+*Firewalls → Add firewall.* Only the top four are required; the rest can be added later with **Edit**. Order: the firewall admin does steps 2 and 3 below (and 5 for syslog) → you fill in the form → **Test connection** → the Orbit person creates the firewall's Zabbix host (step "Check"), because the stats come from Zabbix.
+
+| Field | Required? | What it is | Where to get it |
+|---|---|---|---|
+| **Name** | **Yes** (up to 120 characters) | Your name for the box, e.g. `HO-FGT-01` | You choose it. Best: the firewall's hostname (FortiGate: *Dashboard → System Information → Hostname*, or CLI `get system status`). Orbit finds the box's Zabbix host by its SNMP IP, or else by this name. |
+| **Brand** | **Yes** | FortiGate or Sophos | The box's label or login page. It can't be changed later (remove and add again). 192.168.5.1 is a FortiGate (Fortinet network card). |
+| **Model** | No | e.g. `40F`, `XGS 2100` | The label, or *Dashboard → System Information*. **Test connection** fills it in when an API login is saved. |
+| **Management IP** | **Yes** | The firewall's **LAN** address that Orbit (192.168.5.67) reaches | The PCs' default gateway on that LAN (`ipconfig` → Default Gateway), e.g. `192.168.5.1`. Never a public IP. |
+| **Branch** | Yes for staff limited to branches; super admins may leave "No branch" (better: pick it) | Where the box stands | Head office or the branch. |
+| **SNMPv3 username** | No (needed for the stats: CPU, memory, sessions, WAN traffic, VPN) | The read-only SNMP user | Made by the firewall admin, step 2 (`orbit`). FortiGate GUI: *System → SNMP → SNMP v3 → Create New*. Sophos: *Administration → SNMP → SNMPv3 user*. |
+| **Auth protocol** | With SNMP | How the SNMP login is checked | Same as on the firewall: **SHA256** (step 2). |
+| **Auth password** | With SNMP (8+ characters) | SNMP password 1 | Chosen by the firewall admin in step 2. |
+| **Privacy protocol** | With SNMP | How SNMP data is encrypted | Same as on the firewall: FortiGate **AES256**, Sophos **AES** (= AES128). |
+| **Privacy password** | With SNMP (8+ characters) | SNMP password 2 | Chosen in step 2. |
+| **API username** | Sophos only, with an API login | The read-only API admin | Step 3 (`orbit-ro`). |
+| **API token** (FortiGate) / **API password** (Sophos) | No (needed for Test connection, the firewall panel and, later, control) | The read-only API key | FortiGate: step 3, *System → Administrators → Create New → REST API Admin* (read-only profile, trusted host 192.168.5.67/32); the key is shown **once**. Sophos: the `orbit-ro` admin's password. **Read-only only for now:** the control login comes with Phase 4. |
+| **API port** | No (empty = 443 FortiGate, 4444 Sophos) | The firewall's HTTPS admin port | FortiGate: *System → Settings → Administration Settings → HTTPS port* (CLI `get system global`, the `admin-sport` line). **The LAN interface must allow HTTPS admin access from 192.168.5.67** (*Network → Interfaces → the LAN port → Administrative Access → HTTPS*); on 6 Oct the HO box didn't answer on 443, 80, 4444, 8443 or 10443 from 192.168.5.67. |
+| **Certificate SHA-256** | No, but recommended | Pins the firewall's self-signed certificate | Open `https://<management IP>` (Sophos: `:4444`) on a LAN PC → the certificate → **SHA-256 fingerprint**, copy it (colons are fine). **Test connection** also shows the fingerprint it saw. |
+| **WAN ports** (link a line) | No | Which internet line is plugged into which firewall port | Add the lines on the **Lines** page first. The port name: FortiGate *Network → Interfaces* (`wan1`, `wan2`), Sophos `Port2`… |
+
+After **Add firewall**: **Test connection** should say "SNMP OK" (once the Zabbix host exists) and "FortiOS API OK: FortiGate 40F, v7.x…". What the dashboard shows today: stats, model and firmware. The firewall's IPs, port-forwards and open ports come with the read-only firewall panel (`docs/project/PHASE4-PLAN.md` §3.6).
+
 ---
 
 ## FortiGate 40F (FortiOS 7.x, CLI)

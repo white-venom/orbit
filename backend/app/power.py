@@ -22,7 +22,8 @@ admin forces the action (audited as forced), when:
 2. users are logged in who aren't one person alone at the console: RDP servers and shared PCs with users, and any
    PC or server with a Remote Desktop session or two or more sessions. An RDP server or shared PC without fresh user
    data counts as busy;
-3. it is a trading PC (an address in a trading network, net_purpose.py, or marked "Trading PC": Device.trading_pc)
+3. it is a trading PC (an address in a trading network, net_purpose.py, or a device category "protected during
+   market hours", app/device_categories.py: Device.trading_pc)
    while a segment the office trades is open (market_hours.py; the segments of the trading lines, every segment
    while no trading line is entered). power.market_hours_guard = False switches this rule off.
 Everyone else gets the warning first (power.warn_minutes, default 5; 0 = at once).
@@ -317,7 +318,9 @@ def market_open_now(db: Session, now: datetime) -> tuple[list[str], str] | None:
 
 
 def on_trading_network(d: Device, index: NetIndex) -> bool:
-    """A trading PC for the market-hours rule: marked "Trading PC", or an address in a trading network."""
+    """A trading PC for the market-hours rules (power, Windows updates, Phase 3's change window): its device category
+    is "protected during market hours" (or the old "Trading PC" flag; Device.trading_pc), or it has an address in a
+    trading network. Every market-hours rule asks this one function."""
     if d.trading_pc:
         return True
     for ip in device_ips(d):

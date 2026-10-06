@@ -49,6 +49,10 @@ export type Permission =
   | 'restrictions.unlock'
   | 'firewall.control'
   | 'audit.view'
+  | 'alerts.view'
+  | 'alerts.manage'
+  | 'placement.view'
+  | 'placement.manage'
 
 export type Ts = string
 
@@ -216,6 +220,8 @@ export interface DeviceSummary {
   storage_free_gb?: number | null
   antivirus?: AntivirusBrief | null
   windows_activation?: WindowsActivation | null
+  /** Connected monitors: the EDID count, else the most screens any session reports; null = not known (older backends: missing). */
+  monitors_count?: number | null
   /** Data used (all traffic of the network cards, agent counters, IST days); null = no data. See lib/data-usage.ts. */
   data_today?: DataTotals | null
   data_7d?: DataTotals | null
@@ -573,11 +579,13 @@ export interface WindowsFirewall {
 
 /**
  * zabbix_host: a second Zabbix host reports this device's key (critical). mesh_node: a different MeshCentral node id
- * was reported (warning). Nothing from the claim is used until an admin decides (POST /devices/{id}/identity).
+ * was reported (warning). os_family: the device reports another OS (Windows / Linux) and nothing confirms it
+ * (critical; its current rules stay on). Nothing from the claim is used until an admin decides
+ * (POST /devices/{id}/identity).
  */
 export interface IdentityClaim {
   id: number
-  kind: 'zabbix_host' | 'mesh_node'
+  kind: 'zabbix_host' | 'mesh_node' | 'os_family'
   severity: 'critical' | 'warning'
   host_id: string | null
   host_name: string | null
@@ -589,9 +597,12 @@ export interface IdentityClaim {
   current_mesh_node_id: string | null
   first_seen_at: Ts
   last_seen_at: Ts | null
+  /** os_family: the OS the device reports, and the one Orbit keeps now. */
+  os_family?: 'windows' | 'linux' | null
+  current_os_family?: 'windows' | 'linux' | null
 }
 
-export type IdentityAction = 'keep' | 'move' | 'accept_mesh'
+export type IdentityAction = 'keep' | 'move' | 'accept_mesh' | 'accept_os'
 
 /** GET /auth/step-up: whether this browser confirmed "it's you" in the last 5 minutes. */
 export interface StepUpState {
@@ -697,6 +708,15 @@ export interface DeviceUser {
   helper_version?: string | null
   /** Set when the session's helper is older than the device's agent, or missing (shown under the user name). */
   helper_note?: string | null
+  /** This session's screens (a Remote Desktop session with several monitors too); null = not reported (older agent / helper). */
+  screens?: Screen[] | null
+}
+
+/** One screen of a session: resolution in pixels. */
+export interface Screen {
+  w: number
+  h: number
+  primary: boolean
 }
 
 export interface UsersTotals {

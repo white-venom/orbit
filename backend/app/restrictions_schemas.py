@@ -66,6 +66,14 @@ class AgentPolicyOut(BaseModel):
     request_token: str | None = None
 
 
+class AgentSignedPolicyOut(BaseModel):
+    """What GET /api/agent/policy answers (contract section 2): the policy as one JSON text and its signature."""
+
+    policy: str  # the AgentPolicyOut as compact JSON; `sig` covers exactly these UTF-8 bytes
+    sig: str  # base64, RSASSA-PKCS1-v1_5 SHA-256
+    key_id: str
+
+
 # ---- catalog, summary, settings --------------------------------------------------------------------------------------
 
 
@@ -245,6 +253,7 @@ class ExceptionIn(BaseModel):
     value: str = Field(max_length=32)
     ssids: list[str] = Field(default_factory=list, max_length=50)
     note: str = Field(min_length=1, max_length=255)
+    until: Ts  # required: when the exception ends (at most 30 days from now); then the profile applies again
 
 
 class ExceptionOut(BaseModel):
@@ -260,8 +269,10 @@ class ExceptionOut(BaseModel):
     value_label: str
     ssids: list[str]
     note: str
-    created_by: str
+    created_by: str  # who set it
     created_at: Ts
+    until: Ts
+    active: bool  # false: it has ended (history); the profile applies again
     can_change: bool
 
 
@@ -347,6 +358,8 @@ class DeviceSettingOut(BaseModel):
     source_label: str
     note: str | None
     exception_id: int | None
+    exception_until: Ts | None = None  # source "exception": when it ends
+    exception_by: str | None = None  # source "exception": who set it
     required: str | None  # what the PC last reported
     actual: str | None
     state: SettingState
