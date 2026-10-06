@@ -19,7 +19,10 @@ for (const theme of ['light', 'dark'] as const) {
       await page.goto('/get#code=K7P-4QX-M2')
       await settle(page)
       await expect(page.getByRole('heading', { name: 'Install Orbit on this PC', level: 1 })).toBeVisible()
-      await expect(page.getByRole('link', { name: 'Download Orbit Setup' })).toBeVisible()
+      // A link when the server has Orbit Setup, else the same button greyed out with a note (the e2e server has none).
+      await expect(
+        page.getByRole('link', { name: 'Download Orbit Setup' }).or(page.getByRole('button', { name: 'Download Orbit Setup' })),
+      ).toBeVisible()
       await expect(page.locator('.get-sky')).toHaveAttribute('aria-hidden', 'true')
       // Dark night sky even in the light theme.
       const bg = await page.locator('.get-page').evaluate((el) => getComputedStyle(el).backgroundImage)

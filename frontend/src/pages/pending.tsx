@@ -5,7 +5,7 @@ import { Check, Inbox, MapPinned, MonitorDown, Radar, Search, Wand2 } from 'luci
 import { usePending, useTree } from '@/lib/queries'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
-import { relativeTime, absoluteTime, DASH } from '@/lib/format'
+import { relativeTime, absoluteTime, clockTime, shortDate, DASH } from '@/lib/format'
 import { deviceNames, isRequestedRoom, setupApi } from '@/lib/setup'
 import { AGENT_DEVICE_TYPES, approveTypeDefault, deviceTypeLabel, isRdpOnly } from '@/lib/status'
 import type { DeviceSummary, DeviceType } from '@/lib/types'
@@ -317,7 +317,7 @@ export function PendingPage() {
       cell: (d) => {
         const facts = [d.assigned_user, d.department, d.asset_tag].filter(Boolean)
         return (
-          <span className="flex min-w-48 flex-col items-start gap-0.5">
+          <span className="flex min-w-44 flex-col items-start gap-0.5">
             <NamingRuleText hostname={d.hostname} />
             {d.placement_note ? (
               <span className="flex flex-wrap items-center gap-1.5">
@@ -351,17 +351,17 @@ export function PendingPage() {
         ) : null
         if (!canManage || isRdpOnly(d))
           return (
-            <span className="flex w-40 flex-col gap-0.5">
+            <span className="flex w-36 flex-col gap-0.5">
               <span>{deviceTypeLabel[d.type]}</span>
               {guess}
             </span>
           )
         const options = AGENT_DEVICE_TYPES.includes(typeFor(d)) ? AGENT_DEVICE_TYPES : [typeFor(d), ...AGENT_DEVICE_TYPES]
         return (
-          <span className="flex w-40 flex-col gap-1">
+          <span className="flex w-36 flex-col gap-1">
             <NativeSelect
               aria-label={`Type for ${d.hostname}`}
-              className="h-7 w-40 text-sm"
+              className="h-7 w-36 text-sm"
               value={typeFor(d)}
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => e.stopPropagation()}
@@ -407,10 +407,13 @@ export function PendingPage() {
       header: 'Requested',
       // When the PC asked to join: its Orbit Setup details, else when Orbit first saw it. Newest first by default.
       sort: (d) => (d.requested_at ? Date.parse(d.requested_at) : null),
+      // Day and time without the year ("05 Oct, 10:48"; the full date on hover), so every column fits at 1440 px.
       cell: (d) =>
         d.requested_at ? (
-          <span className="flex flex-col whitespace-nowrap leading-tight">
-            <span>{absoluteTime(d.requested_at)}</span>
+          <span className="flex flex-col whitespace-nowrap leading-tight" title={absoluteTime(d.requested_at)}>
+            <span>
+              {shortDate(d.requested_at)}, {clockTime(d.requested_at)}
+            </span>
             <span className="text-xs text-subtle">{relativeTime(d.requested_at)}</span>
           </span>
         ) : (

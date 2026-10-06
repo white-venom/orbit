@@ -194,8 +194,9 @@ test.describe('confirm it is you', () => {
     await edit.getByRole('button', { name: 'Save changes' }).click()
     const step = page.getByRole('dialog', { name: "Confirm it's you" })
     await expect(step).toBeVisible()
-    await step.getByRole('button', { name: 'Use a 2FA code instead' }).click()
+    // With 2-step verification on, "Confirm it's you" takes only a code (security review C16): no password, no switch.
     await expect(step.getByLabel('6-digit code')).toBeFocused()
+    await expect(step.getByRole('button', { name: 'Use your password instead' })).toHaveCount(0)
     await bothThemes(page, 'confirm dialog with a 2FA code')
     // The sign-in used this 30-second code; the next one is accepted too (one step ahead) and is still unused.
     await step.getByLabel('6-digit code').fill(totp(setup.secret, 1))
@@ -205,7 +206,10 @@ test.describe('confirm it is you', () => {
 
     // Put it back (the grant is still valid) and turn 2FA off again.
     expect((await page.request.patch(`/api/users/${admin.id}`, { data: { designation: before } })).status()).toBe(200)
-    expect((await page.request.post('/api/auth/totp/disable', { data: { password: BOSS.password } })).status()).toBe(204)
+    // Turning 2FA off needs the password and a fresh code (C16). This step's codes are used up: wait for the next one.
+    await page.waitForTimeout(30_000 - (Date.now() % 30_000) + 1_000)
+    const off = await page.request.post('/api/auth/totp/disable', { data: { password: BOSS.password, code: totp(setup.secret, 1) } })
+    expect(off.status()).toBe(204)
     watch.expectClean()
   })
 })
