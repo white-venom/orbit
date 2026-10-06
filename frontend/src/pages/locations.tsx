@@ -7,6 +7,7 @@ import {
   Download,
   ExternalLink,
   MapPin,
+  Network,
   Pencil,
   Plus,
   Search,
@@ -34,6 +35,8 @@ import { DeviceTypeIcon, Mono } from '@/components/domain'
 import { HierarchyTree, type TreeSelection } from '@/components/hierarchy-tree'
 import { BranchServersSection } from '@/components/serves-branch'
 import { SplitView } from '@/components/layout/resizable'
+import { RoomIpRangesDialog } from '@/components/room-ip-ranges'
+import { roomKindLabel, roomKindPhrase } from '@/lib/placement'
 import {
   BranchDialog,
   ChangeTypeDialog,
@@ -56,6 +59,7 @@ type Open =
   | { kind: 'rename'; device: DeviceSummary }
   | { kind: 'place' }
   | { kind: 'import' }
+  | { kind: 'ranges'; room: Room; where: string; canEdit: boolean }
   | null
 
 /** Card header whose actions wrap under the title on narrow screens. */
@@ -81,9 +85,12 @@ function downloadLayout() {
 }
 
 export function LocationsPage() {
-  const { user } = useAuth()
+  const { user, can } = useAuth()
   const scope = user?.scope
   const allScope = canEditBranches(scope)
+  // PC placement: a room's IP ranges (editing them needs placement.manage and the whole branch, like editing the room).
+  const openRanges = (b: Branch, r: Room) =>
+    setOpen({ kind: 'ranges', room: r, where: `${b.name} → ${r.name}`, canEdit: can('placement.manage') && ownsBranch(scope, b.id) })
   const [params, setParams] = useSearchParams()
   const branchId = params.get('branch_id') ? Number(params.get('branch_id')) : null
   const roomId = params.get('room_id') ? Number(params.get('room_id')) : null
@@ -329,18 +336,26 @@ export function LocationsPage() {
                     </span>
                   </span>
                 }
-                description={`${plural(room.total, 'device')} · PC names in this room start with ${branch.code}-${room.code}-`}
+                description={`${roomKindPhrase(room.kind)} ·${plural(room.total, 'device')} · PC names in this room start with ${branch.code}-${room.code}-`}
                 actions={
-                  ownsBranch(scope, branch.id) ? (
-                    <>
-                      <Button size="sm" icon={<Pencil />} onClick={() => setOpen({ kind: 'room', room, branchId: branch.id })}>
-                        Edit room
+                  <>
+                    {/* PC placement: the room's IP ranges. */}
+                    {can('placement.view') ? (
+                      <Button size="sm" icon={<Network />} onClick={() => openRanges(branch, room)}>
+                        {plural(room.ip_ranges ?? 0, 'IP range')}
                       </Button>
-                      <Button size="sm" variant="danger" icon={<Trash2 />} onClick={() => setOpen({ kind: 'delete-room', branch, room })}>
-                        Delete room
-                      </Button>
-                    </>
-                  ) : null
+                    ) : null}
+                    {ownsBranch(scope, branch.id) ? (
+                      <>
+                        <Button size="sm" icon={<Pencil />} onClick={() => setOpen({ kind: 'room', room, branchId: branch.id })}>
+                          Edit room
+                        </Button>
+                        <Button size="sm" variant="danger" icon={<Trash2 />} onClick={() => setOpen({ kind: 'delete-room', branch, room })}>
+                          Delete room
+                        </Button>
+                      </>
+                    ) : null}
+                  </>
                 }
               />
             </Card>
@@ -392,6 +407,19 @@ export function LocationsPage() {
                       </button>
                       <span className="font-mono text-xs text-muted">{r.code}</span>
                       <span className="text-muted tabular-nums">{plural(r.total, 'device')}</span>
+                      {r.kind && r.kind !== 'office' ? (
+                        <StatusBadge status={{ kind: 'info', label: roomKindLabel(r.kind) }} />
+                      ) : null}
+                      {can('placement.view') ? (
+                        <button
+                          type="button"
+                          className="rounded-sm bg-surface-2 px-1.5 text-xs text-muted hover:text-text"
+                          aria-label={`IP ranges of ${r.name}: ${r.ip_ranges ?? 0}`}
+                          onClick={() => openRanges(branch, r)}
+                        >
+                          {plural(r.ip_ranges ?? 0, 'IP range')}
+                        </button>
+                      ) : null}
                       {ownsBranch(scope, branch.id) ? (
                         <span className="ml-auto inline-flex gap-1">
                           <Tooltip content="Edit room">
@@ -606,6 +634,9 @@ export function LocationsPage() {
       {open?.kind === 'rename' ? <RenameDeviceDialog device={open.device} onClose={() => setOpen(null)} onDone={refresh} /> : null}
       {open?.kind === 'place' ? <PlaceByNameDialog onClose={() => setOpen(null)} onDone={refresh} /> : null}
       {open?.kind === 'import' ? <ImportDialog onClose={() => setOpen(null)} onDone={refresh} /> : null}
+      {open?.kind === 'ranges' ? (
+        <RoomIpRangesDialog room={open.room} where={open.where} canEdit={open.canEdit} onClose={() => setOpen(null)} />
+      ) : null}
     </div>
   )
 }

@@ -61,6 +61,9 @@ DEFAULTS: dict[str, Any] = {
     },
     # The last nightly clean-up (app/retention.py): {at, seconds, removed: {kind: rows}, more: [kinds]}; None = never.
     "retention.last_run": None,
+    # PC placement (app/placement.py): trading apps; one of them used on a PC that is not a trading PC, outside a
+    # trading room, makes it "Used as a trading PC". Matched to process and product names, case ignored.
+    "placement.trading_apps": ["ODIN", "NEST", "NOW", "Omnesys", "TradeX"],
 }
 
 

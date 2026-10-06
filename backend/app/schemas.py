@@ -14,6 +14,7 @@ DeviceType = Literal[
     "pc", "server", "rdp_server", "shared_pc", "rdp_client", "firewall", "switch", "printer", "other", "unknown"
 ]
 NetworkPurpose = Literal["trading", "internet", "office", "branch", "management", "unknown"]
+RoomKind = Literal["office", "trading", "server", "other"]  # PC placement (app/placement.py)
 DeviceState = Literal["pending", "approved", "retired"]
 DiscoveredBy = Literal["agent", "scan", "manual", "rdp"]
 OnlineState = Literal["online", "offline", "unknown"]
@@ -61,6 +62,10 @@ Permission = Literal[
     "restrictions.unlock",
     "firewall.control",
     "audit.view",
+    "alerts.view",
+    "alerts.manage",
+    "placement.view",
+    "placement.manage",
 ]
 
 
@@ -294,6 +299,8 @@ class RoomOut(BaseModel):
     online: int
     total: int
     offline: int = 0  # really offline; the rest of total - online is "unknown" (e.g. agentless PCs)
+    kind: RoomKind = "office"  # PC placement: what the room is for
+    ip_ranges: int = 0  # how many IP ranges belong to the room (Locations -> IP ranges)
 
 
 class BranchOut(BaseModel):
@@ -323,12 +330,14 @@ class RoomIn(BaseModel):
     branch_id: int
     name: str = Field(min_length=1, max_length=120)
     code: str = Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9]+$")
+    kind: RoomKind = "office"
 
 
 class RoomPatch(BaseModel):
     branch_id: int | None = None
     name: str | None = Field(default=None, min_length=1, max_length=120)
     code: str | None = Field(default=None, min_length=1, max_length=20, pattern=r"^[A-Za-z0-9]+$")
+    kind: RoomKind | None = None
 
 
 # ---- RDP --------------------------------------------------------------------------------------

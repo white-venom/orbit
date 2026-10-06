@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import itertools
 import json
+import logging
 import re
 import threading
 import time
@@ -19,9 +20,9 @@ from sqlalchemy.orm import Session, object_session
 
 from .. import device_identity as identity
 from .. import exchange_lines as exl
+from .. import hw_change, pc_inventory
 from .. import linux as linux_os
 from .. import market_hours as mhours
-from .. import pc_inventory
 from ..agent_networks import ensure_agent_networks
 from ..exchange_lines import ProbeResult
 from ..firewalls import ApiCredentials, probe_api
@@ -52,6 +53,8 @@ from .base import (
     WanLive,
     users_to_sessions,
 )
+
+log = logging.getLogger("orbit.zabbix")
 
 # ---- Item keys --------------------------------------------------------------------
 
@@ -120,7 +123,7 @@ ORBIT_ITEM_PREFIXES = [
     "orbit.switch.",
 ]
 # orbit.policy (agent 0.3.0, restriction states) is read by app/restrictions.py's loop.
-SEPARATELY_READ_KEYS = ("orbit.neighbors", "orbit.activity", "orbit.events", "orbit.policy")
+SEPARATELY_READ_KEYS = ("orbit.neighbors", "orbit.activity", "orbit.events", "orbit.policy", "orbit.usb")
 ITEM_SEARCH_PREFIXES = [
     "agent.ping",
     "system.",
@@ -2285,6 +2288,12 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
         # A forged orbit.inventory must not turn a Windows PC into a Linux one (its restrictions would go off): an
         # unconfirmed change of OS family is not applied, only kept as a claim for an admin (C10).
         settle_os_family(db, device, inv, hid, host_name, host_templates.get(hid))
+        if "hardware" in inv and device.state != "pending":
+            try:  # hardware change events (RAM or a disk removed...); a failure here must not stop the sync
+                with db.begin_nested():
+                    hw_change.record_changes(db, device, device.hardware, inv["hardware"], now)
+            except Exception:
+                log.exception("hardware change check failed for %s", host_name)
         for field_name in (
             "serial",
             "hardware",

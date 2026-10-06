@@ -151,7 +151,7 @@ Event kinds: `device_offline`, `device_online`, `line_down`, `line_up`, `room_sw
   - `Room = {id, branch_id, name, code, online, total}`
 - `POST /branches {name, code, is_head_office}` · `PATCH /branches/{id}` · `DELETE /branches/{id}[?with_empty_rooms=true]`
   - 409 `not_empty` if the branch has rooms. With `with_empty_rooms=true` its rooms are deleted too, but only when none of them holds a device (pending or approved); the 409 detail then names the rooms and counts.
-- `POST /rooms {branch_id, name, code}` · `PATCH /rooms/{id} {name?, code?, branch_id?}` (a new `branch_id` moves the room and its devices; 409 `code_exists` if the code is taken there) · `DELETE /rooms/{id}` (409 `not_empty` while it holds devices)
+- `POST /rooms {branch_id, name, code, kind?}` · `PATCH /rooms/{id} {name?, code?, branch_id?, kind?}` (`kind`: `office` (default) | `trading` | `server` | `other`, what the room is for, used by PC placement; room rows in `GET /tree` and the room routes also carry `kind` and `ip_ranges`, the number of IP ranges; a new `branch_id` moves the room and its devices; 409 `code_exists` if the code is taken there) · `DELETE /rooms/{id}` (409 `not_empty` while it holds devices)
 - These routes need `devices.manage`.
 - Scope: branch writes need the "all branches" scope (403 `forbidden` otherwise). Room writes need the room's branch, and the target branch when moving a room, to be fully in the user's scope (`branch_ids`); a branch or room the user can't see gives 404.
 
@@ -1441,3 +1441,42 @@ ComplianceRestrictions = { drift_days: 30, unlock_days: 365,
               active_unlocks: [{setting, setting_label, until}], checked_at|null, silent_since|null }] }
 ```
 The device states and counts are the same as Control → Restrictions (`totals`). The page shows a "Restrictions compliant" tile and a **Restrictions** table (state worst first, drifts, unlocked now, last checked; printable like the rest). Excel: Summary rows "Restrictions: compliant / drift (changed on the PC) or error / silent after a drift (stopped reporting) / waiting (restart or change window) / not supported / report only / not reported (agent older than 0.3.0)", "Restrictions: not applicable (Linux)" (only with Linux devices), "Restriction drifts in the last 30 days", "Restrictions unlocked now", "Restriction unlocks in the last 365 days"; the sheets **Restrictions** (Name, Branch → Room, Profile, PC state, Setting, Mode, Required, Actual, State, Last checked (IST); one row per PC and active setting, one row for a PC without a report, one "Not applicable (Linux: no restriction engine)" row per Linux device) and **Unlocks** (Name, Branch → Room, Setting, Unlocked by, From, Until, Ended early, Ended by, Minutes, Reason; the last 365 days).
+
+
+## Alerts (`app/alerts.py`, `routers/alerts.py`, migration `0020`)
+The in-dashboard Alerts tab: one row per thing that needs a person's eye. Reading needs `alerts.view`, changing `alerts.manage`. Staff see the alerts of devices in their scope; alerts about a line or firewall (no device) are for users with the "all" scope. Every change is audited (`alerts.ack`, `alerts.resolve`, `alerts.mute`, `alerts.rules`).
+
+`Alert = {id, rule, rule_label, severity: "critical"|"warning"|"info", status: "open"|"acked"|"resolved", key, title, summary|null, device_id|null, device_name|null, room_id|null, branch_id|null, line_id|null, firewall_id|null, detail, first_at, last_at, count, acked_at|null, acked_by|null, ack_note|null, resolved_at|null, resolved_by|null, resolve_reason|null, muted_until|null}`. A repeat of the same `key` raises `count` and `last_at` instead of adding a row.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/alerts` | `status` (repeatable; default `open` + `acked`), `severity`, `rule`, `device_id`, `q`, `limit` (1-200, default 50), `offset` | `{total, items: Alert[]}`, worst severity first, then newest |
+| GET | `/alerts/summary` | - | `{critical, warning, info, resolved_today, badge}` (open counts; `badge` = open critical + warning that are not muted) |
+| GET | `/alerts/rules` | - | `[{id, label, group, default_severity, severity, enabled}]` |
+| PUT | `/alerts/rules` | `{rules: {<rule id>: {enabled?, severity?}}}` (super admin) | the rules as above; 422 for an unknown rule |
+| GET | `/alerts/{id}` | - | `Alert`; 404 if missing or out of scope |
+| POST | `/alerts/{id}/ack` | `{note?}` (max 500) | `Alert` |
+| POST | `/alerts/{id}/resolve` | `{note?}` (max 500) | `Alert` |
+| POST | `/alerts/{id}/mute` | `{hours}` (> 0, max 720) | `Alert` with `muted_until` |
+| POST | `/alerts/bulk` | `{ids: number[] (1-500), action: "ack"|"resolve", note?}` | `{changed}` |
+
+## PC placement (`app/placement.py`, `routers/placement.py`, migration `0021`)
+Finds PCs in the wrong room (their IP is in another room's IP range) and PCs used in the wrong role. Reading needs `placement.view`; actions and room IP ranges need `placement.manage`. Staff see the PCs in their scope; an action needs the PC in their manage scope (for "change room" the new room too); IP ranges need the room's whole branch. Every action is audited.
+
+Statuses: `ok`, `possible_move`, `moved`, `role_misuse`, `unknown`, `snoozed`.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/placement/summary` | - | `{counts: {ok, possible_move, moved, role_misuse, unknown, snoozed}, total, last_checked_at|null, rooms_with_ranges, trading_rooms, server_rooms, as_of}` |
+| GET | `/placement/devices` | `status` = `attention` (default: possible_move, moved, role_misuse) \| `ok` \| `possible_move` \| `moved` \| `role_misuse` \| `unknown` \| `snoozed` \| `all` | `{items: Row[], total, as_of}`; `Row = {device_id, hostname, alias, type, status, snoozed, assigned_room_id|null, assigned_room|null, seen_room_id|null, seen_room|null, confidence, since|null, last_checked_at|null, headline}` |
+| POST | `/placement/evaluate` | - | the summary; "Check all now" |
+| GET | `/devices/{id}/placement/chip` | - | `{device_id, status, snoozed, last_checked_at|null, headline}` (light, for the chip on the device page) |
+| GET | `/devices/{id}/placement` | - | `Row` plus `{room_status, role_text|null, evidence[], role[], role_check_active, mismatch_streak, baseline_at|null, snooze_until|null, snooze_reason|null, snoozed_by|null, move_back_requested_at|null, move_back_requested_by|null, history[], can_manage}`; `evidence` / `role` items are `{signal, room_id|null, room|null, weight, against, text}`, `history` items `{id, at, kind, from_room|null, to_room|null, by_user, note|null}` |
+| POST | `/devices/{id}/placement/evaluate` | - | the detail |
+| POST | `/devices/{id}/placement/move-back` | `{note?}` | the detail (asks to move the PC back) |
+| POST | `/devices/{id}/placement/change-room` | `{room_id, note?}` | the detail (accepts the new room) |
+| POST | `/devices/{id}/placement/rebaseline` | `{note?}` | the detail (the current place becomes the normal one) |
+| POST | `/devices/{id}/placement/snooze` | `{hours (0-720; 0 ends it), reason?}` | the detail |
+| GET | `/rooms/{id}/ip-ranges` | - | `{items: [{id, room_id, start_ip, end_ip, label, size, created_by, created_at}]}` |
+| POST | `/rooms/{id}/ip-ranges` | `{start_ip, end_ip?, label?}` (`start_ip` may be a CIDR such as `192.168.5.0/26`, or one address) | `201` the range |
+| DELETE | `/rooms/{id}/ip-ranges/{range_id}` | - | `204` |

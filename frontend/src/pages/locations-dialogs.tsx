@@ -25,6 +25,7 @@ import { StatusBadge } from '@/components/ui/status'
 import { useToast } from '@/components/ui/toast'
 import { Mono } from '@/components/domain'
 import { OverflowList } from '@/components/overflow-list'
+import { ROOM_KINDS, type RoomKind } from '@/lib/placement'
 
 const errText = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback)
 
@@ -193,6 +194,7 @@ export function RoomDialog({
   const [name, setName] = useState(room?.name ?? '')
   const [code, setCode] = useState(room?.code ?? '')
   const [target, setTarget] = useState(String(room?.branch_id ?? branchId))
+  const [kind, setKind] = useState<RoomKind>(room?.kind ?? 'office') // PC placement: what the room is for
   const [touched, setTouched] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
   const [codeTaken, setCodeTaken] = useState(false)
@@ -209,7 +211,7 @@ export function RoomDialog({
   }
   const m = useMutation({
     mutationFn: () => {
-      const body = { name: name.trim(), code: code.trim().toUpperCase() }
+      const body = { name: name.trim(), code: code.trim().toUpperCase(), kind }
       if (room) return api.updateRoom(room.id, moving ? { ...body, branch_id: Number(target) } : body)
       return api.createRoom({ ...body, branch_id: Number(target) })
     },
@@ -283,6 +285,17 @@ export function RoomDialog({
               }}
               placeholder="R3"
             />
+          )}
+        </Field>
+        <Field label="Kind" help={ROOM_KINDS.find((k) => k.value === kind)?.help}>
+          {(p) => (
+            <NativeSelect {...p} value={kind} onChange={(e) => setKind(e.target.value as RoomKind)}>
+              {ROOM_KINDS.map((k) => (
+                <option key={k.value} value={k.value}>
+                  {k.label}
+                </option>
+              ))}
+            </NativeSelect>
           )}
         </Field>
         {moving && room ? (

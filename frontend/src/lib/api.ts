@@ -199,8 +199,9 @@ export const api = {
   /** With `withEmptyRooms`, the branch's rooms are deleted too (the server refuses if any room has devices). */
   deleteBranch: (id: number, withEmptyRooms = false) =>
     del<void>(`/branches/${id}${withEmptyRooms ? '?with_empty_rooms=true' : ''}`),
-  createRoom: (b: { branch_id: number; name: string; code: string }) => post<Room>('/rooms', b),
-  updateRoom: (id: number, b: Partial<{ name: string; code: string; branch_id: number }>) => patch<Room>(`/rooms/${id}`, b),
+  createRoom: (b: { branch_id: number; name: string; code: string; kind?: Room['kind'] }) => post<Room>('/rooms', b),
+  updateRoom: (id: number, b: Partial<{ name: string; code: string; branch_id: number; kind: Room['kind'] }>) =>
+    patch<Room>(`/rooms/${id}`, b),
   deleteRoom: (id: number) => del<void>(`/rooms/${id}`),
 
   // locations

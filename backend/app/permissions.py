@@ -84,6 +84,17 @@ CATALOG: list[dict[str, Any]] = [
         "phase": 3,
     },
     {"key": "firewall.control", "label": "Change firewall rules and block IPs", "group": "Firewalls", "phase": 4},
+    {"key": "alerts.view", "label": "See alerts", "group": "Alerts", "phase": 2},
+    {"key": "alerts.manage", "label": "Acknowledge, resolve and mute alerts", "group": "Alerts", "phase": 2},
+    # PC placement (app/placement.py): PCs in the wrong room or used in the wrong role. Actions also need the device
+    # in the user's manage scope (and a new room in scope for "Change its room").
+    {"key": "placement.view", "label": "See PC placement: wrong room and wrong role", "group": "Placement", "phase": 2},
+    {
+        "key": "placement.manage",
+        "label": "Act on wrong-room PCs (move back, change room, allow for a while) and set room IP ranges",
+        "group": "Placement",
+        "phase": 2,
+    },
 ]
 
 ALL_PERMISSIONS: list[str] = [p["key"] for p in CATALOG]

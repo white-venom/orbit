@@ -28,7 +28,8 @@ The backend's regular 30-second read asks Zabbix only for the items it maps (`OR
 | `orbit.security` | 5m / 1h | 30s | all Windows | JSON object | `DeviceDetail.security` (0.2.4: BitLocker, local admins, screen lock, Windows Firewall), req 25 |
 | `orbit.logons` | 5m | 30s | all Windows | JSON array | `LogonEvent` rows (`GET /logons`, `DeviceDetail.last_logons`), req 24 |
 | `orbit.activity` | 5m | 30s | all Windows (agent 0.2.4) | JSON object | `user_activity_days`, `app_usage_days` (device Activity tab, Work hours and App usage reports) |
-| `orbit.events` | 5m | 30s | all Windows (agent 0.2.4) | JSON object | `device_events` (device Events tab): USB drives, blue screens, app crashes / hangs |
+| `orbit.events` | 5m | 30s | all Windows (agent 0.2.4) | JSON object | `device_events` (device Events tab): blue screens, app crashes / hangs (USB events moved to `orbit.usb`) |
+| `orbit.usb` | 1m | 30s | all Windows and Linux (agent 0.3.1) | JSON object | `device_events` (device Events tab): USB and peripheral events, also plugged in while the PC was off (`docs/usb-events.md`); unchanged values are not stored (heartbeat 1h) |
 | `orbit.neighbors` | 15m | 30s | all Windows (agent 0.2.4) | JSON object | network discovery ("Unknown devices" on Pending): the PC's ARP table, merged over all approved PCs |
 | `orbit.policy` | 5m | 30s | all Windows (agent 0.3.0) | JSON object | restrictions (Phase 3): required vs actual and state per setting, USB devices, blocked items (`docs/policy-contract.md` section 3) |
 | `orbit.outside` | 2m | 30s | **outside-checker PC only** | JSON object | `Line.static_ip_checks[].outside_ok / latency_ms`, `Line.outside_ok`, req 11, 26 |
@@ -435,3 +436,15 @@ Agent 0.2.4, measured 2026-09-30 (same PC, normal user, `agent\tests\Test-Collec
 | session helper, 2 passes 2 s apart | ok: same idle file replaced, activity file continued (+2 s) | 304 | – | – |
 | orbit.neighbors | ok: 68 neighbours (3 reachable, 65 stale) on Ethernet + Ethernet 2 | 330 | 247 | 6082 |
 | orbit.neighbors (`-ForceArp`, arp.exe fallback) | ok: the same 68 entries (all stale: arp.exe shows no reachability) | 248 | 246 | 6070 |
+
+## orbit.usb (1m)
+```json
+{"v":1,"events":[{"kind":"usb_at_boot","at":"2026-10-06T03:30:00Z","title":"Pen drive SanDisk Cruzer Blade 32 GB was plugged in while the PC was off (seen at boot)",
+                  "detail":{"class":"storage","name":"SanDisk Cruzer Blade","vendor":"SanDisk","product":"Cruzer Blade","vid":"0781","pid":"5567","serial":"4C53...","unique_serial":true,
+                            "size_bytes":32010928128,"drive":"E:","label":"PEN","fs":"FAT32","user":null,"source":"boot",
+                            "window_from":"2026-10-05T13:02:00Z","window_to":"2026-10-06T03:30:00Z"},
+                  "key":"usb:at_boot:07815567:1f2e3d4c5b6a:29345790"}],
+ "present":2,"setup":{"at":"2026-10-06T03:31:00Z","ok":{"driverframeworks_log":true,"partition_log_size":true,"pnp_log_size":true,"audit_pnp":true}},
+ "logs":{"partition":"ok","pnp":"ok","umdf":"ok","security":"ok"},"cleared":[],"error":null}
+```
+Kinds `usb_connected`, `usb_removed`, `usb_at_boot`, `usb_unseen`; the detail fields, how each layer works and the limits are in `docs/usb-events.md`. Same shape on Linux (`logs` is `root part` / `journal` / `unavailable`; no `setup`). `orbit.events` no longer reports USB drives (this item replaces them). Backend: `app/pc_data.py` reads it with `orbit.events` into `device_events`, titles from `app/usb_events.py`. With nothing new the value does not change, so Zabbix stores it only once an hour (heartbeat).

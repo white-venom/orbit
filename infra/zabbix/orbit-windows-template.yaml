@@ -244,7 +244,23 @@ zabbix_export:
           timeout: 30s
           history: 7d
           value_type: TEXT
-          description: 'Agent 0.2.4: USB drives plugged in, blue screens, app crashes and hangs since the previous run (Windows event logs). Each value holds only new events; the Orbit backend reads the history and keeps them per device (dedupe by key).'
+          description: 'Agent 0.2.4: blue screens, app crashes and hangs since the previous run (USB drives until agent 0.3.0; from 0.3.1 they are in orbit.usb) (Windows event logs). Each value holds only new events; the Orbit backend reads the history and keeps them per device (dedupe by key).'
+          tags:
+            - tag: component
+              value: security
+        - uuid: 5b8e1c0a7d3f4e29a6c41f0d92b7e358
+          name: 'Orbit: USB and peripheral events (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.usb
+          delay: 1m
+          timeout: 30s
+          history: 7d
+          value_type: TEXT
+          description: 'Agent 0.3.1: USB and peripheral events since the previous run: plugged in, unplugged, plugged in while the PC was off (seen at boot, with a time window) and plugged in and removed while the agent was not watching. Each value holds only new events (the collector keeps its own bookmarks); an unchanged value is not stored (heartbeat 1h). The Orbit backend reads the history and keeps each event once (dedupe by key). docs/usb-events.md.'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
           tags:
             - tag: component
               value: security

@@ -19,6 +19,7 @@ Orbit/
 │   │                      request with its status, and the work queue), AUDIT.md (the auditor's verdicts)
 │   ├── api-contract.md    The API shared by frontend and backend (change here first)
 │   ├── policy-contract.md Phase 3: the agent ⇄ server contract (policy JSON + signature, orbit.policy report)
+│   ├── usb-events.md      The orbit.usb events: kinds, how each layer works, accuracy and limits
 │   ├── zabbix-items.md    The orbit.* agent items: interval, JSON shape, which fields they feed
 │   ├── security-review.md How safe the dashboard, network and PCs are; what is left; live steps (sections 5, 6, 6.1)
 │   └── setup/             Step-by-step guides: 01 admin one-time · 02 create VM · 03 inside VM (+ backup copy to
@@ -35,7 +36,7 @@ Orbit/
 │   └── src/
 │       ├── pages/         One file per screen (overview, devices, device-detail, pending, rdp,
 │       │                  security, logins, lines, firewalls, networks, locations, staff, audit, settings,
-│       │                  agent-updates, internet-usage, login) plus dialogs (line-dialog, network-dialog, firewall-dialog,
+│       │                  agent-updates, internet-usage, alerts, placement, login) plus dialogs (line-dialog, network-dialog, firewall-dialog,
 │       │                  unknown-devices, install-agent-dialog…; device-retired = banner on retired devices,
 │       │                  device-pending = "Waiting for approval" banner); Phase 2 control pages: jobs
 │       │                  (/control/jobs + job detail), scripts, software, power-schedules, messages, windows-updates;
@@ -110,6 +111,10 @@ Orbit/
 │   │   ├── pc_data.py     Agent 0.2.4 data into work hours / app usage / device events (the loop) · pc_inventory.py
 │   │   │                  (new hardware + security fields) · demo_pc_data.py · routers/pc_data.py
 │   │   ├── reports.py · messages.py · windows_updates.py   Reports (Excel), message and Windows Update jobs
+│   │   ├── alerts.py · routers/alerts.py   The Alerts tab: alert rules, one row per key, ack / resolve / mute
+│   │   │                  (migration 0020) · hw_change.py (RAM / disk removed, needs 2 inventories in a row)
+│   │   ├── placement.py · routers/placement.py   PC placement: wrong room (room IP ranges) and wrong role
+│   │   │                  (migration 0021) · usb_events.py (titles of the orbit.usb events)
 │   │   ├── restrictions.py (+ restrictions_schemas.py, routers/restrictions.py)  Phase 3: profiles, assignments,
 │   │   │                  exceptions, unlocks, the agent's policy (GET /api/agent/policy) and its reports, the
 │   │   │                  "silent after a drift" check · policy_signing.py (the policy's RSA signing key, made on
@@ -119,8 +124,9 @@ Orbit/
 │   │   ├── push_install.py + routers/agent_push.py   Install Orbit by IP through a relay PC
 │   │   ├── retention.py   Nightly clean-up of old history (Settings → Data kept) · device_purge.py (delete for good)
 │   │   ├── totp_secrets.py  2-step secrets encrypted at rest · entrance.py (own rate limits for the outside entrance)
-│   ├── alembic/           Database migrations (head `0019`: 0017 restrictions, 0018 install codes kept encrypted,
-│   │                      0019 wider 2-step secret columns)
+│   ├── alembic/           Database migrations (head `0021`: 0017 restrictions, 0018 install codes kept encrypted,
+│   │                      0019 wider 2-step secret columns, 0020 alerts,
+│   │                      0021 PC placement)
 │   └── tests/             pytest (fixtures/: sample FortiGate + Sophos traffic logs, fake addresses only;
 │                          load/: the load test, and the scale test at the office's real size: scale_seed.py (220 devices,
 │                          30 days or a year), scale_server.py, scale_measure.py, scale-results.md)
@@ -128,7 +134,7 @@ Orbit/
 ├── agent/                 What gets installed on every Windows PC and server
 │   ├── collectors/        PowerShell scripts behind the orbit.* Zabbix items (linecheck.ps1 = trading
 │   │                      line pings from a PC on the trading network; neighbors.ps1 = the PC's ARP table for
-│   │                      network discovery; activity.ps1 / events.ps1 = agent 0.2.4 PC data)
+│   │                      network discovery; activity.ps1 / events.ps1 = agent 0.2.4 PC data; usb.ps1 = orbit.usb, USB and peripheral events)
 │   ├── helper/            Runs in each user session (idle time, window titles, today's active time and foreground
 │   │                      apps for work hours / app usage; screenshots are taken by a SYSTEM job through
 │   │                      MeshCentral instead, see backend/app/screenshots.py)

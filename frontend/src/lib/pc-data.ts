@@ -53,14 +53,14 @@ export interface DeviceActivity {
   days: ActivityDay[]
 }
 
-export type DeviceEventKind = 'usb_connected' | 'bsod' | 'app_crash' | 'app_hang' | 'admin_added' | 'admin_removed'
+export type DeviceEventKind = 'usb_connected' | 'usb_removed' | 'usb_at_boot' | 'usb_unseen' | 'bsod' | 'app_crash' | 'app_hang' | 'admin_added' | 'admin_removed' | 'hw_changed'
 
 export interface DeviceEventItem {
   id: number
   at: Ts
   kind: DeviceEventKind
   title: string
-  detail: Record<string, string | number | boolean | null>
+  detail: Record<string, string | number | boolean | string[] | null>
 }
 
 export interface DeviceEventList {
@@ -313,28 +313,37 @@ export function topApps(days: ActivityDay[], limit = 5): AppSeconds[] {
 // ---- events -------------------------------------------------------------------------------------------------------
 
 export const EVENT_KIND_LABEL: Record<DeviceEventKind, string> = {
-  usb_connected: 'USB drive',
+  usb_connected: 'USB plugged in',
+  usb_removed: 'USB unplugged',
+  usb_at_boot: 'USB plugged in while off',
+  usb_unseen: 'USB plugged in and removed',
   bsod: 'Blue screen',
   app_crash: 'App crash',
   app_hang: 'App not responding',
   admin_added: 'Admin added',
   admin_removed: 'Admin removed',
+  hw_changed: 'Hardware changed',
 }
 
 export const EVENT_KIND_STATUS: Record<DeviceEventKind, StatusView['kind']> = {
   usb_connected: 'info',
+  usb_removed: 'info',
+  usb_at_boot: 'warn',
+  usb_unseen: 'warn',
   bsod: 'crit',
   app_crash: 'warn',
   app_hang: 'unknown',
   admin_added: 'warn',
   admin_removed: 'info',
+  hw_changed: 'warn',
 }
 
 export const EVENT_FILTERS: { key: string; label: string; kinds: DeviceEventKind[] }[] = [
   { key: 'all', label: 'All', kinds: [] },
-  { key: 'usb', label: 'USB drives', kinds: ['usb_connected'] },
+  { key: 'usb', label: 'USB', kinds: ['usb_connected', 'usb_removed', 'usb_at_boot', 'usb_unseen'] },
   { key: 'crashes', label: 'Crashes', kinds: ['bsod', 'app_crash', 'app_hang'] },
   { key: 'admins', label: 'Admin changes', kinds: ['admin_added', 'admin_removed'] },
+  { key: 'hardware', label: 'Hardware changes', kinds: ['hw_changed'] },
 ]
 
 /** How many events a filter covers, from the unfiltered counts. */
@@ -358,8 +367,38 @@ const DETAIL_LABEL: Record<string, string> = {
   dump_file: 'Crash dump',
   kind: 'Account type',
   source: 'Account',
+  removed: 'Removed',
+  added: 'Added',
+  ram_before_gb: 'RAM before (GB)',
+  ram_after_gb: 'RAM after (GB)',
+  class: 'Kind',
+  product: 'Model',
+  vid: 'USB vendor id',
+  pid: 'USB product id',
+  unique_serial: 'Serial is unique',
+  size_bytes: 'Size',
+  drive: 'Drive',
+  label: 'Volume name',
+  fs: 'File system',
+  user: 'User',
+  window_from: 'Not seen before',
+  window_to: 'Seen by',
+  power_on: 'Found after',
 }
-const HIDDEN_DETAIL = new Set(['parameters'])
+const USB_POWER_ON_LABEL: Record<string, string> = {
+  boot: 'Start-up',
+  fast_startup: 'Start-up (Fast Startup)',
+  sleep: 'Sleep',
+  hibernate: 'Hibernate',
+}
+const USB_KINDS: DeviceEventKind[] = ['usb_connected', 'usb_removed', 'usb_at_boot', 'usb_unseen']
+const USB_SOURCE_LABEL: Record<string, string> = {
+  log: 'Windows event log',
+  boot: 'Check at boot',
+  registry: 'Windows device history',
+  live: 'Live check',
+}
+const HIDDEN_DETAIL = new Set(['parameters', 'severity', 'what'])
 // Already in the event's title ("Blue screen: stop code 0x1A (MEMORY_MANAGEMENT)", "EXCEL.EXE crashed", ...).
 const IN_TITLE: Partial<Record<DeviceEventKind, string[]>> = {
   usb_connected: ['source'],
@@ -376,7 +415,19 @@ export function eventDetailRows(e: DeviceEventItem): [string, string][] {
   const skip = IN_TITLE[e.kind] ?? []
   for (const [k, v] of Object.entries(e.detail ?? {})) {
     if (v === null || v === undefined || v === '' || HIDDEN_DETAIL.has(k) || skip.includes(k)) continue
-    let text = String(v)
+    if (Array.isArray(v) && v.length === 0) continue
+    let text = Array.isArray(v) ? v.join(', ') : String(v)
+    const usb = USB_KINDS.includes(e.kind)
+    // New rows carry `name` (in the title, with the maker); 0.2.4 rows have only vendor + model, so keep the maker there.
+    const hasName = typeof e.detail?.name === 'string' && e.detail.name !== ''
+    if (usb && (k === 'name' || (k === 'vendor' && hasName) || (k === 'unique_serial' && v === true))) continue
+    if (usb && k === 'source') {
+      out.push(['Found by', USB_SOURCE_LABEL[String(v)] ?? String(v)])
+      continue
+    }
+    if (usb && k === 'size_bytes' && typeof v === 'number') text = `${Math.round(v / 1e8) / 10} GB`
+    if (usb && k === 'power_on') text = USB_POWER_ON_LABEL[String(v)] ?? text
+    if (usb && k === 'unique_serial' && v === false) text = 'No (Windows made up the id)'
     if (k === 'size_gb' && typeof v === 'number') text = `${v} GB`
     if (k === 'source' && (e.kind === 'admin_added' || e.kind === 'admin_removed'))
       text = ADMIN_SOURCE_LABEL[v as LocalAdmin['source']] ?? text

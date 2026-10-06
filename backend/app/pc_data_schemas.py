@@ -9,7 +9,18 @@ from pydantic import BaseModel, Field
 
 from .timeutil import Ts
 
-DeviceEventKind = Literal["usb_connected", "bsod", "app_crash", "app_hang", "admin_added", "admin_removed"]
+DeviceEventKind = Literal[
+    "usb_connected",
+    "usb_removed",
+    "usb_at_boot",
+    "usb_unseen",
+    "bsod",
+    "app_crash",
+    "app_hang",
+    "admin_added",
+    "admin_removed",
+    "hw_changed",
+]
 
 
 class AppSecondsOut(BaseModel):
