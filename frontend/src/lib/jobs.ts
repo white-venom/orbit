@@ -87,7 +87,11 @@ export interface ControlDevice {
   linked: boolean
   /** MeshCentral agent connected now; null without a link. */
   online: boolean | null
+  /** The PC itself by the monitoring: on / off / not known (older backends: missing). */
+  pc_online?: boolean | null
   power_protect: boolean
+  /** windows | linux (null: not known yet). Scripts: bash runs on Linux, PowerShell / cmd on Windows. */
+  os_family?: 'windows' | 'linux' | null
 }
 
 export interface JobQuery {
@@ -125,6 +129,29 @@ export function filterDevices(
   )
 }
 
+/** The devices a script can run on: bash on Linux devices only, PowerShell / cmd on the others (Windows, or OS not
+ * known yet). `os` undefined = every device (power, and the Windows-only rights the backend already filters). */
+export function devicesForOs(devices: ControlDevice[], os: 'windows' | 'linux' | undefined): ControlDevice[] {
+  if (!os) return devices
+  return devices.filter((d) => (d.os_family === 'linux') === (os === 'linux'))
+}
+
+/**
+ * A picked device's state in the pickers (Run on…, Messages, Windows updates). Jobs run through the remote-control
+ * link (MeshCentral), so "offline" there says which one is off: the link while the PC is on (the device page shows it
+ * online), or the PC itself (QA 2026-10-04: a bare "Offline" disagreed with the device page).
+ */
+export function linkStateText(
+  d: Pick<ControlDevice, 'linked' | 'online' | 'pc_online'>,
+  whenBack = 'runs when it comes back',
+): string {
+  if (!d.linked) return 'No remote-control link yet'
+  if (d.online) return 'Online'
+  if (d.pc_online === true) return `Remote-control link offline (the PC is on): ${whenBack}`
+  if (d.pc_online === false) return `PC offline: ${whenBack}`
+  return `Remote-control link offline: ${whenBack}`
+}
+
 // ---- labels ----------------------------------------------------------------------------------------------------
 
 const KIND_LABEL: Record<string, string> = {
@@ -138,6 +165,8 @@ const KIND_LABEL: Record<string, string> = {
   screenshot: 'Screenshot',
   message: 'Message',
   'windows.update': 'Windows updates',
+  'policy.apply': 'Apply restrictions',
+  'agent.push_install': 'Install Orbit by IP',
 }
 
 /** "power.restart" → "Restart"; an unknown kind → "Power: something new". */
@@ -159,6 +188,8 @@ export const KIND_FILTERS: { value: string; label: string }[] = [
   { value: 'screenshot', label: 'Screenshots' },
   { value: 'message', label: 'Messages' },
   { value: 'windows.update', label: 'Windows updates' },
+  { value: 'policy.apply', label: 'Restrictions' },
+  { value: 'agent.push_install', label: 'Install Orbit by IP' },
 ]
 
 export const targetStatus: Record<TargetStatus, StatusView & { help: string }> = {
@@ -260,6 +291,13 @@ export function jobFacts(j: Pick<Job, 'kind' | 'params'>): [string, string][] {
   } else if (j.kind === 'windows.update') {
     out.push(['Updates', p.scope === 'security' ? 'Security, critical and antivirus definition updates' : 'All pending updates'])
     out.push(['Restart after install', p.restart_after ? 'Yes, through the power rules' : 'No'])
+  } else if (j.kind === 'agent.push_install') {
+    // The per-PC results are in the relay's output below; the password is never stored.
+    const targets = Array.isArray(p.targets) ? p.targets.map(String) : []
+    if (targets.length) out.push(['PCs', targets.join(', ')])
+    if (s('relay_hostname')) out.push(['Relay PC', String(p.relay_hostname)])
+    if (s('username')) out.push(['Windows account', `${s('username')} (password not stored)`])
+    if (s('installer_version')) out.push(['Orbit version', String(p.installer_version)])
   }
   if (typeof p.after_update_job === 'number') out.push(['Restart after the Windows updates of', `Job #${p.after_update_job}`])
   if (typeof p.retry_of === 'number') out.push(['Retry of', `Job #${p.retry_of}`])

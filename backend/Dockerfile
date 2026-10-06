@@ -18,9 +18,9 @@ COPY app ./app
 # dashboard (named volumes; Docker copies each folder's owner into the new volume, so the backend's own user can
 # write them).
 RUN useradd --system --uid 10001 --home /app orbit \
-    && mkdir -p /app/data /srv/orbit-packages /srv/orbit-releases \
-    && chown -R orbit:orbit /app/data /srv/orbit-packages /srv/orbit-releases \
-    && chmod 0700 /srv/orbit-packages /srv/orbit-releases
+    && mkdir -p /app/data /srv/orbit-packages /srv/orbit-releases /srv/orbit-policy-key \
+    && chown -R orbit:orbit /app/data /srv/orbit-packages /srv/orbit-releases /srv/orbit-policy-key \
+    && chmod 0700 /srv/orbit-packages /srv/orbit-releases /srv/orbit-policy-key
 USER orbit
 
 ENV ORBIT_ENV=prod \

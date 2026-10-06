@@ -6,7 +6,9 @@
 - POST   /scripts               super admin
 - PATCH  /scripts/{id}          super admin; a change to the script bumps its version and recomputes the SHA-256
 - DELETE /scripts/{id}          super admin; a script that jobs used is turned off instead (the history keeps it)
-- POST   /scripts/{id}/run      {device_ids} -> a "script.run" job (scripts.run, guard rails, step-up)
+- POST   /scripts/{id}/run      {device_ids} -> a "script.run" job (scripts.run, guard rails, step-up); shell
+                                "bash" runs only on Linux devices, "powershell" / "cmd" only on Windows ones
+                                (409 wrong_os naming the others)
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from ..control import BulkControl, record_control, require_bulk_control
 from ..deps import DbDep, ScopeDep, SuperAdminDep, UserDep
 from ..errors import ApiError, forbidden, not_found
 from ..jobs import create_job
+from ..linux import shell_fits
 from ..models import Script, User
 from ..permissions import has_permission
 from ..software import CONTROL_CHARS
@@ -226,6 +229,14 @@ def run_script(script_id: int, body: RunIn, request: Request, db: DbDep, bulk: R
     if not s.is_active:
         raise ApiError(409, "script_inactive", "This script is turned off")
     devices = bulk.check(body.device_ids)
+    try:
+        core.check_os(s.shell, devices)  # bash on Linux devices, PowerShell / cmd on Windows ones (409 wrong_os)
+    except ApiError:
+        for d in devices:
+            if not shell_fits(s.shell, d):
+                record_control(db, request, bulk.user, core.KIND, d, "refused", "wrong_os", commit=False)
+        db.commit()
+        raise
     params = core.job_params(s)
     job = create_job(
         db, kind=core.KIND, title=core.job_title(s), devices=devices, user=bulk.user, params=params, commit=False

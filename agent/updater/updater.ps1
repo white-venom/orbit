@@ -20,11 +20,23 @@
       4. Stages the files in C:\ProgramData\Orbit\update\<version> (SYSTEM and Administrators only) and runs
          the package's own installer\Install-Orbit.ps1 -Upgrade (keeps role, server and settings).
       5. Reports started / updated / failed / rejected to <dashboard>/api/agent/report.
+      6. After an update: runs the installed updater\SessionRelaunch.ps1, which restarts session helpers and tray
+         icons still running the old code in signed-in (also disconnected) sessions. The new Install-Orbit.ps1
+         already does this; here it is a safety net.
+    Copied PCs (lab bug L10, agent 0.3.0): before every check the PC's own device key is compared with the one in
+    installed.json. When that key is none of this PC's identity values, the PC was made from a disk image of another
+    PC: CopyGuard.ps1 gives it its own identity (new update-id.txt, HostMetadata key, MeshCentral node id,
+    installed.json copied_from) and logs "This PC is a copy of <key>: new Orbit identity made". The same repair runs
+    when the server answers 409 identity_in_use (the update identity belongs to another device), then the check is
+    repeated once with the new identity.
     Nothing that failed a check is ever run. On failure the old version stays and the same version is
     retried with a growing wait (15 min, 30 min, ... up to 24 h). Log: C:\ProgramData\Orbit\update.log.
 
 .PARAMETER VerifyOnly
     Check in, download and verify, but do not install. Safe to run by hand as an administrator.
+.PARAMETER IdentityCheck
+    Only the copy check and one check-in (no wait, no download, no install, no Zabbix watchdog). Install-Orbit.ps1 runs
+    it at the end of a normal install, so Orbit knows this PC's identity before Orbit Setup sends its details.
 .PARAMETER NoJitter
     Skip the random 0-5 minute wait before the check (the scheduled task uses the wait so 150 PCs
     don't ask at the same second).
@@ -40,6 +52,7 @@
 param(
     [switch]$VerifyOnly,
     [switch]$NoJitter,
+    [switch]$IdentityCheck,
     [string]$ProgramDir,
     [string]$DataDir,
     [ValidateRange(5, 28)][int]$MaxMinutes = 25
@@ -66,6 +79,14 @@ $script:PathRe    = '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$'
 $script:VersionRe = '^\d{1,4}\.\d{1,4}\.\d{1,6}$'
 
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'collectors\OrbitCommon.ps1')
+# Copied PCs (L10). A package without it (older than 0.3.0) still updates; the copy check is then skipped.
+$script:CopyGuardFile = Join-Path $PSScriptRoot 'CopyGuard.ps1'
+if (Test-Path -LiteralPath $script:CopyGuardFile) { . $script:CopyGuardFile }
+# Tests run the updater with their own -ProgramDir / -DataDir and fake device keys: then the copy repair never runs, so
+# it can't touch this PC's real Zabbix config, MeshCentral agent or services (Test-CopiedPc.ps1 replaces those functions
+# and sets $script:CopyHealInTests).
+$script:UpdaterTestFolders = $PSBoundParameters.ContainsKey('ProgramDir') -or $PSBoundParameters.ContainsKey('DataDir')
+$script:CopyHealInTests = $false
 
 # ---------------------------------------------------------------- C# helpers (TLS pinning, HTTP, RSA)
 $script:HelperSource = @'
@@ -437,6 +458,25 @@ function Invoke-OrbitZabbixWatchdog {
     return 'restarted'
 }
 
+function Invoke-OrbitUpdaterRelaunch {
+    # After an update: session helpers and tray icons that still run the old code in signed-in sessions (RDP users stay
+    # signed in for weeks) are restarted with the new files by the INSTALLED updater\SessionRelaunch.ps1, as a separate
+    # PowerShell. Install-Orbit.ps1 (0.3.0+) already does it at the end of its run, so this second pass normally finds
+    # nothing; it covers an installer that could not. Never fails the update. Tests dot-source the updater and call it.
+    param([datetime]$SinceUtc)
+    $relaunch = Join-Path $ProgramDir 'updater\SessionRelaunch.ps1'
+    if (-not (Test-Path -LiteralPath $relaunch)) { return }
+    try {
+        $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $since = $SinceUtc.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+        # PS 5.1 turns a child's stderr into error records; with 'Stop' that would abort here.
+        $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try { $out = @(& $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $relaunch -SinceUtc $since -OrbitProgramDir $ProgramDir 2>$null) }
+        finally { $ErrorActionPreference = $old }
+        foreach ($l in $out) { if ("$l".Trim()) { Write-UpdLog "$l" } }
+    } catch { Write-UpdLog "session relaunch failed: $($_.Exception.Message)" 'WARN' }
+}
+
 function Get-InstallError {
     $log = Join-Path $DataDir 'install.log'
     if (-not (Test-Path -LiteralPath $log)) { return 'no install.log' }
@@ -454,6 +494,47 @@ function Get-InstalledVersion {
     $iv = [string](Get-Prop $script:Installed 'version')
     if (Test-OrbitVersionText $iv) { return $iv }
     return '0.0.0'
+}
+
+# ---------------------------------------------------------------- copied PCs (lab bug L10)
+function Restart-OrbitCopyZabbix {
+    # Restarts Zabbix Agent 2 after the HostMetadata key changed. Tests dot-source the updater and override it.
+    [void](Restart-OrbitZabbixService)
+}
+
+function Invoke-OrbitUpdaterCopyCheck {
+    # -ServerRefused: the server said 409 identity_in_use (this PC's update identity belongs to another device).
+    # Otherwise: the key check (installed.json's key is none of this PC's identity values). Repairs a copied PC with
+    # CopyGuard.ps1, reloads installed.json and the device key, and returns $true; $false when nothing was done.
+    param([switch]$ServerRefused)
+    if (-not (Get-Command Invoke-OrbitCopyHeal -ErrorAction SilentlyContinue)) { return $false }
+    if ($script:UpdaterTestFolders -and -not $script:CopyHealInTests) { return $false }
+    $facts = Get-OrbitIdentityFacts
+    $old = Get-OrbitCopiedFrom -State $script:Installed -Facts $facts
+    if (-not $old -and -not $ServerRefused) { return $false }
+    $newKey = if ($old) { [string]$facts.DeviceKey } else { $null }
+    $conf = Get-OrbitZabbixConfPath
+    [void](Invoke-OrbitCopyHeal -DataDir $DataDir -OldKey $old -NewKey $newKey -ConfPath $conf `
+            -Log { param($m, $l) Write-UpdLog $m $(if ($l) { $l } else { 'INFO' }) } -RestartZabbix { Restart-OrbitCopyZabbix })
+    $script:Installed = Read-OrbitInstalledState -DataDir $DataDir
+    if ($newKey) { $script:DeviceKey = $newKey }
+    return $true
+}
+
+function Get-OrbitErrorCode {
+    # The "code" of an Orbit API error body ({"detail": ..., "code": ...}), or ''.
+    param($Result)
+    try { return [string](Get-Prop (ConvertFrom-OrbitJsonBytes $Result.Body) 'code') } catch { return '' }
+}
+
+function Read-OrbitUpdateId {
+    # update-id.txt (made when missing) -> the Authorization header. $null when the file is damaged.
+    $idFile = Join-Path $DataDir 'update-id.txt'
+    if (-not (Test-Path -LiteralPath $idFile)) { [IO.File]::WriteAllText($idFile, (New-OrbitIdentity), [Text.Encoding]::ASCII) }
+    $identity = ([IO.File]::ReadAllText($idFile)).Trim()
+    if ($identity -notmatch '^[0-9a-f]{64}$') { return $null }
+    $script:AuthHeader = "Orbit-Agent $identity"
+    return $script:AuthHeader
 }
 
 # ---------------------------------------------------------------- main
@@ -477,6 +558,8 @@ function Invoke-OrbitUpdate {
         if ($base -notmatch '^https://[A-Za-z0-9.-]+(:\d{1,5})?$') { Write-UpdLog "installed.json: bad dashboard address '$base'" 'ERROR'; return 1 }
         if (-not $script:DeviceKey) { Write-UpdLog 'installed.json has no device_key; auto-update is off' 'WARN'; return 0 }
         $script:BaseUrl = $base
+        # Lab bug L10: installed with another PC's key = a copy of that PC's disk image: its own identity first.
+        try { [void](Invoke-OrbitUpdaterCopyCheck) } catch { Write-UpdLog "copy check failed: $($_.Exception.Message)" 'WARN' }
 
         $caPath = Join-Path $ProgramDir 'orbit-root-ca.crt'
         if (-not (Test-Path -LiteralPath $caPath)) { Write-UpdLog "no pinned Orbit root CA ($caPath); auto-update is off" 'WARN'; return 0 }
@@ -487,11 +570,7 @@ function Invoke-OrbitUpdate {
         if (-not (Test-Path -LiteralPath $pubPath)) { Write-UpdLog "no update public key ($pubPath); auto-update is off" 'WARN'; return 0 }
         $key = Read-OrbitPublicKey $pubPath
 
-        $idFile = Join-Path $DataDir 'update-id.txt'
-        if (-not (Test-Path -LiteralPath $idFile)) { [IO.File]::WriteAllText($idFile, (New-OrbitIdentity), [Text.Encoding]::ASCII) }
-        $identity = ([IO.File]::ReadAllText($idFile)).Trim()
-        if ($identity -notmatch '^[0-9a-f]{64}$') { Write-UpdLog 'update-id.txt is damaged' 'ERROR'; return 1 }
-        $script:AuthHeader = "Orbit-Agent $identity"
+        if (-not (Read-OrbitUpdateId)) { Write-UpdLog 'update-id.txt is damaged' 'ERROR'; return 1 }
 
         Import-OrbitType -Name 'OrbitAgent.UpdateHttp' -Source $script:HelperSource
         [OrbitAgent.UpdateHttp]::PinnedCa = $ca
@@ -515,10 +594,20 @@ function Invoke-OrbitUpdate {
         $retryAt = ConvertTo-OrbitUtc $state['server_retry_at']
         if ($retryAt -and $nowUtc -lt $retryAt) { Write-UpdLog "server asked to wait until $($retryAt.ToString('u'))"; return 0 }
 
-        if (-not $NoJitter) { Start-Sleep -Seconds (Get-Random -Minimum 0 -Maximum 300) }
+        if (-not $NoJitter -and -not $IdentityCheck) { Start-Sleep -Seconds (Get-Random -Minimum 0 -Maximum 300) }
 
         $q = '/api/agent/update-check?device_key={0}&version={1}' -f [uri]::EscapeDataString($script:DeviceKey), $current
         $r = Invoke-OrbitCall -Method GET -Path $q -TimeoutSec 30
+        if (-not $r.Error -and $r.Status -eq 409 -and (Get-OrbitErrorCode $r) -eq 'identity_in_use') {
+            # L10: this PC's update identity belongs to another device (a copied disk image whose key check could not
+            # tell, e.g. an older installer was run on the copy). Make this PC's own identity, then ask once more.
+            Write-UpdLog 'the server says this PC''s update identity belongs to another PC (a copy of its disk image)' 'WARN'
+            $healed = $false
+            try { $healed = Invoke-OrbitUpdaterCopyCheck -ServerRefused } catch { Write-UpdLog "copy repair failed: $($_.Exception.Message)" 'ERROR' }
+            if (-not $healed -or -not (Read-OrbitUpdateId)) { return 1 }
+            $q = '/api/agent/update-check?device_key={0}&version={1}' -f [uri]::EscapeDataString($script:DeviceKey), $current
+            $r = Invoke-OrbitCall -Method GET -Path $q -TimeoutSec 30
+        }
         if ($r.Error) { Write-UpdLog "update check failed: $($r.Error)" 'WARN'; return 1 }
         if ($r.Status -eq 429) {
             $wait = 600; [void][int]::TryParse([string]$r.RetryAfter, [ref]$wait)
@@ -531,6 +620,12 @@ function Invoke-OrbitUpdate {
         $offer = ConvertFrom-OrbitJsonBytes $r.Body
         $state['last_check_at'] = Get-NowIso
         $state.Remove('server_retry_at')
+        if ($IdentityCheck) {
+            if ((Get-Prop $offer 'reason') -eq 'unknown_device') { Write-UpdLog 'identity check: Orbit does not know this PC yet (it appears after its first Zabbix report)' }
+            else { Write-UpdLog 'identity check: Orbit accepts this PC''s identity' }
+            Save-UpdState $state
+            return 0
+        }
         # Agent watchdog: restart the Zabbix agent if the server says its data went stale (runs even when there
         # is no update to install).
         [void](Invoke-OrbitZabbixWatchdog -State $state -Stale ([bool](Get-Prop $offer 'zabbix_stale')) -NowUtc ([datetime]::UtcNow))
@@ -600,6 +695,7 @@ function Invoke-OrbitUpdate {
             $state['pending'] = @{ version = $target; from = $current; started_at = (Get-NowIso) }
             Save-UpdState $state
             Send-OrbitReport -Version $current -Target $target -Status 'started'
+            $installStartedUtc = [datetime]::UtcNow   # helpers / tray icons started before this run the old files
             $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
             $psi = New-Object Diagnostics.ProcessStartInfo
             $psi.FileName = $ps
@@ -619,6 +715,7 @@ function Invoke-OrbitUpdate {
             foreach ($k in @('failed_version', 'failures', 'next_try_at')) { $state.Remove($k) }
             $state['last_update_at'] = Get-NowIso
             Save-UpdState $state
+            Invoke-OrbitUpdaterRelaunch -SinceUtc $installStartedUtc
             return 0
         } catch {
             $msg = $_.Exception.Message

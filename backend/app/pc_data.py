@@ -15,7 +15,8 @@ The loop (zabbix mode, every 5 minutes, its own DB session, errors logged and re
   with the list seen last time (a snapshot per device in app_settings, key "pc_data.local_admins"). The first list
   of a device is only remembered. A new member adds an `admin_added` device event plus an Event (warning)
   "New admin account on <PC>: <name>"; a member that is gone adds `admin_removed`.
-- once a day: rows older than KEEP_DAYS are removed.
+- once a day: rows older than the Data kept settings are removed (app/retention.py: work hours and app usage 400
+  days, PC events 365 by default).
 
 Demo mode runs no loop: app/demo_pc_data.py seeds 30 days of rows instead.
 
@@ -36,12 +37,14 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from . import pc_inventory
+from .agent_updates import agent_version_for
 from .config import Settings
 from .data_usage import ist_today
+from .linux import is_linux
 from .models import AppSetting, AppUsageDay, Device, DeviceEvent, Event, UserActivityDay
 from .providers.base import Provider
 from .timeutil import parse_ts, utcnow
@@ -54,7 +57,6 @@ VALUE_TYPE_TEXT = 4
 LOOP_SECONDS = 300
 HISTORY_OVERLAP = 90  # seconds read again at the start of each window (values that arrived late)
 EVENTS_FIRST_LOOKBACK = 24 * 3600
-KEEP_DAYS = 400
 MIN_AGENT = "0.2.4"
 ADMIN_SNAPSHOT_KEY = "pc_data.local_admins"
 
@@ -356,17 +358,11 @@ def diff_admins(db: Session, now: datetime | None = None) -> int:
 
 
 def prune(db: Session, now: datetime | None = None) -> int:
-    cutoff_day = ist_today(now) - timedelta(days=KEEP_DAYS)
-    cutoff_at = (now or utcnow()) - timedelta(days=KEEP_DAYS)
-    n = 0
-    for stmt in (
-        delete(UserActivityDay).where(UserActivityDay.day < cutoff_day),
-        delete(AppUsageDay).where(AppUsageDay.day < cutoff_day),
-        delete(DeviceEvent).where(DeviceEvent.at < cutoff_at),
-    ):
-        n += int(db.execute(stmt).rowcount or 0)
-    db.commit()
-    return n
+    """Work hours, app usage and PC events older than the Data kept settings (app/retention.py, in batches; the
+    nightly clean-up does the same in both modes)."""
+    from .retention import prune_pc_data
+
+    return prune_pc_data(db, now)
 
 
 # ---- The Zabbix run ------------------------------------------------------------------------------------------------
@@ -592,7 +588,7 @@ def activity_view(
         "device_id": device.id,
         "work_hours": work_hours,
         "app_usage": app_usage,
-        "needs_agent": not has_any and not agent_at_least(device.agent_version),
+        "needs_agent": not has_any and not is_linux(device) and not agent_at_least(agent_version_for(db, device)),
         "last_update": db.scalar(
             select(func.max(UserActivityDay.updated_at)).where(UserActivityDay.device_id == device.id)
         ),
@@ -620,5 +616,7 @@ def event_list(db: Session, device: Device, kinds: list[str] | None, limit: int,
         "items": [{"id": e.id, "at": e.at, "kind": e.kind, "title": e.title, "detail": e.detail or {}} for e in items],
         "total": int(db.scalar(tq) or 0),
         "counts": counts,
-        "needs_agent": sum(counts.values()) == 0 and not agent_at_least(device.agent_version),
+        "needs_agent": sum(counts.values()) == 0
+        and not is_linux(device)
+        and not agent_at_least(agent_version_for(db, device)),
     }

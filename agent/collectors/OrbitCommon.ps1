@@ -6,7 +6,7 @@ Set-StrictMode -Version 2
 
 # Agent version: version.txt next to the collectors folder (written by the installer), else agent\VERSION
 # in the package. The fallback only matters for a copy without either file.
-$script:OrbitVersion = '0.2.6'
+$script:OrbitVersion = '0.3.0'
 foreach ($vf in @('version.txt', 'VERSION')) {
     try {
         $vp = Join-Path (Split-Path -Parent $PSScriptRoot) $vf
@@ -171,4 +171,135 @@ function Import-OrbitType {
         # Last resort: in-memory compile (slower, but works when no folder is writable).
         Add-Type -TypeDefinition $Source -Language CSharp
     }
+}
+
+# ---- Device identity -------------------------------------------------------------------------------------------
+# One set of rules for inventory.ps1 (device_key, copied_from), the updater and the installer (lab bug L10: a PC copied
+# from a disk image with Orbit installed carries the original PC's Orbit identity). Read-only.
+# Many boards (e.g. Gigabyte desktop boards) ship with a placeholder BIOS serial such as "Default string" or
+# "To be filled by O.E.M.": such a value is not an identity.
+$script:OrbitIdPlaceholder = '^(|default string|to be filled by o\.e\.m\.?|system serial number|chassis serial number|base board serial number|serialnumber|none|n/?a|not specified|not applicable|invalid|oem|o\.e\.m\.?|0+|1234567890|123456789|x+|\.+)$'
+
+function Test-OrbitRealId {
+    param($Value)
+    if ($null -eq $Value) { return $false }
+    return -not (([string]$Value).Trim().ToLowerInvariant() -match $script:OrbitIdPlaceholder)
+}
+
+function ConvertTo-OrbitKeyText {
+    # A device key the way the installer writes it into HostMetadata (only A-Z a-z 0-9 . _ : -), in lower case, so two
+    # spellings of one key compare equal.
+    param([string]$Key)
+    if (-not $Key) { return '' }
+    return ($Key -replace '[^A-Za-z0-9._:-]', '').ToLowerInvariant()
+}
+
+function Get-OrbitIdentityFacts {
+    # This PC's identity values: BIOS serial, SMBIOS UUID, baseboard serial, the MACs of the physical network cards, and
+    # device_key = the first real one of BIOS serial > SMBIOS UUID > baseboard serial > MAC of the first physical card.
+    # -Bios / -Product / -BaseBoard: CIM objects the caller already read (else they are read here; -NoQuery: never).
+    # -Macs: the cards' MACs (tests); else read from the network cards. Complete = all three CIM objects were read, so
+    # a missing value is really missing (only then may a copy check say "not this PC").
+    param($Bios, $Product, $BaseBoard, [string[]]$Macs, [switch]$NoQuery)
+    $one = {
+        param([string]$Class)
+        try { return (@(Get-CimInstance -ClassName $Class -OperationTimeoutSec 5 -ErrorAction Stop) | Select-Object -First 1) } catch { return $null }
+    }
+    if (-not $NoQuery) {
+        if ($null -eq $Bios) { $Bios = & $one 'Win32_BIOS' }
+        if ($null -eq $Product) { $Product = & $one 'Win32_ComputerSystemProduct' }
+        if ($null -eq $BaseBoard) { $BaseBoard = & $one 'Win32_BaseBoard' }
+    }
+    $trim = { param($s) if ($null -eq $s) { return $null }; $t = ([string]$s).Trim(); if ($t) { return $t }; return $null }
+    $biosSerial = if ($Bios) { & $trim $Bios.SerialNumber } else { $null }
+    $uuid = if ($Product) { & $trim $Product.UUID } else { $null }
+    if ($uuid -and ($uuid -match '^[0F-]+$' -or $uuid -eq '03000200-0400-0500-0006-000700080009')) { $uuid = $null }
+    $bbSerial = if ($BaseBoard) { & $trim $BaseBoard.SerialNumber } else { $null }
+    if ($null -eq $Macs) {
+        $Macs = @()
+        try {
+            foreach ($n in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+                if ($n.NetworkInterfaceType -ne 'Ethernet' -and $n.NetworkInterfaceType -ne 'Wireless80211') { continue }
+                $b = $n.GetPhysicalAddress().GetAddressBytes()
+                if ($b.Length -eq 6 -and $n.Description -notmatch 'Virtual|Hyper-V|VPN|TAP|Loopback|Bluetooth') {
+                    $Macs += (($b | ForEach-Object { $_.ToString('X2') }) -join ':')
+                }
+            }
+        } catch { }
+    }
+    $Macs = @($Macs | Where-Object { $_ })
+    $firstMac = if ($Macs.Count -gt 0) { [string]$Macs[0] } else { $null }
+    $key = $null; $source = $null
+    if (Test-OrbitRealId $biosSerial) { $key = $biosSerial; $source = 'bios_serial' }
+    elseif ($uuid) { $key = $uuid; $source = 'system_uuid' }
+    elseif (Test-OrbitRealId $bbSerial) { $key = $bbSerial; $source = 'baseboard_serial' }
+    elseif ($firstMac) { $key = $firstMac; $source = 'mac' }
+    return [pscustomobject]@{
+        DeviceKey = $key; Source = $source; BiosSerial = $biosSerial; Uuid = $uuid; BaseboardSerial = $bbSerial
+        FirstMac = $firstMac; Macs = $Macs
+        Complete = [bool]($null -ne $Bios -and $null -ne $Product -and $null -ne $BaseBoard)
+    }
+}
+
+function Test-OrbitKeyIsThisPc {
+    # Is -Key one of this PC's identity values? $true / $false; $null = can't tell (no key, a placeholder key, or not
+    # every identity value could be read). A key the installer recorded is compared with every value, not only today's
+    # device_key, so a key that came from another source (e.g. the UUID while the BIOS could not be read) still counts
+    # as this PC. A MAC-shaped key is compared with the MACs of every physical card.
+    param([string]$Key, $Facts)
+    $k = ConvertTo-OrbitKeyText $Key
+    if (-not $k -or $null -eq $Facts -or -not $Facts.DeviceKey -or -not (Test-OrbitRealId $Key)) { return $null }
+    $mine = @($Facts.DeviceKey, $Facts.Uuid)
+    if (Test-OrbitRealId $Facts.BiosSerial) { $mine += $Facts.BiosSerial }
+    if (Test-OrbitRealId $Facts.BaseboardSerial) { $mine += $Facts.BaseboardSerial }
+    if ($Key.Trim() -match '^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$') { $mine += @($Facts.Macs) }
+    foreach ($m in $mine) { if ($m -and (ConvertTo-OrbitKeyText $m) -eq $k) { return $true } }
+    if (-not $Facts.Complete) { return $null }
+    return $false
+}
+
+function Read-OrbitInstalledState {
+    # C:\ProgramData\Orbit\installed.json (SYSTEM and Administrators only) as an object; $null when missing or unreadable
+    # (e.g. a normal user testing a collector).
+    param([string]$DataDir = (Get-OrbitDataDir))
+    $f = Join-Path $DataDir 'installed.json'
+    try {
+        if (-not (Test-Path -LiteralPath $f)) { return $null }
+        return ([IO.File]::ReadAllText($f).TrimStart([char]0xFEFF) | ConvertFrom-Json)
+    } catch { return $null }
+}
+
+function Get-OrbitInstalledKey {
+    # The device_key this PC was installed with (installed.json), else the key= of its recorded HostMetadata.
+    param($State)
+    if ($null -eq $State) { return $null }
+    $p = $State.PSObject.Properties['device_key']
+    if ($p -and [string]$p.Value) { return ([string]$p.Value).Trim() }
+    $m = $State.PSObject.Properties['host_metadata']
+    if ($m -and ([string]$m.Value) -match '(^|;)key=([^;]+)') { return $Matches[2] }
+    return $null
+}
+
+function Get-OrbitCopiedFrom {
+    # The device_key this PC was installed with, when that key is not this PC's hardware: the PC was made from a disk
+    # image of that PC (installed.json, Zabbix HostMetadata, update-id.txt and the MeshCentral agent came with the
+    # copy). $null when it is this PC's own key or it can't be told.
+    param($State, $Facts)
+    $old = Get-OrbitInstalledKey $State
+    if (-not $old) { return $null }
+    if ((Test-OrbitKeyIsThisPc -Key $old -Facts $Facts) -eq $false) { return $old }
+    return $null
+}
+
+function Get-OrbitCopyReport {
+    # orbit.inventory's copied_from / identity_renewed: a copy found now (its identity is renewed by the updater or the
+    # installer, which run as SYSTEM), or one an earlier run renewed (installed.json copied_from).
+    param($State, $Facts)
+    $now = Get-OrbitCopiedFrom -State $State -Facts $Facts
+    if ($now) { return [ordered]@{ copied_from = $now; identity_renewed = $false } }
+    if ($null -ne $State) {
+        $p = $State.PSObject.Properties['copied_from']
+        if ($p -and [string]$p.Value) { return [ordered]@{ copied_from = [string]$p.Value; identity_renewed = $true } }
+    }
+    return [ordered]@{ copied_from = $null; identity_renewed = $false }
 }

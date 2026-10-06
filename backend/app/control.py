@@ -6,6 +6,8 @@ Every control endpoint uses one of the two dependencies below. A request passes 
 3. the device is approved (pending and retired devices are never controlled);
 4. the device is in the user's *manage* scope (scope.py): a server the user sees only because it serves one of
    their branches is refused;
+   a Windows-only action (screenshot, message, Windows updates, software install) is refused for a Linux device
+   (409 "windows_only", app/linux.py);
 5. the user confirmed it's them within the last 5 minutes (step-up, deps.py). This is checked last, so nobody
    is asked for a password for something that is refused anyway.
 
@@ -40,6 +42,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import audit
+from . import linux as linux_os
 from .deps import DbDep, ScopeDep, UserDep, check_step_up
 from .errors import ApiError, forbidden, not_found
 from .models import Device, User
@@ -83,8 +86,9 @@ class ControlTarget:
     scope: Scope
 
 
-def _refusal(device: Device | None, scope: Scope) -> tuple[str, ApiError] | None:
-    """Why this device can't be controlled (reason code + the error to send), or None when it can."""
+def _refusal(device: Device | None, scope: Scope, action: str | None = None) -> tuple[str, ApiError] | None:
+    """Why this device can't be controlled (reason code + the error to send), or None when it can. A Windows-only
+    action (screenshot, message, Windows updates, software install; app/linux.py) is refused for a Linux device."""
     if device is None or not scope.sees_device(device):
         return "not_found", not_found("Device")
     if device.state != "approved":
@@ -93,6 +97,9 @@ def _refusal(device: Device | None, scope: Scope) -> tuple[str, ApiError] | None
         return "view_only", forbidden(
             "You can view this server because it serves your branch, but you can't control it"
         )
+    windows_only = linux_os.windows_only_reason(action)
+    if windows_only and linux_os.is_linux(device):
+        return "windows_only", ApiError(409, "windows_only", f"{device.hostname} runs Linux. {windows_only}")
     return None
 
 
@@ -112,7 +119,7 @@ def require_device_control(permission: str, action: str | None = None) -> Callab
     def _check(device_id: int, request: Request, db: DbDep, user: UserDep, scope: ScopeDep) -> ControlTarget:
         _check_permission(db, request, user, permission, act, [device_id])
         device = db.get(Device, device_id)
-        refused = _refusal(device, scope)
+        refused = _refusal(device, scope, act)
         if refused is not None or device is None:
             reason, error = refused or ("not_found", not_found("Device"))
             visible = device if reason != "not_found" else None
@@ -143,8 +150,9 @@ class BulkControl:
 
     def check(self, device_ids: list[int]) -> list[Device]:
         """The devices, in the order asked. Refuses the whole request when any device isn't allowed and names
-        them: 404 for ids the user can't see, 409 for devices not approved, 403 outside the manage scope.
-        Every refused device gets its own audit entry. The step-up is checked last."""
+        them: 404 for ids the user can't see, 409 for devices not approved, 403 outside the manage scope, 409
+        "windows_only" for Linux devices in a Windows-only action. Every refused device gets its own audit entry. The
+        step-up is checked last."""
         ids = list(dict.fromkeys(device_ids))
         if not ids:
             raise ApiError(422, "validation_error", "Pick at least one device")
@@ -154,7 +162,7 @@ class BulkControl:
         refused: dict[str, list[tuple[int, Device | None]]] = {}
         for i in ids:
             d = found.get(i)
-            why = _refusal(d, self.scope)
+            why = _refusal(d, self.scope, self.action)
             if why is not None:
                 refused.setdefault(why[0], []).append((i, d if why[0] != "not_found" else None))
         if refused:
@@ -171,6 +179,11 @@ class BulkControl:
                 names = _names([d for _, d in refused["not_approved"] if d is not None])
                 raise ApiError(
                     409, "device_not_approved", f"Only approved devices can be controlled. Not approved: {names}"
+                )
+            if "view_only" not in refused:  # only Linux devices left for a Windows-only action
+                names = _names([d for _, d in refused["windows_only"] if d is not None])
+                raise ApiError(
+                    409, "windows_only", f"Linux devices: {names}. {linux_os.windows_only_reason(self.action)}"
                 )
             names = _names([d for _, d in refused["view_only"] if d is not None])
             raise forbidden(f"These devices are outside the branches and rooms you can manage: {names}")

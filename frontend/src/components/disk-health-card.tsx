@@ -20,7 +20,8 @@ import { EmptyState, Skeleton } from '@/components/ui/feedback'
 
 const NEEDS_AGENT = 'Disk health needs the Orbit agent 0.2.3 or later. It arrives with the next agent update.'
 
-function DiskRow({ disk }: { disk: Disk }) {
+/** `by`: who judged the disk — "Windows", or "SMART" on a Linux device (the Linux agent reads smartctl). */
+function DiskRow({ disk, by }: { disk: Disk; by: string }) {
   return (
     <li className="flex flex-col gap-1 py-2 first:pt-0 last:pb-0">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -35,7 +36,7 @@ function DiskRow({ disk }: { disk: Disk }) {
         </ul>
       ) : disk.state === 'ok' ? (
         <span className="text-xs text-subtle">
-          Windows reports it healthy
+          {by} reports it healthy
           {disk.temperature_c != null ? ` · ${disk.temperature_c} °C` : ''}
           {disk.wear_pct != null ? ` · wear ${disk.wear_pct}%` : ''}
         </span>
@@ -70,7 +71,7 @@ export function DiskHealthCard({ d }: { d: DeviceDetail }) {
           <>
             <ul className="divide-y divide-border">
               {data.disks.map((disk, i) => (
-                <DiskRow key={disk.serial || `${disk.model}-${i}`} disk={disk} />
+                <DiskRow key={disk.serial || `${disk.model}-${i}`} disk={disk} by={d.os_family === 'linux' ? 'SMART' : 'Windows'} />
               ))}
             </ul>
             {data.needs_agent ? <p className="mt-3 text-xs text-subtle">{NEEDS_AGENT}</p> : null}

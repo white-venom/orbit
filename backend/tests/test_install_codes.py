@@ -200,14 +200,17 @@ def test_public_url_setting(admin: TestClient) -> None:
     assert admin.get("/api/install-codes").json()["public_url"] is None
     assert admin.get("/api/install-codes").json()["can_edit_public_url"] is True
     r = admin.patch("/api/install-codes/settings", json={"public_url": "https://orbit-setup.vercel.app/"})
-    assert r.status_code == 200 and r.json() == {"public_url": "https://orbit-setup.vercel.app"}
+    assert r.status_code == 200 and r.json() == {"public_url": "https://orbit-setup.vercel.app", "require_code": True}
     assert admin.get("/api/install-codes").json()["public_url"] == "https://orbit-setup.vercel.app"
     [row] = audit_rows(admin, "setup.settings")
     assert row.detail == {"public_url": {"from": None, "to": "https://orbit-setup.vercel.app"}}
     for bad in ("http://orbit-setup.vercel.app", "orbit-setup.vercel.app", "https://x.app/a b", "https://" + "a" * 300):
         r = admin.patch("/api/install-codes/settings", json={"public_url": bad})
         assert r.status_code == 422, bad
-    assert admin.patch("/api/install-codes/settings", json={"public_url": ""}).json() == {"public_url": None}
+    assert admin.patch("/api/install-codes/settings", json={"public_url": ""}).json() == {
+        "public_url": None,
+        "require_code": True,
+    }
     assert admin.get("/api/install-codes").json()["public_url"] is None
 
     staff = staff_client(admin, "installer", ["devices.view", "devices.install"], ALL)

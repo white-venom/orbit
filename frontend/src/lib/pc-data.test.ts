@@ -10,11 +10,14 @@ import {
   firewallProfileStatus,
   hasPcDataTabs,
   linkText,
+  makerAndModel,
   monitorText,
+  monitorsCountText,
   namesText,
   pcDataMissing,
   printerFlags,
   screenLockView,
+  screensText,
   topApps,
   wifiSignalStatus,
   type ActivityDay,
@@ -74,6 +77,27 @@ describe('hardware text', () => {
     expect(monitorText({ manufacturer: 'Dell', model: 'DELL P2419H', serial: 'CN0AB', year: 2021 })).toBe('Dell P2419H · 2021 · serial CN0AB')
     expect(monitorText({ manufacturer: 'LG', model: '22MK400', serial: null, year: null })).toBe('LG 22MK400')
     expect(monitorText({ manufacturer: null, model: null, serial: null, year: null })).toBe('Monitor')
+  })
+
+  it('words the monitor count and a session\'s screens', () => {
+    expect(monitorsCountText(3)).toBe('3 monitors')
+    expect(monitorsCountText(1)).toBe('1 monitor')
+    expect(monitorsCountText(0)).toBe('')
+    expect(monitorsCountText(null)).toBe('')
+    expect(screensText([{ w: 1920, h: 1080 }, { w: 1920, h: 1080 }])).toBe('2 screens: 1920×1080, 1920×1080')
+    expect(screensText([{ w: 2560, h: 1440 }])).toBe('1 screen: 2560×1440')
+    expect(screensText(null)).toBe('')
+    expect(screensText([])).toBe('')
+  })
+
+  it('names the maker once in "make and model" (QA B6: "HP HP ProDesk")', () => {
+    expect(makerAndModel('HP', 'HP ProDesk 600 G3 SFF')).toBe('HP ProDesk 600 G3 SFF')
+    expect(makerAndModel('Dell', 'DELL OptiPlex 7090')).toBe('Dell OptiPlex 7090')
+    expect(makerAndModel('VirtualBox', 'VirtualBox')).toBe('VirtualBox')
+    expect(makerAndModel('HP', 'HPE ProLiant')).toBe('HP HPE ProLiant') // not the same word
+    expect(makerAndModel('Lenovo', 'ThinkCentre M70q')).toBe('Lenovo ThinkCentre M70q')
+    expect(makerAndModel(null, 'Model X')).toBe('Model X')
+    expect(makerAndModel('  ', null)).toBe('')
   })
 
   it('lists keyboards and mice', () => {
@@ -152,6 +176,16 @@ describe('activity', () => {
       ['chrome', 70],
       ['excel', 50],
     ])
+  })
+
+  it('counts only days with at least a minute of activity (QA B13: "0m" days counted)', () => {
+    const idleUser = { username: 'a', first_active_at: null, last_active_at: null, active_seconds: 0, idle_seconds: 600, apps: [] }
+    const days = [
+      day('2026-10-03', [idleUser], 0, 600), // signed in, never active: shows "0m"
+      day('2026-10-02', [idleUser], 20, 300), // 20 seconds also shows "0m"
+      day('2026-10-01', [idleUser], 90, 0),
+    ]
+    expect(activitySummary(days).daysActive).toBe(1)
   })
 })
 

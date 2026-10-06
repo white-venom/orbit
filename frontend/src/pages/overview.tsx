@@ -1,8 +1,11 @@
+import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   AlertTriangle,
   ArrowRight,
   Cable,
+  ChevronDown,
+  ChevronUp,
   CircleAlert,
   Globe,
   HelpCircle,
@@ -34,6 +37,9 @@ const sevIcon = {
   info: <Info className="size-4 text-info" aria-label="Info" />,
 }
 
+/** Recent events shown before "Show all": the list has no inner scroll box any more (its last line was cut). */
+const EVENTS_SHOWN = 8
+
 function eventLink(e: OrbitEvent): string | null {
   if (e.device_id) return `/devices/${e.device_id}`
   if (e.line_id) return '/lines'
@@ -61,6 +67,7 @@ export function OverviewPage() {
   const q = useOverview()
   const { can, user } = useAuth()
   const navigate = useNavigate()
+  const [allEvents, setAllEvents] = useState(false)
   const d = q.data
   // Older payloads have only the combined counts: then every line counts as an internet line.
   const exchangeLines: LineCounts | undefined = d ? (d.lines.exchange ?? { total: 0, up: 0, degraded: 0, down: 0 }) : undefined
@@ -248,65 +255,71 @@ export function OverviewPage() {
             />
           </div>
 
-          <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
-            <Card>
-              <CardHeader title="Branches" description="Online systems per branch" />
-              <div className="flex flex-col">
-                {!d
-                  ? Array.from({ length: 4 }).map((_, i) => (
-                      <div key={i} className="flex items-center gap-3 border-b border-border px-4 py-3 last:border-0">
-                        <Skeleton className="w-32" />
-                        <Skeleton className="flex-1" />
-                      </div>
-                    ))
-                  : d.branches.length === 0 ? (
-                    <EmptyState
-                      icon={<MapPin />}
-                      title="No branches yet"
-                      action={
-                        can('devices.manage') ? (
-                          <Link to="/admin/locations" className="text-sm font-medium text-link hover:underline">
-                            Add branches and rooms in Locations
-                          </Link>
-                        ) : undefined
-                      }
-                    >
-                      Devices are grouped by branch and room.
-                    </EmptyState>
-                  ) : (
-                    d.branches.map((b) => {
-                      const inner = (
-                        <>
-                          <span className="min-w-0">
-                            <span className="block truncate text-base font-medium">{b.name}</span>
-                            <span className="font-mono text-xs text-subtle">{b.code}</span>
-                          </span>
-                          <UpBar online={b.online} total={b.total} />
-                        </>
-                      )
-                      const cls = 'grid grid-cols-[minmax(0,160px)_1fr] items-center gap-4 border-b border-border px-4 py-2.5 text-left last:border-0'
-                      // Only clickable when the user may open the device list.
-                      return can('devices.view') ? (
-                        <button
-                          key={b.id}
-                          type="button"
-                          onClick={() => navigate(`/devices?branch_id=${b.id}`)}
-                          className={cn(cls, 'transition-colors duration-[120ms] hover:bg-surface-2')}
-                        >
-                          {inner}
-                        </button>
-                      ) : (
-                        <div key={b.id} className={cls}>
-                          {inner}
+          {/* Left: branches, then the top data users (the branches card alone left the column mostly empty); right:
+              the recent events, with no inner scroll box that cut the last line in half (QA 2026-10-04). */}
+          <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] xl:items-start">
+            <div className="flex min-w-0 flex-col gap-4">
+              <Card>
+                <CardHeader title="Branches" description="Online systems per branch" />
+                <div className="flex flex-col">
+                  {!d
+                    ? Array.from({ length: 4 }).map((_, i) => (
+                        <div key={i} className="flex items-center gap-3 border-b border-border px-4 py-3 last:border-0">
+                          <Skeleton className="w-32" />
+                          <Skeleton className="flex-1" />
                         </div>
-                      )
-                    })
-                  )}
-              </div>
-            </Card>
+                      ))
+                    : d.branches.length === 0 ? (
+                      <EmptyState
+                        icon={<MapPin />}
+                        title="No branches yet"
+                        action={
+                          can('devices.manage') ? (
+                            <Link to="/admin/locations" className="text-sm font-medium text-link hover:underline">
+                              Add branches and rooms in Locations
+                            </Link>
+                          ) : undefined
+                        }
+                      >
+                        Devices are grouped by branch and room.
+                      </EmptyState>
+                    ) : (
+                      d.branches.map((b) => {
+                        const inner = (
+                          <>
+                            <span className="min-w-0">
+                              <span className="block truncate text-base font-medium">{b.name}</span>
+                              <span className="font-mono text-xs text-subtle">{b.code}</span>
+                            </span>
+                            <UpBar online={b.online} total={b.total} />
+                          </>
+                        )
+                        const cls = 'grid grid-cols-[minmax(0,160px)_1fr] items-center gap-4 border-b border-border px-4 py-2.5 text-left last:border-0'
+                        // Only clickable when the user may open the device list.
+                        return can('devices.view') ? (
+                          <button
+                            key={b.id}
+                            type="button"
+                            onClick={() => navigate(`/devices?branch_id=${b.id}`)}
+                            className={cn(cls, 'transition-colors duration-[120ms] hover:bg-surface-2')}
+                          >
+                            {inner}
+                          </button>
+                        ) : (
+                          <div key={b.id} className={cls}>
+                            {inner}
+                          </div>
+                        )
+                      })
+                    )}
+                </div>
+              </Card>
+              {/* PCs that used the most data today (all traffic of their network cards): components/data-usage.tsx */}
+              {can('devices.view') ? <TopDataUsersCard /> : null}
+            </div>
 
             <Card>
-              <CardHeader title="Recent events" description="Latest 20" />
+              <CardHeader title="Recent events" description={d && d.recent_events.length > 0 ? `Latest ${d.recent_events.length}` : 'Latest 20'} />
               {!d ? (
                 <div className="flex flex-col gap-3 p-4">
                   {Array.from({ length: 6 }).map((_, i) => (
@@ -318,41 +331,54 @@ export function OverviewPage() {
                   No new events.
                 </EmptyState>
               ) : (
-                <ul className="max-h-[420px] overflow-y-auto">
-                  {d.recent_events.map((e) => {
-                    const to = eventLink(e)
-                    const inner = (
-                      <>
-                        <span className="mt-0.5 shrink-0">{sevIcon[e.severity]}</span>
-                        <span className="min-w-0 flex-1 text-base">
-                          {e.title}
-                          {/* The event is history; what happened since is added, not written into it. */}
-                          {e.outcome ? <span className="text-sm text-subtle"> · {e.outcome}</span> : null}
-                        </span>
-                        <Tooltip content={absoluteTime(e.at)}>
-                          <span className="shrink-0 text-xs text-subtle">{relativeTime(e.at)}</span>
-                        </Tooltip>
-                      </>
-                    )
-                    const cls = 'flex items-start gap-2.5 border-b border-border px-4 py-2.5 last:border-0'
-                    return (
-                      <li key={e.id}>
-                        {to ? (
-                          <Link to={to} className={cn(cls, 'transition-colors duration-[120ms] hover:bg-surface-2')}>
-                            {inner}
-                          </Link>
-                        ) : (
-                          <div className={cls}>{inner}</div>
-                        )}
-                      </li>
-                    )
-                  })}
-                </ul>
+                <>
+                  <ul>
+                    {(allEvents ? d.recent_events : d.recent_events.slice(0, EVENTS_SHOWN)).map((e) => {
+                      const to = eventLink(e)
+                      const inner = (
+                        <>
+                          <span className="mt-0.5 shrink-0">{sevIcon[e.severity]}</span>
+                          <span className="min-w-0 flex-1 text-base">
+                            {e.title}
+                            {/* The event is history; what happened since is added, not written into it. */}
+                            {e.outcome ? <span className="text-sm text-subtle"> · {e.outcome}</span> : null}
+                          </span>
+                          <Tooltip content={absoluteTime(e.at)}>
+                            <span className="shrink-0 text-xs text-subtle">{relativeTime(e.at)}</span>
+                          </Tooltip>
+                        </>
+                      )
+                      const cls = 'flex items-start gap-2.5 border-b border-border px-4 py-2.5 last:border-0'
+                      return (
+                        <li key={e.id}>
+                          {to ? (
+                            <Link to={to} className={cn(cls, 'transition-colors duration-[120ms] hover:bg-surface-2')}>
+                              {inner}
+                            </Link>
+                          ) : (
+                            <div className={cls}>{inner}</div>
+                          )}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                  {d.recent_events.length > EVENTS_SHOWN ? (
+                    <div className="border-t border-border px-4 py-2">
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 text-sm font-medium text-link hover:underline"
+                        aria-expanded={allEvents}
+                        onClick={() => setAllEvents((v) => !v)}
+                      >
+                        {allEvents ? 'Show fewer' : `Show all ${d.recent_events.length} events`}
+                        {allEvents ? <ChevronUp className="size-3.5" aria-hidden /> : <ChevronDown className="size-3.5" aria-hidden />}
+                      </button>
+                    </div>
+                  ) : null}
+                </>
               )}
             </Card>
           </div>
-          {/* PCs that used the most data today (all traffic of their network cards): components/data-usage.tsx */}
-          {can('devices.view') ? <TopDataUsersCard className="mt-4" /> : null}
         </>
       )}
     </div>

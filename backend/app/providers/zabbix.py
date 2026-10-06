@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, object_session
 
 from .. import device_identity as identity
 from .. import exchange_lines as exl
+from .. import linux as linux_os
 from .. import market_hours as mhours
 from .. import pc_inventory
 from ..agent_networks import ensure_agent_networks
@@ -39,6 +40,7 @@ from .base import (
     LiveApp,
     LiveLogon,
     LiveProcess,
+    LiveScreen,
     LiveSession,
     LiveUser,
     LiveUsers,
@@ -117,7 +119,8 @@ ORBIT_ITEM_PREFIXES = [
     "orbit.linecheck.",  # KEY_LINECHECK_PREFIX (defined further down)
     "orbit.switch.",
 ]
-SEPARATELY_READ_KEYS = ("orbit.neighbors", "orbit.activity", "orbit.events")
+# orbit.policy (agent 0.3.0, restriction states) is read by app/restrictions.py's loop.
+SEPARATELY_READ_KEYS = ("orbit.neighbors", "orbit.activity", "orbit.events", "orbit.policy")
 ITEM_SEARCH_PREFIXES = [
     "agent.ping",
     "system.",
@@ -337,6 +340,7 @@ def map_device_live(
         if isinstance(inv, dict):
             live.logged_in_user = inv.get("logged_in_user") or None
     live.users_count = users_count_from(items, now)
+    live.screens_max = screens_max_from(items, now)
 
     busy = (live.cpu_pct or 0) > 90 or (live.ram_pct or 0) > 92
     live.health = health_from_problems(problems or [])
@@ -468,6 +472,16 @@ def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
         if "windows_activation" in inv:  # agent 0.2.1+; older agents send nothing ("not reported")
             out["os"]["windows_activation"] = map_windows_activation(inv.get("windows_activation"))
         out["os_product_type"] = str(os_.get("product_type") or "")
+        if linux_os.os_family(os_) == "linux":
+            # The Linux agent (app/linux.py): the family, the kernel and the desktop environment are kept; whether it
+            # has a desktop at all feeds the type guess (os_desktop, not stored).
+            desktop = os_.get("desktop")
+            out["os"].update(
+                family="linux",
+                kernel=_str_or_none(os_.get("kernel")),
+                desktop=(_text(desktop)[:60] or None) if isinstance(desktop, str) else None,
+            )
+            out["os_desktop"] = linux_os.desktop_signal(os_)
         # Clip agent strings to the column sizes: PostgreSQL rejects longer values (SQLite would not).
         if device_key:
             out["device_key"] = device_key[:128]
@@ -479,6 +493,13 @@ def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
             out["agent_version"] = str(inv["agent_version"])[:32]
         if inv.get("mesh_node_id"):
             out["mesh_node_id"] = str(inv["mesh_node_id"])[:128]
+        # Agent 0.3.0+: this PC is a copy of the PC with that key (a cloned disk image); its agent renews its Orbit
+        # identity by itself (identity_renewed). Kept with the hardware for the Pending note (device_identity.py).
+        copied = inv.get("copied_from")
+        if isinstance(copied, str) and copied.strip():
+            out["copied_from"] = copied.strip()[:128]
+            out["hardware"]["copied_from"] = out["copied_from"]
+            out["hardware"]["identity_renewed"] = bool(inv.get("identity_renewed"))
 
     ips = parse_json_value(items[KEY_IPS].get("lastvalue")) if KEY_IPS in items else None
     if isinstance(ips, list):
@@ -523,7 +544,19 @@ def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
             if isinstance(p, dict) and str(p.get("proto") or "tcp").lower() in ("tcp", "udp")
         ]
     sec = parse_json_value(items[KEY_SECURITY].get("lastvalue")) if KEY_SECURITY in items else None
-    if isinstance(sec, dict):
+    # The Linux agent says "platform": "linux" in orbit.security too (it can arrive before the first inventory).
+    linux = (out.get("os") or {}).get("family") == "linux" or (
+        isinstance(sec, dict)
+        and (
+            sec.get("platform") == "linux"
+            or any(k in sec for k in ("linux_updates", "linux_firewall", "luks", "sudo_members"))
+        )
+    )
+    if isinstance(sec, dict) and linux:
+        # Linux: pending package updates, the firewall, LUKS and the sudo / wheel members (app/linux.py). No
+        # antivirus or Windows Update there.
+        out["security"] = {"antivirus": None, "windows_update": None, **linux_os.security_fields(sec)}
+    elif isinstance(sec, dict):
         av = sec.get("antivirus")
         wu = sec.get("windows_update")
         out["security"] = {
@@ -596,6 +629,25 @@ def _nonneg(value: Any, digits: int = 1) -> float | None:
     return round(max(0.0, v), digits) if v is not None else None
 
 
+MAX_SCREENS = 16
+
+
+def map_screens(value: Any) -> list[LiveScreen] | None:
+    """orbit.users `screens`: [{w, h, primary}] from the session helper. None = not sent (older agent / helper) or
+    nothing usable; entries that are not objects or have no sensible size are skipped (read with .get())."""
+    if not isinstance(value, list):
+        return None
+    out: list[LiveScreen] = []
+    for s in value[:MAX_SCREENS]:
+        if not isinstance(s, dict):
+            continue
+        w, h = _int(s.get("w")), _int(s.get("h"))
+        if w is None or h is None or not (0 < w <= 65535 and 0 < h <= 65535):
+            continue
+        out.append(LiveScreen(w=w, h=h, primary=s.get("primary") is True))
+    return out or None
+
+
 def map_users(value: Any) -> LiveUsers | None:
     """orbit.users: {v, collected_at, cpu_count, mem_total_mb, gpu, users:[...]} (docs/zabbix-items.md).
     None when the value is not such an object."""
@@ -645,6 +697,10 @@ def map_users(value: Any) -> LiveUsers | None:
                     for p in u.get("processes") or []
                     if isinstance(p, dict)
                 ],
+                # Agent 0.3.0 (null: an older helper or none); older agents don't send the key.
+                helper_version=(_str_or_none(u.get("helper_version")) or "")[:32] or None,
+                helper_reported="helper_version" in u,
+                screens=map_screens(u.get("screens")),
             )
         )
     cpu_count = _int(data.get("cpu_count"))
@@ -674,8 +730,22 @@ def users_count_from(items: dict[str, dict[str, Any]], now: datetime) -> int | N
     return None
 
 
+def screens_max_from(items: dict[str, dict[str, Any]], now: datetime) -> int | None:
+    """The most screens any session reports in a fresh orbit.users value; None when none does (older agents)."""
+    item = items.get(KEY_USERS)
+    if not _fresh(item, now) or item is None:
+        return None
+    raw = item.get("lastvalue")
+    if not isinstance(raw, str) or '"screens"' not in raw:
+        return None  # cheap check first: most values come from agents that don't send screens
+    lu = map_users(raw)
+    counts = [len(u.screens) for u in lu.users if u.screens] if lu is not None else []
+    return max(counts) if counts else None
+
+
 def map_logons(value: Any) -> list[LiveLogon]:
-    """orbit.logons: [{at, event, user, domain, logon_type, source_ip, source_host, logon_id}]."""
+    """orbit.logons: [{at, event, user, domain, logon_type, source_ip, source_host, logon_id}] (+ `method` from the
+    Linux agent: its SSH logons are stored as linux.SSH_LOGON_TYPE, never as Remote Desktop)."""
     data = parse_json_value(value)
     if not isinstance(data, list):
         return []
@@ -693,6 +763,7 @@ def map_logons(value: Any) -> list[LiveLogon]:
             logon_type = int(lt) if lt is not None else None
         except (TypeError, ValueError):
             logon_type = None
+        logon_type = linux_os.logon_type_for(logon_type, e.get("method"))
         out.append(
             LiveLogon(
                 at=at,
@@ -1418,6 +1489,13 @@ def guess_for_host(
     client_seen = (
         db.scalar(select(RdpSession.id).where(func.upper(RdpSession.client_name).in_(names)).limit(1)) is not None
     )
+    family = str((inv.get("os") or {}).get("family") or "")
+    desktop = inv.get("os_desktop")
+    if family == "linux" and desktop is not True and KEY_USERS in host_items:
+        # A graphical session now (X11 / Wayland in orbit.users) shows a desktop too.
+        raw = parse_json_value(host_items[KEY_USERS].get("lastvalue"))
+        if linux_os.desktop_signal({}, raw.get("users") if isinstance(raw, dict) else None):
+            desktop = True
     return guess_device_type(
         os_name=str((inv.get("os") or {}).get("name") or ""),
         product_type=str(inv.get("os_product_type") or ""),
@@ -1426,6 +1504,8 @@ def guess_for_host(
         users_seen=len(users),
         rdp_users=len(remote),
         rdp_client_seen=client_seen,
+        os_family=family,
+        desktop=desktop if isinstance(desktop, bool) else None,
     )
 
 
@@ -1960,7 +2040,7 @@ class ZabbixProvider(Provider):
         mh = exl.market(line)
         itemids = sorted(str(i["itemid"]) for i in ok_items)
         vt = int(ok_items[0].get("value_type", VALUE_TYPE_UINT))
-        key = f"{','.join(itemids)}:{mh.start}-{mh.end}:{mh.days}"
+        key = f"{','.join(itemids)}:{mh.start}-{mh.end}/{mh.winter_end}:{mh.days}"
         today_win = mhours.today_window(mh, now)
 
         def load_today() -> float | None:
@@ -2103,12 +2183,19 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
     A second host that reports the key of a device bound to another host is never linked automatically
     (security review D1, see device_identity.py). A pending device gets what Orbit Setup sent for it once
     (app/setup.py: alias, user, department, asset tag, notes, consent; the room stays a request)."""
+    from ..os_family import settle as settle_os_family
     from ..setup import apply_pending as apply_setup_enrollment
 
     result = SyncResult()
-    hosts = client.host_get()
+    # The Orbit OS template of each host ("Orbit Windows" / "Orbit Linux", linked at auto-registration from the
+    # agent's HostMetadata) confirms or refuses a change of OS family (app/os_family.py, security review C10).
+    hosts = client.host_get(selectParentTemplates=["host"])
     if not hosts:
         return result
+    host_templates = {
+        str(h["hostid"]): [str(t.get("host") or "") for t in h.get("parentTemplates") or [] if isinstance(t, dict)]
+        for h in hosts
+    }
     hostids = [str(h["hostid"]) for h in hosts]
     items = index_items(
         client.item_get(hostids=hostids, search={"key_": ["orbit.", "agent.ping"]}, searchByAny=True, startSearch=True)
@@ -2122,19 +2209,33 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
     for h in hosts:
         hid = str(h["hostid"])
         host_items = items.get(hid, {})
-        # Only hosts with the Orbit Windows template (orbit.* items exist as soon as the template is
-        # linked, before any value arrives). Skipped: lines, firewalls, switches, the probe, and the
-        # Orbit VM itself (Linux template: agent.ping but no orbit.* items).
+        # Only hosts with the Orbit Windows or Orbit Linux template (orbit.* items exist as soon as the
+        # template is linked, before any value arrives). Skipped: lines, firewalls, switches, the probe, and
+        # the Orbit VM itself (Zabbix's own Linux template: agent.ping but no orbit.* items).
         if hid in linked or not any(k.startswith("orbit.") for k in host_items):
             continue
         inv = map_inventory(host_items)
         host_name = str(h.get("host") or h.get("name"))[:128]
         device_key = (inv.get("device_key") or f"ZABBIX-{host_name}")[:128]
         device = db.scalar(select(Device).where(Device.device_key == device_key))
+        key_arrived = False
         if device is None:
             device = db.scalar(select(Device).where(Device.zabbix_host_id == hid))
             if device is not None and device.device_key.startswith("ZABBIX-") and inv.get("device_key"):
                 device.device_key = device_key  # inventory arrived after the first sync
+                key_arrived = True
+            elif device is not None and identity.other_hardware(device, inv.get("device_key")):
+                # Another PC reports through this device's own host (the same Windows name: a copied disk image, or
+                # new hardware). Lab bug L10: the serial and data flipped between the two PCs. Never merged: a retired
+                # device lets the host go (the other PC lands on Pending); otherwise a claim for the admin.
+                if device.state == "retired":
+                    device.zabbix_host_id = None
+                    device = None
+                else:
+                    ping = host_items.get(KEY_PING)
+                    identity.record_other_hardware(db, device, hid, host_name, inv, _clock(ping) if ping else None)
+                    result.conflicts += 1
+                    continue
         if device is None:
             guess = guess_for_host(db, None, host_name, host_items, inv)
             device = Device(
@@ -2181,6 +2282,9 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
             device.discovered_by = "agent"
             guess = guess_for_host(db, device, host_name, host_items, inv)
             _apply_guess(device, guess, set_type=device.type == "unknown")
+        # A forged orbit.inventory must not turn a Windows PC into a Linux one (its restrictions would go off): an
+        # unconfirmed change of OS family is not applied, only kept as a claim for an admin (C10).
+        settle_os_family(db, device, inv, hid, host_name, host_templates.get(hid))
         for field_name in (
             "serial",
             "hardware",
@@ -2194,12 +2298,17 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
             if field_name in inv:
                 setattr(device, field_name, inv[field_name])
         # The MeshCentral link is set only while empty; a different one waits for an admin (remote control
-        # must never follow a changed id silently).
+        # must never follow a changed id silently). A node id another device already has (a copied PC whose Mesh
+        # agent was not renewed yet) is never linked by itself either.
         mesh = inv.get("mesh_node_id")
         if mesh and not device.mesh_node_id:
-            device.mesh_node_id = mesh
+            owner = identity.mesh_owner(db, mesh, device.id)
+            if owner is None:
+                device.mesh_node_id = mesh
+            else:
+                identity.record_mesh_claim(db, device, mesh, hid, host_name, copied_of=owner.alias or owner.hostname)
         elif mesh and mesh != device.mesh_node_id:
-            identity.record_mesh_claim(db, device, mesh, hid, host_name)
+            identity.record_mesh_claim(db, device, mesh, hid, host_name, copied=bool(inv.get("copied_from")))
         if inv.get("ips"):
             # IPs keep following the bound host (DHCP); a new address of an "Open RDP" target is an event.
             new_ip = primary_ip_from(inv["ips"]) or device.primary_ip
@@ -2229,8 +2338,10 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
                 )
             )
             result.revived += 1
-        if device.state == "pending":
-            apply_setup_enrollment(db, device)  # once per enrollment: an admin's later edit is kept
+        # Once per enrollment: an admin's later edit is kept. An approved device too, right when its real key arrives:
+        # approved before its first inventory, the enrollment couldn't be matched then (lab bug L9).
+        if device.state == "pending" or (key_arrived and device.state == "approved"):
+            apply_setup_enrollment(db, device)
         if seen and (device.last_seen_at is None or seen > device.last_seen_at):
             device.last_seen_at = seen
     db.flush()

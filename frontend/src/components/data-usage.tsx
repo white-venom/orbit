@@ -18,6 +18,7 @@ import {
   istDay,
   noCountersText,
   periodLabel,
+  periodRanges,
   RANGE_LABEL,
   shortHistoryNote,
   siteDetail,
@@ -328,10 +329,12 @@ export function DataUsageSection({ d }: { d: DeviceDetail }) {
       ) : (
         <>
           <CardBody className="flex flex-col gap-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {/* A PC with under 7 days of data: one "Since …" tile, not two identical ones. */}
+            <div className={cn('grid grid-cols-1 gap-3', periodRanges(firstDay, today).length === 2 ? 'sm:grid-cols-3' : 'sm:grid-cols-2')}>
               <Figure label="Today" t={data.today} />
-              <Figure label={periodLabel('7d', firstDay, today)} t={data.last_7d} />
-              <Figure label={periodLabel('30d', firstDay, today)} t={data.last_30d} />
+              {periodRanges(firstDay, today).map((r) => (
+                <Figure key={r} label={periodLabel(r, firstDay, today)} t={r === '7d' ? data.last_7d : data.last_30d} />
+              ))}
             </div>
             {shortNote ? <p className="-mt-2 text-xs text-subtle">{shortNote}</p> : null}
             {data.purposes.length > 0 ? (
@@ -424,8 +427,7 @@ function SitesFooter({ data }: { data: { last_log_at: string | null; more: numbe
 export function SitesSetupState() {
   return (
     <EmptyState icon={<Globe />} title="No firewall traffic logs yet">
-      {SITES_SETUP.replace(' (guide: docs/setup/04-firewall-prep.md)', '')} Guide:{' '}
-      <code className="font-mono text-[12.5px]">docs/setup/04-firewall-prep.md</code>
+      {SITES_SETUP}
     </EmptyState>
   )
 }

@@ -10,6 +10,9 @@ Every action becomes a control job (app/jobs.py), one target per device:
   where the PC's BIOS and network card allow it; the job says "Wake-up sent" and the PC's state shows later.
 - power.cancel: `shutdown.exe /a` stops a warned restart / shutdown that hasn't happened yet ("Nothing to cancel" is
   fine too).
+- Linux devices (app/linux.py; JobContext.os_family): the warned restart / shutdown is `shutdown -r|-h +<minutes>
+  "<message>"` in bash as root (logged-in users get the message, and systemd keeps the countdown), cancel is
+  `shutdown -c`; at once, sleep and wake go through MeshCentral's Linux agent like on Windows.
 A PC that is off is not switched later: manual and scheduled power jobs expire after 30 minutes (a PC that is off at
 21:00 must not shut down the next morning).
 
@@ -35,6 +38,7 @@ import asyncio
 import contextlib
 import logging
 import re
+import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -49,6 +53,7 @@ from .app_settings import get_setting
 from .config import Settings
 from .errors import forbidden
 from .jobs import HANDLERS, Handler, JobContext, JobRunner, TargetOutcome, clip, create_job, register
+from .linux import is_linux
 from .mesh import CommandResult
 from .models import AuditLog, ControlJob, Device, Line, MeshNode, PowerSchedule, RdpSession, Room, User
 from .net_purpose import NetIndex, device_ips, load_index
@@ -113,6 +118,31 @@ def warn_script(action: str, minutes: int) -> str:
 
 CANCEL_SCRIPT = 'shutdown.exe /a\nWrite-Output "ORBIT-EXIT $LASTEXITCODE"\n'
 
+# Linux (bash as root through MeshCentral's Linux agent). systemd keeps a pending shutdown in this file; the marker
+# lines reuse shutdown.exe's codes, so one result rule serves both (1190 = one is already pending, 1116 = nothing to
+# cancel). Without systemd, `shutdown` itself answers.
+LINUX_PENDING_FILE = "/run/systemd/shutdown/scheduled"
+
+
+def linux_warn_script(action: str, minutes: int) -> str:
+    """bash run as root: `shutdown -r|-h +minutes "message"`; logged-in users get the message."""
+    flag = "-r" if action == "restart" else "-h"
+    return (
+        "# Orbit: warned restart / shutdown of a Linux device\n"
+        f'if [ -e {LINUX_PENDING_FILE} ]; then echo "ORBIT-EXIT {ERROR_SHUTDOWN_IS_SCHEDULED}"; exit 0; fi\n'
+        f"shutdown {flag} +{minutes} {shlex.quote(warn_message(action, minutes))}\n"
+        'echo "ORBIT-EXIT $?"\n'
+    )
+
+
+LINUX_CANCEL_SCRIPT = (
+    "# Orbit: cancel a pending restart / shutdown of a Linux device\n"
+    f"if [ -d /run/systemd/system ] && [ ! -e {LINUX_PENDING_FILE} ]; then "
+    f'echo "ORBIT-EXIT {ERROR_NO_SHUTDOWN_IN_PROGRESS}"; exit 0; fi\n'
+    "shutdown -c\n"
+    'echo "ORBIT-EXIT $?"\n'
+)
+
 
 def warn_minutes_of(params: dict[str, Any]) -> int:
     try:
@@ -136,19 +166,30 @@ def _run_switch(ctx: JobContext) -> TargetOutcome:
     if minutes == 0:
         ctx.mesh.power([ctx.node_id], "restart" if action == "restart" else "shutdown")
         return TargetOutcome("ok", output="Restart sent" if action == "restart" else "Shutdown sent")
-    result = ctx.mesh.run_command(ctx.node_id, warn_script(action, minutes), timeout_seconds=COMMAND_TIMEOUT)
+    linux = ctx.os_family == "linux"
+    if linux:
+        result = ctx.mesh.run_command(
+            ctx.node_id, linux_warn_script(action, minutes), shell="bash", timeout_seconds=COMMAND_TIMEOUT
+        )
+    else:
+        result = ctx.mesh.run_command(ctx.node_id, warn_script(action, minutes), timeout_seconds=COMMAND_TIMEOUT)
     code = _exit_code(result)
     if code is None:
         return TargetOutcome("failed", result.error or "The PC did not run the shutdown command")
     if code == 0:
         what = "Restarting" if action == "restart" else "Shutting down"
-        return TargetOutcome("ok", output=f"{what} in {minutes} min (the logged-in users see a countdown)", exit_code=0)
+        seen = "the logged-in users get a warning" if linux else "the logged-in users see a countdown"
+        return TargetOutcome("ok", output=f"{what} in {minutes} min ({seen})", exit_code=0)
     if code in (ERROR_SHUTDOWN_IS_SCHEDULED, ERROR_SHUTDOWN_IN_PROGRESS):
         return TargetOutcome(
             "failed", "A restart or shutdown is already pending on this PC (cancel it first)", exit_code=code
         )
+    system = "Linux" if linux else "Windows"
     return TargetOutcome(
-        "failed", f"Windows refused the shutdown command (exit code {code})", output=clip(result.output), exit_code=code
+        "failed",
+        f"{system} refused the shutdown command (exit code {code})",
+        output=clip(result.output),
+        exit_code=code,
     )
 
 
@@ -163,7 +204,11 @@ def _run_wake(ctx: JobContext) -> TargetOutcome:
 
 
 def _run_cancel(ctx: JobContext) -> TargetOutcome:
-    result = ctx.mesh.run_command(ctx.node_id, CANCEL_SCRIPT, timeout_seconds=COMMAND_TIMEOUT)
+    linux = ctx.os_family == "linux"
+    if linux:
+        result = ctx.mesh.run_command(ctx.node_id, LINUX_CANCEL_SCRIPT, shell="bash", timeout_seconds=COMMAND_TIMEOUT)
+    else:
+        result = ctx.mesh.run_command(ctx.node_id, CANCEL_SCRIPT, timeout_seconds=COMMAND_TIMEOUT)
     code = _exit_code(result)
     if code is None:
         return TargetOutcome("failed", result.error or "The PC did not run the cancel command")
@@ -171,8 +216,9 @@ def _run_cancel(ctx: JobContext) -> TargetOutcome:
         return TargetOutcome("ok", output="Pending restart or shutdown cancelled", exit_code=0)
     if code == ERROR_NO_SHUTDOWN_IN_PROGRESS:
         return TargetOutcome("ok", output="Nothing to cancel", exit_code=code)
+    system = "Linux" if linux else "Windows"
     return TargetOutcome(
-        "failed", f"Windows refused the cancel command (exit code {code})", output=clip(result.output), exit_code=code
+        "failed", f"{system} refused the cancel command (exit code {code})", output=clip(result.output), exit_code=code
     )
 
 
@@ -241,10 +287,11 @@ def busy_reason(d: Device, p: Presence) -> str | None:
     base = "1 user is logged in" if p.count == 1 else f"{p.count} users are logged in"
     if host:
         return f"{base} ({host})"
+    how = "SSH" if is_linux(d) else "Remote Desktop"  # a Linux device's remote sessions are SSH
     if p.remote == 1 and p.remote_from:
-        return f"{base} (Remote Desktop from {p.remote_from})"
+        return f"{base} ({how} from {p.remote_from})"
     if p.remote:
-        return f"{base} ({p.remote} by Remote Desktop)"
+        return f"{base} ({p.remote} by {how})"
     return base
 
 
@@ -259,7 +306,8 @@ def market_open_now(db: Session, now: datetime) -> tuple[list[str], str] | None:
     if not sessions:
         # No trading line entered yet: every segment, so a trading PC is safe until the MCX evening session ends.
         sessions = [(s, mhours.default_for(s)) for s in exl.SEGMENTS]
-    open_now = [(s, mh.end) for s, mh in sessions if mhours.is_open(mh, now)]
+    today = now.astimezone(mhours.IST).date()
+    open_now = [(s, mhours.close_on(mh, today)) for s, mh in sessions if mhours.is_open(mh, now)]
     if not open_now:
         return None
     end = max(e for _, e in open_now)

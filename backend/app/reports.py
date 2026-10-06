@@ -1,12 +1,15 @@
 """Reports (Phase 2b steps F and I): work hours, app usage and the compliance report, as JSON for the dashboard and as
-Excel files (openpyxl).
+Excel files (compliance: openpyxl; the big work-hours and app-usage files: the streaming writer XlsxStream below).
 
 Data
 - Work hours and app usage come from agent 0.2.4's orbit.activity item (tables user_activity_days and app_usage_days):
   per device, IST day and Windows user. "Active" = keyboard or mouse used within the last 5 minutes (the Orbit session
   helper measures it); "idle" = signed in without input for longer. Devices with an older agent have no rows.
 - The compliance report comes from the cached inventory (Device.hardware / os / security / open_ports / ips), the
-  login history (logon_events) and the same rules as the Security page (risk.py).
+  login history (logon_events) and the same rules as the Security page (risk.py). Linux devices (app/linux.py) get
+  their own rules (package updates, LUKS, the Linux firewall, sudo members); the Windows-only ones (antivirus, screen
+  lock, Windows activation, Windows Firewall profiles) are "not_applicable" for them. Phase 3 adds the restriction
+  compliance of the Windows devices (app/restrictions.py report_rows).
 
 Rights and scope (routers/reports.py, routers/compliance.py): reports.work_hours, reports.app_usage and
 reports.compliance (one switch each: personal and sensitive data), and only the devices in the user's see-scope (super
@@ -19,8 +22,10 @@ store are dropped, times are India time, the header row is frozen and has a filt
 from __future__ import annotations
 
 import io
+import math
+import zipfile
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -28,12 +33,13 @@ from typing import Any
 from openpyxl import Workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import absolute_coordinate, get_column_letter, quote_sheetname
 from openpyxl.worksheet.worksheet import Worksheet
 from sqlalchemy import func, not_, select
 from sqlalchemy.orm import Session
 
-from . import risk
+from . import agent_updates, risk
+from . import linux as linux_os
 from .db import LIKE_ESCAPE, contains_pattern
 from .errors import ApiError
 from .logons import password_check_expr, visible_conditions
@@ -487,6 +493,45 @@ def updates_state(security: dict[str, Any], now: datetime) -> dict[str, Any]:
     return {"pending": pending, "last_installed_at": last, "state": state}
 
 
+def linux_updates_state(security: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """Linux packages with the Security page's rule (risk.linux_issues): the security updates when the distribution
+    tells them apart, else every pending update; overdue = 10+ of them, or no upgrade for over 30 days."""
+    n, _ = risk.linux_pending(security)
+    upd = security.get("linux_updates") if isinstance(security.get("linux_updates"), dict) else {}
+    last = parse_ts(upd.get("last_upgrade_at")) if isinstance(upd.get("last_upgrade_at"), str) else None
+    if n is None:
+        return {"pending": None, "last_installed_at": last, "state": "unknown"}
+    if n == 0:
+        return {"pending": 0, "last_installed_at": last, "state": "up_to_date"}
+    old = last is not None and (now - last).days > risk.UPDATES_CRITICAL_DAYS
+    state = "overdue" if n >= risk.UPDATES_CRITICAL_COUNT or old else "pending"
+    return {"pending": n, "last_installed_at": last, "state": state}
+
+
+def linux_volumes(security: dict[str, Any]) -> list[dict[str, Any]]:
+    """The LUKS volumes the Linux agent listed, in the BitLocker volume shape {drive, protection, status, method}:
+    drive = the mount point (else the device), status = the device."""
+    luks = security.get("luks") if isinstance(security.get("luks"), dict) else {}
+    vols = luks.get("volumes") if isinstance(luks.get("volumes"), list) else []
+    out = []
+    for v in vols:
+        if not isinstance(v, dict):
+            continue
+        name = str(v.get("mount") or v.get("device") or "").strip()
+        if not name:
+            continue
+        enc = v.get("encrypted")
+        out.append(
+            {
+                "drive": name[:64],
+                "protection": "on" if enc is True else "off" if enc is False else "unknown",
+                "status": str(v.get("device")).strip()[:64] if v.get("mount") and v.get("device") else None,
+                "method": "LUKS" if enc is True else None,
+            }
+        )
+    return out
+
+
 @dataclass
 class LoginCounts:
     logins: int = 0
@@ -545,18 +590,46 @@ def compliance_data(db: Session, scope: Scope, user: User, now: datetime) -> dic
 
     items: list[dict[str, Any]] = []
     stale_after = now - timedelta(hours=NOT_REPORTING_HOURS)
+    reported = agent_updates.reported_versions(db, [d.id for d in devices])
     for d in devices:
         sec = d.security if isinstance(d.security, dict) else {}
         hw = d.hardware if isinstance(d.hardware, dict) else {}
         os_ = d.os if isinstance(d.os, dict) else {}
         branch, room = _place(d)
         disks = [x for x in hw.get("disks") or [] if isinstance(x, dict) and _num(x.get("size_gb"))]
-        lock_state, lock_minutes = risk.screen_lock(sec)
-        fw_state, fw_off = risk.firewall_state(sec)
-        fw = sec.get("firewall") if isinstance(sec.get("firewall"), dict) else {}
-        admins = risk.local_admins(sec)
-        av = sec.get("antivirus") if isinstance(sec.get("antivirus"), dict) else None
-        act = activation_raw(d)
+        admins = risk.local_admins(sec)  # Linux: the sudo / wheel / admin members
+        if linux_os.is_linux(d):
+            # Linux (app/linux.py): its own updates (packages), disk encryption (LUKS) and firewall; the Windows-only
+            # rules (antivirus, screen lock, Windows activation, Windows Firewall profiles) are not applicable.
+            lfw = sec.get("linux_firewall") if isinstance(sec.get("linux_firewall"), dict) else {}
+            updates = linux_updates_state(sec, now)
+            antivirus: dict[str, Any] = {"state": "not_applicable", "name": None}
+            encryption: dict[str, Any] = {"state": risk.linux_encryption_state(sec), "volumes": linux_volumes(sec)}
+            lock: dict[str, Any] = {"state": "not_applicable", "minutes": None}
+            firewall: dict[str, Any] = {
+                "state": risk.linux_firewall_state(sec),
+                "off_profiles": [],
+                "profiles": dict.fromkeys(risk.FIREWALL_PROFILES),
+                "tool": _text(lfw.get("tool"), 20),
+            }
+            activation = "not_applicable"
+        else:
+            lock_state, lock_minutes = risk.screen_lock(sec)
+            fw_state, fw_off = risk.firewall_state(sec)
+            fw = sec.get("firewall") if isinstance(sec.get("firewall"), dict) else {}
+            av = sec.get("antivirus") if isinstance(sec.get("antivirus"), dict) else None
+            act = activation_raw(d)
+            updates = updates_state(sec, now)
+            antivirus = {"state": risk.antivirus_state(d.security), "name": _text(av.get("name")) if av else None}
+            encryption = {"state": risk.encryption_state(sec), "volumes": risk.encryption_volumes(sec)}
+            lock = {"state": lock_state, "minutes": lock_minutes}
+            firewall = {
+                "state": fw_state,
+                "off_profiles": fw_off,
+                "profiles": {p: fw.get(p) if isinstance(fw.get(p), bool) else None for p in risk.FIREWALL_PROFILES},
+                "tool": None,
+            }
+            activation = risk.activation_group(act.get("status") if act else None)
         rtype = risk_device_type(d, hosting)
         ports = [p for p in d.open_ports or [] if isinstance(p, dict)]
         risky = [
@@ -591,28 +664,22 @@ def compliance_data(db: Session, scope: Scope, user: User, now: datetime) -> dic
                 "disk_gb": round(sum(float(x["size_gb"]) for x in disks), 1) if disks else None,
                 "os_name": _text(os_.get("name")),
                 "os_build": _text(os_.get("build"), 40),
+                "os_family": linux_os.family_of(d),
                 "ips": [str(ip.get("ip")) for ip in d.ips or [] if isinstance(ip, dict) and ip.get("ip")],
                 "last_seen_at": seen,
                 "reporting": seen is not None and seen >= stale_after,
-                "agent_version": d.agent_version,
-                "updates": updates_state(sec, now),
-                "antivirus": {
-                    "state": risk.antivirus_state(d.security),
-                    "name": _text(av.get("name")) if av else None,
-                },
-                "encryption": {"state": risk.encryption_state(sec), "volumes": risk.encryption_volumes(sec)},
+                "agent_version": agent_updates.agent_version_of(d, reported.get(d.id)),
+                "updates": updates,
+                "antivirus": antivirus,
+                "encryption": encryption,
                 "local_admins": {
                     "state": risk.admins_state(sec),
                     "count": len(admins) if admins is not None else None,
                     "members": admins or [],
                 },
-                "screen_lock": {"state": lock_state, "minutes": lock_minutes},
-                "firewall": {
-                    "state": fw_state,
-                    "off_profiles": fw_off,
-                    "profiles": {p: fw.get(p) if isinstance(fw.get(p), bool) else None for p in risk.FIREWALL_PROFILES},
-                },
-                "activation": risk.activation_group(act.get("status") if act else None),
+                "screen_lock": lock,
+                "firewall": firewall,
+                "activation": activation,
                 "risky_ports": risky,
                 "logins": lc.logins,
                 "failed_logins": lc.failed,
@@ -636,7 +703,16 @@ def compliance_data(db: Session, scope: Scope, user: User, now: datetime) -> dic
         "devices": items,
         "logins": login_table,
         "summary": compliance_summary(items),
+        # Phase 3 (app/restrictions.py report_rows): the page's per-device list and counts, and the Excel sheets
+        # Restrictions and Unlocks (rows / unlocks: Excel only).
+        "restrictions": _restriction_rows(db, devices, now),
     }
+
+
+def _restriction_rows(db: Session, devices: list[Device], now: datetime) -> dict[str, Any]:
+    from . import restrictions  # restrictions imports power, which imports this module's neighbours
+
+    return restrictions.report_rows(db, devices, now)
 
 
 def compliance_summary(items: Sequence[dict[str, Any]]) -> dict[str, Any]:
@@ -650,19 +726,21 @@ def compliance_summary(items: Sequence[dict[str, Any]]) -> dict[str, Any]:
     by_type = Counter(it["type"] for it in items)
     os_names = Counter(it["os_name"] or "Not reported" for it in items)
     enc = count("encryption", ("on", "off", "unknown", "not_reported"))
-    lock = count("screen_lock", ("ok", "off", "long", "unknown", "not_reported"))
+    # "not_applicable": Linux devices, for the Windows-only rules.
+    lock = count("screen_lock", ("ok", "off", "long", "unknown", "not_reported", "not_applicable"))
     return {
         "devices": len(items),
+        "linux": sum(1 for it in items if it.get("os_family") == "linux"),
         "by_type": dict(sorted(by_type.items())),
         "os": [{"name": n, "count": c} for n, c in sorted(os_names.items(), key=lambda kv: (-kv[1], kv[0]))],
         "not_reporting": sum(1 for it in items if not it["reporting"]),
         "updates": count("updates", ("up_to_date", "pending", "overdue", "unknown")),
-        "antivirus": count("antivirus", ("ok", "off", "outdated", "none", "not_reported")),
+        "antivirus": count("antivirus", ("ok", "off", "outdated", "none", "not_reported", "not_applicable")),
         "encryption": enc,
         "local_admins": count("local_admins", ("ok", "too_many", "unknown", "not_reported")),
         "screen_lock": lock,
         "firewall": count("firewall", ("on", "off", "unknown", "not_reported")),
-        "activation": count("activation", ("licensed", "not_licensed", "unknown")),
+        "activation": count("activation", ("licensed", "not_licensed", "unknown", "not_applicable")),
         "logins": sum(it["logins"] for it in items),
         "failed_logins": sum(it["failed_logins"] for it in items),
         "risky_port_devices": sum(1 for it in items if it["risky_ports"]),
@@ -749,6 +827,249 @@ def workbook_bytes(wb: Workbook) -> bytes:
     return buf.getvalue()
 
 
+# ---- A small streaming .xlsx writer (the work-hours and app-usage files) -------------------------------------------
+#
+# These two files hold one row per user, PC and day (and app): about 450,000 cells for a month of the office, up to
+# twelve times that for the longest range. openpyxl spends about 7 µs on every cell in either of its modes (write-only
+# only moves the work from save() into append(): 3.9 s instead of 3.8 s for a month of app usage; with lxml 3.0 s), and
+# the normal mode keeps every cell in memory. So these files are written here as plain SpreadsheetML, the rows
+# streamed into the zip in chunks: about 10 times faster, little memory. Same look as write_sheet / write_key_values:
+# bold header row with the surface-2 fill, frozen, with a filter; the column formats; widths fixed or fitted to the
+# content (12..48); India-time dates; every string an inline string, so "=cmd" is always text and never a formula.
+# The compliance report (a few hundred rows) keeps openpyxl.
+
+_X_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+_X_MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+_X_DOC_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_X_PKG_REL = "http://schemas.openxmlformats.org/package/2006/relationships"
+_X_CT = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+_X_BUILTIN_FMTS = {"General": 0, "0": 1, "0.00": 2}
+_X_FONTS = (  # 0 normal, 1 bold (HEADER_FONT), 2 bold 14 (TITLE_FONT)
+    '<font><sz val="11"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font>',
+    '<font><b/><sz val="11"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font>',
+    '<font><b/><sz val="14"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font>',
+)
+_X_FILLS = (  # 0 and 1 are required by Excel; 2 = HEADER_FILL
+    '<fill><patternFill patternType="none"/></fill>',
+    '<fill><patternFill patternType="gray125"/></fill>',
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFEEF1F5"/><bgColor indexed="64"/></patternFill></fill>',
+)
+_X_EPOCH = datetime(1899, 12, 30)  # Excel's day 0 (for every date after 1 March 1900)
+_X_EPOCH_DAY = _X_EPOCH.toordinal()
+_X_ONE_DAY = timedelta(days=1)
+_X_ROWS_PER_WRITE = 2000
+
+
+def _xml(text: str, quote: bool = False) -> str:
+    if "&" in text or "<" in text or ">" in text or (quote and '"' in text):
+        text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        if quote:
+            text = text.replace('"', "&quot;")
+    return text
+
+
+def _x_text(ref: str, text: str, style: str = "") -> str:
+    """Text as an inline string: always text, never a formula ("" = an empty cell). At most 32,767 characters (Excel's
+    limit per cell, as openpyxl cuts it)."""
+    if not text:
+        return ""
+    if len(text) > 32767:
+        text = text[:32767]
+    space = ' xml:space="preserve"' if text[0].isspace() or text[-1].isspace() else ""
+    return f'<c r="{ref}"{style} t="inlineStr"><is><t{space}>{_xml(text)}</t></is></c>'
+
+
+def _x_cell(ref: str, value: Any, style: str, date_style: str) -> str:
+    """One cleaned value as a <c> element ("" = an empty cell). `style` (' s="N"' or "") is the column's format for
+    numbers; dates and times use `date_style`."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return _x_text(ref, value)
+    if isinstance(value, bool):
+        return f'<c r="{ref}"{style} t="b"><v>{int(value)}</v></c>'
+    if isinstance(value, int):
+        return f'<c r="{ref}"{style}><v>{value}</v></c>'
+    if isinstance(value, float):
+        return f'<c r="{ref}"{style}><v>{value!r}</v></c>' if math.isfinite(value) else ""
+    if isinstance(value, datetime):
+        return f'<c r="{ref}"{date_style}><v>{(value.replace(tzinfo=None) - _X_EPOCH) / _X_ONE_DAY!r}</v></c>'
+    if isinstance(value, date):
+        return f'<c r="{ref}"{date_style}><v>{value.toordinal() - _X_EPOCH_DAY}</v></c>'
+    return _x_text(ref, str(value))
+
+
+class XlsxStream:
+    """A workbook of plain tables (table) and key/value sheets (key_values), written straight into a zip."""
+
+    def __init__(self) -> None:
+        self._buf = io.BytesIO()
+        self._zip = zipfile.ZipFile(self._buf, "w", zipfile.ZIP_DEFLATED)
+        self._sheets: list[tuple[str, str | None]] = []  # (title, filter range)
+        self._fmts: dict[str, int] = {}  # custom number format -> numFmtId (164 and up)
+        # (font, fill, numFmtId, centred) -> cellXfs index; 0 = the default look
+        self._xfs: dict[tuple[int, int, int, bool], int] = {(0, 0, 0, False): 0}
+
+    def _style(self, font: int = 0, fill: int = 0, fmt: str | None = None, centred: bool = False) -> str:
+        num = 0
+        if fmt:
+            num = _X_BUILTIN_FMTS[fmt] if fmt in _X_BUILTIN_FMTS else self._fmts.setdefault(fmt, 164 + len(self._fmts))
+        xf = self._xfs.setdefault((font, fill, num, centred), len(self._xfs))
+        return f' s="{xf}"' if xf else ""
+
+    def _write_sheet(self, parts: Iterable[str]) -> None:
+        name = f"xl/worksheets/sheet{len(self._sheets)}.xml"
+        with self._zip.open(name, "w") as fh:
+            chunk: list[str] = []
+            for part in parts:
+                chunk.append(part)
+                if len(chunk) >= _X_ROWS_PER_WRITE:
+                    fh.write("".join(chunk).encode("utf-8", "replace"))
+                    chunk.clear()
+            fh.write("".join(chunk).encode("utf-8", "replace"))
+
+    def _sheet_head(self, cols: str, frozen: bool, dimension: str | None) -> str:
+        selected = ' tabSelected="1"' if len(self._sheets) == 1 else ""
+        pane = (
+            '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+            '<selection pane="bottomLeft" activeCell="A2" sqref="A2"/>'
+            if frozen
+            else ""
+        )
+        dim = f'<dimension ref="{dimension}"/>' if dimension else ""
+        return (
+            f'{_X_HEAD}<worksheet xmlns="{_X_MAIN}">{dim}<sheetViews><sheetView{selected} workbookViewId="0">{pane}'
+            f'</sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols>{cols}</cols><sheetData>'
+        )
+
+    @staticmethod
+    def _cols(widths: Sequence[float]) -> str:
+        return "".join(f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>' for i, w in enumerate(widths, 1))
+
+    _TAIL = '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>'
+
+    def table(self, title: str, cols: Sequence[Col], items: Sequence[Any], row: Callable[[Any], Sequence[Any]]) -> None:
+        """write_sheet's table: `row(item)` gives one row's values. Two passes over `items`: the column widths come
+        before the rows in the file (write_sheet's rule; text is measured before its control characters are dropped,
+        which saves cleaning every cell twice)."""
+        widths = [len(col.header) for col in cols]
+        for item in items:
+            for i, (_col, raw) in enumerate(zip(cols, row(item), strict=False)):
+                if raw is None:
+                    continue
+                n = min(len(raw), 60) if isinstance(raw, str) else 10
+                if isinstance(raw, (list, tuple, set)):
+                    n = min(len(_clean(raw)), 60)
+                if n > widths[i]:
+                    widths[i] = n
+        letters = [get_column_letter(i) for i in range(1, len(cols) + 1)]
+        last = max(len(items) + 1, 2)
+        ref = f"A1:{letters[-1]}{last}"
+        self._sheets.append((title, ref))
+        num_styles = [self._style(fmt=col.fmt) for col in cols]
+        date_styles = [self._style(fmt=col.fmt or DATETIME_FMT) for col in cols]
+        header = self._style(font=1, fill=2, centred=True)
+
+        def parts() -> Iterable[str]:
+            fitted = [col.width or max(12, min(48, widths[i] + 2)) for i, col in enumerate(cols)]
+            yield self._sheet_head(self._cols(fitted), True, ref)
+            head = "".join(_x_text(f"{letters[i]}1", col.header, header) for i, col in enumerate(cols))
+            yield f'<row r="1">{head}</row>'
+            for r, item in enumerate(items, start=2):
+                cells = "".join(
+                    _x_cell(f"{letters[i]}{r}", _clean(raw), num_styles[i], date_styles[i])
+                    for i, (_col, raw) in enumerate(zip(cols, row(item), strict=False))
+                )
+                yield f'<row r="{r}">{cells}</row>'
+            yield f'</sheetData><autoFilter ref="{ref}"/>{self._TAIL}'
+
+        self._write_sheet(parts())
+
+    def key_values(self, title: str, heading: str, pairs: Sequence[tuple[str, Any]]) -> None:
+        """write_key_values: the heading in big bold type, then one bold name and its value per row."""
+        self._sheets.append((title, None))
+        heading_s = self._style(font=2)
+        key_s = self._style(font=1)
+        when_s = self._style(fmt=DATETIME_FMT)
+        rows = [f'<row r="1">{_x_text("A1", str(_clean(heading)), heading_s)}</row>']
+        for r, (k, v) in enumerate(pairs, start=3):
+            key = _x_text(f"A{r}", str(_clean(k)), key_s)
+            rows.append(f'<row r="{r}">{key}{_x_cell(f"B{r}", _clean(v), "", when_s)}</row>')
+        self._write_sheet([self._sheet_head(self._cols([34, 60]), False, None), *rows, f"</sheetData>{self._TAIL}"])
+
+    def to_bytes(self) -> bytes:
+        sheets = "".join(
+            f'<sheet name="{_xml(t, True)}" sheetId="{i}" r:id="rId{i}"/>' for i, (t, _f) in enumerate(self._sheets, 1)
+        )
+        names = "".join(
+            f'<definedName name="_xlnm._FilterDatabase" localSheetId="{i}" hidden="1">'
+            f"{_xml(quote_sheetname(t))}!{absolute_coordinate(f)}</definedName>"
+            for i, (t, f) in enumerate(self._sheets)
+            if f
+        )
+        z = self._zip
+        z.writestr(
+            "xl/workbook.xml",
+            f'{_X_HEAD}<workbook xmlns="{_X_MAIN}" xmlns:r="{_X_DOC_REL}"><bookViews><workbookView activeTab="0"/>'
+            f"</bookViews><sheets>{sheets}</sheets>"
+            + (f"<definedNames>{names}</definedNames>" if names else "")
+            + "</workbook>",
+        )
+        n = len(self._sheets)
+        rels = "".join(
+            f'<Relationship Id="rId{i}" Type="{_X_DOC_REL}/worksheet" Target="worksheets/sheet{i}.xml"/>'
+            for i in range(1, n + 1)
+        )
+        z.writestr(
+            "xl/_rels/workbook.xml.rels",
+            f'{_X_HEAD}<Relationships xmlns="{_X_PKG_REL}">{rels}'
+            f'<Relationship Id="rId{n + 1}" Type="{_X_DOC_REL}/styles" Target="styles.xml"/></Relationships>',
+        )
+        z.writestr("xl/styles.xml", self._styles_xml())
+        overrides = "".join(
+            f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="{_X_CT}.worksheet+xml"/>'
+            for i in range(1, n + 1)
+        )
+        z.writestr(
+            "[Content_Types].xml",
+            f'{_X_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            f'<Override PartName="/xl/workbook.xml" ContentType="{_X_CT}.sheet.main+xml"/>'
+            f'<Override PartName="/xl/styles.xml" ContentType="{_X_CT}.styles+xml"/>{overrides}</Types>',
+        )
+        z.writestr(
+            "_rels/.rels",
+            f'{_X_HEAD}<Relationships xmlns="{_X_PKG_REL}"><Relationship Id="rId1" '
+            f'Type="{_X_DOC_REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+        )
+        z.close()
+        return self._buf.getvalue()
+
+    def _styles_xml(self) -> str:
+        fmts = "".join(f'<numFmt numFmtId="{i}" formatCode="{_xml(code, True)}"/>' for code, i in self._fmts.items())
+        xfs = []
+        for font, fill, num, centred in self._xfs:  # dicts keep insertion order = the index
+            xf = (
+                f'<xf numFmtId="{num}" fontId="{font}" fillId="{fill}" borderId="0" xfId="0"'
+                + (' applyNumberFormat="1"' if num else "")
+                + (' applyFont="1"' if font else "")
+                + (' applyFill="1"' if fill else "")
+            )
+            xfs.append(xf + (' applyAlignment="1"><alignment vertical="center"/></xf>' if centred else "/>"))
+        return (
+            f'{_X_HEAD}<styleSheet xmlns="{_X_MAIN}">'
+            + (f'<numFmts count="{len(self._fmts)}">{fmts}</numFmts>' if fmts else "")
+            + f'<fonts count="{len(_X_FONTS)}">{"".join(_X_FONTS)}</fonts>'
+            + f'<fills count="{len(_X_FILLS)}">{"".join(_X_FILLS)}</fills>'
+            + '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+            + '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+            + f'<cellXfs count="{len(xfs)}">{"".join(xfs)}</cellXfs>'
+            + '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+            + "</styleSheet>"
+        )
+
+
 def _hours(seconds: int | None) -> float | None:
     return round(seconds / 3600, 2) if seconds is not None else None
 
@@ -758,12 +1079,9 @@ def filter_pairs(f: ReportFilter, extra: Sequence[tuple[str, Any]] = ()) -> list
 
 
 def work_hours_xlsx(rows: Sequence[WorkRow], summary: Sequence[UserSummary], meta: Sequence[tuple[str, Any]]) -> bytes:
-    wb = Workbook()
-    daily = wb.active
-    assert daily is not None
-    daily.title = "Daily"
-    write_sheet(
-        daily,
+    book = XlsxStream()  # thousands of rows: the streaming writer (see XlsxStream)
+    book.table(
+        "Daily",
         [
             Col("Date", 13, DATE_FMT),
             Col("User"),
@@ -776,25 +1094,22 @@ def work_hours_xlsx(rows: Sequence[WorkRow], summary: Sequence[UserSummary], met
             Col("Active hours", 13, HOURS_FMT),
             Col("Idle hours", 12, HOURS_FMT),
         ],
-        (
-            (
-                r.day,
-                r.username,
-                r.hostname,
-                r.alias,
-                r.branch_name,
-                r.room_name,
-                r.first_active_at,
-                r.last_active_at,
-                _hours(r.active_seconds),
-                _hours(r.idle_seconds),
-            )
-            for r in rows
+        rows,
+        lambda r: (
+            r.day,
+            r.username,
+            r.hostname,
+            r.alias,
+            r.branch_name,
+            r.room_name,
+            r.first_active_at,
+            r.last_active_at,
+            _hours(r.active_seconds),
+            _hours(r.idle_seconds),
         ),
     )
-    ws = wb.create_sheet("Summary")
-    write_sheet(
-        ws,
+    book.table(
+        "Summary",
         [
             Col("User"),
             Col("Days present", 14),
@@ -805,35 +1120,29 @@ def work_hours_xlsx(rows: Sequence[WorkRow], summary: Sequence[UserSummary], met
             Col("Average active hours a day", 26, HOURS_FMT),
             Col("PCs"),
         ],
-        (
-            (
-                s.username,
-                s.days_present,
-                s.avg_start,
-                s.avg_end,
-                _hours(s.active_seconds),
-                _hours(s.idle_seconds),
-                _hours(s.avg_active_seconds),
-                s.pcs,
-            )
-            for s in summary
+        summary,
+        lambda s: (
+            s.username,
+            s.days_present,
+            s.avg_start,
+            s.avg_end,
+            _hours(s.active_seconds),
+            _hours(s.idle_seconds),
+            _hours(s.avg_active_seconds),
+            s.pcs,
         ),
     )
-    about = wb.create_sheet("About")
-    write_key_values(about, "Orbit work hours report", [*meta, ("Note", ACTIVE_NOTE)])
-    return workbook_bytes(wb)
+    book.key_values("About", "Orbit work hours report", [*meta, ("Note", ACTIVE_NOTE)])
+    return book.to_bytes()
 
 
 def app_usage_xlsx(
     rows: Sequence[AppRow], totals: Sequence[AppTotal], users: Sequence[UserApps], meta: Sequence[tuple[str, Any]]
 ) -> bytes:
-    wb = Workbook()
-    top = wb.active
-    assert top is not None
-    top.title = "Top apps"
+    book = XlsxStream()  # a month of the office is about 450,000 cells: the streaming writer (see XlsxStream)
     grand = sum(t.seconds for t in totals) or 1
-    write_sheet(
-        top,
+    book.table(
+        "Top apps",
         [
             Col("App"),
             Col("Name"),
@@ -842,11 +1151,11 @@ def app_usage_xlsx(
             Col("Users", 8),
             Col("PCs", 8),
         ],
-        ((t.app, t.title, _hours(t.seconds), round(t.seconds * 100 / grand, 1), t.users, t.pcs) for t in totals),
+        totals,
+        lambda t: (t.app, t.title, _hours(t.seconds), round(t.seconds * 100 / grand, 1), t.users, t.pcs),
     )
-    by_user = wb.create_sheet("By user")
-    write_sheet(
-        by_user,
+    book.table(
+        "By user",
         [
             Col("User"),
             Col("App"),
@@ -854,15 +1163,11 @@ def app_usage_xlsx(
             Col("Hours", 10, HOURS_FMT),
             Col("Share of the user's time %", 26, "0.0"),
         ],
-        (
-            (u.username, app, title, _hours(s), round(s * 100 / (u.seconds or 1), 1))
-            for u in users
-            for app, title, s in u.apps
-        ),
+        [(u, app, title, s) for u in users for app, title, s in u.apps],
+        lambda x: (x[0].username, x[1], x[2], _hours(x[3]), round(x[3] * 100 / (x[0].seconds or 1), 1)),
     )
-    daily = wb.create_sheet("Daily")
-    write_sheet(
-        daily,
+    book.table(
+        "Daily",
         [
             Col("Date", 13, DATE_FMT),
             Col("User"),
@@ -873,20 +1178,18 @@ def app_usage_xlsx(
             Col("Name"),
             Col("Minutes", 10, "0"),
         ],
-        (
-            (r.day, r.username, r.hostname, r.branch_name, r.room_name, r.app, r.title, round(r.seconds / 60))
-            for r in rows
-        ),
+        rows,
+        lambda r: (r.day, r.username, r.hostname, r.branch_name, r.room_name, r.app, r.title, round(r.seconds / 60)),
     )
-    about = wb.create_sheet("About")
-    write_key_values(
-        about,
+    book.key_values(
+        "About",
         "Orbit app usage report",
         [*meta, ("Note", "Time an app was in the foreground while the user was signed in; needs agent 0.2.4")],
     )
-    return workbook_bytes(wb)
+    return book.to_bytes()
 
 
+NOT_APPLICABLE_TEXT = "Not applicable (Linux)"
 STATE_TEXT = {
     "updates": {"up_to_date": "Up to date", "pending": "Pending", "overdue": "Overdue", "unknown": "Not reported"},
     "antivirus": {
@@ -895,12 +1198,25 @@ STATE_TEXT = {
         "outdated": "Out of date",
         "none": "None found",
         "not_reported": "Not reported",
+        "not_applicable": NOT_APPLICABLE_TEXT,
     },
     "encryption": {"on": "Encrypted", "off": "Not encrypted", "unknown": "Unknown", "not_reported": "Not reported"},
     "local_admins": {"ok": "OK", "too_many": "Too many", "unknown": "Could not read", "not_reported": "Not reported"},
-    "screen_lock": {"ok": "OK", "off": "Off", "long": "Too long", "unknown": "Unknown", "not_reported": "Not reported"},
+    "screen_lock": {
+        "ok": "OK",
+        "off": "Off",
+        "long": "Too long",
+        "unknown": "Unknown",
+        "not_reported": "Not reported",
+        "not_applicable": NOT_APPLICABLE_TEXT,
+    },
     "firewall": {"on": "On", "off": "Off", "unknown": "Unknown", "not_reported": "Not reported"},
-    "activation": {"licensed": "Activated", "not_licensed": "Not activated", "unknown": "Not reported"},
+    "activation": {
+        "licensed": "Activated",
+        "not_licensed": "Not activated",
+        "unknown": "Not reported",
+        "not_applicable": NOT_APPLICABLE_TEXT,
+    },
 }
 TYPE_TEXT = {
     "pc": "PC",
@@ -917,8 +1233,18 @@ def _where(it: dict[str, Any]) -> str | None:
     return f"{it['branch_name']} → {it['room_name']}" if it["room_name"] else it["branch_name"]
 
 
-def _profile(v: bool | None) -> str:
+def _profile(v: bool | None, it: dict[str, Any] | None = None) -> str | None:
+    """A Windows Firewall profile; empty for a Linux device (it has none: the Firewall column has its state)."""
+    if it is not None and it.get("os_family") == "linux":
+        return None
     return "On" if v is True else "Off" if v is False else "Unknown"
+
+
+def _firewall_text(it: dict[str, Any]) -> str:
+    """Windows Firewall (all profiles), or the Linux firewall with its tool: "On (ufw)"."""
+    fw = it["firewall"]
+    text = STATE_TEXT["firewall"][fw["state"]]
+    return f"{text} ({fw['tool']})" if it.get("os_family") == "linux" and fw.get("tool") else text
 
 
 def compliance_xlsx(data: dict[str, Any], firm_name: str) -> bytes:
@@ -928,34 +1254,57 @@ def compliance_xlsx(data: dict[str, Any], firm_name: str) -> bytes:
     summary = wb.active
     assert summary is not None
     summary.title = "Summary"
+    # With Linux devices in the report, the rows that count both say so (Linux has its own updates, LUKS, firewall).
+    linux = int(s.get("linux") or 0)
+    upd = "Updates (Windows and Linux)" if linux else "Windows updates"
     pairs: list[tuple[str, Any]] = [
         ("Firm", firm_name or None),
         ("Generated", data["as_of"]),
         ("Generated by", data["generated_by"]),
         ("Scope", data["scope"]),
         ("PCs and servers", s["devices"]),
+        *([("Linux devices (the Windows-only checks are not applicable)", linux)] if linux else []),
         (f"Not reporting (silent over {data['not_reporting_hours']} h)", s["not_reporting"]),
-        ("Windows updates: up to date", s["updates"]["up_to_date"]),
-        ("Windows updates: pending", s["updates"]["pending"]),
-        ("Windows updates: overdue (10+ or none in 30 days)", s["updates"]["overdue"]),
-        ("Windows updates: not reported", s["updates"]["unknown"]),
+        (f"{upd}: up to date", s["updates"]["up_to_date"]),
+        (f"{upd}: pending", s["updates"]["pending"]),
+        (f"{upd}: overdue (10+ or none in 30 days)", s["updates"]["overdue"]),
+        (f"{upd}: not reported", s["updates"]["unknown"]),
         ("Antivirus on and up to date", s["antivirus"]["ok"]),
         ("Antivirus off", s["antivirus"]["off"]),
         ("Antivirus out of date", s["antivirus"]["outdated"]),
         ("Antivirus not reported", s["antivirus"]["none"] + s["antivirus"]["not_reported"]),
-        ("Disk encrypted (BitLocker)", s["encryption"]["on"]),
+        ("Disk encrypted (BitLocker / LUKS)" if linux else "Disk encrypted (BitLocker)", s["encryption"]["on"]),
         ("Disk not encrypted", s["encryption"]["off"]),
         ("Disk encryption unknown or not reported", s["encryption"]["unknown"] + s["encryption"]["not_reported"]),
         (f"More than {data['max_local_admins']} local admin accounts", s["local_admins"]["too_many"]),
         ("Screen lock off", s["screen_lock"]["off"]),
         (f"Screen lock later than {data['screen_lock_max_minutes']} minutes", s["screen_lock"]["long"]),
-        ("Windows Firewall off (any profile)", s["firewall"]["off"]),
+        (
+            "Firewall off (Windows: any profile; Linux)" if linux else "Windows Firewall off (any profile)",
+            s["firewall"]["off"],
+        ),
         ("Windows not activated", s["activation"]["not_licensed"]),
         (f"Logins in the last {data['login_days']} days", s["logins"]),
         (f"Failed logins in the last {data['login_days']} days", s["failed_logins"]),
         ("PCs and servers with risky open ports", s["risky_port_devices"]),
-        ("Note", "Security status fields (encryption, screen lock, firewall, admins) need agent 0.2.4"),
     ]
+    rx = data.get("restrictions") or {}
+    if rx:
+        rs = rx["summary"]
+        pairs += [
+            ("Restrictions: compliant", rs["compliant"]),
+            ("Restrictions: drift (changed on the PC) or error", rs["drift"] + rs["error"]),
+            ("Restrictions: silent after a drift (stopped reporting)", rs["silent"]),
+            ("Restrictions: waiting (restart or change window)", rs["pending"]),
+            ("Restrictions: not supported on the PC", rs["not_supported"]),
+            ("Restrictions: report only (nothing enforced)", rs["report_only"]),
+            ("Restrictions: not reported (agent older than 0.3.0)", rs["not_reported"]),
+            *([("Restrictions: not applicable (Linux)", rs["not_applicable"])] if rs["not_applicable"] else []),
+            (f"Restriction drifts in the last {rx['drift_days']} days", rs["drift_changes"]),
+            ("Restrictions unlocked now", rs["active_unlocks"]),
+            (f"Restriction unlocks in the last {rx['unlock_days']} days", rs["unlocks"]),
+        ]
+    pairs.append(("Note", "Security status fields (encryption, screen lock, firewall, admins) need agent 0.2.4"))
     write_key_values(summary, f"{firm_name + ': ' if firm_name else ''}Orbit compliance report", pairs)
 
     def sheet(name: str, cols: list[Col], rows: Iterable[Sequence[Any]]) -> None:
@@ -1043,8 +1392,8 @@ def compliance_xlsx(data: dict[str, Any], firm_name: str) -> bytes:
             Col("Name"),
             Col("Branch → Room"),
             Col("System drive", 16),
-            Col("Drive", 8),
-            Col("BitLocker", 11),
+            Col("Drive", 10),  # Linux: the mount point
+            Col("BitLocker / LUKS", 16),
             Col("Status"),
             Col("Method"),
         ],
@@ -1137,10 +1486,10 @@ def compliance_xlsx(data: dict[str, Any], firm_name: str) -> bytes:
                 _where(it),
                 STATE_TEXT["screen_lock"][it["screen_lock"]["state"]],
                 it["screen_lock"]["minutes"],
-                STATE_TEXT["firewall"][it["firewall"]["state"]],
-                _profile(it["firewall"]["profiles"]["domain"]),
-                _profile(it["firewall"]["profiles"]["private"]),
-                _profile(it["firewall"]["profiles"]["public"]),
+                _firewall_text(it),
+                _profile(it["firewall"]["profiles"]["domain"], it),
+                _profile(it["firewall"]["profiles"]["private"], it),
+                _profile(it["firewall"]["profiles"]["public"], it),
             )
             for it in items
         ),
@@ -1181,6 +1530,69 @@ def compliance_xlsx(data: dict[str, Any], firm_name: str) -> bytes:
             for p in it["risky_ports"]
         ),
     )
+    if rx:
+        # Phase 3: required vs actual per PC and setting, and every unlock of the last year (who, what, when, why,
+        # how long): evidence for the SEBI cyber audit.
+        sheet(
+            "Restrictions",
+            [
+                Col("Name"),
+                Col("Branch → Room"),
+                Col("Profile"),
+                Col("PC state", 20),
+                Col("Setting"),
+                Col("Mode", 12),
+                Col("Required"),
+                Col("Actual"),
+                Col("State", 16),
+                Col("Last checked (IST)", 18, DATETIME_FMT),
+            ],
+            (
+                (
+                    r["hostname"],
+                    r["where"],
+                    r["profile"],
+                    r["device_state"],
+                    r["setting"],
+                    r["mode"],
+                    r["required"],
+                    r["actual"],
+                    r["state"],
+                    r["checked_at"],
+                )
+                for r in rx["rows"]
+            ),
+        )
+        sheet(
+            "Unlocks",
+            [
+                Col("Name"),
+                Col("Branch → Room"),
+                Col("Setting"),
+                Col("Unlocked by", 14),
+                Col("From (IST)", 18, DATETIME_FMT),
+                Col("Until (IST)", 18, DATETIME_FMT),
+                Col("Ended early (IST)", 18, DATETIME_FMT),
+                Col("Ended by", 12),
+                Col("Minutes", 9, "0"),
+                Col("Reason"),
+            ],
+            (
+                (
+                    u["hostname"],
+                    u["where"],
+                    u["setting"],
+                    u["by"],
+                    u["from"],
+                    u["until"],
+                    u["ended_at"],
+                    u["ended_by"],
+                    u["minutes"],
+                    u["reason"],
+                )
+                for u in rx["unlocks"]
+            ),
+        )
     return workbook_bytes(wb)
 
 

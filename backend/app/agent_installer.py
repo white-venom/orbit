@@ -13,6 +13,11 @@ Who may download it (the zip holds the MeshCentral agent, which enrolls a PC int
 - anyone with a 1-hour link that such a user made: a signed token (own key per purpose, see
   security.make_purpose_token) bound to one zip version, so the person at the PC needs no dashboard login.
 Errors never show the folder or file paths.
+
+Linux devices (app/linux.py) install from Orbit-Agent-Linux-<version>.tar.gz (infra/tools/New-OrbitLinuxInstaller.ps1
+builds it with the CA and the Zabbix key and copies it into the same host folder with -Upload). The same folders,
+rights, links (the token then carries "os": "linux") and rate limits apply; the newest version is offered (no signed
+release and no "chosen version" for it yet).
 """
 
 from __future__ import annotations
@@ -35,6 +40,8 @@ from .config import Settings
 from .security import TokenExpiredError, make_purpose_token, read_purpose_token
 
 FILENAME_RE = re.compile(r"^Orbit-Agent-Installer-(\d{1,4}\.\d{1,4}\.\d{1,6})\.zip$")
+LINUX_FILENAME_RE = re.compile(r"^Orbit-Agent-Linux-(\d{1,4}\.\d{1,4}\.\d{1,6})\.tar\.gz$")
+LINUX = "linux"
 MAX_INSTALLER_BYTES = 200 * 1024 * 1024
 MAX_RELEASE_JSON_BYTES = 64 * 1024
 MAX_RELEASE_SIG_BYTES = 16 * 1024
@@ -52,6 +59,10 @@ NO_INSTALLER = (
     "No installer zip is on the Orbit server yet. A super admin uploads a signed release in Admin > Agent updates "
     "(built on the host PC with New-OrbitRelease.ps1), or the operator copies one with "
     "New-OrbitInstallerZip.ps1 -Upload."
+)
+NO_LINUX_INSTALLER = (
+    "No Linux installer is on the Orbit server yet. On the host PC the operator builds "
+    "Orbit-Agent-Linux-<version>.tar.gz and copies it in with infra\\tools\\New-OrbitLinuxInstaller.ps1 -Upload."
 )
 
 
@@ -142,14 +153,14 @@ def sha256_of(path: Path) -> str:
     return _sha256(path, st.st_size, st.st_mtime_ns)
 
 
-def _scan(root: Path, source: str) -> list[InstallerFile]:
+def _scan(root: Path, source: str, pattern: re.Pattern[str] = FILENAME_RE) -> list[InstallerFile]:
     try:
         entries = list(root.iterdir())
     except OSError:
         return []
     found: list[InstallerFile] = []
     for p in entries:
-        m = FILENAME_RE.match(p.name)
+        m = pattern.match(p.name)
         if m is None or parse_version(m.group(1)) is None:
             continue
         try:
@@ -208,6 +219,32 @@ def by_version(folders: Folders, version: str) -> InstallerFile | None:
     return next((f for f in list_installers(folders) if f.version == version), None)
 
 
+# ---------------------------------------------------------------------------------------------- Linux tarballs
+
+
+def list_linux_installers(folders: Folders) -> list[InstallerFile]:
+    """Every usable Orbit-Agent-Linux-<version>.tar.gz, newest version first, one per version (the first folder
+    wins: host-published before uploaded). A missing folder = none."""
+    by_ver: dict[str, InstallerFile] = {}
+    for root, source in _folders(folders):
+        for f in _scan(root, source, LINUX_FILENAME_RE):
+            by_ver.setdefault(f.version, f)
+    return sorted(by_ver.values(), key=lambda f: parse_version(f.version) or (0, 0, 0), reverse=True)
+
+
+def latest_linux(folders: Folders) -> InstallerFile | None:
+    files = list_linux_installers(folders)
+    return files[0] if files else None
+
+
+def linux_by_version(folders: Folders, version: str) -> InstallerFile | None:
+    return next((f for f in list_linux_installers(folders) if f.version == version), None)
+
+
+def is_linux_file(f: InstallerFile) -> bool:
+    return LINUX_FILENAME_RE.match(f.filename) is not None
+
+
 # ---------------------------------------------------------------------------------------------- new installs
 
 INSTALLER_VERSION_KEY = "agent.installer_version"
@@ -257,6 +294,8 @@ def make_link_token(
     claims: dict[str, Any] = {"ver": f.version, "sub": str(user_id), "jti": link_id}
     if device_id is not None:
         claims["dev"] = device_id
+    if is_linux_file(f):
+        claims["os"] = LINUX  # the link serves the Linux tarball of that version
     return make_purpose_token(settings, LINK_PURPOSE, claims, LINK_TTL, now)
 
 

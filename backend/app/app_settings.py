@@ -36,9 +36,31 @@ DEFAULTS: dict[str, Any] = {
     "reports.firm_name": "",
     # The public Orbit Setup page (Vercel), shown next to install codes ("" = none). app/setup.py reads and writes it.
     "setup.public_url": "",
+    # Orbit Setup asks for an install code (Admin > Install codes, super admins). Off: Setup goes without one and the
+    # PC lands on Pending with its details; an admin approves it there (app/setup.py require_code).
+    "setup.require_code": True,
+    # Offer "Remember me on this computer" on the sign-in page (Settings > Sign-in, super admins; GET / PATCH
+    # /api/auth/options). Off: the box is hidden, the server ignores it, and remembered sign-ins end (deps.py).
+    "auth.allow_remember": True,
+    # A remembered sign-in also ends after this many days without any request (1-30; deps.session_user). The
+    # remember_days maximum (ORBIT_REMEMBER_DAYS) still applies.
+    "auth.remember_idle_days": 3,
     # The agent installer version new installs get ("Install agent", 1-hour links, Orbit Setup); "" = the newest.
     # Set on Admin > Agent updates > Releases (app/agent_releases.py).
     "agent.installer_version": "",
+    # Days each kind of history is kept before the nightly clean-up deletes it (app/retention.py; Settings > Data
+    # kept, super admins). A kind missing from a stored value keeps its default.
+    "retention.days": {
+        "logons": 365,
+        "events": 365,
+        "audit": 730,
+        "rdp_sessions": 365,
+        "jobs": 180,
+        "device_events": 365,
+        "pc_activity": 400,
+    },
+    # The last nightly clean-up (app/retention.py): {at, seconds, removed: {kind: rows}, more: [kinds]}; None = never.
+    "retention.last_run": None,
 }
 
 

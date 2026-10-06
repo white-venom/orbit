@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip as RTooltip, XAxis, YAxis } from 'recharts'
 import type { MetricSeries } from '@/lib/types'
 import { absoluteTime, clockTime, formatBps, shortDate, DASH } from '@/lib/format'
-import { mergeSeries } from '@/lib/chart'
+import { mergeSeries, niceTimeTicks } from '@/lib/chart'
 import { Skeleton } from '@/components/ui/feedback'
 
 export interface SeriesSpec {
@@ -31,6 +31,8 @@ export function MetricChart({ series, height = 180, range }: { series: SeriesSpe
 
   // Points of different series are a few seconds apart: mergeSeries lines them up (and keeps real gaps).
   const rows = useMemo(() => mergeSeries(series.map((s) => ({ key: s.key, points: s.data?.points ?? [] }))), [series])
+  // Round times on the time axis (10:00, 12:00 … or midnights), not evenly split from the first point (10:16, 12:25 …).
+  const ticks = useMemo(() => (rows.length ? niceTimeTicks(rows[0].t, rows[rows.length - 1].t) : []), [rows])
 
   if (loading) return <Skeleton className="w-full" />
   if (rows.length === 0)
@@ -66,6 +68,7 @@ export function MetricChart({ series, height = 180, range }: { series: SeriesSpe
               type="number"
               scale="time"
               domain={['dataMin', 'dataMax']}
+              ticks={ticks.length >= 2 ? ticks : undefined}
               tickFormatter={tickFmt}
               tick={{ fill: 'var(--text-subtle)', fontSize: 12 }}
               tickLine={false}

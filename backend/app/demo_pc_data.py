@@ -456,6 +456,13 @@ def _event_rows(devices: list[Device], now: datetime) -> tuple[list[dict[str, An
     today = (now + IST).date()
     rows: list[dict[str, Any]] = []
     feed: list[Event] = []
+
+    def workday(back: int) -> int:
+        # Sundays have no events: the showcase PC's fixed days move one day further back then (else the demo lacks
+        # its crash or blue screen on the days those dates fall on a Sunday).
+        return back + 1 if (today - timedelta(days=back)).weekday() == 6 else back
+
+    crash_day, bsod_day = workday(2), workday(12)
     for d in devices:
         h = d.hostname
         showcase = h == SHOWCASE_PC
@@ -491,7 +498,7 @@ def _event_rows(devices: list[Device], now: datetime) -> tuple[list[dict[str, An
                 )
             # App crashes and hangs.
             if (pcs or d.type == "rdp_server") and (
-                (_h(h, "crashy") < 0.2 and _h(h, "crash", key) < 0.1) or (showcase and back == 2)
+                (_h(h, "crashy") < 0.2 and _h(h, "crash", key) < 0.1) or (showcase and back == crash_day)
             ):
                 at = _at(midnight, (h, "crashat", key), 9 * 60 + 30, 480)
                 app, ver, module, code, path = _pick(CRASH_APPS, h, "crashapp", key)
@@ -527,7 +534,7 @@ def _event_rows(devices: list[Device], now: datetime) -> tuple[list[dict[str, An
                     )
                 )
             # Blue screens: rare.
-            if (pcs and _h(h, "bsodpc") < 0.04 and _h(h, "bsod", key) < 0.05) or (showcase and back == 12):
+            if (pcs and _h(h, "bsodpc") < 0.04 and _h(h, "bsod", key) < 0.05) or (showcase and back == bsod_day):
                 at = _at(midnight, (h, "bsodat", key), 10 * 60, 400)
                 code, name = _pick(STOP_CODES, h, "stop", key)
                 rows.append(

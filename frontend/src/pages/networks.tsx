@@ -11,7 +11,7 @@ import { PURPOSES, purposeHint, purposeLabel, purposeNudge, purposeStatus } from
 import type { Network, NetworkPurpose, PurposeUsage } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
-import { EmptyState, ErrorState, PageHeader } from '@/components/ui/feedback'
+import { EmptyState, ErrorState, Freshness, PageHeader } from '@/components/ui/feedback'
 import { NativeSelect } from '@/components/ui/form'
 import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -95,8 +95,20 @@ export function NetworksPage() {
   })
 
   const cols: Column<Network>[] = [
-    { key: 'cidr', header: 'Network', mono: true, sort: (n) => ipSortKey(n.cidr), cell: (n) => <span className="font-medium text-text">{n.cidr}</span> },
-    { key: 'name', header: 'Name', sort: (n) => n.name, cell: (n) => n.name ?? DASH },
+    {
+      key: 'cidr',
+      header: 'Network',
+      mono: true,
+      sort: (n) => ipSortKey(n.cidr),
+      cell: (n) => (
+        <span className="flex flex-col">
+          <span className="font-medium text-text">{n.cidr}</span>
+          {/* Phones: the Name column is hidden, the name goes under the address. */}
+          {n.name ? <span className="max-w-40 truncate font-sans text-xs text-subtle sm:hidden">{n.name}</span> : null}
+        </span>
+      ),
+    },
+    { key: 'name', header: 'Name', sort: (n) => n.name, cell: (n) => n.name ?? DASH, hideBelow: 'sm' },
     {
       key: 'purpose',
       header: 'Purpose',
@@ -129,7 +141,8 @@ export function NetworksPage() {
               </Tooltip>
             )}
             {nudge ? (
-              <span className="flex max-w-[200px] items-start gap-1 whitespace-normal text-xs text-warn">
+              // As wide as the select above it, wrapping: it never widens the column past a phone's edge.
+              <span className="flex w-40 items-start gap-1 whitespace-normal text-xs text-warn">
                 <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden />
                 {nudge}
               </span>
@@ -189,11 +202,19 @@ export function NetworksPage() {
         title="Networks"
         description="All office subnets and IP ranges, discovered automatically from firewalls and agents. Set each network's purpose so Orbit knows where internet is expected. Click a row to see its devices."
         actions={
-          canManage ? (
-            <Button variant="primary" icon={<Plus />} onClick={() => setEditing('new')}>
-              Add network
-            </Button>
-          ) : null
+          <>
+            {/* The list has no server time: when it was last loaded, like "Updated" on the other pages. */}
+            <Freshness
+              asOf={q.data ? new Date(q.dataUpdatedAt).toISOString() : undefined}
+              onRefresh={() => void q.refetch()}
+              refreshing={q.isFetching}
+            />
+            {canManage ? (
+              <Button variant="primary" icon={<Plus />} onClick={() => setEditing('new')}>
+                Add network
+              </Button>
+            ) : null}
+          </>
         }
       />
       {q.data?.purposes ? (

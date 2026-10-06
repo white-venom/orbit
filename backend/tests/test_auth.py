@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 import pyotp
 from conftest import login, new_client
 from fastapi.testclient import TestClient
@@ -100,8 +102,14 @@ def test_totp_flow(admin: TestClient) -> None:
     r = login(c, totp_code=totp.now())
     assert r.status_code == 200
 
-    assert c.post("/api/auth/totp/disable", json={"password": "nope-nope-nope"}).status_code == 400
-    assert c.post("/api/auth/totp/disable", json={"password": "orbit-admin-123"}).status_code == 204
+    # Turning it off needs the password and a fresh code (the sign-in used the current one).
+    next_code = totp.at(time.time() + 30)
+    assert c.post("/api/auth/totp/disable", json={"password": "nope-nope-nope", "code": next_code}).status_code == 400
+    r = c.post("/api/auth/totp/disable", json={"password": "orbit-admin-123"})
+    assert r.status_code == 400 and r.json()["code"] == "invalid_totp"
+    assert c.get("/api/auth/me").json()["totp_enabled"] is True
+    r = c.post("/api/auth/totp/disable", json={"password": "orbit-admin-123", "code": next_code})
+    assert r.status_code == 204, r.text
     assert login(new_client(admin)).status_code == 200
 
 

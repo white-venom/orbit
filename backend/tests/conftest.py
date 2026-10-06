@@ -74,6 +74,7 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "control_loops": False,
         "bootstrap_admin_user": None,
         "bootstrap_admin_password": None,
+        "policy_key_dir": str(tmp_path / "policy-key"),
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)  # type: ignore[call-arg]

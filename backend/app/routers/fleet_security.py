@@ -11,6 +11,8 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ValidationError
 
+from .. import linux as linux_os
+from .. import restrictions as rx
 from .. import risk
 from ..deps import DbDep, ScopeDep, require_permission
 from ..models import Device, User
@@ -66,11 +68,28 @@ class AdminsCount(BaseModel):
     limit: int = risk.MAX_LOCAL_ADMINS
 
 
+class RestrictionCount(BaseModel):
+    """Phase 3: devices that get a restriction policy, by overall state (app/restrictions.py)."""
+
+    devices: int = 0
+    compliant: int = 0
+    drift: int = 0  # an enforced setting changed on the PC (drift or conflict)
+    error: int = 0
+    pending: int = 0  # restart pending / waiting for the change window
+    not_supported: int = 0
+    report_only: int = 0  # nothing enforced yet
+    off: int = 0  # no restriction at all
+    not_reported: int = 0  # agent older than 0.3.0
+    paused: int = 0
+    silent: int = 0  # stopped reporting after a drift (restrictions.check_silent)
+
+
 class SecurityFleetStatusOut(SecurityFleetOut):
     encryption: EncryptionCount
     screen_lock: ScreenLockCount
     firewall: FirewallCount
     local_admins: AdminsCount
+    restrictions: RestrictionCount | None = None
 
 
 STATUS_KEYS = ("bitlocker", "local_admins", "screen_lock", "firewall")
@@ -116,7 +135,10 @@ def security_devices_filter() -> Any:
 
 
 def not_reported(d: Device, what: NotReported) -> bool:
-    """True when the device is counted as "not reported" for antivirus / updates on the Security page."""
+    """True when the device is counted as "not reported" for antivirus / updates on the Security page. A Linux device
+    has no antivirus rule, and its updates come from linux_updates."""
+    if linux_os.is_linux(d):
+        return what == "updates" and risk.linux_updates_state(d.security) == "unknown"
     if what == "antivirus":
         return risk.antivirus_state(d.security) in ("none", "not_reported")
     sec = _security(d)
@@ -150,26 +172,37 @@ def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetStatu
     issues: list[FleetIssueOut] = []
     with_issues = critical = warning = 0
 
+    linux_count = 0
+    # Phase 3: restriction compliance of the same devices (tile + restriction_drift issues).
+    restricted = {c.device.id: c for c in rx.compliance_for(db, devices, now)}
     for d in devices:
         sec = _security(d)
-        # Same rule as the device list's antivirus column; "none" + "not_reported" = "not reported" here.
-        state = risk.antivirus_state(d.security)
-        av["unknown" if state in ("none", "not_reported") else state] += 1
-        activation = activation_raw(d)
-        act[risk.activation_group(activation.get("status") if activation else None)] += 1
-        wu = sec.windows_update
-        if wu is None or wu.pending_count is None:
-            upd["unknown"] += 1
-        elif wu.pending_count > 0:
-            upd["pending"] += 1
-        else:
-            upd["up_to_date"] += 1
         raw = raw_security(d)
-        key = enc_key[risk.encryption_state(raw)]
+        # Linux devices (app/linux.py) count only where their rule applies: updates, encryption (LUKS), firewall,
+        # admins (sudo / wheel), ports, software, disks; never antivirus, Windows activation or screen lock.
+        linux = linux_os.is_linux(d)
+        activation = None if linux else activation_raw(d)
+        if linux:
+            linux_count += 1
+            upd[risk.linux_updates_state(raw)] += 1
+        else:
+            # Same rule as the device list's antivirus column; "none" + "not_reported" = "not reported" here.
+            state = risk.antivirus_state(d.security)
+            av["unknown" if state in ("none", "not_reported") else state] += 1
+            act[risk.activation_group(activation.get("status") if activation else None)] += 1
+            wu = sec.windows_update
+            if wu is None or wu.pending_count is None:
+                upd["unknown"] += 1
+            elif wu.pending_count > 0:
+                upd["pending"] += 1
+            else:
+                upd["up_to_date"] += 1
+        key = enc_key[risk.linux_encryption_state(raw) if linux else risk.encryption_state(raw)]
         setattr(enc, key, getattr(enc, key) + 1)
-        lock_state = risk.screen_lock(raw)[0]
-        setattr(lock, lock_state, getattr(lock, lock_state) + 1)
-        fw_state = risk.firewall_state(raw)[0]
+        if not linux:
+            lock_state = risk.screen_lock(raw)[0]
+            setattr(lock, lock_state, getattr(lock, lock_state) + 1)
+        fw_state = risk.linux_firewall_state(raw) if linux else risk.firewall_state(raw)[0]
         setattr(fw, fw_state, getattr(fw, fw_state) + 1)
         admin_state = risk.admins_state(raw)
         setattr(admins, admin_state, getattr(admins, admin_state) + 1)
@@ -189,7 +222,10 @@ def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetStatu
                 g["severity"] = r["severity"]
 
         software = d.software if isinstance(d.software, list) else None
-        dev_issues = risk.security_issues(rtype, ports, raw, _hardware(d), now, activation, software=software)
+        dev_issues = risk.security_issues(
+            rtype, ports, raw, _hardware(d), now, activation, software=software, linux=linux
+        )
+        dev_issues += rx.security_issues(restricted.get(d.id))
         sevs = {i["severity"] for i in dev_issues}
         if "critical" in sevs:
             critical += 1
@@ -221,7 +257,9 @@ def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetStatu
     )
     return SecurityFleetStatusOut(
         as_of=now,
-        totals=SecurityTotals(devices=len(devices), with_issues=with_issues, critical=critical, warning=warning),
+        totals=SecurityTotals(
+            devices=len(devices), with_issues=with_issues, critical=critical, warning=warning, linux=linux_count
+        ),
         antivirus=AntivirusCount(**av),
         updates=UpdatesCount(**upd),
         activation=ActivationCount(**act),
@@ -231,4 +269,5 @@ def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetStatu
         screen_lock=lock,
         firewall=fw,
         local_admins=admins,
+        restrictions=RestrictionCount(**rx.security_counts(restricted.values())),
     )

@@ -199,7 +199,7 @@ test.describe('staff with limited rights', () => {
     watch.allow(/\/api\/auth\/login$/, 401)
     await uiLogin(page, STAFF.username, STAFF.ownPassword)
     await expect(page.getByRole('alert')).toHaveText('Wrong username or password.')
-    await page.getByLabel('Password').fill(STAFF.newPassword)
+    await page.getByLabel('Password', { exact: true }).fill(STAFF.newPassword)
     await page.getByRole('button', { name: 'Sign in' }).click()
     await setOwnPassword(page, STAFF.newPassword, STAFF.ownPassword2)
     watch.expectClean()

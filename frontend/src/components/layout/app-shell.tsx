@@ -28,6 +28,7 @@ import {
   ScrollText,
   Settings,
   ShieldAlert,
+  ShieldBan,
   ShieldCheck,
   Sun,
   UserCog,
@@ -35,11 +36,13 @@ import {
   Waypoints,
   X,
 } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
 import { cn } from '@/lib/utils'
+import { apiGet } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { useTheme } from '@/lib/theme'
 import { usePending } from '@/lib/queries'
-import { JOB_PERMS } from '@/lib/control'
+import { JOB_PERMS, RESTRICTION_PERMS } from '@/lib/control'
 import type { Permission } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -86,6 +89,7 @@ const NAV: { section?: string; items: NavItem[] }[] = [
       { to: '/control/power', label: 'Power schedules', icon: CalendarClock, perm: 'power.schedule' },
       { to: '/control/messages', label: 'Messages', icon: MessageSquare, perm: 'messages.send' },
       { to: '/control/windows-updates', label: 'Windows updates', icon: RefreshCw, perm: 'updates.install' },
+      { to: '/control/restrictions', label: 'Restrictions', icon: ShieldBan, anyPerm: RESTRICTION_PERMS },
     ],
   },
   {
@@ -126,7 +130,7 @@ function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: (
   const pendingCount = can('devices.manage') ? (pending.data?.total ?? 0) : 0
 
   return (
-    <nav aria-label="Main" className="flex flex-1 flex-col gap-4 overflow-y-auto px-2 py-3">
+    <nav aria-label="Main" className="relative flex flex-1 flex-col gap-4 overflow-y-auto px-2 py-3">
       {NAV.map((group, gi) => {
         const items = group.items.filter((i) =>
           i.superOnly ? isSuperAdmin : i.anyPerm ? i.anyPerm.some((p) => can(p)) : !i.perm || can(i.perm),
@@ -186,6 +190,13 @@ function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: (
 
 function UserMenu() {
   const { user, logout } = useAuth()
+  // The server's version ("Orbit 0.2.6") at the bottom of the menu, so anyone can tell which build is running.
+  const health = useQuery({
+    queryKey: ['health'],
+    queryFn: () => apiGet<{ version: string }>('/health'),
+    staleTime: 10 * 60_000,
+    enabled: !!user,
+  })
   if (!user) return null
   const initials = (user.full_name || user.username)
     .split(/\s+/)
@@ -225,6 +236,12 @@ function UserMenu() {
           >
             <LogOut className="size-4" /> Log out
           </Dropdown.Item>
+          {health.data?.version ? (
+            <>
+              <Dropdown.Separator className="my-1 h-px bg-border" />
+              <Dropdown.Label className="px-2 py-1 text-xs text-subtle">Orbit {health.data.version}</Dropdown.Label>
+            </>
+          ) : null}
         </Dropdown.Content>
       </Dropdown.Portal>
     </Dropdown.Root>
@@ -253,7 +270,7 @@ export function AppShell() {
   const collapseLabel = collapsed ? 'Expand sidebar' : 'Collapse sidebar'
 
   return (
-    <div className="flex h-full">
+    <div className="relative flex h-full overflow-hidden">
       {!isMobile ? (
         <aside
           className="relative flex shrink-0 flex-col border-r border-border bg-surface"
@@ -344,7 +361,9 @@ export function AppShell() {
             <UserMenu />
           </div>
         </header>
-        <main className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
+        {/* relative: hidden helper text (sr-only, position absolute) stays inside this scroll box; without it a long
+            page made the whole window scroll and left an empty grey band under the app. */}
+        <main className="relative min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
           <Outlet />
         </main>
       </div>

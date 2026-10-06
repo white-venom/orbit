@@ -12,6 +12,7 @@ import {
   logonEventStatus,
   logonRangeStart,
   logonSource,
+  logonTypeHint,
   logonTypeLabel,
   type LogonRange,
 } from '@/lib/logons'
@@ -167,7 +168,7 @@ export function LogonsTable({
       hideBelow: 'lg',
       cell: (e) =>
         e.logon_type !== null ? (
-          <Tooltip content={`Windows logon type ${e.logon_type}`}>
+          <Tooltip content={logonTypeHint(e.logon_type)}>
             <span>{logonTypeLabel(e)}</span>
           </Tooltip>
         ) : (

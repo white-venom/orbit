@@ -1,0 +1,20 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {"version": [7, 2], "exit_status": 8},
+  "device": {"name": "/dev/sda", "info_name": "/dev/sda [SAT]", "type": "sat", "protocol": "ATA"},
+  "model_family": "Seagate BarraCuda 3.5",
+  "model_name": "ST2000DM008-2FR102",
+  "serial_number": "ZFL1ABCD",
+  "smart_status": {"passed": false},
+  "ata_smart_attributes": {
+    "revision": 10,
+    "table": [
+      {"id": 5, "name": "Reallocated_Sector_Ct", "value": 90, "worst": 90, "thresh": 10, "raw": {"value": 1288, "string": "1288"}},
+      {"id": 9, "name": "Power_On_Hours", "value": 63, "worst": 63, "thresh": 0, "raw": {"value": 32700, "string": "32700"}},
+      {"id": 187, "name": "Reported_Uncorrect", "value": 97, "worst": 97, "thresh": 0, "raw": {"value": 3, "string": "3"}},
+      {"id": 194, "name": "Temperature_Celsius", "value": 36, "worst": 45, "thresh": 0, "raw": {"value": 36, "string": "36 (0 18 0 0 0)"}}
+    ]
+  },
+  "power_on_time": {"hours": 32700},
+  "temperature": {"current": 36}
+}

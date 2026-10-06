@@ -143,6 +143,65 @@ Done for `orbit-test` on 2026-09-25 (all passwords are DPAPI files in `E:\Orbit-
   ```
 - Once a month, export the whole VM as an OVA (`06-move-to-xeon.md`).
 
+### Second copy on GitHub (encrypted)
+Why: the pulled backups sit on this PC; if it dies, they die with it. Each backup folder also goes, encrypted, to a separate **private** GitHub repo as a release file (not a git commit). Scripts: `infra\host\Push-OrbitBackupToGitHub.ps1` (upload) and `Get-OrbitBackupFromGitHub.ps1` (restore). No admin.
+
+**One time, in this order:**
+1. **Ops:** create the repo private, with one commit (a release needs one):
+   ```
+   gh repo create white-venom/orbit-backups --private --add-readme --description "Orbit encrypted backups"
+   ```
+   Leave "release immutability" off in its settings, or old tags can't be deleted.
+2. **The user:** choose the backup passphrase (asked twice, at least 16 characters, e.g. 5 or more random words):
+   ```
+   cd C:\Users\SUJEET\Downloads\Orbit\infra\host
+   powershell -ExecutionPolicy Bypass -File .\Push-OrbitBackupToGitHub.ps1 -SetPassphrase
+   ```
+   - It is saved DPAPI-protected for this Windows user only (`%LOCALAPPDATA%\OrbitBackup\passphrase.dpapi`), never printed or logged.
+   - **Keep a copy OFF this PC** (password manager on the phone, or paper in the office safe). Without it nobody can open the GitHub copies, and the saved copy dies with this PC.
+   - Check the written copy any time: `-TestPassphrase`.
+3. **First run by hand:** `-WhatIf` shows the plan (nothing changes), then run it without `-WhatIf`. It ends with `RESULT: OK` or `RESULT: FAIL`.
+4. **Every night:** `-RegisterTask` makes the task *Orbit backup to GitHub (your user name)*, daily at 02:30: it runs `Pull-OrbitBackup.ps1` (from the VM) and then the upload. It asks for your Windows password once (it goes to Task Scheduler; the script doesn't keep it), because the task runs while you are signed out.
+   - If Windows refuses, the script prints the exact lines for an admin to run.
+   - After a Windows password change, run `-RegisterTask` again.
+   - The separate *Orbit backup pull* task is then not needed.
+
+**What a run does:**
+- Refuses to upload unless the repo exists and is **PRIVATE**.
+- For each backup folder in `C:\Orbit-Backups\backups` that isn't on GitHub yet: checks its `SHA256SUMS`, zips and encrypts it, uploads it as release `backup-<yyyy-mm-dd_HHMM>` (one `orbit-backup-<stamp>.orbitbak` file; the release notes hold its SHA-256).
+- Then downloads it again, checks the SHA-256, decrypts it into a temporary folder and compares every file. A copy that fails this is deleted from GitHub again, and the next run retries.
+- Retention: the newest backup of each of the last **14 days** with a backup, plus the first backup of each of the last **12 months**. Older `backup-*` releases are deleted with their tags. Other releases are never touched.
+- Log: `C:\Orbit-Backups\logs\github-backup.log`. Exit code 0 = OK, 1 = a backup failed, 2 = setup problem (no passphrase, gh not signed in, repo missing or not private).
+- Temporary files: `C:\Orbit-Backups\github-work` (you, SYSTEM and Administrators only), emptied after each backup.
+- Encryption (file format at the top of `OrbitBackup.Common.ps1`): AES-256-CBC + HMAC-SHA256 (encrypt-then-MAC), key from the passphrase with PBKDF2-SHA256, 600,000 iterations, a random salt and IV per file. GCM isn't in Windows PowerShell 5.1's .NET.
+- **Once a month, a test restore:** `powershell -ExecutionPolicy Bypass -File .\Get-OrbitBackupFromGitHub.ps1 -VerifyOnly` (downloads the newest, decrypts it, checks it, keeps nothing).
+
+### Restore from GitHub (this PC is dead)
+On any Windows PC (the Xeon, or a new machine):
+1. Install the GitHub CLI (https://cli.github.com, or the portable zip) and sign in: `gh auth login` (white-venom, or an account that can read the backup repo).
+2. Get the Orbit scripts: `gh repo clone white-venom/orbit`, then `cd orbit\infra\host`.
+3. See the backups: `powershell -ExecutionPolicy Bypass -File .\Get-OrbitBackupFromGitHub.ps1 -List`
+4. Get one (leave out `-Tag` for the newest):
+   ```
+   powershell -ExecutionPolicy Bypass -File .\Get-OrbitBackupFromGitHub.ps1 -Tag 2026-10-05_0130 -Destination C:\Orbit-Restore
+   ```
+   - Type the passphrase from your copy kept off the old PC.
+   - It downloads the file (`gh release download`), checks the SHA-256 against the release notes, then the passphrase and the HMAC tag over the whole file (a wrong passphrase or a changed file is refused before anything is decrypted). Then it decrypts and unpacks to `C:\Orbit-Restore\<stamp>` (you, SYSTEM and Administrators only) and checks `SHA256SUMS`.
+   - No GitHub CLI? Download the `.orbitbak` file from the release page in a browser and use `-File <path to the .orbitbak>` instead of `-Tag`.
+5. Build the new host and VM: `01-admin-one-time.md`, `02-create-vm.md`, then steps 1–3 of this guide. Or import the newest monthly OVA (`06-move-to-xeon.md`) and bring it up to date with the backup.
+6. Restore the folder into the VM with `Restore-OrbitBackup.ps1` when the repo has it (`Get-Help .\Restore-OrbitBackup.ps1 -Detailed`). Until then, by hand. What each file holds:
+
+   | File | Restores |
+   |---|---|
+   | `orbit-secrets.tar.gz` | `/opt/orbit`: `.env`, `meshcentral/config.json`, `orbit-root-ca.crt` (same keys and root CA, so PCs keep trusting the server) |
+   | `caddy-data.tar.gz` | Caddy's `/data` (the Orbit root CA) |
+   | `meshcentral.tar.gz` | MeshCentral's `/opt/meshcentral` (devices, agent certificates, users) |
+   | `globals.sql`, `orbit.dump`, `zabbix.dump` | PostgreSQL: `psql -f globals.sql`, then `pg_restore` into the `orbit` and `zabbix` databases |
+   | `agent-packages.tar.gz`, `orbit-releases-packages.tar.gz` | `/opt/orbit/agent-packages` and the backend's `/srv/orbit-releases` (signed agent updates) |
+   | `n8n.tar.gz` | n8n's `/home/node/.n8n` (only once n8n runs) |
+7. If the new server has another IP, point the agents to it (`06-move-to-xeon.md`, step 5).
+8. Delete `C:\Orbit-Restore` when done (it holds the server's secrets).
+
 ## 9. MeshCentral: certificate check and 2-step verification
 Why: `docs/security-review.md`, N1 and N3.
 

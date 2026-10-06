@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import __version__
+from . import __version__, policy_signing
 from .agent_updates import RateLimiter
 from .agent_updates import seed_demo as seed_demo_agent_updates
 from .bootstrap import ensure_admin, warn_insecure
@@ -29,8 +29,12 @@ from .middleware import ApiHardeningMiddleware
 from .pc_data import pc_data_loop
 from .power import schedule_loop
 from .providers import build_provider
+from .restrictions import ensure_defaults as ensure_restriction_profiles
+from .restrictions import policy_loop
+from .retention import retention_loop
 from .routers import (
     agent_installer,
+    agent_push,
     agent_updates,
     audit,
     auth,
@@ -52,6 +56,7 @@ from .routers import (
     rdp,
     remote,
     reports,
+    restrictions,
     screenshots,
     scripts,
     setup,
@@ -63,7 +68,10 @@ from .routers import (
 )
 from .routers import discovery as discovery_routes
 from .routers import logons as logons_routes
+from .routers import restriction_requests as restriction_request_routes
+from .routers import retention as retention_routes
 from .security import LoginLimiter, SecretBox, TotpReplayGuard
+from .totp_secrets import encrypt_plain_secrets as encrypt_plain_totp_secrets
 from .windows_updates import restart_followup_loop
 
 log = logging.getLogger("orbit")
@@ -111,8 +119,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             Base.metadata.create_all(app.state.engine)
         warn_insecure(settings)
+        try:
+            policy_signing.ensure_key(settings.policy_key_dir)  # the restriction policy's signing key (first start)
+        except OSError:
+            log.exception("Policy signing key: cannot read or create it in %s", settings.policy_key_dir)
         with app.state.sessionmaker() as db:
             ensure_admin(db, settings)
+            try:
+                encrypt_plain_totp_secrets(db, app.state.secret_box)  # 2-step secrets from older versions
+            except Exception:
+                db.rollback()
+                log.exception("2-step secrets: could not encrypt the plain values")
+            # Phase 3: the example restriction profiles on the first start, every setting report only.
+            ensure_restriction_profiles(db)
             if settings.data_source == "demo" and settings.auto_seed:
                 from .seed import is_empty, seed_demo
 
@@ -144,11 +163,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ),
                 # Windows updates with "restart after install": the restart goes through the power rules.
                 asyncio.create_task(restart_followup_loop(factory, app.state.provider, control_stop)),
+                # Data kept: old history is deleted once a night (01:30 IST), in small batches.
+                asyncio.create_task(retention_loop(factory, control_stop)),
             ]
             if settings.data_source == "zabbix":
                 # Work hours, app usage and PC events from agent 0.2.4 (demo mode seeds them instead).
                 control_tasks.append(
                     asyncio.create_task(pc_data_loop(factory, app.state.provider, settings, control_stop))
+                )
+                # Phase 3: restriction states from agent 0.3.0's orbit.policy (demo mode seeds them instead).
+                control_tasks.append(
+                    asyncio.create_task(policy_loop(factory, app.state.provider, settings, control_stop))
                 )
         try:
             yield
@@ -211,6 +236,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(agent_updates.agent_router, prefix="/api")
     app.include_router(agent_updates.router, prefix="/api")
     app.include_router(agent_installer.router, prefix="/api")
+    # Install Orbit on a PC by its IP, through a relay PC (importing agent_push registers the job handler).
+    app.include_router(agent_push.router, prefix="/api")
+    app.include_router(agent_push.agent_router, prefix="/api")
     app.include_router(usage.router, prefix="/api")
     # Phase 2 control
     for r in (remote, power, jobs, scripts, software, screenshots, disk_health):
@@ -218,6 +246,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Phase 2b: Orbit Setup, PC data from agent 0.2.4, reports, messages and Windows updates
     for r in (setup, install_codes, pc_data, reports, compliance, messages, updates):
         app.include_router(r.router, prefix="/api")
+    # Phase 3: restrictions (the agent's GET /api/agent/policy and the dashboard API)
+    app.include_router(restrictions.agent_router, prefix="/api")
+    app.include_router(restrictions.router, prefix="/api")
+    # Phase 3: "Ask IT for USB access" (the tray's /api/agent/usb-requests, Restrictions -> Requests)
+    app.include_router(restriction_request_routes.agent_router, prefix="/api")
+    app.include_router(restriction_request_routes.router, prefix="/api")
+    # Settings > Data kept (how long history is kept)
+    app.include_router(retention_routes.router, prefix="/api")
     return app
 
 

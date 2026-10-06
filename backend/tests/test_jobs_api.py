@@ -207,6 +207,14 @@ def test_control_devices_for_the_picker(admin: TestClient) -> None:
     assert all(d["branch_name"] == "Branch 1" for d in items)
     pc = next(d for d in items if d["hostname"] == "BR1-R1-PC01")
     assert pc["linked"] is True and pc["online"] is True
+    # The PC itself by the monitoring, so the picker can tell "remote-control link offline" from "PC offline" (B8).
+    with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        d = db.get(Device, pc["id"])
+        assert d is not None
+        d.last_online_state = "offline"
+        db.commit()
+    again = c.get("/api/control/devices", params={"right": "scripts.run"}).json()["items"]
+    assert next(x for x in again if x["id"] == pc["id"])["pc_online"] is False
     everything = admin.get("/api/control/devices", params={"right": "power.control"}).json()
     types = {d["type"] for d in everything["items"]}
     assert types <= {"pc", "server", "rdp_server", "shared_pc", "rdp_client"} and "switch" not in types

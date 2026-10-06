@@ -5,6 +5,10 @@ The agent (0.2.3+) adds a `physical_disks` list to `orbit.inventory`, each disk 
 `predict_failure` (SMART, root\\wmi) and, when readable as SYSTEM, reliability counters (temperature, wear,
 power-on hours, uncorrected read/write errors).
 
+The Linux agent sends the same fields from `smartctl` (the disk's own SMART self-check: `health` healthy / unhealthy,
+`operational_status` "OK" / "Predictive Failure"), so the reasons name who judged the disk: "Windows" on Windows (and
+when the OS is not known yet), "SMART" on Linux (`os_family`, from app/linux.py).
+
 This turns them into a plain state per disk and per device (ok / warning / critical / unknown) with short reasons.
 The low-free-space check stays in risk.py (Security), so it is not repeated here.
 """
@@ -43,23 +47,29 @@ def _worst(states: list[str]) -> str:
     return min(states, key=lambda s: _ORDER.get(s, 2))
 
 
-def disk_state(disk: dict[str, Any]) -> tuple[str, list[str]]:
-    """(state, reasons) for one physical disk dict from the agent."""
+def reported_by(os_family: str | None = None) -> str:
+    """Who judged the disk, for the reason texts: SMART on Linux (smartctl), else Windows."""
+    return "SMART" if os_family == "linux" else "Windows"
+
+
+def disk_state(disk: dict[str, Any], os_family: str | None = None) -> tuple[str, list[str]]:
+    """(state, reasons) for one physical disk dict from the agent (os_family: windows / linux / None)."""
     reasons: list[tuple[str, str]] = []  # (severity, text)
+    by = reported_by(os_family)
     health = str(disk.get("health") or "unknown").lower()
     op = str(disk.get("operational_status") or "").lower()
     predict = disk.get("predict_failure")
 
     if health == "unhealthy":
-        reasons.append(("critical", "Windows reports this disk as unhealthy"))
+        reasons.append(("critical", f"{by} reports this disk as unhealthy"))
     if predict is True:
         reasons.append(("critical", "The disk predicts a failure: back it up and replace it"))
     if "predictive failure" in op or "failed media" in op or "device hardware error" in op:
-        reasons.append(("critical", f"Windows reports the disk as {disk.get('operational_status')}"))
+        reasons.append(("critical", f"{by} reports the disk as {disk.get('operational_status')}"))
     if health == "warning":
-        reasons.append(("warning", "Windows reports a warning for this disk"))
+        reasons.append(("warning", f"{by} reports a warning for this disk"))
     if op and ("degraded" in op or "threshold exceeded" in op or "abnormal latency" in op):
-        reasons.append(("warning", f"Windows reports the disk as {disk.get('operational_status')}"))
+        reasons.append(("warning", f"{by} reports the disk as {disk.get('operational_status')}"))
 
     wear = _int(disk.get("wear_pct"))
     if wear is not None:
@@ -105,11 +115,11 @@ def has_disk_health(hardware: Any) -> bool:
     return any("health" in d for d in _physical_disks(hardware))
 
 
-def disk_reports(hardware: Any) -> list[dict[str, Any]]:
+def disk_reports(hardware: Any, os_family: str | None = None) -> list[dict[str, Any]]:
     """Per-disk report dicts (model, size, media, health, state, reasons, some counters)."""
     out: list[dict[str, Any]] = []
     for d in _physical_disks(hardware):
-        state, reasons = disk_state(d)
+        state, reasons = disk_state(d, os_family)
         out.append(
             {
                 "model": d.get("model") or None,
@@ -134,10 +144,10 @@ def device_state(hardware: Any) -> str:
     return _worst([r["state"] for r in disk_reports(hardware)])
 
 
-def device_reasons(hardware: Any) -> list[str]:
+def device_reasons(hardware: Any, os_family: str | None = None) -> list[str]:
     """All warning/critical reasons across a device's disks (deduplicated, order kept)."""
     seen: list[str] = []
-    for r in disk_reports(hardware):
+    for r in disk_reports(hardware, os_family):
         for text in r["reasons"]:
             if text not in seen:
                 seen.append(text)

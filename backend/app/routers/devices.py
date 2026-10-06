@@ -5,9 +5,11 @@ from __future__ import annotations
 import ipaddress
 import re
 import uuid
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
 from .. import audit, device_identity, rdp_clients, risk
@@ -15,11 +17,12 @@ from .. import setup as orbit_setup
 from ..data_usage import DATA_SORTS, DeviceSort
 from ..data_usage import sort_value as data_sort_value
 from ..db import LIKE_ESCAPE, contains_pattern
-from ..deps import DbDep, ProviderDep, ScopeDep, check_step_up, require_permission
+from ..deps import DbDep, ProviderDep, ScopeDep, SuperAdminStepUpDep, check_step_up, require_permission
+from ..device_purge import purge_device
 from ..device_users import users_info
 from ..errors import ApiError, not_found
 from ..live import ensure_fresh
-from ..models import Branch, Device, Network, Room, User
+from ..models import Branch, Device, Enrollment, Event, Network, Room, User
 from ..net_purpose import IpNet, effective_internet, in_network
 from ..providers.base import METRIC_UNITS
 from ..providers.zabbix import ZabbixError
@@ -235,11 +238,45 @@ def list_devices(
     return DeviceList(items=[r[2] for r in rows[offset : offset + limit]], total=len(rows), as_of=utcnow())
 
 
+def _requested_at(db: DbDep, devices: list[Device]) -> dict[int, datetime]:
+    """When each pending device asked to join: its newest Orbit Setup enrollment (or "Change details" on the PC),
+    matched by device or device_key. Devices without one are left out (the caller uses when Orbit first saw them)."""
+    ids = {d.id for d in devices}
+    by_key = {d.device_key: d.id for d in devices if d.device_key}
+    if not ids:
+        return {}
+    rows = db.execute(
+        select(Enrollment.device_id, Enrollment.device_key, Enrollment.updated_at).where(
+            or_(Enrollment.device_id.in_(ids), Enrollment.device_key.in_(list(by_key)))
+        )
+    ).all()
+    out: dict[int, datetime] = {}
+    for device_id, key, at in rows:
+        did = device_id if device_id in ids else by_key.get(key)
+        if did is not None and at is not None and (did not in out or at > out[did]):
+            out[did] = at
+    # A retired PC that reports again comes back to Pending with a "new_device" event: that is its new request
+    # (otherwise it would show the day Orbit first saw it, months ago).
+    back = db.execute(
+        select(Event.device_id, func.max(Event.at))
+        .where(Event.kind == "new_device", Event.device_id.in_(ids))
+        .group_by(Event.device_id)
+    ).all()
+    for did, at in back:
+        if did is not None and at is not None and (did not in out or at > out[did]):
+            out[did] = at
+    return out
+
+
 @router.get("/pending", response_model=PendingList)
 def pending_devices(db: DbDep, provider: ProviderDep, scope: ScopeDep, _: ViewDep) -> PendingList:
     query = _scoped(device_list_query().where(Device.state == "pending"), scope)
     devices = list(db.scalars(query.order_by(Device.created_at.desc(), Device.id.desc())).unique().all())
-    items = [r[2] for r in summaries(db, provider, devices)]
+    asked = _requested_at(db, devices)
+    items = []
+    for d, _live, s in summaries(db, provider, devices):
+        s.requested_at = asked.get(d.id) or d.created_at
+        items.append(s)
     return PendingList(items=items, total=len(items))
 
 
@@ -656,6 +693,49 @@ def resolve_identity(
     db.expire_all()
     d = _get_visible(db, scope, d.id)
     return _detail(db, provider, scope, d)
+
+
+class PurgeIn(BaseModel):
+    confirm_hostname: str = Field(max_length=128)
+
+
+class PurgeOut(BaseModel):
+    hostname: str
+    deleted: dict[str, int]
+    zabbix_note: str
+
+
+@router.post("/{device_id}/purge", response_model=PurgeOut)
+def purge_device_route(
+    device_id: int, body: PurgeIn, request: Request, db: DbDep, user: SuperAdminStepUpDep
+) -> PurgeOut:
+    """Delete a RETIRED device and everything tied to it, for good (super admin + "Confirm it's you"). The body must
+    repeat the hostname. The audit log stays; one `device.purge` row is added. The Zabbix host is not touched."""
+    d = db.get(Device, device_id)
+    if d is None:
+        raise not_found("Device")
+    if d.state != "retired":
+        raise ApiError(409, "not_retired", "Only a retired device can be deleted for good. Retire it first.")
+    if body.confirm_hostname != d.hostname:
+        raise ApiError(422, "hostname_mismatch", "The hostname you typed does not match this device")
+    hostname, serial, dev_id = d.hostname, d.serial, d.id
+    counts = purge_device(db, d)
+    audit.record(
+        db,
+        request,
+        user,
+        "device.purge",
+        "device",
+        dev_id,
+        {"hostname": hostname, "serial": serial, "deleted": counts},
+        commit=False,
+    )
+    db.commit()
+    return PurgeOut(
+        hostname=hostname,
+        deleted=counts,
+        zabbix_note="The Zabbix host was not touched. Remove it in Zabbix if it is still there.",
+    )
 
 
 @router.delete("/{device_id}", status_code=204)

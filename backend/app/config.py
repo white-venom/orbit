@@ -7,6 +7,7 @@ import hashlib
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEV_SECRET = "orbit-dev-secret-change-me-before-going-live"
@@ -42,6 +43,9 @@ class Settings(BaseSettings):
     # Host header is always allowed, so this is only needed behind proxies that rewrite Host.
     allowed_origins: str = ""
     session_hours: int = 12
+    # Days a sign-in with "Remember me on this computer" lasts (1-30). Without it the cookie ends when the browser
+    # closes, and after session_hours at most.
+    remember_days: int = Field(default=7, ge=1, le=30)
     # Fernet key for firewall secrets. Empty = derived from secret_key (fine for dev only).
     encryption_key: str = ""
     bootstrap_admin_user: str | None = None
@@ -97,6 +101,9 @@ class Settings(BaseSettings):
     mesh_public_url: str = "https://mesh.orbit:8443"
     # The address PCs use for Orbit itself (software downloads, screenshot uploads with one-time tokens).
     public_url: str = "https://orbit:8443"
+    # The restriction policy's signing key (app/policy_signing.py): made on first start, private file mode 600. In
+    # Docker its own volume. Never in git, never served; only the public key is (GET /api/agent/policy-key).
+    policy_key_dir: str = "./policy-key"
     # Uploaded software installers (app/software.py). Read-write for the backend only.
     package_store_dir: str = "./package-store"
     # Seconds between control job runs (app/jobs.py) and MeshCentral device syncs.

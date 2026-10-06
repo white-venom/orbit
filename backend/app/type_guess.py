@@ -21,6 +21,12 @@ Rules (decision in docs/project/DECISIONS.md, 2026-09-25):
 4. Server OS on a desktop, tower, laptop or other chassis: shared_pc when more than one user was seen
    (a desktop that several people use, e.g. over RDP), else server.
 5. Server OS with an unknown chassis (older agent): rdp_server with the RDP role, else server.
+
+Linux devices (os_family "linux", the Linux agent; never an RDP server or shared PC):
+6. a server distribution (os.product_type "server", or "Server" in the name) or a rack / server chassis -> server;
+7. a desktop (a desktop environment, a graphical session now, or product type "workstation") -> pc;
+8. the agent says there is no desktop, or a virtual machine without desktop data -> server;
+9. otherwise (nothing reported about a desktop) -> pc.
 """
 
 from __future__ import annotations
@@ -59,6 +65,26 @@ def is_server_os(os_name: str, product_type: str) -> bool:
     return "server" in os_name.lower()
 
 
+def guess_linux(os_name: str, product_type: str, chassis: str, desktop: bool | None) -> TypeGuess:
+    """Rules 6-9: a Linux device is a server or a PC (no RDP roles: those are Windows Remote Desktop)."""
+    name = os_name or "Linux"
+    if product_type in SERVER_PRODUCT_TYPES or "server" in name.lower():
+        return TypeGuess("server", f"{name}, server edition")
+    if chassis in ("rack", "server"):
+        return TypeGuess("server", f"{CHASSIS_TEXT[chassis]}, {name}")
+    if desktop is True:
+        if chassis == "laptop":
+            return TypeGuess("pc", f"Laptop, {name}")
+        return TypeGuess("pc", f"{name} with a desktop")
+    if desktop is False:
+        return TypeGuess("server", f"{name}, no desktop session")
+    if chassis == "vm":
+        return TypeGuess("server", f"Virtual machine, {name}")
+    if chassis == "laptop":
+        return TypeGuess("pc", f"Laptop, {name}")
+    return TypeGuess("pc", f"{name} (desktop not reported)")
+
+
 def guess_device_type(
     *,
     os_name: str = "",
@@ -68,10 +94,14 @@ def guess_device_type(
     users_seen: int = 0,
     rdp_users: int = 0,
     rdp_client_seen: bool = False,
+    os_family: str = "",
+    desktop: bool | None = None,
 ) -> TypeGuess:
     os_name = (os_name or "").strip()
     product_type = (product_type or "").strip().lower()
     chassis = (chassis or "").strip().lower()
+    if (os_family or "").strip().lower() == "linux":
+        return guess_linux(os_name, product_type, chassis, desktop)
     if not os_name and not product_type:
         if rdp_role:
             return TypeGuess("rdp_server", "Installed as an RDP server, no inventory yet")

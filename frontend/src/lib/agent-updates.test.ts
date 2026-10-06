@@ -4,6 +4,7 @@ import {
   canRollBackTo,
   compareVersions,
   formatSize,
+  canPauseRollout,
   rolloutStatus,
   STATE_ORDER,
   targetSummary,
@@ -47,11 +48,22 @@ describe('agent updates helpers', () => {
     expect(targetSummary({ target: 'rooms', target_labels: ['HO / R1', 'HO / R2'], percent: 100 })).toBe('2 rooms')
   })
 
-  it('shows paused, active and done rollouts', () => {
+  it('shows paused, active and finished rollouts (older backends without a state)', () => {
     expect(rolloutStatus({ paused: true, devices_governed: 3, devices_updated: 3 }).label).toBe('Paused')
-    expect(rolloutStatus({ paused: false, devices_governed: 3, devices_updated: 3 })).toEqual({ kind: 'ok', label: 'Done' })
+    expect(rolloutStatus({ paused: false, devices_governed: 3, devices_updated: 3 })).toMatchObject({ kind: 'ok', label: 'Finished' })
     expect(rolloutStatus({ paused: false, devices_governed: 3, devices_updated: 1 }).label).toBe('Active')
     expect(rolloutStatus({ paused: false, devices_governed: 0, devices_updated: 0 }).label).toBe('Active')
+  })
+
+  it("uses the server's state: superseded and finished rollouts have nothing to pause (QA B3)", () => {
+    const base = { paused: false, devices_governed: 0, devices_updated: 0 }
+    expect(rolloutStatus({ ...base, state: 'superseded' })).toMatchObject({ kind: 'unknown', label: 'Superseded' })
+    expect(canPauseRollout({ ...base, state: 'superseded' })).toBe(false)
+    expect(canPauseRollout({ ...base, devices_governed: 2, devices_updated: 2, state: 'finished' })).toBe(false)
+    expect(canPauseRollout({ ...base, devices_governed: 2, state: 'active' })).toBe(true)
+    expect(canPauseRollout({ ...base, paused: true, state: 'paused' })).toBe(true)
+    // Older backend, everything updated: finished, no Pause either.
+    expect(canPauseRollout({ ...base, devices_governed: 1, devices_updated: 1 })).toBe(false)
   })
 
   it('allows a rollback only to an older version with a signed authorization', () => {

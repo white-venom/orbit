@@ -44,6 +44,9 @@ export type Permission =
   | 'reports.work_hours'
   | 'reports.app_usage'
   | 'reports.compliance'
+  | 'restrictions.view'
+  | 'restrictions.assign'
+  | 'restrictions.unlock'
   | 'firewall.control'
   | 'audit.view'
 
@@ -168,6 +171,8 @@ export interface DeviceSummary {
   room_name: string | null
   primary_ip: string | null
   os_name: string | null
+  /** windows | linux (the Linux agent's os.family, else the OS name); null / missing = not known yet. */
+  os_family?: OsFamily | null
   logged_in_user: string | null
   uptime_seconds: number | null
   last_seen_at: Ts | null
@@ -179,6 +184,9 @@ export interface DeviceSummary {
   users_count?: number | null
   /** Scan-found devices only: printer | windows | camera | network_device | linux | web_device | unknown */
   guessed_kind?: string | null
+  /** Scan-found devices only: the last scan that still listed it (a PC's network list keeps old entries for days).
+   *  last_seen_at moves only when a PC confirmed it answered. */
+  discovery_listed_at?: Ts | null
   /** How Orbit learned about the device. "rdp" = agentless PC seen only as an RDP client. */
   discovered_by?: DiscoveredBy
   /** server / rdp_server only: the branch whose PCs use it, and the default room for its new clients. */
@@ -208,6 +216,8 @@ export interface DeviceSummary {
   storage_free_gb?: number | null
   antivirus?: AntivirusBrief | null
   windows_activation?: WindowsActivation | null
+  /** Connected monitors: the EDID count, else the most screens any session reports; null = not known (older backends: missing). */
+  monitors_count?: number | null
   /** Data used (all traffic of the network cards, agent counters, IST days); null = no data. See lib/data-usage.ts. */
   data_today?: DataTotals | null
   data_7d?: DataTotals | null
@@ -223,6 +233,30 @@ export interface DeviceSummary {
   asset_tag?: string | null
   /** The PC's user agreed once, at install; null = no consent recorded. */
   consent?: DeviceConsent | null
+  /** Pending list only: when the PC asked to join (its newest Orbit Setup enrollment, else when Orbit first saw it). */
+  requested_at?: string | null
+}
+
+export type OsFamily = 'windows' | 'linux'
+
+/** Linux agent: package updates waiting (security ones apart when the distribution can tell). */
+export interface LinuxUpdates {
+  pending_count: number | null
+  security_count: number | null
+  reboot_required: boolean | null
+  last_upgrade_at: Ts | null
+  /** apt | dnf | yum | zypper | pacman */
+  manager: string | null
+}
+/** Linux agent: the firewall (ufw, firewalld, nftables, iptables). */
+export interface LinuxFirewall {
+  enabled: boolean | null
+  tool: string | null
+}
+/** Linux agent: LUKS disk encryption; root = the root file system. */
+export interface Luks {
+  root: 'on' | 'off' | 'unknown'
+  volumes: { device: string | null; mount: string | null; encrypted: boolean | null }[]
 }
 
 /** Consent from Orbit Setup: when, the name the PC's user typed, the consent text version. */
@@ -432,6 +466,10 @@ export interface DeviceDetail extends DeviceSummary {
     build: string | null
     install_date: Ts | null
     last_boot_at: Ts | null
+    /** Linux devices: "linux", the kernel and the desktop environment ("GNOME"; null = none). */
+    family?: OsFamily | null
+    kernel?: string | null
+    desktop?: string | null
   }
   ips: { interface: string; ip: string; prefix: number; mac: string | null; gateway: string | null; dhcp: boolean }[]
   open_ports: { proto: 'tcp' | 'udp'; port: number; address: string; process: string | null }[]
@@ -445,6 +483,10 @@ export interface DeviceDetail extends DeviceSummary {
     local_admins?: LocalAdmin[] | null
     screen_lock?: ScreenLock | null
     firewall?: WindowsFirewall | null
+    // Linux agent (lib/linux.ts). null / missing = not reported. local_admins holds the sudo / wheel members there.
+    linux_updates?: LinuxUpdates | null
+    linux_firewall?: LinuxFirewall | null
+    luks?: Luks | null
   }
   risky_ports: RiskyPort[]
   /** Installed programs that match a risky-software rule (older backends: missing). */
@@ -533,11 +575,13 @@ export interface WindowsFirewall {
 
 /**
  * zabbix_host: a second Zabbix host reports this device's key (critical). mesh_node: a different MeshCentral node id
- * was reported (warning). Nothing from the claim is used until an admin decides (POST /devices/{id}/identity).
+ * was reported (warning). os_family: the device reports another OS (Windows / Linux) and nothing confirms it
+ * (critical; its current rules stay on). Nothing from the claim is used until an admin decides
+ * (POST /devices/{id}/identity).
  */
 export interface IdentityClaim {
   id: number
-  kind: 'zabbix_host' | 'mesh_node'
+  kind: 'zabbix_host' | 'mesh_node' | 'os_family'
   severity: 'critical' | 'warning'
   host_id: string | null
   host_name: string | null
@@ -549,9 +593,12 @@ export interface IdentityClaim {
   current_mesh_node_id: string | null
   first_seen_at: Ts
   last_seen_at: Ts | null
+  /** os_family: the OS the device reports, and the one Orbit keeps now. */
+  os_family?: 'windows' | 'linux' | null
+  current_os_family?: 'windows' | 'linux' | null
 }
 
-export type IdentityAction = 'keep' | 'move' | 'accept_mesh'
+export type IdentityAction = 'keep' | 'move' | 'accept_mesh' | 'accept_os'
 
 /** GET /auth/step-up: whether this browser confirmed "it's you" in the last 5 minutes. */
 export interface StepUpState {
@@ -653,6 +700,19 @@ export interface DeviceUser {
   /** Established TCP connections of the user's programs: a network-activity hint, not bytes. */
   connections: number | null
   top_apps: UserApp[]
+  /** Agent 0.3.0: the session helper's agent version (null: older helper, none, or older agent; older backends: missing). */
+  helper_version?: string | null
+  /** Set when the session's helper is older than the device's agent, or missing (shown under the user name). */
+  helper_note?: string | null
+  /** This session's screens (a Remote Desktop session with several monitors too); null = not reported (older agent / helper). */
+  screens?: Screen[] | null
+}
+
+/** One screen of a session: resolution in pixels. */
+export interface Screen {
+  w: number
+  h: number
+  primary: boolean
 }
 
 export interface UsersTotals {
@@ -731,6 +791,8 @@ export interface MarketHours {
   start: string
   end: string
   days: number[]
+  /** The close while US daylight saving is off (MCX: "23:55", early November to mid March); absent = `end` all year. */
+  winter_end?: string | null
 }
 
 export interface ProbeCheck {
@@ -910,6 +972,8 @@ export type SecurityIssueKind =
   | 'screen_lock_off'
   | 'firewall_off'
   | 'too_many_admins'
+  // Phase 3: an enforced restriction found changed on the PC
+  | 'restriction_drift'
 
 export interface RiskyPort {
   proto: 'tcp' | 'udp'
@@ -952,7 +1016,8 @@ export interface FleetIssue extends SecurityIssue {
 
 export interface SecurityFleet {
   as_of: Ts
-  totals: { devices: number; with_issues: number; critical: number; warning: number }
+  /** linux: Linux devices among `devices` (they count only where their rule applies; older backends: missing). */
+  totals: { devices: number; with_issues: number; critical: number; warning: number; linux?: number }
   antivirus: { ok: number; off: number; outdated: number; unknown: number }
   updates: { up_to_date: number; pending: number; unknown: number }
   /** not_licensed = unlicensed, grace period or notification; unknown = not reported yet or the check failed. */
@@ -964,6 +1029,21 @@ export interface SecurityFleet {
   screen_lock?: { ok: number; off: number; long: number; unknown: number; not_reported: number; max_minutes: number }
   firewall?: { on: number; off: number; unknown: number; not_reported: number }
   local_admins?: { ok: number; too_many: number; unknown: number; not_reported: number; limit: number }
+  /** Phase 3 restrictions: devices that get a policy, by overall state (older backends: missing). */
+  restrictions?: {
+    devices: number
+    compliant: number
+    drift: number
+    error: number
+    pending: number
+    not_supported: number
+    report_only: number
+    off: number
+    not_reported: number
+    paused: number
+    /** Stopped reporting after a drift (older backends: missing). */
+    silent?: number
+  } | null
 }
 
 export interface HealthInfo {

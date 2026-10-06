@@ -87,7 +87,9 @@ test.describe('agent updates', () => {
     expect(data.rollouts[0].paused).toBe(true)
     for (const id of mine.target_ids) expect(data.devices.find((d) => d.device_id === id)?.state).toBe('paused')
     await rollouts.getByRole('button', { name: 'Resume the 0.2.0 rollout' }).first().click()
-    await expect(rollouts.getByRole('button', { name: 'Pause the 0.2.0 rollout' })).toHaveCount(2)
+    // Finished and superseded rollouts have no Pause button, so only the new one is sure to have it again.
+    await expect(rollouts.getByRole('row').nth(1).getByRole('button', { name: 'Pause the 0.2.0 rollout' })).toBeVisible()
+    await expect(rollouts.getByRole('button', { name: 'Resume the 0.2.0 rollout' })).toHaveCount(0)
 
     // ---- signed rollback to 0.1.0 for a quarter of all devices, then widen to all
     await versions.getByRole('button', { name: 'Roll back to 0.1.0' }).click()

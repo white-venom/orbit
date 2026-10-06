@@ -32,8 +32,11 @@ from ..remote import (
 )
 from ..scope import Scope
 from ..timeutil import Ts, iso
+from .files import router as files_router
 
 router = APIRouter(tags=["remote"])
+# Remote -> Files: Orbit's own file explorer (routers/files.py) is served with the remote routes.
+router.include_router(files_router)
 
 Kind = Literal["desktop", "terminal", "files"]
 # MeshCentral's share ids ("publicid"): random base64-like text.

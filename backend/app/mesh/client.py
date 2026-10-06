@@ -33,7 +33,7 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -57,6 +57,9 @@ from .base import (
     ShareLink,
     Shell,
 )
+from .files import CONNECT_TIMEOUT as FILES_CONNECT_TIMEOUT
+from .files import CONSENT_TIMEOUT as FILES_CONSENT_TIMEOUT
+from .files import FILES_PROTOCOL, RelayFiles, relay_cookie
 
 log = logging.getLogger("orbit.mesh")
 # The websockets library logs the request line (with the login cookie) at debug level: keep it quiet.
@@ -152,13 +155,35 @@ def _ps_quote(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
+def _sh_quote(text: str) -> str:
+    return "'" + text.replace("'", "'\"'\"'") + "'"
+
+
+def build_sh_launcher(script: str, marker: str) -> str:
+    """The one /bin/sh line MeshCentral's Linux agent runs (runcommands type 3): the bash script travels base64-encoded
+    (UTF-8, LF line ends), is written to a private temporary file (mktemp: mode 600) and runs with bash (sh where
+    bash is missing), its stdin closed; stdout and stderr are returned, then one line `<marker><exit code>`. The file
+    is deleted afterwards."""
+    body = script.replace("\r\n", "\n").replace("\r", "\n")
+    b64 = base64.b64encode(body.encode("utf-8")).decode("ascii")
+    return (
+        "c=1;f=$(mktemp /tmp/orbit-XXXXXXXXXX)&&"
+        f"printf '%s' '{b64}'|base64 -d >\"$f\"&&"
+        '{ if command -v bash >/dev/null 2>&1;then bash "$f";else sh "$f";fi;} </dev/null 2>&1;c=$?;'
+        '[ -n "$f" ]&&rm -f "$f";'
+        f'echo;echo {_sh_quote(marker)}"$c"'
+    )
+
+
 def build_launcher(script: str, shell: Shell, marker: str) -> str:
-    """The one PowerShell line MeshCentral sends to the PC.
+    """The one PowerShell line MeshCentral sends to the PC (for bash on a Linux device: build_sh_launcher).
 
     MeshCentral pipes commands into `powershell -command -` (or cmd.exe) line by line: multi-line blocks break, and
     it reports no exit code. So the script travels base64-encoded, is written to a temporary file (UTF-8 with BOM for
     PowerShell 5.1) and runs as a real .ps1 / .cmd file in a child process; stdout and stderr are returned, then one
     line `<marker><exit code>`. The file is deleted afterwards."""
+    if shell == "bash":
+        return build_sh_launcher(script, marker)
     body = script.replace("\r\n", "\n")
     if shell == "cmd":
         payload = body.replace("\n", "\r\n").encode("utf-8")
@@ -524,7 +549,9 @@ class MeshClient:
         request = {
             "action": "runcommands",
             "nodeids": [node_id],
-            "type": 2,  # Windows PowerShell (the launcher; a cmd script runs inside it)
+            # 2 = Windows PowerShell (the launcher; a cmd script runs inside it); 3 = the Linux shell (/bin/sh runs the
+            # bash launcher on a Linux device).
+            "type": 3 if shell == "bash" else 2,
             "cmds": command,
             "runAsUser": 2 if as_user else 0,  # 0 = as the agent (SYSTEM), 2 = only as the logged-in user
             "reply": True,
@@ -582,6 +609,71 @@ class MeshClient:
                     failed.append(why if len(node_ids) == 1 else f"{node_id}: {why}")
         if failed:
             raise MeshError("; ".join(failed)[:500])
+
+    # Orbit's file explorer (app/mesh/files.py). Tests shorten the waits.
+    files_connect_timeout: float = FILES_CONNECT_TIMEOUT
+    files_consent_timeout: float = FILES_CONSENT_TIMEOUT
+
+    def open_files(
+        self,
+        node_id: str,
+        *,
+        consent: Consent,
+        minutes: int,
+        guest_name: str,
+        linux: bool = False,
+        users: Sequence[str] = (),
+    ) -> RelayFiles:
+        """A files-only device share (like the Files link, same consent and guest name), then a relay tunnel to the
+        PC's agent with the cookie MeshCentral's sharing page would get for that share. Closing the session removes
+        the share (MeshCentral then closes the tunnel too). `linux` / `users` only matter to the fake."""
+        if self._key is None:
+            raise MeshUnavailableError(self.key_error or "The MeshCentral login token key is missing")
+        guest = (guest_name.strip() or "Orbit")[:128]
+        share = self.share_link(
+            node_id, kinds={"files"}, view_only=False, consent=consent, minutes=minutes, guest_name=guest
+        )
+        share_id = share.share_id
+        if not share_id:
+            raise MeshError("MeshCentral answered without a share id")
+        cookie = relay_cookie(
+            self._key,
+            user_id=self.user_id,
+            node_id=node_id,
+            share_id=share_id,
+            consent_flags=consent_flags({"files"}, consent),
+            guest_name=guest,
+            expires_at=share.expires_at,
+        )
+        url = (
+            f"{self.ws_url}/meshrelay.ashx?browser=1&p={FILES_PROTOCOL}&id={secrets.token_hex(8)}"
+            f"&auth={quote(cookie, safe='')}"
+        )
+
+        def remove() -> None:
+            # In the background: closing a file session must not wait for MeshCentral.
+            def run() -> None:
+                with contextlib.suppress(MeshError):
+                    self.remove_share(node_id, share_id)
+
+            threading.Thread(target=run, name="orbit-files-unshare", daemon=True).start()
+
+        channel = RelayFiles(
+            url,
+            share_id=share_id,
+            expires_at=share.expires_at,
+            connect_timeout=self.files_connect_timeout,
+            call_timeout=self.call_timeout,
+            consent_timeout=self.files_consent_timeout,
+            on_close=remove,
+            secret=cookie,
+        )
+        try:
+            channel.connect()
+        except BaseException:
+            channel.close()  # removes the share
+            raise
+        return channel
 
 
 def _wake_problem(result: str) -> str | None:

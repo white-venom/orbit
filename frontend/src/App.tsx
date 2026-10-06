@@ -5,7 +5,7 @@ import { Lock } from 'lucide-react'
 import { AuthProvider, useAuth } from '@/lib/auth'
 import { ApiError } from '@/lib/api'
 import type { Permission } from '@/lib/types'
-import { JOB_PERMS } from '@/lib/control'
+import { JOB_PERMS, RESTRICTION_PERMS } from '@/lib/control'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ToastProvider } from '@/components/ui/toast'
 import { EmptyState, Skeleton } from '@/components/ui/feedback'
@@ -16,6 +16,8 @@ import { OverviewPage } from '@/pages/overview'
 
 const DevicesPage = lazy(() => import('@/pages/devices').then((m) => ({ default: m.DevicesPage })))
 const DeviceDetailPage = lazy(() => import('@/pages/device-detail').then((m) => ({ default: m.DeviceDetailPage })))
+// Remote → Files: Orbit's file explorer for one PC.
+const DeviceFilesPage = lazy(() => import('@/pages/device-files').then((m) => ({ default: m.DeviceFilesPage })))
 const PendingPage = lazy(() => import('@/pages/pending').then((m) => ({ default: m.PendingPage })))
 const RdpPage = lazy(() => import('@/pages/rdp').then((m) => ({ default: m.RdpPage })))
 const LoginsPage = lazy(() => import('@/pages/logins').then((m) => ({ default: m.LoginsPage })))
@@ -36,6 +38,7 @@ const SoftwarePage = lazy(() => import('@/pages/software').then((m) => ({ defaul
 const PowerSchedulesPage = lazy(() => import('@/pages/power-schedules').then((m) => ({ default: m.PowerSchedulesPage })))
 const MessagesPage = lazy(() => import('@/pages/messages').then((m) => ({ default: m.MessagesPage })))
 const WindowsUpdatesPage = lazy(() => import('@/pages/windows-updates').then((m) => ({ default: m.WindowsUpdatesPage })))
+const RestrictionsPage = lazy(() => import('@/pages/restrictions').then((m) => ({ default: m.RestrictionsPage })))
 const AppUsagePage = lazy(() => import('@/pages/app-usage').then((m) => ({ default: m.AppUsagePage })))
 const WorkHoursPage = lazy(() => import('@/pages/work-hours').then((m) => ({ default: m.WorkHoursPage })))
 const CompliancePage = lazy(() => import('@/pages/compliance').then((m) => ({ default: m.CompliancePage })))
@@ -121,6 +124,16 @@ function Routed() {
             <Suspense fallback={<PageFallback />}>
               <Gate perm="devices.view">
                 <DeviceDetailPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="devices/:id/files"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate perm="remote.control">
+                <DeviceFilesPage />
               </Gate>
             </Suspense>
           }
@@ -319,6 +332,16 @@ function Routed() {
             <Suspense fallback={<PageFallback />}>
               <Gate perm="updates.install">
                 <WindowsUpdatesPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="control/restrictions"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate anyPerm={RESTRICTION_PERMS}>
+                <RestrictionsPage />
               </Gate>
             </Suspense>
           }

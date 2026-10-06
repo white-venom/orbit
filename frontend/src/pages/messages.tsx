@@ -265,7 +265,17 @@ export function MessagesPage() {
         </span>
       ),
     },
-    { key: 'to', header: 'To', hideBelow: 'md', className: 'whitespace-normal', cell: (j) => <span className="text-muted">{j.devices_label}</span> },
+    {
+      key: 'to',
+      header: 'To',
+      hideBelow: 'md',
+      // One line, cut with "…" (it wrapped a PC name into three lines); the message keeps the flexible width.
+      cell: (j) => (
+        <span className="block max-w-[14rem] truncate text-muted" title={j.devices_label}>
+          {j.devices_label}
+        </span>
+      ),
+    },
     { key: 'by', header: 'By', hideBelow: 'lg', sort: (j) => j.created_by, cell: (j) => j.created_by },
     {
       key: 'result',

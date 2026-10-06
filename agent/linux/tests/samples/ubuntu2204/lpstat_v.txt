@@ -1,0 +1,4 @@
+device for HP_LaserJet_M404: ipp://192.168.5.240/ipp/print
+device for Accounts_Canon: smb://officeuser:S3cretPass@fileserver/canon-accounts
+device for PDF: cups-pdf:/
+device for Epson_L3150: usb://EPSON/L3150%20Series?serial=X5DY123456

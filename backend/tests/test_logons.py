@@ -6,13 +6,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
 from conftest import branch_id, db_url_for, make_settings, staff_client
 from fastapi.testclient import TestClient
 from sqlalchemy import func, inspect, select
 
 from app.db import make_engine, make_sessionmaker, run_migrations
 from app.live import LiveState, refresh
-from app.logons import logon_type_label, store_logons
+from app.logons import logon_type_label, logons_out, password_check_ids, store_logons
 from app.main import create_app
 from app.models import Device, LogonEvent
 from app.providers.base import LiveLogon
@@ -149,6 +150,53 @@ def test_store_logons_dedup(tmp_path: Path) -> None:
         db.commit()
         n = db.scalar(select(func.count()).select_from(LogonEvent).where(LogonEvent.at >= at))
         assert n == 4
+
+
+def _lab_case(
+    db: Any, device_id: int, bg_id: str, console_id: str, check_id: str, console_first: bool, off_id: str | None = None
+) -> LogonEvent:
+    """Lab L11: a background sign-in (15:59:48 to 16:00:45) overlaps a console sign-in that starts at 16:00:28; later a
+    quick password check. Returns the check logon. `console_first`: the console logon is stored first."""
+    day = datetime(2031, 3, 1, 15, 59, 48, tzinfo=UTC)
+
+    def ev(s: int, event: str, logon_id: str) -> LogonEvent:
+        return LogonEvent(
+            device_id=device_id,
+            at=day + timedelta(seconds=s),
+            event=event,
+            username="Administrator",
+            logon_type=2,
+            logon_id=logon_id,
+        )
+
+    rows = [ev(0, "logon", bg_id), ev(40, "logon", console_id), ev(57, "logoff", bg_id if off_id is None else off_id)]
+    if console_first:
+        rows = [rows[1], rows[0], rows[2]]
+    check = ev(312, "logon", check_id)
+    db.add_all([*rows, check, ev(313, "logoff", check_id)])
+    db.commit()
+    return check
+
+
+@pytest.mark.parametrize("console_first", [False, True])
+def test_logoff_ends_only_its_own_logon_session(tmp_path: Path, console_first: bool) -> None:
+    app = create_app(make_settings(tmp_path))
+    with TestClient(app), make_sessionmaker(app.state.engine)() as db:
+        devices = db.scalars(select(Device).where(Device.hostname.in_(("HO-R1-PC01", "HO-R1-PC02")))).all()
+        with_ids, no_ids = devices[0], devices[1]
+        # With logon ids: the background logoff does not end the console session, so the check is a password check.
+        c1 = _lab_case(db, with_ids.id, "0x1d66a3", "0x1d6a00", "0x1d7000", console_first)
+        assert password_check_ids(db, [c1]) == {c1.id}
+        shown = [r for r in logons_out(db, [c1]) if r.id == c1.id]
+        assert shown[0].password_check is True
+        # Without logon ids: the old user + time rule says the console session ended, so it looks like a sign-in.
+        c2 = _lab_case(db, no_ids.id, "", "", "", console_first)
+        assert password_check_ids(db, [c2]) == set()
+        # Only the background logoff's id is unknown: it falls back to the time rule too.
+        third = db.scalar(select(Device).where(Device.hostname == "HO-R1-PC03"))
+        assert third is not None
+        c3 = _lab_case(db, third.id, "0x1d66a3", "0x1d6a00", "0x1d7001", console_first, off_id="")
+        assert password_check_ids(db, [c3]) == set()
 
 
 class LogonProvider(DemoProvider):

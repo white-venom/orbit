@@ -78,6 +78,9 @@ class DisabledMesh:
     def wake(self, node_ids: list[str]) -> None:
         raise MeshUnavailableError(self.message)
 
+    def open_files(self, node_id: str, **_: object) -> object:
+        raise MeshUnavailableError(self.message)
+
 
 def demo_node_source(factory: sessionmaker[Session]) -> Callable[[], list[MeshNodeInfo]]:
     """Demo nodes: one per agent device with a MeshCentral node id, online unless the device is known to be offline

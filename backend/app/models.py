@@ -225,8 +225,9 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     permissions: Mapped[list[str]] = mapped_column(JSON, default=list)
     scope: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    totp_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    totp_pending_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Fernet-encrypted with the app's secret box (app/totp_secrets.py); a plain legacy value is re-encrypted.
+    totp_secret: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    totp_pending_secret: Mapped[str | None] = mapped_column(String(512), nullable=True)
     totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     session_version: Mapped[int] = mapped_column(Integer, default=1)
@@ -615,8 +616,9 @@ class AppSetting(Base):
 
 
 class InstallCode(Base):
-    """A code IT makes on the dashboard so Orbit Setup may install on a PC (app/setup.py). Only its SHA-256 is
-    stored; the code is shown once. Valid until expires_at and for max_uses installs; revoked ends it early."""
+    """A code IT makes on the dashboard so Orbit Setup may install on a PC (app/setup.py). Found by its SHA-256;
+    the code itself is kept only encrypted (code_secret). Valid until expires_at and for max_uses installs; revoked
+    ends it early."""
 
     __tablename__ = "install_codes"
 
@@ -635,6 +637,9 @@ class InstallCode(Base):
     created_by: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    # The code itself, encrypted with the app's secret box (Fernet, ORBIT_ENCRYPTION_KEY), so the people who may see
+    # the code can show it again ("Show code", after "Confirm it's you"). None: made before migration 0018.
+    code_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class Enrollment(Base):
@@ -716,3 +721,187 @@ class DeviceEvent(Base):
     detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     key: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+# ---- Phase 3: restrictions (app/restrictions.py, docs/policy-contract.md) ---------------------------------------
+
+
+class RestrictionProfile(Base):
+    """A named set of restriction settings. settings = {setting key: {"mode": off|report|enforce, "value": ...,
+    "ssids": [...] (Wi-Fi only)}}; a missing key is mode "off". Super admins edit profiles."""
+
+    __tablename__ = "restriction_profiles"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(80), unique=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_by: Mapped[str] = mapped_column(String(64), default="")
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class RestrictionAssignment(Base):
+    """Which profile applies where. target: default (everyone) | rdp_hosts (RDP servers and shared PCs) | branch |
+    room | device; target_id is 0 for default and rdp_hosts. The most specific one wins (app/restrictions.py)."""
+
+    __tablename__ = "restriction_assignments"
+    __table_args__ = (UniqueConstraint("target", "target_id", name="uq_restriction_assignments_target"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    target: Mapped[str] = mapped_column(String(16))
+    target_id: Mapped[int] = mapped_column(Integer, default=0)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("restriction_profiles.id"), index=True)
+    updated_by: Mapped[str] = mapped_column(String(64), default="")
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class RestrictionException(Base):
+    """One setting of one device that differs from its profile (e.g. "this KYC PC may use company pendrives")."""
+
+    __tablename__ = "restriction_exceptions"
+    __table_args__ = (UniqueConstraint("device_id", "setting", name="uq_restriction_exceptions_setting"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    setting: Mapped[str] = mapped_column(String(32))
+    mode: Mapped[str] = mapped_column(String(16))
+    value: Mapped[str] = mapped_column(String(32))
+    ssids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    note: Mapped[str] = mapped_column(String(255), default="")
+    until: Mapped[datetime] = mapped_column(UTCDateTime)  # always ends (at most 30 days); then the profile applies
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class RestrictionUnlock(Base):
+    """One setting switched off on one device for a time, with a reason. The PC ends it on its own clock at `until`;
+    `ended_at` is set when someone ends it early."""
+
+    __tablename__ = "restriction_unlocks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    setting: Mapped[str] = mapped_column(String(32))
+    starts_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    until: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    reason: Mapped[str] = mapped_column(String(500))
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    ended_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    ended_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class RestrictionDeviceStatus(Base):
+    """What a device's agent (0.3.0+) last reported in orbit.policy, and when it last fetched its policy."""
+
+    __tablename__ = "restriction_device_status"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), unique=True)
+    agent_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    edition: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    policy_version: Mapped[str] = mapped_column(String(16), default="")  # the version the agent last applied
+    fetched_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)  # the agent's clock
+    applied_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    paused: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    usb_devices: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    errors: Mapped[list[str]] = mapped_column(JSON, default=list)
+    checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)  # when the report arrived
+    last_fetch_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)  # GET /agent/policy
+    served_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # "Agent silent after a drift" (restrictions.check_silent): when Orbit flagged it (one critical event); the next
+    # orbit.policy report clears it.
+    silent_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class RestrictionState(Base):
+    """The latest reported state of one setting on one device (orbit.policy). changed_at: when `state` last
+    changed."""
+
+    __tablename__ = "restriction_states"
+    __table_args__ = (UniqueConstraint("device_id", "setting", name="uq_restriction_states_setting"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    setting: Mapped[str] = mapped_column(String(32))
+    mode: Mapped[str] = mapped_column(String(16), default="off")
+    required: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    actual: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    state: Mapped[str] = mapped_column(String(20), index=True)
+    detail: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    checked_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class RestrictionStateChange(Base):
+    """One row each time a setting's state changes on a device: the drift history and the 3-in-24-hours rule."""
+
+    __tablename__ = "restriction_state_changes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    setting: Mapped[str] = mapped_column(String(32))
+    at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    from_state: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    to_state: Mapped[str] = mapped_column(String(20))
+    required: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    actual: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    detail: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
+class RestrictionBlocked(Base):
+    """Something the agent blocked, or in report mode would have blocked (`would`): a USB drive, a program."""
+
+    __tablename__ = "restriction_blocked"
+    __table_args__ = (UniqueConstraint("device_id", "key", name="uq_restriction_blocked_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    setting: Mapped[str] = mapped_column(String(32))
+    what: Mapped[str] = mapped_column(String(255))
+    would: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    key: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+# ---- Phase 3: "Ask IT for USB access" from the tray icon (app/restriction_requests.py) ------------------------------
+
+
+class RestrictionRequestToken(Base):
+    """The token a PC's tray app sends with a USB access request. A fresh random one goes out with every policy answer
+    (GET /agent/policy); only SHA-256 hashes are kept: the newest and the one before it. Removed when the device gets
+    no policy any more (retired, back in Pending)."""
+
+    __tablename__ = "restriction_request_tokens"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), unique=True)
+    token_hash: Mapped[str] = mapped_column(String(64))
+    prev_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    issued_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class RestrictionRequest(Base):
+    """A PC user asked IT for USB access: pending until IT approves (an unlock, `unlock_id`) or declines (with an
+    optional note); unanswered after `expires_at` (an hour) it is expired."""
+
+    __tablename__ = "restriction_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    username: Mapped[str] = mapped_column(String(128))
+    reason: Mapped[str] = mapped_column(String(200))
+    minutes: Mapped[int] = mapped_column(Integer)
+    state: Mapped[str] = mapped_column(String(16), index=True)  # pending | approved | declined | expired
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    decided_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    note: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    unlock_id: Mapped[int | None] = mapped_column(ForeignKey("restriction_unlocks.id"), nullable=True)

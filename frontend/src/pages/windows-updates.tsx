@@ -7,7 +7,7 @@ import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Clock, Download, Landmark, RefreshCw, Search, ShieldCheck } from 'lucide-react'
 import { absoluteTime, daysAgo } from '@/lib/format'
-import { jobPath } from '@/lib/jobs'
+import { jobPath, linkStateText } from '@/lib/jobs'
 import { deviceTypeLabel } from '@/lib/status'
 import {
   filterUpdateDevices,
@@ -33,7 +33,8 @@ import { useToast } from '@/components/ui/toast'
 function note(d: UpdateDevice): string | null {
   if (!d.linked) return 'No remote-control link yet'
   if (d.refusal) return d.refusal
-  if (d.online === false) return 'Offline: runs when it comes back (within 24 hours)'
+  // Which link is off: the remote-control link (PC on) or the PC itself (lib/jobs.ts).
+  if (d.online === false) return linkStateText(d, 'runs when it comes back (within 24 hours)')
   if (d.trading) return 'Trading PC'
   return null
 }

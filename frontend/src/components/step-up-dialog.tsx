@@ -1,10 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { ShieldCheck } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
+import { hidePasswords } from '@/lib/hide-passwords'
 import { stepUpStore } from '@/lib/step-up'
 import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/form'
+import { PasswordInput } from '@/components/ui/password-input'
 
 /**
  * The one "Confirm it's you" dialog. lib/api.ts mounts this host on first use and opens it when the server answers
@@ -29,24 +31,29 @@ function errorText(e: unknown, method: 'password' | 'totp'): string {
 
 export function StepUpDialog({ onDone }: { onDone: (ok: boolean) => void }) {
   const [method, setMethod] = useState<'password' | 'totp'>('password')
-  const [totpAvailable, setTotpAvailable] = useState(false)
+  const [methods, setMethods] = useState<('password' | 'totp')[]>(['password'])
   const [password, setPassword] = useState('')
   const [code, setCode] = useState('')
   const [touched, setTouched] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // Super admins with 2-step verification on may use a code instead of the password.
+  // With 2-step verification on, the server accepts only a code (methods ["totp"]): start with the code field.
   useEffect(() => {
     let live = true
     api
       .stepUpState()
-      .then((s) => live && setTotpAvailable(s.methods.includes('totp')))
+      .then((s) => {
+        if (!live) return
+        setMethods(s.methods)
+        if (!s.methods.includes('password') && s.methods.includes('totp')) setMethod('totp')
+      })
       .catch(() => undefined)
     return () => {
       live = false
     }
   }, [])
+  const canSwitch = methods.includes('password') && methods.includes('totp')
 
   const value = method === 'password' ? password : code
   const fieldError = touched && !value ? (method === 'password' ? 'Enter your password' : 'Enter the 6-digit code') : null
@@ -54,6 +61,7 @@ export function StepUpDialog({ onDone }: { onDone: (ok: boolean) => void }) {
   async function submit() {
     setTouched(true)
     setError(null)
+    hidePasswords() // Confirm sits in the footer, outside the form
     if (!value || busy) return
     setBusy(true)
     try {
@@ -63,6 +71,15 @@ export function StepUpDialog({ onDone }: { onDone: (ok: boolean) => void }) {
       setBusy(false)
       if (e instanceof ApiError && e.status === 401) {
         onDone(false)
+        return
+      }
+      if (e instanceof ApiError && e.code === 'totp_required') {
+        // 2-step verification is on: only a code confirms.
+        setMethods(['totp'])
+        setMethod('totp')
+        setPassword('')
+        setTouched(false)
+        setError('2-step verification is on for your account. Enter the 6-digit code from your authenticator app.')
         return
       }
       setError(errorText(e, method))
@@ -84,7 +101,11 @@ export function StepUpDialog({ onDone }: { onDone: (ok: boolean) => void }) {
       stacked
       onOpenChange={(v) => !v && !busy && onDone(false)}
       title="Confirm it's you"
-      description="This action needs your password again. It then stays confirmed for 5 minutes."
+      description={
+        method === 'totp'
+          ? 'This action needs a code from your authenticator app. It then stays confirmed for 5 minutes.'
+          : 'This action needs your password again. It then stays confirmed for 5 minutes.'
+      }
       footer={
         <>
           <Button onClick={() => onDone(false)} disabled={busy}>
@@ -107,9 +128,8 @@ export function StepUpDialog({ onDone }: { onDone: (ok: boolean) => void }) {
         {method === 'password' ? (
           <Field key="password" label="Your password" error={fieldError}>
             {(p) => (
-              <Input
+              <PasswordInput
                 {...p}
-                type="password"
                 autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -133,7 +153,7 @@ export function StepUpDialog({ onDone }: { onDone: (ok: boolean) => void }) {
             )}
           </Field>
         )}
-        {totpAvailable ? (
+        {canSwitch ? (
           <div>
             <Button variant="ghost" size="sm" onClick={() => switchTo(method === 'password' ? 'totp' : 'password')}>
               {method === 'password' ? 'Use a 2FA code instead' : 'Use your password instead'}

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
+import { hidePasswords } from '@/lib/hide-passwords'
 import type { Branch, SwitchSnmp } from '@/lib/types'
 import { deviceTypeLabel } from '@/lib/status'
 import { emptySnmpV3, snmpV3Body, type SnmpV3Value } from '@/lib/snmp'
@@ -9,6 +10,7 @@ import { SnmpV3Fields } from '@/components/snmp-fields'
 import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Field, Input, NativeSelect } from '@/components/ui/form'
+import { PasswordInput } from '@/components/ui/password-input'
 import { useToast } from '@/components/ui/toast'
 
 const MANUAL_TYPES = ['switch', 'printer', 'server', 'shared_pc', 'pc', 'other'] as const
@@ -78,6 +80,7 @@ export function AddDeviceDialog({
 
   function submit() {
     setTouched(true)
+    hidePasswords() // Add device sits in the footer, outside the form
     if (!hostname.trim() || !IP_RE.test(ip.trim()) || !roomId) return
     m.mutate()
   }
@@ -176,7 +179,7 @@ export function AddDeviceDialog({
               </Field>
               {snmpVersion === '2c' ? (
                 <Field label="Community">
-                  {(p) => <Input {...p} type="password" autoComplete="off" value={community} onChange={(e) => setCommunity(e.target.value)} />}
+                  {(p) => <PasswordInput {...p} kind="secret" autoComplete="off" value={community} onChange={(e) => setCommunity(e.target.value)} />}
                 </Field>
               ) : null}
             </div>

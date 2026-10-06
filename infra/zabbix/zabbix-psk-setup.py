@@ -5,7 +5,8 @@ new "PC" or send data in the name of an existing PC (active checks only need the
 
 It changes two places, nothing else (no token rotation, unlike zabbix-api-setup.py):
   - Administration > General > Autoregistration: which connections may register new hosts
-  - every host linked to the template "Orbit Windows": which connections Zabbix accepts from that agent
+  - every host linked to the template "Orbit Windows" or "Orbit Linux": which connections Zabbix accepts from that
+    agent (the Linux agent's installer carries the same key file)
   (the VM's own agent "orbit-vm" stays unencrypted; it talks to Zabbix inside the VM only)
 
 Modes:
@@ -33,6 +34,7 @@ import sys
 # Zabbix API values: tls_accept is a bit mask (1 = unencrypted, 2 = PSK, 4 = certificate).
 MODES = {"both": 3, "psk-only": 2, "off": 1}
 TEMPLATE = "Orbit Windows"
+LINUX_TEMPLATE = "Orbit Linux"  # optional: older setups have not imported it yet
 PSK_RE = re.compile(r"^[0-9a-fA-F]{32,512}$")
 IDENTITY_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
@@ -73,18 +75,21 @@ def tls_params(mode, identity, psk):
 
 
 def apply(c, token, mode, identity, psk, dry_run=False, out=print):
-    """Sets autoregistration and every "Orbit Windows" host. Returns the number of hosts changed."""
-    tpl = call(c, "template.get", {"output": ["templateid"], "filter": {"host": [TEMPLATE]}}, token)
-    if not tpl:
+    """Sets autoregistration and every "Orbit Windows" / "Orbit Linux" host. Returns the number of hosts changed."""
+    tpl = call(
+        c, "template.get", {"output": ["templateid", "host"], "filter": {"host": [TEMPLATE, LINUX_TEMPLATE]}}, token
+    )
+    if not any(t.get("host") == TEMPLATE for t in tpl):
         raise RuntimeError(f"template '{TEMPLATE}' not found: run zabbix-api-setup.py first")
     hosts = call(
         c,
         "host.get",
-        {"output": ["hostid", "host", "tls_accept"], "templateids": [tpl[0]["templateid"]]},
+        {"output": ["hostid", "host", "tls_accept"], "templateids": [t["templateid"] for t in tpl]},
         token,
     )
     params = tls_params(mode, identity, psk)
-    out(f"mode {mode}: autoregistration and {len(hosts)} '{TEMPLATE}' hosts accept tls_accept={params['tls_accept']}")
+    names = " / ".join(f"'{t.get('host')}'" for t in tpl)
+    out(f"mode {mode}: autoregistration and {len(hosts)} {names} hosts accept tls_accept={params['tls_accept']}")
     if dry_run:
         for h in hosts:
             out(f"  would set {h['host']} (now tls_accept={h.get('tls_accept')})")

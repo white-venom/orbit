@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Link2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
+import { hidePasswords } from '@/lib/hide-passwords'
 import {
   BRAND_LABEL,
   DEFAULT_API_PORT,
@@ -25,6 +26,7 @@ import type { Branch, Firewall, FirewallBrand } from '@/lib/types'
 import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Field, Input, NativeSelect } from '@/components/ui/form'
+import { PasswordInput } from '@/components/ui/password-input'
 import { useToast } from '@/components/ui/toast'
 import { SnmpV3Fields } from '@/components/snmp-fields'
 
@@ -114,6 +116,7 @@ export function FirewallDialog({
   function submit() {
     setTouched(true)
     setServerError(null)
+    hidePasswords() // the Save button sits in the footer, outside the form
     const e = validateFirewallForm(form, fw, { branchRequired: !allowNoBranch })
     if (Object.keys(e).length > 0 || wanRows.some((r) => wanPortError(r.port))) return
     m.mutate()
@@ -241,7 +244,8 @@ export function FirewallDialog({
                 }
               >
                 {(p) => (
-                  <Input {...p} type="password" autoComplete="new-password" value={form.apiSecret} onChange={(e) => set({ apiSecret: e.target.value })} />
+                  // Always starts empty: the saved token is never sent back, so the eye shows only what is typed.
+                  <PasswordInput {...p} kind="secret" autoComplete="new-password" value={form.apiSecret} onChange={(e) => set({ apiSecret: e.target.value })} />
                 )}
               </Field>
               <Field

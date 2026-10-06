@@ -142,8 +142,10 @@ test.describe('agent releases', () => {
     await screenshot(page, 'agent-releases-1440-light')
 
     // ---- chosen zip gone: new installs fall back to the newest, with a warning
-    await table.getByRole('button', { name: 'Use installer 0.0.7 for new installs' }).click()
-    await expect(page.getByRole('status').filter({ hasText: 'New installs now get installer 0.0.7' })).toBeVisible()
+    // The row with the "New installs" badge has no "Use for new installs" button (QA 2026-10-04): pin 0.0.7 by API
+    // (the 5-minute "confirm it's you" still holds).
+    await expect(row(table, '0.0.7').getByRole('button', { name: 'Use installer 0.0.7 for new installs' })).toHaveCount(0)
+    expect((await page.request.post('/api/agent-updates/installer-version', { data: { version: '0.0.7' } })).status()).toBe(200)
     rmSync(join(UPLOADED, 'Orbit-Agent-Installer-0.0.7.zip'), { force: true })
     await page.reload()
     await settle(page)

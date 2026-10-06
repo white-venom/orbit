@@ -66,3 +66,22 @@ test.describe('resizable and collapsible side panels', () => {
     watch.expectClean()
   })
 })
+
+test.describe('the window itself never scrolls', () => {
+  // A short window: long pages must scroll inside the main area only. Hidden helper text (sr-only, absolute) deep in a
+  // long table used to make the whole window scrollable and left an empty grey band under the app (5 Oct 2026).
+  test.use({ viewport: { width: 1280, height: 360 } })
+
+  test('long pages scroll inside the app, not the window', async ({ page }) => {
+    const watch = watchPage(page)
+    await apiLogin(page)
+    for (const path of ['/pending', '/devices', '/security', '/admin/audit']) {
+      await page.goto(path)
+      await expect(page.locator('main')).toBeVisible()
+      await page.waitForLoadState('networkidle')
+      const overflow = await page.evaluate(() => document.scrollingElement!.scrollHeight - window.innerHeight)
+      expect(overflow, `${path}: the window scrolls by ${overflow}px`).toBeLessThanOrEqual(1)
+    }
+    watch.expectClean()
+  })
+})

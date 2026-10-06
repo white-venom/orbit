@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Inbox, MapPinned, Radar, Wand2 } from 'lucide-react'
+import { Check, Inbox, MapPinned, MonitorDown, Radar, Search, Wand2 } from 'lucide-react'
 import { usePending, useTree } from '@/lib/queries'
 import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
@@ -11,7 +11,8 @@ import { AGENT_DEVICE_TYPES, approveTypeDefault, deviceTypeLabel, isRdpOnly } fr
 import type { DeviceSummary, DeviceType } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { Checkbox, NativeSelect } from '@/components/ui/form'
+import { Checkbox, Input, NativeSelect } from '@/components/ui/form'
+import { matchesPending, requestedRoomText } from '@/lib/pending'
 import { onlyMultiBranch } from '@/lib/serves'
 import { namingMatch, plural } from '@/lib/locations'
 import { Popover } from '@/components/ui/popover'
@@ -21,9 +22,10 @@ import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { DeviceTypeIcon, Mono, NoAgentBadge } from '@/components/domain'
-import { KIND_LABEL, unknownDisplayName } from '@/lib/unknown-devices'
+import { KIND_LABEL, onlyListedSince, unknownDisplayName } from '@/lib/unknown-devices'
 import { ApproveUnknownDialog, IgnoreButton, IgnoredDevicesCard } from './unknown-devices'
 import { InstallAgentButton } from './install-agent-dialog'
+import { PushInstallDialog } from './push-install-dialog'
 
 // Plain-English text for the bulk-approve skip codes (docs/api-contract.md).
 const SKIP_REASON: Record<string, string> = {
@@ -153,15 +155,23 @@ export function PendingPage() {
   // Type picked per device on this page; devices not listed use Orbit's guess (approveTypeDefault).
   const [types, setTypes] = useState<Record<number, DeviceType>>({})
   const [approving, setApproving] = useState<DeviceSummary | null>(null)
+  // A scan-found Windows PC to install Orbit on by its IP (PushInstallDialog).
+  const [pushing, setPushing] = useState<DeviceSummary | null>(null)
   const { can } = useAuth()
   const canManage = can('devices.manage')
+  const canInstall = can('devices.install')
   const typeFor = (d: DeviceSummary): DeviceType => types[d.id] ?? approveTypeDefault(d)
 
+  // The search box filters both lists (names, IP, users, Orbit Setup details, the room asked for, …).
+  const [q, setQ] = useState('')
   const items = pending.data?.items
   const allAgentDevices = useMemo(() => items?.filter((d) => d.type !== 'unknown') ?? [], [items])
   const multiCount = allAgentDevices.filter((d) => d.rdp_multi_branch).length
-  const agentDevices = useMemo(() => onlyMultiBranch(allAgentDevices, multiOnly), [allAgentDevices, multiOnly])
-  const unknown = useMemo(() => items?.filter((d) => d.type === 'unknown') ?? [], [items])
+  const multiDevices = useMemo(() => onlyMultiBranch(allAgentDevices, multiOnly), [allAgentDevices, multiOnly])
+  const agentDevices = useMemo(() => multiDevices.filter((d) => matchesPending(d, q)), [multiDevices, q])
+  const allUnknown = useMemo(() => items?.filter((d) => d.type === 'unknown') ?? [], [items])
+  const unknown = useMemo(() => allUnknown.filter((d) => matchesPending(d, q)), [allUnknown, q])
+  const shownOf = (shown: number, all: number, noun: string) => (q.trim() && shown !== all ? `${shown} of ${plural(all, noun)}` : plural(all, noun))
   const roomCount = tree.data ? tree.data.reduce((s, b) => s + b.rooms.length, 0) : null
   // PCs whose agent replaced an RDP-connected PC record keep that record's room as a suggestion: when every
   // selected device suggests the same room (one the user can see), the room select starts on it.
@@ -211,6 +221,17 @@ export function PendingPage() {
         toast.error(`${r.approved} approved, ${r.skipped.length} skipped: ${why}${more}. The skipped devices stay selected.`)
       } else toast.success(`${plural(r.approved, 'device')} approved`)
       refresh(r.skipped.map((s) => s.id))
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not approve'),
+  })
+
+  // One click for a PC that asked for a room in Orbit Setup: approve it straight to that room (no room picking).
+  const quick = useMutation({
+    mutationFn: (d: DeviceSummary) => setupApi.approveToRequestedRooms([d.id], { [d.id]: typeFor(d) }),
+    onSuccess: (r, d) => {
+      if (r.approved > 0) toast.success(`${deviceNames(d).primary} approved to ${requestedRoomText(d) ?? 'the room it asked for'}`)
+      else toast.error(`${deviceNames(d).primary} was not approved: ${SKIP_REASON[r.skipped[0]?.reason] ?? 'try Approve to room'}`)
+      refresh([...selected].filter((id) => id !== d.id))
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not approve'),
   })
@@ -382,6 +403,21 @@ export function PendingPage() {
       hideBelow: 'lg',
     },
     {
+      key: 'requested',
+      header: 'Requested',
+      // When the PC asked to join: its Orbit Setup details, else when Orbit first saw it. Newest first by default.
+      sort: (d) => (d.requested_at ? Date.parse(d.requested_at) : null),
+      cell: (d) =>
+        d.requested_at ? (
+          <span className="flex flex-col whitespace-nowrap leading-tight">
+            <span>{absoluteTime(d.requested_at)}</span>
+            <span className="text-xs text-subtle">{relativeTime(d.requested_at)}</span>
+          </span>
+        ) : (
+          DASH
+        ),
+    },
+    {
       key: 'seen',
       header: 'Last seen',
       align: 'right',
@@ -392,6 +428,33 @@ export function PendingPage() {
         </Tooltip>
       ),
     },
+    ...(canManage
+      ? [
+          {
+            key: 'approve',
+            header: <span className="sr-only">Approve</span>,
+            align: 'right' as const,
+            cell: (d: DeviceSummary) =>
+              isRequestedRoom(d) && !isRdpOnly(d) ? (
+                <Tooltip content={`Approve to ${requestedRoomText(d) ?? 'the room it asked for'} (asked for in Orbit Setup)`}>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon={<Check />}
+                    aria-label={`Approve ${deviceNames(d).primary} to ${requestedRoomText(d) ?? 'the room it asked for'}`}
+                    loading={quick.isPending && quick.variables?.id === d.id}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      quick.mutate(d)
+                    }}
+                  >
+                    Approve
+                  </Button>
+                </Tooltip>
+              ) : null,
+          },
+        ]
+      : []),
   ]
 
   const unknownCols: Column<DeviceSummary>[] = [
@@ -410,11 +473,39 @@ export function PendingPage() {
     },
     { key: 'where', header: 'Branch', cell: (d) => d.branch_name ?? <span className="text-subtle">Not known</span> },
     {
+      key: 'found',
+      header: 'First found',
+      sort: (d) => (d.requested_at ? Date.parse(d.requested_at) : null),
+      cell: (d) =>
+        d.requested_at ? (
+          <Tooltip content={relativeTime(d.requested_at)}>
+            <span className="whitespace-nowrap text-muted">{absoluteTime(d.requested_at)}</span>
+          </Tooltip>
+        ) : (
+          DASH
+        ),
+      hideBelow: 'lg',
+    },
+    {
       key: 'seen',
       header: 'Last seen',
       align: 'right',
       sort: (d) => (d.last_seen_at ? Date.parse(d.last_seen_at) : null),
-      cell: (d) => relativeTime(d.last_seen_at),
+      // "Last seen" = a PC confirmed it answered. A PC's network list keeps old entries for days, so the scan can
+      // still find a device that left: then the line under it says so (QA 2026-10-04).
+      cell: (d) =>
+        onlyListedSince(d) ? (
+          <Tooltip
+            content={`A PC last saw it answer ${d.last_seen_at ? absoluteTime(d.last_seen_at) : 'never'}. The last scan (${absoluteTime(d.discovery_listed_at)}) still found it only as an old entry in a PC's network list: it may have left the network.`}
+          >
+            <span tabIndex={0} className="inline-flex flex-col items-end rounded-sm leading-tight">
+              <span>{relativeTime(d.last_seen_at)}</span>
+              <span className="text-xs text-subtle">old entry, listed {relativeTime(d.discovery_listed_at)}</span>
+            </span>
+          </Tooltip>
+        ) : (
+          relativeTime(d.last_seen_at)
+        ),
     },
     ...(canManage
       ? [
@@ -424,6 +515,12 @@ export function PendingPage() {
             align: 'right' as const,
             cell: (d: DeviceSummary) => (
               <span className="inline-flex gap-1">
+                {/* A Windows PC the scan found: install Orbit on it by its IP, through an Orbit PC on its network. */}
+                {canInstall && d.guessed_kind === 'windows' && d.primary_ip ? (
+                  <Button size="sm" icon={<MonitorDown />} aria-label={`Install Orbit on ${unknownDisplayName(d)}`} onClick={() => setPushing(d)}>
+                    Install Orbit…
+                  </Button>
+                ) : null}
                 <Button size="sm" icon={<Check />} aria-label={`Approve ${unknownDisplayName(d)}`} onClick={() => setApproving(d)}>
                   Approve…
                 </Button>
@@ -453,10 +550,26 @@ export function PendingPage() {
         </Card>
       ) : (
         <div className="flex flex-col gap-4">
+          <div className="relative w-full sm:w-96">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
+            <Input
+              type="search"
+              aria-label="Search pending devices"
+              placeholder="Search name, IP, user, room…"
+              className="pl-8"
+              value={q}
+              onChange={(e) => {
+                const v = e.target.value
+                setQ(v)
+                // Bulk approve acts only on rows you can see: a search drops ticked rows it hides.
+                setSelected((s) => new Set([...s].filter((id) => multiDevices.some((d) => d.id === id && matchesPending(d, v)))))
+              }}
+            />
+          </div>
           <Card>
             <CardHeader
               title="Waiting for approval"
-              description={plural(agentDevices.length, 'device')}
+              description={shownOf(agentDevices.length, multiDevices.length, 'device')}
               actions={
                 selected.size > 0 ? (
                   <div className="flex flex-wrap items-center gap-2">
@@ -535,7 +648,9 @@ export function PendingPage() {
               rowKey={(d) => d.id}
               onRowClick={(d) => toggle(d.id)}
               empty={
-                multiOnly ? (
+                q.trim() && multiDevices.length > 0 ? (
+                  <EmptyState icon={<Search />} title="No pending device matches the search" />
+                ) : multiOnly ? (
                   <EmptyState icon={<Inbox />} title="No pending PC uses servers of several branches" />
                 ) : (
                   <EmptyState icon={<Inbox />} title="No pending devices">
@@ -551,7 +666,8 @@ export function PendingPage() {
             <CardHeader
               title={
                 <span className="flex items-center gap-2">
-                  Unknown devices <StatusBadge status={{ kind: 'unknown', label: `${unknown.length}` }} />
+                  Unknown devices{' '}
+                  <StatusBadge status={{ kind: 'unknown', label: q.trim() && unknown.length !== allUnknown.length ? `${unknown.length} of ${allUnknown.length}` : `${allUnknown.length}` }} />
                 </span>
               }
               description="Found by the network scan but without an agent (phones, laptops, printers)"
@@ -563,9 +679,9 @@ export function PendingPage() {
               loading={pending.isLoading}
               columns={unknownCols}
               rowKey={(d) => d.id}
-              empty={<EmptyState title="No unknown devices" />}
+              empty={<EmptyState title={q.trim() && allUnknown.length > 0 ? 'No unknown device matches the search' : 'No unknown devices'} />}
             />
-            {canManage && unknown.length > 0 ? (
+            {canManage && allUnknown.length > 0 ? (
               <p className="border-t border-border px-4 py-2 text-xs text-subtle">
                 Approve a printer, switch or other device to give it a room and a name, or ignore it (a phone, a guest
                 laptop). Ignored devices stay hidden when the scan finds them again.
@@ -576,6 +692,9 @@ export function PendingPage() {
         </div>
       )}
       {approving ? <ApproveUnknownDialog key={approving.id} device={approving} branches={tree.data ?? []} onClose={() => setApproving(null)} /> : null}
+      {pushing?.primary_ip ? (
+        <PushInstallDialog key={pushing.id} open initialTargets={[pushing.primary_ip]} onOpenChange={(v) => !v && setPushing(null)} />
+      ) : null}
     </div>
   )
 }

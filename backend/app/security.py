@@ -42,18 +42,50 @@ def verify_password(password_hash: str, password: str) -> bool:
 DUMMY_HASH = _hasher.hash("orbit-dummy-password")
 
 
-def make_session_token(settings: Settings, user_id: int, session_version: int) -> str:
+def session_lifetime(settings: Settings, remember: bool) -> timedelta:
+    """How long a session token is valid: remember_days with "Remember me on this computer", else session_hours."""
+    return timedelta(days=settings.remember_days) if remember else timedelta(hours=settings.session_hours)
+
+
+def make_session_token(settings: Settings, user_id: int, session_version: int, remember: bool = False) -> str:
     now = utcnow()
-    payload = {
+    payload: dict[str, Any] = {
         "sub": str(user_id),
         "sv": session_version,
         "iat": int(now.timestamp()),
-        "exp": int((now + timedelta(hours=settings.session_hours)).timestamp()),
+        "exp": int((now + session_lifetime(settings, remember)).timestamp()),
         # Random per sign-in: two sign-ins in the same second get different cookies, so a step-up grant
         # (bound to the session cookie) never carries over to another browser.
         "jti": secrets.token_hex(8),
     }
+    if remember:
+        # "Remember me on this computer": a persistent cookie. A cookie issued again for this session (after a
+        # password change) keeps the kind, and turning the option off ends such sessions (deps.session_user).
+        payload["rem"] = True
+        # Last use: a remembered sign-in also ends after auth.remember_idle_days without a request (deps.py).
+        payload["lu"] = payload["iat"]
     return jwt.encode(payload, settings.secret_key, algorithm=JWT_ALG)
+
+
+def is_remembered(payload: dict[str, Any] | None) -> bool:
+    """True for the claims of a session signed in with "Remember me on this computer"."""
+    return bool(payload and payload.get("rem") is True)
+
+
+def last_used(payload: dict[str, Any]) -> int:
+    """When a remembered session was last used (its `lu` claim; the sign-in time for older tokens)."""
+    for key in ("lu", "iat"):
+        value = payload.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return 0
+
+
+def touch_session_token(settings: Settings, payload: dict[str, Any], now: datetime | None = None) -> str:
+    """The same session (same sign-in id, start and end) with its last use set to now. The end never moves, so a
+    remembered sign-in still lasts remember_days at most."""
+    now = now or utcnow()
+    return jwt.encode({**payload, "lu": int(now.timestamp())}, settings.secret_key, algorithm=JWT_ALG)
 
 
 def read_session_token(settings: Settings, token: str) -> dict[str, Any] | None:
@@ -150,8 +182,14 @@ STEP_UP_PURPOSE = "step-up"
 STEP_UP_SECONDS = 300
 
 
-def session_fingerprint(session_token: str) -> str:
-    """A short hash of the session cookie: binds a step-up grant to that one session."""
+def session_fingerprint(session_token: str, settings: Settings | None = None) -> str:
+    """A short hash that binds a step-up grant to one session: its random sign-in id (`jti`, signed inside the
+    token, kept when a remembered session's cookie is renewed with a new last-use time), else the whole cookie."""
+    if settings is not None:
+        payload = read_session_token(settings, session_token)
+        jti = payload.get("jti") if payload else None
+        if isinstance(jti, str) and jti:
+            return hashlib.sha256(f"jti:{jti}".encode()).hexdigest()[:32]
     return hashlib.sha256(session_token.encode()).hexdigest()[:32]
 
 
@@ -159,7 +197,7 @@ def make_step_up_token(
     settings: Settings, user_id: int, session_version: int, session_token: str, now: datetime | None = None
 ) -> tuple[str, datetime]:
     now = now or utcnow()
-    claims = {"sub": str(user_id), "sv": session_version, "sid": session_fingerprint(session_token)}
+    claims = {"sub": str(user_id), "sv": session_version, "sid": session_fingerprint(session_token, settings)}
     ttl = timedelta(seconds=STEP_UP_SECONDS)
     return make_purpose_token(settings, STEP_UP_PURPOSE, claims, ttl, now), now + ttl
 
@@ -176,7 +214,7 @@ def read_step_up(
         return None
     if not claims or claims.get("sub") != str(user_id) or claims.get("sv") != session_version:
         return None
-    if not hmac.compare_digest(str(claims.get("sid", "")), session_fingerprint(session_token)):
+    if not hmac.compare_digest(str(claims.get("sid", "")), session_fingerprint(session_token, settings)):
         return None
     return datetime.fromtimestamp(int(claims["exp"]), UTC)
 

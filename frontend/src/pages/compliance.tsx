@@ -1,8 +1,10 @@
 // Reports → Compliance (Phase 2b step F): one report for the yearly SEBI cyber audit. Asset list, Windows patches,
 // antivirus, disk encryption, local admin accounts, screen lock, Windows Firewall, Windows activation, logins and
-// failed logins of the last 30 days, risky open ports and devices that stopped reporting. As tiles and tables here,
-// printable (Print / Save as PDF, always in the light theme, without the menu), and as an Excel file. Right:
-// reports.compliance; super admins see every device, staff their branches (the report header says which).
+// failed logins of the last 30 days, risky open ports, devices that stopped reporting and (Phase 3) the restriction
+// compliance per PC. As tiles and tables here, printable (Print / Save as PDF, always in the light theme, without the
+// menu), and as an Excel file. Right: reports.compliance; super admins see every device, staff their branches (the
+// report header says which). Linux devices get their own rules (packages, LUKS, their firewall, sudo); the
+// Windows-only checks say "Not applicable (Linux)", and the labels name both systems only when Linux devices exist.
 import { useEffect, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
@@ -19,6 +21,7 @@ import {
   Plug,
   Printer,
   RefreshCw,
+  ShieldBan,
   ShieldCheck,
   Unplug,
   UserCog,
@@ -33,8 +36,12 @@ import {
   setFirmName,
   type Compliance,
   type ComplianceDevice,
+  type ComplianceRestrictionDevice,
 } from '@/lib/reports'
+import { DEVICE_STATE_FILTERS, deviceStateView } from '@/lib/restrictions'
 import { deviceTypeLabel, type StatusKind } from '@/lib/status'
+import { brandLabel } from '@/lib/device-columns'
+import { makerAndModel } from '@/lib/pc-data'
 import { Button } from '@/components/ui/button'
 import { Card, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -85,7 +92,7 @@ function usePrintInLightTheme() {
 }
 
 const where = (d: { branch_name: string | null; room_name: string | null }) => <span className="text-muted">{placeText(d)}</span>
-const host = (d: ComplianceDevice) => (
+const host = (d: { hostname: string; alias: string | null }) => (
   <span className="flex flex-col">
     <span className="font-mono text-[12.5px] font-medium text-text">{d.hostname}</span>
     {d.alias ? <span className="text-xs text-subtle">{d.alias}</span> : null}
@@ -99,6 +106,7 @@ const whereCol: Column<ComplianceDevice> = {
   sort: (d) => placeText(d),
   cell: where,
 }
+const isLinux = (d: ComplianceDevice) => d.os_family === 'linux'
 
 function Section({
   title,
@@ -214,13 +222,17 @@ export function CompliancePage() {
   const s = data?.summary
   const problems = data ? complianceProblems(data.devices) : null
   const open = (d: { id: number }) => navigate(`/devices/${d.id}`)
+  // Linux devices in the report: the labels that cover both systems say so (a Windows-only fleet reads as before).
+  const linux = (s?.linux ?? 0) > 0
+  const osHeader = linux ? 'Operating system' : 'Windows'
+  const rx = data?.restrictions ?? null
 
   const patchCols: Column<ComplianceDevice>[] = [
     hostCol,
     whereCol,
     {
       key: 'os',
-      header: 'Windows',
+      header: osHeader,
       hideBelow: 'lg',
       sort: (d) => d.os_name,
       cell: (d) => (
@@ -269,7 +281,7 @@ export function CompliancePage() {
             {d.encryption.volumes.map((v) => `${v.drive} ${v.protection === 'on' ? 'on' : v.protection === 'off' ? 'off' : '?'}`).join(', ')}
           </span>
         ) : (
-          <span className="text-subtle">No BitLocker on this Windows</span>
+          <span className="text-subtle">{isLinux(d) ? 'No LUKS volume reported' : 'No BitLocker on this Windows'}</span>
         ),
     },
     { key: 'state', header: 'Status', cell: () => stateBadge('warn', complianceText.encryption.off) },
@@ -301,10 +313,12 @@ export function CompliancePage() {
     },
     {
       key: 'fw',
-      header: 'Windows Firewall',
+      header: linux ? 'Firewall' : 'Windows Firewall',
       sort: (d) => d.firewall.state,
       cell: (d) =>
-        d.firewall.state === 'off' ? (
+        d.firewall.state === 'off' && isLinux(d) ? (
+          stateBadge('warn', d.firewall.tool ? `Off (${d.firewall.tool})` : 'Off')
+        ) : d.firewall.state === 'off' ? (
           stateBadge('warn', `Off: ${d.firewall.off_profiles.map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join(', ')}`)
         ) : (
           <span className="text-muted">{complianceText.firewall[d.firewall.state]}</span>
@@ -363,10 +377,12 @@ export function CompliancePage() {
       cell: (r) => (r.last_login_at ? absoluteTime(r.last_login_at) : '—'),
     },
   ]
+  // The asset list fits its card at 1440 px and on A4 (print / PDF): long values wrap (place, make and model,
+  // Windows) and long serials are cut with "…" (full serial on hover and in the Excel file). QA 2026-10-04.
   const assetCols: Column<ComplianceDevice>[] = [
     hostCol,
-    { key: 'type', header: 'Type', sort: (d) => d.type, cell: (d) => deviceTypeLabel[d.type] ?? d.type },
-    whereCol,
+    { key: 'type', header: 'Type', className: 'whitespace-normal', sort: (d) => d.type, cell: (d) => deviceTypeLabel[d.type] ?? d.type },
+    { ...whereCol, className: 'min-w-[7rem] whitespace-normal' },
     {
       key: 'user',
       header: 'User',
@@ -380,16 +396,85 @@ export function CompliancePage() {
       ),
     },
     { key: 'tag', header: 'Asset tag', hideBelow: 'lg', mono: true, sort: (d) => d.asset_tag, cell: (d) => d.asset_tag ?? '—' },
-    { key: 'serial', header: 'Serial', hideBelow: 'xl', mono: true, sort: (d) => d.serial, cell: (d) => d.serial },
+    {
+      key: 'serial',
+      header: 'Serial',
+      hideBelow: 'xl',
+      mono: true,
+      sort: (d) => d.serial,
+      cell: (d) => (
+        <span className="block max-w-[8rem] truncate" title={d.serial}>
+          {d.serial}
+        </span>
+      ),
+    },
     {
       key: 'model',
       header: 'Make and model',
       hideBelow: 'xl',
-      sort: (d) => `${d.manufacturer ?? ''} ${d.model ?? ''}`,
-      cell: (d) => [d.manufacturer, d.model].filter(Boolean).join(' ') || '—',
+      className: 'min-w-[8rem] whitespace-normal',
+      sort: (d) => makerAndModel(brandLabel(d.manufacturer), d.model),
+      // "HP" + "HP ProDesk 600 G3" → "HP ProDesk 600 G3"; "Gigabyte Technology Co., Ltd." → "Gigabyte".
+      cell: (d) => makerAndModel(brandLabel(d.manufacturer), d.model) || '—',
     },
-    { key: 'os', header: 'Windows', hideBelow: 'md', sort: (d) => d.os_name, cell: (d) => d.os_name ?? '—' },
+    { key: 'os', header: osHeader, hideBelow: 'md', className: 'min-w-[7rem] whitespace-normal', sort: (d) => d.os_name, cell: (d) => d.os_name ?? '—' },
     { key: 'ip', header: 'IP', hideBelow: 'lg', mono: true, cell: (d) => d.ips[0] ?? '—' },
+  ]
+  // Phase 3: restriction compliance per PC (the same states as Control → Restrictions), worst first.
+  const rxCols: Column<ComplianceRestrictionDevice>[] = [
+    { key: 'host', header: 'Device', sort: (d) => d.hostname, cell: host },
+    { key: 'where', header: 'Branch → Room', hideBelow: 'md', className: 'whitespace-normal', sort: (d) => placeText(d), cell: where },
+    { key: 'profile', header: 'Profile', hideBelow: 'lg', className: 'whitespace-normal', sort: (d) => d.profile, cell: (d) => d.profile ?? '—' },
+    {
+      key: 'state',
+      header: 'State',
+      className: 'min-w-[9rem] whitespace-normal',
+      sort: (d) => DEVICE_STATE_FILTERS.indexOf(d.state),
+      cell: (d) => (
+        <span className="flex flex-col items-start gap-0.5 py-0.5">
+          <StatusBadge status={deviceStateView[d.state] ?? { kind: 'unknown', label: d.state }} />
+          {d.drifting.length || d.silent_since ? (
+            <span className="text-xs text-subtle">
+              {[...d.drifting, ...(d.silent_since ? ['stopped reporting since then'] : [])].join('; ')}
+            </span>
+          ) : null}
+        </span>
+      ),
+    },
+    {
+      key: 'drifts',
+      header: `Drifts, ${rx?.drift_days ?? 30} days`,
+      align: 'right',
+      sortDescFirst: true,
+      sort: (d) => d.drift_count,
+      cell: (d) => (d.drift_count > 0 ? <span className="font-medium text-warn">{d.drift_count}</span> : 0),
+    },
+    {
+      key: 'unlocks',
+      header: 'Unlocked now',
+      hideBelow: 'md',
+      className: 'whitespace-normal',
+      sort: (d) => d.active_unlocks.length,
+      cell: (d) =>
+        d.active_unlocks.length ? (
+          <span className="flex flex-col">
+            {d.active_unlocks.map((u) => (
+              <span key={u.setting}>
+                {u.setting_label} <span className="text-subtle">until {absoluteTime(u.until)}</span>
+              </span>
+            ))}
+          </span>
+        ) : (
+          <span className="text-subtle">—</span>
+        ),
+    },
+    {
+      key: 'checked',
+      header: 'Last checked',
+      hideBelow: 'sm',
+      sort: (d) => d.checked_at,
+      cell: (d) => (d.checked_at ? absoluteTime(d.checked_at) : <span className="text-subtle">Never</span>),
+    },
   ]
 
   const tiles = s ? (
@@ -404,7 +489,7 @@ export function CompliancePage() {
         ]}
       />
       <StatTile
-        label="Windows updates pending"
+        label={linux ? 'Updates pending' : 'Windows updates pending'}
         icon={<RefreshCw />}
         value={s.updates.pending + s.updates.overdue}
         of={s.devices}
@@ -423,6 +508,7 @@ export function CompliancePage() {
           { kind: 'crit', label: 'off', value: s.antivirus.off },
           { kind: 'warn', label: 'outdated', value: s.antivirus.outdated },
           { kind: 'unknown', label: 'not reported', value: s.antivirus.none + s.antivirus.not_reported },
+          { kind: 'unknown', label: 'Linux (not applicable)', value: s.antivirus.not_applicable ?? 0 },
         ]}
       />
       <StatTile
@@ -453,10 +539,11 @@ export function CompliancePage() {
         parts={[
           { kind: 'ok', label: 'OK', value: s.screen_lock.ok },
           { kind: 'unknown', label: 'not reported', value: s.screen_lock.not_reported + s.screen_lock.unknown },
+          { kind: 'unknown', label: 'Linux (not applicable)', value: s.screen_lock.not_applicable ?? 0 },
         ]}
       />
       <StatTile
-        label="Windows Firewall off"
+        label={linux ? 'Firewall off' : 'Windows Firewall off'}
         icon={<BrickWall />}
         value={s.firewall.off}
         of={s.devices}
@@ -473,6 +560,7 @@ export function CompliancePage() {
         parts={[
           { kind: 'ok', label: 'activated', value: s.activation.licensed },
           { kind: 'unknown', label: 'not reported', value: s.activation.unknown },
+          { kind: 'unknown', label: 'Linux (not applicable)', value: s.activation.not_applicable ?? 0 },
         ]}
       />
       <StatTile
@@ -489,7 +577,7 @@ export function CompliancePage() {
         parts={[{ kind: 'crit', label: 'with a critical port', value: s.risky_port_critical }]}
       />
       <StatTile
-        label="Windows versions"
+        label={linux ? 'Operating systems' : 'Windows versions'}
         icon={<AppWindow />}
         value={s.os.length}
         parts={s.os.slice(0, 3).map((o) => ({ kind: 'info' as const, label: o.name, value: o.count }))}
@@ -500,6 +588,22 @@ export function CompliancePage() {
         value={s.not_reporting}
         of={s.devices}
       />
+      {rx ? (
+        <StatTile
+          label="Restrictions compliant"
+          icon={<ShieldBan />}
+          value={rx.summary.compliant}
+          of={rx.summary.devices}
+          emptyHint="No PC has a restriction policy yet"
+          parts={[
+            { kind: 'crit', label: 'drift', value: rx.summary.drift + rx.summary.error },
+            ...(rx.summary.silent ? [{ kind: 'crit' as const, label: 'silent after a drift', value: rx.summary.silent }] : []),
+            { kind: 'warn', label: 'waiting', value: rx.summary.pending },
+            { kind: 'info', label: 'unlocked now', value: rx.summary.active_unlocks },
+            { kind: 'unknown', label: 'need agent 0.3.0', value: rx.summary.not_reported },
+          ]}
+        />
+      ) : null}
     </div>
   ) : (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
@@ -544,25 +648,37 @@ export function CompliancePage() {
           {tiles}
           {data && problems ? (
             <div className="mt-4 flex flex-col gap-4">
-              <Section title="Windows updates pending" description="10 or more pending, or none installed in 30 days, is overdue" count={problems.patches.length}>
-                {table('Windows updates pending', problems.patches, patchCols, (d) => d.id, <Nothing>Every PC and server is up to date.</Nothing>, open)}
+              <Section
+                title={linux ? 'Updates pending' : 'Windows updates pending'}
+                description={
+                  linux
+                    ? 'Windows: 10 or more pending, or none installed in 30 days, is overdue; Linux: the security updates (every update when the system cannot tell), same rule'
+                    : '10 or more pending, or none installed in 30 days, is overdue'
+                }
+                count={problems.patches.length}
+              >
+                {table(linux ? 'Updates pending' : 'Windows updates pending', problems.patches, patchCols, (d) => d.id, <Nothing>Every PC and server is up to date.</Nothing>, open)}
               </Section>
               <Section title="Antivirus off or out of date" description="Real-time protection and virus definitions" count={problems.antivirus.length}>
                 {table('Antivirus problems', problems.antivirus, avCols, (d) => d.id, <Nothing>Antivirus is on and up to date everywhere it reported.</Nothing>, open)}
               </Section>
-              <Section title="Disk not encrypted" description="BitLocker on the system drive (agent 0.2.4)" count={problems.encryption.length}>
+              <Section
+                title="Disk not encrypted"
+                description={linux ? 'BitLocker on the Windows system drive (agent 0.2.4); LUKS on the Linux root file system' : 'BitLocker on the system drive (agent 0.2.4)'}
+                count={problems.encryption.length}
+              >
                 {table('Disks not encrypted', problems.encryption, encCols, (d) => d.id, <Nothing>Every reported system drive is encrypted.</Nothing>, open)}
               </Section>
               <Section
                 title="Local admin accounts"
-                description={`More than ${data.max_local_admins} members in the local Administrators group (agent 0.2.4)`}
+                description={`More than ${data.max_local_admins} members in the local Administrators group (agent 0.2.4)${linux ? '; Linux: the sudo / wheel group' : ''}`}
                 count={problems.admins.length}
               >
                 {table('Too many local admins', problems.admins, adminCols, (d) => d.id, <Nothing>No device has too many admin accounts.</Nothing>, open)}
               </Section>
               <Section
-                title="Screen lock and Windows Firewall"
-                description={`Screen lock off or later than ${data.screen_lock_max_minutes} minutes; firewall off for a profile (agent 0.2.4)`}
+                title={linux ? 'Screen lock and firewall' : 'Screen lock and Windows Firewall'}
+                description={`Screen lock off or later than ${data.screen_lock_max_minutes} minutes; firewall off for a profile (agent 0.2.4)${linux ? '; Linux: its own firewall, no screen lock check' : ''}`}
                 count={problems.lockFirewall.length}
               >
                 {table('Screen lock and firewall problems', problems.lockFirewall, lockCols, (d) => d.id, <Nothing>Screen lock and firewall are fine everywhere they reported.</Nothing>, open)}
@@ -573,6 +689,24 @@ export function CompliancePage() {
               <Section title="Not reporting" description={`No data from the Orbit agent for over ${data.not_reporting_hours} hours`} count={problems.notReporting.length}>
                 {table('Devices not reporting', problems.notReporting, silentCols, (d) => d.id, <Nothing>Every device reported recently.</Nothing>, open)}
               </Section>
+              {rx ? (
+                <Section
+                  title="Restrictions"
+                  description={`USB, downloads, copy-paste and the other blocks on Windows PCs and servers with the Orbit agent: state, drifts in the last ${rx.drift_days} days, what is unlocked now${rx.summary.not_applicable ? `; ${rx.summary.not_applicable} Linux ${rx.summary.not_applicable === 1 ? 'device has' : 'devices have'} no restrictions` : ''}; ${rx.summary.unlocks} ${rx.summary.unlocks === 1 ? 'unlock' : 'unlocks'} in the last ${rx.unlock_days} days, each in the Excel file`}
+                  count={rx.devices.length}
+                >
+                  <DataTable
+                    caption="Restriction compliance per device"
+                    rows={rx.devices}
+                    columns={rxCols}
+                    rowKey={(d) => d.id}
+                    pageSize={ALL_ROWS}
+                    initialSort={{ key: 'state', dir: 'asc' }}
+                    empty={<EmptyState icon={<ShieldBan />} title="No PC gets a restriction policy" className="py-6" />}
+                    onRowClick={(d) => navigate(`/devices/${d.id}?tab=restrictions`)}
+                  />
+                </Section>
+              ) : null}
               <Card data-print-section>
                 <CardHeader
                   title={`Logins in the last ${data.login_days} days`}

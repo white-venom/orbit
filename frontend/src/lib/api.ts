@@ -1,3 +1,4 @@
+import type { PurgeResult } from './device-purge'
 import type {
   AuditEntry,
   Branch,
@@ -106,8 +107,9 @@ const needsStepUp = (e: unknown) => e instanceof ApiError && e.status === 403 &&
 const stepUpCancelled = () => new ApiError(403, STEP_UP_CANCELLED_MESSAGE, STEP_UP_CANCELLED)
 
 function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
-  // Sign-in, sign-out and the confirmation itself never go through the gate.
-  if (path.startsWith('/auth/')) return send<T>(method, path, body, query)
+  // Sign-in, sign-out and the confirmation itself never go through the gate. The sign-in options (a super admin's
+  // PATCH /auth/options needs "Confirm it's you") do.
+  if (path.startsWith('/auth/') && path !== '/auth/options') return send<T>(method, path, body, query)
   return stepUpGate.run(() => send<T>(method, path, body, query), needsStepUp, stepUpCancelled)
 }
 
@@ -151,17 +153,21 @@ const del = <T>(p: string) => request<T>('DELETE', p)
 export const apiGet = get
 export const apiPost = post
 export const apiPatch = patch
+export const apiPut = <T>(p: string, b: unknown) => request<T>('PUT', p, b)
 export const apiDelete = del
 
 export const api = {
   // auth
-  login: (b: { username: string; password: string; totp_code?: string }) => post<{ user: User }>('/auth/login', b),
+  /** `remember`: "Remember me on this computer" (send it with the 2FA step too). */
+  login: (b: { username: string; password: string; totp_code?: string; remember?: boolean }) =>
+    post<{ user: User }>('/auth/login', b),
   logout: () => post<void>('/auth/logout'),
   me: () => get<User>('/auth/me'),
   changePassword: (b: { current_password: string; new_password: string }) => post<void>('/auth/change-password', b),
   totpSetup: () => post<{ secret: string; otpauth_uri: string }>('/auth/totp/setup'),
   totpEnable: (code: string) => post<void>('/auth/totp/enable', { code }),
-  totpDisable: (password: string) => post<void>('/auth/totp/disable', { password }),
+  /** Turning 2-step verification off needs the password and a current code. */
+  totpDisable: (password: string, code: string) => post<void>('/auth/totp/disable', { password, code }),
   /** "Confirm it's you": a 5-minute grant for this browser session (lib/step-up.ts asks for it when needed). */
   stepUp: (b: { password: string } | { totp_code: string }) => post<{ expires_at: string }>('/auth/step-up', b),
   stepUpState: () => get<StepUpState>('/auth/step-up'),
@@ -228,6 +234,9 @@ export const api = {
   /** Re-apply the placement rules to this server's RDP clients that have no room yet. */
   applyServesRule: (id: number, dryRun: boolean) => post<ServesRuleResult>(`/devices/${id}/serves-rule`, { dry_run: dryRun }),
   retireDevice: (id: number) => del<void>(`/devices/${id}`),
+  /** Delete a RETIRED device and all its related rows (super admin + "confirm it's you"; the hostname must match). */
+  purgeDevice: (id: number, confirm_hostname: string) =>
+    post<PurgeResult>(`/devices/${id}/purge`, { confirm_hostname }),
   /** An admin's decision when another agent claims to be this device (needs devices.manage + "confirm it's you"). */
   resolveIdentity: (id: number, b: { action: IdentityAction; claim_id?: number }) =>
     post<DeviceDetail>(`/devices/${id}/identity`, b),

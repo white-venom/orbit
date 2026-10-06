@@ -16,9 +16,10 @@ import {
   listScripts,
   MAX_TIMEOUT,
   MIN_TIMEOUT,
-  runAsLabel,
+  runAsText,
   runScript,
   runSummary,
+  scriptOs,
   shellLabel,
   shortSha,
   updateScript,
@@ -102,7 +103,7 @@ function ScriptEditor({ script, onClose }: { script: Script | null; onClose: () 
       description={
         script
           ? `Version ${script.version}. Saving a change makes version ${script.version + 1}; jobs already queued keep the version they started with.`
-          : 'Scripts run on PCs through MeshCentral. Test a new script on one PC first.'
+          : 'Scripts run on PCs through MeshCentral: PowerShell and cmd on Windows, bash on Linux. Test a new script on one PC first.'
       }
       footer={
         <>
@@ -126,13 +127,14 @@ function ScriptEditor({ script, onClose }: { script: Script | null; onClose: () 
               <NativeSelect {...p} value={form.shell} onChange={(e) => set('shell', e.target.value as ScriptShell)}>
                 <option value="powershell">{shellLabel.powershell}</option>
                 <option value="cmd">{shellLabel.cmd}</option>
+                <option value="bash">{shellLabel.bash}</option>
               </NativeSelect>
             )}
           </Field>
           <Field label="Runs as">
             {(p) => (
               <NativeSelect {...p} value={form.run_as} onChange={(e) => set('run_as', e.target.value as RunAs)}>
-                <option value="system">SYSTEM (full rights)</option>
+                <option value="system">{form.shell === 'bash' ? 'root (full rights)' : 'SYSTEM (full rights)'}</option>
                 <option value="user">The logged-in user</option>
               </NativeSelect>
             )}
@@ -193,7 +195,7 @@ function ScriptViewer({ script, onClose, onRun }: { script: Script; onClose: () 
           items={[
             ['Version', `${script.version} (changed ${absoluteTime(script.updated_at)} by ${script.updated_by || script.created_by})`],
             ['SHA-256', script.sha256, true],
-            ['Runs as', runAsLabel[script.run_as]],
+            ['Runs as', runAsText(script)],
             ['Shell', shellLabel[script.shell]],
             ['Stops after', formatTimeout(script.timeout_seconds)],
           ]}
@@ -258,11 +260,16 @@ function RunDialog({ script, onClose }: { script: Script; onClose: () => void })
     >
       <div className="flex flex-col gap-4">
         {script.run_as === 'system' ? (
-          <Banner kind="warn" icon={<ShieldAlert />} title="Runs as SYSTEM">
+          <Banner kind="warn" icon={<ShieldAlert />} title={`Runs as ${runAsText(script)}`}>
             The script has full rights on every PC you pick. Read it first if you are not sure what it does.
           </Banner>
         ) : null}
-        <DevicePicker right="scripts.run" value={ids} onChange={pick} />
+        <p className="text-sm text-muted">
+          {script.shell === 'bash'
+            ? 'A bash script runs on Linux devices, so only those are listed.'
+            : `A ${shellLabel[script.shell]} script runs on Windows devices, so Linux devices are not listed.`}
+        </p>
+        <DevicePicker right="scripts.run" value={ids} onChange={pick} os={scriptOs(script.shell)} />
         <p className="rounded-md border border-border bg-surface-2 px-3 py-2 text-sm text-text">{runSummary(script, ids.length)}</p>
         <FormError message={error} />
       </div>
@@ -328,7 +335,7 @@ export function ScriptsPage() {
       ),
     },
     { key: 'shell', header: 'Shell', hideBelow: 'md', cell: (s) => shellLabel[s.shell] },
-    { key: 'run_as', header: 'Runs as', cell: (s) => runAsLabel[s.run_as] },
+    { key: 'run_as', header: 'Runs as', cell: (s) => runAsText(s) },
     { key: 'timeout', header: 'Stops after', hideBelow: 'lg', align: 'right', cell: (s) => formatTimeout(s.timeout_seconds) },
     { key: 'version', header: 'Version', align: 'right', sort: (s) => s.version, cell: (s) => s.version },
     {

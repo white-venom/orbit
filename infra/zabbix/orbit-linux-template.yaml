@@ -1,0 +1,312 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: c8cc10bdc7924314bbfe54b691bd2a1b
+      name: Templates/Orbit
+  templates:
+    - uuid: 6884f0e10ba647d2a33dd861ae435484
+      template: 'Orbit Linux'
+      name: 'Orbit Linux'
+      description: |
+        Orbit: every Linux PC and server with the Orbit Linux agent (Zabbix Agent 2, active checks only; agents connect
+        out to Orbit). Auto-registration links it for host metadata containing "orbit;linux" (orbit;linux;<pc|server>;key=...).
+        The orbit.* keys are the same as in "Orbit Windows" and return the same JSON documents (docs/zabbix-items.md);
+        the Linux agent's collectors (agent/linux) add Linux-only fields to orbit.security (package updates, firewall,
+        LUKS, sudo / wheel members). Not on Linux yet: orbit.activity and orbit.events (the Windows session helper and
+        event logs). JSON items are stored as text; the Orbit backend parses them. Same intervals and timeouts as
+        "Orbit Windows". Network cards: net.if.in/out["<interface name>"] (e.g. eth0, enp3s0), tag interface.
+      vendor:
+        name: Orbit
+        version: 7.0-1
+      groups:
+        - name: Templates/Orbit
+      items:
+        - uuid: c28af477421848d4b4c302e5ea900f61
+          name: 'Agent ping'
+          type: ZABBIX_ACTIVE
+          key: agent.ping
+          delay: 1m
+          history: 7d
+          description: 'Returns 1 while the active agent is sending data.'
+          valuemap:
+            name: 'Orbit agent ping'
+          tags:
+            - tag: component
+              value: availability
+          triggers:
+            - uuid: 7cf0a7ecb2d948cd804d098c314e0efa
+              expression: 'nodata(/Orbit Linux/agent.ping,{$ORBIT.NODATA})=1'
+              name: '{HOST.NAME} is unavailable (no data for {$ORBIT.NODATA})'
+              priority: AVERAGE
+              description: 'The agent has sent nothing for 3 minutes: device off, network down or agent stopped.'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: cbf1609e3be743c0818e97e1c5021af6
+          name: 'System uptime'
+          type: ZABBIX_ACTIVE
+          key: system.uptime
+          delay: 5m
+          history: 30d
+          units: uptime
+          tags:
+            - tag: component
+              value: system
+        - uuid: eb3096405f61428f9a466cb3ca356f83
+          name: 'CPU utilization'
+          type: ZABBIX_ACTIVE
+          key: system.cpu.util
+          delay: 1m
+          history: 7d
+          value_type: FLOAT
+          units: '%'
+          tags:
+            - tag: component
+              value: cpu
+        - uuid: 7ae48d62b518442e822b6db8486e1805
+          name: 'Memory utilization'
+          type: ZABBIX_ACTIVE
+          key: 'vm.memory.size[pused]'
+          delay: 1m
+          description: 'Used-memory percentage (the same key as on Windows, so the Orbit backend reads one key for both).'
+          history: 7d
+          value_type: FLOAT
+          units: '%'
+          tags:
+            - tag: component
+              value: memory
+        - uuid: 72f17fe5c9124bfbb9fab4b9c8f4feab
+          name: 'Orbit: inventory (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.inventory
+          delay: 5m
+          timeout: 30s
+          history: 30d
+          value_type: TEXT
+          description: 'Hardware + OS: maker, model, serial, CPU, RAM, disks, distribution (os.family "linux", kernel, desktop). Used for req 5 and hardware-change alerts (req 22).'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
+          tags:
+            - tag: component
+              value: inventory
+        - uuid: 2d875227b8bd4c5b93e4759cd5f73c76
+          name: 'Orbit: IP addresses (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.ips
+          delay: 2m
+          timeout: 20s
+          history: 14d
+          value_type: TEXT
+          description: 'All interfaces with IP, prefix, MAC, gateway, DHCP flag (req 8).'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '10m'
+          tags:
+            - tag: component
+              value: network
+        - uuid: d20258281edb4641a98d7afda3d0d3a2
+          name: 'Orbit: installed software (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.software
+          delay: 5m
+          timeout: 30s
+          history: 30d
+          value_type: TEXT
+          description: 'Installed packages (dpkg / rpm / snap / flatpak: name, version, publisher, install date). New-software alerts (req 23).'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '6h'
+          tags:
+            - tag: component
+              value: inventory
+        - uuid: 54438e301241449c90e09800572b851d
+          name: 'Orbit: open ports (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.ports
+          delay: 5m
+          timeout: 30s
+          history: 7d
+          value_type: TEXT
+          description: 'Listening TCP/UDP ports with process name (req 12).'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '10m'
+          tags:
+            - tag: component
+              value: network
+        - uuid: bb09ac54388c421391ad00b3cd359d30
+          name: 'Orbit: internet state'
+          type: ZABBIX_ACTIVE
+          key: orbit.internet
+          delay: 60s
+          timeout: 20s
+          history: 30d
+          value_type: CHAR
+          description: 'Plain text, one of: internet_ok | lan_only | offline (req 11). Not JSON.'
+          tags:
+            - tag: component
+              value: network
+          triggers:
+            - uuid: e06d2a0142d94253bb904ceabe84794f
+              expression: 'count(/Orbit Linux/orbit.internet,5m,"eq","lan_only")>0 and count(/Orbit Linux/orbit.internet,5m,"ne","lan_only")=0'
+              name: '{HOST.NAME}: LAN only, no internet for 5 minutes'
+              priority: WARNING
+              description: 'The device reaches the office LAN but not the internet (DNS/gateway/line problem).'
+              tags:
+                - tag: scope
+                  value: internet
+        - uuid: 77f9454347f8433abda507f5bae5a3be
+          name: 'Orbit: idle / last input (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.idle
+          delay: 60s
+          timeout: 20s
+          history: 7d
+          value_type: TEXT
+          description: 'Seconds since the last keyboard/mouse input per graphical session (req 13).'
+          tags:
+            - tag: component
+              value: usage
+        - uuid: 7b10add6d0734bffafbfe381e64e68c3
+          name: 'Orbit: logged-in users and their resources (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.users
+          delay: 60s
+          timeout: 30s
+          history: 7d
+          value_type: TEXT
+          description: 'Every user session on the machine (console, graphical, SSH) with state, idle time and per-user CPU %, RAM and top apps, plus machine totals {cpu_count, mem_total_mb}.'
+          tags:
+            - tag: component
+              value: usage
+        - uuid: 56fdc9826bae4f9fb64b00b5679e3908
+          name: 'Orbit: logged-in user count'
+          type: DEPENDENT
+          key: orbit.users.count
+          history: 30d
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$.users.length()'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+          master_item:
+            key: orbit.users
+          tags:
+            - tag: component
+              value: usage
+        - uuid: a26d9a2c26c04d13981a14d4b159db62
+          name: 'Orbit: security status (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.security
+          delay: 5m
+          timeout: 30s
+          history: 30d
+          value_type: TEXT
+          description: 'Linux: pending package updates (security ones apart), firewall state, LUKS disk encryption, sudo / wheel members (req 25).'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
+          tags:
+            - tag: component
+              value: security
+        - uuid: 2e7d680ef51f4cce98029b902617edd2
+          name: 'Orbit: logon events (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.logons
+          delay: 5m
+          timeout: 30s
+          history: 7d
+          value_type: TEXT
+          description: 'New logon / logoff / failed / lock / unlock events since the previous run (the systemd journal / auth log; req 24). Each value holds only new events; the Orbit backend reads the history and keeps the long-term login history.'
+          tags:
+            - tag: component
+              value: security
+        - uuid: 96d26b7aade143f2b2dd0f3fd79c3711
+          name: 'Orbit: network neighbours (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.neighbors
+          delay: 15m
+          timeout: 30s
+          history: 7d
+          value_type: TEXT
+          description: 'The device''s IPv4 neighbour (ARP) table on its LAN cards: IP, MAC and state. The Orbit backend merges the tables of all approved devices into network discovery. Only the latest value is read.'
+          tags:
+            - tag: component
+              value: network
+      discovery_rules:
+        - uuid: 5c644532eae147d6b2021e7a7471ca52
+          name: 'Network interfaces discovery'
+          type: ZABBIX_ACTIVE
+          key: net.if.discovery
+          delay: 10m
+          filter:
+            conditions:
+              - macro: '{#IFNAME}'
+                value: '{$ORBIT.NET.IF.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+                formulaid: A
+          lifetime: 7d
+          item_prototypes:
+            - uuid: 87d02bc220274ea38fe37f10f5e9598b
+              name: 'Interface {#IFNAME}: bits received'
+              type: ZABBIX_ACTIVE
+              key: 'net.if.in["{#IFNAME}"]'
+              delay: 1m
+              history: 7d
+              units: bps
+              preprocessing:
+                - type: CHANGE_PER_SECOND
+                  parameters:
+                    - ''
+                - type: MULTIPLIER
+                  parameters:
+                    - '8'
+              tags:
+                - tag: component
+                  value: network
+                - tag: interface
+                  value: '{#IFNAME}'
+            - uuid: cfa7dca3bfa346a8b870639e697436c8
+              name: 'Interface {#IFNAME}: bits sent'
+              type: ZABBIX_ACTIVE
+              key: 'net.if.out["{#IFNAME}"]'
+              delay: 1m
+              history: 7d
+              units: bps
+              preprocessing:
+                - type: CHANGE_PER_SECOND
+                  parameters:
+                    - ''
+                - type: MULTIPLIER
+                  parameters:
+                    - '8'
+              tags:
+                - tag: component
+                  value: network
+                - tag: interface
+                  value: '{#IFNAME}'
+      tags:
+        - tag: class
+          value: os
+        - tag: target
+          value: linux
+      macros:
+        - macro: '{$ORBIT.NODATA}'
+          value: 3m
+          description: 'No data for this long = host unavailable.'
+        - macro: '{$ORBIT.NET.IF.NOT_MATCHES}'
+          value: '^(lo|docker[0-9]*|br-[0-9a-f]+|veth.*|virbr.*|vboxnet.*|vmnet.*|tun.*|tap.*|wg.*|tailscale.*|zt.*|cni.*|flannel.*|cali.*|vxlan.*|kube-.*|lxcbr.*|lxdbr.*|dummy.*|sit.*|ip6tnl.*|gre.*|nlmon.*|ifb.*|bond[0-9]+\..*)$'
+          description: 'Linux interface names to skip in discovery: loopback, containers, bridges of virtual machines, VPN tunnels.'
+      valuemaps:
+        - uuid: c5e2a9f357f547e2a136b5ac3ebd3fc0
+          name: 'Orbit agent ping'
+          mappings:
+            - value: '1'
+              newvalue: Up

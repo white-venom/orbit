@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import secrets
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -47,6 +47,11 @@ class FakeMesh:
         self.outputs: dict[str, CommandResult] = {}
         self.public_url = public_url.rstrip("/")
         self._lock = threading.Lock()
+        # Orbit's file explorer: one in-memory PC file system per node (kept between sessions), and test switches
+        # for a person at the PC who refuses access (`files_denied`) or an agent that never joins (`files_offline`).
+        self.file_systems: dict[str, Any] = {}
+        self.files_denied: set[str] = set()
+        self.files_offline: set[str] = set()
 
     def _record(self, method: str, node_ids: list[str], **args: Any) -> None:
         with self._lock:
@@ -131,3 +136,29 @@ class FakeMesh:
     def wake(self, node_ids: list[str]) -> None:
         self._check(node_ids)
         self._record("wake", node_ids)
+
+    def open_files(
+        self,
+        node_id: str,
+        *,
+        consent: Consent,
+        minutes: int,
+        guest_name: str,
+        linux: bool = False,
+        users: Sequence[str] = (),
+    ) -> Any:
+        """A file session on an in-memory demo PC (app/mesh/fake_files.py)."""
+        from .fake_files import FakeFiles, MemFS
+        from .files import DENIED_TEXT, OFFLINE_TEXT, FilesError
+
+        self._check([node_id])
+        self._record("open_files", [node_id], consent=consent, minutes=minutes, guest_name=guest_name, linux=linux)
+        if node_id in self.files_offline:
+            raise FilesError("offline", OFFLINE_TEXT)
+        if node_id in self.files_denied:
+            raise FilesError("consent_denied", DENIED_TEXT)
+        with self._lock:
+            fs = self.file_systems.get(node_id)
+            if fs is None:
+                fs = self.file_systems[node_id] = MemFS(linux=linux, users=tuple(users))
+        return FakeFiles(fs, share_id=secrets.token_hex(8), expires_at=utcnow() + timedelta(minutes=minutes))

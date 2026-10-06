@@ -119,10 +119,20 @@ No install code, no device key, no update identity, no keys. `source`: `setup`, 
 - Tooltip `Orbit: connected` / `Orbit: not connected`, a blue or grey icon, checked every minute from local facts
   only: `version.txt`, the Zabbix Agent 2 and Mesh Agent services, and an open connection from this PC to the Orbit
   server's port 8443/9443 (the MeshCentral agent keeps one open; the server IP comes from the installer's hosts line).
-  It makes no network calls.
+  Its only network calls are "Ask IT for USB access" (below), and only when someone asks.
 - Menu: **PC details** (read-only, from `details.json`; also a left click), **Change details…** (runs
   `Orbit-Setup.exe /details` elevated: a Windows admin types the password), **About Orbit** (version and what the
   PC's user agreed to).
+- **Ask IT for USB access…** (Phase 3, `src\Tray\UsbAccess.cs`, `docs/policy-contract.md` section 5): shown only while
+  USB storage is blocked on this PC (enforced as read only, company pendrives only or blocked) and not unlocked now;
+  while unlocked the menu shows "USB unlocked until 14:30" instead. The policy engine (SYSTEM) writes what the tray
+  needs into two files Users may read: `C:\ProgramData\Orbit\policy\usb-status.json` (blocked? unlocked until, the
+  dashboard address, the device key) and `policy\request-token.txt` (a fresh token with every policy answer; it only
+  proves "someone on this PC"). The window asks why (3–200 characters) and for how long (30 minutes, 1, 2 or 4 hours),
+  then sends `POST /api/agent/usb-requests` with `Authorization: Orbit-Request <token>` over the same pinned HTTPS as
+  Setup (`src\Setup\OrbitHttp.cs` is compiled into the tray too: it must keep needing only `src\Shared`). The tray says
+  "Waiting for IT…", asks `GET /api/agent/usb-requests/{id}` every 30 seconds for up to an hour and shows the answer
+  as a notification ("IT unlocked USB on this PC until 14:30", "IT declined your USB request: …", or no answer).
 
 ## Files
 
@@ -138,6 +148,7 @@ No install code, no device key, no update identity, no keys. `source`: `setup`, 
 | `src\Setup\SetupForm.cs` | The window |
 | `src\Setup\Program.cs`, `SelfTest.cs` | Entry point, `/quiet`, `/selftest` |
 | `src\Tray\TrayApp.cs` | The tray app |
+| `src\Tray\UsbAccess.cs` | The tray's "Ask IT for USB access": status and token files, the window, the two calls, polling |
 | `Setup.manifest`, `Tray.manifest` | requireAdministrator / asInvoker, DPI aware |
 | `build\IconMaker.cs` | Draws the Orbit mark into the `.ico` files at build time |
 

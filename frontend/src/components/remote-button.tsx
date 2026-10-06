@@ -2,7 +2,8 @@
 // The menu lists only what the user's rights allow (the server enforces the same). A started session opens in a new
 // tab, and a small panel next to the button keeps it at hand: until when the link works, open it again, copy it, end
 // it now. Without a MeshCentral link, or with the device off, the button looks disabled and tells why when pressed.
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useNavigate } from 'react-router-dom'
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import * as P from '@radix-ui/react-popover'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -65,27 +66,33 @@ function consoleHint(d: Pick<DeviceDetail, 'type'>): string | null {
   return `Shows the console (the screen at the ${at}), not the Remote Desktop users' sessions. Use Screenshot to see each session.`
 }
 
-/** The disabled look, with the reason one tap / Enter away (a disabled button could not tell it on touch screens). */
-function Unavailable({ reason }: { reason: string }) {
+/** The disabled look, with the reason one tap / Enter away (a disabled button could not tell it on touch screens).
+ *  Also used by Screenshot, which runs through the same MeshCentral link (components/screenshot-button.tsx). */
+export function UnavailableButton({
+  reason,
+  icon = <ScreenShare />,
+  label = 'Remote',
+  title = 'Remote control unavailable',
+}: {
+  reason: string
+  icon?: ReactNode
+  label?: string
+  title?: string
+}) {
   const descId = useId()
   return (
     <P.Root>
       <P.Trigger asChild>
-        <Button
-          icon={<ScreenShare />}
-          aria-disabled="true"
-          aria-describedby={descId}
-          className="cursor-not-allowed opacity-50 hover:bg-surface"
-        >
-          Remote
+        <Button icon={icon} aria-disabled="true" aria-describedby={descId} className="cursor-not-allowed opacity-50 hover:bg-surface">
+          {label}
         </Button>
       </P.Trigger>
       <span id={descId} className="sr-only">
-        Remote control unavailable: {reason}
+        {title}: {reason}
       </span>
       <P.Portal>
-        <P.Content side="bottom" align="end" sideOffset={6} collisionPadding={16} aria-label="Remote control unavailable" className={panel}>
-          <PanelHeader title="Remote control unavailable" />
+        <P.Content side="bottom" align="end" sideOffset={6} collisionPadding={16} aria-label={title} className={panel}>
+          <PanelHeader title={title} />
           <p className="p-3 text-sm text-muted">{reason}</p>
         </P.Content>
       </P.Portal>
@@ -97,6 +104,7 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
   const { can } = useAuth()
   const toast = useToast()
   const qc = useQueryClient()
+  const navigate = useNavigate()
   const options = remoteOptions(can)
   const [sessions, setSessions] = useState<RemoteSession[]>([])
   const [panelOpen, setPanelOpen] = useState(false)
@@ -139,7 +147,7 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
   // No right, a device remote control never applies to, or a server seen only because it serves the user's branch.
   if (options.length === 0 || !remoteApplies(d) || d.view_only) return null
   const blocker = remoteBlocker(d)
-  if (blocker && active.length === 0) return <Unavailable reason={blocker} />
+  if (blocker && active.length === 0) return <UnavailableButton reason={blocker} />
   // Said once, under the first desktop entry of the menu.
   const desktopHint = consoleHint(d)
   const firstDesktop = options.find((o) => o.kinds.includes('desktop'))?.key
@@ -180,7 +188,13 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
                   options.map((o) => {
                     const Icon = ICONS[o.key]
                     return (
-                      <Dropdown.Item key={o.key} className={menuItem} onSelect={() => start.mutate(o)}>
+                      <Dropdown.Item
+                        key={o.key}
+                        className={menuItem}
+                        // Files open Orbit's own file explorer (pages/device-files.tsx); MeshCentral's page is a
+                        // fallback link there.
+                        onSelect={() => (o.key === 'files' ? navigate(`/devices/${d.id}/files`) : start.mutate(o))}
+                      >
                         <Icon className="mt-0.5 size-4 shrink-0 text-subtle" aria-hidden />
                         <span className="flex min-w-0 flex-col">
                           <span>{o.label}</span>

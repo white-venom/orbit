@@ -11,12 +11,20 @@ async function grantStepUp(page: Page) {
   expect(r.status()).toBe(200)
 }
 
-/** An approved PC that runs the agent (the screenshot button shows for it). */
+/** An approved, online PC that runs the agent, once the demo MeshCentral lists it online: Screenshot follows the
+ *  remote-control link like Remote does (disabled with the reason while MeshCentral isn't connected). */
 async function agentPc(page: Page): Promise<{ id: number; hostname: string }> {
-  const res = await page.request.get('/api/devices', { params: { limit: 500 } })
-  const items = (await res.json()).items as { id: number; hostname: string; type: string; state: string; discovered_by?: string }[]
-  const pc = items.find((d) => d.type === 'pc' && d.state === 'approved' && (d.discovered_by ?? 'agent') === 'agent')
-  expect(pc, 'a demo agent PC').toBeTruthy()
+  // Head-office PCs, like remote.spec.ts: the demo MeshCentral links them.
+  const res = await page.request.get('/api/devices', { params: { q: 'HO-R1-PC', limit: 50 } })
+  const items = (await res.json()).items as { id: number; hostname: string; type: string; state: string; online: string; discovered_by?: string }[]
+  const pc = items.find((d) => d.type === 'pc' && d.state === 'approved' && d.online === 'online' && (d.discovered_by ?? 'agent') === 'agent')
+  expect(pc, 'an online demo agent PC').toBeTruthy()
+  await expect
+    .poll(async () => (await (await page.request.get(`/api/devices/${pc!.id}`)).json()).remote.mesh?.online, {
+      timeout: 70_000,
+      message: 'the demo MeshCentral sync lists the PC online',
+    })
+    .toBe(true)
   return { id: pc!.id, hostname: pc!.hostname }
 }
 

@@ -4,7 +4,8 @@ import { apiDelete, apiGet, apiPatch, apiPost } from './api'
 import type { Job } from './jobs'
 import type { Ts } from './types'
 
-export type ScriptShell = 'powershell' | 'cmd'
+/** bash runs on Linux devices only; PowerShell and cmd on Windows ones (the backend refuses the others: wrong_os). */
+export type ScriptShell = 'powershell' | 'cmd' | 'bash'
 export type RunAs = 'system' | 'user'
 
 export interface Script {
@@ -44,8 +45,23 @@ export const updateScript = (id: number, b: Partial<ScriptInput> & { is_active?:
 export const deleteScript = (id: number) => apiDelete<{ deleted: boolean }>(`/scripts/${id}`)
 export const runScript = (id: number, deviceIds: number[]) => apiPost<Job>(`/scripts/${id}/run`, { device_ids: deviceIds })
 
-export const shellLabel: Record<ScriptShell, string> = { powershell: 'PowerShell', cmd: 'Command prompt (cmd)' }
+export const shellLabel: Record<ScriptShell, string> = {
+  powershell: 'PowerShell',
+  cmd: 'Command prompt (cmd)',
+  bash: 'bash (Linux)',
+}
 export const runAsLabel: Record<RunAs, string> = { system: 'SYSTEM', user: 'The logged-in user' }
+
+/** The operating system a script's shell runs on (the device picker lists only those devices). */
+export function scriptOs(shell: ScriptShell): 'windows' | 'linux' {
+  return shell === 'bash' ? 'linux' : 'windows'
+}
+
+/** "SYSTEM" on Windows is "root" on Linux. */
+export function runAsText(s: Pick<Script, 'run_as' | 'shell'>): string {
+  if (s.run_as === 'system') return s.shell === 'bash' ? 'root' : 'SYSTEM'
+  return runAsLabel.user
+}
 
 /** "a1b2c3d4…" — enough to compare with what the job and the audit log show. */
 export function shortSha(sha: string, n = 12): string {
@@ -81,6 +97,6 @@ export function validateScript(s: ScriptInput): Partial<Record<keyof ScriptInput
 
 /** The run summary in the "Run on…" dialog: "2 devices · runs as SYSTEM · PowerShell · stops after 5 min". */
 export function runSummary(s: Pick<Script, 'run_as' | 'shell' | 'timeout_seconds'>, devices: number): string {
-  const who = s.run_as === 'user' ? 'runs as the logged-in user' : 'runs as SYSTEM'
+  const who = s.run_as === 'user' ? 'runs as the logged-in user' : `runs as ${s.shell === 'bash' ? 'root' : 'SYSTEM'}`
   return `${devices} ${devices === 1 ? 'device' : 'devices'} · ${who} · ${shellLabel[s.shell]} · stops after ${formatTimeout(s.timeout_seconds)}`
 }

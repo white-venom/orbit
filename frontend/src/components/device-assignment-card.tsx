@@ -26,6 +26,14 @@ function Item({ label, children }: { label: string; children: ReactNode }) {
 
 const none = <span className="text-subtle">{DASH}</span>
 
+/** Who is signed in on the PC now ("BSM", "anil, ravi +2"), a hint while no user is set. Null when nobody / unknown. */
+function signedInNow(d: Pick<DeviceDetail, 'users' | 'logged_in_user'>): string | null {
+  const names = [...new Set((d.users ?? []).map((u) => u.username).filter(Boolean))]
+  if (names.length) return names.length > 3 ? `${names.slice(0, 3).join(', ')} +${names.length - 3}` : names.join(', ')
+  const li = d.logged_in_user?.trim()
+  return li ? (li.split('\\').pop() ?? li) : null
+}
+
 /** "From Orbit Setup, 30 Sep 2026, 10:15 · asked for Head Office → Sales" */
 function enrollmentLine(d: DeviceDetail): string | undefined {
   const e = d.enrollment
@@ -93,7 +101,7 @@ function EditDetailsDialog({ d, onClose }: { d: DeviceDetail; onClose: () => voi
           {(p) => <Input {...p} autoFocus maxLength={DETAIL_LIMITS.alias} value={alias} onChange={(e) => setAlias(e.target.value)} />}
         </Field>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="User" help="Who normally uses it.">
+          <Field label="User" help={signedInNow(d) ? `Who normally uses it. Signed in now: ${signedInNow(d)}` : 'Who normally uses it.'}>
             {(p) => <Input {...p} maxLength={DETAIL_LIMITS.assigned_user} value={user} onChange={(e) => setUser(e.target.value)} />}
           </Field>
           <Field label="Department">
@@ -147,7 +155,17 @@ export function DeviceAssignmentCard({ d }: { d: DeviceDetail }) {
           <Item label="Windows name">
             <span className="font-mono">{d.hostname}</span>
           </Item>
-          <Item label="User">{d.assigned_user ?? none}</Item>
+          <Item label="User">
+            {d.assigned_user ??
+              (signedInNow(d) ? (
+                <span className="flex flex-col">
+                  <span className="text-subtle">Not set</span>
+                  <span className="text-xs text-muted">Signed in now: {signedInNow(d)}</span>
+                </span>
+              ) : (
+                none
+              ))}
+          </Item>
           <Item label="Department">{d.department ?? none}</Item>
           <Item label="Asset tag">{d.asset_tag ? <span className="font-mono">{d.asset_tag}</span> : none}</Item>
           {agentType ? (

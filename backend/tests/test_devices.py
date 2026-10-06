@@ -18,6 +18,7 @@ SUMMARY_KEYS = {
     "room_name",
     "primary_ip",
     "os_name",
+    "os_family",  # windows | linux | null (test_linux_devices.py)
     "logged_in_user",
     "uptime_seconds",
     "last_seen_at",
@@ -47,6 +48,7 @@ SUMMARY_KEYS = {
     "storage_free_gb",
     "antivirus",
     "windows_activation",
+    "monitors_count",  # the "Monitors" column and the 2+ monitors filter (test_monitors_count.py)
     # Data used (test_data_usage.py)
     "data_today",
     "data_7d",
@@ -58,6 +60,8 @@ SUMMARY_KEYS = {
     "department",
     "asset_tag",
     "consent",
+    "requested_at",
+    "discovery_listed_at",
 }
 DETAIL_KEYS = SUMMARY_KEYS | {
     "hardware",
@@ -166,6 +170,10 @@ def test_pending_list(admin: TestClient) -> None:
     assert body["total"] == 10  # 7 agent devices + 3 unknown from the scan
     assert all(d["state"] == "pending" and d["room_id"] is None for d in body["items"])
     assert sum(1 for d in body["items"] if d["type"] == "unknown") == 3
+    # Every request shows when it was made (Orbit Setup's details, else when Orbit first saw the device).
+    assert all(d["requested_at"] for d in body["items"])
+    # The device list doesn't carry it (Pending only).
+    assert all(d["requested_at"] is None for d in admin.get("/api/devices").json()["items"])
 
 
 def test_approve_single(admin: TestClient) -> None:

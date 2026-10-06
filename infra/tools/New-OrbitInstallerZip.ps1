@@ -4,7 +4,7 @@
     Builds the Orbit agent installer zip that is copied to each PC (operator, no admin).
 
 .DESCRIPTION
-    Puts the agent files (collectors, helper, installer with bin\, updater, Zabbix config, VERSION) and a
+    Puts the agent files (collectors, helper, installer with bin\, updater, policy, Zabbix config, VERSION) and a
     short README-INSTALL.txt into Orbit-Agent-Installer-<version>.zip in your Downloads folder.
     Tests and docs are left out.
 
@@ -20,6 +20,8 @@
     The Zabbix key: agent\installer\bin\orbit-zabbix.psk goes into the zip when it is there, or the file given with
     -ZabbixPskPath (copied into the zip only, never into the repo). -RequirePsk refuses to build without one
     (New-OrbitRelease.ps1 uses it: with Zabbix in PSK-only mode, a PC installed without the key can't report).
+    Because of the key, <OutDir> must be private (only you, SYSTEM and Administrators, like Downloads): a missing
+    folder is created locked; an existing one that others can open is refused, not changed.
 
     Orbit Setup installs only signed releases: build them with New-OrbitRelease.ps1 (it runs this script) and upload
     them on the dashboard (Admin -> Agent updates -> Releases). A zip copied with -Upload works for the dashboard's
@@ -59,6 +61,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'host\OrbitPrivateFolder.ps1')
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Agent = if ($AgentDir) { (Resolve-Path -LiteralPath $AgentDir).Path } else { Join-Path $Repo 'agent' }
 if (-not $OutDir) { $OutDir = Join-Path $env:USERPROFILE 'Downloads' }
@@ -202,11 +205,15 @@ if ($trayProblem) {
     Write-Warning "$trayProblem; building without the tray app (no Orbit icon near the clock)."
 }
 
+# The zip and its staging folder carry the Zabbix key (security review C1): the staging folder is created locked, and
+# <OutDir> must be private (created locked when missing; an existing folder others can open is refused, not changed).
+[void](New-OrbitPrivateFolder -Path $OutDir -AllowSid (Get-OrbitHostAccountSids -VmRoot $VmRoot) -NoFix)
 $stage = Join-Path $env:TEMP "orbit-installer-zip-$PID"
 $stageAgent = Join-Path $stage 'agent'
+[void](New-OrbitPrivateFolder -Path $stage)
 New-Item -ItemType Directory -Path $stageAgent -Force | Out-Null
 try {
-    foreach ($d in 'collectors', 'helper', 'installer', 'updater', 'zabbix') {
+    foreach ($d in 'collectors', 'helper', 'installer', 'updater', 'policy', 'zabbix') {
         Copy-Item -LiteralPath (Join-Path $Agent $d) -Destination $stageAgent -Recurse
     }
     Copy-Item -LiteralPath (Join-Path $Agent 'VERSION') -Destination $stageAgent
@@ -217,7 +224,7 @@ try {
         ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
     if ($trayProblem) { Remove-Item -LiteralPath (Join-Path $stageAgent 'installer\bin\tray') -Recurse -Force -ErrorAction SilentlyContinue }
     if ($ZabbixPskPath) { Copy-Item -LiteralPath $ZabbixPskPath -Destination (Join-Path $stageAgent 'installer\bin\orbit-zabbix.psk') -Force }
-    foreach ($must in 'installer\Install-Orbit.ps1', 'installer\bin\zabbix_agent2-7.0.31-windows-amd64-openssl.msi', 'collectors\inventory.ps1') {
+    foreach ($must in 'installer\Install-Orbit.ps1', 'installer\bin\zabbix_agent2-7.0.31-windows-amd64-openssl.msi', 'collectors\inventory.ps1', 'policy\Orbit-Policy.ps1') {
         if (-not (Test-Path -LiteralPath (Join-Path $stageAgent $must))) { throw "Staging lost agent\$must; not building a broken zip." }
     }
     $readme = @"

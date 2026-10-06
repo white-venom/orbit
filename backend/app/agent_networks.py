@@ -6,7 +6,7 @@ Runs after each Zabbix host sync and once after the demo seed. Rules:
 - Only usable IPv4 LAN addresses: private ranges, prefix /8 to /30. Skipped: loopback, link-local / APIPA
   (169.254.x.x), multicast, reserved, public and CGNAT addresses, and VPN / virtual adapters (by the
   interface name or description: VPN, TAP, WireGuard, FortiClient, Hyper-V "Default Switch", WSL,
-  VirtualBox / VMware host-only, Bluetooth...).
+  VirtualBox / VMware host-only, Bluetooth...), and a lab VM's VirtualBox NAT card (10.0.2.x/24, gateway 10.0.2.2).
 - A subnet already covered by a known network of the same size or larger is left alone, so an admin's
   broad network (e.g. 10.0.0.0/8 "trading") is never split by more specific "Not set" rows.
 - New rows: `source: "agent"`, `purpose: "unknown"` (the admin sets it on the Networks page), `gateway` =
@@ -57,9 +57,30 @@ def is_virtual_adapter(entry: dict[str, Any]) -> bool:
     return bool(VIRTUAL_ADAPTER_RE.search(text))
 
 
+# VirtualBox NAT: a VM's card gets 10.0.2.x/24 with the gateway 10.0.2.2 (the NAT engine). That is the lab VM's
+# private NAT, not an office network: no Network row, and its neighbours (10.0.2.2, 10.0.2.3) are no unknown devices.
+VBOX_NAT_NET = ipaddress.ip_network("10.0.2.0/24")
+VBOX_NAT_GATEWAY = "10.0.2.2"
+
+
+def is_vbox_nat(entry: Any) -> bool:
+    """One orbit.ips entry of a VirtualBox VM behind NAT (10.0.2.x/24 with the gateway 10.0.2.2)."""
+    if not isinstance(entry, dict) or str(entry.get("gateway") or "").strip() != VBOX_NAT_GATEWAY:
+        return False
+    try:
+        return ipaddress.ip_address(str(entry.get("ip") or "").split("%", 1)[0]) in VBOX_NAT_NET
+    except ValueError:
+        return False
+
+
+def vbox_nat_networks(ips: Any) -> list[ipaddress.IPv4Network]:
+    """The VirtualBox NAT subnet when one of a device's cards (orbit.ips) sits behind VirtualBox NAT, else []."""
+    return [VBOX_NAT_NET] if isinstance(ips, list) and any(is_vbox_nat(e) for e in ips) else []  # type: ignore[list-item]
+
+
 def subnet_of(entry: Any) -> ipaddress.IPv4Network | None:
     """The office subnet of one orbit.ips entry, or None when it doesn't describe one."""
-    if not isinstance(entry, dict) or is_virtual_adapter(entry):
+    if not isinstance(entry, dict) or is_virtual_adapter(entry) or is_vbox_nat(entry):
         return None
     try:
         ip = ipaddress.ip_address(str(entry.get("ip") or "").split("%", 1)[0])

@@ -1,0 +1,17 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {"version": [7, 2], "svn_revision": "5155", "platform_info": "x86_64-linux-6.5.0-28-generic", "exit_status": 0},
+  "device": {"name": "/dev/nvme0n1", "info_name": "/dev/nvme0n1", "type": "nvme", "protocol": "NVMe"},
+  "model_name": "Samsung SSD 980 PRO 500GB",
+  "serial_number": "S5GXNX0R123456",
+  "firmware_version": "5B2QGXA7",
+  "smart_status": {"passed": true, "nvme": {"value": 0}},
+  "nvme_smart_health_information_log": {
+    "critical_warning": 0, "temperature": 41, "available_spare": 100, "available_spare_threshold": 10,
+    "percentage_used": 6, "data_units_read": 31234567, "data_units_written": 28765432, "power_cycles": 1234,
+    "power_on_hours": 9000, "unsafe_shutdowns": 56, "media_errors": 0, "num_err_log_entries": 12
+  },
+  "temperature": {"current": 41},
+  "power_cycle_count": 1234,
+  "power_on_time": {"hours": 9000}
+}

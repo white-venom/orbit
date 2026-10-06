@@ -1,6 +1,24 @@
 // "Install agent" dialog: types for /api/agent-installer and the pure helpers behind its commands.
+import { apiPost } from './api'
 import { isRdpOnly } from './status'
 import type { DeviceType, DiscoveredBy } from './types'
+
+/** The Linux agent tarball (Orbit-Agent-Linux-<version>.tar.gz) new Linux installs get: the newest on the server. */
+export interface LinuxInstallerInfo {
+  available: boolean
+  version: string | null
+  filename: string | null
+  size_bytes: number | null
+  /** The dialog's `sha256sum -c` line checks the download on the device with it. */
+  sha256: string | null
+  built_at: string | null
+  /** Plain English, when `available` is false. */
+  reason: string | null
+  /** The Orbit root CA from the tarball (PEM, public): the download line pins it with curl --cacert, never -k. */
+  root_ca_pem?: string | null
+  /** The name the dashboard's certificate is for ("orbit"): curl --resolve <name>:<port>:<host IP>. */
+  site_name?: string | null
+}
 
 export interface AgentInstallerInfo {
   available: boolean
@@ -17,7 +35,16 @@ export interface AgentInstallerInfo {
   signed?: boolean
   /** The version chosen for new installs is gone; new installs get the newest. */
   warning?: string | null
+  /** The Linux tarball (the dialog's Linux tab). Older backends: missing. */
+  linux?: LinuxInstallerInfo | null
 }
+
+/** A 1-hour link to the Linux tarball (audited, like the zip's). */
+export const linuxInstallerLink = (deviceId?: number) =>
+  apiPost<AgentInstallerLink>('/agent-installer/link', { device_id: deviceId ?? null, os: 'linux' })
+/** Direct download of the Linux tarball with the session. */
+export const linuxInstallerDownloadUrl = (deviceId?: number) =>
+  `/api/agent-installer/download?os=linux${deviceId ? `&device_id=${deviceId}` : ''}`
 
 export interface AgentInstallerLink {
   /** Relative (/api/agent-installer/download?token=…); linkUrl() adds an address the PC can reach. */
@@ -128,7 +155,7 @@ export async function copyText(text: string, host?: HTMLElement | null): Promise
 const AGENT_TYPES: DeviceType[] = ['pc', 'server', 'rdp_server', 'shared_pc', 'rdp_client']
 
 /**
- * A Windows PC or server Orbit knows without the agent: seen via RDP, found by the network scan (a Windows
+ * A PC or server Orbit knows without the agent: seen via RDP, found by the network scan (a Windows or Linux
  * machine, or given a PC/server type) or added by hand. Its page offers "Install agent".
  */
 export function needsAgent(d: {
@@ -139,5 +166,5 @@ export function needsAgent(d: {
 }): boolean {
   if (isRdpOnly(d)) return true
   if (d.agent_version || (d.discovered_by !== 'scan' && d.discovered_by !== 'manual')) return false
-  return AGENT_TYPES.includes(d.type) || (d.type === 'unknown' && d.guessed_kind === 'windows')
+  return AGENT_TYPES.includes(d.type) || (d.type === 'unknown' && (d.guessed_kind === 'windows' || d.guessed_kind === 'linux'))
 }

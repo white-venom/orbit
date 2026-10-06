@@ -10,7 +10,7 @@ export interface Disk {
   serial: string | null
   size_gb: number | null
   media: string | null
-  health: string // healthy | warning | unhealthy | unknown (as Windows reports it)
+  health: string // healthy | warning | unhealthy | unknown (as Windows reports it; SMART on a Linux device)
   state: DiskHealthState
   temperature_c: number | null
   wear_pct: number | null

@@ -54,7 +54,7 @@ try {
     # ------------------------------------------------------------ 1. agent copy + keys
     $agentCopy = Join-Path $Root 'agent'
     New-Item -ItemType Directory -Path $agentCopy | Out-Null
-    foreach ($sub in @('collectors', 'helper', 'updater', 'zabbix')) { Copy-Item -LiteralPath (Join-Path $Agent $sub) -Destination $agentCopy -Recurse }
+    foreach ($sub in @('collectors', 'helper', 'updater', 'policy', 'zabbix')) { Copy-Item -LiteralPath (Join-Path $Agent $sub) -Destination $agentCopy -Recurse }
     New-Item -ItemType Directory -Path (Join-Path $agentCopy 'installer\bin') -Force | Out-Null
     foreach ($f in @('Install-Orbit.ps1', 'Install-Orbit.cmd')) { Copy-Item -LiteralPath (Join-Path $Agent "installer\$f") -Destination (Join-Path $agentCopy 'installer') }
     $realCa = Join-Path $Agent 'installer\bin\orbit-root-ca.crt'
@@ -84,10 +84,13 @@ try {
     Add-Result 'rollback authorization for 0.1.9 signed' ($r.Code -eq 0 -and (Test-Path (Join-Path $pkgRoot '0.1.9\rollback.sig'))) $(if ($r.Code) { $r.Out })
     $m = Get-Content -Raw (Join-Path $pkgRoot '9.9.9\manifest.json') | ConvertFrom-Json
     $paths = @($m.files | ForEach-Object { $_.path })
-    Add-Result 'manifest lists updater, installer, key, VERSION; no tests/READMEs/binaries' (
+    Add-Result 'manifest lists updater, installer, policy engine, key, VERSION; no tests/READMEs/binaries' (
         ($paths -contains 'updater/updater.ps1') -and ($paths -contains 'installer/Install-Orbit.ps1') -and
+        ($paths -contains 'policy/Orbit-Policy.ps1') -and ($paths -contains 'policy/OrbitPolicy.Common.ps1') -and ($paths -contains 'collectors/policy.ps1') -and
         ($paths -contains 'installer/update-pubkey.txt') -and ($paths -contains 'VERSION') -and
         -not ($paths | Where-Object { $_ -match 'tests/|README|\.msi$|\.exe$|Push-OrbitInstall' })) ("$($paths.Count) files")
+    Add-Result 'package carries the session relaunch (old helpers / tray icons restarted after the update)' (
+        ($paths -contains 'updater/SessionRelaunch.ps1') -and ($paths -contains 'helper/OrbitSessionHelper.vbs'))
 
     # ------------------------------------------------------------ 3. HTTPS backend
     $work = Join-Path $Root 'server'

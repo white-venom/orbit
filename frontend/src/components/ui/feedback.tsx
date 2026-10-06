@@ -153,8 +153,10 @@ export function PageHeader({
   actions?: ReactNode
 }) {
   return (
+    // The title block grows but starts at 20rem: a long description wraps next to the actions, which stay on the
+    // right (they went below it, on the left, on pages like Networks); on phones they still wrap below.
     <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
-      <div className="min-w-0">
+      <div className="min-w-0 flex-[1_1_20rem]">
         <h1 className="text-xl font-semibold">{title}</h1>
         {description ? <p className="mt-0.5 text-base text-muted">{description}</p> : null}
       </div>

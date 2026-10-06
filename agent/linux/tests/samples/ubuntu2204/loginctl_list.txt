@@ -1,0 +1,4 @@
+      2 1000 sujeet seat0 tty2
+     14 1001 pankaj       pts/0
+     c1  128 gdm    seat0 tty1
+     31 1001 pankaj

@@ -210,6 +210,12 @@ export function periodLabel(range: UsageRange, firstDay: string | null | undefin
   return `Since ${shortDate(`${firstDay}T00:00:00+05:30`)}`
 }
 
+/** The period totals to show next to "Today". With less than 7 days of history the 7 and 30 day totals are the same
+ *  number ("Since 01 Oct" twice, QA 2026-10-04), so only the 30 day one is shown. */
+export function periodRanges(firstDay: string | null | undefined, today: string): UsageRange[] {
+  return isShortPeriod('7d', firstDay, today) ? ['30d'] : ['7d', '30d']
+}
+
 /** The note under the totals when the history is shorter than 30 days; null otherwise. */
 export function shortHistoryNote(firstDay: string | null | undefined, today: string): string | null {
   if (!firstDay || !isShortPeriod('30d', firstDay, today)) return null
@@ -237,7 +243,7 @@ export const SITES_HINT =
   "From the firewall's traffic logs: bytes per website or service for this device's connections through the firewall. Traffic that never passes the firewall (same LAN) is not in it."
 
 export const SITES_SETUP =
-  "Per-site data comes from the firewall's traffic logs. Connect the firewall and turn on traffic logging (guide: docs/setup/04-firewall-prep.md)."
+  "Per-site data comes from the firewall's traffic logs. Ask IT to connect the firewalls to Orbit and turn on traffic logging (setup guide 04, firewall preparation)."
 
 /** Empty-state text for the device's card counters. */
 export function noCountersText(d: { discovered_by?: string; type: DeviceType }): string {

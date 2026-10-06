@@ -16,13 +16,15 @@ export function CardHeader({
   actions?: ReactNode
   className?: string
 }) {
+  // The title keeps at least 10rem: when the actions don't fit next to it (phones, many buttons) they wrap below
+  // instead of squeezing the title to nothing, and they wrap themselves rather than widen the page (QA 2026-10-04).
   return (
-    <div className={cn('flex min-h-11 items-center justify-between gap-3 border-b border-border px-4 py-2', className)}>
-      <div className="min-w-0">
+    <div className={cn('flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border px-4 py-2', className)}>
+      <div className="min-w-0 flex-[1_1_10rem]">
         <h2 className="truncate text-md font-medium">{title}</h2>
         {description ? <p className="text-xs text-subtle">{description}</p> : null}
       </div>
-      {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
+      {actions ? <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
     </div>
   )
 }

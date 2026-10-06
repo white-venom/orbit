@@ -35,9 +35,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'OrbitSigning.Common.ps1')
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'host\OrbitPrivateFolder.ps1')
 if (-not $PublicKeyPath) { $PublicKeyPath = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'agent\installer\update-pubkey.txt' }
 
-if (-not (Test-Path -LiteralPath $SecretsDir)) { New-Item -ItemType Directory -Path $SecretsDir -Force | Out-Null }
+# The key folder is created locked, or locked when others can open it; the script stops when that fails (security
+# review C1). The Orbit operator and service accounts keep the access the VM folder gives them.
+$locked = New-OrbitPrivateFolder -Path $SecretsDir -AllowSid (Get-OrbitHostAccountSids -VmRoot (Split-Path -Parent $SecretsDir))
+if ($locked.Fixed) { Write-Host $locked.Message -ForegroundColor Yellow }
 $keyFile = Join-Path $SecretsDir $script:OrbitKeyFile
 $infoFile = Join-Path $SecretsDir $script:OrbitKeyInfoFile
 if (Test-Path -LiteralPath $keyFile) {

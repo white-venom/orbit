@@ -30,12 +30,24 @@ function seen(ts: string | null) {
   )
 }
 
+const OS_LABEL: Record<string, string> = { windows: 'Windows', linux: 'Linux' }
+const osLabel = (f: string | null | undefined) => (f ? (OS_LABEL[f] ?? f) : 'not known')
+
 const CONFIRM: Record<IdentityAction, { label: string; title: (d: string, c: IdentityClaim) => string; body: string }> = {
   keep: {
     label: 'Keep current',
     title: (d, c) =>
-      c.kind === 'zabbix_host' ? `Ignore ${c.host_name ?? 'the other agent'} for ${d}?` : `Keep the current remote control link of ${d}?`,
-    body: 'Orbit keeps using what it has now and never alerts about this again. Choose this when the other agent is not this device (a copied identity).',
+      c.kind === 'zabbix_host'
+        ? `Ignore ${c.host_name ?? 'the other agent'} for ${d}?`
+        : c.kind === 'os_family'
+          ? `Keep ${d} as ${osLabel(c.current_os_family)}?`
+          : `Keep the current remote control link of ${d}?`,
+    body: 'Orbit keeps using what it has now and never alerts about this again. Choose this when the other agent is not this device (a copied identity) or the report is not true.',
+  },
+  accept_os: {
+    label: 'Accept the new OS',
+    title: (d, c) => `Treat ${d} as ${osLabel(c.os_family)} from now on?`,
+    body: 'Orbit then applies the rules of that OS to this device: a Linux device gets no Windows restrictions, Windows agent updates or screenshots. Choose this only when the device really was reinstalled with that OS.',
   },
   move: {
     label: 'Use the new agent',
@@ -88,15 +100,21 @@ function ClaimCard({ d, claim }: { d: Pick<DeviceDetail, 'id' | 'hostname' | 'vi
   })
 
   const headingId = `identity-claim-${claim.id}`
+  const isOs = claim.kind === 'os_family'
   const title =
     claim.kind === 'zabbix_host'
       ? `Two agents claim to be ${d.hostname}`
-      : `The remote control link of ${d.hostname} changed`
+      : isOs
+        ? `${d.hostname} reports another operating system`
+        : `The remote control link of ${d.hostname} changed`
   const explain =
     claim.kind === 'zabbix_host'
       ? 'Another agent reports this device’s identity (serial / UUID). Orbit keeps using the current one and takes nothing from the other until you decide.'
-      : 'The MeshCentral agent on this device reported a new id. Remote control keeps using the old link until you accept the new one.'
-  const actions: IdentityAction[] = claim.kind === 'zabbix_host' ? ['keep', 'move'] : ['keep', 'accept_mesh']
+      : isOs
+        ? `The agent now says this device runs ${osLabel(claim.os_family)}, and nothing else confirms it. Orbit keeps it as ${osLabel(claim.current_os_family)}, with all its rules and restrictions, until you decide.`
+        : 'The MeshCentral agent on this device reported a new id. Remote control keeps using the old link until you accept the new one.'
+  const actions: IdentityAction[] =
+    claim.kind === 'zabbix_host' ? ['keep', 'move'] : isOs ? ['keep', 'accept_os'] : ['keep', 'accept_mesh']
 
   return (
     <section
@@ -132,17 +150,26 @@ function ClaimCard({ d, claim }: { d: Pick<DeviceDetail, 'id' | 'hostname' | 'vi
                     ['Zabbix host', claim.bound_host_name ?? claim.bound_host_id ?? '—', true],
                     ['Remote control link', shortNode(claim.current_mesh_node_id), true],
                   ]
-                : [['Remote control link', shortNode(claim.current_mesh_node_id), true]]
+                : isOs
+                  ? [['Operating system', osLabel(claim.current_os_family)]]
+                  : [['Remote control link', shortNode(claim.current_mesh_node_id), true]]
             }
           />
         </div>
         <div className="min-w-0">
           <p className="mb-2 text-xs font-medium uppercase tracking-[0.04em] text-muted">
-            {claim.kind === 'zabbix_host' ? 'The other agent' : 'New link'}
+            {claim.kind === 'zabbix_host' ? 'The other agent' : isOs ? 'Reported now' : 'New link'}
           </p>
           <KeyValue
             items={
-              claim.kind === 'zabbix_host'
+              isOs
+                ? [
+                    ['Operating system', osLabel(claim.os_family)],
+                    ['Reported by', claim.host_name ?? '—', true],
+                    ['Agent version', claim.agent_version ?? '—', true],
+                    ['First seen', seen(claim.first_seen_at)],
+                  ]
+                : claim.kind === 'zabbix_host'
                 ? [
                     ['Zabbix host', claim.host_name ?? claim.host_id ?? '—', true],
                     ['IPs', claim.ips.length ? claim.ips.map((ip) => <Mono key={ip}>{ip} </Mono>) : '—'],

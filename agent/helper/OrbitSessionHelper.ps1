@@ -2,7 +2,7 @@
 # scheduled task "Orbit\Orbit Session Helper", via OrbitSessionHelper.vbs so no window flashes).
 #
 # Every 30 s it writes C:\ProgramData\Orbit\idle\<session_id>.json (atomic: temp file + replace):
-#   {user, session_id, last_input_at, idle_seconds, helper_pid, foreground:{pid,name,title}|null,
+#   {user, session_id, last_input_at, idle_seconds, helper_pid, helper_version (0.3.0), foreground:{pid,name,title}|null,
 #    windows:[{pid,title}], written_at}
 # - last_input_at comes from GetLastInputInfo (only readable inside the user's own session).
 # - windows/foreground give window titles for orbit.sessions (a service cannot read them).
@@ -126,6 +126,17 @@ function Import-HelperType {
     } catch {
         if (-not ('OrbitAgent.SessionHelper' -as [type])) { Add-Type -TypeDefinition $src -Language CSharp }
     }
+}
+
+function Get-ScreenList {
+    # This session's screens: [{w,h,primary}] (also for Remote Desktop sessions with several monitors); $null on failure.
+    try {
+        if (-not ('System.Windows.Forms.Screen' -as [type])) { Add-Type -AssemblyName System.Windows.Forms }
+        $list = @(foreach ($s in [System.Windows.Forms.Screen]::AllScreens) {
+                [ordered]@{ w = [int]$s.Bounds.Width; h = [int]$s.Bounds.Height; primary = [bool]$s.Primary }
+            })
+        return $list
+    } catch { return $null }
 }
 
 function Write-Atomic {
@@ -278,12 +289,33 @@ $act = Read-ActivityState -Path $actTarget -UserSid $userSid -SessionId $session
 if ($null -eq $act) { $act = New-ActivityState (Get-IstDay ([datetime]::UtcNow)) }
 
 # An agent update replaces this script while it runs in every signed-in session (people stay signed in for days on
-# the RDP servers). When the file changes, the helper starts the new one and ends itself, so the new version runs
-# within a minute, not only at the next logon. The file is in Program Files (users cannot change it).
+# the RDP servers). When an install finishes, the helper starts the new one and ends itself, so the new version runs
+# within a minute, not only at the next logon. The files are in Program Files (users cannot change them).
+# The signal is version.txt (written at the very end of every install): every file in an update package carries the
+# same fixed time, so the script's own file time (the only check up to 0.2.6) never changed on an update. The file
+# time still catches a hand-copied script. Older helpers are restarted by updater\SessionRelaunch.ps1 (agent 0.3.0).
 $selfPath = $PSCommandPath
 $selfStamp = $null
 try { $selfStamp = [IO.File]::GetLastWriteTimeUtc($selfPath) } catch { }
+function Get-InstalledAgentVersion {
+    # version.txt (the installed version), else VERSION, next to the helper folder; $null when neither is readable.
+    if (-not $selfPath) { return $null }
+    $base = Split-Path -Parent (Split-Path -Parent $selfPath)
+    foreach ($name in @('version.txt', 'VERSION')) {
+        try {
+            $p = Join-Path $base $name
+            if ([IO.File]::Exists($p)) {
+                $t = ([IO.File]::ReadAllText($p)).Trim()
+                if ($t -match '^\d{1,4}\.\d{1,4}\.\d{1,6}$') { return $t }
+            }
+        } catch { }
+    }
+    return $null
+}
+$selfVersion = Get-InstalledAgentVersion
 function Test-HelperReplaced {
+    $now = Get-InstalledAgentVersion
+    if ($selfVersion -and $now -and $now -ne $selfVersion) { return $true }
     if (-not $selfPath -or $null -eq $selfStamp) { return $false }
     try { return ([IO.File]::GetLastWriteTimeUtc($selfPath) -ne $selfStamp) } catch { return $false }
 }
@@ -327,9 +359,11 @@ while ($true) {
             last_input_at = $lastInput
             idle_seconds  = $idleSec
             helper_pid    = $PID
+            helper_version = $selfVersion
             foreground    = $fg
             windows       = $wins
-            written_at    = $now.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+            screens       = @(Get-ScreenList)
+            written_at   = $now.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
         }
         $json = ConvertTo-Json -InputObject $doc -Depth 4 -Compress
         try { Write-Atomic -Path $target -Text $json }

@@ -26,11 +26,36 @@ export interface InstallCode {
   created_by: string
   created_at: Ts
   last_used_at: Ts | null
+  /** PCs whose Orbit Setup enrollment came from this code. */
+  pcs?: number
+  /** Kept encrypted: "Show code" works while the code is active (false: made before codes could be shown again). */
+  stored?: boolean
 }
 
-/** The answer to "make a code": the code itself is only in this answer. */
+/** The answer to "make a code" and to "Show code": the code itself is only in these answers. */
 export interface InstallCodeCreated extends InstallCode {
   code: string
+}
+
+/** A PC that joined with a code (GET /install-codes/{id}/pcs). */
+export type JoinedState = 'waiting' | 'pending' | 'approved' | 'retired'
+export interface CodePc {
+  enrollment_id: number
+  /** Set when you can open the device page. */
+  device_id: number | null
+  alias: string | null
+  hostname: string
+  /** "Branch → Room" asked for in Orbit Setup. */
+  room: string | null
+  enrolled_at: Ts
+  state: JoinedState
+}
+
+/** Admin → Install codes settings: the public page and the install code switch. */
+export interface SetupSettings {
+  public_url: string | null
+  /** Orbit Setup asks for an install code (on by default). */
+  require_code: boolean
 }
 
 export interface InstallCodeList {
@@ -76,7 +101,13 @@ export const setupApi = {
   codes: () => apiGet<InstallCodeList>('/install-codes'),
   createCode: (b: InstallCodeInput) => apiPost<InstallCodeCreated>('/install-codes', b),
   revokeCode: (id: number) => apiPost<InstallCode>(`/install-codes/${id}/revoke`),
-  setPublicUrl: (publicUrl: string | null) => apiPatch<{ public_url: string | null }>('/install-codes/settings', { public_url: publicUrl }),
+  /** The code again (after "Confirm it's you"; the dialog comes up by itself, lib/api.ts). */
+  revealCode: (id: number) => apiPost<InstallCodeCreated>(`/install-codes/${id}/reveal`),
+  codePcs: (id: number) => apiGet<{ items: CodePc[]; total: number }>(`/install-codes/${id}/pcs`),
+  settings: () => apiGet<SetupSettings>('/install-codes/settings'),
+  setPublicUrl: (publicUrl: string | null) => apiPatch<SetupSettings>('/install-codes/settings', { public_url: publicUrl }),
+  /** Super admins, after "Confirm it's you". */
+  setRequireCode: (requireCode: boolean) => apiPatch<SetupSettings>('/install-codes/settings', { require_code: requireCode }),
   downloadInfo: () => apiGet<SetupDownloadInfo>('/setup/download-info'),
   updateDetails: (id: number, b: DeviceDetailsInput) => apiPatch<DeviceDetail>(`/devices/${id}`, b),
   /** Pending: each device goes to the room it asked for in Orbit Setup (devices without one are skipped). */
@@ -168,6 +199,51 @@ export function timeLeft(ts: string, now: number = Date.now()): string {
 /** A plain message for a failed code request. */
 export function describeError(e: unknown, fallback: string): string {
   return e instanceof Error && e.message ? e.message : fallback
+}
+
+/** "Show code": only a working code that Orbit kept (made since codes can be shown again). */
+export function revealState(c: Pick<InstallCode, 'state' | 'stored'>): 'show' | 'old' | 'masked' {
+  if (c.state !== 'active') return 'masked'
+  return c.stored ? 'show' : 'old'
+}
+
+export const OLD_CODE_NOTE = 'Made before codes could be shown again: make a new code.'
+
+export const joinedStateStatus: Record<JoinedState, StatusView> = {
+  waiting: { kind: 'info', label: 'Installing' },
+  pending: { kind: 'warn', label: 'Pending' },
+  approved: { kind: 'ok', label: 'Approved' },
+  retired: { kind: 'unknown', label: 'Retired' },
+}
+
+// ---- the install code switch (Admin → Install codes, super admins) ------------------------------------------------
+
+export const REQUIRE_CODE_LABEL = 'Ask for an install code in Orbit Setup'
+export const REQUIRE_CODE_OFF_NOTE =
+  'Off: anyone on the office network can add a PC to Pending; nothing works on it until an admin approves it.'
+
+/** The line under the switch, for its current state. */
+export function requireCodeSummary(requireCode: boolean): string {
+  return requireCode
+    ? 'On: Orbit Setup asks for a working install code before it installs.'
+    : "Off: Orbit Setup doesn't ask for a code. Each PC waits under Pending until an admin approves it."
+}
+
+/** The "Install agent" dialog's Orbit Setup steps: with the switch off, an install code is optional. */
+export function setupSteps(requireCode: boolean | undefined): { codeOptional: boolean; code: string; run: string; button: string } {
+  if (requireCode === false)
+    return {
+      codeOptional: true,
+      code: 'Optional: make an install code to preselect the room. Orbit Setup doesn’t ask for one now.',
+      run: "download Orbit Setup and run it. It asks for the PC's name, branch and room, and its user agrees once.",
+      button: 'Make an install code (optional)',
+    }
+  return {
+    codeOptional: false,
+    code: 'Make an install code (it works for a set time and number of PCs).',
+    run: "download Orbit Setup and type the code. It asks for the PC's name, branch and room, and its user agrees once.",
+    button: 'Make an install code',
+  }
 }
 
 // ---- device details ----------------------------------------------------------------------------------------------

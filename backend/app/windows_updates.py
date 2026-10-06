@@ -103,7 +103,8 @@ def market_sessions(db: Session) -> list[tuple[str, mhours.MarketHours]]:
 
 def open_now(sessions: list[tuple[str, mhours.MarketHours]], now: datetime) -> tuple[list[str], str] | None:
     """The open segments and the latest close ("23:30"), or None when every segment is closed."""
-    opened = [(s, mh.end) for s, mh in sessions if mhours.is_open(mh, now)]
+    today = now.astimezone(mhours.IST).date()
+    opened = [(s, mhours.close_on(mh, today)) for s, mh in sessions if mhours.is_open(mh, now)]
     if not opened:
         return None
     end = max(e for _, e in opened)

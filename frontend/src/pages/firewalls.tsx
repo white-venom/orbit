@@ -108,7 +108,7 @@ function NoDataHint({ f }: { f: Firewall }) {
             ))}
           </ol>
           <p className="text-xs text-muted">
-            Full steps with the exact commands: <Mono>{CONNECT_GUIDE}</Mono> in the Orbit folder.
+            IT has the full steps with the exact commands in {CONNECT_GUIDE}.
           </p>
         </div>
       </Popover>
@@ -313,7 +313,7 @@ export function FirewallsPage() {
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
         title="Firewalls"
-        description="FortiGate and Sophos health, internet lines (WAN ports) and VPN. Control actions arrive in phase 4."
+        description="FortiGate and Sophos health, internet lines (WAN ports) and VPN. Firewall control is coming in a later update."
         actions={
           <>
             <Freshness asOf={q.data?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />
@@ -336,8 +336,8 @@ export function FirewallsPage() {
           <EmptyState icon={<ShieldCheck />} title="No firewalls added yet" action={addButton}>
             {canManage ? (
               <>
-                Add each FortiGate and Sophos with its management IP. First set up SNMPv3 (and, if you like, a read-only
-                API user) on the firewall: the steps are in <Mono>{CONNECT_GUIDE}</Mono> in the Orbit folder.
+                Add each FortiGate and Sophos with its management IP. First ask IT to set up SNMPv3 (and, if you like, a
+                read-only API user) on the firewall, as in {CONNECT_GUIDE}.
               </>
             ) : undefined}
           </EmptyState>

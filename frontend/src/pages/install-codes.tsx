@@ -1,23 +1,34 @@
-// Admin → Install codes (Phase 2b): make a code for Orbit Setup (shown once, with a QR code of the download page),
-// the codes' uses and expiry, cancel one, and where staff get Orbit Setup (the Orbit page, the public page, a pendrive).
+// Admin → Install codes (Phase 2b): the install code switch (does Orbit Setup ask for a code), make a code for Orbit
+// Setup (with a QR code of the download page; "Show code" brings a working one back after "Confirm it's you"), the
+// codes' uses, expiry and the PCs that joined with each, cancel one, and where staff get Orbit Setup (the Orbit page,
+// the public page, a pendrive).
 import { useMemo, useRef, useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Ban, Check, Copy, Download, ExternalLink, Globe, KeyRound, Pencil, Plus, QrCode as QrIcon, Usb } from 'lucide-react'
+import { Ban, Check, Copy, Download, ExternalLink, Eye, Globe, KeyRound, Monitor, Pencil, Plus, QrCode as QrIcon, Usb } from 'lucide-react'
 import { useAuth } from '@/lib/auth'
 import { useTree } from '@/lib/queries'
 import { absoluteTime } from '@/lib/format'
 import { copyText } from '@/lib/install-agent'
+import { isStepUpCancelled } from '@/lib/step-up'
 import {
   codeStateStatus,
   codeWhere,
   describeError,
+  joinedStateStatus,
+  OLD_CODE_NOTE,
   orbitGetUrl,
+  REQUIRE_CODE_LABEL,
+  REQUIRE_CODE_OFF_NOTE,
+  requireCodeSummary,
+  revealState,
   SETUP_EXE_URL,
   setupApi,
   timeLeft,
   usesText,
   VALID_FOR,
   withCode,
+  type CodePc,
   type InstallCode,
   type InstallCodeCreated,
 } from '@/lib/setup'
@@ -25,7 +36,7 @@ import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { ConfirmDialog, Dialog } from '@/components/ui/dialog'
-import { EmptyState, ErrorState, PageHeader } from '@/components/ui/feedback'
+import { Banner, EmptyState, ErrorState, PageHeader } from '@/components/ui/feedback'
 import { Field, Input, NativeSelect } from '@/components/ui/form'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { StatusBadge } from '@/components/ui/status'
@@ -74,6 +85,165 @@ function CopyLine({ value, what, open = false, id }: { value: string; what: stri
         </p>
       ) : null}
     </div>
+  )
+}
+
+// ---- the install code switch ----------------------------------------------------------------------------------------
+
+/** A switch (on / off) with a visible label elsewhere (aria-labelledby). */
+function Switch({
+  checked,
+  onChange,
+  disabled,
+  labelledBy,
+  describedBy,
+}: {
+  checked: boolean
+  onChange: (v: boolean) => void
+  disabled?: boolean
+  labelledBy: string
+  describedBy?: string
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-labelledby={labelledBy}
+      aria-describedby={describedBy}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={cn(
+        'relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-[120ms] disabled:opacity-50',
+        checked ? 'border-primary bg-primary' : 'border-border-strong bg-surface-3',
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          'inline-block size-3.5 rounded-full bg-surface shadow-sm transition-transform duration-[120ms]',
+          checked ? 'translate-x-[18px]' : 'translate-x-0.5',
+        )}
+      />
+    </button>
+  )
+}
+
+/** "Ask for an install code in Orbit Setup": super admins change it after "Confirm it's you". */
+function RequireCodeCard({ canEdit }: { canEdit: boolean }) {
+  const qc = useQueryClient()
+  const toast = useToast()
+  const q = useQuery({ queryKey: ['install-code-settings'], queryFn: setupApi.settings })
+  const save = useMutation({
+    mutationFn: (on: boolean) => setupApi.setRequireCode(on),
+    onSuccess: (s) => {
+      qc.setQueryData(['install-code-settings'], s)
+      toast.success(s.require_code ? 'Orbit Setup asks for an install code again' : 'Orbit Setup no longer asks for an install code')
+    },
+    onError: (e) => {
+      if (!isStepUpCancelled(e)) toast.error(describeError(e, 'Could not change the setting'))
+    },
+  })
+  const on = q.data?.require_code ?? true
+  return (
+    <Card>
+      <CardBody className="flex flex-col gap-3">
+        <div className="flex items-start gap-3">
+          <Switch
+            checked={on}
+            onChange={(v) => save.mutate(v)}
+            disabled={!canEdit || !q.data || save.isPending}
+            labelledBy="require-code-label"
+            describedBy="require-code-note"
+          />
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <span id="require-code-label" className="text-base font-medium text-text">
+              {REQUIRE_CODE_LABEL}
+            </span>
+            <span id="require-code-note" className="text-xs text-subtle">
+              {REQUIRE_CODE_OFF_NOTE}
+              {canEdit ? '' : ' Only super admins can change this.'}
+            </span>
+          </div>
+        </div>
+        {q.isError ? (
+          <p role="alert" className="text-xs text-crit">
+            {describeError(q.error, 'Could not load the setting')}
+          </p>
+        ) : null}
+        {q.data && !on ? (
+          <Banner kind="warn" title="Orbit Setup doesn't ask for an install code">
+            {requireCodeSummary(false)} Codes still work: they preselect the branch and room.
+          </Banner>
+        ) : null}
+      </CardBody>
+    </Card>
+  )
+}
+
+// ---- the PCs that joined with a code --------------------------------------------------------------------------------
+
+function CodePcsDialog({ code, onClose }: { code: InstallCode; onClose: () => void }) {
+  const q = useQuery({ queryKey: ['install-code-pcs', code.id], queryFn: () => setupApi.codePcs(code.id) })
+  const cols: Column<CodePc>[] = [
+    {
+      key: 'pc',
+      header: 'PC',
+      sort: (p) => (p.alias ?? p.hostname).toLowerCase(),
+      className: 'whitespace-normal',
+      cell: (p) => (
+        <span className="flex min-w-36 flex-col leading-tight">
+          {p.device_id != null ? (
+            <Link to={`/devices/${p.device_id}`} className="font-medium text-link hover:underline">
+              {p.alias ?? p.hostname}
+            </Link>
+          ) : (
+            <span className="font-medium">{p.alias ?? p.hostname}</span>
+          )}
+          {p.alias ? <span className="font-mono text-xs text-subtle">{p.hostname}</span> : null}
+        </span>
+      ),
+    },
+    { key: 'room', header: 'Room asked for', sort: (p) => p.room ?? '', cell: (p) => p.room ?? '—' },
+    {
+      key: 'joined',
+      header: 'Joined',
+      sort: (p) => Date.parse(p.enrolled_at),
+      cell: (p) => <span className="text-muted">{absoluteTime(p.enrolled_at)}</span>,
+    },
+    { key: 'state', header: 'State', sort: (p) => p.state, cell: (p) => <StatusBadge status={joinedStateStatus[p.state]} /> },
+  ]
+  return (
+    <Dialog
+      open
+      onOpenChange={(v) => (v ? null : onClose())}
+      size="detail"
+      title={`PCs that joined with “${code.label}”`}
+      description={`${codeWhere(code)} · ${usesText(code)} used. Installing: Orbit Setup ran, the PC's agent hasn't reported yet.`}
+      footer={
+        <Button variant="primary" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      {q.isError && !q.data ? (
+        <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+      ) : (
+        <DataTable
+          caption={`PCs that joined with ${code.label}`}
+          rows={q.data?.items}
+          loading={q.isLoading}
+          columns={cols}
+          rowKey={(p) => p.enrollment_id}
+          initialSort={{ key: 'joined', dir: 'desc' }}
+          empty={
+            <EmptyState icon={<Monitor />} title="No PC has joined with this code yet">
+              PCs show here once Orbit Setup has sent their details with it.
+            </EmptyState>
+          }
+        />
+      )}
+    </Dialog>
   )
 }
 
@@ -291,8 +461,18 @@ function CreateCodeDialog({ onClose, onCreated }: { onClose: () => void; onCreat
   )
 }
 
-/** The new code, once: big, with Copy, the links and a QR code of the download page. */
-function NewCodeDialog({ code, publicUrl, onClose }: { code: InstallCodeCreated; publicUrl: string | null; onClose: () => void }) {
+/** The new code (or one shown again): big, with Copy, the links and a QR code of the download page. */
+function NewCodeDialog({
+  code,
+  publicUrl,
+  again = false,
+  onClose,
+}: {
+  code: InstallCodeCreated
+  publicUrl: string | null
+  again?: boolean
+  onClose: () => void
+}) {
   const [which, setWhich] = useState<'lan' | 'public'>('lan')
   const [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle')
   const box = useRef<HTMLDivElement>(null)
@@ -310,7 +490,7 @@ function NewCodeDialog({ code, publicUrl, onClose }: { code: InstallCodeCreated;
       onOpenChange={(v) => (v ? null : onClose())}
       size="detail"
       title={`Install code: ${code.label}`}
-      description={`${codeWhere(code)} · ${usesText({ uses: 0, max_uses: code.max_uses })} · until ${absoluteTime(code.expires_at)}`}
+      description={`${codeWhere(code)} · ${usesText(code)} · until ${absoluteTime(code.expires_at)}`}
       footer={
         <Button variant="primary" onClick={onClose}>
           Done
@@ -330,7 +510,9 @@ function NewCodeDialog({ code, publicUrl, onClose }: { code: InstallCodeCreated;
           </div>
           <p aria-live="polite" className="text-xs text-subtle">
             {copied === 'failed' ? 'Could not copy: select the code and copy it by hand. ' : ''}
-            Orbit keeps only a fingerprint of it: copy it now, you can't see it again.
+            {again
+              ? 'Shown again after you confirmed it’s you; this is in the audit log.'
+              : 'Orbit keeps it encrypted: while it works, “Show code” brings it back after you confirm it’s you.'}
           </p>
         </div>
 
@@ -395,8 +577,18 @@ export function InstallCodesPage() {
   const toast = useToast()
   const { isSuperAdmin } = useAuth()
   const [creating, setCreating] = useState(false)
-  const [created, setCreated] = useState<InstallCodeCreated | null>(null)
+  const [created, setCreated] = useState<{ code: InstallCodeCreated; again: boolean } | null>(null)
   const [revoking, setRevoking] = useState<InstallCode | null>(null)
+  const [pcsOf, setPcsOf] = useState<InstallCode | null>(null)
+
+  // "Show code": the server asks "Confirm it's you" first (the dialog comes up by itself, lib/api.ts).
+  const reveal = useMutation({
+    mutationFn: (id: number) => setupApi.revealCode(id),
+    onSuccess: (c) => setCreated({ code: c, again: true }),
+    onError: (e) => {
+      if (!isStepUpCancelled(e)) toast.error(describeError(e, 'Could not show the code'))
+    },
+  })
 
   const revoke = useMutation({
     mutationFn: (id: number) => setupApi.revokeCode(id),
@@ -420,11 +612,29 @@ export function InstallCodesPage() {
           <span className="text-xs text-subtle">
             <span className="font-mono">…{c.hint}</span> · {codeWhere(c)}
           </span>
+          {revealState(c) === 'old' ? <span className="text-xs text-subtle">{OLD_CODE_NOTE}</span> : null}
         </span>
       ),
     },
     { key: 'state', header: 'State', sort: (c) => c.state, cell: (c) => <StatusBadge status={codeStateStatus[c.state]} /> },
     { key: 'uses', header: 'Used', align: 'right', sort: (c) => c.uses, cell: (c) => usesText(c) },
+    {
+      key: 'pcs',
+      header: 'PCs',
+      align: 'right',
+      sort: (c) => c.pcs ?? 0,
+      cell: (c) => (
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={<Monitor />}
+          onClick={() => setPcsOf(c)}
+          aria-label={`PCs that joined with ${c.label}: ${c.pcs ?? 0}`}
+        >
+          {c.pcs ?? 0}
+        </Button>
+      ),
+    },
     {
       key: 'expires',
       header: 'Ends',
@@ -451,12 +661,26 @@ export function InstallCodesPage() {
       key: 'actions',
       header: <span className="sr-only">Actions</span>,
       align: 'right',
-      cell: (c) =>
-        c.state === 'active' || c.state === 'used_up' ? (
-          <Button size="sm" variant="danger" icon={<Ban />} onClick={() => setRevoking(c)} aria-label={`Cancel the code ${c.label}`}>
-            Cancel
-          </Button>
-        ) : null,
+      cell: (c) => (
+        <span className="inline-flex flex-wrap justify-end gap-2">
+          {revealState(c) === 'show' ? (
+            <Button
+              size="sm"
+              icon={<Eye />}
+              loading={reveal.isPending && reveal.variables === c.id}
+              onClick={() => reveal.mutate(c.id)}
+              aria-label={`Show the code ${c.label}`}
+            >
+              Show code
+            </Button>
+          ) : null}
+          {c.state === 'active' || c.state === 'used_up' ? (
+            <Button size="sm" variant="danger" icon={<Ban />} onClick={() => setRevoking(c)} aria-label={`Cancel the code ${c.label}`}>
+              Cancel
+            </Button>
+          ) : null}
+        </span>
+      ),
     },
   ]
 
@@ -472,6 +696,7 @@ export function InstallCodesPage() {
         }
       />
       <div className="flex flex-col gap-4">
+        <RequireCodeCard canEdit={isSuperAdmin} />
         {codes.data ? <ShareCard publicUrl={codes.data.public_url} canEdit={codes.data.can_edit_public_url || isSuperAdmin} /> : null}
         <Card>
           <CardHeader title="Codes" description={codes.data ? `${codes.data.total} ${codes.data.total === 1 ? 'code' : 'codes'}` : undefined} />
@@ -506,11 +731,19 @@ export function InstallCodesPage() {
           onClose={() => setCreating(false)}
           onCreated={(c) => {
             setCreating(false)
-            setCreated(c)
+            setCreated({ code: c, again: false })
           }}
         />
       ) : null}
-      {created ? <NewCodeDialog code={created} publicUrl={codes.data?.public_url ?? null} onClose={() => setCreated(null)} /> : null}
+      {created ? (
+        <NewCodeDialog
+          code={created.code}
+          again={created.again}
+          publicUrl={codes.data?.public_url ?? null}
+          onClose={() => setCreated(null)}
+        />
+      ) : null}
+      {pcsOf ? <CodePcsDialog code={pcsOf} onClose={() => setPcsOf(null)} /> : null}
       <ConfirmDialog
         open={revoking !== null}
         onOpenChange={(v) => (v ? null : setRevoking(null))}

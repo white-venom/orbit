@@ -1,0 +1,11 @@
+udp   UNCONN 0      0      127.0.0.53%lo:53         0.0.0.0:*    users:(("systemd-resolve",pid=652,fd=13))
+udp   UNCONN 0      0            0.0.0.0:5353       0.0.0.0:*    users:(("avahi-daemon",pid=731,fd=12))
+udp   UNCONN 0      0            0.0.0.0:51820      0.0.0.0:*
+udp   UNCONN 0      0               [::]:5353          [::]:*    users:(("avahi-daemon",pid=731,fd=13))
+udp   UNCONN 0      0       192.168.5.70:58644      0.0.0.0:*    users:(("chrome",pid=4521,fd=40))
+tcp   LISTEN 0      4096   127.0.0.53%lo:53         0.0.0.0:*    users:(("systemd-resolve",pid=652,fd=14))
+tcp   LISTEN 0      128          0.0.0.0:22         0.0.0.0:*    users:(("sshd",pid=1001,fd=3))
+tcp   LISTEN 0      128             [::]:22            [::]:*    users:(("sshd",pid=1001,fd=4))
+tcp   LISTEN 0      511                *:80               *:*    users:(("apache2",pid=1234,fd=4),("apache2",pid=1235,fd=4))
+tcp   LISTEN 0      4096       127.0.0.1:631        0.0.0.0:*    users:(("cupsd",pid=880,fd=7))
+tcp   ESTAB  0      0       192.168.5.70:22    192.168.5.101:50000 users:(("sshd",pid=40211,fd=4))

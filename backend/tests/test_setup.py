@@ -147,7 +147,9 @@ def test_info_lists_what_the_code_offers(c: TestClient) -> None:
     r = anon.get("/api/setup/info", params={"code": code["code"].lower()})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert set(body) == {"orbit", "code", "branches", "defaults", "consent", "package", "limits"}
+    keys = {"orbit", "code", "code_required", "branches", "defaults", "consent", "package", "limits"}
+    assert set(body) == keys | {"package_linux"}  # package_linux: test_setup_linux.py
+    assert body["code_required"] is True  # the install code switch is on by default
     assert body["orbit"]["version"]
     assert body["code"]["label"] == "New PCs" and body["code"]["uses_left"] == 10
     assert [b["code"] for b in body["branches"]] == ["HO"]  # the code's branch only
@@ -209,7 +211,8 @@ def test_code_errors(c: TestClient) -> None:
 
     assert err("ZZZ-ZZZ-ZZ") == (403, "code_unknown")
     assert err("not a code") == (403, "code_unknown")
-    assert anon.get("/api/setup/info").status_code == 422  # no code at all
+    assert err("") == (403, "code_required")  # no code at all (the switch is on)
+    assert anon.get("/api/setup/info").json()["code"] == "code_required"
 
     expired = make_code(c)
     set_code(c, expired["id"], expires_at=utcnow() - timedelta(seconds=1))

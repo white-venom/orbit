@@ -1,13 +1,14 @@
 """Exchange market hours (IST) and uptime counted only inside them.
 
-India has no daylight saving time, so IST is a fixed UTC+05:30 offset (no tz database needed).
+India has no daylight saving time, so IST is a fixed UTC+05:30 offset (no tz database needed). MCX's evening close
+still moves with the US one: 23:30 IST while the US is on summer time, 23:55 IST in the US winter (`winter_end`).
 Exchange holidays are not known here: a holiday on a weekday counts as a market day.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from typing import Any
 
@@ -23,6 +24,8 @@ EXCHANGE_DEFAULTS: dict[str, tuple[str, str]] = {
     "NCDEX": ("09:00", "17:00"),
     "other": ("09:00", "15:30"),
 }
+# The close while US daylight saving is off (early November to mid March): MCX trades until 23:55.
+WINTER_ENDS: dict[str, str] = {"MCX": "23:55"}
 
 
 @dataclass(frozen=True)
@@ -30,9 +33,15 @@ class MarketHours:
     start: str  # "HH:MM" IST
     end: str  # "HH:MM" IST, after start (a session never crosses midnight)
     days: list[int] = field(default_factory=lambda: list(WEEKDAYS))
+    # The close while US daylight saving is off (MCX: 23:55); None = `end` all year. Not part of equality, so a
+    # line saved with its segments' default hours still counts as "not set".
+    winter_end: str | None = field(default=None, compare=False)
 
     def as_dict(self) -> dict[str, Any]:
-        return {"start": self.start, "end": self.end, "days": list(self.days)}
+        out: dict[str, Any] = {"start": self.start, "end": self.end, "days": list(self.days)}
+        if self.winter_end:
+            out["winter_end"] = self.winter_end
+        return out
 
 
 def parse_hhmm(text: str) -> time:
@@ -55,32 +64,65 @@ def validate(data: dict[str, Any]) -> MarketHours:
     days = sorted({int(d) for d in (data.get("days") or [])})
     if not days or any(d < 0 or d > 6 for d in days):
         raise ValueError("market hours: choose at least one day (0 = Monday … 6 = Sunday)")
-    return MarketHours(start=start, end=end, days=days)
+    winter = str(data.get("winter_end") or "") or None
+    if winter is not None:
+        try:
+            tw = parse_hhmm(winter)
+        except ValueError as exc:
+            raise ValueError("market hours: use 24-hour HH:MM times, e.g. 09:00 and 15:30") from exc
+        if tw <= t0:
+            raise ValueError("market hours: the winter close must be after the start time (same day)")
+    return MarketHours(start=start, end=end, days=days, winter_end=winter)
 
 
 def default_for(segments: str | list[str] | None) -> MarketHours:
     """Default hours of one exchange, or of several segments carried by one line: the union of their
-    sessions (earliest open, latest close), e.g. NSE + MCX = 09:00-23:30."""
+    sessions (earliest open, latest close), e.g. NSE + MCX = 09:00-23:30 (23:55 in the US winter)."""
     names = [segments] if isinstance(segments, str) else list(segments or [])
     sessions = [EXCHANGE_DEFAULTS.get(n, EXCHANGE_DEFAULTS["other"]) for n in names] or [EXCHANGE_DEFAULTS["other"]]
-    return MarketHours(start=min(s for s, _ in sessions), end=max(e for _, e in sessions), days=list(WEEKDAYS))
+    end = max(e for _, e in sessions)
+    winter = max([WINTER_ENDS.get(n, EXCHANGE_DEFAULTS.get(n, EXCHANGE_DEFAULTS["other"])[1]) for n in names] or [end])
+    return MarketHours(
+        start=min(s for s, _ in sessions), end=end, days=list(WEEKDAYS), winter_end=winter if winter > end else None
+    )
 
 
 def effective(segments: str | list[str] | None, custom: dict[str, Any] | None) -> MarketHours:
-    """The line's own hours when saved and valid, else the default of its segments."""
+    """The line's own hours when saved and valid, else the default of its segments. Own hours that keep the
+    default close keep its winter shift too (e.g. MCX Monday to Saturday still closes at 23:55 in the US winter)."""
+    default = default_for(segments)
     if custom:
         try:
-            return validate(custom)
+            own = validate(custom)
         except (ValueError, TypeError):
-            pass
-    return default_for(segments)
+            return default
+        if own.winter_end is None and default.winter_end and own.end == default.end:
+            return replace(own, winter_end=default.winter_end)
+        return own
+    return default
+
+
+def _nth_sunday(year: int, month: int, n: int) -> date:
+    first = date(year, month, 1)
+    return first + timedelta(days=(6 - first.weekday()) % 7 + 7 * (n - 1))
+
+
+def us_summer_time(day: date) -> bool:
+    """True while the US is on daylight saving time: from the second Sunday of March to the first Sunday of
+    November. Exchanges switch on the Monday after, and Sundays have no session, so the date alone is enough."""
+    return _nth_sunday(day.year, 3, 2) <= day < _nth_sunday(day.year, 11, 1)
+
+
+def close_on(mh: MarketHours, day: date) -> str:
+    """The session's close ("HH:MM" IST) on that IST day: the winter close while US daylight saving is off."""
+    return mh.winter_end if mh.winter_end and not us_summer_time(day) else mh.end
 
 
 def _window_on(mh: MarketHours, day: date) -> tuple[datetime, datetime] | None:
     if day.weekday() not in mh.days:
         return None
     start = datetime.combine(day, parse_hhmm(mh.start), IST).astimezone(UTC)
-    end = datetime.combine(day, parse_hhmm(mh.end), IST).astimezone(UTC)
+    end = datetime.combine(day, parse_hhmm(close_on(mh, day)), IST).astimezone(UTC)
     return start, end
 
 

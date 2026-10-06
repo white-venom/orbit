@@ -7,6 +7,7 @@ Goal: 2–3 PCs appear in the **Pending** list on the dashboard, get approved, a
 | **Orbit Setup** (a window: install code, PC details, consent) | Staff and IT, any PC on the office network | "Orbit Setup" below |
 | Installer zip + one admin PowerShell line | IT, test PCs | "On each test PC" below |
 | **Install agent** on the dashboard (download or 1-hour link) | PCs Orbit already knows without the agent | "Install from the dashboard" below |
+| **Install by IP** from the dashboard (a relay PC does it) | PCs nobody can sit at, by their IP | "Install by IP" below |
 | Push script or GPO startup script | Many PCs at once | `agent/README.md` → "Deployment options"; `Orbit-Setup.exe /quiet` below |
 
 All of them need **Windows admin rights on the PC** once.
@@ -177,6 +178,24 @@ PCs Orbit already knows without the agent (RDP-connected PCs, scan finds, PCs ad
    4. Within about 2 minutes the PC appears under **Pending**. Approve it. For an RDP-connected PC it replaces the old entry and keeps its RDP history; if the old entry had a room, Pending pre-selects that room ("Was in <branch> → <room> as an RDP-connected PC").
 - Every download and every link is in the audit log ("Downloaded the agent installer", "Made a 1-hour installer download link").
 
+## Install by IP (no one at the PC)
+For PCs that are on but that nobody can sit at (a server room, a locked office): one Orbit PC on their network — the **relay** — installs the agent on them by their IP. Open it from **Install agent → Install on PCs by IP…**, or from **Pending → Unknown devices**, where a scan-found Windows PC has an **Install Orbit…** button. Needs "Install Orbit on PCs" (`devices.install`) and "Confirm it's you".
+1. Type one PC per line (IP or hostname; at most 50).
+2. Type a **Windows admin account** for those PCs. It is typed each time and **never stored** by Orbit.
+3. Pick the **relay PC** (Orbit suggests an online one on the same network). It must already run the Orbit agent and have a remote-control link.
+4. **Install Orbit** → Orbit makes a job on the relay and opens it. Each PC shows `OK`, `Unreachable`, `Access denied` or `Install failed`. A PC that installs appears under **Pending** by itself within about 2 minutes.
+
+Each **target PC** must have:
+- the PC **on**;
+- **File and Printer Sharing** (TCP 445) and **Remote Scheduled Tasks Management** (TCP 135) allowed in its firewall;
+- the typed account a **local administrator** on it.
+
+In a **workgroup** (no domain), remote admin is blocked for a normal local admin account unless you use the **built-in Administrator** account, or set `LocalAccountTokenFilterPolicy=1` once on the target PC:
+```
+reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System /v LocalAccountTokenFilterPolicy /t REG_DWORD /d 1 /f
+```
+"Access denied" in the result means the password was wrong or this is the cause.
+
 ## Check (within 5 minutes)
 1. Zabbix → *Monitoring → Hosts*: the PC appears in the `Orbit/Pending` group with its own IP (not `10.254.2.2`), and values appear in *Latest data*.
 2. MeshCentral (`https://mesh.orbit:8443`): the device shows **online** in the group **Orbit**. The screen is visible from the *Desktop* tab.
@@ -208,6 +227,24 @@ One branch PC checks the head office's 15 static IPs "from outside" and reports 
 3. Zabbix: auto-registration action 5 (`infra/zabbix/README.md`) links **Orbit Outside Checker** to that host. Within 5 minutes *Latest data* shows `orbit.outside`.
 4. Orbit → **Lines**: each static IP shows "outside" OK/failed. A line is reachable from outside when at least one of its IPs answers. No data for 10 minutes = unknown.
 - To change the IP list later, re-run step 2 with the new list. To stop: `-RemoveOutsideChecker`, then unlink the template in Zabbix.
+
+## Copying a PC image with Orbit installed
+A disk image (clone) of a PC that already has Orbit carries that PC's Orbit identity: the key in `installed.json` and in the Zabbix `HostMetadata`, the update identity (`update-id.txt`) and the MeshCentral agent's id.
+
+**Best practice**
+- Install Orbit **after** imaging: build the master image without Orbit, then run Orbit Setup (or the installer zip) on each copy.
+- If the master already has Orbit: remove it first (`Install-Orbit.cmd -Uninstall`), then generalize the master with `sysprep /generalize` and capture it. Sysprep alone does not remove Orbit's identity.
+- Give every copy its **own Windows name** before it joins the network. Two PCs with one name report into one Zabbix host, and Orbit can't split their data until one is renamed.
+
+**What Orbit does by itself (agent 0.3.0 or later)**
+- The agent compares the key it was installed with against this PC's own BIOS serial, UUID, board serial and MACs. If none matches, the PC is a copy. Then the updater (within 15 minutes) or the next run of the installer gives it its own identity: a new update identity, its own `HostMetadata` key (the Zabbix agent restarts), and a new MeshCentral id (`MeshAgent.exe -resetnodeid`, the Mesh agent restarts). `install.log` / `update.log` say "This PC is a copy of <key>: new Orbit identity made", and `installed.json` keeps `copied_from`.
+- **Pending** shows the copy as "Copy of <original>? Its Orbit identity is being renewed" (no room is suggested). Approve it like any PC.
+- The dashboard never merges the two PCs:
+  - An update identity that already belongs to another device is refused (409 `identity_in_use`). Overview gets one warning: "Possible copied PC: <name> uses the Orbit identity of <original>".
+  - A MeshCentral id that another device already uses is never linked by itself. Remote control of the original can't reach the copy.
+  - A second PC reporting under the original's Windows name never overwrites the original's serial or data. The original's page then shows "Two agents claim to be …" with **Keep current** (a copy) or **Use the new agent** (the same PC with a new mainboard: the device takes the new hardware key).
+- **Older agents (0.2.6 and before)** don't check this themselves. Run the newest Orbit installer (or Orbit Setup) once on the copy. If the copy had already run an older installer again, the server's 409 still makes the new agent renew its identity on its first check-in.
+- **Linux:** the Linux installer does the same check (`orbit_collect.py --copy-check`): a new update identity, its own key and `copied_from`. It also restarts the Mesh agent, which makes a new id by itself when the copy's network cards have other MAC addresses.
 
 ## If something goes wrong
 - Installer log: `C:\ProgramData\Orbit\install.log`

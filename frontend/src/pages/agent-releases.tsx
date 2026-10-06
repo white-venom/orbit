@@ -343,10 +343,14 @@ export function ReleasesCard() {
       key: 'actions',
       header: <span className="sr-only">Actions</span>,
       align: 'right',
+      // One line per row (the three buttons used to stack, so every row was three buttons high, also on phones where
+      // this column is off-screen): Download and the 1-hour link are icon buttons with a tooltip. The row with the
+      // "New installs" badge has no "Use for new installs" button, also when new installs follow the newest (QA
+      // 2026-10-04).
       cell: (r) =>
         r.installer ? (
-          <span className="inline-flex flex-wrap justify-end gap-1.5">
-            {!r.used_for_new_installs || page?.installer_version !== r.version ? (
+          <span className="inline-flex items-center justify-end gap-1.5">
+            {!r.used_for_new_installs ? (
               <Button
                 size="sm"
                 icon={<PackagePlus />}
@@ -357,23 +361,23 @@ export function ReleasesCard() {
                 Use for new installs
               </Button>
             ) : null}
-            <Button
-              size="sm"
-              icon={<Download />}
-              onClick={() => saveFrom(releaseInstallerDownloadUrl(r.version), r.installer?.filename ?? '')}
-              aria-label={`Download installer ${r.version}`}
-            >
-              Download
-            </Button>
-            <Button
-              size="sm"
-              icon={<Link2 />}
-              onClick={() => makeLink.mutate(r.version)}
-              loading={makeLink.isPending && makeLink.variables === r.version}
-              aria-label={`Copy a 1-hour link for installer ${r.version}`}
-            >
-              Copy 1-hour link
-            </Button>
+            <Tooltip content="Download the installer zip">
+              <Button
+                size="icon-sm"
+                icon={<Download />}
+                onClick={() => saveFrom(releaseInstallerDownloadUrl(r.version), r.installer?.filename ?? '')}
+                aria-label={`Download installer ${r.version}`}
+              />
+            </Tooltip>
+            <Tooltip content="Copy a 1-hour download link for a PC">
+              <Button
+                size="icon-sm"
+                icon={<Link2 />}
+                onClick={() => makeLink.mutate(r.version)}
+                loading={makeLink.isPending && makeLink.variables === r.version}
+                aria-label={`Copy a 1-hour link for installer ${r.version}`}
+              />
+            </Tooltip>
           </span>
         ) : null,
     },

@@ -1,0 +1,7 @@
+sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0
+proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
+udev /dev devtmpfs rw,nosuid,relatime,size=2981148k,nr_inodes=745287,mode=755,inode64 0 0
+tmpfs /run tmpfs rw,nosuid,nodev,noexec,relatime,size=600196k,mode=755,inode64 0 0
+/dev/mapper/ubuntu--vg-ubuntu--lv / ext4 rw,relatime 0 0
+/dev/vda2 /boot ext4 rw,relatime 0 0
+overlay /var/lib/docker/overlay2/3c1f5e/merged overlay rw,relatime,lowerdir=/var/lib/docker/overlay2/l/ABC 0 0

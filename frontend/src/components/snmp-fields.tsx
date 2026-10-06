@@ -1,12 +1,14 @@
 import { SNMP_AUTH_PROTOCOLS, SNMP_PRIV_PROTOCOLS, type SnmpV3Value } from '@/lib/snmp'
 import { Field, Input, NativeSelect } from '@/components/ui/form'
+import { PasswordInput } from '@/components/ui/password-input'
 
 const KEEP_HELP = 'Saved. Leave empty to keep it.'
 
 /**
  * SNMPv3 user, auth and privacy fields (switches and firewalls).
  * With `saved`, empty fields keep the stored values: the protocols get a "Keep saved" choice
- * and the user and passwords say so below the field. Stored values are never shown.
+ * and the user and passwords say so below the field. Stored values are never shown: the password fields always start
+ * empty, so their eye button can only show what was typed.
  */
 export function SnmpV3Fields({
   value,
@@ -40,7 +42,7 @@ export function SnmpV3Fields({
       </Field>
       <Field label="Auth password" error={errors.authPass} help={saved ? KEEP_HELP : undefined}>
         {(p) => (
-          <Input {...p} type="password" autoComplete="new-password" value={value.authPass} onChange={(e) => onChange({ authPass: e.target.value })} />
+          <PasswordInput {...p} kind="secret" autoComplete="new-password" value={value.authPass} onChange={(e) => onChange({ authPass: e.target.value })} />
         )}
       </Field>
       <Field label="Privacy protocol">
@@ -57,7 +59,7 @@ export function SnmpV3Fields({
       </Field>
       <Field label="Privacy password" error={errors.privPass} help={saved ? KEEP_HELP : undefined}>
         {(p) => (
-          <Input {...p} type="password" autoComplete="new-password" value={value.privPass} onChange={(e) => onChange({ privPass: e.target.value })} />
+          <PasswordInput {...p} kind="secret" autoComplete="new-password" value={value.privPass} onChange={(e) => onChange({ privPass: e.target.value })} />
         )}
       </Field>
     </div>

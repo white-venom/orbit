@@ -1,0 +1,8 @@
+Status: active
+
+To                         Action      From
+--                         ------      ----
+22/tcp                     ALLOW       Anywhere
+8443/tcp                   ALLOW       192.168.5.0/24
+22/tcp (v6)                ALLOW       Anywhere (v6)
+

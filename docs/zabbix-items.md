@@ -30,6 +30,7 @@ The backend's regular 30-second read asks Zabbix only for the items it maps (`OR
 | `orbit.activity` | 5m | 30s | all Windows (agent 0.2.4) | JSON object | `user_activity_days`, `app_usage_days` (device Activity tab, Work hours and App usage reports) |
 | `orbit.events` | 5m | 30s | all Windows (agent 0.2.4) | JSON object | `device_events` (device Events tab): USB drives, blue screens, app crashes / hangs |
 | `orbit.neighbors` | 15m | 30s | all Windows (agent 0.2.4) | JSON object | network discovery ("Unknown devices" on Pending): the PC's ARP table, merged over all approved PCs |
+| `orbit.policy` | 5m | 30s | all Windows (agent 0.3.0) | JSON object | restrictions (Phase 3): required vs actual and state per setting, USB devices, blocked items (`docs/policy-contract.md` section 3) |
 | `orbit.outside` | 2m | 30s | **outside-checker PC only** | JSON object | `Line.static_ip_checks[].outside_ok / latency_ms`, `Line.outside_ok`, req 11, 26 |
 | `orbit.linecheck["{$ORBIT.LINE.TARGETS}"]` | 30s | 12s | **line-checker PC only** ("Orbit Line Checker", linked by the backend) | JSON object + dependent numeric items per IP | trading lines: `Line.state`, `probe_checks`, market-hours uptime, req 26 |
 | `orbit.internet.detail` | – (on demand / test) | 5s | – | JSON object | troubleshooting only |
@@ -44,6 +45,7 @@ Auto-registration: `HostMetadata=orbit;<role>;key=<device_key>`, where role is `
 - metadata contains `orbit;rdp_server` → link "Orbit Windows" and "Orbit RDP Server" (this one holds `orbit.sessions`)
 - metadata contains `;outside_checker` (e.g. `orbit;pc;outside_checker;key=...`) → also link "Orbit Outside Checker" (holds `orbit.outside`)
 - "Orbit Line Checker" (holds `orbit.linecheck[...]`) is not linked by an action: the backend links it to the checker PC when a trading line names that PC (see `orbit.linecheck` below).
+- metadata contains `orbit;linux` (`orbit;linux;<pc|server>;key=<device_key>`, the Linux agent) → add the host to `Orbit/Pending` and link "Orbit Linux" (see "Linux agent" below)
 
 Standard Zabbix Windows items stay in use for CPU, RAM (`system.cpu.util`, `vm.memory.size[pused]`), network traffic per NIC (`net.if.in/out` → `rx_bps/tx_bps`), uptime (`system.uptime`) and ping. Logon events come from `orbit.logons` (not a Zabbix `eventlog[]` item, which would send every raw event). The Orbit items only add what Zabbix doesn't have out of the box.
 
@@ -175,6 +177,8 @@ Same script as `orbit.sessions` (`sessions.ps1 -Users`). One JSON object: machin
   - `connections`: established TCP connections (IPv4 + IPv6, loopback excluded) owned by the session's processes, read with `GetExtendedTcpTable` (the data behind `Get-NetTCPConnection -State Established`, about 400 ms faster). **This is a proxy for network activity, not bytes**: Windows has no reliable per-user or per-process byte counter without ETW tracing or a filter driver (decision in `docs/project/DECISIONS.md`). Machine-wide traffic stays in `net.if.in/out`.
   - `top_apps`: the 8 busiest program names (CPU first, then memory), each `{name, count, cpu_pct, mem_mb}`.
 - `processes`, `foreground`, state, idle and the WTS fields are exactly as in `orbit.sessions` below. `idle_seconds` is `null` when no input time is known (a console session without the session helper).
+- `screens` (agent 0.3.0, per user entry): `[{w, h, primary}]`, the screens of that session (width x height in pixels, primary flag) from `[System.Windows.Forms.Screen]::AllScreens`, written by the session helper into its idle file (`<session_id>.json`, key `screens`) and passed through by `sessions.ps1`. A Remote Desktop session with several monitors lists them too. `null` when the helper is older or not running there (disconnected sessions have no fresh helper file); agents before 0.3.0 don't send the key. Sizes are in the helper's own DPI scale (the helper is not DPI aware, so a scaled display can show a smaller size). Backend: `LiveUser.screens`, `DeviceUserOut.screens`, and `DeviceSummary.monitors_count` (the EDID count of `orbit.inventory` `monitors` when it has entries, else the largest session screen count).
+- `helper_version` (agent 0.3.0, per user entry, e.g. `"0.3.0"`): the agent version of the session helper running in that session, from its idle file; `null` when the helper is older than 0.3.0 (it doesn't write the field) or not running there. Agents before 0.3.0 don't send the key at all. Backend (`app/device_users.py`): `DeviceUserOut.helper_version`, and `helper_note` ("Old session helper: work hours for this user may be missing until they sign out once") when the key is sent and the helper is older than the device's agent, or missing for more than 3 minutes after the logon. Shown under the user name in the device's Users tab.
 - Machine totals: `cpu_count` = logical processors (the `cpu_pct` base), `mem_total_mb` = physical RAM (`GlobalMemoryStatusEx`).
 - `cpu_window_s`: seconds the CPU / I/O / GPU values are averaged over (about 60, or about 2 for the in-run sample); `null` when nothing was measured. `cpu_note`: why the previous run's sample was not used (`null` when it was), e.g. `"no sample from a previous run"`, `"previous sample 900 s old"`, `"previous sample unreadable: …"`, `"sample not saved: …"` (the cache write error, so a live PC shows what went wrong). `users` stays the last key: `orbit.sessions` cuts it out of the saved text.
 - Cache: `cache\users-cpu.json` holds the previous CPU time, I/O bytes and GPU raw values per process. `cache\users-last.json` holds the last output; `orbit.sessions` reuses it when it is less than 90 s old, and `orbit.users` itself when it is less than 10 s old, so RDP servers that poll both keys measure only once. Both files are in the cache folder (SYSTEM + Administrators only), because they contain user names and window titles.
@@ -330,6 +334,26 @@ The older, array-only form of `orbit.users` (same script, no `-Users`): the `use
 - Read-only, no network traffic, works as a normal user. On the dev PC: 68 neighbours on both LANs (3 reachable), 0.25 s including powershell.exe start-up; the native read, `arp.exe -a` and `Get-NetNeighbor` list exactly the same entries and states.
 - Backend (`app/discovery.py`, each discovery run): the latest value of every **approved** agent's item (tables older than `ORBIT_DISCOVERY_MAX_AGE_DAYS`, 7, ignored), one find per MAC, a small built-in maker hint from the MAC prefix, matched to known devices by MAC (from `orbit.ips`) and IP. Only the latest value is used, so 7 days of history are plenty.
 
+## orbit.policy (5m, agent 0.3.0)
+```json
+{"v":1,"agent":"0.3.0","edition":"Professional","policy_version":"3f1c0a9e7b2d4c11","fetched_at":"2026-10-04T10:00:05Z","applied_at":"2026-10-04T10:00:07Z","paused":false,
+ "settings":{"usb_storage":{"mode":"enforce","required":"read_only","actual":"read_only","state":"restart_pending","detail":"Windows applies this fully after the next restart"},
+             "screen_lock":{"mode":"enforce","required":"10","actual":"15","state":"drift","detail":"InactivityTimeoutSecs is 900, should be 600"},
+             "cd_dvd":{"mode":"off","required":null,"actual":"allowed","state":"off","detail":null}},
+ "unlocks":[],"usb_devices":[{"name":"SanDisk Cruzer USB Device","class":"DiskDrive","storage":true,"vid_pid":"0781:5567"}],
+ "blocked":[{"at":"2026-10-04T09:58:00Z","setting":"remote_tools","what":"AnyDesk (anydesk.exe)"}],"errors":[]}
+```
+(`settings` always lists all 15 settings of the contract; three shown here.)
+- The restrictions on the PC, in the shape of `docs/policy-contract.md` section 3. The task **Orbit\Orbit Policy** (`agent/policy/Orbit-Policy.ps1`, SYSTEM, at start-up, at every sign-in, every 15 min) fetches the policy and applies it; this item only reads.
+- Per setting: `mode` / `required` = what the dashboard asked for, `actual` = the value read **now** (registry values, service start types, Wi-Fi filters, AppLocker / program guard) in the setting's own words (`other` when it matches none), `state` (`ok`, `drift`, `conflict`, `restart_pending`, `waiting_window`, `report_only`, `unlocked`, `not_supported`, `error`, `off`) and `detail`.
+  - `drift`: an enforced value differs now (someone changed it; the task puts it back within 15 min). `conflict`: put back 3 or more times in 24 h. These two are decided here, from the values read now and the re-apply times in the engine's `state.json`.
+  - `restart_pending`: a storage access rule (USB, CD/DVD, phones) or the per-direction RDP clipboard changed since the last boot (boot id).
+  - `not_supported`, `waiting_window`, `unlocked`, `error` come from the engine's last run.
+- `usb_devices`: USB devices present now (`Win32_PnPEntity`, "USB…" ids; hubs and composite parents left out, a pendrive's mass-storage parent merged into its disk), storage first, at most 50. So report-only mode shows which devices a block would hit.
+- `blocked`: since the previous run, at most 50, each once (a cursor in `cache\policy-cursor.json`): programs the agent ended (remote tools, cloud drives), storage plugged in while its setting blocks it, and "would be blocked" items in report mode. Read the history, like `orbit.events`.
+- `errors`: the engine's last run (e.g. "policy fetch: HTTP 404 (unknown_device); the cached policy stays in force", an unknown setting ignored), at most 20.
+- Read-only, about 1 s (the USB list is bounded to 8 s); works as a normal user, who sees every setting `off` without the engine's state. Output stays under 60 KB. Tests: `agent/tests/Test-Policy.ps1`.
+
 ## orbit.outside (2m, outside-checker PC only)
 ```json
 {"checked_at":"2026-09-25T07:14:35Z","source_public_ip":"198.51.100.7",
@@ -366,6 +390,19 @@ Not agent items: SNMP `walk[]` items of the template **Orbit Switch SNMP** (`inf
 // orbit.switch.model (1h): plain text, e.g. C9200L-48T-4G
 ```
 - Backend (`map_switch_live` in `app/providers/zabbix.py`): keeps physical ports (ifType 6, 7, 62, 69, 117), joins traffic/errors from the base template's `net.if.*[<oid>.<ifIndex>]` items, maps bridge ports to ifIndex, and matches LLDP local ports by `lldpLocPortId`/`Desc` = `ifName`/`ifDescr` (else the number as ifIndex, then as bridge port). Switch hosts have no `agent.ping`; their `icmpping` item decides online/offline.
+
+## Linux agent (agent/linux, its own version line: 0.1.0)
+The Linux PCs and servers run Zabbix Agent 2 plus one Python collector, `agent/linux/collectors/orbit_collect.py` (UserParameters in `agent/linux/zabbix/zabbix_agent2.d/orbit-linux.conf`, run as the `zabbix` user; a root systemd timer refreshes the few root-only parts every 5 minutes). Full details: `agent/linux/README.md`; install: `docs/setup/08-linux-agent.md`.
+- **Same keys, same JSON shapes** as the Windows items above, in template **Orbit Linux** (`infra/zabbix/orbit-linux-template.yaml`, same intervals and timeouts): `orbit.inventory`, `orbit.ips`, `orbit.software`, `orbit.ports`, `orbit.internet` (+ `.detail`), `orbit.users` (+ `orbit.users.count`), `orbit.idle`, `orbit.security`, `orbit.logons`, `orbit.neighbors`. The agent also answers `orbit.sessions`, but no Linux template polls it.
+- **Not on Linux (yet):** `orbit.activity`, `orbit.events`, `orbit.policy`, `orbit.outside`, `orbit.linecheck[...]`. The dashboard hides what depends on them for Linux devices (no Activity / Events tabs, no restrictions).
+- **Auto-registration:** `HostMetadata=orbit;linux;<pc|server>;key=<device_key>` (never contains `orbit;pc` / `orbit;server`, so the Windows actions don't catch it); action "contains `orbit;linux`" → `Orbit/Pending` + "Orbit Linux". `HostInterface` = the machine's IPv4 towards Orbit, PSK identity `orbit-agents`, as on Windows.
+- **Linux differences in the JSON** (everything else is the Windows field with the same meaning):
+  - `platform: "linux"` on the object items; `orbit.inventory` `os.family: "linux"` (the backend's "is it Linux" test, `app/linux.py`), `os.version` = `VERSION_ID`, `os.build` = the kernel, no `windows_activation` key; `disks[].name` is the mount point; `agent_version` is the Linux agent's own version (0.1.x): not comparable with the Windows 0.2.x / 0.3.x releases, so the Agent updates page lists Linux devices apart and no Windows rollout includes them (they update by running a newer Linux installer).
+  - `orbit.inventory` `physical_disks[]` come from `smartctl` (`health` healthy / unhealthy, `operational_status` "OK" / "Predictive Failure"); the disk-health reasons then say "SMART reports …" instead of "Windows reports …".
+  - `orbit.users`: `session_id` is a number made from logind's session id (the real one in `session_name`), plus `session_type` (`tty`, `x11`, `wayland`) and `service` (`sshd`, `gdm-password`, `xrdp-sesman`); `client_ip` / `client_name` = the SSH source. No `helper_version` (there is no session helper). A Linux device never becomes an RDP host: its remote sessions are SSH, so they create no `RdpSession` rows and no RDP client devices.
+  - `orbit.logons`: plus `method` (`ssh`, `console`, `graphical`, `remote_desktop`). SSH logons come as `logon_type` 10 with `method: "ssh"`; the backend stores them as type **100** (`linux.SSH_LOGON_TYPE`, label "Remote (SSH)"), so they never count as Remote Desktop logons (reconnects, RDP client addresses). No `lock` / `unlock`.
+  - `orbit.security`: `antivirus`, `windows_update`, `bitlocker` are null; Linux keys `updates` (apt / dnf counts), `disk_encryption` (LUKS), `firewall` `{tool, enabled, rules, input_policy}` (no domain / private / public), `local_admins` (who can become root). Shapes: `agent/linux/README.md` and `docs/api-contract.md` → "Linux devices".
+  - `orbit.neighbors`: `source` is `ip` or `proc`.
 
 ## Measured on the dev PC (Server 2022, i5-14600K, run as a **normal user**, 2026-09-25)
 | Key | Result | Cold ms | Warm ms | Output bytes |

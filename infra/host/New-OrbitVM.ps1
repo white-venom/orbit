@@ -53,6 +53,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'OrbitVM.Common.ps1')
+. (Join-Path $PSScriptRoot 'OrbitPrivateFolder.ps1')
 
 $defaults = $script:OrbitVmDefaults[$Name]
 if ($Cpus -le 0)     { $Cpus = $defaults.Cpus }
@@ -164,6 +165,12 @@ function Invoke-Install {
     $pwFile = Join-Path $VmDir 'unattended-pw.tmp'
     if (-not $DryRun) {
         if (-not (Test-Path -LiteralPath $Template)) { throw "Template not found: $Template" }
+        # The guest password goes only into folders no other account can open (security review C1). The VM folder is
+        # only checked, never changed (the service account needs it); the secrets folder is locked when it is open.
+        $hostSids = @(Get-OrbitHostAccountSids -VmRoot $VmRoot)
+        [void](New-OrbitPrivateFolder -Path $VmDir -AllowSid $hostSids -NoFix)
+        $locked = New-OrbitPrivateFolder -Path $SecretsDir -AllowSid $hostSids
+        if ($locked.Fixed) { Say $locked.Message }
         $tpl = Get-Content -LiteralPath $Template -Raw
         $tpl = $tpl.Replace('__ORBIT_SSH_PUBKEY__', $pub).Replace('__ORBIT_TIMEZONE__', $TimeZone).Replace("`r`n", "`n")
         Write-OrbitUtf8NoBom -Path $tplOut -Text $tpl

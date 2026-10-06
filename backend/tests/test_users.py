@@ -29,6 +29,9 @@ def test_permission_catalog(admin: TestClient) -> None:
         "reports.work_hours",
         "reports.app_usage",
         "reports.compliance",
+        "restrictions.view",
+        "restrictions.assign",
+        "restrictions.unlock",
         "firewall.control",
         "audit.view",
     }

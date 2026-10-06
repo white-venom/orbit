@@ -2,8 +2,9 @@
 
 It is safe to run again (it skips or updates what exists). It does:
   1. host groups Orbit, Orbit/Pending, Orbit/Infrastructure, Orbit/Firewalls, Orbit/Switches, Orbit/Lines
-  2. imports orbit-windows-template.yaml (next to this file)
-  3. the 4 auto-registration actions from README.md
+  2. imports orbit-windows-template.yaml and orbit-linux-template.yaml (next to this file)
+  3. the auto-registration actions from README.md, plus "Orbit - Linux" (metadata "orbit;linux" -> Orbit/Pending +
+     "Orbit Linux"; the Windows actions get "does not contain orbit;linux", see orbit_autoreg.py)
   4. user group "Orbit API" (read-write on the Orbit host groups, read on the template groups), user
      "orbit-api" (Admin role; drule.get/dhost.get need it)
      and a fresh API token "orbit-backend" (an older token with that name is deleted)
@@ -28,6 +29,8 @@ import secrets
 import ssl
 import string
 import sys
+
+from orbit_autoreg import ensure_linux_actions  # next to this file
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -93,13 +96,18 @@ def main():
         "discoveryRules": dict(upd, deleteMissing=False), "templateLinkage": {"createMissing": True},
     }
     api.call("configuration.import", {"format": "yaml", "source": src, "rules": rules})
+    # Linux PCs and servers (the Orbit Linux agent): template "Orbit Linux".
+    linux_tpl = os.path.join(HERE, "orbit-linux-template.yaml")
+    with open(linux_tpl, encoding="utf-8") as f:
+        api.call("configuration.import", {"format": "yaml", "source": f.read(), "rules": rules})
+    log("imported", os.path.basename(linux_tpl))
     # Sophos firewall template (FortiGate uses Zabbix's own "FortiGate by SNMP"); see README "Firewalls".
     sophos_tpl = os.path.join(HERE, "orbit-sophos-sfos-snmp.yaml")
     if os.path.exists(sophos_tpl):
         with open(sophos_tpl, encoding="utf-8") as f:
             api.call("configuration.import", {"format": "yaml", "source": f.read(), "rules": rules})
         log("imported", os.path.basename(sophos_tpl))
-    names =["Orbit Windows", "Orbit RDP Server", "Linux by Zabbix agent active"]
+    names = ["Orbit Windows", "Orbit RDP Server", "Orbit Linux", "Linux by Zabbix agent active"]
     tpls = {t["host"]: t["templateid"] for t in api.call("template.get", {"output": ["host"], "filter": {"host": names}})}
     missing = [n for n in names if n not in tpls]
     if missing:
@@ -131,6 +139,8 @@ def main():
             "operations": operations,
         })
         log("action created:", name)
+    # Linux agents (orbit;linux;<pc|server>;key=...): their own action; the Windows actions above never take them.
+    ensure_linux_actions(api.call, pend, log)
 
     # Read-write: the backend links the line checker template, sets its IP macro, adds switch and line hosts.
     rights = {

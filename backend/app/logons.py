@@ -15,6 +15,8 @@ What the list shows (the stored rows stay as the agent sent them):
   session's client PC (`in_rdp_session`) instead of looking like someone at the machine itself.
 - Source: Windows often puts the target machine's own name in WorkstationName, so a source host equal to the
   device itself is dropped; a source IP (or name) that belongs to a known device is shown as that device.
+- Linux SSH logons are stored as type 100 (linux.SSH_LOGON_TYPE, "Remote (SSH)"), so none of the Remote Desktop
+  rules above (type 10) applies to them: a quick `ssh host command` is not a reconnect.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from typing import Any
 from sqlalchemy import Integer, and_, cast, exists, func, literal_column, not_, or_, select
 from sqlalchemy.orm import Session, aliased, joinedload
 
+from .linux import SSH_LOGON_LABEL, SSH_LOGON_TYPE
 from .models import Device, LogonEvent, RdpSession, Room
 from .providers.base import LiveLogon, Provider
 from .rdp_clients import client_ips, usable_client_ip
@@ -34,8 +37,14 @@ from .schemas import LogonEventOut, LogonSessionOut
 from .timeutil import as_utc, utcnow
 
 LOGON_EVENTS = ("logon", "logoff", "failed", "lock", "unlock")
-# Windows logon types kept by the agent (4624 LogonType), in plain English.
-LOGON_TYPE_LABELS: dict[int, str] = {2: "Console", 7: "Unlock", 10: "Remote Desktop", 11: "Cached"}
+# Windows logon types kept by the agent (4624 LogonType), in plain English, plus Orbit's code for Linux SSH logons.
+LOGON_TYPE_LABELS: dict[int, str] = {
+    2: "Console",
+    7: "Unlock",
+    10: "Remote Desktop",
+    11: "Cached",
+    SSH_LOGON_TYPE: SSH_LOGON_LABEL,
+}
 CONSOLE = 2
 REMOTE_DESKTOP = 10
 INTERACTIVE_TYPES = (2, 11)  # typed at the machine (or a prompt on it); 11 = with cached domain credentials
@@ -125,11 +134,31 @@ def _had_session(db: Session, row: Any) -> Any:
         .correlate_except(prior)
         .scalar_subquery()
     )
+    # The logon id of that latest logon ("" when unknown): a logoff with another, known logon id belongs to another
+    # logon session (e.g. a background sign-in of the same user) and does not end it.
+    last = aliased(LogonEvent)
+    latest_id = (
+        select(last.logon_id)
+        .where(*_same_user(last, row), last.event == "logon", _type(last).in_(SESSION_TYPES), last.at == latest)
+        .order_by(last.id.desc())
+        .limit(1)
+        .correlate_except(last)
+        .scalar_subquery()
+    )
+    same_session = or_(
+        func.coalesce(off.logon_id, "") == "", func.coalesce(latest_id, "") == "", off.logon_id == latest_id
+    )
     check_logoff = _exists(
         check, *_same_user(check, row), check.event == "logon", *_within(db, off, check, RECONNECT_SECONDS)
     )
     ended = _exists(
-        off, *_same_user(off, row), off.event == "logoff", off.at > latest, off.at < row.at, not_(check_logoff)
+        off,
+        *_same_user(off, row),
+        off.event == "logoff",
+        off.at > latest,
+        off.at < row.at,
+        same_session,
+        not_(check_logoff),
     )
     return and_(latest.is_not(None), not_(ended))
 

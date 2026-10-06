@@ -1,0 +1,15 @@
+{
+   "blockdevices": [
+      {"name": "sda", "kname": "sda", "type": "disk", "size": "500107862016", "rota": "1", "tran": "sata", "model": "WDC WD5000AZLX-60K2TA0", "serial": "WD-WCC6Z1234567", "mountpoint": null, "fstype": null,
+         "children": [
+            {"name": "sda1", "kname": "sda1", "type": "part", "size": "1073741824", "rota": "1", "tran": null, "model": null, "serial": null, "mountpoint": "/boot", "fstype": "xfs"},
+            {"name": "sda2", "kname": "sda2", "type": "part", "size": "499033071616", "rota": "1", "tran": null, "model": null, "serial": null, "mountpoint": null, "fstype": "crypto_LUKS",
+               "children": [
+                  {"name": "luks-0f3c", "kname": "dm-0", "type": "crypt", "size": "499016294400", "rota": "1", "tran": null, "model": null, "serial": null, "mountpoint": "/", "fstype": "xfs"}
+               ]
+            }
+         ]
+      },
+      {"name": "sdb", "kname": "sdb", "type": "disk", "size": "32015679488", "rota": "1", "tran": "usb", "model": "SanDisk Cruzer", "serial": "4C530001230411112345", "mountpoint": null, "fstype": null}
+   ]
+}

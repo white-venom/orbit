@@ -225,6 +225,8 @@ services:
       ORBIT_PUBLIC_URL: https://${ORBIT_SITE_NAME:-orbit}:${ORBIT_PUBLIC_HTTPS_PORT:-8443}
       # Software library installers (read-write, backend only).
       ORBIT_PACKAGE_STORE_DIR: /srv/orbit-packages
+      # The restriction policy's signing key (made on first start; private, never served). Back it up with the volume.
+      ORBIT_POLICY_KEY_DIR: /srv/orbit-policy-key
       TZ: ${TZ:-Asia/Kolkata}
     # Unprivileged ICMP echo for the network scan (the container runs as a non-root user).
     sysctls:
@@ -237,6 +239,7 @@ services:
       - ${ORBIT_STATE_DIR:-/opt/orbit}/agent-installer:/srv/agent-installer:ro
       - orbit-packages:/srv/orbit-packages
       - orbit-releases:/srv/orbit-releases
+      - orbit-policy-key:/srv/orbit-policy-key
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4).status == 200 else 1)"]
       interval: 30s
@@ -352,3 +355,4 @@ volumes:
   n8n-data:
   orbit-packages:
   orbit-releases:
+  orbit-policy-key:

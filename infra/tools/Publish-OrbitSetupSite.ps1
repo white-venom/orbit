@@ -9,7 +9,11 @@
 
       1. Picks the newest Downloads\Orbit-Setup-<version>.exe (built by New-OrbitSetupExe.ps1), or -SetupExe.
       2. Copies index.html (version, size and SHA-256 filled in), style.css, the fonts folder, vercel.json and the
-         EXE as Orbit-Setup.exe into a temp folder named after the project (orbit-setup).
+         EXE as Orbit-Setup.exe into a temp folder named after the project (orbit-setup). Also Orbit Linux Setup
+         (agent\linux\orbit-linux-setup.py) with the Orbit root CA filled in (agent\installer\bin\orbit-root-ca.crt,
+         the same CA the EXE has built in; the certificate only, it is public). The page's Linux command and the
+         script's SHA-256 on the page are filled in too. The script holds no Zabbix key: it downloads the Linux
+         agent from the Orbit server in the office after the questions, like the EXE.
       3. Stops with a clear message when the Vercel CLI is not logged in (run "vercel login" once).
       4. Links the folder to the Vercel project "orbit-setup" (created on the first run) and runs
          vercel deploy --prod --yes.
@@ -27,6 +31,9 @@
     Vercel team (slug) when the project should not live in your personal account.
 .PARAMETER Alias
     The short address to share (a free <name>.vercel.app). Default: orbitsetup.vercel.app. Empty: no alias.
+.PARAMETER SiteUrl
+    The page's public address, used in the Linux command on the page (curl -fsSLO <SiteUrl>/orbit-linux-setup.py).
+    Default: https://<Alias>, else https://<Project>.vercel.app.
 .PARAMETER StageOnly
     Only prepare the folder and print where it is (no Vercel call). For checking the page locally.
 
@@ -41,6 +48,7 @@ param(
     [ValidatePattern('^[a-z0-9]([a-z0-9-]{0,98}[a-z0-9])?$')][string]$Project = 'orbit-setup',
     [string]$Scope,
     [ValidatePattern('^$|^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.vercel\.app$')][string]$Alias = 'orbitsetup.vercel.app',
+    [ValidatePattern('^$|^https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$')][string]$SiteUrl,
     [switch]$StageOnly
 )
 
@@ -75,6 +83,20 @@ $sha = $facts.Sha256
 $size = if ($bytes -lt 1MB) { '{0:N0} KB' -f [math]::Ceiling($bytes / 1KB) } else { '{0:N1} MB' -f ($bytes / 1MB) }
 Write-Host "Publishing Orbit Setup $version ($size, SHA-256 $sha)"
 
+# Orbit Linux Setup with the same Orbit root CA as the EXE (the certificate only).
+$linux = Get-OrbitLinuxSetupScript (Join-Path $Repo 'agent\linux\orbit-linux-setup.py') (Join-Path $Repo 'agent\installer\bin\orbit-root-ca.crt')
+if (@($facts.RootCa).Count -ne 1 -or $facts.RootCa[0] -ne $linux.CaThumbprint) {
+    throw "Orbit Linux Setup would pin another root CA ($($linux.CaThumbprint)) than the EXE ($(@($facts.RootCa) -join ', '))."
+}
+if ($linux.Text -match '-----BEGIN [A-Z ]*PRIVATE KEY-----' -or $linux.Text -cmatch '(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])') {
+    throw 'Orbit Linux Setup holds something that looks like a key; it must hold only the public root CA.'
+}
+if (-not $SiteUrl) {
+    if ($Alias) { $SiteUrl = "https://$Alias" }
+    else { $SiteUrl = "https://$Project.vercel.app"; Write-Warning "No -Alias: the page's Linux command uses $SiteUrl (give -SiteUrl when the address differs)." }
+}
+Write-Host "Orbit Linux Setup: SHA-256 $($linux.Sha256); the page's command downloads it from $SiteUrl"
+
 # ---------------------------------------------------------------- stage the site
 $stageRoot = Join-Path $env:TEMP "orbit-setup-publish-$PID"
 $stage = Join-Path $stageRoot $Project   # the folder name is the Vercel project name on the first deploy
@@ -82,8 +104,10 @@ if (Test-Path -LiteralPath $stageRoot) { Remove-Item -LiteralPath $stageRoot -Re
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 $html = [IO.File]::ReadAllText((Join-Path $Site 'index.html'))
 $html = $html.Replace('{{VERSION}}', $version).Replace('{{SIZE}}', $size).Replace('{{SHA256}}', $sha)
+$html = $html.Replace('{{LINUX_SHA256}}', $linux.Sha256).Replace('{{SITE_URL}}', $SiteUrl)
 if ($html -match '\{\{[A-Z0-9_]+\}\}') { throw "index.html has a placeholder that this script does not fill: $($Matches[0])" }
 [IO.File]::WriteAllText((Join-Path $stage 'index.html'), $html, (New-Object Text.UTF8Encoding($false)))
+[IO.File]::WriteAllBytes((Join-Path $stage 'orbit-linux-setup.py'), $linux.Bytes)
 Copy-Item -LiteralPath (Join-Path $Site 'style.css') -Destination $stage
 Copy-Item -LiteralPath (Join-Path $Site 'fonts') -Destination $stage -Recurse   # self-hosted fonts + their licences
 Copy-Item -LiteralPath (Join-Path $Site 'vercel.json') -Destination $stage
@@ -177,9 +201,23 @@ try {
 } catch {
     $check = "WARNING: could not download $short/Orbit-Setup.exe ($($_.Exception.Message)). If it asks for a Vercel login, turn off Deployment Protection for production in the project settings."
 }
+# The Linux setup script from the address the page's command uses: same SHA-256, served as plain text.
+$checkLinux = 'not checked'
+try {
+    $tmpPy = Join-Path $stageRoot 'downloaded.py'
+    $resp = Invoke-WebRequest -Uri "$SiteUrl/orbit-linux-setup.py" -OutFile $tmpPy -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 60 -PassThru -ErrorAction SilentlyContinue
+    $got = (Get-FileHash -LiteralPath $tmpPy -Algorithm SHA256).Hash.ToLowerInvariant()
+    $ctype = if ($resp) { [string]$resp.Headers['Content-Type'] } else { '' }
+    $checkLinux = if ($got -ne $linux.Sha256) { "WARNING: $SiteUrl/orbit-linux-setup.py has SHA-256 $got, not $($linux.Sha256)" }
+                  elseif ($ctype -notmatch '^text/plain') { "WARNING: $SiteUrl/orbit-linux-setup.py is served as '$ctype', not text/plain" }
+                  else { 'the download matches (SHA-256), text/plain' }
+} catch {
+    $checkLinux = "WARNING: could not download $SiteUrl/orbit-linux-setup.py ($($_.Exception.Message))."
+}
 Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host ''
 Write-Host "Published Orbit Setup $version" -ForegroundColor Green
 Write-Host "Share this link: $short" -ForegroundColor Green
 Write-Host "Check: $check"
+Write-Host "Check (Linux setup script): $checkLinux"

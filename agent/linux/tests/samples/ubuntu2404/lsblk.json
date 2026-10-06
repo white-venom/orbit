@@ -1,0 +1,66 @@
+{
+   "blockdevices": [
+      {
+         "name": "vda",
+         "kname": "vda",
+         "type": "disk",
+         "size": 107374182400,
+         "rota": true,
+         "tran": null,
+         "model": null,
+         "serial": null,
+         "mountpoint": null,
+         "fstype": null,
+         "children": [
+            {
+               "name": "vda1",
+               "kname": "vda1",
+               "type": "part",
+               "size": 1048576,
+               "rota": true,
+               "tran": null,
+               "model": null,
+               "serial": null,
+               "mountpoint": null,
+               "fstype": null
+            },{
+               "name": "vda2",
+               "kname": "vda2",
+               "type": "part",
+               "size": 2147483648,
+               "rota": true,
+               "tran": null,
+               "model": null,
+               "serial": null,
+               "mountpoint": "/boot",
+               "fstype": "ext4"
+            },{
+               "name": "vda3",
+               "kname": "vda3",
+               "type": "part",
+               "size": 105224798208,
+               "rota": true,
+               "tran": null,
+               "model": null,
+               "serial": null,
+               "mountpoint": null,
+               "fstype": "LVM2_member",
+               "children": [
+                  {
+                     "name": "ubuntu--vg-ubuntu--lv",
+                     "kname": "dm-0",
+                     "type": "lvm",
+                     "size": 52609155072,
+                     "rota": true,
+                     "tran": null,
+                     "model": null,
+                     "serial": null,
+                     "mountpoint": "/",
+                     "fstype": "ext4"
+                  }
+               ]
+            }
+         ]
+      }
+   ]
+}

@@ -1,6 +1,8 @@
 // The control buttons in a device page's header (Phase 2): remote session, screenshot, power. Each feature keeps
-// its own button in its own file; this only lines them up.
+// its own button in its own file; this only lines them up. A Linux device (lib/linux.ts) gets remote and power only:
+// screenshots are Windows-only (the page says so under its title).
 import type { DeviceDetail } from '@/lib/types'
+import { isLinux } from '@/lib/status'
 import { RemoteButton } from './remote-button'
 import { ScreenshotButton } from './screenshot-button'
 import { PowerMenu } from './power-menu'
@@ -9,7 +11,7 @@ export function DeviceControls({ d }: { d: DeviceDetail }) {
   return (
     <>
       <RemoteButton d={d} />
-      <ScreenshotButton d={d} />
+      {isLinux(d) ? null : <ScreenshotButton d={d} />}
       <PowerMenu d={d} />
     </>
   )

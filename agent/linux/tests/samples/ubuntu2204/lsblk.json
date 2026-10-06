@@ -1,0 +1,26 @@
+{
+   "blockdevices": [
+      {"name":"loop0", "kname":"loop0", "type":"loop", "size":77492224, "rota":false, "tran":null, "model":null, "serial":null, "mountpoint":"/snap/core22/1122", "fstype":"squashfs"},
+      {"name":"sda", "kname":"sda", "type":"disk", "size":2000398934016, "rota":true, "tran":"sata", "model":"ST2000DM008-2FR102", "serial":"ZFL1ABCD", "mountpoint":null, "fstype":null,
+         "children": [
+            {"name":"sda1", "kname":"sda1", "type":"part", "size":2000397795328, "rota":true, "tran":null, "model":null, "serial":null, "mountpoint":"/data", "fstype":"ext4"}
+         ]
+      },
+      {"name":"sr0", "kname":"sr0", "type":"rom", "size":1073741312, "rota":true, "tran":"sata", "model":"DVD+-RW DU-8A5LH", "serial":"KZFG2131", "mountpoint":null, "fstype":null},
+      {"name":"nvme0n1", "kname":"nvme0n1", "type":"disk", "size":512110190592, "rota":false, "tran":"nvme", "model":"Samsung SSD 980 PRO 500GB", "serial":"S5GXNX0R123456", "mountpoint":null, "fstype":null,
+         "children": [
+            {"name":"nvme0n1p1", "kname":"nvme0n1p1", "type":"part", "size":1127219200, "rota":false, "tran":"nvme", "model":null, "serial":null, "mountpoint":"/boot/efi", "fstype":"vfat"},
+            {"name":"nvme0n1p2", "kname":"nvme0n1p2", "type":"part", "size":2147483648, "rota":false, "tran":"nvme", "model":null, "serial":null, "mountpoint":"/boot", "fstype":"ext4"},
+            {"name":"nvme0n1p3", "kname":"nvme0n1p3", "type":"part", "size":508833644544, "rota":false, "tran":"nvme", "model":null, "serial":null, "mountpoint":null, "fstype":"crypto_LUKS",
+               "children": [
+                  {"name":"dm_crypt-0", "kname":"dm-0", "type":"crypt", "size":508816867328, "rota":false, "tran":null, "model":null, "serial":null, "mountpoint":null, "fstype":"LVM2_member",
+                     "children": [
+                        {"name":"ubuntu--vg-ubuntu--lv", "kname":"dm-1", "type":"lvm", "size":508812673024, "rota":false, "tran":null, "model":null, "serial":null, "mountpoint":"/", "fstype":"ext4"}
+                     ]
+                  }
+               ]
+            }
+         ]
+      }
+   ]
+}

@@ -8,17 +8,58 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 from sqlalchemy.orm import Session
+from starlette.responses import Response as _CookieJar
 
+from .app_settings import DEFAULTS, get_setting
 from .config import Settings
 from .db import get_db
 from .errors import ApiError, forbidden
+from .middleware import SET_COOKIE_STATE
 from .models import User
 from .permissions import has_permission
 from .providers.base import Provider
 from .scope import Scope
-from .security import COOKIE_NAME, STEP_UP_COOKIE, read_session_token, read_step_up
+from .security import (
+    COOKIE_NAME,
+    STEP_UP_COOKIE,
+    is_remembered,
+    last_used,
+    read_session_token,
+    read_step_up,
+    touch_session_token,
+)
+from .timeutil import utcnow
 
 DbDep = Annotated[Session, Depends(get_db)]
+
+# app_settings key: offer "Remember me on this computer" on the sign-in page (Settings > Sign-in, super admins).
+REMEMBER_SETTING = "auth.allow_remember"
+# app_settings key: a remembered sign-in ends after this many days without a request (1-30).
+REMEMBER_IDLE_SETTING = "auth.remember_idle_days"
+# A remembered session's cookie gets a new last-use time at most once per hour (not on every request).
+REMEMBER_TOUCH_SECONDS = 3600
+
+
+def remember_allowed(db: Session) -> bool:
+    return bool(get_setting(db, REMEMBER_SETTING))
+
+
+def remember_idle_days(db: Session) -> int:
+    """Days without use after which a remembered sign-in ends (auth.remember_idle_days, 1-30)."""
+    try:
+        days = int(get_setting(db, REMEMBER_IDLE_SETTING))
+    except (TypeError, ValueError):
+        days = int(DEFAULTS[REMEMBER_IDLE_SETTING])
+    return min(max(days, 1), 30)
+
+
+def _renewed_session_cookie(settings: Settings, token: str, max_age: int) -> bytes:
+    """The Set-Cookie header of a renewed remembered session (same attributes as routers/auth.py sets at login)."""
+    jar = _CookieJar()
+    jar.set_cookie(
+        COOKIE_NAME, token, max_age=max_age, httponly=True, secure=settings.cookie_secure, samesite="strict", path="/"
+    )
+    return next(v for k, v in jar.raw_headers if k == b"set-cookie")
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -53,6 +94,22 @@ def session_user(request: Request, db: DbDep, settings: SettingsDep) -> User:
     user = db.get(User, user_id)
     if user is None or not user.is_active or payload.get("sv") != user.session_version:
         raise _not_authenticated()
+    if is_remembered(payload):
+        if not remember_allowed(db):
+            # A super admin turned "Remember me" off (e.g. Orbit is opened on shared PCs): remembered sign-ins end too.
+            raise _not_authenticated()
+        # Idle timeout: a remembered sign-in left on a shared PC ends after auth.remember_idle_days without use,
+        # well before the remember_days maximum (security review C17).
+        now = int(utcnow().timestamp())
+        idle = now - last_used(payload)
+        if idle > remember_idle_days(db) * 86400:
+            raise _not_authenticated()
+        if idle >= REMEMBER_TOUCH_SECONDS:
+            # New last-use time, same sign-in id and end (the cookie never outlives the token). The API middleware
+            # adds this header unless the response sets the session cookie itself (login, logout, password change).
+            exp = int(payload.get("exp", now))
+            cookie = _renewed_session_cookie(settings, touch_session_token(settings, payload), max(exp - now, 1))
+            setattr(request.state, SET_COOKIE_STATE, cookie)
     return user
 
 

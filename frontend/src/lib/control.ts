@@ -10,4 +10,8 @@ export const JOB_PERMS: Permission[] = [
   'remote.screenshot',
   'messages.send',
   'updates.install',
+  'restrictions.assign', // "Apply now" restriction jobs
 ]
+
+/** Rights that open Control → Restrictions (Phase 3). */
+export const RESTRICTION_PERMS: Permission[] = ['restrictions.view', 'restrictions.assign', 'restrictions.unlock']

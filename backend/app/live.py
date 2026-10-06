@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .exchange_lines import exchange_events, is_exchange
+from .linux import is_linux
 from .logons import sync_logons
 from .models import Device, Event, Line, RdpSession, Room
 from .providers.base import DeviceLive, LiveSession, Provider
@@ -193,10 +194,15 @@ def session_hosts(
 
     Rack RDP servers and shared PCs record every session (a console session too). A PC or server records the
     sessions opened from another machine (they carry a client name) plus the ones it already records (a
-    disconnected session has no client name any more); it is a host only while it has such sessions."""
+    disconnected session has no client name any more); it is a host only while it has such sessions.
+
+    Linux devices never are: their remote sessions are SSH (orbit.users' client is the SSH source), not Remote
+    Desktop, so they must not become RDP sessions or RDP client devices. Their open rows (if any) end."""
     out: list[tuple[Device, list[LiveSession] | None]] = []
     for d in devices:
         if d.state != "approved" or is_rdp_only(d) or d.type not in ALWAYS_HOST_TYPES + HOSTING_TYPES:
+            continue
+        if is_linux(d):
             continue
         rows = open_rows.get(d.id, [])
         if d.id not in live:
@@ -231,7 +237,10 @@ def sync_sessions(db: Session, provider: Provider, device_live: dict[int, Device
     maybe_hosts = [
         d
         for d in devices
-        if d.state == "approved" and not is_rdp_only(d) and d.type in ALWAYS_HOST_TYPES + HOSTING_TYPES
+        if d.state == "approved"
+        and not is_rdp_only(d)
+        and d.type in ALWAYS_HOST_TYPES + HOSTING_TYPES
+        and not is_linux(d)
     ]
     live = provider.sessions(devices) if maybe_hosts else {}
     hosts = session_hosts(maybe_hosts, live, open_by_server)

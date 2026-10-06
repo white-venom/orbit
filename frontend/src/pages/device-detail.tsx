@@ -12,12 +12,16 @@ import {
   healthStatus,
   internetView,
   isKnownNonWindows,
+  isLinux,
   isRdpOnly,
   LAN_ONLY_EXPECTED_HINT,
   missingReason,
   NO_AGENT_HINT,
+  osFamily,
+  osFamilyLabel,
   sessionStatus,
 } from '@/lib/status'
+import { LINUX_CONTROLS_HINT } from '@/lib/linux'
 import type { DeviceDetail, MetricRange, RdpSession } from '@/lib/types'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -46,15 +50,20 @@ import { SwitchPortLink, SwitchPortsTab } from './switch-ports'
 import { ChangeTypeDialog, RenameDeviceDialog } from './locations-dialogs'
 import { InstallAgentButton } from './install-agent-dialog'
 import { RetiredNotice } from './device-retired'
+import { PurgeDeviceDialog } from './device-purge-dialog'
+import { canPurge } from '@/lib/device-purge'
 import { PendingNotice } from './device-pending'
 import { DeviceIdentityAlert } from '@/components/device-identity-alert'
 import { DeviceControls } from '@/components/device-controls'
 import { DeviceAssignmentCard } from '@/components/device-assignment-card'
 import { DiskHealthCard } from '@/components/disk-health-card'
+import { RestrictionsCard } from '@/components/restrictions-card'
+import { hasRestrictionsTab } from '@/lib/restrictions'
 import { ActivityTab } from '@/components/pc-activity'
 import { EventsTab } from '@/components/pc-events'
 import { pcHardwareRows, pcSecurityRows } from '@/components/pc-hardware'
-import { hasPcDataTabs } from '@/lib/pc-data'
+import { linuxHardwareRows, linuxSecurityRows } from '@/components/linux-security'
+import { hasPcDataTabs, monitorsCountText } from '@/lib/pc-data'
 import { needsAgent } from '@/lib/install-agent'
 
 const CHASSIS_LABEL: Record<string, string> = {
@@ -92,7 +101,11 @@ export function DeviceDetailPage() {
   const showUsers = d ? hasUsersView(d) : false
   // ?tab=network opens the Network tab (links from "Top data users" and Internet usage: data used, sites).
   // ?tab=activity / ?tab=events open the agent 0.2.4 tabs (links from the work hours and app usage reports).
-  const pcTabs = d ? !agentless && hasPcDataTabs(d) : false
+  // The Linux agent sends no orbit.activity / orbit.events (yet): no such tabs, never "needs agent 0.2.4" (a Windows version).
+  const pcTabs = d ? !agentless && hasPcDataTabs(d) && d.os_family !== 'linux' : false
+  // Phase 3: ?tab=restrictions opens the Restrictions tab (links from Control → Restrictions).
+  const { can } = useAuth()
+  const rxTab = d ? hasRestrictionsTab(d, can) : false
   const wanted = params.get('tab')
   const initialTab =
     wanted === 'users' && showUsers
@@ -101,7 +114,9 @@ export function DeviceDetailPage() {
         ? 'network'
         : (wanted === 'activity' || wanted === 'events') && pcTabs
           ? wanted
-          : 'overview'
+          : wanted === 'restrictions' && rxTab
+            ? 'restrictions'
+            : 'overview'
   // Controlled, so links inside a tab (e.g. "3 users" on the Overview) can switch tabs.
   const [tab, setTab] = useState<string | null>(null)
   // Height of the pinned header + tabs, so cards can stick just below it.
@@ -177,6 +192,7 @@ export function DeviceDetailPage() {
               {/* Agent 0.2.4: work hours / app usage, and USB drives, crashes and admin changes. */}
               {pcTabs ? <TabsTrigger value="activity">Activity</TabsTrigger> : null}
               {pcTabs ? <TabsTrigger value="events">Events</TabsTrigger> : null}
+              {rxTab ? <TabsTrigger value="restrictions">Restrictions</TabsTrigger> : null}
             </TabsList>
           </div>
             <DeviceIdentityAlert d={d} />
@@ -224,6 +240,12 @@ export function DeviceDetailPage() {
                 <EventsTab d={d} />
               </TabsContent>
             ) : null}
+            {/* Phase 3: required vs actual restrictions, unlocks, exceptions, drift history. */}
+            {rxTab ? (
+              <TabsContent value="restrictions" className="mt-4">
+                <RestrictionsCard d={d} />
+              </TabsContent>
+            ) : null}
         </Tabs>
       )}
     </div>
@@ -246,11 +268,12 @@ function windowsRows(d: DeviceDetail, rows: [string, React.ReactNode, boolean?][
 }
 
 function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: string | null; onRefresh: () => void; refreshing: boolean }) {
-  const { can } = useAuth()
+  const { can, isSuperAdmin } = useAuth()
   const navigate = useNavigate()
   const qc = useQueryClient()
   const toast = useToast()
   const [confirm, setConfirm] = useState(false)
+  const [purging, setPurging] = useState(false)
   const [editing, setEditing] = useState(false)
   const retire = useMutation({
     mutationFn: () => api.retireDevice(d.id),
@@ -266,8 +289,12 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
   })
   // A shared PC runs Windows Server, so RDP doesn't log off the person at the desk: "Open RDP" is safe there too.
   // So is a "PC" that runs Windows Server and hosts other people's sessions (the backend then sends its address).
+  // A Linux device has no Remote Desktop: its way in is the Remote button (MeshCentral's desktop / terminal).
+  const linux = isLinux(d)
+  const family = osFamily(d)
   const isServer =
-    d.type === 'server' || d.type === 'rdp_server' || d.type === 'shared_pc' || (!!d.session_host && !!d.remote.rdp_address)
+    !linux &&
+    (d.type === 'server' || d.type === 'rdp_server' || d.type === 'shared_pc' || (!!d.session_host && !!d.remote.rdp_address))
   const rdpAddress = d.remote.rdp_address ?? d.primary_ip
   // Several people logged in: one name would be an arbitrary pick that changes between reloads.
   const userCount = d.users_totals ? (d.users?.length ?? 0) : 0
@@ -287,7 +314,7 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
             <h1 className="flex flex-wrap items-baseline gap-x-2">
               <span className="text-xl font-semibold">{d.alias}</span>
               <span className="font-mono text-sm font-normal text-muted">
-                <span className="sr-only">Windows name: </span>
+                <span className="sr-only">{linux ? 'Host name: ' : 'Windows name: '}</span>
                 {d.hostname}
               </span>
             </h1>
@@ -296,6 +323,8 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
           )}
           {/* "Retired" (neutral) instead of the last online state; a retired device has no live internet or health. */}
           <StatusBadge status={deviceStatus(d)} />
+          {/* The OS, for Linux devices (Windows is the default here and needs no badge). */}
+          {family === 'linux' ? <StatusBadge status={{ kind: 'info', label: osFamilyLabel.linux }} /> : null}
           {isRdpOnly(d) ? (
             <NoAgentBadge />
           ) : retired ? null : (
@@ -333,6 +362,10 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
             </Tooltip>
           ) : null}
         </p>
+        {/* Why the Windows-only controls (screenshot, message, Windows updates, software install) are missing. */}
+        {linux && !retired && d.state === 'approved' ? (
+          <p className="mt-1 max-w-3xl text-xs text-subtle">{LINUX_CONTROLS_HINT}</p>
+        ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Freshness asOf={asOf} onRefresh={onRefresh} refreshing={refreshing} />
@@ -357,7 +390,13 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
             Retire
           </Button>
         ) : null}
+        {canPurge(d, isSuperAdmin) ? (
+          <Button variant="danger" icon={<Trash2 />} onClick={() => setPurging(true)}>
+            Delete for good…
+          </Button>
+        ) : null}
       </div>
+      {purging ? <PurgeDeviceDialog device={d} onClose={() => setPurging(false)} /> : null}
       {retired ? <RetiredNotice d={d} /> : null}
       {d.state === 'pending' ? <PendingNotice /> : null}
       {editing ? (
@@ -451,6 +490,9 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
   const why = missingReason(d)
   const miss = <Missing>{why}</Missing>
   const nobody = d.users_totals && (d.users?.length ?? 0) === 0
+  // Linux devices (lib/linux.ts): Linux rows instead of antivirus, Windows Update, BitLocker, screen lock, Windows Firewall.
+  const linux = isLinux(d)
+  const checked = linux ? !!(d.security.linux_updates || d.security.linux_firewall || d.security.luks) : !!(av || wu)
 
   return (
     // items-start: each column keeps its own height (no empty stretched card).
@@ -523,7 +565,7 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
           </CardBody>
         </Card>
         <Card>
-          <CardHeader title="Hardware" />
+          <CardHeader title="Hardware" description={monitorsCountText(d.monitors_count) || undefined} />
           <CardBody>
             <KeyValue
               items={[
@@ -540,8 +582,8 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
                     <DiskBar key={disk.name} size={disk.size_gb} free={disk.free_gb} media={disk.media} />,
                   ],
                 ),
-                // Agent 0.2.4: cable or Wi-Fi, monitors, keyboard and mouse, printers.
-                ...pcHardwareRows(d),
+                // Agent 0.2.4: cable or Wi-Fi, monitors, keyboard and mouse, printers (Linux: only what it sent).
+                ...(linux ? linuxHardwareRows(d) : pcHardwareRows(d)),
               ]}
             />
           </CardBody>
@@ -554,8 +596,14 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
           />
           <CardBody>
             {/* "No issues found" only when the checks had data to look at. */}
-            {d.security_issues.length === 0 && !av && !wu ? (
-              <p className="text-sm text-subtle">{why === 'Not reported yet' ? 'Not checked yet: the agent sends antivirus and update status every 5 minutes.' : why}</p>
+            {d.security_issues.length === 0 && !checked ? (
+              <p className="text-sm text-subtle">
+                {why !== 'Not reported yet'
+                  ? why
+                  : linux
+                    ? 'Not checked yet: the agent sends update, firewall and disk encryption status every 5 minutes.'
+                    : 'Not checked yet: the agent sends antivirus and update status every 5 minutes.'}
+              </p>
             ) : (
               <SecurityIssueList issues={d.security_issues} />
             )}
@@ -566,14 +614,23 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
           <CardBody>
             <KeyValue
               items={[
-                ['OS', [d.os.name, d.os.version].filter(Boolean).join(' ') || miss],
+                // Linux names carry their version ("Ubuntu 24.04.1 LTS"): no second "24.04".
+                [
+                  'OS',
+                  [d.os.name, linux && d.os.version && (d.os.name ?? '').includes(d.os.version) ? null : d.os.version]
+                    .filter(Boolean)
+                    .join(' ') || miss,
+                ],
                 // An empty build ("" from the agent) says why, like every other row; a known non-Windows OS (the
                 // Orbit server's Linux VM) has no Windows build or activation, so those rows are left out.
                 ...windowsRows(d, [
                   ['Build', presentText(d.os.build) ?? miss, !!presentText(d.os.build)],
                   ['Windows activation', d.windows_activation ? <ActivationValue a={d.windows_activation} /> : miss],
                 ]),
-                [
+                // Linux: updates, firewall, LUKS, sudo members (components/linux-security.tsx).
+                ...(linux ? linuxSecurityRows(d) : []),
+                // Windows only, up to the closing "as" below: antivirus, Windows Update and the agent 0.2.4 rows.
+                ...(linux ? [] : ([[
                   'Antivirus',
                   av ? (
                     <span className="flex flex-wrap items-center gap-1.5">
@@ -609,6 +666,7 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
                 ],
                 // Agent 0.2.4: disk encryption, local admins, screen lock, Windows Firewall.
                 ...pcSecurityRows(d),
+                ] as [string, React.ReactNode, boolean?][])),
                 ['Notes', d.notes ?? <Missing>None</Missing>],
               ]}
             />

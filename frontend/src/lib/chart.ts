@@ -87,3 +87,22 @@ export function mergeSeries(series: ChartSeriesInput[]): ChartRow[] {
   }
   return out
 }
+
+const MIN = 60_000
+const HOUR = 60 * MIN
+const DAY = 24 * HOUR
+const TICK_STEPS = [5 * MIN, 10 * MIN, 15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 3 * HOUR, 4 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY]
+
+/**
+ * Round time-axis ticks between `min` and `max` (epoch ms): 10:00, 12:00, 14:00 … or midnights for days, never odd
+ * times like 10:16 / 12:25. Rounded in the browser's own time zone (India is UTC+05:30, so hours must not be rounded
+ * in UTC). At most `maxTicks` ticks, the smallest step that fits.
+ */
+export function niceTimeTicks(min: number, max: number, maxTicks = 6): number[] {
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return []
+  const offset = -new Date(min).getTimezoneOffset() * MIN
+  const step = TICK_STEPS.find((s) => Math.floor((max - min) / s) + 1 <= maxTicks) ?? TICK_STEPS[TICK_STEPS.length - 1]
+  const ticks: number[] = []
+  for (let t = Math.ceil((min + offset) / step) * step - offset; t <= max; t += step) ticks.push(t)
+  return ticks
+}

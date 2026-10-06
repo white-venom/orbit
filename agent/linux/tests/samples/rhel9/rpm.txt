@@ -1,0 +1,7 @@
+bash	5.1.8-9.el9	Rocky Enterprise Software Foundation	1716360000	x86_64
+gpg-pubkey	350d275d-6279f53b	(none)	1716360100	(none)
+kernel-core	5.14.0-427.13.1.el9_4	Rocky Enterprise Software Foundation	1716360200	x86_64
+openssh-server	8.7p1-38.el9	Rocky Enterprise Software Foundation	1716360300	x86_64
+zabbix-agent2	7.0.31-release1.el9	Zabbix LLC	1759500000	x86_64
+google-chrome-stable	130.0.6723.58-1	Google LLC	1759600000	x86_64
+glibc-langpack-en	2.34-100.el9	Rocky Enterprise Software Foundation	1716360400	x86_64

@@ -14,9 +14,16 @@ interface AuthState {
 
 const AuthCtx = createContext<AuthState | null>(null)
 
+/** Pages that work without signing in (the PC being set up opens /get): no /api/auth/me call there, which only
+ *  answered 401 and logged an error in the browser console (QA 2026-10-04). */
+function isPublicPath(pathname: string): boolean {
+  return pathname === '/get' || pathname === '/get/'
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient()
   const me = useQuery({
+    enabled: !isPublicPath(window.location.pathname),
     queryKey: ['me'],
     queryFn: async () => {
       try {

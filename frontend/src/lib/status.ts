@@ -1,5 +1,15 @@
 // Maps API enums to design-system status kinds and labels (MASTER.md §3).
-import type { DeviceState, DeviceType, DiscoveredBy, Health, InternetState, LineState, OnlineState, SessionState } from './types'
+import type {
+  DeviceState,
+  DeviceType,
+  DiscoveredBy,
+  Health,
+  InternetState,
+  LineState,
+  OnlineState,
+  OsFamily,
+  SessionState,
+} from './types'
 
 export type StatusKind = 'ok' | 'warn' | 'crit' | 'info' | 'unknown'
 export interface StatusView {
@@ -94,6 +104,29 @@ export function isKnownNonWindows(osName: string | null | undefined): boolean {
   const name = (osName ?? '').trim()
   return name !== '' && !/windows/i.test(name)
 }
+
+// A distribution name in the OS name (same list as the backend's app/linux.py).
+const LINUX_NAME =
+  /\b(linux|gnu|ubuntu|kubuntu|xubuntu|lubuntu|debian|fedora|centos|red hat|rhel|rocky|almalinux|suse|opensuse|sles|raspbian|alpine|kali|pop!_os|elementary os|zorin os|nixos)\b/i
+
+/**
+ * windows / linux: the backend's os_family (the Linux agent's os.family), else the OS name; null when not known.
+ * An unknown OS is never Linux, so every Windows control stays as it was until the agent reports.
+ */
+export function osFamily(d: { os_family?: OsFamily | null; os_name?: string | null; os?: { family?: OsFamily | null; name?: string | null } }): OsFamily | null {
+  const family = d.os_family ?? d.os?.family
+  if (family === 'linux' || family === 'windows') return family
+  const name = (d.os_name ?? d.os?.name ?? '').trim()
+  if (/\bwindows\b/i.test(name)) return 'windows'
+  return LINUX_NAME.test(name) ? 'linux' : null
+}
+
+/** A Linux device (the Linux Orbit agent): Windows-only controls and rows are left out for it. */
+export function isLinux(d: Parameters<typeof osFamily>[0]): boolean {
+  return osFamily(d) === 'linux'
+}
+
+export const osFamilyLabel: Record<OsFamily, string> = { windows: 'Windows', linux: 'Linux' }
 
 export const deviceTypeLabel: Record<DeviceType, string> = {
   pc: 'PC',

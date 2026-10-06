@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DeviceDetail } from './types'
-import { failureText, jobFinished, progressText, showsScreenshotButton, type ScreenshotJob } from './screenshots'
+import { failureText, jobFinished, progressText, showsScreenshotButton, skipLine, skipText, type ScreenshotJob } from './screenshots'
 
 const dev = (over: Partial<DeviceDetail>): DeviceDetail =>
   ({ id: 1, hostname: 'BR1-R1-PC01', type: 'pc', discovered_by: 'agent', ...over }) as DeviceDetail
@@ -38,7 +38,31 @@ describe('screenshot helpers', () => {
 
   it('explains a take that produced no pictures', () => {
     expect(failureText(job({ status: 'done', target_status: 'ok' }), 1)).toBe(false)
-    expect(failureText(job({ status: 'done', target_status: 'ok' }), 0)).toMatch(/no signed-in session/i)
+    expect(failureText(job({ status: 'done', target_status: 'ok' }), 0)).toMatch(/no one is signed in/i)
+    // The PC's own reason wins over the general text, in plain words, each reason once.
+    const locked = 'session 1: could not capture the screen (lock screen or secure desktop)'
+    expect(failureText(job({ status: 'done', target_status: 'ok', skipped: [locked, locked.replace('1', '2')] }), 0)).toBe(
+      'The screen is locked, or a Windows security prompt is open. Windows allows no picture of it: try again while someone is working on the PC.',
+    )
+    expect(failureText(job({ status: 'done', target_status: 'ok', skipped: ['session 3: disconnected, no picture'] }), 0)).toMatch(
+      /disconnected/,
+    )
+    expect(failureText(job({ status: 'done', target_status: 'ok', skipped: ['session 1: the picture could not be saved'] }), 0)).toMatch(
+      /could not save the picture/,
+    )
+    expect(failureText(job({ status: 'done', target_status: 'ok', skipped: ['session 1: the capture took longer than 30 seconds'] }), 0)).toMatch(
+      /too long/,
+    )
     expect(failureText(job({ status: 'running', target_status: 'failed', reason: 'PC offline' }), 0)).toBe('PC offline')
+    expect(failureText(job({ status: 'done', target_status: 'ok', skipped: ['nobody is signed in'] }), 0)).toBe(
+      'No one is signed in on this PC right now, so there is no screen to capture.',
+    )
+  })
+
+  it('writes one plain line per skipped session', () => {
+    expect(skipText('nobody is signed in')).toMatch(/^No one is signed in/)
+    expect(skipLine('session 3 (anil): disconnected, no picture')).toBe('Session 3 (anil): disconnected')
+    expect(skipLine('session 2: the picture could not be saved')).toMatch(/^Session 2: The PC could not save/)
+    expect(skipLine('nobody is signed in')).toMatch(/^No one is signed in/)
   })
 })

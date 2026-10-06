@@ -47,7 +47,7 @@ export function needsConfirmation(user: User | null, meId: number | undefined, r
 }
 
 /** The last phase whose features are built. Rights of later phases can be given but do nothing yet. */
-export const BUILT_PHASE = 2
+export const BUILT_PHASE = 3
 
 /** The note under a right in the staff dialogs: only for rights of phases not built yet. */
 export function rightPhaseNote(phase: number): string | undefined {

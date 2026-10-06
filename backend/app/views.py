@@ -10,10 +10,13 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer, joinedload, selectinload
 
+from . import agent_updates as au
 from . import exchange_lines as exl
+from . import linux as linux_os
 from . import market_hours as mhours
 from . import risk
 from .data_usage import attach_totals as attach_data_totals
+from .device_identity import copy_notes
 from .logons import logon_query, logons_out, visible_conditions
 from .models import Device, Firewall, Line, LogonEvent, RdpSession, Room
 from .net_purpose import internet_expected, load_index
@@ -51,12 +54,15 @@ from .schemas import (
 )
 from .scope import Scope
 from .setup import consent_of, enrollment_info, requested_rooms
-from .timeutil import utcnow
+from .timeutil import parse_ts, utcnow
 from .type_guess import is_server_os
 
 DISCOVERED_BY = ("agent", "scan", "manual", "rdp")
 DEVICE_TYPES = frozenset(get_args(DeviceType))
 SESSION_HISTORY_LIMIT = 20
+# The Zabbix sync's device key for an agent whose first inventory hasn't arrived yet (providers/zabbix.py sync_hosts).
+PLACEHOLDER_KEY = "ZABBIX-"
+FIRST_REPORT_NOTE = "Waiting for the PC's first report (usually 1 to 5 minutes): approve it once its details show"
 
 
 def device_query() -> Any:
@@ -144,6 +150,7 @@ def device_summary(
         room_name=room.name if room else None,
         primary_ip=d.primary_ip,
         os_name=(d.os or {}).get("name") or None,
+        os_family=linux_os.family_of(d),
         logged_in_user=lv.logged_in_user,
         uptime_seconds=lv.uptime_seconds,
         last_seen_at=lv.last_seen_at or d.last_seen_at,
@@ -158,6 +165,7 @@ def device_summary(
             else lv.users_count
         ),
         guessed_kind=_guessed_kind(d),
+        discovery_listed_at=_listed_at(d),
         discovered_by=d.discovered_by if d.discovered_by in DISCOVERED_BY else "agent",  # type: ignore[arg-type]
         # Phase 2b: Orbit Setup's details and the one-time consent (app/setup.py).
         alias=d.alias,
@@ -165,9 +173,20 @@ def device_summary(
         department=d.department,
         asset_tag=d.asset_tag,
         consent=consent_of(d),
+        monitors_count=monitors_count(d.hardware, lv.screens_max),
         **_serves_fields(d),
         **_inventory_fields(d),
     )
+
+
+def monitors_count(hardware: Any, screens_max: int | None) -> int | None:
+    """Connected monitors: the EDID list of orbit.inventory when it has entries, else the most screens any session
+    reports, else None (unknown). An empty EDID list (a VM, an RDP-only box) falls back to the sessions' screens."""
+    mons = hardware.get("monitors") if isinstance(hardware, dict) else None
+    edid = sum(1 for m in mons if isinstance(m, dict)) if isinstance(mons, list) else 0
+    if edid > 0:
+        return edid
+    return screens_max if screens_max is not None and screens_max > 0 else None
 
 
 def _serves_fields(d: Device) -> dict[str, Any]:
@@ -191,6 +210,17 @@ def _guessed_kind(d: Device) -> str | None:
     info = d.hardware.get("discovery")
     kind = info.get("kind") if isinstance(info, dict) else None
     return str(kind) if kind else None
+
+
+def _listed_at(d: Device) -> datetime | None:
+    """Scan-found devices: the last scan that still listed it ("last_found_at" in hardware["discovery"]). A PC's
+    neighbour table keeps an old ("stale") entry for days, so this can be much newer than last_seen_at, which only
+    moves when a PC confirms the device answered."""
+    if d.discovered_by != "scan" or not isinstance(d.hardware, dict):
+        return None
+    info = d.hardware.get("discovery")
+    value = info.get("last_found_at") if isinstance(info, dict) else None
+    return parse_ts(value) if isinstance(value, str) else None
 
 
 # Firmware filler values that mean "not set" (cheap boards), e.g. "To Be Filled By O.E.M.", "System Product Name".
@@ -221,8 +251,9 @@ def _num_or_none(value: Any) -> float | None:
 
 def reports_windows_state(d: Device) -> bool:
     """Windows devices that run the Orbit agent: they report antivirus and Windows activation (same device set as
-    the Security page, any state). Devices seen only via RDP, found by the scan or added by hand report nothing."""
-    return d.type in risk.AGENT_TYPES and d.discovered_by not in ("rdp", "scan", "manual")
+    the Security page, any state). Devices seen only via RDP, found by the scan or added by hand report nothing, and
+    Linux devices (app/linux.py) have neither."""
+    return d.type in risk.AGENT_TYPES and d.discovered_by not in ("rdp", "scan", "manual") and not linux_os.is_linux(d)
 
 
 def activation_raw(d: Device) -> dict[str, Any] | None:
@@ -275,16 +306,24 @@ def summaries(db: Session, provider: Provider, devices: list[Device]) -> list[tu
     index = load_index(db)
     carried = carried_rooms(db, devices)  # pending agent PCs that replaced a placed RDP-only record
     requested = requested_rooms(db, devices)  # pending PCs that asked for a room in Orbit Setup (wins over carried)
+    copies = copy_notes(db, devices)  # pending PCs whose agent says they are a copy of another PC (wins over all)
     out = []
     for d in devices:
         lv = live.get(d.id, DeviceLive())
         # Open RDP sessions on it: RDP servers and shared PCs always (0 = none), a PC / server only while it hosts some.
         sc = sum(counts.get(d.id, {}).values()) if is_session_host(d, set(counts)) else None
         s = device_summary(d, lv, sc, internet_expected(d, index))
-        if d.id in requested:
+        if d.id in copies:
+            # "Copy of <original>? ...": no room is suggested, an admin looks at it first.
+            s.suggested_room_id, s.placement_note = None, copies[d.id]
+        elif d.id in requested:
             s.suggested_room_id, s.placement_note = requested[d.id]
         elif d.id in carried:
             s.suggested_room_id, s.placement_note = carried[d.id]
+        elif d.state == "pending" and d.discovered_by == "agent" and d.device_key.startswith(PLACEHOLDER_KEY):
+            # Its agent registered but its first inventory hasn't come yet (lab: 1-5 minutes): details from Orbit
+            # Setup, the hardware and the OS follow it.
+            s.placement_note = FIRST_REPORT_NOTE
         out.append((d, lv, s))
     attach_data_totals(db, provider, out)  # data_today / data_7d / data_30d: stored daily totals, one query
     return out
@@ -390,7 +429,13 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
     # for a "PC" that runs Windows Server and hosts other people's sessions (a shared PC not re-typed yet).
     raw_os = d.os if isinstance(d.os, dict) else {}
     server_os = is_server_os(str(raw_os.get("name") or ""), str(raw_os.get("product_type") or ""))
-    if rdp_address is None and (d.type in ("server", "rdp_server", "shared_pc") or (session_host and server_os)):
+    # A Linux server has no Remote Desktop: its way in is MeshCentral's desktop / terminal (Remote button).
+    linux = linux_os.is_linux(d)
+    if (
+        rdp_address is None
+        and not linux
+        and (d.type in ("server", "rdp_server", "shared_pc") or (session_host and server_os))
+    ):
         rdp_address = d.primary_ip
     open_ports = _safe_list(PortOut, d.open_ports)
     port_dicts = [p.model_dump() for p in open_ports]
@@ -418,6 +463,7 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
                 utcnow(),
                 activation.model_dump() if activation else None,
                 software=software_dicts,
+                linux=linux,
             ),
         ),
         sessions=all_sessions[: len(rows)],
@@ -426,7 +472,7 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
         last_logons=_last_logons(db, d.id),
         remote=RemoteOut(mesh_node_id=d.mesh_node_id, rdp_address=rdp_address, mesh=mesh_link(db, d)),
         zabbix_host_id=d.zabbix_host_id,
-        agent_version=d.agent_version,
+        agent_version=au.agent_version_for(db, d),  # the newest of Zabbix inventory and the updater's report
         notes=d.notes,
         enrollment=enrollment_info(db, d),
     )

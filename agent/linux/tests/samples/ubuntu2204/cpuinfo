@@ -1,0 +1,46 @@
+processor	: 0
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 191
+model name	: 13th Gen Intel(R) Core(TM)  i5-13400
+stepping	: 2
+microcode	: 0x35
+cpu MHz		: 2500.000
+cache size	: 20480 KB
+physical id	: 0
+siblings	: 4
+core id		: 0
+cpu cores	: 2
+apicid		: 0
+flags		: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov
+
+processor	: 1
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 191
+model name	: 13th Gen Intel(R) Core(TM)  i5-13400
+physical id	: 0
+siblings	: 4
+core id		: 0
+cpu cores	: 2
+
+processor	: 2
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 191
+model name	: 13th Gen Intel(R) Core(TM)  i5-13400
+physical id	: 0
+siblings	: 4
+core id		: 1
+cpu cores	: 2
+
+processor	: 3
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 191
+model name	: 13th Gen Intel(R) Core(TM)  i5-13400
+physical id	: 0
+siblings	: 4
+core id		: 1
+cpu cores	: 2
+

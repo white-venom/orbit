@@ -24,6 +24,7 @@ import { StatTile, type StatPart } from '@/components/ui/stat-tile'
 import { Mono } from '@/components/domain'
 import { SeverityBadge } from '@/components/security'
 import { DiskHealthSection } from '@/components/disk-health-card'
+import { RestrictionsTile } from '@/components/restrictions-card'
 
 type PortGroup = SecurityFleet['risky_ports'][number]
 
@@ -40,6 +41,7 @@ const KINDS: SecurityIssueKind[] = [
   'screen_lock_off',
   'firewall_off',
   'too_many_admins',
+  'restriction_drift',
 ]
 
 /** The parts of a security-status tile: good, then the two kinds of "no answer" (hidden when 0). */
@@ -125,13 +127,20 @@ export function SecurityPage() {
     { key: 'count', header: 'Devices', align: 'right', sort: (g) => g.device_count, cell: (g) => g.device_count },
   ]
 
+  // Issue takes the width; Device and Branch stay narrow (cut with "…", full text on hover). Phones: Device and
+  // Severity go into the Issue cell, so each row reads like a card and nothing sits past the edge (QA 2026-10-04).
   const issueCols: Column<FleetIssue>[] = [
     {
       key: 'host',
       header: 'Device',
       mono: true,
       sort: (i) => i.hostname,
-      cell: (i) => <span className="font-medium text-text">{i.hostname}</span>,
+      cell: (i) => (
+        <span className="block max-w-[9rem] truncate font-medium text-text" title={i.hostname}>
+          {i.hostname}
+        </span>
+      ),
+      hideBelow: 'sm',
     },
     {
       key: 'where',
@@ -140,7 +149,7 @@ export function SecurityPage() {
       hideBelow: 'md',
       cell: (i) =>
         i.branch_name ? (
-          <span className="text-muted">
+          <span className="block max-w-[9rem] truncate text-muted" title={[i.branch_name, i.room_name].filter(Boolean).join(' → ')}>
             {i.branch_name}
             {i.room_name ? <span className="text-subtle"> → </span> : null}
             {i.room_name}
@@ -154,15 +163,21 @@ export function SecurityPage() {
       header: 'Severity',
       sort: (i) => SEVERITY_ORDER[i.severity],
       cell: (i) => <SeverityBadge severity={i.severity} />,
+      hideBelow: 'sm',
     },
     {
       key: 'title',
       header: 'Issue',
       sort: (i) => i.title,
+      fill: true,
       // The detail (why + how to fix) sits under the title and wraps: a separate column was squeezed and cut off.
-      className: 'min-w-[240px] whitespace-normal',
+      className: 'min-w-[200px] whitespace-normal',
       cell: (i) => (
         <span className="flex flex-col gap-0.5 py-0.5">
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1 sm:hidden">
+            <span className="font-mono text-[12.5px] font-medium text-text">{i.hostname}</span>
+            <SeverityBadge severity={i.severity} />
+          </span>
           <span className="text-text">{i.title}</span>
           <span className="text-xs text-muted">{i.detail}</span>
         </span>
@@ -174,7 +189,11 @@ export function SecurityPage() {
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
         title="Security"
-        description="Antivirus, Windows Update, Windows activation, disk encryption, screen lock, Windows Firewall, local admins, risky open ports, risky software and low disk space on every PC and server."
+        description={
+          tiles && tiles.linux > 0
+            ? `Antivirus, Windows Update, Windows activation, disk encryption, screen lock, firewall, local admins, risky open ports, risky software and low disk space on every PC and server. The ${tiles.linux} Linux ${tiles.linux === 1 ? 'device counts' : 'devices count'} only where the check applies (package updates, LUKS, firewall, sudo members, ports, software, disks).`
+            : 'Antivirus, Windows Update, Windows activation, disk encryption, screen lock, Windows Firewall, local admins, risky open ports, risky software and low disk space on every PC and server.'
+        }
         actions={<Freshness asOf={data?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />}
       />
 
@@ -206,7 +225,7 @@ export function SecurityPage() {
               icon={<ShieldCheck />}
               loading={!tiles}
               value={tiles?.antivirusBad}
-              of={tiles?.devices}
+              of={tiles?.windowsDevices}
               to="/security?kind=antivirus"
               parts={
                 tiles
@@ -239,7 +258,7 @@ export function SecurityPage() {
               icon={<KeyRound />}
               loading={!tiles}
               value={tiles?.activationBad}
-              of={tiles?.devices}
+              of={tiles?.windowsDevices}
               to={ACTIVATION_LINK.notActivated}
               parts={
                 tiles
@@ -282,7 +301,7 @@ export function SecurityPage() {
                   icon={<Lock />}
                   loading={!tiles}
                   value={tiles?.status?.screenLock.bad}
-                  of={tiles?.devices}
+                  of={tiles?.windowsDevices}
                   to="/security?kind=screen_lock_off&severity=all"
                   parts={
                     tiles?.status
@@ -295,7 +314,7 @@ export function SecurityPage() {
                   }
                 />
                 <StatTile
-                  label="Windows Firewall off"
+                  label={tiles && tiles.linux > 0 ? 'Firewall off' : 'Windows Firewall off'}
                   icon={<BrickWall />}
                   loading={!tiles}
                   value={tiles?.status?.firewall.bad}
@@ -314,6 +333,8 @@ export function SecurityPage() {
                 />
               </>
             ) : null}
+            {/* Phase 3: "Restrictions: N of M PCs compliant" (an older backend sends no counts: no tile). */}
+            {!data || data.restrictions ? <RestrictionsTile counts={data?.restrictions ?? undefined} /> : null}
           </div>
 
           <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">

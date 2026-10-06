@@ -1,10 +1,11 @@
 // Pick devices for a control action ("Run on…", "Install on…", power): by branch, room, device type and name.
 // Lists only approved agent devices the user may manage (GET /control/devices?right=…; agentless rows are left out).
 // Agent devices without a remote-control link yet are shown but can't be picked (nothing can run there).
+// `os` keeps only the devices of one operating system (scripts: bash = Linux, PowerShell / cmd = Windows).
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Search } from 'lucide-react'
-import { controlDevices, filterDevices, type ControlDevice, type ControlRight } from '@/lib/jobs'
+import { controlDevices, devicesForOs, filterDevices, linkStateText, type ControlDevice, type ControlRight } from '@/lib/jobs'
 import { deviceTypeLabel } from '@/lib/status'
 import type { DeviceType } from '@/lib/types'
 import { Button } from '@/components/ui/button'
@@ -13,10 +14,8 @@ import { ErrorState, Skeleton } from '@/components/ui/feedback'
 
 const MAX_ROWS = 300 // rows drawn at once; "select all shown" still takes every match
 
-function stateText(d: ControlDevice): string {
-  if (!d.linked) return 'No remote-control link yet'
-  return d.online ? 'Online' : 'Offline: runs when it comes back'
-}
+// Which link is off: "Remote-control link offline (the PC is on)" or "PC offline" (lib/jobs.ts).
+const stateText = (d: ControlDevice): string => linkStateText(d)
 
 function place(d: ControlDevice): string {
   if (!d.branch_name) return 'No room'
@@ -28,18 +27,20 @@ export function DevicePicker({
   value,
   onChange,
   label = 'Devices',
+  os,
 }: {
   right: ControlRight
   value: number[]
   onChange: (ids: number[]) => void
   label?: string
+  os?: 'windows' | 'linux'
 }) {
   const q = useQuery({ queryKey: ['control-devices', right], queryFn: () => controlDevices(right), staleTime: 30_000 })
   const [branchId, setBranchId] = useState<number | null>(null)
   const [roomId, setRoomId] = useState<number | null>(null)
   const [type, setType] = useState<DeviceType | ''>('')
   const [search, setSearch] = useState('')
-  const devices = useMemo(() => q.data?.items ?? [], [q.data])
+  const devices = useMemo(() => devicesForOs(q.data?.items ?? [], os), [q.data, os])
 
   const branches = useMemo(() => {
     const m = new Map<number, string>()
@@ -144,7 +145,11 @@ export function DevicePicker({
           </div>
         ) : shown.length === 0 ? (
           <p className="px-1 py-2 text-sm text-muted">
-            {devices.length === 0 ? 'No devices you can control.' : 'No device matches these filters.'}
+            {devices.length > 0
+              ? 'No device matches these filters.'
+              : os === 'linux'
+                ? 'No Linux devices you can control.'
+                : 'No devices you can control.'}
           </p>
         ) : (
           <div className="flex flex-col gap-2">
@@ -155,7 +160,7 @@ export function DevicePicker({
                 disabled={!d.linked}
                 onCheckedChange={(v) => toggle(d.id, v)}
                 label={<span className="font-mono text-[12.5px]">{d.hostname}</span>}
-                description={`${place(d)} · ${deviceTypeLabel[d.type]} · ${stateText(d)}`}
+                description={`${place(d)} · ${deviceTypeLabel[d.type]}${d.os_family === 'linux' ? ' · Linux' : ''} · ${stateText(d)}`}
               />
             ))}
             {shown.length > MAX_ROWS ? (

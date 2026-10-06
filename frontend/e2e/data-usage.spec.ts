@@ -157,7 +157,7 @@ test.describe('Data used', () => {
     await settle(page)
     await expect(page.getByText('No firewall traffic logs yet')).toBeVisible()
     await expect(page.getByText(/turn on traffic logging/)).toBeVisible()
-    await expect(page.getByText('docs/setup/04-firewall-prep.md')).toBeVisible()
+    await expect(page.getByText(/setup guide 04/).first()).toBeVisible() // plain words, no file path (QA 2026-10-04)
 
     // An RDP-connected PC without the agent: no counters, and it says why.
     const devices = (await (await page.request.get('/api/devices?limit=500')).json()) as { items: { id: number; discovered_by: string }[] }
@@ -206,7 +206,8 @@ test.describe('Data used', () => {
     const month = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(today.slice(5, 7)) - 1]
     const since = `Since ${today.slice(8, 10)} ${month}`
     const figures = used.locator('div.grid').first()
-    await expect(figures.getByText(since, { exact: true })).toHaveCount(2) // the 7 and 30 day figures
+    // Under 7 days of data the 7 and 30 day totals are the same number: one "Since …" figure, not two (QA 2026-10-04).
+    await expect(figures.getByText(since, { exact: true })).toHaveCount(1)
     await expect(figures.getByText('Today', { exact: true })).toBeVisible()
     await expect(used.getByText(/so the 7 and 30 day totals cover only those days\./)).toBeVisible()
     await expect(used.locator('p', { hasText: `${since} by network:` })).toBeVisible()
@@ -274,7 +275,7 @@ test.describe('Data used', () => {
     await page.reload()
     await settle(page)
     await expect(page.getByText('No firewall traffic logs yet').first()).toBeVisible()
-    await expect(page.getByText('docs/setup/04-firewall-prep.md')).toBeVisible()
+    await expect(page.getByText(/setup guide 04/).first()).toBeVisible() // plain words, no file path (QA 2026-10-04)
     await expectA11y(page, 'internet usage, no firewall logs')
     watch.expectClean()
   })

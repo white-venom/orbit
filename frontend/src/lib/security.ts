@@ -22,6 +22,7 @@ export const issueKindLabel: Record<SecurityIssueKind, string> = {
   screen_lock_off: 'Screen lock off or too long',
   firewall_off: 'Windows Firewall off',
   too_many_admins: 'Too many local admins',
+  restriction_drift: 'Restriction changed on the PC',
 }
 
 /** Risky-software categories (backend risk.SOFTWARE_CATEGORY_LABEL). */
@@ -93,6 +94,10 @@ export function filterIssues(issues: FleetIssue[], f: IssueFilter): FleetIssue[]
 export interface SecurityTiles {
   withIssues: number
   devices: number
+  /** Linux devices among `devices`: never counted in antivirus, Windows activation or screen lock. */
+  linux: number
+  /** The devices the Windows-only tiles count (antivirus, activation, screen lock): devices - linux. */
+  windowsDevices: number
   critical: number
   warning: number
   antivirusBad: number
@@ -157,9 +162,12 @@ export function securityTiles(s: SecurityFleet): SecurityTiles {
     if (!prev || SEVERITY_ORDER[i.severity] < SEVERITY_ORDER[prev]) worst.set(i.device_id, i.severity)
   }
   const worstList = [...worst.values()]
+  const linux = s.totals.linux ?? 0
   return {
     withIssues: s.totals.with_issues,
     devices: s.totals.devices,
+    linux,
+    windowsDevices: s.totals.devices - linux,
     critical: s.totals.critical,
     warning: s.totals.warning,
     antivirusBad: s.antivirus.off + s.antivirus.outdated,
@@ -172,7 +180,7 @@ export function securityTiles(s: SecurityFleet): SecurityTiles {
     // An older backend sends no activation counts: everything is "not reported" then.
     activationBad: s.activation?.not_licensed ?? 0,
     activationOk: s.activation?.licensed ?? 0,
-    activationUnknown: s.activation?.unknown ?? s.totals.devices,
+    activationUnknown: s.activation?.unknown ?? s.totals.devices - linux,
     riskyPortDevices: worst.size,
     riskyPortCritical: worstList.filter((v) => v === 'critical').length,
     riskyPortWarning: worstList.filter((v) => v === 'warning').length,
