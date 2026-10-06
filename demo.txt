@@ -1,11 +1,13 @@
 ORBIT - PHASE 2 DEMO GUIDE
 ==========================
-Last updated: 2026-10-04 - agent 0.2.6 is live (security fixes, first-install fix); screenshot fix and the
-              disk-space script are live; a ready demo PC (ORBIT-LAB-02) exists
+Last updated: 2026-10-06 - the 6 Oct ship (server 0.3.0) adds the "NEW" rows below once orbit-d6 has
+              deployed it; the PCs keep agent 0.2.6 until the next agent release; a ready demo PC (ORBIT-LAB-02)
+              exists
 Same content as docs\project\DEMO-GUIDE.md. Kept up to date when anything changes.
 
-Orbit is running with everything the demo needs (the screenshot fix was deployed on 1 Oct night).
-Nothing new needs to be installed on the server.
+Orbit is running with everything the demo needs. Check the version at the bottom of your user menu (top right):
+"Orbit 0.3.0" = the 6 Oct ship is live (the NEW rows in section 3 work); "Orbit 0.2.6" = not yet (skip them).
+During a deploy the page shows "Orbit is being updated" for a minute and comes back by itself.
 
 
 !!! FIRST: DRIVE E: WILL FILL UP AROUND 2-3 PM !!!
@@ -44,11 +46,12 @@ The trader PC only outside market hours. You need that PC's Windows admin passwo
     (or https://192.168.5.67:8443/get - at the certificate warning click Advanced -> Continue)
     -> Download Orbit Setup.
  3. Run it. "Windows protected your PC" -> More info -> Run anyway -> Yes (admin password).
- 4. Type the install code -> PC name (alias), branch, room (user / department optional) -> read the consent -> Install.
-    Takes 2-3 minutes.
+ 4. Type the install code (the dashes come by themselves with the next Orbit Setup) -> PC name (alias), branch,
+    room (user / department optional) -> read the consent -> Install. Takes 2-3 minutes.
  5. (The old "Zabbix Agent 2 cannot be stopped" first-install bug is fixed in 0.2.6, live since 4 Oct.)
     Use the Orbit Setup from the page above: older copies (0.2.5) install but can't send the PC's details.
- 6. Dashboard -> Pending -> tick the PC -> Approve to room.
+ 6. Dashboard -> Pending: the PC shows when it asked ("Requested") and the room it asked for -> click Approve on
+    its row (or tick it -> Approve to room).
     Data appears within 5-10 minutes. Remote and Screenshot work once the device page no longer says
     "No remote-control link yet" (a few minutes).
 
@@ -74,6 +77,17 @@ Other way if Setup will not run: the PC's page -> Install agent (a zip + 3 Power
 13. New PC install             - Admin -> Install codes + the public link: staff install it themselves,
                                  new PCs wait on Pending
 14. Staff rights + Audit log   - Admin -> Staff, Audit log: staff get only the rights you tick; everything is logged
+
+NEW with the 6 Oct ship (only when the user menu says Orbit 0.3.0):
+15. Files (demo PC)            - Remote -> Files: Orbit's own file explorer (folders, upload, download, rename);
+                                 every action is in the Audit log
+16. Restrictions               - Control -> Restrictions: USB / downloads / copy-paste profiles per room or PC.
+                                 Everything is "Report only" now: nothing is blocked; the PCs report from agent
+                                 0.3.0 (next release), so devices show "not reported" today
+17. Install by IP              - Pending -> Install agent -> "Install on PCs by IP...": a PC with Orbit installs it on
+                                 another PC (that PC's admin password is typed, never stored). Show the dialog only
+18. Sign-in                    - "Remember me on this computer" and the eye button on every password field
+19. Install codes              - "Show code" brings a code back; the switch "Ask for an install code" (leave it ON)
 
 
 4. DO NOT (during the demo)

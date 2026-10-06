@@ -1,6 +1,7 @@
 # Orbit — repository map
 
-*Last updated: 2026-10-01 (Phase 2b; Agent releases; docs checked against the tree)*
+*Last updated: 2026-10-06 (the 6 Oct ship: Phase 3 restrictions, Linux agent, file explorer, Install by IP, outside
+entrance, maintenance page, backup copy to GitHub)*
 
 ```
 Orbit/
@@ -13,14 +14,18 @@ Orbit/
 │   │                      BEFORE-ROLLOUT.md (testing shortcuts to change before the rollout),
 │   │                      HANDOFF-PHASE2.md (the Phase 1 → 2 handoff: rules, cheat sheet), COORDINATION.md (the board
 │   │                      every session and helper reads first: live lock, file claims, live state, queue, log),
-│   │                      PHASE3-PLAN.md (draft plan for Phase 3, restrictions)
+│   │                      PHASE3-PLAN.md (Phase 3, restrictions), PHASE4-PLAN.md (firewall control, moved up),
+│   │                      PHASE5-RESEARCH.md (alerts research, kept for the last phase), REQUESTS.md (every user
+│   │                      request with its status, and the work queue), AUDIT.md (the auditor's verdicts)
 │   ├── api-contract.md    The API shared by frontend and backend (change here first)
+│   ├── policy-contract.md Phase 3: the agent ⇄ server contract (policy JSON + signature, orbit.policy report)
 │   ├── zabbix-items.md    The orbit.* agent items: interval, JSON shape, which fields they feed
-│   ├── security-review.md How safe the dashboard, network and PCs are; what is left; live steps
-│   └── setup/             Step-by-step guides: 01 admin one-time · 02 create VM · 03 inside VM ·
-│                          04 firewall prep · 05 agent on the PCs (Orbit Setup, zip, discovery) · 06 move to Xeon ·
-│                          07 agent updates and releases · outside-networks.md (PCs on other networks: the office
-│                          port-forward, preconditions, go-live steps; on branch `outside-networks` until merged)
+│   ├── security-review.md How safe the dashboard, network and PCs are; what is left; live steps (sections 5, 6, 6.1)
+│   └── setup/             Step-by-step guides: 01 admin one-time · 02 create VM · 03 inside VM (+ backup copy to
+│                          GitHub) · 04 firewall prep · 05 agent on the PCs (Orbit Setup, zip, Install by IP, copied PC
+│                          images) · 06 move to Xeon · 07 agent updates and releases · 08-linux-agent.md (Linux agent)
+│                          · 08-updates-and-restarts.md (the "Orbit is being updated" page) · outside-networks.md
+│                          (PCs on other networks: the office port-forward, preconditions) · lab-cleanup.md
 │
 ├── design-system/orbit/MASTER.md   Colours, type, spacing, components, rules (source of truth)
 │
@@ -34,8 +39,11 @@ Orbit/
 │       │                  unknown-devices, install-agent-dialog…; device-retired = banner on retired devices,
 │       │                  device-pending = "Waiting for approval" banner); Phase 2 control pages: jobs
 │       │                  (/control/jobs + job detail), scripts, software, power-schedules, messages, windows-updates;
-│       │                  Phase 2b: get (public /get install page, no sign-in), install-codes, work-hours, app-usage,
-│       │                  compliance; agent-releases (the Releases card on Agent updates)
+│       │                  Phase 2b: get (public /get install page, no sign-in; get-sky.tsx + get-page.css = its
+│       │                  night-sky look), install-codes, work-hours, app-usage, compliance; agent-releases (the
+│       │                  Releases card on Agent updates); Phase 3: restrictions (/control/restrictions: profiles,
+│       │                  assignments, exceptions, unlocks, USB requests); device-files (/devices/:id/files: Orbit's
+│       │                  file explorer); push-install-dialog (Install by IP); device-purge-dialog (delete for good)
 │       ├── components/    ui/ (buttons, tables, dialogs, badges, Banner…), layout/ (sidebar, top bar),
 │       │                  charts, hierarchy tree, column-chooser ("Columns" menu of a table),
 │       │                  data-usage (Data used / Sites cards, daily bar chart, Top data users), purpose-split,
@@ -45,7 +53,10 @@ Orbit/
 │       │                  remote-button, screenshot-button, power-menu), remote-settings-card, device-picker
 │       │                  ("Run on…" / "Install on…"), disk-health-card; Phase 2b: device-assignment-card (alias,
 │       │                  user, department, asset tag, consent), pc-activity / pc-events / pc-hardware (device tabs),
-│       │                  qr-code, report-filters
+│       │                  qr-code, report-filters; Phase 3: restrictions-card (device page), restriction-requests;
+│       │                  retention-settings-card ("Data kept"), sign-in-settings-card ("Remember me"), linux-security,
+│       │                  ui/password-input (the eye on every password field), updating-overlay ("Orbit is being
+│       │                  updated" while the backend restarts)
 │       ├── lib/           API client (+ step-up.ts: one shared confirm dialog, then the request is sent again),
 │       │                  types (mirror the contract), auth, formatting, status mapping, staff.ts (Staff page edits);
 │       │                  device-columns.ts (saved column choice, inventory/activation labels; the Devices
@@ -53,7 +64,9 @@ Orbit/
 │       │                  data-usage.ts (+ -queries.ts): bytes formatting, site names, help texts, hooks;
 │       │                  Phase 2: control.ts (JOB_PERMS) and one file per feature with its API calls and types:
 │       │                  jobs.ts, remote.ts, power.ts, scripts.ts, software.ts, screenshots.ts, disk-health.ts;
-│       │                  Phase 2b: setup.ts (+ qr.ts), pc-data.ts, reports.ts, messages.ts, windows-updates.ts
+│       │                  Phase 2b: setup.ts (+ qr.ts), pc-data.ts, reports.ts, messages.ts, windows-updates.ts;
+│       │                  later: restrictions.ts, restriction-requests.ts, files.ts, linux.ts, push-install.ts,
+│       │                  retention.ts, sign-in.ts, pending.ts, device-purge.ts, updating.ts, audit.ts (action labels)
 │       └── styles/        tokens.css (design tokens), index.css
 │
 ├── backend/               API (FastAPI)
@@ -96,8 +109,18 @@ Orbit/
 │   │   │                  PC details (routers/setup.py, install_codes.py)
 │   │   ├── pc_data.py     Agent 0.2.4 data into work hours / app usage / device events (the loop) · pc_inventory.py
 │   │   │                  (new hardware + security fields) · demo_pc_data.py · routers/pc_data.py
-│   │   └── reports.py · messages.py · windows_updates.py   Reports (Excel), message and Windows Update jobs
-│   ├── alembic/           Database migrations (head `0016`: the enrollment's update identity, install-code downloads)
+│   │   ├── reports.py · messages.py · windows_updates.py   Reports (Excel), message and Windows Update jobs
+│   │   ├── restrictions.py (+ restrictions_schemas.py, routers/restrictions.py)  Phase 3: profiles, assignments,
+│   │   │                  exceptions, unlocks, the agent's policy (GET /api/agent/policy) and its reports, the
+│   │   │                  "silent after a drift" check · policy_signing.py (the policy's RSA signing key, made on
+│   │   │                  first start) · restriction_requests.py ("Ask IT for USB access") · text_rules.py
+│   │   ├── linux.py · os_family.py · linux_setup_script.py · linux_installer_ca.py   Linux agent devices
+│   │   ├── remote_files.py + mesh/files.py (+ mesh/fake_files.py) + routers/files.py   Remote → Files explorer
+│   │   ├── push_install.py + routers/agent_push.py   Install Orbit by IP through a relay PC
+│   │   ├── retention.py   Nightly clean-up of old history (Settings → Data kept) · device_purge.py (delete for good)
+│   │   ├── totp_secrets.py  2-step secrets encrypted at rest · entrance.py (own rate limits for the outside entrance)
+│   ├── alembic/           Database migrations (head `0019`: 0017 restrictions, 0018 install codes kept encrypted,
+│   │                      0019 wider 2-step secret columns)
 │   └── tests/             pytest (fixtures/: sample FortiGate + Sophos traffic logs, fake addresses only;
 │                          load/: the load test, and the scale test at the office's real size: scale_seed.py (220 devices,
 │                          30 days or a year), scale_server.py, scale_measure.py, scale-results.md)
@@ -110,8 +133,14 @@ Orbit/
 │   │                      apps for work hours / app usage; screenshots are taken by a SYSTEM job through
 │   │                      MeshCentral instead, see backend/app/screenshots.py)
 │   ├── updater/           updater.ps1: installs signed agent updates (task, SYSTEM, every 15 min) and
-│   │                      restarts a silent Zabbix agent when Orbit says so (watchdog)
-│   ├── VERSION            Agent version (0.2.5)
+│   │                      restarts a silent Zabbix agent when Orbit says so (watchdog); SessionRelaunch.ps1 (old
+│   │                      session helpers and trays restarted after an update); CopyGuard.ps1 (a copied PC image
+│   │                      gets its own Orbit identity, lab bug L10)
+│   ├── policy/            Phase 3 engine (agent 0.3.0, not released yet): Orbit-Policy.ps1 + OrbitPolicy.Common.ps1
+│   │                      apply the signed policy (task "\Orbit\Orbit Policy"); collectors/policy.ps1 = orbit.policy
+│   ├── linux/             The Linux agent: collectors/orbit_collect.py, install-orbit-linux.sh, orbit-linux-setup.py
+│   │                      (the public setup script), systemd/, zabbix/, tests/ (python -m unittest); own VERSION (0.1.0)
+│   ├── VERSION            Agent version (0.3.0; the server's version follows it)
 │   ├── setup/             Orbit Setup.exe (the installer window) + Orbit.exe (tray icon): C# for .NET Framework 4,
 │   │                      built by infra/tools/New-OrbitSetupExe.ps1 with Windows' own csc.exe (README inside);
 │   │                      the update public key(s) are built in, ReleaseCheck.cs refuses unsigned installers
@@ -122,24 +151,31 @@ Orbit/
 │   │                      list in bin/README.md)
 │   └── tests/             Test-Collectors.ps1 (read-only local test), Test-Updater.ps1 (temp folder only),
 │                          Test-AgentHardening.ps1 (agent config allow-list, PSK, data-folder repair),
-│                          Test-SetupBuild.ps1 (builds Orbit Setup + tray, checks TLS and the signed-release check
-│                          against setup-test-server.js on 127.0.0.1)
+│                          Test-SetupBuild.ps1 (builds Orbit Setup + tray, checks TLS, the signed-release check and the
+│                          install-code switch against setup-test-server.js on 127.0.0.1), Test-Policy.ps1 (the
+│                          Phase 3 engine on a throw-away HKCU key), Test-CopiedPc.ps1, Test-Relaunch.ps1,
+│                          Test-PushInstall.ps1
 │
 ├── web/setup-site/        The public Orbit Setup download page (Vercel project orbit-setup): index.html + style.css
-│                          + vercel.json
+│                          + vercel.json + fonts/; the Linux section serves agent/linux/orbit-linux-setup.py
 │
 └── infra/                 Server side
-    │                      (Branch `outside-networks`, not merged yet: caddy/Caddyfile's agents-only :8444 entrance +
-    │                      caddy/Test-OutsideEntrance.ps1 (real Caddy, stand-in services); backend/app/entrance.py
-    │                      (separate rate limits for outside requests) + backend/tests/test_outside_entrance.py;
-    │                      agent/installer/orbit-public-address.txt (the office's public address, built into Setup))
+    │                      caddy/Caddyfile: the dashboard, the agents-only :8444 entrance for PCs on other networks
+    │                      (Test-OutsideEntrance.ps1) and the "Orbit is being updated" page (Test-MaintenancePage.ps1),
+    │                      both checked with a real Caddy and stand-in services; agent/installer/orbit-public-address.txt
+    │                      = the office's public address built into Setup
     ├── host/              Windows host: Setup-OrbitHost.ps1 (admin, once), New-OrbitVM.ps1,
     │                      VM control, backup pull; live tools: Update-OrbitVM.ps1 (deploy HEAD),
     │                      Import-OrbitZabbixTemplates.ps1, Get-OrbitLiveStatus.ps1, Get-OrbitZabbixItems.ps1,
     │                      Set-OrbitAdminPassword.ps1, Clear-OrbitDemoData.ps1, Set-OrbitZabbixPsk.ps1 (agent encryption),
     │                      Test-OrbitMeshTls.ps1 (read-only: is MeshCentral's agent certificate check healthy?),
     │                      Test-OrbitMeshLink.ps1 (read-only: can the backend reach and sign in to MeshCentral?),
-    │                      Clear-OrbitScanFinds.ps1 (one-time purge of a bad network-scan run; dry run by default)
+    │                      Clear-OrbitScanFinds.ps1 (one-time purge of a bad network-scan run; dry run by default),
+    │                      Clear-OrbitLabData.ps1 (removes the test lab's devices, codes, room and networks; preview
+    │                      first, typed CLEAN LAB), Push-OrbitBackupToGitHub.ps1 / Get-OrbitBackupFromGitHub.ps1
+    │                      (encrypted backup copy in a private GitHub repo; OrbitBackup.Common.ps1), OrbitPrivateFolder.ps1
+    │                      (secret folders made and kept private; tools/Test-HostSecretAcl.ps1); tests in host/tests and
+    │                      infra/tests
     ├── vm/                bootstrap.sh (once inside the VM) and the helper scripts the host tools run there;
     │                      orbit-mesh-cert.sh (fixed mesh.orbit certificate), orbit-mesh-hashcheck.sh (on/off
     │                      rollback switch, installed as `orbit-mesh-hashcheck`), orbit-meshtls-check.sh,
@@ -149,7 +185,8 @@ Orbit/
     │                      signing: New-OrbitAgentSigningKey.ps1, New-OrbitAgentPackage.ps1, Publish-OrbitAgentUpdate.ps1,
     │                      New-OrbitRelease.ps1 (one signed Orbit-Release-<v>.zip to upload in Agent updates → Releases);
     │                      New-OrbitSetupExe.ps1 (builds Orbit Setup.exe + the tray, -Upload), Publish-OrbitSetupSite.ps1
-    │                      (the public Vercel page from web/setup-site/)
+    │                      (the public Vercel page from web/setup-site/), New-OrbitLinuxInstaller.ps1 (the Linux
+    │                      agent tarball, -Upload); zabbix/orbit-linux-template.yaml = the "Orbit Linux" template
     ├── docker-compose.yml The stack: Postgres, Zabbix, MeshCentral, backend, Caddy, n8n (later)
     ├── caddy/ meshcentral/ postgres/ syslog/ zabbix/ backup/   Config for each service
     └── probe/             Optional fallback only: cloud Zabbix proxy (the plan uses a branch PC instead)
@@ -165,5 +202,6 @@ Orbit/
 | `%USERPROFILE%\Downloads\` | Build output: `Orbit-Agent-Installer-<v>.zip`, `Orbit-Setup-<v>.exe` / `Orbit-Setup.exe` |
 | `C:\Orbit-Backups\backups\` | The VM's nightly backups pulled to the host (`Pull-OrbitBackup.ps1 -Destination …`; on C: because E: is filling up) |
 | `C:\Orbit-Lab\` | Disks of the ops session's Windows lab VMs `ORBIT-LAB-01/02` (tests only; never on E:) |
+| `%USERPROFILE%\Documents\Orbit-Progress\` | The user's progress board (`data.js` + `build.ps1`), built into `Desktop\Orbit-Progress.html` |
 | GitHub | https://github.com/white-venom/orbit (private) |
 | Vercel | Project `orbit-setup` (account white-venom): the public Orbit Setup download page https://orbitsetup.vercel.app, published by `infra\tools\Publish-OrbitSetupSite.ps1` |

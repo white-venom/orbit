@@ -47,6 +47,9 @@ Same channel as the update check: pinned HTTPS (Orbit root CA), header `Authoriz
 ```
 - "Stricter" order per setting is the order of the values in §1 (left = loosest), `off` < `report` < `enforce` for modes; for `screen_lock` a smaller number is stricter, `off` loosest.
 - The agent caches the last answer (`C:\ProgramData\Orbit\policy\policy.json`, admins only) and keeps enforcing it when the server is unreachable.
+- **Signed (security review C8, added 2026-10-05).** The answer on the wire is `{"policy": "<the JSON above, as text>", "sig": "<base64>"}`: `sig` is RSASSA-PKCS1-v1_5 with SHA-256 over the exact UTF-8 bytes of the `policy` string, made with the server's own RSA-3072 key (`app/policy_signing.py`; made on the first start in `ORBIT_POLICY_KEY_DIR`, never served, never in git). The installer stores the public key as `C:\ProgramData\Orbit\policy-pubkey.txt` (admins only; from `GET /api/agent/policy-key?format=json` over the pinned connection, the `update-pubkey.txt` format). The engine verifies `sig` before it parses anything: a missing or bad signature, or no key file, keeps the cached policy and reports state `error` "policy signature not valid"; an unsigned policy is never applied. `-PlanOnly -PolicyFile` may preview a plain file (it changes nothing).
+- **The server stops knowing the PC:** after 7 days of 404 / 403 answers (counted from the first; any 200 resets it) the engine restores the PC's own values and reports `stopped` ("this PC is no longer known to Orbit"); a good answer ends it.
+- **Unlock end times** use `generated_at`: the engine keeps `clock_skew_seconds` (server time minus PC time, differences under 2 minutes ignored) and compares unlock ends with the PC clock plus that skew, also when offline.
 
 ## 3. PC → server: Zabbix item `orbit.policy` (every 5 min, read-only, JSON)
 
@@ -65,7 +68,13 @@ Same channel as the update check: pinned HTTPS (Orbit root CA), header `Authoriz
   "unlocks": [ {"id": 12, "setting": "usb_storage", "until": "2026-10-04T12:30:00Z"} ],
   "usb_devices": [ {"name": "SanDisk Cruzer 32 GB", "class": "DiskDrive", "storage": true, "vid_pid": "0781:5567"} ],   // present now, at most 50
   "blocked": [ {"at": "2026-10-04T09:58:00Z", "setting": "usb_storage", "what": "SanDisk Cruzer 32 GB"} ],             // since the last run, at most 50
-  "errors": []
+  "errors": [],
+  // added 2026-10-05 (all optional / null when unused):
+  "last_fetch_at": "2026-10-04T10:00:05Z",      // the last good policy answer
+  "policy_age_seconds": 300,                    // how old the policy in force is
+  "clock_skew_seconds": null,                   // reported when the PC clock is 5+ minutes off the server's
+  "stopped": null,                              // "this PC is no longer known to Orbit" after 7 days of 404 / 403 (§2)
+  "last_error": null, "last_run_failed_at": null  // the last failed engine run (every setting not "off" then shows "error")
 }
 ```
 **States** (`state`): `ok` · `drift` (actual ≠ required although enforced; the agent re-applies within 15 min) · `conflict` (re-applied 3+ times in 24 h and it keeps changing back) · `restart_pending` · `waiting_window` · `report_only` (mode report; `actual` is the current value, `required` what would be set) · `unlocked` · `not_supported` (edition / Windows version / not an RDP host / no Wi-Fi) · `error` (detail says why) · `off`.
@@ -75,7 +84,7 @@ Same channel as the update check: pinned HTTPS (Orbit root CA), header `Authoriz
 - `stricter_allowed` = not (device is a Trading PC — the "Trading PC" flag or an address on a trading network, the power rule — and (a segment is open now (power.market_open_now) or now is outside the change window: default weeknights 23:45–08:00 IST and weekends)).
 - Compliance per device and setting is read from `orbit.policy`; devices on agents older than 0.3.0 show `not_reported`.
 - Events: `restriction_drift` (warning; critical after 3 in 24 h), `restriction_unlocked` (info), `usb_blocked` (info).
-- **Silent after a drift** (possible tampering): a PC that had a drift, conflict or a real block and then sends no `orbit.policy` for 30 minutes gets state `silent` and one critical `restriction_drift` event (Zabbix agent still alive: a drift or block in the 24 h before its last report counts; the whole PC offline: only one in its last hour, so a normal shutdown isn't flagged). Its next report clears it. Thresholds in docs/api-contract.md.
+- **Silent after a drift** (possible tampering): a PC that had a drift, conflict or a real block and then sends no `orbit.policy` for 30 minutes gets state `silent` and one critical `restriction_drift` event (Zabbix agent still alive: a drift or block in the 24 h before its last report counts; the whole PC offline: only a drift or conflict in its last hour, not a block, so a normal shutdown, also right after a blocked pendrive, isn't flagged). Its next report clears it. Thresholds in docs/api-contract.md.
 
 ## 5. "Ask IT for USB access" (tray ⇄ server; added 2026-10-05)
 The tray app (`Orbit.exe`, the signed-in user, no admin rights) can't read the update identity. So:
