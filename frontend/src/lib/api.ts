@@ -40,6 +40,7 @@ import type {
 import { StepUpGate, stepUpStore, STEP_UP_CANCELLED, STEP_UP_CANCELLED_MESSAGE, STEP_UP_REQUIRED, type StepUpPrompt } from './step-up'
 import type { AgentRollout, AgentRolloutInput, AgentUpdatesPage } from './agent-updates'
 import type { AgentInstallerInfo, AgentInstallerLink } from './install-agent'
+import { isUpdatingResponse, reportBackendFailure, reportBackendOk } from './updating'
 import type { DeviceDataUsage, DeviceSites, FleetSites, SiteRange, TopUsers, UsageRange } from './data-usage'
 
 export class ApiError extends Error {
@@ -114,12 +115,19 @@ function request<T>(method: string, path: string, body?: unknown, query?: Query)
 }
 
 async function send<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
-  const res = await fetch(`/api${path}${qs(query)}`, {
-    method,
-    credentials: 'same-origin',
-    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  })
+  let res: Response
+  try {
+    res = await fetch(`/api${path}${qs(query)}`, {
+      method,
+      credentials: 'same-origin',
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    })
+  } catch (e) {
+    // The server can't be reached (it is restarting, or the network dropped): the UpdatingOverlay decides what to show.
+    reportBackendFailure()
+    throw e
+  }
   if (res.status === 204) return undefined as T
   let data: unknown = null
   const text = await res.text()
@@ -130,6 +138,8 @@ async function send<T>(method: string, path: string, body?: unknown, query?: Que
       data = { detail: text }
     }
   }
+  if (isUpdatingResponse(res.status, data)) reportBackendFailure()
+  else reportBackendOk()
   if (!res.ok) {
     const d = (data ?? {}) as { detail?: unknown; code?: string }
     const msg = typeof d.detail === 'string' ? d.detail : `Request failed (${res.status})`

@@ -8,6 +8,7 @@ import type { Permission } from '@/lib/types'
 import { JOB_PERMS, RESTRICTION_PERMS } from '@/lib/control'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ToastProvider } from '@/components/ui/toast'
+import { UpdatingOverlay } from '@/components/updating-overlay'
 import { EmptyState, Skeleton } from '@/components/ui/feedback'
 import { AppShell } from '@/components/layout/app-shell'
 import { LoginPage } from '@/pages/login'
@@ -402,6 +403,7 @@ export function App() {
               <Routed />
             </AuthProvider>
           </BrowserRouter>
+          <UpdatingOverlay />
         </ToastProvider>
       </TooltipProvider>
     </QueryClientProvider>
