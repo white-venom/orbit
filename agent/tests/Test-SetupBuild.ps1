@@ -289,6 +289,11 @@ try {
     Add-Result 'Orbit-Setup.exe /selftest: package unpacked under Program Files, trusted owners, a user-made folder moved aside' ($n -eq 3) "$n of 3"
     $n = & $count 'enroll:'
     Add-Result 'Orbit-Setup.exe /selftest: enroll without the PC''s identity sends nothing' ($n -eq 1) "$n of 1"
+    # The install code switch: the setup information says whether a code is needed; the code box types its own dashes.
+    $n = & $count 'no code:'
+    Add-Result 'Orbit-Setup.exe /selftest: the setup information says whether an install code is needed (older servers: needed)' ($n -eq 3) "$n of 3"
+    $n = & $count 'code box:'
+    Add-Result 'Orbit-Setup.exe /selftest: the code box adds the dashes and takes no more than the code' ($n -eq 6) "$n of 6"
     # PCs on other networks: the public address is tried last, and the build put the repo file's address inside.
     $n = & $count 'address: public address'
     Add-Result 'Orbit-Setup.exe /selftest: the public address for other networks comes last; bad ones are ignored' ($n -eq 3) "$n of 3"
@@ -303,9 +308,11 @@ try {
     Add-Result "update keys inside Orbit-Setup.exe: the repo's key$(if (-not $repoKeyId) { ' (none in this checkout)' }) and the test key" (@($wantIds | Where-Object { $haveIds -notcontains $_ }).Count -eq 0) "$keysLine"
     $live = @($lines | Where-Object { $_ -like 'PASS live:*' })
     if ($tlsArg) {
-        Add-Result 'Orbit-Setup.exe /selftest ran the live HTTPS checks (signed and older releases, the identity on enroll)' ($live.Count -eq 19) "$($live.Count) of 19"
+        Add-Result 'Orbit-Setup.exe /selftest ran the live HTTPS checks (signed and older releases, the identity on enroll, no install code)' ($live.Count -eq 23) "$($live.Count) of 23"
         $idLive = @($live | Where-Object { $_ -like 'PASS live: enroll sends the PC*' -or $_ -like 'PASS live: an identity Orbit refuses*' -or $_ -like 'PASS live: a signed release older*' }).Count
         Add-Result 'live: enroll sends the PC''s identity, a refused identity stops with a clear message, an older release is refused' ($idLive -eq 3) "$idLive of 3"
+        $ncLive = @($live | Where-Object { $_ -like 'PASS live: no code:*' }).Count
+        Add-Result 'live: install codes switched off: no code asked, info, package and enroll without one; switched on: asked' ($ncLive -eq 4) "$ncLive of 4"
     }
     foreach ($l in @($lines | Where-Object { $_ -like 'INFO *' })) { Write-Host "      $l" }
 

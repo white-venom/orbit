@@ -124,6 +124,25 @@ namespace Orbit.Setup
             Check("code: empty", InstallCode.Normalize("") == null && InstallCode.Normalize(null) == null, null);
             Check("code: masked in the log", InstallCode.Mask("K7P4QXM2") == "K7P-***", InstallCode.Mask("K7P4QXM2"));
 
+            // ---- the install code switch (Admin > Install codes) and the code box's own dashes
+            Check("no code: a code is needed when the server doesn't say (an Orbit server older than the switch)", info.CodeRequired, null);
+            var off = SetupInfo.Parse(@"{""code_required"": false, ""code"": null, ""branches"": []}");
+            Check("no code: no code is needed when IT switched codes off", !off.CodeRequired && off.CodeLabel == null && off.CodeUsesLeft == null, null);
+            Check("no code: a code is needed while the switch is on", SetupInfo.Parse(@"{""code_required"": true}").CodeRequired, null);
+            int cc;
+            string fmt = InstallCode.FormatTyped("k7p4qxm2", 8, out cc);
+            Check("code box: the dashes come by themselves", fmt == "K7P-4QX-M2" && cc == 10, fmt + " @" + cc);
+            fmt = InstallCode.FormatTyped("K7P4", 4, out cc);
+            Check("code box: the 4th character brings the first dash", fmt == "K7P-4" && cc == 5, fmt + " @" + cc);
+            fmt = InstallCode.FormatTyped(" k7p 4qx-m2 ", 12, out cc);
+            Check("code box: a pasted code with spaces or dashes keeps the shape", fmt == "K7P-4QX-M2", fmt);
+            fmt = InstallCode.FormatTyped("K7P-4QX-M2X9", 12, out cc);
+            Check("code box: nothing beyond the code's 8 letters and digits", fmt == "K7P-4QX-M2" && cc == 10 && InstallCode.TypedLength == 10, fmt + " @" + cc);
+            fmt = InstallCode.FormatTyped("K7P-4QX9-M2", 8, out cc);
+            Check("code box: the cursor stays after the letter just typed", fmt == "K7P-4QX-9M" && cc == 9, fmt + " @" + cc);
+            fmt = InstallCode.FormatTyped("K7P-", 4, out cc);
+            Check("code box: a dash typed by hand is dropped", fmt == "K7P" && cc == 3, fmt + " @" + cc);
+
             // ---- addresses
             string host; int port; string err;
             Check("address: plain IP", ServerAddress.TryParse("192.168.5.67", out host, out port, out err) && host == "192.168.5.67" && port == 8443, err);
@@ -564,6 +583,35 @@ namespace Orbit.Setup
             }
             catch (SetupError e) { Check("live: a package swapped after signing is refused", e.ExitCode == ExitCodes.InstallFailed, e.Plain); }
             finally { try { File.Delete(swapTmp); } catch (Exception) { } }
+
+            // The install code switch through the real client: on, Setup asks for a code (403 code_required); switched off
+            // (the test server's /test/no-code), it goes on without one: info, package and enroll with no code.
+            SetupInfo nc = null;
+            string ncErr = null;
+            try { nc = eng.InfoWithoutCode(srv); } catch (SetupError e) { ncErr = e.Plain + " / " + e.Message; }
+            Check("live: no code: a code is asked while the switch is on", nc == null && ncErr == null, ncErr);
+            var switchOff = OrbitHttp.Send(srv, ca, "POST", "/test/no-code?on=1", new byte[0], null, null, 65536, 3000, 10000, null, null);
+            try
+            {
+                try { nc = eng.InfoWithoutCode(srv); } catch (SetupError e) { ncErr = e.Plain + " / " + e.Message; }
+                Check("live: no code: Setup goes on without one when IT switched codes off",
+                    switchOff.Ok && nc != null && !nc.CodeRequired && nc.Release != null && nc.Branches.Count == 1, ncErr ?? switchOff.Error ?? switchOff.Text);
+                if (nc != null)
+                {
+                    string ncTmp = Path.Combine(Path.GetTempPath(), "orbit-setup-dl-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".zip");
+                    try
+                    {
+                        eng.DownloadPackage(srv, null, nc, ncTmp, (s, p) => { }, s => { }, null);
+                        Check("live: no code: the package downloads without a code", eng.CheckPackage(ncTmp, nc) == nc.Release.Sha256, null);
+                    }
+                    catch (SetupError e) { Check("live: no code: the package downloads without a code", false, e.Message); }
+                    finally { try { File.Delete(ncTmp); } catch (Exception) { } }
+                    string ncSent = null, ncSendErr = null;
+                    try { ncSent = eng.SendEnroll(srv, null, consentInfo, who, "KEY-1", id); } catch (SetupError e) { ncSendErr = e.Plain + " / " + e.Message; }
+                    Check("live: no code: enroll sends the details with no code", ncSent == "code=none", ncSendErr ?? ncSent);
+                }
+            }
+            finally { OrbitHttp.Send(srv, ca, "POST", "/test/no-code?on=0", new byte[0], null, null, 65536, 3000, 10000, null, null); }
         }
 
         static void MakeZip(string path, string[] names)

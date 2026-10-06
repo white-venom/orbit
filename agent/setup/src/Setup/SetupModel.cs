@@ -145,6 +145,7 @@ namespace Orbit.Setup
                     "  Orbit-Setup.exe /quiet /code=K7P-4QX-M2 /alias=\"Front desk\" /branch=HO /room=R2\r\n" +
                     "      [/user=\"Name\"] [/department=Accounts] [/asset=AT-0042] [/notes=\"...\"]\r\n" +
                     "      [/agree-name=\"Name of the person who agrees\"] [/server=192.168.5.67]\r\n" +
+                    "  /code can be left out when IT has switched install codes off.\r\n" +
                     "  /branch and /room take the ID, the code or the name. Exit code 0 = done;\r\n" +
                     "  the log is C:\\ProgramData\\Orbit\\setup.log.\r\n\r\n" +
                     "orbit-setup.ini next to this program on a pendrive (or a CD) can hold the same\r\n" +
@@ -172,6 +173,34 @@ namespace Orbit.Setup
             }
             if (sb.Length < 6 || sb.Length > 32) return null;
             return sb.ToString();
+        }
+
+        // The codes Orbit makes: 8 letters and digits, shown as K7P-4QX-M2.
+        public const int Length = 8;
+        public const int TypedLength = Length + 2;   // with the two dashes
+
+        // The install code box while someone types or pastes (request 38): capital letters, the dashes come by
+        // themselves (K7P-4QX-M2) and nothing beyond the code's 8 letters and digits is taken. caret / newCaret: the
+        // cursor stays after the same letter. Other characters (spaces, dashes typed by hand) are dropped.
+        public static string FormatTyped(string text, int caret, out int newCaret)
+        {
+            var sb = new StringBuilder();
+            int before = 0;
+            string t = text ?? "";
+            for (int i = 0; i < t.Length; i++)
+            {
+                char c = char.ToUpperInvariant(t[i]);
+                if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) continue;
+                if (sb.Length >= Length) break;
+                if (i < caret) before++;
+                sb.Append(c);
+            }
+            string raw = sb.ToString();
+            string shown = raw.Length <= 3 ? raw : raw.Length <= 6 ? raw.Substring(0, 3) + "-" + raw.Substring(3)
+                : raw.Substring(0, 3) + "-" + raw.Substring(3, 3) + "-" + raw.Substring(6);
+            newCaret = before + (before > 3 ? 1 : 0) + (before > 6 ? 1 : 0);
+            if (newCaret > shown.Length) newCaret = shown.Length;
+            return shown;
         }
 
         // For the log: the first 3 characters only.
@@ -379,6 +408,9 @@ namespace Orbit.Setup
     public sealed class SetupInfo
     {
         public string OrbitVersion;
+        // The install code switch (Admin > Install codes): false = Orbit lets Setup go on without a code, the PC then
+        // waits on Pending. Missing (an Orbit server older than the switch) = a code is needed.
+        public bool CodeRequired = true;
         public string CodeLabel;
         public string CodeExpiresAt;
         public long? CodeUsesLeft;
@@ -404,6 +436,7 @@ namespace Orbit.Setup
             if (Json.Obj(root) == null) throw new JsonException("the setup information is not a JSON object");
             var i = new SetupInfo();
             i.OrbitVersion = Json.Str(Json.Obj(root, "orbit"), "version");
+            i.CodeRequired = Json.Str(root, "code_required") != "false";
             var code = Json.Obj(root, "code");
             i.CodeLabel = Json.Str(code, "label");
             i.CodeExpiresAt = Json.Str(code, "expires_at");

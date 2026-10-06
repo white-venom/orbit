@@ -159,30 +159,72 @@ namespace Orbit.Setup
             catch (Exception) { return null; }
         }
 
+        // code null: no install code (IT switched codes off); only this PC's device_key, when known, is sent.
         static string CodeQuery(string code)
         {
-            string q = "code=" + Uri.EscapeDataString(code);
+            var parts = new List<string>();
+            if (!string.IsNullOrEmpty(code)) parts.Add("code=" + Uri.EscapeDataString(code));
             string key = KnownDeviceKey();
-            if (!string.IsNullOrEmpty(key)) q += "&device_key=" + Uri.EscapeDataString(key);
-            return q;
+            if (!string.IsNullOrEmpty(key)) parts.Add("device_key=" + Uri.EscapeDataString(key));
+            return string.Join("&", parts.ToArray());
         }
+
+        static string WithQuery(string path, string query) { return string.IsNullOrEmpty(query) ? path : path + "?" + query; }
 
         public SetupInfo GetInfo(OrbitServer server, string code)
         {
             Log.Info("Checking install code " + InstallCode.Mask(code) + " with " + server.Display);
-            var r = OrbitHttp.Send(server, Ca, "GET", "/api/setup/info?" + CodeQuery(code), null, null, null, 1024 * 1024, 5000, 30000, null, null);
+            var r = OrbitHttp.Send(server, Ca, "GET", WithQuery("/api/setup/info", CodeQuery(code)), null, null, null, 1024 * 1024, 5000, 30000, null, null);
             if (!r.Ok) throw CodeError(r, "check the install code");
-            SetupInfo info;
-            try { info = SetupInfo.Parse(r.Text); }
-            catch (Exception e) { throw new SetupError("The Orbit server sent an answer Setup doesn't understand. Tell IT (they may need a newer Orbit Setup).", "setup info: " + e.Message, ExitCodes.Failed); }
+            SetupInfo info = ParseInfo(r.Text);
             Log.Info("Code accepted: " + info.CodeSummary + " Orbit " + info.OrbitVersion + ", package " + info.PackageVersion +
                      ", " + info.Branches.Count + " branches, consent version " + info.ConsentVersion);
+            return CheckInfo(info, true);
+        }
+
+        // The install code switch (Admin > Install codes): asks Orbit for the setup information without a code. Null when
+        // Orbit wants one (the switch is on: 403 code_required; or an Orbit server older than the switch, where the code
+        // is a required field: 422): then the install code page comes next, as before.
+        public SetupInfo InfoWithoutCode(OrbitServer server)
+        {
+            Log.Info("Asking " + server.Display + " whether an install code is needed");
+            var r = OrbitHttp.Send(server, Ca, "GET", WithQuery("/api/setup/info", CodeQuery(null)), null, null, null, 1024 * 1024, 5000, 30000, null, null);
+            if (!r.Ok)
+            {
+                if (r.Error == null && (r.ApiCode == "code_required" || r.Status == 403 || r.Status == 422))
+                {
+                    Log.Info("Orbit asks for an install code (HTTP " + r.Status + (r.ApiCode != null ? " " + r.ApiCode : "") + ")");
+                    return null;
+                }
+                throw CodeError(r, "get the setup information");
+            }
+            SetupInfo info = ParseInfo(r.Text);
+            if (info.CodeRequired)
+            {
+                Log.Info("Orbit asks for an install code");
+                return null;
+            }
+            Log.Info("No install code needed (IT switched install codes off): Orbit " + info.OrbitVersion + ", package " + info.PackageVersion +
+                     ", " + info.Branches.Count + " branches, consent version " + info.ConsentVersion);
+            return CheckInfo(info, false);
+        }
+
+        static SetupInfo ParseInfo(string text)
+        {
+            try { return SetupInfo.Parse(text); }
+            catch (Exception e) { throw new SetupError("The Orbit server sent an answer Setup doesn't understand. Tell IT (they may need a newer Orbit Setup).", "setup info: " + e.Message, ExitCodes.Failed); }
+        }
+
+        SetupInfo CheckInfo(SetupInfo info, bool withCode)
+        {
             if (!info.HasPackage)
                 throw new SetupError("The Orbit server has no installer package yet. Ask IT to upload a release (Admin > Agent updates > Releases).", "setup info: no package", ExitCodes.Failed);
             // Only a package IT signed on the host PC: checked before the person fills in anything.
             info.Release = ReleaseCheck.Check(info, UpdateKeys, Log);
             if (info.Branches.Count == 0)
-                throw new SetupError("This install code allows no branch. Ask IT for another code.", "setup info: no branches", ExitCodes.CodeRefused);
+                throw withCode
+                    ? new SetupError("This install code allows no branch. Ask IT for another code.", "setup info: no branches", ExitCodes.CodeRefused)
+                    : new SetupError("Orbit has no branch or room to choose yet. Ask IT to add them on the Locations page.", "setup info: no branches", ExitCodes.Failed);
             EnrollDetails.ApplyLimits(info.Limits);
             return info;
         }
@@ -288,7 +330,7 @@ namespace Orbit.Setup
             int lastPct = -1;
             using (var fs = new FileStream(zip, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
             {
-                r = OrbitHttp.Send(server, Ca, "GET", "/api/setup/package?" + CodeQuery(code), null, null, fs,
+                r = OrbitHttp.Send(server, Ca, "GET", WithQuery("/api/setup/package", CodeQuery(code)), null, null, fs,
                     info.PackageSize, 5000, 60000,
                     delegate(long done, long total)
                     {

@@ -7,7 +7,10 @@
 // (UNSIGNED1), with release.json changed after signing (TAMPERED1), signed but then sends other bytes (SWAPPED01), or
 // signed as version 0.0.1, older than any Orbit Setup (OLDREL01).
 // Enroll: code IDCHECK1 answers with the Authorization header it received (the PC's identity), MISMATCH1 refuses it
-// like Orbit does (403 agent_identity_mismatch); any other code echoes the JSON body.
+// like Orbit does (403 agent_identity_mismatch), no code at all (null) answers "code=none"; any other code echoes the
+// JSON body.
+// The install code switch: /api/setup/info without a code is 403 code_required, like Orbit while the switch is on;
+// POST /test/no-code?on=1 switches codes off (the information then comes without a code), ?on=0 back on.
 'use strict';
 const https = require('https');
 const fs = require('fs');
@@ -39,6 +42,8 @@ const rel = relDir
     }
   : null;
 
+let noCode = false;
+
 const setupInfo = (code) => {
   const p = {
     version: '9.9.9',
@@ -55,6 +60,7 @@ const setupInfo = (code) => {
   }
   return {
     orbit: { version: '9.9.9' },
+    code_required: true,
     code: { label: 'Test', expires_at: '2030-01-01T00:00:00Z', uses_left: 5 },
     branches: [{ id: 1, name: 'Head office', code: 'HO', rooms: [{ id: 10, name: 'Server room', code: 'SR' }] }],
     defaults: { branch_id: 1, room_id: 10 },
@@ -69,6 +75,14 @@ const srv = https.createServer({ pfx: fs.readFileSync(process.argv[2]), passphra
   const code = url.searchParams.get('code');
   if (req.url === '/api/health') {
     return send(res, 200, { status: 'ok', version: '9.9.9', sni: req.socket.servername || null, host: req.headers.host, tls: req.socket.getProtocol() });
+  }
+  if (url.pathname === '/test/no-code' && req.method === 'POST') {
+    noCode = url.searchParams.get('on') === '1';
+    return send(res, 200, { no_code: noCode });
+  }
+  if (url.pathname === '/api/setup/info' && !code) {
+    if (!noCode || !rel) return send(res, 403, { detail: 'Orbit Setup needs an install code.', code: 'code_required' });
+    return send(res, 200, Object.assign(setupInfo('SIGNED01'), { code: null, code_required: false }));
   }
   if (url.pathname === '/api/setup/info' && rel && ['SIGNED01', 'UNSIGNED1', 'TAMPERED1', 'SWAPPED01', 'OLDREL01'].includes(code)) {
     return send(res, 200, setupInfo(code));
@@ -95,6 +109,7 @@ const srv = https.createServer({ pfx: fs.readFileSync(process.argv[2]), passphra
     req.on('end', () => {
       const got = JSON.parse(d);
       const auth = req.headers.authorization || '';
+      if (got.code === null) return send(res, 200, { state: 'waiting', message: 'code=none' });
       if (got.code === 'IDCHECK1') return send(res, 200, { state: 'waiting', message: 'auth=' + auth });
       if (got.code === 'MISMATCH1') {
         return send(res, 403, {

@@ -1,4 +1,5 @@
 // Orbit Setup: the window. Welcome -> Find Orbit -> Install code -> PC details -> Permissions -> Install -> Done.
+// The install code page is skipped when IT switched install codes off (Admin > Install codes); then 5 steps.
 // With /details only the PC details page (load and save through the PC's Orbit identity).
 // Large clear text, keyboard friendly (Enter = Next, Esc = Cancel, Alt+letter on labels), plain English.
 using System;
@@ -28,6 +29,8 @@ namespace Orbit.Setup
         Page page;
         FindResult found;
         string code;
+        bool noCode;                       // Orbit needs no install code: the code page is skipped
+        bool formatting;                   // the code box is being re-written with its dashes
         SetupInfo info;
         SetupInfo detailsFor;              // the info the details page was filled from
         SetupEngine.AgentContext agentCtx;
@@ -208,7 +211,7 @@ namespace Orbit.Setup
             AddText(p, "This installs Orbit, the office IT tool, on this PC.", new Font("Segoe UI Semibold", 12f), cText, 10);
             AddText(p, "With Orbit, the IT team can see that this PC is healthy and help you quickly, from their desk.", fBody, cText, 16);
             AddText(p, "You need:", fStrong, cText, 4);
-            AddText(p, "\u2022  the install code from IT (it looks like K7P-4QX-M2)\n\u2022  this PC connected to the office network (cable or office Wi-Fi)\n\u2022  about 5 minutes", fBody, cText, 16);
+            AddText(p, "\u2022  the install code from IT, if Orbit asks for one (it looks like K7P-4QX-M2)\n\u2022  this PC connected to the office network (cable or office Wi-Fi)\n\u2022  about 5 minutes", fBody, cText, 16);
             welcomeNote = AddText(p, "", fBody, cMuted, 0);
             string v = OrbitPaths.InstalledVersion();
             if (v != null) welcomeNote.Text = "Orbit " + v + " is already on this PC. Setup installs it again with the newest version and sends this PC's details.";
@@ -245,11 +248,11 @@ namespace Orbit.Setup
             var p = NewPage(Page.Code);
             AddTitle(p, "Install code");
             AddText(p, "Type the &install code that IT gave you.", fBody, cText, 8).UseMnemonic = true;
-            codeBox = new TextBox { Font = fCode, Width = S(330), MaxLength = 40, CharacterCasing = CharacterCasing.Upper, AccessibleName = "Install code", Margin = new Padding(0, 0, 0, S(8)) };
+            codeBox = new TextBox { Font = fCode, Width = S(330), MaxLength = InstallCode.TypedLength, CharacterCasing = CharacterCasing.Upper, AccessibleName = "Install code", Margin = new Padding(0, 0, 0, S(8)) };
+            codeBox.TextChanged += delegate { FormatCodeBox(); if (codeResult != null) codeResult.Text = ""; };
             if (!string.IsNullOrEmpty(opts.Code)) codeBox.Text = opts.Code;
-            codeBox.TextChanged += delegate { codeResult.Text = ""; };
             p.Controls.Add(codeBox);
-            AddText(p, "For example K7P-4QX-M2. Small or capital letters, with or without dashes: both work.", fSmall, cMuted, 14);
+            AddText(p, "For example K7P-4QX-M2. Small or capital letters: both work, and the dashes come by themselves.", fSmall, cMuted, 14);
             codeResult = AddText(p, "", fBody, cText, 0);
         }
 
@@ -356,8 +359,9 @@ namespace Orbit.Setup
             page = p;
             foreach (var kv in pages) kv.Value.Visible = kv.Key == p;
             copyButton.Visible = false;
-            int n = (int)p + 1;
-            stepLabel.Text = detailsMode || p == Page.Done ? "" : "Step " + n + " of 6";
+            int n = (int)p + 1, total = 6;
+            if (noCode) { total = 5; if (p > Page.Code) n--; }   // no install code page
+            stepLabel.Text = detailsMode || p == Page.Done ? "" : "Step " + n + " of " + total;
             UpdateButtons();
             switch (p)
             {
@@ -398,7 +402,7 @@ namespace Orbit.Setup
             {
                 case Page.Find: ShowPage(Page.Welcome); break;
                 case Page.Code: ShowPage(Page.Find); break;
-                case Page.Details: ShowPage(Page.Code); break;
+                case Page.Details: ShowPage(noCode ? Page.Find : Page.Code); break;
                 case Page.Consent: ShowPage(Page.Details); break;
             }
         }
@@ -414,7 +418,7 @@ namespace Orbit.Setup
                     else ShowFindResult();
                     break;
                 case Page.Find:
-                    if (found != null && found.Server != null) ShowPage(Page.Code);
+                    if (found != null && found.Server != null) await AfterFindAsync();
                     break;
                 case Page.Code: await CheckCodeAsync(); break;
                 case Page.Details:
@@ -562,6 +566,49 @@ namespace Orbit.Setup
         }
 
         // ------------------------------------------------------------------ code
+        // After Find: Orbit may need no install code (IT switched codes off). Then the details page comes next and the PC
+        // waits on Pending with them. A code from the command line or orbit-setup.ini still goes through the code page
+        // (a valid code preselects its branch and room).
+        async Task AfterFindAsync()
+        {
+            noCode = false;
+            if (!string.IsNullOrEmpty(opts.Code)) { ShowPage(Page.Code); return; }
+            SetBusy(true);
+            try
+            {
+                var srv = found.Server;
+                SetupInfo i = await Task.Run(() => engine.InfoWithoutCode(srv));
+                SetBusy(false);
+                if (i == null) { ShowPage(Page.Code); return; }
+                code = null;
+                info = i;
+                noCode = true;
+                ShowPage(Page.Details);
+            }
+            catch (SetupError e)
+            {
+                SetBusy(false);
+                ShowError(findHelp, e);
+            }
+        }
+
+        // The code box keeps the code's shape while someone types or pastes: K7P-4QX-M2, at most 8 letters and digits.
+        void FormatCodeBox()
+        {
+            if (formatting || codeBox == null) return;
+            int caret;
+            string shown = InstallCode.FormatTyped(codeBox.Text, codeBox.SelectionStart, out caret);
+            if (shown == codeBox.Text) return;
+            formatting = true;
+            try
+            {
+                codeBox.Text = shown;
+                codeBox.SelectionStart = caret;
+                codeBox.SelectionLength = 0;
+            }
+            finally { formatting = false; }
+        }
+
         async Task CheckCodeAsync()
         {
             string c = InstallCode.Normalize(codeBox.Text);
@@ -581,6 +628,7 @@ namespace Orbit.Setup
                 SetupInfo i = await Task.Run(() => engine.GetInfo(srv, c));
                 code = c;
                 info = i;
+                noCode = false;
                 codeResult.Text = "\u2714  " + i.CodeSummary;
                 codeResult.ForeColor = cOk;
                 SetBusy(false);

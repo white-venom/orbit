@@ -28,9 +28,14 @@ signing key rotation or a new public address.
    server certificate must chain to the built-in Orbit root CA. Nothing else is trusted; certificate errors are never
    skipped. No proxy, no redirects. A server with another certificate gets a clear message ("not the Orbit server
    this Setup belongs to": rebuild Setup after a new VM).
-3. **Install code** (`K7P-4QX-M2`; case, spaces and dashes don't matter) → `GET /api/setup/info?code=`. On a PC
-   that already has Orbit, `&device_key=` is added (from `installed.json`), so Setup again on the same PC works
-   with a used-up code and doesn't count twice.
+3. **Install code** (`K7P-4QX-M2`; the box types the capitals and dashes by itself and takes no more than the code's
+   8 letters and digits) → `GET /api/setup/info?code=`. On a PC that already has Orbit, `&device_key=` is added (from
+   `installed.json`), so Setup again on the same PC works with a used-up code and doesn't count twice.
+   **Install codes switched off** (Admin → Install codes, super admins): right after Find, Setup asks
+   `GET /api/setup/info` without a code. `code_required: false` → this page is skipped (5 steps), and the package and
+   enroll go without a code; the PC then waits under Pending for approval. `403 code_required` (switched on) or `422`
+   (an Orbit server older than the switch) → the code page as before. A code given with `/code=` or in
+   `orbit-setup.ini` always goes through this page (a valid code preselects its branch and room).
    **Signed release check** (`ReleaseCheck.cs`): `info.package.release` (`release.json` as base64 + `release.sig`,
    uploaded by IT in Admin → Agent updates → Releases, built with `infra\tools\New-OrbitRelease.ps1`) must verify
    with a built-in update key (RSA-PKCS1-SHA256, `RSACryptoServiceProvider`) and name exactly the package offered:
@@ -75,6 +80,8 @@ Orbit-Setup.exe /selftest     build check: no network, no admin rights, no chang
 Orbit-Setup.exe /help
 ```
 
+- `/code` can be left out when install codes are switched off; with them on, `/quiet` without `/code` stops with exit
+  code 2 ("this Orbit server asks for one").
 - `/branch` and `/room` take the ID, the code or the name. Without them the code's default branch/room is used.
 - `/alias` defaults to the computer name. `/agree-name` defaults to the signed-in user's name; as SYSTEM (GPO,
   MeshCentral script) it is required.

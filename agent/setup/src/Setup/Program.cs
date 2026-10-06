@@ -138,8 +138,13 @@ namespace Orbit.Setup
             try
             {
                 if (o.Details) throw new SetupError("/details can't be used with /quiet.", null, ExitCodes.BadArguments);
-                string code = InstallCode.Normalize(o.Code);
-                if (code == null) throw new SetupError(string.IsNullOrEmpty(o.Code) ? "/quiet needs /code=<install code>." : "/code is not an install code.", null, ExitCodes.BadArguments);
+                // No /code: fine when IT switched install codes off (checked with the server below).
+                string code = null;
+                if (!string.IsNullOrEmpty(o.Code))
+                {
+                    code = InstallCode.Normalize(o.Code);
+                    if (code == null) throw new SetupError("/code is not an install code.", null, ExitCodes.BadArguments);
+                }
 
                 string err;
                 var candidates = engine.Candidates(o.Server, !string.IsNullOrEmpty(o.Server), out err);
@@ -152,7 +157,8 @@ namespace Orbit.Setup
                     throw new SetupError("Orbit was not found (" + string.Join("; ", found.Tries.ToArray()) + "). Is this PC on the office network?", null, ExitCodes.NotFound);
                 }
 
-                SetupInfo info = engine.GetInfo(found.Server, code);
+                SetupInfo info = code != null ? engine.GetInfo(found.Server, code) : engine.InfoWithoutCode(found.Server);
+                if (info == null) throw new SetupError("/quiet needs /code=<install code>: this Orbit server asks for one.", null, ExitCodes.BadArguments);
                 PlaceItem branch = o.Branch != null ? PlaceItem.Find(info.Branches, o.Branch) : info.BranchById(info.DefaultBranchId);
                 if (branch == null && o.Branch == null && info.Branches.Count == 1) branch = info.Branches[0];
                 if (branch == null)
