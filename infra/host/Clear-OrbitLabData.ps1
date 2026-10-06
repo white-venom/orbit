@@ -7,7 +7,7 @@
     Logs in to the dashboard as an admin, reads the lists, and picks only what is clearly lab data:
       - devices named ORBIT-LAB-<letters/digits> or orbit-lab-*, or sitting in the room "Lab (test PCs)" (code LAB);
         they are retired (the API has no hard delete, so the rows stay as "retired");
-      - unknown / scan-found devices (not agent devices) with an IP in a lab network;
+      - unknown devices found by the network scan (discovered_by scan) with an IP in a lab network;
       - install codes whose label starts with "Ops test lab PCs" (revoked; the API has no delete);
       - the software package "7-Zip" whose notes contain "Lab test package";
       - networks 10.0.2.0/24, 10.0.3.0/24 and 10.77.*.0/24 (never one that comes from a firewall);
@@ -23,20 +23,22 @@
 
     The password is read with Read-Host -AsSecureString, or from a DPAPI file (-PasswordFile, the same kind of file
     the other infra\host scripts use: ConvertFrom-SecureString output, made by the same Windows user).
-    -SkipCertCheck accepts the dashboard's self-signed certificate for this script's own requests only.
+    The dashboard's certificate is checked against the pinned Orbit root CA (-CaPath, default the agent installer's
+    orbit-root-ca.crt): the chain must end in that CA and the host name must match, or the script stops before the
+    password is sent. Use the dashboard's name (for example https://orbit:8443) in -BaseUrl if the IP does not match.
 
 .EXAMPLE
     .\infra\host\Clear-OrbitLabData.ps1
     (preview: lists what would be removed)
 .EXAMPLE
-    .\infra\host\Clear-OrbitLabData.ps1 -SkipCertCheck -Apply -LogBoard
+    .\infra\host\Clear-OrbitLabData.ps1 -Apply -LogBoard
 #>
 [CmdletBinding()]
 param(
     [string]$BaseUrl = 'https://192.168.5.67:8443',
     [string]$User = 'admin',
     [string]$PasswordFile,
-    [switch]$SkipCertCheck,
+    [string]$CaPath = 'C:\Users\SUJEET\Downloads\Orbit\agent\installer\bin\orbit-root-ca.crt',
     [switch]$Apply,
     [switch]$LogBoard
 )
@@ -86,7 +88,7 @@ function Test-OrbitLabPackage($Pkg) {
 function Get-OrbitLabDeviceReason($Device, $LabRoomIds) {
     if (Test-OrbitLabHostname $Device.hostname) { return 'lab host name' }
     if ($null -ne $Device.room_id -and @($LabRoomIds) -contains [int]$Device.room_id) { return 'in the room Lab (test PCs)' }
-    if ($Device.discovered_by -and $Device.discovered_by -ne 'agent' -and (Test-OrbitLabIp $Device.primary_ip)) {
+    if ($Device.discovered_by -ceq 'scan' -and (Test-OrbitLabIp $Device.primary_ip)) {
         return 'unknown / scan device in a lab network'
     }
     return $null
@@ -102,6 +104,7 @@ function Get-OrbitLabPlan($Devices, $Rooms, $Codes, $Packages, $Networks) {
         Networks = New-Object System.Collections.ArrayList
         Rooms = New-Object System.Collections.ArrayList
         Refused = New-Object System.Collections.ArrayList
+        Links = New-Object System.Collections.ArrayList
         Kept = New-Object System.Collections.ArrayList
     }
     $labRooms = @($Rooms | Where-Object { Test-OrbitLabRoom $_ })
@@ -148,6 +151,17 @@ function Get-OrbitLabPlan($Devices, $Rooms, $Codes, $Packages, $Networks) {
         }
         else {
             [void]$plan.Rooms.Add([pscustomobject]@{ Id = [int]$r.id; Name = [string]$r.name; Code = [string]$r.code })
+            # What deleting the room clears (tree.py delete_room): serves_room_id of servers, room_id of networks, room of install codes.
+            foreach ($d in @(@($Devices) | Where-Object { $_.state -ne 'retired' -and $null -ne $_.serves_room_id -and [int]$_.serves_room_id -eq [int]$r.id })) {
+                [void]$plan.Links.Add("Server #$($d.id) $($d.hostname): its default room (serves room) '$($r.name)' is cleared")
+            }
+            foreach ($n in @(@($Networks) | Where-Object { $null -ne $_.room_id -and [int]$_.room_id -eq [int]$r.id })) {
+                [void]$plan.Links.Add("Network #$($n.id) $($n.cidr): its room is cleared (the network stays unless it is a lab network)")
+            }
+            foreach ($c in @(@($Codes) | Where-Object { $null -ne $_.room_id -and [int]$_.room_id -eq [int]$r.id -and -not (Test-OrbitLabCode $_) })) {
+                [void]$plan.Links.Add("Install code #$($c.id) '$($c.label)': its preselected room is cleared")
+            }
+            [void]$plan.Links.Add('Retired devices still pointing at the room (not listed by the API) lose their room too')
         }
     }
     if ($plan.Devices.Count -gt 0) {
@@ -165,13 +179,17 @@ function Write-OrbitLabPlan($Plan) {
     $groups = @(
         @{ Title = 'Devices (retired)'; Items = $Plan.Devices; Text = { param($i) "#$($i.Id)  $($i.Hostname)  $($i.Ip)  [$($i.State)]  - $($i.Why)" } },
         @{ Title = 'Install codes (revoked)'; Items = $Plan.Codes; Text = { param($i) "#$($i.Id)  $($i.Label)" } },
-        @{ Title = 'Software packages (deleted)'; Items = $Plan.Packages; Text = { param($i) "#$($i.Id)  $($i.Name) $($i.Version)" } },
+        @{ Title = "Software packages (deleted only because the notes contain '$LabPackageNote'; a 7-Zip without that note is kept)"; Items = $Plan.Packages; Text = { param($i) "#$($i.Id)  $($i.Name) $($i.Version)" } },
         @{ Title = 'Networks (deleted)'; Items = $Plan.Networks; Text = { param($i) "#$($i.Id)  $($i.Cidr)  ($($i.Devices) device(s) counted)" } },
         @{ Title = 'Rooms (deleted)'; Items = $Plan.Rooms; Text = { param($i) "#$($i.Id)  $($i.Name) [$($i.Code)]" } }
     )
     foreach ($g in $groups) {
         Write-Host ("{0}: {1}" -f $g.Title, @($g.Items).Count) -ForegroundColor Cyan
         foreach ($i in @($g.Items)) { Write-Host ('  ' + (& $g.Text $i)) }
+    }
+    if ($Plan.Links.Count -gt 0) {
+        Write-Host 'Links cleared by deleting the lab room:' -ForegroundColor Yellow
+        foreach ($l in $Plan.Links) { Write-Host "  $l" }
     }
     if ($Plan.Refused.Count -gt 0) {
         Write-Host "Refused: $($Plan.Refused.Count)" -ForegroundColor Yellow
@@ -242,24 +260,45 @@ function Add-OrbitLabLogLine([string]$Text, [string]$Line) {
 }
 
 # ---------------------------------------------------------------------------------------------------------------
-# API access (HttpWebRequest: the certificate check can be skipped for each request without a global setting).
+# API access (HttpWebRequest: the certificate is pinned to the Orbit root CA for each request, no global setting).
 # ---------------------------------------------------------------------------------------------------------------
 
 function New-OrbitLabSession {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $s = [pscustomobject]@{ Base = $BaseUrl.TrimEnd('/'); Cookies = New-Object System.Net.CookieContainer; Trust = $null; Password = $null }
-    if ($SkipCertCheck) {
-        if (-not ('OrbitLabTrust' -as [type])) {
-            Add-Type -TypeDefinition @'
+    if ($s.Base -notmatch '^https://') { throw 'BaseUrl must be https://. The password is never sent over plain HTTP.' }
+    if (-not (Test-Path -LiteralPath $CaPath)) { throw "Orbit root CA not found: $CaPath (use -CaPath)." }
+    if (-not ('OrbitLabTrust' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 public static class OrbitLabTrust {
-    public static bool Accept(object sender, X509Certificate cert, X509Chain chain, SslPolicyErrors errors) { return true; }
+    public static X509Certificate2 PinnedCa;
+    // Accepts only a certificate for the requested host name whose chain ends in the pinned Orbit root CA.
+    public static bool Accept(object sender, X509Certificate cert, X509Chain chain, SslPolicyErrors errors) {
+        if (cert == null || PinnedCa == null) return false;
+        if ((errors & SslPolicyErrors.RemoteCertificateNotAvailable) != 0) return false;
+        if ((errors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0) return false;
+        using (X509Chain own = new X509Chain()) {
+            own.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            own.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
+            own.ChainPolicy.ExtraStore.Add(PinnedCa);
+            if (chain != null) { foreach (X509ChainElement e in chain.ChainElements) own.ChainPolicy.ExtraStore.Add(e.Certificate); }
+            own.Build(new X509Certificate2(cert));
+            foreach (X509ChainStatus st in own.ChainStatus) {
+                if (st.Status != X509ChainStatusFlags.NoError && st.Status != X509ChainStatusFlags.UntrustedRoot) return false;
+            }
+            int n = own.ChainElements.Count;
+            if (n < 2) return false;
+            return string.Equals(own.ChainElements[n - 1].Certificate.Thumbprint, PinnedCa.Thumbprint, StringComparison.OrdinalIgnoreCase);
+        }
+    }
 }
 '@
-        }
-        $s.Trust = [Delegate]::CreateDelegate([System.Net.Security.RemoteCertificateValidationCallback], [OrbitLabTrust].GetMethod('Accept'))
     }
+    [OrbitLabTrust]::PinnedCa = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($CaPath)
+    $s.Trust = [Delegate]::CreateDelegate([System.Net.Security.RemoteCertificateValidationCallback], [OrbitLabTrust].GetMethod('Accept'))
     return $s
 }
 

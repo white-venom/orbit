@@ -40,13 +40,19 @@ $devices = @(
     (Dev 17 'REALPC' '10.0.2.15' 2 'agent'),                      # agent device on a lab IP: not "unknown/scan"
     (Dev 18 'old-lab' '192.168.5.80' 1 'agent' 'retired'),        # already retired
     (Dev 19 '10.77.4.20' '10.77.4.20' $null 'scan' 'pending'),
-    (Dev 20 'WIN-OBU4J742GQC' '192.168.5.67' 2)
+    (Dev 20 'WIN-OBU4J742GQC' '192.168.5.67' 2),
+    (Dev 21 'manual-printer' '10.0.3.7' $null 'manual' 'pending'),   # not a scan find
+    (Dev 22 'rdp-client' '10.0.2.44' $null 'rdp' 'pending'),
+    (Dev 23 'RDPSRV1' '192.168.5.90' 2)
 )
+$devices[-1] | Add-Member serves_room_id 1
+
 $codes = @(
     [pscustomobject]@{ id = 1; label = 'Ops test lab PCs 2026-10-04'; revoked = $false },
     [pscustomobject]@{ id = 2; label = 'Ops test lab PCs old'; revoked = $true },
     [pscustomobject]@{ id = 3; label = 'Head office rollout'; revoked = $false },
-    [pscustomobject]@{ id = 4; label = 'ops test lab PCs lower'; revoked = $false }
+    [pscustomobject]@{ id = 4; label = 'ops test lab PCs lower'; revoked = $false },
+    [pscustomobject]@{ id = 5; label = 'Branch install'; revoked = $false; room_id = 1 }
 )
 $packages = @(
     [pscustomobject]@{ id = 1; name = '7-Zip'; version = '24.09'; notes = 'Lab test package for the demo' },
@@ -60,7 +66,8 @@ $networks = @(
     [pscustomobject]@{ id = 4; cidr = '10.77.5.0/16'; source = 'manual'; devices_total = 0 },
     [pscustomobject]@{ id = 5; cidr = '192.168.5.0/24'; source = 'firewall'; devices_total = 40 },
     [pscustomobject]@{ id = 6; cidr = '10.0.4.0/24'; source = 'manual'; devices_total = 0 },
-    [pscustomobject]@{ id = 7; cidr = '10.0.2.0/24'; source = 'firewall'; devices_total = 0 }
+    [pscustomobject]@{ id = 7; cidr = '10.0.2.0/24'; source = 'firewall'; devices_total = 0 },
+    [pscustomobject]@{ id = 8; cidr = '192.168.9.0/24'; source = 'manual'; devices_total = 0; room_id = 1 }
 )
 
 Write-Host 'Selection'
@@ -84,6 +91,19 @@ Write-Host 'A device with any name in the lab room is lab data'
 $extra = $devices + (Dev 99 'Hidden' '192.168.5.99' 1)
 $p2 = Get-OrbitLabPlan $extra $rooms $codes $packages $networks
 Check 'a device in the lab room is lab data' (@($p2.Devices | Where-Object { $_.Id -eq 99 }).Count -eq 1)
+
+Check 'only scan finds on a lab IP are selected (manual / rdp / agent are not)' (@(21, 22, 17 | Where-Object { $devIds -contains $_ }).Count -eq 0)
+Check 'links cleared by deleting the room are listed' ((@($plan.Links | Where-Object { $_ -like 'Server #23*' }).Count -eq 1) -and (@($plan.Links | Where-Object { $_ -like 'Network #8*' }).Count -eq 1) -and (@($plan.Links | Where-Object { $_ -like 'Install code #5*' }).Count -eq 1))
+Check 'a lab code is not listed as a link' (@($plan.Links | Where-Object { $_ -like 'Install code #1 *' }).Count -eq 0)
+$shown = (Write-OrbitLabPlan $plan 6>&1 | Out-String)
+Check 'preview says why 7-Zip goes and that another 7-Zip is kept' ($shown -like '*Lab test package*7-Zip without that note is kept*')
+Check 'preview shows the links' ($shown -like '*Links cleared by deleting the lab room*')
+
+Write-Host 'Certificate pinning'
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($script, [ref]$null, [ref]$null)
+$names = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+Check '-SkipCertCheck is gone, -CaPath exists' (($names -notcontains 'SkipCertCheck') -and ($names -contains 'CaPath'))
+Check 'no certificate callback that accepts everything' ((Get-Content -LiteralPath $script -Raw) -notmatch 'return true; \}\s*\}')
 
 Write-Host 'Helpers'
 Check 'hostname rule' ((Test-OrbitLabHostname 'ORBIT-LAB-02') -and (Test-OrbitLabHostname 'orbit-lab-x') -and -not (Test-OrbitLabHostname 'orbit-lab') -and -not (Test-OrbitLabHostname 'Orbit-Lab-1') -and -not (Test-OrbitLabHostname 'XORBIT-LAB-1'))
