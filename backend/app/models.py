@@ -45,6 +45,9 @@ class Room(Base):
     branch_id: Mapped[int] = mapped_column(ForeignKey("branches.id"), index=True)
     name: Mapped[str] = mapped_column(String(120))
     code: Mapped[str] = mapped_column(String(20))
+    # What the room is for: office | trading | server | other (0021). PC placement (app/placement.py) uses it: a PC
+    # that is not a trading PC must not be used for trading outside a trading room, above all in a server room.
+    kind: Mapped[str] = mapped_column(String(20), default="office", server_default="office")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     branch: Mapped[Branch] = relationship(back_populates="rooms")
@@ -905,3 +908,99 @@ class RestrictionRequest(Base):
     decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     note: Mapped[str | None] = mapped_column(String(200), nullable=True)
     unlock_id: Mapped[int | None] = mapped_column(ForeignKey("restriction_unlocks.id"), nullable=True)
+
+
+# ---- In-dashboard alerts (app/alerts.py) -------------------------------------------------------------------------
+
+
+class Alert(Base):
+    """One thing that needs a person's eye. `key` groups repeats: while an alert with that key is open or acknowledged,
+    a new raise only bumps last_at / count. status: open | acked | resolved."""
+
+    __tablename__ = "alerts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    rule: Mapped[str] = mapped_column(String(48), index=True)
+    severity: Mapped[str] = mapped_column(String(12))  # critical | warning | info
+    status: Mapped[str] = mapped_column(String(12), index=True, default="open")
+    key: Mapped[str] = mapped_column(String(160), index=True)
+    title: Mapped[str] = mapped_column(String(255))
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    device_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    room_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    branch_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    line_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    firewall_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    first_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
+    count: Mapped[int] = mapped_column(Integer, default=1)
+    acked_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    acked_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ack_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    resolve_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    muted_until: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+
+# ---- PC placement: wrong room and wrong role (app/placement.py) ---------------------------------------------------
+
+
+class RoomIpRange(Base):
+    """IPv4 addresses that belong to one room ("add IPs room wise"), first to last address included. Ranges never
+    overlap (routers/placement.py refuses it). A PC with an address inside is seen in that room."""
+
+    __tablename__ = "room_ip_ranges"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    room_id: Mapped[int] = mapped_column(ForeignKey("rooms.id"), index=True)
+    start_ip: Mapped[str] = mapped_column(String(45))
+    end_ip: Mapped[str] = mapped_column(String(45))
+    label: Mapped[str] = mapped_column(String(80), default="")
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class DevicePlacement(Base):
+    """Where a PC seems to be compared to its assigned room, from the last check (app/placement.py).
+
+    baseline: what the PC looked like when it was last known in place ({room_id, ips, gateways, monitors, switch});
+    observed: the same from the last check plus the room scores and the role check. status: ok | possible_move |
+    moved | role_misuse | unknown. evidence: [{signal, room_id, weight, text, against}] in plain English.
+    mismatch_streak: checks in a row with strong evidence for another room (2 make it "moved")."""
+
+    __tablename__ = "device_placement"
+
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), primary_key=True)
+    baseline: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    baseline_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    observed: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    observed_room_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="unknown", index=True)
+    confidence: Mapped[int] = mapped_column(Integer, default=0)
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    mismatch_streak: Mapped[int] = mapped_column(Integer, default=0)
+    first_mismatch_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    last_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    snooze_until: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    snooze_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    snoozed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    move_back_requested_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    move_back_requested_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class PlacementHistory(Base):
+    """What happened to a PC's placement: detected | resolved | move_back_requested | room_changed | snoozed |
+    rebaselined | role_misuse. by_user is "" for Orbit's own checks."""
+
+    __tablename__ = "placement_history"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
+    kind: Mapped[str] = mapped_column(String(24))
+    from_room_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    to_room_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    by_user: Mapped[str] = mapped_column(String(64), default="")
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)

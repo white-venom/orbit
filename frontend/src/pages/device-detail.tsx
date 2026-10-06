@@ -55,6 +55,7 @@ import { canPurge } from '@/lib/device-purge'
 import { PendingNotice } from './device-pending'
 import { DeviceIdentityAlert } from '@/components/device-identity-alert'
 import { DeviceControls } from '@/components/device-controls'
+import { PlacementChip } from '@/components/placement-dialog'
 import { DeviceAssignmentCard } from '@/components/device-assignment-card'
 import { DiskHealthCard } from '@/components/disk-health-card'
 import { RestrictionsCard } from '@/components/restrictions-card'
@@ -339,6 +340,8 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
                 <StatusBadge status={inet} />
               )}
               {d.health !== 'ok' ? <StatusBadge status={healthStatus[d.health]} /> : null}
+              {/* PC placement: in its room / wrong room / wrong role (shown once checked); a click opens the details. */}
+              {d.state === 'approved' ? <PlacementChip deviceId={d.id} /> : null}
             </>
           )}
         </div>

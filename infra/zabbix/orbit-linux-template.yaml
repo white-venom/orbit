@@ -240,6 +240,22 @@ zabbix_export:
           tags:
             - tag: component
               value: network
+        - uuid: 7d2a9f4e1b6c4a83b0e5c1f8a3d62e97
+          name: 'Orbit: USB and peripheral events (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.usb
+          delay: 1m
+          timeout: 30s
+          history: 7d
+          value_type: TEXT
+          description: 'Agent 0.3.1: USB and peripheral events since the previous run: plugged in, unplugged, plugged in while the PC was off (seen at boot, with a time window) and plugged in and removed while the agent was not watching. Same shape as on Windows (docs/usb-events.md). An unchanged value is not stored (heartbeat 1h).'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
+          tags:
+            - tag: component
+              value: security
       discovery_rules:
         - uuid: 5c644532eae147d6b2021e7a7471ca52
           name: 'Network interfaces discovery'

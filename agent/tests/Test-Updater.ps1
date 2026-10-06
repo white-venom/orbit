@@ -86,7 +86,7 @@ try {
     $paths = @($m.files | ForEach-Object { $_.path })
     Add-Result 'manifest lists updater, installer, policy engine, key, VERSION; no tests/READMEs/binaries' (
         ($paths -contains 'updater/updater.ps1') -and ($paths -contains 'installer/Install-Orbit.ps1') -and
-        ($paths -contains 'policy/Orbit-Policy.ps1') -and ($paths -contains 'policy/OrbitPolicy.Common.ps1') -and ($paths -contains 'collectors/policy.ps1') -and
+        ($paths -contains 'policy/Orbit-Policy.ps1') -and ($paths -contains 'policy/OrbitPolicy.Common.ps1') -and ($paths -contains 'collectors/policy.ps1') -and ($paths -contains 'collectors/usb.ps1') -and
         ($paths -contains 'installer/update-pubkey.txt') -and ($paths -contains 'VERSION') -and
         -not ($paths | Where-Object { $_ -match 'tests/|README|\.msi$|\.exe$|Push-OrbitInstall' })) ("$($paths.Count) files")
     Add-Result 'package carries the session relaunch (old helpers / tray icons restarted after the update)' (

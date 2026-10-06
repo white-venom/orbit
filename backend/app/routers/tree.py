@@ -5,12 +5,12 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 
 from .. import audit
 from ..deps import DbDep, ProviderDep, ScopeDep, UserDep, require_permission
 from ..errors import ApiError, not_found
-from ..models import Branch, Device, Firewall, Line, Network, Room, User
+from ..models import Branch, Device, Firewall, Line, Network, Room, RoomIpRange, User
 from ..providers.base import DeviceLive
 from ..rdp_clients import fleet_live
 from ..schemas import BranchIn, BranchOut, BranchPatch, RoomIn, RoomOut, RoomPatch
@@ -38,6 +38,8 @@ def tree(db: DbDep, provider: ProviderDep, scope: ScopeDep, _: UserDep) -> list[
         elif state == "offline":
             per_room[d.room_id][2] += 1
     out: list[BranchOut] = []
+    # PC placement: how many IP ranges each room has (the Locations page's "IP ranges" chip).
+    ranges = dict(db.execute(select(RoomIpRange.room_id, func.count()).group_by(RoomIpRange.room_id)).tuples().all())
     for b in db.scalars(select(Branch).order_by(Branch.is_head_office.desc(), Branch.code)).all():
         if not scope.sees_branch(b.id):
             continue
@@ -46,7 +48,19 @@ def tree(db: DbDep, provider: ProviderDep, scope: ScopeDep, _: UserDep) -> list[
             if not scope.sees_room(r.id, b.id):
                 continue
             on, tot, off = per_room.get(r.id, [0, 0, 0])
-            rooms.append(RoomOut(id=r.id, branch_id=b.id, name=r.name, code=r.code, online=on, total=tot, offline=off))
+            rooms.append(
+                RoomOut(
+                    id=r.id,
+                    branch_id=b.id,
+                    name=r.name,
+                    code=r.code,
+                    online=on,
+                    total=tot,
+                    offline=off,
+                    kind=r.kind or "office",
+                    ip_ranges=ranges.get(r.id, 0),
+                )
+            )
         out.append(
             BranchOut(
                 id=b.id,
@@ -68,14 +82,14 @@ def _branch_out(b: Branch) -> BranchOut:
         name=b.name,
         code=b.code,
         is_head_office=b.is_head_office,
-        rooms=[RoomOut(id=r.id, branch_id=b.id, name=r.name, code=r.code, online=0, total=0) for r in b.rooms],
+        rooms=[_room_out(r) for r in b.rooms],
         online=0,
         total=0,
     )
 
 
 def _room_out(r: Room) -> RoomOut:
-    return RoomOut(id=r.id, branch_id=r.branch_id, name=r.name, code=r.code, online=0, total=0)
+    return RoomOut(id=r.id, branch_id=r.branch_id, name=r.name, code=r.code, online=0, total=0, kind=r.kind or "office")
 
 
 def _code_taken(db: DbDep, code: str, exclude: int | None = None) -> bool:
@@ -160,6 +174,7 @@ def delete_branch(
         db.execute(update(Device).where(Device.room_id.in_(room_ids)).values(room_id=None))
         db.execute(update(Device).where(Device.serves_room_id.in_(room_ids)).values(serves_room_id=None))
         db.execute(update(Network).where(Network.room_id.in_(room_ids)).values(room_id=None))
+        db.execute(delete(RoomIpRange).where(RoomIpRange.room_id.in_(room_ids)))
     for model in (Line, Firewall, Network):
         db.execute(update(model).where(model.branch_id == b.id).values(branch_id=None))
     # Install codes and Orbit Setup enrollments that pointed here keep working, without a preselected place.
@@ -188,7 +203,7 @@ def create_room(body: RoomIn, request: Request, db: DbDep, scope: ScopeDep, user
     require_branch(scope, body.branch_id)
     if _room_code_taken(db, body.branch_id, body.code):
         raise ApiError(409, "code_exists", "A room with this code already exists in the branch")
-    r = Room(branch_id=body.branch_id, name=body.name, code=body.code.upper())
+    r = Room(branch_id=body.branch_id, name=body.name, code=body.code.upper(), kind=body.kind)
     db.add(r)
     db.flush()
     audit.record(db, request, user, "room.create", "room", r.id, body.model_dump(), commit=False)
@@ -242,6 +257,7 @@ def delete_room(room_id: int, request: Request, db: DbDep, scope: ScopeDep, user
     db.execute(update(Device).where(Device.room_id == r.id).values(room_id=None))
     db.execute(update(Device).where(Device.serves_room_id == r.id).values(serves_room_id=None))
     db.execute(update(Network).where(Network.room_id == r.id).values(room_id=None))
+    db.execute(delete(RoomIpRange).where(RoomIpRange.room_id == r.id))  # PC placement: its IP ranges go with it
     forget_rooms(db, [r.id])
     audit.record(db, request, user, "room.delete", "room", r.id, {"code": r.code, "name": r.name}, commit=False)
     db.delete(r)

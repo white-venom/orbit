@@ -34,6 +34,10 @@ def test_permission_catalog(admin: TestClient) -> None:
         "restrictions.unlock",
         "firewall.control",
         "audit.view",
+        "alerts.view",
+        "alerts.manage",
+        "placement.view",
+        "placement.manage",
     }
     phases = {p["key"]: p["phase"] for p in cat}
     assert phases["devices.view"] == 1

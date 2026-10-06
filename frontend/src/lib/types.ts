@@ -49,6 +49,10 @@ export type Permission =
   | 'restrictions.unlock'
   | 'firewall.control'
   | 'audit.view'
+  | 'alerts.view'
+  | 'alerts.manage'
+  | 'placement.view'
+  | 'placement.manage'
 
 export type Ts = string
 
@@ -143,6 +147,9 @@ export interface Room {
   total: number
   /** Really offline (the rest of total - online is unknown). */
   offline?: number
+  /** PC placement: what the room is for (office | trading | server | other), and how many IP ranges it has. */
+  kind?: 'office' | 'trading' | 'server' | 'other'
+  ip_ranges?: number
 }
 
 export interface Branch {

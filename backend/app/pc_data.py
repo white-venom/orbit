@@ -48,6 +48,7 @@ from .linux import is_linux
 from .models import AppSetting, AppUsageDay, Device, DeviceEvent, Event, UserActivityDay
 from .providers.base import Provider
 from .timeutil import parse_ts, utcnow
+from .usb_events import usb_title
 
 log = logging.getLogger("orbit.pc_data")
 
@@ -60,11 +61,24 @@ EVENTS_FIRST_LOOKBACK = 24 * 3600
 MIN_AGENT = "0.2.4"
 ADMIN_SNAPSHOT_KEY = "pc_data.local_admins"
 
-AGENT_EVENT_KINDS = ("usb_connected", "bsod", "app_crash", "app_hang")
+KEY_USB = "orbit.usb"  # same value shape as orbit.events (collectors/usb.ps1, docs/usb-events.md)
+AGENT_EVENT_KINDS = (
+    "usb_connected",
+    "usb_removed",
+    "usb_at_boot",
+    "usb_unseen",
+    "bsod",
+    "app_crash",
+    "app_hang",
+)
 ADMIN_EVENT_KINDS = ("admin_added", "admin_removed")
-EVENT_KINDS = AGENT_EVENT_KINDS + ADMIN_EVENT_KINDS
+HARDWARE_EVENT_KINDS = ("hw_changed",)  # written by app/hw_change.py
+EVENT_KINDS = AGENT_EVENT_KINDS + ADMIN_EVENT_KINDS + HARDWARE_EVENT_KINDS
 DEFAULT_TITLES = {
     "usb_connected": "USB drive connected",
+    "usb_removed": "USB device unplugged",
+    "usb_at_boot": "USB device was plugged in while the PC was off",
+    "usb_unseen": "USB device was plugged in and removed while Orbit was not watching",
     "bsod": "Blue screen",
     "app_crash": "App crashed",
     "app_hang": "App stopped responding",
@@ -199,12 +213,15 @@ def parse_events(value: Any) -> list[dict[str, Any]]:
         if at is None or not key or key.lower().startswith("admin"):
             continue
         kind = str(e["kind"])
+        detail = _clean_detail(e.get("detail"))
+        # USB events: the dashboard's own plain wording (app/usb_events.py); old 0.2.4 rows keep the agent's title.
+        title = usb_title(kind, detail, at) or pc_inventory.clip(e.get("title"), 255) or DEFAULT_TITLES[kind]
         out.append(
             {
                 "kind": kind,
                 "at": at,
-                "title": pc_inventory.clip(e.get("title"), 255) or DEFAULT_TITLES[kind],
-                "detail": _clean_detail(e.get("detail")),
+                "title": title[:255],
+                "detail": detail,
                 "key": key,
             }
         )
@@ -404,9 +421,9 @@ def run_zabbix_pc_data(db: Session, client: Any, state: PcDataState, now: dateti
     by_host = {str(d.zabbix_host_id): d for d in devices}
     res.devices = len(by_host)
     if by_host:
-        items = client.item_get(hostids=list(by_host), filter={"key_": [KEY_ACTIVITY, KEY_EVENTS]})
+        items = client.item_get(hostids=list(by_host), filter={"key_": [KEY_ACTIVITY, KEY_EVENTS, KEY_USB]})
         act = [it for it in items if it.get("key_") == KEY_ACTIVITY and str(it.get("hostid")) in by_host]
-        evs = [it for it in items if it.get("key_") == KEY_EVENTS and str(it.get("hostid")) in by_host]
+        evs = [it for it in items if it.get("key_") in (KEY_EVENTS, KEY_USB) and str(it.get("hostid")) in by_host]
         dev_of = {str(it["itemid"]): by_host[str(it["hostid"])] for it in act + evs}
 
         # Work hours / app usage: the newest value per device and day wins.

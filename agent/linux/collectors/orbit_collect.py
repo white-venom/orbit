@@ -10,7 +10,7 @@ Zabbix Agent 2 runs one item per call through the UserParameters in zabbix/zabbi
 Items (same keys and JSON shapes as the Windows agent, docs/zabbix-items.md; the Linux differences are listed in
 agent/linux/README.md):
     orbit.inventory  orbit.ips  orbit.software  orbit.ports  orbit.internet  orbit.internet.detail
-    orbit.users  orbit.users.count  orbit.sessions  orbit.idle  orbit.logons  orbit.security  orbit.neighbors
+    orbit.users  orbit.users.count  orbit.sessions  orbit.idle  orbit.logons  orbit.security  orbit.neighbors  orbit.usb
 
 Every item: one compact JSON document on stdout (orbit.internet: one word), nothing on stderr (Zabbix Agent 2 would
 mix it into the value), exit code 0, done in a few seconds (a watchdog stops it after 18 s). When something fails,
@@ -3064,9 +3064,17 @@ def _mesh_age(old):
     return 300 if (old or {}).get('installed') and not (old or {}).get('mesh_node_id') else 3600
 
 
+def root_part_usbklog():
+    """The USB lines of the kernel log of the last 2 hours with their wall-clock times (the zabbix user usually may not
+    read the journal). orbit.usb reads them for the exact time of a plug or unplug."""
+    lines = usb_klog_lines(2 * 3600)
+    return {'lines': lines[-600:]}
+
+
 ROOT_PARTS = (('ports', 0, root_part_ports), ('failed', 0, root_part_failed), ('firewall', 0, root_part_firewall),
               ('admins', 0, root_part_admins), ('hw', 3600, root_part_hw), ('mesh', _mesh_age, root_part_mesh),
-              ('smart', 3600, root_part_smart), ('updates', 6 * 3600, root_part_updates))
+              ('smart', 3600, root_part_smart), ('updates', 6 * 3600, root_part_updates),
+              ('usbklog', 0, root_part_usbklog))
 SLOW_PARTS = ('smart', 'updates')
 
 
@@ -3121,7 +3129,320 @@ def root_refresh(force=False, skip_slow=False, only=None):
 
 # ================================================================ main
 
+# ================================================================ USB and peripheral events (orbit.usb)
+# Same events, kinds and detail as the Windows collector (usb.ps1, docs/usb-events.md): usb_connected, usb_removed,
+# usb_at_boot (plugged in while the PC was off: the time is a window), usb_unseen (plugged in and removed while nobody looked).
+# Sources: /sys/bus/usb/devices (what is plugged in), lsblk (disk size, mount point, label), the kernel log through the root
+# part "usbklog" (exact plug / unplug times) and a state file (the set seen last time, the boot id).
+
+USB_STATE_FILE = 'usb-state.json'
+USB_KINDS = ('usb_connected', 'usb_removed', 'usb_at_boot', 'usb_unseen')
+USB_PORT_RE = re.compile(r'^\d+-\d+(\.\d+)*$')
+USB_BLOCK_PORT_RE = re.compile(r'/(\d+-\d+(?:\.\d+)*)/\d+-\d+(?:\.\d+)*:\d+\.\d+/')
+USB_KLOG_RE = re.compile(r'^(\d{9,}(?:\.\d+)?)\s+\S+\s+kernel:\s+(?:\[\s*[\d.]+\]\s*)?usb (\d+-\d+(?:\.\d+)*): (.*)$')
+USB_VENDORS = {
+    '046d': 'Logitech', '0781': 'SanDisk', '058f': 'Alcor', '090c': 'Silicon Motion', '0951': 'Kingston', '13fe': 'Kingston',
+    '0930': 'Toshiba', '054c': 'Sony', '18d1': 'Google', '04e8': 'Samsung', '05ac': 'Apple', '0bda': 'Realtek',
+    '04f2': 'Chicony', '413c': 'Dell', '03f0': 'HP', '17ef': 'Lenovo', '045e': 'Microsoft', '04b8': 'Epson',
+    '04a9': 'Canon', '04f9': 'Brother', '152d': 'JMicron', '174c': 'ASMedia', '1058': 'Western Digital',
+    '0bc2': 'Seagate', '12d1': 'Huawei', '2717': 'Xiaomi', '22b8': 'Motorola', '0b05': 'ASUS', '1532': 'Razer',
+}
+USB_BIG_DISK = 128e9
+
+
+def usb_read_sysfs(base='/sys/bus/usb/devices'):
+    """The USB devices plugged in now (root hubs and interfaces left out), from sysfs."""
+    out = []
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return out
+    for n in names:
+        if not USB_PORT_RE.match(n):
+            continue
+        d = os.path.join(base, n)
+        ifaces = []
+        for i in sorted(glob.glob(os.path.join(d, n + ':*'))):
+            ifaces.append({'class': (read_line(os.path.join(i, 'bInterfaceClass')) or '').lower(),
+                           'subclass': (read_line(os.path.join(i, 'bInterfaceSubClass')) or '').lower(),
+                           'protocol': (read_line(os.path.join(i, 'bInterfaceProtocol')) or '').lower()})
+        out.append({'port': n, 'vid': (read_line(os.path.join(d, 'idVendor')) or '').lower(),
+                    'pid': (read_line(os.path.join(d, 'idProduct')) or '').lower(),
+                    'manufacturer': read_line(os.path.join(d, 'manufacturer')), 'product': read_line(os.path.join(d, 'product')),
+                    'serial': read_line(os.path.join(d, 'serial')), 'dev_class': (read_line(os.path.join(d, 'bDeviceClass')) or '').lower(),
+                    'removable': read_line(os.path.join(d, 'removable')), 'ifaces': ifaces})
+    return out
+
+
+def usb_classify(dev):
+    """storage | phone | keyboard | mouse | printer | camera | audio | network | hub | bluetooth | other."""
+    cl = [i['class'] for i in dev.get('ifaces') or []] + [dev.get('dev_class') or '']
+    name = ' '.join(str(dev.get(k) or '') for k in ('manufacturer', 'product'))
+    protos = [(i['class'], i['protocol']) for i in dev.get('ifaces') or []]
+    ifc = [i for i in dev.get('ifaces') or []]
+    if '08' in cl:
+        return 'storage'
+    if any(i['class'] == '06' and i['subclass'] == '01' for i in ifc) or re.search(r'(?i)\bMTP\b|iPhone|Android|Portable Device', name):
+        return 'phone'
+    if ('03', '01') in protos or re.search(r'(?i)\bkeyboard\b', name):
+        return 'keyboard'
+    if ('03', '02') in protos or re.search(r'(?i)\bmouse\b', name):
+        return 'mouse'
+    if '07' in cl:
+        return 'printer'
+    if '0e' in cl:
+        return 'camera'
+    if '01' in cl and '03' not in cl:
+        return 'audio'
+    if any(i['class'] in ('02', '0a') and i['subclass'] == '06' for i in ifc) or re.search(r'(?i)ethernet|lan adapter', name):
+        return 'network'
+    if 'e0' in cl:
+        return 'bluetooth'
+    if '09' in cl:
+        return 'hub'
+    return 'other'
+
+
+def usb_block_port(name, realpath=os.path.realpath):
+    """The USB port ("1-2") a block device hangs under, from its sysfs path."""
+    m = USB_BLOCK_PORT_RE.search(realpath('/sys/block/' + name) + '/')
+    return m.group(1) if m else None
+
+
+def usb_parse_lsblk(text, port_of=usb_block_port):
+    """port -> {size, vendor, model, mount, label, fs} for the USB disks in `lsblk -J -b` output."""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return {}
+    out = {}
+    for d in (data.get('blockdevices') if isinstance(data, dict) else None) or []:
+        if not isinstance(d, dict) or (d.get('tran') or '') != 'usb':
+            continue
+        port = port_of(d.get('name') or '')
+        if not port:
+            continue
+        mount = label = fs = None
+        for x in [d] + [c for c in d.get('children') or [] if isinstance(c, dict)]:
+            mount = mount or clean_text(x.get('mountpoint'), 200)
+            label = label or clean_text(x.get('label'), 64)
+            fs = fs or clean_text(x.get('fstype'), 16)
+        size = to_int(d.get('size'))
+        cur = out.get(port)
+        if cur is None or (size or 0) > (cur['size'] or 0):
+            out[port] = {'size': size, 'vendor': clean_text(d.get('vendor'), 64), 'model': clean_text(d.get('model'), 128),
+                         'mount': mount, 'label': label, 'fs': fs}
+    return out
+
+
+def usb_entries(devs, disks):
+    """The devices the dashboard cares about: one dict per physical device, built-in ones (fixed ports, radios, hubs) dropped."""
+    out = []
+    for d in devs:
+        cls = usb_classify(d)
+        removable = d.get('removable')
+        if removable == 'fixed' or cls == 'bluetooth' or (cls == 'hub' and removable != 'removable'):
+            continue
+        disk = disks.get(d['port']) or {}
+        vendor = disk.get('vendor') or d.get('manufacturer') or USB_VENDORS.get(d['vid'])
+        product = disk.get('model') or d.get('product')
+        name = ' '.join(x for x in (vendor, product) if x)
+        if vendor and product and product.lower().startswith(vendor.lower()):
+            name = product
+        serial = d.get('serial')
+        out.append({
+            'devid': '%s:%s:%s' % (d['vid'], d['pid'], serial.lower() if serial else 'port' + d['port']),
+            'class': cls, 'name': (name or 'USB device %s:%s' % (d['vid'], d['pid']))[:128], 'vendor': clean_text(vendor, 64),
+            'product': clean_text(product, 128), 'vid': d['vid'], 'pid': d['pid'], 'serial': clean_text(serial, 128),
+            'unique_serial': bool(serial), 'size_bytes': disk.get('size'), 'drive': disk.get('mount'),
+            'label': disk.get('label'), 'fs': disk.get('fs'), 'port': d['port']})
+    return out
+
+
+def usb_parse_klog(lines):
+    """Plug sessions from kernel log lines (journalctl -k -o short-unix): [{port, vid, pid, product, manufacturer, serial,
+    start, end}], oldest first. `end` is None while the device is plugged in."""
+    sessions, cur = [], {}
+    for line in lines or []:
+        m = USB_KLOG_RE.match(line)
+        if not m:
+            continue
+        ts, port, msg = float(m.group(1)), m.group(2), m.group(3)
+        if re.match(r'new (low|full|high|super)[-\w]* USB device number', msg):
+            s = {'port': port, 'vid': None, 'pid': None, 'product': None, 'manufacturer': None, 'serial': None, 'start': ts, 'end': None}
+            cur[port] = s
+            sessions.append(s)
+            continue
+        s = cur.get(port)
+        if s is None:
+            continue
+        mm = re.match(r'New USB device found, idVendor=([0-9a-fA-F]{4}), idProduct=([0-9a-fA-F]{4})', msg)
+        if mm:
+            s['vid'], s['pid'] = mm.group(1).lower(), mm.group(2).lower()
+        elif msg.startswith('Product: '):
+            s['product'] = clean_text(msg[9:], 128)
+        elif msg.startswith('Manufacturer: '):
+            s['manufacturer'] = clean_text(msg[14:], 64)
+        elif msg.startswith('SerialNumber: '):
+            s['serial'] = clean_text(msg[14:], 128)
+        elif msg.startswith('USB disconnect'):
+            s['end'] = ts
+            cur.pop(port, None)
+    return sessions
+
+
+def usb_klog_lines(since_s, max_lines=2000):
+    """USB lines of the kernel log of the last `since_s` seconds (needs journal access: root, or the adm / systemd-journal group)."""
+    rc, out = run(['journalctl', '-k', '-o', 'short-unix', '--no-pager', '-q', '--since', '@%d' % int(time.time() - since_s)], 6)
+    if rc != 0:
+        return []
+    return [l for l in out.splitlines() if ' kernel: ' in l and ' usb ' in l][-max_lines:]
+
+
+def _usb_match(entry, sess):
+    if not sess.get('vid') or entry['vid'] != sess['vid'] or entry['pid'] != sess['pid']:
+        return False
+    if entry['serial'] or sess.get('serial'):
+        return (entry['serial'] or '').lower() == (sess.get('serial') or '').lower()
+    return entry['port'] == sess['port']
+
+
+def usb_label(e):
+    cls = e['class']
+    if cls == 'storage':
+        return 'USB disk' if (e.get('size_bytes') or 0) > USB_BIG_DISK else 'Pen drive'
+    return {'phone': 'Phone', 'keyboard': 'Keyboard', 'mouse': 'Mouse', 'printer': 'Printer', 'camera': 'Camera',
+            'audio': 'Audio device', 'network': 'USB network adapter', 'hub': 'USB hub'}.get(cls, 'USB device')
+
+
+def usb_event(kind, e, at, source, w_from, w_to, user):
+    import hashlib
+    size = e.get('size_bytes')
+    gb = ' %g GB' % round(size / 1e9, 1) if size else ''
+    what = '%s %s%s' % (usb_label(e), e['name'], gb)
+    title = {'usb_connected': what + ' plugged in', 'usb_removed': what + ' unplugged',
+             'usb_at_boot': what + ' was plugged in while the PC was off (seen at boot)'}.get(
+        kind, what + ' was plugged in and removed while Orbit was not watching')
+    if user and kind in ('usb_connected', 'usb_removed'):
+        title += ' (user %s)' % user
+    digest = hashlib.sha1(e['devid'].encode('utf-8')).hexdigest()[:12]
+    detail = {'class': e['class'], 'name': e['name'], 'vendor': e['vendor'], 'product': e['product'], 'vid': e['vid'],
+              'pid': e['pid'], 'serial': e['serial'], 'unique_serial': e['unique_serial'], 'size_bytes': e['size_bytes'],
+              'drive': e['drive'], 'label': e['label'], 'fs': e['fs'], 'user': user, 'source': source,
+              'window_from': iso_or_none(w_from), 'window_to': iso_or_none(w_to)}
+    return {'kind': kind, 'at': iso_or_none(at), 'title': title, 'detail': detail,
+            'key': 'usb:%s:%s%s:%s:%d' % (kind[4:], e['vid'], e['pid'], digest, int(at // 60))}
+
+
+def usb_reconcile(state, entries, sessions, now, boot_id, boot_ts, user=None, gap_s=300, grace_s=120):
+    """State of the previous run (None = first run) + what is plugged in + kernel-log sessions -> (events, new state).
+    state = {'snapshot_at', 'boot_id', 'present': {devid: entry}, 'seen': {key: ts}}."""
+    first = state is None
+    prev = {} if first else dict(state.get('present') or {})
+    snap = None if first else float(state.get('snapshot_at') or 0)
+    rebooted = (not first and bool(state.get('boot_id')) and bool(boot_id) and state['boot_id'] != boot_id)
+    gap = not first and not rebooted and now - snap > gap_s
+    seen = {} if first else dict(state.get('seen') or {})
+    present = {e['devid']: e for e in entries}
+    events = []
+
+    def recent(t):
+        return user if -120 <= now - t <= 600 else None
+
+    for devid, e in present.items():
+        if devid in prev or first:
+            continue
+        sess = None
+        for s in sessions:
+            if _usb_match(e, s) and s['start'] > snap - 2:
+                sess = s
+        if rebooted and (sess is None or sess['start'] <= boot_ts + grace_s):
+            events.append(usb_event('usb_at_boot', e, boot_ts, 'boot', snap, boot_ts, None))
+        elif sess is not None:
+            events.append(usb_event('usb_connected', e, sess['start'], 'log', snap, now, recent(sess['start'])))
+        else:
+            events.append(usb_event('usb_connected', e, now, 'live', snap, now, user))
+    for devid, e in prev.items():
+        if devid in present or first:
+            continue
+        sess = None
+        for s in sessions:
+            if _usb_match(e, s) and s['end'] and s['end'] > snap:
+                sess = s
+        if sess is not None and not rebooted:
+            events.append(usb_event('usb_removed', e, sess['end'], 'log', snap, now, recent(sess['end'])))
+        elif rebooted:
+            events.append(usb_event('usb_removed', e, boot_ts, 'boot', snap, boot_ts, None))
+        else:
+            events.append(usb_event('usb_removed', e, now, 'live', snap, now, user))
+    if not first:
+        known = list(present.values()) + list(prev.values())
+        for s in sessions:
+            if not s.get('vid') or s['start'] <= snap + 1 or any(_usb_match(e, s) for e in known):
+                continue
+            sk = '%s:%s:%s:%d' % (s['vid'], s['pid'], s.get('serial') or s['port'], int(s['start']))
+            if sk in seen:
+                continue
+            seen[sk] = now
+            vendor = s.get('manufacturer') or USB_VENDORS.get(s['vid'])
+            name = ' '.join(x for x in (vendor, s.get('product')) if x) or 'USB device %s:%s' % (s['vid'], s['pid'])
+            e = {'devid': '%s:%s:%s' % (s['vid'], s['pid'], (s.get('serial') or 'port' + s['port']).lower()), 'class': 'other',
+                 'name': name[:128], 'vendor': vendor, 'product': s.get('product'), 'vid': s['vid'], 'pid': s['pid'],
+                 'serial': s.get('serial'), 'unique_serial': bool(s.get('serial')), 'size_bytes': None, 'drive': None,
+                 'label': None, 'fs': None, 'port': s['port']}
+            if not rebooted and not gap:
+                events.append(usb_event('usb_connected', e, s['start'], 'log', snap, now, recent(s['start'])))
+                events.append(usb_event('usb_removed', e, s['end'] or now, 'log', snap, now, recent(s['end'] or now)))
+            else:
+                events.append(usb_event('usb_unseen', e, s['start'], 'log', s['start'], s['end'], None))
+    seen = {k: v for k, v in seen.items() if now - v < 3 * 86400}
+    events.sort(key=lambda x: x['at'])
+    return events, {'snapshot_at': now, 'boot_id': boot_id, 'present': present, 'seen': seen}
+
+
+def collect_usb():
+    now = time.time()
+    out = {'v': 1, 'events': [], 'present': None, 'logs': None, 'error': None}
+    raw = load_state_json(USB_STATE_FILE)
+    state = raw if isinstance(raw, dict) and raw.get('snapshot_at') else None
+    boot_id = (read_line('/proc/sys/kernel/random/boot_id') or '')
+    boot_ts = boot_time()
+    devs = usb_read_sysfs()
+    rc, lsb = run(['lsblk', '-J', '-b', '-o', 'NAME,SIZE,SERIAL,VENDOR,MODEL,TRAN,MOUNTPOINT,LABEL,FSTYPE'], 8)
+    entries = usb_entries(devs, usb_parse_lsblk(lsb) if rc == 0 else {})
+    part = read_root_part('usbklog')
+    lines = (part or {}).get('lines')
+    out['logs'] = 'root part' if lines is not None else 'journal'
+    if lines is None:
+        lines = usb_klog_lines(max(3600, now - (state['snapshot_at'] if state else now) + 120))
+        if not lines:
+            out['logs'] = 'unavailable'
+    sessions = usb_parse_klog(lines)
+    user = None
+    try:
+        for s in list_sessions()[0]:
+            if s.get('active') and not s.get('remote'):
+                user = s.get('user')
+                break
+    except Exception:
+        pass
+    events, new_state = usb_reconcile(state, entries, sessions, now, boot_id, boot_ts or now, user)
+    pending = list((state or {}).get('pending') or [])
+    allev = pending + events
+    out['events'] = allev[:50]
+    new_state['pending'] = allev[50:][-500:]
+    try:
+        write_state(USB_STATE_FILE, to_json(new_state))
+    except Exception as e:
+        out['error'] = short_error(e)
+    out['present'] = len(entries)
+    if out['events']:
+        out['collected_at'] = now_iso()
+    return out
+
+
 ITEMS = {
+    'orbit.usb': collect_usb,
     'orbit.inventory': collect_inventory,
     'orbit.ips': collect_ips,
     'orbit.software': collect_software,

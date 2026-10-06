@@ -3,27 +3,18 @@
 #   bsod           System log, Microsoft-Windows-WER-SystemErrorReporting 1001 ("rebooted from a bugcheck")
 #   app_crash      Application log, "Application Error" 1000
 #   app_hang       Application log, "Application Hang" 1002
-#   usb_connected  a USB storage device (pen drive, USB disk) was plugged in
+#   (USB and other peripheral events moved to collectors\usb.ps1, key orbit.usb: plug-ins while the PC was off,
+#   removals, phones, keyboards, ... See docs/usb-events.md.)
 # Output: {events:[{kind, at, title, detail:{...}, key}], collected_at, sources:{...}}, oldest first.
 # `key` is stable for the same event (the backend stores each key once per device, so a re-sent event is dropped).
 #
-# USB source (no audit policy or extra logging needed):
-#   1. Microsoft-Windows-Partition/Diagnostic, event 1006: written on every disk arrival, on by default since
-#      Windows 10 1709 / Server 2019, readable without admin, and it carries the maker, model, serial number and
-#      size. Only BusType 7 (USB) is used. A plug-in writes several 1006 events (arrival, partition rescans, and
-#      one on removal with an empty partition table), so a device counts once per 15 minutes (-UsbRepeatMinutes).
-#   2. Fallback when that log does not exist (older Windows): Microsoft-Windows-Kernel-PnP/Configuration 410
-#      ("device ... was started") for USBSTOR devices; maker, model and serial come from the device id.
-#   Not used: DriverFrameworks-UserMode (off by default), the Security log's 6416 (needs the "Plug and Play" audit
-#   policy), and the USBSTOR registry times (SYSTEM only, and only the last plug-in per device).
-#
-# Cursor: cache\events-cursor.json keeps, per log, the time and record id of the last event read, plus when each USB
-# serial was last reported. The first run looks back -FirstRunDays (30); at most -MaxEvents (200) are sent per run
+# Cursor: cache\events-cursor.json keeps, per log, the time and record id of the last event read, plus (old) USB
+# serials. The first run looks back -FirstRunDays (30); at most -MaxEvents (200) are sent per run
 # and the rest follow next run; reading stops after -BudgetMs, so the item never hangs.
 # Read-only apart from its own cursor file. Works as a normal user (System, Application and the two
 # Microsoft-Windows logs are readable by interactive users).
 
-param([int]$MaxEvents = 200, [int]$FirstRunDays = 30, [int]$BudgetMs = 4000, [int]$UsbRepeatMinutes = 15)
+param([int]$MaxEvents = 200, [int]$FirstRunDays = 30, [int]$BudgetMs = 4000)
 
 . (Join-Path $PSScriptRoot 'OrbitCommon.ps1')
 
@@ -119,46 +110,12 @@ function ConvertTo-OrbitEvent {
                 detail = [ordered]@{ app = $app; version = Get-Clip $d['1'] 64; path = Get-Clip $d['5'] 260 }
                 key = 'app_hang:' + (Get-KeyHash ('{0}|{1}|{2}' -f $Record.RecordId, $AtUtc.Ticks, $app)) }
         }
-        'usb' {
-            # Partition/Diagnostic 1006: USB disks only, and not the removal record (empty partition table and VBR).
-            if ([string]$d['BusType'] -ne '7') { return $null }
-            $ptb = 0; [void][int]::TryParse([string]$d['PartitionTableBytes'], [ref]$ptb)
-            $vbr = 0; [void][int]::TryParse([string]$d['Vbr0Bytes'], [ref]$vbr)
-            $cap = [int64]0; [void][int64]::TryParse([string]$d['Capacity'], [ref]$cap)
-            if ($cap -le 0 -or ($ptb -le 0 -and $vbr -le 0)) { return $null }
-            return New-UsbEvent -Vendor (Get-Clip $d['Manufacturer'] 64) -Model (Get-Clip $d['Model'] 128) -Serial (Get-Clip $d['SerialNumber'] 128) -Bytes $cap -AtUtc $AtUtc -From 'partition_log'
-        }
-        'usb_pnp' {
-            # Kernel-PnP 410: "USBSTOR\Disk&Ven_HP&Prod_USB_Flash_Drive&Rev_2.00\25123046851539&0"
-            $id = [string]$d['DeviceInstanceId']
-            if ($id -notmatch '^USBSTOR\\[^\\]*?Ven_([^&]*)&Prod_([^&]*)(&Rev_[^\\]*)?\\([^\\]+)$') { return $null }
-            $serial = $Matches[4] -replace '&\d+$', ''
-            return New-UsbEvent -Vendor (Get-Clip ($Matches[1] -replace '_', ' ') 64) -Model (Get-Clip ($Matches[2] -replace '_', ' ') 128) -Serial (Get-Clip $serial 128) -Bytes 0 -AtUtc $AtUtc -From 'pnp_log'
-        }
     }
     return $null
 }
 
-function New-UsbEvent { param([string]$Vendor, [string]$Model, [string]$Serial, [int64]$Bytes, [datetime]$AtUtc, [string]$From)
-    $id = if ($Serial) { $Serial } else { '{0}|{1}' -f $Vendor, $Model }
-    # One plug-in writes several records: report a device again only after -UsbRepeatMinutes.
-    if ($cursor.usb.ContainsKey($id)) {
-        try { if (($AtUtc - [datetime]::FromBinary($cursor.usb[$id])).TotalMinutes -lt $UsbRepeatMinutes -and $AtUtc -ge [datetime]::FromBinary($cursor.usb[$id])) { return $null } } catch { }
-    }
-    $cursor.usb[$id] = $AtUtc.ToBinary()
-    $sizeGb = if ($Bytes -gt 0) { [math]::Round($Bytes / 1e9, 1) } else { $null }
-    $label = (@($Vendor, $Model) | Where-Object { $_ }) -join ' '
-    if (-not $label) { $label = 'USB storage device' }
-    return [ordered]@{ kind = 'usb_connected'; at = ConvertTo-OrbitIso $AtUtc
-        title = "USB drive connected: $label$(if ($sizeGb) { " ($sizeGb GB)" })"
-        detail = [ordered]@{ vendor = $Vendor; model = $Model; serial = $Serial; size_gb = $sizeGb; source = $From }
-        key = 'usb:' + (Get-KeyHash ('{0}|{1}' -f $id, $AtUtc.Ticks)) }
-}
-
 $sources = @(
-    # Order = priority when there are more than -MaxEvents: USB and blue screens first.
-    @{ Name = 'usb'; Log = 'Microsoft-Windows-Partition/Diagnostic'; Filter = 'EventID=1006' }
-    @{ Name = 'usb_pnp'; Log = 'Microsoft-Windows-Kernel-PnP/Configuration'; Filter = 'EventID=410'; Fallback = 'usb' }
+    # Order = priority when there are more than -MaxEvents: blue screens first.
     @{ Name = 'bsod'; Log = 'System'; Filter = "Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] and EventID=1001" }
     @{ Name = 'app'; Log = 'Application'; Filter = "((Provider[@Name='Application Error'] and EventID=1000) or (Provider[@Name='Application Hang'] and EventID=1002))" }
 )

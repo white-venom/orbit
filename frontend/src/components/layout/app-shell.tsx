@@ -5,6 +5,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   AppWindow,
+  Bell,
   Cable,
   CalendarClock,
   Clock,
@@ -21,6 +22,7 @@ import {
   LogIn,
   LogOut,
   MapPin,
+  MapPinCheck,
   Menu,
   MonitorCheck,
   Moon,
@@ -42,6 +44,7 @@ import { apiGet } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { useTheme } from '@/lib/theme'
 import { usePending } from '@/lib/queries'
+import { useAlertSummary } from '@/lib/alerts'
 import { JOB_PERMS, RESTRICTION_PERMS } from '@/lib/control'
 import type { Permission } from '@/lib/types'
 import { Button } from '@/components/ui/button'
@@ -57,7 +60,7 @@ interface NavItem {
   /** Shown when the user has any one of these rights. */
   anyPerm?: Permission[]
   superOnly?: boolean
-  badge?: 'pending'
+  badge?: 'pending' | 'alerts'
 }
 
 const NAV: { section?: string; items: NavItem[] }[] = [
@@ -65,10 +68,12 @@ const NAV: { section?: string; items: NavItem[] }[] = [
     items: [
       { to: '/', label: 'Overview', icon: LayoutDashboard },
       { to: '/devices', label: 'Devices', icon: MonitorCheck, perm: 'devices.view' },
+      { to: '/placement', label: 'Placement', icon: MapPinCheck, perm: 'placement.view' },
       { to: '/pending', label: 'Pending', icon: Inbox, perm: 'devices.manage', badge: 'pending' },
       { to: '/rdp', label: 'RDP sessions', icon: Users, perm: 'rdp.view' },
       { to: '/logins', label: 'Login history', icon: LogIn, perm: 'devices.view' },
       { to: '/security', label: 'Security', icon: ShieldAlert, perm: 'devices.view' },
+      { to: '/alerts', label: 'Alerts', icon: Bell, perm: 'alerts.view', badge: 'alerts' },
     ],
   },
   {
@@ -128,6 +133,8 @@ function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: (
   // Only ask for the pending count when the user may see it; otherwise every page load is a 403.
   const pending = usePending(can('devices.manage'))
   const pendingCount = can('devices.manage') ? (pending.data?.total ?? 0) : 0
+  // The Alerts badge: open critical + warning (only asked when the user may see alerts).
+  const alertCount = useAlertSummary(can('alerts.view')).data?.badge ?? 0
 
   return (
     <nav aria-label="Main" className="relative flex flex-1 flex-col gap-4 overflow-y-auto px-2 py-3">
@@ -143,7 +150,7 @@ function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: (
             ) : null}
             {items.map((item) => {
               const Icon = item.icon
-              const count = item.badge === 'pending' ? pendingCount : 0
+              const count = item.badge === 'pending' ? pendingCount : item.badge === 'alerts' ? alertCount : 0
               const link = (
                 <NavLink
                   key={item.to}
