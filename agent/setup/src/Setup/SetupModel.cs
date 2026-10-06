@@ -254,12 +254,63 @@ namespace Orbit.Setup
             return false;
         }
 
-        // The default candidates, the ones on this PC's own subnet first (like Install-Orbit.ps1).
+        // The default candidates, the ones on this PC's own subnet first (like Install-Orbit.ps1), then the office's
+        // public address for PCs on other networks when one is built in (always last: a PC in the office never uses it).
         public static List<OrbitServer> DefaultOrder(List<KeyValuePair<IPAddress, IPAddress>> local)
+        {
+            return DefaultOrder(local, EmbeddedPublicAddress());
+        }
+
+        public static List<OrbitServer> DefaultOrder(List<KeyValuePair<IPAddress, IPAddress>> local, string publicAddress)
         {
             var all = DefaultCandidates.Select(s => new OrbitServer(IPAddress.Parse(s), MainPort, s)).ToList();
             var near = all.Where(s => OnLocalSubnet(s.Ip, local)).ToList();
-            return near.Concat(all.Where(s => !near.Contains(s))).ToList();
+            var list = near.Concat(all.Where(s => !near.Contains(s))).ToList();
+            foreach (var p in PublicCandidates(publicAddress))
+                if (!list.Any(x => x.Ip.Equals(p.Ip) && x.Port == p.Port)) list.Add(p);
+            return list;
+        }
+
+        // ---- PCs on other networks (docs/setup/outside-networks.md)
+        // The office firewall forwards one public address (port 8443) to Orbit's agents-only entrance. Its address is
+        // built into this program by infra\tools\New-OrbitSetupExe.ps1 (resource Orbit.PublicAddress.txt, from
+        // agent\installer\orbit-public-address.txt): an IP or a name, optionally with :8443. None = office only.
+        public const string PublicAddressResource = "Orbit.PublicAddress.txt";
+
+        public static string EmbeddedPublicAddress()
+        {
+            try
+            {
+                using (Stream s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream(PublicAddressResource))
+                {
+                    if (s == null) return null;
+                    using (var r = new StreamReader(s, Encoding.UTF8)) return ParsePublicAddressFile(r.ReadToEnd());
+                }
+            }
+            catch (Exception) { return null; }
+        }
+
+        // The first line that isn't empty or a comment (# or ;), or null.
+        public static string ParsePublicAddressFile(string text)
+        {
+            foreach (string raw in (text ?? "").Replace("\r", "").Split('\n'))
+            {
+                string line = raw.Trim().TrimStart((char)0xFEFF);
+                if (line.Length == 0 || line.StartsWith("#", StringComparison.Ordinal) || line.StartsWith(";", StringComparison.Ordinal)) continue;
+                return line;
+            }
+            return null;
+        }
+
+        // The public address as candidates (a name can give several IPs). Empty when there is none or it is unusable.
+        public static List<OrbitServer> PublicCandidates(string publicAddress)
+        {
+            var list = new List<OrbitServer>();
+            if (string.IsNullOrWhiteSpace(publicAddress)) return list;
+            string host; int port; string err;
+            if (!TryParse(publicAddress, out host, out port, out err)) return list;
+            foreach (var ip in Resolve(host)) list.Add(new OrbitServer(ip, port, publicAddress.Trim()) { IsPublic = true });
+            return list;
         }
 
         // Host name or IP -> IPv4 addresses to try (DNS or the hosts file for names).

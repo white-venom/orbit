@@ -15,15 +15,20 @@
     .\Invoke-OrbitVMControl.ps1 -Action stop  -Name orbit-test
     .\Invoke-OrbitVMControl.ps1 -Action start -Name orbit-test
     .\Invoke-OrbitVMControl.ps1 -Action setports -Name orbit-test -PortSet Alt
+    .\Invoke-OrbitVMControl.ps1 -Action addports -Name orbit-test -PortSet Main
+    (adds the rules the running VM lacks, e.g. "outside" host 8444, without a restart)
+    .\Invoke-OrbitVMControl.ps1 -Action delport -Name orbit-test -Rule outside
+    (undo for PCs on other networks: removes that rule from the running VM)
     .\Invoke-OrbitVMControl.ps1 -Action export -Name orbit-live -TimeoutSec 7200
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('status', 'start', 'stop', 'poweroff', 'register', 'unregister', 'setautostart', 'setports', 'export')]
+    [ValidateSet('status', 'start', 'stop', 'poweroff', 'register', 'unregister', 'setautostart', 'setports', 'addports', 'delport', 'export')]
     [string]$Action,
     [ValidateSet('orbit-test', 'orbit-live')][string]$Name,
     [ValidateSet('Main', 'Alt')][string]$PortSet,
+    [ValidateSet('outside')][string]$Rule,
     [int]$TimeoutSec = 0,          # 0 = default per action (status 60 s, start 180 s, stop 240 s, export 7200 s)
     [int]$PickupTimeoutSec = 60,   # fail fast if orbitsvc has not picked the request up by then
     [string]$VmRoot = 'E:\Orbit-VM',
@@ -43,7 +48,8 @@ if ($TimeoutSec -le 0) {
 }
 
 if ($Action -ne 'status' -and -not $Name) { throw "-Name is required for action '$Action'." }
-if ($Action -eq 'setports' -and -not $PortSet) { throw "-PortSet (Main or Alt) is required for 'setports'." }
+if (@('setports', 'addports') -contains $Action -and -not $PortSet) { throw "-PortSet (Main or Alt) is required for '$Action'." }
+if ($Action -eq 'delport' -and -not $Rule) { throw "-Rule outside is required for 'delport'." }
 
 $requestDir = Join-Path $VmRoot 'control\requests'
 $resultDir  = Join-Path $VmRoot 'control\results'
@@ -57,6 +63,7 @@ $req = [ordered]@{
     action      = $Action
     vm          = $Name
     portSet     = $PortSet
+    rule        = $Rule
     timeoutSec  = [Math]::Max(60, $TimeoutSec - 30)
     requestedBy = $env:USERNAME
     requestedAt = (Get-Date -Format s)

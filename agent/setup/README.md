@@ -13,14 +13,17 @@ Server 2016+ with nothing extra installed. Build: `infra\tools\New-OrbitSetupExe
 Neither holds a secret. Built in are only **public** things: the Orbit root CA certificate
 (`agent\installer\bin\orbit-root-ca.crt`) and, in Orbit Setup, the agent update public key(s) that signed releases
 are checked with (`agent\installer\update-pubkey.txt`, plus `update-pubkey.previous.txt` when it exists; resource
-`Orbit.UpdateKeys.txt`). Neither is code-signed: a web download shows "Windows protected your PC" once (More info →
-Run anyway). Rebuild Setup after a new VM (root CA) or a signing key rotation.
+`Orbit.UpdateKeys.txt`), and the office's public address for PCs on other networks (resource `Orbit.PublicAddress.txt`,
+from `agent\installer\orbit-public-address.txt`; `docs/setup/outside-networks.md`). Neither is code-signed: a web
+download shows "Windows protected your PC" once (More info → Run anyway). Rebuild Setup after a new VM (root CA), a
+signing key rotation or a new public address.
 
 ## Orbit Setup: what happens
 
 1. **Welcome.**
 2. **Find Orbit.** Tries `https://192.168.5.67:8443` and `https://192.168.72.67:8443` (the one on this PC's own subnet
-   first), or an address the person types (`/server=`, `orbit-setup.ini`). The request is `GET /api/health`.
+   first), then the built-in public address for PCs on other networks (last, so office PCs never use it), or an
+   address the person types (`/server=`, `orbit-setup.ini`). The request is `GET /api/health`.
    TLS always uses the name `orbit` (the name Caddy's certificate is for), even when connecting to an IP, and the
    server certificate must chain to the built-in Orbit root CA. Nothing else is trusted; certificate errors are never
    skipped. No proxy, no redirects. A server with another certificate gets a clear message ("not the Orbit server

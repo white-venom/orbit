@@ -1,5 +1,6 @@
-# Orbit Caddy config. One HTTPS port (443 in the VM = host port 8443, or 9443 for the Alt port set),
-# routed by host name:
+# Orbit Caddy config. One HTTPS port for the office network (443 in the VM = host port 8443, or 9443 for the
+# Alt port set), routed by host name, plus the outside entrance on 8444 for PCs on other networks (agents
+# only, at the end of this file):
 #   {$ORBIT_SITE_NAME}  (orbit)         React build + /api -> orbit-backend:8000
 #   {$MESH_SITE_NAME}   (mesh.orbit)    MeshCentral (TLS ends here, MeshCentral runs plain HTTP on 4430)
 #   {$ZABBIX_SITE_NAME} (zabbix.orbit)  Zabbix web UI (admins only)
@@ -73,6 +74,9 @@
 		Cross-Origin-Opener-Policy "same-origin"
 	}
 
+	# Only the outside entrance (below) may mark a request as coming from outside; never trust it from here.
+	request_header -X-Orbit-Entrance
+
 	handle /api/* {
 		reverse_proxy orbit-backend:8000
 	}
@@ -96,6 +100,48 @@
 {$ZABBIX_SITE_NAME} {
 	import orbit_common
 	reverse_proxy zabbix-web:8080
+}
+
+# ---- The outside entrance: PCs on other networks (docs/setup/outside-networks.md) ----
+# Port 8444 in the VM = host port 8444 (9444 for the Alt port set). The office firewall forwards ONE public
+# port, 8443, to 192.168.5.67:8444, and its public 10051 to 192.168.5.67:10051 (Zabbix, PSK only).
+# Only what the Orbit programs on a PC call is passed on; the dashboard, its sign-in and API, the Zabbix web UI
+# and MeshCentral's web UI never answer here (they stay on the office network, port 8443 above). The VM's NAT
+# shows every client with the same address, so this separate port is what tells "outside" apart.
+# The PCs reach it by name (orbit, mesh.orbit in their hosts file, pointing at the public IP), so the
+# same certificates as above apply, and the MeshCentral agents keep their certificate check.
+{$ORBIT_SITE_NAME}:8444 {
+	import orbit_common
+	header X-Frame-Options "DENY"
+	# Orbit Setup (health, info, package, enroll) and everything under /api/agent/ (updater, tray details,
+	# screenshot upload, software download, policies): routes that a PC calls without a user session.
+	# backend/tests/test_outside_entrance.py checks this list against the backend's routes.
+	@pc path /api/health /api/setup/info /api/setup/package /api/setup/enroll /api/agent/*
+	# The backend counts these requests in their own rate-limit buckets (backend/app/entrance.py), so a flood from
+	# the internet can't use up the office PCs' limits. Set here (a value the client sent is replaced).
+	request_header X-Orbit-Entrance outside
+	handle @pc {
+		reverse_proxy orbit-backend:8000
+	}
+	handle {
+		respond "Orbit: this address is only for the Orbit programs on office PCs." 403
+	}
+}
+
+{$MESH_SITE_NAME}:8444 {
+	import orbit_headers
+	import mesh_tls_{$MESH_TLS_MODE:internal}
+	# The agent's control connection and the relay it opens for a remote session. Not the web UI, and not
+	# /meshagents (agent downloads carry the group id).
+	@agent path /agent.ashx /meshrelay.ashx
+	handle @agent {
+		reverse_proxy meshcentral:4430 {
+			flush_interval -1
+		}
+	}
+	handle {
+		respond 404
+	}
 }
 
 # n8n (phase 5) is NOT published yet: the first person who opens a new n8n becomes its owner, and an n8n

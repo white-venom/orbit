@@ -30,7 +30,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
-from .. import __version__, audit, device_identity
+from .. import __version__, audit, device_identity, entrance
 from .. import agent_installer as ai
 from .. import agent_releases as ar
 from .. import linux_setup_script as lss
@@ -223,7 +223,7 @@ def _checked_code(
     wrong codes wait but valid codes keep working (B8), and the moment it runs out raises one warning event an hour.
     device_key + identity (enroll only): a PC that already enrolled with this code may send its details again when
     the code is used up."""
-    lim = st.limiter_for(request.app.state)
+    lim = entrance.limiter(request, st.limiter_for(request.app.state))  # outside: own buckets (app/entrance.py)
     wait = lim.hit("setup:all", *st.ALL_CALLS)
     if wait:
         raise _too_many(wait, "Too many tries with install codes just now. Wait a few minutes, then try again.")
@@ -267,7 +267,7 @@ def _setup_code(
     text = (raw or "").strip()
     if st.require_code(db):
         if not text:
-            wait = st.limiter_for(request.app.state).hit("setup:all", *st.ALL_CALLS)
+            wait = entrance.limiter(request, st.limiter_for(request.app.state)).hit("setup:all", *st.ALL_CALLS)
             if wait:
                 raise _too_many(wait, "Too many tries with install codes just now. Wait a few minutes, then try again.")
             raise ApiError(403, "code_required", st.CODE_REQUIRED)
@@ -280,7 +280,7 @@ def _setup_code(
             if exc.status == 429:
                 raise
             return None, None  # expired, used up or cancelled: ignored (ALL_CALLS was counted)
-    wait = st.limiter_for(request.app.state).hit("setup:all", *st.ALL_CALLS)
+    wait = entrance.limiter(request, st.limiter_for(request.app.state)).hit("setup:all", *st.ALL_CALLS)
     if wait:
         raise _too_many(wait, "Too many Orbit Setup requests just now. Wait a few minutes, then try again.")
     return None, None
@@ -400,12 +400,12 @@ def setup_package(
     # os=linux: the Linux agent tarball for Orbit Linux Setup, with the same code rules, limits and audit.
     c, _ = _setup_code(request, db, code)
     f = _setup_file(db, settings, os_)
-    wait = request.app.state.agent_limiter.hit("installer:global", *ai.GLOBAL_LIMIT)
+    wait = entrance.limiter(request, request.app.state.agent_limiter).hit("installer:global", *ai.GLOBAL_LIMIT)
     if wait:
         raise _too_many(wait, "Too many installer downloads just now. Wait a few minutes, then try again.")
     if c is None:
         # No code (the switch is off): nothing to count per code, so all PCs together get OPEN_PACKAGES.
-        wait = st.limiter_for(request.app.state).hit("setup:package:open", *st.OPEN_PACKAGES)
+        wait = entrance.limiter(request, st.limiter_for(request.app.state)).hit("setup:package:open", *st.OPEN_PACKAGES)
         if wait:
             raise _too_many(wait, "Too many installer downloads just now. Wait a few minutes, then try again.")
     elif not st.count_download(db, c):

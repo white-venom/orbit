@@ -207,6 +207,14 @@ def test_an_early_approval_still_gets_the_details_when_the_inventory_arrives(db:
     assert d.room_id == other.id  # never moved by the enrollment
     assert _identity(db, d) == PC_ID  # the enrollment's identity is the device's now
 
+    # A later admin edit is kept: the enrollment is applied once, not on every sync.
+    d.alias = "Renamed by IT"
+    db.commit()
+    w.sync(db)
+    db.commit()
+    db.expire_all()
+    assert db.scalar(select(Device.alias).where(Device.hostname == "DESKTOP-EEE")) == "Renamed by IT"
+
 
 def test_sync_matches_the_installers_key_spelling(db: Session) -> None:
     code, room = _world_code(db)

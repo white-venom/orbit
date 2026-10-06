@@ -275,6 +275,9 @@ services:
       N8N_SITE_NAME: ${N8N_SITE_NAME:-n8n.orbit}
     ports:
       - "443:443"
+      # The outside entrance for PCs on other networks (agents only; see the Caddyfile and
+      # docs/setup/outside-networks.md). Host port 8444 (Alt 9444) forwards here.
+      - "8444:8444"
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       # Made and renewed by infra/vm/orbit-mesh-cert.sh (run by bootstrap.sh); MeshCentral reads the same

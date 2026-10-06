@@ -85,18 +85,26 @@ namespace Orbit.Setup
         {
             var res = new FindResult();
             Log.Info("Looking for Orbit at " + string.Join(", ", candidates.Select(c => c.Display)));
-            // All at once (each takes a few seconds at most); the first in the list that answers wins.
+            // All at once (each takes a few seconds at most); the first in the list that answers wins. Once it has
+            // answered, the ones after it are not waited for (e.g. the public address from an office PC).
             var tasks = candidates.Select(c => Task.Run(() => Probe(c))).ToArray();
-            try { Task.WaitAll(tasks); } catch (AggregateException) { }
             for (int i = 0; i < candidates.Count; i++)
             {
                 var c = candidates[i];
+                if (res.Server != null && !tasks[i].IsCompleted)
+                {
+                    res.Tries.Add(c.Display + ": not needed");
+                    continue;
+                }
+                try { tasks[i].Wait(); } catch (AggregateException) { }
                 HttpResult r = tasks[i].IsFaulted ? new HttpResult { Error = tasks[i].Exception.GetBaseException().Message } : tasks[i].Result;
                 string line;
                 if (r.Error != null)
                 {
                     line = c.Display + ": " + r.Error;
-                    if (r.TlsRejected && res.TlsRejectedAt == null) res.TlsRejectedAt = c.Display;
+                    // "Not the Orbit server, ask IT for a new Setup" only for the office addresses: on an office PC the
+                    // public address may well answer with the firewall's own certificate.
+                    if (r.TlsRejected && res.TlsRejectedAt == null && !c.IsPublic) res.TlsRejectedAt = c.Display;
                 }
                 else if (r.Status != 200) line = c.Display + ": answered HTTP " + r.Status + " (not Orbit)";
                 else

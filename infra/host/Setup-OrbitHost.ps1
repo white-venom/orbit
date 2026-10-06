@@ -68,6 +68,10 @@
     Only (re)apply the VirtualBox COM launch/access permission for the service account (step c2) and
     copy the current control scripts to <VmRoot>\bin. Nothing else is touched (no pre-flight, no new password).
     Needed once on hosts set up with v1.0.0 of this script (the control task failed with E_ACCESSDENIED).
+.PARAMETER FirewallOnly
+    Only (re)create the Windows Firewall rules of step b, and copy the current control scripts to <VmRoot>\bin.
+    Nothing else is touched. Used once for v1.2.0: the rules for PCs on other networks (TCP 8444 and 10051 from any
+    address: the office firewall's port-forward brings their public source IPs; docs/setup/outside-networks.md).
 
 .EXAMPLE
     # 1) Preview (any user):
@@ -94,13 +98,14 @@ param(
     [switch]$Uninstall,
     [switch]$UninstallVirtualBox,
     [switch]$RemoveVmFolder,
-    [switch]$ComPermissionOnly
+    [switch]$ComPermissionOnly,
+    [switch]$FirewallOnly
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 
-$ScriptVersion = '1.1.0'   # 1.1.0: COM launch permission for the service account (step c2)
+$ScriptVersion = '1.2.0'   # 1.1.0: COM launch permission for the service account (step c2); 1.2.0: PCs on other networks (8444)
 $TaskFolder    = '\Orbit\'
 $FwGroup       = 'Orbit'
 $PrivateRanges = @('LocalSubnet', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')
@@ -110,9 +115,14 @@ $SidSystem     = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-
 # Ports VirtualBox NAT forwards into the VM (must match OrbitVM.Common.ps1).
 # Not 443: IIS on this host already serves RD Web Access / RD Gateway there.
 # Device = only from -FirewallSources (syslog and SNMP traps come from firewalls/switches, not from PCs).
+# Outside = from any address: PCs on other networks arrive through the office firewall's port-forward with their
+# public IPs. 8444 is Caddy's agents-only entrance (no dashboard); 10051 is Zabbix (PSK only before it opens).
 $FirewallPorts = @(
     @{ Name = 'Orbit - HTTPS dashboard + MeshCentral (TCP 8443)'; Proto = 'TCP'; Port = 8443; Test = $false; Device = $false },
     @{ Name = 'Orbit - Zabbix agents (TCP 10051)';               Proto = 'TCP'; Port = 10051; Test = $false; Device = $false },
+    @{ Name = 'Orbit - PCs on other networks, agents only (TCP 8444)'; Proto = 'TCP'; Port = 8444; Test = $false; Device = $false; Outside = $true },
+    @{ Name = 'Orbit - Zabbix agents on other networks (TCP 10051)';   Proto = 'TCP'; Port = 10051; Test = $false; Device = $false; Outside = $true },
+    @{ Name = 'Orbit - test VM PCs on other networks (TCP 9444)';      Proto = 'TCP'; Port = 9444; Test = $true; Device = $false; Outside = $true },
     @{ Name = 'Orbit - Syslog from firewalls (UDP 514)';         Proto = 'UDP'; Port = 514;   Test = $false; Device = $true },
     @{ Name = 'Orbit - SNMP traps (UDP 162)';                    Proto = 'UDP'; Port = 162;   Test = $false; Device = $true },
     @{ Name = 'Orbit - test VM HTTPS (TCP 9443)';                Proto = 'TCP'; Port = 9443;  Test = $true; Device = $false },
@@ -155,6 +165,20 @@ function Invoke-Step([string]$What, [scriptblock]$Do) {
 }
 
 function Write-Section([string]$Title) { Write-Host ''; Write-Host "== $Title ==" -ForegroundColor White }
+
+function Set-OrbitFirewallRules {
+    # Step b: one inbound allow rule per forwarded port (Domain, Private, Public: Ethernet 2 is on Public).
+    foreach ($fp in $FirewallPorts) {
+        $n = $fp.Name
+        $from = if ($fp.ContainsKey('Outside') -and $fp.Outside) { @('Any') } elseif ($fp.Device) { $DeviceSources } else { $PrivateRanges }
+        Invoke-Step "Rule '$n' ($($fp.Proto) $($fp.Port) from $($from -join ','))" {
+            Get-NetFirewallRule -DisplayName $n -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+            New-NetFirewallRule -DisplayName $n -Group $FwGroup -Direction Inbound -Action Allow -Enabled True `
+                -Protocol $fp.Proto -LocalPort $fp.Port -RemoteAddress $from -Profile Domain, Private, Public `
+                -Description 'Orbit: port forwarded by VirtualBox NAT into the Orbit VM. Created by Setup-OrbitHost.ps1.' | Out-Null
+        }
+    }
+}
 
 function Get-VBoxInstall {
     try {
@@ -378,6 +402,20 @@ function Invoke-Main {
         return
     }
 
+    # ============================================================== FIREWALL ONLY
+    if ($FirewallOnly) {
+        Write-Section 'b. Windows Firewall inbound rules (only this step)'
+        Set-OrbitFirewallRules
+        Invoke-Step "Copy Orbit-VMControl.ps1 + OrbitVM.Common.ps1 to $VmRoot\bin" {
+            foreach ($f in @('Orbit-VMControl.ps1', 'OrbitVM.Common.ps1')) {
+                Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $VmRoot "bin\$f") -Force
+            }
+        }
+        Write-Section 'Done'
+        Write-Host "Then as $OperatorUser (no admin):  infra\host\Invoke-OrbitVMControl.ps1 -Action addports -Name orbit-test -PortSet Main"
+        return
+    }
+
     # ============================================================== UNINSTALL
     if ($Uninstall) {
         Write-Section 'Uninstall (reverse steps b-e)'
@@ -507,7 +545,11 @@ function Invoke-Main {
     if ($svcUser) { Add-Check 'Service account' 'INFO' "$svcAccount exists (password will be reset, tasks re-registered)." }
     else { Add-Check 'Service account' 'INFO' "$svcAccount will be created." }
 
+    $seenPorts = @{}
     foreach ($fp in $FirewallPorts) {
+        $pk = "$($fp.Proto)/$($fp.Port)"
+        if ($seenPorts.ContainsKey($pk)) { continue }   # 10051 has two rules (office, other networks): one check
+        $seenPorts[$pk] = $true
         $owner = Get-PortOwner -Proto $fp.Proto -Port $fp.Port
         if (-not $owner) { Add-Check "Port $($fp.Proto) $($fp.Port)" 'OK' 'Free on the host.' }
         elseif ($owner -like 'VBox*' -or $owner -like 'VirtualBox*') { Add-Check "Port $($fp.Proto) $($fp.Port)" 'OK' "Already used by $owner (an Orbit VM is running)." }
@@ -656,17 +698,8 @@ function Invoke-Main {
     }
 
     # ============================================================== b. Firewall
-    Write-Section 'b. Windows Firewall inbound rules (Domain, Private, Public; private source IPs only)'
-    foreach ($fp in $FirewallPorts) {
-        $n = $fp.Name
-        $from = if ($fp.Device) { $DeviceSources } else { $PrivateRanges }
-        Invoke-Step "Rule '$n' ($($fp.Proto) $($fp.Port) from $($from -join ','))" {
-            Get-NetFirewallRule -DisplayName $n -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-            New-NetFirewallRule -DisplayName $n -Group $FwGroup -Direction Inbound -Action Allow -Enabled True `
-                -Protocol $fp.Proto -LocalPort $fp.Port -RemoteAddress $from -Profile Domain, Private, Public `
-                -Description 'Orbit: port forwarded by VirtualBox NAT into the Orbit VM. Created by Setup-OrbitHost.ps1.' | Out-Null
-        }
-    }
+    Write-Section 'b. Windows Firewall inbound rules (Domain, Private, Public; private source IPs, except the other-networks rules)'
+    Set-OrbitFirewallRules
 
     # ============================================================== c. Service account + tasks
     Write-Section "c. Service account '$ServiceUser' and scheduled tasks in $TaskFolder"

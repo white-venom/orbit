@@ -31,7 +31,7 @@ from starlette.requests import ClientDisconnect
 from .. import agent_installer as ai
 from .. import agent_releases as ar
 from .. import agent_updates as au
-from .. import audit, device_identity
+from .. import audit, device_identity, entrance
 from .. import setup as orbit_setup
 from ..app_settings import set_setting
 from ..audit import client_ip
@@ -55,7 +55,8 @@ IDENTITY_IN_USE = (
 
 
 def _limiter(request: Request) -> au.RateLimiter:
-    return request.app.state.agent_limiter  # type: ignore[no-any-return]
+    # Requests from the outside entrance count in their own buckets (app/entrance.py).
+    return entrance.limiter(request, request.app.state.agent_limiter)  # type: ignore[no-any-return]
 
 
 def _limit(request: Request, key: str, limit: tuple[int, float]) -> None:

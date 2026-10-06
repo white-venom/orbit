@@ -2338,8 +2338,8 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
                 )
             )
             result.revived += 1
-        # Once per enrollment: an admin's later edit is kept. An approved device too, right when its real key arrives:
-        # approved before its first inventory, the enrollment couldn't be matched then (lab bug L9).
+        # Once per enrollment (an admin's later edit is kept). An approved device gets it once, when its real key
+        # arrives after it was approved early (lab bug L9): the consent and the details it has none of.
         if device.state == "pending" or (key_arrived and device.state == "approved"):
             apply_setup_enrollment(db, device)
         if seen and (device.last_seen_at is None or seen > device.last_seen_at):

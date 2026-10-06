@@ -218,6 +218,18 @@ Open-OrbitLog
 Write-Log 'later line' | Out-Null
 $logText = [IO.File]::ReadAllText($LogFile)
 Emit 'install.log: lines wait until the data folder is ours, then all are written' ((-not $early) -and $logText.Contains('early line') -and $logText.Contains('later line'))
+
+# g) PCs on other networks: the office's public address from orbit-public-address.txt (tried after the office IPs).
+$paFile = Join-Path $Root 'orbit-public-address.txt'
+[IO.File]::WriteAllText($paFile, "# office static IP`r`n`r`n203.0.113.10`r`n198.51.100.1`r`n")
+Emit 'public address: the first line that is not a comment' ((@(Get-OrbitPublicServer -Path $paFile) -join ',') -eq '203.0.113.10')
+[IO.File]::WriteAllText($paFile, "https://203.0.113.11:8443/`n")
+Emit 'public address: a pasted link with its port gives the IP' ((@(Get-OrbitPublicServer -Path $paFile) -join ',') -eq '203.0.113.11')
+[IO.File]::WriteAllText($paFile, "# only comments`n")
+Emit 'public address: only comments = office networks only' (@(Get-OrbitPublicServer -Path $paFile).Count -eq 0)
+Emit 'public address: no file = office networks only' (@(Get-OrbitPublicServer -Path (Join-Path $Root 'no-such-file.txt')).Count -eq 0)
+[IO.File]::WriteAllText($paFile, "not an address!`n")
+Emit 'public address: junk is ignored' (@(Get-OrbitPublicServer -Path $paFile).Count -eq 0)
 '@
     $unitFile = Join-Path $Root 'unit.ps1'
     [IO.File]::WriteAllText($unitFile, $unit, (New-Object Text.UTF8Encoding($true)))
