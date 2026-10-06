@@ -876,7 +876,9 @@ def test_migration_0017_up_down_up(tmp_path: Path) -> None:
     engine = make_engine(url)
     assert not (TABLES & set(inspect(engine).get_table_names()))
     with engine.connect() as conn:
-        assert json.loads(conn.execute(text("SELECT permissions FROM users")).scalar_one()) == ["devices.view"]
+        perms = conn.execute(text("SELECT permissions FROM users")).scalar_one()
+        # SQLite gives the JSON column back as text, PostgreSQL as the parsed list.
+        assert (json.loads(perms) if isinstance(perms, str) else perms) == ["devices.view"]
     engine.dispose()
     command.upgrade(cfg, "head")
     engine = make_engine(url)
