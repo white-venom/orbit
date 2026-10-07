@@ -78,7 +78,65 @@ Honest limits (also shown in the UI):
 | **Helper self-update** | The session helper compares its version with the installed agent at start and every 15 min. If they differ, it starts the existing signed updater (`schtasks /run`), which verifies and swaps the files. Then helpers and trays restart in every session (built in 0.3.0). The Linux agent gets the same updater: a root systemd timer with the same signed release check. |
 | **Copy-paste report** | The session helper listens to the clipboard. For each copy it records time, user, app, type, size and a fingerprint. A text preview (first 100 characters) is **off by default**, and a super admin can switch it on. Files copied to a USB drive are recorded with name, size, time and user. Report page plus Excel. Covered by the install consent; the policy wording is updated. |
 | **Routers and switches** | The SNMP switch data already exists. One card per switch/router: status, model, firmware, ports up, uplink load, error ports. Clicking one shows its ports with the PC behind each port. Unmanaged switches are shown as "inferred". |
-| **UI rule everywhere** | Summary first (chips, one-line rows), details on click (dialog or expandable row), no sideways scroll. New pages follow it now. Existing pages get one pass after Phase 3 merges, because many helpers edit them today. |
+| **UI rule everywhere** | Summary first (chips, one-line rows), details on click (dialog or expandable row), no sideways scroll. New pages follow it now. Existing pages get one pass, see §9. |
+
+## 9. UI tidy-up: simple and light (user, 7 Oct)
+The user's words: "make it simple and light, currently very cluttered; don't remove things or labels, just position and formatting".
+
+**Rules (hard limits):**
+- Nothing is removed: no feature, button, column, field, chip or page.
+- No label or text is renamed.
+- Only position and formatting change.
+
+**What changes, page by page:**
+- **Lighter look:**
+  - normal-weight text, with bold only for page titles and key numbers
+  - secondary text smaller and muted
+  - fewer boxes and borders, more white space
+  - one even spacing scale
+- **Clear order on every page:** title and one-line summary, then the key numbers (chips), then the main list, then the rest.
+  - One main button per area, with the other actions grouped at the right.
+- **Less at first glance:**
+  - Secondary details move into expandable rows, "More" sections or the click-to-open dialog. They stay on the page and stay reachable in one click.
+  - Long tables keep their columns, with the less used ones placed last.
+- **Same layout parts everywhere:**
+  - the same card, chip, table and dialog styles on every page
+  - the same widths, with no sideways scroll
+  - phone width (375 px) and dark mode checked
+- **Proof for each page:** a before/after screenshot pair (1440 px and 375 px), plus a check that every label and button from "before" still exists in "after" (an automatic text-and-button inventory diff).
+
+**Order:** start with the most-used pages (Overview, Devices, device details, Pending, RDP, Alerts, Placement), then the rest. It runs after the current batch merges, so it doesn't collide with other sessions editing the same pages.
+
+## 10. Outside PCs: one safe door through the office firewall (user, 7 Oct)
+Decided by the user:
+- No third-party apps or tunnels.
+- The firewall team opens a port only if it is proven safe.
+- Local PCs keep connecting exactly as today. The outside door is separate, so the two never collide.
+
+**The door:** a port-forward on one static IP to Orbit's existing outside entrance. It already answers only PC agent traffic and never the dashboard. To build:
+1. **A certificate for each PC (mutual TLS).**
+   - Orbit issues it when the PC is approved.
+   - A connection without a valid certificate is dropped during the encryption handshake, before Orbit's code sees anything.
+   - A **Revoke** button on the PC's page cuts off a lost or stolen PC.
+   - New PCs from outside still land in Pending.
+2. **Attempt limits.**
+   - Requests per IP and per PC are limited.
+   - Repeated failures block that IP for a while, automatically.
+3. **Alerts.** Every rejected or blocked attempt shows in the Alerts tab, with the source IP and the reason.
+4. **Zabbix key-only.** Zabbix data is accepted only with its encryption key (the "key only" switch, a user step).
+5. **One port if possible.** Today the door uses 2 ports (the Orbit door + Zabbix 10051). Try to carry both through the single certificate-checked door, so the firewall team opens only one port.
+6. **Nothing else is exposed.** The door leads only into the Orbit VM, never to this PC or to the dashboard.
+
+**For the firewall team: a one-page safety sheet.** It lists:
+- exactly what is opened (one port, one IP)
+- what answers there and what never does
+- the per-PC certificate check, the limits and the alerts
+- what they can add on their side: India-only or known source IPs, their intrusion protection, logging on the rule
+- how to close it again
+
+**Proof before go-live:** a scan from outside showing that only that port answers, the dashboard is unreachable and a PC without a certificate is refused.
+
+Status: plan saved. It is built when the user says "start", in queue order.
 
 ## 7. Last phase (with alerts)
 **Biometric machines over IP:**
