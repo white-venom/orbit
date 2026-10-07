@@ -7,6 +7,7 @@ USB) call raise_alert() themselves."""
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -219,6 +220,8 @@ EVENT_RESCAN = 500  # ids below the watermark that are looked at again (late com
 EVENT_IDS_KEPT = 200  # processed event ids remembered per alert (detail["_ev"])
 SYNC_EVERY = 60.0  # seconds
 _last_sync = 0.0
+# One sync at a time: the live loop's minute sync and an agent push's instant one (routers/live.py) never overlap.
+_sync_lock = threading.Lock()
 STORAGE_CLASSES = ("storage", "phone")
 
 
@@ -640,8 +643,10 @@ def maybe_sync(db: Session, provider: Any = None, force: bool = False) -> bool:
     global _last_sync
     if not force and time.monotonic() - _last_sync < SYNC_EVERY:
         return False
-    _last_sync = time.monotonic()
+    if not _sync_lock.acquire(blocking=False):
+        return False  # an agent push's instant sync runs now; the next minute's sync follows
     try:
+        _last_sync = time.monotonic()
         alerts_sync(db, provider)
         db.commit()
         return True
@@ -649,3 +654,23 @@ def maybe_sync(db: Session, provider: Any = None, force: bool = False) -> bool:
         db.rollback()
         log.exception("alerts sync failed")
         return False
+    finally:
+        _sync_lock.release()
+
+
+def sync_device_events_now(db: Session) -> bool:
+    """New device events -> alerts at once (an agent push brought new USB events, routers/live.py), without waiting
+    for the live loop's next minute. Skipped while another sync runs (that one or the next takes them). Commits;
+    never raises."""
+    if not _sync_lock.acquire(blocking=False):
+        return False
+    try:
+        sync_device_events(db, utcnow())
+        db.commit()
+        return True
+    except Exception:
+        db.rollback()
+        log.exception("instant alerts sync failed")
+        return False
+    finally:
+        _sync_lock.release()

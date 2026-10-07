@@ -2,6 +2,7 @@
 
     python -m app.agent_update_cli register /srv/agent-packages/0.2.0
     python -m app.agent_update_cli register-rollback /srv/agent-packages/0.1.0
+    python -m app.agent_update_cli register /srv/agent-packages/linux/0.1.1 --platform linux
     python -m app.agent_update_cli list
 
 The folder must sit in ORBIT_AGENT_PACKAGES_DIR and be named after the version. The signature is checked
@@ -29,6 +30,7 @@ from .timeutil import iso
 def _version_json(v: AgentVersion) -> dict[str, Any]:
     return {
         "version": v.version,
+        "platform": v.platform or au.WINDOWS,
         "published_at": iso(v.published_at),
         "file_count": v.file_count,
         "package_sha256": v.package_sha256,
@@ -45,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
         s.add_argument("folder")
         s.add_argument("--pubkey", help="default: <packages dir>/update-pubkey.txt")
         s.add_argument("--by", default="operator", help="who published it (shown on the dashboard)")
+        s.add_argument("--platform", choices=au.PLATFORMS, default=au.WINDOWS, help="linux: <packages>/linux/<v>")
     sub.add_parser("list")
     args = p.parse_args(argv)
 
@@ -58,17 +61,18 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps({"ok": True, "versions": [_version_json(v) for v in rows]}))
                 return 0
             folder = Path(args.folder).resolve()
-            if folder.parent != root:
-                raise au.PackageError(f"Copy the package to {root}/<version>/ first (got {folder})")
+            parent = root / au.LINUX if args.platform == au.LINUX else root
+            if folder.parent != parent:
+                raise au.PackageError(f"Copy the package to {parent}/<version>/ first (got {folder})")
             pub_path = Path(args.pubkey) if args.pubkey else root / "update-pubkey.txt"
             if not pub_path.is_file():
                 raise au.PackageError(f"Public key not found: {pub_path}")
             pub = au.load_public_key(pub_path.read_text(encoding="utf-8"))
             if args.cmd == "register":
-                row, created = au.register_version(db, folder, pub, published_by=args.by)
+                row, created = au.register_version(db, folder, pub, published_by=args.by, platform=args.platform)
                 print(json.dumps({"ok": True, "created": created, **_version_json(row)}))
             else:
-                row = au.register_rollback(db, folder, pub)
+                row = au.register_rollback(db, folder, pub, platform=args.platform)
                 print(json.dumps({"ok": True, **_version_json(row)}))
             return 0
     except au.PackageError as exc:

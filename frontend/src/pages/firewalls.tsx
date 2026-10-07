@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Check, Info, Minus, Pencil, PlugZap, Plus, ShieldCheck, Trash2, X } from 'lucide-react'
 import { api } from '@/lib/api'
@@ -302,7 +303,10 @@ export function FirewallsPage() {
   const tree = useTree()
   const { can } = useAuth()
   const canManage = can('devices.manage')
-  const [editing, setEditing] = useState<Firewall | 'new' | null>(null)
+  // "Add as router" on Network devices links here with ?add=<gateway IP>.
+  const [params, setParams] = useSearchParams()
+  const addIp = canManage ? params.get('add') : null
+  const [editing, setEditing] = useState<Firewall | 'new' | null>(addIp ? 'new' : null)
   const [removing, setRemoving] = useState<Firewall | null>(null)
   const addButton = canManage ? (
     <Button variant="primary" icon={<Plus />} onClick={() => setEditing('new')}>
@@ -355,7 +359,11 @@ export function FirewallsPage() {
           firewall={editing === 'new' ? null : editing}
           firewalls={q.data?.items ?? []}
           branches={tree.data ?? []}
-          onClose={() => setEditing(null)}
+          initialIp={editing === 'new' && addIp ? addIp : undefined}
+          onClose={() => {
+            setEditing(null)
+            if (params.has('add')) setParams({}, { replace: true })
+          }}
         />
       ) : null}
       {removing ? <RemoveFirewallDialog f={removing} onClose={() => setRemoving(null)} /> : null}

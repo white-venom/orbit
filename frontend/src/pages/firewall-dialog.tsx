@@ -51,11 +51,14 @@ export function FirewallDialog({
   firewalls,
   branches,
   onClose,
+  initialIp,
 }: {
   firewall: Firewall | null
   firewalls: Firewall[]
   branches: Branch[]
   onClose: () => void
+  /** New firewall only: pre-fills the management IP (from "Add as router" on Network devices). */
+  initialIp?: string
 }) {
   const fw = firewall
   const { user, can } = useAuth()
@@ -65,7 +68,7 @@ export function FirewallDialog({
   const canLines = can('lines.view')
   const lines = useQuery({ queryKey: ['lines'], queryFn: api.lines, enabled: canLines })
 
-  const [form, setForm] = useState<FirewallForm>(() => initialForm(fw))
+  const [form, setForm] = useState<FirewallForm>(() => (fw || !initialIp ? initialForm(fw) : { ...initialForm(fw), mgmtIp: initialIp }))
   const [rows, setRows] = useState<WanRow[] | null>(null)
   const [pick, setPick] = useState('')
   const [touched, setTouched] = useState(false)

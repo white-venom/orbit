@@ -10,6 +10,9 @@ Trust model (docs/project/DECISIONS.md, "Agent auto-update"):
   upload is checked with the same trusted public key(s) as here and never signed by the server, so a stolen
   dashboard session can't add code a PC would run.
 - Going back to an older version needs a separately signed rollback authorization with an expiry.
+- Linux (platform "linux"): the same scheme for the Linux agent's own packages (product "orbit-agent-linux",
+  orbit-agent-linux-<version>.tar.gz, <packages dir>/linux/<version>/), checked by agent/linux/updater/orbit_updater.py.
+  A rollout only covers devices of its version's platform.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
-from .linux import is_linux
+from .linux import family_of, is_linux
 from .models import AgentRollout, AgentUpdateStatus, AgentVersion, Device
 from .timeutil import as_utc, parse_ts, utcnow
 
@@ -46,6 +49,29 @@ MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_PACKAGE_BYTES = 100 * 1024 * 1024
 # Files every package must carry: the updater runs the new installer in -Upgrade mode.
 REQUIRED_FILES = ("installer/Install-Orbit.ps1", "updater/updater.ps1", "VERSION")
+
+# Platforms. The Linux agent (agent/linux) has its own signed packages and version line: product "orbit-agent-linux",
+# orbit-agent-linux-<version>.tar.gz, published under <packages dir>/linux/<version>/ and served at
+# /api/agent/files/linux/<version>/<name>. Same key, signature scheme and manifest format as Windows.
+WINDOWS, LINUX = "windows", "linux"
+PLATFORMS = (WINDOWS, LINUX)
+LINUX_PRODUCT = "orbit-agent-linux"
+# agent/linux/updater/orbit_updater.py runs the new package's install-orbit-linux.sh --upgrade.
+LINUX_REQUIRED_FILES = ("install-orbit-linux.sh", "updater/orbit_updater.py", "VERSION")
+
+
+def product_for(platform: str) -> str:
+    return LINUX_PRODUCT if platform == LINUX else PRODUCT
+
+
+def package_name(platform: str, version: str) -> str:
+    return f"orbit-agent-linux-{version}.tar.gz" if platform == LINUX else f"orbit-agent-{version}.zip"
+
+
+def required_files(platform: str) -> tuple[str, ...]:
+    return LINUX_REQUIRED_FILES if platform == LINUX else REQUIRED_FILES
+
+
 # Device types that run the Orbit agent: the same list as risk.AGENT_TYPES (a test keeps them equal). "shared_pc"
 # was missing here, so a Shared PC could not be picked for a rollout ("Unknown devices with the Orbit agent").
 AGENT_DEVICE_TYPES = ("pc", "server", "rdp_server", "shared_pc", "rdp_client")
@@ -210,7 +236,7 @@ class PackageInfo:
     source_commit: str | None
 
 
-def _check_files(files: Any) -> int:
+def _check_files(files: Any, platform: str = WINDOWS) -> int:
     if not isinstance(files, list) or not files:
         raise PackageError("The manifest lists no files")
     seen: set[str] = set()
@@ -225,14 +251,16 @@ def _check_files(files: Any) -> int:
         if path.lower() in seen:
             raise PackageError(f"File listed twice: {path}")
         seen.add(path.lower())
-    missing = [p for p in REQUIRED_FILES if p.lower() not in seen]
+    missing = [p for p in required_files(platform) if p.lower() not in seen]
     if missing:
         raise PackageError(f"The package misses {', '.join(missing)}")
     return len(files)
 
 
-def read_package_dir(folder: Path, pub: PublicKey) -> PackageInfo:
-    """Checks a published folder exactly like a PC would (signature, package hash, file list)."""
+def read_package_dir(folder: Path, pub: PublicKey, platform: str = WINDOWS) -> PackageInfo:
+    """Checks a published folder exactly like a PC would (signature, package hash, file list). A Linux package
+    (platform "linux") must say product "orbit-agent-linux" and carry orbit-agent-linux-<version>.tar.gz."""
+    product = product_for(platform)
     manifest_path, sig_path = folder / "manifest.json", folder / "manifest.sig"
     if not manifest_path.is_file() or not sig_path.is_file():
         raise PackageError(f"{folder} needs manifest.json and manifest.sig")
@@ -245,8 +273,8 @@ def read_package_dir(folder: Path, pub: PublicKey) -> PackageInfo:
         m = json.loads(raw.decode("utf-8-sig"))
     except ValueError as exc:
         raise PackageError("manifest.json is not valid JSON") from exc
-    if not isinstance(m, dict) or m.get("format") != MANIFEST_FORMAT or m.get("product") != PRODUCT:
-        raise PackageError(f"manifest.json is not an {PRODUCT} format {MANIFEST_FORMAT} manifest")
+    if not isinstance(m, dict) or m.get("format") != MANIFEST_FORMAT or m.get("product") != product:
+        raise PackageError(f"manifest.json is not an {product} format {MANIFEST_FORMAT} manifest")
     version = str(m.get("version", ""))
     if parse_version(version) is None:
         raise PackageError(f"Bad version in the manifest: {version!r}")
@@ -255,7 +283,7 @@ def read_package_dir(folder: Path, pub: PublicKey) -> PackageInfo:
     min_inst = str(m.get("min_installer_version") or "0.2.0")
     if parse_version(min_inst) is None:
         raise PackageError(f"Bad min_installer_version: {min_inst!r}")
-    package_file = f"orbit-agent-{version}.zip"
+    package_file = package_name(platform, version)
     if m.get("package") != package_file:
         raise PackageError(f"The manifest must name the package {package_file}")
     zip_path = folder / package_file
@@ -267,7 +295,7 @@ def read_package_dir(folder: Path, pub: PublicKey) -> PackageInfo:
     digest = sha256_file(zip_path)
     if digest != str(m.get("package_sha256", "")).lower():
         raise PackageError("The package SHA-256 does not match the manifest")
-    count = _check_files(m.get("files"))
+    count = _check_files(m.get("files"), platform)
     commit = m.get("source_commit")
     return PackageInfo(
         version=version,
@@ -284,7 +312,9 @@ def read_package_dir(folder: Path, pub: PublicKey) -> PackageInfo:
     )
 
 
-def read_rollback(folder: Path, pub: PublicKey, manifest_sha256: str) -> tuple[datetime, datetime]:
+def read_rollback(
+    folder: Path, pub: PublicKey, manifest_sha256: str, platform: str = WINDOWS
+) -> tuple[datetime, datetime]:
     """rollback.json: {"format":1, "kind":"rollback", "product", "version", "manifest_sha256", "issued_at",
     "expires_at"}, signed like the manifest. Returns (issued_at, expires_at)."""
     doc_path, sig_path = folder / "rollback.json", folder / "rollback.sig"
@@ -297,7 +327,7 @@ def read_rollback(folder: Path, pub: PublicKey, manifest_sha256: str) -> tuple[d
         doc = json.loads(raw.decode("utf-8-sig"))
     except ValueError as exc:
         raise PackageError("rollback.json is not valid JSON") from exc
-    if not isinstance(doc, dict) or doc.get("kind") != "rollback" or doc.get("product") != PRODUCT:
+    if not isinstance(doc, dict) or doc.get("kind") != "rollback" or doc.get("product") != product_for(platform):
         raise PackageError("rollback.json is not a rollback authorization")
     if doc.get("version") != folder.name or doc.get("manifest_sha256") != manifest_sha256:
         raise PackageError("rollback.json is for another version or package")
@@ -307,8 +337,9 @@ def read_rollback(folder: Path, pub: PublicKey, manifest_sha256: str) -> tuple[d
     return issued, expires
 
 
-def version_folder(packages_dir: str | Path, version: str) -> Path:
-    return Path(packages_dir) / version
+def version_folder(packages_dir: str | Path, version: str, platform: str = WINDOWS) -> Path:
+    """<dir>/<version> (Windows) or <dir>/linux/<version> (the Linux agent's packages)."""
+    return Path(packages_dir) / LINUX / version if platform == LINUX else Path(packages_dir) / version
 
 
 # Package folders: the host-published one (read-only, ORBIT_AGENT_PACKAGES_DIR) first, then the packages of uploaded
@@ -324,29 +355,36 @@ def _dirs(dirs: PackageDirs) -> list[Path]:
     return [Path(dirs)] if isinstance(dirs, (str, Path)) else [Path(d) for d in dirs]
 
 
-def find_file(dirs: PackageDirs, version: str, name: str) -> Path | None:
+def find_file(dirs: PackageDirs, version: str, name: str, platform: str = WINDOWS) -> Path | None:
     """<dir>/<version>/<name> in the first folder that has it (never a path outside that version folder)."""
     for d in _dirs(dirs):
-        root = version_folder(d, version).resolve()
+        root = version_folder(d, version, platform).resolve()
         path = (root / name).resolve()
         if path.parent == root and path.is_file():
             return path
     return None
 
 
-def register_version(db: Session, folder: Path, pub: PublicKey, published_by: str = "") -> tuple[AgentVersion, bool]:
+def find_version(db: Session, version: str, platform: str = WINDOWS) -> AgentVersion | None:
+    return db.scalar(select(AgentVersion).where(AgentVersion.version == version, AgentVersion.platform == platform))
+
+
+def register_version(
+    db: Session, folder: Path, pub: PublicKey, published_by: str = "", platform: str = WINDOWS
+) -> tuple[AgentVersion, bool]:
     """Registers a checked package. Versions are immutable: the same version with other content is refused.
     Returns (row, created)."""
-    info = read_package_dir(folder, pub)
-    row = db.scalar(select(AgentVersion).where(AgentVersion.version == info.version))
+    info = read_package_dir(folder, pub, platform)
+    row = find_version(db, info.version, platform)
     if row is not None:
         if row.package_sha256 != info.package_sha256 or row.manifest_sha256 != info.manifest_sha256:
             raise PackageError(
                 f"Version {info.version} is already published with other content. "
-                "Raise agent/VERSION and publish again."
+                f"Raise {'agent/linux/VERSION' if platform == LINUX else 'agent/VERSION'} and publish again."
             )
         return row, False
     row = AgentVersion(
+        platform=platform,
         version=info.version,
         built_at=info.built_at,
         published_by=published_by[:64],
@@ -365,11 +403,11 @@ def register_version(db: Session, folder: Path, pub: PublicKey, published_by: st
     return row, True
 
 
-def register_rollback(db: Session, folder: Path, pub: PublicKey) -> AgentVersion:
-    row = db.scalar(select(AgentVersion).where(AgentVersion.version == folder.name))
+def register_rollback(db: Session, folder: Path, pub: PublicKey, platform: str = WINDOWS) -> AgentVersion:
+    row = find_version(db, folder.name, platform)
     if row is None:
         raise PackageError(f"Version {folder.name} is not published")
-    issued, expires = read_rollback(folder, pub, row.manifest_sha256)
+    issued, expires = read_rollback(folder, pub, row.manifest_sha256, platform)
     row.rollback_issued_at, row.rollback_expires_at = issued, expires
     db.commit()
     return row
@@ -384,11 +422,11 @@ def files_present(packages_dir: PackageDirs, v: AgentVersion, rollback: bool = F
     names = ["manifest.json", "manifest.sig", v.package_file]
     if rollback:
         names += ["rollback.json", "rollback.sig"]
-    return all(find_file(packages_dir, v.version, n) is not None for n in names)
+    return all(find_file(packages_dir, v.version, n, v.platform or WINDOWS) is not None for n in names)
 
 
 def file_urls(v: AgentVersion, rollback: bool) -> dict[str, str | None]:
-    base = f"{FILES_PREFIX}/{v.version}"
+    base = f"{FILES_PREFIX}/linux/{v.version}" if v.platform == LINUX else f"{FILES_PREFIX}/{v.version}"
     return {
         "manifest_url": f"{base}/manifest.json",
         "signature_url": f"{base}/manifest.sig",
@@ -406,7 +444,26 @@ def bucket(rollout_id: int, device_key: str) -> int:
     return int(hashlib.sha256(f"{rollout_id}:{device_key}".encode()).hexdigest()[:8], 16) % 100
 
 
-def rollout_matches(r: AgentRollout, device: Device) -> bool:
+def device_platform(device: Device) -> str:
+    """linux for a device with the Orbit Linux agent (app/linux.py), else windows."""
+    return LINUX if is_linux(device) else WINDOWS
+
+
+def check_platform(device: Device, claimed: str | None) -> str | None:
+    """The platform an agent's check is answered for: the device's own (Device.os) when Orbit knows it, else what the
+    agent says (the Linux updater sends platform=linux; Windows updaters send nothing), else windows. None when the
+    agent says another platform than the device has: then nothing is offered."""
+    known = family_of(device)
+    if claimed and known and claimed != known:
+        return None
+    return known or claimed or WINDOWS
+
+
+def rollout_matches(r: AgentRollout, device: Device, platform: str | None = None) -> bool:
+    # A rollout covers only devices of its version's platform: a Linux package never goes to a Windows PC (and the
+    # other way round), even for "all devices". platform: the device's platform when the caller knows it better.
+    if (r.version.platform or WINDOWS) != (platform or device_platform(device)):
+        return False
     ids = set(r.target_ids or [])
     if r.target == "devices":
         return device.id in ids  # picked by hand: always 100 %
@@ -427,10 +484,12 @@ def load_rollouts(db: Session) -> list[AgentRollout]:
     )
 
 
-def governing_rollout(rollouts: Sequence[AgentRollout], device: Device) -> AgentRollout | None:
+def governing_rollout(
+    rollouts: Sequence[AgentRollout], device: Device, platform: str | None = None
+) -> AgentRollout | None:
     """The newest rollout that matches the device. A paused one still governs (the device waits)."""
     for r in rollouts:
-        if rollout_matches(r, device):
+        if rollout_matches(r, device, platform):
             return r
     return None
 
@@ -480,15 +539,21 @@ def _agent_device_rows(db: Session) -> list[Device]:
 
 
 def agent_devices(db: Session) -> list[Device]:
-    """The devices the Windows agent updates reach. Linux devices are left out: their agent has no updater (a newer
-    Linux installer is run again instead; app/linux.py AGENT_UPDATE_REASON)."""
+    """The devices the Windows agent updates reach. Linux devices are listed apart (linux_agent_devices): their
+    agent has its own version line and its own signed packages (platform "linux")."""
     return [d for d in _agent_device_rows(db) if not is_linux(d)]
 
 
 def linux_agent_devices(db: Session) -> list[Device]:
     """Devices with the Orbit Linux agent. Its versions are a line of their own (0.1.x), not comparable with the
-    Windows releases, so the Agent updates page lists them apart and no Windows rollout ever covers them."""
+    Windows releases, so the Agent updates page lists them apart and no Windows rollout ever covers them. Linux
+    agents with the updater (agent/linux/updater) take Linux rollouts; older ones are updated by running a newer
+    install-orbit-linux.sh (app/linux.py AGENT_UPDATE_REASON)."""
     return [d for d in _agent_device_rows(db) if is_linux(d)]
+
+
+def platform_devices(db: Session, platform: str) -> list[Device]:
+    return linux_agent_devices(db) if platform == LINUX else agent_devices(db)
 
 
 def zabbix_stale(device: Device, now: datetime | None = None) -> bool:
@@ -508,7 +573,7 @@ def find_device(db: Session, device_key: str) -> Device | None:
     wanted = sanitize_key(device_key)
     if not wanted:
         return None
-    for cand in agent_devices(db):
+    for cand in _agent_device_rows(db):  # Windows and Linux agents
         if sanitize_key(cand.device_key) == wanted:
             return cand
     return None
@@ -614,6 +679,9 @@ class RateLimiter:
 # Limits (agents check every 15 minutes, plus once after start-up).
 CHECK_LIMIT = (6, 600.0)  # per device key: 6 checks in 10 minutes
 REPORT_LIMIT = (20, 600.0)  # per device key
+# GET /api/agent/latest (the session helpers' read-only question, no identity): its own bucket, so nobody can use up
+# the updater's CHECK_LIMIT with it. The helpers of one PC share one check every 15 minutes (agent 0.3.1+).
+LATEST_LIMIT = (10, 600.0)  # per device key
 GLOBAL_LIMIT = (1200, 60.0)  # all agent calls together
 
 

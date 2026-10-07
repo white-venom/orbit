@@ -16,7 +16,9 @@ from ..models import Branch, Device, Firewall, Network, Room, User
 from ..net_purpose import AGENT_DEFAULT_PURPOSE, DEFAULT_PURPOSE, PURPOSES, in_network
 from ..providers.base import DeviceLive
 from ..rdp_clients import fleet_live
-from ..schemas import NetworkIn, NetworkList, NetworkOut, NetworkPatch, PurposeUsageOut
+from ..network_devices import build as network_devices_build
+from ..permissions import has_permission
+from ..schemas import NetDevicesOut, NetworkIn, NetworkList, NetworkOut, NetworkPatch, PurposeUsageOut
 from ..scope import Scope, outside_scope, require_branch
 
 router = APIRouter(prefix="/networks", tags=["networks"])
@@ -150,6 +152,12 @@ def list_networks(db: DbDep, provider: ProviderDep, scope: ScopeDep, _: ViewDep)
     nets = [n for n in db.scalars(select(Network).order_by(Network.id)).all() if _sees(scope, n)]
     members, live = _members(db, provider, nets, scope)
     return NetworkList(items=[_out(n, members[n.id], live) for n in nets], purposes=_purpose_usage(nets, members, live))
+
+
+@router.get("/devices", response_model=NetDevicesOut)
+def network_devices(db: DbDep, provider: ProviderDep, scope: ScopeDep, user: ViewDep) -> NetDevicesOut:
+    """Switches (with ports), routers/firewalls, inferred switches and gateways nobody added yet."""
+    return network_devices_build(db, provider, scope, can_see_firewalls=has_permission(user, "firewalls.view"))
 
 
 @router.post("", response_model=NetworkOut, status_code=201)

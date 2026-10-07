@@ -4,6 +4,10 @@ Agent routes (/api/agent/*) have no user session. A PC identifies itself with it
 update identity its installer created (Authorization: Orbit-Agent <secret>), trusted on first use (or set by
 Orbit Setup's enroll, app/setup.py). They never return anything secret: packages are public but signed, and PCs
 verify the signature themselves.
+- GET /agent/latest: the session helpers' read-only question "is a version waiting for this device?" (no identity,
+  no database write); the helper then starts the SYSTEM updater task at once.
+- Linux agents with the updater send platform=linux and get Linux rollouts only; their packages are served at
+  /agent/files/linux/<version>/<name>.
 
 Releases (super admins, app/agent_releases.py):
 - GET  /agent-updates/releases            every known version: update package, installer zip, signed or not
@@ -19,6 +23,7 @@ import logging
 import os
 import re
 import secrets
+from collections.abc import Callable
 from typing import Annotated, BinaryIO, Literal
 
 from fastapi import APIRouter, Query, Request, Response
@@ -147,6 +152,20 @@ class UpdateCheckOut(BaseModel):
     zabbix_stale: bool = False
 
 
+Platform = Literal["windows", "linux"]
+
+
+def _offer_for(
+    db: DbDep, settings: SettingsDep, device: Device, version: str, platform: str | None
+) -> tuple[AgentRollout | None, au.Offer]:
+    """The governing rollout and the offer for this device (no DB writes)."""
+    plat = au.check_platform(device, platform)
+    if plat is None:
+        return None, au.Offer(False, "wrong_platform")
+    rollout = au.governing_rollout(au.load_rollouts(db), device, plat)
+    return rollout, au.decide_offer(rollout, version, utcnow(), au.package_dirs(settings))
+
+
 @agent_router.get("/update-check", response_model=UpdateCheckOut)
 def update_check(
     request: Request,
@@ -154,6 +173,7 @@ def update_check(
     settings: SettingsDep,
     device_key: Annotated[str, Query(min_length=1, max_length=128)],
     version: Annotated[str, Query(min_length=5, max_length=32)],
+    platform: Platform | None = None,  # the Linux updater sends "linux"; Windows updaters send nothing
 ) -> UpdateCheckOut:
     secret = _agent_secret(request)
     _limit(request, f"check:{device_key}", au.CHECK_LIMIT)
@@ -168,8 +188,7 @@ def update_check(
     row.reported_version = version
     row.last_check_at = now
     row.checks = (row.checks or 0) + 1
-    rollout = au.governing_rollout(au.load_rollouts(db), device)
-    offer = au.decide_offer(rollout, version, now, au.package_dirs(settings))
+    rollout, offer = _offer_for(db, settings, device, version, platform)
     if offer.update:
         row.target_version = offer.version
     stale = au.zabbix_stale(device, now)
@@ -185,6 +204,39 @@ def update_check(
         for k, v in au.file_urls(rollout.version, offer.kind == "rollback").items():
             setattr(out, k, v)
     return out
+
+
+class LatestOut(BaseModel):
+    """The read-only answer for the session helpers: is a version waiting for this device? No download addresses,
+    nothing secret; the updater (SYSTEM) still checks in with its identity and verifies everything itself."""
+
+    update: bool
+    reason: str | None
+    version: str | None
+    kind: Literal["upgrade", "rollback"] | None
+    check_after_seconds: int = au.CHECK_AFTER_SECONDS
+
+
+@agent_router.get("/latest", response_model=LatestOut)
+def latest(
+    request: Request,
+    db: DbDep,
+    settings: SettingsDep,
+    device_key: Annotated[str, Query(min_length=1, max_length=128)],
+    version: Annotated[str, Query(min_length=5, max_length=32)],
+    platform: Platform | None = None,
+) -> LatestOut:
+    """GET /api/agent/latest: the same offer /update-check would make, without an identity and without any database
+    write (no last check, no status row, no "possible copied PC"). The Windows session helper asks it every 15 minutes
+    and starts the "Orbit Agent Update" task when a version is waiting, instead of waiting for the next run."""
+    _limit(request, f"latest:{device_key}", au.LATEST_LIMIT)
+    if au.parse_version(version) is None:
+        raise ApiError(422, "validation_error", "version must look like 1.2.3")
+    device = au.find_device(db, device_key)
+    if device is None:
+        return LatestOut(update=False, reason="unknown_device", version=None, kind=None)
+    _rollout, offer = _offer_for(db, settings, device, version, platform)
+    return LatestOut(update=offer.update, reason=offer.reason, version=offer.version, kind=offer.kind)  # type: ignore[arg-type]
 
 
 class AgentReportIn(BaseModel):
@@ -221,21 +273,38 @@ def agent_report(body: AgentReportIn, request: Request, db: DbDep) -> Response:
     return Response(status_code=204)
 
 
+def _package_file(db: DbDep, settings: SettingsDep, platform: str, version: str, name: str) -> FileResponse:
+    if au.parse_version(version) is None:
+        raise not_found("File")
+    v = au.find_version(db, version, platform)
+    allowed = {"manifest.json", "manifest.sig", "rollback.json", "rollback.sig"}
+    if v is None or (name not in allowed and name != v.package_file):
+        raise not_found("File")
+    path = au.find_file(au.package_dirs(settings), version, name, platform)
+    if path is None:
+        raise not_found("File")
+    media = (
+        "application/zip"
+        if name.endswith(".zip")
+        else "application/gzip"
+        if name.endswith(".tar.gz")
+        else "application/octet-stream"
+    )
+    return FileResponse(path, media_type=media, filename=name)
+
+
 @agent_router.get("/files/{version}/{name}")
 def agent_file(version: str, name: str, db: DbDep, settings: SettingsDep) -> FileResponse:
     """Package files of registered versions only (host-published folder first, then uploaded releases). Public on
     the LAN: every file is signed or hashed."""
-    if au.parse_version(version) is None:
-        raise not_found("File")
-    v = db.scalar(select(AgentVersion).where(AgentVersion.version == version))
-    allowed = {"manifest.json", "manifest.sig", "rollback.json", "rollback.sig"}
-    if v is None or (name not in allowed and name != v.package_file):
-        raise not_found("File")
-    path = au.find_file(au.package_dirs(settings), version, name)
-    if path is None:
-        raise not_found("File")
-    media = "application/zip" if name.endswith(".zip") else "application/octet-stream"
-    return FileResponse(path, media_type=media, filename=name)
+    return _package_file(db, settings, au.WINDOWS, version, name)
+
+
+@agent_router.get("/files/linux/{version}/{name}")
+def agent_linux_file(version: str, name: str, db: DbDep, settings: SettingsDep) -> FileResponse:
+    """The Linux agent's package files (<packages dir>/linux/<version>/), the same rules as above. Update packages
+    never hold the Zabbix key or the MeshCentral group settings."""
+    return _package_file(db, settings, au.LINUX, version, name)
 
 
 # ---------------------------------------------------------------------------------------------- admin API
@@ -259,11 +328,13 @@ class AgentVersionOut(BaseModel):
     rollback_available: bool
     rollback_expires_at: Ts | None
     devices_on: int
+    platform: Platform = "windows"  # linux: the Linux agent's own version line (Linux devices only)
 
 
 class AgentRolloutOut(BaseModel):
     id: int
     version: str
+    platform: Platform = "windows"  # the version's platform: the rollout covers only devices of that platform
     kind: Literal["update", "rollback"]
     target: Literal["devices", "branches", "rooms", "all"]
     target_ids: list[int]
@@ -336,6 +407,14 @@ class LinuxAgentDeviceOut(BaseModel):
     # True when the newest Linux installer on the server is newer than this device's agent (null: not known).
     newer_installer: bool | None = None
     last_seen_at: Ts | None = None
+    # Linux agents with the updater (agent/linux/updater) check in like Windows PCs and take Linux rollouts: the same
+    # states as AgentDeviceOut ("not_checking_in" for agents without the updater).
+    state: AgentDeviceState = "not_checking_in"
+    target_version: str | None = None
+    error: str | None = None
+    rollout_id: int | None = None
+    last_check_at: Ts | None = None
+    last_report_at: Ts | None = None
 
 
 class AgentUpdatesOut(BaseModel):
@@ -348,6 +427,7 @@ class AgentUpdatesOut(BaseModel):
     # Linux devices, listed apart (see LinuxAgentDeviceOut) with the newest Linux installer on the server.
     linux_devices: list[LinuxAgentDeviceOut] = Field(default_factory=list)
     linux_installer_version: str | None = None
+    latest_linux_version: str | None = None  # the newest published Linux agent version (versions with platform linux)
 
 
 def _names(db: DbDep) -> dict[str, dict[int, str]]:
@@ -373,23 +453,32 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
     rows: list[AgentDeviceOut] = []
     per_rollout: dict[int, list[str]] = {}
     matched: dict[int, int] = {}  # rollout id -> listed devices it covers (newer rollouts may decide for them)
-    on_version: dict[str, int] = {}
+    on_version: dict[tuple[str, str], int] = {}  # (platform, version) -> devices running it
     no_agent_version = 0
-    for d in au.agent_devices(db):
-        s = status.get(d.id)
-        current = au.agent_version_of(d, s.reported_version if s else None)
-        if s is None and not current:
-            no_agent_version += 1  # nothing to update: it never reported an Orbit agent
-            continue
+
+    def place(
+        d: Device, s: AgentUpdateStatus | None, current: str | None
+    ) -> tuple[AgentRollout | None, str, str | None]:
+        """Rollout bookkeeping shared by Windows and Linux devices: (governing rollout, state, target)."""
         for x in rollouts:
             if au.rollout_matches(x, d):
                 matched[x.id] = matched.get(x.id, 0) + 1
         r = au.governing_rollout(rollouts, d)
         state, target = au.device_state(s, r, current)
         if current:
-            on_version[current] = on_version.get(current, 0) + 1
+            key = (au.device_platform(d), current)
+            on_version[key] = on_version.get(key, 0) + 1
         if r is not None:
             per_rollout.setdefault(r.id, []).append(state)
+        return r, state, target
+
+    for d in au.agent_devices(db):
+        s = status.get(d.id)
+        current = au.agent_version_of(d, s.reported_version if s else None)
+        if s is None and not current:
+            no_agent_version += 1  # nothing to update: it never reported an Orbit agent
+            continue
+        r, state, target = place(d, s, current)
         rows.append(
             AgentDeviceOut(
                 device_id=d.id,
@@ -413,14 +502,18 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
     def count(*states: str) -> int:
         return sum(1 for x in rows if x.state in states)
 
-    linux_rows, linux_newest = _linux_rows(db, settings, names["branches"])
+    linux_rows, linux_newest = _linux_rows(db, settings, names["branches"], status, place)
+    windows_versions = [v for v in versions if (v.platform or au.WINDOWS) == au.WINDOWS]
+    linux_versions = [v for v in versions if v.platform == au.LINUX]
     return AgentUpdatesOut(
         as_of=now,
-        latest_version=versions[0].version if versions else None,
+        latest_version=windows_versions[0].version if windows_versions else None,
+        latest_linux_version=linux_versions[0].version if linux_versions else None,
         versions=[
             AgentVersionOut(
                 id=v.id,
                 version=v.version,
+                platform=(v.platform or au.WINDOWS),  # type: ignore[arg-type]
                 built_at=v.built_at,
                 published_at=v.published_at,
                 published_by=v.published_by,
@@ -435,7 +528,7 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
                 files_present=au.files_present(au.package_dirs(settings), v),
                 rollback_available=au.rollback_valid(v, now),
                 rollback_expires_at=v.rollback_expires_at,
-                devices_on=on_version.get(v.version, 0),
+                devices_on=on_version.get((v.platform or au.WINDOWS, v.version), 0),
             )
             for v in versions
         ],
@@ -443,6 +536,7 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
             AgentRolloutOut(
                 id=r.id,
                 version=r.version.version,
+                platform=(r.version.platform or au.WINDOWS),  # type: ignore[arg-type]
                 kind=r.kind,  # type: ignore[arg-type]
                 target=r.target,  # type: ignore[arg-type]
                 target_ids=list(r.target_ids or []),
@@ -480,9 +574,15 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
 
 
 def _linux_rows(
-    db: DbDep, settings: SettingsDep, branches: dict[int, str]
+    db: DbDep,
+    settings: SettingsDep,
+    branches: dict[int, str],
+    status: dict[int, AgentUpdateStatus] | None = None,
+    place: Callable[[Device, AgentUpdateStatus | None, str | None], tuple[AgentRollout | None, str, str | None]]
+    | None = None,
 ) -> tuple[list[LinuxAgentDeviceOut], str | None]:
-    """The Linux agent devices (apart from the Windows ones) and the newest Linux installer on the server."""
+    """The Linux agent devices (apart from the Windows ones) and the newest Linux installer on the server. With
+    `place`, each device also gets its rollout state (Linux agents with the updater check in like Windows PCs)."""
     try:
         newest_file = ai.latest_linux(ai.installer_dirs(settings))
     except OSError:
@@ -490,50 +590,79 @@ def _linux_rows(
     newest = newest_file.version if newest_file is not None else None
     out: list[LinuxAgentDeviceOut] = []
     for d in au.linux_agent_devices(db):
-        current = d.agent_version or None
+        s = (status or {}).get(d.id)
+        current = au.agent_version_of(d, s.reported_version if s else None)
         newer = None
         if newest and au.parse_version(current) is not None:
             newer = au.compare_versions(newest, current or "") > 0
-        out.append(
-            LinuxAgentDeviceOut(
-                device_id=d.id,
-                hostname=d.hostname,
-                type=d.type,
-                branch_name=branches.get(d.room.branch_id) if d.room else None,
-                room_name=d.room.name if d.room else None,
-                current_version=current,
-                newer_installer=newer,
-                last_seen_at=d.last_seen_at,
-            )
+        row = LinuxAgentDeviceOut(
+            device_id=d.id,
+            hostname=d.hostname,
+            type=d.type,
+            branch_name=branches.get(d.room.branch_id) if d.room else None,
+            room_name=d.room.name if d.room else None,
+            current_version=current,
+            newer_installer=newer,
+            last_seen_at=d.last_seen_at,
         )
+        if place is not None:
+            r, state, target = place(d, s, current)
+            row.state = state  # type: ignore[assignment]
+            row.target_version = target
+            row.error = s.error if s and state in ("failed", "rejected") else None
+            row.rollout_id = r.id if r else None
+            row.last_check_at = s.last_check_at if s else None
+            row.last_report_at = s.last_report_at if s else None
+        out.append(row)
     return out, newest
 
 
 class RolloutIn(BaseModel):
     version: str = Field(min_length=5, max_length=32)
+    # windows | linux; left out: the version's own platform (Windows when both platforms have this number)
+    platform: Platform | None = None
     kind: Literal["update", "rollback"] = "update"
     target: Literal["devices", "branches", "rooms", "all"]
     target_ids: list[int] = Field(default_factory=list, max_length=2000)
     percent: int = Field(default=100, ge=1, le=100)
 
 
-def _check_target_ids(db: DbDep, target: str, ids: list[int]) -> list[int]:
+def _check_target_ids(db: DbDep, target: str, ids: list[int], platform: str = au.WINDOWS) -> list[int]:
     if target == "all":
         return []
     ids = sorted(set(ids))
     if not ids:
         raise ApiError(422, "validation_error", "Pick at least one device, branch or room")
     if target == "devices":
-        found = {d.id for d in au.agent_devices(db) if d.id in ids}
+        # Picked devices must run the version's platform: a Linux version goes to Linux devices only, and the other
+        # way round.
+        found = {d.id for d in au.platform_devices(db, platform) if d.id in ids}
     elif target == "branches":
         found = set(db.scalars(select(Branch.id).where(Branch.id.in_(ids))))
     else:
         found = set(db.scalars(select(Room.id).where(Room.id.in_(ids))))
     if missing := [i for i in ids if i not in found]:
-        # Linux devices are not in agent_devices: their agent is updated by running a newer Linux installer.
-        what = "Windows devices with the Orbit agent" if target == "devices" else target
+        what = target
+        if target == "devices":
+            what = (
+                "Linux devices with the Orbit agent (a Linux version goes to Linux devices only)"
+                if platform == au.LINUX
+                else "Windows devices with the Orbit agent (Linux devices take Linux versions)"
+            )
         raise ApiError(422, "validation_error", f"Unknown {what}: {missing[:20]}")
     return ids
+
+
+def _rollout_version(db: DbDep, version: str, platform: str | None) -> AgentVersion:
+    """The published version a rollout names: of the given platform, else Windows, else the only one with that
+    number (a Linux version on an older dashboard page that sends no platform)."""
+    if platform:
+        v = au.find_version(db, version, platform)
+    else:
+        v = au.find_version(db, version, au.WINDOWS) or au.find_version(db, version, au.LINUX)
+    if v is None:
+        raise not_found("Version")
+    return v
 
 
 def _get_rollout(db: DbDep, rollout_id: int) -> AgentRollout:
@@ -546,6 +675,7 @@ def _get_rollout(db: DbDep, rollout_id: int) -> AgentRollout:
 def _rollout_detail(r: AgentRollout) -> dict[str, object]:
     return {
         "version": r.version.version,
+        "platform": r.version.platform or au.WINDOWS,
         "kind": r.kind,
         "target": r.target,
         "target_ids": list(r.target_ids or []),
@@ -562,9 +692,7 @@ def _rollout_detail(r: AgentRollout) -> dict[str, object]:
 def create_rollout(
     body: RolloutIn, request: Request, db: DbDep, settings: SettingsDep, admin: SuperAdminStepUpDep
 ) -> AgentRolloutOut:
-    v = db.scalar(select(AgentVersion).where(AgentVersion.version == body.version))
-    if v is None:
-        raise not_found("Version")
+    v = _rollout_version(db, body.version, body.platform)
     if body.kind == "rollback" and not au.rollback_valid(v):
         raise ApiError(
             409,
@@ -572,7 +700,7 @@ def create_rollout(
             f"Version {v.version} has no valid signed rollback. On the host PC run "
             f"Publish-OrbitAgentUpdate.ps1 -RollbackTo {v.version} first.",
         )
-    ids = _check_target_ids(db, body.target, body.target_ids)
+    ids = _check_target_ids(db, body.target, body.target_ids, v.platform or au.WINDOWS)
     now = utcnow()
     r = AgentRollout(
         version_id=v.id,
@@ -699,6 +827,9 @@ class AgentReleaseOut(BaseModel):
     used_for_new_installs: bool
     devices_on: int
     rollouts: int
+    # linux: a Linux agent release (Orbit-Release-Linux-<v>.zip, the installer is Orbit-Agent-Linux-<v>.tar.gz). New
+    # Linux devices always get the newest Linux installer ("Use for new installs" is for Windows releases only).
+    platform: Platform = "windows"
 
 
 class AgentReleasesOut(BaseModel):
@@ -736,10 +867,10 @@ class InstallerVersionIn(BaseModel):
     version: str | None = Field(default=None, max_length=32)  # null or "" = always the newest
 
 
-def _devices_on(db: DbDep) -> dict[str, int]:
+def _devices_on(db: DbDep, platform: str = au.WINDOWS) -> dict[str, int]:
     reported = au.reported_versions(db)
     counts: dict[str, int] = {}
-    for d in au.agent_devices(db):
+    for d in au.platform_devices(db, platform):
         current = au.agent_version_of(d, reported.get(d.id))
         if current:
             counts[current] = counts.get(current, 0) + 1
@@ -750,52 +881,66 @@ def build_releases(db: DbDep, settings: SettingsDep) -> AgentReleasesOut:
     keys = ar.trusted_keys(settings)
     files = ai.list_installers(ai.installer_dirs(settings))
     choice = ai.choose(files, ai.installer_setting(db))
-    rows = {v.version: v for v in db.scalars(select(AgentVersion))}
-    by_file = {f.version: f for f in files}
-    rollouts = dict(
-        db.execute(
-            select(AgentVersion.version, func.count(AgentRollout.id))
+    try:
+        linux_files = [ar.linux_release_files(f) for f in ai.list_linux_installers(ai.installer_dirs(settings))]
+    except OSError:
+        linux_files = []
+    all_versions = list(db.scalars(select(AgentVersion)))
+    rollouts = {
+        (plat or au.WINDOWS, ver): int(n)
+        for plat, ver, n in db.execute(
+            select(AgentVersion.platform, AgentVersion.version, func.count(AgentRollout.id))
             .join(AgentRollout, AgentRollout.version_id == AgentVersion.id)
-            .group_by(AgentVersion.version)
+            .group_by(AgentVersion.platform, AgentVersion.version)
         ).all()
-    )
-    on_version = _devices_on(db)
+    }
     dirs = au.package_dirs(settings)
     out: list[AgentReleaseOut] = []
-    for ver in sorted(set(rows) | set(by_file), key=lambda x: au.parse_version(x) or (0, 0, 0), reverse=True):
-        v, f = rows.get(ver), by_file.get(ver)
-        doc = (ar.release_doc(f) if f is not None else None) or ar.stored_release(settings, ver)
-        uploaded = ar.uploaded_package(settings, ver) or (f is not None and f.source == ai.UPLOADED)
-        out.append(
-            AgentReleaseOut(
-                version=ver,
-                source="uploaded" if uploaded else "host",
-                published_at=v.published_at if v else None,
-                published_by=v.published_by if v else None,
-                built_at=(doc.created_at if doc else None) or (v.built_at if v else None),
-                built_by=doc.created_by if doc and doc.created_by else None,
-                notes=(v.notes if v else "") or (doc.notes if doc else ""),
-                key_id=(v.key_id if v else None) or (doc.key_id if doc else None),
-                demo=bool(v and v.demo),
-                update_registered=v is not None,
-                update_present=v is not None and not v.demo and au.files_present(dirs, v),
-                installer=(
-                    ReleaseInstallerOut(
-                        filename=f.filename,
-                        size_bytes=f.size_bytes,
-                        sha256=f.sha256,
-                        built_at=f.built_at,
-                        source="uploaded" if f.source == ai.UPLOADED else "host",
-                        signed=ar.signed_by_trusted(f, keys),
-                    )
-                    if f is not None
-                    else None
-                ),
-                used_for_new_installs=choice.file is not None and choice.file.version == ver,
-                devices_on=on_version.get(ver, 0),
-                rollouts=int(rollouts.get(ver, 0)),
+    # Windows releases first (as before), then the Linux agent's own line.
+    for platform, plat_files in ((au.WINDOWS, files), (au.LINUX, linux_files)):
+        rows = {v.version: v for v in all_versions if (v.platform or au.WINDOWS) == platform}
+        by_file = {f.version: f for f in plat_files}
+        on_version = _devices_on(db, platform)
+        newest_linux = linux_files[0].version if linux_files else None
+        for ver in sorted(set(rows) | set(by_file), key=lambda x: au.parse_version(x) or (0, 0, 0), reverse=True):
+            v, f = rows.get(ver), by_file.get(ver)
+            doc = (ar.release_doc(f) if f is not None else None) or ar.stored_release(settings, ver, platform)
+            uploaded = ar.uploaded_package(settings, ver, platform) or (f is not None and f.source == ai.UPLOADED)
+            if platform == au.LINUX:
+                used = ver == newest_linux  # new Linux devices always get the newest Linux installer
+            else:
+                used = choice.file is not None and choice.file.version == ver
+            out.append(
+                AgentReleaseOut(
+                    version=ver,
+                    platform=platform,  # type: ignore[arg-type]
+                    source="uploaded" if uploaded else "host",
+                    published_at=v.published_at if v else None,
+                    published_by=v.published_by if v else None,
+                    built_at=(doc.created_at if doc else None) or (v.built_at if v else None),
+                    built_by=doc.created_by if doc and doc.created_by else None,
+                    notes=(v.notes if v else "") or (doc.notes if doc else ""),
+                    key_id=(v.key_id if v else None) or (doc.key_id if doc else None),
+                    demo=bool(v and v.demo),
+                    update_registered=v is not None,
+                    update_present=v is not None and not v.demo and au.files_present(dirs, v),
+                    installer=(
+                        ReleaseInstallerOut(
+                            filename=f.filename,
+                            size_bytes=f.size_bytes,
+                            sha256=f.sha256,
+                            built_at=f.built_at,
+                            source="uploaded" if f.source == ai.UPLOADED else "host",
+                            signed=ar.signed_by_trusted(f, keys),
+                        )
+                        if f is not None
+                        else None
+                    ),
+                    used_for_new_installs=used,
+                    devices_on=on_version.get(ver, 0),
+                    rollouts=rollouts.get((platform, ver), 0),
+                )
             )
-        )
     warning = choice.warning
     if warning is None and choice.file is not None and not ar.signed_by_trusted(choice.file, keys):
         warning = (

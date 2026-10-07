@@ -1,0 +1,298 @@
+"""Instant updates (docs/live-updates.md, app/live_events.py).
+
+- GET  /live/stream     Server-Sent Events for the signed-in dashboard (session cookie, like every dashboard route).
+                        Tiny invalidations only ({"t": "device", "id": 538, "what": ["events"]}, {"t": "alerts"}, ...),
+                        filtered per user: device messages only for devices in the user's scope (and devices.view or
+                        rdp.view), "alerts" with alerts.view, "placement" with placement.view, "sessions" with rdp.view.
+                        A comment line every 20 s keeps proxies from closing it. `?last=<id>` (or the Last-Event-ID
+                        header of an automatic reconnect): when messages were sent since that id, the stream starts
+                        with {"t": "resync"} (the browser refetches everything once). The sign-in is checked again
+                        every minute (signed out, password changed, account off: the stream ends) and every stream ends
+                        after 30 minutes (the browser reconnects). At most 8 streams per user and 300 in all (429).
+- POST /agent/push      A PC's "something changed" poke from the Orbit Live task (agent/updater/OrbitLive.ps1):
+                        {device_key, kinds: ["usb" | "sessions" | "idle"], at, usb?: {events: [...]}}. The update
+                        identity like the policy fetch ("Authorization: Orbit-Agent <id>", never claimed here, failed
+                        checks counted apart). At most 64 KB; 20 pushes per PC per minute and 600 in all (their own
+                        buckets, never the updater's). USB events (the orbit.usb JSON) are stored at once (deduplicated
+                        by key, like the Zabbix item that reports them again a minute later) and turned into alerts at
+                        once; "sessions" / "idle" only tell open dashboards to refresh (their data still comes through
+                        Zabbix). Answers {"stored": <new USB events>}.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import time
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from fastapi import APIRouter, BackgroundTasks, FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import joinedload
+
+from .. import alerts, entrance
+from .. import live_events as le
+from ..agent_limits import count_failures
+from ..agent_updates import find_device
+from ..deps import current_user, session_user
+from ..errors import ApiError
+from ..models import Device
+from ..pc_data import parse_events, store_events
+from ..permissions import has_permission
+from ..scope import Scope
+from ..timeutil import as_utc, utcnow
+from ..usb_events import USB_KINDS
+from .agent_updates import _agent_secret, _status_row
+
+router = APIRouter(tags=["live"])
+agent_router = APIRouter(prefix="/agent", tags=["agent"])
+
+HEARTBEAT_SECONDS = 20.0
+RECHECK_SECONDS = 60.0
+MAX_STREAM_SECONDS = 1800.0
+MAX_STREAMS_PER_USER = 8
+MAX_STREAMS = 300
+VISIBLE_CACHE_SECONDS = 60.0
+RETRY_MS = 5000  # the browser's own reconnect wait after a dropped connection
+
+DEVICE_RIGHTS = ("devices.view", "rdp.view")
+TYPE_RIGHTS = {"alerts": ("alerts.view",), "placement": ("placement.view",), "sessions": ("rdp.view",)}
+
+PUSH_MAX_BYTES = 64 * 1024
+PUSH_LIMIT = (20, 60.0)  # per device key
+PUSH_GLOBAL_LIMIT = (600, 60.0)  # all pushes together
+MAX_PUSH_USB_EVENTS = 50
+
+
+# ---------------------------------------------------------------------------------------------- the stream
+
+
+@dataclass(frozen=True)
+class Viewer:
+    user_id: int
+    rights: frozenset[str]
+    scope: Scope
+
+
+def _viewer(request: Request) -> Viewer:
+    """The signed-in user of this request, checked like every dashboard route (raises ApiError 401 / 403). Uses its
+    own short database session: an open stream never holds a database connection."""
+    with request.app.state.sessionmaker() as db:
+        user = current_user(session_user(request, db, request.app.state.settings))
+        rights = {p for p in (*DEVICE_RIGHTS, "alerts.view", "placement.view") if has_permission(user, p)}
+        return Viewer(user.id, frozenset(rights), Scope.for_user(db, user))
+
+
+def _visible(app: FastAPI, scope: Scope, ids: list[int]) -> set[int]:
+    with app.state.sessionmaker() as db:
+        rows = db.scalars(select(Device).options(joinedload(Device.room)).where(Device.id.in_(ids))).all()
+        return {d.id for d in rows if scope.sees_device(d)}
+
+
+class _Filter:
+    """Which messages one stream's user may get (device visibility cached for a minute)."""
+
+    def __init__(self, app: FastAPI, viewer: Viewer) -> None:
+        self.app = app
+        self.viewer = viewer
+        self.cache: dict[int, tuple[bool, float]] = {}
+
+    def reset(self, viewer: Viewer) -> None:
+        self.viewer = viewer
+        self.cache.clear()
+
+    async def allowed(self, msg: dict[str, Any]) -> bool:
+        t = msg.get("t")
+        rights = self.viewer.rights
+        if t == "resync":
+            return True
+        if t in TYPE_RIGHTS:
+            return any(r in rights for r in TYPE_RIGHTS[t])
+        if not any(r in rights for r in DEVICE_RIGHTS):
+            return False
+        if t == "devices":
+            return True
+        if t != "device":
+            return False
+        did = int(msg["id"])
+        if self.viewer.scope.all:
+            return True
+        now = time.monotonic()
+        hit = self.cache.get(did)
+        if hit is None or hit[1] < now:
+            seen = await run_in_threadpool(_visible, self.app, self.viewer.scope, [did])
+            hit = (did in seen, now + VISIBLE_CACHE_SECONDS)
+            if len(self.cache) > 5000:
+                self.cache.clear()
+            self.cache[did] = hit
+        return hit[0]
+
+
+def _last_id(request: Request, last: str | None) -> int | None:
+    raw = last if last is not None else request.headers.get("last-event-id")
+    try:
+        return int(raw) if raw not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+async def _events(request: Request, viewer: Viewer, last_id: int | None) -> AsyncIterator[str]:
+    loop = asyncio.get_running_loop()
+    sub = le.bus.subscribe(viewer.user_id)
+    flt = _Filter(request.app, viewer)
+    started = loop.time()
+    next_check = started + RECHECK_SECONDS
+    try:
+        yield f"retry: {RETRY_MS}\n\n"
+        seq = le.bus.seq
+        yield le.frame(seq, {"t": "resync"} if last_id is not None and last_id != seq else {"t": "hello"})
+        while True:
+            now = loop.time()
+            if now - started >= MAX_STREAM_SECONDS:
+                return
+            if now >= next_check:
+                try:
+                    flt.reset(await run_in_threadpool(_viewer, request))
+                except ApiError:
+                    return  # signed out, password changed or account switched off
+                next_check = now + RECHECK_SECONDS
+            wait = max(0.05, min(HEARTBEAT_SECONDS, next_check - now, started + MAX_STREAM_SECONDS - now))
+            try:
+                item = await asyncio.wait_for(sub.queue.get(), timeout=wait)
+            except TimeoutError:
+                yield ": hb\n\n"
+                continue
+            batch = [item]
+            while len(batch) < 100:
+                try:
+                    batch.append(sub.queue.get_nowait())
+                except asyncio.QueueEmpty:
+                    break
+            if sub.overflow:
+                # This tab fell behind: drop what is queued, refetch everything once.
+                while not sub.queue.empty():
+                    sub.queue.get_nowait()
+                sub.overflow = False
+                yield le.frame(le.bus.seq, {"t": "resync"})
+                continue
+            for s, msg in batch:
+                if await flt.allowed(msg):
+                    yield le.frame(s, msg)
+    finally:
+        le.bus.unsubscribe(sub)
+
+
+@router.get("/live/stream")
+async def live_stream(request: Request, last: str | None = None) -> StreamingResponse:
+    viewer = await run_in_threadpool(_viewer, request)
+    if le.bus.count() >= MAX_STREAMS or le.bus.count(viewer.user_id) >= MAX_STREAMS_PER_USER:
+        raise ApiError(
+            429, "too_many_streams", "Too many open Orbit tabs; this one refreshes on its own", {"Retry-After": "60"}
+        )
+    return StreamingResponse(
+        _events(request, viewer, _last_id(request, last)),
+        media_type="text/event-stream",
+        headers={
+            # no-transform: the proxy's compression leaves the stream alone (Caddy's encode honours it).
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# ---------------------------------------------------------------------------------------------- the agent's push
+
+
+class AgentPushIn(BaseModel):
+    device_key: str = Field(min_length=1, max_length=128)
+    kinds: list[Literal["usb", "sessions", "idle"]] = Field(min_length=1, max_length=3)
+    at: str | None = Field(default=None, max_length=40)  # when the PC saw the change (logged only)
+    usb: dict[str, Any] | list[Any] | None = None  # the orbit.usb JSON ({"events": [...]}) for "usb"
+
+
+class AgentPushOut(BaseModel):
+    stored: int
+
+
+async def _read_body(request: Request) -> bytes:
+    too_big = ApiError(413, "too_large", f"A push may be at most {PUSH_MAX_BYTES // 1024} KB")
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            if int(declared) > PUSH_MAX_BYTES:
+                raise too_big
+        except ValueError:
+            raise ApiError(400, "bad_request", "Bad Content-Length") from None
+    buf = bytearray()
+    async for chunk in request.stream():
+        buf += chunk
+        if len(buf) > PUSH_MAX_BYTES:
+            raise too_big
+    return bytes(buf)
+
+
+def _store_push(request: Request, body: AgentPushIn) -> AgentPushOut:
+    secret = _agent_secret(request)
+    with request.app.state.sessionmaker() as db:
+        # The limits count only after the identity is verified (C21.7); failures go to their own small bucket.
+        with count_failures(request, f"push:{body.device_key}"):
+            d = find_device(db, body.device_key)
+            if d is None or d.discovered_by != "agent":
+                raise ApiError(404, "unknown_device", "Orbit has no device with this key")
+            _status_row(db, request, d, secret, claim=False)
+        lim = entrance.limiter(request, request.app.state.agent_limiter)
+        wait = lim.hit("push:global", *PUSH_GLOBAL_LIMIT) or lim.hit(f"push:{d.device_key}", *PUSH_LIMIT)
+        if wait:
+            db.rollback()
+            raise ApiError(429, "too_many_requests", "Too many pushes; try later", {"Retry-After": str(wait)})
+        device_id = d.id
+        events: list[dict[str, Any]] = []
+        if "usb" in body.kinds and body.usb is not None:
+            events = [e for e in parse_events(body.usb) if e["kind"] in USB_KINDS][:MAX_PUSH_USB_EVENTS]
+        stored = 0
+        for attempt in (1, 2):
+            now = utcnow()
+            try:
+                stored = store_events(db, device_id, events, now)
+                if d.last_seen_at is None or as_utc(d.last_seen_at) < now:
+                    d.last_seen_at = now  # the PC is clearly on (the live loop keeps its online state)
+                db.commit()  # new USB rows send {"t": "device", "what": ["events"]} (app/live_events.py)
+                break
+            except IntegrityError:
+                # The Zabbix item's copy of the same event was stored a moment earlier: read again, skip it.
+                db.rollback()
+                if attempt == 2:
+                    raise
+                d = db.get(Device, device_id)
+                assert d is not None
+    for kind in body.kinds:
+        if kind in ("sessions", "idle"):
+            le.publish({"t": "device", "id": device_id, "what": [kind]})
+    if "sessions" in body.kinds:
+        le.publish({"t": "sessions"})
+    return AgentPushOut(stored=stored)
+
+
+def _alerts_now(app: FastAPI) -> None:
+    """New USB events -> alerts at once (not at the next minute's sync). Skipped while another sync runs."""
+    with contextlib.suppress(Exception), app.state.sessionmaker() as db:
+        alerts.sync_device_events_now(db)
+
+
+@agent_router.post("/push", response_model=AgentPushOut)
+async def agent_push(request: Request, background: BackgroundTasks) -> AgentPushOut:
+    raw = await _read_body(request)
+    try:
+        body = AgentPushIn.model_validate_json(raw)
+    except ValidationError:
+        raise ApiError(422, "validation_error", "A push is {device_key, kinds: [usb|sessions|idle], at, usb}") from None
+    out = await run_in_threadpool(_store_push, request, body)
+    if out.stored:
+        background.add_task(_alerts_now, request.app)
+    return out

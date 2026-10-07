@@ -40,6 +40,7 @@ import type {
 import { StepUpGate, stepUpStore, STEP_UP_CANCELLED, STEP_UP_CANCELLED_MESSAGE, STEP_UP_REQUIRED, type StepUpPrompt } from './step-up'
 import type { AgentRollout, AgentRolloutInput, AgentUpdatesPage } from './agent-updates'
 import type { AgentInstallerInfo, AgentInstallerLink } from './install-agent'
+import type { NetworkDevices } from './network-devices'
 import { isUpdatingResponse, reportBackendFailure, reportBackendOk } from './updating'
 import type { DeviceDataUsage, DeviceSites, FleetSites, SiteRange, TopUsers, UsageRange } from './data-usage'
 
@@ -277,6 +278,7 @@ export const api = {
   createLine: (b: LineInput) => post<Line>('/lines', b),
   deleteLine: (id: number) => del<void>(`/lines/${id}`),
   networks: () => get<{ items: Network[]; purposes?: PurposeUsage[] }>('/networks'),
+  networkDevices: () => get<NetworkDevices>('/networks/devices'),
   updateNetwork: (id: number, b: NetworkInput & { purpose?: NetworkPurpose }) => patch<Network>(`/networks/${id}`, b),
   createNetwork: (b: NetworkInput & { cidr: string }) => post<Network>('/networks', b),
   deleteNetwork: (id: number) => del<void>(`/networks/${id}`),

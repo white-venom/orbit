@@ -292,12 +292,15 @@ class LogonEvent(Base):
 
 class AgentVersion(Base):
     """A signed Orbit agent package, registered by the operator's publish script (app/agent_updates.py).
-    The files live in ORBIT_AGENT_PACKAGES_DIR/<version>/; PCs verify the signature themselves."""
+    The files live in ORBIT_AGENT_PACKAGES_DIR/<version>/ (Linux: .../linux/<version>/); PCs verify the signature
+    themselves. Windows and Linux have their own version lines (platform), so one number may exist once per platform."""
 
     __tablename__ = "agent_versions"
+    __table_args__ = (UniqueConstraint("platform", "version", name="uq_agent_versions_platform_version"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    version: Mapped[str] = mapped_column(String(32), unique=True)
+    version: Mapped[str] = mapped_column(String(32))
+    platform: Mapped[str] = mapped_column(String(16), default="windows", server_default="windows")  # windows | linux
     built_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)  # manifest created_at
     published_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     published_by: Mapped[str] = mapped_column(String(64), default="")

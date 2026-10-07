@@ -29,6 +29,7 @@ const SecurityPage = lazy(() => import('@/pages/security').then((m) => ({ defaul
 const LinesPage = lazy(() => import('@/pages/lines').then((m) => ({ default: m.LinesPage })))
 const FirewallsPage = lazy(() => import('@/pages/firewalls').then((m) => ({ default: m.FirewallsPage })))
 const NetworksPage = lazy(() => import('@/pages/networks').then((m) => ({ default: m.NetworksPage })))
+const NetworkDevicesPage = lazy(() => import('@/pages/network-devices').then((m) => ({ default: m.NetworkDevicesPage })))
 const InternetUsagePage = lazy(() => import('@/pages/internet-usage').then((m) => ({ default: m.InternetUsagePage })))
 const LocationsPage = lazy(() => import('@/pages/locations').then((m) => ({ default: m.LocationsPage })))
 const StaffPage = lazy(() => import('@/pages/staff').then((m) => ({ default: m.StaffPage })))
@@ -228,6 +229,16 @@ function Routed() {
             <Suspense fallback={<PageFallback />}>
               <Gate perm="networks.view">
                 <NetworksPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="network-devices"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate perm="networks.view">
+                <NetworkDevicesPage />
               </Gate>
             </Suspense>
           }
