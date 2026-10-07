@@ -21,7 +21,7 @@ The project was called **FlashControl** in the early planning chat. It is now **
 - **Commit identity:** every commit is made as `white-venom <kansalsujeetdps@gmail.com>`, the GitHub owner (set in the repo config, shared by all worktrees). Never use another account's email (user, 6 Oct 2026).
 - **Queue, don't jump (user, 6 Oct 2026):** an ask that arrives while a task is running goes to the end of the numbered queue in `docs/project/REQUESTS.md` ("Queue"), with a one-line reply ("queued as #N"). The running task finishes first. Start a new ask at once only when the user says "now" or "urgent". Plain questions are answered straight away. After each task, take the top queue item.
 - **Progress board:** the user tracks progress in `Desktop\Orbit-Progress.html`. After each task or ask, edit `C:\Users\SUJEET\Documents\Orbit-Progress\data.js` and run `build.ps1` in that folder.
-- **Token use (user, 6 Oct 2026):** one job per session (start a fresh session for a new job); 1–2 sessions at a time; helper briefs name only the files the helper needs; the cheapest model that fits.
+- **Token use (user, 6 Oct 2026):** one job per session (start a fresh session for a new job); 1–2 sessions at a time; helper briefs name only the files the helper needs. **Model choice (user, 7 Oct 2026):** the best model for each task, not the cheapest by default and not more than the task needs (top model for cross-cutting, security-sensitive or audit work).
 - Relate every answer to the dashboard. Keep side topics (security etc.) to one line. The user dislikes tangents.
 - Never answer "not possible". Say how it will be done, what the issue is, and the workaround.
 - Don't start building until the user says "start".

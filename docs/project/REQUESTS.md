@@ -17,7 +17,7 @@ Status key: ✅ done and live · 🟢 done in code (tested; in the ship branch `
 | 8 | Website block and allow lists | user's "start" | ⚪ |
 | 9 | Phase 3: lab test, pilot, go live, demo | after 2 | ⚪ |
 | 10 | Planned: USB/peripheral alerts incl. plug-in while off, instant PC → dashboard updates, helper self-update, copy-paste report, router/switch details | after 4 | ⚪ |
-| 11 | Phase 5 automations (last phase) | last | ⚪ |
+| 11 | Phase 5 automations (last phase), incl. requests 67–68 (file access with consent; RDP from outside = high alert) | last | ⚪ |
 
 ## Requests since 4 Oct 2026
 
@@ -83,6 +83,8 @@ Status key: ✅ done and live · 🟢 done in code (tested; in the ship branch `
 | — | Found by us: data clean-up, faster Excel, screenshot size | 🟢 | Nightly clean-up with Settings → Data kept; app-usage Excel 4.1 s → 0.8 s. |
 | — | Found in the lab (L10): a copied PC image keeps the original PC's Orbit identity | 🟢 | Copies are detected and get their own identity (agent 0.3.0 + server + a guide section on copying PC images); the server never lets a copy take over the original's identity or remote link. In the ship. |
 | — | Phase 4 (firewall control) plan | ✅ | `PHASE4-PLAN.md`, about 10 working days; 12 questions for the user in §8 (16 since 6 Oct). |
+| 68 | (7 Oct) An RDP connection from outside the office networks (from the internet) must show as a high alert, with its client as an unknown device | ⚪ Phase 5 (plan only, don't build) | Session data already has the client IP; the rule: an IP outside every known office network → high alert + "Unknown device" client. |
+| 67 | (7 Oct) File access with permission: the PC's user sees the name of who is trying to open their files and allows it once per session | ⚪ Phase 5 (plan only, don't build) | Read as: Remote → Files asks the PC's user first ("<staff name> wants to open your files"); the OK lasts for that remote session only; every request and answer is audited. |
 | 66 | (6 Oct) Check the install-code admin ON/OFF switch | ✅ checked | Dashboard switch + server built and tested (default ON); Orbit Setup's "no code" mode was finished in the ship too (row 36). |
 | 65 | (6 Oct) The outside PC isn't solved the way the user wanted (a request straight from the PC to the office's public IP → Pending) | ⚪ queued (after the current work) | Needs the firewall's port-forward to 192.168.5.67:8444, which the firewall team refused ("nothing on the internet"); revisit with the user after the ship. |
 | 64 | (6 Oct) Resume the old sessions one by one instead of starting fresh ones | ✅ agreed | Order: ship first, then the build session alone (finishes its set-aside pieces), then the ops session alone; orbit-45 continues Alerts after the ship commit. |
