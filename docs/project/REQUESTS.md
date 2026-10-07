@@ -7,17 +7,22 @@ Status key: ✅ done and live · 🟢 done in code (tested; in the ship branch `
 ## Queue (work in this order; a new ask goes to the end unless the user says "now")
 | # | Work | Who | State |
 |---|---|---|---|
-| 1 | Ship everything that's done: the build session's batch + `outside-networks` + `ui/scrollbars` + `ops/maintenance-page` + `ops/get-page-style` + `ops/lab-cleanup`, tested, on `main`, pushed, deployed; old commits relabelled if the permission check allows | orbit-d6 | ✅ main `f53df4e`, live as 0.3.0 (6 Oct ~17:15; Playwright 179/179 rerun before the merge). Left: the relabel (blocked by the permission check; also waits until orbit-45's branch is merged) |
-| 2 | Agent release with the Phase 3 engine (and the Linux agent): lab PCs first, then this PC, then the rest; the user OKs each stage | after 1 | ⚪ |
-| 3 | Finish what the ship set aside: the PC category dropdown (request 39: backend + Setup written, dashboard not started), syslog / trap intake limits (security review C6, not started), the auditor's open notes (USB-request badge, pruning old USB requests / unlocks). The rest of the list (L10, Files explorer, the code switch + dashes, the Linux installer, the other security fixes, the backup copy) was finished in the ship | build session, after 1 | ⚪ |
-| 4 | Alerts tab, PC placement (wrong room / wrong job), USB events | orbit-45 | 🟡 unfinished, held until 1 is committed |
-| 5 | Token saving: slim CLAUDE.md, archive old COORDINATION log lines | after 1 | ⚪ |
-| 6 | Firewalls on the dashboard + read-only firewall panel | firewall team's details | ⚪ waiting |
-| 7 | Outside PC (192.168.0.247): a local link (office Wi-Fi, a Windows hotspot from an office laptop, or the firewall team's link) | user / office | ⚪ waiting |
-| 8 | Website block and allow lists | user's "start" | ⚪ |
-| 9 | Phase 3: lab test, pilot, go live, demo | after 2 | ⚪ |
-| 10 | Planned: USB/peripheral alerts incl. plug-in while off, instant PC → dashboard updates, helper self-update, copy-paste report, router/switch details | after 4 | ⚪ |
-| 11 | Phase 5 automations (last phase), incl. requests 67–68 (file access with consent; RDP from outside = high alert) | last | ⚪ |
+| 1 | Ship everything that was finished (build batch + outside-networks + scrollbars + updating page + /get page + lab tool) | orbit-d6 | ✅ live as 0.3.0 (6 Oct ~17:15; commit `eb6b833` after the relabel). Relabel done 7 Oct |
+| 2 | Batch 1 · Alerts tab, PC placement (wrong room / wrong job), USB events, hardware change alert → server 0.3.1 | orbit-d6 merges + deploys | ⏸ paused: code ready on `release/0.3.1` (`c99babe`, worktree `..\Orbit-merge`), final tests interrupted; resume reruns them (scratchpad `verify-031.ps1`), then live |
+| 3 | Batch 1 · Devices: PC categories (Trading PC kept consistent) + RDP-only ↔ agent merge by IP (request 69, the manik duplicate) | helper; `feature/devices-batch`, `..\Orbit-w1` | ⏸ paused mid-way (14 uncommitted files) |
+| 4 | Batch 1 · Restrictions: website block/allow lists, USB-request badge + pruning, syslog/trap intake limits (C6) | helper; `feature/restrictions-batch`, `..\Orbit-w3` | ⏸ paused mid-way (17 uncommitted files) |
+| 5 | Batch 1 · Live PC data: instant updates, helper self-update, copy-paste report, router/switch details | orbit-45; `feature/batch2-live` | ⏸ paused (WIP `758593e`: network devices page done; the rest mid-way) |
+| 6 | Batch 2 · Agent 0.3.2 for PCs (Phase 3 engine, Linux agent, USB, website lists, Setup no-code): lab PCs → this PC → the rest; Zabbix templates; the policy-key volume in the nightly backup; public page | after batch 1; the user OKs each stage | ⚪ |
+| 7 | Batch 2 · Lab tests: Phase 3 blocks, the USB checklist (`docs/usb-events.md`), the Linux PC; then the pilot and the Phase 3 demo | after 6 | ⚪ |
+| 8 | Batch 2 · Token saving: slim CLAUDE.md, archive old COORDINATION log lines | helper | ⚪ |
+| 9 | Next · UI tidy-up on every page (request 70): simple and light; nothing removed or renamed, only position and formatting; before/after screenshots + a per-page label/button inventory diff | after batch 1 | ⚪ plan: `PLACEMENT-PLAN.md` §9 (on `feature/batch2-live` until merged) |
+| 10 | Next · Outside PCs through one safe door (request 71): a client certificate per PC issued at approval (mutual TLS), Revoke, attempt limits + auto-block, Alerts entries for refused attempts, Zabbix key-only, one port, a one-page safety sheet for the firewall team, an outside scan as proof | after batch 1; then the firewall team | ⚪ plan: `PLACEMENT-PLAN.md` §10 (on `feature/batch2-live`); part of Phase 4 "PCs on other networks" |
+| 11 | Waiting · Firewalls on the dashboard + read-only firewall panel | the firewall team's details | ⚪ |
+| 12 | Waiting · The user's steps: admin reinstall of this PC + the trader PC, `psk-only`, a new admin password + 2-step, the key change (incl. the VM password), the backup passphrase, the nightly backup task | user | ⚪ |
+| 13 | Waiting · The user's answers: manik (retire it?), shared admin password, the 1-hour link, the port 8444 entrance, the 16 Phase 4 questions, room IP ranges + kinds, switch SNMP | user | ⚪ |
+| 14 | Later · A desktop recovery script (check, start, restart services, go back one version) | when the user says | ⚪ |
+| 15 | End · Clean up all test data | when testing ends | ⚪ |
+| 16 | Last · Phase 5 automations, incl. requests 67–68 (file access with consent; RDP from outside = high alert) | last | ⚪ |
 
 ## Requests since 4 Oct 2026
 
@@ -83,6 +88,8 @@ Status key: ✅ done and live · 🟢 done in code (tested; in the ship branch `
 | — | Found by us: data clean-up, faster Excel, screenshot size | 🟢 | Nightly clean-up with Settings → Data kept; app-usage Excel 4.1 s → 0.8 s. |
 | — | Found in the lab (L10): a copied PC image keeps the original PC's Orbit identity | 🟢 | Copies are detected and get their own identity (agent 0.3.0 + server + a guide section on copying PC images); the server never lets a copy take over the original's identity or remote link. In the ship. |
 | — | Phase 4 (firewall control) plan | ✅ | `PHASE4-PLAN.md`, about 10 working days; 12 questions for the user in §8 (16 since 6 Oct). |
+| 71 | (7 Oct, via orbit-45) Outside PCs through one safe door: no third-party apps; the firewall team opens a port only if it's proven safe | ⚪ planned (don't start) | Per-PC client certificates (mutual TLS) issued at approval, a Revoke button, attempt limits + auto-block, Alerts entries for refused attempts, Zabbix key-only, one port instead of two, a one-page safety sheet for the firewall team, an outside scan as proof. Plan `PLACEMENT-PLAN.md` §10 (branch `feature/batch2-live`). Queue #10. |
+| 70 | (7 Oct, via orbit-45) UI tidy-up on every page: "simple and light, currently very cluttered; don't remove things or labels, just position and formatting" | ⚪ planned (don't start) | Nothing removed or renamed: lighter type, fewer boxes, clear order, secondary details behind a click; before/after screenshots + an automatic label/button inventory diff per page. After batch 1. Plan `PLACEMENT-PLAN.md` §9. Queue #9. |
 | 69 | (7 Oct) The same PC shows twice: DESKTOP-3M2L8UG (agent) and "manik" (seen via RDP), both 192.168.5.246 | ⚪ remembered, don't build yet | RDP-only records merge with agent devices by name only. Fix: also merge on the same private IP within 24 h when no other device has that IP. Half-built in the paused devices work (`feature/devices-batch`, task B). Meanwhile the user can retire "manik" by hand. |
 | 68 | (7 Oct) An RDP connection from outside the office networks (from the internet) must show as a high alert, with its client as an unknown device | ⚪ Phase 5 (plan only, don't build) | Session data already has the client IP; the rule: an IP outside every known office network → high alert + "Unknown device" client. |
 | 67 | (7 Oct) File access with permission: the PC's user sees the name of who is trying to open their files and allows it once per session | ⚪ Phase 5 (plan only, don't build) | Read as: Remote → Files asks the PC's user first ("<staff name> wants to open your files"); the OK lasts for that remote session only; every request and answer is audited. |
