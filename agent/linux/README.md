@@ -23,6 +23,7 @@ Install, check and remove: `../../docs/setup/08-linux-agent.md`. The easy way is
 | `zabbix/zabbix_agent2.conf.template` | The agent config (same hardening as Windows: `Server=` empty, allow-list ending in `DenyKey=*`, PSK, persistent buffer) |
 | `zabbix/zabbix_agent2.d/orbit-linux.conf` | The `UserParameter` lines (`{{PYTHON}}` is filled in) |
 | `systemd/orbit-root-collect.service`, `.timer` | The root data job, every 5 minutes |
+| `updater/orbit_updater.py` | The signed updater (root, standard library only): asks Orbit every 15 minutes (`systemd/orbit-agent-update.service`, `.timer`), checks the RSA signature with `/opt/orbit/update-pubkey.txt` (the Windows key, shipped as `bin/update-pubkey.txt`), the package and file hashes, runs the package's `install-orbit-linux.sh --upgrade` and puts the previous agent back when the new one fails its first run. Log `/var/log/orbit/update.log`; guide `../../docs/setup/07-agent-updates.md` ("Linux updates") |
 | `tests/` | `python -m unittest discover -s agent/linux/tests` (runs on Windows too), sample outputs in `tests/samples/` |
 
 ## Package layout (`Orbit-Agent-Linux-<version>.tar.gz`)

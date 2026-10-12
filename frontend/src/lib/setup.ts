@@ -304,6 +304,7 @@ export const CONSENT_SUMMARY: { title: string; items: string[] }[] = [
       'Work hours: when the PC is in use and when it is idle (from keyboard and mouse activity, not what you type).',
       'How long each app is in use.',
       'USB devices plugged in, crashes and printers.',
+      'Copy-paste: when something is copied, from which app, what kind (text, files, a picture) and how big, and the names and sizes of files copied to USB drives. Not the copied text itself, unless IT turns on a short preview (the first 100 characters) for this PC.',
       'Network use: how much data this PC sends and receives.',
     ],
   },

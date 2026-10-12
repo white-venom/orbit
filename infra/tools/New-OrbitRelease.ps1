@@ -40,9 +40,23 @@
 .EXAMPLE
     .\infra\tools\New-OrbitRelease.ps1 -SecretsDir $env:TEMP\keys -AgentDir $env:TEMP\agent -ZabbixPskPath $env:TEMP\test.psk -AllowNoTray -SkipGitCheck -OutDir $env:TEMP\rel
     (a test build with a throw-away key)
+.EXAMPLE
+    .\infra\tools\New-OrbitRelease.ps1 -Linux -Notes '0.1.1: signed automatic updates'
+    Linux agent release Orbit-Release-Linux-<version>.zip (version: agent\linux\VERSION), signed with the same key:
+      update\orbit-agent-linux-<v>.tar.gz + manifest.json + manifest.sig   the signed update package the Linux updater
+          (agent\linux\updater\orbit_updater.py) installs: agent\linux without tests, caches and bin\, plus
+          bin\update-pubkey.txt and bin\orbit-root-ca.crt. Never the Zabbix key or MeshCentral files (the package can
+          be downloaded by anyone who reaches Orbit, like the Windows packages).
+      installer\Orbit-Agent-Linux-<v>.tar.gz   the installer for new Linux devices (New-OrbitLinuxInstaller.ps1, with
+          the Zabbix key unless -AllowNoPsk; or -InstallerTarball to reuse one built before)
+      release.json + release.sig                product "orbit-agent-linux", naming both
+    Upload it like a Windows release (Admin -> Agent updates -> Releases); the Windows path above is unchanged.
 #>
 [CmdletBinding()]
 param(
+    [switch]$Linux,
+    [string]$InstallerTarball,
+    [string]$Python = 'python',
     [string]$Notes = '',
     [string]$OutDir,
     [string]$SecretsDir,
@@ -136,7 +150,7 @@ function Test-InstallerFile([string]$Path, [string]$Version, [string[]]$TrustedI
 
 function Add-ZipFile([IO.Compression.ZipArchive]$Zip, [string]$Name, [string]$Path) {
     # Forward slashes and fixed names only: the server reads the bundle by these exact member names.
-    $level = if ($Name -like '*.zip') { [IO.Compression.CompressionLevel]::NoCompression } else { [IO.Compression.CompressionLevel]::Optimal }
+    $level = if ($Name -like '*.zip' -or $Name -like '*.tar.gz') { [IO.Compression.CompressionLevel]::NoCompression } else { [IO.Compression.CompressionLevel]::Optimal }
     $e = $Zip.CreateEntry($Name, $level)
     $e.LastWriteTime = [DateTimeOffset]::UtcNow
     $src = [IO.File]::OpenRead($Path)
@@ -173,6 +187,195 @@ function Test-Bundle([string]$Path, [string]$Version, [string]$SignerPub) {
     } finally { $z.Dispose() }
 }
 
+# ---------------------------------------------------------------- Linux release (-Linux)
+# The Linux update package: agent\linux (no tests, caches, logs or bin\) + bin\update-pubkey.txt + bin\orbit-root-ca.crt,
+# LF line ends and Linux modes, fixed file times, files at the top of the archive (as the updater expects them), and
+# manifest.json listing every file with its SHA-256. Python's tarfile writes it (Windows' tar.exe can't set modes).
+$LinuxPacker = @'
+import gzip, hashlib, io, json, os, sys, tarfile, time
+with open(sys.argv[1], "r", encoding="utf-8-sig") as fh:  # the arguments as JSON (PowerShell 5.1 drops empty ones)
+    a = json.load(fh)
+linux, version, pubkey, ca, out_dir, notes, min_inst, commit = (a[k] for k in ("linux", "version", "pubkey", "ca", "out_dir", "notes", "min_inst", "commit"))
+SKIP_DIRS = {"tests", "test", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "venv", ".git"}
+SKIP_EXT = {".pyc", ".pyo", ".log"}
+TEXT_EXT = {".sh", ".py", ".conf", ".service", ".timer", ".txt", ".md", ".json", ".cfg", ".ini", ".template", ".crt",
+            ".pem", ".asc"}
+FIXED = 1767225600  # 2026-01-01T00:00:00Z: every file gets the same time (like the Windows packages)
+entries = []
+def add(rel, data):
+    text = os.path.splitext(rel)[1].lower() in TEXT_EXT or rel == "VERSION" or data.startswith(b"#!")
+    if text and b"\0" not in data:
+        data = data.replace(b"\r\n", b"\n")
+    mode = 0o755 if rel.endswith(".sh") or data.startswith(b"#!") else 0o644
+    entries.append((rel, data, mode))
+for dirpath, dirnames, filenames in os.walk(linux):
+    rel_dir = os.path.relpath(dirpath, linux).replace(os.sep, "/")
+    dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not (rel_dir == "." and d == "bin"))
+    for f in sorted(filenames):
+        if os.path.splitext(f)[1].lower() in SKIP_EXT or f.endswith(".settings") or f == "VERSION" and rel_dir == ".":
+            continue
+        rel = f if rel_dir == "." else rel_dir + "/" + f
+        with open(os.path.join(dirpath, f), "rb") as fh:
+            add(rel, fh.read())
+add("VERSION", (version + "\n").encode())
+with open(pubkey, "rb") as fh:
+    add("bin/update-pubkey.txt", fh.read())
+if ca and os.path.isfile(ca):
+    with open(ca, "rb") as fh:
+        add("bin/orbit-root-ca.crt", fh.read())
+entries.sort(key=lambda e: e[0])
+package = "orbit-agent-linux-%s.tar.gz" % version
+raw = io.BytesIO()
+with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+    with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for rel, data, mode in entries:
+            ti = tarfile.TarInfo(rel)
+            ti.size, ti.mode, ti.mtime, ti.uid, ti.gid, ti.uname, ti.gname = len(data), mode, FIXED, 0, 0, "root", "root"
+            tar.addfile(ti, io.BytesIO(data))
+blob = raw.getvalue()
+with open(os.path.join(out_dir, package), "wb") as fh:
+    fh.write(blob)
+manifest = {"format": 1, "product": "orbit-agent-linux", "version": version,
+            "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "min_installer_version": min_inst,
+            "source_commit": commit or None, "notes": notes, "package": package,
+            "package_sha256": hashlib.sha256(blob).hexdigest(), "package_size": len(blob),
+            "files": [{"path": rel, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)} for rel, data, _ in entries]}
+with open(os.path.join(out_dir, "manifest.json"), "wb") as fh:
+    fh.write(json.dumps(manifest, indent=1).encode("utf-8"))
+print(len(entries))
+'@
+
+function Read-TarText([string]$Tarball, [string]$Member) {
+    # One small member of a .tar.gz as text (tar.exe ships with Windows 10 / Server 2019 and newer); $null when missing.
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { $out = @(& tar.exe -xzOf $Tarball $Member 2>$null) } finally { $ErrorActionPreference = $old }
+    if ($LASTEXITCODE -ne 0 -or $out.Count -eq 0) { return $null }
+    return ($out -join "`n")
+}
+
+function Invoke-OrbitLinuxRelease {
+    $linuxDir = Join-Path $AgentDir 'linux'
+    $verFile = Join-Path $linuxDir 'VERSION'
+    if (-not (Test-Path -LiteralPath $verFile)) { throw "No $verFile" }
+    $ver = ([IO.File]::ReadAllText($verFile)).Trim()
+    if ($ver -notmatch $VersionRe) { throw "agent\linux\VERSION must look like 1.2.3, not '$ver'" }
+    $final = Join-Path $OutDir "Orbit-Release-Linux-$ver.zip"
+    if ((Test-Path -LiteralPath $final) -and -not $Force) {
+        throw "Linux release $ver is already built: $final. Versions never change: upload that file, or raise agent\linux\VERSION (-Force builds it again)."
+    }
+    $commit = ''
+    if (-not $SkipGitCheck) {
+        $git = 'C:\Users\SUJEET\tools\git\cmd\git.exe'
+        if (-not (Test-Path -LiteralPath $git)) { $git = 'git' }
+        $dirty = & $git -C $Repo status --porcelain -- agent/linux agent/installer/update-pubkey.txt
+        if ($LASTEXITCODE -ne 0) { throw 'git status failed (use -SkipGitCheck when the folder is not a git checkout)' }
+        if ($dirty -and -not $AllowDirty) { throw "agent\linux has uncommitted changes; commit first (or -AllowDirty for a test build):`n$($dirty -join "`n")" }
+        $commit = (& $git -C $Repo rev-parse HEAD).Trim()
+    }
+    $py = Get-Command $Python -ErrorAction SilentlyContinue
+    if (-not $py) { throw "Python 3 is needed to write the Linux package ('$Python' not found; give -Python)." }
+
+    Step "2. Build and sign the Linux update package $ver"
+    $packer = Join-Path $stage 'pack-linux.py'
+    [IO.File]::WriteAllText($packer, $LinuxPacker, $Utf8)
+    $pubForPkg = Join-Path $stage 'update-pubkey.txt'
+    [IO.File]::WriteAllText($pubForPkg, $repoPub, $Utf8)   # devices get the repo key (the new one during a rotation)
+    $ca = Join-Path $AgentDir 'installer\bin\orbit-root-ca.crt'
+    $argFile = Join-Path $stage 'pack-linux.json'
+    $packArgs = [ordered]@{ linux = $linuxDir; version = $ver; pubkey = $pubForPkg; ca = $(if (Test-Path -LiteralPath $ca) { $ca } else { '' })
+        out_dir = $upd; notes = $Notes; min_inst = '0.1.0'; commit = $commit }
+    [IO.File]::WriteAllText($argFile, (ConvertTo-Json -InputObject $packArgs), $Utf8)
+    $n = & $py.Source $packer $argFile
+    if ($LASTEXITCODE -ne 0) { throw "Writing the Linux update package failed (python exited with $LASTEXITCODE)" }
+    $pkgName = "orbit-agent-linux-$ver.tar.gz"
+    $manifestBytes = [IO.File]::ReadAllBytes((Join-Path $upd 'manifest.json'))
+    $sigJson = New-OrbitSignatureJson -Rsa $rsa -Data $manifestBytes
+    if (-not (Test-OrbitSignatureJson -Data $manifestBytes -SigJson $sigJson -PublicKeyJson $signerPub)) { throw 'Signature check failed' }
+    Write-OrbitNoBom -Path (Join-Path $upd 'manifest.sig') -Text $sigJson
+    $m = $Utf8.GetString($manifestBytes) | ConvertFrom-Json
+    $paths = @($m.files | ForEach-Object { $_.path })
+    foreach ($must in 'install-orbit-linux.sh', 'updater/orbit_updater.py', 'VERSION', 'bin/update-pubkey.txt') {
+        if ($paths -notcontains $must) { throw "The Linux package misses $must" }
+    }
+    if ($paths | Where-Object { $_ -match '(^|/)(orbit-zabbix\.psk|meshagent[^/]*)$|^tests/' }) { throw 'The Linux package must not hold the Zabbix key, MeshCentral files or tests' }
+    Write-Host "   Signed $pkgName ($n files) with key $signerId"
+
+    $instName = "Orbit-Agent-Linux-$ver.tar.gz"
+    $inst = Join-Path $instDir $instName
+    if ($InstallerTarball) {
+        Step "3. Check the Linux installer $InstallerTarball"
+        Copy-Item -LiteralPath $InstallerTarball -Destination $inst
+    } else {
+        Step '3. Build the Linux installer'
+        $instArgs = @{ OutDir = $instDir; AgentDir = $linuxDir; Force = $true; RequirePsk = (-not $AllowNoPsk); Python = $Python; VmRoot = $VmRoot }
+        if ($ZabbixPskPath) { $instArgs.ZabbixPskPath = $ZabbixPskPath }
+        if (Test-Path -LiteralPath $ca) { $instArgs.CaPath = $ca }
+        & (Join-Path $PSScriptRoot 'New-OrbitLinuxInstaller.ps1') @instArgs
+        if (-not (Test-Path -LiteralPath $inst)) { throw "New-OrbitLinuxInstaller.ps1 did not make $instName" }
+    }
+    $top = "Orbit-Agent-Linux-$ver"
+    $inVer = Read-TarText $inst "$top/VERSION"
+    if (-not $inVer -or $inVer.Trim() -ne $ver) { throw "$instName holds agent '$inVer', not $ver" }
+    $instPub = Read-TarText $inst "$top/bin/update-pubkey.txt"
+    if (-not $instPub) { throw "$instName has no bin/update-pubkey.txt: devices installed from it would take no automatic updates" }
+    $instKey = ($instPub.TrimStart([char]0xFEFF) | ConvertFrom-Json).key_id
+    if (@($signerId, $repoId) -notcontains $instKey) { throw "$instName gives devices the update key $instKey, not the one they trust ($repoId)" }
+
+    Step '4. Sign release.json'
+    $doc = [ordered]@{
+        format     = 1
+        kind       = 'release'
+        product    = 'orbit-agent-linux'
+        version    = $ver
+        created_at = [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+        created_by = $CreatedBy
+        notes      = $Notes
+        key_id     = $signerId
+        update     = [ordered]@{ manifest_sha256 = (Get-OrbitSha256Hex $manifestBytes) }
+        installer  = [ordered]@{ filename = $instName; size = [long](Get-Item -LiteralPath $inst).Length; sha256 = (Get-FileSha256 $inst) }
+    }
+    $relBytes = $Utf8.GetBytes((ConvertTo-Json -InputObject $doc -Depth 4))
+    $relSig = New-OrbitSignatureJson -Rsa $rsa -Data $relBytes
+    if (-not (Test-OrbitSignatureJson -Data $relBytes -SigJson $relSig -PublicKeyJson $signerPub)) { throw 'release.sig check failed' }
+
+    Step "5. Write Orbit-Release-Linux-$ver.zip"
+    $locked = New-OrbitPrivateFolder -Path $OutDir -AllowSid (Get-OrbitHostAccountSids -VmRoot $VmRoot) -Recurse
+    if ($locked.Fixed) { Write-Host "   $($locked.Message)" -ForegroundColor Yellow }
+    [IO.File]::WriteAllBytes((Join-Path $stage 'release.json'), $relBytes)
+    Write-OrbitNoBom -Path (Join-Path $stage 'release.sig') -Text $relSig
+    $tmpZip = "$final.tmp"
+    if (Test-Path -LiteralPath $tmpZip) { [IO.File]::Delete($tmpZip) }
+    $fs = [IO.File]::Open($tmpZip, 'CreateNew', 'ReadWrite', 'None')
+    try {
+        $zip = New-Object IO.Compression.ZipArchive -ArgumentList $fs, ([IO.Compression.ZipArchiveMode]::Create), $false
+        try {
+            Add-ZipFile $zip 'release.json' (Join-Path $stage 'release.json')
+            Add-ZipFile $zip 'release.sig' (Join-Path $stage 'release.sig')
+            foreach ($f in 'manifest.json', 'manifest.sig', $pkgName) { Add-ZipFile $zip "update/$f" (Join-Path $upd $f) }
+            Add-ZipFile $zip "installer/$instName" $inst
+        } finally { $zip.Dispose() }
+    } finally { $fs.Dispose() }
+    # Checked again from the finished file: release.sig, the manifest it names, manifest.sig, the package hash.
+    $z = [IO.Compression.ZipFile]::OpenRead($tmpZip)
+    try {
+        $names = @($z.Entries | ForEach-Object { $_.FullName } | Sort-Object)
+        $want = @("installer/$instName", 'release.json', 'release.sig', 'update/manifest.json', 'update/manifest.sig', "update/$pkgName") | Sort-Object
+        if (Compare-Object $names $want) { throw "The bundle holds $($names -join ', ') instead of the 6 release files." }
+        $read = { param($name) $ms = New-Object IO.MemoryStream; $s = ($z.Entries | Where-Object { $_.FullName -eq $name }).Open(); try { $s.CopyTo($ms) } finally { $s.Dispose() }; , $ms.ToArray() }
+        $rel = & $read 'release.json'
+        if (-not (Test-OrbitSignatureJson -Data $rel -SigJson ($Utf8.GetString((& $read 'release.sig'))) -PublicKeyJson $signerPub)) { throw 'release.sig does not verify' }
+        $man = & $read 'update/manifest.json'
+        if ((Get-OrbitSha256Hex $man) -ne $doc.update.manifest_sha256) { throw 'release.json names another manifest.json' }
+        if (-not (Test-OrbitSignatureJson -Data $man -SigJson ($Utf8.GetString((& $read 'update/manifest.sig'))) -PublicKeyJson $signerPub)) { throw 'manifest.sig does not verify' }
+        if ((Get-OrbitSha256Hex (& $read "update/$pkgName")) -ne $m.package_sha256) { throw 'The update package does not match its manifest' }
+    } finally { $z.Dispose() }
+    Move-Item -LiteralPath $tmpZip -Destination $final -Force
+    $size = (Get-Item -LiteralPath $final).Length
+    Write-Host ("Built {0} ({1:N1} MB, SHA-256 {2})" -f $final, ($size / 1MB), (Get-FileSha256 $final)) -ForegroundColor Green
+    Write-Host 'Next: dashboard -> Admin -> Agent updates -> Releases -> Upload release, then roll it out to Linux devices. It holds the Zabbix key (in the installer): keep it on this PC only.'
+    Write-Output $final
+}
+
 # ---------------------------------------------------------------- key
 Step '1. Open the signing key'
 $rsa = Import-OrbitSigningKey -SecretsDir $SecretsDir -Previous:$UsePreviousKey -Passphrase $Passphrase
@@ -194,6 +397,7 @@ try {
     $upd = Join-Path $stage 'update'
     $instDir = Join-Path $stage 'installer'
     New-Item -ItemType Directory -Path $upd, $instDir -Force | Out-Null
+    if ($Linux) { Invoke-OrbitLinuxRelease; return }   # the Linux agent's own release; the Windows steps below are unchanged
 
     # ------------------------------------------------------------ update package
     if ($PackageDir) {

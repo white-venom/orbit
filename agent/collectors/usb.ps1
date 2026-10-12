@@ -16,10 +16,14 @@
 # Once a day (SYSTEM / admin only): enables the DriverFrameworks log, enlarges the two PnP logs to 8 MB and turns on the
 # "Plug and Play Events" audit policy. The result is in the output ("setup"). Never throws: problems go to "error".
 # Dot-sourced by tests/Test-Usb.ps1 with -NoRun (functions only).
+# -KeepPending: the Orbit Live task (updater\OrbitLive.ps1) runs this at once on a plug and pushes the events to Orbit itself.
+# Its events stay in the state's "pending" list too, so the next Zabbix run reports them again (the backend keeps each key
+# once): a push that never arrives loses nothing. One run at a time: state\usb-state.lock (a Zabbix run waits up to 5 s and
+# then runs anyway, as before; a -KeepPending run gives up and prints no events).
 
 param(
     [int]$MaxEvents = 50, [int]$BudgetMs = 9000, [int]$GapMinutes = 5, [int]$BootGraceSeconds = 120, [int]$ResumeGraceSeconds = 45,
-    [int]$FirstRunMinutes = 10, [switch]$NoRun, [switch]$NoSetup, [string]$StateFile
+    [int]$FirstRunMinutes = 10, [switch]$NoRun, [switch]$NoSetup, [string]$StateFile, [switch]$KeepPending
 )
 
 . (Join-Path $PSScriptRoot 'OrbitCommon.ps1')
@@ -621,18 +625,24 @@ function Read-UsbState { param([string]$Path)
         if ($o.PSObject.Properties['bookmarks'] -and $o.bookmarks) { foreach ($p in @($o.bookmarks.PSObject.Properties)) { $s.bookmarks[$p.Name] = [int64]$p.Value } }
         if ($o.PSObject.Properties['setup'] -and $o.setup) { $s.setup = @{ at = (ConvertFrom-UsbIso $o.setup.at); ok = $o.setup.ok } }
         if ($o.PSObject.Properties['pending'] -and $o.pending) { $s.pending = @($o.pending) }
+        $s.recent = @(); if ($o.PSObject.Properties['recent'] -and $o.recent) { $s.recent = @($o.recent) }
         if ($null -eq $s.snapshot_at) { return $null }
         return $s
     } catch { return $null }
 }
 
 function Save-UsbState { param([string]$Path, $State)
+    # "recent" (Orbit Live, Merge-UsbRecent) is optional: callers that don't set it save an empty list.
+    $recent = @()
+    if ($State -is [Collections.IDictionary]) { if ($State.Contains('recent')) { $recent = @($State['recent'] | Where-Object { $null -ne $_ }) } }
+    elseif ($State.PSObject.Properties['recent']) { $recent = @($State.recent | Where-Object { $null -ne $_ }) }
     $present = [ordered]@{}
     foreach ($k in @($State.present.Keys | Sort-Object)) { $present[$k] = ConvertTo-UsbStateEntry $State.present[$k] }
     $doc = [ordered]@{
         v = 1; snapshot_at = (ConvertTo-OrbitIso $State.snapshot_at); boot_at = (ConvertTo-OrbitIso $State.boot_at); present = $present
         seen_ghost = $State.seen_ghost; bookmarks = $State.bookmarks; power_bm = $State.power_bm; pending = @($State.pending)
-        setup = $(if ($State.setup) { [ordered]@{ at = (ConvertTo-OrbitIso $State.setup.at); ok = $State.setup.ok } } else { $null })
+        recent = $recent
+        setup =$(if ($State.setup) { [ordered]@{ at = (ConvertTo-OrbitIso $State.setup.at); ok = $State.setup.ok } } else { $null })
     }
     $dir = Split-Path -Parent $Path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
@@ -898,14 +908,69 @@ function Read-UsbLogs { param($State, [datetime]$Now, [int]$FirstRunMinutes, [in
     return @{ raws = @($raws); bookmarks = $bookmarks; status = $status; cleared = $cleared }
 }
 
+# ================================================================ one run at a time, pending events (pure + small I/O)
+
+function Open-UsbStateLock { param([string]$StateFile, [int]$WaitMs = 5000)
+    # The state file's lock (state\usb-state.lock, FileShare None), or $null when another run holds it for -WaitMs.
+    # Only "in use by another run" is waited for; any other problem (no rights, no folder) returns $null at once.
+    try {
+        $dir = Split-Path -Parent $StateFile
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        $path = Join-Path $dir 'usb-state.lock'
+    } catch { return $null }
+    $until = [datetime]::UtcNow.AddMilliseconds($WaitMs)
+    while ($true) {
+        try { return [IO.File]::Open($path, 'OpenOrCreate', 'ReadWrite', 'None') }
+        catch {
+            $ex = $_.Exception; while ($ex.InnerException) { $ex = $ex.InnerException }
+            if ($ex -isnot [IO.IOException] -or $ex -is [IO.FileNotFoundException] -or [datetime]::UtcNow -ge $until) { return $null }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+
+function Split-UsbPending { param([object[]]$Pending = @(), [object[]]$Events = @(), [int]$MaxEvents = 50, [switch]$KeepPending)
+    # -> @{ out = what this run prints (oldest first, at most MaxEvents); pending = what the next run prints again }.
+    # Normal: the overflow waits for the next run. -KeepPending: everything stays pending too (the next Zabbix run reports it).
+    $all = @(@($Pending | Where-Object { $null -ne $_ }) + @($Events | Where-Object { $null -ne $_ }))
+    $out = @($all | Select-Object -First $MaxEvents)
+    if ($KeepPending) { $pending = @($all | Select-Object -Last 500) }
+    else { $pending = @($all | Select-Object -Skip $MaxEvents | Select-Object -Last 500) }
+    return @{ out = $out; pending = $pending }
+}
+
+function Merge-UsbRecent { param([object[]]$Recent = @(), [object[]]$Out = @(), [datetime]$NowUtc, [int]$Seconds = 120, [switch]$KeepPending)
+    # The events every run printed in the last -Seconds ({at, ev}; kept in the state). A -KeepPending run (Orbit Live) prints
+    # them again in front of its own: when the minute's Zabbix run read a plug a moment before Orbit Live did, the push
+    # still carries it (the backend keeps each key once). -> @{ out; recent }.
+    $cut = $NowUtc.AddSeconds(-$Seconds)
+    $kept = @($Recent | Where-Object {
+            $null -ne $_ -and $_.PSObject.Properties['at'] -and $_.PSObject.Properties['ev'] -and $null -ne $_.ev -and
+            ($t = ConvertFrom-UsbIso $_.at) -and $t -gt $cut -and $t -le $NowUtc.AddSeconds(5)
+        })
+    $now = ConvertTo-OrbitIso $NowUtc
+    $recentNew = @(@($kept) + @($Out | Where-Object { $null -ne $_ } | ForEach-Object { [pscustomobject]@{ at = $now; ev = $_ } }) | Select-Object -Last 100)
+    $out = @($Out)
+    if ($KeepPending) {
+        $have = @{}; foreach ($e in $out) { $have[[string]$e.key] = $true }
+        $extra = New-Object System.Collections.ArrayList
+        foreach ($r in $kept) { $k = [string]$r.ev.key; if (-not $have.ContainsKey($k)) { $have[$k] = $true; [void]$extra.Add($r.ev) } }
+        $out = @(@($extra) + $out)
+    }
+    return @{ out = $out; recent = $recentNew }
+}
+
 # ================================================================ main
 
 if (-not $NoRun) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $out = [ordered]@{ v = 1; events = @(); present = $null; power = $null; setup = $null; logs = $null; cleared = @(); error = $null }
+    $stateLock = $null
     try {
         $nowUtc = [datetime]::UtcNow
         if (-not $StateFile) { $StateFile = Join-Path (Join-Path (Get-OrbitDataDir) 'state') 'usb-state.json' }
+        $stateLock = Open-UsbStateLock -StateFile $StateFile -WaitMs $(if ($KeepPending) { 3000 } else { 5000 })
+        if ($null -eq $stateLock -and $KeepPending) { throw 'busy: another run is reading the USB state (the next Zabbix run reports it)' }
         $state = Read-UsbState $StateFile
         $newState = @{ snapshot_at = $nowUtc; boot_at = $null; present = @{}; seen_ghost = @{}; bookmarks = @{}; power_bm = $null; setup = $null; pending = @() }
         if ($state) { $newState.setup = $state.setup; $newState.pending = @($state.pending); $newState.snapshot_at = $state.snapshot_at; $newState.power_bm = $state.power_bm }
@@ -949,14 +1014,18 @@ if (-not $NoRun) {
             boot_at = (ConvertTo-OrbitIso $bootAt); log = $pw.status
             on_at = $(if ($res.power_on) { ConvertTo-OrbitIso $res.power_on.at } else { $null }); how = $(if ($res.power_on) { $res.power_on.how } else { $null })
         }
-        $all = @(@($newState.pending) + @($res.events))
-        if ($all.Count -gt $MaxEvents) { $newState.pending = @($all | Select-Object -Skip $MaxEvents | Select-Object -Last 500); $all = @($all | Select-Object -First $MaxEvents) } else { $newState.pending = @() }
+        $split = Split-UsbPending -Pending @($newState.pending) -Events @($res.events) -MaxEvents $MaxEvents -KeepPending:$KeepPending
+        $newState.pending = @($split.pending)
+        $rec = Merge-UsbRecent -Recent @(if ($state) { $state.recent }) -Out @($split.out) -NowUtc $nowUtc -KeepPending:$KeepPending
+        $newState.recent = @($rec.recent); $all = @($rec.out)
         try { Save-UsbState $StateFile $newState } catch { $out.error = 'state: ' + (Get-UsbClip $_.Exception.Message 120) }
         $out.events = $all
         $out.present = @($res.present.Keys).Count
         if ($all.Count -gt 0) { $out.collected_at = Get-OrbitNowIso }
     } catch {
         $out.error = Get-UsbClip $_.Exception.Message 200
+    } finally {
+        if ($stateLock) { $stateLock.Dispose() }
     }
     Write-OrbitJson $out -Depth 8
 }

@@ -269,6 +269,210 @@ function Get-AppTitle {
     return $title
 }
 
+# ---- agent update check (agent 0.3.1): a newer (or rollback) version is waiting -> start the updater now ----
+# The stale-helper check (installed version changed while this helper runs) is Test-HelperReplaced, every 30 s.
+# Here, every 15 minutes (jittered; the first one 1-5 minutes after start) the helper asks Orbit read-only which
+# version this PC should run (GET /api/agent/latest: no identity, nothing secret, TLS pinned to the Orbit root CA like
+# the updater). When Orbit offers another version, it starts the SYSTEM task "\Orbit\Orbit Agent Update" with
+# schtasks /run (Install-Orbit.ps1 lets Users run that one task, nothing else), instead of waiting up to 15 minutes. The
+# updater still checks in with its own identity and verifies every signature and hash: the helper decides nothing.
+# - helper-update.json in the program folder (written by the updater, SYSTEM; users can only read it): dashboard + key.
+# - C:\ProgramData\Orbit\helper-trigger.txt (made by the updater; users may read and write it, not delete it): when a
+#   helper of this PC last asked and last started the task. All sessions of a PC share it: one question per 15
+#   minutes and at most one start per 30 minutes per PC. Its content is only ever parsed as two times: a user who
+#   edits it can at most delay or hurry this shortcut, never run anything (the task's own 15-minute schedule stays).
+# - One log line per start: %LOCALAPPDATA%\Orbit\session-helper.log.
+$script:HelperUpdate = @{
+    ProgramDir   = $(if ($PSCommandPath) { Split-Path -Parent (Split-Path -Parent $PSCommandPath) } else { $null })
+    MarkerPath   = Join-Path $env:ProgramData 'Orbit\helper-trigger.txt'
+    LogPath      = Join-Path $env:LOCALAPPDATA 'Orbit\session-helper.log'
+    TaskName     = '\Orbit\Orbit Agent Update'
+    AskGapMin    = 14       # any helper of this PC asked within this time: skip (one question per 15 min per PC)
+    TriggerGapMin = 30      # at most one task start per 30 minutes per PC (and per helper, in memory)
+    NextCheckUtc = [datetime]::UtcNow.AddSeconds((Get-Random -Minimum 60 -Maximum 300))
+    LastTriggerUtc = $null
+}
+
+$probeSrc = @'
+using System;
+using System.IO;
+using System.Net;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+
+namespace OrbitAgent {
+public static class HelperProbe {
+    public static X509Certificate2 PinnedCa;
+    public static string LastTlsError;
+    // The updater's rule: a certificate for the requested host name that chains to the pinned Orbit root CA only.
+    public static bool Validate(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors) {
+        LastTlsError = null;
+        if (certificate == null || PinnedCa == null) { LastTlsError = "no server certificate or no pinned CA"; return false; }
+        if ((errors & (SslPolicyErrors.RemoteCertificateNotAvailable | SslPolicyErrors.RemoteCertificateNameMismatch)) != 0) { LastTlsError = "certificate missing or for another host name"; return false; }
+        using (X509Chain own = new X509Chain()) {
+            own.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            own.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
+            own.ChainPolicy.ExtraStore.Add(PinnedCa);
+            if (chain != null) { foreach (X509ChainElement e in chain.ChainElements) { own.ChainPolicy.ExtraStore.Add(e.Certificate); } }
+            own.Build(new X509Certificate2(certificate));
+            foreach (X509ChainStatus s in own.ChainStatus) {
+                if (s.Status != X509ChainStatusFlags.NoError && s.Status != X509ChainStatusFlags.UntrustedRoot) { LastTlsError = "certificate chain: " + s.Status; return false; }
+            }
+            int n = own.ChainElements.Count;
+            if (n < 2 || !string.Equals(own.ChainElements[n - 1].Certificate.Thumbprint, PinnedCa.Thumbprint, StringComparison.OrdinalIgnoreCase)) { LastTlsError = "certificate is not issued by the pinned Orbit root CA"; return false; }
+            return true;
+        }
+    }
+    // GET without proxy or redirects; the body (UTF-8, at most maxBytes) of a 200 answer, else an exception.
+    public static string Get(string url, int timeoutMs, int maxBytes) {
+        HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+        req.Method = "GET"; req.Proxy = null; req.AllowAutoRedirect = false; req.KeepAlive = false;
+        req.Timeout = timeoutMs; req.ReadWriteTimeout = timeoutMs; req.UserAgent = "OrbitSessionHelper";
+        req.ServerCertificateValidationCallback = Validate;
+        using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+        using (Stream s = resp.GetResponseStream())
+        using (MemoryStream ms = new MemoryStream()) {
+            if ((int)resp.StatusCode != 200) { throw new WebException("HTTP " + (int)resp.StatusCode); }
+            byte[] buf = new byte[8192]; int read;
+            while ((read = s.Read(buf, 0, buf.Length)) > 0) {
+                if (ms.Length + read > maxBytes) { throw new WebException("answer too large"); }
+                ms.Write(buf, 0, read);
+            }
+            return Encoding.UTF8.GetString(ms.ToArray());
+        }
+    }
+}
+}
+'@
+
+function Write-HelperLog {
+    param([string]$Message)
+    try {
+        $p = $script:HelperUpdate.LogPath
+        $dir = Split-Path -Parent $p
+        if (-not [IO.Directory]::Exists($dir)) { [void][IO.Directory]::CreateDirectory($dir) }
+        if ([IO.File]::Exists($p) -and (New-Object IO.FileInfo($p)).Length -gt 256KB) { [IO.File]::Copy($p, "$p.1", $true); [IO.File]::Delete($p) }
+        [IO.File]::AppendAllText($p, ('{0} {1}{2}' -f [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', $Invariant), $Message, [Environment]::NewLine))
+    } catch { }
+}
+
+function Read-HelperUpdateHint {
+    # {dashboard, device_key} from helper-update.json in the program folder, checked; $null when missing or odd.
+    try {
+        $p = Join-Path $script:HelperUpdate.ProgramDir 'helper-update.json'
+        if (-not [IO.File]::Exists($p) -or (New-Object IO.FileInfo($p)).Length -gt 4KB) { return $null }
+        $o = [IO.File]::ReadAllText($p) | ConvertFrom-Json
+        $dash = [string]$o.dashboard; $key = [string]$o.device_key
+        if ($dash -notmatch '^https://[A-Za-z0-9.-]+(:\d{1,5})?$' -or $key.Length -lt 1 -or $key.Length -gt 128) { return $null }
+        return @{ Dashboard = $dash; DeviceKey = $key }
+    } catch { return $null }
+}
+
+function Read-HelperTriggerMarker {
+    # @{ Asked = <utc or $null>; Triggered = <utc or $null> } from the shared marker; never anything else from it.
+    $m = @{ Asked = $null; Triggered = $null }
+    try {
+        $p = $script:HelperUpdate.MarkerPath
+        if (-not [IO.File]::Exists($p)) { return $m }
+        $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite')
+        try { $buf = New-Object byte[] 512; $n = $fs.Read($buf, 0, 512) } finally { $fs.Dispose() }
+        $text = [Text.Encoding]::ASCII.GetString($buf, 0, $n)
+        if ($text -match 'asked=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)') { $m.Asked = ConvertFrom-Utc $Matches[1] }
+        if ($text -match 'triggered=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)') { $m.Triggered = ConvertFrom-Utc $Matches[1] }
+        $limit = [datetime]::UtcNow.AddMinutes(5)   # a time in the future (edited, or a wrong clock) counts as none
+        if ($m.Asked -and $m.Asked -gt $limit) { $m.Asked = $null }
+        if ($m.Triggered -and $m.Triggered -gt $limit) { $m.Triggered = $null }
+    } catch { }
+    return $m
+}
+
+function Write-HelperTriggerMarker {
+    # Overwrites the marker (the updater made it; this user may write but not create or delete it). $false on failure.
+    param($Asked, $Triggered)
+    try {
+        $p = $script:HelperUpdate.MarkerPath
+        if (-not [IO.File]::Exists($p)) { return $false }
+        $text = 'asked={0} triggered={1}' -f (Format-Utc $Asked), (Format-Utc $Triggered)
+        $bytes = [Text.Encoding]::ASCII.GetBytes($text.PadRight(64))
+        $fs = [IO.File]::Open($p, 'Open', 'Write', 'ReadWrite')
+        try { $fs.SetLength(0); $fs.Write($bytes, 0, $bytes.Length) } finally { $fs.Dispose() }
+        return $true
+    } catch { return $false }
+}
+
+function Import-HelperProbeType {
+    if ('OrbitAgent.HelperProbe' -as [type]) { return }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $hash = -join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($probeSrc))[0..7] | ForEach-Object { $_.ToString('x2') })
+    $dll = Join-Path (Join-Path $env:LOCALAPPDATA 'Orbit') ("HelperProbe-{0}.dll" -f $hash)
+    try {
+        if (-not (Test-Path -LiteralPath $dll)) {
+            New-Item -ItemType Directory -Path (Split-Path -Parent $dll) -Force | Out-Null
+            Add-Type -TypeDefinition $probeSrc -Language CSharp -OutputAssembly $dll -OutputType Library
+        }
+        if (-not ('OrbitAgent.HelperProbe' -as [type])) { Add-Type -Path $dll }
+    } catch {
+        if (-not ('OrbitAgent.HelperProbe' -as [type])) { Add-Type -TypeDefinition $probeSrc -Language CSharp }
+    }
+}
+
+function Invoke-HelperUpdateProbe {
+    # Orbit's answer for this PC ({update, version, kind, reason}) or $null (no answer, TLS refused, bad answer).
+    param($Hint, [string]$Version)
+    $ca = Join-Path $script:HelperUpdate.ProgramDir 'orbit-root-ca.crt'
+    if (-not [IO.File]::Exists($ca)) { return $null }
+    try {
+        Import-HelperProbeType
+        [OrbitAgent.HelperProbe]::PinnedCa = New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $ca
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $url = '{0}/api/agent/latest?device_key={1}&version={2}&platform=windows' -f $Hint.Dashboard, [uri]::EscapeDataString($Hint.DeviceKey), $Version
+        return ([OrbitAgent.HelperProbe]::Get($url, 15000, 16384) | ConvertFrom-Json)
+    } catch { return $null }
+}
+
+function Start-HelperUpdaterTask {
+    # schtasks /run of the one SYSTEM task the installer lets users run. $true when the task was started.
+    $exe = Join-Path $env:SystemRoot 'System32\schtasks.exe'
+    $p = Start-Process -FilePath $exe -ArgumentList @('/run', '/tn', ('"{0}"' -f $script:HelperUpdate.TaskName)) -WindowStyle Hidden -Wait -PassThru
+    return ($p.ExitCode -eq 0)
+}
+
+function Invoke-HelperUpdateCheck {
+    # One check. Returns what happened (tests read it): no_hint, no_version, recently_asked, no_answer, no_update,
+    # rate_limited, triggered, trigger_failed.
+    param([datetime]$NowUtc = [datetime]::UtcNow)
+    $hint = Read-HelperUpdateHint
+    if (-not $hint) { return 'no_hint' }   # an updater older than 0.3.1 has not written it yet
+    $installed = Get-InstalledAgentVersion
+    if (-not $installed) { return 'no_version' }
+    $m = Read-HelperTriggerMarker
+    if ($m.Asked -and ($NowUtc - $m.Asked).TotalMinutes -lt $script:HelperUpdate.AskGapMin -and $NowUtc -ge $m.Asked) { return 'recently_asked' }
+    [void](Write-HelperTriggerMarker -Asked $NowUtc -Triggered $m.Triggered)
+    $offer = Invoke-HelperUpdateProbe -Hint $hint -Version $installed
+    if ($null -eq $offer) { return 'no_answer' }
+    $v = [string]$offer.version
+    if (-not $offer.update -or $v -notmatch '^\d{1,4}\.\d{1,4}\.\d{1,6}$' -or $v -eq $installed) { return 'no_update' }
+    $gap = $script:HelperUpdate.TriggerGapMin
+    foreach ($t in @($m.Triggered, $script:HelperUpdate.LastTriggerUtc)) {
+        if ($t -and $NowUtc -ge $t -and ($NowUtc - $t).TotalMinutes -lt $gap) { return 'rate_limited' }
+    }
+    $script:HelperUpdate.LastTriggerUtc = $NowUtc
+    [void](Write-HelperTriggerMarker -Asked $NowUtc -Triggered $NowUtc)
+    $ok = $false
+    try { $ok = [bool](Start-HelperUpdaterTask) } catch { }
+    Write-HelperLog ('Orbit offers agent {0} ({1}), this PC runs {2}: {3}' -f $v, $(if ($offer.kind) { $offer.kind } else { 'upgrade' }), $installed,
+        $(if ($ok) { 'started the task "Orbit Agent Update" (schtasks /run)' } else { 'could not start the task "Orbit Agent Update"; it runs on its own within 15 minutes' }))
+    if ($ok) { return 'triggered' } else { return 'trigger_failed' }
+}
+
+function Invoke-HelperUpdateTick {
+    # From the main loop: one check when it is due, then the next in 15 minutes (+ up to 3 minutes of jitter).
+    if ([datetime]::UtcNow -lt $script:HelperUpdate.NextCheckUtc) { return }
+    $script:HelperUpdate.NextCheckUtc = [datetime]::UtcNow.AddSeconds(900 + (Get-Random -Minimum 0 -Maximum 180))
+    try { [void](Invoke-HelperUpdateCheck) } catch { }
+}
+
 # ---- one instance per session ----
 $created = $false
 $mutex = New-Object System.Threading.Mutex($true, 'Local\OrbitSessionHelper', [ref]$created)
@@ -389,6 +593,7 @@ while ($true) {
         # Never crash the loop; the next tick tries again (today's numbers stay in memory).
     }
     if ($Once) { break }
+    Invoke-HelperUpdateTick   # agent update check: every 15 minutes, never throws
     Start-Sleep -Seconds $IntervalSeconds
     if (Test-HelperReplaced) {
         # Updated: give the installer a moment to finish copying, hand over (today's numbers are in the file) and end.

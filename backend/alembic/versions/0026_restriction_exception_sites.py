@@ -1,7 +1,7 @@
 """Website lists in restriction exceptions
 
 Revision ID: 0026
-Revises: 0021
+Revises: 0025
 Create Date: 2026-10-07 10:00:00
 
 - restriction_exceptions.sites: the website list of a per-PC exception of the `websites` setting (the same way
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0026"
-down_revision: str | None = "0021"
+down_revision: str | None = "0025"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

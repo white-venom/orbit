@@ -226,7 +226,8 @@ function RestrictionsBody({ r, catalog }: { r: DeviceRestrictions; catalog: Cata
               End unlock
             </Button>
           )
-        if (r.can_unlock && s.mode === 'enforce' && !active)
+        // clipboard_log only says what the copy report keeps: it blocks nothing, so there is nothing to unlock.
+        if (r.can_unlock && s.mode === 'enforce' && !active && s.key !== 'clipboard_log')
           return (
             <Button size="sm" icon={<LockOpen />} onClick={() => setUnlocking(s)} aria-label={`Unlock ${s.label}`}>
               Unlock

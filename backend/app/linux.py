@@ -84,8 +84,9 @@ SOFTWARE_REASON = (
     "(apt-get install or dnf install) instead."
 )
 AGENT_UPDATE_REASON = (
-    "Automatic agent updates are for Windows PCs. On a Linux device, run install-orbit-linux.sh from the newer Linux "
-    "installer again (it upgrades in place)."
+    "Linux devices take only Linux agent versions (their own version line). A Linux agent without the updater "
+    "(before agent/linux/updater) is updated by running install-orbit-linux.sh from the newer Linux installer again "
+    "(it upgrades in place)."
 )
 
 WINDOWS_ONLY: dict[str, str] = {

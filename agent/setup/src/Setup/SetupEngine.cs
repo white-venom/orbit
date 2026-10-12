@@ -704,6 +704,7 @@ namespace Orbit.Setup
             "IT can restart or shut down this PC, with a warning first, and install or update software.",
             "IT can show a message on this PC.",
             "Orbit collects: hardware and software lists, network and security status, who signs in and when, work hours (active and idle time), time per app, printers, USB devices plugged in, and crashes.",
+            "Orbit records copies: when, from which app, what kind and how big, and the names and sizes of files copied to USB drives; not the copied text, unless IT turns on a short preview.",
             "Orbit never records keystrokes, never reads chats, email or your files, and never records the screen all day."
         };
     }

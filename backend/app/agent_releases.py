@@ -23,6 +23,12 @@ uploaded"), other content is refused (409). Error messages never show server pat
 Storage (read-write, backend only; nothing is ever pruned):
     <ORBIT_AGENT_RELEASES_DIR>/packages/<version>/        like the host-published package folder
     <ORBIT_AGENT_RELEASES_DIR>/installers/Orbit-Agent-Installer-<version>.zip (+ .release.json, .release.sig)
+
+Linux releases (New-OrbitRelease.ps1 -Linux -> Orbit-Release-Linux-<version>.zip): the same checks and layout with
+product "orbit-agent-linux", update/orbit-agent-linux-<version>.tar.gz (the signed update package the Linux updater
+installs) and installer/Orbit-Agent-Linux-<version>.tar.gz (the installer for new Linux devices, holding agent
+<version> and the trusted update key as Orbit-Agent-Linux-<version>/bin/update-pubkey.txt). Stored as
+packages/linux/<version>/ and installers/Orbit-Agent-Linux-<version>.tar.gz (+ .release.json, .release.sig).
 """
 
 from __future__ import annotations
@@ -34,14 +40,14 @@ import os
 import re
 import secrets
 import shutil
+import tarfile
 import threading
 import zipfile
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import agent_installer as ai
@@ -63,7 +69,8 @@ KEY_FILES = ("update-pubkey.txt", "update-pubkey.previous.txt")
 _V = r"\d{1,4}\.\d{1,4}\.\d{1,6}"
 MEMBER_RE = re.compile(
     rf"^(?:release\.json|release\.sig|update/manifest\.json|update/manifest\.sig|update/orbit-agent-{_V}\.zip"
-    rf"|installer/Orbit-Agent-Installer-{_V}\.zip)$"
+    rf"|installer/Orbit-Agent-Installer-{_V}\.zip"
+    rf"|update/orbit-agent-linux-{_V}\.tar\.gz|installer/Orbit-Agent-Linux-{_V}\.tar\.gz)$"
 )
 DIR_MEMBERS = {"update/", "installer/"}
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -140,6 +147,19 @@ class ReleaseDoc:
     installer_filename: str
     installer_size: int
     installer_sha256: str
+    platform: str = au.WINDOWS  # linux: product "orbit-agent-linux"
+
+
+def installer_filename(platform: str, version: str) -> str:
+    return f"Orbit-Agent-Linux-{version}.tar.gz" if platform == au.LINUX else f"Orbit-Agent-Installer-{version}.zip"
+
+
+def release_paths(folder: Path, version: str, platform: str = au.WINDOWS) -> tuple[Path, Path]:
+    """<installer name>.release.json / .release.sig next to the installer (Windows: agent_installer.release_paths)."""
+    if platform != au.LINUX:
+        return ai.release_paths(folder, version)
+    base = f"Orbit-Agent-Linux-{version}"
+    return folder / f"{base}.release.json", folder / f"{base}.release.sig"
 
 
 def parse_release(raw: bytes) -> ReleaseDoc:
@@ -150,8 +170,9 @@ def parse_release(raw: bytes) -> ReleaseDoc:
         raise _refuse("bad_release", f"release.json is not valid JSON. {REBUILD}") from exc
     if not isinstance(d, dict) or d.get("format") != RELEASE_FORMAT or d.get("kind") != RELEASE_KIND:
         raise _refuse("bad_release", f"release.json is not an Orbit agent release (format 1). {REBUILD}")
-    if d.get("product") != au.PRODUCT:
+    if d.get("product") not in (au.PRODUCT, au.LINUX_PRODUCT):
         raise _refuse("bad_release", f"release.json is not for the Orbit agent. {REBUILD}")
+    platform = au.LINUX if d.get("product") == au.LINUX_PRODUCT else au.WINDOWS
     version = str(d.get("version") or "")
     if au.parse_version(version) is None:
         raise _refuse("bad_release", f"release.json has no valid version (like 1.2.3). {REBUILD}")
@@ -162,8 +183,8 @@ def parse_release(raw: bytes) -> ReleaseDoc:
     if not isinstance(inst, dict):
         raise _refuse("bad_release", f"release.json does not name the installer zip. {REBUILD}")
     name, size, sha = inst.get("filename"), inst.get("size"), str(inst.get("sha256") or "").lower()
-    if name != f"Orbit-Agent-Installer-{version}.zip":
-        raise _refuse("bad_release", f"release.json must name Orbit-Agent-Installer-{version}.zip. {REBUILD}")
+    if name != installer_filename(platform, version):
+        raise _refuse("bad_release", f"release.json must name {installer_filename(platform, version)}. {REBUILD}")
     if not isinstance(size, int) or isinstance(size, bool) or not 0 < size <= ai.MAX_INSTALLER_BYTES:
         raise _refuse("bad_release", f"release.json has no valid installer size. {REBUILD}")
     if not _HEX64.match(sha):
@@ -178,7 +199,18 @@ def parse_release(raw: bytes) -> ReleaseDoc:
         installer_filename=name,
         installer_size=size,
         installer_sha256=sha,
+        platform=platform,
     )
+
+
+def linux_release_files(f: ai.InstallerFile) -> ai.InstallerFile:
+    """A Linux tarball with its uploaded release files attached (ai.list_linux_installers does not look for them)."""
+    if f.has_release or not ai.is_linux_file(f):
+        return f
+    rj, rs = release_paths(f.path.parent, f.version, au.LINUX)
+    if rj.is_file() and rs.is_file() and ai.release_installer_entry(rj) == (f.filename, f.size_bytes, f.sha256):
+        return replace(f, release_json=rj, release_sig=rs)
+    return f
 
 
 def read_release(f: ai.InstallerFile) -> tuple[bytes, str] | None:
@@ -362,21 +394,56 @@ def _installer_key_id(path: Path, version: str) -> str:
         raise _refuse("bad_installer", f"The update key in the installer zip is not valid. {REBUILD}") from exc
 
 
+def _linux_installer_key_id(path: Path, version: str) -> str:
+    """Checks the Linux installer tarball holds agent <version> (Orbit-Agent-Linux-<v>/VERSION); returns the key_id of
+    the update key it gives new devices (Orbit-Agent-Linux-<v>/bin/update-pubkey.txt). Only those two small regular
+    files are read; nothing is unpacked."""
+    top = f"Orbit-Agent-Linux-{version}"
+    want = {f"{top}/VERSION": 64, f"{top}/bin/update-pubkey.txt": 16 * 1024}
+    found: dict[str, bytes] = {}
+    try:
+        with tarfile.open(path, "r:gz") as tar:
+            for m in tar:
+                name = m.name[2:] if m.name.startswith("./") else m.name
+                if name in want and m.isreg() and m.size <= want[name]:
+                    fh = tar.extractfile(m)
+                    if fh is not None:
+                        found[name] = fh.read(want[name] + 1)
+                if len(found) == len(want):
+                    break
+    except (tarfile.TarError, zlib.error, EOFError, OSError) as exc:
+        raise _refuse("bad_installer", f"The Linux installer in the bundle is not a valid .tar.gz. {REBUILD}") from exc
+    in_tar = found.get(f"{top}/VERSION", b"").decode("ascii", "replace").strip()
+    if in_tar != version:
+        raise _refuse("bad_installer", f"The Linux installer holds agent {in_tar[:32]!r}, not {version}. {REBUILD}")
+    pub = found.get(f"{top}/bin/update-pubkey.txt")
+    if pub is None:
+        raise _refuse(
+            "bad_installer",
+            "The Linux installer has no update key (bin/update-pubkey.txt): devices installed from it would get no "
+            "automatic updates. " + REBUILD,
+        )
+    try:
+        return au.load_public_key(pub.decode("utf-8", "replace")).key_id
+    except au.PackageError as exc:
+        raise _refuse("bad_installer", f"The update key in the Linux installer is not valid. {REBUILD}") from exc
+
+
 def _conflicts(db: Session, settings: Settings, doc: ReleaseDoc, raw: bytes) -> None:
     """409 when this version is already on the server with other content (host-published or uploaded)."""
     v = doc.version
-    row = db.scalar(select(AgentVersion).where(AgentVersion.version == v))
+    row = au.find_version(db, v, doc.platform)
     if row is not None and row.manifest_sha256 != doc.manifest_sha256:
         raise ReleaseError(409, "version_exists", f"Version {v} is already published with other content. {NEW_VERSION}")
     for d in au.package_dirs(settings):
-        m = au.version_folder(d, v) / "manifest.json"
+        m = au.version_folder(d, v, doc.platform) / "manifest.json"
         if m.is_file() and au.sha256_file(m) != doc.manifest_sha256:
             raise ReleaseError(
                 409,
                 "version_exists",
                 f"An update package {v} with other content is already on the server. {NEW_VERSION}",
             )
-    rj, _ = ai.release_paths(installers_dir(settings), v)
+    rj, _ = release_paths(installers_dir(settings), v, doc.platform)
     if rj.is_file() and rj.read_bytes() != raw:
         raise ReleaseError(409, "release_exists", f"Another release {v} was already uploaded. {NEW_VERSION}")
     for folder, _source in ai.installer_dirs(settings):
@@ -439,7 +506,7 @@ def import_release(db: Session, settings: Settings, bundle: Path, username: str)
                     "Orbit stored nothing. " + REBUILD,
                 )
             doc = parse_release(raw)
-            package_file = f"orbit-agent-{doc.version}.zip"
+            package_file = au.package_name(doc.platform, doc.version)
             expected = {
                 "release.json",
                 "release.sig",
@@ -466,7 +533,7 @@ def import_release(db: Session, settings: Settings, bundle: Path, username: str)
                     "bad_package", f"The update package is not signed with the update key the PCs trust. {REBUILD}"
                 )
             try:
-                info = au.read_package_dir(pkg, manifest_key)
+                info = au.read_package_dir(pkg, manifest_key, doc.platform)
             except au.PackageError as exc:
                 detail = str(exc).replace(str(staging), "").replace(str(pkg), "")
                 raise _refuse("bad_package", f"The update package was refused: {detail}. {REBUILD}") from exc
@@ -481,7 +548,10 @@ def import_release(db: Session, settings: Settings, bundle: Path, username: str)
                     "installer_mismatch",
                     f"The installer zip does not match release.json (it was changed after signing). {REBUILD}",
                 )
-            inst_key = _installer_key_id(inst, doc.version)
+            if doc.platform == au.LINUX:
+                inst_key = _linux_installer_key_id(inst, doc.version)
+            else:
+                inst_key = _installer_key_id(inst, doc.version)
             if all(k.key_id != inst_key for k in keys):
                 raise _refuse(
                     "bad_installer",
@@ -511,8 +581,8 @@ def _commit(
     files stay; anything different was refused by _conflicts (checked again here, under the lock)."""
     _conflicts(db, settings, doc, raw)
     v = doc.version
-    package_file = f"orbit-agent-{v}.zip"
-    pkg_target = au.version_folder(packages_dir(settings), v)
+    package_file = au.package_name(doc.platform, v)
+    pkg_target = au.version_folder(packages_dir(settings), v, doc.platform)
     pkg_stage = staging / "packages" / v
     if pkg_target.is_dir():
         if not _same_package(pkg_target, pkg_stage, package_file):
@@ -521,6 +591,7 @@ def _commit(
             )
         update = "same"
     else:
+        pkg_target.parent.mkdir(parents=True, exist_ok=True)  # packages/linux/ for the first Linux release
         os.replace(pkg_stage, pkg_target)
         update = "added"
     inst_target = installers_dir(settings) / doc.installer_filename
@@ -530,7 +601,7 @@ def _commit(
         os.replace(staging / doc.installer_filename, inst_target)
         installer = "added"
     # The release files last: a zip counts as signed only once its release.json is in place.
-    rj, rs = ai.release_paths(installers_dir(settings), v)
+    rj, rs = release_paths(installers_dir(settings), v, doc.platform)
     release_added = False
     if not rj.is_file():
         os.replace(staging / "release.json", rj)
@@ -538,11 +609,13 @@ def _commit(
     if not rs.is_file() or rs.read_bytes() != (staging / "release.sig").read_bytes():
         os.replace(staging / "release.sig", rs)
         release_added = True
-    row = db.scalar(select(AgentVersion).where(AgentVersion.version == v))
+    row = au.find_version(db, v, doc.platform)
     registered = False
     if row is None:
         try:
-            row, registered = au.register_version(db, pkg_target, manifest_key, published_by=username)
+            row, registered = au.register_version(
+                db, pkg_target, manifest_key, published_by=username, platform=doc.platform
+            )
         except au.PackageError as exc:  # pragma: no cover - the same checks passed on the staged copy
             raise _refuse("bad_package", f"The update package was refused. {REBUILD}") from exc
     return ImportResult(
@@ -557,9 +630,9 @@ def _commit(
     )
 
 
-def stored_release(settings: Settings, version: str) -> ReleaseDoc | None:
+def stored_release(settings: Settings, version: str, platform: str = au.WINDOWS) -> ReleaseDoc | None:
     """The release.json uploaded for a version (even when its zip is gone), unchecked; None when there is none."""
-    rj, _ = ai.release_paths(installers_dir(settings), version)
+    rj, _ = release_paths(installers_dir(settings), version, platform)
     try:
         raw = rj.read_bytes() if rj.is_file() and rj.stat().st_size <= ai.MAX_RELEASE_JSON_BYTES else None
     except OSError:
@@ -572,8 +645,8 @@ def stored_release(settings: Settings, version: str) -> ReleaseDoc | None:
         return None
 
 
-def uploaded_package(settings: Settings, version: str) -> bool:
-    return (au.version_folder(packages_dir(settings), version) / "manifest.json").is_file()
+def uploaded_package(settings: Settings, version: str, platform: str = au.WINDOWS) -> bool:
+    return (au.version_folder(packages_dir(settings), version, platform) / "manifest.json").is_file()
 
 
 def free_space_ok(settings: Settings, size: int) -> bool:

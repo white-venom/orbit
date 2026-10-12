@@ -7,7 +7,7 @@ This contract is shared by the backend (`backend/`) and the frontend (`frontend/
 - **Auth:** a session cookie `orbit_session` (httpOnly, SameSite=Strict, Secure outside dev) that holds a signed JWT. The browser never reads it.
   - Every route needs a session, except:
     - `POST /api/auth/login`, `GET /api/auth/options` (what the sign-in page offers) and `GET /api/health`;
-    - the PC's own routes with its update identity: `/api/agent/update-check`, `/api/agent/report`, `/api/agent/files/*`, `/api/agent/details` (see "Agent updates", "Orbit Setup");
+    - the PC's own routes with its update identity: `/api/agent/update-check`, `/api/agent/report`, `/api/agent/files/*`, `/api/agent/details` (see "Agent updates", "Orbit Setup"), `POST /api/agent/push` (see "Live updates");
     - the PC's routes with a one-time job token: `GET /api/agent/packages/download`, `POST /api/agent/screenshots`;
     - `GET /api/agent-installer/download?token=` (a 1-hour link);
     - Orbit Setup's `/api/setup/*`: the install code is the key; `download-info` and `Orbit-Setup.exe` are public for the `/get` page.
@@ -50,6 +50,7 @@ permission      = "devices.view" | "devices.manage" | "rdp.view" | "lines.view" 
                 | "messages.send"                                                            // phase 2b, group "Remote"
                 | "updates.install"                                                          // phase 2b, group "Scripts and software"
                 | "reports.work_hours" | "reports.app_usage" | "reports.compliance"          // phase 2b, group "Reports"
+                | "reports.clipboard"                                                        // the copy-paste report, group "Reports"
                 | "firewall.control" | "audit.view"
 ```
 `super_admin` implicitly has every permission, plus user management. At most **2** active super admins can exist. The catalog with labels and groups is `GET /permissions` (`backend/app/permissions.py`).
@@ -612,6 +613,7 @@ Network = { id, cidr, name|null, source: "firewall"|"manual"|"agent", firewall_i
 PurposeUsage = { purpose: network_purpose, networks, devices, devices_online }   // devices = distinct devices
 ```
 - `GET /networks` → `{items: Network[], purposes: PurposeUsage[]}` (device counts include only devices in the user's scope; `purposes` lists the purposes in use, in `network_purpose` order)
+- `GET /networks/devices` (`networks.view`) → `{summary: {switches_up, switches_down, routers_up, routers_down, ports_with_errors, unmanaged}, switches: NetSwitch[], routers: NetRouter[], inferred: InferredSwitch[], gateways_not_added: {ip, networks[], devices}[], has_snmp_data, as_of}`. `NetSwitch` = `{id, name, ip, online, managed, model, firmware, uptime_seconds, ports_total, ports_up, error_ports, busiest_uplink: {port, bps, pct}|null, ports: SwitchPort[]}` (`managed` = SNMP port data exists; `firmware` is parsed from sysDescr). `NetRouter` = firewall cards (`firewalls.view` also needed, else `routers` is empty) with `wan_up/wan_total` and `gateway_for` (CIDRs of networks listing its IP as gateway). `inferred` = a managed switch's port with >3 MACs, no LLDP neighbour and no known switch/firewall MAC behind it. `gateways_not_added` = gateways (Network.gateway, PCs' default gateways) that are no firewall, device or exchange-line IP; the UI links "Add as router" to `/firewalls?add=<ip>`. Built from cached provider data; no extra polling.
 - `POST /networks` · `PATCH /networks/{id}` · `DELETE /networks/{id}`. Writes need `devices.manage`. `purpose` is optional on create: `"unknown"` for `source: "agent"` (the admin sets it), else `"office"`. Existing networks got `"office"` in migration 0009. Audit `network.update` adds `purpose_from` when the purpose changes.
   - `DELETE`: 409 `network_from_firewall` for `source: "firewall"` (what the firewall reports), 409 `network_in_use` while an approved device (any branch) has an address in it; the `detail` says why in plain words.
 - **Networks from agents** (`backend/app/agent_networks.py`, after every Zabbix host sync and once after the demo seed): each IPv4 subnet (`ip` + `prefix` of `orbit.ips`) of a non-retired agent device gets a row with `source: "agent"`, `purpose: "unknown"`, `name: null`, `vlan: null`, `gateway` = the gateway most devices report inside it, `branch_id` = the branch of its devices when all of them (with a room) are in one branch, else null.
@@ -678,9 +680,11 @@ Every call sends `Authorization: Orbit-Agent <id>`, the PC's random update ident
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| GET | `/agent/update-check` | `?device_key=&version=x.y.z` | `UpdateCheck` (below). Unknown device key: `{update:false, reason:"unknown_device"}` and nothing is stored. |
+| GET | `/agent/update-check` | `?device_key=&version=x.y.z[&platform=linux]` | `UpdateCheck` (below). Unknown device key: `{update:false, reason:"unknown_device"}` and nothing is stored. The Linux updater sends `platform=linux`; Windows updaters send nothing. A platform that is not the device's own (`Device.os`) gets `{update:false, reason:"wrong_platform"}`. |
 | POST | `/agent/report` | `{device_key, version, target_version?, status: "started"\|"updated"\|"failed"\|"rejected", error?}` | `204`. `version` = installed now. `updated` also sets the device's `agent_version`. 404 `unknown_device`. |
 | GET | `/agent/files/{version}/{name}` | – | The file, only for registered versions and only `manifest.json`, `manifest.sig`, `rollback.json`, `rollback.sig`, `orbit-agent-<v>.zip`; else 404. |
+| GET | `/agent/files/linux/{version}/{name}` | – | The same for registered **Linux** versions (`<packages dir>/linux/<v>/`, package `orbit-agent-linux-<v>.tar.gz`). |
+| GET | `/agent/latest` | `?device_key=&version=x.y.z&platform=windows\|linux` | **No identity needed, no database write** (agent 0.3.1 session helpers). `{update, reason, version, kind, check_after_seconds}`: the offer `/agent/update-check` would make, without download addresses. Its own rate limit: 10 per 10 min per device key (separate from update-check). 422 for a bad version. |
 
 ```
 UpdateCheck = {
@@ -698,13 +702,14 @@ UpdateCheck = {
 - **Which rollout governs a device:** rollouts are checked newest first; the first that matches wins, even when paused (the device then waits). `devices` targets match by id (always 100 %); `branches` by the device's room's branch; `rooms` by room; `all` = every non-retired agent device (`pc`, `server`, `rdp_server`, `shared_pc`, `rdp_client` with `discovered_by: "agent"`). A share below 100 % takes the devices whose stable bucket `SHA-256("<rollout id>:<device_key>") mod 100` is below it, so widening only adds devices.
 - **Offer:** target > installed → `upgrade`. Target < installed → only for a `rollback` rollout with a valid (unexpired) signed rollback authorization, else `newer_installed` / `rollback_not_signed`. Files missing on disk → `package_missing` (always the case for demo versions).
 - The device key matches `devices.device_key` exactly, or after removing characters outside `[A-Za-z0-9._:-]` (the installer's HostMetadata spelling).
+- **Platforms (migration 0024):** every published version has `platform` `windows` or `linux` (unique per platform + version, so one number can exist once on each). Linux packages: `manifest.json` with `product: "orbit-agent-linux"`, `package: "orbit-agent-linux-<v>.tar.gz"`, and must list `install-orbit-linux.sh`, `updater/orbit_updater.py` and `VERSION`; same key, signature and rollback rules (`rollback.json` product `orbit-agent-linux`). A rollout covers only devices of its version's platform, also for `all`, `branches` and `rooms`; `reason` may also be `wrong_platform`.
 
 ### Admin routes (super admin only; staff get `403 forbidden`; every write is audited)
 Everything that sends code to PCs needs a step-up (`403 step_up_required`, see Auth): creating a rollout or rollback, resuming one, widening its share (a higher `percent`) and resetting a PC's update identity. Pausing and narrowing never ask. Staff always get `forbidden` first, never the password prompt.
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | GET | `/agent-updates` | – | `AgentUpdatesPage` |
-| POST | `/agent-updates/rollouts` | `{version, kind: "update"\|"rollback", target: "devices"\|"branches"\|"rooms"\|"all", target_ids: int[], percent: 1..100}` | `201 AgentRollout`. 404 unknown version; 422 empty or unknown targets (devices must be agent devices); 409 `rollback_not_signed` for a rollback without a valid authorization. Audit `agent_update.rollout` / `agent_update.rollback` (target `agent_rollout`). |
+| POST | `/agent-updates/rollouts` | `{version, platform?: "windows"\|"linux", kind: "update"\|"rollback", target: "devices"\|"branches"\|"rooms"\|"all", target_ids: int[], percent: 1..100}` | `201 AgentRollout`. `platform` left out: the Windows version of that number, else the Linux one. 404 unknown version; 422 empty or unknown targets (picked devices must be agent devices **of the version's platform**); 409 `rollback_not_signed` for a rollback without a valid authorization. Audit `agent_update.rollout` / `agent_update.rollback` (target `agent_rollout`, detail with `platform`). |
 | POST | `/agent-updates/rollouts/{id}/pause` · `/resume` | – | `AgentRollout`. Audit `agent_update.pause` / `agent_update.resume`. |
 | PATCH | `/agent-updates/rollouts/{id}` | `{percent: 1..100}` | `AgentRollout`. 422 for a `devices` rollout. Audit `agent_update.percent` (with `from_percent`). |
 | POST | `/agent-updates/devices/{device_id}/reset-identity` | – | `204`. The next identity is trusted. Audit `agent_update.reset_identity`. |
@@ -713,15 +718,18 @@ Everything that sends code to PCs needs a step-up (`403 step_up_required`, see A
 AgentUpdatesPage = { as_of, latest_version|null, versions: AgentVersion[], rollouts: AgentRollout[] (newest first),
                      devices: AgentDevice[], totals: {devices, updated, pending, failed, not_checking_in, no_rollout,
                      no_agent_version},
-                     linux_devices: LinuxAgentDevice[],   // Linux devices, apart: never in devices, totals or rollouts
-                     linux_installer_version|null }       // the newest Orbit-Agent-Linux-<v>.tar.gz on the server
+                     linux_devices: LinuxAgentDevice[],   // Linux devices, apart: never in devices or totals
+                     linux_installer_version|null,        // the newest Orbit-Agent-Linux-<v>.tar.gz on the server
+                     latest_linux_version|null }          // the newest published Linux version (latest_version: Windows)
 LinuxAgentDevice = { device_id, hostname, type, branch_name|null, room_name|null,
                      current_version|null,     // the Linux agent's own version line (0.1.x), not a Windows release
-                     newer_installer: bool|null, last_seen_at|null }  // true: re-run the newer Linux installer on it
-AgentVersion = { id, version, built_at|null, published_at, published_by, notes, file_count, package_size, package_sha256,
-                 key_id, min_installer_version, source_commit|null, demo: bool, files_present: bool,
-                 rollback_available: bool, rollback_expires_at|null, devices_on: int }
-AgentRollout = { id, version, kind, target, target_ids, target_labels: string[], percent, paused, created_at, created_by,
+                     newer_installer: bool|null, last_seen_at|null,   // true: a newer Linux installer is on the server
+                     // Linux agents with the updater take Linux rollouts: the same fields as AgentDevice
+                     state, target_version|null, error|null, rollout_id|null, last_check_at|null, last_report_at|null }
+AgentVersion = { id, version, platform: "windows"|"linux", built_at|null, published_at, published_by, notes, file_count,
+                 package_size, package_sha256, key_id, min_installer_version, source_commit|null, demo: bool,
+                 files_present: bool, rollback_available: bool, rollback_expires_at|null, devices_on: int }
+AgentRollout = { id, version, platform: "windows"|"linux", kind, target, target_ids, target_labels: string[], percent, paused, created_at, created_by,
                  updated_at, devices_governed, devices_updated, devices_failed,
                  state: "active"|"paused"|"finished"|"superseded" }  // superseded: newer rollouts decide for all the
                  // devices it covers; finished: every device it decides for runs its version (no Pause on either)
@@ -1221,6 +1229,33 @@ ComplianceDevice = { id, hostname, alias, type, branch_name, room_name, assigned
 - Excel: strings are always text cells (a value like `=cmd` never becomes a formula), characters Excel can't store are dropped, times are IST, the header row is frozen and has a filter.
 - The work-hours and app-usage files are written by a small streaming writer (`reports.XlsxStream`: plain SpreadsheetML, inline strings, rows streamed into the zip): a month of the whole office (57,000 app rows) takes about 0.6 s instead of 3.8 s with openpyxl. Same sheets, headers, formats and column widths. The compliance file keeps openpyxl.
 
+### Copy-paste report (`app/clipboard.py`, `routers/clipboard.py`, migration `0025`; `docs/clipboard-report.md`)
+What was copied on the Windows PCs (the Orbit tray app, every session) and which files went to USB drives. **Copies only: Windows has no paste event.** Right `reports.clipboard` (group Reports); only devices in the user's **manage** scope (personal data, like work hours). Dates are IST days, both included; default today; at most 366 days.
+
+| Method | Path | Query | Returns |
+|---|---|---|---|
+| GET | `/reports/clipboard` | `from, to, branch_id?, room_id?, device_id?, username?` (contains, any case), `kind?`; IST days, at most 92 (no dates = the last 7 days) | `ClipboardReport` (422 for a bad date range, more than 92 days, or a bad kind) |
+| GET | `/reports/clipboard.xlsx` | the same | Excel: sheets **Copies** (every row, oldest first, at most 500,000; IST time, user, PC, branch, room, session, app, window, type, size, characters, files, bytes, USB drive, file names, format, SHA-256, preview), **By user**, **By app**, **About**. Audit `report.clipboard_download {from, to, …filters, rows, previews, kind?}` |
+| GET | `/reports/clipboard/{id}` | – | `ClipDetail`; 404 when unknown or outside the manage scope. A record **with a preview**: audit `report.clipboard_preview_view` (target device) `{id, at, user, hostname}` |
+
+```
+ClipKind = "text" | "files" | "image" | "other" | "excluded" | "throttled" | "usb"
+ClipRow = { id, at, device_id, hostname, alias|null, branch_name|null, room_name|null, username, session_id|null, kind: ClipKind,
+            app|null,                       // process name; "rdpclip" = came from the PC the user connects from, "mstsc" = came from an RDP session
+            length|null,                    // text: characters
+            files_count|null, files_bytes|null,   // files / usb (bytes of the listed files)
+            image_w|null, image_h|null, drive|null,   // drive: usb, "E: (KINGSTON)"
+            has_preview: bool }             // the list never carries the text
+ClipDetail = ClipRow & { window_title|null, sha256|null, files: [{name, size|null}] (≤ 50), format|null, preview|null }
+ClipboardReport = { start, end, as_of,
+                    summary: { copies, usb_files, pcs, users, excluded, throttled },   // copies = text + files + image + other + excluded
+                    by_kind: { <ClipKind>: n },
+                    per_day: [{ day, copies, usb_files }],      // every IST day of the range, oldest first
+                    top_users: [{ username, copies, usb_files }] (≤ 10), top_apps: [{ app, copies }] (≤ 10),
+                    items: ClipRow[] (newest first, ≤ 2000), total_rows, truncated, note }
+```
+- Data: the agent item `orbit.clipboard` (`docs/zabbix-items.md`), read every minute by `clipboard_loop` (zabbix mode), each record kept once per device (`key`). A preview is kept only while the device's `clipboard_log` is `preview` (enforced); it is dropped on arrival otherwise. The restriction setting `clipboard_log` (off | metadata | preview, default metadata): `docs/policy-contract.md` section 6.
+
 ### Message to PCs, Windows Update install
 Two more control job kinds with the control guard rails (right → devices → approved → manage scope → step-up), the Jobs page (`kind=message` → `messages.send`, `windows.update` → `updates.install`; `GET /control/devices?right=` takes both) and **Retry**.
 
@@ -1262,6 +1297,7 @@ Old history is deleted once a night (`app/retention.py`, `retention_loop`, demo 
 | `jobs` | finished `control_jobs` (done / cancelled, no device queued, waiting or running) + their `control_job_targets` | 180 | 30 | `created_at` |
 | `device_events` | `device_events` (USB, crashes, admin changes) | 365 | 30 | the event |
 | `pc_activity` | `user_activity_days` + `app_usage_days` (work hours, app usage) | 400 | 30 | the IST day |
+| `clipboard` | `clipboard_events` (the copy-paste report) | 90 | 30 | the copy |
 | `restrictions` | `restriction_requests` (USB access requests; each expires after an hour, so old ones are answered or expired), then `restriction_unlocks` that ended and that no kept request points at | 365 | 30 | request `created_at` / unlock `until` |
 
 Maximum 3650 days each. Jobs kept whatever their age: one a stored screenshot points at, and the newest job of each power schedule. The same night also deletes screenshots older than `screenshots.keep_days`. Kept by their own rule (not here): sites per device 90 days, data used per card 400 days. `pc_data`'s daily clean-up (zabbix mode) uses the same settings.
@@ -1329,11 +1365,13 @@ Admin → Agent updates → **Releases** (`app/agent_releases.py`, routes in `ro
 | `update/manifest.json`, `update/manifest.sig`, `update/orbit-agent-<v>.zip` | the signed update package, checked exactly like `agent_update_cli register` |
 | `installer/Orbit-Agent-Installer-<v>.zip` | the installer zip for new PCs: size and SHA-256 as `release.json` names; it must hold `agent/VERSION` = `<v>` and an `agent/installer/update-pubkey.txt` Orbit trusts |
 
+**Linux releases** (`New-OrbitRelease.ps1 -Linux` → `Orbit-Release-Linux-<v>.zip`): the same 6 members and checks with `product: "orbit-agent-linux"`, `update/orbit-agent-linux-<v>.tar.gz` (a Linux update package, see Agent updates → Platforms) and `installer/Orbit-Agent-Linux-<v>.tar.gz`, which must hold `Orbit-Agent-Linux-<v>/VERSION` = `<v>` and `Orbit-Agent-Linux-<v>/bin/update-pubkey.txt` with a key Orbit trusts. Stored as `packages/linux/<v>/` and `installers/Orbit-Agent-Linux-<v>.tar.gz` + `.release.json` / `.release.sig`; registered with `platform: "linux"`.
+
 Storage: the Docker volume `orbit-releases` (`ORBIT_AGENT_RELEASES_DIR`, `/srv/orbit-releases`, read-write for the backend only): `packages/<v>/` and `installers/Orbit-Agent-Installer-<v>.zip` + `.release.json` / `.release.sig`. Nothing is pruned. Everything that serves packages or installers (update check, `/agent/files/{version}/{name}`, `/agent-installer*`, `/setup/*`) looks in the host-published folder first, then here; for installers, a copy with a matching signed release wins.
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| GET | `/agent-updates/releases` | – | `{as_of, installer_version\|null, installer_in_use\|null, warning\|null, trusted_key_ids[], max_upload_bytes, releases[]}`. Each release: `{version, source: "host"\|"uploaded", published_at\|null, published_by\|null, built_at\|null, built_by\|null, notes, key_id\|null, demo, update_registered, update_present, installer: {filename, size_bytes, sha256, built_at, source, signed}\|null, used_for_new_installs, devices_on, rollouts}`, newest version first, every version known from the published versions and the installer zips. No IPs. Super admin. |
+| GET | `/agent-updates/releases` | – | `{as_of, installer_version\|null, installer_in_use\|null, warning\|null, trusted_key_ids[], max_upload_bytes, releases[]}`. Each release: `{version, source: "host"\|"uploaded", published_at\|null, published_by\|null, built_at\|null, built_by\|null, notes, key_id\|null, demo, update_registered, update_present, installer: {filename, size_bytes, sha256, built_at, source, signed}\|null, used_for_new_installs, devices_on, rollouts, platform: "windows"\|"linux"}`, Windows releases newest first, then Linux releases newest first (their installer is the `.tar.gz`; `used_for_new_installs` = the newest Linux installer). No IPs. Super admin. |
 | POST | `/agent-updates/releases/preflight` | `{size_bytes, filename?}` | `{ok: true, max_bytes}`. Asks "confirm it's you" before the browser sends the big file (super admin + step-up); 413 `too_large`, 507 `not_enough_space`, 422 for 0 bytes. |
 | POST | `/agent-updates/releases` | the bundle, `Content-Type: application/octet-stream` (streamed to disk, at most 300 MB) | `201 {version, result: "uploaded", message, registered, update: "added"\|"same", installer: "added"\|"same", key_id, installer_sha256}`, or `200` with `result: "already_uploaded"` for an identical upload. Super admin + step-up; 10 uploads per admin per hour (429). Refusals (nothing is stored): 422 `not_a_release`, `bad_signature`, `bad_release`, `wrong_files`, `bad_package`, `release_mismatch`, `installer_mismatch`, `bad_installer`, `unsafe_path`, `unexpected_file`, `damaged`; 413 `too_large`; 409 `version_exists` / `release_exists` / `installer_exists` (that version is already on the server with other content, host-published or uploaded), 409 `no_trusted_key`. Audit `agent_update.release_upload` (target `agent_version`) or `agent_update.release_refused` (`code`, `reason`). |
 | POST | `/agent-updates/installer-version` | `{version: "x.y.z"\|null}` | The releases page. Which installer "Install agent", new 1-hour links and Orbit Setup give out (`null` = always the newest; app setting `agent.installer_version`). Super admin + step-up; 404 `no_installer` for a version with no zip. Audit `agent_update.installer_version` (`from`, `to`). If the chosen zip disappears later, everything falls back to the newest and `warning` says so. |
@@ -1391,6 +1429,8 @@ USB storage, downloads, copy-paste in RDP sessions and the other blocks (`app/re
 The RDP-host profile comes **before** room and branch on purpose: RDP servers sit in the server room and shared PCs in ordinary rooms, and a room profile written for desk PCs (no RDP clipboard rules, Wi-Fi only, screen lock) must never land on a server many people work on; a profile set on that one server still wins. Profiles never merge: settings a profile has "off" stay off even if a less specific profile enforces them. Then **exceptions** (`restriction_exceptions`, one per device and setting, with a note) replace **single settings** of that one device on top of whichever profile won (source `exception`); everything else comes from the profile. The device page and the compliance list show where each setting came from (`source`: `exception`, `device`, `rdp_hosts`, `room`, `branch`, `default`, `none`). Last, while an **unlock** is active the agent treats that one setting as off until its end time, and the **emergency pause** sends every PC an empty policy.
 
 **First start** (no profile yet, `ensure_defaults`): the plan's five profiles **IT (open)**, **Standard office**, **Back office / KYC**, **Dealer desk (Trading PC)**, **RDP servers / shared PCs**, every setting in **report** mode (except `websites`: off, it has no site list yet); `default` = Standard office, `rdp_hosts` = RDP servers / shared PCs. Nothing is enforced until a super admin switches a setting to Enforce.
+
+**Record-only setting `clipboard_log`** (the copy-paste report, policy-contract §6): `off` · `metadata` · `preview`; default profiles `metadata` (report). It blocks nothing: never stricter or looser (no loosening confirmation, applied in market hours), unlocks refused (409 `nothing_to_unlock`), and it is sent only to devices whose `orbit.policy` has reported it once (`PolicyContext.capable`), so older engines never see it.
 
 **App settings** (super admin + step-up): `restrictions.change_window` `{start: "23:45", end: "08:00", weekends: true}` (IST; start after end = overnight), `restrictions.unlock_max_minutes` (240; 5–1440), `restrictions.never_block` (list of sites, at most 50, that no website list can block; Orbit itself is always added), `restrictions.paused` `{on, by, at, reason}`.
 
@@ -1498,3 +1538,13 @@ Statuses: `ok`, `possible_move`, `moved`, `role_misuse`, `unknown`, `snoozed`.
 | GET | `/rooms/{id}/ip-ranges` | - | `{items: [{id, room_id, start_ip, end_ip, label, size, created_by, created_at}]}` |
 | POST | `/rooms/{id}/ip-ranges` | `{start_ip, end_ip?, label?}` (`start_ip` may be a CIDR such as `192.168.5.0/26`, or one address) | `201` the range |
 | DELETE | `/rooms/{id}/ip-ranges/{range_id}` | - | `204` |
+
+## Live updates (`app/live_events.py`, `routers/live.py`, docs/live-updates.md)
+Tiny "this changed" messages, never data: the browser refetches through the normal routes above (their permission checks stay the only way to read data). No migration, no new port.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/live/stream` | `last?` (the last message id this tab saw; an automatic reconnect sends `Last-Event-ID` instead) | `text/event-stream` (`Cache-Control: no-cache, no-transform`). Session cookie like every dashboard route (401 without; the sign-in is checked again every minute and the stream ends when it is no longer valid). Starts with `retry: 5000`, then `{"t":"hello"}`, or `{"t":"resync"}` when messages were sent since `last`. Frames `id: <n>` + `data: <Message>`; a comment `: hb` every 20 s. Ends after 30 minutes (the browser reconnects). 429 `too_many_streams` past 8 per user or 300 in all. |
+| POST | `/agent/push` | `{device_key, kinds: ("usb"\|"sessions"\|"idle")[] (1-3), at?, usb?: <the orbit.usb JSON, {events: [...]}>}`, at most 64 KB; `Authorization: Orbit-Agent <update identity>` (as `/agent/policy`: never claimed here, failed checks counted apart) | `{stored}` (new USB events). 401 no identity; 403 `agent_identity_mismatch` / `agent_identity_unknown`; 404 `unknown_device`; 413 `too_large`; 422 an unknown kind or a bad body; 429 past 20 per device per minute or 600 in all (`Retry-After`). Only the USB kinds of `usb.events` are stored, deduplicated by `key` with the Zabbix item `orbit.usb`, and turned into alerts at once. "sessions" / "idle" only tell open dashboards to refresh. |
+
+`Message`: `{"t":"device","id":<device id>,"what":["status"|"events"|"sessions"|"logons"|"idle"]}` (only for devices in the user's scope, with `devices.view` or `rdp.view`), `{"t":"devices"}` (more than 50 devices changed at once; same rights), `{"t":"alerts"}` (`alerts.view`), `{"t":"placement"}` (`placement.view`), `{"t":"sessions"}` (`rdp.view`), `{"t":"resync"}`, `{"t":"hello"}`.

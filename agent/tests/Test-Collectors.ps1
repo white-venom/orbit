@@ -289,9 +289,9 @@ foreach ($s in $specs) {
                         @($ns | Where-Object { $_.state -eq 'stale' }).Count, @($ns | Where-Object { $_.state -eq 'permanent' }).Count, ((@($ns | ForEach-Object { $_.interface }) | Sort-Object -Unique) -join ', ')
                 }
                 if ($s.Key -eq 'orbit.policy') {
-                    # Contract section 3: all 15 settings, each with mode / required / actual / state / detail; no policy here.
+                    # Contract section 3: all 16 settings (15 + clipboard_log), each with mode / required / actual / state / detail; no policy here.
                     $set = @($obj.settings.PSObject.Properties)
-                    if ($set.Count -ne 15) { $problems += "$($set.Count) settings, expected 15" }
+                    if ($set.Count -ne 16) { $problems += "$($set.Count) settings, expected 16" }
                     foreach ($p in $set) {
                         $problems += Test-Fields $p.Value @('mode', 'required', 'actual', 'state', 'detail') "settings.$($p.Name)."
                         if ([string]$p.Value.state -ne 'off' -or [string]$p.Value.mode -ne 'off') { $problems += "settings.$($p.Name): $($p.Value.mode)/$($p.Value.state), expected off without a policy" }

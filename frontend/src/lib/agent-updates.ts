@@ -14,6 +14,7 @@ export type AgentDeviceState =
 
 export type RolloutTarget = 'devices' | 'branches' | 'rooms' | 'all'
 export type RolloutKind = 'update' | 'rollback'
+export type AgentPlatform = 'windows' | 'linux'
 
 export interface AgentVersion {
   id: number
@@ -33,6 +34,8 @@ export interface AgentVersion {
   rollback_available: boolean
   rollback_expires_at: string | null
   devices_on: number
+  /** Which devices run this version. Older backends: missing = Windows. */
+  platform?: AgentPlatform
 }
 
 export interface AgentRollout {
@@ -50,6 +53,8 @@ export interface AgentRollout {
   devices_governed: number
   devices_updated: number
   devices_failed: number
+  /** The platform of the rollout's version; it only reaches devices of that platform. Older backends: missing = Windows. */
+  platform?: AgentPlatform
   /** finished: every device it decides for runs its version; superseded: newer rollouts decide for all its devices.
    *  Neither has anything to pause. Older backends: missing. */
   state?: RolloutState
@@ -94,6 +99,8 @@ export interface AgentUpdatesPage {
   linux_devices?: LinuxAgentDevice[]
   /** The newest Linux installer on the server (null: none uploaded). */
   linux_installer_version?: string | null
+  /** The newest published Linux agent version (null / missing: no Linux release published). */
+  latest_linux_version?: string | null
 }
 
 export interface LinuxAgentDevice {
@@ -106,10 +113,25 @@ export interface LinuxAgentDevice {
   /** The newest Linux installer on the server is newer than this device's agent (null: not known). */
   newer_installer: boolean | null
   last_seen_at: string | null
+  /** With the updater on the device: the same update state as a Windows PC. */
+  state?: AgentDeviceState
+  target_version?: string | null
+  error?: string | null
 }
 
-/** One line for a Linux device's agent: its version and how it gets updated (no Windows release applies). */
-export function linuxAgentNote(d: Pick<LinuxAgentDevice, 'newer_installer'>, installer: string | null | undefined): string {
+/** One line for a Linux device's agent: its version and how it gets updated. */
+export function linuxAgentNote(
+  d: Pick<LinuxAgentDevice, 'newer_installer' | 'state' | 'target_version'>,
+  installer: string | null | undefined,
+  hasLinuxRelease = false,
+): string {
+  // A Linux release exists and the device's updater reports: it is updated by rollouts like a Windows PC.
+  if (hasLinuxRelease && d.state && d.state !== 'not_checking_in') {
+    const s = agentStateStatus[d.state]
+    return d.target_version && d.state !== 'updated' ? `${s.label}: ${d.target_version}. ${s.help}` : `${s.label}. ${s.help}`
+  }
+  if (hasLinuxRelease)
+    return "A Linux release is published: roll it out once this device's updater checks in, or run a newer install-orbit-linux.sh on it"
   if (d.newer_installer && installer)
     return `Linux installer ${installer} is on the server: run install-orbit-linux.sh from it on this device to update`
   return 'Updated by the Linux installer (run a newer install-orbit-linux.sh on the device)'
@@ -117,6 +139,8 @@ export function linuxAgentNote(d: Pick<LinuxAgentDevice, 'newer_installer'>, ins
 
 export interface AgentRolloutInput {
   version: string
+  /** The version's platform (the server picks the right one when two platforms share a number). */
+  platform?: AgentPlatform
   kind: RolloutKind
   target: RolloutTarget
   target_ids: number[]
@@ -193,6 +217,35 @@ export function compareVersions(a: string, b: string): number {
   return 0
 }
 
+export const platformLabel: Record<AgentPlatform, string> = { windows: 'Windows', linux: 'Linux' }
+
+/** The platform of a version, rollout or release row (older backends send none: Windows). */
+export function platformOf(x: { platform?: AgentPlatform | null }): AgentPlatform {
+  return x.platform === 'linux' ? 'linux' : 'windows'
+}
+
+/** The newest published version of one platform. */
+export function latestFor(page: Pick<AgentUpdatesPage, 'latest_version' | 'latest_linux_version'>, platform: AgentPlatform): string | null {
+  return (platform === 'linux' ? page.latest_linux_version : page.latest_version) ?? null
+}
+
+/** "All Windows PCs" / "All Linux PCs". */
+export function allTargetLabel(platform: AgentPlatform | undefined | null): string {
+  return `All ${platformLabel[platform === 'linux' ? 'linux' : 'windows']} PCs`
+}
+
+export interface PickableDevice {
+  device_id: number
+  hostname: string
+  branch_name: string | null
+  room_name: string | null
+}
+
+/** Only devices of the version's platform can be picked in a rollout. */
+export function pickableDevices(page: Pick<AgentUpdatesPage, 'devices' | 'linux_devices'>, platform: AgentPlatform): PickableDevice[] {
+  return platform === 'linux' ? (page.linux_devices ?? []) : page.devices
+}
+
 export const targetLabel: Record<RolloutTarget, string> = {
   devices: 'Picked devices',
   branches: 'Branches',
@@ -201,9 +254,9 @@ export const targetLabel: Record<RolloutTarget, string> = {
 }
 
 /** "All devices", "All devices · 25 %", "3 devices", "Branch 1" … for tables and toasts. */
-export function targetSummary(r: Pick<AgentRollout, 'target' | 'target_labels' | 'percent'>): string {
+export function targetSummary(r: Pick<AgentRollout, 'target' | 'target_labels' | 'percent' | 'platform'>): string {
   const share = r.target !== 'devices' && r.percent < 100 ? ` · ${r.percent}%` : ''
-  if (r.target === 'all') return `All devices${share}`
+  if (r.target === 'all') return `${r.platform === 'linux' ? allTargetLabel('linux') : 'All devices'}${share}`
   const n = r.target_labels.length
   if (r.target === 'devices') return n === 1 ? r.target_labels[0] : `${n} devices`
   const noun = r.target === 'branches' ? ['branch', 'branches'] : ['room', 'rooms']
@@ -245,8 +298,10 @@ export function formatSize(bytes: number): string {
 }
 
 /** Older versions a rollback may go to: they need a valid signed rollback authorization. */
-export function canRollBackTo(v: AgentVersion, latest: string | null): boolean {
-  return v.rollback_available && latest !== null && compareVersions(v.version, latest) < 0
+export function canRollBackTo(v: AgentVersion, latest: string | null, latestLinux: string | null = null): boolean {
+  // Per platform: a Linux version is compared with the newest Linux version, never with the Windows one.
+  const newest = platformOf(v) === 'linux' ? latestLinux : latest
+  return v.rollback_available && newest !== null && compareVersions(v.version, newest) < 0
 }
 
 /** Share options for rollouts to branches, rooms or everyone (a phased rollout widens step by step). */

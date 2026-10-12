@@ -15,6 +15,7 @@ on Settings > Data kept (routers/retention.py, audited). Every value is MIN_DAYS
 | device_events | device_events (USB drives, crashes, admin changes) | 365     | the event time        |
 | pc_activity   | user_activity_days + app_usage_days (work hours)   | 400     | the IST day           |
 | restrictions  | USB access requests, then ended restriction unlocks | 365    | request made / unlock end |
+| clipboard     | clipboard_events (the copy-paste report)           | 90      | the copy time         |
 
 USB access requests expire after an hour, so every request this old was answered or expired long ago. An unlock goes
 only when it has ended and no request still kept points at it (the request list links its unlock).
@@ -53,6 +54,7 @@ from .market_hours import IST
 from .models import (
     AppUsageDay,
     AuditLog,
+    ClipboardEvent,
     ControlJob,
     ControlJobTarget,
     DeviceEvent,
@@ -102,6 +104,7 @@ KINDS: tuple[Kind, ...] = (
     Kind("device_events", "PC events", "USB drives, crashes and admin account changes"),
     Kind("pc_activity", "Work hours and app usage", "Per user, PC and day"),
     Kind("restrictions", "USB requests and unlocks", "Answered and expired USB access requests, and ended unlocks"),
+    Kind("clipboard", "Copy-paste report", "What was copied, by whom and from which app; files copied to USB"),
 )
 KIND_BY_KEY = {k.key: k for k in KINDS}
 
@@ -281,6 +284,7 @@ def prune(
             ),
         ),
         ("restrictions", lambda: _prune_restrictions(b, cut("restrictions"))),
+        ("clipboard", lambda: b.delete(ClipboardEvent, ClipboardEvent.at < cut("clipboard"))),
     ]
     if kinds is None:
         shot_cut = now - timedelta(days=screenshot_days(db))

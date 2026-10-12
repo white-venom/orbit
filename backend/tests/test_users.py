@@ -29,6 +29,7 @@ def test_permission_catalog(admin: TestClient) -> None:
         "reports.work_hours",
         "reports.app_usage",
         "reports.compliance",
+        "reports.clipboard",
         "restrictions.view",
         "restrictions.assign",
         "restrictions.unlock",
@@ -49,6 +50,7 @@ def test_permission_catalog(admin: TestClient) -> None:
     assert groups["remote.view"] == groups["remote.control"] == groups["messages.send"] == "Remote"
     assert groups["power.control"] == groups["power.schedule"] == "Power"
     assert groups["reports.work_hours"] == groups["reports.app_usage"] == groups["reports.compliance"] == "Reports"
+    assert groups["reports.clipboard"] == "Reports" and phases["reports.clipboard"] == 3
     assert groups["scripts.run"] == groups["software.install"] == "Scripts and software"
     assert all(p["label"] and p["group"] for p in cat)
 

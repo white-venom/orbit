@@ -27,6 +27,7 @@ $script:PolicySettings = [ordered]@{
     rdp_drives        = @('allowed', 'blocked')
     rdp_devices       = @('allowed', 'blocked')
     clipboard_history = @('allowed', 'off')
+    clipboard_log     = @('off', 'metadata', 'preview')   # record-only: what the tray's copy report keeps (see below)
     remote_tools      = @('allowed', 'blocked')
     wifi_office_only  = @('off', 'on')
     tethering         = @('allowed', 'blocked')
@@ -39,9 +40,15 @@ $script:PolicySettings = [ordered]@{
 $script:PolPermissive = @{
     usb_storage = 'allowed'; cd_dvd = 'allowed'; phones_storage = 'allowed'; autorun = 'allowed'; downloads = 'allowed'; uploads = 'allowed'
     rdp_clipboard = 'allowed'; rdp_drives = 'allowed'; rdp_devices = 'allowed'; clipboard_history = 'allowed'; remote_tools = 'allowed'
-    wifi_office_only = 'off'; tethering = 'allowed'; cloud_drives = 'allowed'; screen_lock = 'off'
+    wifi_office_only = 'off'; tethering = 'allowed'; cloud_drives = 'allowed'; screen_lock = 'off'; clipboard_log = 'metadata'
     websites = 'none'   # no value of its own: an empty block list is handled in Get-OrbitDesired
 }
+# Record-only settings block nothing: they only tell the tray app what its copy report keeps (docs/clipboard-report.md).
+# No registry value; the engine writes policy\clipboard-log.json (readable for Users) after every run. Never "stricter"
+# (applied at once, also outside the change window). Without an enforced value the tray keeps its default: metadata.
+$script:PolRecordOnly = @('clipboard_log')
+$script:ClipboardLogFile = 'clipboard-log.json'
+$script:ClipboardDefault = 'metadata'
 $script:PolicyModes = @('off', 'report', 'enforce')
 $script:PolicyStates = @('ok', 'drift', 'conflict', 'restart_pending', 'waiting_window', 'report_only', 'unlocked', 'not_supported', 'error', 'off')
 
@@ -459,6 +466,7 @@ function Test-PolStricter {
     # right in the fixed list (screen_lock: fewer minutes), or an office Wi-Fi network dropped from the list. Report mode
     # changes nothing on the PC, so off <-> report is never stricter; an unlock, a pause or a looser value never is.
     param([string]$Setting, $New, $Old)
+    if ($script:PolRecordOnly -contains $Setting) { return $false }   # records only, blocks nothing
     $nm = Get-PolModeRank $New.mode; $om = Get-PolModeRank $Old.mode
     if ($nm -ne $om) { return ($nm -gt $om) }
     if ($nm -eq 0) { return $false }
@@ -922,7 +930,7 @@ function Get-OrbitDesired {
     #   Supported = $false + Detail when this PC can't do it (edition, Windows version, not an RDP host, no Wi-Fi).
     # Slots are filled even when not supported, so the actual state can still be read.
     param([string]$Setting, [string]$Value, [string[]]$Ssids = @(), $Facts, [string]$PolicyDir, [string[]]$Allow = @())
-    $d = @{ Supported = $true; Detail = $null; Slots = @(); Wlan = $null; Programs = @(); AppLockerSet = $null; Restart = $false
+    $d = @{ Supported = $true; Detail = $null; Slots = @(); Wlan = $null; Programs = @(); AppLockerSet = $null; Restart = $false; ClipLog = $null
             Permissive = ($script:PolPermissive[$Setting] -ceq $Value) }   # Permissive: Slots describe the value, but Orbit writes none of them
     $one = { param($on) if ($on) { 1 } else { $null } }
     switch ($Setting) {
@@ -1053,6 +1061,10 @@ function Get-OrbitDesired {
         'screen_lock' {
             if ($Value -and $Value -ne 'off') { $d.Slots = @(New-PolRegSlot $script:PolSystem 'InactivityTimeoutSecs' ([int]$Value * 60)) }
         }
+        'clipboard_log' {
+            # No registry value: the tray reads policy\clipboard-log.json, which the engine writes after the run.
+            $d.ClipLog = $(if ($script:PolicySettings.clipboard_log -ccontains $Value) { $Value } else { $script:ClipboardDefault })
+        }
     }
     return $d
 }
@@ -1070,6 +1082,21 @@ function ConvertTo-PolFirefoxPattern {
     if (-not $m.Groups['dot'].Success -and $hostName -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { $hostName = '*.' + $hostName }
     $path = $(if ($m.Groups['path'].Success -and $m.Groups['path'].Value.Length -gt 1) { $m.Groups['path'].Value + '*' } else { '/*' })
     return ($scheme + '://' + $hostName + $path)
+function Read-OrbitClipboardLevel {
+    # What the tray's copy report keeps now: the mode in policy\clipboard-log.json, else the default (metadata).
+    param($Ctx)
+    $doc = Read-PolJsonFile (Join-Path $Ctx.PolicyDir $script:ClipboardLogFile)
+    $m = [string](Get-PolProp $doc 'mode')
+    if ($script:PolicySettings.clipboard_log -ccontains $m) { return $m }
+    return $script:ClipboardDefault
+}
+
+function Get-OrbitClipboardLevel {
+    # The level for the tray from a run's state: the enforced value (after unlocks and a pause), else the default.
+    param($State)
+    $t = ConvertTo-PolTarget (Get-PolProp (Get-PolProp (Get-PolProp $State 'settings') 'clipboard_log') 'target')
+    if ($t.mode -eq 'enforce' -and $script:PolicySettings.clipboard_log -ccontains [string]$t.value) { return [string]$t.value }
+    return $script:ClipboardDefault
 }
 
 function Test-PolRsdSlot { param($Slot) return ([string]$Slot.Path).StartsWith($script:PolRsd, [StringComparison]::OrdinalIgnoreCase) }
@@ -1129,6 +1156,10 @@ function Test-OrbitProgramsBlocked {
 function Test-OrbitDesiredState {
     # This PC against a desired map: @{ Ok; Detail = the first difference }.
     param($Ctx, [string]$Setting, $Desired, $State, [datetime]$NowUtc, [switch]$AssumeGuard)
+    if ($null -ne $Desired.ClipLog) {
+        $cur = Read-OrbitClipboardLevel $Ctx
+        if ($cur -cne $Desired.ClipLog) { return @{ Ok = $false; Detail = "the tray's $($script:ClipboardLogFile) says '$cur', should be '$($Desired.ClipLog)'" } }
+    }
     if (-not $Desired.Permissive) {
         foreach ($slot in $Desired.Slots) {
             $cur = Read-OrbitRegValue $Ctx $slot.Path $slot.Name
@@ -1181,6 +1212,7 @@ function Get-OrbitActualValue {
             if ($u[0] -ceq '*') { return 'allow' }; return 'block'
         }
         'remote_tools' { if (Test-OrbitProgramsBlocked $Ctx $Setting $State $NowUtc) { return 'blocked' }; return 'allowed' }
+        'clipboard_log' { return (Read-OrbitClipboardLevel $Ctx) }
         'cloud_drives' {
             $od = Read-OrbitRegValue $Ctx $script:PolOneDrive 'DisableFileSyncNGSC'
             $odOn = ($od.Exists -and $od.Type -eq 'DWord' -and [int64]$od.Data -eq 1)
@@ -1204,6 +1236,11 @@ function Get-OrbitActualValue {
 function Get-OrbitWouldChange {
     # Report mode: what enforcing would change, as short text ("Deny_Write is missing, should be 1; ...").
     param($Ctx, $Desired, [string]$Setting, $State, [datetime]$NowUtc)
+    if ($null -ne $Desired.ClipLog) {
+        # Report mode keeps the default in force (the file says so after this run).
+        if ($script:ClipboardDefault -ceq $Desired.ClipLog) { return 'nothing would change' }
+        return "would change: the copy report from '$($script:ClipboardDefault)' to '$($Desired.ClipLog)'"
+    }
     $diff = @()
     if (-not $Desired.Permissive) {
         foreach ($slot in $Desired.Slots) {

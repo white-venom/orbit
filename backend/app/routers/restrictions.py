@@ -1225,9 +1225,11 @@ def create_unlock(device_id: int, body: UnlockIn, request: Request, db: DbDep, t
         raise ApiError(409, "not_applicable", "Restrictions apply only to PCs and servers with the Orbit agent")
     if body.setting not in rx.BY_KEY:
         raise ApiError(422, "validation_error", "setting: unknown setting")
+    label = rx.BY_KEY[body.setting].label
+    if body.setting in rx.RECORD_ONLY:
+        raise ApiError(409, "nothing_to_unlock", f"{label} blocks nothing, so there is nothing to unlock")
     ctx = rx.PolicyContext.load(db, now, [d.id])
     s = ctx.effective(d).settings.get(body.setting)
-    label = rx.BY_KEY[body.setting].label
     if s is None or s["mode"] != "enforce":
         what = "reported only (nothing is blocked)" if s is not None and s["mode"] == "report" else "not restricted"
         raise ApiError(409, "nothing_to_unlock", f"{label} is {what} on this PC, so there is nothing to unlock")

@@ -8,6 +8,7 @@ import {
   Bell,
   Cable,
   CalendarClock,
+  ClipboardList,
   Clock,
   FileCheck,
   KeyRound,
@@ -26,6 +27,7 @@ import {
   Menu,
   MonitorCheck,
   Moon,
+  Network,
   PackageCheck,
   Tags,
   ScrollText,
@@ -47,6 +49,7 @@ import { useTheme } from '@/lib/theme'
 import { usePending } from '@/lib/queries'
 import { useAlertSummary } from '@/lib/alerts'
 import { usePendingRequestCount } from '@/lib/restriction-requests'
+import { useLiveStatus, useLiveUpdates } from '@/lib/live'
 import { JOB_PERMS, RESTRICTION_PERMS } from '@/lib/control'
 import type { Permission } from '@/lib/types'
 import { Button } from '@/components/ui/button'
@@ -90,6 +93,7 @@ const NAV: { section?: string; items: NavItem[] }[] = [
       { to: '/lines', label: 'Lines', icon: Cable, perm: 'lines.view' },
       { to: '/firewalls', label: 'Firewalls', icon: ShieldCheck, perm: 'firewalls.view' },
       { to: '/networks', label: 'Networks', icon: Waypoints, perm: 'networks.view' },
+      { to: '/network-devices', label: 'Network devices', icon: Network, perm: 'networks.view' },
       { to: '/usage', label: 'Internet usage', icon: Globe, perm: 'devices.view' },
     ],
   },
@@ -110,6 +114,7 @@ const NAV: { section?: string; items: NavItem[] }[] = [
     items: [
       { to: '/reports/work-hours', label: 'Work hours', icon: Clock, perm: 'reports.work_hours' },
       { to: '/reports/app-usage', label: 'App usage', icon: AppWindow, perm: 'reports.app_usage' },
+      { to: '/reports/copy-paste', label: 'Copy-paste', icon: ClipboardList, perm: 'reports.clipboard' },
       { to: '/reports/compliance', label: 'Compliance', icon: FileCheck, perm: 'reports.compliance' },
     ],
   },
@@ -270,7 +275,22 @@ function UserMenu() {
   )
 }
 
+/** Green: changes on PCs show at once (the live stream is open). Grey: the pages refresh on their own timers. */
+export function LiveDot() {
+  const live = useLiveStatus() === 'live'
+  const label = live ? 'Live: changes on PCs show at once' : 'Not live: pages refresh every 30 seconds'
+  return (
+    <Tooltip content={label}>
+      <span role="status" tabIndex={0} aria-label={label} className="flex size-8 items-center justify-center rounded-md">
+        <span className={cn('size-2 rounded-full', live ? 'bg-ok-dot' : 'bg-unknown-dot')} aria-hidden />
+      </span>
+    </Tooltip>
+  )
+}
+
 export function AppShell() {
+  // One live-update stream while a signed-in page is shown (lib/live.ts); polling stays as the fallback.
+  useLiveUpdates()
   const { theme, toggle } = useTheme()
   const isMobile = useMedia('(max-width: 767px)')
   const isNarrow = useMedia('(max-width: 1279px)')
@@ -375,6 +395,7 @@ export function AppShell() {
             ) : null}
           </div>
           <div className="flex items-center gap-1">
+            <LiveDot />
             <Tooltip content={theme === 'dark' ? 'Light theme' : 'Dark theme'}>
               <Button variant="ghost" size="icon" aria-label="Toggle theme" onClick={toggle}>
                 {theme === 'dark' ? <Sun /> : <Moon />}

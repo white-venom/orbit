@@ -537,6 +537,40 @@ function Read-OrbitUpdateId {
     return $script:AuthHeader
 }
 
+# ---------------------------------------------------------------- session helper files (agent 0.3.1)
+function Update-OrbitHelperFiles {
+    # What the session helpers need for their own update check (helper\OrbitSessionHelper.ps1, Invoke-HelperUpdateCheck):
+    # - <ProgramDir>\helper-update.json {dashboard, device_key}: written here (SYSTEM), only read by users (Program Files).
+    #   No secret: the helpers ask GET /api/agent/latest without an identity.
+    # - <DataDir>\helper-trigger.txt: made here when missing; users may read and write it (not delete it, not change its
+    #   rights). The helpers keep "last asked / last started" there. This script never reads its content; a file that is
+    #   a link, a folder or larger than 4 KB is replaced by a fresh one.
+    param([string]$Dashboard, [string]$DeviceKey)
+    try {
+        $hint = Join-Path $ProgramDir 'helper-update.json'
+        $text = ConvertTo-Json -InputObject ([ordered]@{ dashboard = $Dashboard; device_key = $DeviceKey }) -Compress
+        $old = $null
+        if (Test-Path -LiteralPath $hint -PathType Leaf) { $old = [IO.File]::ReadAllText($hint) }
+        if ($old -ne $text) { [IO.File]::WriteAllText($hint, $text, (New-Object Text.UTF8Encoding($false))) }
+    } catch { Write-UpdLog "helper-update.json: $($_.Exception.Message)" 'WARN' }
+    try {
+        $marker = Join-Path $DataDir 'helper-trigger.txt'
+        $item = Get-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+        if ($item -and (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.PSIsContainer -or $item.Length -gt 4KB)) {
+            Remove-Item -LiteralPath $marker -Recurse -Force
+            $item = $null
+        }
+        if (-not $item) {
+            [IO.File]::WriteAllText($marker, '', [Text.Encoding]::ASCII)
+            $acl = Get-Acl -LiteralPath $marker
+            $users = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')
+            $rights = [Security.AccessControl.FileSystemRights]'Read, Write, Synchronize'   # no Delete, no ChangePermissions
+            $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($users, $rights, 'Allow')))
+            Set-Acl -LiteralPath $marker -AclObject $acl
+        }
+    } catch { Write-UpdLog "helper-trigger.txt: $($_.Exception.Message)" 'WARN' }
+}
+
 # ---------------------------------------------------------------- main
 function Invoke-OrbitUpdate {
     if (-not (Test-Path -LiteralPath $DataDir)) { Write-Host "No Orbit data folder ($DataDir); nothing to do."; return 0 }
@@ -560,6 +594,8 @@ function Invoke-OrbitUpdate {
         $script:BaseUrl = $base
         # Lab bug L10: installed with another PC's key = a copy of that PC's disk image: its own identity first.
         try { [void](Invoke-OrbitUpdaterCopyCheck) } catch { Write-UpdLog "copy check failed: $($_.Exception.Message)" 'WARN' }
+        # The session helpers' update check needs the dashboard and this PC's key (agent 0.3.1).
+        if (-not $IdentityCheck) { Update-OrbitHelperFiles -Dashboard $script:BaseUrl -DeviceKey $script:DeviceKey }
 
         $caPath = Join-Path $ProgramDir 'orbit-root-ca.crt'
         if (-not (Test-Path -LiteralPath $caPath)) { Write-UpdLog "no pinned Orbit root CA ($caPath); auto-update is off" 'WARN'; return 0 }

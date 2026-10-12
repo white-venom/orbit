@@ -257,6 +257,7 @@ class SwitchLive:
     model: str | None = None
     uptime_seconds: int | None = None
     ports: list[SwitchPortLive] = field(default_factory=list)
+    firmware: str | None = None  # parsed from sysDescr when it names a version
 
 
 Points = list[tuple[datetime, float]]

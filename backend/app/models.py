@@ -370,12 +370,15 @@ class LogonEvent(Base):
 
 class AgentVersion(Base):
     """A signed Orbit agent package, registered by the operator's publish script (app/agent_updates.py).
-    The files live in ORBIT_AGENT_PACKAGES_DIR/<version>/; PCs verify the signature themselves."""
+    The files live in ORBIT_AGENT_PACKAGES_DIR/<version>/ (Linux: .../linux/<version>/); PCs verify the signature
+    themselves. Windows and Linux have their own version lines (platform), so one number may exist once per platform."""
 
     __tablename__ = "agent_versions"
+    __table_args__ = (UniqueConstraint("platform", "version", name="uq_agent_versions_platform_version"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    version: Mapped[str] = mapped_column(String(32), unique=True)
+    version: Mapped[str] = mapped_column(String(32))
+    platform: Mapped[str] = mapped_column(String(16), default="windows", server_default="windows")  # windows | linux
     built_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)  # manifest created_at
     published_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     published_by: Mapped[str] = mapped_column(String(64), default="")
@@ -803,6 +806,37 @@ class DeviceEvent(Base):
     title: Mapped[str] = mapped_column(String(255))
     detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     key: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class ClipboardEvent(Base):
+    """The copy-paste report (app/clipboard.py, docs/clipboard-report.md): one copy in a Windows session, recorded by
+    the Orbit tray app and shipped by the orbit.clipboard item, or a burst of files copied to a USB drive (kind "usb").
+    kind: text | files | image | other | excluded (password manager: no content) | throttled (the hourly cap was
+    reached) | usb. Never the copied content itself; `preview` (the first 100 characters of copied text) only when the
+    PC's restriction profile says clipboard_log = preview. `key` dedupes a value read twice."""
+
+    __tablename__ = "clipboard_events"
+    __table_args__ = (UniqueConstraint("device_id", "key", name="uq_clipboard_events_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    username: Mapped[str] = mapped_column(String(128), index=True)
+    session_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    kind: Mapped[str] = mapped_column(String(16), index=True)
+    app: Mapped[str | None] = mapped_column(String(128), nullable=True)  # process name, e.g. "excel"
+    window_title: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    length: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # text: characters
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)  # text: SHA-256 of the text (UTF-8)
+    files: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True)  # [{name, size}] (at most 50)
+    files_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    files_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    image_wh: Mapped[str | None] = mapped_column(String(24), nullable=True)  # "1920x1080"
+    format_name: Mapped[str | None] = mapped_column(String(64), nullable=True)  # kind "other": the clipboard format
+    preview: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    drive: Mapped[str | None] = mapped_column(String(64), nullable=True)  # kind "usb": "E: (KINGSTON)"
+    key: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 

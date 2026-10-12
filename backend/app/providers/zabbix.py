@@ -100,6 +100,10 @@ KEY_SW_MODEL = "orbit.switch.model"
 SWITCH_STALE_SECONDS = 1800
 # IF-MIB ifType values of physical ports: ethernetCsmacd, iso88023Csmacd, fastEther, gigabitEthernet.
 PHYSICAL_IF_TYPES = {6, 7, 62, 69, 117}
+# "... Software Version 7.0.3, build 123" / "FortiOS v7.2.5" / "Firmware: 2.1.0.8": first version-looking token.
+SW_FIRMWARE_RE = re.compile(
+    r"(?:(?:version|ver\.?|firmware|software|fortios|\bos)[\s:=]*v?|\bv)(\d+(?:\.\d+){1,3}\w*)", re.I
+)
 IF_ITEM_RE = re.compile(r'^net\.if\.(in|out|status|speed)(\.errors)?\["?[A-Za-z0-9]+\.(\d+)"?\]$')
 SWITCH_TEMPLATES_DEFAULT = ["Network Generic Device by SNMP", "Orbit Switch SNMP"]
 # Zabbix 7.0 interface codes (authprotocol / privprotocol), shared with the firewalls (app/firewalls/snmp.py).
@@ -131,8 +135,16 @@ ORBIT_ITEM_PREFIXES = [
     "orbit.linecheck.",  # KEY_LINECHECK_PREFIX (defined further down)
     "orbit.switch.",
 ]
-# orbit.policy (agent 0.3.0, restriction states) is read by app/restrictions.py's loop.
-SEPARATELY_READ_KEYS = ("orbit.neighbors", "orbit.activity", "orbit.events", "orbit.policy", "orbit.usb")
+# orbit.policy (agent 0.3.0, restriction states) is read by app/restrictions.py's loop; orbit.clipboard (the copy-paste
+# report) by app/clipboard.py's.
+SEPARATELY_READ_KEYS = (
+    "orbit.neighbors",
+    "orbit.activity",
+    "orbit.events",
+    "orbit.policy",
+    "orbit.usb",
+    "orbit.clipboard",
+)
 ITEM_SEARCH_PREFIXES = [
     "agent.ping",
     "system.",
@@ -992,6 +1004,9 @@ def map_switch_live(items: dict[str, dict[str, Any]], now: datetime) -> SwitchLi
         if text:
             model = text.splitlines()[0][:80]
             break
+    descr_text = str((items.get("system.descr[sysDescr.0]") or {}).get("lastvalue") or "")
+    fw_match = SW_FIRMWARE_RE.search(descr_text)
+    firmware = fw_match.group(1)[:40] if fw_match else None
     uptime = None
     for key in ("system.hw.uptime[hrSystemUptime.0]", "system.net.uptime[sysUpTime.0]", KEY_UPTIME):
         if key in items and (u := _float(items[key].get("lastvalue"))) is not None and u > 0:
@@ -1005,7 +1020,9 @@ def map_switch_live(items: dict[str, dict[str, Any]], now: datetime) -> SwitchLi
         for port in by_index.values():
             port.oper_up, port.speed_mbps, port.rx_bps, port.tx_bps, port.macs = False, None, None, None, []
         uptime = None
-    return SwitchLive(model=model, uptime_seconds=uptime, ports=sorted(by_index.values(), key=lambda p: p.index))
+    return SwitchLive(
+        model=model, uptime_seconds=uptime, ports=sorted(by_index.values(), key=lambda p: p.index), firmware=firmware
+    )
 
 
 def _lldp_local_port(

@@ -11,19 +11,25 @@ import { useTree } from '@/lib/queries'
 import { absoluteTime, DASH, relativeTime } from '@/lib/format'
 import {
   agentStateStatus,
+  allTargetLabel,
   canPauseRollout,
   canRollBackTo,
   formatSize,
+  latestFor,
   linuxAgentNote,
   locationLabel,
   notCheckingInHint,
+  pickableDevices,
   PERCENT_OPTIONS,
+  platformLabel,
+  platformOf,
   rolloutStatus,
   STATE_ORDER,
   targetLabel,
   targetSummary,
   type AgentDevice,
   type AgentDeviceState,
+  type AgentPlatform,
   type AgentRollout,
   type AgentUpdatesPage,
   type AgentVersion,
@@ -43,6 +49,7 @@ import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { OverflowList } from '@/components/overflow-list'
+import { PlatformBadge } from '@/components/platform-badge'
 import { ReleasesCard } from './agent-releases'
 
 const QUERY_KEY = ['agent-updates']
@@ -110,12 +117,14 @@ function RolloutDialog({
   open,
   onOpenChange,
   version,
+  platform,
   kind,
   page,
 }: {
   open: boolean
   onOpenChange: (v: boolean) => void
   version: string
+  platform: AgentPlatform
   kind: RolloutKind
   page: AgentUpdatesPage
 }) {
@@ -127,15 +136,23 @@ function RolloutDialog({
   const [percent, setPercent] = useState(100)
   const [search, setSearch] = useState('')
   const [error, setError] = useState<string | null>(null)
-  const branches = tree.data ?? []
+  const platformDevices = useMemo(() => pickableDevices(page, platform), [page, platform])
+  // Branches and rooms with no device of this platform are not offered (matched by name).
+  const branches = useMemo(() => {
+    const names = new Set(platformDevices.map((d) => d.branch_name ?? ''))
+    const rooms = new Set(platformDevices.map((d) => `${d.branch_name ?? ''}|${d.room_name ?? ''}`))
+    return (tree.data ?? [])
+      .filter((b) => names.has(b.name))
+      .map((b) => ({ ...b, rooms: b.rooms.filter((r) => rooms.has(`${b.name}|${r.name}`)) }))
+  }, [tree.data, platformDevices])
 
   const devices = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return page.devices
+    return platformDevices
       .filter((d) => !q || d.hostname.toLowerCase().includes(q) || (d.room_name ?? '').toLowerCase().includes(q))
       .slice()
       .sort((a, b) => a.hostname.localeCompare(b.hostname))
-  }, [page.devices, search])
+  }, [platformDevices, search])
 
   const toggle = (id: number, on: boolean) => setIds((xs) => (on ? [...new Set([...xs, id])] : xs.filter((x) => x !== id)))
   const pickTarget = (t: RolloutTarget) => {
@@ -145,7 +162,7 @@ function RolloutDialog({
   }
 
   const m = useMutation({
-    mutationFn: () => api.createAgentRollout({ version, kind, target, target_ids: target === 'all' ? [] : ids, percent }),
+    mutationFn: () => api.createAgentRollout({ version, platform, kind, target, target_ids: target === 'all' ? [] : ids, percent }),
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: QUERY_KEY })
       toast.success(`${kind === 'rollback' ? 'Rollback' : 'Rollout'} of ${version} started: ${targetSummary(r)}`)
@@ -169,7 +186,7 @@ function RolloutDialog({
       open={open}
       onOpenChange={onOpenChange}
       size="detail"
-      title={`${verb} ${version}`}
+      title={`${verb} ${version} (${platformLabel[platform]})`}
       description={
         kind === 'rollback'
           ? 'PCs in the target go back to this version, using its signed rollback authorization.'
@@ -191,7 +208,7 @@ function RolloutDialog({
               <option value="devices">Test PCs (pick devices)</option>
               <option value="branches">Branches</option>
               <option value="rooms">Rooms</option>
-              <option value="all">All devices</option>
+              <option value="all">{allTargetLabel(platform)}</option>
             </NativeSelect>
           )}
         </Field>
@@ -210,7 +227,7 @@ function RolloutDialog({
             </div>
             <div className="max-h-64 overflow-y-auto rounded-md border border-border p-2" role="group" aria-label="Devices">
               {devices.length === 0 ? (
-                <p className="px-1 py-2 text-sm text-muted">No device matches.</p>
+                <p className="px-1 py-2 text-sm text-muted">{platformDevices.length === 0 ? `No ${platformLabel[platform]} devices yet.` : 'No device matches.'}</p>
               ) : (
                 <div className="flex flex-col gap-2">
                   {devices.map((d) => (
@@ -322,7 +339,8 @@ function PercentDialog({ rollout, onOpenChange }: { rollout: AgentRollout; onOpe
 }
 
 /** Linux devices: the Linux agent has its own versions (0.1.x) and is updated by its installer, never by a rollout. */
-function LinuxDevicesCard({ devices, installer }: { devices: LinuxAgentDevice[]; installer: string | null }) {
+function LinuxDevicesCard({ devices, installer, latestLinux }: { devices: LinuxAgentDevice[]; installer: string | null; latestLinux: string | null }) {
+  const hasRelease = latestLinux !== null
   const cols: Column<LinuxAgentDevice>[] = [
     {
       key: 'host',
@@ -352,14 +370,14 @@ function LinuxDevicesCard({ devices, installer }: { devices: LinuxAgentDevice[];
       key: 'how',
       header: 'Updates',
       className: 'whitespace-normal',
-      cell: (d) => <span className="block max-w-[420px] text-xs text-muted">{linuxAgentNote(d, installer)}</span>,
+      cell: (d) => <span className="block max-w-[420px] text-xs text-muted">{linuxAgentNote(d, installer, hasRelease)}</span>,
     },
   ]
   return (
     <Card>
       <CardHeader
         title="Linux devices"
-        description={`The Linux agent has its own versions${installer ? ` (newest Linux installer on the server: ${installer})` : ''}. The Windows versions and rollouts above don't apply to it.`}
+        description={hasRelease ? `The Linux agent has its own versions (newest published: ${latestLinux}). Roll one out from Published versions above; it only reaches Linux devices.` : `The Linux agent has its own versions${installer ? ` (newest Linux installer on the server: ${installer})` : ''}. The Windows versions and rollouts above don't apply to it.`}
       />
       <DataTable caption="Linux agent per device" rows={devices} columns={cols} rowKey={(d) => d.device_id} initialSort={{ key: 'host', dir: 'asc' }} />
     </Card>
@@ -372,7 +390,7 @@ export function AgentUpdatesPage() {
   const q = useAgentUpdates()
   const qc = useQueryClient()
   const toast = useToast()
-  const [dialog, setDialog] = useState<{ version: string; kind: RolloutKind } | null>(null)
+  const [dialog, setDialog] = useState<{ version: string; platform: AgentPlatform; kind: RolloutKind } | null>(null)
   const [percentFor, setPercentFor] = useState<AgentRollout | null>(null)
   const [resetFor, setResetFor] = useState<AgentDevice | null>(null)
   const [stateFilter, setStateFilter] = useState<AgentDeviceState | ''>('')
@@ -407,6 +425,8 @@ export function AgentUpdatesPage() {
   }, [page, stateFilter, search])
 
   const latest = page?.latest_version ?? null
+  const latestLinux = page?.latest_linux_version ?? null
+  const latestOf = (v: { platform?: AgentPlatform }) => (page ? latestFor(page, platformOf(v)) : null)
   const t = page?.totals
 
   const versionCols: Column<AgentVersion>[] = [
@@ -415,9 +435,10 @@ export function AgentUpdatesPage() {
       header: 'Version',
       sort: (v) => v.version.split('.').map((n) => n.padStart(6, '0')).join('.'),
       cell: (v) => (
-        <span className="flex items-center gap-2">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="font-mono text-[12.5px] font-medium text-text">{v.version}</span>
-          {v.version === latest ? <StatusBadge status={{ kind: 'info', label: 'Latest' }} /> : null}
+          <PlatformBadge platform={v.platform} />
+          {v.version === latestOf(v) ? <StatusBadge status={{ kind: 'info', label: 'Latest' }} /> : null}
           {v.demo ? <StatusBadge status={{ kind: 'unknown', label: 'Demo, no files' }} /> : null}
           {!v.demo && !v.files_present ? <StatusBadge status={{ kind: 'warn', label: 'Files missing' }} /> : null}
         </span>
@@ -457,7 +478,7 @@ export function AgentUpdatesPage() {
               <StatusBadge status={{ kind: 'ok', label: `Allowed until ${absoluteTime(v.rollback_expires_at).split(',')[0]}` }} />
             </span>
           </Tooltip>
-        ) : v.version === latest ? (
+        ) : v.version === latestOf(v) ? (
           DASH
         ) : (
           <span className="text-subtle" title="PCs can't be taken back to this version: it has no signed rollback authorization">
@@ -472,16 +493,16 @@ export function AgentUpdatesPage() {
       align: 'right',
       cell: (v) => (
         <span className="inline-flex gap-1.5">
-          {canRollBackTo(v, latest) ? (
-            <Button size="sm" variant="danger" icon={<RotateCcw />} onClick={() => setDialog({ version: v.version, kind: 'rollback' })} aria-label={`Roll back to ${v.version}`}>
+          {canRollBackTo(v, latest, latestLinux) ? (
+            <Button size="sm" variant="danger" icon={<RotateCcw />} onClick={() => setDialog({ version: v.version, platform: platformOf(v), kind: 'rollback' })} aria-label={`Roll back to ${v.version}`}>
               Roll back
             </Button>
           ) : null}
           <Button
             size="sm"
-            variant={v.version === latest ? 'primary' : 'secondary'}
+            variant={v.version === latestOf(v) ? 'primary' : 'secondary'}
             icon={<Rocket />}
-            onClick={() => setDialog({ version: v.version, kind: 'update' })}
+            onClick={() => setDialog({ version: v.version, platform: platformOf(v), kind: 'update' })}
             aria-label={`Roll out ${v.version}`}
           >
             Roll out
@@ -499,7 +520,10 @@ export function AgentUpdatesPage() {
       sort: (r) => r.id,
       cell: (r) => (
         <span className="flex flex-col items-start gap-0.5">
-          <span className="font-medium text-text">{r.version}</span>
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="font-medium text-text">{r.version}</span>
+            <PlatformBadge platform={r.platform} />
+          </span>
           {/* Phones: the Kind column is hidden, a rollback still says so. */}
           {r.kind === 'rollback' ? (
             <span className="font-sans sm:hidden">
@@ -523,7 +547,7 @@ export function AgentUpdatesPage() {
         <span className="flex min-w-0 flex-col leading-tight">
           <span className="text-xs text-subtle">{targetLabel[r.target]}</span>
           {r.target === 'all' ? (
-            <span>All devices</span>
+            <span>{r.platform === 'linux' ? allTargetLabel('linux') : 'All devices'}</span>
           ) : (
             <OverflowList
               items={r.target_labels.map((l, i) => ({ key: `${i}-${l}`, label: l }))}
@@ -777,14 +801,15 @@ export function AgentUpdatesPage() {
         />
       </Card>
 
-      {page?.linux_devices?.length ? <LinuxDevicesCard devices={page.linux_devices} installer={page.linux_installer_version ?? null} /> : null}
+      {page?.linux_devices?.length ? <LinuxDevicesCard devices={page.linux_devices} installer={page.linux_installer_version ?? null} latestLinux={latestLinux} /> : null}
 
       {dialog && page ? (
         <RolloutDialog
-          key={`${dialog.kind}-${dialog.version}`}
+          key={`${dialog.kind}-${dialog.platform}-${dialog.version}`}
           open
           onOpenChange={(v) => !v && setDialog(null)}
           version={dialog.version}
+          platform={dialog.platform}
           kind={dialog.kind}
           page={page}
         />

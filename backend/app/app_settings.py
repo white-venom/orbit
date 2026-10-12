@@ -59,6 +59,7 @@ DEFAULTS: dict[str, Any] = {
         "device_events": 365,
         "pc_activity": 400,
         "restrictions": 365,
+        "clipboard": 90,
     },
     # The last nightly clean-up (app/retention.py): {at, seconds, removed: {kind: rows}, more: [kinds]}; None = never.
     "retention.last_run": None,

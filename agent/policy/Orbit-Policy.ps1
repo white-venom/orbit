@@ -25,6 +25,8 @@
          stays running until the next run of the task and ends the named programs within seconds of their start.
       7. "Ask IT for USB access": writes policy\usb-status.json and policy\request-token.txt for the tray app (readable for
          Users; the token comes fresh with every answer and is never logged or reported; policy-contract section 5).
+         The copy report: policy\clipboard-log.json tells the tray what to keep (clipboard_log: off | metadata |
+         preview; metadata without an enforced value; docs/clipboard-report.md).
     The result goes to policy\state.json, which collectors\policy.ps1 (Zabbix key orbit.policy) reports.
     Log: C:\ProgramData\Orbit\policy\policy.log.
 
@@ -139,7 +141,7 @@ function Save-PolBlocked {
     $seq = [long](Get-PolProp $b 'seq')
     $list = @(Get-PolProp $b 'items')
     foreach ($i in $Items) { $seq++; $list += [ordered]@{ seq = $seq; at = $i.at; setting = $i.setting; what = $i.what } }
-    $cut = [datetime]::UtcNow.AddDays(-7)
+    $cut = $script:Now.AddDays(-7)   # the run's clock (-NowUtc in tests), not the wall clock
     $list = @($list | Where-Object { $a = ConvertFrom-PolIso (Get-PolProp $_ 'at'); $a -and $a -gt $cut } | Select-Object -Last 200)
     Save-PolJsonFile $file ([ordered]@{ seq = $seq; items = $list })
 }
@@ -623,6 +625,7 @@ function Invoke-OrbitProgramGuard {
 #   usb-status.json    is USB storage blocked here, until when it is unlocked, the dashboard address, the device key
 #   request-token.txt  the token the tray sends as "Authorization: Orbit-Request <token>" (docs/policy-contract.md
 #                      section 5). A fresh one comes with every policy answer; it only proves "someone on this PC".
+#   clipboard-log.json what the tray's copy report keeps: {"v":1,"mode":"off|metadata|preview","updated_at":...}
 $script:TrayStatusFile = 'usb-status.json'
 $script:TrayTokenFile = 'request-token.txt'
 $script:UsbRequestable = @('read_only', 'company_only', 'blocked')
@@ -691,25 +694,29 @@ function Get-OrbitUsbTrayStatus {
 }
 
 function Save-OrbitTrayFiles {
-    # After a run: usb-status.json always; request-token.txt only after a fresh answer (the new token, or removed when the
-    # server sent none: the PC gets no policy any more). -Remove (uninstall / restore-all): both go.
+    # After a run: usb-status.json and clipboard-log.json (what the tray's copy report keeps: off | metadata | preview)
+    # always; request-token.txt only after a fresh answer (the new token, or removed when the server sent none: the PC
+    # gets no policy any more). -Remove (uninstall / restore-all): all three go.
     param($Ctx, $State, [switch]$Remove)
     $statusPath = Join-Path $script:PolicyDir $script:TrayStatusFile
     $tokenPath = Join-Path $script:PolicyDir $script:TrayTokenFile
+    $clipPath = Join-Path $script:PolicyDir $script:ClipboardLogFile
     try {
         if ($Remove) {
-            foreach ($f in @($statusPath, $tokenPath)) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
+            foreach ($f in @($statusPath, $tokenPath, $clipPath)) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
             return
         }
         if ($Ctx.Production) { Grant-OrbitPolicyDirTraverse $script:PolicyDir }
         $doc = Get-OrbitUsbTrayStatus $State
         Write-OrbitUserFile $statusPath (ConvertTo-Json -InputObject $doc -Depth 4 -Compress) $Ctx.Production
+        $clip = [ordered]@{ v = 1; mode = (Get-OrbitClipboardLevel $State); updated_at = (ConvertTo-PolIso $script:Now) }
+        Write-OrbitUserFile $clipPath (ConvertTo-Json -InputObject $clip -Compress) $Ctx.Production
         if ($script:FreshPolicy) {
             if ($script:FreshToken) { Write-OrbitUserFile $tokenPath ([string]$script:FreshToken) $Ctx.Production }
             elseif (Test-Path -LiteralPath $tokenPath) { Remove-Item -LiteralPath $tokenPath -Force }
         } elseif ($script:Stopped -and (Test-Path -LiteralPath $tokenPath)) { Remove-Item -LiteralPath $tokenPath -Force }
     } catch {
-        Add-PolError ('the tray''s USB request files could not be written: ' + (Get-PolClip $_.Exception.Message 150))
+        Add-PolError ('the tray''s files (USB request, copy report) could not be written: ' + (Get-PolClip $_.Exception.Message 150))
         Write-PolLog ('tray files: ' + $_.Exception.Message) 'WARN'
     }
 }

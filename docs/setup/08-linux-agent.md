@@ -152,7 +152,7 @@ config back from `zabbix_agent2.conf.orbit-orig`. The install log is kept. `--un
 | All IPs, open ports with process, internet state (same rule as Windows) | Windows-update style patching from the dashboard (Linux shows pending / security update counts only) |
 | Logged-in users (ssh, console, desktop) with CPU / RAM / apps per user; RDP-style session list for servers | Software installs and scripts from the dashboard's library (they are PowerShell; MeshCentral's own terminal works) |
 | Login history from wtmp, failed logons from btmp / the journal | Restrictions of phase 3 (USB, downloads, copy-paste) |
-| Security: pending and security updates, firewall on/off, disk encryption (LUKS), admin accounts (sudo), antivirus if one runs | Signed automatic agent updates (re-run the installer with a new tarball instead) |
+| Security: pending and security updates, firewall on/off, disk encryption (LUKS), admin accounts (sudo), antivirus if one runs | Agents without the updater: re-run the installer with a new tarball (newer agents update themselves: `07-agent-updates.md` → "Linux updates") |
 | Network discovery from the machine's ARP table | Work hours / app usage (`orbit.activity`), PC events (`orbit.events`), last keyboard / mouse input on servers |
 | Remote desktop, terminal and files through MeshCentral | Trading-line checker and outside checker roles |
 

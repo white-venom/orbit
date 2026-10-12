@@ -76,13 +76,13 @@ export function periodLabel(from: string, to: string): string {
   return `${fmt(from, !sameYear)} – ${fmt(to, true)}`
 }
 
-/** Checks a custom range before it is sent (the server checks it too). */
-export function rangeError(from: string, to: string): string | null {
+/** Checks a custom range before it is sent (the server checks it too). `maxDays`: the report's limit. */
+export function rangeError(from: string, to: string, maxDays = 366): string | null {
   const ok = /^\d{4}-\d{2}-\d{2}$/
   if (!ok.test(from) || !ok.test(to)) return 'Pick a start and an end date'
   if (to < from) return 'The end date is before the start date'
   const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS + 1
-  if (days > 366) return 'Pick at most 366 days'
+  if (days > maxDays) return `Pick at most ${maxDays} days`
   return null
 }
 

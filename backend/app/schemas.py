@@ -57,6 +57,7 @@ Permission = Literal[
     "reports.work_hours",
     "reports.app_usage",
     "reports.compliance",
+    "reports.clipboard",
     "restrictions.view",
     "restrictions.assign",
     "restrictions.unlock",
@@ -1560,6 +1561,84 @@ class PurposeUsageOut(BaseModel):
     networks: int
     devices: int
     devices_online: int
+
+
+class UplinkLoadOut(BaseModel):
+    port: str
+    bps: float
+    pct: float | None  # of the link speed; None when the speed is unknown
+
+
+class NetSwitchOut(BaseModel):
+    """One switch card of the Network devices page. `managed` = Orbit reads its ports over SNMP."""
+
+    id: int
+    name: str
+    ip: str | None
+    online: OnlineState
+    managed: bool
+    model: str | None
+    firmware: str | None
+    uptime_seconds: int | None
+    ports_total: int
+    ports_up: int
+    error_ports: int
+    busiest_uplink: UplinkLoadOut | None
+    ports: list[SwitchPortOut]
+
+
+class NetRouterOut(BaseModel):
+    """A firewall / router with a known management IP. `gateway_for` = networks that list its IP as gateway."""
+
+    id: int
+    name: str
+    ip: str
+    brand: FirewallBrand
+    model: str | None
+    firmware: str | None
+    online: OnlineState
+    health: Health
+    uptime_seconds: int | None
+    cpu_pct: float | None
+    mem_pct: float | None
+    wan_up: int
+    wan_total: int
+    gateway_for: list[str]
+
+
+class InferredSwitchOut(BaseModel):
+    """An unmanaged switch Orbit infers from a managed switch's port that learns many MACs and has no LLDP neighbour."""
+
+    via_switch_id: int
+    via_switch_name: str
+    via_port: str
+    mac_count: int
+    devices_known: int
+
+
+class GatewayNotAddedOut(BaseModel):
+    ip: str
+    networks: list[str]
+    devices: int  # visible PCs that report this gateway
+
+
+class NetDevicesSummaryOut(BaseModel):
+    switches_up: int
+    switches_down: int
+    routers_up: int
+    routers_down: int
+    ports_with_errors: int
+    unmanaged: int  # manual switches without SNMP data + inferred ones
+
+
+class NetDevicesOut(BaseModel):
+    summary: NetDevicesSummaryOut
+    switches: list[NetSwitchOut]
+    routers: list[NetRouterOut]
+    inferred: list[InferredSwitchOut]
+    gateways_not_added: list[GatewayNotAddedOut]
+    has_snmp_data: bool
+    as_of: Ts
 
 
 class NetworkList(BaseModel):

@@ -79,7 +79,7 @@ function PortTile({ p }: { p: SwitchPort }) {
   )
 }
 
-function ConnectedCell({ p }: { p: SwitchPort }) {
+export function ConnectedCell({ p }: { p: SwitchPort }) {
   if (p.connected_device)
     return (
       <Link to={`/devices/${p.connected_device.id}`} className="font-mono text-[12.5px] text-link hover:underline">

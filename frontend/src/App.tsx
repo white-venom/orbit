@@ -29,6 +29,7 @@ const SecurityPage = lazy(() => import('@/pages/security').then((m) => ({ defaul
 const LinesPage = lazy(() => import('@/pages/lines').then((m) => ({ default: m.LinesPage })))
 const FirewallsPage = lazy(() => import('@/pages/firewalls').then((m) => ({ default: m.FirewallsPage })))
 const NetworksPage = lazy(() => import('@/pages/networks').then((m) => ({ default: m.NetworksPage })))
+const NetworkDevicesPage = lazy(() => import('@/pages/network-devices').then((m) => ({ default: m.NetworkDevicesPage })))
 const InternetUsagePage = lazy(() => import('@/pages/internet-usage').then((m) => ({ default: m.InternetUsagePage })))
 const LocationsPage = lazy(() => import('@/pages/locations').then((m) => ({ default: m.LocationsPage })))
 const StaffPage = lazy(() => import('@/pages/staff').then((m) => ({ default: m.StaffPage })))
@@ -44,6 +45,7 @@ const PowerSchedulesPage = lazy(() => import('@/pages/power-schedules').then((m)
 const MessagesPage = lazy(() => import('@/pages/messages').then((m) => ({ default: m.MessagesPage })))
 const WindowsUpdatesPage = lazy(() => import('@/pages/windows-updates').then((m) => ({ default: m.WindowsUpdatesPage })))
 const RestrictionsPage = lazy(() => import('@/pages/restrictions').then((m) => ({ default: m.RestrictionsPage })))
+const ClipboardPage = lazy(() => import('@/pages/clipboard').then((m) => ({ default: m.ClipboardPage })))
 const AppUsagePage = lazy(() => import('@/pages/app-usage').then((m) => ({ default: m.AppUsagePage })))
 const WorkHoursPage = lazy(() => import('@/pages/work-hours').then((m) => ({ default: m.WorkHoursPage })))
 const CompliancePage = lazy(() => import('@/pages/compliance').then((m) => ({ default: m.CompliancePage })))
@@ -234,6 +236,16 @@ function Routed() {
           }
         />
         <Route
+          path="network-devices"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate perm="networks.view">
+                <NetworkDevicesPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
           path="usage"
           element={
             <Suspense fallback={<PageFallback />}>
@@ -387,6 +399,16 @@ function Routed() {
             <Suspense fallback={<PageFallback />}>
               <Gate perm="reports.app_usage">
                 <AppUsagePage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="reports/copy-paste"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate perm="reports.clipboard">
+                <ClipboardPage />
               </Gate>
             </Suspense>
           }

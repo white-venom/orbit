@@ -159,6 +159,15 @@
 	# Only the outside entrance (below) may mark a request as coming from outside; never trust it from here.
 	request_header -X-Orbit-Entrance
 
+	# The dashboard's live updates (Server-Sent Events, docs/live-updates.md): every message goes out at once, never
+	# buffered. The backend marks the stream "Cache-Control: no-transform", so the encoder above leaves it alone.
+	# (Caddy sorts handle blocks by path: this one wins over /api/* below.)
+	handle /api/live/stream {
+		reverse_proxy orbit-backend:8000 {
+			flush_interval -1
+		}
+	}
+
 	handle /api/* {
 		reverse_proxy orbit-backend:8000
 	}

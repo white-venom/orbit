@@ -61,6 +61,13 @@ CATALOG: list[dict[str, Any]] = [
         "group": "Reports",
         "phase": 2,
     },
+    # The copy-paste report (app/clipboard.py): what was copied, by whom, from which app; files copied to USB drives.
+    {
+        "key": "reports.clipboard",
+        "label": "See the copy-paste report (what was copied, by whom; files copied to USB)",
+        "group": "Reports",
+        "phase": 3,
+    },
     {"key": "audit.view", "label": "View the audit log", "group": "Admin", "phase": 2},
     # Phase 3 restrictions (USB, downloads, copy-paste...). Editing profiles and the emergency pause stay super admin
     # only (they reach every PC). Assign and unlock also need the device / room / branch in the user's manage scope
