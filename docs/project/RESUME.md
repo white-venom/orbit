@@ -47,6 +47,19 @@ Re-import the Zabbix templates only with the agent release (batch 2).
 - Playwright ports per worker: 8061/5191, 8062/5192, 8063/5193.
 - Commits as `white-venom <kansalsujeetdps@gmail.com>`. Update `Desktop\Orbit-Progress.html`: edit `Documents\Orbit-Progress\data.js`, run `build.ps1`.
 
+## Old build session (orbit-4b → orbit-f7), closed 12 Oct
+- **Nothing of its own is open.** Everything it built 4–5 Oct shipped in 0.3.0 (`43b88c1`, merged and deployed by
+  orbit-d6 on 6 Oct): Phase 3 engine + Restrictions page, signed policies, USB requests, Linux agent + Linux setup
+  script, QA-0.2.6 fixes, session-helper relaunch, file explorer, Install by IP, copied-PC fix (L10), L11, purge,
+  retention, Remember me + eye fields, TOTP encryption, multi-monitor, chart ticks, Pending date/search/approve,
+  screenshot reasons, public page design. Its claim rows are removed from the board.
+- **Its one unfinished piece:** PC categories (dashboard part) → batch 1 #2 above (`..\Orbit-w1`).
+- **Don't resume its old helper agents** (ids from 5 Oct): their work either shipped or moved into the batch-1
+  worktrees; resuming them would edit the main folder.
+- **Sessions on 12 Oct:** orbit-53 (was orbit-d6) handed over and owns nothing; orbit-1c = ops (live checks, lab,
+  lab cleanup, key-rotation prep); orbit-29 = `fix/network-public-ip` + `feature/batch2-live`. Batch-1 #1–#3 are
+  unowned: the next build session claims them on the board first, starting with #1 (verify + deploy 0.3.1).
+
 ## Next (batch 2, after batch 1)
 - The agent 0.3.2 release goes to lab PCs, then this PC, then the rest; the user OKs each stage.
 - Also part of the release: the policy-key volume in the nightly backup, the templates, the public page.
