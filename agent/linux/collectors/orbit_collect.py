@@ -60,7 +60,7 @@ except ImportError:  # not Linux: only the unit tests run here
     grp = None
     pwd = None
 
-AGENT_VERSION_FALLBACK = '0.1.0'
+AGENT_VERSION_FALLBACK = '0.1.1'
 DATA_DIR = os.environ.get('ORBIT_DATA_DIR') or '/var/lib/orbit'
 ROOT_DIR = os.path.join(DATA_DIR, 'root')        # written by root (the timer), readable by the zabbix group
 STATE_DIR = os.path.join(DATA_DIR, 'agent')      # the zabbix user's own files (CPU samples, logons cursor, errors)

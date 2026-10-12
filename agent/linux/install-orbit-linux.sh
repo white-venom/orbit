@@ -45,7 +45,7 @@ export PATH
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ORBIT_VERSION=$(tr -d ' \r\n' < "$SCRIPT_DIR/VERSION" 2>/dev/null || true)
-[[ "$ORBIT_VERSION" =~ ^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}$ ]] || ORBIT_VERSION=0.1.0
+[[ "$ORBIT_VERSION" =~ ^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}$ ]] || ORBIT_VERSION=0.1.1
 
 PREFIX=/opt/orbit
 DATA_DIR=/var/lib/orbit
