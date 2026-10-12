@@ -25,9 +25,14 @@ def _pc(db: Any) -> Device:
     return d  # type: ignore[no-any-return]
 
 
-def _clear(db: Any) -> None:
+def _clear(db: Any, events: bool = False) -> None:
+    """Remove all alerts; with events=True also the demo data's device events, whose USB plugs fall on dates
+    relative to today (so a test that counts alerts from its own events would otherwise depend on the date)."""
     for a in db.scalars(select(Alert)):
         db.delete(a)
+    if events:
+        for e in db.scalars(select(DeviceEvent)):
+            db.delete(e)
     db.commit()
 
 
@@ -83,7 +88,7 @@ def _event(d: Device, kind: str, detail: dict[str, Any], key: str, title: str = 
 
 def test_device_event_mapping(admin: TestClient) -> None:
     with _db(admin) as db:
-        _clear(db)
+        _clear(db, events=True)
         d = _pc(db)
         al._set_mark(db, al.WATERMARK_EVENTS, db.scalar(select(func.max(DeviceEvent.id))) or 0)
         db.add_all(
@@ -130,7 +135,7 @@ def test_device_event_mapping(admin: TestClient) -> None:
 
 def test_usb_repeats_group_by_day(admin: TestClient) -> None:
     with _db(admin) as db:
-        _clear(db)
+        _clear(db, events=True)
         d = _pc(db)
         al._set_mark(db, al.WATERMARK_EVENTS, db.scalar(select(func.max(DeviceEvent.id))) or 0)
         for i in range(3):

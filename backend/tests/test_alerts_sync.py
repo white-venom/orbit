@@ -30,7 +30,7 @@ def test_stored_severity_is_applied(admin: TestClient) -> None:
 
 def test_late_event_is_picked_up_and_not_counted_twice(admin: TestClient) -> None:
     with _db(admin) as db:
-        _clear(db)
+        _clear(db, events=True)
         d = _pc(db)
         al._set_mark(db, al.WATERMARK_EVENTS, db.scalar(select(func.max(DeviceEvent.id))) or 0)
         low = _ev(d, "late:low")
@@ -61,7 +61,7 @@ def test_late_event_is_picked_up_and_not_counted_twice(admin: TestClient) -> Non
 
 def test_old_events_do_not_raise_alerts(admin: TestClient) -> None:
     with _db(admin) as db:
-        _clear(db)
+        _clear(db, events=True)
         d = _pc(db)
         al._set_mark(db, al.WATERMARK_EVENTS, db.scalar(select(func.max(DeviceEvent.id))) or 0)
         db.add_all([_ev(d, "old:1", utcnow() - timedelta(days=20)), _ev(d, "new:1")])
