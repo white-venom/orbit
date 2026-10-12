@@ -11,7 +11,7 @@ export function TabsList({ children, className }: { children: ReactNode; classNa
     // overlaps the border by 1px, which used to create a tiny vertical scrollbar).
     <T.List
       className={cn(
-        'flex gap-1 overflow-x-auto overflow-y-hidden border-b border-border [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+        'relative flex gap-1 overflow-x-auto overflow-y-hidden border-b border-border [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
         className,
       )}
     >
