@@ -1082,6 +1082,8 @@ function ConvertTo-PolFirefoxPattern {
     if (-not $m.Groups['dot'].Success -and $hostName -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { $hostName = '*.' + $hostName }
     $path = $(if ($m.Groups['path'].Success -and $m.Groups['path'].Value.Length -gt 1) { $m.Groups['path'].Value + '*' } else { '/*' })
     return ($scheme + '://' + $hostName + $path)
+}
+
 function Read-OrbitClipboardLevel {
     # What the tray's copy report keeps now: the mode in policy\clipboard-log.json, else the default (metadata).
     param($Ctx)

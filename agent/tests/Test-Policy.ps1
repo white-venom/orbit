@@ -878,7 +878,7 @@ try { [void](Set-OrbitSetting $ctx 'screen_lock' $d $b) } catch { $msg = $_.Exce
     $env:ORBIT_DATA_DIR = Join-Path $Root 'empty'
     New-Item -ItemType Directory -Path $env:ORBIT_DATA_DIR -Force | Out-Null
     $rep = Invoke-Child $Collector @()
-    Add-Result 'orbit.policy on this PC without a policy (HKLM read-only): JSON, every setting off, no error' ($rep.Code -eq 0 -and $rep.Json.policy_version -eq '' -and @($rep.Json.settings.PSObject.Properties).Count -eq 16 -and -not $rep.Err) "$($rep.Out.Length) bytes $($rep.Err)"
+    Add-Result 'orbit.policy on this PC without a policy (HKLM read-only): JSON, every setting off, no error' ($rep.Code -eq 0 -and $rep.Json.policy_version -eq '' -and @($rep.Json.settings.PSObject.Properties).Count -eq 17 -and -not $rep.Err) "$($rep.Out.Length) bytes $($rep.Err)"
 
     # ============================================================ 14b. the tray's files ("Ask IT for USB access", contract section 5)
     Reset-Test
