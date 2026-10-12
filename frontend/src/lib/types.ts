@@ -894,6 +894,13 @@ export interface Firewall {
   api_error?: string | null
 }
 
+/** What the syslog and SNMP trap receivers took in and dropped (security review C6); null = no counters. */
+export interface LogIntake {
+  window_hours: number
+  syslog: { received: number; over_limit: number; dropped: number; last_sample_at: string | null } | null
+  traps: { received: number; passed: number; too_large: number; over_limit: number; log_full: number } | null
+}
+
 /** Body of POST /firewalls and PATCH /firewalls/{id}. Secrets are write-only. */
 export interface FirewallInput {
   name?: string

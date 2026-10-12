@@ -59,6 +59,7 @@ export interface RestrictionsSummary {
   window: ChangeWindow
   in_window: boolean
   unlock_max_minutes: number
+  never_block?: string[] // sites no website list can block (broker and exchange portals)
   market: { open: boolean; segments: string[]; until: string | null }
   catalog: CatalogSetting[]
   rights: { view: boolean; assign: boolean; unlock: boolean; edit_profiles: boolean }
@@ -68,6 +69,7 @@ export interface ProfileSetting {
   mode: Mode
   value: string
   ssids: string[]
+  sites?: string[] // the websites setting: the block list, or the only sites allowed
 }
 
 export interface Profile {
@@ -200,6 +202,7 @@ export interface RestrictionException {
   value: string
   value_label: string
   ssids: string[]
+  sites?: string[]
   note: string
   created_by: string // who set it
   created_at: Ts
@@ -227,6 +230,7 @@ export interface DeviceSetting {
   mode: Mode
   value: string
   ssids: string[]
+  sites?: string[]
   source: string
   source_label: string
   note: string | null
@@ -320,7 +324,7 @@ export const restrictionsApi = {
   unlock: (deviceId: number, b: { setting: string; minutes: number; reason: string }) =>
     apiPost<Unlock>(`${BASE}/devices/${deviceId}/unlocks`, b),
   endUnlock: (deviceId: number, unlockId: number) => apiPost<Unlock>(`${BASE}/devices/${deviceId}/unlocks/${unlockId}/end`),
-  setException: (deviceId: number, b: { setting: string; mode: Mode; value: string; ssids?: string[]; note: string; until: string }) =>
+  setException: (deviceId: number, b: { setting: string; mode: Mode; value: string; ssids?: string[]; sites?: string[]; note: string; until: string }) =>
     apiPost<RestrictionException>(`${BASE}/devices/${deviceId}/exceptions`, b),
   deleteException: (deviceId: number, setting: string) => apiDelete<void>(`${BASE}/devices/${deviceId}/exceptions/${setting}`),
   exceptions: () => apiGet<RestrictionException[]>(`${BASE}/exceptions`),
@@ -329,7 +333,7 @@ export const restrictionsApi = {
   apply: (b: { device_ids?: number[]; branch_ids?: number[]; room_ids?: number[] }) => apiPost<Job>(`${BASE}/apply`, b),
   pause: (b: { on: boolean; reason: string }) =>
     apiPost<{ paused: Pause; job_id: number | null; devices: number }>(`${BASE}/pause`, b),
-  settings: (b: { window?: ChangeWindow; unlock_max_minutes?: number }) => apiPatch<RestrictionsSummary>(`${BASE}/settings`, b),
+  settings: (b: { window?: ChangeWindow; unlock_max_minutes?: number; never_block?: string[] }) => apiPatch<RestrictionsSummary>(`${BASE}/settings`, b),
 }
 
 export const useRestrictionsSummary = (enabled = true) =>
@@ -475,7 +479,60 @@ export function settingSummary(catalog: CatalogSetting[] | undefined, key: strin
   if (!s || s.mode === 'off') return 'Off'
   const v = valueLabel(catalog, key, s.value)
   const ssids = key === 'wifi_office_only' && s.value === 'on' && s.ssids.length ? ` (${s.ssids.join(', ')})` : ''
-  return `${MODE_LABEL[s.mode]}: ${v}${ssids}`
+  const n = s.sites?.length ?? 0
+  const sites = key === 'websites' ? ` (${n} ${n === 1 ? 'site' : 'sites'})` : ''
+  return `${MODE_LABEL[s.mode]}: ${v}${ssids}${sites}`
+}
+
+// ---- website lists (the `websites` setting). The rule is the server's text_rules.site_problem and the agent's Test-PolSite.
+
+export const SITE_MAX = 900
+const SITE_LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+const SITE_RE = new RegExp(
+  `^(https?://)?(\\.)?(${SITE_LABEL}(?:\\.${SITE_LABEL})*)(?::(\\d{1,5}))?(/[A-Za-z0-9\\-._~%/+=,;:@!$()&]*)?$`,
+)
+
+/** The saved form of a typed site: trimmed, scheme and host in lower case, a leading "*." dropped. */
+export function normalizeSite(raw: string): string {
+  let text = raw.trim()
+  if (text.startsWith('*.')) text = text.slice(2)
+  else text = text.replace('://*.', '://')
+  const m = /^([A-Za-z]+:\/\/)?([^/]*)(.*)$/.exec(text)
+  return m ? (m[1] ?? '').toLowerCase() + m[2].toLowerCase() + m[3] : text
+}
+
+/** Why a (normalized) site pattern is refused, or null. */
+export function siteProblem(site: string): string | null {
+  if (!site) return 'it is empty'
+  if (site.length > 200) return 'it is longer than 200 characters'
+  if (site.includes('*')) return 'only a leading "*." is allowed (site.com already covers its subdomains)'
+  const m = SITE_RE.exec(site)
+  if (!m) return 'use a site like example.com, .example.com, https://example.com/page or example.com:8443'
+  if (m[4] !== undefined && (Number(m[4]) < 1 || Number(m[4]) > 65535)) return 'the port must be 1 to 65535'
+  return null
+}
+
+/** The text of a list editor (one site per line; spaces and commas also separate) as normalized, de-duplicated sites. */
+export function parseSiteText(text: string): string[] {
+  const out: string[] = []
+  for (const part of text.split(/[\s,;]+/)) {
+    if (!part) continue
+    const site = normalizeSite(part)
+    if (!out.includes(site)) out.push(site)
+  }
+  return out
+}
+
+/** The first problem of a list editor's text (a message with the site in it), or null. `needOne`: allow-only needs a site. */
+export function siteListError(text: string, needOne = false): string | null {
+  const sites = parseSiteText(text)
+  for (const s of sites) {
+    const p = siteProblem(s)
+    if (p) return `"${s.slice(0, 40)}" is refused: ${p}`
+  }
+  if (sites.length > SITE_MAX) return `At most ${SITE_MAX} sites in one list (this has ${sites.length})`
+  if (needOne && sites.length === 0) return 'Add at least one site before enforcing allow only'
+  return null
 }
 
 /** Why a profile can't be saved, or null: enforcing "office Wi-Fi only" needs at least one network name. */
@@ -484,6 +541,14 @@ export function profileError(name: string, settings: Record<string, ProfileSetti
   const wifi = settings.wifi_office_only
   if (wifi && wifi.mode === 'enforce' && wifi.value === 'on' && wifi.ssids.length === 0)
     return 'Wi-Fi: add at least one office network (SSID) before enforcing office Wi-Fi only'
+  const web = settings.websites
+  if (web && web.mode !== 'off') {
+    const bad = (web.sites ?? []).map((s) => siteProblem(s)).find(Boolean)
+    if (bad) return `Websites: ${bad}`
+    if ((web.sites ?? []).length > SITE_MAX) return `Websites: at most ${SITE_MAX} sites in one list`
+    if (web.mode === 'enforce' && web.value === 'allow' && (web.sites ?? []).length === 0)
+      return 'Websites: add at least one site before enforcing allow only'
+  }
   return null
 }
 

@@ -853,6 +853,7 @@ class RestrictionException(Base):
     mode: Mapped[str] = mapped_column(String(16))
     value: Mapped[str] = mapped_column(String(32))
     ssids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    sites: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # websites setting
     note: Mapped[str] = mapped_column(String(255), default="")
     until: Mapped[datetime] = mapped_column(UTCDateTime)  # always ends (at most 30 days); then the profile applies
     created_by: Mapped[str] = mapped_column(String(64), default="")

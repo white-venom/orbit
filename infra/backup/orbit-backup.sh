@@ -102,3 +102,5 @@ $COMPOSE exec -T syslog find /var/log/orbit-syslog -type f -name 'fw-*.log' -mti
 # "data used per site", whose counts live in the Orbit database, so they are kept a few days only.
 $COMPOSE exec -T syslog find /var/log/orbit-syslog/by-firewall -type f -name '*.log' -mtime +"$SYSLOG_DAYS" -delete || true
 $COMPOSE exec -T syslog find /var/log/orbit-syslog/usage -type f -name 'usage-*.log' -mtime +"$USAGE_DAYS" -delete || true
+# syslog-ng's own messages and counters, and the over-the-rate-limit samples (intake limits, security review C6).
+$COMPOSE exec -T syslog find /var/log/orbit-syslog/intake -type f -name '*.log' -mtime +"$SYSLOG_DAYS" -delete || true

@@ -309,6 +309,29 @@ Emit 'C21.15 Wi-Fi name: normal names (spaces, dots, accents, a backslash inside
 $b = Base; $b.settings = [ordered]@{ wifi_office_only = [ordered]@{ mode = 'enforce'; value = 'on'; ssids = @('GOOD', 'BAD\') } }
 $r = ConvertFrom-OrbitPolicyText (J $b)
 Emit 'C21.15 a policy with a refused Wi-Fi name marks the entry invalid' ($r.Policy.settings.wifi_office_only.Contains('invalid'))
+# websites (PHASE3-PLAN 9a): the site rule equals the server's text_rules.site_problem
+$sitesOk = @('youtube.com', '.exact.example.com', 'https://example.com/a/b', 'portal.broker.in:8443/login', '192.168.10.20', 'orbit')
+$sitesBad = @('', '*', '*.example.com', 'exa mple.com', 'ftp://x.com', 'x.com:70000', 'UPPER.com', ('a' * 201), "x.com`n", 'a"b.com', 'x.com/a b')
+Emit 'websites: site patterns the server saves pass, wildcards / spaces / bad ports / upper case / over 200 characters are refused' (@($sitesOk | Where-Object { -not (Test-PolSite $_) }).Count -eq 0 -and @($sitesBad | Where-Object { Test-PolSite $_ }).Count -eq 0) (($sitesOk | Where-Object { -not (Test-PolSite $_) }) -join ',')
+$web = { param($mode, $value, $sites, $allow) $b = Base; $b.settings['websites'] = [ordered]@{ mode = $mode; value = $value; sites = $sites; always_allow = $allow }; $b['unlocks'] = @(); (ConvertFrom-OrbitPolicyText (J $b)).Policy.settings.websites }
+$w = & $web 'enforce' 'block' @('a.com', 'b.com') @('orbit')
+Emit 'websites: a valid entry is kept (sites in the target list, always_allow in allow)' (-not $w.Contains('invalid') -and @($w.ssids).Count -eq 2 -and @($w.allow).Count -eq 1 -and $w.allow[0] -eq 'orbit')
+Emit 'websites: allow only needs at least one site' ((& $web 'enforce' 'allow' @() @('orbit')).Contains('invalid'))
+Emit 'websites: an empty block list is fine; a bad site (*) or a bad always_allow entry is refused' (-not (& $web 'enforce' 'block' @() @()).Contains('invalid') -and (& $web 'enforce' 'block' @('*') @()).Contains('invalid') -and (& $web 'enforce' 'block' @('a.com') @('bad host')).Contains('invalid'))
+Emit 'websites: more than 900 sites are refused' ((& $web 'enforce' 'block' @(1..901 | ForEach-Object { "s$_.com" }) @()).Contains('invalid'))
+Emit 'websites: stricter = more sites on a block list, fewer on an allow-only list, block -> allow' ((Test-PolStricter 'websites' (& $T 'enforce' 'block' @('a.com', 'b.com')) (& $T 'enforce' 'block' @('a.com'))) -and -not (Test-PolStricter 'websites' (& $T 'enforce' 'block' @('a.com')) (& $T 'enforce' 'block' @('a.com', 'b.com'))) -and
+    (Test-PolStricter 'websites' (& $T 'enforce' 'allow' @('a.com')) (& $T 'enforce' 'allow' @('a.com', 'b.com'))) -and -not (Test-PolStricter 'websites' (& $T 'enforce' 'allow' @('a.com', 'b.com')) (& $T 'enforce' 'allow' @('a.com'))) -and
+    (Test-PolStricter 'websites' (& $T 'enforce' 'allow' @('a.com')) (& $T 'enforce' 'block' @('a.com'))))
+$TA = { param($v, $s, $allow) New-PolTarget 'enforce' $v $s $allow }
+Emit 'websites: allow only -> block list is stricter only when a blocked site was allowed (same host or a subdomain); fewer always-allowed sites are stricter' (
+    (Test-PolStricter 'websites' (& $T 'enforce' 'block' @('m.a.com')) (& $T 'enforce' 'allow' @('a.com', 'b.com'))) -and
+    -not (Test-PolStricter 'websites' (& $T 'enforce' 'block' @('z.com')) (& $T 'enforce' 'allow' @('a.com', 'b.com'))) -and
+    -not (Test-PolStricter 'websites' (& $T 'enforce' 'block' @('ba.com')) (& $T 'enforce' 'allow' @('a.com'))) -and
+    (Test-PolStricter 'websites' (& $TA 'block' @('x.com') @('orbit')) (& $TA 'block' @('x.com') @('orbit', 'nse.com'))) -and
+    -not (Test-PolStricter 'websites' (& $TA 'block' @('x.com') @('orbit', 'nse.com')) (& $TA 'block' @('x.com') @('orbit'))))
+Emit 'websites: Firefox match patterns (subdomains, scheme, path, exact host, IP, port dropped)' ((ConvertTo-PolFirefoxPattern 'youtube.com') -ceq '*://*.youtube.com/*' -and (ConvertTo-PolFirefoxPattern 'https://x.com/p') -ceq 'https://*.x.com/p*' -and
+    (ConvertTo-PolFirefoxPattern '.exact.com') -ceq '*://exact.com/*' -and (ConvertTo-PolFirefoxPattern 'host.in:8443/login') -ceq '*://*.host.in/login*' -and (ConvertTo-PolFirefoxPattern '192.168.1.1') -ceq '*://192.168.1.1/*' -and
+    (ConvertTo-PolFirefoxPattern 'httpbin.org') -ceq '*://*.httpbin.org/*' -and (ConvertTo-PolFirefoxPattern 'https-portal.in/x') -ceq '*://*.https-portal.in/x*' -and $null -eq (ConvertTo-PolFirefoxPattern '') -and $null -eq (ConvertTo-PolFirefoxPattern ':8443'))
 # C21.3: a hung tool is ended after the timeout (the output is read asynchronously, the wait comes first)
 $sw = [Diagnostics.Stopwatch]::StartNew(); $msg = ''
 try { [void](Invoke-PolExe 'ping.exe' '-n 30 127.0.0.1' 1500) } catch { $msg = $_.Exception.Message }
@@ -786,6 +809,51 @@ try { [void](Set-OrbitSetting $ctx 'screen_lock' $d $b) } catch { $msg = $_.Exce
     $copy = [regex]::Match($instText, '(?s)function Copy-OrbitFiles \{.*?\n\}').Value
     Add-Result 'C21.11 installer: Copy-OrbitFiles suspends the policy tasks (and waits for the lock) and enables them again in a finally' ($copy -match 'Suspend-OrbitPolicyTasks' -and $copy -match 'finally \{ if \(\$policyPaused\) \{ Resume-OrbitPolicyTasks' -and $instText -match '(?s)function Suspend-OrbitPolicyTasks.*policy\.lock')
 
+    # ============================================================ 12d. websites: block list, allow only, undo, report mode
+    Reset-Test
+    $LB = "$($P.chrome)\URLBlocklist"; $LA = "$($P.chrome)\URLAllowlist"
+    Set-TestValue $LB '1' 'own.example' 'String'   # the PC's own first entry: Orbit overwrites it and puts it back
+    $initial = Get-Snapshot
+    $W = { param($v, $sites, $allow, $mode = 'enforce') @{ websites = @{ mode = $mode; value = $v; sites = @($sites); always_allow = @($allow) } } }
+    $r = Invoke-Engine (New-PolicyText (& $W 'block' @('youtube.com', 'facebook.com') @('orbit', 'mesh.orbit')))
+    $bad = @()
+    foreach ($b in @($P.chrome, $P.edge, $P.brave)) {
+        if ((Get-TestValue "$b\URLBlocklist" '1') -ne 'youtube.com' -or (Get-TestValue "$b\URLBlocklist" '2') -ne 'facebook.com') { $bad += "$b blocklist" }
+        if ((Get-TestValue "$b\URLAllowlist" '1') -ne 'orbit' -or (Get-TestValue "$b\URLAllowlist" '2') -ne 'mesh.orbit') { $bad += "$b allowlist" }
+    }
+    if ((Get-TestValue "$($P.firefox)\WebsiteFilter\Block" '1') -ne '*://*.youtube.com/*' -or (Get-TestValue "$($P.firefox)\WebsiteFilter\Block" '2') -ne '*://*.facebook.com/*') { $bad += 'firefox block' }
+    if ((Get-TestValue "$($P.firefox)\WebsiteFilter\Exceptions" '1') -ne '*://*.orbit/*') { $bad += 'firefox exceptions' }
+    Add-Result 'websites block list: Chrome / Edge / Brave URLBlocklist + URLAllowlist (Orbit always allowed), Firefox WebsiteFilter patterns' ($r.Code -eq 0 -and (Get-St $r 'websites') -eq 'ok' -and $bad.Count -eq 0) (($bad -join '; ') + ' ' + (Get-St $r 'websites'))
+    $rep = Invoke-Report
+    Add-Result 'websites: orbit.policy reports actual "block" and state ok' ($rep.Json.settings.websites.actual -eq 'block' -and $rep.Json.settings.websites.state -eq 'ok') "$($rep.Json.settings.websites.actual) $($rep.Json.settings.websites.state)"
+    # Drift: someone removes the first entry.
+    [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Software\$RegName\$LB", $true).DeleteValue('1')
+    $rep = Invoke-Report
+    Add-Result 'websites: a removed list entry shows as drift' ($rep.Json.settings.websites.state -eq 'drift') "$($rep.Json.settings.websites.state)"
+    # The list shrinks and switches to allow only: stale entries go (back to what the PC had), the list is replaced.
+    $r = Invoke-Engine (New-PolicyText (& $W 'allow' @('broker.in') @('orbit')))
+    $bad = @()
+    if ((Get-TestValue $LB '1') -ne '*' -or $null -ne (Get-TestValue $LB '2')) { $bad += 'blocklist is not just *' }
+    if ((Get-TestValue $LA '1') -ne 'broker.in' -or (Get-TestValue $LA '2') -ne 'orbit' -or $null -ne (Get-TestValue $LA '3')) { $bad += 'allowlist' }
+    if ((Get-TestValue "$($P.firefox)\WebsiteFilter\Block" '1') -ne '<all_urls>' -or $null -ne (Get-TestValue "$($P.firefox)\WebsiteFilter\Block" '2')) { $bad += 'firefox block' }
+    $rep = Invoke-Report
+    Add-Result 'websites allow only: * blocked, the listed sites and Orbit allowed, stale entries removed, actual "allow"' ((Get-St $r 'websites') -eq 'ok' -and $bad.Count -eq 0 -and $rep.Json.settings.websites.actual -eq 'allow') (($bad -join '; ') + ' ' + (Get-St $r 'websites'))
+    # Undo: exactly what Orbit set goes, the PC's own entry comes back.
+    $r = Invoke-Engine (New-PolicyText @{})
+    $diff = Compare-Snapshot $initial (Get-Snapshot)
+    Add-Result 'websites off: registry identical to before (the PC''s own URLBlocklist entry is back, nothing of Orbit''s is left)' ($r.Code -eq 0 -and $diff.Count -eq 0 -and (Get-TestValue $LB '1') -eq 'own.example') ($diff -join '; ')
+    # Report mode changes nothing; an empty block list writes nothing.
+    $r = Invoke-Engine (New-PolicyText (& $W 'allow' @('broker.in') @('orbit') 'report'))
+    $diff = Compare-Snapshot $initial (Get-Snapshot)
+    Add-Result 'websites report mode: nothing changed, state report_only' ($diff.Count -eq 0 -and (Get-St $r 'websites') -eq 'report_only') (($diff -join '; ') + ' ' + (Get-St $r 'websites'))
+    $r = Invoke-Engine (New-PolicyText (& $W 'block' @() @('orbit')))
+    $diff = Compare-Snapshot $initial (Get-Snapshot)
+    Add-Result 'websites enforce with an empty block list: nothing written, state ok' ($diff.Count -eq 0 -and (Get-St $r 'websites') -eq 'ok') (($diff -join '; ') + ' ' + (Get-St $r 'websites'))
+    $r = Invoke-Engine (New-PolicyText (& $W 'block' @('x.com') @('orbit')) -Stricter $true)
+    $r2 = Invoke-Engine (New-PolicyText (& $W 'block' @('x.com', 'y.com') @('orbit')) -Stricter $false)
+    Add-Result 'websites stricter_allowed false: a stricter list waits for the change window' ((Get-St $r2 'websites') -eq 'waiting_window') (Get-St $r2 'websites')
+    $r = Invoke-Engine (New-PolicyText @{})
+
     # ============================================================ 13. guards
     $r = Invoke-Child $Engine @('-RegistryRoot', 'HKCU\Software\SomethingElse', '-DataDir', $Pd, '-Json', '-GuardSeconds', '0', '-Offline')
     Add-Result 'engine refuses any registry root other than HKLM or a test key' ($r.Code -ne 0 -and "$($r.Json.failed)" -match 'RegistryRoot must be')
@@ -807,7 +875,7 @@ try { [void](Set-OrbitSetting $ctx 'screen_lock' $d $b) } catch { $msg = $_.Exce
     $env:ORBIT_DATA_DIR = Join-Path $Root 'empty'
     New-Item -ItemType Directory -Path $env:ORBIT_DATA_DIR -Force | Out-Null
     $rep = Invoke-Child $Collector @()
-    Add-Result 'orbit.policy on this PC without a policy (HKLM read-only): JSON, every setting off, no error' ($rep.Code -eq 0 -and $rep.Json.policy_version -eq '' -and @($rep.Json.settings.PSObject.Properties).Count -eq 15 -and -not $rep.Err) "$($rep.Out.Length) bytes $($rep.Err)"
+    Add-Result 'orbit.policy on this PC without a policy (HKLM read-only): JSON, every setting off, no error' ($rep.Code -eq 0 -and $rep.Json.policy_version -eq '' -and @($rep.Json.settings.PSObject.Properties).Count -eq 16 -and -not $rep.Err) "$($rep.Out.Length) bytes $($rep.Err)"
 
     # ============================================================ 14b. the tray's files ("Ask IT for USB access", contract section 5)
     Reset-Test

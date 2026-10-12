@@ -249,7 +249,7 @@ def test_lines(admin: TestClient) -> None:
 
 def test_firewalls_and_secrets(admin: TestClient) -> None:
     body = admin.get("/api/firewalls").json()
-    assert set(body) == {"items", "as_of"}
+    assert set(body) == {"items", "as_of", "intake"}  # intake: the log receivers' counters (test_log_intake.py)
     assert len(body["items"]) == 4
     fw = body["items"][0]
     assert set(fw) == {

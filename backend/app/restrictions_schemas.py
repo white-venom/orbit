@@ -45,6 +45,8 @@ class AgentSettingOut(BaseModel):
     mode: Mode
     value: str
     ssids: list[str] | None = None  # Wi-Fi only
+    sites: list[str] | None = None  # websites only
+    always_allow: list[str] | None = None  # websites only: Orbit itself and the never-block sites
 
 
 class AgentUnlockOut(BaseModel):
@@ -122,6 +124,7 @@ class SummaryOut(BaseModel):
     window: WindowModel
     in_window: bool
     unlock_max_minutes: int
+    never_block: list[str]  # sites no website list can block
     market: MarketOut
     catalog: list[CatalogSetting]
     rights: RightsOut
@@ -141,6 +144,7 @@ class PauseResultOut(BaseModel):
 class SettingsIn(BaseModel):
     window: WindowModel | None = None
     unlock_max_minutes: int | None = Field(default=None, ge=5, le=24 * 60)
+    never_block: list[str] | None = Field(default=None, max_length=200)
 
 
 # ---- profiles -----------------------------------------------------------------------------------------------------
@@ -150,12 +154,14 @@ class SettingIn(BaseModel):
     mode: Mode
     value: str = Field(max_length=32)
     ssids: list[str] = Field(default_factory=list, max_length=50)
+    sites: list[str] = Field(default_factory=list, max_length=1100)
 
 
 class SettingOut(BaseModel):
     mode: Mode
     value: str
     ssids: list[str] = Field(default_factory=list)
+    sites: list[str] = Field(default_factory=list)
 
 
 class ProfileIn(BaseModel):
@@ -252,6 +258,7 @@ class ExceptionIn(BaseModel):
     mode: Mode
     value: str = Field(max_length=32)
     ssids: list[str] = Field(default_factory=list, max_length=50)
+    sites: list[str] = Field(default_factory=list, max_length=1100)
     note: str = Field(min_length=1, max_length=255)
     until: Ts  # required: when the exception ends (at most 30 days from now); then the profile applies again
 
@@ -268,6 +275,7 @@ class ExceptionOut(BaseModel):
     value: str
     value_label: str
     ssids: list[str]
+    sites: list[str]
     note: str
     created_by: str  # who set it
     created_at: Ts
@@ -354,6 +362,7 @@ class DeviceSettingOut(BaseModel):
     mode: Mode
     value: str
     ssids: list[str]
+    sites: list[str]
     source: str
     source_label: str
     note: str | None

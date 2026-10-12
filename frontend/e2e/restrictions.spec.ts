@@ -121,7 +121,7 @@ test.describe('restrictions', () => {
     watch.expectClean()
   })
 
-  test('profiles: make one with "Confirm it\'s you", check the Wi-Fi rule, delete it', async ({ page }) => {
+  test('profiles: make one with "Confirm it\'s you", check the Wi-Fi and website rules, delete it', async ({ page }) => {
     const watch = watchPage(page)
     watch.allow(/\/api\/restrictions\/profiles/, 403) // the first save asks "Confirm it's you"
     await page.goto('/control/restrictions?tab=profiles')
@@ -137,6 +137,16 @@ test.describe('restrictions', () => {
     await dialog.getByRole('button', { name: 'Make profile' }).click()
     await expect(dialog.getByRole('alert')).toContainText('at least one office network')
     await dialog.getByLabel(/Office Wi-Fi networks/).fill('OFFICE-HO, OFFICE-BR1')
+    // Websites, allow only: refused without a site, a bad pattern is named as you type, *.site.com is saved as site.com.
+    await dialog.getByRole('radiogroup', { name: 'Websites: mode' }).getByRole('radio', { name: 'Enforce' }).click()
+    await dialog.getByLabel('Websites: value').selectOption({ label: 'Allow only these sites' })
+    await dialog.getByRole('button', { name: 'Make profile' }).click()
+    await expect(dialog.getByRole('alert')).toContainText('Websites: add at least one site')
+    const sites = dialog.getByLabel('Sites that may open')
+    await sites.fill('broker.in\nbad*host')
+    await expect(dialog.getByText(/"bad\*host" is refused/)).toBeVisible()
+    await sites.fill('broker.in\n*.NSEindia.com')
+    await expect(dialog.getByText(/2 of 900 sites/)).toBeVisible()
     await expectA11y(page, 'profile dialog')
     await dialog.getByRole('button', { name: 'Make profile' }).click()
     await confirmItsYou(page)
@@ -144,6 +154,11 @@ test.describe('restrictions', () => {
     const card = page.getByRole('heading', { name: 'E2E lab' })
     await expect(card).toBeVisible()
     await expect(page.getByText('Enforce: Office Wi-Fi only (OFFICE-HO, OFFICE-BR1)')).toBeVisible()
+    await expect(page.getByText('Enforce: Allow only these sites (2 sites)')).toBeVisible()
+    const saved = (await (await page.request.get('/api/restrictions/profiles')).json()) as {
+      items: { name: string; settings: Record<string, { sites?: string[] }> }[]
+    }
+    expect(saved.items.find((p) => p.name === 'E2E lab')?.settings.websites.sites).toEqual(['broker.in', 'nseindia.com'])
     await page.getByRole('button', { name: 'Delete E2E lab' }).click()
     await page.getByRole('dialog', { name: 'Delete the profile "E2E lab"?' }).getByRole('button', { name: 'Delete profile' }).click()
     await expect(card).toHaveCount(0)

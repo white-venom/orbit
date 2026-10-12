@@ -282,9 +282,14 @@ def test_rights_and_scope(admin: TestClient) -> None:
     br2 = next(b for b in admin.get("/api/tree").json() if b["code"] == "BR2")
     nobody = staff_client(admin, "noreq", ["devices.view"], {"all": True})
     assert nobody.get("/api/restrictions/requests").status_code == 403
+    assert nobody.get("/api/restrictions/requests/count").status_code == 403
     viewer = staff_client(admin, "reqview", ["restrictions.view"], {"branch_ids": [br1["id"]]})
     items = viewer.get("/api/restrictions/requests").json()["items"]
     assert [i["id"] for i in items] == [req["id"]] and not items[0]["can_decide"]
+    # The nav badge's count: the same number as the list, in the same view scope.
+    assert viewer.get("/api/restrictions/requests/count").json()["pending"] == 1
+    everyone = admin.get("/api/restrictions/requests").json()["pending"]
+    assert admin.get("/api/restrictions/requests/count").json()["pending"] == everyone >= 2
     r = viewer.post(f"/api/restrictions/requests/{req['id']}/decline", json={})
     assert r.status_code == 403
     assert audit_rows(admin, "restrictions.request_decline")[-1]["reason"] == "missing_permission:restrictions.unlock"

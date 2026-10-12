@@ -17,6 +17,7 @@ import {
   deviceStateView,
   MODE_HELP,
   MODE_LABEL,
+  parseSiteText,
   placeText,
   profileError,
   restrictionsApi,
@@ -24,6 +25,7 @@ import {
   settingLabel,
   settingStateView,
   settingSummary,
+  siteListError,
   SOURCE_LABEL,
   useRestrictionsSummary,
   valueLabel,
@@ -50,6 +52,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { RangeSwitch } from '@/components/data-usage'
 import { RequestsTab, RequestsTabLabel } from '@/components/restriction-requests'
+import { SiteListEditor } from '@/components/site-list-editor'
 
 const TABS = ['profiles', 'assignments', 'compliance', 'unlocks', 'requests', 'blocked'] as const
 type Tab = (typeof TABS)[number]
@@ -304,6 +307,7 @@ function ProfileDialog({ catalog, profile, onClose }: { catalog: CatalogSetting[
     ...(profile?.settings ?? {}),
   }))
   const [ssidText, setSsidText] = useState((profile?.settings.wifi_office_only?.ssids ?? []).join(', '))
+  const [siteText, setSiteText] = useState((profile?.settings.websites?.sites ?? []).join('\n'))
   const [error, setError] = useState<string | null>(null)
   const change = (key: string, patch: Partial<ProfileSetting>) => setSettings((s) => ({ ...s, [key]: { ...s[key], ...patch } }))
   const save = useMutation({
@@ -320,6 +324,7 @@ function ProfileDialog({ catalog, profile, onClose }: { catalog: CatalogSetting[
               .map((x) => x.trim())
               .filter(Boolean),
           },
+          ...(settings.websites ? { websites: { ...settings.websites, sites: parseSiteText(siteText) } } : {}),
         },
       }
       return profile ? restrictionsApi.updateProfile(profile.id, body) : restrictionsApi.createProfile(body)
@@ -338,7 +343,11 @@ function ProfileDialog({ catalog, profile, onClose }: { catalog: CatalogSetting[
       .split(',')
       .map((x) => x.trim())
       .filter(Boolean)
-    const bad = profileError(name, { ...settings, wifi_office_only: { ...settings.wifi_office_only, ssids } })
+    const bad = profileError(name, {
+      ...settings,
+      wifi_office_only: { ...settings.wifi_office_only, ssids },
+      ...(settings.websites ? { websites: { ...settings.websites, sites: parseSiteText(siteText) } } : {}),
+    })
     setError(bad)
     if (!bad) save.mutate()
   }
@@ -406,6 +415,16 @@ function ProfileDialog({ catalog, profile, onClose }: { catalog: CatalogSetting[
                       <Field label="Office Wi-Fi networks (SSIDs, comma-separated)" className="min-w-48 flex-1">
                         {(p) => <Input {...p} value={ssidText} placeholder="OFFICE-HO, OFFICE-BR1" onChange={(e) => setSsidText(e.target.value)} />}
                       </Field>
+                    ) : null}
+                    {c.key === 'websites' ? (
+                      <SiteListEditor
+                        label={st.value === 'allow' ? 'Sites that may open' : 'Sites to block'}
+                        text={siteText}
+                        onChange={setSiteText}
+                        max={900}
+                        help={st.value === 'allow' ? 'Every other site is blocked.' : 'Everything else opens.'}
+                        className="basis-full"
+                      />
                     ) : null}
                   </div>
                 ) : null}
@@ -1185,9 +1204,10 @@ function RulesDialog({ s, onClose }: { s: RestrictionsSummary; onClose: () => vo
   const toast = useToast()
   const [win, setWin] = useState<ChangeWindow>(s.window)
   const [limit, setLimit] = useState(s.unlock_max_minutes)
+  const [neverText, setNeverText] = useState((s.never_block ?? []).join('\n'))
   const [error, setError] = useState<string | null>(null)
   const go = useMutation({
-    mutationFn: () => restrictionsApi.settings({ window: win, unlock_max_minutes: limit }),
+    mutationFn: () => restrictionsApi.settings({ window: win, unlock_max_minutes: limit, never_block: parseSiteText(neverText) }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['restrictions'] })
       toast.success('Rules saved')
@@ -1207,7 +1227,15 @@ function RulesDialog({ s, onClose }: { s: RestrictionsSummary; onClose: () => vo
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" onClick={() => go.mutate()} loading={go.isPending}>
+          <Button
+            variant="primary"
+            onClick={() => {
+              const bad = siteListError(neverText) ?? (parseSiteText(neverText).length > 50 ? 'Never-block sites: at most 50' : null)
+              setError(bad)
+              if (!bad) go.mutate()
+            }}
+            loading={go.isPending}
+          >
             Save rules
           </Button>
         </>
@@ -1242,6 +1270,13 @@ function RulesDialog({ s, onClose }: { s: RestrictionsSummary; onClose: () => vo
             </NativeSelect>
           )}
         </Field>
+        <SiteListEditor
+          label="Never-block sites"
+          text={neverText}
+          onChange={setNeverText}
+          max={50}
+          help="Broker and exchange portals that no website list can block, on every PC. Orbit itself is always included."
+        />
         {error ? (
           <p role="alert" className="text-sm text-crit">
             {error}

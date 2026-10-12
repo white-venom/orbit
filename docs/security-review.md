@@ -572,6 +572,11 @@ Review them before agent 0.3.0 is released (C21).
   - C4 plus Live steps 5 (source IPs).
   - In syslog-ng: a rate limit (`throttle()` on the source, or `log-fetch-limit`), a size cap per day file, and a filter that keeps only known firewall `devname` / serial values (from Orbit's firewall list) for `by-firewall/`.
   - A Zabbix trigger on the VM's free disk space.
+- Built (2026-10-12, config part; the source-IP part stays C4 + Live step 5):
+  - `infra/syslog/syslog-ng.conf`: messages cut at 8 KB; `rate-limit()` per sender (the firewall name in the message, 1,000/s) and in total (3,000/s), over-limit messages written nowhere (a sample of at most 2 lines/s in `intake/over-limit-*.log`); bounded queues (`log_fifo_size`); by-firewall folder names cut to 64 characters; syslog-ng's counters every 5 minutes in `intake/syslog-ng-*.log` (pruned with the other syslog files). The deploy checks the file with `--syntax-only` and keeps the running config if it fails.
+  - SNMP traps (`infra/snmptraps/`): `orbit-trap-limit.sh` in front of Zabbix's trap handler: 8 KB per trap, 600 a minute per sender and 3,000 in total, `snmptraps.log` moved aside at 100 MB (the image runs no logrotate); hourly counters. Test: `infra/tests/Test-OrbitTrapLimit.ps1`.
+  - Visible: the Firewalls page's "Log intake" line (received, over the rate limit, dropped; a warning when anything was lost), `GET /firewalls` `intake`.
+  - Not done: a per-day size cap in syslog-ng (needs syslog-ng 4.10 `logrotate()`); the known-names filter for `by-firewall/`.
 
 **C7. Agent identity is still trust-on-first-use (Medium, confirmed; D3 still open)**
 - Where: `backend/app/routers/agent_updates.py:70-99` (`_status_row` claims an identity on the first update check). `backend/app/agent_updates.py:504-514` (`find_device` returns any non-retired device, including RDP-only clients, switches and scan finds).

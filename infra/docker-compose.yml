@@ -131,8 +131,17 @@ services:
     restart: unless-stopped
     ports:
       - "162:1162/udp"
+    # Intake limits (docs/security-review.md C6): every trap goes through orbit-trap-limit.sh first (size, rate per
+    # sender and in total, snmptraps.log size); counters in the volume's orbit-intake/ (shown on the Firewalls page).
+    environment:
+      ORBIT_TRAP_MAX_BYTES: ${ORBIT_TRAP_MAX_BYTES:-8192}
+      ORBIT_TRAP_RATE: ${ORBIT_TRAP_RATE:-600}
+      ORBIT_TRAP_RATE_ALL: ${ORBIT_TRAP_RATE_ALL:-3000}
+      ORBIT_TRAP_LOG_MAX_BYTES: ${ORBIT_TRAP_LOG_MAX_BYTES:-104857600}
     volumes:
       - snmptraps:/var/lib/zabbix/snmptraps
+      - ./snmptraps/snmptrapd.conf:/etc/snmp/snmptrapd.conf:ro
+      - ./snmptraps/orbit-trap-limit.sh:/etc/snmp/orbit-trap-limit.sh:ro
     deploy:
       resources:
         limits:
@@ -235,6 +244,8 @@ services:
       - "8000"
     volumes:
       - syslog-data:/var/log/orbit-syslog:ro
+      # Only the trap intake counters are read (orbit-intake/); the traps themselves go to Zabbix.
+      - snmptraps:/var/lib/orbit-snmptraps:ro
       - ${ORBIT_STATE_DIR:-/opt/orbit}/agent-packages:/srv/agent-packages:ro
       - ${ORBIT_STATE_DIR:-/opt/orbit}/agent-installer:/srv/agent-installer:ro
       - orbit-packages:/srv/orbit-packages
@@ -298,7 +309,8 @@ services:
     networks: [orbit]
     logging: *logging
 
-  # Firewall syslog -> daily files /var/log/orbit-syslog/fw-YYYY-MM-DD.log (read by zabbix-agent and orbit-backend)
+  # Firewall syslog -> daily files /var/log/orbit-syslog/fw-YYYY-MM-DD.log (read by zabbix-agent and orbit-backend).
+  # Intake limits (size, rate per firewall and in total, bounded queues, counters) are in syslog/syslog-ng.conf.
   syslog:
     image: ${SYSLOG_IMAGE:-balabit/syslog-ng:latest}
     restart: unless-stopped

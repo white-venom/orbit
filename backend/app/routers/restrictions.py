@@ -254,6 +254,7 @@ def summary(db: DbDep, user: ReadDep) -> SummaryOut:
         window=WindowModel(**window),
         in_window=rx.in_window(window, now),
         unlock_max_minutes=rx.unlock_max_minutes(db),
+        never_block=rx.never_block_sites(db),
         market=MarketOut(
             open=market is not None, segments=market[0] if market else [], until=market[1] if market else None
         ),
@@ -279,6 +280,17 @@ def update_settings(body: SettingsIn, request: Request, db: DbDep, admin: SuperA
         if body.unlock_max_minutes != before_max:
             set_setting(db, rx.UNLOCK_MAX_KEY, body.unlock_max_minutes, admin)
             changes["unlock_max_minutes"] = {"from": before_max, "to": body.unlock_max_minutes}
+    if body.never_block is not None:
+        try:
+            sites = rx.clean_sites(body.never_block, "Never-block sites")
+        except ValueError as exc:
+            raise ApiError(422, "validation_error", str(exc)) from exc
+        if len(sites) > rx.MAX_NEVER_BLOCK:
+            raise ApiError(422, "validation_error", f"Never-block sites: at most {rx.MAX_NEVER_BLOCK}")
+        before_sites = rx.never_block_sites(db)
+        if sites != before_sites:
+            set_setting(db, rx.NEVER_BLOCK_KEY, sites, admin)
+            changes["never_block"] = {"from": before_sites, "to": sites}
     if changes:
         audit.record(db, request, admin, "restrictions.settings", None, None, changes, commit=False)
     db.commit()
@@ -387,7 +399,12 @@ def _profiles_out(db: Session, scope: Scope, profiles: list[RestrictionProfile])
         settings = {}
         for key in rx.SETTING_KEYS:
             e = rx.stored_entry(key, raw[key]) if key in raw else {"mode": "off", "value": rx.BY_KEY[key].values[0]}
-            settings[key] = {"mode": e["mode"], "value": e["value"], "ssids": e.get("ssids", [])}
+            settings[key] = {
+                "mode": e["mode"],
+                "value": e["value"],
+                "ssids": e.get("ssids", []),
+                "sites": e.get("sites", []),
+            }
         out.append(
             ProfileOut(
                 id=p.id,
@@ -883,6 +900,7 @@ def _exception_out(e: RestrictionException, d: Device, can_change: bool) -> Exce
         value=e.value,
         value_label=rx.value_label(e.setting, e.value),
         ssids=list(e.ssids or []),
+        sites=list(e.sites or []),
         note=e.note,
         created_by=e.created_by,
         created_at=e.created_at,
@@ -940,6 +958,7 @@ def device_restrictions(device_id: int, db: DbDep, scope: ScopeDep, user: ReadDe
                 mode=s["mode"],
                 value=s["value"],
                 ssids=list(s.get("ssids") or []),
+                sites=list(s.get("sites") or []),
                 source=s["source"],
                 source_label=rx.SOURCE_LABELS.get(s["source"], s["source"]),
                 note=s.get("note"),
@@ -1090,6 +1109,7 @@ def set_exception(
         e = RestrictionException(device_id=d.id, setting=body.setting, created_at=now)
         db.add(e)
     e.mode, e.value, e.ssids, e.note = entry["mode"], entry["value"], entry.get("ssids", []), note
+    e.sites = entry.get("sites", [])
     e.until = until
     e.created_by = target.user.username
     e.created_at = now

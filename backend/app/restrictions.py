@@ -73,7 +73,7 @@ from .models import (
 from .net_purpose import NetIndex, load_index
 from .power import market_open_now, on_trading_network
 from .providers.base import Provider
-from .text_rules import ssid_problem
+from .text_rules import SITE_MAX_CHARS, normalize_site, site_problem, ssid_problem
 from .timeutil import as_utc, iso, parse_ts, utcnow
 
 log = logging.getLogger("orbit.restrictions")
@@ -205,6 +205,19 @@ SETTINGS: tuple[SettingDef, ...] = (
         "OneDrive sync, Google Drive and Dropbox apps.",
     ),
     SettingDef(
+        "websites",
+        "Websites",
+        ("block", "allow"),
+        {
+            "block": "Block these sites",
+            "allow": "Allow only these sites",
+            "none": "No list",
+            "other": "Browsers differ",
+        },
+        "Chrome, Edge, Brave and Firefox. Block: the listed sites never open. Allow only: nothing else opens. "
+        "Orbit itself and the never-block sites always open.",
+    ),
+    SettingDef(
         "screen_lock",
         "Screen lock",
         ("off",),  # "off" (loosest), else minutes 1-120 as text (a smaller number is stricter)
@@ -273,8 +286,14 @@ UNLOCK_MAX_LIMIT = 24 * 60
 DEFAULTS.setdefault(PAUSE_KEY, {"on": False})
 DEFAULTS.setdefault(WINDOW_KEY, dict(DEFAULT_WINDOW))
 DEFAULTS.setdefault(UNLOCK_MAX_KEY, DEFAULT_UNLOCK_MAX)
+NEVER_BLOCK_KEY = "restrictions.never_block"  # sites that no website list can block (broker and exchange portals)
+DEFAULTS.setdefault(NEVER_BLOCK_KEY, [])
+ORBIT_SITES = ("orbit", "mesh.orbit")  # Orbit itself: always open, whatever the lists say
 
 MAX_SSIDS = 20
+MAX_SITES = 900  # one list; with the always-allowed sites a browser's limit of 1000 entries is never passed
+MAX_SITES_CHARS = 100_000  # all sites of one list together: the signed policy stays well under the agent's 256 KB
+MAX_NEVER_BLOCK = 50
 POLICY_FORMAT = 1
 EXCEPTION_MAX_DAYS = 30  # an exception always ends; then the setting falls back to the profile (C21.6)
 EXCEPTION_MIN_MINUTES = 5
@@ -287,12 +306,53 @@ def strictness(key: str, entry: dict[str, Any]) -> int:
     value = str(entry.get("value") or "")
     if key == "screen_lock":
         return 1000 - int(value) if value.isdigit() else 0  # a smaller number of minutes is stricter
+    if key == "websites":
+        # An enforced block list blocks something only when it lists a site; "allow only" blocks every other site.
+        return 2 if value == "allow" else (1 if value == "block" and entry.get("sites") else 0)
     d = BY_KEY.get(key)
-    return d.values.index(value) if d is not None and value in d.values else 0
+    if d is None or value not in d.values:
+        return 0
+    return d.values.index(value)
+
+
+def _site_host(site: str) -> str:
+    """The host of a saved site pattern: no scheme, leading dot, port or path."""
+    return re.split(r"[:/]", site.split("://", 1)[-1].lstrip("."), maxsplit=1)[0]
+
+
+def sites_overlap(a: Iterable[str], b: Iterable[str]) -> bool:
+    """True when a site of `a` and a site of `b` can match the same page: the same host, or one host is a subdomain
+    of the other (paths are ignored, so this errs on the side of "they overlap"). The agent's Test-PolSitesOverlap."""
+    hosts_b = [_site_host(s) for s in b]
+    for s in a:
+        ha = _site_host(s)
+        if any(ha == hb or ha.endswith("." + hb) or hb.endswith("." + ha) for hb in hosts_b):
+            return True
+    return False
+
+
+def _websites_looser(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    sb, sa = strictness("websites", before), strictness("websites", after)
+    if sb == 0:
+        return False  # nothing was blocked
+    if sa == 0:
+        return True
+    old, new = set(before.get("sites") or []), set(after.get("sites") or [])
+    bv, av = before.get("value"), after.get("value")
+    if bv == av == "block":
+        return not old <= new  # a blocked site dropped
+    if bv == av == "allow":
+        return not new <= old  # a site added to the allowed ones
+    if bv == "allow":
+        return True  # allow only -> block list: every site not on the block list opens
+    return sites_overlap(new, old)  # block list -> allow only: a blocked site opens when it is now allowed
 
 
 def is_looser(key: str, before: dict[str, Any], after: dict[str, Any]) -> bool:
-    """True when `after` blocks less than `before` (also: more Wi-Fi names allowed under office-Wi-Fi-only)."""
+    """True when `after` blocks less than `before` (also: more Wi-Fi names allowed under office-Wi-Fi-only, a website
+    that was blocked opens)."""
+    if key == "websites":
+        return _websites_looser(before, after)
     if strictness(key, after) < strictness(key, before):
         return True
     if key == "wifi_office_only" and strictness(key, after) > 0 and strictness(key, before) > 0:
@@ -346,9 +406,28 @@ def clean_ssids(raw: Any) -> list[str]:
     return out
 
 
+def clean_sites(raw: Any, label: str = "Websites") -> list[str]:
+    """A website list, each pattern normalized (text_rules.normalize_site) and checked, duplicates dropped."""
+    out: list[str] = []
+    for s in raw if isinstance(raw, list) else []:
+        text = str(s or "").strip()
+        if not text:
+            continue
+        if len(text) > 2 * SITE_MAX_CHARS:  # refused before any further work on it
+            raise ValueError(f'{label}: "{text[:60]}" is refused: it is longer than {SITE_MAX_CHARS} characters')
+        site = normalize_site(text)
+        problem = site_problem(site)
+        if problem is not None:
+            raise ValueError(f'{label}: "{text[:60]}" is refused: {problem}')
+        if site not in out:
+            out.append(site)
+    return out
+
+
 def clean_entry(key: str, raw: Any) -> dict[str, Any]:
-    """One setting {mode, value, ssids?} checked. Enforcing "office Wi-Fi only" needs at least one network: an empty
-    list would cut every PC off its Wi-Fi."""
+    """One setting {mode, value, ssids?, sites?} checked. Enforcing "office Wi-Fi only" needs at least one network:
+    an empty list would cut every PC off its Wi-Fi. Enforcing "allow only these sites" needs at least one site (the
+    never-block sites stay open, but an empty list would otherwise look like "no limit")."""
     if not isinstance(raw, dict):
         raise ValueError(f"{key}: expected {{mode, value}}")
     mode = str(raw.get("mode") or "off")
@@ -360,6 +439,14 @@ def clean_entry(key: str, raw: Any) -> dict[str, Any]:
         entry["ssids"] = clean_ssids(raw.get("ssids"))
         if mode == "enforce" and value == "on" and not entry["ssids"]:
             raise ValueError("Wi-Fi: add at least one office network (SSID) before enforcing office Wi-Fi only")
+    if key == "websites":
+        entry["sites"] = clean_sites(raw.get("sites"))
+        if len(entry["sites"]) > MAX_SITES:
+            raise ValueError(f"Websites: at most {MAX_SITES} sites in one list")
+        if sum(len(s) for s in entry["sites"]) > MAX_SITES_CHARS:
+            raise ValueError(f"Websites: the list is too long ({MAX_SITES_CHARS // 1000}k characters at most)")
+        if mode == "enforce" and value == "allow" and not entry["sites"]:
+            raise ValueError("Websites: add at least one site before enforcing allow only")
     return entry
 
 
@@ -378,6 +465,8 @@ def clean_settings(raw: Any) -> dict[str, dict[str, Any]]:
             out[d.key] = {"mode": "off", "value": d.values[0]}
             if d.key == "wifi_office_only":
                 out[d.key]["ssids"] = []
+            if d.key == "websites":
+                out[d.key]["sites"] = []
     return out
 
 
@@ -387,6 +476,19 @@ def stored_entry(key: str, raw: Any) -> dict[str, Any]:
         return clean_entry(key, raw)
     except ValueError:
         return {"mode": "off", "value": BY_KEY[key].values[0]}
+
+
+def always_allow_sites(never_block: Iterable[str]) -> list[str]:
+    """What the agent must keep open: Orbit itself first, then the never-block sites (no duplicates)."""
+    return list(dict.fromkeys([*ORBIT_SITES, *never_block]))
+
+
+def never_block_sites(db: Session) -> list[str]:
+    """The sites no website list can block, from the app setting (checked; an odd stored value counts as none)."""
+    try:
+        return clean_sites(get_setting(db, NEVER_BLOCK_KEY), "Never-block sites")[:MAX_NEVER_BLOCK]
+    except ValueError:
+        return []
 
 
 def catalog() -> list[dict[str, Any]]:
@@ -663,6 +765,7 @@ class PolicyContext:
     window: dict[str, Any]
     index: NetIndex
     market: tuple[list[str], str] | None
+    never_block: list[str] = field(default_factory=list)  # app setting: sites no website list may block
 
     @classmethod
     def load(cls, db: Session, now: datetime | None = None, device_ids: Iterable[int] | None = None) -> PolicyContext:
@@ -690,6 +793,7 @@ class PolicyContext:
             window=window_setting(db),
             index=load_index(db),
             market=market_open_now(db, now),
+            never_block=never_block_sites(db),
         )
 
     def effective(self, d: Device, skip_exception: str | None = None) -> Effective:
@@ -707,7 +811,9 @@ class PolicyContext:
         for e in self.exceptions.get(d.id, []):
             if e.setting not in settings or e.setting == skip_exception or as_utc(e.until) <= self.now:
                 continue
-            entry = stored_entry(e.setting, {"mode": e.mode, "value": e.value, "ssids": e.ssids or []})
+            entry = stored_entry(
+                e.setting, {"mode": e.mode, "value": e.value, "ssids": e.ssids or [], "sites": e.sites or []}
+            )
             settings[e.setting] = {
                 **entry,
                 "source": "exception",
@@ -750,6 +856,9 @@ def device_policy(ctx: PolicyContext, d: Device) -> dict[str, Any]:
             entry: dict[str, Any] = {"mode": s["mode"], "value": s["value"]}
             if key == "wifi_office_only":
                 entry["ssids"] = list(s.get("ssids") or [])
+            if key == "websites":
+                entry["sites"] = list(s.get("sites") or [])
+                entry["always_allow"] = always_allow_sites(ctx.never_block)
             settings[key] = entry
     unlocks = [
         {"id": u.id, "setting": u.setting, "until": iso(u.until)}

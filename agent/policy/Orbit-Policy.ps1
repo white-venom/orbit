@@ -738,11 +738,11 @@ function Invoke-OrbitPolicyApply {
         if ($policy) {
             $e = $policy.settings[$name]
             if ($null -eq $e) { $asked = New-PolTarget 'off' }
-            elseif ($e.Contains('invalid')) { $invalid = [string]$e['why']; $asked = $(if ($prev) { New-PolTarget ([string](Get-PolProp $prev 'mode')) (Get-PolProp $prev 'required') @(Get-PolProp $prev 'ssids') } else { $prevAcc }) }
+            elseif ($e.Contains('invalid')) { $invalid = [string]$e['why']; $asked = $(if ($prev) { New-PolTarget ([string](Get-PolProp $prev 'mode')) (Get-PolProp $prev 'required') @(Get-PolProp $prev 'ssids') @(Get-PolProp $prev 'allow') } else { $prevAcc }) }
             else { $asked = $e }
         } else {
             # No policy known at all (never fetched, no cache): keep what is applied, report what was asked before.
-            $asked = $(if ($prev) { New-PolTarget ([string](Get-PolProp $prev 'mode')) (Get-PolProp $prev 'required') @(Get-PolProp $prev 'ssids') } else { New-PolTarget 'off' })
+            $asked = $(if ($prev) { New-PolTarget ([string](Get-PolProp $prev 'mode')) (Get-PolProp $prev 'required') @(Get-PolProp $prev 'ssids') @(Get-PolProp $prev 'allow') } else { New-PolTarget 'off' })
         }
         if ($script:PolicyModes -cnotcontains $asked.mode) { $asked = New-PolTarget 'off' }
         $req = $(if ($invalid -or -not $policy) { $prevAcc } else { $asked })
@@ -755,7 +755,7 @@ function Invoke-OrbitPolicyApply {
         $st = 'off'; $detail = $null; $writes = 0; $restart = $false; $desired = $null
         try {
             if ($eff.mode -eq 'enforce') {
-                $desired = Get-OrbitDesired -Setting $name -Value $eff.value -Ssids @($eff.ssids) -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir
+                $desired = Get-OrbitDesired -Setting $name -Value $eff.value -Ssids @($eff.ssids) -Allow @($eff.allow) -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir
                 if (-not $desired.Supported) {
                     $r = Restore-OrbitSetting $Ctx $name $Before
                     $st = 'not_supported'; $detail = $desired.Detail; $restart = $r.Restart
@@ -772,7 +772,7 @@ function Invoke-OrbitPolicyApply {
                 $restart = $r.Restart
                 $st = $(if ($eff.mode -eq 'report') { 'report_only' } else { 'off' })
                 if ($st -eq 'report_only') {
-                    $dd = Get-OrbitDesired -Setting $name -Value $eff.value -Ssids @($eff.ssids) -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir
+                    $dd = Get-OrbitDesired -Setting $name -Value $eff.value -Ssids @($eff.ssids) -Allow @($eff.allow) -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir
                     if (-not $dd.Supported) { $detail = 'not supported here: ' + $dd.Detail }
                     else { $detail = Get-OrbitWouldChange $Ctx $dd $name $State $now }
                     if (@($dd.Programs).Count -gt 0) { $wouldNames += $dd.Programs }
@@ -804,7 +804,7 @@ function Invoke-OrbitPolicyApply {
         $changedAt = Get-PolProp $prev 'changed_at'
         if ($writes -gt 0 -or $restart -or -not (Test-PolSameTarget $prevTarget $eff)) { $changedAt = ConvertTo-PolIso $now }
         $newSettings[$name] = [ordered]@{
-            mode = $asked.mode; required = $asked.value; ssids = @($asked.ssids)
+            mode = $asked.mode; required = $asked.value; ssids = @($asked.ssids); allow = @($asked.allow)
             target = $eff; state = $st; detail = $(if ($detail) { Get-PolClip $detail 250 } else { $null })
             applied_ok = ($st -eq 'ok'); restart_boot = $restartBoot; reapplies = $reapplies; changed_at = $changedAt
         }

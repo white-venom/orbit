@@ -45,6 +45,7 @@ export const requestsApi = {
     apiGet<UsbRequestList>(BASE, { status, device_id: deviceId }),
   approve: (id: number, b: { minutes?: number; note?: string }) => apiPost<UsbRequest>(`${BASE}/${id}/approve`, b),
   decline: (id: number, b: { note?: string }) => apiPost<UsbRequest>(`${BASE}/${id}/decline`, b),
+  count: () => apiGet<{ pending: number; as_of: Ts }>(`${BASE}/count`),
 }
 
 /** Waiting requests, refreshed every 30 seconds (the tab's count and the list). */
@@ -52,6 +53,16 @@ export const usePendingRequests = (enabled = true) =>
   useQuery({
     queryKey: ['restrictions', 'requests', 'pending'],
     queryFn: () => requestsApi.list('pending'),
+    enabled,
+    refetchInterval: 30_000,
+  })
+
+/** Only the number waiting for IT: the Restrictions nav badge (a cheap call, refreshed every 30 seconds). Deciding a
+ *  request invalidates ['restrictions', 'requests'], which refreshes it at once. */
+export const usePendingRequestCount = (enabled = true) =>
+  useQuery({
+    queryKey: ['restrictions', 'requests', 'count'],
+    queryFn: requestsApi.count,
     enabled,
     refetchInterval: 30_000,
   })

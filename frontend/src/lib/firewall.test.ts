@@ -4,6 +4,7 @@ import {
   firewallBody,
   initialForm,
   initialWanRows,
+  intakeSummary,
   isPrivateIPv4,
   mgmtIpError,
   mgmtIpHint,
@@ -17,6 +18,24 @@ import {
 } from './firewall'
 import { snmpV3Body, snmpV3Touched, emptySnmpV3 } from './snmp'
 import type { Firewall, Line } from './types'
+
+describe('log intake line (security review C6)', () => {
+  it('says what each receiver took in and dropped, and counts every loss', () => {
+    const ok = intakeSummary({
+      window_hours: 24,
+      syslog: { received: 125000, over_limit: 0, dropped: 0, last_sample_at: null },
+      traps: null,
+    })
+    expect(ok).toEqual({ lost: 0, parts: ['Syslog: 1,25,000 received, 0 over the rate limit, 0 dropped (queue full)'] })
+    const bad = intakeSummary({
+      window_hours: 24,
+      syslog: { received: 10, over_limit: 3, dropped: 2, last_sample_at: null },
+      traps: { received: 9, passed: 5, too_large: 1, over_limit: 2, log_full: 1 },
+    })
+    expect(bad.lost).toBe(9)
+    expect(bad.parts[1]).toBe('SNMP traps: 9 received, 2 over the rate limit, 1 too large, 1 not written (log full)')
+  })
+})
 
 function fw(over: Partial<Firewall> = {}): Firewall {
   return {
