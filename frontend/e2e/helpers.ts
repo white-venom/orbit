@@ -151,7 +151,9 @@ export async function findOverflow(page: Page): Promise<string[]> {
 }
 
 export async function expectNoOverflow(page: Page, label: string) {
-  expect(await findOverflow(page), `layout overflow on ${label}`).toEqual([])
+  // Polled: after a viewport change the layout switches on the next render (at phone width the sidebar gives way to
+  // the menu drawer), so a single read right after setViewportSize could still see the desktop layout.
+  await expect.poll(() => findOverflow(page), { message: `layout overflow on ${label}` }).toEqual([])
 }
 
 /** axe scan; returns only serious and critical violations. */

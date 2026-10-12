@@ -117,8 +117,12 @@ test.describe('Device list columns', () => {
     await expect(rows.filter({ hasText: 'HO-R2-PC19' })).toContainText('Grace period')
     await page.getByRole('combobox', { name: 'Windows activation' }).selectOption('')
     await page.getByRole('combobox', { name: 'Antivirus' }).selectOption('off')
+    await expect(page).toHaveURL(/antivirus=off/)
     await settle(page)
-    for (const t of await rows.allInnerTexts()) expect(t).toContain('Off')
+    // Retrying check: the previous rows stay on screen until the filtered list arrives (a one-time read saw them).
+    // The Antivirus cell itself says "Off" (not "Offline" in the status column).
+    await expect(rows).not.toHaveCount(0)
+    await expect(rows.filter({ hasNot: page.getByRole('cell', { name: 'Off', exact: true }) })).toHaveCount(0)
     await page.getByRole('combobox', { name: 'Antivirus' }).selectOption('')
     await settle(page)
 

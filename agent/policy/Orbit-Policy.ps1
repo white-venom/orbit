@@ -141,7 +141,8 @@ function Save-PolBlocked {
     $seq = [long](Get-PolProp $b 'seq')
     $list = @(Get-PolProp $b 'items')
     foreach ($i in $Items) { $seq++; $list += [ordered]@{ seq = $seq; at = $i.at; setting = $i.setting; what = $i.what } }
-    $cut = $script:Now.AddDays(-7)   # the run's clock (-NowUtc in tests), not the wall clock
+    # The engine's own clock, the one the items are stamped with (-NowUtc in tests), not the wall clock.
+    $cut = $script:Now.AddDays(-7)
     $list = @($list | Where-Object { $a = ConvertFrom-PolIso (Get-PolProp $_ 'at'); $a -and $a -gt $cut } | Select-Object -Last 200)
     Save-PolJsonFile $file ([ordered]@{ seq = $seq; items = $list })
 }
