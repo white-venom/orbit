@@ -30,6 +30,27 @@ test.describe('Phase 1 finish', () => {
     await apiLogin(page)
   })
 
+  test('networks: a public IP is sent to Lines → Add internet line with the IP filled in', async ({ page }) => {
+    const watch = watchPage(page)
+    await page.goto('/networks')
+    await settle(page)
+    await page.getByRole('button', { name: 'Add network' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Add network' })
+    await dialog.getByLabel('Network').fill('192.168.9.14')
+    await dialog.getByRole('button', { name: '192.168.9.0/24' }).click()
+    await expect(dialog.getByLabel('Network')).toHaveValue('192.168.9.0/24')
+    await dialog.getByLabel('Network').fill('115.241.72.138')
+    await dialog.getByLabel('Name').fill('LINE')
+    await expect(dialog.getByText('An internet (public) IP: it belongs on the Lines page.')).toBeVisible()
+    await dialog.getByRole('button', { name: 'Add it as an internet line' }).click()
+    await expect(page).toHaveURL(/\/lines$/)
+    const line = page.getByRole('dialog', { name: 'Add internet line' })
+    await expect(line).toBeVisible()
+    await expect(line.getByLabel('Name')).toHaveValue('LINE')
+    await expect(line.getByLabel('Static IPs')).toHaveValue('115.241.72.138')
+    watch.expectClean()
+  })
+
   test('networks: add with checks, edit, remove, and firewall networks explain why they stay', async ({ page }) => {
     const watch = watchPage(page)
     await page.goto('/networks')

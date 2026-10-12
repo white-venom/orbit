@@ -1,5 +1,6 @@
 // Add / edit a network (subnet) and remove it, on the Networks page. Needs devices.manage.
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Info } from 'lucide-react'
 import { api } from '@/lib/api'
@@ -7,6 +8,7 @@ import { useAuth } from '@/lib/auth'
 import {
   cidrError,
   cidrSavedAs,
+  networkInputHint,
   gatewayError,
   initialNetworkForm,
   networkBody,
@@ -51,6 +53,15 @@ export function NetworkDialog({ network, branches, onClose }: { network: Network
   }
   const shown = touched ? errors : { cidr: null, gateway: null, vlan: null, branch: null }
   const savedAs = cidrSavedAs(form.cidr)
+  // A public IP (e.g. a leased line's static IP) belongs on the Lines page; an office address alone gets its /24.
+  const hint = fromFirewall ? null : networkInputHint(form.cidr)
+  const navigate = useNavigate()
+  function addAsLine(ip: string) {
+    const q = new URLSearchParams({ add: 'internet', ip })
+    if (form.name.trim()) q.set('name', form.name.trim())
+    onClose()
+    navigate(`/lines?${q.toString()}`)
+  }
 
   const m = useMutation({
     mutationFn: async () => {
@@ -98,13 +109,31 @@ export function NetworkDialog({ network, branches, onClose }: { network: Network
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field
             label="Network"
-            error={shown.cidr}
+            error={hint ? null : shown.cidr}
             help={
               fromFirewall
                 ? 'Reported by the firewall, so it cannot be changed here.'
-                : savedAs
-                  ? `Saved as ${savedAs}`
-                  : 'Address and prefix, e.g. 192.168.5.0/24'
+                : hint?.kind === 'public'
+                  ? (
+                      <>
+                        An internet (public) IP: it belongs on the Lines page.{' '}
+                        <button type="button" className="font-medium text-accent underline" onClick={() => addAsLine(hint.ip)}>
+                          Add it as an internet line
+                        </button>
+                      </>
+                    )
+                  : hint?.kind === 'host'
+                    ? (
+                        <>
+                          Use the whole range:{' '}
+                          <button type="button" className="font-mono font-medium text-accent underline" onClick={() => set({ cidr: hint.suggestion })}>
+                            {hint.suggestion}
+                          </button>
+                        </>
+                      )
+                    : savedAs
+                      ? `Saved as ${savedAs}`
+                      : 'Address and prefix, e.g. 192.168.5.0/24'
             }
           >
             {(p) => (

@@ -4,7 +4,9 @@ import {
   cidrSavedAs,
   gatewayError,
   initialNetworkForm,
+  isPublicIpv4,
   networkBody,
+  networkInputHint,
   parseCidr,
   removeBlockReason,
   vlanError,
@@ -47,6 +49,19 @@ describe('network form checks', () => {
     expect(cidrError('192.168.5.0/24')).toBeNull()
     expect(cidrError('fd00:10::/64')).toBeNull()
     expect(cidrSavedAs('192.168.5.7/24')).toBe('192.168.5.0/24')
+  })
+
+  it('sends a public IP to the Lines page and offers the /24 for an office address', () => {
+    expect(networkInputHint('115.241.72.138')).toEqual({ kind: 'public', ip: '115.241.72.138' })
+    expect(networkInputHint('115.241.72.138/32')).toEqual({ kind: 'public', ip: '115.241.72.138' })
+    expect(cidrError('115.241.72.138')).toMatch(/internet \(public\) IP/)
+    expect(networkInputHint('192.168.5.67')).toEqual({ kind: 'host', suggestion: '192.168.5.0/24' })
+    expect(cidrError('192.168.5.67')).toMatch(/192\.168\.5\.0\/24/)
+    expect(networkInputHint('192.168.5.0/24')).toBeNull()
+    expect(networkInputHint('115.241.72.136/29')).toBeNull() // a public block with a range is left alone
+    expect(isPublicIpv4('115.241.72.138')).toBe(true)
+    for (const ip of ['10.1.2.3', '172.20.0.1', '192.168.72.5', '100.64.0.9', '127.0.0.1', '169.254.1.1', '224.0.0.1'])
+      expect(isPublicIpv4(ip)).toBe(false)
     expect(cidrSavedAs('192.168.5.0/24')).toBeNull()
   })
 

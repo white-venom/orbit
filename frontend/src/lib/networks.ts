@@ -59,11 +59,42 @@ export function parseCidr(v: string): { network: string; prefix: number; base: n
   return { network: `${intToIpv4(base)}/${prefix}`, prefix, base, mask }
 }
 
+/** True for an IPv4 address outside the private, shared (CGNAT), loopback, link-local and multicast ranges:
+ *  an internet (public) address, such as a leased line's static IP. */
+export function isPublicIpv4(ip: string): boolean {
+  const n = ipv4ToInt(ip)
+  if (n === null) return false
+  const inRange = (base: string, prefix: number) => {
+    const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0
+    return ((n & mask) >>> 0) === ipv4ToInt(base)
+  }
+  const notPublic: [string, number][] = [
+    ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+    ['172.16.0.0', 12], ['192.168.0.0', 16], ['224.0.0.0', 3],
+  ]
+  return !notPublic.some(([base, prefix]) => inRange(base, prefix))
+}
+
+/** Help for an address typed without a usable range: a public IP (alone or /32) belongs on the Lines page
+ *  (an internet line's static IP), an office address alone gets its /24 as a one-click suggestion. */
+export function networkInputHint(v: string): { kind: 'public'; ip: string } | { kind: 'host'; suggestion: string } | null {
+  const s = v.trim()
+  const ip = s.endsWith('/32') ? s.slice(0, -3) : s
+  if (ipv4ToInt(ip) === null) return null
+  if (isPublicIpv4(ip)) return { kind: 'public', ip }
+  if (s.includes('/')) return null
+  const p = parseCidr(`${ip}/24`)
+  return p ? { kind: 'host', suggestion: p.network } : null
+}
+
 /** Error text for the Network field, or null when it is fine. IPv6 is left to the server. */
 export function cidrError(v: string): string | null {
   const s = v.trim()
   if (!s) return 'Enter the network, e.g. 192.168.5.0/24'
   if (s.includes(':')) return /^[0-9a-f:.]+\/\d{1,3}$/i.test(s) ? null : 'Not a valid network, e.g. 192.168.5.0/24'
+  const hint = networkInputHint(s)
+  if (hint?.kind === 'public') return 'This is an internet (public) IP, not an office network. Add it on the Lines page.'
+  if (hint?.kind === 'host') return `Add the whole range, e.g. ${hint.suggestion}`
   const p = parseCidr(s)
   if (!p) return 'Not a valid network, e.g. 192.168.5.0/24'
   if (p.prefix < 8) return 'Too large: use /8 or smaller (a bigger number after the slash)'
