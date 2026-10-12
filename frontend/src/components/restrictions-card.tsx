@@ -13,8 +13,10 @@ import {
   deviceStateView,
   hasRestrictionsTab,
   MODE_LABEL,
+  parseSiteText,
   restrictionsApi,
   settingStateView,
+  siteListError,
   unlockChoices,
   useDeviceRestrictions,
   useRestrictionsSummary,
@@ -35,6 +37,7 @@ import { StatTile } from '@/components/ui/stat-tile'
 import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
+import { SiteListEditor } from '@/components/site-list-editor'
 
 const textareaCls =
   'min-h-20 w-full resize-y rounded-md border border-border-strong bg-surface px-2.5 py-2 text-base text-text placeholder:text-subtle transition-colors duration-[120ms] hover:border-muted focus-visible:border-ring dark:bg-surface-2 aria-[invalid=true]:border-crit-dot'
@@ -178,6 +181,12 @@ function RestrictionsBody({ r, catalog }: { r: DeviceRestrictions; catalog: Cata
               {MODE_LABEL[s.mode]}
               {s.key === 'wifi_office_only' && s.ssids.length ? ` · ${s.ssids.join(', ')}` : ''}
             </span>
+            {s.key === 'websites' && s.sites?.length ? (
+              <span className="text-xs text-subtle" title={s.sites.join('\n')}>
+                {s.sites.slice(0, 5).join(', ')}
+                {s.sites.length > 5 ? `, and ${s.sites.length - 5} more` : ''}
+              </span>
+            ) : null}
           </span>
         ),
     },
@@ -590,6 +599,7 @@ function ExceptionDialog({
   const [mode, setMode] = useState<Mode>('enforce')
   const [value, setValue] = useState(current?.value ?? def?.values[0]?.value ?? '')
   const [ssids, setSsids] = useState((current?.ssids ?? []).join(', '))
+  const [siteText, setSiteText] = useState((current?.sites ?? []).join('\n'))
   const [note, setNote] = useState('')
   const [openedAt] = useState(() => Date.now())
   const [until, setUntil] = useState(() => localInput(openedAt + 7 * DAY_MS))
@@ -608,6 +618,7 @@ function ExceptionDialog({
         mode,
         value,
         ssids: setting === 'wifi_office_only' ? ssids.split(',').map((s) => s.trim()).filter(Boolean) : [],
+        sites: setting === 'websites' ? parseSiteText(siteText) : [],
         note: note.trim(),
         until: new Date(until).toISOString(),
       }),
@@ -634,7 +645,10 @@ function ExceptionDialog({
             loading={go.isPending}
             onClick={() => {
               setTouched(true)
-              if (note.trim().length >= 3 && !untilError) go.mutate()
+              const siteBad =
+                setting === 'websites' && mode !== 'off' ? siteListError(siteText, mode === 'enforce' && value === 'allow') : null
+              setError(siteBad)
+              if (note.trim().length >= 3 && !untilError && !siteBad) go.mutate()
             }}
           >
             Save exception
@@ -653,6 +667,7 @@ function ExceptionDialog({
                 setSetting(key)
                 const cur = r.settings.find((s) => s.key === key)
                 setValue(cur?.value ?? options.find((c) => c.key === key)?.values[0]?.value ?? '')
+                setSiteText((cur?.sites ?? []).join('\n'))
               }}
             >
               {options.map((c) => (
@@ -691,6 +706,15 @@ function ExceptionDialog({
           <Field label="Office Wi-Fi networks (SSIDs)" help="Separate them with commas.">
             {(p) => <Input {...p} value={ssids} onChange={(e) => setSsids(e.target.value)} />}
           </Field>
+        ) : null}
+        {setting === 'websites' && mode !== 'off' ? (
+          <SiteListEditor
+            label={value === 'allow' ? 'Sites that may open on this PC' : 'Sites blocked on this PC'}
+            text={siteText}
+            onChange={setSiteText}
+            max={900}
+            help="Replaces the group's list for this PC only (it starts from the list in force now)."
+          />
         ) : null}
         <Field
           label="Ends on"

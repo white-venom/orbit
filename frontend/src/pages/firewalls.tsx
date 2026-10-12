@@ -5,14 +5,14 @@ import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { useFirewalls, useTree } from '@/lib/queries'
 import { formatBps, formatDuration, formatNumber, formatPct, DASH } from '@/lib/format'
-import { BRAND_LABEL, CONNECT_GUIDE, CONNECT_STEPS, firewallHasNoData } from '@/lib/firewall'
+import { BRAND_LABEL, CONNECT_GUIDE, CONNECT_STEPS, firewallHasNoData, intakeSummary } from '@/lib/firewall'
 import { healthStatus, lineStatus, onlineStatus } from '@/lib/status'
 import { cn } from '@/lib/utils'
-import type { Firewall, FirewallTestResult } from '@/lib/types'
+import type { Firewall, FirewallTestResult, LogIntake } from '@/lib/types'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/dialog'
-import { EmptyState, ErrorState, Freshness, KeyValue, PageHeader, Skeleton } from '@/components/ui/feedback'
+import { Banner, EmptyState, ErrorState, Freshness, KeyValue, PageHeader, Skeleton } from '@/components/ui/feedback'
 import { StatusBadge, StatusText } from '@/components/ui/status'
 import { Popover } from '@/components/ui/popover'
 import { useToast } from '@/components/ui/toast'
@@ -297,6 +297,19 @@ function RemoveFirewallDialog({ f, onClose }: { f: Firewall; onClose: () => void
   )
 }
 
+/** What the log receivers took in and dropped (security review C6): a warning when their limits dropped anything. */
+function LogIntakeBanner({ intake }: { intake: LogIntake }) {
+  const { lost, parts } = intakeSummary(intake)
+  return (
+    <Banner kind={lost > 0 ? 'warn' : 'info'} title={`Log intake, last ${intake.window_hours} hours`} className="mb-4">
+      {parts.join('. ')}.
+      {lost > 0
+        ? " Over the rate limit means a sender passed 1,000 syslog messages a second (3,000 for all firewalls together) or 600 traps a minute; those are not kept. Check the firewall's log settings, or who else sends to Orbit."
+        : null}
+    </Banner>
+  )
+}
+
 export function FirewallsPage() {
   const q = useFirewalls()
   const tree = useTree()
@@ -321,6 +334,7 @@ export function FirewallsPage() {
           </>
         }
       />
+      {q.data?.intake ? <LogIntakeBanner intake={q.data.intake} /> : null}
       {q.isError && !q.data ? (
         <Card>
           <ErrorState error={q.error} onRetry={() => void q.refetch()} />

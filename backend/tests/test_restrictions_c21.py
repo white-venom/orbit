@@ -114,6 +114,7 @@ def test_looser_room_or_device_profile_needs_the_unlock_right(admin: TestClient)
             "mode": "enforce",
             "value": "5" if sd.key == "screen_lock" else sd.values[-1],
             "ssids": ["HO"] if sd.key == "wifi_office_only" else [],
+            "sites": ["broker.in"] if sd.key == "websites" else [],  # allow only needs a site
         }
         for sd in rx.SETTINGS
     }

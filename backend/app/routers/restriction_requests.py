@@ -9,6 +9,7 @@ policy, never the update identity):
 Dashboard (Restrictions -> Requests). Reading needs one of restrictions.view / .assign / .unlock and shows the devices
 in the user's view; deciding needs restrictions.unlock and the device in the user's manage scope:
 - GET  /restrictions/requests?status=pending|history&device_id=
+- GET  /restrictions/requests/count          {pending, as_of}: the Restrictions nav badge (cheap; polled)
 - POST /restrictions/requests/{id}/approve  {minutes?, note?}: an unlock through the unlock endpoint (guard rails,
                                             step-up); audit restrictions.request_approve
 - POST /restrictions/requests/{id}/decline  {note?}; audit restrictions.request_decline
@@ -98,6 +99,11 @@ class UsbRequestOut(BaseModel):
 class UsbRequestList(BaseModel):
     items: list[UsbRequestOut]
     pending: int  # waiting for IT now, in the user's view (the tab's count)
+    as_of: Ts
+
+
+class UsbRequestCount(BaseModel):
+    pending: int  # waiting for IT now, in the user's view (the Restrictions nav badge)
     as_of: Ts
 
 
@@ -324,13 +330,27 @@ def list_requests(
             RestrictionRequest.created_at.desc(), RestrictionRequest.id.desc()
         )
     rows = [(r, d) for r, d in db.execute(q.limit(500)).unique().all()]
-    count_q = select(func.count(RestrictionRequest.id)).join(Device, Device.id == RestrictionRequest.device_id)
-    filt = scope.device_filter()
-    if filt is not None:
-        count_q = count_q.where(filt)
-    pending = int(db.scalar(count_q.where(RestrictionRequest.state == "pending")) or 0)
     signed = _signed_in(provider, rows) if status == "pending" else None
-    return UsbRequestList(items=_rows_out(db, rows, user, scope, now, signed), pending=pending, as_of=now)
+    items = _rows_out(db, rows, user, scope, now, signed)
+    return UsbRequestList(items=items, pending=_pending_count(db, scope, now), as_of=now)
+
+
+def _pending_count(db: Session, scope: Scope, now: datetime) -> int:
+    """Requests waiting for IT on the devices the user sees (one past its hour counts as expired, without a write)."""
+    q = (
+        select(func.count(RestrictionRequest.id))
+        .join(Device, Device.id == RestrictionRequest.device_id)
+        .where(RestrictionRequest.state == "pending", RestrictionRequest.expires_at > now)
+    )
+    filt = scope.device_filter()
+    return int(db.scalar(q.where(filt) if filt is not None else q) or 0)
+
+
+@router.get("/restrictions/requests/count", response_model=UsbRequestCount)
+def count_requests(db: DbDep, scope: ScopeDep, user: ReadDep) -> UsbRequestCount:
+    """Only the number waiting (the nav badge polls it): no rows, no call to the monitoring provider, no write."""
+    now = utcnow()
+    return UsbRequestCount(pending=_pending_count(db, scope, now), as_of=now)
 
 
 def _visible(db: Session, scope: Scope, request_id: int) -> tuple[RestrictionRequest, Device]:

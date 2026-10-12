@@ -31,6 +31,7 @@ $script:PolicySettings = [ordered]@{
     wifi_office_only  = @('off', 'on')
     tethering         = @('allowed', 'blocked')
     cloud_drives      = @('allowed', 'blocked')
+    websites          = @('block', 'allow')   # + lists: sites (block these / allow only these) and always_allow
     screen_lock       = @('off')    # or the minutes '1'..'120' as a string; a smaller number is stricter
 }
 # The most permissive value of each setting. Enforcing it never writes or deletes anything of its own: Orbit only puts
@@ -39,6 +40,7 @@ $script:PolPermissive = @{
     usb_storage = 'allowed'; cd_dvd = 'allowed'; phones_storage = 'allowed'; autorun = 'allowed'; downloads = 'allowed'; uploads = 'allowed'
     rdp_clipboard = 'allowed'; rdp_drives = 'allowed'; rdp_devices = 'allowed'; clipboard_history = 'allowed'; remote_tools = 'allowed'
     wifi_office_only = 'off'; tethering = 'allowed'; cloud_drives = 'allowed'; screen_lock = 'off'
+    websites = 'none'   # no value of its own: an empty block list is handled in Get-OrbitDesired
 }
 $script:PolicyModes = @('off', 'report', 'enforce')
 $script:PolicyStates = @('ok', 'drift', 'conflict', 'restart_pending', 'waiting_window', 'report_only', 'unlocked', 'not_supported', 'error', 'off')
@@ -76,6 +78,10 @@ $script:PolicyPrograms = [ordered]@{
     }
     cloud_drives = [ordered]@{ 'googledrivefs' = 'Google Drive'; 'googledrivesync' = 'Google Drive'; 'dropbox' = 'Dropbox' }
 }
+# Website lists (setting websites): at most this many sites and always-allowed sites per policy (the server's limits are
+# lower: 900 and 52), so a browser's list never passes its 1000 entries.
+$script:PolMaxSites = 900
+$script:PolMaxAllow = 60
 $script:PolicyMaxBytes = 256KB
 
 # ---------------------------------------------------------------- small helpers
@@ -194,10 +200,11 @@ function Save-PolJsonFile {
 }
 
 function New-PolTarget {
-    # What Orbit applies for one setting: mode, value, Wi-Fi names.
-    param([string]$Mode = 'off', $Value = $null, $Ssids = @())
-    if ($Mode -eq 'off') { $Value = $null; $Ssids = @() }
-    return [ordered]@{ mode = $Mode; value = $Value; ssids = @($Ssids | Where-Object { $null -ne $_ }) }
+    # What Orbit applies for one setting: mode, value, and its list: Wi-Fi names (wifi_office_only) or sites (websites;
+    # Allow = the always-allowed sites).
+    param([string]$Mode = 'off', $Value = $null, $Ssids = @(), $Allow = @())
+    if ($Mode -eq 'off') { $Value = $null; $Ssids = @(); $Allow = @() }
+    return [ordered]@{ mode = $Mode; value = $Value; ssids = @($Ssids | Where-Object { $null -ne $_ }); allow = @($Allow | Where-Object { $null -ne $_ }) }
 }
 
 function ConvertTo-PolTarget {
@@ -205,16 +212,18 @@ function ConvertTo-PolTarget {
     param($Object)
     $m = [string](Get-PolProp $Object 'mode')
     if ($script:PolicyModes -cnotcontains $m) { return (New-PolTarget 'off') }
-    return (New-PolTarget $m (Get-PolProp $Object 'value') @(Get-PolProp $Object 'ssids'))
+    return (New-PolTarget $m (Get-PolProp $Object 'value') @(Get-PolProp $Object 'ssids') @(Get-PolProp $Object 'allow'))
 }
 
 function Test-PolSameTarget {
     param($A, $B)
     if ($null -eq $A -or $null -eq $B) { return $false }
     if ([string]$A.mode -cne [string]$B.mode -or [string]$A.value -cne [string]$B.value) { return $false }
-    $sa = @(@($A.ssids) | Sort-Object); $sb = @(@($B.ssids) | Sort-Object)
-    if ($sa.Count -ne $sb.Count) { return $false }
-    for ($i = 0; $i -lt $sa.Count; $i++) { if ([string]$sa[$i] -cne [string]$sb[$i]) { return $false } }
+    foreach ($prop in @('ssids', 'allow')) {
+        $sa = @(@($A[$prop]) | Where-Object { $null -ne $_ } | Sort-Object); $sb = @(@($B[$prop]) | Where-Object { $null -ne $_ } | Sort-Object)
+        if ($sa.Count -ne $sb.Count) { return $false }
+        for ($i = 0; $i -lt $sa.Count; $i++) { if ([string]$sa[$i] -cne [string]$sb[$i]) { return $false } }
+    }
     return $true
 }
 
@@ -236,6 +245,33 @@ function Test-PolSsid {
     if ([Text.Encoding]::UTF8.GetByteCount($Ssid) -gt 32) { return $false }
     if ($Ssid -match '[\x00-\x1f\x7f"]' -or $Ssid -match '\p{Cf}' -or $Ssid.EndsWith('\')) { return $false }
     return $true
+}
+
+function Test-PolSite {
+    # A website pattern the browsers' list policies take: [http://|https://][.]host[:port][/path], lower-case host, no
+    # wildcard, at most 200 characters. The server (text_rules.site_problem) uses the same rule and also saves
+    # "*.site.com" as "site.com".
+    param($Site)
+    if ($Site -isnot [string] -or $Site.Length -eq 0 -or $Site.Length -gt 200) { return $false }
+    $label = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+    $m = [regex]::Match($Site, ('^(?<scheme>https?://)?(?<dot>\.)?(?<host>' + $label + '(?:\.' + $label + ')*)(?::(?<port>\d{1,5}))?(?<path>/[A-Za-z0-9\-._~%/+=,;:@!$()&]*)?\z'), [Text.RegularExpressions.RegexOptions]::None)
+    if (-not $m.Success) { return $false }
+    if ($m.Groups['port'].Success -and ([int]$m.Groups['port'].Value -lt 1 -or [int]$m.Groups['port'].Value -gt 65535)) { return $false }
+    return $true
+}
+
+function Get-PolSiteList {
+    # A list of sites from the server's answer, checked: @{ Items; Why }. $Raw is the property as an array (Get-PolPropRaw).
+    param($Raw, [string]$Name, [int]$Max, [switch]$NeedOne)
+    if ($Raw -isnot [array]) { return @{ Items = @(); Why = "$Name must be a list of sites" } }
+    $items = @()
+    foreach ($s in $Raw) {
+        if (-not (Test-PolSite $s)) { return @{ Items = @(); Why = "site '$(Get-PolClip $s 40)' in $Name is not allowed (use example.com, https://example.com/page or example.com:8443)" } }
+        if ($items -cnotcontains $s) { $items += $s }
+    }
+    if ($items.Count -gt $Max) { return @{ Items = @(); Why = "$Name lists more than $Max sites" } }
+    if ($NeedOne -and $items.Count -eq 0) { return @{ Items = @(); Why = "$Name must list at least one site" } }
+    return @{ Items = $items; Why = $null }
 }
 
 function Test-PolValue {
@@ -346,11 +382,11 @@ function ConvertFrom-OrbitPolicyText {
         $why = $null
         if (-not (Test-PolObject $e)) { $why = 'not an object' }
         else {
-            $allowedKeys = @('mode', 'value'); if ($name -eq 'wifi_office_only') { $allowedKeys += 'ssids' }
+            $allowedKeys = @('mode', 'value'); if ($name -eq 'wifi_office_only') { $allowedKeys += 'ssids' }; if ($name -eq 'websites') { $allowedKeys += @('sites', 'always_allow') }
             foreach ($k in $e.PSObject.Properties) { if ($allowedKeys -cnotcontains $k.Name) { $errs.Add("setting '$name': unknown key '$(Get-PolClip $k.Name 40)' ignored") } }
             $mode = Get-PolProp $e 'mode'
             $value = Get-PolProp $e 'value'
-            $ssids = @()
+            $ssids = @(); $allow = @()
             if ($script:PolicyModes -cnotcontains $mode) { $why = "unknown mode '$(Get-PolClip $mode 30)'" }
             elseif ($mode -ne 'off' -and -not (Test-PolValue $name $value)) { $why = "unknown value '$(Get-PolClip $value 30)'" }
             elseif ($name -eq 'wifi_office_only' -and $mode -ne 'off' -and $value -eq 'on') {
@@ -364,9 +400,20 @@ function ConvertFrom-OrbitPolicyText {
                     if (-not $why -and ($ssids.Count -eq 0 -or $ssids.Count -gt 32)) { $why = 'ssids must list 1 to 32 office Wi-Fi names' }
                 }
             }
+            elseif ($name -eq 'websites' -and $mode -ne 'off') {
+                # The block / allow list rides in the target's ssids slot (sites) and allow slot (always allowed).
+                $rawSites = Get-PolPropRaw $e 'sites'
+                $rawAllow = Get-PolPropRaw $e 'always_allow'
+                if ($null -eq $rawAllow) { $rawAllow = @() }
+                $ls = Get-PolSiteList $rawSites 'sites' $script:PolMaxSites -NeedOne:($value -ceq 'allow')
+                if ($ls.Why) { $why = $ls.Why } else {
+                    $la = Get-PolSiteList $rawAllow 'always_allow' $script:PolMaxAllow
+                    if ($la.Why) { $why = $la.Why } else { $ssids = @($ls.Items); $allow = @($la.Items) }
+                }
+            }
         }
         if ($why) { $errs.Add("setting '$name': $why; the last applied state is kept"); $settings[$name] = [ordered]@{ invalid = $true; why = $why }; continue }
-        $settings[$name] = New-PolTarget $mode $value $ssids
+        $settings[$name] = New-PolTarget $mode $value $ssids $allow
     }
 
     $unlocks = @()
@@ -415,12 +462,48 @@ function Test-PolStricter {
     $nm = Get-PolModeRank $New.mode; $om = Get-PolModeRank $Old.mode
     if ($nm -ne $om) { return ($nm -gt $om) }
     if ($nm -eq 0) { return $false }
+    if ($Setting -eq 'websites') { return (Test-PolWebsitesStricter $New $Old) }
     $nv = Get-PolValueRank $Setting $New.value; $ov = Get-PolValueRank $Setting $Old.value
     if ($nv -ne $ov) { return ($nv -gt $ov) }
     if ($Setting -eq 'wifi_office_only' -and $New.value -eq 'on') {
         foreach ($s in @($Old.ssids)) { if (@($New.ssids) -cnotcontains $s) { return $true } }
     }
     return $false
+}
+
+function Get-PolSiteHost {
+    # The host of a site pattern (Test-PolSite form): no scheme, leading dot, port or path.
+    param([string]$Site)
+    $h = ($Site -replace '^https?://', '').TrimStart('.')
+    return (($h -split '[:/]', 2)[0])
+}
+
+function Test-PolSitesOverlap {
+    # True when a site of list A and a site of list B can match the same page: the same host, or one host is a
+    # subdomain of the other (paths are ignored, so this errs on the side of "they overlap").
+    # (PowerShell names ignore case: the loop variables must not be $a / $b.)
+    param($ListA, $ListB)
+    foreach ($siteA in @($ListA)) {
+        $ha = Get-PolSiteHost $siteA
+        foreach ($siteB in @($ListB)) {
+            $hb = Get-PolSiteHost $siteB
+            if ($ha -ceq $hb -or $ha.EndsWith('.' + $hb) -or $hb.EndsWith('.' + $ha)) { return $true }
+        }
+    }
+    return $false
+}
+
+function Test-PolWebsitesStricter {
+    # Both enforced. The sites ride in the target's ssids slot, the always-allowed ones in its allow slot.
+    #   block -> block: a site added;  allow -> allow: a site dropped;  block -> allow: always (every other site closes);
+    #   allow -> block: only when a blocked site overlaps one that was allowed. Fewer always-allowed sites: stricter.
+    param($New, $Old)
+    foreach ($s in @($Old.allow)) { if (@($New.allow) -cnotcontains $s) { return $true } }
+    $newSites = @(@($New.ssids) | Where-Object { $_ }); $oldSites = @(@($Old.ssids) | Where-Object { $_ })
+    if ($New.value -ceq 'block' -and $Old.value -ceq 'block') { foreach ($s in $newSites) { if ($oldSites -cnotcontains $s) { return $true } }; return $false }
+    if ($New.value -ceq 'allow' -and $Old.value -ceq 'allow') { foreach ($s in $oldSites) { if ($newSites -cnotcontains $s) { return $true } }; return $false }
+    if ($New.value -ceq 'allow') { return $true }
+    return (Test-PolSitesOverlap $newSites $oldSites)
 }
 
 # ---------------------------------------------------------------- context, facts, simulation
@@ -838,7 +921,7 @@ function Get-OrbitDesired {
     #   Restart  Windows applies the change fully only after a restart (storage access rights, per-direction clipboard)
     #   Supported = $false + Detail when this PC can't do it (edition, Windows version, not an RDP host, no Wi-Fi).
     # Slots are filled even when not supported, so the actual state can still be read.
-    param([string]$Setting, [string]$Value, [string[]]$Ssids = @(), $Facts, [string]$PolicyDir)
+    param([string]$Setting, [string]$Value, [string[]]$Ssids = @(), $Facts, [string]$PolicyDir, [string[]]$Allow = @())
     $d = @{ Supported = $true; Detail = $null; Slots = @(); Wlan = $null; Programs = @(); AppLockerSet = $null; Restart = $false
             Permissive = ($script:PolPermissive[$Setting] -ceq $Value) }   # Permissive: Slots describe the value, but Orbit writes none of them
     $one = { param($on) if ($on) { 1 } else { $null } }
@@ -933,6 +1016,26 @@ function Get-OrbitDesired {
             if ($Value -eq 'on') { $d.Wlan = @($Ssids) }
             if (-not $Facts.wlan -and $Value -eq 'on') { $d.Supported = $false; $d.Detail = 'no Wi-Fi adapter on this PC' }
         }
+        'websites' {
+            # Chrome / Edge / Brave: URLBlocklist + URLAllowlist (values 1..n); Firefox: WebsiteFilter Block + Exceptions
+            # (match patterns). $Ssids = the sites, $Allow = Orbit itself and the never-block sites (always open).
+            $sites = @($Ssids | Where-Object { $_ }); $open = @($Allow | Where-Object { $_ })
+            if ($Value -ceq 'allow') { $block = @('*'); $pass = @($sites + $open | Select-Object -Unique); $ffBlock = @('<all_urls>') }
+            else { $block = $sites; $pass = $open; $ffBlock = @($sites | ForEach-Object { ConvertTo-PolFirefoxPattern $_ } | Where-Object { $_ }) }
+            $ffPass = @($pass | ForEach-Object { ConvertTo-PolFirefoxPattern $_ } | Where-Object { $_ })
+            if ($block.Count -eq 0) { $d.Permissive = $true }   # nothing to block: write nothing, only put back what Orbit set before
+            else {
+                # Up to ~3,800 slots for a full list: collected in a List (array += would copy the array each time).
+                $slots = New-Object 'System.Collections.Generic.List[object]'
+                foreach ($b in $script:PolBrowsers.Values) {
+                    for ($i = 0; $i -lt $block.Count; $i++) { $slots.Add((New-PolRegSlot ($b + '\URLBlocklist') ([string]($i + 1)) $block[$i] 'String')) }
+                    for ($i = 0; $i -lt $pass.Count; $i++) { $slots.Add((New-PolRegSlot ($b + '\URLAllowlist') ([string]($i + 1)) $pass[$i] 'String')) }
+                }
+                for ($i = 0; $i -lt $ffBlock.Count; $i++) { $slots.Add((New-PolRegSlot ($script:PolFirefox + '\WebsiteFilter\Block') ([string]($i + 1)) $ffBlock[$i] 'String')) }
+                for ($i = 0; $i -lt $ffPass.Count; $i++) { $slots.Add((New-PolRegSlot ($script:PolFirefox + '\WebsiteFilter\Exceptions') ([string]($i + 1)) $ffPass[$i] 'String')) }
+                $d.Slots = $slots.ToArray()
+            }
+        }
         'tethering' {
             if ($Value -eq 'blocked') {
                 # Mobile hotspot (icssvc) and Internet Connection Sharing (SharedAccess) off; phone USB network adapters
@@ -952,6 +1055,21 @@ function Get-OrbitDesired {
         }
     }
     return $d
+}
+
+function ConvertTo-PolFirefoxPattern {
+    # A site pattern (Test-PolSite form) as a Firefox match pattern: scheme or *, the host with its subdomains (an exact
+    # host with a leading dot, and an IP address), the path as a prefix. A port is dropped (match patterns have none).
+    # $null for anything else (never "<all_urls>": in a block list that would close every site).
+    param([string]$Site)
+    # The scheme counts only with its "://" (else "httpbin.org" would read as scheme "http" + host "bin.org").
+    $m = [regex]::Match($Site, '^(?:(?<scheme>https?)://)?(?<dot>\.)?(?<host>[^:/]+)(?::\d+)?(?<path>/.*)?\z')
+    if (-not $m.Success) { return $null }
+    $scheme = $(if ($m.Groups['scheme'].Success) { $m.Groups['scheme'].Value } else { '*' })
+    $hostName = $m.Groups['host'].Value
+    if (-not $m.Groups['dot'].Success -and $hostName -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { $hostName = '*.' + $hostName }
+    $path = $(if ($m.Groups['path'].Success -and $m.Groups['path'].Value.Length -gt 1) { $m.Groups['path'].Value + '*' } else { '/*' })
+    return ($scheme + '://' + $hostName + $path)
 }
 
 function Test-PolRsdSlot { param($Slot) return ([string]$Slot.Path).StartsWith($script:PolRsd, [StringComparison]::OrdinalIgnoreCase) }
@@ -1054,6 +1172,14 @@ function Get-OrbitActualValue {
             if ($u.Count -eq 1) { foreach ($k in $script:PolicySettings.downloads) { if ($script:DownloadValues[$k] -eq $u[0]) { return $k } } }
             return 'other'
         }
+        'websites' {
+            # Chrome / Edge / Brave must agree on the first URLBlocklist entry: "*" = allow only, a site = block list.
+            $firsts = @(foreach ($b in $script:PolBrowsers.Values) { $v = Read-OrbitRegValue $Ctx ($b + '\URLBlocklist') '1'; if ($v.Exists) { [string]$v.Data } else { '' } })
+            $u = @($firsts | Select-Object -Unique)
+            if ($u.Count -ne 1) { return 'other' }
+            if ($u[0] -eq '') { return 'none' }
+            if ($u[0] -ceq '*') { return 'allow' }; return 'block'
+        }
         'remote_tools' { if (Test-OrbitProgramsBlocked $Ctx $Setting $State $NowUtc) { return 'blocked' }; return 'allowed' }
         'cloud_drives' {
             $od = Read-OrbitRegValue $Ctx $script:PolOneDrive 'DisableFileSyncNGSC'
@@ -1114,7 +1240,7 @@ function Get-OrbitPolicySettingsReport {
         $st = 'off'
         if (@('not_supported', 'waiting_window', 'unlocked', 'error') -contains $engine) { $st = $engine }
         elseif ($target.mode -eq 'enforce') {
-            $d = Get-OrbitDesired -Setting $name -Value $target.value -Ssids @($target.ssids) -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir
+            $d = Get-OrbitDesired -Setting $name -Value $target.value -Ssids @($target.ssids) -Allow @($target.allow) -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir
             $re = @(Get-PolProp $s 'reapplies' | Where-Object { $c = ConvertFrom-PolIso $_; $c -and ($NowUtc - $c).TotalHours -lt 24 })
             $chk = Test-OrbitDesiredState $Ctx $name $d $State $NowUtc
             if ($re.Count -ge 3) { $st = 'conflict'; $detail = "re-applied $($re.Count) times in 24 h; something on the PC keeps changing it back" + $(if (-not $chk.Ok) { ' (' + $chk.Detail + ')' } else { '' }) }

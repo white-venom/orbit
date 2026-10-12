@@ -117,7 +117,9 @@ def test_first_start_makes_report_only_profiles(tmp_path: Path) -> None:
         }
         for p in profiles.values():
             assert set(p.settings) == set(rx.SETTING_KEYS)
-            assert {s["mode"] for s in p.settings.values()} == {"report"}, p.name
+            # Websites stays off: it has no site list until an admin writes one.
+            assert {s["mode"] for k, s in p.settings.items() if k != "websites"} == {"report"}, p.name
+            assert p.settings["websites"] == {"mode": "off", "value": "block", "sites": []}
         a = rx.Assignments.load(db)
         assert a.default == profiles["Standard office"].id
         assert a.rdp_hosts == profiles["RDP servers / shared PCs"].id

@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     zabbix_line_group: str = "Orbit/Lines"
     # Firewall syslog files (infra/syslog/syslog-ng.conf), read for "threats blocked 24h". Empty = off.
     syslog_dir: str = "/var/log/orbit-syslog"
+    # The SNMP trap receiver's volume (read-only): only its intake counters (orbit-intake/, infra/snmptraps/
+    # orbit-trap-limit.sh) are read, for the Firewalls page's "Log intake" line. Empty = off.
+    snmptrap_dir: str = "/var/lib/orbit-snmptraps"
     # Comma separated list, e.g. "http://localhost:5173,https://orbit.office.lan"
     cors_origins: str = ""
     # Extra browser origins allowed to send POST/PATCH/DELETE (CSRF check), comma separated,

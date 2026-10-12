@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+from dataclasses import asdict
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -10,12 +11,23 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from .. import audit
-from ..deps import DbDep, ProviderDep, ScopeDep, require_permission
+from ..config import Settings
+from ..deps import DbDep, ProviderDep, ScopeDep, SettingsDep, require_permission
 from ..errors import ApiError, not_found
 from ..firewalls import credentials as fwcreds
+from ..firewalls import intake
 from ..firewalls.credentials import ApiCredentials
 from ..models import Branch, Event, Firewall, Line, Network, User
-from ..schemas import FirewallIn, FirewallList, FirewallOut, FirewallPatch, FirewallTestOut
+from ..schemas import (
+    FirewallIn,
+    FirewallList,
+    FirewallOut,
+    FirewallPatch,
+    FirewallTestOut,
+    LogIntakeOut,
+    SyslogIntakeOut,
+    TrapIntakeOut,
+)
 from ..scope import Scope, require_branch
 from ..security import SecretBox
 from ..timeutil import utcnow
@@ -81,12 +93,26 @@ def _api_audit(creds: ApiCredentials | None) -> dict[str, object]:
     }
 
 
+def _intake(settings: Settings) -> LogIntakeOut | None:
+    """The log receivers' counters in the last 24 hours (security review C6), or None when there are none."""
+    found = intake.reader_for(settings.syslog_dir, settings.snmptrap_dir).read()
+    if found is None:
+        return None
+    return LogIntakeOut(
+        window_hours=found.window_hours,
+        syslog=SyslogIntakeOut(**asdict(found.syslog)) if found.syslog else None,
+        traps=TrapIntakeOut(**asdict(found.traps)) if found.traps else None,
+    )
+
+
 @router.get("", response_model=FirewallList)
-def list_firewalls(db: DbDep, provider: ProviderDep, scope: ScopeDep, _: ViewDep) -> FirewallList:
+def list_firewalls(
+    db: DbDep, provider: ProviderDep, scope: ScopeDep, settings: SettingsDep, _: ViewDep
+) -> FirewallList:
     fws = [f for f in db.scalars(select(Firewall).order_by(Firewall.id)).all() if scope.sees_branch(f.branch_id)]
     lines = list(db.scalars(select(Line)).all())
     live = provider.firewall_live(fws, lines)
-    return FirewallList(items=[firewall_out(f, live.get(f.id)) for f in fws], as_of=utcnow())
+    return FirewallList(items=[firewall_out(f, live.get(f.id)) for f in fws], as_of=utcnow(), intake=_intake(settings))
 
 
 @router.get("/{fw_id}", response_model=FirewallOut)

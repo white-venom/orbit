@@ -1,4 +1,5 @@
-// Phase 3 "Ask IT for USB access" on the demo data: Control → Restrictions → USB requests (the count on the tab, the
+// Phase 3 "Ask IT for USB access" on the demo data: Control → Restrictions → USB requests (the count on the tab and on
+// the menu item, the
 // waiting list, approve with "Confirm it's you" = an unlock, decline with a note, the history), axe in light and dark,
 // 375 px, English only. The unlock it makes is ended again (the e2e specs share one database).
 import { expect, test, type Page } from '@playwright/test'
@@ -36,6 +37,9 @@ test.describe('USB access requests', () => {
     const tab = page.getByRole('tab', { name: /^USB requests/ })
     await expect(tab).toBeVisible()
     await expect(tab).toHaveAccessibleName(new RegExp(`^USB requests\\s*${waiting.length} waiting for IT$`))
+    // The same number on the menu's Restrictions item (the cheap count call, for those who may answer requests).
+    const badge = page.getByRole('navigation', { name: 'Main' }).getByTestId('nav-badge-usb_requests')
+    await expect(badge).toHaveText(String(waiting.length))
     await tab.click()
     await expect(page).toHaveURL(/tab=requests/)
     await settle(page)
@@ -76,6 +80,8 @@ test.describe('USB access requests', () => {
     await settle(page)
     if (waiting.length > 2) await expect(page.getByTestId('usb-requests-count')).toHaveText(`${waiting.length - 2} waiting for IT`)
     else await expect(page.getByTestId('usb-requests-count')).toHaveCount(0)
+    if (waiting.length > 2) await expect(badge).toHaveText(String(waiting.length - 2))
+    else await expect(badge).toHaveCount(0)
 
     // History: approved (an unlock until ...) and declined with the note.
     const history = page.getByRole('table', { name: 'Earlier USB access requests' })

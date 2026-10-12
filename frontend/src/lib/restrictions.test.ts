@@ -5,10 +5,14 @@ import {
   deviceStateView,
   durationLabel,
   hasRestrictionsTab,
+  normalizeSite,
+  parseSiteText,
   placeText,
   profileError,
   settingStateView,
   settingSummary,
+  siteListError,
+  siteProblem,
   unlockChoices,
   valueLabel,
   type CatalogSetting,
@@ -66,6 +70,45 @@ describe('restrictions helpers', () => {
     expect(profileError('Lab', wifi([]))).toMatch(/at least one office network/)
     expect(profileError('Lab', wifi(['HO']))).toBeNull()
     expect(profileError(' x ', wifi(['HO']))).toMatch(/name/)
+  })
+
+  it('checks website lists like the server and the agent do', () => {
+    expect(normalizeSite('  *.YouTube.com ')).toBe('youtube.com')
+    expect(normalizeSite('HTTPS://*.Example.com/Path/A')).toBe('https://example.com/Path/A')
+    for (const ok of ['youtube.com', '.exact.example.com', 'https://example.com/a/b', 'portal.broker.in:8443/login', '192.168.10.20', 'orbit']) {
+      expect(siteProblem(ok), ok).toBeNull()
+    }
+    for (const bad of ['', '*', 'a*b.com', 'exa mple.com', 'ftp://x.com', 'x.com:99999', '-bad.com', 'a"b.com']) {
+      expect(siteProblem(normalizeSite(bad)), bad).not.toBeNull()
+    }
+    expect(parseSiteText('YouTube.com\n*.facebook.com, x.in  youtube.com')).toEqual(['youtube.com', 'facebook.com', 'x.in'])
+    expect(siteListError('youtube.com\nfacebook.com')).toBeNull()
+    expect(siteListError('ok.com\nbad*host')).toMatch(/refused/)
+    expect(siteListError('', true)).toMatch(/at least one site/)
+    expect(siteListError(Array.from({ length: 901 }, (_, i) => `s${i}.com`).join('\n'))).toMatch(/At most 900/)
+  })
+
+  it('summarises and validates the websites setting in a profile', () => {
+    const web = (mode: ProfileSetting['mode'], value: string, sites: string[]): ProfileSetting => ({ mode, value, ssids: [], sites })
+    const cat: CatalogSetting[] = [
+      {
+        key: 'websites',
+        label: 'Websites',
+        help: '',
+        rdp_only: false,
+        values: [
+          { value: 'block', label: 'Block these sites' },
+          { value: 'allow', label: 'Allow only these sites' },
+        ],
+      },
+    ]
+    expect(settingSummary(cat, 'websites', web('enforce', 'block', ['a.com', 'b.com']))).toBe('Enforce: Block these sites (2 sites)')
+    expect(settingSummary(cat, 'websites', web('report', 'allow', ['a.com']))).toBe('Report only: Allow only these sites (1 site)')
+    expect(profileError('Lab', { websites: web('enforce', 'allow', []) })).toMatch(/at least one site/)
+    expect(profileError('Lab', { websites: web('enforce', 'block', []) })).toBeNull()
+    expect(profileError('Lab', { websites: web('report', 'allow', []) })).toBeNull()
+    expect(profileError('Lab', { websites: web('enforce', 'block', ['*']) })).toMatch(/Websites:/)
+    expect(profileError('Lab', { websites: web('off', 'allow', ['*']) })).toBeNull()
   })
 
   it('every state has a label and a status kind (never colour alone)', () => {

@@ -45,6 +45,7 @@ import { useAuth } from '@/lib/auth'
 import { useTheme } from '@/lib/theme'
 import { usePending } from '@/lib/queries'
 import { useAlertSummary } from '@/lib/alerts'
+import { usePendingRequestCount } from '@/lib/restriction-requests'
 import { JOB_PERMS, RESTRICTION_PERMS } from '@/lib/control'
 import type { Permission } from '@/lib/types'
 import { Button } from '@/components/ui/button'
@@ -60,7 +61,13 @@ interface NavItem {
   /** Shown when the user has any one of these rights. */
   anyPerm?: Permission[]
   superOnly?: boolean
-  badge?: 'pending' | 'alerts'
+  badge?: 'pending' | 'alerts' | 'usb_requests'
+}
+
+const BADGE_LABEL: Record<NonNullable<NavItem['badge']>, string> = {
+  pending: 'pending',
+  alerts: 'pending',
+  usb_requests: 'USB requests waiting for IT',
 }
 
 const NAV: { section?: string; items: NavItem[] }[] = [
@@ -94,7 +101,7 @@ const NAV: { section?: string; items: NavItem[] }[] = [
       { to: '/control/power', label: 'Power schedules', icon: CalendarClock, perm: 'power.schedule' },
       { to: '/control/messages', label: 'Messages', icon: MessageSquare, perm: 'messages.send' },
       { to: '/control/windows-updates', label: 'Windows updates', icon: RefreshCw, perm: 'updates.install' },
-      { to: '/control/restrictions', label: 'Restrictions', icon: ShieldBan, anyPerm: RESTRICTION_PERMS },
+      { to: '/control/restrictions', label: 'Restrictions', icon: ShieldBan, anyPerm: RESTRICTION_PERMS, badge: 'usb_requests' },
     ],
   },
   {
@@ -135,6 +142,10 @@ function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: (
   const pendingCount = can('devices.manage') ? (pending.data?.total ?? 0) : 0
   // The Alerts badge: open critical + warning (only asked when the user may see alerts).
   const alertCount = useAlertSummary(can('alerts.view')).data?.badge ?? 0
+  // USB access requests waiting for IT: asked only by those who may answer them (like Pending: whoever can act on it).
+  const mayDecide = can('restrictions.unlock')
+  const usbCount = usePendingRequestCount(mayDecide)
+  const usbRequestCount = mayDecide ? (usbCount.data?.pending ?? 0) : 0
 
   return (
     <nav aria-label="Main" className="relative flex flex-1 flex-col gap-4 overflow-y-auto px-2 py-3">
@@ -150,7 +161,8 @@ function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: (
             ) : null}
             {items.map((item) => {
               const Icon = item.icon
-              const count = item.badge === 'pending' ? pendingCount : item.badge === 'alerts' ? alertCount : 0
+              const counts = { pending: pendingCount, alerts: alertCount, usb_requests: usbRequestCount }
+              const count = item.badge ? counts[item.badge] : 0
               const link = (
                 <NavLink
                   key={item.to}
@@ -173,7 +185,8 @@ function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: (
                         'rounded-sm bg-warn-soft px-1.5 text-xs font-medium text-warn',
                         collapsed && 'absolute -right-0.5 -top-0.5 px-1',
                       )}
-                      aria-label={`${count} pending`}
+                      aria-label={`${count} ${item.badge ? BADGE_LABEL[item.badge] : 'pending'}`}
+                      data-testid={item.badge ? `nav-badge-${item.badge}` : undefined}
                     >
                       {count}
                     </span>

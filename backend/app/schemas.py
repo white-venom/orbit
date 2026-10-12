@@ -1439,9 +1439,35 @@ class FirewallOut(BaseModel):
     api_saved: bool = False
 
 
+class SyslogIntakeOut(BaseModel):
+    """The syslog receiver in the window (app/firewalls/intake.py; docs/security-review.md C6)."""
+
+    received: int
+    over_limit: int  # over the per-firewall or total rate limit: written nowhere
+    dropped: int  # a full queue
+    last_sample_at: Ts | None  # syslog-ng's last counters (every 5 minutes)
+
+
+class TrapIntakeOut(BaseModel):
+    """The SNMP trap receiver in the window (infra/snmptraps/orbit-trap-limit.sh)."""
+
+    received: int
+    passed: int  # handed to Zabbix
+    too_large: int
+    over_limit: int
+    log_full: int
+
+
+class LogIntakeOut(BaseModel):
+    window_hours: int
+    syslog: SyslogIntakeOut | None  # None: no counters (the receiver isn't running)
+    traps: TrapIntakeOut | None
+
+
 class FirewallList(BaseModel):
     items: list[FirewallOut]
     as_of: Ts
+    intake: LogIntakeOut | None = None  # None: no receiver counters at all (demo mode, or nothing set up)
 
 
 class FirewallIn(BaseModel):

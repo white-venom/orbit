@@ -12,6 +12,7 @@ import type {
   FirewallTestResult,
   IdentityAction,
   IgnoredDevice,
+  LogIntake,
   ImportLayoutResult,
   Line,
   LineInput,
@@ -267,7 +268,7 @@ export const api = {
   line: (id: number) => get<Line>(`/lines/${id}`),
   lineMetrics: (id: number, metric: MetricKey, range: MetricRange) =>
     get<MetricSeries>(`/lines/${id}/metrics`, { metric, range }),
-  firewalls: () => get<{ items: Firewall[]; as_of: string }>('/firewalls'),
+  firewalls: () => get<{ items: Firewall[]; as_of: string; intake?: LogIntake | null }>('/firewalls'),
   firewall: (id: number) => get<Firewall>(`/firewalls/${id}`),
   createFirewall: (b: FirewallInput) => post<Firewall>('/firewalls', b),
   updateFirewall: (id: number, b: FirewallInput) => patch<Firewall>(`/firewalls/${id}`, b),

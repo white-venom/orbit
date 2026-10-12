@@ -26,6 +26,8 @@ from app.models import (
     LogonEvent,
     PowerSchedule,
     RdpSession,
+    RestrictionRequest,
+    RestrictionUnlock,
     Screenshot,
     UserActivityDay,
 )
@@ -124,6 +126,50 @@ def test_old_rows_go_and_newer_ones_stay(admin: TestClient) -> None:
         assert db.scalar(select(func.count()).where(ControlJobTarget.job_id == jobs["new"])) == 1
 
 
+def test_old_usb_requests_and_ended_unlocks_go(admin: TestClient) -> None:
+    pc = dev_id(admin, "HO-R1-PC01")
+
+    def unlock(db: Session, tag: str, until: datetime) -> int:
+        u = RestrictionUnlock(
+            device_id=pc, setting="usb_storage", starts_at=until - timedelta(hours=1), until=until, reason=f"ret-{tag}"
+        )
+        db.add(u)
+        db.flush()
+        return u.id
+
+    def request(db: Session, tag: str, at: datetime, unlock_id: int | None = None) -> None:
+        db.add(
+            RestrictionRequest(
+                device_id=pc,
+                username=f"ret-{tag}",
+                reason="copy",
+                minutes=30,
+                state="approved" if unlock_id else "expired",
+                created_at=at,
+                expires_at=at + timedelta(hours=1),
+                unlock_id=unlock_id,
+            )
+        )
+
+    with _sm(admin)() as db:
+        request(db, "old", ago(366))
+        request(db, "new", ago(364))
+        unlock(db, "old", ago(366))
+        unlock(db, "new", ago(364))
+        unlock(db, "running", NOW + timedelta(hours=1))
+        # An old unlock that a newer request still points at stays (the request list links it).
+        request(db, "linked", ago(300), unlock(db, "linked", ago(366)))
+        # An old request with its old unlock: both go (the request first).
+        request(db, "pair", ago(370), unlock(db, "pair", ago(370)))
+        db.commit()
+        res = retention.prune(db, NOW, kinds=("restrictions",))
+        assert res.removed["restrictions"] == 4 and res.more == []
+        names = set(db.scalars(select(RestrictionRequest.username).where(RestrictionRequest.username.like("ret-%"))))
+        assert names == {"ret-new", "ret-linked"}
+        reasons = set(db.scalars(select(RestrictionUnlock.reason).where(RestrictionUnlock.reason.like("ret-%"))))
+        assert reasons == {"ret-new", "ret-running", "ret-linked"}
+
+
 def test_the_settings_decide_and_screenshots_free_their_job(admin: TestClient) -> None:
     pc = dev_id(admin, "HO-R1-PC01")
     with _sm(admin)() as db:
@@ -200,6 +246,7 @@ def test_settings_limits_step_up_and_audit(admin: TestClient) -> None:
         "jobs": 180,
         "device_events": 365,
         "pc_activity": 400,
+        "restrictions": 365,
     }
     assert kinds["audit"]["min_days"] == 365 and kinds["logons"]["min_days"] == 30 and kinds["jobs"]["max_days"] == 3650
     assert {f["label"]: f["days"] for f in body["fixed"]}["Screenshots"] == 7 and body["last_run"] is None

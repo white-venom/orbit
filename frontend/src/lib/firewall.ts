@@ -1,6 +1,29 @@
 // Firewall add/edit form: validation and request bodies (monitoring settings only; control is phase 4).
+import { formatNumber } from './format'
 import { emptySnmpV3, snmpV3Body, snmpV3Touched, type SnmpV3Value } from './snmp'
-import type { Firewall, FirewallBrand, FirewallInput, Line } from './types'
+import type { Firewall, FirewallBrand, FirewallInput, Line, LogIntake } from './types'
+
+/** The Firewalls page's "Log intake" line (security review C6): what the syslog and SNMP trap receivers took in over
+ *  the window and what their limits dropped. `lost` > 0 turns the line into a warning. */
+export function intakeSummary(i: LogIntake): { lost: number; parts: string[] } {
+  const parts: string[] = []
+  let lost = 0
+  if (i.syslog) {
+    const s = i.syslog
+    lost += s.over_limit + s.dropped
+    parts.push(
+      `Syslog: ${formatNumber(s.received)} received, ${formatNumber(s.over_limit)} over the rate limit, ${formatNumber(s.dropped)} dropped (queue full)`,
+    )
+  }
+  if (i.traps) {
+    const t = i.traps
+    lost += t.too_large + t.over_limit + t.log_full
+    parts.push(
+      `SNMP traps: ${formatNumber(t.received)} received, ${formatNumber(t.over_limit)} over the rate limit, ${formatNumber(t.too_large)} too large, ${formatNumber(t.log_full)} not written (log full)`,
+    )
+  }
+  return { lost, parts }
+}
 
 export const BRAND_LABEL: Record<FirewallBrand, string> = { fortigate: 'FortiGate', sophos: 'Sophos' }
 /** HTTPS admin port Orbit uses when none is saved (same as backend firewalls/credentials.py). */

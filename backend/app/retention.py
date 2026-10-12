@@ -14,6 +14,10 @@ on Settings > Data kept (routers/retention.py, audited). Every value is MIN_DAYS
 | jobs          | finished control_jobs + their control_job_targets  | 180     | when the job was made |
 | device_events | device_events (USB drives, crashes, admin changes) | 365     | the event time        |
 | pc_activity   | user_activity_days + app_usage_days (work hours)   | 400     | the IST day           |
+| restrictions  | USB access requests, then ended restriction unlocks | 365    | request made / unlock end |
+
+USB access requests expire after an hour, so every request this old was answered or expired long ago. An unlock goes
+only when it has ended and no request still kept points at it (the request list links its unlock).
 
 A finished job is one whose status is done or cancelled and that has no device still queued, waiting or running.
 Kept longer whatever its age: a job a stored screenshot points at (the screenshot goes first, after
@@ -55,6 +59,8 @@ from .models import (
     Event,
     LogonEvent,
     RdpSession,
+    RestrictionRequest,
+    RestrictionUnlock,
     Screenshot,
     UserActivityDay,
 )
@@ -95,6 +101,7 @@ KINDS: tuple[Kind, ...] = (
     Kind("jobs", "Control jobs", "Finished restarts, scripts, installs, messages and updates, with each PC's result"),
     Kind("device_events", "PC events", "USB drives, crashes and admin account changes"),
     Kind("pc_activity", "Work hours and app usage", "Per user, PC and day"),
+    Kind("restrictions", "USB requests and unlocks", "Answered and expired USB access requests, and ended unlocks"),
 )
 KIND_BY_KEY = {k.key: k for k in KINDS}
 
@@ -215,6 +222,20 @@ def _prune_jobs(b: _Batcher, cutoff: datetime) -> tuple[int, bool]:
     return n_targets + n_jobs, more_targets or more_jobs
 
 
+def _prune_restrictions(b: _Batcher, cutoff: datetime) -> tuple[int, bool]:
+    """USB access requests made before `cutoff` first, then the unlocks that ended before it and that no request still
+    kept points at."""
+    n_req, more_req = b.delete(RestrictionRequest, RestrictionRequest.created_at < cutoff)
+    linked = (
+        select(RestrictionRequest.id)
+        .where(RestrictionRequest.unlock_id == RestrictionUnlock.id)
+        .correlate(RestrictionUnlock)
+        .exists()
+    )
+    n_unl, more_unl = b.delete(RestrictionUnlock, and_(RestrictionUnlock.until < cutoff, ~linked))
+    return n_req + n_unl, more_req or more_unl
+
+
 def prune(
     db: Session,
     now: datetime | None = None,
@@ -259,6 +280,7 @@ def prune(
                 b.delete(AppUsageDay, AppUsageDay.day < cut_day("pc_activity")),
             ),
         ),
+        ("restrictions", lambda: _prune_restrictions(b, cut("restrictions"))),
     ]
     if kinds is None:
         shot_cut = now - timedelta(days=screenshot_days(db))
