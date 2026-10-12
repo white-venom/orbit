@@ -200,8 +200,17 @@ def test_demo_rdp_server_users(admin: TestClient) -> None:
         if any(u["state"] == "active" for u in users):
             assert len(heavy) == 1 and heavy[0]["state"] == "active"
             heavy_seen += 1
-        # Per-user bars on the RDP page.
-        assert [x["session_id"] for x in s["user_loads"]] == [u["session_id"] for u in users]
+        # Per-user bars on the RDP page: the same users in the same order. The demo's per-user load changes every
+        # minute and these are two requests, so a pair that straddles a minute is asked again (at most twice).
+        same_order = False
+        for _ in range(3):
+            loads = [x["session_id"] for x in s["user_loads"]]
+            if loads == [u["session_id"] for u in users]:
+                same_order = True
+                break
+            s = {x["id"]: x for x in admin.get("/api/rdp/servers").json()["items"]}[s["id"]]
+            users = admin.get(f"/api/devices/{s['id']}").json()["users"]
+        assert same_order, (loads, [u["session_id"] for u in users])
         assert s["mem_total_mb"] == totals["mem_total_mb"]
     assert heavy_seen > 0
     for s in servers:
