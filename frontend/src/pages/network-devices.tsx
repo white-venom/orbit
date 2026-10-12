@@ -21,7 +21,7 @@ import {
 } from '@/lib/network-devices'
 import type { SwitchPort } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
-import { Button } from '@/components/ui/button'
+import { Button, ButtonLink } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { EmptyState, ErrorState, Freshness, PageHeader, Skeleton } from '@/components/ui/feedback'
@@ -210,9 +210,9 @@ function GatewaysCard({ items, canManage }: { items: GatewayNotAdded[]; canManag
               </span>
             </span>
             {canManage ? (
-              <Link to={`/firewalls?add=${encodeURIComponent(g.ip)}`}>
-                <Button size="sm">Add as router</Button>
-              </Link>
+              <ButtonLink size="sm" to={`/firewalls?add=${encodeURIComponent(g.ip)}`}>
+                Add as router
+              </ButtonLink>
             ) : null}
           </li>
         ))}
@@ -234,7 +234,9 @@ export function NetworkDevicesPage() {
   const [open, setOpen] = useState<number | null>(null)
   const d = q.data
   const opened = d?.switches.find((s) => s.id === open) ?? null
-  const canManage = can('devices.manage')
+  // "Add as router" opens the Firewalls page (needs firewalls.view) and adds there (needs devices.manage).
+  const canManage = can('devices.manage') && can('firewalls.view')
+  const seesRouters = can('firewalls.view')
   return (
     <div className="mx-auto max-w-[1600px]">
       <PageHeader
@@ -279,7 +281,11 @@ export function NetworkDevicesPage() {
           ) : null}
           <Card>
             <CardHeader title="Routers and firewalls" />
-            {d.routers.length > 0 ? (
+            {!seesRouters ? (
+              <EmptyState icon={<ShieldCheck />} title="Routers and firewalls are not shown to your account">
+                They are shown to people with the right to view firewalls.
+              </EmptyState>
+            ) : d.routers.length > 0 ? (
               <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
                 {d.routers.map((r) => (
                   <RouterCard key={r.id} r={r} />

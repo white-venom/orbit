@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   agentStateStatus,
+  allTargetLabel,
   canRollBackTo,
+  latestFor,
+  pickableDevices,
   compareVersions,
   formatSize,
   canPauseRollout,
@@ -93,4 +96,17 @@ describe('agent updates helpers', () => {
     expect(auditActionLabel('agent_update.reset_identity')).toBe("Reset a PC's update identity")
     expect(auditTargetLabel('agent_rollout')).toBe('Agent rollout')
   })
-})
+
+  it('keeps Windows and Linux apart for rollback, pickers and labels', () => {
+    const lin = { ...version('0.1.0', true), platform: 'linux' as const }
+    expect(canRollBackTo(lin, '9.0.0', '0.2.0')).toBe(true)
+    expect(canRollBackTo(lin, '0.0.1', null)).toBe(false)
+    expect(canRollBackTo(version('0.1.0', true), '0.2.0', '0.0.1')).toBe(true)
+    const page = { latest_version: '0.3.0', latest_linux_version: null, devices: [{ device_id: 1 }], linux_devices: [{ device_id: 2 }] } as never
+    expect(latestFor(page, 'linux')).toBeNull()
+    expect(latestFor(page, 'windows')).toBe('0.3.0')
+    expect(pickableDevices(page, 'linux')).toEqual([{ device_id: 2 }])
+    expect(pickableDevices(page, 'windows')).toEqual([{ device_id: 1 }])
+    expect(allTargetLabel('linux')).toBe('All Linux PCs')
+    expect(allTargetLabel(undefined)).toBe('All Windows PCs')
+  })})

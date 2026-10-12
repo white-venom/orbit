@@ -176,6 +176,7 @@ $KnownZabbixMsi = @{
 $ProgramDir     = Join-Path $env:ProgramFiles 'Orbit'
 $DataDir        = Join-Path $env:ProgramData 'Orbit'
 $IdleDir        = Join-Path $DataDir 'idle'
+$ClipDir        = Join-Path $DataDir 'clip'   # the tray's copy-paste records (collectors\clipboard.ps1, docs/clipboard-report.md)
 $CacheDir       = Join-Path $DataDir 'cache'
 $LogFile        = Join-Path $DataDir 'install.log'
 $HostsFile      = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
@@ -651,10 +652,10 @@ function New-OrbitDataDir {
     Set-Acl -LiteralPath $DataDir -AclObject $acl   # a folder an earlier install made gets the same ACL again
     Open-OrbitLog
     # Locked now: only SYSTEM and administrators can add anything. Remove what a user may have put here before.
-    foreach ($r in (Repair-OrbitDataTree -Path $DataDir -TrustedSids $trusted -UserFileDirs @($IdleDir))) {
+    foreach ($r in (Repair-OrbitDataTree -Path $DataDir -TrustedSids $trusted -UserFileDirs @($IdleDir, $ClipDir))) {
         Write-Log "Removed from the data folder (a link, or not owned by SYSTEM/Administrators): $r" 'WARN'
     }
-    foreach ($d in @($IdleDir, $CacheDir)) { if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null } }
+    foreach ($d in @($IdleDir, $ClipDir, $CacheDir)) { if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null } }
     foreach ($d in @($CacheDir)) {
         # Inherit the root's ACL only (no extra entries of its own).
         $a = Get-Acl -LiteralPath $d
@@ -672,7 +673,36 @@ function New-OrbitDataDir {
     $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($users, 'CreateFiles, Traverse, ReadAttributes, Synchronize', $none, $noProp, $allow)))
     $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($owner, 'Modify, Synchronize', $ci_oi, $inhOnly, $allow)))
     Set-Acl -LiteralPath $IdleDir -AclObject $acl
+    # clip\: the tray app appends one line per copy to its own <session>-<SID>.jsonl (the copy-paste report).
+    Set-Acl -LiteralPath $ClipDir -AclObject (New-OrbitClipDirAcl)
     Write-Log "Data folder ready with ACLs: $DataDir"
+}
+
+function New-OrbitClipDirAcl {
+    # clip\: Users may create files and only append to the files they created (CREATOR OWNER); OWNER RIGHTS limits the
+    # owner to the same, so a user can't read, rewrite, re-permission or delete a file (theirs or anyone's), nor list
+    # the folder. SYSTEM (collectors\clipboard.ps1 reads and truncates) and Administrators: full control.
+    $system = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
+    $admins = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $users  = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')
+    $creator = New-Object Security.Principal.SecurityIdentifier('S-1-3-0')    # CREATOR OWNER
+    $ownerRights = New-Object Security.Principal.SecurityIdentifier('S-1-3-4') # OWNER RIGHTS
+    $ci_oi  = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    $oi     = [Security.AccessControl.InheritanceFlags]::ObjectInherit
+    $none   = [Security.AccessControl.InheritanceFlags]::None
+    $noProp = [Security.AccessControl.PropagationFlags]::None
+    $inhOnly = [Security.AccessControl.PropagationFlags]::InheritOnly
+    $allow  = [Security.AccessControl.AccessControlType]::Allow
+    $append = [Security.AccessControl.FileSystemRights]'AppendData, ReadAttributes, Synchronize'
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.SetOwner($admins)
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($system, 'FullControl', $ci_oi, $noProp, $allow)))
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($admins, 'FullControl', $ci_oi, $noProp, $allow)))
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($users, 'CreateFiles, Traverse, ReadAttributes, Synchronize', $none, $noProp, $allow)))
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($creator, $append, $oi, $inhOnly, $allow)))
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($ownerRights, $append, $oi, $inhOnly, $allow)))
+    return $acl
 }
 
 function Copy-OrbitFiles {

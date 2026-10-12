@@ -4,6 +4,7 @@
 import { ApiError, apiGet, apiPost } from './api'
 import type { StatusView } from './status'
 import type { AgentInstallerLink } from './install-agent'
+import type { AgentPlatform } from './agent-updates'
 
 export type ReleaseSource = 'host' | 'uploaded'
 
@@ -37,6 +38,8 @@ export interface AgentRelease {
   used_for_new_installs: boolean
   devices_on: number
   rollouts: number
+  /** windows | linux (older backends: missing = Windows). */
+  platform?: AgentPlatform
 }
 
 export interface AgentReleasesPage {

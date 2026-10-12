@@ -200,6 +200,7 @@ def test_settings_limits_step_up_and_audit(admin: TestClient) -> None:
         "jobs": 180,
         "device_events": 365,
         "pc_activity": 400,
+        "clipboard": 90,
     }
     assert kinds["audit"]["min_days"] == 365 and kinds["logons"]["min_days"] == 30 and kinds["jobs"]["max_days"] == 3650
     assert {f["label"]: f["days"] for f in body["fixed"]}["Screenshots"] == 7 and body["last_run"] is None

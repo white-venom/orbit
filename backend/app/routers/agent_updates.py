@@ -229,14 +229,21 @@ def latest(
     """GET /api/agent/latest: the same offer /update-check would make, without an identity and without any database
     write (no last check, no status row, no "possible copied PC"). The Windows session helper asks it every 15 minutes
     and starts the "Orbit Agent Update" task when a version is waiting, instead of waiting for the next run."""
-    _limit(request, f"latest:{device_key}", au.LATEST_LIMIT)
+    # Its own global bucket (not the shared "global" agent one), so flooding /latest with random keys cannot make
+    # /update-check or /report answer 429.
+    lim = _limiter(request)
+    wait = lim.hit("latest:global", *au.LATEST_GLOBAL_LIMIT) or lim.hit(f"latest:{device_key}", *au.LATEST_LIMIT)
+    if wait:
+        raise ApiError(429, "too_many_requests", "Too many update requests; try later", {"Retry-After": str(wait)})
     if au.parse_version(version) is None:
         raise ApiError(422, "validation_error", "version must look like 1.2.3")
     device = au.find_device(db, device_key)
-    if device is None:
-        return LatestOut(update=False, reason="unknown_device", version=None, kind=None)
-    _rollout, offer = _offer_for(db, settings, device, version, platform)
-    return LatestOut(update=offer.update, reason=offer.reason, version=offer.version, kind=offer.kind)  # type: ignore[arg-type]
+    if device is not None:
+        _rollout, offer = _offer_for(db, settings, device, version, platform)
+        if offer.update:
+            return LatestOut(update=True, reason=None, version=offer.version, kind=offer.kind)  # type: ignore[arg-type]
+    # No offer, and an unknown device key, answer exactly the same: nobody can probe which keys exist.
+    return LatestOut(update=False, reason=None, version=None, kind=None)
 
 
 class AgentReportIn(BaseModel):

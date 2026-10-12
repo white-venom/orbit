@@ -679,9 +679,11 @@ class RateLimiter:
 # Limits (agents check every 15 minutes, plus once after start-up).
 CHECK_LIMIT = (6, 600.0)  # per device key: 6 checks in 10 minutes
 REPORT_LIMIT = (20, 600.0)  # per device key
-# GET /api/agent/latest (the session helpers' read-only question, no identity): its own bucket, so nobody can use up
-# the updater's CHECK_LIMIT with it. The helpers of one PC share one check every 15 minutes (agent 0.3.1+).
+# GET /api/agent/latest (the session helpers' read-only question, no identity): its own per-key bucket and its own
+# global bucket, so nobody can use up the updater's CHECK_LIMIT or the shared GLOBAL_LIMIT with it. The helpers of one
+# PC share one check every 15 minutes (agent 0.3.1+).
 LATEST_LIMIT = (10, 600.0)  # per device key
+LATEST_GLOBAL_LIMIT = (300, 60.0)  # all /latest calls together
 GLOBAL_LIMIT = (1200, 60.0)  # all agent calls together
 
 

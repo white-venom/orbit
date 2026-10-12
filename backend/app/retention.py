@@ -14,6 +14,7 @@ on Settings > Data kept (routers/retention.py, audited). Every value is MIN_DAYS
 | jobs          | finished control_jobs + their control_job_targets  | 180     | when the job was made |
 | device_events | device_events (USB drives, crashes, admin changes) | 365     | the event time        |
 | pc_activity   | user_activity_days + app_usage_days (work hours)   | 400     | the IST day           |
+| clipboard     | clipboard_events (the copy-paste report)           | 90      | the copy time         |
 
 A finished job is one whose status is done or cancelled and that has no device still queued, waiting or running.
 Kept longer whatever its age: a job a stored screenshot points at (the screenshot goes first, after
@@ -49,6 +50,7 @@ from .market_hours import IST
 from .models import (
     AppUsageDay,
     AuditLog,
+    ClipboardEvent,
     ControlJob,
     ControlJobTarget,
     DeviceEvent,
@@ -95,6 +97,7 @@ KINDS: tuple[Kind, ...] = (
     Kind("jobs", "Control jobs", "Finished restarts, scripts, installs, messages and updates, with each PC's result"),
     Kind("device_events", "PC events", "USB drives, crashes and admin account changes"),
     Kind("pc_activity", "Work hours and app usage", "Per user, PC and day"),
+    Kind("clipboard", "Copy-paste report", "What was copied, by whom and from which app; files copied to USB"),
 )
 KIND_BY_KEY = {k.key: k for k in KINDS}
 
@@ -259,6 +262,7 @@ def prune(
                 b.delete(AppUsageDay, AppUsageDay.day < cut_day("pc_activity")),
             ),
         ),
+        ("clipboard", lambda: b.delete(ClipboardEvent, ClipboardEvent.at < cut("clipboard"))),
     ]
     if kinds is None:
         shot_cut = now - timedelta(days=screenshot_days(db))

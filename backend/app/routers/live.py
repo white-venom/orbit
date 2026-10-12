@@ -107,6 +107,27 @@ class _Filter:
         self.viewer = viewer
         self.cache.clear()
 
+    async def prefetch(self, msgs: list[dict[str, Any]]) -> None:
+        """Checks every not-yet-cached device of a batch with ONE query (not one per message and stream)."""
+        if self.viewer.scope.all or not any(r in self.viewer.rights for r in DEVICE_RIGHTS):
+            return
+        now = time.monotonic()
+        todo: list[int] = []
+        for m in msgs:
+            if m.get("t") == "device":
+                did = int(m["id"])
+                hit = self.cache.get(did)
+                if (hit is None or hit[1] < now) and did not in todo:
+                    todo.append(did)
+        if not todo:
+            return
+        seen = await run_in_threadpool(_visible, self.app, self.viewer.scope, todo)
+        if len(self.cache) > 5000:
+            self.cache.clear()
+        until = time.monotonic() + VISIBLE_CACHE_SECONDS
+        for did in todo:
+            self.cache[did] = (did in seen, until)
+
     async def allowed(self, msg: dict[str, Any]) -> bool:
         t = msg.get("t")
         rights = self.viewer.rights
@@ -181,9 +202,14 @@ async def _events(request: Request, viewer: Viewer, last_id: int | None) -> Asyn
                 sub.overflow = False
                 yield le.frame(le.bus.seq, {"t": "resync"})
                 continue
+            await flt.prefetch([m for _s, m in batch])
             for s, msg in batch:
                 if await flt.allowed(msg):
                     yield le.frame(s, msg)
+                else:
+                    # A message this user may not see still moves the tab's last event id forward (a no-op
+                    # message, nothing about the hidden one), so a reconnect does not look like missed messages.
+                    yield le.frame(s, {"t": "seen"})
     finally:
         le.bus.unsubscribe(sub)
 

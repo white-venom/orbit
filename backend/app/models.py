@@ -729,6 +729,37 @@ class DeviceEvent(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
+class ClipboardEvent(Base):
+    """The copy-paste report (app/clipboard.py, docs/clipboard-report.md): one copy in a Windows session, recorded by
+    the Orbit tray app and shipped by the orbit.clipboard item, or a burst of files copied to a USB drive (kind "usb").
+    kind: text | files | image | other | excluded (password manager: no content) | throttled (the hourly cap was
+    reached) | usb. Never the copied content itself; `preview` (the first 100 characters of copied text) only when the
+    PC's restriction profile says clipboard_log = preview. `key` dedupes a value read twice."""
+
+    __tablename__ = "clipboard_events"
+    __table_args__ = (UniqueConstraint("device_id", "key", name="uq_clipboard_events_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    username: Mapped[str] = mapped_column(String(128), index=True)
+    session_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    kind: Mapped[str] = mapped_column(String(16), index=True)
+    app: Mapped[str | None] = mapped_column(String(128), nullable=True)  # process name, e.g. "excel"
+    window_title: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    length: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # text: characters
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)  # text: SHA-256 of the text (UTF-8)
+    files: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True)  # [{name, size}] (at most 50)
+    files_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    files_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    image_wh: Mapped[str | None] = mapped_column(String(24), nullable=True)  # "1920x1080"
+    format_name: Mapped[str | None] = mapped_column(String(64), nullable=True)  # kind "other": the clipboard format
+    preview: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    drive: Mapped[str | None] = mapped_column(String(64), nullable=True)  # kind "usb": "E: (KINGSTON)"
+    key: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
 # ---- Phase 3: restrictions (app/restrictions.py, docs/policy-contract.md) ---------------------------------------
 
 

@@ -10,7 +10,7 @@ Change detection (req 22–25) compares the latest value with the previous one.
 
 Item timeouts (2026-10-01, after a lab test on a 2-CPU / 2 GB PC): about ten collectors start PowerShell at the same moment when the agent starts and at each 5-minute mark, so on a slow PC each takes far longer than alone (alone 2–5 s, mostly PowerShell start-up). The template gives them 20 s (light items) or 30 s; with 5–10 s a new PC showed up empty for about 10 minutes (items "not supported" until Zabbix retried them). Zabbix 7.0 applies the item timeout to active checks.
 
-The backend's regular 30-second read asks Zabbix only for the items it maps (`ORBIT_ITEM_PREFIXES` in `backend/app/providers/zabbix.py`). `orbit.neighbors`, `orbit.activity` and `orbit.events` are left out of it: their own loops read them (`app/discovery.py`, `app/pc_data.py`), and their large values would otherwise ride along on every refresh (changed 2026-10-01). A test fails when a new `orbit.*` key is neither in that list nor read elsewhere.
+The backend's regular 30-second read asks Zabbix only for the items it maps (`ORBIT_ITEM_PREFIXES` in `backend/app/providers/zabbix.py`). `orbit.neighbors`, `orbit.activity`, `orbit.events`, `orbit.policy`, `orbit.usb` and `orbit.clipboard` are left out of it: their own loops read them (`app/discovery.py`, `app/pc_data.py`, `app/restrictions.py`, `app/clipboard.py`), and their large values would otherwise ride along on every refresh (changed 2026-10-01). A test fails when a new `orbit.*` key is neither in that list nor read elsewhere.
 
 **Intervals:** the template polls some items more often than the data changes, and its *Discard unchanged with heartbeat* step keeps a value only when it changed or when the heartbeat time has passed. "5m / 1h" below = asked every 5 minutes, stored on change and at least every hour.
 
@@ -30,6 +30,7 @@ The backend's regular 30-second read asks Zabbix only for the items it maps (`OR
 | `orbit.activity` | 5m | 30s | all Windows (agent 0.2.4) | JSON object | `user_activity_days`, `app_usage_days` (device Activity tab, Work hours and App usage reports) |
 | `orbit.events` | 5m | 30s | all Windows (agent 0.2.4) | JSON object | `device_events` (device Events tab): blue screens, app crashes / hangs (USB events moved to `orbit.usb`) |
 | `orbit.usb` | 1m | 30s | all Windows and Linux (agent 0.3.1) | JSON object | `device_events` (device Events tab): USB and peripheral events, also plugged in while the PC was off (`docs/usb-events.md`); unchanged values are not stored (heartbeat 1h) |
+| `orbit.clipboard` | 1m | 30s | all Windows (the tray app with the copy report) | JSON object | `clipboard_events` (Reports > Copy-paste): copies in every session and files copied to USB drives, at most 200 per run (`docs/clipboard-report.md`); unchanged values are not stored (heartbeat 1h) |
 | `orbit.neighbors` | 15m | 30s | all Windows (agent 0.2.4) | JSON object | network discovery ("Unknown devices" on Pending): the PC's ARP table, merged over all approved PCs |
 | `orbit.policy` | 5m | 30s | all Windows (agent 0.3.0) | JSON object | restrictions (Phase 3): required vs actual and state per setting, USB devices, blocked items (`docs/policy-contract.md` section 3) |
 | `orbit.outside` | 2m | 30s | **outside-checker PC only** | JSON object | `Line.static_ip_checks[].outside_ok / latency_ms`, `Line.outside_ok`, req 11, 26 |
@@ -447,4 +448,14 @@ Agent 0.2.4, measured 2026-09-30 (same PC, normal user, `agent\tests\Test-Collec
  "present":2,"setup":{"at":"2026-10-06T03:31:00Z","ok":{"driverframeworks_log":true,"partition_log_size":true,"pnp_log_size":true,"audit_pnp":true}},
  "logs":{"partition":"ok","pnp":"ok","umdf":"ok","security":"ok"},"cleared":[],"error":null}
 ```
-Kinds `usb_connected`, `usb_removed`, `usb_at_boot`, `usb_unseen`; the detail fields, how each layer works and the limits are in `docs/usb-events.md`. Same shape on Linux (`logs` is `root part` / `journal` / `unavailable`; no `setup`). `orbit.events` no longer reports USB drives (this item replaces them). Backend: `app/pc_data.py` reads it with `orbit.events` into `device_events`, titles from `app/usb_events.py`. With nothing new the value does not change, so Zabbix stores it only once an hour (heartbeat).
+Kinds `usb_connected`, `usb_removed`, `usb_at_boot`, `usb_unseen`; the detail fields, how each layer works and the limits are in `docs/usb-events.md`.
+
+## orbit.clipboard (1m)
+```json
+{"v":1,"records":[
+  {"at":"2026-10-12T05:01:02.123Z","user":"ravi","domain":"BR1-PC05","session_id":2,"kind":"text","app":"excel","title":"Margin - Excel","len":42,"sha256":"9f86d0..."},
+  {"at":"2026-10-12T05:01:09.400Z","user":"ravi","domain":"BR1-PC05","session_id":2,"kind":"files","app":"explorer","title":"Reports","files":[{"n":"client-list.xlsx","s":48213}],"count":1,"bytes":48213},
+  {"at":"2026-10-12T05:02:00.000Z","user":"ravi","domain":"BR1-PC05","session_id":2,"kind":"usb","drive":"E: (KINGSTON)","files":[{"n":"client-list.xlsx","s":48213}],"count":1,"bytes":48213}],
+ "more":false,"error":null}
+```
+Kinds `text`, `files`, `image` (`w`, `h`), `other` (`fmt`), `excluded` (password manager: no content), `throttled` (`limit`), `usb`. `preview` (first 100 characters) only where the PC's `clipboard_log` is `preview`. `user` / `domain` come from the SID in the tray's file name, never from the line. Collector: `collectors/clipboard.ps1`; backend: `app/clipboard.py`; everything else in `docs/clipboard-report.md`. With nothing new the value is `{"v":1,"records":[],"more":false,"error":null}` and Zabbix stores it once an hour. Same shape on Linux (`logs` is `root part` / `journal` / `unavailable`; no `setup`). `orbit.events` no longer reports USB drives (this item replaces them). Backend: `app/pc_data.py` reads it with `orbit.events` into `device_events`, titles from `app/usb_events.py`. With nothing new the value does not change, so Zabbix stores it only once an hour (heartbeat).

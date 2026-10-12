@@ -4,7 +4,7 @@ import { apiGet, apiPatch } from './api'
 import type { Ts } from './types'
 
 export interface RetentionKind {
-  /** logons | events | audit | rdp_sessions | jobs | device_events | pc_activity */
+  /** logons | events | audit | rdp_sessions | jobs | device_events | pc_activity | clipboard */
   key: string
   label: string
   /** One line: what this kind is. */

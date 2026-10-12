@@ -126,8 +126,16 @@ ORBIT_ITEM_PREFIXES = [
     "orbit.linecheck.",  # KEY_LINECHECK_PREFIX (defined further down)
     "orbit.switch.",
 ]
-# orbit.policy (agent 0.3.0, restriction states) is read by app/restrictions.py's loop.
-SEPARATELY_READ_KEYS = ("orbit.neighbors", "orbit.activity", "orbit.events", "orbit.policy", "orbit.usb")
+# orbit.policy (agent 0.3.0, restriction states) is read by app/restrictions.py's loop; orbit.clipboard (the copy-paste
+# report) by app/clipboard.py's.
+SEPARATELY_READ_KEYS = (
+    "orbit.neighbors",
+    "orbit.activity",
+    "orbit.events",
+    "orbit.policy",
+    "orbit.usb",
+    "orbit.clipboard",
+)
 ITEM_SEARCH_PREFIXES = [
     "agent.ping",
     "system.",

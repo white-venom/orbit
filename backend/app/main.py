@@ -17,6 +17,7 @@ from .agent_updates import RateLimiter
 from .agent_updates import seed_demo as seed_demo_agent_updates
 from .bootstrap import ensure_admin, warn_insecure
 from .config import Settings, get_settings
+from .clipboard import clipboard_loop
 from .data_usage import usage_loop
 from .db import Base, make_engine, make_sessionmaker, run_migrations
 from .discovery import build_runner, discovery_loop
@@ -68,6 +69,7 @@ from .routers import (
     users,
 )
 from .routers import alerts as alert_routes
+from .routers import clipboard as clipboard_routes
 from .routers import discovery as discovery_routes
 from .routers import live as live_routes
 from .routers import logons as logons_routes
@@ -179,6 +181,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 control_tasks.append(
                     asyncio.create_task(policy_loop(factory, app.state.provider, settings, control_stop))
                 )
+                # The copy-paste report: the tray's copy records from orbit.clipboard (every minute).
+                control_tasks.append(
+                    asyncio.create_task(clipboard_loop(factory, app.state.provider, settings, control_stop))
+                )
         try:
             yield
         finally:
@@ -258,6 +264,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(restriction_request_routes.router, prefix="/api")
     # Settings > Data kept (how long history is kept)
     app.include_router(retention_routes.router, prefix="/api")
+    app.include_router(clipboard_routes.router, prefix="/api")  # Reports > Copy-paste
     app.include_router(alert_routes.router, prefix="/api")  # the Alerts tab
     app.include_router(placement_routes.router, prefix="/api")  # PCs in the wrong room / role, room IP ranges
     # Instant updates: the dashboard's event stream and the PCs' pushes (docs/live-updates.md).

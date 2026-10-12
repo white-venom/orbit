@@ -25,7 +25,7 @@ from .schemas import (
     UplinkLoadOut,
 )
 from .scope import Scope
-from .switches import UPLINK_MAC_LIMIT, match_ports, mac_index, switch_out
+from .switches import UPLINK_MAC_LIMIT, mac_index, match_ports, switch_out
 from .timeutil import utcnow
 from .views import firewall_out
 
@@ -38,12 +38,18 @@ def _uplink_load(out: NetSwitchOut) -> UplinkLoadOut | None:
         bps = (p.rx_bps or 0.0) + (p.tx_bps or 0.0)
         if best is None or bps > best.bps:
             # Full duplex: the busier direction against the link speed.
-            pct = round(max(p.rx_bps or 0.0, p.tx_bps or 0.0) / (p.speed_mbps * 1_000_000) * 100, 1) if p.speed_mbps else None
+            pct = (
+                round(max(p.rx_bps or 0.0, p.tx_bps or 0.0) / (p.speed_mbps * 1_000_000) * 100, 1)
+                if p.speed_mbps
+                else None
+            )
             best = UplinkLoadOut(port=p.name, bps=bps, pct=pct)
     return best
 
 
-def _switch_card(d: Device, live: SwitchLive | None, state: DeviceLive, index: dict, names: set[str], scope: Scope) -> NetSwitchOut:
+def _switch_card(
+    d: Device, live: SwitchLive | None, state: DeviceLive, index: dict, names: set[str], scope: Scope
+) -> NetSwitchOut:
     sw = switch_out(live, index, names, scope.sees_device) if live else None
     ports = sw.ports if sw else []
     card = NetSwitchOut(
@@ -119,6 +125,15 @@ def _norm_ip(value: str | None) -> str | None:
         return None
 
 
+def _ip_sort_key(value: str) -> tuple[int, int, str]:
+    """IPv4 before IPv6, numeric inside each; anything that is not an address goes last (never a TypeError)."""
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        return (9, 0, value)
+    return (ip.version, int(ip), value)
+
+
 def build(db: Session, provider: Provider, scope: Scope, can_see_firewalls: bool = True) -> NetDevicesOut:
     all_devices = list(
         db.scalars(select(Device).options(selectinload(Device.room)).where(Device.state != "retired")).all()
@@ -159,7 +174,7 @@ def build(db: Session, provider: Provider, scope: Scope, can_see_firewalls: bool
         seen.setdefault(g, 0)
     gateways = [
         GatewayNotAddedOut(ip=g, networks=nets_of.get(g, []), devices=n)
-        for g, n in sorted(seen.items(), key=lambda kv: (-kv[1], ipaddress.ip_address(kv[0])))
+        for g, n in sorted(seen.items(), key=lambda kv: (-kv[1], *_ip_sort_key(kv[0])))
         if g not in known_ips
     ]
 

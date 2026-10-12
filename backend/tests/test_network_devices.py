@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.models import Device
-from app.network_devices import _inferred, _uplink_load
+from app.network_devices import _inferred, _ip_sort_key, _uplink_load
 from app.providers.base import SwitchLive, SwitchPortLive
 from app.providers.demo import DemoProvider
 from app.providers.zabbix import map_switch_live
@@ -35,7 +35,8 @@ def test_summary_shape_with_demo_data(admin: TestClient) -> None:
     }
     assert body["switches"], "demo data has switches"
     card = body["switches"][0]
-    assert {"id", "name", "ip", "online", "managed", "model", "firmware", "ports_total", "ports_up", "error_ports", "busiest_uplink", "ports"} <= set(card)
+    wanted = {"id", "name", "ip", "online", "managed", "model", "firmware", "ports_total", "ports_up"}
+    assert wanted | {"error_ports", "busiest_uplink", "ports"} <= set(card)
     managed = [c for c in body["switches"] if c["managed"]]
     assert body["has_snmp_data"] == bool(managed)
     assert body["summary"]["ports_with_errors"] == sum(c["error_ports"] for c in managed)
@@ -68,6 +69,12 @@ def test_gateway_not_added_until_a_router_has_that_ip(admin: TestClient) -> None
     assert router["gateway_for"] == ["10.77.0.0/24"]
 
 
+def test_gateway_sort_survives_mixed_ipv4_and_ipv6() -> None:
+    seen = {"fe80::1": 2, "10.0.0.9": 2, "10.0.0.2": 2, "not-an-ip": 2, "192.168.1.1": 5}
+    order = sorted(seen.items(), key=lambda kv: (-kv[1], *_ip_sort_key(kv[0])))
+    assert [k for k, _ in order] == ["192.168.1.1", "10.0.0.2", "10.0.0.9", "fe80::1", "not-an-ip"]
+
+
 def test_inferred_switch_from_a_busy_port_without_neighbour() -> None:
     sw = Device(id=1, hostname="HO-SW1", type="switch", state="approved", device_key="k1", serial="k1")
     known_sw = Device(
@@ -81,7 +88,8 @@ def test_inferred_switch_from_a_busy_port_without_neighbour() -> None:
             ports=[
                 SwitchPortLive(index=1, name="GE1", oper_up=True, macs=many),  # inferred
                 SwitchPortLive(index=2, name="GE2", oper_up=True, macs=many, neighbor="X"),  # LLDP: not inferred
-                SwitchPortLive(index=3, name="GE3", oper_up=True, macs=many + ["AA:00:00:00:00:02"]),  # known switch behind
+                # known switch behind
+                SwitchPortLive(index=3, name="GE3", oper_up=True, macs=[*many, "AA:00:00:00:00:02"]),
                 SwitchPortLive(index=4, name="GE4", oper_up=True, macs=many[:2]),  # access port
             ]
         )

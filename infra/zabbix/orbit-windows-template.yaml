@@ -264,6 +264,22 @@ zabbix_export:
           tags:
             - tag: component
               value: security
+        - uuid: 8d2f6a41c9b74e0f93a5d17e2c6b0f84
+          name: 'Orbit: copy-paste records (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.clipboard
+          delay: 1m
+          timeout: 30s
+          history: 7d
+          value_type: TEXT
+          description: 'The copy-paste report: copies recorded by the Orbit tray app in every signed-in session (time, user, source app and window, type, size, SHA-256 of copied text; file names and sizes; a text preview only where the PC''s clipboard_log is preview) and files copied to USB drives. At most 200 records per run, oldest first; each value holds only new records. An unchanged value is not stored (heartbeat 1h). The Orbit backend reads the history and keeps each record once (dedupe by key). Copies only: Windows has no paste event. docs/clipboard-report.md.'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
+          tags:
+            - tag: component
+              value: security
         - uuid: 2524347d66f14fc9898f988f0a9a03e6
           name: 'Orbit: network neighbours (JSON)'
           type: ZABBIX_ACTIVE

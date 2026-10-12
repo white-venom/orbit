@@ -35,6 +35,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Banner, EmptyState, ErrorState } from '@/components/ui/feedback'
 import { Field, Input } from '@/components/ui/form'
 import { Popover } from '@/components/ui/popover'
+import { PlatformBadge } from '@/components/platform-badge'
 import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
@@ -292,8 +293,9 @@ export function ReleasesCard() {
       sort: (r) => versionSortKey(r.version),
       cell: (r) => (
         <span className="flex flex-col items-start gap-1 leading-tight">
-          <span className="flex items-center gap-2">
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="font-mono text-[12.5px] font-medium text-text">{r.version}</span>
+            <PlatformBadge platform={r.platform} />
             {r.used_for_new_installs ? <StatusBadge status={{ kind: 'info', label: 'New installs' }} /> : null}
           </span>
           <span className="text-xs text-subtle">{sourceLabel(r.source)}</span>
@@ -347,8 +349,9 @@ export function ReleasesCard() {
       // this column is off-screen): Download and the 1-hour link are icon buttons with a tooltip. The row with the
       // "New installs" badge has no "Use for new installs" button, also when new installs follow the newest (QA
       // 2026-10-04).
+      // Linux releases: the Windows installer download and new-install choice don't apply to them.
       cell: (r) =>
-        r.installer ? (
+        r.installer && r.platform !== 'linux' ? (
           <span className="inline-flex items-center justify-end gap-1.5">
             {!r.used_for_new_installs ? (
               <Button
@@ -429,7 +432,7 @@ export function ReleasesCard() {
             rows={page?.releases}
             loading={q.isLoading}
             columns={cols}
-            rowKey={(r) => r.version}
+            rowKey={(r) => `${r.platform ?? 'windows'}-${r.version}`}
             initialSort={{ key: 'version', dir: 'desc' }}
             empty={
               <EmptyState title="No releases yet">

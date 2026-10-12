@@ -571,7 +571,7 @@ class PackagingTests(unittest.TestCase):
         rendered = st.render_text(svc, {'PYTHON': '/usr/libexec/platform-python'})
         self.assertIn('ExecStart=/usr/libexec/platform-python -I /opt/orbit/updater/orbit_updater.py', rendered)
         self.assertIn('Type=oneshot', svc)
-        self.assertRegex(svc, r'(?m)^TimeoutStartSec=60min$')
+        self.assertRegex(svc, r'(?m)^TimeoutStartSec=90min$')  # install 25 + first run 12 + rollback 25 min
         self.assertRegex(timer, r'(?m)^OnUnitActiveSec=15min$')
         self.assertRegex(timer, r'(?m)^RandomizedDelaySec=5min$')
         self.assertRegex(timer, r'(?m)^OnBootSec=5min$')

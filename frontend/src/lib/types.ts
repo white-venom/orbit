@@ -44,6 +44,7 @@ export type Permission =
   | 'reports.work_hours'
   | 'reports.app_usage'
   | 'reports.compliance'
+  | 'reports.clipboard'
   | 'restrictions.view'
   | 'restrictions.assign'
   | 'restrictions.unlock'

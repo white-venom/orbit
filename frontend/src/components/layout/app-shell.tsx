@@ -8,6 +8,7 @@ import {
   Bell,
   Cable,
   CalendarClock,
+  ClipboardList,
   Clock,
   FileCheck,
   KeyRound,
@@ -105,6 +106,7 @@ const NAV: { section?: string; items: NavItem[] }[] = [
     items: [
       { to: '/reports/work-hours', label: 'Work hours', icon: Clock, perm: 'reports.work_hours' },
       { to: '/reports/app-usage', label: 'App usage', icon: AppWindow, perm: 'reports.app_usage' },
+      { to: '/reports/copy-paste', label: 'Copy-paste', icon: ClipboardList, perm: 'reports.clipboard' },
       { to: '/reports/compliance', label: 'Compliance', icon: FileCheck, perm: 'reports.compliance' },
     ],
   },

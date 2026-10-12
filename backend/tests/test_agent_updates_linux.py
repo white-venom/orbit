@@ -366,7 +366,7 @@ def test_latest_is_read_only_and_needs_no_identity(c: TestClient) -> None:
         before = db.scalar(select(func.count()).select_from(AgentUpdateStatus))
     assert latest(c, win, "0.3.4").json() == {
         "update": False,
-        "reason": "no_rollout",
+        "reason": None,
         "version": None,
         "kind": None,
         "check_after_seconds": 900,
@@ -375,9 +375,10 @@ def test_latest_is_read_only_and_needs_no_identity(c: TestClient) -> None:
     body = latest(c, win, "0.3.4", platform="windows").json()
     assert body["update"] is True and body["version"] == "0.3.5" and body["kind"] == "upgrade"
     assert "manifest_url" not in body and "package_url" not in body  # nothing to download from here
-    assert latest(c, win, "0.3.5").json()["reason"] == "up_to_date"
+    assert latest(c, win, "0.3.5").json()["update"] is False
     unknown = Device(device_key="NOPE-1")
-    assert latest(c, unknown, "0.3.4").json()["reason"] == "unknown_device"
+    # No existence oracle: an unknown key looks exactly like a known PC with nothing waiting.
+    assert latest(c, unknown, "0.3.4").json() == latest(c, win, "0.3.5").json()
     assert latest(c, win, "latest").status_code == 422
     with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
         assert db.scalar(select(func.count()).select_from(AgentUpdateStatus)) == before  # no row, no "last check"
@@ -392,6 +393,17 @@ def test_latest_has_its_own_rate_limit(c: TestClient) -> None:
     assert check(c, win, "0.3.4", platform=None, headers=AUTH_WIN).status_code == 200
 
 
+def test_latest_flood_does_not_use_up_the_shared_agent_bucket(c: TestClient) -> None:
+    win = windows_device(c)
+    reset_limits(c)
+    codes = [
+        c.get("/api/agent/latest", params={"device_key": f"RANDOM-{i}", "version": "0.3.4"}).status_code
+        for i in range(au.LATEST_GLOBAL_LIMIT[0] + 5)
+    ]
+    assert codes[: au.LATEST_GLOBAL_LIMIT[0]] == [200] * au.LATEST_GLOBAL_LIMIT[0] and codes[-1] == 429
+    assert check(c, win, "0.3.4", platform=None, headers=AUTH_WIN).status_code == 200  # update-check still answers
+
+
 def test_latest_for_a_linux_device(c: TestClient) -> None:
     register_linux(c, "0.1.2")
     lx = add_linux_device(c)
@@ -402,7 +414,7 @@ def test_latest_for_a_linux_device(c: TestClient) -> None:
         == 201
     )
     assert latest(c, lx, "0.1.1", platform="linux").json()["version"] == "0.1.2"
-    assert latest(c, lx, "0.1.1", platform="windows").json()["reason"] == "wrong_platform"
+    assert latest(c, lx, "0.1.1", platform="windows").json()["update"] is False  # wrong platform: no offer
 
 
 # ---------------------------------------------------------------------------------------------- Linux releases

@@ -26,6 +26,8 @@
          server is unreachable, removed when an answer has none or on -RestoreAll; never in state.json, the log or
          orbit.policy), usb-status.json (blocked / unlocked until / no request in report mode, no_execute or a pause), the
          production ACLs on throw-away files.
+      7. The copy report's file (clipboard_log, record-only): clipboard-log.json (metadata by default, the enforced value,
+         never held back by the change window, report mode and a pause keep the default, drift, removed on -RestoreAll).
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File agent\tests\Test-Policy.ps1
@@ -73,7 +75,7 @@ $Values = [ordered]@{
     autorun = @('allowed', 'off'); downloads = @('allowed', 'block_malware', 'block_programs', 'block_all'); uploads = @('allowed', 'blocked')
     rdp_clipboard = @('allowed', 'text_in', 'blocked'); rdp_drives = @('allowed', 'blocked'); rdp_devices = @('allowed', 'blocked')
     clipboard_history = @('allowed', 'off'); remote_tools = @('allowed', 'blocked'); wifi_office_only = @('off', 'on'); tethering = @('allowed', 'blocked')
-    cloud_drives = @('allowed', 'blocked'); screen_lock = @('off', '120', '30', '10', '1')
+    cloud_drives = @('allowed', 'blocked'); screen_lock = @('off', '120', '30', '10', '1'); clipboard_log = @('off', 'metadata', 'preview')
 }
 
 function Get-Expected([string]$Setting, [string]$Value) {
@@ -117,6 +119,7 @@ function Get-Expected([string]$Setting, [string]$Value) {
         }
         'cloud_drives' { $o = @(, @($P.onedrive, 'DisableFileSyncNGSC', $(if ($Value -eq 'blocked') { 1 }))) }
         'screen_lock' { $o = @(, @($P.sys, 'InactivityTimeoutSecs', $(if ($Value -ne 'off') { [int]$Value * 60 }))) }
+        'clipboard_log' { $o = @() }   # record-only: no registry value (policy\clipboard-log.json, section 10)
     }
     return , $o
 }
@@ -807,7 +810,7 @@ try { [void](Set-OrbitSetting $ctx 'screen_lock' $d $b) } catch { $msg = $_.Exce
     $env:ORBIT_DATA_DIR = Join-Path $Root 'empty'
     New-Item -ItemType Directory -Path $env:ORBIT_DATA_DIR -Force | Out-Null
     $rep = Invoke-Child $Collector @()
-    Add-Result 'orbit.policy on this PC without a policy (HKLM read-only): JSON, every setting off, no error' ($rep.Code -eq 0 -and $rep.Json.policy_version -eq '' -and @($rep.Json.settings.PSObject.Properties).Count -eq 15 -and -not $rep.Err) "$($rep.Out.Length) bytes $($rep.Err)"
+    Add-Result 'orbit.policy on this PC without a policy (HKLM read-only): JSON, every setting off, no error' ($rep.Code -eq 0 -and $rep.Json.policy_version -eq '' -and @($rep.Json.settings.PSObject.Properties).Count -eq 16 -and -not $rep.Err) "$($rep.Out.Length) bytes $($rep.Err)"
 
     # ============================================================ 14b. the tray's files ("Ask IT for USB access", contract section 5)
     Reset-Test
@@ -871,6 +874,32 @@ $t = @($d.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])
     $a = Invoke-Child $probe @($Engine, $aclDir)
     Add-Result 'tray files (production ACL): token file readable for Users only, SYSTEM + Administrators full control, protected' ($a.Out -match 'file=1') "$($a.Out) $($a.Err)"
     Add-Result 'tray files (production ACL): the policy folder gets "Users: traverse" once (no listing)' ($a.Out -match 'dir=1') "$($a.Out) $($a.Err)"
+
+    # ============================================================ 14c. the copy report's file (clipboard_log, record-only)
+    Reset-Test
+    $clipFile = Join-Path $Pd 'policy\clipboard-log.json'
+    $clipMode = { if (Test-Path -LiteralPath $clipFile) { [string](([IO.File]::ReadAllText($clipFile)) | ConvertFrom-Json).mode } else { '(none)' } }
+    $initial = Get-Snapshot
+    $r = Invoke-Engine (New-PolicyText @{})
+    Add-Result 'copy report: no clipboard_log in the policy -> clipboard-log.json says metadata (the default)' ($r.Code -eq 0 -and (& $clipMode) -eq 'metadata') (& $clipMode)
+    $r = Invoke-Engine (New-PolicyText @{ clipboard_log = @{ mode = 'enforce'; value = 'preview' } })
+    $rep = Invoke-Report
+    $cl = $rep.Json.settings.clipboard_log
+    Add-Result 'copy report: enforce preview -> the file says preview, state ok, actual preview, no registry write' ((Get-St $r 'clipboard_log') -eq 'ok' -and (& $clipMode) -eq 'preview' -and
+        $cl.state -eq 'ok' -and $cl.actual -eq 'preview' -and (Compare-Snapshot $initial (Get-Snapshot)).Count -eq 0) "$(Get-St $r 'clipboard_log') $(& $clipMode) $($cl | ConvertTo-Json -Compress)"
+    $r = Invoke-Engine (New-PolicyText @{ clipboard_log = @{ mode = 'enforce'; value = 'off' } } -Stricter $false)
+    Add-Result 'copy report: a change is never held back by the change window (record-only, not stricter)' ((Get-St $r 'clipboard_log') -eq 'ok' -and (& $clipMode) -eq 'off') "$(Get-St $r 'clipboard_log') $(& $clipMode)"
+    $r = Invoke-Engine (New-PolicyText @{ clipboard_log = @{ mode = 'report'; value = 'preview' } })
+    Add-Result 'copy report: report mode keeps the default (metadata) and says what would change' ((Get-St $r 'clipboard_log') -eq 'report_only' -and (& $clipMode) -eq 'metadata' -and
+        "$($r.Json.states.clipboard_log.detail)" -match "from 'metadata' to 'preview'") "$(& $clipMode) $($r.Json.states.clipboard_log.detail)"
+    $r = Invoke-Engine (New-PolicyText @{ clipboard_log = @{ mode = 'enforce'; value = 'preview' } } -Paused $true)
+    Add-Result 'copy report: an emergency pause brings back the default' ((& $clipMode) -eq 'metadata') (& $clipMode)
+    $r = Invoke-Engine (New-PolicyText @{ clipboard_log = @{ mode = 'enforce'; value = 'preview' } })
+    [IO.File]::WriteAllText($clipFile, '{"v":1,"mode":"off"}')
+    $rep = Invoke-Report
+    Add-Result 'copy report: a changed file shows as drift in orbit.policy' ($rep.Json.settings.clipboard_log.state -eq 'drift' -and $rep.Json.settings.clipboard_log.actual -eq 'off') "$($rep.Json.settings.clipboard_log | ConvertTo-Json -Compress)"
+    $r = Invoke-Engine $null $script:Now0 @('-RestoreAll')
+    Add-Result 'copy report: -RestoreAll (uninstall) removes clipboard-log.json' ($r.Code -eq 0 -and -not (Test-Path -LiteralPath $clipFile))
 
     # ============================================================ 15. HTTPS fetch with the pinned CA (local Node server)
     $nodeExe = $null

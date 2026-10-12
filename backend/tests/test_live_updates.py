@@ -368,6 +368,36 @@ def test_stream_filters_by_rights_and_scope(admin: TestClient, short_streams: No
     assert all(f.get("id") != outside_id for f in frames)
     assert {"t": "alerts"} not in frames and {"t": "sessions"} not in frames
     assert {"t": "devices"} in frames
+    # Hidden messages still move the last event id on (a no-op "seen" frame), so a reconnect is not a "resync".
+    assert frames.count({"t": "seen"}) == 3
+
+
+def test_scoped_batch_checks_devices_with_one_query(admin: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    mine = room_id(admin, "BR1", "R2")
+    staff = staff_client(admin, "liveviewer2", ["devices.view"], {"all": False, "branch_ids": [], "room_ids": [mine]})
+    with _db(admin) as db:
+        ids = [d.id for d in db.scalars(select(Device).limit(5))]
+        user = db.scalars(select(User).where(User.username == "liveviewer2")).one()
+        viewer = live_routes.Viewer(user.id, frozenset({"devices.view"}), live_routes.Scope.for_user(db, user))
+    calls: list[list[int]] = []
+    real = live_routes._visible
+
+    def spy(app: Any, scope: Any, dids: list[int]) -> set[int]:
+        calls.append(list(dids))
+        return real(app, scope, dids)
+
+    monkeypatch.setattr(live_routes, "_visible", spy)
+    flt = live_routes._Filter(staff.app, viewer)
+    msgs = [{"t": "device", "id": i, "what": ["status"]} for i in ids]
+
+    async def run() -> None:
+        await flt.prefetch(msgs)
+        for m in msgs:
+            await flt.allowed(m)
+        await flt.prefetch(msgs)  # cached now
+
+    asyncio.run(run())
+    assert len(calls) == 1 and sorted(calls[0]) == sorted(ids)
 
 
 def test_stream_limit_per_user(admin: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

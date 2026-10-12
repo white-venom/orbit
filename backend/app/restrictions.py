@@ -177,6 +177,15 @@ SETTINGS: tuple[SettingDef, ...] = (
         "Clipboard history and phone / cloud clipboard sync.",
     ),
     SettingDef(
+        "clipboard_log",
+        "Copy-paste report",
+        ("off", "metadata", "preview"),
+        {"off": "Not recorded", "metadata": "Recorded, no content", "preview": "Recorded with a text preview"},
+        "What is copied, by whom and from which app, and files copied to USB drives (Reports > Copy-paste). Takes "
+        "effect in Enforce; Off and Report only keep the default: recorded, no content. A text preview keeps the first "
+        "100 characters of copied text.",
+    ),
+    SettingDef(
         "remote_tools",
         "Remote tools",
         ("allowed", "blocked"),
@@ -216,6 +225,11 @@ SETTING_KEYS: tuple[str, ...] = tuple(s.key for s in SETTINGS)
 BY_KEY: dict[str, SettingDef] = {s.key: s for s in SETTINGS}
 RDP_ONLY = frozenset(s.key for s in SETTINGS if s.rdp_only)
 STORAGE_SETTINGS = frozenset({"usb_storage", "cd_dvd", "phones_storage"})  # blocked ones raise usb_blocked
+# Settings that only decide what Orbit records and block nothing: never "stricter" or "looser" (a change is applied at
+# once, also on a Trading PC in market hours), and sent only to agents that report them (PolicyContext.capable).
+CLIPBOARD_LOG = "clipboard_log"
+RECORD_ONLY = frozenset({CLIPBOARD_LOG})
+CLIPBOARD_DEFAULT = "metadata"  # what the tray records without an enforced clipboard_log (docs/clipboard-report.md)
 
 # Reported states (contract §3) plus "not_reported" (agent older than 0.3.0 / no report yet).
 STATES = (
@@ -281,8 +295,9 @@ EXCEPTION_MIN_MINUTES = 5
 
 
 def strictness(key: str, entry: dict[str, Any]) -> int:
-    """How much a setting blocks: 0 = nothing (off, report only, or the loosest value), higher = stricter."""
-    if entry.get("mode") != "enforce":
+    """How much a setting blocks: 0 = nothing (off, report only, the loosest value, or a record-only setting), higher
+    = stricter."""
+    if entry.get("mode") != "enforce" or key in RECORD_ONLY:
         return 0
     value = str(entry.get("value") or "")
     if key == "screen_lock":
@@ -420,6 +435,7 @@ def _profile_values(**values: str) -> dict[str, dict[str, Any]]:
         "rdp_drives": "allowed",
         "rdp_devices": "allowed",
         "clipboard_history": "off",
+        "clipboard_log": CLIPBOARD_DEFAULT,
         "remote_tools": "blocked",
         "wifi_office_only": "on",
         "tethering": "blocked",
@@ -663,6 +679,9 @@ class PolicyContext:
     window: dict[str, Any]
     index: NetIndex
     market: tuple[list[str], str] | None
+    # Devices whose agent reports the record-only settings (RECORD_ONLY): only they get them in their policy, so an
+    # older engine never logs "unknown setting" for them. A new engine reports every setting it knows, mode off too.
+    capable: dict[str, frozenset[int]] = field(default_factory=dict)
 
     @classmethod
     def load(cls, db: Session, now: datetime | None = None, device_ids: Iterable[int] | None = None) -> PolicyContext:
@@ -670,16 +689,23 @@ class PolicyContext:
         ids = list(device_ids) if device_ids is not None else None
         exq = select(RestrictionException)
         unq = select(RestrictionUnlock).where(RestrictionUnlock.ended_at.is_(None), RestrictionUnlock.until > now)
+        capq = select(RestrictionState.device_id, RestrictionState.setting).where(
+            RestrictionState.setting.in_(tuple(RECORD_ONLY))
+        )
         exceptions: dict[int, list[RestrictionException]] = {}
         unlocks: dict[int, list[RestrictionUnlock]] = {}
+        capable: dict[str, set[int]] = {k: set() for k in RECORD_ONLY}
         chunks = [ids[i : i + 500] for i in range(0, len(ids), 500)] if ids is not None else [None]
         for chunk in chunks:
             eq = exq.where(RestrictionException.device_id.in_(chunk)) if chunk is not None else exq
             uq = unq.where(RestrictionUnlock.device_id.in_(chunk)) if chunk is not None else unq
+            cq = capq.where(RestrictionState.device_id.in_(chunk)) if chunk is not None else capq
             for e in db.scalars(eq):
                 exceptions.setdefault(e.device_id, []).append(e)
             for u in db.scalars(uq.order_by(RestrictionUnlock.until)):
                 unlocks.setdefault(u.device_id, []).append(u)
+            for device_id, setting in db.execute(cq):
+                capable[setting].add(int(device_id))
         return cls(
             now=now,
             assignments=Assignments.load(db),
@@ -690,7 +716,25 @@ class PolicyContext:
             window=window_setting(db),
             index=load_index(db),
             market=market_open_now(db, now),
+            capable={k: frozenset(v) for k, v in capable.items()},
         )
+
+    def sends(self, key: str, d: Device) -> bool:
+        """The setting goes into this device's policy: every one, except a record-only setting the device's agent
+        has never reported (an older engine would log it as unknown)."""
+        return key not in RECORD_ONLY or d.id in self.capable.get(key, frozenset())
+
+    def clipboard_level(self, d: Device) -> str:
+        """What the tray on this device records: the enforced clipboard_log value, else the default (metadata). An
+        unlock or the emergency pause brings back the default, like the agent (docs/clipboard-report.md)."""
+        if self.paused.get("on"):
+            return CLIPBOARD_DEFAULT
+        s = self.effective(d).settings.get(CLIPBOARD_LOG)
+        if s is None or s["mode"] != "enforce":
+            return CLIPBOARD_DEFAULT
+        if any(u.setting == CLIPBOARD_LOG and as_utc(u.until) > self.now for u in self.unlocks.get(d.id, [])):
+            return CLIPBOARD_DEFAULT
+        return str(s["value"])
 
     def effective(self, d: Device, skip_exception: str | None = None) -> Effective:
         """The device's settings now. An exception that has ended counts no more (the profile applies again);
@@ -745,7 +789,7 @@ def device_policy(ctx: PolicyContext, d: Device) -> dict[str, Any]:
     settings: dict[str, Any] = {}
     if not paused:
         for key, s in eff.settings.items():
-            if s["mode"] == "off":
+            if s["mode"] == "off" or not ctx.sends(key, d):
                 continue
             entry: dict[str, Any] = {"mode": s["mode"], "value": s["value"]}
             if key == "wifi_office_only":
@@ -754,7 +798,7 @@ def device_policy(ctx: PolicyContext, d: Device) -> dict[str, Any]:
     unlocks = [
         {"id": u.id, "setting": u.setting, "until": iso(u.until)}
         for u in ctx.unlocks.get(d.id, [])
-        if u.setting in BY_KEY and as_utc(u.until) > ctx.now
+        if u.setting in BY_KEY and as_utc(u.until) > ctx.now and ctx.sends(u.setting, d)
     ]
     stricter = ctx.stricter_allowed(d)
     return {
@@ -1861,7 +1905,8 @@ def seed_demo(db: Session, now: datetime | None = None) -> None:
         db.add(st)
         unlocked = {u.setting for u in ctx.unlocks.get(d.id, [])}
         for key, s in eff.settings.items():
-            if s["mode"] == "off":
+            # The demo's agents are 0.3.0: they don't know the record-only settings (their policy leaves them out).
+            if s["mode"] == "off" or key in RECORD_ONLY:
                 continue
             value = s["value"]
             actual = BY_KEY[key].values[0] if key != "screen_lock" else "15"

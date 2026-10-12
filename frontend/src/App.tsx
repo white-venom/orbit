@@ -44,6 +44,7 @@ const PowerSchedulesPage = lazy(() => import('@/pages/power-schedules').then((m)
 const MessagesPage = lazy(() => import('@/pages/messages').then((m) => ({ default: m.MessagesPage })))
 const WindowsUpdatesPage = lazy(() => import('@/pages/windows-updates').then((m) => ({ default: m.WindowsUpdatesPage })))
 const RestrictionsPage = lazy(() => import('@/pages/restrictions').then((m) => ({ default: m.RestrictionsPage })))
+const ClipboardPage = lazy(() => import('@/pages/clipboard').then((m) => ({ default: m.ClipboardPage })))
 const AppUsagePage = lazy(() => import('@/pages/app-usage').then((m) => ({ default: m.AppUsagePage })))
 const WorkHoursPage = lazy(() => import('@/pages/work-hours').then((m) => ({ default: m.WorkHoursPage })))
 const CompliancePage = lazy(() => import('@/pages/compliance').then((m) => ({ default: m.CompliancePage })))
@@ -387,6 +388,16 @@ function Routed() {
             <Suspense fallback={<PageFallback />}>
               <Gate perm="reports.app_usage">
                 <AppUsagePage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="reports/copy-paste"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate perm="reports.clipboard">
+                <ClipboardPage />
               </Gate>
             </Suspense>
           }

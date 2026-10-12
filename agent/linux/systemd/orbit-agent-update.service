@@ -15,9 +15,9 @@ ExecStart={{PYTHON}} -I /opt/orbit/updater/orbit_updater.py
 Nice=10
 IOSchedulingClass=idle
 UMask=0077
-# Download + verify + install-orbit-linux.sh --upgrade (at most 25 min) + a rollback if the new version fails its
-# first run (at most 25 min more).
-TimeoutStartSec=60min
+# Download + verify + install-orbit-linux.sh --upgrade (at most 25 min) + the first-run check (about 12 min) + a
+# rollback if the new version fails (at most 25 min more) = about 62 min, so 90 min leaves room and still ends a hang.
+TimeoutStartSec=90min
 # Left without the sandbox options of orbit-root-collect.service on purpose: an update runs the package's own
 # install-orbit-linux.sh --upgrade, which writes /etc (Zabbix config, units, hosts), /opt/orbit and restarts services,
 # like an admin running it by hand (NoNewPrivileges would also block SELinux domain changes of rpm scripts on RHEL).
