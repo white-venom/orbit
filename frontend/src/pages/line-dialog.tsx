@@ -55,6 +55,7 @@ export function LineDialog({
   firewalls,
   onClose,
   onSaved,
+  initial,
 }: {
   line: Line | null
   /** Kind of a new line (the section's "Add" button); ignored when editing. */
@@ -64,12 +65,14 @@ export function LineDialog({
   firewalls: Firewall[]
   onClose: () => void
   onSaved?: (l: Line) => void
+  /** Prefilled values for a new line, e.g. from Networks → "Add it as an internet line". */
+  initial?: Partial<Pick<LineForm, 'name' | 'staticIps'>>
 }) {
   const { user } = useAuth()
   const toast = useToast()
   const invalidate = useInvalidateLines()
   const allowNoBranch = user?.role === 'super_admin' || !!user?.scope.all
-  const [form, setForm] = useState<LineForm>(() => initialLineForm(line, kind))
+  const [form, setForm] = useState<LineForm>(() => ({ ...initialLineForm(line, kind), ...(line ? {} : initial) }))
   const [touched, setTouched] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
   const set = (patch: Partial<LineForm>) => setForm((f) => ({ ...f, ...patch }))

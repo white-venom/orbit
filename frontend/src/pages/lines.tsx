@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Cable, Check, Landmark, Minus, Pencil, Phone, Plus, Trash2, X } from 'lucide-react'
 import { api } from '@/lib/api'
@@ -427,8 +428,23 @@ export function LinesPage() {
   // The firewall picker in the line dialog needs the firewall list (and the right to see it).
   const firewalls = useQuery({ queryKey: ['firewalls'], queryFn: api.firewalls, enabled: canManage && can('firewalls.view') })
   const [selectedId, setSelectedId] = useState<number | null>(null)
-  const [editing, setEditing] = useState<Line | LineKind | null>(null)
+  // Networks → "Add it as an internet line" opens Add line here with the IP (and name) filled in
+  // (/lines?add=internet&ip=…&name=…); the query is dropped from the address once read.
+  const [params, setParams] = useSearchParams()
+  const addParam = canManage ? params.get('add') : null
+  const [editing, setEditing] = useState<Line | LineKind | null>(() =>
+    addParam ? (addParam === 'broadband' ? 'broadband' : 'internet') : null,
+  )
+  const [prefill, setPrefill] = useState<{ name?: string; staticIps?: string } | undefined>(() => {
+    if (!addParam) return undefined
+    const ip = params.get('ip') ?? ''
+    const name = params.get('name') ?? ''
+    return { ...(ip ? { staticIps: ip } : {}), ...(name ? { name } : {}) }
+  })
   const [removing, setRemoving] = useState<Line | null>(null)
+  useEffect(() => {
+    if (params.has('add')) setParams({}, { replace: true })
+  }, [params, setParams])
   const items = lines.data?.items
   const groups = exchangeGroups(items ?? [], lines.data?.pairs)
   const internet = (items ?? []).filter((l) => l.kind !== 'exchange')
@@ -534,7 +550,11 @@ export function LinesPage() {
           kind={typeof editing === 'string' ? editing : undefined}
           branches={tree.data ?? []}
           firewalls={firewalls.data?.items ?? []}
-          onClose={() => setEditing(null)}
+          initial={typeof editing === 'string' ? prefill : undefined}
+          onClose={() => {
+            setEditing(null)
+            setPrefill(undefined)
+          }}
           onSaved={(l) => setSelectedId(l.id)}
         />
       ) : null}
