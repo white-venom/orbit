@@ -48,7 +48,8 @@ test.describe('screens', () => {
     await expect(page).toHaveURL(/q=HO-SR-RDP0/)
     await settle(page)
     await expect(all).not.toHaveCount(0)
-    for (const text of await all.locator('td:first-child').allInnerTexts()) expect(text).toContain('HO-SR-RDP0')
+    // Retrying check: the unfiltered rows stay on screen until the search result arrives.
+    await expect(all.locator('td:first-child').filter({ hasNotText: 'HO-SR-RDP0' })).toHaveCount(0)
 
     // Status filter + type filter
     await page.getByLabel('Search devices').fill('')
@@ -57,7 +58,7 @@ test.describe('screens', () => {
     await expect(page.getByText(/^20 devices$/)).toBeVisible()
     await page.getByRole('combobox', { name: 'Status' }).selectOption('offline')
     await settle(page)
-    for (const text of await all.locator('td:nth-child(2)').allInnerTexts()) expect(text).toContain('Offline')
+    await expect(all.locator('td:nth-child(2)').filter({ hasNotText: 'Offline' })).toHaveCount(0)
     await page.getByRole('combobox', { name: 'Status' }).selectOption('')
     await settle(page)
 
@@ -167,7 +168,7 @@ test.describe('screens', () => {
 
     await page.getByRole('combobox', { name: 'RDP host' }).selectOption({ label: 'HO-SR-RDP01' })
     await settle(page)
-    for (const t of await live.locator('td:first-child').allInnerTexts()) expect(t).toBe('HO-SR-RDP01')
+    await expect(live.locator('td:first-child').filter({ hasNotText: /^\s*HO-SR-RDP01\s*$/ })).toHaveCount(0)
     await page.getByRole('combobox', { name: 'RDP host' }).selectOption('')
     await settle(page)
     expect(await live.count()).toBe(total)
@@ -182,9 +183,13 @@ test.describe('screens', () => {
     const history = page.getByRole('tabpanel').locator('tbody tr')
     await expect(history.first()).toBeVisible()
 
-    // A server tile opens that server
-    await page.getByRole('link', { name: /HO-SR-RDP02 \d+ sessions?/ }).click()
-    await expect(page.getByRole('heading', { level: 1, name: 'HO-SR-RDP02' })).toBeVisible()
+    // A server tile opens that server. Any online one: the demo takes an RDP server offline for an hour now and then
+    // (HO-SR-RDP02 at some hours), and an offline tile shows no session count.
+    const tile = page.getByRole('group', { name: 'RDP host tiles' }).getByRole('link', { name: /HO-SR-RDP\d+ \d+ sessions?/ }).first()
+    const host = /HO-SR-RDP\d+/.exec((await tile.getAttribute('aria-label')) ?? (await tile.innerText()))?.[0]
+    expect(host, 'an online RDP server tile').toBeTruthy()
+    await tile.click()
+    await expect(page.getByRole('heading', { level: 1, name: host })).toBeVisible()
     watch.expectClean()
   })
 
@@ -197,14 +202,15 @@ test.describe('screens', () => {
 
     await page.getByRole('combobox', { name: 'Severity' }).selectOption('critical')
     await expect(page).toHaveURL(/severity=critical/)
-    for (const t of await issues.locator('td:nth-child(3)').allInnerTexts()) expect(t).toBe('Critical')
+    // Retrying checks (here and below): the previous rows stay on screen until the filtered list arrives.
+    await expect(issues.locator('td:nth-child(3)').filter({ hasNotText: /^\s*Critical\s*$/ })).toHaveCount(0)
 
     await page.getByRole('combobox', { name: 'Severity' }).selectOption('all')
     await expect(page).toHaveURL(/severity=all/)
     await page.getByRole('combobox', { name: 'Issue type' }).selectOption('updates_pending')
     await expect(page).toHaveURL(/kind=updates_pending/)
     await expect(page).toHaveURL(/severity=all/)
-    for (const t of await issues.locator('td:nth-child(4)').allInnerTexts()) expect(t.toLowerCase()).toContain('update')
+    await expect(issues.locator('td:nth-child(4)').filter({ hasNotText: /update/i })).toHaveCount(0)
 
     await page.getByLabel('Search issues').fill('zzzz')
     await expect(page.getByText('No issues match these filters')).toBeVisible()
@@ -220,7 +226,7 @@ test.describe('screens', () => {
     await expect(page.getByRole('button', { name: new RegExp(`Port ${port}`) })).toBeVisible()
     await expect(portRow).toHaveAttribute('class', /bg-surface-3/)
     await expect(issues.first()).toBeVisible()
-    for (const t of await issues.locator('td:nth-child(4)').allInnerTexts()) expect(t).toContain(port)
+    await expect(issues.locator('td:nth-child(4)').filter({ hasNotText: port })).toHaveCount(0)
 
     // Keyboard works on rows too
     await page.getByRole('button', { name: new RegExp(`Port ${port}`) }).click()
@@ -241,7 +247,7 @@ test.describe('screens', () => {
     await page.getByRole('combobox', { name: 'Event type' }).selectOption('failed')
     await settle(page)
     // A wrong password inside a user's Remote Desktop session is a failed logon too.
-    for (const t of await table.locator('td:nth-child(3)').allInnerTexts()) expect(t).toMatch(/Failed|Wrong password/i)
+    await expect(table.locator('td:nth-child(3)').filter({ hasNotText: /Failed|Wrong password/i })).toHaveCount(0)
     await page.getByRole('radio', { name: 'Today' }).click()
     await expect(page.getByRole('radio', { name: 'Today' })).toHaveAttribute('aria-checked', 'true')
     await settle(page)
