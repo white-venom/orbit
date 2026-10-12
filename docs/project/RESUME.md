@@ -47,6 +47,8 @@ Re-import the Zabbix templates only with the agent release (batch 2).
 - Playwright ports per worker: 8061/5191, 8062/5192, 8063/5193.
 - Commits as `white-venom <kansalsujeetdps@gmail.com>`. Update `Desktop\Orbit-Progress.html`: edit `Documents\Orbit-Progress\data.js`, run `build.ps1`.
 
+**Ops** (lab, live checks, lab tests, lab cleanup, key-rotation prep): resume from `docs/project/HANDOFF-OPS.md`.
+
 ## Old build session (orbit-4b → orbit-f7), closed 12 Oct
 - **Nothing of its own is open.** Everything it built 4–5 Oct shipped in 0.3.0 (`43b88c1`, merged and deployed by
   orbit-d6 on 6 Oct): Phase 3 engine + Restrictions page, signed policies, USB requests, Linux agent + Linux setup
