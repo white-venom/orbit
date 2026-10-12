@@ -44,7 +44,11 @@ signing key rotation or a new public address.
    the old way (`New-OrbitInstallerZip.ps1 -Upload`) has no release, so Setup refuses it. Since 0.2.6 it also refuses a release older than its own version.
 4. **PC details**: computer name (read-only), alias, branch, room (required); user's name, department, asset tag,
    notes (optional). Defaults: the code's branch/room, `orbit-setup.ini`, the command line. Lengths follow the
-   server's `limits`.
+   server's `limits`. **Category** (optional, a list: "Not set" first, then the server's `categories` in its order):
+   shown only when the server sends a non-empty `categories` list, and only then does enroll carry `category_id`
+   (null = Not set). Preselected: `category=` / `/category=`, else (Setup run again) the category in `details.json`
+   if it is still in the list, else Not set. A category deleted meanwhile (422 `invalid_category`) leaves the list
+   and **< Back** returns to this page to choose again.
 5. **Permissions**: the server's consent text (sections), "Your name" (default: the signed-in user's full name),
    the agree box. Install stays off until both are there.
 6. **Install**:
@@ -74,7 +78,7 @@ never written).
 ```
 Orbit-Setup.exe /quiet /code=K7P-4QX-M2 /alias="Front desk" /branch=HO /room=R2
                 [/user="Name"] [/department=Accounts] [/asset=AT-0042] [/notes="..."]
-                [/agree-name="Name of the person who agrees"] [/server=192.168.5.67]
+                [/agree-name="Name of the person who agrees"] [/server=192.168.5.67] [/category=Trading]
 Orbit-Setup.exe /details      change this PC's details (started by the tray icon, UAC)
 Orbit-Setup.exe /selftest     build check: no network, no admin rights, no changes
 Orbit-Setup.exe /help
@@ -83,13 +87,15 @@ Orbit-Setup.exe /help
 - `/code` can be left out when install codes are switched off; with them on, `/quiet` without `/code` stops with exit
   code 2 ("this Orbit server asks for one").
 - `/branch` and `/room` take the ID, the code or the name. Without them the code's default branch/room is used.
+- `/category` takes the ID or the name (`none` = not set); an unknown one stops with exit code 2. Without it the PC
+  keeps the category in `details.json` (if still offered). Ignored, with a log line, when the server has no categories.
 - `/alias` defaults to the computer name. `/agree-name` defaults to the signed-in user's name; as SYSTEM (GPO,
   MeshCentral script) it is required.
 - Exit codes: 0 done, 1 failed, 2 bad arguments, 3 Orbit not found, 4 code refused, 5 not an admin,
   6 install failed, 7 installed but the details were not sent, 8 another Setup is running.
 - `orbit-setup.ini` next to the EXE (pendrive or CD only: next to an EXE in Downloads or any folder users can write it
   is ignored, with a line in the log) holds the same settings as `key=value` lines (`code=`, `server=`,
-  `alias=`, `branch=`, `room=`, `user=`, `department=`, `asset=`, `notes=`, `agree-name=`); `[sections]`, `;` and `#`
+  `alias=`, `branch=`, `room=`, `user=`, `department=`, `asset=`, `notes=`, `agree-name=`, `category=`); `[sections]`, `;` and `#`
   comments are ignored. The command line wins.
 
 ### `/details` ("Change details…" from the tray)
@@ -99,7 +105,11 @@ the installer pinned (`C:\Program Files\Orbit\orbit-root-ca.crt`), then `GET` / 
 `Authorization: Orbit-Agent <identity>`, like the updater. After loading and after saving, `details.json` is
 refreshed. A room change on an **approved** PC is a request IT approves on the dashboard (the window says it waits
 for IT); the PC stays in its room until then. This route never claims the update identity: the updater or an enroll
-must have set it first.
+must have set it first. The Category list shows when the GET answer has `categories` (preselected: its
+`category_id`); only then does the POST carry `category_id` (null = clear). Without it the server keeps the PC's
+category, like an older Setup. An **approved** PC in a category protected during market hours (e.g. Trading) can't
+leave it from here: the server answers 409 `category_locked`, saves nothing, and the window shows the server's words
+and puts the list back to the PC's category (only IT changes it, on the dashboard).
 
 **DLLs:** Setup and the tray load Windows DLLs from System32 only (`DefaultDllImportSearchPaths`, and
 `SetDefaultDllDirectories` first in `Main`), so a DLL placed next to the EXE in Downloads is never loaded.
@@ -114,12 +124,15 @@ it). Written only by Orbit Setup (after enrolling, and by `/details`), to a temp
 {"format": 1, "hostname": "PC-01", "alias": "Front desk",
  "branch": {"id": 1, "name": "Head office", "code": "HO"}, "room": {"id": 11, "name": "Dealing room", "code": "R2"},
  "assigned_user": "Pankaj Kumar", "department": "Dealing", "asset_tag": null, "notes": null,
+ "category": {"id": 3, "name": "Trading"},
  "consent": {"name": "Pankaj Kumar", "at": "2026-09-30T10:00:00Z", "version": "2026-09-30", "title": "...",
              "text": ["..."], "sections": [{"title": "What IT can do on this PC", "items": ["..."]}]},
  "updated_at": "2026-09-30T10:00:00Z", "source": "setup"}
 ```
 
 No install code, no device key, no update identity, no keys. `source`: `setup`, `change-details` or `server`.
+`category` is null when the PC has none; a file without it (older Setup) reads as none. The tray shows it as the
+"Category" line.
 
 ## The tray app (Orbit.exe)
 

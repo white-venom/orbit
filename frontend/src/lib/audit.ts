@@ -34,6 +34,10 @@ const ACTION_LABEL: Record<string, string> = {
   'device.bulk_update': 'Moved or changed devices',
   'device.create': 'Added a device',
   'device.update': 'Changed a device',
+  'device_category.create': 'Added a device category',
+  'device_category.update': 'Changed a device category',
+  'device_category.delete': 'Deleted a device category',
+  'device_category.reorder': 'Changed the order of the device categories',
   'device.retire': 'Retired a device',
   'device.purge': 'Deleted a device for good',
   'device.ignore': 'Ignored an unknown device',
@@ -106,7 +110,7 @@ const ACTION_LABEL: Record<string, string> = {
   'power.wake': 'Woke a device',
   'power.cancel': 'Stopped a pending restart or shutdown',
   'power.protect': 'Changed "Never switch off"',
-  'power.trading_pc': 'Changed "Trading PC"',
+  'power.trading_pc': 'Changed "Trading PC" (moved the device between categories)',
   'power.schedule_create': 'Added a power schedule',
   'power.schedule_update': 'Changed a power schedule',
   'power.schedule_delete': 'Deleted a power schedule',
@@ -203,10 +207,21 @@ export function auditTarget(e: {
   return { text: `${label}${e.target_id !== null ? ` #${e.target_id}` : ''}`, linkId }
 }
 
-/** Detail values as short text: lists joined, objects as "key: value" pairs. */
+/** A change recorded as {from, to}: a device's category, a category's name or colour. */
+function isChange(v: unknown): v is { from: unknown; to: unknown } {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false
+  const keys = Object.keys(v)
+  return keys.length === 2 && keys.includes('from') && keys.includes('to')
+}
+
+/** Detail values as short text: lists joined, objects as "key: value" pairs, {from, to} as "from -> to". */
 export function auditValue(v: unknown): string {
   if (v === null || v === undefined || v === '') return '—'
   if (Array.isArray(v)) return v.length ? v.map(auditValue).join(', ') : 'none'
+  if (isChange(v)) {
+    const side = (x: unknown) => (x === null || x === undefined || x === '' ? 'none' : auditValue(x))
+    return `${side(v.from)} → ${side(v.to)}`
+  }
   if (typeof v === 'object')
     return Object.entries(v as Record<string, unknown>)
       .map(([k, x]) => `${k.replace(/_/g, ' ')}: ${auditValue(x)}`)

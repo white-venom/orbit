@@ -43,6 +43,9 @@ namespace Orbit.Setup
         public List<PlaceItem> Branches = new List<PlaceItem>();
         public string ConsentBy, ConsentAt, ConsentVersion;   // when the PC's user agreed at install
         public Dictionary<string, long> Limits = new Dictionary<string, long>();
+        public long? CategoryId;                 // the PC's category; null = none
+        public List<CategoryItem> Categories;    // to choose from; null when the server sent none (older Orbit)
+        public bool HasCategories { get { return CategoryItem.Offered(Categories); } }
     }
 
     public sealed class SetupEngine
@@ -229,6 +232,13 @@ namespace Orbit.Setup
             return info;
         }
 
+        // The server's 422 code for a category ID it doesn't know (deleted meanwhile). The SetupError's Message is this
+        // code, so the window can let the person choose again.
+        public const string InvalidCategory = "invalid_category";
+        // The server's 409 code when "Change details" would take an approved PC out of a category protected during market
+        // hours (e.g. Trading): only IT changes that on the dashboard, and nothing of the request was saved.
+        public const string CategoryLocked = "category_locked";
+
         // Plain English for the error answers of /api/setup/*.
         public SetupError CodeError(HttpResult r, string what)
         {
@@ -249,6 +259,7 @@ namespace Orbit.Setup
                 case "code_revoked": return new SetupError(detail ?? "IT has cancelled this code. Ask IT for a new one.", code, ExitCodes.CodeRefused);
                 case "consent_required": return new SetupError((detail ?? "The permissions were not accepted.") + " Close Orbit Setup and run it again.", code, ExitCodes.Failed);
                 case "invalid_room": return new SetupError(detail ?? "Choose a branch and a room from the list.", code, ExitCodes.BadArguments);
+                case InvalidCategory: return new SetupError(detail ?? "Choose a category from the list.", code, ExitCodes.BadArguments);
                 case "no_installer": return new SetupError(detail ?? "The Orbit server has no installer package yet. Ask IT to upload it.", code, ExitCodes.Failed);
                 case "agent_identity_mismatch":
                     return new SetupError(detail ?? "This PC's Orbit identity does not match the one Orbit has for it. A super admin can reset it on the dashboard (Admin > Agent updates); then run Orbit Setup again.", code, ExitCodes.EnrollFailed);
@@ -399,6 +410,8 @@ namespace Orbit.Setup
             pd.BranchId = d.Branch.Id; pd.BranchName = d.Branch.Name; pd.BranchCode = d.Branch.Code;
             pd.RoomId = d.Room.Id; pd.RoomName = d.Room.Name; pd.RoomCode = d.Room.Code;
             pd.AssignedUser = d.AssignedUser; pd.Department = d.Department; pd.AssetTag = d.AssetTag; pd.Notes = d.Notes;
+            string oldProblem;
+            SetCategory(pd, DetailsCategory(d, info.Categories, null, PcDetails.TryLoad(OrbitPaths.DetailsFile, out oldProblem)));
             pd.ConsentName = d.ConsentName.Trim();
             pd.ConsentAt = PcDetails.NowIso();
             pd.ConsentVersion = info.ConsentVersion ?? BuiltInConsent.Version;
@@ -418,23 +431,9 @@ namespace Orbit.Setup
             if (string.IsNullOrEmpty(identity))
                 throw new SetupError("Orbit is installed, but this PC's Orbit identity could not be read, so its details were not sent. The PC still appears in Orbit under Pending; IT can fill in the details there.",
                     "no valid update identity in " + OrbitPaths.UpdateIdFile, ExitCodes.EnrollFailed);
-            var body = new Dictionary<string, object>();
-            body["code"] = code;
-            body["device_key"] = deviceKey;
-            body["hostname"] = d.Hostname;
-            body["alias"] = d.Alias.Trim();
-            body["branch_id"] = d.Branch.Id;
-            body["room_id"] = d.Room.Id;
-            body["assigned_user"] = EnrollDetails.Opt(d.AssignedUser);
-            body["department"] = EnrollDetails.Opt(d.Department);
-            body["asset_tag"] = EnrollDetails.Opt(d.AssetTag);
-            body["notes"] = EnrollDetails.Opt(d.Notes);
-            var consent = new Dictionary<string, object>();
-            consent["accepted"] = true;
-            consent["name"] = d.ConsentName.Trim();
-            consent["version"] = info.ConsentVersion ?? BuiltInConsent.Version;
-            body["consent"] = consent;
-            Log.Info("Sending this PC's details with its Orbit identity: alias '" + d.Alias.Trim() + "', branch " + d.Branch.Id + ", room " + d.Room.Id + ", consent by '" + d.ConsentName.Trim() + "'");
+            var body = EnrollBody(code, info, d, deviceKey);
+            Log.Info("Sending this PC's details with its Orbit identity: alias '" + d.Alias.Trim() + "', branch " + d.Branch.Id + ", room " + d.Room.Id +
+                CategoryLog(d) + ", consent by '" + d.ConsentName.Trim() + "'");
             byte[] json = new UTF8Encoding(false).GetBytes(Json.Write(body));
             var r = OrbitHttp.Send(server, Ca, "POST", "/api/setup/enroll", json, "Orbit-Agent " + identity, null, 1024 * 1024, 5000, 30000, null, null);
             if (!r.Ok)
@@ -447,6 +446,59 @@ namespace Orbit.Setup
             try { object j = Json.Parse(r.Text); message = Json.Str(j, "message"); state = Json.Str(j, "state"); } catch (Exception) { }
             Log.Info("Details sent (state " + (state ?? "?") + "): " + (message ?? ""));
             return message;
+        }
+
+        // The JSON body of POST /api/setup/enroll (tested by /selftest).
+        public static Dictionary<string, object> EnrollBody(string code, SetupInfo info, EnrollDetails d, string deviceKey)
+        {
+            var body = new Dictionary<string, object>();
+            body["code"] = code;
+            body["device_key"] = deviceKey;
+            body["hostname"] = d.Hostname;
+            body["alias"] = d.Alias.Trim();
+            body["branch_id"] = d.Branch.Id;
+            body["room_id"] = d.Room.Id;
+            body["assigned_user"] = EnrollDetails.Opt(d.AssignedUser);
+            body["department"] = EnrollDetails.Opt(d.Department);
+            body["asset_tag"] = EnrollDetails.Opt(d.AssetTag);
+            body["notes"] = EnrollDetails.Opt(d.Notes);
+            AddCategory(body, d);
+            var consent = new Dictionary<string, object>();
+            consent["accepted"] = true;
+            consent["name"] = d.ConsentName.Trim();
+            consent["version"] = (info == null ? null : info.ConsentVersion) ?? BuiltInConsent.Version;
+            body["consent"] = consent;
+            return body;
+        }
+
+        // "category_id" only when the server offered categories (an older server never gets the key, and "Change details"
+        // then keeps the PC's category); null = Not set.
+        static void AddCategory(Dictionary<string, object> body, EnrollDetails d)
+        {
+            if (d == null || !d.CategoryOffered) return;
+            body["category_id"] = d.Category == null ? null : (object)d.Category.Id;
+        }
+
+        static string CategoryLog(EnrollDetails d)
+        {
+            if (d == null || !d.CategoryOffered) return "";
+            return ", category " + (d.Category == null ? "not set" : d.Category.Id.ToString(CultureInfo.InvariantCulture));
+        }
+
+        // The category details.json gets: the choice when categories were offered; else what Orbit answered (none when
+        // its list is empty); else, from an older server that knows no categories, the one the old file had.
+        public static CategoryItem DetailsCategory(EnrollDetails d, List<CategoryItem> serverList, long? serverId, PcDetails old)
+        {
+            if (d != null && d.CategoryOffered) return d.Category;
+            if (serverList != null) return CategoryItem.ById(serverList, serverId);
+            if (old != null && old.CategoryId != null) return new CategoryItem { Id = old.CategoryId.Value, Name = old.CategoryName };
+            return null;
+        }
+
+        static void SetCategory(PcDetails pd, CategoryItem c)
+        {
+            pd.CategoryId = c == null ? (long?)null : c.Id;
+            pd.CategoryName = c == null ? null : c.Name;
         }
 
         public void SaveDetailsFile(PcDetails pd)
@@ -506,7 +558,8 @@ namespace Orbit.Setup
             return last;
         }
 
-        SetupError AgentError(HttpResult r, string what)
+        // Plain English for the error answers of /api/agent/details (public for /selftest).
+        public SetupError AgentError(HttpResult r, string what)
         {
             if (r.Error != null)
                 return new SetupError("The Orbit server can't be reached right now (" + r.Error + "). Check the network, then try again.", r.Error, ExitCodes.NotFound);
@@ -518,6 +571,10 @@ namespace Orbit.Setup
                 return new SetupError("The Orbit server did not accept this PC's identity. IT can reset it on the dashboard (Agent updates page); then try again.", code, ExitCodes.Failed);
             if (r.Status == 404)
                 return new SetupError("The Orbit server does not know this PC yet. It shows up a few minutes after installation; try again later.", code, ExitCodes.Failed);
+            if (code == InvalidCategory)
+                return new SetupError(detail ?? "Choose a category from the list.", code, ExitCodes.BadArguments);
+            if (code == CategoryLocked)
+                return new SetupError(detail ?? "This PC is protected during market hours. Only IT can change its category, on the Orbit dashboard.", code, ExitCodes.Failed);
             if (r.Status == 422)
                 return new SetupError("The Orbit server did not accept the details" + (detail != null ? ": " + detail : "") + ".", code, ExitCodes.BadArguments);
             if (r.Status == 429) return new SetupError("Too many tries in a short time. Wait a minute, then try again.", "HTTP 429", ExitCodes.Failed);
@@ -557,6 +614,8 @@ namespace Orbit.Setup
             d.ConsentVersion = Json.Str(consent, "version");
             var lim = Json.Obj(root, "limits");
             if (lim != null) foreach (var kv in lim) { long? n = Json.Long(lim, kv.Key); if (n != null && n.Value > 0) d.Limits[kv.Key] = n.Value; }
+            d.CategoryId = Json.Long(root, "category_id");
+            d.Categories = CategoryItem.Parse(root);
             return d;
         }
 
@@ -564,16 +623,8 @@ namespace Orbit.Setup
         // moves the PC on the dashboard).
         public AgentDetails SaveAgentDetails(AgentContext ctx, EnrollDetails d)
         {
-            var body = new Dictionary<string, object>();
-            body["device_key"] = ctx.DeviceKey;
-            body["alias"] = d.Alias.Trim();
-            body["branch_id"] = d.Branch.Id;
-            body["room_id"] = d.Room.Id;
-            body["assigned_user"] = EnrollDetails.Opt(d.AssignedUser);
-            body["department"] = EnrollDetails.Opt(d.Department);
-            body["asset_tag"] = EnrollDetails.Opt(d.AssetTag);
-            body["notes"] = EnrollDetails.Opt(d.Notes);
-            Log.Info("Saving this PC's details: alias '" + d.Alias.Trim() + "', branch " + d.Branch.Id + ", room " + d.Room.Id);
+            var body = DetailsBody(ctx.DeviceKey, d);
+            Log.Info("Saving this PC's details: alias '" + d.Alias.Trim() + "', branch " + d.Branch.Id + ", room " + d.Room.Id + CategoryLog(d));
             var r = AgentCall(ctx, "POST", "/api/agent/details", new UTF8Encoding(false).GetBytes(Json.Write(body)));
             if (!r.Ok) throw AgentError(r, "save the PC details");
             AgentDetails now;
@@ -581,6 +632,23 @@ namespace Orbit.Setup
             catch (SetupError) { now = null; }
             Log.Info("Details saved" + (now != null && now.RequestedRoomId != null ? " (the room change waits for IT: room " + now.RequestedRoomId + ")" : ""));
             return now;
+        }
+
+        // The JSON body of POST /api/agent/details (tested by /selftest). Without categories to choose from there is no
+        // "category_id": the server keeps the PC's category (like an older Setup).
+        public static Dictionary<string, object> DetailsBody(string deviceKey, EnrollDetails d)
+        {
+            var body = new Dictionary<string, object>();
+            body["device_key"] = deviceKey;
+            body["alias"] = d.Alias.Trim();
+            body["branch_id"] = d.Branch.Id;
+            body["room_id"] = d.Room.Id;
+            body["assigned_user"] = EnrollDetails.Opt(d.AssignedUser);
+            body["department"] = EnrollDetails.Opt(d.Department);
+            body["asset_tag"] = EnrollDetails.Opt(d.AssetTag);
+            body["notes"] = EnrollDetails.Opt(d.Notes);
+            AddCategory(body, d);
+            return body;
         }
 
         // The branch and room Orbit has for this PC (an approved PC stays in its room until IT moves it, even when another
@@ -607,6 +675,7 @@ namespace Orbit.Setup
             if (branch != null) { pd.BranchId = branch.Id; pd.BranchName = branch.Name; pd.BranchCode = branch.Code; }
             if (room != null) { pd.RoomId = room.Id; pd.RoomName = room.Name; pd.RoomCode = room.Code; }
             pd.AssignedUser = d.AssignedUser; pd.Department = d.Department; pd.AssetTag = d.AssetTag; pd.Notes = d.Notes;
+            SetCategory(pd, DetailsCategory(d, server == null ? null : server.Categories, server == null ? null : server.CategoryId, old));
             if (old != null && !string.IsNullOrEmpty(old.ConsentName))
             {
                 pd.ConsentName = old.ConsentName; pd.ConsentAt = old.ConsentAt; pd.ConsentVersion = old.ConsentVersion;

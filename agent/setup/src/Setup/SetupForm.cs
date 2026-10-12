@@ -57,6 +57,9 @@ namespace Orbit.Setup
         TextBox addressBox, codeBox, aliasBox, userBox, departmentBox, assetBox, notesBox, consentBox, nameBox, installLog;
         Label hostnameValue;
         ComboBox branchBox, roomBox;
+        ComboBox categoryBox;                 // "Not set" + the server's PC categories; hidden when it sends none
+        Control categoryLabel, categoryCell;
+        bool categoriesShown, categoryRefused;   // categoryRefused: enroll said "invalid_category" (Back lets the person choose again)
         CheckBox agreeBox;
         ProgressBar progress;
         Button retryFindButton;
@@ -89,7 +92,7 @@ namespace Orbit.Setup
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = SystemColors.Window;
             ForeColor = cText;
-            ClientSize = new Size(S(780), S(600));
+            ClientSize = new Size(S(780), S(630));   // 630: room for the Category row and two error lines on the details page
             KeyPreview = true;
             try
             {
@@ -285,17 +288,29 @@ namespace Orbit.Setup
             AddRow(grid, "&Room *", roomBox);
             AddRow(grid, "&User's name", userBox);
             AddRow(grid, "&Department", departmentBox);
+            // The PC's category (optional): a short list next to its help text; the row stays hidden until the server
+            // sends categories (an older server sends none).
+            categoryBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(210), DropDownWidth = S(400), Font = fBody, AccessibleName = "Category, optional",
+                                         AccessibleDescription = CategoryItem.Help, Margin = new Padding(0, S(3), S(12), S(6)) };
+            var categoryHelp = new Label { Text = CategoryItem.Help, Font = fSmall, ForeColor = cMuted, AutoSize = true, UseMnemonic = false, MaximumSize = new Size(S(236), 0), Margin = new Padding(0, S(2), 0, 0) };
+            var cell = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+            cell.Controls.Add(categoryBox);
+            cell.Controls.Add(categoryHelp);
+            categoryCell = cell;
+            categoryLabel = AddRow(grid, "Ca&tegory", cell);
+            FillCategories(null, null);
             AddRow(grid, "A&sset tag", assetBox);
             AddRow(grid, "N&otes", notesBox);
             p.Controls.Add(grid);
             detailsError = AddText(p, "", fBody, cCrit, 0);
         }
 
-        void AddRow(TableLayoutPanel grid, string label, Control c)
+        Label AddRow(TableLayoutPanel grid, string label, Control c)
         {
             var l = new Label { Text = label, AutoSize = true, Font = fBody, ForeColor = cText, Margin = new Padding(0, S(7), S(10), 0), UseMnemonic = true };
             grid.Controls.Add(l);
             grid.Controls.Add(c);
+            return l;
         }
 
         void BuildConsent()
@@ -387,8 +402,8 @@ namespace Orbit.Setup
             {
                 case Page.Find: nextButton.Enabled = !busy && found != null && found.Server != null; break;
                 case Page.Details: if (detailsMode) nextButton.Text = "&Save"; nextButton.Enabled = !busy && (!detailsMode || agentCtx != null); break;
-                case Page.Consent: nextButton.Text = "&Install"; nextButton.Enabled = !busy && agreeBox.Checked && nameBox.Text.Trim().Length > 0; break;
-                case Page.Install: nextButton.Text = installedOk ? "&Send again" : "&Try again"; nextButton.Visible = !busy; break;
+                case Page.Consent: nextButton.Text = installedOk ? "&Send" : "&Install"; nextButton.Enabled = !busy && agreeBox.Checked && nameBox.Text.Trim().Length > 0; break;
+                case Page.Install: nextButton.Text = installedOk ? "&Send again" : "&Try again"; nextButton.Visible = !busy; backButton.Visible = categoryRefused && !busy; break;
                 case Page.Done: nextButton.Text = "&Close"; nextButton.Enabled = true; break;
             }
         }
@@ -404,6 +419,7 @@ namespace Orbit.Setup
                 case Page.Code: ShowPage(Page.Find); break;
                 case Page.Details: ShowPage(noCode ? Page.Find : Page.Code); break;
                 case Page.Consent: ShowPage(Page.Details); break;
+                case Page.Install: if (categoryRefused) ShowPage(Page.Details); break;   // choose another category, then send again
             }
         }
 
@@ -658,6 +674,9 @@ namespace Orbit.Setup
             if (b == null && info.Branches.Count == 1) b = info.Branches[0];
             string roomToken = opts.Room ?? (info.DefaultRoomId != null ? info.DefaultRoomId.Value.ToString() : null);
             FillBranches(info.Branches, b, roomToken);
+            // Category: /category= or orbit-setup.ini, else (Setup run again) the one in details.json if still offered, else Not set.
+            string oldProblem;
+            FillCategories(info.Categories, CategoryItem.Preselect(info.Categories, opts.Category, PcDetails.TryLoad(OrbitPaths.DetailsFile, out oldProblem)));
             detailsError.Text = "";
         }
 
@@ -697,6 +716,21 @@ namespace Orbit.Setup
             roomBox.SelectedItem = pick;
         }
 
+        // "Not set" first, then the server's categories in its order; the whole row is hidden when there are none.
+        void FillCategories(List<CategoryItem> list, CategoryItem select)
+        {
+            categoriesShown = CategoryItem.Offered(list);
+            categoryBox.BeginUpdate();
+            categoryBox.Items.Clear();
+            categoryBox.Items.Add(CategoryItem.NotSet);
+            if (categoriesShown) foreach (var c in list) categoryBox.Items.Add(c);
+            categoryBox.EndUpdate();
+            int at = select != null && categoriesShown ? categoryBox.Items.IndexOf(select) : -1;
+            categoryBox.SelectedIndex = at > 0 ? at : 0;
+            categoryLabel.Visible = categoriesShown;
+            categoryCell.Visible = categoriesShown;
+        }
+
         EnrollDetails ReadDetails()
         {
             return new EnrollDetails
@@ -709,7 +743,9 @@ namespace Orbit.Setup
                 Department = departmentBox.Text,
                 AssetTag = assetBox.Text,
                 Notes = notesBox.Text,
-                ConsentName = nameBox.Text
+                ConsentName = nameBox.Text,
+                Category = categoriesShown ? categoryBox.SelectedItem as CategoryItem : null,
+                CategoryOffered = categoriesShown
             };
         }
 
@@ -754,6 +790,7 @@ namespace Orbit.Setup
             if (busy) return;
             installing = true;
             cancelRequested = false;
+            categoryRefused = false;
             installError.Text = "";
             installError.Visible = false;
             SetBusy(true);
@@ -799,6 +836,15 @@ namespace Orbit.Setup
                 installing = false;
                 SetBusy(false);
                 installStep.Text = installedOk ? "Orbit is installed, but the details were not sent." : "Orbit was not installed.";
+                // A category deleted in Orbit meanwhile: it leaves the list, and Back lets the person choose again.
+                categoryRefused = installedOk && e.Message == SetupEngine.InvalidCategory;
+                if (categoryRefused)
+                {
+                    DropRefusedCategory(i == null ? null : i.Categories, d.Category);
+                    detailsError.Text = categoriesShown ? "The category chosen before is no longer in Orbit. Choose another one, or Not set, then click Next."
+                                                        : "The category chosen before is no longer in Orbit. Click Next to send the details without it.";
+                    detailsError.ForeColor = cCrit;
+                }
                 ShowError(installError, e);
                 ExitCode = e.ExitCode;
                 UpdateButtons();
@@ -838,6 +884,7 @@ namespace Orbit.Setup
                 long? roomId = d.RequestedRoomId ?? d.RoomId;
                 PlaceItem b = d.Branches.FirstOrDefault(x => branchId != null && x.Id == branchId.Value);
                 FillBranches(d.Branches, b, roomId != null ? roomId.Value.ToString() : null);
+                FillCategories(d.Categories, CategoryItem.ById(d.Categories, d.CategoryId));
                 detailsIntro.Text = "Change what Orbit shows for this PC, then click Save. Fields with * are required." +
                     (d.RequestedRoomId != null ? " The room change asked for earlier waits for IT to approve it on the Orbit dashboard." : "");
                 SetBusy(false);
@@ -881,8 +928,19 @@ namespace Orbit.Setup
             catch (SetupError e)
             {
                 SetBusy(false);
+                if (e.Message == SetupEngine.InvalidCategory && server != null) DropRefusedCategory(server.Categories, d.Category);
+                // A PC protected during market hours can't leave its category from here (nothing was saved): the list
+                // goes back to the category Orbit has, so the other changes can be saved; the server's words say why.
+                if (e.Message == SetupEngine.CategoryLocked && server != null) FillCategories(server.Categories, CategoryItem.ById(server.Categories, server.CategoryId));
                 ShowError(detailsError, e);
             }
+        }
+
+        // A category Orbit refused (deleted meanwhile) leaves the list and Not set is selected: the person chooses again.
+        void DropRefusedCategory(List<CategoryItem> list, CategoryItem refused)
+        {
+            if (list != null && refused != null) list.RemoveAll(x => x.Id == refused.Id);
+            FillCategories(list, null);
         }
 
         // ------------------------------------------------------------------ /selftest /render=<folder>
@@ -910,6 +968,7 @@ namespace Orbit.Setup
                         f.userBox.Text = "Pankaj Kumar";
                         f.departmentBox.Text = "Dealing";
                         f.FillBranches(sample.Branches, sample.Branches[0], "11");
+                        f.FillCategories(sample.Categories, sample.Categories == null ? null : sample.Categories.FirstOrDefault());
                         f.detailsIntro.Text = "Change what Orbit shows for this PC, then click Save. Fields with * are required.";
                         f.UpdateButtons();
                         n += f.Snap(dir, "details-mode", outw);

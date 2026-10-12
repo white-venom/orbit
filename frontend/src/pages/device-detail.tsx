@@ -55,6 +55,7 @@ import { canPurge } from '@/lib/device-purge'
 import { PendingNotice } from './device-pending'
 import { DeviceIdentityAlert } from '@/components/device-identity-alert'
 import { DeviceControls } from '@/components/device-controls'
+import { DeviceCategoryChip } from '@/components/device-category'
 import { PlacementChip } from '@/components/placement-dialog'
 import { DeviceAssignmentCard } from '@/components/device-assignment-card'
 import { DiskHealthCard } from '@/components/disk-health-card'
@@ -344,6 +345,8 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
               {d.state === 'approved' ? <PlacementChip deviceId={d.id} /> : null}
             </>
           )}
+          {/* What the PC is used for (Admin › Categories); a click changes it (devices.manage). */}
+          {retired ? null : <DeviceCategoryChip d={d} />}
         </div>
         <p className="mt-1 text-base text-muted">
           {deviceTypeLabel[d.type]}

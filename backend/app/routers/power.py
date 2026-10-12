@@ -12,6 +12,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from .. import audit, power
+from .. import device_categories as dc
 from .. import market_hours as mhours
 from ..app_settings import get_setting
 from ..control import (
@@ -110,7 +111,10 @@ class PowerInfoOut(BaseModel):
     device_id: int
     hostname: str
     power_protect: bool
-    trading_pc: bool  # marked "Trading PC" (the market-hours rule applies on any network)
+    # Its device category is protected during market hours (e.g. "Trading"): the market-hours rule applies on any
+    # network. An address on a trading network counts too, but is not shown here.
+    trading_pc: bool
+    category: str | None = None  # the device category's name (null = none)
     warn_minutes: int  # the default warning (setting power.warn_minutes)
     market_hours_guard: bool
     linked: bool  # the device's Orbit agent reported its MeshCentral node id
@@ -346,6 +350,7 @@ def device_power_info(
         hostname=d.hostname,
         power_protect=d.power_protect,
         trading_pc=d.trading_pc,
+        category=d.category.name if d.category is not None else None,
         warn_minutes=power.default_warn_minutes(db),
         market_hours_guard=bool(get_setting(db, "power.market_hours_guard")),
         linked=bool(d.mesh_node_id),
@@ -411,15 +416,21 @@ def set_power_protect(
 def set_trading_pc(
     device_id: int, body: ProtectIn, request: Request, db: DbDep, user: UserDep, scope: ScopeDep
 ) -> TradingPcOut:
-    """Mark a dealer PC as a trading PC: restart, shutdown and sleep are refused in market hours on any network."""
+    """Mark a dealer PC as a trading PC: restart, shutdown and sleep are refused in market hours on any network.
+    The device category is the only source (app/device_categories.py): on moves the device to the built-in "Trading"
+    (a device already in a protected category stays there); off leaves it without a category (when its category is
+    protected), after "Confirm it's you"."""
     d = _power_device(db, request, user, scope, device_id, "power.trading_pc")
     before = d.trading_pc
     if before and not body.on:
         _clearing_rule(
             request, db, user, d, "power.trading_pc", "Trading PC", "it can be restarted in market hours again"
         )
-    d.trading_pc = body.on
-    record_control(db, request, user, "power.trading_pc", d, "ok", None, {"on": body.on, "was": before}, commit=False)
+    moved = dc.mark_trading(d, body.on, db)
+    detail: dict[str, Any] = {"on": body.on, "was": before}
+    if moved is not None:
+        detail["category"] = moved
+    record_control(db, request, user, "power.trading_pc", d, "ok", None, detail, commit=False)
     db.commit()
     return TradingPcOut(device_id=d.id, trading_pc=d.trading_pc)
 

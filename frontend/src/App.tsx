@@ -33,6 +33,7 @@ const InternetUsagePage = lazy(() => import('@/pages/internet-usage').then((m) =
 const LocationsPage = lazy(() => import('@/pages/locations').then((m) => ({ default: m.LocationsPage })))
 const StaffPage = lazy(() => import('@/pages/staff').then((m) => ({ default: m.StaffPage })))
 const AuditPage = lazy(() => import('@/pages/audit').then((m) => ({ default: m.AuditPage })))
+const CategoriesPage = lazy(() => import('@/pages/categories').then((m) => ({ default: m.CategoriesPage })))
 const AgentUpdatesPage = lazy(() => import('@/pages/agent-updates').then((m) => ({ default: m.AgentUpdatesPage })))
 const SettingsPage = lazy(() => import('@/pages/settings').then((m) => ({ default: m.SettingsPage })))
 const JobsPage = lazy(() => import('@/pages/jobs').then((m) => ({ default: m.JobsPage })))
@@ -258,6 +259,16 @@ function Routed() {
             <Suspense fallback={<PageFallback />}>
               <Gate superOnly>
                 <StaffPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="admin/categories"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate superOnly>
+                <CategoriesPage />
               </Gate>
             </Suspense>
           }

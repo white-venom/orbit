@@ -2,6 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Info, Plus, Search, X } from 'lucide-react'
 import { useDevices, useTree } from '@/lib/queries'
+import { NO_CATEGORY_LABEL, readCategoryFilter, useCategories } from '@/lib/categories'
 import { useAuth } from '@/lib/auth'
 import { cn } from '@/lib/utils'
 import { formatBps, formatBytesGb, formatDuration, relativeTime, absoluteTime, DASH, ipSortKey } from '@/lib/format'
@@ -36,6 +37,7 @@ import { StatusText } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { DeviceTypeIcon, Mono, NoAgentBadge } from '@/components/domain'
+import { CategoryPill } from '@/components/category-pill'
 import { HierarchyTree } from '@/components/hierarchy-tree'
 import { SplitView } from '@/components/layout/resizable'
 import { ColumnChooser } from '@/components/column-chooser'
@@ -56,6 +58,8 @@ export function DevicesPage() {
   const type = params.get('type') ?? ''
   const online = params.get('online') ?? ''
   const internet = params.get('internet') ?? ''
+  // '' = all categories, '0' = devices without one, else a category id (GET /devices?category_id=).
+  const category = readCategoryFilter(params.get('category'))
   const q = params.get('q') ?? ''
   // From the Security page's "not reported" numbers: devices whose agent hasn't sent antivirus / update status.
   const notReported = readNotReported(params.get('not_reported'))
@@ -67,7 +71,7 @@ export function DevicesPage() {
   const network = params.get('network') ?? ''
   // "Top data users" (Overview link): ?sort=data_today shows the Data today column, biggest first.
   const dataSort = readDataSort(params.get('sort'))
-  const filtered = !!(branchId || roomId || type || online || internet || q || notReported || antivirus || activation || monitorsFilter || network)
+  const filtered = !!(branchId || roomId || type || online || internet || category || q || notReported || antivirus || activation || monitorsFilter || network)
 
   // Optional columns: remembered per browser; the default is the compact set from the registry.
   const [shownCols, setShownCols] = useState<string[]>(choice.load)
@@ -88,12 +92,14 @@ export function DevicesPage() {
   }
 
   const tree = useTree()
+  const categories = useCategories()
   const devices = useDevices({
     branch_id: branchId,
     room_id: roomId,
     type,
     online,
     internet,
+    category_id: category,
     q,
     not_reported: notReported,
     antivirus,
@@ -179,6 +185,15 @@ export function DevicesPage() {
               {TYPES.map((t) => (
                 <option key={t} value={t}>
                   {deviceTypeLabel[t]}
+                </option>
+              ))}
+            </NativeSelect>
+            <NativeSelect aria-label="Category" className="w-44" value={category} onChange={(e) => set('category', e.target.value)}>
+              <option value="">All categories</option>
+              <option value="0">{NO_CATEGORY_LABEL}</option>
+              {(categories.data?.items ?? []).map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
                 </option>
               ))}
             </NativeSelect>
@@ -355,6 +370,16 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
     sort: (d) => deviceTypeLabel[d.type],
     cell: (d) => <span className="text-muted">{deviceTypeLabel[d.type]}</span>,
     hideBelow: 'md',
+  },
+  {
+    key: 'category',
+    header: 'Category',
+    label: 'Category',
+    // Opt-in in the column chooser: the default set must fit 1440 px (the Category filter is always there).
+    defaultVisible: false,
+    sort: (d) => d.category?.name ?? '',
+    cell: (d) => <CategoryPill category={d.category} />,
+    hideBelow: 'lg',
   },
   {
     key: 'where',

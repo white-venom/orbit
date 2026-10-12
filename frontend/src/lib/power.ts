@@ -52,6 +52,8 @@ export interface PowerInfo {
   power_protect: boolean
   /** Marked "Trading PC": restart, shutdown and sleep are refused in market hours on any network. */
   trading_pc?: boolean
+  /** Name of the device's category (null = none). Trading PC = its category is protected in market hours. */
+  category?: string | null
   /** The default warning in minutes (setting power.warn_minutes). */
   warn_minutes: number
   market_hours_guard: boolean

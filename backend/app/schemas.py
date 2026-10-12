@@ -491,6 +491,16 @@ class DeviceConsentOut(BaseModel):
     version: str | None
 
 
+class DeviceCategoryRef(BaseModel):
+    """The device's category (app/device_categories.py): what the PC is used for. market_hours_guard = protected
+    during market hours (restart, shutdown, sleep and Windows updates refused while the market is open)."""
+
+    id: int
+    name: str
+    color: str  # a palette slot: blue | teal | violet | pink | amber | green | orange | slate
+    market_hours_guard: bool
+
+
 class EnrollmentOut(BaseModel):
     """What Orbit Setup (source "setup") or the PC's "Change details" (source "pc") last sent; the room it asked for."""
 
@@ -579,6 +589,8 @@ class DeviceSummary(BaseModel):
     consent: DeviceConsentOut | None = None  # null = no consent recorded
     # Pending list only: when the PC asked to join (its newest Orbit Setup enrollment, else when Orbit first saw it).
     requested_at: Ts | None = None
+    # What the PC is used for (Admin > Categories); null = no category. Pending: what Orbit Setup asked for.
+    category: DeviceCategoryRef | None = None
 
 
 class DiskOut(BaseModel):
@@ -1068,6 +1080,8 @@ class ApproveIn(BaseModel):
     type: DeviceType | None = None
     # Optional name shown in Orbit (e.g. "HO-R1-PRN02" for a printer the scan found as "192.168.5.201").
     hostname: str | None = Field(default=None, min_length=1, max_length=128)
+    # The device category (Admin > Categories). Missing = keep the one chosen in Orbit Setup; null = no category.
+    category_id: int | None = None
 
 
 class IgnoredDeviceOut(BaseModel):
@@ -1095,6 +1109,9 @@ class ApproveBulkIn(BaseModel):
     use_requested_room: bool = False
     # Optional type per device id (the Pending page's type select); ids not listed keep their type.
     types: dict[int, DeviceType] | None = None
+    # Optional category per device id (the Pending page's category select; null = no category); ids not listed keep
+    # the one chosen in Orbit Setup.
+    categories: dict[int, int | None] | None = None
 
 
 class SkippedOut(BaseModel):
@@ -1148,6 +1165,9 @@ class DevicePatchIn(BaseModel):
     assigned_user: str | None = Field(default=None, max_length=120)
     department: str | None = Field(default=None, max_length=80)
     asset_tag: str | None = Field(default=None, max_length=64)
+    # The device category (Admin > Categories); null = no category. Taking "protected during market hours" away from
+    # a device needs "Confirm it's you" and the Power control right (app/device_categories.py).
+    category_id: int | None = None
 
 
 class ServesRuleIn(BaseModel):

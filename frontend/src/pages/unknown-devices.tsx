@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, EyeOff, RotateCcw } from 'lucide-react'
 import { api } from '@/lib/api'
+import { categoryText, NO_CATEGORY_LABEL, selectToCategoryId, useCategories } from '@/lib/categories'
 import { useAuth } from '@/lib/auth'
 import { absoluteTime, relativeTime, DASH, ipSortKey } from '@/lib/format'
 import { deviceTypeLabel } from '@/lib/status'
@@ -27,6 +28,8 @@ export function ApproveUnknownDialog({ device, branches, onClose }: { device: De
   const toast = useToast()
   const [type, setType] = useState<DeviceType>(() => typeForKind(device.guessed_kind))
   const [roomId, setRoomId] = useState('')
+  const [categoryPick, setCategoryPick] = useState('')
+  const categories = useCategories()
   const named = device.hostname && device.hostname !== device.primary_ip
   const [name, setName] = useState(named ? device.hostname : '')
   const [touched, setTouched] = useState(false)
@@ -40,6 +43,7 @@ export function ApproveUnknownDialog({ device, branches, onClose }: { device: De
       api.approve(device.id, {
         room_id: Number(roomId),
         type,
+        ...(categoryPick ? { category_id: selectToCategoryId(categoryPick) } : {}),
         ...(name.trim() && name.trim() !== device.hostname ? { hostname: name.trim() } : {}),
       }),
     onSuccess: (d) => {
@@ -104,6 +108,18 @@ export function ApproveUnknownDialog({ device, branches, onClose }: { device: De
                   </optgroup>
                 ),
               )}
+            </NativeSelect>
+          )}
+        </Field>
+        <Field label="Category" help="Optional. A protected category blocks restart and shutdown in market hours.">
+          {(p) => (
+            <NativeSelect {...p} value={categoryPick} onChange={(e) => setCategoryPick(e.target.value)}>
+              <option value="">{NO_CATEGORY_LABEL}</option>
+              {(categories.data?.items ?? []).map((c) => (
+                <option key={c.id} value={c.id}>
+                  {categoryText(c)}
+                </option>
+              ))}
             </NativeSelect>
           )}
         </Field>

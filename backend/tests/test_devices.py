@@ -62,6 +62,7 @@ SUMMARY_KEYS = {
     "consent",
     "requested_at",
     "discovery_listed_at",
+    "category",  # what the PC is used for (test_device_categories.py)
 }
 DETAIL_KEYS = SUMMARY_KEYS | {
     "hardware",

@@ -16,10 +16,13 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
     false,
     true,
+    update,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 from .db import Base
 from .timeutil import UTCDateTime, utcnow
@@ -71,6 +74,24 @@ class Network(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
+class DeviceCategory(Base):
+    """What a PC is used for (Trading, Accounts, IT, Server...): a list super admins keep (app/device_categories.py).
+    The PC's user picks one in Orbit Setup; admins change it on the device page and on Pending. `color` is a palette
+    slot name (device_categories.COLORS). market_hours_guard = "protect during market hours": the power, Windows
+    update and Phase 3 market-hours rules treat its devices as trading PCs (Device.trading_pc). The category
+    "Trading" is built in: always protected, never renamed or deleted (0022 replaced the old "Trading PC" flag)."""
+
+    __tablename__ = "device_categories"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(40), unique=True)
+    color: Mapped[str] = mapped_column(String(16), default="slate", server_default="slate")
+    market_hours_guard: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    sort: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
 class Device(Base):
     __tablename__ = "devices"
 
@@ -114,9 +135,14 @@ class Device(Base):
     # Phase 2: "never switch off" (e.g. trading PCs, servers). Shutdown / restart / scheduled shutdown skip it
     # unless a super admin forces the action (app/power.py).
     power_protect: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
-    # Phase 2b: a trading PC for the market-hours power rule even when none of its addresses is on a trading
-    # network (e.g. a dealer PC on the office LAN).
-    trading_pc: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # What the PC is used for (0022); null = no category. A category "protected during market hours" makes the device
+    # a trading PC for the market-hours rules (`trading_pc` below), even when none of its addresses is on a trading
+    # network (e.g. a dealer PC on the office LAN). It replaced Phase 2b's "Trading PC" flag as the only source.
+    category_id: Mapped[int | None] = mapped_column(ForeignKey("device_categories.id"), nullable=True, index=True)
+    # Phase 2b's "Trading PC" flag column (trading_pc, 0015), kept by the additive migration 0022 as a copy of
+    # `trading_pc` (the category) for anyone reading the database and for a downgrade. Orbit never reads it; the flush
+    # hook below and device_categories.clear_from keep it equal to the category.
+    trading_pc_copy: Mapped[bool] = mapped_column("trading_pc", Boolean, default=False, server_default=false())
     # Phase 2b: details entered in Orbit Setup (or edited later). `alias` is the friendly name shown next to the
     # Windows name; `hostname` stays the Windows name (RDP sessions are matched by it).
     alias: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -131,6 +157,58 @@ class Device(Base):
     room: Mapped[Room | None] = relationship(foreign_keys=[room_id])
     serves_branch: Mapped[Branch | None] = relationship(foreign_keys=[serves_branch_id])
     serves_room: Mapped[Room | None] = relationship(foreign_keys=[serves_room_id])
+    category: Mapped[DeviceCategory | None] = relationship(foreign_keys=[category_id])
+
+    @property
+    def trading_pc(self) -> bool:
+        """A trading PC for the market-hours rules (power.on_trading_network; an address on a trading network counts
+        there too): its category is "protected during market hours". The category is the only source (0022); the
+        column trading_pc is only a copy of this (trading_pc_copy)."""
+        cat = self.category
+        return bool(cat is not None and cat.market_hours_guard)
+
+    @trading_pc.setter
+    def trading_pc(self, on: bool) -> None:
+        # Older code and tests: on = the "Trading" category (unless already protected), off = no category (when
+        # protected). The device must be in a session (app/device_categories.py mark_trading).
+        from .device_categories import mark_trading
+
+        mark_trading(self, bool(on))
+
+
+@event.listens_for(Session, "before_flush")
+def _keep_trading_pc_copy(session: Session, _context: Any, _instances: Any) -> None:
+    """Keep the column trading_pc (Device.trading_pc_copy) equal to the category on every flush: new devices, devices
+    whose category changed, and the devices of a category whose "protected during market hours" changed (one UPDATE).
+    Autoflush is off while a flush runs, so the look-ups here are safe."""
+    for obj in list(session.dirty):
+        if (
+            isinstance(obj, DeviceCategory)
+            and obj.id is not None
+            and sa_inspect(obj).attrs.market_hours_guard.history.has_changes()
+        ):
+            session.execute(
+                update(Device.__table__)
+                .where(Device.__table__.c.category_id == obj.id)
+                .values(trading_pc=bool(obj.market_hours_guard))
+            )
+    for obj in [*session.new, *session.dirty]:
+        if not isinstance(obj, Device):
+            continue
+        state = sa_inspect(obj)
+        if state.persistent and not (
+            state.attrs.category.history.has_changes() or state.attrs.category_id.history.has_changes()
+        ):
+            continue
+        if state.attrs.category.history.has_changes():
+            cat = obj.category  # the relationship decides the column at this flush
+        elif obj.category_id is None:
+            cat = None
+        else:
+            cat = session.get(DeviceCategory, obj.category_id)  # only the id was set
+        want = bool(cat is not None and cat.market_hours_guard)
+        if obj.trading_pc_copy is not want:
+            obj.trading_pc_copy = want
 
 
 class RdpSession(Base):
@@ -667,6 +745,8 @@ class Enrollment(Base):
     department: Mapped[str | None] = mapped_column(String(80), nullable=True)
     asset_tag: Mapped[str | None] = mapped_column(String(64), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The device category chosen in Orbit Setup or "Change details" (0022); null = none chosen.
+    category_id: Mapped[int | None] = mapped_column(ForeignKey("device_categories.id"), nullable=True)
     consent_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     consent_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
     consent_version: Mapped[str | None] = mapped_column(String(16), nullable=True)

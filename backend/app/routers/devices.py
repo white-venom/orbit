@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import uuid
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -13,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
 from .. import audit, device_identity, rdp_clients, risk
+from .. import device_categories as dc
 from .. import setup as orbit_setup
 from ..data_usage import DATA_SORTS, DeviceSort
 from ..data_usage import sort_value as data_sort_value
@@ -20,10 +22,11 @@ from ..db import LIKE_ESCAPE, contains_pattern
 from ..deps import DbDep, ProviderDep, ScopeDep, SuperAdminStepUpDep, check_step_up, require_permission
 from ..device_purge import purge_device
 from ..device_users import users_info
-from ..errors import ApiError, not_found
+from ..errors import ApiError, forbidden, not_found
 from ..live import ensure_fresh
-from ..models import Branch, Device, Enrollment, Event, Network, Room, User
+from ..models import Branch, Device, DeviceCategory, Enrollment, Event, Network, Room, User
 from ..net_purpose import IpNet, effective_internet, in_network
+from ..permissions import has_permission
 from ..providers.base import METRIC_UNITS
 from ..providers.zabbix import ZabbixError
 from ..risk import AntivirusState
@@ -75,6 +78,9 @@ ViewDep = Annotated[User, Depends(require_permission("devices.view"))]
 ManageDep = Annotated[User, Depends(require_permission("devices.manage"))]
 
 NAMING_RULE = re.compile(r"^(?P<branch>[A-Z0-9]+)-(?P<room>[A-Z0-9]+)-")
+GUARD_NEEDS_POWER = (
+    "This device is protected during market hours. Moving it out of a protected category needs the Power control right."
+)
 
 
 def _scoped(q, scope: Scope):  # type: ignore[no-untyped-def]
@@ -125,6 +131,28 @@ def _room_or_404(db: DbDep, room_id: int) -> Room:
     if room is None:
         raise ApiError(404, "room_not_found", "Room not found")
     return room
+
+
+def _category(db: DbDep, category_id: int | None) -> DeviceCategory | None:
+    """The category for an id (None for None); 422 invalid_category when it doesn't exist."""
+    try:
+        return dc.find(db, category_id)
+    except dc.CategoryError as exc:
+        raise ApiError(exc.status, exc.code, exc.detail) from exc
+
+
+def _categories_by_id(db: DbDep, ids: Iterable[int | None]) -> dict[int, DeviceCategory]:
+    """Every category asked for, checked before anything changes (422 invalid_category for one that doesn't exist)."""
+    out: dict[int, DeviceCategory] = {}
+    for cid in {i for i in ids if i}:
+        cat = _category(db, cid)
+        if cat is not None:
+            out[cid] = cat
+    return out
+
+
+def _who(user: User) -> str:
+    return (user.full_name or "").strip() or user.username
 
 
 def _set_serves(db: DbDep, scope: Scope, d: Device, changes: dict[str, Any], dtype: str) -> dict[str, Any]:
@@ -183,6 +211,7 @@ def list_devices(
     antivirus: AntivirusState | None = None,
     network: str | None = None,
     sort: DeviceSort | None = None,
+    category_id: Annotated[int | None, Query(ge=0)] = None,  # 0 = devices without a category
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> DeviceList:
@@ -200,6 +229,8 @@ def list_devices(
         query = query.where(Device.room_id.in_(select(Room.id).where(Room.branch_id == branch_id)))
     if type is not None:
         query = query.where(Device.type == type)
+    if category_id is not None:
+        query = query.where(Device.category_id.is_(None) if category_id == 0 else Device.category_id == category_id)
     if q:
         like = contains_pattern(q)
         query = query.where(
@@ -372,6 +403,7 @@ def restore_device(
 @router.post("/approve-bulk", response_model=ApproveBulkOut)
 def approve_bulk(body: ApproveBulkIn, request: Request, db: DbDep, scope: ScopeDep, user: ManageDep) -> ApproveBulkOut:
     fallback_room = _room_or_404(db, body.room_id) if body.room_id is not None else None
+    categories = _categories_by_id(db, (body.categories or {}).values())
     rooms_by_code = {
         (b_code.upper(), r_code.upper()): r
         for r, b_code, r_code in db.execute(select(Room, Branch.code, Room.code).join(Branch)).tuples().all()
@@ -379,6 +411,7 @@ def approve_bulk(body: ApproveBulkIn, request: Request, db: DbDep, scope: ScopeD
     now = utcnow()
     approved: list[int] = []
     skipped: list[SkippedOut] = []
+    category_changes: dict[int, dict[str, Any] | None] = {}
     for device_id in dict.fromkeys(body.ids):
         d = db.get(Device, device_id)
         if d is None or not scope.manages_device(d):
@@ -405,6 +438,10 @@ def approve_bulk(body: ApproveBulkIn, request: Request, db: DbDep, scope: ScopeD
             skipped.append(SkippedOut(id=device_id, reason=reason))
             continue
         orbit_setup.apply_pending(db, d)  # Orbit Setup's details and consent, if the sync hasn't copied them yet
+        if body.categories and device_id in body.categories:
+            # Still pending: the admin's choice wins over Orbit Setup's (no market-hours warning before approval).
+            cid = body.categories[device_id]
+            category_changes[d.id] = dc.set_category(db, d, categories.get(cid) if cid else None, _who(user))
         d.state = "approved"
         d.room_id = room.id
         d.approved_at = now
@@ -426,6 +463,11 @@ def approve_bulk(body: ApproveBulkIn, request: Request, db: DbDep, scope: ScopeD
             **({"use_requested_room": True} if body.use_requested_room else {}),
             "room_id": body.room_id,
             **({"types": {str(k): v for k, v in body.types.items() if k in approved}} if body.types else {}),
+            **(
+                {"categories": {str(k): v for k, v in category_changes.items() if v is not None and k in approved}}
+                if any(v is not None for v in category_changes.values())
+                else {}
+            ),
         },
         commit=False,
     )
@@ -545,7 +587,11 @@ def approve_device(
         room = asked
     if not scope.sees_room(room.id, room.branch_id):
         raise ApiError(404, "room_not_found", "Room not found")
+    picked = "category_id" in body.model_fields_set
+    category = _category(db, body.category_id) if picked else None
     setup_fields = orbit_setup.apply_pending(db, d)  # Orbit Setup's details and consent, if not copied yet
+    # The admin's category wins over Orbit Setup's; still pending here, so no market-hours warning.
+    category_change = dc.set_category(db, d, category, _who(user)) if picked else None
     d.state = "approved"
     d.room_id = room.id
     d.approved_at = utcnow()
@@ -556,6 +602,9 @@ def approve_device(
     detail["room_id"] = room.id
     if setup_fields:
         detail["setup_fields"] = setup_fields
+    detail.pop("category_id", None)
+    if category_change is not None:
+        detail["category"] = category_change
     if body.hostname and body.hostname.strip() and body.hostname.strip() != d.hostname:
         detail["hostname_from"] = d.hostname
         d.hostname = body.hostname.strip()
@@ -579,6 +628,12 @@ def update_device(
     d = _get_managed(db, scope, device_id)
     changes = body.model_dump(exclude_unset=True)
     detail = dict(changes)
+    category: DeviceCategory | None = None
+    if "category_id" in changes:
+        category = _category(db, changes["category_id"])
+        detail.pop("category_id")
+        if d.state == "approved" and dc.lowers_guard(d, category):
+            _check_guard_lowering(request, db, user, d, changes["category_id"])
     if "serves_branch_id" in changes or "serves_room_id" in changes:
         detail.update(_set_serves(db, scope, d, changes, changes.get("type") or d.type))
     if changes.get("room_id") is not None:
@@ -604,11 +659,40 @@ def update_device(
                 raise ApiError(exc.status, exc.code, exc.detail) from exc
             setattr(d, field, value)
             detail[field] = value
+    if "category_id" in changes:
+        moved = dc.set_category(db, d, category, _who(user))
+        if moved is not None:
+            detail["category"] = moved
     audit.record(db, request, user, "device.update", "device", d.id, detail, commit=False)
     db.commit()
     db.expire_all()
     d = _get_visible(db, scope, d.id)
     return _detail(db, provider, scope, d)
+
+
+def _check_guard_lowering(request: Request, db: DbDep, user: User, d: Device, category_id: int | None) -> None:
+    """Taking "protected during market hours" away from a device lowers its power rules, like clearing the old
+    "Trading PC" mark: it needs the Power control right and "Confirm it's you" (B10). Refusals are audited and
+    nothing of the request is saved."""
+    if not has_permission(user, "power.control"):
+        reason, err = "power_control_required", forbidden(GUARD_NEEDS_POWER)
+    else:
+        try:
+            check_step_up(request, user)
+            return
+        except ApiError as exc:
+            reason, err = "step_up_required", exc
+    db.rollback()
+    audit.record(
+        db,
+        request,
+        user,
+        "device.update",
+        "device",
+        d.id,
+        {"category_id": category_id, "result": "refused", "reason": reason},
+    )
+    raise err
 
 
 def _room_text(room: Room) -> str:

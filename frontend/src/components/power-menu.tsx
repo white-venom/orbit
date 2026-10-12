@@ -72,6 +72,10 @@ export function PowerMenu({ d }: { d: DeviceDetail }) {
           : `${d.hostname} is no longer marked a trading PC`,
       )
       void qc.invalidateQueries({ queryKey: ['power-info', d.id] })
+      // The switch moves the device between categories: the category shown on its page and in the list changes too.
+      void qc.invalidateQueries({ queryKey: ['device', d.id] })
+      void qc.invalidateQueries({ queryKey: ['devices'] })
+      void qc.invalidateQueries({ queryKey: ['device-categories'] })
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not change “Trading PC”'),
   })
@@ -79,6 +83,11 @@ export function PowerMenu({ d }: { d: DeviceDetail }) {
   if (!allowed) return null
   const protectedNow = info.data?.power_protect ?? false
   const tradingNow = info.data?.trading_pc ?? false
+  // "Trading PC" = the PC's category is protected during market hours. On: it moves into "Trading" (a PC already in a
+  // protected category stays there). Off: it has no category.
+  const tradingHint = tradingNow
+    ? `Category: ${info.data?.category ?? 'Trading'} (protected). Switching off leaves it without a category.`
+    : 'Moves this PC into "Trading" (protected in market hours).'
 
   return (
     <>
@@ -152,6 +161,7 @@ export function PowerMenu({ d }: { d: DeviceDetail }) {
               </span>
               Trading PC (not in market hours)
             </Dropdown.CheckboxItem>
+            <p className="max-w-60 px-2 pb-1 text-xs text-subtle">{tradingHint}</p>
           </Dropdown.Content>
         </Dropdown.Portal>
       </Dropdown.Root>

@@ -242,6 +242,16 @@ export interface DeviceSummary {
   consent?: DeviceConsent | null
   /** Pending list only: when the PC asked to join (its newest Orbit Setup enrollment, else when Orbit first saw it). */
   requested_at?: string | null
+  /** The device's category (lib/categories.ts); null = none. On Pending: what Orbit Setup asked for. */
+  category?: DeviceCategoryRef | null
+}
+
+/** The short form of a category on a device row. */
+export interface DeviceCategoryRef {
+  id: number
+  name: string
+  color: string
+  market_hours_guard: boolean
 }
 
 export type OsFamily = 'windows' | 'linux'
