@@ -444,8 +444,9 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
     hideBelow: 'md',
   },
   {
+    // The Windows sign-in now; "User" is the PC helper's user below (what Orbit Setup and the device page call User).
     key: 'user',
-    header: 'User',
+    header: 'Logged in',
     label: 'Logged-in user',
     sort: (d) => d.logged_in_user,
     cell: (d) => (d.logged_in_user ? <Clip text={d.logged_in_user} className="max-w-[12rem]" /> : DASH),
@@ -454,13 +455,16 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
   // What was typed in Orbit Setup (the PC helper) or on the device page: who normally uses the PC, its friendly name
   // and department (request 75). The search box matches them too (GET /devices?q=).
   {
+    // In the default set from 1536 px: with real names it doesn't fit the 1440 px card next to the other default
+    // columns. Below that it is one tick away in Columns ("User (from PC helper)"), and a picked column shows at every
+    // width. The short header keeps it narrow.
     key: 'assigned_user',
-    header: 'User (PC helper)',
+    header: 'User',
     label: 'User (from PC helper)',
     defaultVisible: true,
     sort: (d) => d.assigned_user ?? null,
     cell: (d) => (d.assigned_user ? <Clip text={d.assigned_user} className="max-w-[10rem]" /> : DASH),
-    hideBelow: 'xl',
+    hideBelow: '2xl',
   },
   {
     key: 'alias',

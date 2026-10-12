@@ -14,8 +14,8 @@ export interface Column<T> {
   align?: 'left' | 'right'
   mono?: boolean
   className?: string
-  /** Hide below this breakpoint to keep small screens readable. */
-  hideBelow?: 'sm' | 'md' | 'lg' | 'xl'
+  /** Hide below this breakpoint to keep small screens readable ('2xl' = 1536 px: wide screens only). */
+  hideBelow?: 'sm' | 'md' | 'lg' | 'xl' | '2xl'
   /** Stays in view when the table scrolls sideways (use on the first column only). */
   sticky?: boolean
   /** The first click sorts biggest first (e.g. data used). */
@@ -28,7 +28,7 @@ export interface Column<T> {
   fill?: boolean
 }
 
-const hideCls = { sm: 'max-sm:hidden', md: 'max-md:hidden', lg: 'max-lg:hidden', xl: 'max-xl:hidden' } as const
+const hideCls = { sm: 'max-sm:hidden', md: 'max-md:hidden', lg: 'max-lg:hidden', xl: 'max-xl:hidden', '2xl': 'max-2xl:hidden' } as const
 
 /** One look for "no value" in every table: the em dash in the normal font (a mono column made it look like "–"). */
 function emptyCell(v: ReactNode): ReactNode {

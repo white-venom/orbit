@@ -6,8 +6,10 @@ import { expect, test, type Page } from '@playwright/test'
 import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage } from './helpers'
 
 // The type is a small line under the hostname in the default set (the Type column is one tick away).
-// 'User (PC helper)': who normally uses the PC, as typed in Orbit Setup (request 75).
-const DEFAULT_HEADERS = ['Hostname', 'Status', 'Branch → Room', 'IP', 'Internet', 'Last used', 'User (PC helper)']
+// The default set at 1440 px. Its 7th column, 'User' (who normally uses the PC, as typed in Orbit Setup; request 75;
+// "User (from PC helper)" in Columns), shows from 1536 px: with real names it doesn't fit the 1440 px card.
+const DEFAULT_HEADERS = ['Hostname', 'Status', 'Branch → Room', 'IP', 'Internet', 'Last used']
+const WIDE_DEFAULT_HEADERS = [...DEFAULT_HEADERS, 'User']
 
 function table(page: Page) {
   return page.getByRole('table', { name: 'Devices' })
@@ -90,7 +92,8 @@ test.describe('Device list columns', () => {
     await expect(menu).toHaveCount(0)
     await expect(page.getByRole('button', { name: /^Columns: \d+ of \d+ shown$/ })).toBeFocused() // focus goes back
 
-    const picked = [...DEFAULT_HEADERS.filter((h) => h !== 'Internet'), 'Brand', 'Model', 'Processor', 'RAM', 'Storage', 'Antivirus', 'Windows activation']
+    // A picked set shows every chosen column at every width, so the helper's User shows too.
+    const picked = [...DEFAULT_HEADERS.filter((h) => h !== 'Internet'), 'User', 'Brand', 'Model', 'Processor', 'RAM', 'Storage', 'Antivirus', 'Windows activation']
     expect(await headers(page)).toEqual(picked)
     await expect(page.getByRole('button', { name: `Columns: ${picked.length} of ${total} shown` })).toBeVisible()
 
@@ -220,15 +223,23 @@ test.describe('Device list columns', () => {
     watch.expectClean()
   })
 
-  test('the PC helper columns: user (default), name and department, searchable and sortable', async ({ page }) => {
+  test('the PC helper columns: user (default on wide screens), name and department, searchable and sortable', async ({ page }) => {
     const watch = watchPage(page)
     await page.goto('/devices')
     const id = await deviceId(page, 'HO-R2-PC03')
+    // The demo data has Orbit Setup details on this PC: put them back afterwards.
+    const before = (await (await page.request.get(`/api/devices/${id}`)).json()) as Record<string, string | null>
+    const original = { alias: before.alias, assigned_user: before.assigned_user, department: before.department }
     const details = { alias: 'Dealer desk seven', assigned_user: 'Kavita Ramaswamy Iyer', department: 'Back office' }
     expect((await page.request.patch(`/api/devices/${id}`, { data: details })).status()).toBe(200)
     try {
+      // A wide screen (1600 px): the helper's user is in the default set, and the set still fits its card.
+      await page.setViewportSize({ width: 1600, height: 900 })
       await page.reload()
       await settle(page)
+      expect(await headers(page)).toEqual(WIDE_DEFAULT_HEADERS)
+      const fit = await tableFit(page)
+      expect(fit.scroll, `table ${fit.scroll}px in a ${fit.client}px card (${fit.widths})`).toBeLessThanOrEqual(fit.client + 1)
       // Search by what was typed in the helper: the user, the name, the department.
       for (const q of ['ramaswamy', 'dealer desk seven', 'back office']) {
         await page.getByRole('textbox', { name: 'Search devices' }).fill(q)
@@ -242,26 +253,32 @@ test.describe('Device list columns', () => {
       await menu.getByRole('menuitemcheckbox', { name: 'Name (from PC helper)', exact: true }).click()
       await menu.getByRole('menuitemcheckbox', { name: 'Department', exact: true }).click()
       await page.keyboard.press('Escape')
-      expect(await headers(page)).toEqual([...DEFAULT_HEADERS, 'Name (PC helper)', 'Department'])
+      expect(await headers(page)).toEqual([...WIDE_DEFAULT_HEADERS, 'Name (PC helper)', 'Department'])
       await expect(row).toContainText('Dealer desk seven')
       await expect(row).toContainText('Back office')
+
+      // A picked set shows its columns at 1440 px too (the table scrolls inside its card, never the page).
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.waitForTimeout(300)
+      expect(await headers(page)).toEqual([...WIDE_DEFAULT_HEADERS, 'Name (PC helper)', 'Department'])
 
       // Empty values show a dash; the column sorts.
       await page.getByRole('textbox', { name: 'Search devices' }).fill('HO-R1-PC01')
       await settle(page)
-      const col = (await headers(page)).indexOf('User (PC helper)')
+      const col = (await headers(page)).indexOf('User')
       const cell = table(page).locator('tbody tr').filter({ hasText: 'HO-R1-PC01' }).first().locator('td').nth(col)
       await expect(cell).toHaveText('—')
       await page.getByRole('textbox', { name: 'Search devices' }).fill('')
       await settle(page)
-      const header = table(page).locator('thead th').filter({ hasText: 'User (PC helper)' })
+      const header = table(page).locator('thead th').filter({ hasText: /^User$/ })
       await header.getByRole('button').click()
       await expect(header).toHaveAttribute('aria-sort', /ascending|descending/)
       await page.mouse.move(0, 0)
       await expectNoOverflow(page, 'devices, helper columns, 1440')
       watch.expectClean()
     } finally {
-      await page.request.patch(`/api/devices/${id}`, { data: { alias: null, assigned_user: null, department: null } })
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.request.patch(`/api/devices/${id}`, { data: original })
       await page.evaluate(() => localStorage.removeItem('orbit-device-columns'))
     }
   })
