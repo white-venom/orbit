@@ -138,21 +138,20 @@ config system snmp sysinfo
     set location "<room/rack>"
 end
 config system snmp user
-    edit "orbit"
+    edit "monitor_app"
         set status enable
         set queries enable
         set query-port 161
         set trap-status disable
         set security-level auth-priv
         set auth-proto sha256
-        set auth-pwd <strong password 1, 8+ chars>
-        set priv-proto aes256
-        set priv-pwd <strong password 2, 8+ chars>
+        set priv-proto aes
         set source-ip <the firewall address Orbit queries>
     next
 end
 ```
-- GUI: *System -> SNMP*: tick **SNMP Agent**, then *SNMPv3 -> Create New*. Auth **SHA256**, privacy **AES256**.
+- You already created the SNMPv3 user **monitor_app** (SHA-256 + AES). **Keep it and its passwords**: only check the values above (`show system snmp user monitor_app`). Don't create a new user and don't change the protocols: Orbit is already set to SHA-256 + AES (AES-128, FortiOS `aes`). If you ever change to `aes256`, tell the Orbit admin so Orbit is changed to match.
+- GUI: *System -> SNMP*: tick **SNMP Agent**, then open the SNMPv3 user **monitor_app** and check: queries enabled, port 161, Auth **SHA256**, privacy **AES**.
 - Queries come only from **192.168.5.67**. That is enforced by the local-in policy in A3 or B3 (SNMP service, source `orbit-host`). An SNMPv3 user has no source list of its own.
 - The interface Orbit reaches must have `snmp` in `allowaccess` (done in A2 or B3). Never add it to a WAN interface.
 
@@ -175,7 +174,7 @@ end
 - [ ] The **management IP** to use (A: the 192.168.5.x address, B: 192.168.22.200)
 - [ ] The **HTTPS admin port** (443 unless changed)
 - [ ] The **API token** for `orbit-ro` (in person or password manager, not in chat or email)
-- [ ] The **SNMPv3** user name, SHA256 password and AES256 password (same way)
+- [ ] Nothing new for **SNMPv3**: the user monitor_app (SHA-256 + AES) you already sent is the one Orbit uses. Only tell us if you changed it.
 - [ ] The firewall's **hostname** (`get system status`) and **model/firmware** (expected: FortiGate 60F, v7.x)
 - [ ] The **WAN 3 address**. The one in the note, "12521.123.234", is not a valid IP address (an IPv4 address is four numbers from 0 to 255, like 203.0.113.45). Please send it again, with the WAN 1 and WAN 2 addresses and the interface names (`wan1`, `wan2`, ...).
 - [ ] Confirmation that syslog is enabled
