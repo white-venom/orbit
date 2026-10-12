@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -98,13 +99,16 @@ async def _zabbix_sync_loop(app: FastAPI) -> None:
         return
 
     def run_once() -> None:
+        started = time.monotonic()
         with factory() as db:
             result = sync_hosts(db, provider.client)
+            # The run time shows whether the interval (zabbix_sync_seconds) still fits the office's size.
             log.info(
-                "zabbix sync: %s created, %s updated, %s back from retired",
+                "zabbix sync: %s created, %s updated, %s back from retired in %.1f s",
                 result.created,
                 result.updated,
                 result.revived,
+                time.monotonic() - started,
             )
 
     while True:
