@@ -13,7 +13,11 @@ Data path
   line), then truncates what it has read.
 - clipboard_loop (zabbix mode, every LOOP_SECONDS) reads the item history since its previous run and stores each record
   once per device (`key`). A preview is kept only when the device's clipboard_log is "preview" now (a record from a
-  PC whose policy says otherwise loses it).
+  PC whose policy says otherwise loses it); a device whose clipboard_log is enforced "off" gets nothing stored (its
+  tray may still send records: an older engine or a missing policy file, audit #30).
+- One user's bad line can't stop the report (audit #26): every number is clamped to its column, each device is stored
+  in its own SAVEPOINT (a failing one is retried record by record, then skipped and logged), and the run's bookmark
+  always moves on.
 - Kept 90 days by default (app/retention.py, Settings > Data kept).
 
 Reading (routers/clipboard.py): right reports.clipboard and the devices in the user's MANAGE scope (personal data, like
@@ -31,18 +35,28 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import Date, case, cast, func, literal_column, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from .config import Settings
 from .db import LIKE_ESCAPE, contains_pattern
+from .errors import ApiError
 from .market_hours import IST
 from .models import ClipboardEvent, Device
 from .providers.base import Provider
-from .reports import Col, ReportFilter, XlsxStream, _devices_by_id, _place, device_conditions
+from .reports import (
+    Col,
+    ReportFilter,
+    XlsxStream,
+    _devices_by_id,
+    _place,
+    device_conditions,
+    ist_today,
+    parse_filter,
+)
 from .scope import Scope
 from .timeutil import as_utc, parse_ts, utcnow
 
@@ -70,6 +84,12 @@ PREVIEW_MAX = 100
 MAX_JSON_ROWS = 2000  # rows sent to the page; the Excel file has all of them (up to EXCEL_MAX_ROWS)
 EXCEL_MAX_ROWS = 500_000
 TOP_N = 10
+MAX_DAYS = 92  # the page and the Excel file: at most this many IST days
+DEFAULT_DAYS = 7  # no dates given: the last 7 days, today included
+INT32_MAX = 2**31 - 1  # INTEGER columns (files_count); a bigger number is cut to this
+SAFE_INT_MAX = 2**53 - 1  # BIGINT columns and file sizes in JSON (exact in the browser too)
+AT_PAST = timedelta(days=7)  # a record's time is kept within [value clock - 7 days, value clock + 1 day]
+AT_FUTURE = timedelta(days=1)
 NOTE = (
     "Copies only: Windows has no paste event, so pastes can't be seen. Needs the Orbit tray app with the copy report."
 )
@@ -83,18 +103,25 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
 def _text(value: Any, limit: int) -> str | None:
     if not isinstance(value, str):
         return None
-    t = _CONTROL.sub(" ", value).strip()
+    # A lone surrogate ("\ud800" is valid JSON) can't be encoded for the database: replaced.
+    t = _CONTROL.sub(" ", value).encode("utf-8", "replace").decode("utf-8").strip()
     return t[:limit] or None
 
 
-def _int(value: Any, low: int = 0, high: int = 2**62) -> int | None:
+def _int(value: Any, low: int = 0, high: int = SAFE_INT_MAX, clamp: bool = True) -> int | None:
+    """A whole number >= low, or None. Above `high` it is cut to `high` (`clamp`) or dropped. `high` is never more
+    than the column takes, so no number from a PC can make an insert fail (audit #26)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
         n = int(value)
     except (OverflowError, ValueError):
         return None
-    return n if low <= n <= high else None
+    if n < low:
+        return None
+    if n > high:
+        return high if clamp else None
+    return n
 
 
 def _files(raw: Any) -> list[dict[str, Any]] | None:
@@ -147,14 +174,14 @@ def parse_record(raw: Any) -> dict[str, Any] | None:
     r: dict[str, Any] = {
         "at": at,
         "username": user,
-        "session_id": _int(raw.get("session_id"), 0, 65_535),
+        "session_id": _int(raw.get("session_id"), 0, 65_535, clamp=False),
         "kind": kind,
         "app": _text(raw.get("app"), 128),
         "window_title": _text(raw.get("title"), 160),
-        "length": _int(raw.get("len")) if kind == "text" else None,
+        "length": _int(raw.get("len"), high=INT32_MAX) if kind == "text" else None,  # a .NET string can't be longer
         "sha256": sha if kind == "text" and isinstance(sha, str) and _SHA.match(sha) else None,
         "files": files,
-        "files_count": _int(raw.get("count")) if kind in ("files", "usb") else None,
+        "files_count": _int(raw.get("count"), high=INT32_MAX) if kind in ("files", "usb") else None,
         "files_bytes": _int(raw.get("bytes")) if kind in ("files", "usb") else None,
         "image_wh": f"{w}x{h}" if kind == "image" and w and h else None,
         "format_name": _text(raw.get("fmt"), 64) if kind == "other" else None,
@@ -167,18 +194,37 @@ def parse_record(raw: Any) -> dict[str, Any] | None:
     return r
 
 
+def _safe_record(raw: Any) -> dict[str, Any] | None:
+    try:
+        return parse_record(raw)
+    except Exception:  # e.g. a time at the edge of the calendar: that record only is dropped
+        log.debug("copy-paste report: a record could not be read", exc_info=True)
+        return None
+
+
 def parse_value(value: Any) -> list[dict[str, Any]]:
     """One orbit.clipboard value -> its valid records."""
     data = value
     if isinstance(value, str):
         try:
             data = json.loads(value)
-        except ValueError:
+        except (ValueError, RecursionError):
             return []
     raw = data.get("records") if isinstance(data, dict) else None
     if not isinstance(raw, list):
         return []
-    return [r for r in (parse_record(x) for x in raw[:MAX_RECORDS]) if r is not None]
+    return [r for r in (_safe_record(x) for x in raw[:MAX_RECORDS]) if r is not None]
+
+
+def clamp_at(rec: dict[str, Any], clock: int | None) -> dict[str, Any]:
+    """Keeps a record's time within [value clock - AT_PAST, value clock + AT_FUTURE]: a PC with a wrong clock can't
+    make rows that retention never deletes (future) or that go the same night (far past). The key stays the one of
+    the time the PC sent (a record read again keeps its key)."""
+    if not clock:
+        return rec
+    at_clock = datetime.fromtimestamp(clock, UTC)
+    rec["at"] = min(max(rec["at"], at_clock - AT_PAST), at_clock + AT_FUTURE)
+    return rec
 
 
 # ---- storing -------------------------------------------------------------------------------------------------------
@@ -243,27 +289,72 @@ class ClipResult:
     devices: int = 0
     values: int = 0
     added: int = 0
+    dropped_off: int = 0  # records of devices whose clipboard_log is enforced "off" (not stored)
+    failed: int = 0  # records that could not be stored (skipped and logged; the bookmark moves on anyway)
+    failed_devices: int = 0  # devices whose batch failed as a whole (then retried record by record)
 
 
-def _clock(item: dict[str, Any]) -> int:
+def _int_clock(value: Any) -> int:
     try:
-        return int(item.get("lastclock") or 0)
+        return int(value or 0)
     except (TypeError, ValueError):
         return 0
 
 
-def preview_devices(db: Session, devices: Sequence[Device], now: datetime) -> set[int]:
-    """The ids of these devices whose clipboard_log is "preview" now (restrictions' effective setting)."""
+def _clock(item: dict[str, Any]) -> int:
+    return _int_clock(item.get("lastclock"))
+
+
+def clipboard_levels(db: Session, devices: Sequence[Device], now: datetime) -> dict[int, str]:
+    """Each device's clipboard_log now: "off" | "metadata" | "preview" (restrictions' effective setting: enforced
+    value, else the default; an unlock or the emergency pause gives the default)."""
     from . import restrictions as rx  # restrictions imports power, which imports reports' neighbours
 
     if not devices:
-        return set()
+        return {}
     ctx = rx.PolicyContext.load(db, now, [d.id for d in devices])
-    return {d.id for d in devices if ctx.clipboard_level(d) == "preview"}
+    return {d.id: ctx.clipboard_level(d) for d in devices}
+
+
+def preview_devices(db: Session, devices: Sequence[Device], now: datetime) -> set[int]:
+    """The ids of these devices whose clipboard_log is "preview" now."""
+    return {i for i, level in clipboard_levels(db, devices, now).items() if level == "preview"}
+
+
+def _store_device(
+    db: Session, device_id: int, records: list[dict[str, Any]], now: datetime, keep_preview: bool, res: ClipResult
+) -> None:
+    """One device's records in a SAVEPOINT. If the batch fails (a value the database refuses), each record is tried
+    in its own SAVEPOINT, so only the bad one is lost; nothing here can roll back other devices or stop the run."""
+    try:
+        with db.begin_nested():
+            added = store_records(db, device_id, records, now, keep_preview=keep_preview)
+            db.flush()
+        res.added += added
+        return
+    except Exception:  # noqa: BLE001 - any refusal of the database: the savepoint is rolled back, retried below
+        res.failed_devices += 1
+        log.warning("copy-paste report: device %s: storing its batch failed, trying record by record", device_id)
+    logged = False
+    for rec in records:
+        try:
+            with db.begin_nested():
+                added = store_records(db, device_id, [rec], now, keep_preview=keep_preview)
+                db.flush()
+            res.added += added
+        except Exception as exc:  # noqa: BLE001 - that record only is lost (counted; the first one per device logged)
+            res.failed += 1
+            if not logged:
+                logged = True
+                log.warning(
+                    "copy-paste report: device %s: a %s record was skipped: %s", device_id, rec.get("kind"), exc
+                )
 
 
 def run_zabbix_clipboard(db: Session, client: Any, state: ClipState, now: datetime | None = None) -> ClipResult:
-    """One run: every orbit.clipboard value since the previous run (each holds only new records), stored per device."""
+    """One run: every orbit.clipboard value since the previous run (each holds only new records), stored per device.
+    The bookmark (`state.since`) moves on even when a device or a record fails (they are logged and counted): one bad
+    value must never make every later run read it again. Only a Zabbix or commit error (nothing stored) keeps it."""
     now = now or utcnow()
     now_ts = int(now.timestamp())
     res = ClipResult()
@@ -285,20 +376,30 @@ def run_zabbix_clipboard(db: Session, client: Any, state: ClipState, now: dateti
     rows = client.history_get(fresh, VALUE_TYPE_TEXT, since, now_ts) if fresh else []
     per_device: dict[int, dict[str, dict[str, Any]]] = {}
     devs: dict[int, Device] = {}
-    for r in sorted(rows, key=lambda x: int(x.get("clock") or 0)):
+    for r in sorted(rows, key=lambda x: _int_clock(x.get("clock"))):
         dev = dev_of.get(str(r.get("itemid")))
         if dev is None:
             continue
         res.values += 1
         devs[dev.id] = dev
+        clock = _int_clock(r.get("clock"))
         for rec in parse_value(r.get("value")):
-            per_device.setdefault(dev.id, {}).setdefault(rec["key"], rec)
-    with_preview = [devs[i] for i, recs in per_device.items() if any(x["preview"] for x in recs.values())]
-    keep = preview_devices(db, with_preview, now) if with_preview else set()
+            per_device.setdefault(dev.id, {}).setdefault(rec["key"], clamp_at(rec, clock))
+    levels = clipboard_levels(db, list(devs.values()), now) if per_device else {}
     for device_id, by_key in per_device.items():
-        res.added += store_records(db, device_id, list(by_key.values()), now, keep_preview=device_id in keep)
+        level = levels.get(device_id)
+        if level == "off":  # the profile says "not recorded": whatever the tray sent is not kept (audit #30)
+            res.dropped_off += len(by_key)
+            continue
+        _store_device(db, device_id, list(by_key.values()), now, level == "preview", res)
     db.commit()
     state.since = now_ts
+    if res.failed or res.failed_devices:
+        log.warning(
+            "copy-paste report: %s records skipped (%s device batches failed); the run moved on",
+            res.failed,
+            res.failed_devices,
+        )
     return res
 
 
@@ -340,6 +441,25 @@ def utc_bounds(f: ReportFilter) -> tuple[datetime, datetime]:
     return as_utc(start), as_utc(end)
 
 
+def parse_clip_filter(
+    now: datetime,
+    from_: str | None,
+    to: str | None,
+    branch_id: int | None = None,
+    room_id: int | None = None,
+    username: str | None = None,
+    device_id: int | None = None,
+) -> ReportFilter:
+    """The report's filter: like the other reports, but no dates means the last DEFAULT_DAYS days (today included)
+    and a range is at most MAX_DAYS days."""
+    if not (from_ or "").strip() and not (to or "").strip():
+        from_ = (ist_today(now) - timedelta(days=DEFAULT_DAYS - 1)).isoformat()
+    f = parse_filter(now, from_, to, branch_id, room_id, username, device_id)
+    if (f.end - f.start).days + 1 > MAX_DAYS:
+        raise ApiError(422, "validation_error", f"Pick at most {MAX_DAYS} days")
+    return f
+
+
 def conditions(scope: Scope, f: ReportFilter, kind: str | None) -> list[Any]:
     start, end = utc_bounds(f)
     conds: list[Any] = [ClipboardEvent.at >= start, ClipboardEvent.at < end, *device_conditions(scope, f)]
@@ -350,8 +470,25 @@ def conditions(scope: Scope, f: ReportFilter, kind: str | None) -> list[Any]:
     return conds
 
 
-def _ist_day(at: datetime) -> date:
-    return as_utc(at).astimezone(IST).date()
+IST_MINUTES = 330  # IST = UTC+05:30 all year (no summer time)
+
+
+def _ist_day_sql(db: Session, col: Any) -> Any:
+    """SQL: the IST day of a UTC datetime column (stored naive UTC). SQLite gives "YYYY-MM-DD", PostgreSQL a date."""
+    if db.get_bind().dialect.name == "sqlite":
+        return func.date(col, literal_column(f"'+{IST_MINUTES} minutes'"))
+    return cast(col + literal_column(f"interval '{IST_MINUTES} minutes'"), Date)
+
+
+def _as_date(value: Any) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
 
 
 def _devices(db: Session, ids: set[int]) -> dict[int, Device]:
@@ -407,48 +544,50 @@ def detail_out(e: ClipboardEvent, d: Device | None) -> dict[str, Any]:
 
 
 def report(db: Session, scope: Scope, f: ReportFilter, kind: str | None, now: datetime) -> dict[str, Any]:
-    """The page: summary counts, a bar per IST day, top users and apps, and the newest MAX_JSON_ROWS rows."""
+    """The page: summary counts, a bar per IST day, top users and apps, and the newest MAX_JSON_ROWS rows. The counts
+    are GROUP BY queries (kind, day, user, app): no row of the range is loaded for them."""
     conds = conditions(scope, f, kind)
+    c = ClipboardEvent
+
+    def agg(*cols: Any) -> Any:
+        return select(*cols).select_from(c).join(Device, Device.id == c.device_id).where(*conds)
+
+    copy_n = func.sum(case((c.kind.in_(COPY_KINDS), 1), else_=0))
+    usb_n = func.sum(case((c.kind == "usb", func.coalesce(c.files_count, 0)), else_=0))
+    usb_rows = func.sum(case((c.kind == "usb", 1), else_=0))
+
+    by_kind: Counter[str] = Counter()
+    for k, n in db.execute(agg(c.kind, func.count()).group_by(c.kind)):
+        by_kind[str(k)] = int(n or 0)
+    total = sum(by_kind.values())
+    pcs, usb_files = db.execute(agg(func.count(func.distinct(c.device_id)), usb_n)).one()
+
     days: dict[date, list[int]] = {}
     d0 = f.start
     while d0 <= f.end:
         days[d0] = [0, 0]
         d0 += timedelta(days=1)
-    by_kind: Counter[str] = Counter()
-    user_copies: Counter[str] = Counter()
-    user_usb: Counter[str] = Counter()
-    names: dict[str, str] = {}
-    app_copies: Counter[str] = Counter()
-    pcs: set[int] = set()
-    usb_files = 0
-    total = 0
-    light = (
-        select(ClipboardEvent.at, ClipboardEvent.kind, ClipboardEvent.files_count, ClipboardEvent.device_id)
-        .add_columns(ClipboardEvent.username, ClipboardEvent.app)
-        .join(Device, Device.id == ClipboardEvent.device_id)
-        .where(*conds)
-    )
-    for at, k, count, device_id, username, app in db.execute(light):
-        total += 1
-        by_kind[k] += 1
-        pcs.add(int(device_id))
-        u = str(username).lower()
-        names.setdefault(u, str(username))
-        day = days.get(_ist_day(at))
-        if k == "usb":
-            n = int(count or 0)
-            usb_files += n
-            user_usb[u] += n
-            if day is not None:
-                day[1] += n
-        elif k in COPY_KINDS:
-            user_copies[u] += 1
-            if day is not None:
-                day[0] += 1
-            if app:
-                app_copies[str(app).lower()] += 1
-    users = set(user_copies) | set(user_usb)
-    top_users = sorted(users, key=lambda u: (-(user_copies[u] + user_usb[u]), u))[:TOP_N]
+    day_col = _ist_day_sql(db, c.at)
+    for d, copies, usb in db.execute(agg(day_col, copy_n, usb_n).group_by(day_col)):
+        bucket = days.get(_as_date(d))  # type: ignore[arg-type]
+        if bucket is not None:
+            bucket[0] += int(copies or 0)
+            bucket[1] += int(usb or 0)
+
+    lower_user = func.lower(c.username)
+    per_user = db.execute(agg(lower_user, func.max(c.username), copy_n, usb_n, usb_rows).group_by(lower_user)).all()
+    ranked = [(str(name), int(cp or 0), int(us or 0)) for _, name, cp, us, ur in per_user if (cp or 0) or (ur or 0)]
+    top_users = sorted(ranked, key=lambda x: (-(x[1] + x[2]), x[0].lower()))[:TOP_N]
+
+    lower_app = func.lower(c.app)
+    n_app = func.count()
+    top_apps = db.execute(
+        agg(lower_app, n_app)
+        .where(c.kind.in_(COPY_KINDS), c.app.is_not(None), c.app != "")
+        .group_by(lower_app)
+        .order_by(n_app.desc(), lower_app)
+        .limit(TOP_N)
+    ).all()
     items_q = (
         select(ClipboardEvent)
         .join(Device, Device.id == ClipboardEvent.device_id)
@@ -464,16 +603,16 @@ def report(db: Session, scope: Scope, f: ReportFilter, kind: str | None, now: da
         "as_of": now,
         "summary": {
             "copies": sum(by_kind[k] for k in COPY_KINDS),
-            "usb_files": usb_files,
-            "pcs": len(pcs),
-            "users": len(set(names)),
+            "usb_files": int(usb_files or 0),
+            "pcs": int(pcs or 0),
+            "users": len(per_user),
             "excluded": by_kind["excluded"],
             "throttled": by_kind["throttled"],
         },
         "by_kind": {k: by_kind[k] for k in KINDS},
         "per_day": [{"day": d, "copies": v[0], "usb_files": v[1]} for d, v in days.items()],
-        "top_users": [{"username": names[u], "copies": user_copies[u], "usb_files": user_usb[u]} for u in top_users],
-        "top_apps": [{"app": a, "copies": n} for a, n in app_copies.most_common(TOP_N)],
+        "top_users": [{"username": u, "copies": cp, "usb_files": us} for u, cp, us in top_users],
+        "top_apps": [{"app": str(a), "copies": int(n)} for a, n in top_apps],
         "items": [row_out(e, devices.get(e.device_id)) for e in events],
         "total_rows": total,
         "truncated": total > len(events),

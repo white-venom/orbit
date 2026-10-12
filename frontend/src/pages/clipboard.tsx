@@ -7,6 +7,7 @@ import { ClipboardList, Download, Info } from 'lucide-react'
 import {
   appHint,
   bytesText,
+  CLIP_MAX_DAYS,
   clipboardExcelUrl,
   dayBars,
   getClipboardDetail,
@@ -19,7 +20,7 @@ import {
   type ClipFilters,
   type ClipRow,
 } from '@/lib/clipboard'
-import { dayLabel, istClock, periodLabel, useReportFilters } from '@/lib/reports'
+import { dayLabel, istClock, periodLabel, rangeError, useReportFilters } from '@/lib/reports'
 import { useDevices } from '@/lib/queries'
 import { formatNumber } from '@/lib/format'
 import { Card, CardHeader } from '@/components/ui/card'
@@ -58,7 +59,8 @@ function KindBadge({ kind }: { kind: ClipRow['kind'] }) {
 }
 
 export function ClipboardPage() {
-  const { filters: base, period, error, update } = useReportFilters()
+  const { filters: base, period, update } = useReportFilters()
+  const error = rangeError(base.from, base.to, CLIP_MAX_DAYS) // this report keeps at most 92 days per request
   const [params] = useSearchParams()
   const deviceRaw = Number(params.get('device'))
   const deviceId = Number.isInteger(deviceRaw) && deviceRaw > 0 ? deviceRaw : null

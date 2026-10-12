@@ -14,19 +14,24 @@ The Orbit tray app (`Orbit.exe`, one per signed-in session, RDP sessions too) re
 | App | the program that put the data on the clipboard (process name, e.g. `excel`); when there is no owner, the program in front |
 | Window | that program's window title, at most 120 characters |
 | Type | `text`, `files` (copied in Explorer, or attachments copied out of Outlook), `image` (a picture or a screenshot), `other` (the clipboard format's name) |
-| Size | text: the number of characters and the **SHA-256** of the text (UTF-8); files: how many, the names and sizes of the first 50; a picture: width x height |
+| Size | text: the number of characters and the **SHA-256** of the text (UTF-8; text longer than 1 million characters: the length only); files: how many, the names and sizes of the first 50; a picture: width x height |
 | Preview | **only** where the PC's policy says `preview`: the first 100 characters of copied text, on one line |
 
 Plus two kinds of note:
 
 - **Hidden (password manager)** (`excluded`): password managers mark what they copy ("ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore", "CanIncludeInClipboardHistory" = 0). The tray then records only that a hidden copy happened, in which app; it reads nothing.
-- **Limit reached** (`throttled`): more than 300 copies in one session within an hour. One such record is written; later copies of that hour are not recorded.
+- **Limit reached** (`throttled`): more than 300 copies in one session within an hour. One such record is written; later copies of that hour are not recorded. Also when copies come faster than the tray can handle them (more than 32 copies, or 4 million characters of text, waiting): those are dropped and one such record says so.
+
+The tray's window only copies what a copy offers while the clipboard is open, as briefly as possible, so other programs
+can still paste at once; the hash, the preview, the records, the USB batches and the file are done by a background
+thread.
 
 **Files to USB** (`usb`): while a session is the one at the PC's screen (the console session), the tray watches every USB
 drive (pen drives, and USB disks that Windows calls "fixed"). New and renamed files become one record per drive and 10
-seconds: the drive and its label (`E: (KINGSTON)`), how many files, the names and sizes of the first 50. Windows' own
-folders, Office lock files (`~$...`) and temporary files are left out. The watch lets go of the drive as soon as Windows
-asks whether it may be removed, so "Eject" keeps working.
+seconds: the drive and its label (`E: (KINGSTON)`), how many files, the names and sizes of the first 50. A batch keeps at
+most 500 names; more files are only counted (in the count, and as `more`). Windows' own folders, Office lock files
+(`~$...`) and temporary files are left out. The watch lets go of the drive as soon as Windows asks whether it may be
+removed, so "Eject" keeps working; a drive for which that question can't be registered is not watched at all.
 
 ## What is not recorded
 
@@ -52,16 +57,21 @@ The restriction setting **Copy-paste report** (`clipboard_log`, Restrictions > P
 Only **Enforce** sets the value; Off and Report only keep the default (metadata). An unlock or the emergency pause also
 keeps the default. The setting blocks nothing, so it applies at once (also on a Trading PC in market hours) and can't be
 unlocked. The backend keeps a preview only while the PC's setting is `preview`: anything else that arrives with one loses it.
+While a PC's setting is enforced `off`, the backend stores nothing from it, even when its tray still sends records (an
+older policy engine, or a policy file that could not be written).
 
 The installer's consent text (version 2026-10-12) tells the user that copies are recorded, and that the text itself is not
-kept unless IT turns on a short preview. The tray's About window says the same.
+kept unless IT turns on a short preview. The tray's About window always shows this current text. On a PC whose user agreed
+to an older text it adds "Agreed by … , to an earlier version of this text." There is no new consent prompt and no notice
+(the user's decision, 12 Oct 2026).
 
 ## Who sees it
 
 - Right **See the copy-paste report** (`reports.clipboard`, group Reports), and only the devices in the user's **manage**
   scope (personal data, like work hours: a head-office RDP server carries other branches' users).
 - Opening a record that has a preview is written to the audit log (`report.clipboard_preview_view`, who, which record).
-- Every Excel download is written to the audit log (`report.clipboard_download`, the filters, rows and previews).
+- Every Excel download is written to the audit log (`report.clipboard_download`, the filters, rows and previews). The
+  Excel file holds every preview of its rows at once; its one audit row gives how many (not one row per preview).
 
 ## Retention
 
@@ -70,15 +80,31 @@ kept unless IT turns on a short preview. The tray's About window says the same.
 ## How the data travels
 
 1. The tray appends one JSON line per record to `C:\ProgramData\Orbit\clip\<session id>-<user SID>.jsonl`. The folder
-   (made by the installer, also on `-Upgrade`) lets Users create files and only append to their own: no listing, reading,
-   rewriting, re-permissioning or deleting (CREATOR OWNER + OWNER RIGHTS: append only; SYSTEM and Administrators: full).
-   The file never grows past 5 MB; at most 1000 lines wait in memory while the collector holds it; the same thing copied
-   again within 2 seconds counts once.
+   (made by the installer, also on `-Upgrade`) lets Users create files and only append to their own (CREATOR OWNER +
+   OWNER RIGHTS: append only; SYSTEM and Administrators: full); they can't list the folder. Once a file has been closed,
+   its owner can't read, rewrite, re-permission or delete it any more; only while the user's own program still holds the
+   handle it created the file with can it read or cut back that file (its own lines only). When the name is taken by a
+   file the user can't append to (another user made it first, to block this user's records), the tray writes to a fresh
+   `<session id>-<user SID>-<8 lower-case hex>.jsonl` instead, made only if it doesn't exist yet, and logs that once in
+   the user's `%LOCALAPPDATA%\Orbit\tray.log`; the collector also deletes the blocking file. The file never grows past
+   5 MB; at most 1000 lines wait in memory while the collector holds it; the same thing copied again within 2 seconds
+   counts once.
 2. The SYSTEM collector `collectors/clipboard.ps1` (Zabbix item `orbit.clipboard`, every minute) opens each file with no
    sharing and without following links, checks that its owner is the SID in its name, ships at most 200 complete lines,
-   oldest first over all files, and empties what it has read (a bookmark keeps the rest). It never reads files with other
-   names, links, hard-linked files or files of another owner. Empty files of ended sessions go after 2 days.
-3. The backend (`app/clipboard.py`, every minute) reads the item history and keeps each record once per device.
+   oldest first over all files, and empties what it has read (a bookmark keeps the rest). It reads both name forms,
+   `<session id>-<user SID>.jsonl` and the tray's fresh name `<session id>-<user SID>-<8 hex>.jsonl` (a SID whose last
+   part has exactly 8 digits reads both ways; the owner decides which one is meant). It never reads
+   files with other names, links or hard-linked files. A file whose owner is not the SID in its name was made by another
+   user to block that user's tray: it is deleted unread (counted once as `removed` in that minute's value). Each file is
+   handled on its own, so one bad name or file never stops the others; at most 1 MB per file and 4 MB in all are read
+   per run. Empty files of ended sessions go after 2 days.
+3. The backend (`app/clipboard.py`, every minute) reads the item history and keeps each record once per device. Every
+   number is cut to what its column holds (a file count to 2,147,483,647), a record's time is kept within 7 days before
+   and 1 day after the minute Zabbix received it, and each PC is stored on its own (a database savepoint): a record the
+   database refuses is skipped and logged, and the next minute goes on from there.
+
+The page shows at most 92 days at a time (the Excel file too); without dates the API gives the last 7 days. Its counts
+(per type, day, user and app) are computed by the database.
 
 The tray reads `C:\ProgramData\Orbit\policy\clipboard-log.json` (the policy engine writes it after each run) every minute.
 Without it (an older engine, or Orbit's restrictions not in use) the tray records metadata.
@@ -102,3 +128,8 @@ background recorder is not possible there. USB file writes could be watched with
 - Copy three files to a pen drive: one "Files to USB" row with the three names; "Eject" works right after.
 - On an RDP server: copy on the branch PC, paste in the session: the session shows a row with app `rdpclip`, type only.
 - Copy the same text 10 times fast: one row. Over 300 copies in an hour (a script): one "Limit reached" row.
+- Squatting: as standard user A, create an empty `C:\ProgramData\Orbit\clip\<B's session>-<B's SID>.jsonl` before B signs
+  in. B's copies still arrive (the tray's fresh name, one line in B's `tray.log`), and A's file is gone after the next
+  collector run (`"removed":1` in that minute's `orbit.clipboard` value).
+- Copy a large Excel range (100,000 rows) and paste at once in another program: the paste works, no "can't open
+  clipboard" error.

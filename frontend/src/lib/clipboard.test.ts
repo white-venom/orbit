@@ -1,8 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { appHint, bytesText, clipboardExcelUrl, clipboardQuery, dayBars, isClipKind, sizeText, type ClipFilters } from './clipboard'
+import { appHint, bytesText, CLIP_MAX_DAYS, clipboardExcelUrl, clipboardQuery, dayBars, isClipKind, sizeText, type ClipFilters } from './clipboard'
+import { rangeError } from './reports'
 
 const base = { length: null, files_count: null, files_bytes: null, image_w: null, image_h: null, drive: null }
 const filters: ClipFilters = { from: '2026-10-01', to: '2026-10-02', branchId: null, roomId: null, username: '', deviceId: null, kind: '' }
+
+describe('the 92-day limit', () => {
+  it('matches the server and is checked before sending', () => {
+    expect(CLIP_MAX_DAYS).toBe(92)
+    expect(rangeError('2026-07-01', '2026-09-30', CLIP_MAX_DAYS)).toBeNull() // 92 days
+    expect(rangeError('2026-06-30', '2026-09-30', CLIP_MAX_DAYS)).toBe('Pick at most 92 days')
+    expect(rangeError('2026-06-30', '2026-09-30')).toBeNull() // the other reports keep 366
+  })
+})
 
 describe('bytesText', () => {
   it('uses 1024-based units', () => {

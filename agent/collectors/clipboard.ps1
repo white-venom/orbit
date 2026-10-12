@@ -1,10 +1,12 @@
 # clipboard.ps1 - Zabbix key orbit.clipboard (every minute): the copy-paste report (docs/clipboard-report.md).
 # The Orbit tray app (one per signed-in session, RDP sessions too) appends one JSON line per copy, and per burst of files
-# copied to a USB drive, to C:\ProgramData\Orbit\clip\<session id>-<user SID>.jsonl. This collector (SYSTEM) ships the
-# complete lines, at most -Max per run, oldest first over all files, and truncates what it has read.
+# copied to a USB drive, to C:\ProgramData\Orbit\clip\<session id>-<user SID>.jsonl, or to
+# <session id>-<user SID>-<8 hex>.jsonl when that name is taken by a file it can't write. This collector (SYSTEM) ships
+# the complete lines, at most -Max per run, oldest first over all files, and truncates what it has read.
 #
 # Output: {"v":1,"records":[{at, user, domain, session_id, kind, app, title, len, sha256, preview, files:[{n, s}],
-#          count, bytes, w, h, fmt, drive, limit}],"more":false,"error":null}
+#          count, bytes, w, h, fmt, drive, limit}],"more":false,"error":null}  (+ "removed": n in a run that deleted
+#          squatter files, see below)
 # kind: text | files | image | other | excluded | throttled | usb. Fields a kind doesn't use are left out. With nothing
 # new the value is always the same, so the template's "discard unchanged" step stores it only once an hour.
 #
@@ -13,6 +15,9 @@
 # opened with no sharing and without following links (a link, a hard-linked file or a folder is skipped): the tray can't
 # append while it is read and truncated, and a truncate can never reach another file. A file the tray is writing right
 # now is left for the next run. Bookmarks (byte offsets of partly shipped files) live in the cache folder.
+# A file whose owner is not the SID in its name was made by another user to block that user's tray (squatting): it is
+# deleted and counted once in "removed". Each file is handled on its own: a bad name or file never stops the run. At
+# most -ReadBytes per file and -TotalBytes in all are read per run (huge files go on next run).
 # Clean-up: an empty file untouched for -KeepEmptyDays days is deleted (its session has ended); names that are not the
 # tray's are left alone and never read.
 
@@ -23,6 +28,7 @@ param(
     [ValidateRange(1, 1000)][int]$Max = 200,
     [int]$MaxBytes = 60000,
     [int]$ReadBytes = 1048576,
+    [int]$TotalBytes = 4194304,
     [int]$KeepEmptyDays = 2,
     [int]$BudgetMs = 8000
 )
@@ -33,7 +39,23 @@ $clock = [Diagnostics.Stopwatch]::StartNew()
 if (-not $ClipDir) { $ClipDir = Join-Path (Get-OrbitDataDir) 'clip' }
 if (-not $StateFile) { $StateFile = Join-Path (Get-OrbitCacheDir) 'clipboard-state.json' }
 $Kinds = @('text', 'files', 'image', 'other', 'excluded', 'throttled', 'usb')
-$NamePattern = '^(\d{1,10})-(S-1-\d{1,3}(-\d{1,10}){1,15})\.jsonl$'
+# Tray file names: <session>-<SID>.jsonl, or <session>-<SID>-<8 lower-case hex>.jsonl (the tray's own fresh name when
+# the first one is taken).
+$NamePattern = '^(\d{1,10})-(S-1-\d{1,3}(?:-\d{1,10}){1,15})(?:-[0-9a-f]{8})?\.jsonl$'
+
+function Get-ClipReadings { param([string]$Name)
+    # The (session, SID) readings of a tray file name. A name can have two: a SID whose last part has exactly 8 digits
+    # also reads as a shorter SID + suffix, and an all-digit suffix as one more SID part. The file's owner picks
+    # (Select-ClipReading); no reading at all = not a tray file.
+    if ($Name -cmatch '^(\d{1,10})-(S-1-\d{1,3}(?:-\d{1,10}){1,15})\.jsonl$') { @{ Session = [int64]$Matches[1]; Sid = $Matches[2] } }
+    if ($Name -cmatch '^(\d{1,10})-(S-1-\d{1,3}(?:-\d{1,10}){1,15})-[0-9a-f]{8}\.jsonl$') { @{ Session = [int64]$Matches[1]; Sid = $Matches[2] } }
+}
+
+function Select-ClipReading { param([object[]]$Readings, [string]$Owner)
+    # The reading whose SID is the file's owner, or $null (the file was made by someone else: a squatter).
+    foreach ($rd in $Readings) { if ($rd.Sid -eq $Owner) { return $rd } }
+    return $null
+}
 $AtPattern = '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?Z$'
 
 Import-OrbitType -Name 'Orbit.ClipFiles' -Source @'
@@ -125,16 +147,19 @@ function Get-ClipText { param($Value, [int]$Max)
     return $t
 }
 
-function Get-ClipNumber { param($Value)
+function Get-ClipNumber { param($Value, [double]$Cap = 9e15)
+    # A whole number >= 0, at most $Cap (larger ones are cut to $Cap; 9e15 and more is dropped), or $null.
     if ($null -eq $Value -or $Value -is [bool]) { return $null }
     if ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal]) {
         $n = [double]$Value
-        if ($n -ge 0 -and $n -lt 9e15) { return [int64][math]::Floor($n) }
+        if ($n -ge 0 -and $n -lt 9e15) { return [int64][math]::Min([math]::Floor($n), $Cap) }
     }
     return $null
 }
+# Counts and picture sizes go into 32-bit columns on the server (it clamps them too).
+$Int32Fields = @{ count = 2147483647.0; w = 2147483647.0; h = 2147483647.0; limit = 2147483647.0 }
 
-function ConvertTo-ClipRecord { param($Line, [string]$User, [string]$Domain, [int]$Session)
+function ConvertTo-ClipRecord { param($Line, [string]$User, [string]$Domain, [int64]$Session)
     # One line of the tray -> a checked record, or $null. Only the known fields, clipped.
     $o = $null
     try { $o = $Line | ConvertFrom-Json } catch { return $null }
@@ -148,7 +173,10 @@ function ConvertTo-ClipRecord { param($Line, [string]$User, [string]$Domain, [in
         if ($p[$f[0]]) { $v = Get-ClipText $o.($f[0]) $f[1]; if ($null -ne $v) { $r[$f[0]] = $v } }
     }
     foreach ($f in @('len', 'count', 'bytes', 'w', 'h', 'limit')) {
-        if ($p[$f]) { $v = Get-ClipNumber $o.$f; if ($null -ne $v) { $r[$f] = $v } }
+        if ($p[$f]) {
+            $v = $(if ($Int32Fields.ContainsKey($f)) { Get-ClipNumber $o.$f $Int32Fields[$f] } else { Get-ClipNumber $o.$f })
+            if ($null -ne $v) { $r[$f] = $v }
+        }
     }
     if ($p['sha256'] -and [string]$o.sha256 -cmatch '^[0-9a-f]{64}$') { $r['sha256'] = [string]$o.sha256 }
     if ($p['files'] -and $null -ne $o.files) {
@@ -192,29 +220,45 @@ try {
 $err = $null
 $output = $null
 $more = $false
+$removed = 0       # squatter files deleted in this run
+$skipped = 0       # files that failed on their own (the others still go)
+$readLeft = [int64][math]::Max(1, $TotalBytes)
 $open = New-Object System.Collections.Generic.List[object]
 $records = New-Object System.Collections.Generic.List[object]
 try {
     $list = @()
     if (Test-Path -LiteralPath $ClipDir) {
-        $list = @([IO.Directory]::GetFiles($ClipDir, '*.jsonl') | Where-Object { [IO.Path]::GetFileName($_) -match $NamePattern } | Sort-Object)
+        $list = @([IO.Directory]::GetFiles($ClipDir, '*.jsonl') | Where-Object { [IO.Path]::GetFileName($_) -cmatch $NamePattern } | Sort-Object)
     }
     $perFile = [int][math]::Min($Max, [math]::Max(10, [math]::Ceiling(2.0 * $Max / [math]::Max(1, $list.Count))))
     $now = [datetime]::UtcNow
     foreach ($path in $list) {
-        if ($clock.ElapsedMilliseconds -gt $BudgetMs) { $more = $true; break }
-        $name = [IO.Path]::GetFileName($path)
-        if ($name -notmatch $NamePattern) { continue }
-        $session = [int]$Matches[1]; $sid = $Matches[2]
-        $why = $null
-        $fs = [Orbit.ClipFiles]::Open($path, [ref]$why)
-        if ($null -eq $fs) { if ($why -eq 'in use') { $more = $true }; continue }
+        if ($clock.ElapsedMilliseconds -gt $BudgetMs -or $readLeft -le 0) { $more = $true; break }
+        $fs = $null
         $keep = $false
         try {
+            $name = [IO.Path]::GetFileName($path)
+            $readings = @(Get-ClipReadings $name)
+            if ($readings.Count -eq 0) { continue }
+            $why = $null
+            $fs = [Orbit.ClipFiles]::Open($path, [ref]$why)
+            if ($null -eq $fs) { if ($why -eq 'in use') { $more = $true }; continue }
+            $pick = $readings[0]
             if (-not $SkipOwnerCheck) {
                 $owner = $fs.GetAccessControl().GetOwner([Security.Principal.SecurityIdentifier]).Value   # from the open handle
-                if ($owner -ne $sid) { continue }   # not written by that user's tray
+                $pick = Select-ClipReading $readings $owner
+                if ($null -eq $pick) {
+                    # Not written by that user's tray: another user made it to block theirs (or it is junk). Deleted, so
+                    # the tray can make its file; nothing in it is read. Users can't delete or rename files here, so the
+                    # name can't be swapped between the close and the delete.
+                    $fs.Dispose(); $fs = $null
+                    [IO.File]::Delete($path)
+                    $state.Remove($name)
+                    $removed++
+                    continue
+                }
             }
+            $session = $pick.Session; $sid = $pick.Sid
             $len = $fs.Length
             if ($len -eq 0) {
                 if (($now - [IO.File]::GetLastWriteTimeUtc($path)).TotalDays -gt $KeepEmptyDays) { $fs.Dispose(); $fs = $null; [IO.File]::Delete($path) }
@@ -222,8 +266,10 @@ try {
             }
             $off = $(if ($state.ContainsKey($name)) { [int64]$state[$name] } else { [int64]0 })
             if ($off -lt 0 -or $off -gt $len) { $off = 0 }   # the file was cut back by someone else: read it from the start
+            $want = [int][math]::Min([int64]$ReadBytes, $readLeft)
             $ends = $null; $scanEnd = [int64]0; $tooLong = $false
-            $lines = [Orbit.ClipFiles]::ReadLines($fs, $off, $ReadBytes, $perFile * 2, [ref]$ends, [ref]$scanEnd, [ref]$tooLong)
+            $lines = [Orbit.ClipFiles]::ReadLines($fs, $off, $want, $perFile * 2, [ref]$ends, [ref]$scanEnd, [ref]$tooLong)
+            $readLeft -= [math]::Min($len - $off, [int64]$want)
             $u = Get-ClipUser $sid
             $entries = New-Object System.Collections.Generic.List[object]
             for ($i = 0; $i -lt $lines.Length; $i++) {
@@ -231,9 +277,14 @@ try {
                 if ($null -ne $rec) { $entries.Add(@{ Rec = $rec; End = [int64]$ends[$i] }) }
                 if ($entries.Count -ge $perFile) { $scanEnd = [int64]$ends[$i]; break }
             }
-            if ($tooLong) { $scanEnd = $off + $ReadBytes }   # one line longer than -ReadBytes: dropped
+            if ($tooLong) {
+                if ($want -ge $ReadBytes) { $scanEnd = $off + $ReadBytes }   # one line longer than -ReadBytes: dropped
+                else { $more = $true }                                     # cut by -TotalBytes: read again next run
+            }
             $open.Add(@{ Name = $name; Stream = $fs; Length = $len; Offset = $off; ScanEnd = $scanEnd; Entries = $entries; Next = 0 })
             $keep = $true
+        } catch {
+            $skipped++   # one bad file (or name) never stops the others
         } finally {
             if (-not $keep -and $null -ne $fs) { $fs.Dispose() }
         }
@@ -277,7 +328,10 @@ try {
     }
     # The value first, then the files: a run that fails before this point changes nothing (at least once; the backend
     # keeps each record once).
-    $output = ConvertTo-Json -InputObject ([ordered]@{ v = 1; records = [object[]]$records.ToArray(); more = [bool]$more; error = $null }) -Depth 6 -Compress
+    $value = [ordered]@{ v = 1; records = [object[]]$records.ToArray(); more = [bool]$more; error = $null }
+    if ($removed -gt 0) { $value['removed'] = $removed }   # squatter files deleted: in this one value only
+    if ($skipped -gt 0) { $value['skipped'] = $skipped }
+    $output = ConvertTo-Json -InputObject $value -Depth 6 -Compress
     foreach ($f in $open) {
         if ($f.New -ge $f.Length) { $f.Stream.SetLength(0); $state.Remove($f.Name) }   # fully read: emptied
         elseif ($f.New -gt 0) { $state[$f.Name] = $f.New }

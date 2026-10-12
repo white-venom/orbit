@@ -3,20 +3,29 @@
 // What is recorded (metadata; never the copied content, except a short text preview where IT asks for it):
 //   - Every copy in this session. Windows has no paste event, so pastes can't be seen. Per copy: the time (UTC), the app
 //     that put it on the clipboard (GetClipboardOwner; else the window in front) and its window title (120 characters),
-//     the type (text | files | image | other), the text length and the SHA-256 of the text (UTF-8), the names and sizes of
-//     copied files (at most 50), a picture's width x height. Password managers mark their data
+//     the type (text | files | image | other), the text length and the SHA-256 of the text (UTF-8; text longer than
+//     1 million characters: the length only), the names and sizes of copied files (at most 50), a picture's
+//     width x height. Password managers mark their data
 //     ("ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore", "CanIncludeInClipboardHistory" = 0):
 //     then only "excluded" is written, nothing is read. A copy that came through Remote Desktop (owner rdpclip or mstsc)
 //     is recorded by its type only: reading it would pull the data over the RDP link.
 //   - Files written to a USB drive while this session is the one at the PC's screen (the console session), one record
-//     per drive and 10 seconds. The drive's watch is dropped when Windows asks to remove it ("Eject" keeps working).
+//     per drive and 10 seconds; at most 500 names are kept per record, more files are only counted ("more"). The
+//     drive's watch is dropped when Windows asks to remove it ("Eject" keeps working); a drive whose "may it be removed?"
+//     message can't be registered is not watched at all.
 // What is kept follows policy\clipboard-log.json (the policy engine writes it from the restriction profile's
 // clipboard_log): off = nothing, metadata = the default (also when the file is missing), preview = plus the first 100
 // characters of copied text.
+// Threads: the window's thread only copies what a copy offers while the clipboard is open (as short as possible); the
+// hash, the preview, the records, the USB batches and the file are done by one background thread (ClipWorker).
 // Hand-off: one JSON line per record appended to C:\ProgramData\Orbit\clip\<session id>-<user SID>.jsonl (users may
 // create files there and only append to their own); the SYSTEM collector collectors\clipboard.ps1 ships the lines every
-// minute and empties the file. Limits: the same thing copied again within 2 seconds counts once; at most 300 copies an
-// hour (then one "throttled" record); the file never grows past 5 MB; at most 1000 lines wait in memory.
+// minute and empties the file. When that name is taken by a file this user can't append to (another user made it
+// first), the lines go to a fresh <session id>-<user SID>-<8 hex>.jsonl instead (logged once in the user's
+// %LOCALAPPDATA%\Orbit\tray.log); the collector reads both forms and checks that the file's owner is the SID.
+// Limits: the same thing copied again within 2 seconds counts once; at most 300 copies an hour (then one "throttled"
+// record); at most 32 copies (4 million characters of text) wait for the background thread (then one "throttled"
+// record); the file never grows past 5 MB; at most 1000 lines wait in memory.
 // Nothing here may stop the tray: every step catches its own errors.
 using System;
 using System.Collections.Generic;
@@ -29,6 +38,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 using Orbit.Shared;
@@ -47,7 +57,11 @@ namespace Orbit.Tray
         public static readonly TimeSpan UsbBatch = TimeSpan.FromSeconds(10);
         public const long MaxFileBytes = 5L * 1024 * 1024;
         public const int MaxQueued = 1000;
-        public const int MaxHashChars = 8 * 1024 * 1024;   // longer text: length only
+        public const int MaxHashChars = 1024 * 1024;        // longer text: length only (copied while the clipboard is open)
+        public const int MaxUsbNames = 500;                 // names kept per USB record; more files are only counted
+        public const int MaxJobs = 32;                      // copies waiting for the background thread
+        public const long MaxJobChars = 4L * 1024 * 1024;   // text characters waiting for the background thread
+        public const int MaxFallbacks = 5;                  // fresh file names per tray run
 
         public static string ClipDir { get { return Path.Combine(OrbitPaths.DataDir, "clip"); } }
         public static string PolicyFile { get { return Path.Combine(UsbAccess.PolicyDir, "clipboard-log.json"); } }
@@ -77,6 +91,22 @@ namespace Orbit.Tray
         }
 
         public static string FileName(int session, string sid) { return session.ToString(CultureInfo.InvariantCulture) + "-" + sid + ".jsonl"; }
+
+        // "<session>-<SID>.jsonl" -> "<session>-<SID>-<8 hex>.jsonl" (the name to use when the first one is taken).
+        public static string FallbackName(string fileName, string hex8)
+        {
+            string stem = fileName.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) ? fileName.Substring(0, fileName.Length - 6) : fileName;
+            return stem + "-" + hex8 + ".jsonl";
+        }
+
+        public static string RandomHex8()
+        {
+            var b = new byte[4];
+            using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(b);
+            var sb = new StringBuilder(8);
+            foreach (byte x in b) sb.Append(x.ToString("x2", CultureInfo.InvariantCulture));
+            return sb.ToString();
+        }
 
         public static string IsoUtc(DateTime utc) { return utc.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture); }
 
@@ -197,8 +227,32 @@ namespace Orbit.Tray
         }
     }
 
+    // A short log in the user's own profile (%LOCALAPPDATA%\Orbit\tray.log, started again past 64 KB): problems the tray
+    // works around (a taken copy-report file name, a USB drive it can't watch).
+    public static class TrayLog
+    {
+        static readonly object gate = new object();
+
+        public static void Write(string message)
+        {
+            try
+            {
+                lock (gate)
+                {
+                    string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Orbit");
+                    Directory.CreateDirectory(dir);
+                    string file = Path.Combine(dir, "tray.log");
+                    var fi = new FileInfo(file);
+                    if (fi.Exists && fi.Length > 64 * 1024) fi.Delete();
+                    File.AppendAllText(file, ClipRules.IsoUtc(DateTime.UtcNow) + "  " + message + "\r\n", new UTF8Encoding(false));
+                }
+            }
+            catch (Exception) { }
+        }
+    }
+
     // Dedupe (the same copy within 2 s counts once) and the hourly cap (one "throttled" record, then nothing until the
-    // hour is over).
+    // hour is over). Used by the background thread only.
     public sealed class ClipLimiter
     {
         string lastKey;
@@ -223,15 +277,126 @@ namespace Orbit.Tray
         }
     }
 
+    // ---------------------------------------------------------------------- the background thread
+    // Everything slow runs here, one job after the other: a copy's hash, preview and record, the USB batches, the file.
+    // The window's thread only hands work over. The queue is bounded (jobs and text characters): a job that doesn't fit
+    // is dropped, and one "throttled" record per full spell says so. `tick` runs every tickMs, when kicked, and once more
+    // at the end (true).
+    public sealed class ClipWorker
+    {
+        readonly object gate = new object();
+        readonly Queue<KeyValuePair<Action, long>> jobs = new Queue<KeyValuePair<Action, long>>();
+        readonly AutoResetEvent wake = new AutoResetEvent(false);
+        readonly ManualResetEvent done = new ManualResetEvent(false);
+        readonly int maxJobs, tickMs;
+        readonly long maxWeight;
+        readonly Action<bool> tick;
+        readonly Action<DateTime> overflow;
+        readonly Thread thread;
+        long weight;
+        bool full, kicked, stopping;
+        DateTime? overflowAt;
+        public int Refused;
+
+        public ClipWorker(int maxJobs, long maxWeight, int tickMs, Action<bool> tick, Action<DateTime> overflow)
+        {
+            this.maxJobs = maxJobs;
+            this.maxWeight = maxWeight;
+            this.tickMs = tickMs;
+            this.tick = tick;
+            this.overflow = overflow;
+            thread = new Thread(Loop) { IsBackground = true, Name = "Orbit copy report", Priority = ThreadPriority.BelowNormal };
+            thread.Start();
+        }
+
+        // False when the queue is full (the job is dropped; the first refusal of a spell is reported).
+        public bool Post(Action job, long jobWeight)
+        {
+            bool ok;
+            lock (gate)
+            {
+                ok = !stopping && jobs.Count < maxJobs && (jobs.Count == 0 || weight + jobWeight <= maxWeight);
+                if (ok) { jobs.Enqueue(new KeyValuePair<Action, long>(job, jobWeight)); weight += jobWeight; }
+                else if (!stopping)
+                {
+                    Refused++;
+                    if (!full) { full = true; overflowAt = DateTime.UtcNow; }
+                }
+            }
+            wake.Set();
+            return ok;
+        }
+
+        public void Kick()
+        {
+            lock (gate) kicked = true;
+            wake.Set();
+        }
+
+        // Runs the jobs left and the last tick; false when that took longer than waitMs.
+        public bool Stop(int waitMs)
+        {
+            lock (gate) stopping = true;
+            wake.Set();
+            return done.WaitOne(waitMs);
+        }
+
+        static void Run(Action a) { try { a(); } catch (Exception) { } }
+
+        void Loop()
+        {
+            try
+            {
+                var clock = Stopwatch.StartNew();
+                long nextTick = tickMs;
+                while (true)
+                {
+                    Action job = null;
+                    DateTime? over = null;
+                    bool stop, kick;
+                    lock (gate)
+                    {
+                        if (overflowAt.HasValue) { over = overflowAt; overflowAt = null; }
+                        if (jobs.Count > 0) { var j = jobs.Dequeue(); job = j.Key; weight -= j.Value; }
+                        else full = false;   // drained: a new full spell is reported again
+                        stop = stopping;
+                        kick = kicked;
+                        kicked = false;
+                    }
+                    if (over.HasValue) { DateTime at = over.Value; Run(delegate { overflow(at); }); }
+                    if (job != null) Run(job);
+                    if (kick || clock.ElapsedMilliseconds >= nextTick)
+                    {
+                        Run(delegate { tick(false); });
+                        nextTick = clock.ElapsedMilliseconds + tickMs;
+                    }
+                    if (job != null) continue;
+                    if (stop) break;
+                    long wait = nextTick - clock.ElapsedMilliseconds;
+                    wake.WaitOne((int)Math.Max(0, Math.Min(wait, (long)tickMs)));
+                }
+                Run(delegate { tick(true); });
+            }
+            finally { done.Set(); }
+        }
+    }
+
     // ---------------------------------------------------------------------- the file the collector reads
     public sealed class ClipWriter
     {
         readonly object gate = new object();
         readonly Queue<string> queue = new Queue<string>();
-        readonly string path;
+        readonly string primary;   // <session>-<SID>.jsonl
+        string path;               // where lines go now: the primary name, or a fresh name of this user's own
+        bool fresh;                // `path` is a fresh name not made yet: CreateNew, so it is never someone else's file
+        int fallbacks;
         public int Dropped;
+        public string Note;        // why a fresh name is used (logged once)
+        public Action<string> Log = TrayLog.Write;
 
-        public ClipWriter(string path) { this.path = path; }
+        public ClipWriter(string path) { primary = path; this.path = path; }
+
+        public string CurrentPath { get { lock (gate) return path; } }
 
         public static string DefaultPath()
         {
@@ -257,28 +422,66 @@ namespace Orbit.Tray
 
         public int Pending { get { lock (gate) return queue.Count; } }
 
+        void DropAll() { Dropped += queue.Count; queue.Clear(); }
+
+        // The name is taken by a file this user can't append to (another user made it first), or a fresh name exists
+        // already: the next fresh name. Logged once.
+        bool SwitchToFresh(string why)
+        {
+            if (primary == null || fallbacks >= ClipRules.MaxFallbacks) return false;
+            fallbacks++;
+            string old = path;
+            path = Path.Combine(Path.GetDirectoryName(primary), ClipRules.FallbackName(Path.GetFileName(primary), ClipRules.RandomHex8()));
+            fresh = true;
+            if (Note == null && why != null)
+            {
+                Note = "Copy report: " + Path.GetFileName(old) + " can't be used (" + why + "); writing to " + Path.GetFileName(path) + " instead.";
+                try { if (Log != null) Log(Note); } catch (Exception) { }
+            }
+            return true;
+        }
+
         // Appends what waits, in one write. The folder missing (an older installer) or the file over 5 MB (the collector
-        // is not running): the lines are dropped. The collector holding the file: they wait for the next try.
+        // is not running): the lines are dropped. The collector holding the file: they wait for the next try. The name
+        // taken by someone else's file: a fresh name (see SwitchToFresh).
         public void Flush()
         {
             lock (gate)
             {
                 if (queue.Count == 0 || path == null) return;
-                try
+                try { if (!Directory.Exists(Path.GetDirectoryName(path))) { DropAll(); return; } }
+                catch (Exception) { DropAll(); return; }
+                var sb = new StringBuilder();
+                foreach (string l in queue) sb.Append(l).Append('\n');
+                byte[] bytes = new UTF8Encoding(false).GetBytes(sb.ToString());
+                for (int attempt = 0; attempt <= ClipRules.MaxFallbacks; attempt++)
                 {
-                    if (!Directory.Exists(Path.GetDirectoryName(path))) { Dropped += queue.Count; queue.Clear(); return; }
-                    var fi = new FileInfo(path);
-                    if (fi.Exists && fi.Length > ClipRules.MaxFileBytes) { Dropped += queue.Count; queue.Clear(); return; }
-                    var sb = new StringBuilder();
-                    foreach (string l in queue) sb.Append(l).Append('\n');
-                    byte[] bytes = new UTF8Encoding(false).GetBytes(sb.ToString());
-                    using (var fs = new FileStream(path, FileMode.Append, FileSystemRights.AppendData, FileShare.Read, 4096, FileOptions.None))
-                        fs.Write(bytes, 0, bytes.Length);
-                    queue.Clear();
+                    try
+                    {
+                        // Append only: all the folder allows a user on the files they made. (Windows adds the right to
+                        // read the size; .NET refuses other read rights with FileMode.Append.)
+                        using (var fs = new FileStream(path, fresh ? FileMode.CreateNew : FileMode.Append,
+                            FileSystemRights.AppendData, FileShare.Read, 4096, FileOptions.None))
+                        {
+                            fresh = false;
+                            if (fs.Length > ClipRules.MaxFileBytes) { DropAll(); return; }
+                            fs.Write(bytes, 0, bytes.Length);
+                        }
+                        queue.Clear();
+                        return;
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        if (!SwitchToFresh("no right to append: another user made it")) { DropAll(); return; }
+                    }
+                    catch (IOException)
+                    {
+                        if (!fresh) return;                            // in use by the collector: try again at the next flush
+                        if (!SwitchToFresh(null)) { DropAll(); return; }   // that fresh name exists: another one
+                    }
+                    catch (Exception) { DropAll(); return; }
                 }
-                catch (IOException) { }                // in use by the collector: try again at the next flush
-                catch (UnauthorizedAccessException) { Dropped += queue.Count; queue.Clear(); }
-                catch (Exception) { Dropped += queue.Count; queue.Clear(); }
+                DropAll();
             }
         }
     }
@@ -426,15 +629,17 @@ namespace Orbit.Tray
     public sealed class ClipboardLog : NativeWindow, IDisposable
     {
         static readonly string[] IgnoredOther = { "DataObject", "Ole Private Data", "Object Descriptor", "Link Source Descriptor", "Locale" };
+        const int MaxSizing = 4;   // file-size lookups running at once (a slow network share must not pile them up)
         readonly ClipWriter writer;
-        readonly ClipLimiter limiter = new ClipLimiter(ClipRules.HourCap);
-        readonly System.Windows.Forms.Timer readTimer, flushTimer;
+        readonly ClipLimiter limiter = new ClipLimiter(ClipRules.HourCap);   // the background thread only
+        readonly System.Windows.Forms.Timer readTimer;
         readonly UsbFileLog usb;
+        readonly ClipWorker worker;
         readonly int ownPid;
         string mode = ClipRules.Metadata;
         bool listening;
         uint lastSeq;
-        int tries;
+        int tries, sizing;
         bool disposed;
 
         public ClipboardLog()
@@ -445,11 +650,12 @@ namespace Orbit.Tray
             CreateHandle(cp);   // a hidden top-level window: clipboard updates and drive arrivals / removals come here
             readTimer = new System.Windows.Forms.Timer { Interval = 120 };
             readTimer.Tick += delegate { readTimer.Stop(); ReadClipboard(); };
-            flushTimer = new System.Windows.Forms.Timer { Interval = 2000 };
-            flushTimer.Tick += delegate { Safe(delegate { usb.FlushDue(DateTime.UtcNow); writer.Flush(); }); };
-            usb = new UsbFileLog(writer, Handle);
+            usb = new UsbFileLog(writer, Handle, delegate { if (worker != null) worker.Kick(); });
+            // Every 2 seconds on the background thread: the USB batches that are due, then the file.
+            worker = new ClipWorker(ClipRules.MaxJobs, ClipRules.MaxJobChars, 2000,
+                delegate(bool final) { usb.FlushDue(final ? DateTime.MaxValue : DateTime.UtcNow); writer.Flush(); },
+                delegate(DateTime at) { writer.Add(ClipRules.Record("throttled", at, null, null)); });
             Refresh();
-            flushTimer.Start();
         }
 
         static void Safe(Action a) { try { a(); } catch (Exception) { } }
@@ -489,6 +695,8 @@ namespace Orbit.Tray
             base.WndProc(ref m);
         }
 
+        // On the window's thread: who copied, then a copy of what the clipboard offers while it is open (nothing slow in
+        // there), then the clipboard is closed and the rest is handed to the background thread.
         void ReadClipboard()
         {
             if (disposed || mode == ClipRules.Off) return;
@@ -498,92 +706,122 @@ namespace Orbit.Tray
                 if (seq == lastSeq) return;
                 DateTime now = DateTime.UtcNow;
                 IntPtr owner = ClipNative.GetClipboardOwner();
+                uint ownerPid = 0;
+                if (owner != IntPtr.Zero) ClipNative.GetWindowThreadProcessId(owner, out ownerPid);
+                if (ownerPid == (uint)ownPid) { lastSeq = seq; return; }   // the tray's own windows
+                string ownerApp = ClipNative.ProcessName(ownerPid);
+                bool remote = ownerApp == "rdpclip" || ownerApp == "mstsc";
                 if (!ClipNative.OpenClipboard(Handle))
                 {
                     if (++tries < 5) readTimer.Start();   // another program holds it: try again shortly
                     return;
                 }
-                lastSeq = seq;
                 Snapshot s;
-                uint ownerPid = 0;
-                if (owner != IntPtr.Zero) ClipNative.GetWindowThreadProcessId(owner, out ownerPid);
-                string ownerApp = ClipNative.ProcessName(ownerPid);
-                bool remote = ownerApp == "rdpclip" || ownerApp == "mstsc";
-                try { s = Snapshot.Take(mode == ClipRules.Preview, remote); }
+                try
+                {
+                    if (ClipNative.GetClipboardSequenceNumber() != seq) return;   // changed meanwhile: its own update follows
+                    lastSeq = seq;
+                    s = Snapshot.Take(remote);
+                }
                 finally { ClipNative.CloseClipboard(); }
-                if (s == null || s.Kind == null || ownerPid == (uint)ownPid) return;
-                // The app: the clipboard's owner, else the window in front. The title: the window in front when it is
-                // the same program, else the owner's top window.
+                if (s == null || s.Kind == null) return;
+                // The app: the clipboard's owner, else the window in front (looked up later). The title: the window in
+                // front when it is the same program, else the owner's top window.
                 IntPtr fg = ClipNative.GetForegroundWindow();
                 uint fgPid = 0;
                 if (fg != IntPtr.Zero) ClipNative.GetWindowThreadProcessId(fg, out fgPid);
-                string app = ownerApp ?? ClipNative.ProcessName(fgPid);
                 string title = (ownerPid == 0 || ownerPid == fgPid) ? ClipNative.WindowTitle(fg) : ClipNative.WindowTitle(ClipNative.GetAncestor(owner, 3));
-                string decision = limiter.Decide(now, s.Key);
-                if (decision == "duplicate" || decision == "drop") return;
-                if (decision == "throttle")
-                {
-                    var t = ClipRules.Record("throttled", now, null, null);
-                    t["limit"] = ClipRules.HourCap;
-                    writer.Add(t);
-                    return;
-                }
-                var rec = ClipRules.Record(s.Kind, now, app, title);
-                s.Fill(rec);
-                if (s.Paths != null && s.Paths.Count > 0)
-                {
-                    // File sizes away from the window's thread (a network share may be slow), at most 3 seconds.
-                    var paths = s.Paths;
-                    ThreadPool.QueueUserWorkItem(delegate
-                    {
-                        Safe(delegate
-                        {
-                            var sw = Stopwatch.StartNew();
-                            var files = new List<KeyValuePair<string, long?>>();
-                            foreach (string p in paths)
-                            {
-                                long? size = null;
-                                if (sw.ElapsedMilliseconds < 3000)
-                                {
-                                    try { var fi = new FileInfo(p); if (fi.Exists) size = fi.Length; } catch (Exception) { }
-                                }
-                                files.Add(new KeyValuePair<string, long?>(Path.GetFileName(p.TrimEnd('\\')), size));
-                            }
-                            long bytes;
-                            rec["files"] = ClipRules.FileList(files, out bytes);
-                            rec["bytes"] = bytes;
-                            writer.Add(rec);
-                        });
-                    });
-                    return;
-                }
-                writer.Add(rec);
+                bool preview = mode == ClipRules.Preview;
+                worker.Post(delegate { Finish(s, now, ownerApp, fgPid, title, preview); }, s.Text != null ? s.Text.Length : 0);
             }
             catch (Exception) { }
+        }
+
+        // On the background thread: the hash and the preview, the dedupe and the hourly cap, the record.
+        void Finish(Snapshot s, DateTime now, string ownerApp, uint fgPid, string title, bool preview)
+        {
+            s.Complete(preview);
+            string decision = limiter.Decide(now, s.Key);
+            if (decision == "duplicate" || decision == "drop") return;
+            if (decision == "throttle")
+            {
+                var t = ClipRules.Record("throttled", now, null, null);
+                t["limit"] = ClipRules.HourCap;
+                writer.Add(t);
+                return;
+            }
+            var rec = ClipRules.Record(s.Kind, now, ownerApp ?? ClipNative.ProcessName(fgPid), title);
+            s.Fill(rec);
+            if (s.Paths != null && s.Paths.Count > 0)
+            {
+                // File sizes on a pool thread (a network share may be slow), at most 3 seconds; at most 4 lookups at
+                // once, else the names only.
+                var paths = s.Paths;
+                if (Interlocked.Increment(ref sizing) <= MaxSizing)
+                {
+                    try
+                    {
+                        ThreadPool.QueueUserWorkItem(delegate
+                        {
+                            try { AddSizes(rec, paths, 3000); writer.Add(rec); }
+                            catch (Exception) { }
+                            finally { Interlocked.Decrement(ref sizing); }
+                        });
+                        return;
+                    }
+                    catch (Exception) { Interlocked.Decrement(ref sizing); }
+                }
+                else Interlocked.Decrement(ref sizing);
+                AddSizes(rec, paths, 0);
+            }
+            writer.Add(rec);
+        }
+
+        static void AddSizes(Dictionary<string, object> rec, List<string> paths, int budgetMs)
+        {
+            var sw = Stopwatch.StartNew();
+            var files = new List<KeyValuePair<string, long?>>();
+            foreach (string p in paths)
+            {
+                long? size = null;
+                if (sw.ElapsedMilliseconds < budgetMs)
+                {
+                    try { var fi = new FileInfo(p); if (fi.Exists) size = fi.Length; } catch (Exception) { }
+                }
+                files.Add(new KeyValuePair<string, long?>(Path.GetFileName(p.TrimEnd('\\')), size));
+            }
+            long bytes;
+            rec["files"] = ClipRules.FileList(files, out bytes);
+            rec["bytes"] = bytes;
         }
 
         public void Dispose()
         {
             if (disposed) return;
             disposed = true;
-            Safe(delegate { readTimer.Stop(); flushTimer.Stop(); readTimer.Dispose(); flushTimer.Dispose(); });
+            Safe(delegate { readTimer.Stop(); readTimer.Dispose(); });
             Safe(delegate { if (listening) ClipNative.RemoveClipboardFormatListener(Handle); listening = false; });
-            Safe(delegate { usb.FlushDue(DateTime.MaxValue); usb.Dispose(); });
-            Safe(delegate { writer.Flush(); });
+            Safe(delegate { usb.Dispose(); });   // the watches end; their batches are written by the last tick
+            bool stopped = false;
+            Safe(delegate { stopped = worker.Stop(3000); });   // the copies waiting, the USB batches, the file
+            if (!stopped) Safe(delegate { writer.Flush(); });
             Safe(delegate { DestroyHandle(); });
         }
 
-        // What one copy offers, read while the clipboard is open (nothing slow in here).
-        sealed class Snapshot
+        // What one copy offers. Take runs while the clipboard is open and only copies; Complete runs on the background
+        // thread (the hash, the preview, the virtual file names, the dedupe key) and drops the text.
+        internal sealed class Snapshot
         {
-            public string Kind, Key, Sha, PreviewText, Format;
+            public string Kind, Key, Sha, PreviewText, Format, Text, FormatList;
             public long? Length;
             public int? W, H;
             public int FileCount;
+            public bool Remote, Drop;
             public List<string> Paths;
+            public byte[] Group;
             public List<KeyValuePair<string, long?>> Virtual;
 
-            public static Snapshot Take(bool withPreview, bool remote)
+            public static Snapshot Take(bool remote)
             {
                 var formats = new List<uint>();
                 var names = new Dictionary<uint, string>();
@@ -602,11 +840,10 @@ namespace Orbit.Tray
                     byte[] b = ClipNative.Bytes(canInclude, 4);
                     if (b != null && b.Length >= 4) canIncludeValue = BitConverter.ToInt32(b, 0);
                 }
-                var s = new Snapshot();
+                var s = new Snapshot { Remote = remote };
                 if (ClipRules.Excluded(named("ExcludeClipboardContentFromMonitorProcessing") != 0, named("Clipboard Viewer Ignore") != 0, canIncludeValue))
                 {
                     s.Kind = "excluded";
-                    s.Key = "excluded";
                     return s;
                 }
                 uint group = named("FileGroupDescriptorW");
@@ -617,13 +854,14 @@ namespace Orbit.Tray
                 if (remote)
                 {
                     // Through Remote Desktop: the type only (reading would pull the data over the RDP link).
-                    s.Key = s.Kind + "|remote|" + string.Join(",", formats.Take(8).Select(x => x.ToString(CultureInfo.InvariantCulture)).ToArray());
+                    s.FormatList = string.Join(",", formats.Take(8).Select(x => x.ToString(CultureInfo.InvariantCulture)).ToArray());
                     return s;
                 }
                 if (s.Kind == "files")
                 {
                     if (formats.Contains(ClipNative.CF_HDROP))
                     {
+                        s.Drop = true;
                         IntPtr h = ClipNative.GetClipboardData(ClipNative.CF_HDROP);
                         if (h != IntPtr.Zero)
                         {
@@ -637,27 +875,14 @@ namespace Orbit.Tray
                                 if (ClipNative.DragQueryFile(h, i, sb, sb.Capacity) > 0) s.Paths.Add(sb.ToString());
                             }
                         }
-                        s.Key = "files|" + s.FileCount + "|" + (s.Paths != null ? string.Join("|", s.Paths.ToArray()) : "");
                     }
-                    else
-                    {
-                        int count;
-                        s.Virtual = ClipRules.ParseFileGroup(ClipNative.Bytes(group, 4 + 592 * ClipRules.MaxFiles), out count);
-                        s.FileCount = count;
-                        s.Key = "files|" + count + "|" + string.Join("|", s.Virtual.Select(v => v.Key).ToArray());
-                    }
+                    else s.Group = ClipNative.Bytes(group, 4 + 592 * ClipRules.MaxFiles);
                 }
                 else if (s.Kind == "text")
                 {
                     long len;
-                    string t = ClipNative.Text(ClipRules.MaxHashChars, out len);
+                    s.Text = ClipNative.Text(ClipRules.MaxHashChars, out len);
                     s.Length = len;
-                    if (t != null)
-                    {
-                        s.Sha = ClipRules.Sha256Hex(t);
-                        if (withPreview) s.PreviewText = ClipRules.OneLine(t, ClipRules.PreviewChars);
-                    }
-                    s.Key = "text|" + len + "|" + (s.Sha ?? "");
                 }
                 else if (s.Kind == "image")
                 {
@@ -667,15 +892,43 @@ namespace Orbit.Tray
                         s.W = Math.Abs(BitConverter.ToInt32(b, 4));
                         s.H = Math.Abs(BitConverter.ToInt32(b, 8));
                     }
-                    s.Key = "image|" + s.W + "x" + s.H;
                 }
                 else
                 {
                     uint first = formats.FirstOrDefault(x => x != ClipNative.CF_LOCALE && !IgnoredOther.Contains(names.ContainsKey(x) ? names[x] : ""));
                     s.Format = ClipNative.FormatName(first != 0 ? first : formats[0]);
-                    s.Key = "other|" + s.Format;
                 }
                 return s;
+            }
+
+            public void Complete(bool withPreview)
+            {
+                if (Kind == "excluded") { Key = "excluded"; return; }
+                if (Remote) { Key = Kind + "|remote|" + FormatList; return; }
+                if (Kind == "files")
+                {
+                    if (Drop) Key = "files|" + FileCount + "|" + (Paths != null ? string.Join("|", Paths.ToArray()) : "");
+                    else
+                    {
+                        int count;
+                        Virtual = ClipRules.ParseFileGroup(Group, out count);
+                        Group = null;
+                        FileCount = count;
+                        Key = "files|" + count + "|" + string.Join("|", Virtual.Select(v => v.Key).ToArray());
+                    }
+                }
+                else if (Kind == "text")
+                {
+                    if (Text != null)
+                    {
+                        Sha = ClipRules.Sha256Hex(Text);
+                        if (withPreview) PreviewText = ClipRules.OneLine(Text, ClipRules.PreviewChars);
+                        Text = null;   // the copied text itself is never kept
+                    }
+                    Key = "text|" + Length + "|" + (Sha ?? "");
+                }
+                else if (Kind == "image") Key = "image|" + W + "x" + H;
+                else Key = "other|" + Format;
             }
 
             public void Fill(Dictionary<string, object> rec)
@@ -720,6 +973,8 @@ namespace Orbit.Tray
         sealed class Batch
         {
             public DateTime First;
+            public bool Now;    // the drive is going: written at the next pass of the background thread
+            public int More;    // files past the names kept (counted only)
             public readonly List<string> Paths = new List<string>();
             public readonly HashSet<string> Seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         }
@@ -730,8 +985,10 @@ namespace Orbit.Tray
         readonly Dictionary<string, string> labels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         readonly ClipWriter writer;
         readonly IntPtr window;
+        readonly Action kick;   // wakes the background thread (a drive is going)
+        bool notifyFailLogged;
 
-        public UsbFileLog(ClipWriter writer, IntPtr window) { this.writer = writer; this.window = window; }
+        public UsbFileLog(ClipWriter writer, IntPtr window, Action kick) { this.writer = writer; this.window = window; this.kick = kick; }
 
         static bool ConsoleSession()
         {
@@ -778,15 +1035,29 @@ namespace Orbit.Tray
                 filter.DeviceType = ClipNative.DBT_DEVTYP_HANDLE;
                 filter.Handle = w.Handle.DangerousGetHandle();
                 IntPtr buf = Marshal.AllocHGlobal(filter.Size);
+                int error = 0;
                 try
                 {
                     Marshal.StructureToPtr(filter, buf, false);
                     w.Notify = ClipNative.RegisterDeviceNotification(window, buf, 0);
+                    if (w.Notify == IntPtr.Zero) error = Marshal.GetLastWin32Error();
                 }
                 finally { Marshal.FreeHGlobal(buf); }
+                if (w.Notify == IntPtr.Zero)
+                {
+                    // Without that message our handles would stand in the way of "Eject": this drive is not watched.
+                    if (!notifyFailLogged)
+                    {
+                        notifyFailLogged = true;
+                        TrayLog.Write("Copy report: USB drive " + root + " is not watched (RegisterDeviceNotification failed, error " +
+                            error.ToString(CultureInfo.InvariantCulture) + ").");
+                    }
+                    Close(w);
+                    return;
+                }
                 var fsw = new FileSystemWatcher(root) { IncludeSubdirectories = true, NotifyFilter = NotifyFilters.FileName, InternalBufferSize = 65536 };
-                fsw.Created += delegate(object s, FileSystemEventArgs e) { Seen(root, e.FullPath, null); };
-                fsw.Renamed += delegate(object s, RenamedEventArgs e) { Seen(root, e.FullPath, e.OldFullPath); };
+                fsw.Created += delegate(object s, FileSystemEventArgs e) { Saw(root, e.FullPath, null); };
+                fsw.Renamed += delegate(object s, RenamedEventArgs e) { Saw(root, e.FullPath, e.OldFullPath); };
                 fsw.EnableRaisingEvents = true;
                 w.Watcher = fsw;
                 watches[root] = w;
@@ -810,7 +1081,8 @@ namespace Orbit.Tray
             if (watches.TryGetValue(root, out w)) { Close(w); watches.Remove(root); }
         }
 
-        void Seen(string root, string full, string oldFull)
+        // A file written (or renamed) on a watched drive. At most 500 names are kept per batch; more are only counted.
+        internal void Saw(string root, string full, string oldFull)
         {
             try
             {
@@ -821,13 +1093,20 @@ namespace Orbit.Tray
                     Batch b;
                     if (!batches.TryGetValue(root, out b)) { b = new Batch { First = DateTime.UtcNow }; batches[root] = b; }
                     if (oldFull != null && b.Seen.Remove(oldFull)) b.Paths.RemoveAll(p => string.Equals(p, oldFull, StringComparison.OrdinalIgnoreCase));
-                    if (b.Seen.Add(full)) b.Paths.Add(full);
+                    if (b.Seen.Contains(full)) return;
+                    if (b.Paths.Count < ClipRules.MaxUsbNames) { b.Seen.Add(full); b.Paths.Add(full); }
+                    else if (b.More < int.MaxValue) b.More++;
                 }
             }
             catch (Exception) { }
         }
 
-        // Batches older than 10 seconds become one "usb" record each (files only; a folder or a file gone again is left out).
+        internal int Kept(string root)
+        {
+            lock (gate) { Batch b; return batches.TryGetValue(root, out b) ? b.Paths.Count : 0; }
+        }
+
+        // On the background thread: batches older than 10 seconds (or of a drive that is going) become one "usb" record each.
         public void FlushDue(DateTime nowUtc)
         {
             var due = new List<KeyValuePair<string, Batch>>();
@@ -835,39 +1114,60 @@ namespace Orbit.Tray
             {
                 foreach (var kv in batches.ToList())
                 {
-                    if (nowUtc - kv.Value.First >= ClipRules.UsbBatch || nowUtc == DateTime.MaxValue) { due.Add(kv); batches.Remove(kv.Key); }
+                    if (kv.Value.Now || nowUtc == DateTime.MaxValue || nowUtc - kv.Value.First >= ClipRules.UsbBatch) { due.Add(kv); batches.Remove(kv.Key); }
                 }
             }
             foreach (var kv in due)
             {
-                var files = new List<KeyValuePair<string, long?>>();
-                int count = 0;
-                foreach (string p in kv.Value.Paths)
-                {
-                    try
-                    {
-                        var fi = new FileInfo(p);
-                        if (!fi.Exists) continue;   // a folder, or a file deleted / renamed again
-                        count++;
-                        if (files.Count < ClipRules.MaxFiles) files.Add(new KeyValuePair<string, long?>(p.Substring(kv.Key.Length), fi.Length));
-                    }
-                    catch (Exception) { }
-                }
-                if (count == 0) continue;
                 string label;
                 lock (gate) labels.TryGetValue(kv.Key, out label);
-                long bytes;
-                var rec = ClipRules.Record("usb", kv.Value.First, null, null);
-                rec["drive"] = ClipRules.DriveText(kv.Key, label);
-                rec["files"] = ClipRules.FileList(files, out bytes);
-                rec["count"] = count;
-                rec["bytes"] = bytes;
-                writer.Add(rec);
+                var rec = BatchRecord(kv.Key, label, kv.Value.First, kv.Value.Paths, kv.Value.More);
+                if (rec != null) writer.Add(rec);
             }
         }
 
-        // WM_DEVICECHANGE: a drive came or went (rescan soon), or Windows asks whether it may be removed (let go now).
-        // Returns TRUE for every request: a removal is never refused.
+        // One "usb" record: the files still there (a folder or a file deleted / renamed again is left out), with sizes.
+        // The drive gone already (pulled out, or ejected before this pass) or 3 seconds of checks used: the names left
+        // count as files, without sizes. Files past the names kept: in "count" and "more".
+        internal static Dictionary<string, object> BatchRecord(string root, string label, DateTime first, List<string> paths, int more)
+        {
+            var files = new List<KeyValuePair<string, long?>>();
+            long count = 0;
+            bool present;
+            try { present = Directory.Exists(root); } catch (Exception) { present = false; }
+            var sw = Stopwatch.StartNew();
+            foreach (string p in paths)
+            {
+                string rel = p.Length > root.Length ? p.Substring(root.Length) : p;
+                if (!present || sw.ElapsedMilliseconds > 3000)
+                {
+                    count++;
+                    if (files.Count < ClipRules.MaxFiles) files.Add(new KeyValuePair<string, long?>(rel, null));
+                    continue;
+                }
+                try
+                {
+                    var fi = new FileInfo(p);
+                    if (!fi.Exists) continue;
+                    count++;
+                    if (files.Count < ClipRules.MaxFiles) files.Add(new KeyValuePair<string, long?>(rel, fi.Length));
+                }
+                catch (Exception) { }
+            }
+            count += Math.Max(0, more);
+            if (count == 0) return null;
+            long bytes;
+            var rec = ClipRules.Record("usb", first, null, null);
+            rec["drive"] = ClipRules.DriveText(root, label);
+            rec["files"] = ClipRules.FileList(files, out bytes);
+            rec["count"] = (int)Math.Min(count, (long)int.MaxValue);
+            rec["bytes"] = bytes;
+            if (more > 0) rec["more"] = more;
+            return rec;
+        }
+
+        // WM_DEVICECHANGE: a drive came or went (rescan soon), or Windows asks whether it may be removed (let go now; its
+        // batch is written by the background thread). Returns TRUE for every request: a removal is never refused.
         public bool DeviceChange(int ev, IntPtr data, bool on)
         {
             if (ev == ClipNative.DBT_DEVICEQUERYREMOVE || ev == ClipNative.DBT_DEVICEREMOVEPENDING || ev == ClipNative.DBT_DEVICEREMOVECOMPLETE)
@@ -879,6 +1179,7 @@ namespace Orbit.Tray
                     if (hdr.DeviceType == ClipNative.DBT_DEVTYP_HANDLE)
                         handle = ((ClipNative.DEV_BROADCAST_HANDLE)Marshal.PtrToStructure(data, typeof(ClipNative.DEV_BROADCAST_HANDLE))).Handle;
                 }
+                bool any = false;
                 lock (gate)
                 {
                     foreach (var w in watches.Values.ToList())
@@ -886,10 +1187,16 @@ namespace Orbit.Tray
                         // Our drive handle named (Eject / Safely remove), or a drive pulled out without asking.
                         bool ours = handle != IntPtr.Zero && w.Handle != null && !w.Handle.IsInvalid && w.Handle.DangerousGetHandle() == handle;
                         bool gone = handle == IntPtr.Zero && ev == ClipNative.DBT_DEVICEREMOVECOMPLETE && !Directory.Exists(w.Root);
-                        if (ours || gone) { Close(w); watches.Remove(w.Root); }
+                        if (ours || gone)
+                        {
+                            Close(w);
+                            watches.Remove(w.Root);
+                            Batch b;
+                            if (batches.TryGetValue(w.Root, out b)) { b.Now = true; any = true; }
+                        }
                     }
                 }
-                if (ev == ClipNative.DBT_DEVICEQUERYREMOVE) FlushDue(DateTime.MaxValue);   // its last files, while they are readable
+                if (any && kick != null) kick();
                 return true;
             }
             if (ev == ClipNative.DBT_DEVICEARRIVAL || ev == ClipNative.DBT_DEVICEQUERYREMOVEFAILED || ev == 0x0007 /* DBT_DEVNODES_CHANGED */)
@@ -906,6 +1213,9 @@ namespace Orbit.Tray
     // ---------------------------------------------------------------------- /selftest
     public static class ClipboardSelfTest
     {
+        // The collector's name rule (collectors\clipboard.ps1): <session>-<SID>.jsonl or <session>-<SID>-<8 hex>.jsonl.
+        const string CollectorNamePattern = @"^(\d{1,10})-(S-1-[0-9-]+?)(?:-([0-9a-f]{8}))?\.jsonl$";
+
         public static List<Tuple<string, bool, string>> Checks()
         {
             var r = new List<Tuple<string, bool, string>>();
@@ -914,6 +1224,13 @@ namespace Orbit.Tray
                 ClipRules.ParseMode("{\"mode\":\"everything\"}") == "metadata" && ClipRules.ParseMode("not json") == "metadata" &&
                 ClipRules.ReadMode(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json")) == "metadata", null);
             check("clip: file name <session>-<SID>.jsonl", ClipRules.FileName(3, "S-1-5-21-1-2-3-1001") == "3-S-1-5-21-1-2-3-1001.jsonl", null);
+            string hex = ClipRules.RandomHex8();
+            string fb = ClipRules.FallbackName(ClipRules.FileName(3, "S-1-5-21-1-2-3-1001"), hex);
+            Match fm = Regex.Match(fb, CollectorNamePattern);
+            check("clip: fallback name <session>-<SID>-<8 hex>.jsonl, read by the collector's rule",
+                ClipRules.FallbackName("3-S-1-5-21-1-2-3-1001.jsonl", "0a1b2c3d") == "3-S-1-5-21-1-2-3-1001-0a1b2c3d.jsonl" &&
+                Regex.IsMatch(hex, "^[0-9a-f]{8}$") && hex != ClipRules.RandomHex8() &&
+                fm.Success && fm.Groups[1].Value == "3" && fm.Groups[2].Value == "S-1-5-21-1-2-3-1001" && fm.Groups[3].Value == hex, fb);
             check("clip: time is UTC with milliseconds", ClipRules.IsoUtc(new DateTime(2026, 10, 12, 5, 1, 2, 123, DateTimeKind.Utc)) == "2026-10-12T05:01:02.123Z", null);
             check("clip: password managers are excluded", ClipRules.Excluded(true, false, null) && ClipRules.Excluded(false, true, null) &&
                 ClipRules.Excluded(false, false, 0) && !ClipRules.Excluded(false, false, 1) && !ClipRules.Excluded(false, false, null), null);
@@ -922,12 +1239,43 @@ namespace Orbit.Tray
             check("clip: SHA-256 of the UTF-8 text", ClipRules.Sha256Hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", null);
             string pv = ClipRules.OneLine("line1\r\n\tline2 " + new string('x', 300), ClipRules.PreviewChars);
             check("clip: preview is one line of at most 100 characters", pv != null && pv.Length <= 100 && pv.StartsWith("line1 line2 ", StringComparison.Ordinal) && ClipRules.OneLine("\r\n", 10) == null, pv);
+            // A copy's text is hashed after the clipboard is closed (Complete), and the text is not kept.
+            var sn = new ClipboardLog.Snapshot { Kind = "text", Text = "abc", Length = 3 };
+            sn.Complete(true);
+            var sn2 = new ClipboardLog.Snapshot { Kind = "text", Text = "abc", Length = 3 };
+            sn2.Complete(false);
+            check("clip: text hashed after the clipboard is closed; the text not kept; preview only when asked",
+                sn.Sha == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" && sn.PreviewText == "abc" && sn.Text == null &&
+                sn.Key == "text|3|" + sn.Sha && sn2.PreviewText == null && sn2.Text == null && sn2.Sha == sn.Sha, sn.Key);
             var lim = new ClipLimiter(3);
             var t0 = new DateTime(2026, 10, 12, 5, 0, 0, DateTimeKind.Utc);
             string seq = string.Join(",", new[] {
                 lim.Decide(t0, "a"), lim.Decide(t0.AddSeconds(1), "a"), lim.Decide(t0.AddSeconds(4), "a"), lim.Decide(t0.AddSeconds(5), "b"),
                 lim.Decide(t0.AddSeconds(6), "c"), lim.Decide(t0.AddSeconds(7), "d"), lim.Decide(t0.AddMinutes(61), "e") });
             check("clip: dedupe within 2 s, hourly cap with one throttled record", seq == "record,duplicate,record,record,throttle,drop,record", seq);
+            // The background thread: jobs run there, a full queue refuses work and says so once, the last pass runs at the end.
+            try
+            {
+                var started = new ManualResetEvent(false);
+                var release = new ManualResetEvent(false);
+                var ran = new List<int>();
+                int overflows = 0, finals = 0;
+                int testThread = Thread.CurrentThread.ManagedThreadId;
+                var wk = new ClipWorker(2, 1000, 60000, delegate(bool final) { if (final) Interlocked.Increment(ref finals); }, delegate(DateTime at) { Interlocked.Increment(ref overflows); });
+                var posted = new List<bool>();
+                posted.Add(wk.Post(delegate { lock (ran) ran.Add(Thread.CurrentThread.ManagedThreadId); started.Set(); release.WaitOne(5000); }, 1));
+                started.WaitOne(5000);
+                for (int i = 0; i < 4; i++) posted.Add(wk.Post(delegate { lock (ran) ran.Add(Thread.CurrentThread.ManagedThreadId); }, 1));
+                release.Set();
+                bool stopped = wk.Stop(5000);
+                string ps = string.Join(",", posted.Select(p => p ? "1" : "0").ToArray());
+                bool offUi;
+                lock (ran) offUi = ran.Count == 3 && !ran.Contains(testThread);
+                check("clip: copies handled on a background thread; a full queue drops work with one throttled report",
+                    stopped && ps == "1,1,1,0,0" && offUi && overflows == 1 && finals == 1 && wk.Refused == 2,
+                    ps + " ran " + ran.Count + " overflow " + overflows + " final " + finals);
+            }
+            catch (Exception e) { check("clip: background thread", false, e.Message); }
             var rec = ClipRules.Record("text", t0, "excel", "Book1 - Excel\r\nsecond line");
             rec["len"] = 5L;
             string line = Json.Write(rec);
@@ -970,6 +1318,54 @@ namespace Orbit.Tray
                 gone.Add(rec);
                 gone.Flush();
                 check("clip: no clip folder (an older installer): lines dropped, no error", gone.Pending == 0 && gone.Dropped == 1, null);
+
+                // Another user made this session's file first (here: a file this user may not append to): the lines go to a
+                // fresh <session>-<SID>-<8 hex>.jsonl, logged once, and later lines follow them there.
+                string taken = Path.Combine(dir, "2-S-1-5-21-1.jsonl");
+                File.WriteAllText(taken, "");
+                var sec = File.GetAccessControl(taken);
+                using (var me = WindowsIdentity.GetCurrent())
+                    sec.AddAccessRule(new FileSystemAccessRule(me.User, FileSystemRights.AppendData | FileSystemRights.WriteData, AccessControlType.Deny));
+                File.SetAccessControl(taken, sec);
+                var logs = new List<string>();
+                var tw = new ClipWriter(taken);
+                tw.Log = m => logs.Add(m);
+                tw.Add(rec);
+                tw.Flush();
+                tw.Add(rec);
+                tw.Flush();
+                string[] fresh = Directory.GetFiles(dir, "2-S-1-5-21-1-*.jsonl");
+                int freshLines = fresh.Length == 1 ? File.ReadAllText(fresh[0]).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).Length : -1;
+                Match tm = fresh.Length == 1 ? Regex.Match(Path.GetFileName(fresh[0]), CollectorNamePattern) : Match.Empty;
+                check("clip: a taken file name: lines go to a fresh <session>-<SID>-<8 hex>.jsonl, logged once",
+                    fresh.Length == 1 && tm.Success && tm.Groups[2].Value == "S-1-5-21-1" && freshLines == 2 && new FileInfo(taken).Length == 0 &&
+                    tw.Dropped == 0 && tw.Pending == 0 && logs.Count == 1 && string.Equals(tw.CurrentPath, fresh[0], StringComparison.OrdinalIgnoreCase),
+                    "files " + fresh.Length + ", lines " + freshLines + ", logged " + logs.Count + ", dropped " + tw.Dropped);
+
+                // USB: a batch keeps at most 500 names, more files are only counted; a drive gone already still gives its
+                // names (no sizes); files deleted again are left out.
+                var uw = new ClipWriter(Path.Combine(dir, "3-S-1-5-21-1.jsonl"));
+                var usbLog = new UsbFileLog(uw, IntPtr.Zero, null);
+                string stick = Path.Combine(dir, "stick-gone") + "\\";
+                for (int i = 0; i < 600; i++) usbLog.Saw(stick, stick + "docs\\f" + i + ".pdf", null);
+                usbLog.Saw(stick, stick + "docs\\f1.pdf", null);   // the same file again: counted once
+                int kept = usbLog.Kept(stick);
+                string real = Path.Combine(dir, "stick") + "\\";
+                Directory.CreateDirectory(real);
+                for (int i = 0; i < 3; i++) { File.WriteAllText(real + "r" + i + ".txt", "12345"); usbLog.Saw(real, real + "r" + i + ".txt", null); }
+                usbLog.Saw(real, real + "deleted.txt", null);
+                usbLog.FlushDue(DateTime.MaxValue);
+                uw.Flush();
+                var recs = File.ReadAllText(Path.Combine(dir, "3-S-1-5-21-1.jsonl")).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).Select(x => Json.Obj(Json.Parse(x))).ToList();
+                var goneRec = recs.FirstOrDefault(x => Json.Str(x, "drive") == stick.TrimEnd('\\'));
+                var realRec = recs.FirstOrDefault(x => Json.Str(x, "drive") == real.TrimEnd('\\'));
+                check("clip: USB batch keeps at most 500 names, the rest counted as \"more\"",
+                    kept == 500 && goneRec != null && Json.Long(goneRec, "count") == 600 && Json.Long(goneRec, "more") == 100 &&
+                    Json.List(goneRec, "files").Count == 50 && Json.Long(goneRec, "bytes") == 0,
+                    "kept " + kept + (goneRec != null ? ", count " + Json.Long(goneRec, "count") + ", more " + Json.Long(goneRec, "more") : ", no record"));
+                check("clip: USB files still there counted with sizes; deleted ones left out",
+                    realRec != null && Json.Long(realRec, "count") == 3 && Json.Long(realRec, "bytes") == 15 && !realRec.ContainsKey("more"),
+                    realRec != null ? Json.Write(realRec) : "no record");
             }
             catch (Exception e) { check("clip: writer", false, e.Message); }
             finally { try { Directory.Delete(dir, true); } catch (Exception) { } }

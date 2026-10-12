@@ -132,6 +132,125 @@ def test_ingest_stores_once_and_keeps_previews_only_where_the_policy_says_previe
         assert db.scalar(select(func.count()).where(ClipboardEvent.device_id == d2)) == 0
 
 
+def test_parse_clamps_every_number_to_its_column_and_skips_bad_records() -> None:
+    """Audit #26: a user may append any line to their own clip file. A count of 3e9 in the INTEGER column files_count
+    made PostgreSQL refuse the insert ("integer out of range") and roll back the whole run for every PC."""
+    top = clipboard.INT32_MAX
+    files = [{"n": "a.iso", "s": 1e20}]
+    got = clipboard.parse_value(
+        json.dumps(
+            {
+                "records": [
+                    _rec("files", files=files, count=3e9, bytes=10**30),
+                    _rec("usb", app=None, drive="E:", files=files, count=3000000000, bytes=-5),
+                    _rec("text", len=1e300, session_id=9_999_999_999),
+                    _rec("image", w=3e9, h=-1),
+                    _rec("text", at="0001-01-01T00:00:00+05:00"),  # can't be turned into UTC: that record only goes
+                    _rec("text", user="ravi\ud800", title="Book\udfff"),  # lone surrogates (valid JSON)
+                    _rec("text", len=float("inf")),
+                ]
+            }
+        )
+    )
+    fl, usb, text, img, sur, inf = got
+    assert fl["files_count"] == top and fl["files_bytes"] == clipboard.SAFE_INT_MAX
+    assert fl["files"] == [{"name": "a.iso", "size": clipboard.SAFE_INT_MAX}]
+    assert usb["files_count"] == top and usb["files_bytes"] is None
+    assert text["length"] == top and text["session_id"] is None  # no session number above 65535
+    assert img["image_wh"] is None  # one side missing
+    assert sur["username"] == "ravi?" and sur["window_title"] == "Book?"
+    assert inf["length"] is None
+    ints = [r[k] for r in got for k in ("files_count", "length", "session_id") if r[k] is not None]
+    assert ints and max(ints) <= top
+
+
+def test_one_bad_record_or_device_never_blocks_the_run(admin: TestClient, monkeypatch: Any) -> None:
+    """Each device is stored in its own SAVEPOINT; a failing batch is retried record by record; the bookmark always
+    moves on. SQLite takes any integer, so the database error is made by hand here (a NOT NULL column left empty).
+    On PostgreSQL the same path catches "integer out of range" (DataError): ROLLBACK TO SAVEPOINT keeps the session
+    usable and only that record is lost."""
+    d1, d2 = _two_devices(admin)
+    zbx = FakeZabbix()
+    t0 = int(NOW.timestamp())
+    real_store = clipboard.store_records
+
+    def store(db: Any, device_id: int, records: Any, now: datetime, keep_preview: bool = False) -> int:
+        n = real_store(db, device_id, [r for r in records if r["app"] != "boom"], now, keep_preview)
+        if any(r["app"] == "boom" for r in records):  # the database refuses this one
+            db.add(ClipboardEvent(device_id=device_id, at=now, username=None, kind="text", key="boom"))
+        return n
+
+    monkeypatch.setattr(clipboard, "store_records", store)
+    bad = [_rec(at="2026-09-30T08:00:01Z", sha256="1" * 64), _rec(at="2026-09-30T08:00:02Z", app="boom")]
+    bad.append(_rec(at="2026-09-30T08:00:03Z", sha256="3" * 64))
+    big = _rec("files", at="2026-09-30T08:00:04Z", app="explorer", files=[{"n": "a.pdf", "s": 1}], count=3e9)
+    zbx.items = [_item("h1", "orbit.clipboard", {}, t0), _item("h2", "orbit.clipboard", {}, t0)]
+    zbx.history = [
+        {"itemid": "h1-orbit.clipboard", "clock": str(t0 - 60), "value": json.dumps({"records": bad})},
+        {"itemid": "h2-orbit.clipboard", "clock": str(t0 - 60), "value": json.dumps({"records": [big]})},
+    ]
+    state = clipboard.ClipState()
+    sm = admin.app.state.sessionmaker  # type: ignore[attr-defined]
+    with sm() as db:
+        db.execute(delete(ClipboardEvent))
+        db.commit()
+        r = clipboard.run_zabbix_clipboard(db, zbx, state, NOW)
+        assert (r.added, r.failed, r.failed_devices) == (3, 1, 1)
+        assert state.since == t0  # moved on although a record failed
+        assert sorted(db.scalars(select(ClipboardEvent.sha256).where(ClipboardEvent.device_id == d1))) == [
+            "1" * 64,
+            "3" * 64,
+        ]
+        stored = db.scalar(select(ClipboardEvent).where(ClipboardEvent.device_id == d2))
+        assert stored is not None and stored.files_count == clipboard.INT32_MAX
+        # A later run is not held up by the bad value.
+        later = _rec(at="2026-09-30T09:00:30Z", sha256="4" * 64)
+        zbx.history.append(
+            {"itemid": "h1-orbit.clipboard", "clock": str(t0 + 30), "value": json.dumps({"records": [later]})}
+        )
+        r2 = clipboard.run_zabbix_clipboard(db, zbx, state, NOW + timedelta(minutes=1))
+        assert r2.added == 1 and db.scalar(select(func.count()).where(ClipboardEvent.sha256 == "4" * 64)) == 1
+
+
+def test_records_of_a_pc_with_clipboard_log_off_are_not_stored(admin: TestClient) -> None:
+    """Audit #30: an enforced "off" is honoured by the server too (an older engine or a missing policy file leaves the
+    tray recording metadata). A PC's wrong clock can't put records far in the future either."""
+    d1, _ = _two_devices(admin)
+    zbx = FakeZabbix()
+    t0 = int(NOW.timestamp())
+    zbx.items = [_item("h1", "orbit.clipboard", {}, t0), _item("h2", "orbit.clipboard", {}, t0)]
+    future = _rec(at="2031-01-01T00:00:00Z", sha256="f" * 64)
+    zbx.history = [
+        {"itemid": "h1-orbit.clipboard", "clock": str(t0 - 60), "value": json.dumps({"records": [_rec()]})},
+        {"itemid": "h2-orbit.clipboard", "clock": str(t0 - 60), "value": json.dumps({"records": [_rec(), future]})},
+    ]
+    sm = admin.app.state.sessionmaker  # type: ignore[attr-defined]
+    with sm() as db:
+        db.execute(delete(ClipboardEvent))
+        db.add(
+            RestrictionException(
+                device_id=d1,
+                setting="clipboard_log",
+                mode="enforce",
+                value="off",
+                ssids=[],
+                note="test",
+                until=NOW + timedelta(days=1),
+                created_by="admin",
+                created_at=NOW,
+                updated_at=NOW,
+            )
+        )
+        db.commit()
+        d = db.get(Device, d1)
+        assert d is not None and rx.PolicyContext.load(db, NOW).clipboard_level(d) == "off"
+        r = clipboard.run_zabbix_clipboard(db, zbx, clipboard.ClipState(), NOW)
+        assert (r.added, r.dropped_off) == (2, 1)
+        assert db.scalar(select(func.count()).where(ClipboardEvent.device_id == d1)) == 0
+        far = db.scalar(select(ClipboardEvent).where(ClipboardEvent.sha256 == "f" * 64))
+        assert far is not None and far.at == NOW - timedelta(minutes=1) + clipboard.AT_FUTURE  # value clock + 1 day
+
+
 def test_orbit_clipboard_is_read_by_its_own_loop() -> None:
     from app.providers import zabbix
 
@@ -205,6 +324,43 @@ def test_report_summary_days_tops_and_filters(admin: TestClient) -> None:
     assert get(branch_id=branch_id(admin, "BR1"))["summary"]["users"] == 1
     assert admin.get("/api/reports/clipboard", params={**RANGE, "kind": "paste"}).status_code == 422
     assert admin.get("/api/reports/clipboard", params={"from": "2026-09-30", "to": "2026-09-01"}).status_code == 422
+
+
+def test_report_range_defaults_to_7_days_and_keeps_at_most_92(admin: TestClient) -> None:
+    seed(admin)
+    body = admin.get("/api/reports/clipboard").json()
+    start, end = date.fromisoformat(body["start"]), date.fromisoformat(body["end"])
+    assert (end - start).days == clipboard.DEFAULT_DAYS - 1 and len(body["per_day"]) == clipboard.DEFAULT_DAYS
+    ok = {"from": "2026-07-01", "to": "2026-09-30"}  # 92 days
+    r = admin.get("/api/reports/clipboard", params=ok)
+    assert r.status_code == 200 and r.json()["summary"]["copies"] == 7  # the copy of 27 Sep is in this range too
+    for path in ("/api/reports/clipboard", "/api/reports/clipboard.xlsx"):
+        r = admin.get(path, params={"from": "2026-06-30", "to": "2026-09-30"})
+        assert r.status_code == 422 and "92 days" in r.text, path
+
+
+def test_report_counts_come_from_sql(admin: TestClient) -> None:
+    """The page's numbers are GROUP BY queries: the same totals on SQLite as a Python loop would give, and the
+    per-day bars use IST days (UTC+05:30) in SQL too."""
+    seed(admin)
+    sm = admin.app.state.sessionmaker  # type: ignore[attr-defined]
+    with sm() as db:
+        db.add(
+            ClipboardEvent(
+                device_id=dev_id(admin, "HO-R1-PC01"),
+                at=utc(DAY2, 0, 10),
+                username="RAMESH",
+                session_id=1,
+                kind="text",
+                app="Excel",
+                key="late",
+            )
+        )  # 00:10 IST on DAY2
+        db.commit()
+    body = admin.get("/api/reports/clipboard", params=RANGE).json()
+    assert [d["copies"] for d in body["per_day"]] == [3, 4]
+    assert body["top_users"][0]["copies"] == 5 and body["summary"]["users"] == 2
+    assert body["top_apps"][0] == {"app": "excel", "copies": 2}  # app names are counted case-blind
 
 
 def test_detail_and_the_preview_view_is_audited(admin: TestClient) -> None:

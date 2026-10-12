@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -452,39 +453,90 @@ namespace Orbit.Tray
             AddLabel("Orbit is the office IT tool. It lets the IT team see that this PC is healthy and help you quickly, from their desk.", FBody, 24, 52, 510);
 
             string problem;
-            PcDetails d = PcDetails.TryLoad(OrbitPaths.DetailsFile, out problem);
-            string head;
-            var text = new List<string>();
-            if (d != null && (d.ConsentText.Count > 0 || d.ConsentSections.Count > 0))
-            {
-                head = (d.ConsentTitle ?? "What IT can do on this PC") + ":";
-                text.AddRange(d.ConsentText);
-            }
-            else
-            {
-                head = "What IT can do on this PC:";
-                text.Add("Help you remotely (with a notice on the screen), take a screenshot, restart or shut down the PC with a warning first, install software and show messages.");
-                text.Add("Orbit collects hardware and software lists, network and security status, sign-ins, work hours, time per app, printers, USB devices and crashes.");
-                text.Add("Orbit records copies (when, from which app, what kind and how big) and the names of files copied to USB drives; not the copied text, unless IT turns on a short preview.");
-                text.Add("Orbit never records keystrokes, never reads chats, email or your files, and never records the screen all day.");
-            }
-            AddLabel(head, FStrong, 24, 104, 510);
+            AboutText t = AboutText.For(PcDetails.TryLoad(OrbitPaths.DetailsFile, out problem));
+            AddLabel(t.Head, FStrong, 24, 104, 510);
             var box = new TextBox
             {
                 Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Font = FBody, BackColor = SystemColors.Window,
                 Location = new Point(S(24), S(130)), Size = new Size(S(512), S(250)),
-                Text = ConsentSection.Render(d != null ? d.ConsentSections : null, text)
+                Text = t.Body
             };
             Controls.Add(box);
-            string agreed = d != null && !string.IsNullOrEmpty(d.ConsentName)
-                ? "Agreed by " + d.ConsentName + (d.ConsentAt != null ? " on " + PcDetails.FormatLocal(d.ConsentAt) : "") + "."
-                : "Questions? Ask the IT team.";
-            AddLabel(agreed, FBody, 24, 392, 510).ForeColor = Muted;
+            AddLabel(t.Agreed, FBody, 24, 392, 510).ForeColor = Muted;
             var close = AddButton("Close", 24);
             close.Click += delegate { Close(); };
             AcceptButton = close;
             CancelButton = close;
             ActiveControl = close;   // not the text box: its text would open selected
+        }
+    }
+
+    // The consent text as it is now: backend/app/setup.py CONSENT_SECTIONS, version 2026-10-12 (the copy-paste report).
+    // Keep the two the same when the text changes.
+    public static class CurrentConsent
+    {
+        public const string Version = "2026-10-12";
+
+        public static List<ConsentSection> Sections()
+        {
+            var list = new List<ConsentSection>();
+            Action<string, string[]> add = (title, items) => list.Add(new ConsentSection { Title = title, Items = new List<string>(items) });
+            add("What IT can do on this PC", new[] {
+                "Connect to this PC to help you. You see a notice when someone connects, and a bar at the top of the screen while they are connected.",
+                "Take a picture of the screen when it is needed.",
+                "Restart or shut down this PC. You get a warning first, so you can save your work.",
+                "Install and update software, including Windows updates.",
+                "Send you messages that pop up on the screen." });
+            add("What Orbit collects", new[] {
+                "The hardware and the software installed on this PC.",
+                "Who signs in and out, and when.",
+                "Work hours: when the PC is in use and when it is idle (from keyboard and mouse activity, not what you type).",
+                "How long each app is in use.",
+                "USB devices plugged in, crashes and printers.",
+                "Copy-paste: when something is copied, from which app, what kind (text, files, a picture) and how big, and the names and sizes of files copied to USB drives. Not the copied text itself, unless IT turns on a short preview (the first 100 characters) for this PC.",
+                "Network use: how much data this PC sends and receives." });
+            add("What Orbit never does", new[] {
+                "It never records what you type.",
+                "It never reads your chats, email or files.",
+                "It never records your screen all day." });
+            return list;
+        }
+
+        // A stored version ("yyyy-MM-dd") that is this one or newer. Older dates, "builtin-1" and anything else: older.
+        public static bool IsCurrentOrNewer(string version)
+        {
+            DateTime v, now;
+            return version != null &&
+                DateTime.TryParseExact(version.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out v) &&
+                DateTime.TryParseExact(Version, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out now) && v >= now;
+        }
+    }
+
+    // What the About window says (user, 12 Oct 2026): always the current consent text, also on PCs that agreed to an
+    // older one at install (details.json keeps the text agreed to). No new prompt and no notice; only this window.
+    public sealed class AboutText
+    {
+        public string Head, Body, Agreed;
+
+        public static AboutText For(PcDetails d)
+        {
+            var a = new AboutText();
+            bool current = d != null && CurrentConsent.IsCurrentOrNewer(d.ConsentVersion);
+            if (current && (d.ConsentText.Count > 0 || d.ConsentSections.Count > 0))
+            {
+                a.Head = (d.ConsentTitle ?? "What IT can do on this PC") + ":";
+                a.Body = ConsentSection.Render(d.ConsentSections, d.ConsentText);
+            }
+            else
+            {
+                a.Head = "What Orbit does on this PC:";
+                a.Body = ConsentSection.Render(CurrentConsent.Sections(), null);
+            }
+            if (d != null && !string.IsNullOrEmpty(d.ConsentName))
+                a.Agreed = "Agreed by " + d.ConsentName + (d.ConsentAt != null ? " on " + PcDetails.FormatLocal(d.ConsentAt) : "") +
+                    (current ? "." : ", to an earlier version of this text.");
+            else a.Agreed = "Questions? Ask the IT team.";
+            return a;
         }
     }
 
@@ -531,6 +583,21 @@ namespace Orbit.Tray
                 Check("details: rows", val("Name in Orbit") == "Front desk" && val("Branch") == "Head office (HO)" && val("Room") == "Dealing room" && val("User's name") == "\u2014" && val("Department") == "Accounts",
                     string.Join(" | ", rows.Select(r => r.Key + "=" + r.Value).ToArray()));
                 Check("details: without a file", DetailsForm.Rows(null, null).First(r => r.Key == "Computer name").Value == Environment.MachineName, null);
+
+                // About: the current consent text, also where an older one was agreed to (no new prompt, no notice).
+                var older = AboutText.For(d);
+                Check("about: an older stored consent text gives way to the current one (" + CurrentConsent.Version + ")",
+                    older.Body.Contains("Copy-paste: when something is copied") && older.Body.Contains("What Orbit never does") && !older.Body.Contains("•  a\r\n") &&
+                    older.Agreed.StartsWith("Agreed by Pankaj Kumar", StringComparison.Ordinal) && older.Agreed.EndsWith(", to an earlier version of this text.", StringComparison.Ordinal),
+                    older.Agreed);
+                var newer = AboutText.For(PcDetails.FromJson("{\"format\":1,\"consent\":{\"name\":\"Asha\",\"at\":\"2026-11-02T10:00:00Z\",\"version\":\"2026-11-01\",\"title\":\"Newer\"," +
+                    "\"text\":[\"n\"],\"sections\":[{\"title\":\"New part\",\"items\":[\"A newer item.\"]}]}}"));
+                Check("about: a stored text of the current version or newer is shown as stored",
+                    newer.Head == "Newer:" && newer.Body.Contains("A newer item.") && !newer.Body.Contains("Copy-paste") && newer.Agreed.EndsWith(".", StringComparison.Ordinal) && !newer.Agreed.Contains("earlier"),
+                    newer.Agreed);
+                var none = AboutText.For(null);
+                Check("about: without details the current text", none.Body.Contains("Copy-paste:") && none.Agreed == "Questions? Ask the IT team." &&
+                    !CurrentConsent.IsCurrentOrNewer("builtin-1") && !CurrentConsent.IsCurrentOrNewer("2026-09-30") && CurrentConsent.IsCurrentOrNewer(CurrentConsent.Version), null);
                 string problem;
                 Check("details: a missing file is not an error", PcDetails.TryLoad(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json"), out problem) == null && problem == "missing", problem);
                 Check("status: reading this PC works without admin rights", TrayStatus.Read() != null, null);

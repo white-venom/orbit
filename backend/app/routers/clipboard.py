@@ -6,7 +6,7 @@
 - GET /reports/clipboard/{id}   one record with every detail (a record with a text preview: the view is audited)
 
 Right reports.clipboard; only devices in the user's MANAGE scope (personal data). Dates are IST days, both included;
-the default is today; at most 366 days. Copies only: Windows has no paste event.
+the default is the last 7 days; at most 92 days (core.MAX_DAYS). Copies only: Windows has no paste event.
 """
 
 from __future__ import annotations
@@ -22,9 +22,9 @@ from .. import clipboard as core
 from ..deps import DbDep, ScopeDep, require_permission
 from ..errors import not_found
 from ..models import User
-from ..reports import xlsx_name
+from ..reports import ReportFilter, xlsx_name
 from ..timeutil import Ts, utcnow
-from .reports import FromQ, ToQ, UserQ, _filter, _filter_names, _meta, _xlsx
+from .reports import FromQ, ToQ, UserQ, _filter_names, _meta, _xlsx
 
 router = APIRouter(tags=["reports"])
 ClipDep = Annotated[User, Depends(require_permission("reports.clipboard"))]
@@ -105,6 +105,17 @@ class ClipboardReportOut(BaseModel):
     total_rows: int
     truncated: bool
     note: str
+
+
+def _filter(
+    from_: str | None,
+    to: str | None,
+    branch_id: int | None,
+    room_id: int | None,
+    username: str | None,
+    device_id: int | None,
+) -> ReportFilter:
+    return core.parse_clip_filter(utcnow(), from_, to, branch_id, room_id, username, device_id)
 
 
 def _names(db: DbDep, scope: ScopeDep, f: Any, kind: str | None) -> list[tuple[str, Any]]:

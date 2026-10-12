@@ -57,7 +57,10 @@ export interface ClipFilters extends ReportFilters {
   kind: ClipKind | ''
 }
 
-export const KIND_ORDER: ClipKind[] = ['text', 'files', 'image', 'other', 'usb', 'excluded', 'throttled']
+/** At most this many days per request (the server's limit, app/clipboard.py MAX_DAYS). */
+export const CLIP_MAX_DAYS = 92
+
+export const KIND_ORDER: ClipKind[] =['text', 'files', 'image', 'other', 'usb', 'excluded', 'throttled']
 
 export const KIND_LABELS: Record<ClipKind, string> = {
   text: 'Text',

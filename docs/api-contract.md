@@ -1218,7 +1218,7 @@ What was copied on the Windows PCs (the Orbit tray app, every session) and which
 
 | Method | Path | Query | Returns |
 |---|---|---|---|
-| GET | `/reports/clipboard` | `from, to, branch_id?, room_id?, device_id?, username?` (contains, any case), `kind?` | `ClipboardReport` (422 for a bad date range or kind) |
+| GET | `/reports/clipboard` | `from, to, branch_id?, room_id?, device_id?, username?` (contains, any case), `kind?`; IST days, at most 92 (no dates = the last 7 days) | `ClipboardReport` (422 for a bad date range, more than 92 days, or a bad kind) |
 | GET | `/reports/clipboard.xlsx` | the same | Excel: sheets **Copies** (every row, oldest first, at most 500,000; IST time, user, PC, branch, room, session, app, window, type, size, characters, files, bytes, USB drive, file names, format, SHA-256, preview), **By user**, **By app**, **About**. Audit `report.clipboard_download {from, to, …filters, rows, previews, kind?}` |
 | GET | `/reports/clipboard/{id}` | – | `ClipDetail`; 404 when unknown or outside the manage scope. A record **with a preview**: audit `report.clipboard_preview_view` (target device) `{id, at, user, hostname}` |
 

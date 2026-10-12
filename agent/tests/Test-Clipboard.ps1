@@ -10,7 +10,9 @@
       1. Oldest first over two files, at most -Max per run, the rest next run; a fully read file is truncated, a partly
          read one keeps a bookmark; a half-written last line waits; junk lines are skipped.
       2. Trust: the user comes from the SID in the file name (never the line), a file whose owner is another SID is never
-         read, a hard-linked file and a file the tray holds open are skipped (and left as they are).
+         read and is deleted (squatter), a hard-linked file and a file the tray holds open are skipped (and left as they
+         are). A bad name (session number over 32 bits) never stops the run; the tray's fresh name
+         <session>-<SID>-<8 hex>.jsonl is read; at most -TotalBytes are read per run.
       3. Only known fields, clipped; the value is the same when nothing is new (Zabbix stores it once an hour); the size
          guard ships fewer records; an empty file of an ended session is deleted after -KeepEmptyDays.
       4. Install-Orbit.ps1's clip folder ACL (on a temp folder): Users may create files and append to their own, not list
@@ -91,11 +93,70 @@ try {
     Add-Lines $other @((Rec '2026-10-12T11:00:00.000Z'))
     Add-Lines $a @((Rec '2026-10-12T11:00:01.000Z' 'text' @{ user = 'boss'; session_id = 99; domain = 'EVIL' }))
     $r = Invoke-Clip
-    Add-Result 'a file named for another user''s SID (owner is not that SID) is never read' (@($r.Json.records).Count -eq 1 -and (Get-Item -LiteralPath (Join-Path $Clip $other)).Length -gt 0) $r.Out
+    Add-Result 'a file named for another user''s SID (owner is not that SID) is never read; it is deleted as a squatter, counted once' (@($r.Json.records).Count -eq 1 -and
+        -not (Test-Path -LiteralPath (Join-Path $Clip $other)) -and $r.Json.removed -eq 1) $r.Out
     Add-Result 'user / session / domain in the line are ignored' ($r.Json.records[0].user -eq $MyName -and $r.Json.records[0].session_id -eq 1 -and $r.Json.records[0].domain -ne 'EVIL') $r.Out
+    $r = Invoke-Clip
+    Add-Result '... "removed" is in that one value only' (-not $r.Json.PSObject.Properties['removed']) $r.Out
+    Add-Lines $other @((Rec '2026-10-12T11:00:00.000Z'))
     $r = Invoke-Clip @('-SkipOwnerCheck')
     Add-Result '-SkipOwnerCheck (tests only) reads it, with the SID from the name as the user' (@($r.Json.records).Count -eq 1 -and $r.Json.records[0].session_id -eq 7) $r.Out
     Remove-Item -LiteralPath (Join-Path $Clip $other) -Force
+
+    # ============================================================ 2b. bad names, squatters, the tray's fresh name, byte cap
+    $huge = Join-Path $Clip "9999999999-$Me.jsonl"
+    [IO.File]::WriteAllText($huge, '')
+    $big = "8888888888-$Me.jsonl"
+    Add-Lines $big @((Rec '2026-10-12T11:30:00.000Z' 'files' @{ files = @(@{ n = 'a.pdf'; s = 1 }); count = 3000000000; bytes = 5 }))
+    Add-Lines $a @((Rec '2026-10-12T11:30:01.000Z'))
+    $r = Invoke-Clip
+    $bigRec = @($r.Json.records | Where-Object { $_.kind -eq 'files' })
+    Add-Result 'a session number too big for 32 bits (empty 9999999999-<SID>.jsonl) never stops the run' ($r.Code -eq 0 -and $null -eq $r.Json.error -and @($r.Json.records).Count -eq 2 -and
+        -not $r.Json.PSObject.Properties['skipped'] -and $bigRec.Count -eq 1 -and [int64]$bigRec[0].session_id -eq 8888888888) $r.Out
+    Add-Result 'a file count over 32 bits is cut to 2147483647' ($bigRec.Count -eq 1 -and [int64]$bigRec[0].count -eq 2147483647) $r.Out
+    Remove-Item -LiteralPath $huge, (Join-Path $Clip $big) -Force
+
+    $squat2 = '3-S-1-5-21-1111111111-2222222222-3333333333-1001-deadbeef.jsonl'
+    [IO.File]::WriteAllText((Join-Path $Clip $squat2), '')
+    $uniq = "6-$Me-0a1b2c3d.jsonl"; $digits = "6-$Me-12345678.jsonl"; $upper = "6-$Me-ABCDEF01.jsonl"
+    Add-Lines $uniq @((Rec '2026-10-12T11:40:00.000Z' 'text' @{ app = 'uniq' }))
+    Add-Lines $digits @((Rec '2026-10-12T11:40:01.000Z' 'text' @{ app = 'digits' }))
+    Add-Lines $upper @((Rec '2026-10-12T11:40:02.000Z' 'text' @{ app = 'upper' }))
+    $r = Invoke-Clip
+    $apps = @($r.Json.records | ForEach-Object { $_.app }) -join ','
+    Add-Result 'the tray''s fresh name <session>-<SID>-<8 hex>.jsonl is read (owner = that SID), also with an all-digit suffix' ($apps -eq 'uniq,digits' -and
+        @($r.Json.records | Where-Object { $_.session_id -eq 6 -and $_.user -eq $MyName }).Count -eq 2) "$apps $($r.Out)"
+    Add-Result 'a squatter with the fresh-name form is deleted; a name that is not the tray''s (upper-case suffix) is left alone' ($r.Json.removed -eq 1 -and
+        -not (Test-Path -LiteralPath (Join-Path $Clip $squat2)) -and (Get-Item -LiteralPath (Join-Path $Clip $upper)).Length -gt 0) $r.Out
+    Remove-Item -LiteralPath (Join-Path $Clip $uniq), (Join-Path $Clip $digits), (Join-Path $Clip $upper) -Force
+
+    # The name readings on their own (a file can't be given another user's SID as owner without admin rights): the two
+    # functions are taken from the collector's source and run here.
+    $ast = [Management.Automation.Language.Parser]::ParseFile($Collector, [ref]$null, [ref]$null)
+    foreach ($fn in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Get-ClipReadings', 'Select-ClipReading') }, $true)) {
+        . ([scriptblock]::Create($fn.Extent.Text))
+    }
+    $eight = '1-S-1-5-21-11-22-33-12345678.jsonl'   # a SID whose last part has exactly 8 digits, no suffix
+    $rds = @(Get-ClipReadings $eight)
+    $full = Select-ClipReading $rds 'S-1-5-21-11-22-33-12345678'
+    $split = Select-ClipReading $rds 'S-1-5-21-11-22-33'
+    Add-Result 'a SID ending in 8 digits: both readings; the owner picks the whole SID (or the split one), else squatter' ($rds.Count -eq 2 -and
+        $null -ne $full -and $full.Sid -eq 'S-1-5-21-11-22-33-12345678' -and $full.Session -eq 1 -and $null -ne $split -and $split.Sid -eq 'S-1-5-21-11-22-33' -and
+        $null -eq (Select-ClipReading $rds 'S-1-5-21-99-99-99-1001')) "$($rds.Count) readings"
+    $hex = @(Get-ClipReadings '9999999999-S-1-5-21-11-22-33-1001-0a1b2c3d.jsonl')
+    Add-Result '... a hex suffix has one reading; a 10-digit session is read as a 64-bit number; other names have none' ($hex.Count -eq 1 -and $hex[0].Sid -eq 'S-1-5-21-11-22-33-1001' -and
+        $hex[0].Session -eq 9999999999 -and @(Get-ClipReadings 'notes.jsonl').Count -eq 0 -and @(Get-ClipReadings '1-S-1-5-21-11-22-33-1001-0A1B2C3D.jsonl').Count -eq 0)
+
+    $c1 = "11-$Me.jsonl"; $c2 = "12-$Me.jsonl"
+    Add-Lines $c1 @(1..3 | ForEach-Object { Rec ('2026-10-12T11:50:{0:00}.000Z' -f $_) })
+    Add-Lines $c2 @(4..6 | ForEach-Object { Rec ('2026-10-12T11:50:{0:00}.000Z' -f $_) })
+    $r = Invoke-Clip @('-TotalBytes', '400')
+    $n1 = @($r.Json.records).Count
+    Add-Result 'at most -TotalBytes read in a run (huge files): fewer records, more = true' ($n1 -ge 1 -and $n1 -lt 6 -and $r.Json.more -eq $true -and $null -eq $r.Json.error) "$n1 records"
+    $seen = @($r.Json.records | ForEach-Object { $_.at })
+    for ($i = 0; $i -lt 10 -and $seen.Count -lt 6; $i++) { $seen += @((Invoke-Clip @('-TotalBytes', '400')).Json.records | ForEach-Object { $_.at }) }
+    Add-Result '... all 6 arrive over the next runs, none twice' ($seen.Count -eq 6 -and @($seen | Sort-Object -Unique).Count -eq 6) "$($seen.Count)"
+    Remove-Item -LiteralPath (Join-Path $Clip $c1), (Join-Path $Clip $c2) -Force
 
     Add-Lines $a @((Rec '2026-10-12T12:00:00.000Z'))
     $lock = New-Object IO.FileStream((Join-Path $Clip $a), [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::Read)
