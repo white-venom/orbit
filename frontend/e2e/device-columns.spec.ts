@@ -243,9 +243,13 @@ test.describe('Device list columns', () => {
       await expect(row).toContainText('Back office')
 
       // Empty values show a dash; the column sorts.
+      await page.getByRole('textbox', { name: 'Search devices' }).fill('HO-R1-PC01')
+      await settle(page)
+      const col = (await headers(page)).indexOf('User (PC helper)')
+      const cell = table(page).locator('tbody tr').filter({ hasText: 'HO-R1-PC01' }).first().locator('td').nth(col)
+      await expect(cell).toHaveText('—')
       await page.getByRole('textbox', { name: 'Search devices' }).fill('')
       await settle(page)
-      await expect(table(page).locator('tbody tr').filter({ hasText: 'HO-R1-PC01' })).toContainText('—')
       const header = table(page).locator('thead th').filter({ hasText: 'User (PC helper)' })
       await header.getByRole('button').click()
       await expect(header).toHaveAttribute('aria-sort', /ascending|descending/)
