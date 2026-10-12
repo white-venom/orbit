@@ -107,23 +107,20 @@ Use this only if the 192.168.5.x side is not possible. The packets go 192.168.5.
 ---
 
 ## 1. REST API admin (Orbit's login)
-Same on the FG-60F for A and B. Full steps are in `docs/setup/04-firewall-prep.md` (step 3). In short:
+You **already created** a REST API admin and sent its token; Orbit already has it. **Don't create a new one and don't run `execute api-user generate-key`**: a new key replaces the old one and the token in Orbit stops working. Only add Orbit's server as a trusted host of the **existing** API admin (`<your-api-user>` = its name):
 ```
 config system api-user
-    edit "orbit-ro"
-        set comments "Orbit dashboard, read-only"
-        set accprofile "orbit_readonly"
-        set vdom "root"
+    edit "<your-api-user>"
         config trusthost
-            edit 1
+            edit 0
                 set ipv4-trusthost 192.168.5.67 255.255.255.255
             next
         end
     next
 end
-execute api-user generate-key orbit-ro
 ```
-- **Trusted host:** 192.168.5.67/32 only. GUI: *System -> Administrators -> Create New -> REST API Admin -> Trusted Hosts*.
+- **Trusted host:** 192.168.5.67/32. GUI: *System -> Administrators -> (your REST API admin) -> Edit -> Trusted Hosts -> add 192.168.5.67/32*. (`edit 0` adds a new entry without touching the existing ones.)
+- Only if you ever need a fresh API admin: full steps are in `docs/setup/04-firewall-prep.md` (step 3), and then send the new token to the Orbit admin.
 - **Where the token's rights are set:** the **Administrator Profile** of that API admin (*System -> Admin Profiles*, CLI `config system accprofile`). Orbit's `orbit_readonly` profile is the one defined in step 3 of `04-firewall-prep.md`.
 - **Read-only is enough** for stats (model, version, CPU, memory, interfaces, VPN).
 - **Later, for the write buttons** (block an IP, turn a rule on or off, back up the config): a **second** admin `orbit-rw` with `fwgrp read-write` and `sysgrp read-write` (the rest read), same trusted host. Not needed now.
@@ -173,7 +170,7 @@ end
 ## 4. What to send back to the Orbit admin
 - [ ] The **management IP** to use (A: the 192.168.5.x address, B: 192.168.22.200)
 - [ ] The **HTTPS admin port** (443 unless changed)
-- [ ] The **API token** for `orbit-ro` (in person or password manager, not in chat or email)
+- [ ] Nothing new for the **API token**: Orbit uses the one you already sent. Only tell us if you made a new key.
 - [ ] Nothing new for **SNMPv3**: the user monitor_app (SHA-256 + AES) you already sent is the one Orbit uses. Only tell us if you changed it.
 - [ ] The firewall's **hostname** (`get system status`) and **model/firmware** (expected: FortiGate 60F, v7.x)
 - [ ] The **WAN 3 address**. The one in the note, "12521.123.234", is not a valid IP address (an IPv4 address is four numbers from 0 to 255, like 203.0.113.45). Please send it again, with the WAN 1 and WAN 2 addresses and the interface names (`wan1`, `wan2`, ...).
