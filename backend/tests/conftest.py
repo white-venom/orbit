@@ -20,12 +20,20 @@ from app.main import create_app
 PG_TEST_URL = os.environ.get("ORBIT_TEST_DATABASE_URL", "").strip()
 _pg_admin: Engine | None = None
 _pg_schemas: dict[str, str] = {}  # "<tmp_path>/<name>" -> schema
+# Every connection of this test run carries this name, so the clean-up below only closes its own connections and
+# several runs (parallel shards, another worktree) can share one test database.
+_PG_APP_NAME = f"orbit-tests-{os.getpid()}"
 
 
 def _admin_engine() -> Engine:
     global _pg_admin
     if _pg_admin is None:
-        _pg_admin = create_engine(PG_TEST_URL, poolclass=NullPool, isolation_level="AUTOCOMMIT")
+        _pg_admin = create_engine(
+            PG_TEST_URL,
+            poolclass=NullPool,
+            isolation_level="AUTOCOMMIT",
+            connect_args={"application_name": _PG_APP_NAME},
+        )
     return _pg_admin
 
 
@@ -40,7 +48,9 @@ def db_url_for(tmp_path: Path, name: str = "test.db") -> str:
         with _admin_engine().connect() as conn:
             conn.execute(text(f'CREATE SCHEMA "{schema}"'))
         _pg_schemas[key] = schema
-    url = make_url(PG_TEST_URL).update_query_dict({"options": f"-csearch_path={schema}"})
+    url = make_url(PG_TEST_URL).update_query_dict(
+        {"options": f"-csearch_path={schema}", "application_name": _PG_APP_NAME}
+    )
     return url.render_as_string(hide_password=False)
 
 
@@ -50,12 +60,15 @@ def _drop_pg_schemas() -> Iterator[None]:
     if not _pg_schemas:
         return
     with _admin_engine().connect() as conn:
-        # Close connections the test left open (e.g. a session never closed), so DROP SCHEMA cannot block.
+        # Close connections the test left open (e.g. a session never closed), so DROP SCHEMA cannot block. Only this
+        # run's own connections: another run on the same database keeps its connections.
         conn.execute(
             text(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                "WHERE datname = current_database() AND usename = current_user AND pid <> pg_backend_pid()"
-            )
+                "WHERE datname = current_database() AND usename = current_user AND application_name = :app "
+                "AND pid <> pg_backend_pid()"
+            ),
+            {"app": _PG_APP_NAME},
         )
         for schema in _pg_schemas.values():
             conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
