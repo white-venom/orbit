@@ -295,6 +295,9 @@ async function emptyOffice(page: Page) {
     if (req.method() !== 'GET') return route.continue()
     if (path === `/devices/${FRESH_PC.id}`) return route.fulfill({ json: FRESH_PC })
     if (path.startsWith(`/devices/${FRESH_PC.id}/metrics`)) return route.fulfill({ json: { metric: 'cpu', unit: '%', points: [] } })
+    // Placement chip: a PC that was never checked (the chip stays hidden).
+    if (path === `/devices/${FRESH_PC.id}/placement/chip`)
+      return route.fulfill({ json: { device_id: FRESH_PC.id, status: 'unknown', snoozed: false, headline: '', last_checked_at: null } })
     // Phase 2 panels of the device page, as the server answers for a PC that has reported nothing yet.
     if (path === `/devices/${FRESH_PC.id}/disk-health`)
       return route.fulfill({ json: { device_id: FRESH_PC.id, state: 'unknown', has_data: false, needs_agent: true, disks: [] } })

@@ -183,7 +183,7 @@ export function UsersTab({ d }: { d: DeviceDetail }) {
       sort: (u) => u.screens?.length ?? null,
       cell: (u) => {
         const text = screensText(u.screens)
-        return text ? <span className="block max-w-[220px] text-xs text-muted">{text}</span> : <span className="text-subtle">{DASH}</span>
+        return text ? <span className="block max-w-[160px] whitespace-normal text-xs text-muted">{text}</span> : <span className="text-subtle">{DASH}</span>
       },
       hideBelow: 'lg',
     },
