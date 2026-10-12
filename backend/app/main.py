@@ -71,8 +71,8 @@ from .routers import (
     users,
 )
 from .routers import alerts as alert_routes
-from .routers import device_categories as device_category_routes
 from .routers import clipboard as clipboard_routes
+from .routers import device_categories as device_category_routes
 from .routers import discovery as discovery_routes
 from .routers import live as live_routes
 from .routers import logons as logons_routes

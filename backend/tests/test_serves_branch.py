@@ -224,10 +224,13 @@ def test_branch_staff_see_serving_servers_read_only(admin: TestClient) -> None:
     assert [b["code"] for b in ov["branches"]] == ["BR1"]  # the head office itself stays hidden
     assert c.get("/api/tree").json()[0]["code"] == "BR1"
 
-    # Sessions: every session on RDP01..05, whatever branch the client is in.
+    # Sessions: every session on RDP01..05, whatever branch the client is in. A Branch 1 PC that hosts a demo session
+    # at this moment is an RDP host of the staff's own branch: its sessions count too (the demo data depends on the
+    # time of day, so the test must not).
     served_ids = {s["id"] for s in servers}
+    own_hosts = {s["id"] for s in c.get("/api/rdp/servers").json()["items"]}
     admin_sessions = admin.get("/api/rdp/sessions").json()["items"]
-    want = {s["id"] for s in admin_sessions if s["server_id"] in served_ids or s["client_branch_name"] == "Branch 1"}
+    want = {s["id"] for s in admin_sessions if s["server_id"] in own_hosts or s["client_branch_name"] == "Branch 1"}
     got = {s["id"] for s in c.get("/api/rdp/sessions").json()["items"]}
     assert got == want and any(s["server_id"] in served_ids for s in admin_sessions)
     assert c.get(f"/api/rdp/sessions?server_id={rdp01['id']}").json()["total"] == sum(

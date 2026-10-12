@@ -78,7 +78,12 @@ def test_gateway_sort_survives_mixed_ipv4_and_ipv6() -> None:
 def test_inferred_switch_from_a_busy_port_without_neighbour() -> None:
     sw = Device(id=1, hostname="HO-SW1", type="switch", state="approved", device_key="k1", serial="k1")
     known_sw = Device(
-        id=2, hostname="HO-SW2", type="switch", state="approved", device_key="k2", serial="k2",
+        id=2,
+        hostname="HO-SW2",
+        type="switch",
+        state="approved",
+        device_key="k2",
+        serial="k2",
         ips=[{"ip": "10.0.0.2", "mac": "AA:00:00:00:00:02"}],
     )
     index = mac_index([sw, known_sw])
@@ -101,13 +106,35 @@ def test_inferred_switch_from_a_busy_port_without_neighbour() -> None:
 def test_busiest_uplink_load() -> None:
     def port(name: str, rx: float, tx: float, uplink: bool, speed: int | None = 1000) -> SwitchPortOut:
         return SwitchPortOut(
-            index=1, name=name, alias="", admin_up=True, oper_up=True, speed_mbps=speed, rx_bps=rx, tx_bps=tx,
-            errors_in=None, errors_out=None, macs=[], uplink=uplink, neighbor=None, connected_device=None,
+            index=1,
+            name=name,
+            alias="",
+            admin_up=True,
+            oper_up=True,
+            speed_mbps=speed,
+            rx_bps=rx,
+            tx_bps=tx,
+            errors_in=None,
+            errors_out=None,
+            macs=[],
+            uplink=uplink,
+            neighbor=None,
+            connected_device=None,
         )
 
     card = NetSwitchOut(
-        id=1, name="s", ip=None, online="online", managed=True, model=None, firmware=None, uptime_seconds=None,
-        ports_total=3, ports_up=3, error_ports=0, busiest_uplink=None,
+        id=1,
+        name="s",
+        ip=None,
+        online="online",
+        managed=True,
+        model=None,
+        firmware=None,
+        uptime_seconds=None,
+        ports_total=3,
+        ports_up=3,
+        error_ports=0,
+        busiest_uplink=None,
         ports=[port("GE1", 9e9, 9e9, False), port("GE24", 200e6, 50e6, True), port("GE25", 10e6, 10e6, True, None)],
     )
     up = _uplink_load(card)

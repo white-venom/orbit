@@ -14,10 +14,10 @@ from ..deps import DbDep, ProviderDep, ScopeDep, require_permission
 from ..errors import ApiError, not_found
 from ..models import Branch, Device, Firewall, Network, Room, User
 from ..net_purpose import AGENT_DEFAULT_PURPOSE, DEFAULT_PURPOSE, PURPOSES, in_network
-from ..providers.base import DeviceLive
-from ..rdp_clients import fleet_live
 from ..network_devices import build as network_devices_build
 from ..permissions import has_permission
+from ..providers.base import DeviceLive
+from ..rdp_clients import fleet_live
 from ..schemas import NetDevicesOut, NetworkIn, NetworkList, NetworkOut, NetworkPatch, PurposeUsageOut
 from ..scope import Scope, outside_scope, require_branch
 
