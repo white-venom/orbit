@@ -650,7 +650,8 @@ export interface SwitchSnmp {
   security_name?: string
   auth_protocol?: 'md5' | 'sha1' | 'sha224' | 'sha256' | 'sha384' | 'sha512'
   auth_passphrase?: string
-  priv_protocol?: 'des' | 'aes128' | 'aes192' | 'aes256'
+  /** aes256c = AES-256 with the Cisco key extension (FortiOS "aes256cisco"). */
+  priv_protocol?: 'des' | 'aes128' | 'aes192' | 'aes256' | 'aes256c'
   priv_passphrase?: string
   vendor_template?: string
 }
@@ -878,6 +879,9 @@ export interface Firewall {
   /** Only whether SNMP settings / an API login are saved; the values are never returned. */
   snmp_saved: boolean
   api_saved: boolean
+  /** Why SNMP / the API isn't connected: one plain line each with what to ask the firewall team for. */
+  snmp_error?: string | null
+  api_error?: string | null
 }
 
 /** Body of POST /firewalls and PATCH /firewalls/{id}. Secrets are write-only. */
@@ -900,6 +904,9 @@ export interface FirewallTestResult {
   message: string
   firmware: string | null
   model: string | null
+  /** The SNMP and API parts of `message` (null in demo mode, where `message` says so). */
+  snmp_message?: string | null
+  api_message?: string | null
 }
 
 export interface Network {

@@ -12,34 +12,80 @@ from __future__ import annotations
 
 from typing import Any
 
+import httpx
+
 from .base import ApiError, ApiProbe, HttpsApiClient
+
+STATUS_PATH = "/api/v2/monitor/system/status"
 
 
 class FortiGateClient(HttpsApiClient):
     brand = "fortigate"
 
+    def _wrong_port(self, what: str) -> ApiError:
+        return ApiError(
+            f"{self.host}:{self.port} {what}: this is not the FortiOS HTTPS admin port (it may be the SSL-VPN "
+            'portal). Ask the firewall team for the HTTPS admin port ("admin-sport") and enter it as API port.',
+            "wrong_port",
+        )
+
+    def _status_error(self, resp: httpx.Response, path: str, first: bool) -> ApiError:
+        """One line per HTTP answer that isn't 200. `first`: the login check (system/status); later calls only
+        read optional extras, where a 403 means a missing read permission, not a trusted-host problem."""
+        code = resp.status_code
+        if code == 401:
+            return ApiError(
+                "The firewall did not accept the API token (HTTP 401). Ask the firewall team to check the REST API "
+                "admin's key (generate a new one if unsure and send it) and that its trusted hosts include "
+                f"{self.source}.",
+                "auth",
+            )
+        if code == 403 and first:
+            return ApiError(
+                f"The firewall refused the API request (HTTP 403): the REST API admin's trusted hosts must include "
+                f"{self.source}, and its admin profile needs read access. Ask the firewall team to check both.",
+                "forbidden",
+            )
+        if code == 403:
+            return ApiError("no read permission for this in the API admin's profile (HTTP 403)", "forbidden")
+        if code == 429:
+            return ApiError(
+                f"The firewall has locked out {self.source} after failed logins (HTTP 429). Wait a few minutes, "
+                "check the token, then test again.",
+                "locked",
+            )
+        if first and 300 <= code < 400:
+            where = resp.headers.get("location") or "another page"
+            return self._wrong_port(f"redirects to {where[:80]} (HTTP {code})")
+        if first and code in (404, 405):
+            return self._wrong_port(f"has no FortiOS REST API (HTTP {code})")
+        if code >= 500:
+            return ApiError(
+                f"The FortiOS API answered HTTP {code} (an error on the firewall). Test again; if it repeats, ask "
+                "the firewall team to check the REST API.",
+                "http",
+            )
+        return ApiError(f"FortiOS API {path} answered HTTP {code}.", "http")
+
     def _get(self, path: str) -> dict[str, Any]:
+        first = path == STATUS_PATH
         resp = self.request(
             "GET", path, headers={"Authorization": f"Bearer {self.creds.secret}", "Accept": "application/json"}
         )
-        if resp.status_code == 401:
-            raise ApiError(
-                "API token rejected (401): wrong token, or Orbit's IP is not a trusted host of the API user."
-            )
-        if resp.status_code == 403:
-            raise ApiError("API user has no read permission for this (403).")
         if resp.status_code != 200:
-            raise ApiError(f"FortiOS API {path} answered HTTP {resp.status_code}.")
+            raise self._status_error(resp, path, first)
         try:
             data = resp.json()
         except ValueError as exc:
-            raise ApiError(f"FortiOS API {path} did not return JSON.") from exc
+            if first:
+                raise self._wrong_port("answered with a web page, not FortiOS JSON") from exc
+            raise ApiError(f"FortiOS API {path} did not return JSON.", "answer") from exc
         if not isinstance(data, dict):
-            raise ApiError(f"FortiOS API {path} returned an unexpected answer.")
+            raise ApiError(f"FortiOS API {path} returned an unexpected answer.", "answer")
         return data
 
     def status(self) -> dict[str, Any]:
-        data = self._get("/api/v2/monitor/system/status")
+        data = self._get(STATUS_PATH)
         res = data.get("results") if isinstance(data.get("results"), dict) else {}
         version = str(data.get("version") or "").strip()
         build = data.get("build")
@@ -99,7 +145,7 @@ class FortiGateClient(HttpsApiClient):
         try:
             st = self.status()
         except ApiError as exc:
-            return ApiProbe(ok=False, message=f"FortiOS API: {exc}")
+            return ApiProbe(ok=False, message=f"FortiOS API: {exc}", kind=exc.kind)
         parts = [f"FortiOS API OK: {st['model'] or 'FortiGate'}, {st['firmware'] or 'unknown firmware'}"]
         if st["hostname"]:
             parts[0] += f", hostname {st['hostname']}"

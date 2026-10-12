@@ -274,6 +274,8 @@ def test_firewalls_and_secrets(admin: TestClient) -> None:
         "snmp_connected",
         "snmp_saved",
         "api_saved",
+        "snmp_error",
+        "api_error",
     }
     assert {f["brand"] for f in body["items"]} == {"fortigate", "sophos"}
     assert fw["wan"] and set(fw["wan"][0]) == {"name", "line_id", "state", "rx_bps", "tx_bps"}
@@ -310,7 +312,7 @@ def test_firewalls_and_secrets(admin: TestClient) -> None:
         assert box.decrypt(row.api_token_secret) == "tok-123456"
 
     t = admin.post(f"/api/firewalls/{new['id']}/test").json()
-    assert set(t) == {"snmp_ok", "api_ok", "message", "firmware", "model"}
+    assert set(t) == {"snmp_ok", "api_ok", "message", "firmware", "model", "snmp_message", "api_message"}
     assert admin.post("/api/firewalls", json={"name": "x", "brand": "cisco", "mgmt_ip": "10.0.0.1"}).status_code == 422
     assert admin.delete(f"/api/firewalls/{new['id']}").status_code == 204
 

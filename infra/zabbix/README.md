@@ -102,7 +102,9 @@ Firewall prep (SNMPv3 user, API admin, syslog) is in `docs/setup/04-firewall-pre
 | FortiGate 40F (FortiOS 7.x) | **FortiGate by SNMP** (ships with Zabbix 7.0, `templates/net/fortinet/fortigate_snmp/template_net_fortigate_snmp.yaml`) | [zabbix/zabbix release/7.0](https://github.com/zabbix/zabbix/tree/release/7.0/templates/net/fortinet/fortigate_snmp) — tested by Zabbix on FortiGate v7.2.5. Do **not** use "FortiGate by HTTP" as well: it needs the API token inside Zabbix. |
 | Sophos XG/XGS (SFOS 18–21) | **Orbit Sophos SFOS by SNMP** (import `orbit-sophos-sfos-snmp.yaml`) | Zabbix 7.0 has no Sophos template. OIDs from SFOS-FIREWALL-MIB and HOST-RESOURCES-MIB; sources are listed at the top of the file. |
 
-**Create the host** (*Data collection → Hosts → Create host*), once per firewall:
+**The host is created by Orbit** (since 12 Oct 2026): saving a firewall's SNMPv3 settings in Orbit (*Firewalls → Add/Edit*), or *Test connection* when no host exists yet, creates `orbit-fw-<id>` (visible name "Firewall <name>", group `Orbit/Firewalls` = `ORBIT_ZABBIX_FIREWALL_GROUP`, tags `orbit=firewall`, `brand`, `firewall_id`) with the brand template, one SNMPv3 interface on `mgmt_ip`:161 (bulk on) and the macros below as secret text. A changed IP or SNMP setting updates it; deleted settings or a deleted firewall remove it. Protocol names map to Zabbix codes: SHA-256 → authprotocol 3; AES-128 ("AES") → privprotocol 1, AES-256 → 3, AES-256 Cisco → 5. Orbit never changes or deletes a host made by hand.
+
+**By hand (older setups; Orbit keeps using such a host as it is)**, once per firewall:
 1. Host name: the firewall's hostname (FortiGate: `get system status` → Hostname; this is also the `devname` in its syslog). Host group `Orbit/Firewalls`.
 2. Interface: **SNMP**, IP = the firewall's LAN management IP (the same `mgmt_ip` you type in Orbit), port 161, SNMP version **SNMPv3**, "Use combined requests" on.
    - Context name: empty. Security name: `{$ORBIT.SNMPV3.USER}`. Security level: **authPriv**.
@@ -112,7 +114,7 @@ Firewall prep (SNMPv3 user, API admin, syslog) is in `docs/setup/04-firewall-pre
 3. Templates: see the table. Click *Test* on the interface: CPU/uptime should come back.
 4. Optional per-host macros: `{$IFCONTROL:"<ifName>"}=0` for unused ports (no link-down alarms), `{$VPN.STATE.CONTROL:"<tunnel>"}=0` for tunnels that are allowed to be down.
 
-**Link to Orbit:** nothing to type. The backend finds the firewall's Zabbix host by its SNMP interface IP = Orbit's `mgmt_ip` (else by host name = Orbit name). *Firewalls → Test* says which one it found.
+**Link to Orbit:** nothing to type. The backend uses Orbit's own host `orbit-fw-<id>`, else the Zabbix host whose SNMP interface IP = Orbit's `mgmt_ip` (else host name = Orbit name). *Firewalls → Test* and the card turn the SNMP interface's error into one line with what to ask the firewall team for (timeout, unknown user, wrong digest, decryption error, …).
 
 **What Orbit reads** (mapping in `backend/app/providers/zabbix_firewall.py`):
 

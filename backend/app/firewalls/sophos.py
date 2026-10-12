@@ -51,7 +51,7 @@ class SophosClient(HttpsApiClient):
         try:
             root = self._post("")
         except ApiError as exc:
-            return ApiProbe(ok=False, message=f"SFOS API: {exc}")
+            return ApiProbe(ok=False, message=f"SFOS API: {exc}", kind=exc.kind)
         api_version = root.get("APIVersion")
         status = (root.findtext("Login/status") or "").strip()
         if status.lower() == LOGIN_OK:

@@ -363,7 +363,7 @@ def test_fortigate_probe_errors_and_timeout() -> None:
         raise httpx.ConnectTimeout("timed out", request=request)
 
     r = probe_api("fortigate", "10.0.0.1", ApiCredentials(secret="t"), transport=httpx.MockTransport(slow))
-    assert not r.ok and "timed out after 5 s" in r.message
+    assert not r.ok and "within 5 s (timeout)" in r.message and r.kind == "timeout"
     assert FortiGateClient("10.0.0.1", ApiCredentials(secret="t")).timeout == 5.0
 
 
@@ -500,5 +500,5 @@ def test_firewall_found_by_snmp_ip_without_saved_host_id() -> None:
     assert live[7].cpu_pct == 12.0 and live[7].online == "online"
     assert live[8].online == "unknown" and live[8].health == "unknown"
     t = provider.test_firewall(unknown, None, None)
-    assert not t.snmp_ok and "No Zabbix host with SNMP interface 10.9.9.9" in t.message
+    assert not t.snmp_ok and t.snmp_message and t.snmp_message.startswith("SNMP is not set up")
     assert provider.test_firewall(linked, None, None).snmp_ok

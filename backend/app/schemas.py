@@ -1117,7 +1117,8 @@ class SwitchSnmpIn(BaseModel):
     security_name: str | None = Field(default=None, max_length=64)
     auth_protocol: Literal["md5", "sha1", "sha224", "sha256", "sha384", "sha512"] = "sha256"
     auth_passphrase: str | None = Field(default=None, max_length=128)
-    priv_protocol: Literal["des", "aes128", "aes192", "aes256"] = "aes128"
+    # aes256c = AES-256 with the Cisco key extension (FortiOS "aes256cisco").
+    priv_protocol: Literal["des", "aes128", "aes192", "aes256", "aes256c"] = "aes128"
     priv_passphrase: str | None = Field(default=None, max_length=128)
     port: int = Field(default=161, ge=1, le=65535)
     # Optional vendor template, e.g. "Cisco IOS by SNMP". Replaces the generic one.
@@ -1437,6 +1438,10 @@ class FirewallOut(BaseModel):
     # Whether SNMP settings / an API login are saved. The values themselves are never returned.
     snmp_saved: bool = False
     api_saved: bool = False
+    # Why SNMP / the API isn't connected, one plain line each with what to ask the firewall team for.
+    # null when it works, isn't set up, or (API) hasn't been tested since the backend started.
+    snmp_error: str | None = None
+    api_error: str | None = None
 
 
 class FirewallList(BaseModel):
@@ -1456,7 +1461,7 @@ class FirewallIn(BaseModel):
     api_username: str | None = Field(default=None, max_length=64)
     api_port: int | None = Field(default=None, ge=1, le=65535)
     # SHA-256 fingerprint of a self-signed HTTPS certificate to pin (hex, colons allowed).
-    api_cert_sha256: str | None = Field(default=None, max_length=128)
+    api_cert_sha256: str | None = Field(default=None, max_length=200)
 
 
 class FirewallPatch(BaseModel):
@@ -1468,7 +1473,7 @@ class FirewallPatch(BaseModel):
     api_token: str | None = Field(default=None, max_length=512)
     api_username: str | None = Field(default=None, max_length=64)
     api_port: int | None = Field(default=None, ge=1, le=65535)
-    api_cert_sha256: str | None = Field(default=None, max_length=128)
+    api_cert_sha256: str | None = Field(default=None, max_length=200)
 
 
 class FirewallTestOut(BaseModel):
@@ -1477,6 +1482,9 @@ class FirewallTestOut(BaseModel):
     message: str
     firmware: str | None = None
     model: str | None = None
+    # The SNMP and API parts of `message` (null in demo mode, where `message` says so).
+    snmp_message: str | None = None
+    api_message: str | None = None
 
 
 # ---- Networks ----------------------------------------------------------------------------------

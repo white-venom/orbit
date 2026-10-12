@@ -21,7 +21,7 @@ def probe_api(brand: str, host: str, creds: ApiCredentials, **kwargs: object) ->
     try:
         client = Client(host, creds, **kwargs)  # type: ignore[arg-type]
     except ApiError as exc:
-        return ApiProbe(ok=False, message=str(exc))
+        return ApiProbe(ok=False, message=str(exc), kind=exc.kind)
     try:
         return client.probe()
     finally:

@@ -301,3 +301,120 @@ def syslog_ids(fw: Firewall, fi: FirewallItems) -> list[str]:
     """Names a firewall's syslog lines can carry: the Orbit name, SNMP sysName and SNMP serial."""
     keys = keys_for(fw.brand)
     return [str(x) for x in (fw.name, fi.value(keys["sysname"]), fi.value(keys["serial"])) if x and str(x).strip()]
+
+
+# ---- why SNMP isn't answering (from the Zabbix host interface's `error`) --------------------------------
+# Zabbix 7.0 puts net-snmp's reason in the SNMP interface's `error`, e.g.
+#   Timeout while connecting to "192.168.22.200:161".
+#   Cannot connect to "192.168.22.200:161": Unknown user name.
+#   Cannot connect to "...": Authentication failure (incorrect password, community or key).
+#   Cannot connect to "...": Decryption error.    /  Unsupported security level.  /  Not in time window.
+# A firewall that drops the query (SNMP not allowed for Orbit's address, or no route) gives the timeout.
+
+NO_HOST = (
+    "No Zabbix host for this firewall yet. Click Test connection: Orbit adds it to Zabbix with the saved "
+    "SNMPv3 settings."
+)
+
+_SNMP_RULES: list[tuple[str, tuple[str, ...]]] = [
+    ("unknown_user", ("unknown user", "unknownusername")),
+    ("auth", ("authentication failure", "wrong digest", "wrongdigest", "incorrect password")),
+    ("priv", ("decryption", "decrypt")),
+    ("level", ("unsupported security level", "unsupportedseclevel")),
+    ("engine", ("not in time window", "unknown engine", "notintimewindow", "unknownengineid")),
+    ("no_access", ("authorizationerror", "authorization error", "noaccess")),
+    ("no_route", ("no route", "unreachable")),
+    ("timeout", ("timeout", "timed out")),
+]
+
+
+def snmp_error_kind(error: str) -> str:
+    """unknown_user | auth | priv | level | engine | no_access | no_route | timeout | other."""
+    text = error.lower()
+    for kind, needles in _SNMP_RULES:
+        if any(n in text for n in needles):
+            return kind
+    return "other"
+
+
+def explain_snmp_error(error: str, ip: str, port: str | int, source: str, user: str | None = None) -> str:
+    """One plain-English line per SNMP failure, with what to ask the firewall team for."""
+    kind = snmp_error_kind(error)
+    who = f' "{user}"' if user else ""
+    if kind == "timeout":
+        return (
+            f"No SNMP answer from {ip}:{port} (timeout). Ask the firewall team to allow SNMP from {source}: SNMP "
+            f"access on the interface that has {ip}, {source} allowed for the SNMPv3 user (trusted host or local-in "
+            f"policy), and UDP {port} open from {source} to {ip} on any firewall in between."
+        )
+    if kind == "no_route":
+        return (
+            f"No network route from Orbit to {ip} for SNMP. Ask the network team for a route and an allow rule from "
+            f"{source} to {ip}, UDP {port}."
+        )
+    if kind == "unknown_user":
+        return (
+            f"The firewall answers SNMP but does not know the SNMPv3 user{who}. Ask the firewall team for the exact "
+            "SNMPv3 username (capital letters matter) and save it in Edit."
+        )
+    if kind == "auth":
+        return (
+            "The firewall rejected the SNMPv3 auth password or auth protocol (wrong digest). Ask the firewall team "
+            "which auth protocol the user has (e.g. SHA-256), pick the same in Edit and enter the auth password again."
+        )
+    if kind == "priv":
+        return (
+            "The firewall could not decrypt Orbit's SNMP request: the privacy protocol or privacy password is "
+            'different. On a FortiGate or Sophos "AES" is AES-128 and "AES256" is AES-256: pick the same in Edit '
+            "and enter the privacy password again."
+        )
+    if kind == "level":
+        return (
+            "The firewall's SNMPv3 user uses a different security level than Orbit's settings. Ask the firewall team "
+            "for the user's level (authPriv = auth password + privacy password) and fill in the same in Edit."
+        )
+    if kind == "engine":
+        return (
+            "SNMPv3 engine ID or clock mismatch with the firewall; it usually clears by itself within a few minutes. "
+            "If it stays, ask the firewall team to check the firewall's clock and restart its SNMP agent."
+        )
+    if kind == "no_access":
+        return (
+            f"The firewall accepts the SNMPv3 user{who} but gives it no read access. Ask the firewall team to enable "
+            "queries for this user."
+        )
+    return f"SNMP to {ip}:{port} failed. Zabbix reports: {error.strip()[:200]}"
+
+
+def snmp_interface(host: dict[str, Any] | None) -> dict[str, Any] | None:
+    for i in (host or {}).get("interfaces") or []:
+        if str(i.get("type")) == "2":
+            return i  # type: ignore[no-any-return]
+    return None
+
+
+def snmp_problem(
+    fw: Firewall, host: dict[str, Any] | None, source: str, *, snmp_saved: bool, user: str | None = None
+) -> str | None:
+    """Why SNMP isn't working right now, in one line; None when it works or isn't set up at all."""
+    if host is None:
+        return NO_HOST if snmp_saved else None
+    name = str(host.get("name") or host.get("host") or "")
+    if str(host.get("status")) == "1":
+        return f'The firewall\'s Zabbix host "{name}" is disabled. Enable it in Zabbix (Data collection > Hosts).'
+    iface = snmp_interface(host)
+    if iface is None:
+        return (
+            f'The firewall\'s Zabbix host "{name}" has no SNMP interface. Add one on {fw.mgmt_ip}, port 161, or '
+            "delete the host so Orbit creates its own."
+        )
+    available = str(iface.get("available"))
+    if available == "1":
+        return None
+    ip, port = str(iface.get("ip") or fw.mgmt_ip), str(iface.get("port") or "161")
+    error = str(iface.get("error") or "").strip()
+    if error:
+        return explain_snmp_error(error, ip, port, source, user)
+    if available == "2":
+        return f"Zabbix marks SNMP on {ip}:{port} as not available (no reason given yet). Click Test again in a minute."
+    return f"Waiting for Zabbix's first SNMP poll of {ip}:{port} (up to a minute). Click Test again then."

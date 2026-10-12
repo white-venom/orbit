@@ -5,7 +5,7 @@ import { api } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import { useFirewalls, useTree } from '@/lib/queries'
 import { formatBps, formatDuration, formatNumber, formatPct, DASH } from '@/lib/format'
-import { BRAND_LABEL, CONNECT_GUIDE, CONNECT_STEPS, firewallHasNoData } from '@/lib/firewall'
+import { BRAND_LABEL, CONNECT_GUIDE, CONNECT_STEPS, connectionView, firewallHasNoData, testResultLines } from '@/lib/firewall'
 import { healthStatus, lineStatus, onlineStatus } from '@/lib/status'
 import { cn } from '@/lib/utils'
 import type { Firewall, FirewallTestResult } from '@/lib/types'
@@ -40,24 +40,25 @@ function Meter({ label, pct }: { label: string; pct: number | null }) {
   )
 }
 
-/** Connection state in words. "Not set up" is neutral: a red cross there would look like a fault. */
-function Conn({ ok, saved, label }: { ok: boolean; saved: boolean; label: string }) {
-  if (!ok && !saved)
-    return (
-      <span className="inline-flex items-center gap-1 text-xs text-subtle">
-        <Minus className="size-3.5" aria-hidden />
-        {label} not set up
-      </span>
-    )
+/**
+ * Connection state in words, and under a failure the reason with what to ask the firewall team for.
+ * "Not set up" and "not tested yet" are neutral: a red cross there would look like a fault.
+ */
+function Conn({ f, part }: { f: Firewall; part: 'snmp' | 'api' }) {
+  const v = connectionView(f, part)
+  const Icon = v.kind === 'ok' ? Check : v.kind === 'fail' ? X : Minus
   return (
-    <span className={cn('inline-flex items-center gap-1 text-xs', ok ? 'text-ok' : 'text-crit')}>
-      {ok ? <Check className="size-3.5" aria-hidden /> : <X className="size-3.5" aria-hidden />}
-      {label} {ok ? 'connected' : 'not answering'}
-    </span>
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <span className={cn('inline-flex items-center gap-1 text-xs', v.kind === 'ok' ? 'text-ok' : v.kind === 'fail' ? 'text-crit' : 'text-subtle')}>
+        <Icon className="size-3.5 shrink-0" aria-hidden />
+        {v.label}
+      </span>
+      {v.reason ? <span className="break-words text-xs text-muted">{v.reason}</span> : null}
+    </div>
   )
 }
 
-/** Inline result of POST /firewalls/{id}/test: status badges with text, then the details. */
+/** Inline result of POST /firewalls/{id}/test: status badges with text, then one line per part. */
 function TestResult({ r, apiSaved }: { r: FirewallTestResult; apiSaved: boolean }) {
   const api = r.api_ok
     ? { kind: 'ok' as const, label: 'API OK' }
@@ -77,7 +78,12 @@ function TestResult({ r, apiSaved }: { r: FirewallTestResult; apiSaved: boolean 
           ['Model', r.model ?? DASH],
         ]}
       />
-      <p className="break-words text-sm text-muted">{r.message}</p>
+      {testResultLines(r).map((line) => (
+        <p key={line.label ?? 'all'} className="break-words text-sm text-muted">
+          {line.label ? <span className="font-medium text-text">{line.label}: </span> : null}
+          {line.text}
+        </p>
+      ))}
     </div>
   )
 }
@@ -88,8 +94,8 @@ function NoDataHint({ f }: { f: Firewall }) {
     <div className="flex flex-wrap items-start gap-x-2 gap-y-1 rounded-md bg-surface-2 px-3 py-2 text-sm">
       <Info className="mt-0.5 size-4 shrink-0 text-subtle" aria-hidden />
       <p className="min-w-0 flex-1 text-muted">
-        No data from this firewall yet. Orbit reads its stats over SNMPv3 through Zabbix, so SNMP must be set up on the
-        firewall and in Zabbix first.
+        No data from this firewall yet. Orbit reads its stats over SNMPv3 through Zabbix: SNMP must be set up on the
+        firewall and its SNMPv3 user saved here (Orbit then adds the firewall to Zabbix).
       </p>
       <Popover
         title={`How to connect ${f.name}`}
@@ -184,10 +190,10 @@ function FirewallCard({
             ],
             [
               'Connection',
-              <span key="c" className="flex flex-wrap gap-x-3">
-                <Conn ok={f.snmp_connected} saved={f.snmp_saved} label="SNMP" />
-                <Conn ok={f.api_connected} saved={f.api_saved} label="API" />
-              </span>,
+              <div key="c" className="flex min-w-0 flex-col gap-1.5">
+                <Conn f={f} part="snmp" />
+                <Conn f={f} part="api" />
+              </div>,
             ],
           ]}
         />

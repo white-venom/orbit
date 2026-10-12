@@ -212,6 +212,10 @@ class FirewallLive:
     threats_24h: int | None = None
     api_connected: bool = False
     snmp_connected: bool = False
+    # Why SNMP / the API isn't working, one plain line each (None when it works, isn't set up, or the API
+    # hasn't been tested since the backend started).
+    snmp_error: str | None = None
+    api_error: str | None = None
 
 
 @dataclass
@@ -222,6 +226,11 @@ class FirewallTest:
     # Read from the firewall's API during the test (None when the API wasn't reached).
     firmware: str | None = None
     model: str | None = None
+    # The SNMP and API parts of `message` on their own (None in demo mode).
+    snmp_message: str | None = None
+    api_message: str | None = None
+    # Orbit's own monitoring host of the firewall when the test created or found it (saved on the firewall).
+    linked_host_id: str | None = None
 
 
 @dataclass
@@ -309,6 +318,17 @@ class Provider(ABC):
     def unlink_line(self, line: Line) -> None:
         """Remove the monitoring host that link_line created for a deleted line (best effort)."""
         return None
+
+    def link_firewall(self, firewall: Firewall, snmp: dict[str, Any]) -> str | None:
+        """Create or update the firewall's SNMP monitoring host from its saved SNMP settings. Returns the id of
+        the host Orbit manages, or None when a host made by hand already covers the firewall (left as it is) or
+        the provider has no such host (demo). Raises on a provider error."""
+        return None
+
+    def unlink_firewall(self, firewall: Firewall) -> bool:
+        """Remove the monitoring host that link_firewall created (only Orbit's own). True when one was removed.
+        Raises on a provider error."""
+        return False
 
     def set_line_checker(self, device: Device, ips: list[str]) -> None:
         """Tell a line-checker device which trading-line IPs to ping (all lines assigned to it; [] = none).

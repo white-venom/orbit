@@ -26,6 +26,7 @@ from .. import market_hours as mhours
 from ..agent_networks import ensure_agent_networks
 from ..exchange_lines import ProbeResult
 from ..firewalls import ApiCredentials, probe_api
+from ..firewalls import snmp as fwsnmp
 from ..firewalls.syslog import SyslogThreatCounter
 from ..models import Device, Event, Firewall, Line, LogonEvent, RdpSession
 from ..risk import ACTIVATION_STATUSES
@@ -101,8 +102,16 @@ SWITCH_STALE_SECONDS = 1800
 PHYSICAL_IF_TYPES = {6, 7, 62, 69, 117}
 IF_ITEM_RE = re.compile(r'^net\.if\.(in|out|status|speed)(\.errors)?\["?[A-Za-z0-9]+\.(\d+)"?\]$')
 SWITCH_TEMPLATES_DEFAULT = ["Network Generic Device by SNMP", "Orbit Switch SNMP"]
-SNMP_AUTH_PROTOCOLS = {"md5": 0, "sha1": 1, "sha224": 2, "sha256": 3, "sha384": 4, "sha512": 5}
-SNMP_PRIV_PROTOCOLS = {"des": 0, "aes128": 1, "aes192": 2, "aes256": 3}
+# Zabbix 7.0 interface codes (authprotocol / privprotocol), shared with the firewalls (app/firewalls/snmp.py).
+SNMP_AUTH_PROTOCOLS = fwsnmp.AUTH_CODES
+SNMP_PRIV_PROTOCOLS = fwsnmp.PRIV_CODES
+# Firewalls: one Zabbix host per firewall that has SNMP settings in Orbit ("orbit-fw-<id>", tag orbit=firewall).
+FIREWALL_GROUP_DEFAULT = "Orbit/Firewalls"
+FIREWALL_TEMPLATES = {"fortigate": "FortiGate by SNMP", "sophos": "Orbit Sophos SFOS by SNMP"}
+FIREWALL_TEMPLATE_HINT = {
+    "fortigate": "It ships with Zabbix 7.0; import templates/net/fortinet/fortigate_snmp from Zabbix's release/7.0.",
+    "sophos": "Import infra/zabbix/orbit-sophos-sfos-snmp.yaml first.",
+}
 
 # The items of the regular (30-second) refresh. The orbit.* keys are listed one by one, not as "orbit.": the agents'
 # neighbour tables, work hours / app usage and PC events (SEPARATELY_READ_KEYS) are read by their own loops
@@ -1016,12 +1025,19 @@ def _lldp_local_port(
     return by_index.get(num) or by_index.get(base.get(num, -1))
 
 
-def switch_host_payload(
-    hostname: str, ip: str, snmp: dict[str, Any], templateids: list[str], groupid: str
-) -> dict[str, Any]:
-    """host.create parameters for a switch: one SNMP interface, templates, secret macros."""
+def _code(table: dict[str, int], normalize: Any, value: Any, default: str) -> int:
+    try:
+        return table[normalize(str(value or default))]
+    except ValueError:
+        return table[default]
+
+
+def snmp_details(snmp: dict[str, Any], default_version: str = "2c") -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The SNMP interface `details` and the host macros that hold the user and passwords (secret text, never
+    readable back through the API). SNMPv3 security level: authPriv with both passwords, authNoPriv with the
+    auth password only, else noAuthNoPriv."""
     macros: list[dict[str, Any]] = []
-    if str(snmp.get("version") or "2c") == "3":
+    if str(snmp.get("version") or default_version) == "3":
         auth, priv = snmp.get("auth_passphrase"), snmp.get("priv_passphrase")
         details: dict[str, Any] = {
             "version": 3,
@@ -1032,17 +1048,29 @@ def switch_host_payload(
         }
         macros.append({"macro": "{$ORBIT.SNMPV3.USER}", "value": str(snmp.get("security_name") or ""), "type": 0})
         if auth:
-            details["authprotocol"] = SNMP_AUTH_PROTOCOLS.get(str(snmp.get("auth_protocol") or "sha256"), 3)
+            details["authprotocol"] = _code(
+                SNMP_AUTH_PROTOCOLS, fwsnmp.normalize_auth, snmp.get("auth_protocol"), "sha256"
+            )
             details["authpassphrase"] = "{$ORBIT.SNMPV3.AUTH}"
             macros.append({"macro": "{$ORBIT.SNMPV3.AUTH}", "value": str(auth), "type": 1})
         if auth and priv:
-            details["privprotocol"] = SNMP_PRIV_PROTOCOLS.get(str(snmp.get("priv_protocol") or "aes128"), 1)
+            details["privprotocol"] = _code(
+                SNMP_PRIV_PROTOCOLS, fwsnmp.normalize_priv, snmp.get("priv_protocol"), "aes128"
+            )
             details["privpassphrase"] = "{$ORBIT.SNMPV3.PRIV}"
             macros.append({"macro": "{$ORBIT.SNMPV3.PRIV}", "value": str(priv), "type": 1})
     else:
         details = {"version": 2, "bulk": 1, "community": "{$SNMP_COMMUNITY}"}
         if snmp.get("community"):
             macros.append({"macro": "{$SNMP_COMMUNITY}", "value": str(snmp["community"]), "type": 1})
+    return details, macros
+
+
+def switch_host_payload(
+    hostname: str, ip: str, snmp: dict[str, Any], templateids: list[str], groupid: str
+) -> dict[str, Any]:
+    """host.create parameters for a switch: one SNMP interface, templates, secret macros."""
+    details, macros = snmp_details(snmp, default_version="2c")
     return {
         "host": re.sub(r"[^0-9A-Za-z_. -]", "-", hostname).strip()[:128] or "switch",
         "name": hostname[:128],
@@ -1098,6 +1126,126 @@ def ensure_switch_host(
     payload = switch_host_payload(hostname, ip, snmp, [str(t["templateid"]) for t in found], groupid)
     result = client.call("host.create", payload)
     return str(result["hostids"][0])
+
+
+# ---- Firewalls: the SNMP host Orbit keeps in Zabbix -------------------------------------------------------
+# A firewall with SNMP settings in Orbit gets host "orbit-fw-<id>" (visible name "Firewall <name>", group
+# Orbit/Firewalls, tag orbit=firewall) with one SNMP interface on its management IP, the brand template and
+# the user/passwords as secret host macros. A host made by hand in Zabbix (SNMP interface IP = mgmt_ip) is
+# used as it is and never changed or deleted by Orbit.
+
+FIREWALL_HOST_OUTPUT = ["hostid", "host", "name", "status"]
+FIREWALL_IFACE_OUTPUT = ["interfaceid", "type", "main", "useip", "ip", "dns", "port", "details", "available", "error"]
+
+
+def firewall_host_name(fw: Firewall) -> str:
+    return f"orbit-fw-{fw.id}"
+
+
+def is_orbit_firewall_host(host: dict[str, Any], fw: Firewall) -> bool:
+    tagged = any(t.get("tag") == "orbit" and t.get("value") == "firewall" for t in host.get("tags") or [])
+    return tagged and str(host.get("host")) == firewall_host_name(fw)
+
+
+def find_orbit_firewall_host(client: ZabbixClient, fw: Firewall) -> dict[str, Any] | None:
+    """Orbit's own host of this firewall: the saved host id first, then the name orbit-fw-<id>."""
+    params: dict[str, Any] = {
+        "output": FIREWALL_HOST_OUTPUT,
+        "selectTags": ["tag", "value"],
+        "selectInterfaces": FIREWALL_IFACE_OUTPUT,
+    }
+    hosts = client.host_get(hostids=[fw.zabbix_host_id], **params) if fw.zabbix_host_id else []
+    if not any(is_orbit_firewall_host(h, fw) for h in hosts):
+        hosts = client.host_get(filter={"host": [firewall_host_name(fw)]}, **params)
+    return next((h for h in hosts if is_orbit_firewall_host(h, fw)), None)
+
+
+def firewall_interface(fw: Firewall, snmp: dict[str, Any]) -> dict[str, Any]:
+    details, _ = snmp_details(snmp, default_version="3")
+    return {
+        "type": 2,
+        "main": 1,
+        "useip": 1,
+        "ip": fw.mgmt_ip,
+        "dns": "",
+        "port": str(int(snmp.get("port") or 161)),
+        "details": details,
+    }
+
+
+def firewall_host_payload(fw: Firewall, snmp: dict[str, Any], templateid: str, groupid: str) -> dict[str, Any]:
+    _, macros = snmp_details(snmp, default_version="3")
+    return {
+        "host": firewall_host_name(fw),
+        "name": f"Firewall {fw.name}"[:128],
+        "groups": [{"groupid": groupid}],
+        "templates": [{"templateid": templateid}],
+        "interfaces": [firewall_interface(fw, snmp)],
+        "macros": macros,
+        "tags": _firewall_tags(fw),
+    }
+
+
+def _firewall_tags(fw: Firewall) -> list[dict[str, str]]:
+    return [
+        {"tag": "orbit", "value": "firewall"},
+        {"tag": "brand", "value": fw.brand},
+        {"tag": "firewall_id", "value": str(fw.id)},
+    ]
+
+
+def _same_interface(have: dict[str, Any], want: dict[str, Any]) -> bool:
+    if str(have.get("ip")) != want["ip"] or str(have.get("port")) != want["port"]:
+        return False
+    if str(have.get("useip")) not in ("1", "") or str(have.get("main")) not in ("1", ""):
+        return False
+    have_details = have.get("details") if isinstance(have.get("details"), dict) else {}
+    return all(str(have_details.get(k, "")) == str(v) for k, v in want["details"].items())
+
+
+def ensure_firewall_host(
+    client: ZabbixClient, fw: Firewall, snmp: dict[str, Any], group: str = FIREWALL_GROUP_DEFAULT
+) -> str | None:
+    """Create or update Orbit's SNMP host of this firewall. Returns its host id, or None when a host made by hand
+    already polls the firewall's address (Orbit leaves it alone and keeps finding it by IP)."""
+    own = find_orbit_firewall_host(client, fw)
+    want = firewall_interface(fw, snmp)
+    _, macros = snmp_details(snmp, default_version="3")
+    if own is not None:
+        hostid = str(own["hostid"])
+        client.call(
+            "host.update",
+            {"hostid": hostid, "name": f"Firewall {fw.name}"[:128], "macros": macros, "tags": _firewall_tags(fw)},
+        )
+        snmp_ifaces = [i for i in own.get("interfaces") or [] if str(i.get("type")) == "2"]
+        current = next((i for i in snmp_ifaces if str(i.get("main")) == "1"), snmp_ifaces[0] if snmp_ifaces else None)
+        if current is None:
+            client.call("hostinterface.create", {**want, "hostid": hostid})
+        elif not _same_interface(current, want):
+            # Only when something changed: rewriting an unchanged interface would restart its availability check.
+            client.call("hostinterface.update", {**want, "interfaceid": str(current["interfaceid"])})
+        return hostid
+    by_ip = client.call("hostinterface.get", {"output": ["hostid", "ip"], "filter": {"ip": [fw.mgmt_ip], "type": 2}})
+    if by_ip:
+        return None
+    template = FIREWALL_TEMPLATES.get(fw.brand, FIREWALL_TEMPLATES["fortigate"])
+    found = client.call("template.get", {"output": ["templateid", "host"], "filter": {"host": [template]}}) or []
+    if not found:
+        raise ZabbixError(
+            f'Template "{template}" not found in Zabbix. {FIREWALL_TEMPLATE_HINT.get(fw.brand, "")}'.strip()
+        )
+    payload = firewall_host_payload(fw, snmp, str(found[0]["templateid"]), _group_id(client, group))
+    result = client.call("host.create", payload)
+    return str(result["hostids"][0])
+
+
+def remove_firewall_host(client: ZabbixClient, fw: Firewall) -> bool:
+    """Delete Orbit's own SNMP host of this firewall (never a host made by hand). True when one was deleted."""
+    own = find_orbit_firewall_host(client, fw)
+    if own is None:
+        return False
+    client.call("host.delete", [str(own["hostid"])])
+    return True
 
 
 # ---- Exchange lines: ping checks per probe IP ----------------------------------------------------
@@ -1535,6 +1683,8 @@ class ZabbixProvider(Provider):
         syslog_dir: str | None = None,
         firewall_api_kwargs: dict[str, Any] | None = None,
         line_group: str = LINE_GROUP_DEFAULT,
+        firewall_group: str = FIREWALL_GROUP_DEFAULT,
+        firewall_source_ip: str = "",
     ) -> None:
         self.client = client
         self.probe_host = probe_host
@@ -1542,9 +1692,13 @@ class ZabbixProvider(Provider):
         self.switch_templates = switch_templates or list(SWITCH_TEMPLATES_DEFAULT)
         self.switch_group = switch_group
         self.line_group = line_group
+        self.firewall_group = firewall_group
+        # The address firewalls see Orbit's SNMP and API traffic come from (named in the "ask for" hints).
+        self.firewall_source = firewall_source_ip or "the Orbit server"
         self.syslog = SyslogThreatCounter(syslog_dir) if syslog_dir else None
         self.firewall_api_kwargs = firewall_api_kwargs or {}  # tests inject transport / cert_fetcher
         self._api_ok: dict[int, float] = {}  # firewall id -> monotonic time of the last good API test
+        self._api_err: dict[int, str] = {}  # firewall id -> why the last API test failed (shown on the card)
         self._cache: dict[str, tuple[float, Any]] = {}
         self._lock = threading.Lock()
         self._logons_since: int | None = None  # Zabbix clock of the last logon history pull
@@ -1868,11 +2022,16 @@ class ZabbixProvider(Provider):
             hosts = {
                 str(h["hostid"]): h
                 for h in (
-                    self.client.host_get(hostids=hostids, selectInterfaces=["type", "available"]) if hostids else []
+                    self.client.host_get(
+                        hostids=hostids, selectInterfaces=["type", "main", "ip", "port", "available", "error"]
+                    )
+                    if hostids
+                    else []
                 )
             }
         except ZabbixError:
-            return {f.id: FirewallLive() for f in firewalls}
+            down = "Orbit could not read Zabbix just now, so the SNMP state is not known."
+            return {f.id: FirewallLive(snmp_error=down if f.snmp_secret else None) for f in firewalls}
         stats = self.syslog.stats() if self.syslog else None
         out: dict[int, FirewallLive] = {}
         for fw in firewalls:
@@ -1901,6 +2060,12 @@ class ZabbixProvider(Provider):
             fl.threats_24h = self._threats_24h(fw, fi, stats)
             ok_at = self._api_ok.get(fw.id)
             fl.api_connected = ok_at is not None and time.monotonic() - ok_at < API_OK_SECONDS
+            if not fl.snmp_connected:
+                fl.snmp_error = fwmap.snmp_problem(
+                    fw, hosts.get(hid), self.firewall_source, snmp_saved=fw.snmp_secret is not None
+                )
+            if not fl.api_connected and fw.api_token_secret:
+                fl.api_error = self._api_err.get(fw.id)
             out[fw.id] = fl
         return out
 
@@ -2116,42 +2281,90 @@ class ZabbixProvider(Provider):
         with self._lock:
             self._cache.clear()
 
+    def link_firewall(self, firewall: Firewall, snmp: dict[str, Any]) -> str | None:
+        hostid = ensure_firewall_host(self.client, firewall, snmp, self.firewall_group)
+        with self._lock:
+            self._cache.clear()  # the host lookup by IP / name is cached
+        return hostid
+
+    def unlink_firewall(self, firewall: Firewall) -> bool:
+        removed = remove_firewall_host(self.client, firewall)
+        with self._lock:
+            self._cache.clear()
+        return removed
+
+    def _hand_made_firewall_host(self, fw: Firewall) -> dict[str, Any] | None:
+        """A Zabbix host made by hand for this firewall: SNMP interface IP = mgmt_ip, else host name = its name."""
+        rows = self.client.call(
+            "hostinterface.get", {"output": ["hostid", "ip"], "filter": {"ip": [fw.mgmt_ip], "type": 2}}
+        )
+        hostids = [str(r["hostid"]) for r in rows or []]
+        params: dict[str, Any] = {"output": FIREWALL_HOST_OUTPUT, "selectInterfaces": FIREWALL_IFACE_OUTPUT}
+        hosts = self.client.host_get(hostids=hostids[:1], **params) if hostids else []
+        if not hosts:
+            hosts = self.client.host_get(filter={"host": [fw.name]}, **params)
+        return hosts[0] if hosts else None
+
+    def _test_snmp(self, fw: Firewall, snmp: dict[str, Any] | None) -> tuple[bool, str, str | None]:
+        """(ok, one line, id of Orbit's host when the firewall's saved host id should change)."""
+        user = str((snmp or {}).get("security_name") or "").strip() or None
+        try:
+            own = find_orbit_firewall_host(self.client, fw)
+            host = own or self._hand_made_firewall_host(fw)
+            if host is None:
+                if not snmp:
+                    return False, "SNMP is not set up: enter the firewall's SNMPv3 user and passwords in Edit.", None
+                if not fwsnmp.usable(snmp):
+                    return False, "The saved SNMP settings have no SNMPv3 username: enter it in Edit.", None
+                hostid = self.link_firewall(fw, snmp)
+                template = FIREWALL_TEMPLATES.get(fw.brand, FIREWALL_TEMPLATES["fortigate"])
+                return (
+                    False,
+                    f'Orbit added this firewall to Zabbix (host {firewall_host_name(fw)}, template "{template}") with '
+                    "the saved SNMPv3 settings. Zabbix polls it within a minute: click Test again then.",
+                    hostid,
+                )
+        except ZabbixError as exc:
+            return False, f"Could not check SNMP in Zabbix: {exc}", None
+        own_id = str(own["hostid"]) if own is not None else None
+        relink = own_id if own_id and own_id != fw.zabbix_host_id else None
+        problem = fwmap.snmp_problem(fw, host, self.firewall_source, snmp_saved=True, user=user)
+        if problem is None:
+            return True, "SNMP OK.", relink
+        if own is None:
+            name = str(host.get("name") or host.get("host") or "")
+            problem += f' (Zabbix host "{name}" was made by hand: change its SNMP settings in Zabbix, not in Orbit.)'
+        return False, problem, relink
+
     def test_firewall(
         self, firewall: Firewall, snmp: dict[str, Any] | None, api: ApiCredentials | None
     ) -> FirewallTest:
-        snmp_ok = False
-        msgs = []
-        hid = None
-        try:
-            hid = self._fw_hostids([firewall]).get(firewall.id)
-            if hid:
-                hosts = self.client.host_get(hostids=[hid], selectInterfaces=["type", "available"])
-                ifaces = hosts[0].get("interfaces", []) if hosts else []
-                snmp_ok = any(str(i.get("type")) == "2" and str(i.get("available")) == "1" for i in ifaces)
-            else:
-                msgs.append(
-                    f"No Zabbix host with SNMP interface {firewall.mgmt_ip} (or host name {firewall.name!r}) yet, "
-                    "so SNMP could not be checked."
-                )
-        except ZabbixError as exc:
-            msgs.append(str(exc))
-        if snmp_ok:
-            msgs.insert(0, "SNMP OK.")
-        elif hid and not msgs:
-            msgs.append("SNMP not available in Zabbix (check the SNMPv3 user, trusted host and the host's macros).")
+        snmp_ok, snmp_line, relink = self._test_snmp(firewall, snmp)
         firmware = model = None
         api_ok = False
         if api is None or not api.secret:
-            msgs.append("No API login saved (optional: SNMP alone gives the Phase 1 stats).")
+            api_line = "API not set up (optional: SNMP alone gives the stats)."
+            self._api_err.pop(firewall.id, None)
         else:
-            result = probe_api(firewall.brand, firewall.mgmt_ip, api, **self.firewall_api_kwargs)
-            api_ok, firmware, model = result.ok, result.firmware, result.model
-            msgs.append(result.message)
+            kwargs: dict[str, Any] = {"source_ip": self.firewall_source, **self.firewall_api_kwargs}
+            result = probe_api(firewall.brand, firewall.mgmt_ip, api, **kwargs)
+            api_ok, firmware, model, api_line = result.ok, result.firmware, result.model, result.message
             if api_ok:
                 self._api_ok[firewall.id] = time.monotonic()
+                self._api_err.pop(firewall.id, None)
             else:
                 self._api_ok.pop(firewall.id, None)
-        return FirewallTest(snmp_ok=snmp_ok, api_ok=api_ok, message=" ".join(msgs), firmware=firmware, model=model)
+                self._api_err[firewall.id] = result.message
+        return FirewallTest(
+            snmp_ok=snmp_ok,
+            api_ok=api_ok,
+            message=f"{snmp_line} {api_line}",
+            firmware=firmware,
+            model=model,
+            snmp_message=snmp_line,
+            api_message=api_line,
+            linked_host_id=relink,
+        )
 
 
 # ---- Host sync ------------------------------------------------------------------------------

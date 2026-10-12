@@ -14,6 +14,7 @@ import {
   initialWanRows,
   ipChanged,
   mgmtIpHint,
+  PRIV_HELP,
   savedAfterEdit,
   validateFirewallForm,
   wanLineChanges,
@@ -202,7 +203,7 @@ export function FirewallDialog({
 
         <Section
           title="SNMPv3 (read-only)"
-          description="Optional. Zabbix collects the stats: use the same SNMPv3 user on the firewall's Zabbix host. Orbit keeps a copy, encrypted."
+          description="Needed for the stats. Use the same user and settings as on the firewall: Orbit adds the firewall to Zabbix with them, and keeps them encrypted."
         >
           {fw?.snmp_saved && saved.snmp ? (
             <Checkbox checked={form.clearSnmp} onCheckedChange={(v) => set({ clearSnmp: v })} label="Delete the saved SNMP settings" />
@@ -213,6 +214,7 @@ export function FirewallDialog({
               onChange={(patch) => set({ snmp: { ...effectiveSnmp(form, fw), ...patch } })}
               saved={saved.snmp}
               userLabel="SNMPv3 username"
+              privHelp={PRIV_HELP[form.brand]}
               errors={{ user: errors.snmpUser, authPass: errors.snmpAuthPass, privPass: errors.snmpPrivPass }}
             />
           ) : null}
