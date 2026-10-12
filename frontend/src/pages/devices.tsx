@@ -451,6 +451,33 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
     cell: (d) => (d.logged_in_user ? <Clip text={d.logged_in_user} className="max-w-[12rem]" /> : DASH),
     hideBelow: 'xl',
   },
+  // What was typed in Orbit Setup (the PC helper) or on the device page: who normally uses the PC, its friendly name
+  // and department (request 75). The search box matches them too (GET /devices?q=).
+  {
+    key: 'assigned_user',
+    header: 'User (PC helper)',
+    label: 'User (from PC helper)',
+    defaultVisible: true,
+    sort: (d) => d.assigned_user ?? null,
+    cell: (d) => (d.assigned_user ? <Clip text={d.assigned_user} className="max-w-[10rem]" /> : DASH),
+    hideBelow: 'xl',
+  },
+  {
+    key: 'alias',
+    header: 'Name (PC helper)',
+    label: 'Name (from PC helper)',
+    sort: (d) => d.alias ?? null,
+    cell: (d) => (d.alias ? <Clip text={d.alias} className="max-w-[12rem]" /> : DASH),
+    hideBelow: 'xl',
+  },
+  {
+    key: 'department',
+    header: 'Department',
+    label: 'Department',
+    sort: (d) => d.department ?? null,
+    cell: (d) => (d.department ? <Clip text={d.department} className="max-w-[10rem]" /> : DASH),
+    hideBelow: 'xl',
+  },
   {
     key: 'users',
     header: 'Users',

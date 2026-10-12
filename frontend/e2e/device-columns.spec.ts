@@ -6,7 +6,8 @@ import { expect, test, type Page } from '@playwright/test'
 import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage } from './helpers'
 
 // The type is a small line under the hostname in the default set (the Type column is one tick away).
-const DEFAULT_HEADERS = ['Hostname', 'Status', 'Branch → Room', 'IP', 'Internet', 'Last used']
+// 'User (PC helper)': who normally uses the PC, as typed in Orbit Setup (request 75).
+const DEFAULT_HEADERS = ['Hostname', 'Status', 'Branch → Room', 'IP', 'Internet', 'Last used', 'User (PC helper)']
 
 function table(page: Page) {
   return page.getByRole('table', { name: 'Devices' })
@@ -62,10 +63,10 @@ test.describe('Device list columns', () => {
     expect(fit.scroll, `table ${fit.scroll}px in a ${fit.client}px card (${fit.widths})`).toBeLessThanOrEqual(fit.client + 1)
     await expectNoOverflow(page, 'devices 1440')
 
-    const button = page.getByRole('button', { name: /^Columns: 6 of \d+ shown$/ })
+    const button = page.getByRole('button', { name: /^Columns: 7 of \d+ shown$/ })
     // The total comes from the column registry (other columns may be added later).
     const total = Number((await button.getAttribute('aria-label'))?.match(/of (\d+)/)?.[1])
-    expect(total).toBeGreaterThanOrEqual(17)
+    expect(total).toBeGreaterThanOrEqual(20)
     await button.click()
     const menu = page.getByRole('menu')
     await expect(menu).toBeVisible()
@@ -213,5 +214,47 @@ test.describe('Device list columns', () => {
     await a11yBothThemes(page, 'security page')
     await expectNoOverflow(page, 'security 1440')
     watch.expectClean()
+  })
+
+  test('the PC helper columns: user (default), name and department, searchable and sortable', async ({ page }) => {
+    const watch = watchPage(page)
+    await page.goto('/devices')
+    const id = await deviceId(page, 'HO-R2-PC03')
+    const details = { alias: 'Dealer desk seven', assigned_user: 'Kavita Ramaswamy Iyer', department: 'Back office' }
+    expect((await page.request.patch(`/api/devices/${id}`, { data: details })).status()).toBe(200)
+    try {
+      await page.reload()
+      await settle(page)
+      // Search by what was typed in the helper: the user, the name, the department.
+      for (const q of ['ramaswamy', 'dealer desk seven', 'back office']) {
+        await page.getByRole('textbox', { name: 'Search devices' }).fill(q)
+        await settle(page)
+        await expect(table(page).locator('tbody tr').filter({ hasText: 'HO-R2-PC03' }), q).toHaveCount(1)
+      }
+      const row = table(page).locator('tbody tr').filter({ hasText: 'HO-R2-PC03' })
+      await expect(row).toContainText('Kavita Ramaswamy Iyer') // default column
+      await page.getByRole('button', { name: /^Columns/ }).click()
+      const menu = page.getByRole('menu')
+      await menu.getByRole('menuitemcheckbox', { name: 'Name (from PC helper)', exact: true }).click()
+      await menu.getByRole('menuitemcheckbox', { name: 'Department', exact: true }).click()
+      await page.keyboard.press('Escape')
+      expect(await headers(page)).toEqual([...DEFAULT_HEADERS, 'Name (PC helper)', 'Department'])
+      await expect(row).toContainText('Dealer desk seven')
+      await expect(row).toContainText('Back office')
+
+      // Empty values show a dash; the column sorts.
+      await page.getByRole('textbox', { name: 'Search devices' }).fill('')
+      await settle(page)
+      await expect(table(page).locator('tbody tr').filter({ hasText: 'HO-R1-PC01' })).toContainText('—')
+      const header = table(page).locator('thead th').filter({ hasText: 'User (PC helper)' })
+      await header.getByRole('button').click()
+      await expect(header).toHaveAttribute('aria-sort', /ascending|descending/)
+      await page.mouse.move(0, 0)
+      await expectNoOverflow(page, 'devices, helper columns, 1440')
+      watch.expectClean()
+    } finally {
+      await page.request.patch(`/api/devices/${id}`, { data: { alias: null, assigned_user: null, department: null } })
+      await page.evaluate(() => localStorage.removeItem('orbit-device-columns'))
+    }
   })
 })
