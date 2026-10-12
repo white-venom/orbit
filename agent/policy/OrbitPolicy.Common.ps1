@@ -1113,9 +1113,9 @@ function Get-OrbitWouldChange {
     # Report mode: what enforcing would change, as short text ("Deny_Write is missing, should be 1; ...").
     param($Ctx, $Desired, [string]$Setting, $State, [datetime]$NowUtc)
     if ($null -ne $Desired.ClipLog) {
-        $cur = Read-OrbitClipboardLevel $Ctx
-        if ($cur -ceq $Desired.ClipLog) { return 'nothing would change' }
-        return "would change: the copy report from '$cur' to '$($Desired.ClipLog)'"
+        # Report mode keeps the default in force (the file says so after this run).
+        if ($script:ClipboardDefault -ceq $Desired.ClipLog) { return 'nothing would change' }
+        return "would change: the copy report from '$($script:ClipboardDefault)' to '$($Desired.ClipLog)'"
     }
     $diff = @()
     if (-not $Desired.Permissive) {

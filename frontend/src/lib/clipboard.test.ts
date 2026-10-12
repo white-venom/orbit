@@ -71,8 +71,8 @@ describe('helpers', () => {
     expect(isClipKind(null)).toBe(false)
   })
   it('hints for RDP apps', () => {
-    expect(appHint('rdpclip')).toMatch(/branch PC/)
-    expect(appHint('MSTSC.exe')).toMatch(/RDP server/)
+    expect(appHint('rdpclip')).toMatch(/connects from/)
+    expect(appHint('MSTSC.exe')).toMatch(/inside a Remote Desktop session/)
     expect(appHint('excel')).toBeNull()
     expect(appHint(null)).toBeNull()
   })

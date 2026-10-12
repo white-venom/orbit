@@ -16,8 +16,8 @@ from . import __version__, policy_signing
 from .agent_updates import RateLimiter
 from .agent_updates import seed_demo as seed_demo_agent_updates
 from .bootstrap import ensure_admin, warn_insecure
-from .config import Settings, get_settings
 from .clipboard import clipboard_loop
+from .config import Settings, get_settings
 from .data_usage import usage_loop
 from .db import Base, make_engine, make_sessionmaker, run_migrations
 from .discovery import build_runner, discovery_loop

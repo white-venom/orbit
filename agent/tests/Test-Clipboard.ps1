@@ -40,10 +40,10 @@ function Add-Result([string]$Name, [bool]$Ok, [string]$Detail = '') {
     Write-Host ('{0}  {1}  {2}' -f $(if ($Ok) { 'PASS' } else { 'FAIL' }), $Name, $Detail) -ForegroundColor $(if ($Ok) { 'Green' } else { 'Red' })
 }
 
-function Invoke-Clip([string[]]$Extra = @()) {
+function Invoke-Clip([string[]]$Extra = @(), [string]$Dir = $Clip) {
     $env:ORBIT_DATA_DIR = Join-Path $Root 'pd'
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    try { $out = & $Ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Collector -ClipDir $Clip -StateFile $StateFile @Extra 2>&1 } finally { $ErrorActionPreference = $old }
+    try { $out = & $Ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Collector -ClipDir $Dir -StateFile $StateFile @Extra 2>&1 } finally { $ErrorActionPreference = $old }
     $std = @($out | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n"
     $err = @($out | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n"
     $obj = $null
@@ -141,7 +141,7 @@ try {
     [IO.File]::WriteAllText($foreign, 'x')
     $r = Invoke-Clip
     Add-Result 'an empty file of an ended session (older than 2 days) is deleted; a fresh one and other names stay' (-not (Test-Path -LiteralPath $old) -and (Test-Path -LiteralPath $fresh) -and (Test-Path -LiteralPath $foreign) -and $r.Code -eq 0)
-    $r = Invoke-Clip @('-ClipDir', (Join-Path $Root 'missing'))
+    $r = Invoke-Clip -Dir (Join-Path $Root 'missing')
     Add-Result 'no clip folder (old installer): an empty value, no error' ($r.Code -eq 0 -and @($r.Json.records).Count -eq 0 -and $null -eq $r.Json.error) $r.Out
 
     # ============================================================ 4. the installer's clip folder ACL

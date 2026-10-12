@@ -51,7 +51,7 @@ namespace Orbit
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
 
-        [StructLayout(LayoutKind.Sequential)]
+        [StructLayout(LayoutKind.Sequential, Pack = 4)]   // BY_HANDLE_FILE_INFORMATION (FILETIMEs are 4-byte aligned)
         struct FileInfo
         {
             public uint Attributes;
@@ -190,6 +190,7 @@ try {
 } catch { $state = @{} }
 
 $err = $null
+$output = $null
 $more = $false
 $open = New-Object System.Collections.Generic.List[object]
 $records = New-Object System.Collections.Generic.List[object]
@@ -211,7 +212,7 @@ try {
         $keep = $false
         try {
             if (-not $SkipOwnerCheck) {
-                $owner = $fs.GetAccessControl([Security.AccessControl.AccessControlSections]::Owner).GetOwner([Security.Principal.SecurityIdentifier]).Value
+                $owner = $fs.GetAccessControl().GetOwner([Security.Principal.SecurityIdentifier]).Value   # from the open handle
                 if ($owner -ne $sid) { continue }   # not written by that user's tray
             }
             $len = $fs.Length
@@ -265,18 +266,25 @@ try {
         $taken[$f.Name] = 1 + $(if ($taken.ContainsKey($f.Name)) { $taken[$f.Name] } else { 0 })
         $f['Last'] = $pk.Entry.End
     }
-    # ---- bookmarks forward; a fully read file is truncated
+    # ---- where each file's bookmark goes
     foreach ($f in $open) {
         $t = $(if ($taken.ContainsKey($f.Name)) { $taken[$f.Name] } else { 0 })
         $new = $f.Offset
         if ($t -eq $f.Entries.Count) { $new = $f.ScanEnd }   # all its records went (bad lines after them too)
         elseif ($t -gt 0) { $new = [int64]$f.Last }
         if ($t -lt $f.Entries.Count -or $f.ScanEnd -lt $f.Length) { $more = $true }
-        if ($new -ge $f.Length) { $f.Stream.SetLength(0); $state.Remove($f.Name) }
-        elseif ($new -gt 0) { $state[$f.Name] = $new }
+        $f['New'] = $new
+    }
+    # The value first, then the files: a run that fails before this point changes nothing (at least once; the backend
+    # keeps each record once).
+    $output = ConvertTo-Json -InputObject ([ordered]@{ v = 1; records = [object[]]$records.ToArray(); more = [bool]$more; error = $null }) -Depth 6 -Compress
+    foreach ($f in $open) {
+        if ($f.New -ge $f.Length) { $f.Stream.SetLength(0); $state.Remove($f.Name) }   # fully read: emptied
+        elseif ($f.New -gt 0) { $state[$f.Name] = $f.New }
     }
 } catch {
     $err = 'clipboard: ' + $_.Exception.Message
+    $output = $null
 } finally {
     foreach ($f in $open) { try { $f.Stream.Dispose() } catch { } }
 }
@@ -287,6 +295,7 @@ try {
     $tmp = $StateFile + '.tmp'
     [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject @{ files = $state } -Compress))
     if (Test-Path -LiteralPath $StateFile) { [IO.File]::Replace($tmp, $StateFile, [NullString]::Value) } else { [IO.File]::Move($tmp, $StateFile) }
-} catch { if (-not $err) { $err = 'clipboard: bookmarks not saved: ' + $_.Exception.Message } }
+} catch { }   # the next run reads from the last saved bookmark again (records are deduplicated by the backend)
 
-Write-OrbitJson ([ordered]@{ v = 1; records = @($records); more = [bool]$more; error = $err }) -Depth 6
+if ($output) { [Console]::Out.Write($output) }
+else { Write-OrbitJson ([ordered]@{ v = 1; records = @(); more = $true; error = $err }) -Depth 3 }

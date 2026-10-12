@@ -1,7 +1,7 @@
 """The copy-paste report API (app/clipboard.py, docs/clipboard-report.md).
 
-- GET /reports/clipboard        ?from=&to=&branch_id=&room_id=&device_id=&username=&kind=   summary, a bar per day, top
-                                                                                            users and apps, the newest rows
+- GET /reports/clipboard        ?from=&to=&branch_id=&room_id=&device_id=&username=&kind=
+                                summary, a bar per day, top users and apps, the newest rows
 - GET /reports/clipboard.xlsx   same filters: sheets Copies, By user, By app, About (audited)
 - GET /reports/clipboard/{id}   one record with every detail (a record with a text preview: the view is audited)
 

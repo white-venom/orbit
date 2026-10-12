@@ -226,7 +226,11 @@ def test_rights_and_scope(admin: TestClient) -> None:
     ids = seed(admin)
     br1 = {"all": False, "branch_ids": [branch_id(admin, "BR1")]}
     nobody = staff_client(admin, "noclip", ["devices.view", "reports.work_hours"], br1)
-    for path in ("/api/reports/clipboard", "/api/reports/clipboard.xlsx", f"/api/reports/clipboard/{ids['text:excel']}"):
+    for path in (
+        "/api/reports/clipboard",
+        "/api/reports/clipboard.xlsx",
+        f"/api/reports/clipboard/{ids['text:excel']}",
+    ):
         assert nobody.get(path, params=RANGE).status_code == 403, path
     staff = staff_client(admin, "clipstaff", ["reports.clipboard"], br1)
     body = staff.get("/api/reports/clipboard", params=RANGE).json()
@@ -266,7 +270,7 @@ def test_retention_removes_old_copies(admin: TestClient) -> None:
     assert kinds["clipboard"]["days"] == 90 and kinds["clipboard"]["label"] == "Copy-paste report"
 
 
-# ---- the clipboard_log setting (restrictions) -------------------------------------------------------------------------
+# ---- the clipboard_log setting (restrictions) ------------------------------------------------------------------------
 
 
 def test_clipboard_log_setting(admin: TestClient) -> None:

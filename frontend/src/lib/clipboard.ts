@@ -139,8 +139,8 @@ export function sizeText(r: Pick<ClipRow, 'kind' | 'length' | 'files_count' | 'f
 /** One line on what the app name means, or null for an ordinary app. */
 export function appHint(app: string | null | undefined): string | null {
   const a = (app ?? '').toLowerCase().replace(/\.exe$/, '')
-  if (a === 'rdpclip') return 'Copied on the branch PC and sent through Remote Desktop.'
-  if (a === 'mstsc') return 'Copied on an RDP server from the Remote Desktop window (the data came from the other PC).'
+  if (a === 'rdpclip') return 'Copied on the PC the user connects from, and brought into this Remote Desktop session (recorded by type only).'
+  if (a === 'mstsc') return 'Copied inside a Remote Desktop session (on the server), and brought to this PC (recorded by type only).'
   return null
 }
 

@@ -93,6 +93,11 @@ try {
     $polOk = ($keys -contains 'orbit.policy') -and (Test-KeyAllowed $rules 'orbit.policy') -and ($confText -match '(?m)^UserParameter=orbit\.policy,.*\\collectors\\policy\.ps1"\s*$') -and
              ($polBlock -match 'delay: 5m') -and ($polBlock -match 'timeout: 30s') -and ($polBlock -match 'history: 7d') -and ($polBlock -match 'value_type: TEXT')
     Add-Result 'agent 0.3.0 key orbit.policy: in the template (5m, 30s, 7d, text), allowed and in orbit.conf' $polOk
+    # The copy-paste report: orbit.clipboard (1m, 30s, 7d, text, discard unchanged), the same way.
+    $clipBlock = [regex]::Match([IO.File]::ReadAllText($TemplateYaml), '(?ms)^\s+key: orbit\.clipboard\s*$.*?(?=^\s+- uuid:|^\s+discovery_rules:)').Value
+    $clipOk = ($keys -contains 'orbit.clipboard') -and (Test-KeyAllowed $rules 'orbit.clipboard') -and ($confText -match '(?m)^UserParameter=orbit\.clipboard,.*\\collectors\\clipboard\.ps1"\s*$') -and
+              ($clipBlock -match 'delay: 1m') -and ($clipBlock -match 'timeout: 30s') -and ($clipBlock -match 'value_type: TEXT') -and ($clipBlock -match 'DISCARD_UNCHANGED_HEARTBEAT')
+    Add-Result 'copy-paste report key orbit.clipboard: in the template (1m, 30s, text, discard unchanged), allowed and in orbit.conf' $clipOk
 
     # ------------------------------------------------------------ 3. orbit.conf
     $ups = @(Get-Content -LiteralPath $OrbitConf | Where-Object { $_ -match '^UserParameter=' })

@@ -199,6 +199,7 @@ namespace Orbit.Tray
         DetailsForm details;
         AboutForm about;
         readonly UsbAccessMenu usb;   // "Ask IT for USB access..." while USB storage is blocked here (UsbAccess.cs)
+        readonly ClipboardLog clip;   // the copy-paste report (ClipboardLog.cs); null when it could not start
 
         [DllImport("kernel32.dll")]
         static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr min, IntPtr max);
@@ -219,6 +220,7 @@ namespace Orbit.Tray
             icon = new NotifyIcon { Icon = iconOff, Text = "Orbit", ContextMenuStrip = menu, Visible = true };
             icon.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowDetails(); };
             usb = new UsbAccessMenu(menu, icon, iconOn);
+            try { clip = new ClipboardLog(); } catch (Exception) { clip = null; }   // the icon works without it
 
             timer = new System.Windows.Forms.Timer { Interval = 60000 };
             timer.Tick += delegate
@@ -247,6 +249,7 @@ namespace Orbit.Tray
             icon.Text = status.Tooltip;   // at most 63 characters
             if (details != null && !details.IsDisposed) details.Fill(status);
             usb.Refresh();
+            if (clip != null) clip.Refresh();
         }
 
         static void Trim()
@@ -315,6 +318,7 @@ namespace Orbit.Tray
             {
                 timer.Dispose();
                 usb.Dispose();
+                if (clip != null) clip.Dispose();   // the last copy records are written first
                 icon.Visible = false;
                 icon.Dispose();
             }
@@ -461,6 +465,7 @@ namespace Orbit.Tray
                 head = "What IT can do on this PC:";
                 text.Add("Help you remotely (with a notice on the screen), take a screenshot, restart or shut down the PC with a warning first, install software and show messages.");
                 text.Add("Orbit collects hardware and software lists, network and security status, sign-ins, work hours, time per app, printers, USB devices and crashes.");
+                text.Add("Orbit records copies (when, from which app, what kind and how big) and the names of files copied to USB drives; not the copied text, unless IT turns on a short preview.");
                 text.Add("Orbit never records keystrokes, never reads chats, email or your files, and never records the screen all day.");
             }
             AddLabel(head, FStrong, 24, 104, 510);
@@ -566,6 +571,8 @@ namespace Orbit.Tray
                 // "Ask IT for USB access" (UsbAccess.cs): status file, menu item, request body, header, answers. After the
                 // drawing above (visual styles must be set before the first window).
                 foreach (var c in UsbAccess.SelfChecks()) Check(c.Item1, c.Item2, c.Item3);
+                // The copy-paste report (ClipboardLog.cs): rules, limits, records and the writer (no clipboard listener).
+                foreach (var c in ClipboardSelfTest.Checks()) Check(c.Item1, c.Item2, c.Item3);
                 if (!string.IsNullOrEmpty(render))
                 {
                     // Its window goes into a subfolder (the main folder holds the Setup pages and the two tray windows).

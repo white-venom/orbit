@@ -50,6 +50,7 @@ permission      = "devices.view" | "devices.manage" | "rdp.view" | "lines.view" 
                 | "messages.send"                                                            // phase 2b, group "Remote"
                 | "updates.install"                                                          // phase 2b, group "Scripts and software"
                 | "reports.work_hours" | "reports.app_usage" | "reports.compliance"          // phase 2b, group "Reports"
+                | "reports.clipboard"                                                        // the copy-paste report, group "Reports"
                 | "firewall.control" | "audit.view"
 ```
 `super_admin` implicitly has every permission, plus user management. At most **2** active super admins can exist. The catalog with labels and groups is `GET /permissions` (`backend/app/permissions.py`).
@@ -1212,6 +1213,33 @@ ComplianceDevice = { id, hostname, alias, type, branch_name, room_name, assigned
 - Excel: strings are always text cells (a value like `=cmd` never becomes a formula), characters Excel can't store are dropped, times are IST, the header row is frozen and has a filter.
 - The work-hours and app-usage files are written by a small streaming writer (`reports.XlsxStream`: plain SpreadsheetML, inline strings, rows streamed into the zip): a month of the whole office (57,000 app rows) takes about 0.6 s instead of 3.8 s with openpyxl. Same sheets, headers, formats and column widths. The compliance file keeps openpyxl.
 
+### Copy-paste report (`app/clipboard.py`, `routers/clipboard.py`, migration `0025`; `docs/clipboard-report.md`)
+What was copied on the Windows PCs (the Orbit tray app, every session) and which files went to USB drives. **Copies only: Windows has no paste event.** Right `reports.clipboard` (group Reports); only devices in the user's **manage** scope (personal data, like work hours). Dates are IST days, both included; default today; at most 366 days.
+
+| Method | Path | Query | Returns |
+|---|---|---|---|
+| GET | `/reports/clipboard` | `from, to, branch_id?, room_id?, device_id?, username?` (contains, any case), `kind?` | `ClipboardReport` (422 for a bad date range or kind) |
+| GET | `/reports/clipboard.xlsx` | the same | Excel: sheets **Copies** (every row, oldest first, at most 500,000; IST time, user, PC, branch, room, session, app, window, type, size, characters, files, bytes, USB drive, file names, format, SHA-256, preview), **By user**, **By app**, **About**. Audit `report.clipboard_download {from, to, …filters, rows, previews, kind?}` |
+| GET | `/reports/clipboard/{id}` | – | `ClipDetail`; 404 when unknown or outside the manage scope. A record **with a preview**: audit `report.clipboard_preview_view` (target device) `{id, at, user, hostname}` |
+
+```
+ClipKind = "text" | "files" | "image" | "other" | "excluded" | "throttled" | "usb"
+ClipRow = { id, at, device_id, hostname, alias|null, branch_name|null, room_name|null, username, session_id|null, kind: ClipKind,
+            app|null,                       // process name; "rdpclip" = came from the PC the user connects from, "mstsc" = came from an RDP session
+            length|null,                    // text: characters
+            files_count|null, files_bytes|null,   // files / usb (bytes of the listed files)
+            image_w|null, image_h|null, drive|null,   // drive: usb, "E: (KINGSTON)"
+            has_preview: bool }             // the list never carries the text
+ClipDetail = ClipRow & { window_title|null, sha256|null, files: [{name, size|null}] (≤ 50), format|null, preview|null }
+ClipboardReport = { start, end, as_of,
+                    summary: { copies, usb_files, pcs, users, excluded, throttled },   // copies = text + files + image + other + excluded
+                    by_kind: { <ClipKind>: n },
+                    per_day: [{ day, copies, usb_files }],      // every IST day of the range, oldest first
+                    top_users: [{ username, copies, usb_files }] (≤ 10), top_apps: [{ app, copies }] (≤ 10),
+                    items: ClipRow[] (newest first, ≤ 2000), total_rows, truncated, note }
+```
+- Data: the agent item `orbit.clipboard` (`docs/zabbix-items.md`), read every minute by `clipboard_loop` (zabbix mode), each record kept once per device (`key`). A preview is kept only while the device's `clipboard_log` is `preview` (enforced); it is dropped on arrival otherwise. The restriction setting `clipboard_log` (off | metadata | preview, default metadata): `docs/policy-contract.md` section 6.
+
 ### Message to PCs, Windows Update install
 Two more control job kinds with the control guard rails (right → devices → approved → manage scope → step-up), the Jobs page (`kind=message` → `messages.send`, `windows.update` → `updates.install`; `GET /control/devices?right=` takes both) and **Retry**.
 
@@ -1253,6 +1281,7 @@ Old history is deleted once a night (`app/retention.py`, `retention_loop`, demo 
 | `jobs` | finished `control_jobs` (done / cancelled, no device queued, waiting or running) + their `control_job_targets` | 180 | 30 | `created_at` |
 | `device_events` | `device_events` (USB, crashes, admin changes) | 365 | 30 | the event |
 | `pc_activity` | `user_activity_days` + `app_usage_days` (work hours, app usage) | 400 | 30 | the IST day |
+| `clipboard` | `clipboard_events` (the copy-paste report) | 90 | 30 | the copy |
 
 Maximum 3650 days each. Jobs kept whatever their age: one a stored screenshot points at, and the newest job of each power schedule. The same night also deletes screenshots older than `screenshots.keep_days`. Kept by their own rule (not here): sites per device 90 days, data used per card 400 days. `pc_data`'s daily clean-up (zabbix mode) uses the same settings.
 
@@ -1383,6 +1412,8 @@ USB storage, downloads, copy-paste in RDP sessions and the other blocks (`app/re
 The RDP-host profile comes **before** room and branch on purpose: RDP servers sit in the server room and shared PCs in ordinary rooms, and a room profile written for desk PCs (no RDP clipboard rules, Wi-Fi only, screen lock) must never land on a server many people work on; a profile set on that one server still wins. Profiles never merge: settings a profile has "off" stay off even if a less specific profile enforces them. Then **exceptions** (`restriction_exceptions`, one per device and setting, with a note) replace **single settings** of that one device on top of whichever profile won (source `exception`); everything else comes from the profile. The device page and the compliance list show where each setting came from (`source`: `exception`, `device`, `rdp_hosts`, `room`, `branch`, `default`, `none`). Last, while an **unlock** is active the agent treats that one setting as off until its end time, and the **emergency pause** sends every PC an empty policy.
 
 **First start** (no profile yet, `ensure_defaults`): the plan's five profiles **IT (open)**, **Standard office**, **Back office / KYC**, **Dealer desk (Trading PC)**, **RDP servers / shared PCs**, every setting in **report** mode; `default` = Standard office, `rdp_hosts` = RDP servers / shared PCs. Nothing is enforced until a super admin switches a setting to Enforce.
+
+**Record-only setting `clipboard_log`** (the copy-paste report, policy-contract §6): `off` · `metadata` · `preview`; default profiles `metadata` (report). It blocks nothing: never stricter or looser (no loosening confirmation, applied in market hours), unlocks refused (409 `nothing_to_unlock`), and it is sent only to devices whose `orbit.policy` has reported it once (`PolicyContext.capable`), so older engines never see it.
 
 **App settings** (super admin + step-up): `restrictions.change_window` `{start: "23:45", end: "08:00", weekends: true}` (IST; start after end = overnight), `restrictions.unlock_max_minutes` (240; 5–1440), `restrictions.paused` `{on, by, at, reason}`.
 

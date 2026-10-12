@@ -37,6 +37,7 @@ const SCREENS: Screen[] = [
   { name: 'rdp', path: '/rdp', heading: 'RDP sessions' },
   { name: 'logins', path: '/logins', heading: 'Login history' },
   { name: 'security', path: '/security', heading: 'Security' },
+  { name: 'copy-paste', path: '/reports/copy-paste', heading: 'Copy-paste' },
   { name: 'lines', path: '/lines', heading: 'Lines' },
   { name: 'firewalls', path: '/firewalls', heading: 'Firewalls' },
   { name: 'networks', path: '/networks', heading: 'Networks' },
