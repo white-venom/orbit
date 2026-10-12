@@ -69,6 +69,7 @@ VERSION_RE = re.compile(r'^\d{1,4}\.\d{1,4}\.\d{1,6}$')
 PATH_RE = re.compile(r'^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$')
 HEX64_RE = re.compile(r'^[0-9a-f]{64}$')
 DASHBOARD_RE = re.compile(r'^https://[A-Za-z0-9.-]+(:\d{1,5})?$')
+O_BINARY = getattr(os, 'O_BINARY', 0)  # Windows only (the tests); 0 on Linux
 # DER prefix of DigestInfo(SHA-256) for EMSA-PKCS1-v1_5 (RFC 8017, section 9.2, note 1).
 SHA256_DIGEST_INFO = bytes.fromhex('3031300d060960864801650304020105000420')
 
@@ -269,7 +270,7 @@ def extract_package(tar_path, dest, file_map):
                 os.makedirs(os.path.dirname(target), 0o755, exist_ok=True)
                 h = hashlib.sha256()
                 src = tar.extractfile(m)
-                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0),
+                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | O_BINARY,
                              0o755 if m.mode & 0o111 else 0o644)
                 with os.fdopen(fd, 'wb') as out:
                     while True:
@@ -679,7 +680,7 @@ class Updater(object):
                 os.makedirs(self.stage_root, 0o700)
             os.chmod(self.stage_root, 0o700)
             tar_path = os.path.join(self.stage_root, 'orbit-agent-linux-%s.tar.gz' % target)
-            fd = os.open(tar_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+            fd = os.open(tar_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0) | O_BINARY, 0o600)
             with os.fdopen(fd, 'wb') as f:
                 f.write(pkg)
             extract_package(tar_path, stage, file_map)

@@ -10,6 +10,8 @@
                               trusts https://orbit:8443 and MeshCentral
       bin\orbit-zabbix.psk    the Zabbix key (agent\installer\bin\orbit-zabbix.psk or -ZabbixPskPath; copied into the
                               tarball only, never into the repo). -RequirePsk refuses to build without one.
+      bin\update-pubkey.txt   the update key (agent\installer\update-pubkey.txt, the same as Windows): the device's
+                              signed updater (updater\orbit_updater.py) installs only packages signed with it
       README-INSTALL.txt      the three commands for the Linux device
     The result goes to your Downloads folder. Tests, caches, logs and compiled Python files are left out.
 
@@ -204,7 +206,7 @@ try {
     if ($hasPsk) { Copy-Item -LiteralPath $pskSource -Destination (Join-Path $stageTop 'bin\orbit-zabbix.psk') -Force }
     # The update key (the same as Windows): the device's signed updater (updater/orbit_updater.py) accepts only
     # packages signed with it. Public, not a secret.
-    $updateKey = Join-Path $Agent 'installer\update-pubkey.txt'
+    $updateKey = Join-Path (Split-Path -Parent $Linux) 'installer\update-pubkey.txt'   # agent\installer (of -AgentDir's agent)
     if (Test-Path -LiteralPath $updateKey -PathType Leaf) { Copy-Item -LiteralPath $updateKey -Destination (Join-Path $stageTop 'bin\update-pubkey.txt') -Force }
     else { Write-Warning 'No agent\installer\update-pubkey.txt: devices installed from this tarball take no automatic updates.' }
     # Zabbix packages for machines without internet: install-orbit-linux.sh installs one only when it matches this
@@ -239,7 +241,8 @@ Ubuntu / Debian / Mint, Red Hat / Rocky / Alma / Fedora, SUSE. You need sudo on 
 3. Open the dashboard  https://orbit:8443  (or https://192.168.5.67:8443).
    The device appears under Pending within about 2 minutes. Approve it into a room.
 
-Updates: run the same steps with a newer Orbit-Agent-Linux tarball (Linux devices take no automatic updates yet).
+Updates: automatic. Every 15 minutes the device asks Orbit and installs the Linux agent version rolled out on the
+dashboard (signed packages only; log /var/log/orbit/update.log). The same steps with a newer tarball also upgrade it.
 "@
     [IO.File]::WriteAllText((Join-Path $stageTop 'README-INSTALL.txt'), ($readme -replace "`r`n", "`n"), (New-Object Text.UTF8Encoding($false)))
 

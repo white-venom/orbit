@@ -7,7 +7,7 @@ This contract is shared by the backend (`backend/`) and the frontend (`frontend/
 - **Auth:** a session cookie `orbit_session` (httpOnly, SameSite=Strict, Secure outside dev) that holds a signed JWT. The browser never reads it.
   - Every route needs a session, except:
     - `POST /api/auth/login`, `GET /api/auth/options` (what the sign-in page offers) and `GET /api/health`;
-    - the PC's own routes with its update identity: `/api/agent/update-check`, `/api/agent/report`, `/api/agent/files/*`, `/api/agent/details` (see "Agent updates", "Orbit Setup");
+    - the PC's own routes with its update identity: `/api/agent/update-check`, `/api/agent/report`, `/api/agent/files/*`, `/api/agent/details` (see "Agent updates", "Orbit Setup"), `POST /api/agent/push` (see "Live updates");
     - the PC's routes with a one-time job token: `GET /api/agent/packages/download`, `POST /api/agent/screenshots`;
     - `GET /api/agent-installer/download?token=` (a 1-hour link);
     - Orbit Setup's `/api/setup/*`: the install code is the key; `download-info` and `Orbit-Setup.exe` are public for the `/get` page.
@@ -664,9 +664,11 @@ Every call sends `Authorization: Orbit-Agent <id>`, the PC's random update ident
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| GET | `/agent/update-check` | `?device_key=&version=x.y.z` | `UpdateCheck` (below). Unknown device key: `{update:false, reason:"unknown_device"}` and nothing is stored. |
+| GET | `/agent/update-check` | `?device_key=&version=x.y.z[&platform=linux]` | `UpdateCheck` (below). Unknown device key: `{update:false, reason:"unknown_device"}` and nothing is stored. The Linux updater sends `platform=linux`; Windows updaters send nothing. A platform that is not the device's own (`Device.os`) gets `{update:false, reason:"wrong_platform"}`. |
 | POST | `/agent/report` | `{device_key, version, target_version?, status: "started"\|"updated"\|"failed"\|"rejected", error?}` | `204`. `version` = installed now. `updated` also sets the device's `agent_version`. 404 `unknown_device`. |
 | GET | `/agent/files/{version}/{name}` | – | The file, only for registered versions and only `manifest.json`, `manifest.sig`, `rollback.json`, `rollback.sig`, `orbit-agent-<v>.zip`; else 404. |
+| GET | `/agent/files/linux/{version}/{name}` | – | The same for registered **Linux** versions (`<packages dir>/linux/<v>/`, package `orbit-agent-linux-<v>.tar.gz`). |
+| GET | `/agent/latest` | `?device_key=&version=x.y.z&platform=windows\|linux` | **No identity needed, no database write** (agent 0.3.1 session helpers). `{update, reason, version, kind, check_after_seconds}`: the offer `/agent/update-check` would make, without download addresses. Its own rate limit: 10 per 10 min per device key (separate from update-check). 422 for a bad version. |
 
 ```
 UpdateCheck = {
@@ -684,13 +686,14 @@ UpdateCheck = {
 - **Which rollout governs a device:** rollouts are checked newest first; the first that matches wins, even when paused (the device then waits). `devices` targets match by id (always 100 %); `branches` by the device's room's branch; `rooms` by room; `all` = every non-retired agent device (`pc`, `server`, `rdp_server`, `shared_pc`, `rdp_client` with `discovered_by: "agent"`). A share below 100 % takes the devices whose stable bucket `SHA-256("<rollout id>:<device_key>") mod 100` is below it, so widening only adds devices.
 - **Offer:** target > installed → `upgrade`. Target < installed → only for a `rollback` rollout with a valid (unexpired) signed rollback authorization, else `newer_installed` / `rollback_not_signed`. Files missing on disk → `package_missing` (always the case for demo versions).
 - The device key matches `devices.device_key` exactly, or after removing characters outside `[A-Za-z0-9._:-]` (the installer's HostMetadata spelling).
+- **Platforms (migration 0024):** every published version has `platform` `windows` or `linux` (unique per platform + version, so one number can exist once on each). Linux packages: `manifest.json` with `product: "orbit-agent-linux"`, `package: "orbit-agent-linux-<v>.tar.gz"`, and must list `install-orbit-linux.sh`, `updater/orbit_updater.py` and `VERSION`; same key, signature and rollback rules (`rollback.json` product `orbit-agent-linux`). A rollout covers only devices of its version's platform, also for `all`, `branches` and `rooms`; `reason` may also be `wrong_platform`.
 
 ### Admin routes (super admin only; staff get `403 forbidden`; every write is audited)
 Everything that sends code to PCs needs a step-up (`403 step_up_required`, see Auth): creating a rollout or rollback, resuming one, widening its share (a higher `percent`) and resetting a PC's update identity. Pausing and narrowing never ask. Staff always get `forbidden` first, never the password prompt.
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | GET | `/agent-updates` | – | `AgentUpdatesPage` |
-| POST | `/agent-updates/rollouts` | `{version, kind: "update"\|"rollback", target: "devices"\|"branches"\|"rooms"\|"all", target_ids: int[], percent: 1..100}` | `201 AgentRollout`. 404 unknown version; 422 empty or unknown targets (devices must be agent devices); 409 `rollback_not_signed` for a rollback without a valid authorization. Audit `agent_update.rollout` / `agent_update.rollback` (target `agent_rollout`). |
+| POST | `/agent-updates/rollouts` | `{version, platform?: "windows"\|"linux", kind: "update"\|"rollback", target: "devices"\|"branches"\|"rooms"\|"all", target_ids: int[], percent: 1..100}` | `201 AgentRollout`. `platform` left out: the Windows version of that number, else the Linux one. 404 unknown version; 422 empty or unknown targets (picked devices must be agent devices **of the version's platform**); 409 `rollback_not_signed` for a rollback without a valid authorization. Audit `agent_update.rollout` / `agent_update.rollback` (target `agent_rollout`, detail with `platform`). |
 | POST | `/agent-updates/rollouts/{id}/pause` · `/resume` | – | `AgentRollout`. Audit `agent_update.pause` / `agent_update.resume`. |
 | PATCH | `/agent-updates/rollouts/{id}` | `{percent: 1..100}` | `AgentRollout`. 422 for a `devices` rollout. Audit `agent_update.percent` (with `from_percent`). |
 | POST | `/agent-updates/devices/{device_id}/reset-identity` | – | `204`. The next identity is trusted. Audit `agent_update.reset_identity`. |
@@ -699,15 +702,18 @@ Everything that sends code to PCs needs a step-up (`403 step_up_required`, see A
 AgentUpdatesPage = { as_of, latest_version|null, versions: AgentVersion[], rollouts: AgentRollout[] (newest first),
                      devices: AgentDevice[], totals: {devices, updated, pending, failed, not_checking_in, no_rollout,
                      no_agent_version},
-                     linux_devices: LinuxAgentDevice[],   // Linux devices, apart: never in devices, totals or rollouts
-                     linux_installer_version|null }       // the newest Orbit-Agent-Linux-<v>.tar.gz on the server
+                     linux_devices: LinuxAgentDevice[],   // Linux devices, apart: never in devices or totals
+                     linux_installer_version|null,        // the newest Orbit-Agent-Linux-<v>.tar.gz on the server
+                     latest_linux_version|null }          // the newest published Linux version (latest_version: Windows)
 LinuxAgentDevice = { device_id, hostname, type, branch_name|null, room_name|null,
                      current_version|null,     // the Linux agent's own version line (0.1.x), not a Windows release
-                     newer_installer: bool|null, last_seen_at|null }  // true: re-run the newer Linux installer on it
-AgentVersion = { id, version, built_at|null, published_at, published_by, notes, file_count, package_size, package_sha256,
-                 key_id, min_installer_version, source_commit|null, demo: bool, files_present: bool,
-                 rollback_available: bool, rollback_expires_at|null, devices_on: int }
-AgentRollout = { id, version, kind, target, target_ids, target_labels: string[], percent, paused, created_at, created_by,
+                     newer_installer: bool|null, last_seen_at|null,   // true: a newer Linux installer is on the server
+                     // Linux agents with the updater take Linux rollouts: the same fields as AgentDevice
+                     state, target_version|null, error|null, rollout_id|null, last_check_at|null, last_report_at|null }
+AgentVersion = { id, version, platform: "windows"|"linux", built_at|null, published_at, published_by, notes, file_count,
+                 package_size, package_sha256, key_id, min_installer_version, source_commit|null, demo: bool,
+                 files_present: bool, rollback_available: bool, rollback_expires_at|null, devices_on: int }
+AgentRollout = { id, version, platform: "windows"|"linux", kind, target, target_ids, target_labels: string[], percent, paused, created_at, created_by,
                  updated_at, devices_governed, devices_updated, devices_failed,
                  state: "active"|"paused"|"finished"|"superseded" }  // superseded: newer rollouts decide for all the
                  // devices it covers; finished: every device it decides for runs its version (no Pause on either)
@@ -1313,11 +1319,13 @@ Admin → Agent updates → **Releases** (`app/agent_releases.py`, routes in `ro
 | `update/manifest.json`, `update/manifest.sig`, `update/orbit-agent-<v>.zip` | the signed update package, checked exactly like `agent_update_cli register` |
 | `installer/Orbit-Agent-Installer-<v>.zip` | the installer zip for new PCs: size and SHA-256 as `release.json` names; it must hold `agent/VERSION` = `<v>` and an `agent/installer/update-pubkey.txt` Orbit trusts |
 
+**Linux releases** (`New-OrbitRelease.ps1 -Linux` → `Orbit-Release-Linux-<v>.zip`): the same 6 members and checks with `product: "orbit-agent-linux"`, `update/orbit-agent-linux-<v>.tar.gz` (a Linux update package, see Agent updates → Platforms) and `installer/Orbit-Agent-Linux-<v>.tar.gz`, which must hold `Orbit-Agent-Linux-<v>/VERSION` = `<v>` and `Orbit-Agent-Linux-<v>/bin/update-pubkey.txt` with a key Orbit trusts. Stored as `packages/linux/<v>/` and `installers/Orbit-Agent-Linux-<v>.tar.gz` + `.release.json` / `.release.sig`; registered with `platform: "linux"`.
+
 Storage: the Docker volume `orbit-releases` (`ORBIT_AGENT_RELEASES_DIR`, `/srv/orbit-releases`, read-write for the backend only): `packages/<v>/` and `installers/Orbit-Agent-Installer-<v>.zip` + `.release.json` / `.release.sig`. Nothing is pruned. Everything that serves packages or installers (update check, `/agent/files/{version}/{name}`, `/agent-installer*`, `/setup/*`) looks in the host-published folder first, then here; for installers, a copy with a matching signed release wins.
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| GET | `/agent-updates/releases` | – | `{as_of, installer_version\|null, installer_in_use\|null, warning\|null, trusted_key_ids[], max_upload_bytes, releases[]}`. Each release: `{version, source: "host"\|"uploaded", published_at\|null, published_by\|null, built_at\|null, built_by\|null, notes, key_id\|null, demo, update_registered, update_present, installer: {filename, size_bytes, sha256, built_at, source, signed}\|null, used_for_new_installs, devices_on, rollouts}`, newest version first, every version known from the published versions and the installer zips. No IPs. Super admin. |
+| GET | `/agent-updates/releases` | – | `{as_of, installer_version\|null, installer_in_use\|null, warning\|null, trusted_key_ids[], max_upload_bytes, releases[]}`. Each release: `{version, source: "host"\|"uploaded", published_at\|null, published_by\|null, built_at\|null, built_by\|null, notes, key_id\|null, demo, update_registered, update_present, installer: {filename, size_bytes, sha256, built_at, source, signed}\|null, used_for_new_installs, devices_on, rollouts, platform: "windows"\|"linux"}`, Windows releases newest first, then Linux releases newest first (their installer is the `.tar.gz`; `used_for_new_installs` = the newest Linux installer). No IPs. Super admin. |
 | POST | `/agent-updates/releases/preflight` | `{size_bytes, filename?}` | `{ok: true, max_bytes}`. Asks "confirm it's you" before the browser sends the big file (super admin + step-up); 413 `too_large`, 507 `not_enough_space`, 422 for 0 bytes. |
 | POST | `/agent-updates/releases` | the bundle, `Content-Type: application/octet-stream` (streamed to disk, at most 300 MB) | `201 {version, result: "uploaded", message, registered, update: "added"\|"same", installer: "added"\|"same", key_id, installer_sha256}`, or `200` with `result: "already_uploaded"` for an identical upload. Super admin + step-up; 10 uploads per admin per hour (429). Refusals (nothing is stored): 422 `not_a_release`, `bad_signature`, `bad_release`, `wrong_files`, `bad_package`, `release_mismatch`, `installer_mismatch`, `bad_installer`, `unsafe_path`, `unexpected_file`, `damaged`; 413 `too_large`; 409 `version_exists` / `release_exists` / `installer_exists` (that version is already on the server with other content, host-published or uploaded), 409 `no_trusted_key`. Audit `agent_update.release_upload` (target `agent_version`) or `agent_update.release_refused` (`code`, `reason`). |
 | POST | `/agent-updates/installer-version` | `{version: "x.y.z"\|null}` | The releases page. Which installer "Install agent", new 1-hour links and Orbit Setup give out (`null` = always the newest; app setting `agent.installer_version`). Super admin + step-up; 404 `no_installer` for a version with no zip. Audit `agent_update.installer_version` (`from`, `to`). If the chosen zip disappears later, everything falls back to the newest and `warning` says so. |
@@ -1481,3 +1489,13 @@ Statuses: `ok`, `possible_move`, `moved`, `role_misuse`, `unknown`, `snoozed`.
 | GET | `/rooms/{id}/ip-ranges` | - | `{items: [{id, room_id, start_ip, end_ip, label, size, created_by, created_at}]}` |
 | POST | `/rooms/{id}/ip-ranges` | `{start_ip, end_ip?, label?}` (`start_ip` may be a CIDR such as `192.168.5.0/26`, or one address) | `201` the range |
 | DELETE | `/rooms/{id}/ip-ranges/{range_id}` | - | `204` |
+
+## Live updates (`app/live_events.py`, `routers/live.py`, docs/live-updates.md)
+Tiny "this changed" messages, never data: the browser refetches through the normal routes above (their permission checks stay the only way to read data). No migration, no new port.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/live/stream` | `last?` (the last message id this tab saw; an automatic reconnect sends `Last-Event-ID` instead) | `text/event-stream` (`Cache-Control: no-cache, no-transform`). Session cookie like every dashboard route (401 without; the sign-in is checked again every minute and the stream ends when it is no longer valid). Starts with `retry: 5000`, then `{"t":"hello"}`, or `{"t":"resync"}` when messages were sent since `last`. Frames `id: <n>` + `data: <Message>`; a comment `: hb` every 20 s. Ends after 30 minutes (the browser reconnects). 429 `too_many_streams` past 8 per user or 300 in all. |
+| POST | `/agent/push` | `{device_key, kinds: ("usb"\|"sessions"\|"idle")[] (1-3), at?, usb?: <the orbit.usb JSON, {events: [...]}>}`, at most 64 KB; `Authorization: Orbit-Agent <update identity>` (as `/agent/policy`: never claimed here, failed checks counted apart) | `{stored}` (new USB events). 401 no identity; 403 `agent_identity_mismatch` / `agent_identity_unknown`; 404 `unknown_device`; 413 `too_large`; 422 an unknown kind or a bad body; 429 past 20 per device per minute or 600 in all (`Retry-After`). Only the USB kinds of `usb.events` are stored, deduplicated by `key` with the Zabbix item `orbit.usb`, and turned into alerts at once. "sessions" / "idle" only tell open dashboards to refresh. |
+
+`Message`: `{"t":"device","id":<device id>,"what":["status"|"events"|"sessions"|"logons"|"idle"]}` (only for devices in the user's scope, with `devices.view` or `rdp.view`), `{"t":"devices"}` (more than 50 devices changed at once; same rights), `{"t":"alerts"}` (`alerts.view`), `{"t":"placement"}` (`placement.view`), `{"t":"sessions"}` (`rdp.view`), `{"t":"resync"}`, `{"t":"hello"}`.

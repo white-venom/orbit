@@ -138,6 +138,28 @@ Get-Content C:\ProgramData\Orbit\update.log -Tail 20
 ```
 `-VerifyOnly` checks in, downloads and verifies, but does not install.
 
+## Helper version check (agent 0.3.1)
+The session helper (the hidden `OrbitSessionHelper.ps1` in every signed-in session, also RDP) keeps the PC's agent current without waiting for the 15-minute schedule:
+- **Stale helper:** every 30 seconds it compares the version it started with against `C:\Program Files\Orbit\version.txt`. A different version means an update replaced it: it starts the installed helper and ends.
+- **Newer version waiting:** every 15 minutes (plus up to 3 minutes of jitter; the first check 1–5 minutes after sign-in) it asks Orbit read-only `GET /api/agent/latest?device_key=…&version=…` (no identity, nothing secret, TLS pinned to the Orbit root CA like the updater). When Orbit offers another version (a newer one, or a signed rollback), it runs `schtasks /run /tn "\Orbit\Orbit Agent Update"`, so the SYSTEM updater starts now. The updater still checks in with its own identity and verifies every signature and hash; the helper decides nothing.
+- **Limits:** all sessions of a PC share `C:\ProgramData\Orbit\helper-trigger.txt`: one question per 15 minutes and at most one start per 30 minutes per PC. Users may write that file but not delete it; it is only ever read as two times, so editing it can at most delay or hurry this shortcut (the task's own schedule stays).
+- **What it needs:** the updater (0.3.1+) writes `C:\Program Files\Orbit\helper-update.json` (dashboard + device key; users can only read it) and creates `helper-trigger.txt` on every run. `Install-Orbit.ps1` (also `-Upgrade`) lets **Users read and run** that one task (`(A;;GRGX;;;BU)` added to the task's security; SYSTEM and Administrators keep full control; no change or delete). The task runs only the installed, signed updater with its fixed arguments.
+- **Log:** one line per start in `%LOCALAPPDATA%\Orbit\session-helper.log` of that user.
+- Test (no admin, fakes only): `powershell -ExecutionPolicy Bypass -File agent\tests\Test-HelperUpdate.ps1`.
+
+## Linux updates
+Linux devices have their own signed update channel and version line (`agent\linux\VERSION`, 0.1.x). The first Linux version with the updater must be installed once by hand (run its `install-orbit-linux.sh` with sudo); after that the device updates itself.
+- **On the device:** `orbit-agent-update.timer` (root) starts `/opt/orbit/updater/orbit_updater.py` 5 minutes after boot and every 15 minutes (up to 5 minutes of random wait). It asks `update-check` with `platform=linux` and its update identity (`/var/lib/orbit/update-id`), trusts only `/opt/orbit/orbit-root-ca.crt`, checks `manifest.sig` with `/opt/orbit/update-pubkey.txt` (the same key as Windows; pure-Python RSA check, no extra packages), then the package hash and every file. An older version needs a signed rollback authorization.
+- **Install:** it unpacks into `/var/lib/orbit/update/<version>/` (root only), keeps a copy of the running agent as `/var/lib/orbit/update/previous/`, and runs the package's own `install-orbit-linux.sh --upgrade` (keeps role, server, Zabbix key, MeshCentral agent).
+- **First run:** the new version must say so in `version.txt`, its root collector must run, the zabbix user must read the same device key with the new collector, and `zabbix-agent2` must be running. Otherwise the previous agent is put back (its own installer) and the update is reported **Failed** with the reason; it is tried again after 15 min, 30 min, … up to 24 h.
+- **Report:** started / updated / failed / rejected, like Windows. The Linux devices card on **Agent updates** shows the same states.
+- **Build a Linux release:** `.\infra\tools\New-OrbitRelease.ps1 -Linux -Notes "0.1.1: …"` → `%USERPROFILE%\Orbit-releases\Orbit-Release-Linux-<v>.zip`: the signed update package `orbit-agent-linux-<v>.tar.gz` (agent\linux without tests, caches and `bin\`, plus `bin\update-pubkey.txt` and the root CA; never the Zabbix key or MeshCentral files) and the installer tarball for new devices (built with `New-OrbitLinuxInstaller.ps1`, which now also ships `bin\update-pubkey.txt`; `-InstallerTarball` reuses one). Upload it under **Releases** like a Windows release.
+- **Roll out:** **Roll out** on the Linux version row. A Linux version only ever reaches Linux devices (also for *All devices*, branches and rooms); a Windows version never reaches them. Pick Linux devices by branch, room or *All devices* (the device picker lists Windows devices).
+- **Check by hand:** `sudo /usr/bin/python3 -I /opt/orbit/updater/orbit_updater.py --verify-only`, `sudo tail -20 /var/log/orbit/update.log`, `journalctl -u orbit-agent-update`.
+- The old way still works: running a newer `install-orbit-linux.sh` upgrades in place.
+- Linux has no per-user session helper (idle time comes from `loginctl`), so there is nothing to restart in user sessions: the collectors run as a new process for every Zabbix item.
+- Test (any OS, no root): `python -m unittest discover -s agent/linux/tests` (`test_updater.py`).
+
 ## Rotate the signing key (rarely)
 1. `.\infra\tools\New-OrbitAgentSigningKey.ps1 -Rotate -WithPassphrase` keeps the old key as *previous* and writes the new public key to the repo. Commit it.
 2. Raise `agent\VERSION` and run `Publish-OrbitAgentUpdate.ps1 -UsePreviousKey` (or `New-OrbitRelease.ps1 -UsePreviousKey`). This package is signed with the old key, which the PCs trust, and it carries the new public key.
@@ -156,4 +178,7 @@ Get-Content C:\ProgramData\Orbit\update.log -Tail 20
 | Installer zips copied with `-Upload` | `/opt/orbit/agent-installer/` (every version is kept; `-Keep N` keeps only the newest N) |
 | Updater on a PC | `C:\Program Files\Orbit\updater\updater.ps1`, task `\Orbit\Orbit Agent Update` |
 | Updater log and state | `C:\ProgramData\Orbit\update.log`, `update-state.json`, staging in `update\` |
+| Session helper's update check | `C:\Program Files\Orbit\helper-update.json` (read-only for users), `C:\ProgramData\Orbit\helper-trigger.txt`, `%LOCALAPPDATA%\Orbit\session-helper.log` |
+| Linux updater | `/opt/orbit/updater/orbit_updater.py`, `orbit-agent-update.timer`; log `/var/log/orbit/update.log`; state `/var/lib/orbit/update-state.json`; staging and the previous agent in `/var/lib/orbit/update/` |
+| Linux packages | Uploaded: `/srv/orbit-releases/packages/linux/<version>/`; host-published: `/opt/orbit/agent-packages/linux/<version>/` (`agent_update_cli register … --platform linux`) |
 | Test (no install, temp folder only) | `powershell -ExecutionPolicy Bypass -File agent\tests\Test-Updater.ps1` |

@@ -632,13 +632,17 @@ function Read-UsbState { param([string]$Path)
 }
 
 function Save-UsbState { param([string]$Path, $State)
+    # "recent" (Orbit Live, Merge-UsbRecent) is optional: callers that don't set it save an empty list.
+    $recent = @()
+    if ($State -is [Collections.IDictionary]) { if ($State.Contains('recent')) { $recent = @($State['recent'] | Where-Object { $null -ne $_ }) } }
+    elseif ($State.PSObject.Properties['recent']) { $recent = @($State.recent | Where-Object { $null -ne $_ }) }
     $present = [ordered]@{}
     foreach ($k in @($State.present.Keys | Sort-Object)) { $present[$k] = ConvertTo-UsbStateEntry $State.present[$k] }
     $doc = [ordered]@{
         v = 1; snapshot_at = (ConvertTo-OrbitIso $State.snapshot_at); boot_at = (ConvertTo-OrbitIso $State.boot_at); present = $present
         seen_ghost = $State.seen_ghost; bookmarks = $State.bookmarks; power_bm = $State.power_bm; pending = @($State.pending)
-        recent = @($State.recent | Where-Object { $null -ne $_ })
-        setup = $(if ($State.setup) { [ordered]@{ at = (ConvertTo-OrbitIso $State.setup.at); ok = $State.setup.ok } } else { $null })
+        recent = $recent
+        setup =$(if ($State.setup) { [ordered]@{ at = (ConvertTo-OrbitIso $State.setup.at); ok = $State.setup.ok } } else { $null })
     }
     $dir = Split-Path -Parent $Path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
