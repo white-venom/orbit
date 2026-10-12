@@ -42,7 +42,7 @@ import { StepUpGate, stepUpStore, STEP_UP_CANCELLED, STEP_UP_CANCELLED_MESSAGE, 
 import type { AgentRollout, AgentRolloutInput, AgentUpdatesPage } from './agent-updates'
 import type { AgentInstallerInfo, AgentInstallerLink } from './install-agent'
 import type { NetworkDevices } from './network-devices'
-import { isUpdatingResponse, reportBackendFailure, reportBackendOk } from './updating'
+import { isProxyFailure, isUpdatingResponse, reportBackendFailure, reportBackendOk, reportUpdatingResponse } from './updating'
 import type { DeviceDataUsage, DeviceSites, FleetSites, SiteRange, TopUsers, UsageRange } from './data-usage'
 
 export class ApiError extends Error {
@@ -126,8 +126,9 @@ async function send<T>(method: string, path: string, body?: unknown, query?: Que
       body: body !== undefined ? JSON.stringify(body) : undefined,
     })
   } catch (e) {
-    // The server can't be reached (it is restarting, or the network dropped): the UpdatingOverlay decides what to show.
-    reportBackendFailure()
+    // The server can't be reached (it is restarting, or the network dropped): lib/updating.ts checks /api/health
+    // before the UpdatingOverlay shows anything. An aborted request is ignored there.
+    reportBackendFailure(e)
     throw e
   }
   if (res.status === 204) return undefined as T
@@ -140,7 +141,10 @@ async function send<T>(method: string, path: string, body?: unknown, query?: Que
       data = { detail: text }
     }
   }
-  if (isUpdatingResponse(res.status, data)) reportBackendFailure()
+  // Caddy's maintenance answer shows the overlay at once; a proxy's bare 502/504 only starts a health check; any
+  // other answer (also the backend's own 502/503/504 with a code) means the backend is up.
+  if (isUpdatingResponse(res.status, data)) reportUpdatingResponse()
+  else if (isProxyFailure(res.status, data)) reportBackendFailure()
   else reportBackendOk()
   if (!res.ok) {
     const d = (data ?? {}) as { detail?: unknown; code?: string }
