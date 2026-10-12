@@ -21,17 +21,31 @@ from typing import Any
 MARKER = "orbit_api"
 DEFAULT_PORTS = {"fortigate": 443, "sophos": 4444}
 _HEX = re.compile(r"^[0-9a-f]{64}$")
+_SHA1 = re.compile(r"^[0-9a-f]{40}$")
+# Invisible marks that come along when a fingerprint is copied (the Windows certificate dialog adds U+200E).
+_INVISIBLE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
+# A leading label as browsers, openssl and FortiOS print it: "SHA-256", "SHA256 Fingerprint=", "sha256/".
+_LABEL = re.compile(r"^(?:sha[\s\-]?256)?\s*(?:fingerprint)?\s*[:=/]?\s*")
 
 
 def normalize_fingerprint(value: str) -> str:
-    """'AB:CD:..' / 'ab cd ..' / 'sha256/abcd..' -> 64 lowercase hex characters. ValueError if not SHA-256."""
-    text = value.strip().lower()
-    if text.startswith("sha256"):
-        text = text[6:].lstrip(":=/ ")
+    """'AB:CD:..' / 'ab cd ..' / 'sha256/abcd..' / 'SHA256 Fingerprint=AB:..' -> 64 lowercase hex characters.
+    ValueError if it is not a SHA-256 fingerprint."""
+    text = _LABEL.sub("", _INVISIBLE.sub("", value).strip().lower(), count=1)
     text = re.sub(r"[\s:\-]", "", text)
+    if _SHA1.match(text):
+        raise ValueError(
+            "api_cert_sha256: that is a SHA-1 fingerprint (40 hex characters); Orbit needs the SHA-256 one (64)"
+        )
     if not _HEX.match(text):
         raise ValueError("api_cert_sha256 must be a SHA-256 fingerprint (64 hex characters, colons allowed)")
     return text
+
+
+def pretty_fingerprint(hex_value: str) -> str:
+    """'ab12..' -> 'AB:12:..', the way browsers and FortiOS show it, so people can compare it by eye."""
+    v = hex_value.upper()
+    return ":".join(v[i : i + 2] for i in range(0, len(v), 2))
 
 
 @dataclass

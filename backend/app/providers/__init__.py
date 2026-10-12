@@ -18,6 +18,8 @@ def build_provider(settings: Settings) -> Provider:
             switch_group=settings.zabbix_switch_group,
             syslog_dir=settings.syslog_dir or None,
             line_group=settings.zabbix_line_group,
+            firewall_group=settings.zabbix_firewall_group,
+            firewall_source_ip=settings.firewall_source_ip,
         )
     from .demo import DemoProvider
 

@@ -1,4 +1,4 @@
-import { SNMP_AUTH_PROTOCOLS, SNMP_PRIV_PROTOCOLS, type SnmpV3Value } from '@/lib/snmp'
+import { SNMP_AUTH_LABEL, SNMP_AUTH_PROTOCOLS, SNMP_PRIV_LABEL, SNMP_PRIV_PROTOCOLS, type SnmpV3Value } from '@/lib/snmp'
 import { Field, Input, NativeSelect } from '@/components/ui/form'
 import { PasswordInput } from '@/components/ui/password-input'
 
@@ -15,12 +15,15 @@ export function SnmpV3Fields({
   onChange,
   saved = false,
   userLabel = 'Username',
+  privHelp,
   errors = {},
 }: {
   value: SnmpV3Value
   onChange: (patch: Partial<SnmpV3Value>) => void
   saved?: boolean
   userLabel?: string
+  /** Shown under the privacy protocol, e.g. which option a firewall's "AES" is. */
+  privHelp?: string
   errors?: Partial<Record<'user' | 'authPass' | 'privPass', string | null>>
 }) {
   return (
@@ -34,7 +37,7 @@ export function SnmpV3Fields({
             {saved ? <option value="">Keep saved</option> : null}
             {SNMP_AUTH_PROTOCOLS.map((v) => (
               <option key={v} value={v}>
-                {v.toUpperCase()}
+                {SNMP_AUTH_LABEL[v]}
               </option>
             ))}
           </NativeSelect>
@@ -45,13 +48,13 @@ export function SnmpV3Fields({
           <PasswordInput {...p} kind="secret" autoComplete="new-password" value={value.authPass} onChange={(e) => onChange({ authPass: e.target.value })} />
         )}
       </Field>
-      <Field label="Privacy protocol">
+      <Field label="Privacy protocol" help={privHelp}>
         {(p) => (
           <NativeSelect {...p} value={value.privProto} onChange={(e) => onChange({ privProto: e.target.value as SnmpV3Value['privProto'] })}>
             {saved ? <option value="">Keep saved</option> : null}
             {SNMP_PRIV_PROTOCOLS.map((v) => (
               <option key={v} value={v}>
-                {v.toUpperCase()}
+                {SNMP_PRIV_LABEL[v]}
               </option>
             ))}
           </NativeSelect>

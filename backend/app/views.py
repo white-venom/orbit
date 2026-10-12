@@ -580,4 +580,6 @@ def firewall_out(fw: Firewall, fl: FirewallLive | None) -> FirewallOut:
         snmp_connected=fl.snmp_connected,
         snmp_saved=fw.snmp_secret is not None,
         api_saved=fw.api_token_secret is not None,
+        snmp_error=None if fl.snmp_connected else fl.snmp_error,
+        api_error=None if fl.api_connected else fl.api_error,
     )

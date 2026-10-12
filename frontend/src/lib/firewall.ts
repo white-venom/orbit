@@ -1,12 +1,17 @@
 // Firewall add/edit form: validation and request bodies (monitoring settings only; control is phase 4).
 import { emptySnmpV3, snmpV3Body, snmpV3Touched, type SnmpV3Value } from './snmp'
-import type { Firewall, FirewallBrand, FirewallInput, Line } from './types'
+import type { Firewall, FirewallBrand, FirewallInput, FirewallTestResult, Line } from './types'
 
 export const BRAND_LABEL: Record<FirewallBrand, string> = { fortigate: 'FortiGate', sophos: 'Sophos' }
 /** HTTPS admin port Orbit uses when none is saved (same as backend firewalls/credentials.py). */
 export const DEFAULT_API_PORT: Record<FirewallBrand, number> = { fortigate: 443, sophos: 4444 }
 /** The prep guide's SNMPv3 privacy protocol: FortiGate AES256, Sophos "AES" (= AES128). */
 export const DEFAULT_PRIV: Record<FirewallBrand, 'aes256' | 'aes128'> = { fortigate: 'aes256', sophos: 'aes128' }
+/** Under the privacy protocol: the firewall's own names, the most common mismatch ("AES" is AES-128). */
+export const PRIV_HELP: Record<FirewallBrand, string> = {
+  fortigate: 'Same as on the FortiGate: its "AES" is AES-128, "AES256" is AES-256.',
+  sophos: 'Same as on the Sophos: its "AES" is AES-128.',
+}
 
 /** No stats at all yet: SNMP not answering and no CPU, memory, sessions or uptime. */
 export function firewallHasNoData(f: Pick<Firewall, 'snmp_connected' | 'cpu_pct' | 'mem_pct' | 'sessions' | 'uptime_seconds'>): boolean {
@@ -17,16 +22,46 @@ export function firewallHasNoData(f: Pick<Firewall, 'snmp_connected' | 'cpu_pct'
 export const CONNECT_STEPS: Record<FirewallBrand, string[]> = {
   fortigate: [
     'On the FortiGate, create an SNMPv3 user "orbit" (read-only, authPriv: SHA256 + AES256) and allow SNMP on the LAN interface, only from the Orbit server.',
-    'In Zabbix, add a host with an SNMPv3 interface on the management IP and the template "FortiGate by SNMP".',
+    'Enter that SNMPv3 user and its passwords here (Edit). Orbit adds the firewall to Zabbix with the template "FortiGate by SNMP".',
     'Optional: send syslog to the Orbit server (UDP 514) for "Threats blocked", and create a read-only API user for the Test button.',
-    'Click Test connection here. CPU, memory and uptime appear within 5 minutes.',
+    'Click Test connection here. It says what is still missing; CPU, memory and uptime appear within 5 minutes.',
   ],
   sophos: [
     'On the Sophos, turn on the SNMP agent and add an SNMPv3 user "orbit" that accepts queries only from the Orbit server; tick SNMP for the LAN zone.',
-    'In Zabbix, add a host with an SNMPv3 interface on the management IP and the template "Orbit Sophos SFOS by SNMP".',
+    'Enter that SNMPv3 user and its passwords here (Edit). Orbit adds the firewall to Zabbix with the template "Orbit Sophos SFOS by SNMP".',
     'Optional: add the Orbit server as a syslog server (UDP 514, Device standard format), and an API admin with a read-only profile for the Test button.',
-    'Click Test connection here. CPU, memory and uptime appear within 5 minutes.',
+    'Click Test connection here. It says what is still missing; CPU, memory and uptime appear within 5 minutes.',
   ],
+}
+
+export type ConnKind = 'ok' | 'off' | 'fail' | 'untested'
+
+/**
+ * One connection (SNMP or API) on the firewall card: its state in words and, when it fails, the reason with what
+ * to ask the firewall team for (from the server). An API login that hasn't been tested since the server started is
+ * "not tested yet", not a failure: only Test connection checks the API.
+ */
+export function connectionView(
+  f: Pick<Firewall, 'snmp_connected' | 'snmp_saved' | 'snmp_error' | 'api_connected' | 'api_saved' | 'api_error'>,
+  part: 'snmp' | 'api',
+): { kind: ConnKind; label: string; reason: string | null } {
+  const name = part === 'snmp' ? 'SNMP' : 'API'
+  const ok = part === 'snmp' ? f.snmp_connected : f.api_connected
+  const saved = part === 'snmp' ? f.snmp_saved : f.api_saved
+  const reason = (part === 'snmp' ? f.snmp_error : f.api_error) || null
+  if (ok) return { kind: 'ok', label: `${name} connected`, reason: null }
+  if (!saved && !reason) return { kind: 'off', label: `${name} not set up`, reason: null }
+  if (part === 'api' && !reason) return { kind: 'untested', label: 'API not tested yet', reason: null }
+  return { kind: 'fail', label: `${name} not answering`, reason }
+}
+
+/** The two lines of a Test connection result. Demo mode sends one combined message only. */
+export function testResultLines(r: Pick<FirewallTestResult, 'message' | 'snmp_message' | 'api_message'>): { label: string | null; text: string }[] {
+  if (!r.snmp_message && !r.api_message) return [{ label: null, text: r.message }]
+  const out: { label: string | null; text: string }[] = []
+  if (r.snmp_message) out.push({ label: 'SNMP', text: r.snmp_message })
+  if (r.api_message) out.push({ label: 'API', text: r.api_message })
+  return out
 }
 /** Where the full steps are, in plain words (the file is docs/setup/04-firewall-prep.md in the Orbit folder). */
 export const CONNECT_GUIDE = 'setup guide 04 (firewall preparation)'
@@ -63,17 +98,26 @@ export function mgmtIpHint(value: string): string | null {
   return 'This is a public address. Orbit usually reaches the firewall on its LAN address (10.x, 172.16–31.x or 192.168.x).'
 }
 
-/** 'AB:CD:…' / 'ab cd …' / 'sha256/abcd…' → 64 lowercase hex characters, or null. Mirrors the server. */
+// Invisible marks that come along when a fingerprint is copied (the Windows certificate dialog adds U+200E).
+const INVISIBLE_RE = /[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g
+// A leading label as browsers, openssl and FortiOS print it: "SHA-256", "SHA256 Fingerprint=", "sha256/".
+const LABEL_RE = /^(?:sha[\s-]?256)?\s*(?:fingerprint)?\s*[:=/]?\s*/
+
+function fingerprintHex(value: string): string {
+  return value.replace(INVISIBLE_RE, '').trim().toLowerCase().replace(LABEL_RE, '').replace(/[\s:-]/g, '')
+}
+
+/** 'AB:CD:…' / 'ab cd …' / 'sha256/abcd…' / 'SHA256 Fingerprint=AB:…' → 64 lowercase hex characters, or null. Mirrors the server. */
 export function normalizeFingerprint(value: string): string | null {
-  let text = value.trim().toLowerCase()
-  if (text.startsWith('sha256')) text = text.slice(6).replace(/^[:=/ ]+/, '')
-  text = text.replace(/[\s:-]/g, '')
+  const text = fingerprintHex(value)
   return /^[0-9a-f]{64}$/.test(text) ? text : null
 }
 
 export function fingerprintError(value: string): string | null {
   if (!value.trim()) return null
-  return normalizeFingerprint(value) ? null : 'A SHA-256 fingerprint has 64 hex characters (colons are fine)'
+  if (normalizeFingerprint(value)) return null
+  if (/^[0-9a-f]{40}$/.test(fingerprintHex(value))) return 'This is the SHA-1 fingerprint (40 hex characters). Copy the SHA-256 one (64).'
+  return 'A SHA-256 fingerprint has 64 hex characters (colons are fine)'
 }
 
 export function portError(value: string): string | null {

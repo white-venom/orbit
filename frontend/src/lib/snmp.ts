@@ -5,7 +5,24 @@ export type SnmpAuthProto = NonNullable<SwitchSnmp['auth_protocol']>
 export type SnmpPrivProto = NonNullable<SwitchSnmp['priv_protocol']>
 
 export const SNMP_AUTH_PROTOCOLS: SnmpAuthProto[] = ['sha256', 'sha512', 'sha384', 'sha224', 'sha1', 'md5']
-export const SNMP_PRIV_PROTOCOLS: SnmpPrivProto[] = ['aes128', 'aes256', 'aes192', 'des']
+export const SNMP_PRIV_PROTOCOLS: SnmpPrivProto[] = ['aes128', 'aes256', 'aes256c', 'aes192', 'des']
+
+/** Option labels with the names the firewalls show, so "AES" on a FortiGate or Sophos is matched to AES-128. */
+export const SNMP_AUTH_LABEL: Record<SnmpAuthProto, string> = {
+  sha256: 'SHA-256',
+  sha512: 'SHA-512',
+  sha384: 'SHA-384',
+  sha224: 'SHA-224',
+  sha1: 'SHA-1 (shown as "SHA")',
+  md5: 'MD5',
+}
+export const SNMP_PRIV_LABEL: Record<SnmpPrivProto, string> = {
+  aes128: 'AES-128 (shown as "AES")',
+  aes256: 'AES-256 ("AES256")',
+  aes256c: 'AES-256 Cisco ("AES256 Cisco")',
+  aes192: 'AES-192',
+  des: 'DES',
+}
 
 /** Form state. An empty protocol means "keep the saved one" (only offered when settings are saved). */
 export interface SnmpV3Value {

@@ -11,13 +11,13 @@ Each firewall needs 5 tasks. The Orbit host IP is **192.168.5.67**. The firewall
 | 5 | Syslog → 192.168.5.67 UDP 514, **with traffic and web filter logs** | "Threats blocked 24h", VPN up/down and admin events, and **data used per site** (Devices → a PC → Network → Sites, and Network → Internet usage) |
 
 - Keep all passwords/tokens in the password manager.
-  - SNMPv3 user and passwords go into **Zabbix** (host macros, see `infra/zabbix/README.md` → "Firewalls").
+  - SNMPv3 user and passwords go into **Orbit** (*Firewalls → Add/Edit*). Orbit creates the firewall's Zabbix host with them (secret host macros, see `infra/zabbix/README.md` → "Firewalls"); nobody types them into Zabbix.
   - The API login goes into **Orbit** (*Firewalls → Add/Edit*), where it is stored encrypted and never shown again.
 - Below, replace each `<...>` with your own values.
 - Nothing here is opened on the WAN side.
 
 ## Orbit's "Add firewall" form, field by field (added 2026-10-06)
-*Firewalls → Add firewall.* Only the top four are required; the rest can be added later with **Edit**. Order: the firewall admin does steps 2 and 3 below (and 5 for syslog) → you fill in the form → **Test connection** → the Orbit person creates the firewall's Zabbix host (step "Check"), because the stats come from Zabbix.
+*Firewalls → Add firewall.* Only the top four are required; the rest can be added later with **Edit**. Order: the firewall admin does steps 2 and 3 below (and 5 for syslog) → you fill in the form → **Test connection**. Saving the SNMPv3 settings makes Orbit create the firewall's Zabbix host (`orbit-fw-<id>`, template "FortiGate by SNMP" / "Orbit Sophos SFOS by SNMP"); the stats come from there.
 
 | Field | Required? | What it is | Where to get it |
 |---|---|---|---|
@@ -29,15 +29,32 @@ Each firewall needs 5 tasks. The Orbit host IP is **192.168.5.67**. The firewall
 | **SNMPv3 username** | No (needed for the stats: CPU, memory, sessions, WAN traffic, VPN) | The read-only SNMP user | Made by the firewall admin, step 2 (`orbit`). FortiGate GUI: *System → SNMP → SNMP v3 → Create New*. Sophos: *Administration → SNMP → SNMPv3 user*. |
 | **Auth protocol** | With SNMP | How the SNMP login is checked | Same as on the firewall: **SHA256** (step 2). |
 | **Auth password** | With SNMP (8+ characters) | SNMP password 1 | Chosen by the firewall admin in step 2. |
-| **Privacy protocol** | With SNMP | How SNMP data is encrypted | Same as on the firewall: FortiGate **AES256**, Sophos **AES** (= AES128). |
+| **Privacy protocol** | With SNMP | How SNMP data is encrypted | Same as on the firewall. The guide's FortiGate setting is **AES256** → "AES-256". A FortiGate or Sophos set to plain **"AES"** → "AES-128 (shown as "AES")" in Orbit. A mismatch shows as "could not decrypt" in Test connection. |
 | **Privacy password** | With SNMP (8+ characters) | SNMP password 2 | Chosen in step 2. |
 | **API username** | Sophos only, with an API login | The read-only API admin | Step 3 (`orbit-ro`). |
 | **API token** (FortiGate) / **API password** (Sophos) | No (needed for Test connection, the firewall panel and, later, control) | The read-only API key | FortiGate: step 3, *System → Administrators → Create New → REST API Admin* (read-only profile, trusted host 192.168.5.67/32); the key is shown **once**. Sophos: the `orbit-ro` admin's password. **Read-only only for now:** the control login comes with Phase 4. |
 | **API port** | No (empty = 443 FortiGate, 4444 Sophos) | The firewall's HTTPS admin port | FortiGate: *System → Settings → Administration Settings → HTTPS port* (CLI `get system global`, the `admin-sport` line). **The LAN interface must allow HTTPS admin access from 192.168.5.67** (*Network → Interfaces → the LAN port → Administrative Access → HTTPS*); on 6 Oct the HO box didn't answer on 443, 80, 4444, 8443 or 10443 from 192.168.5.67. |
-| **Certificate SHA-256** | No, but recommended | Pins the firewall's self-signed certificate | Open `https://<management IP>` (Sophos: `:4444`) on a LAN PC → the certificate → **SHA-256 fingerprint**, copy it (colons are fine). **Test connection** also shows the fingerprint it saw. |
+| **Certificate SHA-256** | No, but recommended | Pins the firewall's self-signed certificate | Open `https://<management IP>` (Sophos: `:4444`) on a LAN PC → the certificate → **SHA-256 fingerprint**, copy it (colons, spaces, upper or lower case and a "SHA256 Fingerprint=" label are all fine; not the SHA-1 one). **Test connection** also shows the fingerprint it saw. |
 | **WAN ports** (link a line) | No | Which internet line is plugged into which firewall port | Add the lines on the **Lines** page first. The port name: FortiGate *Network → Interfaces* (`wan1`, `wan2`), Sophos `Port2`… |
 
-After **Add firewall**: **Test connection** should say "SNMP OK" (once the Zabbix host exists) and "FortiOS API OK: FortiGate 40F, v7.x…". What the dashboard shows today: stats, model and firmware. The firewall's IPs, port-forwards and open ports come with the read-only firewall panel (`docs/project/PHASE4-PLAN.md` §3.6).
+After **Add firewall**: **Test connection** should say "SNMP OK" (Zabbix polls the new host within a minute) and "FortiOS API OK: FortiGate 40F, v7.x…". What the dashboard shows today: stats, model and firmware. The firewall's IPs, port-forwards and open ports come with the read-only firewall panel (`docs/project/PHASE4-PLAN.md` §3.6).
+
+### When Test connection fails (added 2026-10-12)
+Test connection and the firewall card give one line for SNMP and one for the API, naming the cause and what to ask the firewall team for. 192.168.5.67 below is the address the firewall sees Orbit come from (`ORBIT_FIREWALL_SOURCE_IP`).
+
+| Orbit says | Ask the firewall / network team |
+|---|---|
+| No SNMP answer … (timeout) | Allow SNMP from 192.168.5.67: SNMP admin access on the interface with the management IP, 192.168.5.67 allowed for the SNMPv3 user (trusted host / local-in policy), UDP 161 open on any firewall in between |
+| No network route from Orbit to … | A route and an allow rule from 192.168.5.67 to the management IP (UDP 161, TCP 443) |
+| … does not know the SNMPv3 user | The exact SNMPv3 username (capital letters matter) |
+| … rejected the SNMPv3 auth password or auth protocol (wrong digest) | The user's auth protocol (e.g. SHA-256); re-enter the auth password in Edit |
+| … could not decrypt Orbit's SNMP request | The privacy protocol ("AES" = AES-128, "AES256" = AES-256); re-enter the privacy password |
+| No answer from …:443 (timeout) / refused TCP 443 / closed the connection | HTTPS admin access from 192.168.5.67 on that interface, the HTTPS admin port (`admin-sport`), TCP 443 open on any firewall in between |
+| The HTTPS certificate … does not match the saved SHA-256 fingerprint | Which certificate the HTTPS admin page uses and its SHA-256 (both fingerprints are shown; nothing was sent) |
+| … did not accept the API token (HTTP 401) | Check or re-generate the REST API admin's key; its trusted hosts include 192.168.5.67 |
+| … refused the API request (HTTP 403) | Add 192.168.5.67 to the REST API admin's trusted hosts; read access in its admin profile |
+| … locked out 192.168.5.67 (HTTP 429) | Wait a few minutes, then test with the right token |
+| … redirects / has no FortiOS REST API / answered with a web page | That port is not the HTTPS admin port (often the SSL-VPN portal): ask for the admin port and enter it as API port |
 
 ---
 
@@ -124,7 +141,7 @@ config firewall local-in-policy
 end
 ```
 - Do **not** add `snmp` to `allowaccess` on a WAN interface.
-- In Zabbix: SNMPv3, security name `orbit`, authPriv, **SHA256** / **AES256**, template **FortiGate by SNMP**.
+- In Orbit (*Firewalls → Edit → SNMPv3*): user `orbit`, auth **SHA-256**, privacy **AES-256** (if the firewall has `set priv-proto aes`, pick **AES-128**). Orbit creates the Zabbix host with the template **FortiGate by SNMP**.
 
 ### 3. API admin, read-only (optional in Phase 1)
 ```
@@ -241,7 +258,7 @@ Orbit needs, for the policies that let the office out to the internet (LAN → W
    - Authorization algorithm: the strongest listed (**SHA256**, else SHA), password 1
    - Encryption algorithm: **AES**, password 2
 3. *Administration → Device access*: tick **SNMP** only for the **LAN** zone (the zone that reaches 192.168.5.67). Also tick **Ping/Ping6** for LAN, so Zabbix's ICMP check works.
-- In Zabbix: SNMPv3, security name `orbit`, authPriv, the same algorithms (Sophos "AES" = AES128), template **Orbit Sophos SFOS by SNMP** (`infra/zabbix/orbit-sophos-sfos-snmp.yaml`).
+- In Orbit (*Firewalls → Edit → SNMPv3*): user `orbit`, the same algorithms (Sophos "AES" = **AES-128**). Orbit creates the Zabbix host with the template **Orbit Sophos SFOS by SNMP** (import `infra/zabbix/orbit-sophos-sfos-snmp.yaml` once first).
 
 ### 3. API admin, read-only (optional in Phase 1)
 1. *Profiles → Device access → Add*: `Orbit read-only`. Set every area to **Read-only**.
@@ -272,8 +289,8 @@ In Orbit (*Firewalls → Add*): brand `sophos`, `mgmt_ip` = the LAN IP, **API us
 ---
 
 ## Check (done by the Orbit person)
-- Zabbix: create the SNMPv3 host (see `infra/zabbix/README.md` → "Firewalls") and click *Test* on the interface. The firewall's CPU/uptime should appear. After 5–10 minutes *Latest data* shows the interfaces (tag `interface`) and VPN tunnels.
-- Orbit: *Firewalls → the firewall → Test*. Expected: "SNMP OK." and, if an API login is saved, "FortiOS API OK: FortiGate 40F, v7.x…" / "SFOS API OK: login accepted…".
+- Orbit: *Firewalls → the firewall → Test*. The first test after saving the SNMPv3 settings creates the Zabbix host if it is missing (`orbit-fw-<id>`); test again a minute later. Expected: "SNMP OK." and, if an API login is saved, "FortiOS API OK: FortiGate 40F, v7.x…" / "SFOS API OK: login accepted…". Anything else: see "When Test connection fails" above.
+- Zabbix (optional check): host "Firewall <name>" in `Orbit/Firewalls`. After 5–10 minutes *Latest data* shows the interfaces (tag `interface`) and VPN tunnels.
 - In Orbit (*Firewalls → Edit → WAN ports*), link each line and set its **port** to the interface name Zabbix shows (e.g. `wan1`, `Port2`). The line then gets its traffic from that port.
 - Check syslog in the VM:
   ```

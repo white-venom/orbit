@@ -34,6 +34,12 @@ class Settings(BaseSettings):
     zabbix_switch_group: str = "Orbit/Switches"
     # Exchange lines get a Zabbix host ("orbit-line-<id>", ping checks of their probe IPs) in this group.
     zabbix_line_group: str = "Orbit/Lines"
+    # Firewalls with SNMP settings in Orbit get a Zabbix host ("orbit-fw-<id>", template "FortiGate by SNMP" or
+    # "Orbit Sophos SFOS by SNMP") in this group.
+    zabbix_firewall_group: str = "Orbit/Firewalls"
+    # The address firewalls see Orbit's SNMP and API traffic come from: the host's LAN IP behind the VM's NAT.
+    # Only used in the "ask the firewall team to allow ..." hints. Change it when Orbit moves to another host.
+    firewall_source_ip: str = "192.168.5.67"
     # Firewall syslog files (infra/syslog/syslog-ng.conf), read for "threats blocked 24h". Empty = off.
     syslog_dir: str = "/var/log/orbit-syslog"
     # Comma separated list, e.g. "http://localhost:5173,https://orbit.office.lan"
