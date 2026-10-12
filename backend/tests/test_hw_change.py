@@ -132,6 +132,10 @@ def test_repeat_does_not_duplicate(admin: TestClient) -> None:
 
 def test_alert_mapping(admin: TestClient) -> None:
     with _db(admin) as db:
+        # The demo data's device events fall on dates relative to today; clear them so only this test's count.
+        for e in db.scalars(select(DeviceEvent)):
+            db.delete(e)
+        db.commit()
         d = _pc(db)
         al._set_mark(db, al.WATERMARK_EVENTS, db.scalar(select(func.max(DeviceEvent.id))) or 0)
         _rc(db, d, BASE, _new(ram_gb=8.0, cpu="Intel Core i7-14700K", monitors=[]))

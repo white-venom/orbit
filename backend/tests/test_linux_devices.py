@@ -772,8 +772,9 @@ def test_linux_template_has_the_windows_keys() -> None:
     lt, lkeys = _template_keys(zbx / "orbit-linux-template.yaml", "Orbit Linux")
     wt, wkeys = _template_keys(zbx / "orbit-windows-template.yaml", "Orbit Windows")
     # Phase 3 restrictions (Windows policy engine); work hours / app usage and PC events (the Windows session helper
-    # and event logs): the Linux agent has none of them (agent/linux/zabbix/zabbix_agent2.d/orbit-linux.conf).
-    windows_only = {"orbit.policy", "orbit.activity", "orbit.events"}
+    # and event logs), and the copy-paste report (the Windows tray app): the Linux agent has none of them
+    # (agent/linux/zabbix/zabbix_agent2.d/orbit-linux.conf).
+    windows_only = {"orbit.policy", "orbit.activity", "orbit.events", "orbit.clipboard"}
     assert lkeys == wkeys - windows_only
     witems = {i["key"]: i for i in wt["items"]}
     for i in lt["items"]:  # same intervals, timeouts and value types as on Windows
