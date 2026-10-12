@@ -226,3 +226,49 @@ def test_app_runs_the_loop_in_zabbix_mode_only(tmp_path: Path, monkeypatch: pyte
     with TestClient(main.create_app(make_settings(tmp_path / "demo", auto_seed=False))):
         pass
     assert seen == []  # demo mode: requests refresh lazily, no background loop
+
+
+def test_zabbix_sync_runs_every_60_seconds_and_never_overlaps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """New PCs reach Pending within a minute (user, 12 Oct: 60 s instead of 300 s). A run that takes longer than the
+    interval never overlaps the next one: the wait starts only when a run has ended."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from app.config import Settings
+    from app.providers import zabbix as zbx
+
+    assert Settings.model_fields["zabbix_sync_seconds"].default == 60
+    settings = make_settings(tmp_path)
+    assert settings.zabbix_sync_seconds == 60
+
+    steps: list[str] = []
+    running = 0
+    peak = 0
+
+    def slow_sync(db: Any, client: Any) -> zbx.SyncResult:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        steps.append("start")
+        time.sleep(0.05)  # a slow run
+        steps.append("end")
+        running -= 1
+        return zbx.SyncResult()
+
+    waits: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        waits.append(seconds)
+        steps.append("wait")
+        if len(waits) >= 3:
+            raise asyncio.CancelledError
+
+    provider = object.__new__(zbx.ZabbixProvider)
+    provider.client = None  # type: ignore[assignment]
+    app = SimpleNamespace(state=SimpleNamespace(provider=provider, settings=settings, sessionmaker=nullcontext))
+    monkeypatch.setattr(zbx, "sync_hosts", slow_sync)
+    monkeypatch.setattr(main.asyncio, "sleep", fake_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(main._zabbix_sync_loop(app))  # type: ignore[arg-type]
+    assert waits == [60, 60, 60]
+    assert steps == ["start", "end", "wait"] * 3 and peak == 1

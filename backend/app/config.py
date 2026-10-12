@@ -26,8 +26,10 @@ class Settings(BaseSettings):
     zabbix_verify_tls: bool = True
     # Zabbix host (monitored by the cloud proxy) that pings the static IPs from outside.
     zabbix_probe_host: str = "orbit-probe"
-    # How often (seconds) Zabbix auto-registered hosts are copied into Orbit as pending devices.
-    zabbix_sync_seconds: int = 300
+    # How often (seconds) Zabbix auto-registered hosts are copied into Orbit as pending devices (minimum 30). A run
+    # never overlaps the next: the wait starts when a run ends. One run reads every Orbit host's orbit.* items (not
+    # only the changed ones) but writes only what changed; ~0.5 s for 170 PCs on test data, so 60 s is safe.
+    zabbix_sync_seconds: int = 60
     # Switches added from Orbit's "Add device" get a Zabbix host with these templates (comma separated)
     # in this host group. See infra/zabbix/README.md "Managed switches".
     zabbix_switch_templates: str = "Network Generic Device by SNMP,Orbit Switch SNMP"

@@ -46,7 +46,7 @@ All of them use the `ORBIT_` prefix. They can also go in `backend/.env`.
 | `ORBIT_ZABBIX_TOKEN` | – | A Zabbix API token (Users → API tokens) |
 | `ORBIT_ZABBIX_VERIFY_TLS` | `true` | Set to `false` only for a self-signed Zabbix certificate |
 | `ORBIT_ZABBIX_PROBE_HOST` | `orbit-probe` | The Zabbix host on the cloud proxy that pings the static IPs (`icmpping[<ip>]`) |
-| `ORBIT_ZABBIX_SYNC_SECONDS` | `300` | How often Zabbix hosts are copied into Orbit as pending devices |
+| `ORBIT_ZABBIX_SYNC_SECONDS` | `60` | How often Zabbix hosts are copied into Orbit as pending devices (minimum 30; a run never overlaps the next) |
 | `ORBIT_ZABBIX_SWITCH_TEMPLATES` / `_SWITCH_GROUP` | `Network Generic Device by SNMP,Orbit Switch SNMP` / `Orbit/Switches` | Templates and host group for switches added from Orbit |
 | `ORBIT_ZABBIX_LINE_GROUP` | `Orbit/Lines` | Host group for trading lines checked from the server (`orbit-line-<id>`) |
 | `ORBIT_ZABBIX_FIREWALL_GROUP` | `Orbit/Firewalls` | Host group for the firewalls' SNMP hosts Orbit creates (`orbit-fw-<id>`) |
