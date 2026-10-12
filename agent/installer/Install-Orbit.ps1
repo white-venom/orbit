@@ -48,6 +48,8 @@
          Restrictions (agent 0.3.0): policy\ -> C:\Program Files\Orbit\policy\ and the task "Orbit Policy" (SYSTEM, at
          start-up, at every sign-in and every 15 min) applies the restrictions set on the dashboard
          (policy\Orbit-Policy.ps1; docs/policy-contract.md). -Uninstall first undoes them (-RestoreAll).
+         Instant updates: the task "Orbit Live" (SYSTEM, at start-up, restarted every 5 min when not running) runs
+         updater\OrbitLive.ps1, which pushes USB, sign-in and idle changes to the dashboard at once (docs/live-updates.md).
       8. Install the MeshCentral agent (skipped if already installed, unless -ForceMesh).
       9. Restart the session helpers and tray icons that still run the old files in signed-in (also disconnected)
          sessions, as their users (updater\SessionRelaunch.ps1; needs SYSTEM, so in practice on -Upgrade).
@@ -188,6 +190,7 @@ $UpdateTaskName = 'Orbit Agent Update'
 $TrayTaskName   = 'Orbit Tray'
 $PolicyTaskName = 'Orbit Policy'   # agent 0.3.0: policy\Orbit-Policy.ps1 applies the dashboard's restrictions
 $PolicySignInTaskName = 'Orbit Policy Sign-in'   # the same engine at user sign-in (-OnSignIn)
+$LiveTaskName   = 'Orbit Live'   # updater\OrbitLive.ps1: pushes USB, sign-in and idle changes to the dashboard at once
 $TrayDir        = Join-Path $ProgramDir 'tray'            # Orbit.exe (the icon near the clock) + Orbit-Setup.exe (its "Change details")
 $TrayFiles      = @('Orbit.exe', 'Orbit-Setup.exe')
 $UpdateIdFile   = Join-Path $DataDir 'update-id.txt'   # random update identity, trusted on first use by the server
@@ -1066,6 +1069,7 @@ function Register-OrbitTasks {
     Write-Log "Scheduled task registered: $TaskPath$WuTaskName"
 
     Register-OrbitPolicyTask
+    Register-OrbitLiveTask
 
     # Signed auto-update as SYSTEM: every 15 min (the script adds a random 0-5 min wait) and 5 min after boot.
     $upd = Join-Path $ProgramDir 'updater\updater.ps1'
@@ -1075,6 +1079,7 @@ function Register-OrbitTasks {
         # -Upgrade runs inside this very task: re-registering it could stop the caller. The script file itself
         # was replaced above; the task definition only changes with a normal install.
         Write-Log "Scheduled task kept: $TaskPath$UpdateTaskName"
+        Grant-OrbitUpdateTaskRun   # its rights do change (agent 0.3.1): setting them does not stop the caller
         return
     }
     $uAction = New-ScheduledTaskAction -Execute $PowerShellExe -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $upd)
@@ -1086,6 +1091,60 @@ function Register-OrbitTasks {
     Register-ScheduledTask -TaskPath $TaskPath -TaskName $UpdateTaskName -Action $uAction -Trigger @($u1, $u2) `
         -Principal $wuPrincipal -Settings $uSettings -Description 'Orbit: installs signed agent updates rolled out on the dashboard.' -Force | Out-Null
     Write-Log "Scheduled task registered: $TaskPath$UpdateTaskName"
+    Grant-OrbitUpdateTaskRun
+}
+
+function Add-OrbitTaskRunAce {
+    # The task's SDDL plus one entry: BUILTIN\Users may read and run it (GRGX), nothing else (no write, no delete).
+    # The entries already there (SYSTEM, Administrators full) stay. Unchanged when the entry is there (idempotent).
+    param([string]$Sddl)
+    $ace = '(A;;GRGX;;;BU)'
+    if ($Sddl.Contains($ace)) { return $Sddl }
+    $d = $Sddl.IndexOf('D:')
+    if ($d -lt 0) { throw "the task's security descriptor has no DACL ($Sddl)" }
+    $s = $Sddl.IndexOf('S:', $d)   # a SACL part, when there is one, comes after the DACL
+    if ($s -ge 0) { return $Sddl.Insert($s, $ace) }
+    return $Sddl + $ace
+}
+
+function Grant-OrbitUpdateTaskRun {
+    # Agent 0.3.1: the session helper starts the SYSTEM task "Orbit Agent Update" with schtasks /run when Orbit offers
+    # this PC another version (helper\OrbitSessionHelper.ps1). A standard user may run this one task: it runs only the
+    # installed, signed updater with its fixed arguments, which verifies everything itself. Never fails the install.
+    try {
+        $svc = New-Object -ComObject 'Schedule.Service'
+        $svc.Connect()
+        $task = $svc.GetFolder($TaskPath.TrimEnd('\')).GetTask($UpdateTaskName)
+        $sddl = [string]$task.GetSecurityDescriptor(7)   # owner, group, DACL
+        $new = Add-OrbitTaskRunAce -Sddl $sddl
+        if ($new -eq $sddl) { Write-Log "Users may already start $TaskPath$UpdateTaskName (read + run)"; return }
+        $task.SetSecurityDescriptor($new, 0)
+        Write-Log "Users may start $TaskPath$UpdateTaskName now (read + run; no change or delete)"
+    } catch { Write-Log "Could not let users start $TaskPath${UpdateTaskName}: $($_.Exception.Message) (the task still runs every 15 minutes)" 'WARN' }
+}
+
+# ---------------------------------------------------------------- instant updates (Orbit Live, docs/live-updates.md)
+function Register-OrbitLiveTask {
+    # updater\OrbitLive.ps1 as SYSTEM: at start-up, and every 5 minutes it is started again when it is not running
+    # (IgnoreNew; the script also keeps a lock file). It waits for USB, sign-in and idle changes and pushes them to the
+    # dashboard at once. Below-normal priority, no time limit. Re-registered and restarted on -Upgrade too (this task is
+    # never the caller), so the new files run at once. Never fails the install: without it the dashboard updates as before.
+    $ps1 = Join-Path $ProgramDir 'updater\OrbitLive.ps1'
+    if (-not (Test-Path -LiteralPath $ps1)) { return }
+    try {
+        $action = New-ScheduledTaskAction -Execute $PowerShellExe -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $ps1)
+        $t1 = New-ScheduledTaskTrigger -Once -At ((Get-Date).Date) -RepetitionInterval (New-TimeSpan -Minutes 5)
+        $t2 = New-ScheduledTaskTrigger -AtStartup
+        $t2.Delay = 'PT1M'
+        $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+        $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) `
+            -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -Hidden -Priority 7
+        try { Stop-ScheduledTask -TaskPath $TaskPath -TaskName $LiveTaskName -ErrorAction Stop } catch { }
+        Register-ScheduledTask -TaskPath $TaskPath -TaskName $LiveTaskName -Action $action -Trigger @($t1, $t2) `
+            -Principal $principal -Settings $settings -Description 'Orbit: tells the Orbit dashboard at once when a USB device, a sign-in or the in-use state changes on this PC.' -Force | Out-Null
+        Write-Log "Scheduled task registered: $TaskPath$LiveTaskName"
+        try { Start-ScheduledTask -TaskPath $TaskPath -TaskName $LiveTaskName } catch { }
+    } catch { Write-Log "Task $TaskPath$LiveTaskName not registered: $($_.Exception.Message) (the dashboard still updates through Zabbix)" 'WARN' }
 }
 
 # ---------------------------------------------------------------- restrictions (agent 0.3.0)
@@ -1403,11 +1462,12 @@ function Invoke-Uninstall {
             return
         }
     }
-    foreach ($t in @($HelperTaskName, $WuTaskName, $UpdateTaskName, $TrayTaskName, $PolicyTaskName, $PolicySignInTaskName)) {
+    try { Stop-ScheduledTask -TaskPath $TaskPath -TaskName $LiveTaskName -ErrorAction Stop } catch { }
+    foreach ($t in @($HelperTaskName, $WuTaskName, $UpdateTaskName, $TrayTaskName, $PolicyTaskName, $PolicySignInTaskName, $LiveTaskName)) {
         try { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $t -Confirm:$false -ErrorAction Stop; Write-Log "Task removed: $t" } catch { }
     }
     Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -like '*OrbitSessionHelper.ps1*' } |
+        Where-Object { $_.CommandLine -like '*OrbitSessionHelper.ps1*' -or $_.CommandLine -like '*OrbitLive.ps1*' } |
         ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch { } }
     Stop-OrbitTray -IncludeSetup   # the files in Program Files\Orbit\tray can't be removed while they run
 

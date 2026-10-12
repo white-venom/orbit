@@ -202,6 +202,11 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $stageTop 'bin') -Force | Out-Null
     Copy-Item -LiteralPath $CaPath -Destination (Join-Path $stageTop 'bin\orbit-root-ca.crt') -Force
     if ($hasPsk) { Copy-Item -LiteralPath $pskSource -Destination (Join-Path $stageTop 'bin\orbit-zabbix.psk') -Force }
+    # The update key (the same as Windows): the device's signed updater (updater/orbit_updater.py) accepts only
+    # packages signed with it. Public, not a secret.
+    $updateKey = Join-Path $Agent 'installer\update-pubkey.txt'
+    if (Test-Path -LiteralPath $updateKey -PathType Leaf) { Copy-Item -LiteralPath $updateKey -Destination (Join-Path $stageTop 'bin\update-pubkey.txt') -Force }
+    else { Write-Warning 'No agent\installer\update-pubkey.txt: devices installed from this tarball take no automatic updates.' }
     # Zabbix packages for machines without internet: install-orbit-linux.sh installs one only when it matches this
     # list (a .deb has no signature of its own; an .rpm must also carry the pinned Zabbix signature). Security review C12.
     $pkgDir = Join-Path $stageTop 'bin\packages'

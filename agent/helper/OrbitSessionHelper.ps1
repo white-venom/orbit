@@ -593,6 +593,7 @@ while ($true) {
         # Never crash the loop; the next tick tries again (today's numbers stay in memory).
     }
     if ($Once) { break }
+    Invoke-HelperUpdateTick   # agent update check: every 15 minutes, never throws
     Start-Sleep -Seconds $IntervalSeconds
     if (Test-HelperReplaced) {
         # Updated: give the installer a moment to finish copying, hand over (today's numbers are in the file) and end.

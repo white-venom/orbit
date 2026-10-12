@@ -27,8 +27,9 @@
 # ORBIT_SERVER, PORT_SET, ROLE, MESH_ID, PSK_IDENTITY. It is read as data (never run as a script); command-line
 # options win.
 #
-# Package layout (agent/linux/README.md): install-orbit-linux.sh, orbit_setup.py, VERSION, collectors/,
-# zabbix/ (configs and Zabbix's repository key), systemd/ and bin/ (orbit-root-ca.crt, orbit-zabbix.psk, optional
+# Package layout (agent/linux/README.md): install-orbit-linux.sh, orbit_setup.py, VERSION, collectors/, updater/
+# (the signed updater, run by orbit-agent-update.timer), zabbix/ (configs and Zabbix's repository key), systemd/ and
+# bin/ (orbit-root-ca.crt, update-pubkey.txt (the key signed updates are checked with), orbit-zabbix.psk, optional
 # packages/ with zabbix-agent2 .deb / .rpm files and their SHA256SUMS,
 # optional meshagent + meshagent.msh). Log: /var/log/orbit/install.log (root only).
 #
@@ -661,20 +662,37 @@ copy_files() {
         log "Running from $PREFIX: program files kept as they are"
     else
         do_run install -d -m 0755 -o root -g root "$PREFIX" "$PREFIX/collectors" "$PREFIX/zabbix" \
-            "$PREFIX/zabbix/zabbix_agent2.d" "$PREFIX/systemd"
+            "$PREFIX/zabbix/zabbix_agent2.d" "$PREFIX/systemd" "$PREFIX/updater"
         do_run install -m 0644 -o root -g root "$SCRIPT_DIR/collectors/orbit_collect.py" "$PREFIX/collectors/orbit_collect.py"
         do_run install -m 0755 -o root -g root "$SCRIPT_DIR/install-orbit-linux.sh" "$PREFIX/install-orbit-linux.sh"
         do_run install -m 0644 -o root -g root "$SCRIPT_DIR/orbit_setup.py" "$PREFIX/orbit_setup.py"
         do_run install -m 0644 -o root -g root "$SCRIPT_DIR/VERSION" "$PREFIX/VERSION"
         do_run install -m 0644 -o root -g root "$SCRIPT_DIR/zabbix/zabbix_agent2.conf.template" "$PREFIX/zabbix/zabbix_agent2.conf.template"
         do_run install -m 0644 -o root -g root "$SCRIPT_DIR/zabbix/zabbix_agent2.d/orbit-linux.conf" "$PREFIX/zabbix/zabbix_agent2.d/orbit-linux.conf"
-        for f in orbit-root-collect.service orbit-root-collect.timer; do
+        for f in orbit-root-collect.service orbit-root-collect.timer orbit-agent-update.service orbit-agent-update.timer; do
             do_run install -m 0644 -o root -g root "$SCRIPT_DIR/systemd/$f" "$PREFIX/systemd/$f"
         done
+        # The signed updater (run as root by orbit-agent-update.timer; agent/linux/updater/orbit_updater.py).
+        do_run install -m 0644 -o root -g root "$SCRIPT_DIR/updater/orbit_updater.py" "$PREFIX/updater/orbit_updater.py"
         if [ -f "$SCRIPT_DIR/README.md" ]; then do_run install -m 0644 -o root -g root "$SCRIPT_DIR/README.md" "$PREFIX/README.md"; fi
         log "Orbit files copied to $PREFIX (version $ORBIT_VERSION)"
     fi
     install_root_ca
+    install_update_key
+}
+
+# The public key every signed Linux agent update must be signed with (the same key as on Windows,
+# agent/installer/update-pubkey.txt, shipped as bin/update-pubkey.txt). A package without it keeps the installed one.
+install_update_key() {
+    local key="$SCRIPT_DIR/bin/update-pubkey.txt"
+    if [ ! -f "$key" ]; then
+        if [ -f "$PREFIX/update-pubkey.txt" ]; then log "Update key: package has none; keeping $PREFIX/update-pubkey.txt"
+        else warn "No bin/update-pubkey.txt: automatic agent updates stay off until a package with the key is installed"; fi
+        return 0
+    fi
+    if ! grep -q '"RSA-PKCS1-SHA256"' "$key"; then warn "bin/update-pubkey.txt is not an Orbit update key; skipped"; return 0; fi
+    do_run install -m 0644 -o root -g root "$key" "$PREFIX/update-pubkey.txt"
+    log "Update key installed as $PREFIX/update-pubkey.txt (only updates signed with it are installed)"
 }
 
 install_root_ca() {
@@ -729,6 +747,25 @@ setup_root_timer() {
     do_run "$PY" -I "$PREFIX/collectors/orbit_collect.py" --root-refresh --force --skip-slow ||
         warn "The first root data run reported an error; the timer retries every 5 minutes"
     do_run systemctl enable --now orbit-root-collect.timer
+}
+
+# The signed updater: orbit-agent-update.timer starts orbit-agent-update.service (5 minutes after boot, then every
+# 15 minutes). On an update this script runs inside that service: it only re-writes the units and enables the timer,
+# never restarts the service itself. Set up at the end of a run, once installed.json is written.
+setup_update_timer() {
+    local u st
+    if [ ! -f "$PREFIX/updater/orbit_updater.py" ] && [ "$DRY" -eq 0 ]; then
+        warn "No $PREFIX/updater/orbit_updater.py: automatic agent updates are off"
+        return 0
+    fi
+    for u in service timer; do
+        st=$(setup_py render --template "$SCRIPT_DIR/systemd/orbit-agent-update.$u" --out "$UNIT_DIR/orbit-agent-update.$u" \
+            ${DRY_ARGS[@]+"${DRY_ARGS[@]}"} "PYTHON=$PY")
+        log "Unit orbit-agent-update.$u: $st"
+        [ "$DRY" -eq 1 ] || chmod 0644 "$UNIT_DIR/orbit-agent-update.$u"
+    done
+    do_run systemctl daemon-reload
+    do_run systemctl enable --now orbit-agent-update.timer
 }
 
 # ---------------------------------------------------------------- PSK and agent config
@@ -997,6 +1034,9 @@ self_check() {
     esac
     if systemctl is-active --quiet orbit-root-collect.timer; then log "Self-check: orbit-root-collect.timer is active"
     else warn "Self-check: orbit-root-collect.timer is not active"; fi
+    if [ -f "$PREFIX/update-pubkey.txt" ] && systemctl is-active --quiet orbit-agent-update.timer; then
+        log "Self-check: automatic agent updates are on (orbit-agent-update.timer)"
+    else warn "Self-check: automatic agent updates are off (no update key, or orbit-agent-update.timer is not active)"; fi
     if [ "$SKIP_MESH" -eq 0 ]; then
         if systemctl is-active --quiet meshagent; then log "Self-check: MeshCentral agent is running"
         else warn "Self-check: MeshCentral agent is not running (remote control needs it)"; fi
@@ -1013,8 +1053,12 @@ uninstall() {
         do_run systemctl disable --now orbit-root-collect.timer || true
     fi
     do_run rm -f "$UNIT_DIR/orbit-root-collect.service" "$UNIT_DIR/orbit-root-collect.timer"
+    if has_line orbit-agent-update.timer "$units"; then
+        do_run systemctl disable --now orbit-agent-update.timer || true
+    fi
+    do_run rm -f "$UNIT_DIR/orbit-agent-update.service" "$UNIT_DIR/orbit-agent-update.timer"
     do_run systemctl daemon-reload
-    log "Root data timer removed"
+    log "Root data timer and update timer removed"
 
     uninstall_mesh
 
@@ -1102,6 +1146,7 @@ main() {
     install_mesh
     reset_mesh_identity
     write_state
+    setup_update_timer
     self_check
     remove_package_secrets
     if [ "$WARNINGS" -gt 0 ]; then log "Finished with $WARNINGS warning(s); see above"; fi

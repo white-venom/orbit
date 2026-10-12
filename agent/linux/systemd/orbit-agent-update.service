@@ -1,0 +1,24 @@
+# orbit-agent-update.service - Orbit: installs signed Linux agent updates rolled out on the dashboard.
+# Installed to /etc/systemd/system/ by install-orbit-linux.sh ({{PYTHON}} is filled in). Started by
+# orbit-agent-update.timer. orbit_updater.py checks every package's RSA signature, package hash and file hashes with
+# the pinned key /opt/orbit/update-pubkey.txt and talks only to the pinned Orbit root CA; it runs nothing that failed a
+# check. Log: /var/log/orbit/update.log and journalctl -u orbit-agent-update.
+[Unit]
+Description=Orbit: install signed Linux agent updates
+Documentation=file:///opt/orbit/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={{PYTHON}} -I /opt/orbit/updater/orbit_updater.py
+Nice=10
+IOSchedulingClass=idle
+UMask=0077
+# Download + verify + install-orbit-linux.sh --upgrade (at most 25 min) + a rollback if the new version fails its
+# first run (at most 25 min more).
+TimeoutStartSec=60min
+# Left without the sandbox options of orbit-root-collect.service on purpose: an update runs the package's own
+# install-orbit-linux.sh --upgrade, which writes /etc (Zabbix config, units, hosts), /opt/orbit and restarts services,
+# like an admin running it by hand (NoNewPrivileges would also block SELinux domain changes of rpm scripts on RHEL).
+# What it runs is fixed: only a package signed with the Orbit key.
