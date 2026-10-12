@@ -8,3 +8,4 @@
 *.woff2 binary
 *.psd1 text eol=crlf
 *.vbs text eol=crlf
+graphify-out/graph.json merge=graphify

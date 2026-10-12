@@ -64,3 +64,6 @@ frontend/e2e/screenshots/
 frontend/blob-report/
 frontend/playwright/.cache/
 
+
+# Local code map (graphify), rebuilt on this PC
+graphify-out/
