@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import login, make_settings
+from conftest import login, make_settings, room_id
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -18,7 +18,7 @@ from app.main import create_app
 from app.models import Device, Event, RdpSession
 from app.providers.base import LiveSession
 from app.providers.demo import DemoProvider
-from app.rdp_clients import PENDING_NOTE, device_key_for
+from app.rdp_clients import MERGED_BY_KEY, PENDING_NOTE, device_key_for, merge_into_agents
 from app.timeutil import utcnow
 
 
@@ -205,6 +205,7 @@ def test_agent_device_takes_over(env: tuple[TestClient, ExtraSessionsProvider, A
         old = db.get(Device, rdp_id)
         assert old is not None and old.state == "retired" and old.retired_at is not None
         assert old.hardware is not None and old.hardware["discovery"]["superseded_by"] == agent_id
+        assert MERGED_BY_KEY not in old.hardware["discovery"]  # merged by its name
         rows = db.scalars(select(RdpSession).where(RdpSession.client_name == "BR3-R1-PC99")).all()
         assert rows and {r.client_device_id for r in rows} == {agent_id}
         assert [d.id for d in _named(db, "BR3-R1-PC99", "br3-r1-pc99")] == [agent_id]
@@ -232,3 +233,152 @@ def test_netbios_truncated_client_name_matches(env: tuple[TestClient, ExtraSessi
         s = db.scalar(select(RdpSession).where(RdpSession.client_name == "ACCOUNTS-DESKTO"))
         assert s is not None and s.client_device_id == long_id
         assert not _named(db, "ACCOUNTS-DESKTO")
+
+
+# ---- merge by address (request 69) ---------------------------------------------------------------------------------
+
+
+def _add_device(
+    factory: Any,
+    hostname: str,
+    ip: str,
+    *,
+    source: str = "agent",
+    state: str = "approved",
+    seen_ago: timedelta | None = timedelta(minutes=2),
+) -> int:
+    with factory() as db:
+        d = Device(
+            device_key=f"KEY-{hostname}",
+            serial=f"KEY-{hostname}",
+            hostname=hostname,
+            type="pc",
+            state=state,
+            discovered_by=source,
+            primary_ip=ip,
+            ips=[{"interface": "Ethernet", "ip": ip, "prefix": 24, "mac": "", "gateway": None, "dhcp": True}],
+            last_seen_at=utcnow() - seen_ago if seen_ago is not None else None,
+        )
+        db.add(d)
+        db.commit()
+        return d.id
+
+
+def _record(factory: Any, name: str) -> Device:
+    with factory() as db:
+        [r] = [d for d in _named(db, name) if d.discovered_by == "rdp"]
+        db.expunge(r)
+        return r
+
+
+def _record_state(factory: Any, record_id: int) -> tuple[str, dict[str, Any]]:
+    with factory() as db:
+        r = db.get(Device, record_id)
+        assert r is not None and r.hardware is not None
+        return r.state, dict(r.hardware.get("discovery") or {})
+
+
+def test_rdp_record_merges_into_the_agent_device_at_the_same_address(
+    env: tuple[TestClient, ExtraSessionsProvider, Any],
+) -> None:
+    """The live case: RDP client "manik" and the agent device DESKTOP-3M2L8UG at the same address."""
+    c, provider, factory = env
+    provider.extra = [("manik", "10.88.5.246", "active")]
+    c.get("/api/rdp/sessions")
+    record = _record(factory, "manik")
+    room = room_id(c, "HO", "R2")
+    with factory() as db:  # an admin had placed the RDP-connected PC
+        r = db.get(Device, record.id)
+        assert r is not None
+        r.state, r.room_id = "approved", room
+        db.commit()
+    agent_id = _add_device(factory, "DESKTOP-3M2L8UG", "10.88.5.246", state="pending")
+
+    c.get("/api/rdp/sessions")
+    c.get("/api/rdp/sessions")
+    state, info = _record_state(factory, record.id)
+    assert state == "retired" and info["superseded_by"] == agent_id and info["auto_retired"] is True
+    assert info[MERGED_BY_KEY] == "ip"
+    with factory() as db:
+        rows = db.scalars(select(RdpSession).where(RdpSession.client_name == "manik")).all()
+        assert rows and {r.client_device_id for r in rows} == {agent_id}
+        assert not _named(db, "manik")
+        assert db.query(Event).filter_by(kind="new_device", device_id=record.id).count() == 1
+    pending = {d["id"]: d for d in c.get("/api/devices/pending").json()["items"]}
+    assert pending[agent_id]["suggested_room_id"] == room  # the record's room, suggested on Pending
+
+    # The link holds like a name match: new addresses (DHCP) that no longer match bring no record back.
+    with factory() as db:
+        a = db.get(Device, agent_id)
+        assert a is not None
+        a.primary_ip = "10.88.5.250"
+        a.ips = [{"interface": "Ethernet", "ip": "10.88.5.250", "prefix": 24, "mac": "", "gateway": None}]
+        db.commit()
+    provider.extra = [("manik", "10.88.5.251", "active")]
+    c.get("/api/rdp/sessions")
+    with factory() as db:
+        assert not _named(db, "manik")
+        rows = db.scalars(select(RdpSession).where(RdpSession.client_name == "manik")).all()
+        assert {r.client_device_id for r in rows} == {agent_id}
+    assert _record_state(factory, record.id)[0] == "retired"
+
+
+def test_old_session_from_a_reused_address_does_not_merge(env: tuple[TestClient, ExtraSessionsProvider, Any]) -> None:
+    """DHCP gave the address of a PC last seen over RDP days ago to another PC that now has the agent."""
+    c, provider, factory = env
+    provider.extra = [("OLDPC", "10.88.6.20", "active")]
+    c.get("/api/rdp/sessions")
+    provider.extra = []
+    c.get("/api/rdp/sessions")  # its session ends
+    record = _record(factory, "OLDPC")
+    old = utcnow() - timedelta(days=3)
+    with factory() as db:
+        for s in db.scalars(select(RdpSession).where(RdpSession.client_device_id == record.id)).all():
+            s.logon_at, s.updated_at, s.ended_at = old - timedelta(hours=2), old, old
+        db.commit()
+    agent_id = _add_device(factory, "DESKTOP-NEW01", "10.88.6.20")
+    c.get("/api/rdp/sessions")
+    state, info = _record_state(factory, record.id)
+    assert state != "retired" and "superseded_by" not in info
+    with factory() as db:
+        assert {d.id for d in _named(db, "OLDPC", "DESKTOP-NEW01")} == {record.id, agent_id}
+
+
+def test_shared_address_does_not_merge(env: tuple[TestClient, ExtraSessionsProvider, Any]) -> None:
+    """Two devices have the address (NAT, a shared or reused address): whose PC it is can't be told."""
+    c, provider, factory = env
+    provider.extra = [("RDP-ONLY-7", "10.88.7.7", "active")]
+    c.get("/api/rdp/sessions")
+    record = _record(factory, "RDP-ONLY-7")
+    _add_device(factory, "DESKTOP-AAA", "10.88.7.7")
+    _add_device(factory, "PRINTER-7", "10.88.7.7", source="manual", seen_ago=None)
+    c.get("/api/rdp/sessions")
+    state, info = _record_state(factory, record.id)
+    assert state != "retired" and "superseded_by" not in info
+
+    # An agent device not seen within 24 h doesn't count either (merged straight away here: the demo data would
+    # mark the new device as seen at the next refresh).
+    provider.extra = [("RDP-ONLY-8", "10.88.7.8", "active")]
+    c.get("/api/rdp/sessions")
+    stale = _record(factory, "RDP-ONLY-8")
+    bbb = _add_device(factory, "DESKTOP-BBB", "10.88.7.8", seen_ago=timedelta(days=2))
+    with factory() as db:
+        assert merge_into_agents(db, utcnow()) == 0
+        d = db.get(Device, bbb)
+        assert d is not None
+        d.last_seen_at = utcnow() - timedelta(hours=1)
+        assert merge_into_agents(db, utcnow()) == 1  # seen an hour ago: the same PC
+        db.commit()
+    assert _record_state(factory, stale.id)[1]["superseded_by"] == bbb
+
+
+def test_the_name_match_comes_before_the_address(env: tuple[TestClient, ExtraSessionsProvider, Any]) -> None:
+    c, provider, factory = env
+    provider.extra = [("NAMED-PC", "10.88.8.8", "active")]
+    c.get("/api/rdp/sessions")
+    record = _record(factory, "NAMED-PC")
+    by_ip = _add_device(factory, "DESKTOP-CCC", "10.88.8.8")
+    by_name = _add_device(factory, "named-pc", "10.88.9.9", state="pending")
+    c.get("/api/rdp/sessions")
+    state, info = _record_state(factory, record.id)
+    assert state == "retired" and info["superseded_by"] == by_name != by_ip and MERGED_BY_KEY not in info

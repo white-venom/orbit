@@ -218,14 +218,21 @@ export const api = {
     get<MetricSeries>(`/devices/${id}/metrics`, { metric, range }),
   pending: () => get<Paged<DeviceSummary>>('/devices/pending'),
   /** `hostname`: an optional new name (e.g. for a printer the network scan listed by its IP). */
-  approve: (id: number, b: { room_id: number; type?: string; hostname?: string }) =>
+  approve: (id: number, b: { room_id: number; type?: string; hostname?: string; category_id?: number | null }) =>
     post<DeviceSummary>(`/devices/${id}/approve`, b),
   /** Scan-found unknown devices: hide from Pending (the scan keeps it hidden), list, and bring back. */
   ignoreDevice: (id: number) => post<IgnoredDevice>(`/devices/${id}/ignore`),
   restoreDevice: (id: number) => post<DeviceSummary>(`/devices/${id}/restore`),
   ignoredDevices: () => get<Paged<IgnoredDevice>>('/devices/ignored'),
   /** `types`: the type per device id from the Pending page's select (ids not listed keep their type). */
-  approveBulk: (b: { ids: number[]; room_id?: number; use_naming_rule: boolean; types?: Record<number, DeviceType> }) =>
+  approveBulk: (b: {
+    ids: number[]
+    room_id?: number
+    use_naming_rule: boolean
+    types?: Record<number, DeviceType>
+    /** Category per device id (null = none); ids not listed keep what Orbit Setup sent. */
+    categories?: Record<number, number | null>
+  }) =>
     post<{ approved: number; skipped: { id: number; reason: string }[] }>('/devices/approve-bulk', b),
   addDevice: (b: {
     hostname: string
@@ -237,7 +244,7 @@ export const api = {
     snmp?: SwitchSnmp
   }) =>
     post<DeviceSummary>('/devices', b),
-  updateDevice: (id: number, b: Partial<{ hostname: string; type: string; room_id: number; notes: string | null }>) =>
+  updateDevice: (id: number, b: Partial<{ hostname: string; type: string; room_id: number; notes: string | null; category_id: number | null }>) =>
     patch<DeviceDetail>(`/devices/${id}`, b),
   /** Which branch a server serves (null clears), and the default room for its new RDP clients. */
   setServesBranch: (id: number, b: { serves_branch_id: number | null; serves_room_id?: number | null }) =>

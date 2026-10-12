@@ -172,6 +172,19 @@ namespace Orbit.Setup
                     throw new SetupError((o.Room == null ? "/room is needed" : "/room=" + o.Room + " is not a room of " + branch.Name) +
                         ". Rooms: " + string.Join(", ", branch.Rooms.Select(r => r.ToString()).ToArray()), null, ExitCodes.BadArguments);
 
+                // The PC category (optional): /category= (ID or name, "none" = not set), else the one this PC had
+                // (details.json, Setup run again), else not set. Only when the server offers categories.
+                CategoryItem category = null;
+                if (info.HasCategories)
+                {
+                    if (!string.IsNullOrWhiteSpace(o.Category) && !CategoryItem.IsNone(o.Category) && CategoryItem.Find(info.Categories, o.Category) == null)
+                        throw new SetupError("/category=" + o.Category + " is not a PC category in Orbit. Categories: " +
+                            string.Join(", ", info.Categories.Select(c => c.Id + " " + c.Name).ToArray()) + " (or none)", null, ExitCodes.BadArguments);
+                    string oldProblem;
+                    category = CategoryItem.Preselect(info.Categories, o.Category, PcDetails.TryLoad(OrbitPaths.DetailsFile, out oldProblem));
+                }
+                else if (!string.IsNullOrWhiteSpace(o.Category)) log.Warn("/category ignored: this Orbit server has no PC categories");
+
                 string agree = o.AgreeName;
                 if (string.IsNullOrWhiteSpace(agree))
                 {
@@ -187,7 +200,8 @@ namespace Orbit.Setup
                     Alias = string.IsNullOrWhiteSpace(o.Alias) ? Environment.MachineName : o.Alias,
                     Branch = branch, Room = room,
                     AssignedUser = o.User, Department = o.Department, AssetTag = o.Asset, Notes = o.Notes,
-                    ConsentName = agree
+                    ConsentName = agree,
+                    Category = category, CategoryOffered = info.HasCategories
                 };
                 var problems = d.Problems(true);
                 if (problems.Count > 0) throw new SetupError(string.Join(" ", problems.ToArray()), null, ExitCodes.BadArguments);

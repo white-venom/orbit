@@ -44,6 +44,32 @@
   --chart-4: #db2777;
   --chart-5: #a16207;
 
+  /* Device category colours (lib/categories.ts). No red: red means critical. */
+  --cat-blue-text: #1d4ed8;
+  --cat-blue-dot: #2563eb;
+  --cat-blue-soft: #eef4ff;
+  --cat-teal-text: #0f766e;
+  --cat-teal-dot: #0d9488;
+  --cat-teal-soft: #ecfdfa;
+  --cat-violet-text: #6d28d9;
+  --cat-violet-dot: #7c3aed;
+  --cat-violet-soft: #f5f0ff;
+  --cat-pink-text: #be185d;
+  --cat-pink-dot: #db2777;
+  --cat-pink-soft: #fdf0f6;
+  --cat-amber-text: #92400e;
+  --cat-amber-dot: #d97706;
+  --cat-amber-soft: #fff7e6;
+  --cat-green-text: #166534;
+  --cat-green-dot: #16a34a;
+  --cat-green-soft: #ecfdf3;
+  --cat-orange-text: #c2410c;
+  --cat-orange-dot: #ea580c;
+  --cat-orange-soft: #fff2ea;
+  --cat-slate-text: #475569;
+  --cat-slate-dot: #64748b;
+  --cat-slate-soft: #f1f4f8;
+
   --shadow-pop: 0 4px 16px rgb(15 23 42 / 0.12);
   --shadow-dialog: 0 12px 40px rgb(15 23 42 / 0.18);
   --overlay: rgb(15 23 42 / 0.4);
@@ -90,6 +116,32 @@
   --chart-3: #8b5cf6;
   --chart-4: #db2777;
   --chart-5: #b7791f;
+
+  /* Device category colours (lib/categories.ts). No red: red means critical. */
+  --cat-blue-text: #60a5fa;
+  --cat-blue-dot: #3b82f6;
+  --cat-blue-soft: #15233d;
+  --cat-teal-text: #2dd4bf;
+  --cat-teal-dot: #14b8a6;
+  --cat-teal-soft: #10282a;
+  --cat-violet-text: #a78bfa;
+  --cat-violet-dot: #8b5cf6;
+  --cat-violet-soft: #21183d;
+  --cat-pink-text: #f472b6;
+  --cat-pink-dot: #ec4899;
+  --cat-pink-soft: #2e1626;
+  --cat-amber-text: #fbbf24;
+  --cat-amber-dot: #f59e0b;
+  --cat-amber-soft: #2b2413;
+  --cat-green-text: #4ade80;
+  --cat-green-dot: #22c55e;
+  --cat-green-soft: #12291f;
+  --cat-orange-text: #fb923c;
+  --cat-orange-dot: #f97316;
+  --cat-orange-soft: #2e1b10;
+  --cat-slate-text: #a6b0bf;
+  --cat-slate-dot: #64748b;
+  --cat-slate-soft: #1c2533;
 
   --shadow-pop: 0 4px 16px rgb(0 0 0 / 0.45);
   --shadow-dialog: 0 12px 40px rgb(0 0 0 / 0.55);

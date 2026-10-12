@@ -385,14 +385,14 @@ namespace Orbit.Tray
         readonly TableLayoutPanel grid;
         readonly Label note;
 
-        public DetailsForm(Icon ico, Action change) : base(ico, "Orbit: PC details", 520, 470)
+        public DetailsForm(Icon ico, Action change) : base(ico, "Orbit: PC details", 520, 500)
         {
             AddLabel("This PC in Orbit", FTitle, 24, 18, 470);
-            grid = new TableLayoutPanel { ColumnCount = 2, Location = new Point(S(24), S(56)), Size = new Size(S(472), S(300)), AutoScroll = true };
+            grid = new TableLayoutPanel { ColumnCount = 2, Location = new Point(S(24), S(56)), Size = new Size(S(472), S(330)), AutoScroll = true };
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(150)));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             Controls.Add(grid);
-            note = AddLabel("", new Font("Segoe UI", 9f), 24, 362, 472);
+            note = AddLabel("", new Font("Segoe UI", 9f), 24, 392, 472);
             note.ForeColor = Muted;
             var close = AddButton("Close", 24);
             close.Click += delegate { Close(); };
@@ -413,6 +413,7 @@ namespace Orbit.Tray
             add("Room", d == null ? null : d.RoomDisplay);
             add("User's name", d == null ? null : d.AssignedUser);
             add("Department", d == null ? null : d.Department);
+            add("Category", d == null ? null : d.CategoryName);
             add("Asset tag", d == null ? null : d.AssetTag);
             add("Notes", d == null ? null : d.Notes);
             add("Orbit", s == null ? null : (s.Version != null ? "Version " + s.Version + ". " : "") + s.Reason);
@@ -526,6 +527,13 @@ namespace Orbit.Tray
                 Check("details: rows", val("Name in Orbit") == "Front desk" && val("Branch") == "Head office (HO)" && val("Room") == "Dealing room" && val("User's name") == "\u2014" && val("Department") == "Accounts",
                     string.Join(" | ", rows.Select(r => r.Key + "=" + r.Value).ToArray()));
                 Check("details: without a file", DetailsForm.Rows(null, null).First(r => r.Key == "Computer name").Value == Environment.MachineName, null);
+                // The PC category: a "Category" line after Department; a dash when none or in a file from before categories.
+                var withCat = PcDetails.FromJson("{\"format\":1,\"alias\":\"Dealer 4\",\"department\":\"Dealing\",\"category\":{\"id\":3,\"name\":\"Trading\"}}");
+                var catRows = DetailsForm.Rows(withCat, s);
+                int depAt = catRows.FindIndex(r => r.Key == "Department"), catAt = catRows.FindIndex(r => r.Key == "Category");
+                Check("details: category row", catAt == depAt + 1 && catRows[catAt].Value == "Trading", string.Join(" | ", catRows.Select(r => r.Key + "=" + r.Value).ToArray()));
+                Check("details: category row without a category", val("Category") == "—" &&
+                    DetailsForm.Rows(PcDetails.FromJson("{\"alias\":\"x\",\"category\":null}"), s).First(r => r.Key == "Category").Value == "—", val("Category"));
                 string problem;
                 Check("details: a missing file is not an error", PcDetails.TryLoad(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json"), out problem) == null && problem == "missing", problem);
                 Check("status: reading this PC works without admin rights", TrayStatus.Read() != null, null);

@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Inbox, MapPinned, MonitorDown, Radar, Search, Wand2 } from 'lucide-react'
 import { usePending, useTree } from '@/lib/queries'
 import { api } from '@/lib/api'
+import { categoryChanges, categoryText, NO_CATEGORY_LABEL, selectToCategoryId, useCategories } from '@/lib/categories'
 import { useAuth } from '@/lib/auth'
 import { relativeTime, absoluteTime, clockTime, shortDate, DASH } from '@/lib/format'
 import { deviceNames, isRequestedRoom, setupApi } from '@/lib/setup'
@@ -22,6 +23,7 @@ import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { DeviceTypeIcon, Mono, NoAgentBadge } from '@/components/domain'
+import { CategoryPill } from '@/components/category-pill'
 import { KIND_LABEL, onlyListedSince, unknownDisplayName } from '@/lib/unknown-devices'
 import { ApproveUnknownDialog, IgnoreButton, IgnoredDevicesCard } from './unknown-devices'
 import { InstallAgentButton } from './install-agent-dialog'
@@ -154,13 +156,18 @@ export function PendingPage() {
   const [multiOnly, setMultiOnly] = useState(false)
   // Type picked per device on this page; devices not listed use Orbit's guess (approveTypeDefault).
   const [types, setTypes] = useState<Record<number, DeviceType>>({})
+  // Category picked per device here; a device not listed keeps what Orbit Setup asked for (its category).
+  // Approve sends categories for the rows the admin changed only, so Setup's choice is never overwritten by accident.
+  const [cats, setCats] = useState<Record<number, number | null>>({})
   const [approving, setApproving] = useState<DeviceSummary | null>(null)
   // A scan-found Windows PC to install Orbit on by its IP (PushInstallDialog).
   const [pushing, setPushing] = useState<DeviceSummary | null>(null)
   const { can } = useAuth()
   const canManage = can('devices.manage')
+  const categories = useCategories(canManage)
   const canInstall = can('devices.install')
   const typeFor = (d: DeviceSummary): DeviceType => types[d.id] ?? approveTypeDefault(d)
+  const categoryFor = (d: DeviceSummary): number | null => (d.id in cats ? cats[d.id] : (d.category?.id ?? null))
 
   // The search box filters both lists (names, IP, users, Orbit Setup details, the room asked for, …).
   const [q, setQ] = useState('')
@@ -200,7 +207,8 @@ export function PendingPage() {
     mutationFn: (how: 'naming' | 'room' | 'requested') => {
       const chosen: Record<number, DeviceType> = {}
       for (const d of items ?? []) if (selected.has(d.id) && !isRdpOnly(d)) chosen[d.id] = typeFor(d)
-      if (how === 'requested') return setupApi.approveToRequestedRooms([...selected], chosen)
+      const changed = categoryChanges(selectedItems, cats)
+      if (how === 'requested') return setupApi.approveToRequestedRooms([...selected], chosen, changed)
       // "Approve by name" falls back only to a room the admin picked, never to a suggestion they didn't confirm.
       const fallback = how === 'naming' ? roomPick : roomId
       return api.approveBulk({
@@ -208,6 +216,7 @@ export function PendingPage() {
         room_id: fallback ? Number(fallback) : undefined,
         use_naming_rule: how === 'naming',
         types: chosen,
+        ...(Object.keys(changed).length ? { categories: changed } : {}),
       })
     },
     onSuccess: (r) => {
@@ -227,7 +236,7 @@ export function PendingPage() {
 
   // One click for a PC that asked for a room in Orbit Setup: approve it straight to that room (no room picking).
   const quick = useMutation({
-    mutationFn: (d: DeviceSummary) => setupApi.approveToRequestedRooms([d.id], { [d.id]: typeFor(d) }),
+    mutationFn: (d: DeviceSummary) => setupApi.approveToRequestedRooms([d.id], { [d.id]: typeFor(d) }, categoryChanges([d], cats)),
     onSuccess: (r, d) => {
       if (r.approved > 0) toast.success(`${deviceNames(d).primary} approved to ${requestedRoomText(d) ?? 'the room it asked for'}`)
       else toast.error(`${deviceNames(d).primary} was not approved: ${SKIP_REASON[r.skipped[0]?.reason] ?? 'try Approve to room'}`)
@@ -354,9 +363,15 @@ export function PendingPage() {
             <span className="flex w-36 flex-col gap-0.5">
               <span>{deviceTypeLabel[d.type]}</span>
               {guess}
+              {d.category ? <CategoryPill category={d.category} /> : null}
             </span>
           )
         const options = AGENT_DEVICE_TYPES.includes(typeFor(d)) ? AGENT_DEVICE_TYPES : [typeFor(d), ...AGENT_DEVICE_TYPES]
+        // The category (Admin › Categories) sits under the type, so the table keeps its width: what Orbit Setup asked
+        // for is preselected; the admin can change it before approving.
+        const cats = categories.data?.items ?? []
+        const own = d.category && !cats.some((c) => c.id === d.category?.id) ? d.category : null
+        const catValue = categoryFor(d)
         return (
           <span className="flex w-36 flex-col gap-1">
             <NativeSelect
@@ -374,6 +389,22 @@ export function PendingPage() {
               ))}
             </NativeSelect>
             {guess}
+            <NativeSelect
+              aria-label={`Category for ${d.hostname}`}
+              className="h-7 w-36 text-sm"
+              value={catValue === null ? '' : String(catValue)}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => e.stopPropagation()}
+              onChange={(e) => setCats((c) => ({ ...c, [d.id]: selectToCategoryId(e.target.value) }))}
+            >
+              <option value="">{NO_CATEGORY_LABEL}</option>
+              {own ? <option value={own.id}>{categoryText(own)}</option> : null}
+              {cats.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {categoryText(c)}
+                </option>
+              ))}
+            </NativeSelect>
           </span>
         )
       },

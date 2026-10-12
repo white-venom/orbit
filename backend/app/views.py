@@ -16,6 +16,7 @@ from . import linux as linux_os
 from . import market_hours as mhours
 from . import risk
 from .data_usage import attach_totals as attach_data_totals
+from .device_categories import ref as category_ref
 from .device_identity import copy_notes
 from .logons import logon_query, logons_out, visible_conditions
 from .models import Device, Firewall, Line, LogonEvent, RdpSession, Room
@@ -66,7 +67,7 @@ FIRST_REPORT_NOTE = "Waiting for the PC's first report (usually 1 to 5 minutes):
 
 
 def device_query() -> Any:
-    return select(Device).options(joinedload(Device.room).joinedload(Room.branch))
+    return select(Device).options(joinedload(Device.room).joinedload(Room.branch), joinedload(Device.category))
 
 
 # A real PC reports about 100 installed programs and 40 open ports: most of a device row. Only the device page, the
@@ -173,6 +174,7 @@ def device_summary(
         department=d.department,
         asset_tag=d.asset_tag,
         consent=consent_of(d),
+        category=category_ref(d.category),
         monitors_count=monitors_count(d.hardware, lv.screens_max),
         **_serves_fields(d),
         **_inventory_fields(d),

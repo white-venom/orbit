@@ -17,6 +17,9 @@
          admin rights; /selftest needs none): embedded root CA, setup info parsing, install code normaliser,
          addresses, command line + orbit-setup.ini, JSON, details.json, HTTP answers, zip paths and extraction,
          install.log following, certificate pinning; every page of the window is drawn into a picture.
+         PC categories (optional): the server's list parsed (none / empty = field hidden), "category_id" sent only
+         when categories were offered (null = Not set), details.json with and without one, preselection, the server's
+         words for a deleted category (422 invalid_category) and for a protected PC (409 category_locked).
          Signed releases: the EXE is built with the repo's update key plus a throw-away test key (in memory, never
          saved); test releases signed with it must be accepted, unsigned / changed / foreign-key / other-file ones
          and ones older than Setup itself refused, offline and through the real HTTPS client against the local test
@@ -24,7 +27,7 @@
          the package unpacked under Program Files and a user-made folder moved aside (B7), enroll sends the PC's
          identity and stops with a clear message when Orbit refuses it (B1/B2), older releases refused (B12).
       5. Orbit-Setup.exe /quiet without admin rights stops with exit code 5 and changes nothing; bad arguments give 2.
-      6. Orbit.exe /selftest /render=<temp>: icons, status rules, hosts line, details rows, both windows drawn; "Ask IT for
+      6. Orbit.exe /selftest /render=<temp>: icons, status rules, hosts line, details rows (with the category), both windows drawn; "Ask IT for
          USB access" (menu item only while USB is blocked here, request body, Orbit-Request header, answers, its window).
       7. Install-Orbit.ps1 (dot-sourced): the tray functions exist and the tray task is removed on -Uninstall.
       8. web\setup-site: no scripts, no external addresses, the placeholders the publish script fills. Orbit Linux
@@ -187,6 +190,13 @@ try {
           (Test-BytesContain $setupBytes $ascii.GetBytes('<RSAKeyValue>'))
     Add-Result 'secrets: no private key in either EXE' (-not $pk)
     Add-Result 'root CA: the certificate inside Orbit-Setup.exe is the one built from' (Test-BytesContain $setupBytes ([IO.File]::ReadAllBytes($ca)))
+    # PC category (optional): the details page has the Category field and the requests can carry "category_id"
+    # (C# string literals are stored as UTF-16 in the EXE).
+    $u16 = [Text.Encoding]::Unicode
+    Add-Result 'category: Orbit-Setup.exe has the Category field, its help text, "category_id" and the refusal codes' ((Test-BytesContain $setupBytes $u16.GetBytes('Ca&tegory')) -and
+        (Test-BytesContain $setupBytes $u16.GetBytes('What this PC is used for')) -and (Test-BytesContain $setupBytes $u16.GetBytes('category_id')) -and
+        (Test-BytesContain $setupBytes $u16.GetBytes('invalid_category')) -and (Test-BytesContain $setupBytes $u16.GetBytes('category_locked')))
+    Add-Result 'category: the tray shows a "Category" line' (Test-BytesContain $trayBytes $u16.GetBytes('Category'))
 
     # ---------------------------------------------------------------- 3. test certificates
     New-Item -ItemType Directory -Path $certs -Force | Out-Null   # made in step 0 (it holds release\ too)
@@ -289,6 +299,8 @@ try {
     Add-Result 'Orbit-Setup.exe /selftest: package unpacked under Program Files, trusted owners, a user-made folder moved aside' ($n -eq 3) "$n of 3"
     $n = & $count 'enroll:'
     Add-Result 'Orbit-Setup.exe /selftest: enroll without the PC''s identity sends nothing' ($n -eq 1) "$n of 1"
+    $n = & $count 'category:'
+    Add-Result 'Orbit-Setup.exe /selftest: PC category (list parsed, field hidden without one, category_id only when offered, null = Not set, details.json, preselect, 422 invalid_category, 409 category_locked)' ($n -eq 19) "$n of 19"
     # The install code switch: the setup information says whether a code is needed; the code box types its own dashes.
     $n = & $count 'no code:'
     Add-Result 'Orbit-Setup.exe /selftest: the setup information says whether an install code is needed (older servers: needed)' ($n -eq 3) "$n of 3"
@@ -339,6 +351,8 @@ try {
     # the answers; its window is drawn into pages\usb.
     $usb = @($lines | Where-Object { $_ -like 'PASS usb:*' })
     Add-Result 'Orbit.exe /selftest ran the USB request checks (menu item hidden when not enforced, request body, Orbit-Request header)' ($usb.Count -eq 18) "$($usb.Count) of 18"
+    $catRows = @($lines | Where-Object { $_ -like 'PASS details: category row*' })
+    Add-Result 'Orbit.exe /selftest: PC details show the category (a dash without one)' ($catRows.Count -eq 2) "$($catRows.Count) of 2"
     $usbPng = Join-Path $pages 'usb\tray-usb.png'
     Add-Result 'windows: the tray''s "Ask IT for USB access" window draws' ((Test-Path -LiteralPath $usbPng) -and (Get-Item -LiteralPath $usbPng).Length -gt 5000)
 

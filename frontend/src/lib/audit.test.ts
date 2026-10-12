@@ -50,12 +50,24 @@ describe('audit log labels', () => {
       'agent.push_install_download',
       'restrictions.assign_refused',
       'retention.run',
+      'device_category.create',
+      'device_category.update',
+      'device_category.delete',
+      'device_category.reorder',
     ]
     for (const a of recorded) {
       const label = auditActionLabel(a)
       expect(label, a).not.toContain(':') // the fallback "Area: words" means no label
       expect(label, a).not.toContain('_')
     }
+  })
+
+  it('shows a category change as from -> to', () => {
+    expect(auditValue({ from: 'Trading', to: null })).toBe('Trading → none')
+    expect(auditValue({ category: { from: null, to: 'Dealer desk' } })).toBe('category: none → Dealer desk')
+    expect(auditValue({ 12: { from: 'A', to: 'B' } })).toBe('12: A → B')
+    expect(auditValue({ changes: { color: { from: 'blue', to: 'teal' } }, devices: 3 })).toBe('changes: color: blue → teal; devices: 3')
+    expect(auditActionLabel('device_category.update')).toBe('Changed a device category')
   })
 
   it('shows detail values as short text', () => {

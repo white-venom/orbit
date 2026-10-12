@@ -24,6 +24,9 @@ from, so that one is preferred when it is safe (`client_ips`); the reported one 
 
 When the agent is installed later and a device with the same hostname appears, the agent device
 wins: session links move to it and the RDP-only record is retired (auto, so it may come back).
+The same happens by address when the names differ but it is safe (`_ip_target`): one agent device
+seen in the last 24 h has the record's private address, nothing else has it, and the record's
+latest session came from it in that time.
 While the agent device waits under Pending, the room the RDP-only record had is suggested
 (`carried_rooms`); an admin still approves it.
 """
@@ -425,35 +428,92 @@ def fleet_live(db: Session, provider: Provider, devices: list[Device]) -> dict[i
 # ---- Merge with agent devices ------------------------------------------------------------------
 
 
+MERGED_BY_KEY = "merged_by"  # "ip" on a record merged by its address (merge_into_agents); the name needs no mark
+
+
 def merge_into_agents(db: Session, now: datetime) -> int:
-    """Retire RDP-only records whose PC now has a real (agent/manual) device with the same name."""
+    """Retire RDP-only records whose PC now has a real (agent/manual) device: the same name, else the same address
+    when that is safe (`_ip_target`; e.g. RDP client "manik" and the agent device DESKTOP-3M2L8UG both at
+    192.168.5.246). Either way the session links move to the device, the record is auto-retired with
+    `superseded_by`, and a pending device gets the record's room suggested (`carried_rooms`)."""
     rdp_devices = list(
         db.scalars(select(Device).where(Device.discovered_by == RDP_SOURCE, Device.state != "retired")).all()
     )
     if not rdp_devices:
         return 0
+    others = list(
+        db.scalars(
+            select(Device).where(Device.discovered_by != RDP_SOURCE, Device.state != "retired").order_by(Device.id)
+        ).all()
+    )
     targets: dict[str, Device] = {}
-    for d in db.scalars(
-        select(Device).where(Device.discovered_by != RDP_SOURCE, Device.state != "retired").order_by(Device.id)
-    ).all():
+    for d in others:
         if _is_open_scan_unknown(d):
             continue
         for k in _name_keys(d.hostname):
             targets.setdefault(k, d)
+    holders: dict[str, list[Device]] = {}  # address -> every non-retired device that has it
+    for d in [*others, *rdp_devices]:
+        for ip in _ips_of(d):
+            holders.setdefault(ip.strip(), []).append(d)
     merged = 0
     for r in rdp_devices:
         target = targets.get(r.hostname.strip().upper())
+        by_ip = False
+        if target is None:
+            target = _ip_target(db, r, holders, now)
+            by_ip = target is not None
         if target is None:
             continue
         db.execute(update(RdpSession).where(RdpSession.client_device_id == r.id).values(client_device_id=target.id))
         info = _info(r)
         info.update({"superseded_by": target.id, "auto_retired": True})
+        if by_ip:
+            info[MERGED_BY_KEY] = "ip"
         _set_info(r, info)
         r.state = "retired"
         r.retired_at = now
         merged += 1
-        log.info("RDP-only device %s merged into device %s", r.hostname, target.id)
+        log.info(
+            "RDP-only device %s merged into device %s%s", r.hostname, target.id, " (same address)" if by_ip else ""
+        )
     return merged
+
+
+def _ip_target(db: Session, r: Device, holders: dict[str, list[Device]], now: datetime) -> Device | None:
+    """The agent/manual device an RDP-only record is the same PC as, by address, only when all of these hold:
+    - the record's address is a private address of another machine (usable_client_ip);
+    - exactly one other non-retired device has that address (any kind: a second one means NAT, a shared or reused
+      address), and it is an agent/manual device (not an open scan find) seen within IP_MATCH_WINDOW;
+    - the record's latest session is within IP_MATCH_WINDOW and came from that address (what the client reported,
+      or the address the server's own logon for that session came from), so an old session from an address DHCP has
+      since given to another PC never counts."""
+    ip = (r.primary_ip or "").strip()
+    if not usable_client_ip(ip):
+        return None
+    others = [d for d in holders.get(ip, []) if d.id != r.id]
+    if len(others) != 1:
+        return None
+    target = others[0]
+    since = now - IP_MATCH_WINDOW
+    if is_rdp_only(target) or _is_open_scan_unknown(target):
+        return None
+    if target.last_seen_at is None or as_utc(target.last_seen_at) < since:
+        return None
+    latest = db.scalar(
+        select(RdpSession)
+        .where(RdpSession.client_device_id == r.id)
+        .order_by(RdpSession.updated_at.desc(), RdpSession.logon_at.desc(), RdpSession.id.desc())
+        .limit(1)
+    )
+    if latest is None:
+        return None
+    last = _later(latest.updated_at, latest.ended_at)
+    if last is None or as_utc(last) < since:
+        return None
+    # The other device claiming the address is the point here, so the logon's address counts even though it does.
+    seen_from = {(latest.client_ip or "").strip(), client_ips(db, [latest], now, check_claims=False)[0].ip}
+    return target if ip in seen_from else None
 
 
 def replaced_by(db: Session, device_ids: list[int]) -> dict[int, Device]:
@@ -519,18 +579,20 @@ def carried_rooms(db: Session, devices: list[Device]) -> dict[int, tuple[int, st
     """Pending agent/manual devices that took over an RDP-only record an admin had placed in a room:
     device id -> (that room's id, placement note). Pending suggests the room; approval stays manual.
 
-    The link is the retired record's `superseded_by` (set by merge_into_agents); the record keeps its room."""
+    The link is the retired record's `superseded_by` (set by merge_into_agents); the record keeps its room. Records
+    merged by name have the device's name, records merged by address its address."""
     wanted = {d.id: d for d in devices if d.state == "pending" and d.room_id is None and not is_rdp_only(d)}
     if not wanted:
         return {}
     names = {k for d in wanted.values() for k in _name_keys(d.hostname)}
+    ips = {ip for d in wanted.values() for ip in _ips_of(d)}
     rows = db.scalars(
         select(Device)
         .where(
             Device.discovered_by == RDP_SOURCE,
             Device.state == "retired",
             Device.room_id.is_not(None),
-            func.upper(Device.hostname).in_(names),
+            or_(func.upper(Device.hostname).in_(names), Device.primary_ip.in_(ips)),
         )
         .order_by(Device.retired_at.desc(), Device.id.desc())
     ).all()
@@ -586,12 +648,29 @@ class ClientResolver:
         if existing is not None and existing.state != "retired":
             self.by_name[key] = existing
             return existing
+        merged = self._merged_by_ip(existing)
+        if merged is not None:
+            # Merged by address: the name stays that device's, also when its address changes later (DHCP), like a
+            # record merged by name, so the record doesn't come back.
+            self.by_name[key] = merged
+            return merged
         if ip and _is_private(ip) and ip not in self.shared_ips and ip in self.by_ip:
             return self.by_ip[ip]
         if existing is not None and not _info(existing).get("auto_retired"):
             self.blocked.add(key)  # removed by an admin: stays hidden
             return None
         return self._create(name, ip, server, existing)
+
+    def _merged_by_ip(self, record: Device | None) -> Device | None:
+        """The device an auto-retired record was merged into by address (merge_into_agents), while it isn't retired."""
+        if record is None:
+            return None
+        info = _info(record)
+        target_id = info.get("superseded_by")
+        if not info.get("auto_retired") or info.get(MERGED_BY_KEY) != "ip" or not isinstance(target_id, int):
+            return None
+        target = self.db.get(Device, target_id)
+        return target if target is not None and target.state != "retired" else None
 
     def _create(self, name: str, ip: str | None, server: Device, revive: Device | None) -> Device:
         placement = decide_placement(self.db, name, revive.id if revive else None, self.now, self.rooms)
@@ -613,7 +692,7 @@ class ClientResolver:
         d.last_seen_at = self.now
         d.primary_ip = ip
         d.ips = _rdp_ips(ip)
-        info = {k: v for k, v in _info(d).items() if k not in ("auto_retired", "superseded_by")}
+        info = {k: v for k, v in _info(d).items() if k not in ("auto_retired", "superseded_by", MERGED_BY_KEY)}
         info.update({"source": RDP_SOURCE, "first_seen_at": iso(self.now), "last_server": server.hostname})
         if ip:
             info["last_client_ip"] = ip
@@ -717,7 +796,9 @@ def _same_windows_session(a: RdpSession, b: RdpSession) -> bool:
     )
 
 
-def client_ips(db: Session, sessions: Sequence[RdpSession], now: datetime | None = None) -> list[ClientIp]:
+def client_ips(
+    db: Session, sessions: Sequence[RdpSession], now: datetime | None = None, *, check_claims: bool = True
+) -> list[ClientIp]:
     """The address of each session's client PC (same order as `sessions`).
 
     Preferred: the source IP of the latest Remote Desktop or unlock logon of the session's user on the session's
@@ -726,6 +807,8 @@ def client_ips(db: Session, sessions: Sequence[RdpSession], now: datetime | None
     - the user has no other session on that server in the same time (sessions from two PCs: whose logon was it?);
     - a private address that is not loopback / link-local;
     - no agent or manually added device with another name has that address (the logon came from another PC).
+      check_claims=False skips this one (merge_into_agents: that other device is the one it checks the record
+      against).
     The stored row keeps the reported IP; the live refresh matches client PCs by this one, and the API shows it
     with the reported one as `client_ip_reported`."""
     now = now or utcnow()
@@ -787,14 +870,15 @@ def client_ips(db: Session, sessions: Sequence[RdpSession], now: datetime | None
     if not picks:
         return out
     claimed: dict[str, list[str]] = {}
-    for host, ip in db.execute(
-        select(Device.hostname, Device.primary_ip).where(
-            Device.primary_ip.in_(set(picks.values())),
-            Device.state != "retired",
-            Device.discovered_by.in_(CLAIMING_SOURCES),
-        )
-    ).tuples():
-        claimed.setdefault(str(ip), []).append(host)
+    if check_claims:
+        for host, ip in db.execute(
+            select(Device.hostname, Device.primary_ip).where(
+                Device.primary_ip.in_(set(picks.values())),
+                Device.state != "retired",
+                Device.discovered_by.in_(CLAIMING_SOURCES),
+            )
+        ).tuples():
+            claimed.setdefault(str(ip), []).append(host)
     for i, ip in picks.items():
         s = sessions[i]
         if any(not same_pc_name(host, s.client_name) for host in claimed.get(ip, [])):

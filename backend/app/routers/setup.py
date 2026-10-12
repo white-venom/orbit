@@ -33,12 +33,13 @@ from sqlalchemy.exc import IntegrityError
 from .. import __version__, audit, device_identity, entrance
 from .. import agent_installer as ai
 from .. import agent_releases as ar
+from .. import device_categories as dc
 from .. import linux_setup_script as lss
 from .. import setup as st
 from ..agent_updates import find_device
 from ..deps import DbDep, SettingsDep
 from ..errors import ApiError
-from ..models import Device, InstallCode, Room, User
+from ..models import Device, DeviceCategory, InstallCode, Room, User
 from ..schemas import DeviceConsentOut
 from ..timeutil import Ts, utcnow
 from .agent_updates import _agent_secret, _limit, _status_row
@@ -123,6 +124,14 @@ class OrbitVersionOut(BaseModel):
     version: str
 
 
+class SetupCategoryOut(BaseModel):
+    """A device category the PC's user may pick (what the PC is used for)."""
+
+    id: int
+    name: str
+    color: str
+
+
 class SetupInfoOut(BaseModel):
     orbit: OrbitVersionOut
     code: SetupCodeOut | None  # null: Setup goes without a code (the switch is off and no valid code was sent)
@@ -133,6 +142,8 @@ class SetupInfoOut(BaseModel):
     package: SetupPackageOut | None  # null: no installer zip on the server yet
     package_linux: SetupLinuxPackageOut | None = None  # null: no Linux tarball on the server yet
     limits: dict[str, int]
+    # Device categories to pick from (Admin > Categories), in order; optional on the PC. Older Setups ignore it.
+    categories: list[SetupCategoryOut] = Field(default_factory=list)
 
 
 class ConsentIn(BaseModel):
@@ -153,6 +164,8 @@ class EnrollIn(BaseModel):
     asset_tag: str | None = Field(default=None, max_length=st.LIMITS["asset_tag"])
     notes: str | None = Field(default=None, max_length=st.LIMITS["notes"])
     consent: ConsentIn
+    # Optional (Orbit Setup 0.3+): one of SetupInfo.categories; null / missing = none chosen.
+    category_id: int | None = None
 
 
 class EnrollOut(BaseModel):
@@ -190,6 +203,8 @@ class PcDetailsOut(BaseModel):
     branches: list[SetupBranchOut]
     consent: DeviceConsentOut | None
     limits: dict[str, int]
+    category_id: int | None = None  # the device's category (null = none)
+    categories: list[SetupCategoryOut] = Field(default_factory=list)
 
 
 class PcDetailsIn(BaseModel):
@@ -201,6 +216,9 @@ class PcDetailsIn(BaseModel):
     notes: str | None = Field(default=None, max_length=st.LIMITS["notes"])
     branch_id: int | None = None  # with room_id; both null / missing = keep the room
     room_id: int | None = None
+    # Missing = keep the category (older trays); null = no category; an id from PcDetailsOut.categories. An approved
+    # PC can't leave a category protected during market hours from here (409 category_locked).
+    category_id: int | None = None
 
 
 # ---------------------------------------------------------------------------------------------- helpers
@@ -323,6 +341,14 @@ def _details(body: EnrollIn | PcDetailsIn) -> dict[str, str | None]:
         raise _api_error(exc) from exc
 
 
+def _category(db: DbDep, category_id: int | None) -> DeviceCategory | None:
+    """The category the PC picked (None = none); 422 invalid_category for one that no longer exists."""
+    try:
+        return dc.find(db, category_id)
+    except dc.CategoryError as exc:
+        raise ApiError(exc.status, exc.code, exc.detail) from exc
+
+
 def _invalid_room() -> ApiError:
     return ApiError(422, "invalid_room", "Choose a branch and a room from the list.")
 
@@ -364,6 +390,7 @@ def setup_info(request: Request, db: DbDep, settings: SettingsDep, code: CodeQue
         ),
         package_linux=_linux_package(settings),
         limits=dict(st.LIMITS),
+        categories=[SetupCategoryOut(**x) for x in dc.setup_list(db)],
     )
 
 
@@ -518,6 +545,7 @@ def setup_enroll(body: EnrollIn, request: Request, db: DbDep) -> EnrollOut:
         raise _invalid_room()
     hostname = _single_line(body.hostname, "hostname")
     details = _details(body)
+    category = _category(db, body.category_id)
     code_id, room_id = (c.id if c is not None else None), room.id
     for attempt in (1, 2):
         try:
@@ -531,6 +559,7 @@ def setup_enroll(body: EnrollIn, request: Request, db: DbDep) -> EnrollOut:
                 details=details,
                 consent_name=consent_name,
                 now=utcnow(),
+                category=category,
             )
             break
         except st.IdentityMismatchError as exc:
@@ -553,6 +582,7 @@ def setup_enroll(body: EnrollIn, request: Request, db: DbDep) -> EnrollOut:
             room = db.get(Room, room_id)  # type: ignore[assignment]
             if (code_id is not None and c is None) or room is None:
                 raise _api_error(st.unknown_code()) from None
+            category = _category(db, body.category_id)
     e, d = result.enrollment, result.device
     audit.record(
         db,
@@ -574,6 +604,7 @@ def setup_enroll(body: EnrollIn, request: Request, db: DbDep) -> EnrollOut:
             "state": result.state,
             "changed": result.changed,
             "consent_version": st.CONSENT_VERSION,
+            **({"category": category.name} if category is not None else {}),
         },
         username=st.setup_actor(c),
         commit=False,
@@ -678,7 +709,29 @@ def post_pc_details(body: PcDetailsIn, request: Request, db: DbDep) -> PcDetails
         room = db.get(Room, body.room_id) if body.room_id is not None else None
         if room is None or (body.branch_id is not None and room.branch_id != body.branch_id):
             raise _invalid_room()
-    changes = st.pc_update(db, d, details, room, utcnow())
+    category_set = "category_id" in body.model_fields_set  # older trays don't send it: the category stays
+    category = _category(db, body.category_id) if category_set else None
+    locked = dc.pc_locked(d, category) if category_set else None
+    if locked is not None:
+        db.rollback()
+        audit.record(
+            db,
+            request,
+            None,
+            "device.update",
+            "device",
+            d.id,
+            {
+                "via": "pc",
+                "hostname": d.hostname,
+                "category_id": body.category_id,
+                "result": "refused",
+                "reason": locked.code,
+            },
+            username=st.PC_ACTOR,
+        )
+        raise ApiError(locked.status, locked.code, locked.detail)
+    changes = st.pc_update(db, d, details, room, utcnow(), category=category, category_set=category_set)
     if changes:
         audit.record(
             db,

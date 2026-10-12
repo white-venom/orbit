@@ -111,12 +111,13 @@ export const setupApi = {
   downloadInfo: () => apiGet<SetupDownloadInfo>('/setup/download-info'),
   updateDetails: (id: number, b: DeviceDetailsInput) => apiPatch<DeviceDetail>(`/devices/${id}`, b),
   /** Pending: each device goes to the room it asked for in Orbit Setup (devices without one are skipped). */
-  approveToRequestedRooms: (ids: number[], types?: Record<number, DeviceType>) =>
+  approveToRequestedRooms: (ids: number[], types?: Record<number, DeviceType>, categories?: Record<number, number | null>) =>
     apiPost<{ approved: number; skipped: { id: number; reason: string }[] }>('/devices/approve-bulk', {
       ids,
       use_naming_rule: false,
       use_requested_room: true,
       types,
+      ...(categories && Object.keys(categories).length ? { categories } : {}),
     }),
 }
 

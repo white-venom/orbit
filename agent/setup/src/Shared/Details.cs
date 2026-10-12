@@ -1,7 +1,7 @@
 // Orbit Setup and the Orbit tray app: where Orbit lives on a PC, and the PC details file.
 //
 // C:\ProgramData\Orbit\details.json holds what was entered for this PC (alias, branch, room, user's name,
-// department, asset tag, notes) and the consent (who agreed, when, to what). Orbit Setup writes it after a
+// department, asset tag, notes, category) and the consent (who agreed, when, to what). Orbit Setup writes it after a
 // successful enrollment and after "Change details"; every user may read it (the tray shows it). It never
 // holds anything secret: no install code, no update identity, no keys.
 using System;
@@ -97,6 +97,10 @@ namespace Orbit.Shared
         public string Department;
         public string AssetTag;
         public string Notes;
+        // The PC's category (what it is used for: Trading, Accounts, IT ...); both null when it has none, or the file is
+        // from before categories ("category" missing).
+        public long? CategoryId;
+        public string CategoryName;
         public string ConsentName;
         public string ConsentAt;       // ISO 8601 UTC
         public string ConsentVersion;
@@ -128,6 +132,14 @@ namespace Orbit.Shared
             d["department"] = Empty(Department);
             d["asset_tag"] = Empty(AssetTag);
             d["notes"] = Empty(Notes);
+            if (CategoryId != null)
+            {
+                var cat = new Dictionary<string, object>();
+                cat["id"] = CategoryId;
+                cat["name"] = CategoryName;
+                d["category"] = cat;
+            }
+            else d["category"] = null;
             if (!string.IsNullOrEmpty(ConsentName) || !string.IsNullOrEmpty(ConsentAt))
             {
                 var c = new Dictionary<string, object>();
@@ -180,6 +192,10 @@ namespace Orbit.Shared
             p.Department = Json.Str(root, "department");
             p.AssetTag = Json.Str(root, "asset_tag");
             p.Notes = Json.Str(root, "notes");
+            // Read tolerantly: missing, null or without an ID = no category.
+            var cat = Json.Obj(root, "category");
+            p.CategoryId = Json.Long(cat, "id");
+            p.CategoryName = p.CategoryId == null ? null : Json.Str(cat, "name");
             var c = Json.Obj(root, "consent");
             if (c != null)
             {

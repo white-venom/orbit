@@ -19,6 +19,8 @@ from .bootstrap import ensure_admin, warn_insecure
 from .config import Settings, get_settings
 from .data_usage import usage_loop
 from .db import Base, make_engine, make_sessionmaker, run_migrations
+from .device_categories import ensure_defaults as ensure_device_categories
+from .device_categories import seed_demo as seed_demo_categories
 from .discovery import build_runner, discovery_loop
 from .errors import install_error_handlers
 from .jobs import JobRunner, jobs_loop
@@ -67,6 +69,7 @@ from .routers import (
     users,
 )
 from .routers import alerts as alert_routes
+from .routers import device_categories as device_category_routes
 from .routers import discovery as discovery_routes
 from .routers import logons as logons_routes
 from .routers import placement as placement_routes
@@ -134,12 +137,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 log.exception("2-step secrets: could not encrypt the plain values")
             # Phase 3: the example restriction profiles on the first start, every setting report only.
             ensure_restriction_profiles(db)
+            # Device categories (Trading, Accounts, IT...) on the first start of a database made without migrations;
+            # the built-in "Trading" on every start.
+            ensure_device_categories(db)
             if settings.data_source == "demo" and settings.auto_seed:
                 from .seed import is_empty, seed_demo
 
                 if is_empty(db):
                     log.info("Empty database: seeding demo data")
                     seed_demo(db)
+                    seed_demo_categories(db)
                 seed_demo_agent_updates(db)
         task = usage_task = live_task = None
         live_stop = asyncio.Event()
@@ -258,6 +265,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(retention_routes.router, prefix="/api")
     app.include_router(alert_routes.router, prefix="/api")  # the Alerts tab
     app.include_router(placement_routes.router, prefix="/api")  # PCs in the wrong room / role, room IP ranges
+    # Admin > Categories: what each PC is used for (Trading, Accounts, IT...)
+    app.include_router(device_category_routes.router, prefix="/api")
     return app
 
 

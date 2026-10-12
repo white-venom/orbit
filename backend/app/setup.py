@@ -44,13 +44,25 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import false, func, or_, select, update
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, object_session
 
+from . import device_categories as dc
 from .agent_installer import _sha256 as _file_sha256
 from .agent_updates import RateLimiter, find_device, parse_version, sanitize_key
 from .app_settings import get_setting, set_setting
 from .device_identity import identity_in_use_title, identity_owner, note_copied_pc
-from .models import AgentUpdateStatus, AppSetting, Branch, Device, Enrollment, Event, InstallCode, Room, User
+from .models import (
+    AgentUpdateStatus,
+    AppSetting,
+    Branch,
+    Device,
+    DeviceCategory,
+    Enrollment,
+    Event,
+    InstallCode,
+    Room,
+    User,
+)
 from .permissions import has_permission
 from .scope import Scope
 from .timeutil import as_utc, utcnow
@@ -571,8 +583,26 @@ def _apply(e: Enrollment, d: Device, *, only_empty: bool) -> list[str]:
     if e.consent_at is not None and (d.consent_at is None or as_utc(d.consent_at) < as_utc(e.consent_at)):
         d.consent_at, d.consent_by, d.consent_version = e.consent_at, e.consent_by, e.consent_version
         changed.append("consent")
+    if _apply_category(e, d, only_empty=only_empty):
+        changed.append("category")
     e.device_id = d.id
     return changed
+
+
+def _apply_category(e: Enrollment, d: Device, *, only_empty: bool) -> bool:
+    """The category chosen in Orbit Setup (none chosen: the device keeps its own). only_empty: an approved device gets
+    it only while it has none, so Setup never takes "protected during market hours" away."""
+    if e.category_id is None or e.category_id == d.category_id:
+        return False
+    if only_empty and d.category_id is not None:
+        return False
+    s = object_session(d)
+    cat = s.get(DeviceCategory, e.category_id) if s is not None else None
+    if cat is None:
+        return False
+    d.category = cat
+    d.category_id = cat.id
+    return True
 
 
 def apply_enrollment(e: Enrollment, d: Device | None) -> tuple[str, list[str]]:
@@ -714,6 +744,7 @@ def enroll(
     details: dict[str, str | None],
     consent_name: str,
     now: datetime,
+    category: DeviceCategory | None = None,
 ) -> EnrollResult:
     """Record what Orbit Setup sent (the caller checked the code, the room and the fields). identity = the SHA-256 of
     the PC's update identity (identity_hash). A device Orbit knows must have this identity, or gets it now when it has
@@ -762,6 +793,7 @@ def enroll(
     e.branch_id, e.room_id = room.branch_id, room.id
     for field in DETAIL_FIELDS:
         setattr(e, field, details.get(field) or ("" if field == "alias" else None))
+    e.category_id = category.id if category is not None else None  # none chosen: the device keeps its own
     e.consent_at, e.consent_by, e.consent_version = now, consent_name, CONSENT_VERSION
     e.source = "setup"
     e.identity_hash = identity
@@ -819,17 +851,27 @@ def pc_details(db: Session, d: Device) -> dict[str, Any]:
         "branches": branches_out(all_rooms(db)),
         "consent": consent_of(d),
         "limits": dict(LIMITS),
+        "category_id": d.category_id,
+        "categories": dc.setup_list(db),
     }
 
 
 def pc_update(
-    db: Session, d: Device, details: dict[str, str | None], room: Room | None, now: datetime
+    db: Session,
+    d: Device,
+    details: dict[str, str | None],
+    room: Room | None,
+    now: datetime,
+    category: DeviceCategory | None = None,
+    category_set: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """POST /agent/details: a Windows administrator on the PC changed its details (the caller checked the PC's
     identity). The four optional details are replaced; `room` None keeps the room. Pending: the request changes.
     Approved: the device never moves from the PC (B1): another room becomes a request (kept on the enrollment, shown
-    on the device page, one info event); the PC's own room withdraws a request. Returns {field: {from, to}} for the
-    audit entry. The caller commits."""
+    on the device page, one info event); the PC's own room withdraws a request. category_set: the tray sent a category
+    (newer trays; `category` None = no category): it is the device's at once, like the other details (the caller
+    refuses one that would take "protected during market hours" away from an approved device: dc.pc_locked). Returns
+    {field: {from, to}} for the audit entry. The caller commits."""
     changes: dict[str, dict[str, Any]] = {}
     for field in DETAIL_FIELDS:
         new = details.get(field)
@@ -837,6 +879,10 @@ def pc_update(
         if (old or None) != new:
             changes[field] = {"from": old, "to": new}
             setattr(d, field, new)
+    if category_set:
+        moved = dc.set_category(db, d, category, dc.PC_ACTOR)
+        if moved is not None:
+            changes["category"] = moved
     known = device_identity(db, d)
     e = enrollment_for(db, d)
     if e is None:
@@ -849,6 +895,7 @@ def pc_update(
     e.identity_hash = known
     for field in DETAIL_FIELDS:
         setattr(e, field, getattr(d, field) or ("" if field == "alias" else None))
+    e.category_id = d.category_id
     if d.state == "pending":
         old_room = db.get(Room, e.room_id) if e.room_id is not None else None
         if room is not None and (old_room is None or old_room.id != room.id):
