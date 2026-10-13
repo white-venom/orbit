@@ -111,7 +111,7 @@ class ShadowIn(BaseModel):
     session_id: int = Field(ge=0, le=MAX_SESSION_ID)
     session_user: str = Field(min_length=1, max_length=128)
     control: bool = False  # /control: remote.control only
-    no_consent_prompt: bool = False  # /noConsentPrompt: remote.control, and users' sessions not set to "Ask first"
+    no_consent_prompt: bool = False  # /noConsentPrompt: remote.control, and users' sessions set to "No notice"
 
 
 class ShadowOut(BaseModel):
@@ -286,7 +286,8 @@ def start_session(
     detail |= {"expires_at": iso(share.expires_at), "share_id": share.share_id}
     record_control(db, request, user, "remote.session", d, "ok", detail=detail)
     return RemoteSessionOut(
-        url=session_url(share.url, chosen.session_id) if chosen is not None else share.url,
+        # What the link asks for, for Orbit's add-on (it checks it again when the desktop opens): multi-user only.
+        url=session_url(share.url, wanted) if multi else share.url,
         expires_at=share.expires_at,
         share_id=share.share_id,
         consent=consent,
@@ -315,12 +316,13 @@ def shadow_session(
 ) -> ShadowOut:
     """The Windows way into one user's Remote Desktop session (mstsc /shadow), for when MeshCentral can't show it.
     Orbit builds the command; Windows checks the account and the server's shadowing policy. /control needs
-    remote.control; /noConsentPrompt needs remote.control and the users' sessions setting not on "Ask first".
-    Audited as remote.shadow with the flags handed out."""
+    remote.control; /noConsentPrompt needs remote.control and the users' sessions setting on "No notice" (Windows
+    shadowing has no notice-only mode: without the prompt the user is told nothing). Audited as remote.shadow with the
+    flags handed out."""
     target = _guard(device_id, True, "remote.shadow", request, db, user, scope)
     d = target.device
     full = has_permission(user, "remote.control")
-    no_prompt_allowed = full and consent_setting(db)["rdp_session"] != "prompt"
+    no_prompt_allowed = full and consent_setting(db)["rdp_session"] == "none"
     detail: dict[str, Any] = {
         "session_requested": {"id": body.session_id, "user": body.session_user},
         "control": body.control,
@@ -332,11 +334,12 @@ def shadow_session(
         )
         raise forbidden("Missing permission: remote.control")
     if body.no_consent_prompt and not no_prompt_allowed:
-        record_control(db, request, user, "remote.shadow", d, "refused", "consent_ask_first", detail=detail)
+        record_control(db, request, user, "remote.shadow", d, "refused", "consent_not_none", detail=detail)
         raise ApiError(
             403,
-            "consent_ask_first",
-            "Remote Desktop users' sessions are set to Ask first, so Orbit doesn't hand out /noConsentPrompt",
+            "consent_not_none",
+            "Orbit hands out /noConsentPrompt only when Remote Desktop users' sessions are set to No notice: Windows "
+            "shadowing has no notice-only mode, so the user would be told nothing",
         )
     found = _chosen_session(
         db, request, user, d, _live(request, d), body.session_id, body.session_user, "remote.shadow", detail

@@ -219,6 +219,14 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$val" == "__GENERATE__" ]]; then val="$(openssl rand -hex 24)"; fi
     printf '%s=%s\n' "$key" "$val" >> "$ENV_FILE"
 done < "$INFRA_DIR/.env.example"
+# MeshCentral is pinned (Orbit's add-on for its guest page is tested with that version only): an older .env with
+# ":latest", no tag or no value gets the pin from .env.example; any other explicit pin is left alone.
+mesh_image="$(env_get MESHCENTRAL_IMAGE)"
+mesh_pin="$(grep -E '^MESHCENTRAL_IMAGE=' "$INFRA_DIR/.env.example" | tail -n 1 | cut -d= -f2-)"
+if [[ -n "$mesh_pin" && ( -z "$mesh_image" || "$mesh_image" == *:latest || "${mesh_image##*/}" != *:* ) ]]; then
+    env_set MESHCENTRAL_IMAGE "$mesh_pin"
+    info "MESHCENTRAL_IMAGE ${mesh_image:-(not set)} -> $mesh_pin (the MeshCentral version Orbit is tested with)"
+fi
 env_set TZ "$TZ_NAME"
 if [[ "$PORT_SET" == "alt" ]]; then env_set ORBIT_PUBLIC_HTTPS_PORT 9443; else env_set ORBIT_PUBLIC_HTTPS_PORT 8443; fi
 chown root:root "$ENV_FILE"; chmod 0600 "$ENV_FILE"

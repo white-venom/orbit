@@ -132,7 +132,8 @@ test.describe("remote on an RDP server: one user's session", () => {
     await expect(dialog).toBeVisible()
     const command = dialog.getByLabel('Shadow command')
     await expect(command).toHaveText(new RegExp(`^mstsc /v:\\S+ /shadow:${user.session_id}$`))
-    await expect(dialog.getByRole('checkbox', { name: /Don't ask/ })).toBeVisible() // users' sessions: notice, not Ask first
+    // Users' sessions are on "Notice and bar": Windows shadowing has no notice-only mode, so no /noConsentPrompt.
+    await expect(dialog.getByRole('checkbox', { name: /Don't ask/ })).toHaveCount(0)
     await dialog.getByRole('checkbox', { name: /Control the session/ }).click()
     await expect(command).toHaveText(new RegExp(`^mstsc /v:\\S+ /shadow:${user.session_id} /control$`))
     await dialog.getByRole('button', { name: 'Copy command' }).click()
@@ -201,7 +202,7 @@ test.describe("remote on an RDP server: one user's session", () => {
       await expect(select).toHaveValue('none')
       await expect(select.locator('option')).toHaveText(['No notice', 'Notice and bar'])
     }
-    await expect(card.getByText("No Ask first: nobody sits at a server's console.")).toBeVisible()
+    await expect(card.getByText(/^No Ask first: nobody sits at a server's console\. The desktop always gives at least a notice/)).toBeVisible()
     await expect(card.getByText(/Servers and RDP servers no longer offer Ask first/)).toBeVisible()
     const users = card.getByLabel("Remote Desktop users' sessions", { exact: true })
     await expect(users).toHaveValue('notify')

@@ -123,6 +123,7 @@ def test_session_url_keeps_meshcentral_link() -> None:
     )
     assert session_url("https://mesh.orbit/sharing", 0) == "https://mesh.orbit/sharing?tsid=0"
     assert session_url("https://m/sharing?c=x#top", 12) == "https://m/sharing?c=x&tsid=12#top"
+    assert session_url("https://m/sharing?c=x", "console") == "https://m/sharing?c=x&orbit=console"
 
 
 def test_shadow_host_and_command() -> None:
@@ -148,6 +149,10 @@ def test_console_and_multi_user_rules() -> None:
     pc = Device(hostname="PC1", type="pc", os={"name": "Windows 11 Pro"})
     assert multi_user(Device(hostname="R", type="rdp_server"), None)
     assert multi_user(Device(hostname="S", type="shared_pc"), None)
+    assert multi_user(
+        Device(hostname="W", type="server", os={"name": "Windows Server 2022"}), None
+    )  # any Windows server
+    assert not multi_user(Device(hostname="U", type="server", os={"name": "Ubuntu 24.04", "family": "linux"}), None)
     assert not multi_user(pc, None)
     assert not multi_user(pc, LiveUsers(users=[lu.users[0]]))  # only the person at the desk
     assert not multi_user(pc, LiveUsers(users=[lu.users[0], lu.users[2]]))  # plus a disconnected user: no screen
@@ -243,6 +248,9 @@ def test_the_addon_ships_with_a_pinned_meshcentral() -> None:
     assert "MESHCENTRAL_IMAGE=ghcr.io/ylianst/meshcentral:1.2.6" in env
     config = (REPO / "infra" / "meshcentral" / "config.json").read_text(encoding="utf-8")
     assert '"orbit-version": "~showversion"' in config
+    # The deploy moves an older VM .env (":latest" / no tag / no value) to the pin; other pins stay.
+    bootstrap = (REPO / "infra" / "vm" / "bootstrap.sh").read_text(encoding="utf-8")
+    assert 'env_set MESHCENTRAL_IMAGE "$mesh_pin"' in bootstrap and '"$mesh_image" == *:latest' in bootstrap
 
 
 # ---- consent -------------------------------------------------------------------------------------------------------
@@ -279,6 +287,7 @@ def test_desktop_on_a_multi_user_machine_is_never_silent(admin: TestClient, monk
     console = admin.post(url, json={"kinds": ["desktop"]})
     assert console.status_code == 200
     assert console.json()["consent"] == "notify" and console.json()["multi_user"] is True
+    assert console.json()["url"].endswith("&orbit=console")  # the add-on checks it again when the desktop opens
     assert mesh.calls_of("share_link")[-1].args["consent"] == "notify"
     assert mesh.calls_of("share_link")[-1].args["guest_name"] == "Orbit: Super Admin (console)"
     entry = audit(admin, "remote.session")[-1]
@@ -286,8 +295,17 @@ def test_desktop_on_a_multi_user_machine_is_never_silent(admin: TestClient, monk
     assert "chosen in the browser" in entry["session_note"]
     # A terminal shows no screen: the setting applies as it is.
     terminal = admin.post(url, json={"kinds": ["terminal"]}).json()
-    assert (terminal["consent"], terminal["multi_user"]) == ("none", False)
+    assert (terminal["consent"], terminal["multi_user"]) == ("none", False) and "orbit=" not in terminal["url"]
     assert mesh.calls_of("share_link")[-1].args["guest_name"] == "Orbit: Super Admin"
+    # A plain Windows server too (Remote Desktop users can sign in any time); a PC's desktop keeps its own setting.
+    with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        srv = db.scalar(select(Device).where(Device.type == "server", Device.mesh_node_id.is_not(None)))
+        assert srv is not None
+        srv.os = {"name": "Windows Server 2022 Standard"}
+        db.commit()
+        srv_id = srv.id
+    out = admin.post(f"/api/devices/{srv_id}/remote", json={"kinds": ["desktop"]}).json()
+    assert (out["consent"], out["multi_user"]) == ("notify", True)
 
     # "Ask first" for users' sessions: the chosen user is asked in their own session.
     assert admin.patch("/api/remote/settings", json={"consent": {"rdp_session": "prompt"}}).status_code == 200
@@ -340,6 +358,7 @@ def test_admin_asks_for_one_users_session(admin: TestClient, monkeypatch: pytest
     assert r.status_code == 200 and r.json()["url"].endswith("&tsid=6") and r.json()["view_only"] is True
     r = admin.post(url, json={"kinds": ["desktop"]})
     assert r.status_code == 200 and "tsid=" not in r.json()["url"] and r.json()["session"] is None
+    assert r.json()["url"].endswith("&orbit=console")
 
 
 def test_session_refusals(admin: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -488,20 +507,29 @@ def test_shadow_command_is_built_here_with_only_the_allowed_flags(
         "control": False,
         "no_consent_prompt": False,
         "control_allowed": True,
-        "no_prompt_allowed": True,
+        "no_prompt_allowed": False,  # users' sessions are on "Notice and bar" by default
     }
-    r = admin.post(url, json={**who, "control": True, "no_consent_prompt": True})
-    assert r.status_code == 200 and r.json()["command"] == f"mstsc /v:{host} /shadow:3 /control /noConsentPrompt"
+    r = admin.post(url, json={**who, "control": True})
+    assert r.status_code == 200 and r.json()["command"] == f"mstsc /v:{host} /shadow:3 /control"
     entry = audit(admin, "remote.shadow")[-1]
-    assert entry["result"] == "ok" and (entry["control"], entry["no_consent_prompt"]) == (True, True)
+    assert entry["result"] == "ok" and (entry["control"], entry["no_consent_prompt"]) == (True, False)
     assert entry["session_requested"]["user"] == "pankaj"
 
-    # Users' sessions on "Ask first": no /noConsentPrompt from Orbit.
-    assert admin.patch("/api/remote/settings", json={"consent": {"rdp_session": "prompt"}}).status_code == 200
-    r = admin.post(url, json={**who, "no_consent_prompt": True})
-    assert r.status_code == 403 and r.json()["code"] == "consent_ask_first"
-    assert audit(admin, "remote.shadow")[-1]["reason"] == "consent_ask_first"
-    assert admin.post(url, json=who).json()["no_prompt_allowed"] is False
+    # Windows shadowing has no notice-only mode: /noConsentPrompt only when users' sessions are on "No notice".
+    for mode in ("notify", "prompt"):
+        assert admin.patch("/api/remote/settings", json={"consent": {"rdp_session": mode}}).status_code == 200
+        r = admin.post(url, json={**who, "no_consent_prompt": True})
+        assert r.status_code == 403 and r.json()["code"] == "consent_not_none", mode
+        assert audit(admin, "remote.shadow")[-1]["reason"] == "consent_not_none"
+        assert admin.post(url, json=who).json()["no_prompt_allowed"] is False
+    assert admin.patch("/api/remote/settings", json={"consent": {"rdp_session": "none"}}).status_code == 200
+    assert admin.post(url, json=who).json()["no_prompt_allowed"] is True
+    r = admin.post(url, json={**who, "control": True, "no_consent_prompt": True})
+    assert r.status_code == 200 and r.json()["command"] == f"mstsc /v:{host} /shadow:3 /control /noConsentPrompt"
+    assert (audit(admin, "remote.shadow")[-1]["control"], audit(admin, "remote.shadow")[-1]["no_consent_prompt"]) == (
+        True,
+        True,
+    )
 
     r = admin.post(url, json={"session_id": 4, "session_user": "ravi"})
     assert r.status_code == 409 and r.json()["code"] == "session_disconnected"

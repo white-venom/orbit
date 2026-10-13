@@ -74,8 +74,9 @@ TESTED_MESH_VERSIONS = ("1.2.6",)
 MAX_SESSION_ID = 65535
 # A chosen session must be in live data at most this old (orbit.users comes every minute).
 LIVE_SESSION_MAX_AGE = timedelta(minutes=2)
-# Machines several people use at once: every desktop link gets at least "notify" there.
-MULTI_USER_TYPES = ("rdp_server", "shared_pc")
+# Machines several people may use at once: every desktop link gets at least "notify" there. Every Windows server takes
+# Remote Desktop sessions (one may start while a link is open), and a notice on an unattended console does no harm.
+MULTI_USER_TYPES = ("rdp_server", "shared_pc", "server")
 CONSENT_RANK: dict[str, int] = {"none": 0, "notify": 1, "prompt": 2}
 MIN_MINUTES, MAX_MINUTES = 5, 480
 # The first Orbit agent that reports its MeshCentral node id (orbit.inventory mesh_node_id).
@@ -323,11 +324,13 @@ def desktop_stream(mesh: MeshApi, node_id: str) -> DesktopStream | None:
     return DesktopStream(target=targets.pop() if len(targets) == 1 else None, viewers=sum(viewers.values()))
 
 
-def session_url(url: str, session_id: int) -> str:
-    """The guest link that asks for this Windows session (read by Orbit's add-on for MeshCentral's guest page). The
-    link's own query is left as MeshCentral wrote it."""
+def session_url(url: str, target: Target) -> str:
+    """The guest link with what it asks for, read by Orbit's add-on for MeshCentral's guest page: tsid=<id> for a
+    Windows session, orbit=console for the console of a multi-user machine (so the add-on can check, when the desktop
+    opens, that the running desktop shows that screen). The link's own query is left as MeshCentral wrote it."""
+    param = "orbit=console" if target == "console" else f"tsid={int(target)}"
     base, _, fragment = url.partition("#")
-    joined = f"{base}{'&' if '?' in base else '?'}tsid={int(session_id)}"
+    joined = f"{base}{'&' if '?' in base else '?'}{param}"
     return f"{joined}#{fragment}" if fragment else joined
 
 
