@@ -53,7 +53,8 @@ def test_migrations_downgrade_and_upgrade_again(tmp_path: Path) -> None:
     command.downgrade(cfg, "base")
     engine = make_engine(url)
     try:
-        assert not set(Base.metadata.tables) & set(inspect(engine).get_table_names())
+        # The access history is never deleted, not even by a downgrade (migration 0027): it is the one table left.
+        assert set(Base.metadata.tables) & set(inspect(engine).get_table_names()) == {"device_access_history"}
         command.upgrade(cfg, "head")
         assert set(Base.metadata.tables) <= set(inspect(engine).get_table_names())
     finally:
