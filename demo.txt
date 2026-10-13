@@ -1,13 +1,14 @@
 ORBIT - PHASE 2 DEMO GUIDE
 ==========================
-Last updated: 2026-10-06 - the 6 Oct ship (server 0.3.0) adds the "NEW" rows below once orbit-d6 has
-              deployed it; the PCs keep agent 0.2.6 until the next agent release; a ready demo PC (ORBIT-LAB-02)
-              exists
+Last updated: 2026-10-12 - release 0.4.0 adds rows 20-28 below once it is deployed; the PCs keep agent
+              0.2.6 until agent 0.3.2 is released; the 6 Oct ship (server 0.3.0, live) added rows 15-19;
+              a ready demo PC (ORBIT-LAB-02) exists
 Same content as docs\project\DEMO-GUIDE.md. Kept up to date when anything changes.
 
 Orbit is running with everything the demo needs. Check the version at the bottom of your user menu (top right):
-"Orbit 0.3.0" = the 6 Oct ship is live (the NEW rows in section 3 work); "Orbit 0.2.6" = not yet (skip them).
-During a deploy the page shows "Orbit is being updated" for a minute and comes back by itself.
+"Orbit 0.4.0" = release 0.4.0 is live (rows 20-28 in section 3 work too); "Orbit 0.3.0" = skip rows 20-28.
+During a deploy the page shows "Orbit is being updated" for a minute and comes back by itself (since 0.4.0 it
+never shows at other times).
 
 
 !!! FIRST: DRIVE E: WILL FILL UP AROUND 2-3 PM !!!
@@ -88,6 +89,30 @@ NEW with the 6 Oct ship (only when the user menu says Orbit 0.3.0):
                                  another PC (that PC's admin password is typed, never stored). Show the dialog only
 18. Sign-in                    - "Remember me on this computer" and the eye button on every password field
 19. Install codes              - "Show code" brings a code back; the switch "Ask for an install code" (leave it ON)
+
+NEW with release 0.4.0 (only when the user menu says Orbit 0.4.0; the PC-side parts need agent 0.3.2):
+20. Alerts                     - Alerts (bell badge in the menu): every alert in one place (USB, PC offline, hardware
+                                 change, wrong room, lines / servers down, disk, antivirus, new Pending PCs):
+                                 acknowledge, resolve, mute. Telegram / WhatsApp later send the same list
+21. Placement                  - Placement, and Admin -> Locations -> a room -> IP ranges + room kind: "this PC is in
+                                 the wrong room / doing the wrong job"; Move back, Change room, Allow for a while.
+                                 Needs room IP ranges; with none set, show the page and the room settings
+22. PC categories              - Admin -> Categories; a device page; the Devices filter: what each PC is used for
+                                 (Trading, Dealer desk, Accounts, KYC, IT ...). "Protect during market hours" on a
+                                 category = the Trading PC rules; Power -> "Trading PC" moves a PC into "Trading"
+23. PC helper user             - Devices: the new "User" column = who uses the PC, as typed in Orbit
+                                 Setup; on by default on wide screens, at 1440 px tick "User (from PC helper)"
+                                 in Columns (Name and Department too; the search finds them)
+24. Network devices            - Network -> Network devices: each network's switches and routers, their ports and
+                                 the PCs behind them (live data needs switch SNMP)
+25. Website lists              - Control -> Restrictions -> a profile -> Websites: block list or "only these sites"
+                                 per room / PC; Orbit and the never-block list always open. Report only for now
+26. Copy-paste report          - Reports -> Copy-paste: what was copied, by whom, from which app; files copied to
+                                 USB. Metadata only by default; empty until the PCs run agent 0.3.2
+27. Instant updates            - open the demo PC's page, plug in a USB stick: the page changes within seconds
+                                 (needs agent 0.3.2 on the demo PC; without it the change shows within a minute)
+28. Firewalls                  - Firewalls -> Test connection: each failed check says what to ask the firewall
+                                 team for
 
 
 4. DO NOT (during the demo)

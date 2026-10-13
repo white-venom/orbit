@@ -1,6 +1,6 @@
 # Orbit — demo guide (Phase 1 + Phase 2)
 
-*Updated 2026-10-06: the 6 Oct ship (server 0.3.0) adds the "New" rows of section 3 once orbit-d6 has deployed it; the PCs keep agent 0.2.6 until the next agent release. Before that: agent 0.2.6 live since 4 Oct, the screenshot fix and the script "Show free disk space" since 1 Oct, a ready demo PC (ORBIT-LAB-02). A plain-text copy is `demo.txt` in the repo root; keep both the same.*
+*Updated 2026-10-12: release 0.4.0 (branch `release/0.4.0`) adds the "0.4.0" rows of section 3 once it is deployed; the PCs keep agent 0.2.6 until agent 0.3.2 is released, so the rows that need the PC side say so. 6 Oct: the ship (server 0.3.0, live) added the "New" rows. Before that: agent 0.2.6 live since 4 Oct, the screenshot fix and the script "Show free disk space" since 1 Oct, a ready demo PC (ORBIT-LAB-02). A plain-text copy is `demo.txt` in the repo root; keep both the same.*
 
 > **Drive E: fills up around 2–3 pm on 2 Oct.** Another program writes market-data files to `E:\nsedata` (about 3.4 GB per hour in market hours); when E: is full the Orbit VM pauses. Do the demo in the morning, or have the owner of `E:\nsedata` delete old captures, or ask the ops session to move the Orbit VM to C: after office hours. Check: `Get-PSDrive E` (Free well above 10 GB).
 
@@ -11,7 +11,7 @@
 | Orbit is up | Open `https://192.168.5.67:8443` on this PC and sign in as `admin` (your password). If it doesn't load: `powershell -File C:\Users\SUJEET\Downloads\Orbit\infra\host\Get-OrbitLiveStatus.ps1` and look at the VM line. The VM starts by itself after a Windows restart. |
 | Drive E: has space | See the note above. |
 | Already done | The screenshot fix is live and "Show free disk space" is in Control → Scripts (both checked on ORBIT-LAB-02 on 1 Oct night). |
-| Which version | The bottom of your user menu (top right): **Orbit 0.3.0** = the 6 Oct ship is live (the "New" rows work); **Orbit 0.2.6** = not yet (skip them). During a deploy the page shows "Orbit is being updated" for a minute and comes back by itself. |
+| Which version | The bottom of your user menu (top right): **Orbit 0.4.0** = release 0.4.0 is live (the "0.4.0" rows work too); **Orbit 0.3.0** = the "New" rows work, skip the "0.4.0" ones. During a deploy the page shows "Orbit is being updated" for a minute and comes back by itself (since 0.4.0 it never shows at other times). |
 
 ## 2. A demo PC with the agent
 
@@ -51,6 +51,15 @@ Other way if Setup won't run: the PC's page **Install agent** (zip + 3 PowerShel
 | 17 | **New:** Install by IP | Pending → Install agent → **Install on PCs by IP…** | A PC with Orbit installs it on another PC (its admin password is typed, never stored). Show the dialog only |
 | 18 | **New:** Sign-in | Sign-in page | "Remember me on this computer" and the eye on every password field |
 | 19 | **New:** Install codes | Admin → Install codes | **Show code** brings a code back; the switch "Ask for an install code" (leave it on) |
+| 20 | **0.4.0:** Alerts | **Alerts** (bell badge in the menu) | Every alert in one place (USB, PC offline, hardware change, wrong room, lines / servers down, disk, antivirus, new Pending PCs): acknowledge, resolve, mute; Telegram / WhatsApp later send the same list |
+| 21 | **0.4.0:** Placement | **Placement**, and Admin → Locations → a room → IP ranges + room kind | "This PC is in the wrong room / doing the wrong job" (e.g. a server-room PC used as a trading PC): Move back, Change room, Allow for a while. Needs room IP ranges; with none set, show the page and the room settings |
+| 22 | **0.4.0:** PC categories | Admin → **Categories**; a device page; the Devices filter | What each PC is used for (Trading, Dealer desk, Accounts, KYC, IT…). "Protect during market hours" on a category = the Trading PC rules; the Power menu's "Trading PC" moves a PC into "Trading" |
+| 23 | **0.4.0:** PC helper user | Devices | The new "User" column: who uses the PC, as typed in Orbit Setup (on by default on wide screens; at 1440 px tick "User (from PC helper)" in Columns, with Name and Department; the search finds them) |
+| 24 | **0.4.0:** Network devices | Network → **Network devices** | Each network's switches and routers, their ports and the PCs behind them (live data needs switch SNMP; the demo data shows the idea) |
+| 25 | **0.4.0:** Website lists | Control → Restrictions → a profile → **Websites** | Block list or "only these sites" per room / PC; Orbit and the never-block list always open. Report only; PCs apply it from agent 0.3.2 |
+| 26 | **0.4.0:** Copy-paste report | Reports → **Copy-paste** | What was copied, by whom, from which app; files copied to USB. Metadata only by default; empty until the PCs run agent 0.3.2 |
+| 27 | **0.4.0:** Instant updates | the Overview or a device page, then plug a USB stick into the demo PC | The page changes within seconds instead of the next refresh (needs agent 0.3.2 on the demo PC; without it the change still shows within a minute) |
+| 28 | **0.4.0:** Firewalls | Firewalls → **Test connection** | Each failed check says exactly what to ask the firewall team for (the FortiGate waits for their access settings) |
 
 **Don't, during the demo:** restart / shut down / Windows-update **WIN-OBU4J742GQC** (this PC: 3 people work on it and it runs Orbit itself) · take a **screenshot of this PC** (it shows other people's sessions; screenshot the demo PC only) · restart the trader PC in market hours (Orbit refuses anyway).
 
