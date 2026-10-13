@@ -690,7 +690,7 @@ def test_batch_files_must_keep_their_planned_size_and_go_once(admin: TestClient)
     r = admin.post(
         f"{b}/upload", params={"path": desk + "\\Proj", "name": "a.txt", "batch": up}, content=chunked(), headers=OCTET
     )
-    assert r.status_code == 422 and r.json()["code"] == "size_changed"
+    assert r.status_code == 411 and r.json()["code"] == "length_required"
     assert upload(admin, b, desk + "\\Proj", "a.txt", b"abc", up).status_code == 201
     r = upload(admin, b, desk + "\\Proj", "a.txt", b"abc", up)  # the same file again
     assert r.status_code == 409 and r.json()["code"] == "already_uploaded"
@@ -833,3 +833,124 @@ def test_quiet_zip_stops_drop_only_the_intended_tracebacks() -> None:
     rfold.install_quiet_zip_stops(["orbit.test.quiet"])
     rfold.install_quiet_zip_stops(["orbit.test.quiet"])
     assert sum(isinstance(x, rfold.QuietZipStops) for x in logging.getLogger("orbit.test.quiet").filters) == 1
+
+
+# ---- re-check: year 9999, a browser that leaves before the first block, no Content-Length, Windows names -------
+
+
+def test_the_last_dates_of_year_9999_do_not_break_the_zip() -> None:
+    assert rfold._dos_time(datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)) == rfold.DOS_LAST  # past 9999 in IST
+    assert rfold._dos_time(datetime(2108, 1, 1, tzinfo=UTC)) == rfold.DOS_LAST
+    assert rfold._dos_time(datetime(1, 1, 1, tzinfo=UTC)) == rfold.DOS_FIRST
+    fs = MemFS(users=("asha",))
+    ch = FakeFiles(fs, share_id="x", expires_at=utcnow())
+    node = fs.open_write("C:/Users/asha/Desktop", "sentinel.txt")
+    assert node is not None
+    node.data = bytearray(b"9999")
+    node.mtime = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
+    picked = [e for e in (fs.ls("C:/Users/asha/Desktop") or []) if e.name == "sentinel.txt"]
+    job = rfold.ZipJob(id="s", name="x.zip", plan=rfold.plan_zip(ch, "windows", "C:\\Users\\asha\\Desktop", picked))
+    z = zipfile.ZipFile(io.BytesIO(b"".join(rfold.stream_zip(job, ch, hostname="PC"))))
+    assert z.getinfo("sentinel.txt").date_time == rfold.DOS_LAST and z.read("sentinel.txt") == b"9999"
+    assert job.state == "done"
+
+
+def _leave_before_the_first_block(c: TestClient, path: str, params: dict[str, str]) -> None:
+    """A GET whose browser goes away while the answer starts (the body never runs)."""
+    import contextlib
+    from urllib.parse import urlencode
+
+    import anyio
+
+    cookie = "; ".join(f"{k}={v}" for k, v in c.cookies.items())
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": urlencode(params).encode(),
+        "root_path": "",
+        "headers": [(b"host", b"testserver"), (b"cookie", cookie.encode())],
+        "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
+        "state": {},
+    }
+    started: list[int] = []
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.start":
+            started.append(message["status"])
+            raise OSError("the browser went away")
+
+    async def call() -> None:
+        with contextlib.suppress(Exception):
+            await c.app(scope, receive, send)  # type: ignore[arg-type]
+
+    anyio.run(call)
+    assert started and started[0] == 200
+
+
+def test_a_download_the_browser_leaves_before_the_first_block_frees_the_tunnel(admin: TestClient) -> None:
+    device, _ = setup_pc(admin)
+    s = open_session(admin, device)
+    b = base(device, s["session_id"])
+    desk = first_home(s) + "\\Desktop"
+    sess = sessions_for(admin.app)._items[s["session_id"]]
+    channel = sess.channel
+    assert isinstance(channel, FakeFiles)
+    _leave_before_the_first_block(admin, f"{b}/download", {"path": desk + "\\Orbit notes.txt"})
+    assert sess.busy == 0 and not channel._transfer.locked()
+    assert admin.get(f"{b}/status").json()["busy"] is False
+    got = admin.get(f"{b}/download", params={"path": desk + "\\Orbit notes.txt"})  # the next one goes at once
+    assert got.status_code == 200 and got.content.startswith(b"Notes")
+    # The same for a .zip: the plan ends at once and its audit entry says it never started.
+    plan = admin.post(f"{b}/zips", json={"path": desk, "names": ["Orbit notes.txt"]}).json()
+    _leave_before_the_first_block(admin, f"{b}/zips/{plan['zip_id']}/download", {})
+    assert sess.busy == 0 and admin.get(f"{b}/zips/{plan['zip_id']}").json()["state"] == "failed"
+    (row,) = audit_rows(admin, "files.download_zip")
+    assert row["result"] == "failed" and row["reason"] == "not_started" and row["count"] == 1
+
+
+def test_a_batch_file_without_content_length_gets_its_own_answer(admin: TestClient) -> None:
+    device, _ = setup_pc(admin)
+    s = open_session(admin, device)
+    b = base(device, s["session_id"])
+    desk = first_home(s) + "\\Desktop"
+    up = admin.post(f"{b}/folder-uploads", json={"path": desk, **TREE}).json()["upload_id"]
+
+    def chunked() -> Any:
+        yield b"abc"
+
+    r = admin.post(
+        f"{b}/upload", params={"path": desk + "\\Proj", "name": "a.txt", "batch": up}, content=chunked(), headers=OCTET
+    )
+    assert r.status_code == 411 and r.json()["code"] == "length_required"
+    assert "Content-Length" in r.json()["detail"] and "changed" not in r.json()["detail"]
+    assert upload(admin, b, desk + "\\Proj", "a.txt", b"abc", up).status_code == 201  # it may still go
+
+
+def test_names_windows_cannot_make_are_made_safe() -> None:
+    assert rfold.arc_segment("CON") == "_CON" and rfold.arc_segment("con.txt") == "_con.txt"
+    assert rfold.arc_segment("Lpt9.log.gz") == "_Lpt9.log.gz" and rfold.arc_segment("aux ") == "_aux_"
+    assert rfold.arc_segment("console.txt") == "console.txt" and rfold.arc_segment("com10") == "com10"
+    assert rfold.arc_segment("a.") == "a_" and rfold.arc_segment("b . ") == "b___" and rfold.arc_segment("..") == "__"
+    ch = _Listed(
+        {
+            "/srv/x": [_f(n, len(n)) for n in ("a", "a.", "a_", "CON", "con.txt", "nul.")],
+        },
+        {f"/srv/x/{n}": n.encode() for n in ("a", "a.", "a_", "CON", "con.txt", "nul.")},
+    )
+    picked = [RemoteFileEntry(name="x", kind="folder")]
+    plan = rfold.plan_zip(ch, "linux", "/srv", picked)  # type: ignore[arg-type]
+    job = rfold.ZipJob(id="w", name="x.zip", plan=plan)
+    z = zipfile.ZipFile(io.BytesIO(b"".join(rfold.stream_zip(job, ch, hostname="LNX"))))  # type: ignore[arg-type]
+    names_in = sorted(n for n in z.namelist() if n != "x/")
+    assert names_in == ["x/_CON", "x/_con.txt", "x/_nul_", "x/a", "x/a_", "x/a_ (2)"]
+    assert z.read("x/_CON") == b"CON" and z.read("x/_nul_") == b"nul."
+    assert {z.read("x/a_"), z.read("x/a_ (2)")} == {b"a.", b"a_"}  # "a." and "a_" stay two files

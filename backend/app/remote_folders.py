@@ -33,6 +33,7 @@ from .mesh.files import DownloadStream, FilesChannel, FilesError, RemoteFileEntr
 from .remote_files import (
     MAX_PATH,
     MAX_UPLOAD_BYTES,
+    WINDOWS_RESERVED,
     OsKind,
     PathError,
     base_name,
@@ -248,11 +249,17 @@ def plan_zip(
 def arc_segment(name: str) -> str:
     """One name made safe for a .zip: no path separators, no drive colon, no control characters, nothing a Windows
     PC refuses in a name, and never ".", ".." or empty. So a name from a Linux PC such as "..\\..\\run.bat" can't
-    make an unzip program write outside the folder it unzips into."""
+    make an unzip program write outside the folder it unzips into. Names Windows can't make are changed too:
+    trailing dots and spaces become "_" (Windows would drop them, so "a." and "a" would be one file), and the
+    names Windows keeps for itself (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with or without an extension) get a "_"
+    in front ("_con.txt")."""
     clean = "".join("_" if ch in ARC_BAD or ord(ch) < 32 or ord(ch) == 127 else ch for ch in name)
-    clean = clean.rstrip(" ")  # Windows drops trailing spaces, which could make two names one
-    if clean.strip(".") == "":
+    kept = clean.rstrip(". ")
+    if not kept:  # "", ".", "..", "   "
         return "_" * max(1, len(clean))
+    clean = kept + "_" * (len(clean) - len(kept))
+    if kept.split(".", 1)[0].lower() in WINDOWS_RESERVED:
+        clean = "_" + clean
     return clean
 
 
@@ -402,8 +409,14 @@ class _Sink:
 
 def _dos_time(when: datetime | None) -> tuple[int, int, int, int, int, int]:
     """A .zip keeps local wall-clock time (the office's, IST) as a DOS date: 1980 to 2107. Dates outside (a PC's
-    clock was wrong, or a program wrote a bogus date) are clamped, so one odd file never breaks the .zip."""
-    t = (when or utcnow()).astimezone(IST)
+    clock was wrong, or a program wrote a bogus date such as 9999-12-31) are clamped, so one odd file never breaks
+    the .zip. Late years are capped before the change to IST, which can't go past the year 9999."""
+    if when is not None and when.year > DOS_LAST[0]:
+        return DOS_LAST
+    try:
+        t = (when or utcnow()).astimezone(IST)
+    except (OverflowError, ValueError):
+        return DOS_FIRST  # only the earliest dates are left here (year 1 and the like)
     value = (t.year, t.month, t.day, t.hour, t.minute, t.second)
     return min(max(value, DOS_FIRST), DOS_LAST)
 

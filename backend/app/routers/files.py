@@ -28,6 +28,7 @@ count and the total size (the files of a folder upload also get their own upload
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -638,6 +639,12 @@ def _upload_prepare(
         replace = up.overwrite(item)
         if replace is None:
             raise ApiError(409, "file_exists", f'There is already a file named "{clean}" here')
+        if declared is None:
+            raise ApiError(
+                411,
+                "length_required",
+                "The upload did not say how big the file is (no Content-Length): a file of a folder upload needs it",
+            )
         if declared != item.size:
             raise ApiError(
                 422,
@@ -804,9 +811,18 @@ def download_file(
     _audit(db, request, user, "files.download", d, "ok", path=full, size=entry.size)
     size = entry.size
     factory = request.app.state.sessionmaker
-    s.busy += 1
+    s.busy += 1  # at once, so the session's status shows the tunnel taken while the browser starts saving
+
+    def free() -> None:
+        stream.close()
+        s.busy = max(0, s.busy - 1)
+        s.touch()
+
+    once = _CleanUpOnce(free)
 
     def body() -> Iterator[bytes]:
+        if not once.start():
+            return  # the browser went away before the first block: the tunnel was freed already
         sent = 0
         try:
             for chunk in stream.chunks():
@@ -832,14 +848,60 @@ def download_file(
                     detail={"path": full, "size": size, "sent": sent},
                 )
         finally:
-            stream.close()
-            s.busy = max(0, s.busy - 1)
-            s.touch()
+            once.run()
 
     headers = {"Content-Disposition": content_disposition(entry.name)}
     if size is not None:
         headers["Content-Length"] = str(size)
-    return StreamingResponse(body(), media_type="application/octet-stream", headers=headers)
+    return _StreamThenCleanUp(body(), once, media_type="application/octet-stream", headers=headers)
+
+
+class _CleanUpOnce:
+    """Frees what a streamed download holds (the PC's tunnel, the session's busy count) exactly once: from the body
+    when it ends, or from the response when the browser went away before the body's first step (Starlette never
+    runs a body generator that didn't start, so its own clean-up wouldn't run)."""
+
+    def __init__(self, fn: Any) -> None:
+        self._fn = fn
+        self._lock = threading.Lock()
+        self._started = False
+        self._done = False
+
+    def start(self) -> bool:
+        """The body begins; False when everything was freed already."""
+        with self._lock:
+            if self._done:
+                return False
+            self._started = True
+            return True
+
+    def run(self) -> None:
+        with self._lock:
+            if self._done:
+                return
+            self._done = True
+        self._fn()
+
+    def if_never_started(self) -> None:
+        with self._lock:
+            if self._started or self._done:
+                return  # a started body frees it itself (also when it is closed later)
+            self._done = True
+        self._fn()
+
+
+class _StreamThenCleanUp(StreamingResponse):
+    """A StreamingResponse that frees its download's hold when the response is over and the body never started."""
+
+    def __init__(self, content: Iterator[bytes], once: _CleanUpOnce, **kwargs: Any) -> None:
+        super().__init__(content, **kwargs)
+        self._once = once
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._once.if_never_started()
 
 
 # ---- the session's state (the tunnel busy, the time left) -----------------------------------------------------------
@@ -1035,8 +1097,12 @@ def download_zip(
     registry = _registry(request)
     factory = request.app.state.sessionmaker
     job.on_end = lambda j: _end_zip_audit(factory, row_id, j)
+    # The browser went away before the stream began: the plan ends now, audited "not_started".
+    once = _CleanUpOnce(job.expire)
 
     def body() -> Iterator[bytes]:
+        if not once.start():
+            return
         s.busy += 1
         try:
             yield from rfold.stream_zip(job, s.channel, hostname=d.hostname, touch=s.touch)
@@ -1059,7 +1125,7 @@ def download_zip(
             job.report()
 
     headers = {"Content-Disposition": content_disposition(job.name)}
-    return StreamingResponse(body(), media_type="application/zip", headers=headers)
+    return _StreamThenCleanUp(body(), once, media_type="application/zip", headers=headers)
 
 
 # ---- folders: upload a folder -------------------------------------------------------------------------------------
