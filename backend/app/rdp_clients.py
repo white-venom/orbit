@@ -44,6 +44,7 @@ from typing import Any
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
+from . import access_history
 from .models import Branch, Device, Event, LogonEvent, RdpSession, Room
 from .providers.base import DeviceLive, Provider
 from .timeutil import as_utc, iso, utcnow
@@ -473,6 +474,12 @@ def merge_into_agents(db: Session, now: datetime) -> int:
         _set_info(r, info)
         r.state = "retired"
         r.retired_at = now
+        access_history.record_auto(
+            db,
+            "retired",
+            r,
+            f"Merged into {target.alias or target.hostname}" + (" (the same address)" if by_ip else " (the same name)"),
+        )
         merged += 1
         log.info(
             "RDP-only device %s merged into device %s%s", r.hostname, target.id, " (same address)" if by_ip else ""
@@ -707,6 +714,18 @@ class ClientResolver:
             .where(RdpSession.client_device_id.is_(None), func.upper(RdpSession.client_name) == name.upper())
             .values(client_device_id=d.id)
         )
+        # The access history: found (or back), and approved when the placement rule found its room.
+        access_history.record_auto(
+            self.db,
+            "rejoined" if revive is not None else "found",
+            d,
+            f"Seen {'again ' if revive is not None else ''}as an RDP client on {server.hostname}",
+            source_ip=ip,
+        )
+        if room is not None:
+            rule = {"naming": "naming rule", "server": "the server's branch", "general": "the branch's general room"}
+            via = rule.get(placement.rule, "placement rule")
+            access_history.record_auto(self.db, "approved", d, f"{room.branch.name} → {room.name} ({via})")
         where = f" in {room.branch.name} → {room.name}" if room is not None else ", waiting for approval"
         if room is not None and placement.rule != "naming" and placement.server is not None:
             where += f" (via {placement.server.hostname})"

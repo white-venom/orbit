@@ -30,13 +30,13 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
-from .. import __version__, audit, device_identity, entrance
+from .. import __version__, access_history, audit, device_identity, entrance
 from .. import agent_installer as ai
 from .. import agent_releases as ar
 from .. import device_categories as dc
 from .. import linux_setup_script as lss
 from .. import setup as st
-from ..agent_updates import find_device
+from ..agent_updates import agent_version_for, find_device
 from ..deps import DbDep, SettingsDep
 from ..errors import ApiError
 from ..models import Device, DeviceCategory, InstallCode, Room, User
@@ -166,6 +166,11 @@ class EnrollIn(BaseModel):
     consent: ConsentIn
     # Optional (Orbit Setup 0.3+): one of SetupInfo.categories; null / missing = none chosen.
     category_id: int | None = None
+    # Optional, for the access history (app/access_history.py): the Orbit agent version Setup installed on the PC and
+    # Setup's own version. Something that doesn't look like a version is not kept; older Setups send neither (Setup's
+    # version then comes from its User-Agent when it names one, the agent's from the device Orbit knows).
+    agent_version: str | None = Field(default=None, max_length=32)
+    setup_version: str | None = Field(default=None, max_length=32)
 
 
 class EnrollOut(BaseModel):
@@ -546,6 +551,7 @@ def setup_enroll(body: EnrollIn, request: Request, db: DbDep) -> EnrollOut:
     hostname = _single_line(body.hostname, "hostname")
     details = _details(body)
     category = _category(db, body.category_id)
+    rejoined = access_history.asked_before(db, device_key)  # before the enrollment below is made or replaced
     code_id, room_id = (c.id if c is not None else None), room.id
     for attempt in (1, 2):
         try:
@@ -608,6 +614,23 @@ def setup_enroll(body: EnrollIn, request: Request, db: DbDep) -> EnrollOut:
         },
         username=st.setup_actor(c),
         commit=False,
+    )
+    # An already approved PC asks nothing: Setup ran again there (its room never changes from the PC).
+    event = "setup_rerun" if result.state == "approved" else "rejoined" if rejoined else "requested"
+    access_history.record(
+        db,
+        event,
+        device=d,
+        device_key=device_key,
+        hostname=hostname,
+        code=c,
+        agent_version=access_history.clean_version(body.agent_version)
+        or (agent_version_for(db, d) if d is not None else None),
+        setup_version=access_history.clean_version(body.setup_version)
+        or access_history.setup_version_from(request.headers.get("user-agent")),
+        source_ip=audit.client_ip(request) or None,
+        actor=access_history.SETUP_ACTOR,
+        note=st.room_label(room),
     )
     db.commit()
     return EnrollOut(

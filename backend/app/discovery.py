@@ -59,6 +59,7 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from . import access_history
 from .agent_networks import vbox_nat_networks
 from .config import Settings
 from .models import AppSetting, AuditLog, Device, Event, Firewall, Network
@@ -940,6 +941,9 @@ def apply_finds(db: Session, finds: Iterable[HostFind], now: datetime, stats: Ru
             d.retired_at = None
             _scan_fields(d, f, now, seen)
             _new_device_event(db, d, f)
+            access_history.record_auto(
+                db, "rejoined", d, f"Found again on the network ({_found_how(f)})", source_ip=f.ip
+            )
             stats.new += 1
             continue
         if d is None:
@@ -976,6 +980,7 @@ def apply_finds(db: Session, finds: Iterable[HostFind], now: datetime, stats: Ru
                 by_mac[f.mac] = d
             open_by_ip.setdefault(f.ip, d)
             _new_device_event(db, d, f)
+            access_history.record_auto(db, "found", d, f"Found on the network ({_found_how(f)})", source_ip=f.ip)
             stats.new += 1
             continue
         _scan_fields(d, f, now, seen)
@@ -1081,15 +1086,22 @@ def delete_old_unknowns(
         return
     if events:
         db.execute(delete(Event).where(Event.id.in_(events), Event.kind == "new_device"))
-    n = db.execute(
-        delete(Device).where(
-            Device.id.in_(ids),
-            Device.discovered_by == "scan",
-            Device.state == "retired",
-            Device.approved_at.is_(None),
-        )
-    ).rowcount
-    stats.deleted += int(n or 0)
+    deleted = list(
+        db.execute(
+            delete(Device)
+            .where(
+                Device.id.in_(ids),
+                Device.discovered_by == "scan",
+                Device.state == "retired",
+                Device.approved_at.is_(None),
+            )
+            .returning(Device.id)
+        ).scalars()
+    )
+    # The access history outlives the device: its rows stay, without the device id (like "Delete for good"). Only
+    # the devices really deleted: one approved or brought back in the meantime keeps its rows linked.
+    access_history.forget_devices(db, deleted)
+    stats.deleted += len(deleted)
     if stats.deleted:
         stats.errors.append(
             f"Unknown devices retired automatically over {after.days} days ago and never touched, deleted: "
@@ -1111,6 +1123,11 @@ def _scan_row_for(
             return old
         return None
     return by_key.get(f"SCAN-{f.ip}") or open_by_ip.get(f.ip)
+
+
+def _found_how(f: HostFind) -> str:
+    """How a find came in, for the access history note."""
+    return "a PC's network neighbour table" if "agents" in f.sources else "network scan"
 
 
 def _new_device_event(db: Session, d: Device, f: HostFind) -> None:
@@ -1141,15 +1158,22 @@ def retire_unknowns(db: Session, now: datetime, stats: RunStats, retire_after: t
         mac = normalize_mac(info.get("mac"))
         seen = d.last_seen_at or d.created_at
         if d.primary_ip and d.primary_ip in known_ip:
-            info["superseded_by"] = known_ip[d.primary_ip].id
+            owner = known_ip[d.primary_ip]
+            info["superseded_by"] = owner.id
+            why = f"Its address now belongs to {owner.alias or owner.hostname}"
         elif mac and mac in known_mac:
-            info["superseded_by"] = known_mac[mac].id
+            owner = known_mac[mac]
+            info["superseded_by"] = owner.id
+            why = f"Its network card now belongs to {owner.alias or owner.hostname}"
         elif seen is None or seen >= cutoff:
             continue
+        else:
+            why = f"Not seen on the network for {retire_after.days} days"
         info["auto_retired"] = True
         _set_discovery_info(d, info)
         d.state = "retired"
         d.retired_at = now
+        access_history.record_auto(db, "retired", d, why)
         stats.retired += 1
 
 

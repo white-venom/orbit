@@ -13,7 +13,8 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
-from .. import audit, device_identity, rdp_clients, risk
+from .. import access_history, audit, device_identity, rdp_clients, risk
+from .. import agent_updates as au
 from .. import device_categories as dc
 from .. import setup as orbit_setup
 from ..data_usage import DATA_SORTS, DeviceSort
@@ -31,6 +32,8 @@ from ..providers.base import METRIC_UNITS
 from ..providers.zabbix import ZabbixError
 from ..risk import AntivirusState
 from ..schemas import (
+    AccessHistoryList,
+    AccessHistoryOut,
     ApproveBulkIn,
     ApproveBulkOut,
     ApproveIn,
@@ -49,6 +52,8 @@ from ..schemas import (
     MetricsOut,
     OnlineState,
     PendingList,
+    PendingRequestIn,
+    PendingRequestOut,
     Range,
     ReplacedByOut,
     ServesRuleIn,
@@ -78,6 +83,7 @@ ViewDep = Annotated[User, Depends(require_permission("devices.view"))]
 ManageDep = Annotated[User, Depends(require_permission("devices.manage"))]
 
 NAMING_RULE = re.compile(r"^(?P<branch>[A-Z0-9]+)-(?P<room>[A-Z0-9]+)-")
+HISTORY_LIMIT = 500  # access history rows per answer (newest first); `total` counts them all
 GUARD_NEEDS_POWER = (
     "This device is protected during market hours. Moving it out of a protected category needs the Power control right."
 )
@@ -153,6 +159,13 @@ def _categories_by_id(db: DbDep, ids: Iterable[int | None]) -> dict[int, DeviceC
 
 def _who(user: User) -> str:
     return (user.full_name or "").strip() or user.username
+
+
+def _history(db: DbDep, request: Request, user: User, event: str, d: Device, note: str | None = None) -> None:
+    """One row of the device's access history (app/access_history.py) for an admin's action; the caller commits."""
+    access_history.record(
+        db, event, device=d, actor=user.username, source_ip=audit.client_ip(request) or None, note=note
+    )
 
 
 def _set_serves(db: DbDep, scope: Scope, d: Device, changes: dict[str, Any], dtype: str) -> dict[str, Any]:
@@ -269,6 +282,18 @@ def list_devices(
     return DeviceList(items=[r[2] for r in rows[offset : offset + limit]], total=len(rows), as_of=utcnow())
 
 
+def agent_versions(db: DbDep, devices: list[Device]) -> dict[int, str]:
+    """Device id → its Orbit agent version now (the one rule of agent_updates.agent_version_of), for agent devices."""
+    agents = [d for d in devices if d.discovered_by == "agent"]
+    reported = au.reported_versions(db, [d.id for d in agents])
+    out: dict[int, str] = {}
+    for d in agents:
+        v = au.agent_version_of(d, reported.get(d.id))
+        if v:
+            out[d.id] = v
+    return out
+
+
 def _requested_at(db: DbDep, devices: list[Device]) -> dict[int, datetime]:
     """When each pending device asked to join: its newest Orbit Setup enrollment (or "Change details" on the PC),
     matched by device or device_key. Devices without one are left out (the caller uses when Orbit first saw them)."""
@@ -303,12 +328,82 @@ def _requested_at(db: DbDep, devices: list[Device]) -> dict[int, datetime]:
 def pending_devices(db: DbDep, provider: ProviderDep, scope: ScopeDep, _: ViewDep) -> PendingList:
     query = _scoped(device_list_query().where(Device.state == "pending"), scope)
     devices = list(db.scalars(query.order_by(Device.created_at.desc(), Device.id.desc())).unique().all())
+    items = _pending_items(db, provider, devices)
+    return PendingList(items=items, total=len(items))
+
+
+def _pending_items(db: DbDep, provider: ProviderDep, devices: list[Device]) -> list[DeviceSummary]:
+    """Pending rows: the summary plus when the PC asked, the newest request's code name and versions (T1a), and what
+    the PC sent in Orbit Setup or "Change details" (T6)."""
     asked = _requested_at(db, devices)
+    requests = access_history.latest_requests(db, devices)  # the install code and versions of the newest request
+    versions = agent_versions(db, devices)
+    sent = orbit_setup.pending_requests(db, devices)
     items = []
     for d, _live, s in summaries(db, provider, devices):
         s.requested_at = asked.get(d.id) or d.created_at
+        req = requests.get(d.id)
+        if req is not None:
+            s.request_code = req.install_code_label
+            s.request_setup_version = req.setup_version
+        s.request_agent_version = (req.agent_version if req is not None else None) or versions.get(d.id)
+        if d.id in sent:
+            s.setup_request = PendingRequestOut(**sent[d.id])
         items.append(s)
-    return PendingList(items=items, total=len(items))
+    return items
+
+
+@router.patch("/{device_id}/request", response_model=DeviceSummary)
+def update_pending_request(
+    device_id: int,
+    body: PendingRequestIn,
+    request: Request,
+    db: DbDep,
+    provider: ProviderDep,
+    scope: ScopeDep,
+    user: ManageDep,
+) -> DeviceSummary:
+    """T6: IT changes what a waiting PC sent (name, user, department, asset tag, notes, category, the room it asked
+    for) before approving it. The same right as approving (devices.manage on a device the user manages); the device
+    and its enrollment get the values (app/setup.py admin_update_request); audited as device.request_update."""
+    d = _get_managed(db, scope, device_id)
+    if d.state != "pending":
+        raise ApiError(409, "not_pending", "This device is not waiting for approval")
+    sent = body.model_dump(exclude_unset=True)
+    details: dict[str, str | None] = {}
+    for field in orbit_setup.DETAIL_FIELDS:
+        if field in sent:
+            try:
+                details[field] = orbit_setup.clean_text(sent[field], field, multiline=field == "notes")
+            except orbit_setup.SetupError as exc:
+                raise ApiError(exc.status, exc.code, exc.detail) from exc
+    room: Room | None = None
+    if sent.get("room_id") is not None:
+        if d.discovered_by != "agent":
+            raise ApiError(422, "validation_error", "room_id: only a PC with the Orbit agent asks for a room")
+        room = _room_or_404(db, sent["room_id"])
+        if not scope.sees_room(room.id, room.branch_id):
+            raise ApiError(404, "room_not_found", "Room not found")
+    category_set = "category_id" in sent
+    category = _category(db, sent.get("category_id")) if category_set else None
+    changes = orbit_setup.admin_update_request(
+        db, d, details, room, _who(user), category=category, category_set=category_set
+    )
+    if changes:
+        audit.record(
+            db,
+            request,
+            user,
+            "device.request_update",
+            "device",
+            d.id,
+            {"hostname": d.hostname, "changes": changes},
+            commit=False,
+        )
+    db.commit()
+    db.expire_all()
+    d = _get_visible(db, scope, d.id)
+    return _pending_items(db, provider, [d])[0]
 
 
 def _discovery(d: Device) -> dict[str, Any]:
@@ -363,6 +458,7 @@ def ignore_device(device_id: int, request: Request, db: DbDep, scope: ScopeDep, 
     _set_discovery(d, info)
     d.state = "retired"
     d.retired_at = now
+    _history(db, request, user, "rejected", d, note="Ignored (found by the network scan)")
     audit.record(
         db, request, user, "device.ignore", "device", d.id, {"hostname": d.hostname, "ip": d.primary_ip}, commit=False
     )
@@ -392,6 +488,7 @@ def restore_device(
     _set_discovery(d, info)
     d.state = "pending"
     d.retired_at = None
+    _history(db, request, user, "restored", d, note="Back on Pending")
     audit.record(
         db, request, user, "device.restore", "device", d.id, {"hostname": d.hostname, "ip": d.primary_ip}, commit=False
     )
@@ -448,6 +545,7 @@ def approve_bulk(body: ApproveBulkIn, request: Request, db: DbDep, scope: ScopeD
         rdp_clients.drop_pending_note(d)
         if body.types and device_id in body.types:
             d.type = body.types[device_id]
+        _history(db, request, user, "approved", d, note=_room_text(room))
         approved.append(d.id)
     audit.record(
         db,
@@ -534,6 +632,7 @@ def create_device(
         detail["snmp"] = body.snmp.model_dump(include={"version", "port", "vendor_template", "security_name"})
     if zabbix_host_id:
         detail["zabbix_host_id"] = zabbix_host_id
+    _history(db, request, user, "added", d, note=_room_text(room))
     audit.record(db, request, user, "device.create", "device", d.id, detail, commit=False)
     db.commit()
     d = _get_visible(db, scope, d.id)
@@ -562,6 +661,33 @@ def device_metrics(
     d = _get_visible(db, scope, device_id)
     points = provider.device_metrics(d, metric, range)
     return MetricsOut(metric=metric, unit=METRIC_UNITS[metric], points=points)
+
+
+@router.get("/{device_id}/access-history", response_model=AccessHistoryList)
+def device_access_history(device_id: int, db: DbDep, scope: ScopeDep, user: ViewDep) -> AccessHistoryList:
+    """The device's lifetime access history, newest first, at most HISTORY_LIMIT rows (`total` counts them all).
+    Whoever can see the device sees it, with who did what; the addresses only users who may read the audit log
+    (audit.view). Read only, never deleted."""
+    d = _get_visible(db, scope, device_id)
+    rows, total = access_history.for_device(db, d, limit=HISTORY_LIMIT)
+    show_ip = has_permission(user, "audit.view")
+    items = [
+        AccessHistoryOut(
+            id=r.id,
+            at=r.at,
+            event=r.event if r.event in access_history.EVENTS else "requested",  # type: ignore[arg-type]
+            hostname=r.hostname,
+            install_code=r.install_code_label,
+            agent_version=r.agent_version,
+            setup_version=r.setup_version,
+            source_ip=r.source_ip if show_ip else None,
+            actor=r.actor,
+            note=r.note,
+            backfilled=bool(r.backfilled),
+        )
+        for r in rows
+    ]
+    return AccessHistoryList(items=items, total=total)
 
 
 @router.post("/{device_id}/approve", response_model=DeviceSummary)
@@ -608,6 +734,7 @@ def approve_device(
     if body.hostname and body.hostname.strip() and body.hostname.strip() != d.hostname:
         detail["hostname_from"] = d.hostname
         d.hostname = body.hostname.strip()
+    _history(db, request, user, "approved", d, note=_room_text(room))
     audit.record(db, request, user, "device.approve", "device", d.id, detail, commit=False)
     db.commit()
     db.expire_all()
@@ -738,7 +865,10 @@ def apply_serves_rule(
     if body.dry_run:
         return ServesRuleOut(moves=moves, stay_pending=stay, applied=False)
     for c, p in plans:
+        waiting = c.state == "pending"
         rdp_clients.place_client(c, p, now)
+        if waiting and c.state == "approved" and p.room is not None:
+            _history(db, request, user, "approved", c, note=f"{_room_text(p.room)} (the server's placement rule)")
     audit.record(
         db,
         request,
@@ -803,6 +933,10 @@ def purge_device_route(
     if body.confirm_hostname != d.hostname:
         raise ApiError(422, "hostname_mismatch", "The hostname you typed does not match this device")
     hostname, serial, dev_id = d.hostname, d.serial, d.id
+    # The access history outlives the device: this row and the earlier ones keep the hostname and device key, and lose
+    # only the device id (device_purge.KEEP_ROWS_TABLES).
+    _history(db, request, user, "purged", d)
+    db.flush()
     counts = purge_device(db, d)
     audit.record(
         db,
@@ -826,6 +960,8 @@ def purge_device_route(
 def retire_device(device_id: int, request: Request, db: DbDep, scope: ScopeDep, user: ManageDep) -> Response:
     d = _get_managed(db, scope, device_id)
     if d.state != "retired":
+        # Retiring a device that still waits for approval turns its request down.
+        _history(db, request, user, "rejected" if d.state == "pending" else "retired", d)
         d.state = "retired"
         d.retired_at = utcnow()
         audit.record(db, request, user, "device.retire", "device", d.id, {"hostname": d.hostname}, commit=False)

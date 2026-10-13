@@ -63,6 +63,11 @@ SUMMARY_KEYS = {
     "requested_at",
     "discovery_listed_at",
     "category",  # what the PC is used for (test_device_categories.py)
+    # Pending only (null elsewhere): the newest request's code name and versions (test_access_history.py)
+    "request_code",
+    "request_agent_version",
+    "request_setup_version",
+    "setup_request",  # what the PC sent in Orbit Setup (test_pending_request.py)
 }
 DETAIL_KEYS = SUMMARY_KEYS | {
     "hardware",

@@ -9,7 +9,9 @@ there). Every column that points at a device is found from the table metadata, s
 - soft references without a foreign key (events.device_id): the rows are deleted;
 - control jobs left with no targets are deleted; screenshots of a job that stays lose the link first;
 - the MeshCentral node row of the device (when no other device uses that node);
-- the device's id is dropped from power schedules and agent rollouts that list devices.
+- the device's id is dropped from power schedules and agent rollouts that list devices;
+- the access history (device_access_history, app/access_history.py) is never deleted: its rows keep the hostname and
+  device_key and lose only the device id (KEEP_ROWS_TABLES).
 """
 
 from __future__ import annotations
@@ -32,6 +34,8 @@ from .models import (
 
 SKIP_TABLES = {"devices", "audit_log"}
 EXTRA_DELETE_COLUMNS = {("rdp_sessions", "server_id")}
+# Tables whose rows outlive the device: their device column is set to NULL, never deleted.
+KEEP_ROWS_TABLES = {"device_access_history"}
 
 
 def _is_device_column(col: Any) -> bool:
@@ -49,7 +53,9 @@ def _plan() -> tuple[list[tuple[Any, Any]], list[tuple[Any, Any]]]:
         for col in table.columns:
             if not _is_device_column(col):
                 continue
-            if col.name == "device_id" or (table.name, col.name) in EXTRA_DELETE_COLUMNS:
+            if table.name in KEEP_ROWS_TABLES:
+                nulls.append((table, col))
+            elif col.name == "device_id" or (table.name, col.name) in EXTRA_DELETE_COLUMNS:
                 deletes.append((table, col))
             else:
                 nulls.append((table, col))

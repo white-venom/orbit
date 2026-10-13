@@ -87,7 +87,8 @@ in from `bin/orbit-root-ca.crt` of the newest tarball. The tarball itself (with 
    SIGTERM / SIGHUP / Ctrl+C); if that fails, a warning says how to delete it.
 6. `POST /api/setup/enroll` (the Windows `EnrollIn`, `code` left out without one) with
    `Authorization: Orbit-Agent <update-id>` from `/var/lib/orbit/update-id` and `device_key` / `hostname` from
-   `/var/lib/orbit/installed.json`.
+   `/var/lib/orbit/installed.json`, plus `setup_version` and `agent_version` (installed.json's `version`) for the
+   device's access history on the dashboard (an older server ignores them).
 Errors are plain English (the server's own `detail` first: 403 `code_*`, 426, 429 with the wait from `Retry-After`).
 `--quiet` asks nothing (`--branch`, `--room`, `--agree-name`, and `--code` when the server wants one); `--dry-run`
 changes nothing and runs without root. Log `/var/log/orbit-setup.log` (0600; the code as `K7P-***`, never the

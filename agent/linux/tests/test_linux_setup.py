@@ -619,7 +619,7 @@ class PinnedHttpsTests(unittest.TestCase):
             seen['psk_in_package'] = os.path.isfile(os.path.join(top, 'bin', 'orbit-zabbix.psk'))
             seen['work_folders'] = os.listdir(work)
             with open(S.STATE_FILE, 'w') as f:
-                json.dump({'device_key': 'LNX-KEY-0001', 'hostname': 'lab-lnx'}, f)
+                json.dump({'device_key': 'LNX-KEY-0001', 'hostname': 'lab-lnx', 'version': '0.1.0'}, f)
             with open(S.UPDATE_ID_FILE, 'w') as f:
                 f.write(IDENTITY + '\n')
             if installer_rc:
@@ -660,6 +660,8 @@ class PinnedHttpsTests(unittest.TestCase):
             self.assertEqual((body['branch_id'], body['room_id'], body['assigned_user'], body['department']),
                              (1, 11, 'Neha Verma', None))
             self.assertEqual(body['consent'], {'accepted': True, 'name': 'Neha Verma', 'version': '2026-09-30'})
+            # For the server's access history: the installed agent's version and Setup's own.
+            self.assertEqual((body['agent_version'], body['setup_version']), ('0.1.0', S.SETUP_VERSION))
             # The log keeps the code masked and never the identity.
             self.assertIn('K7P-***', seen['log'])
             self.assertNotIn(CODE, seen['log'])

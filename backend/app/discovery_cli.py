@@ -38,8 +38,10 @@ from typing import Any
 from sqlalchemy import Column, delete, func, select
 from sqlalchemy.orm import Session
 
+from .access_history import forget_devices
 from .config import get_settings
 from .db import Base, make_engine, make_sessionmaker
+from .device_purge import KEEP_ROWS_TABLES
 from .discovery import SCAN_NOTE, load_runs
 from .models import AgentRollout, AuditLog, Device, Event, PowerSchedule  # models: every table is in Base.metadata
 from .timeutil import iso, parse_ts
@@ -119,9 +121,11 @@ def keep_reason(d: Device, run_id: str, audited: set[int]) -> str | None:
 
 
 def _device_columns() -> Iterable[tuple[str, Column[Any]]]:
-    """Every column of every table that points at a device (foreign key to devices.id, or named *device_id)."""
+    """Every column of every table that points at a device (foreign key to devices.id, or named *device_id). Not the
+    access history (device_purge.KEEP_ROWS_TABLES): its rows outlive the device (their device id is cleared), so they
+    never keep a device from being deleted."""
     for table in Base.metadata.sorted_tables:
-        if table.name == "devices":
+        if table.name == "devices" or table.name in KEEP_ROWS_TABLES:
             continue
         for col in table.columns:
             fk_to_devices = any(fk.column.table.name == "devices" for fk in col.foreign_keys)
@@ -201,6 +205,8 @@ def apply_purge(db: Session, plan: PurgePlan, skip_referenced: bool) -> tuple[in
     n_ev = n_dev = 0
     for chunk in _chunks(events):
         n_ev += int(db.execute(delete(Event).where(Event.id.in_(chunk), Event.kind == "new_device")).rowcount or 0)
+    for chunk in _chunks(ids):
+        forget_devices(db, chunk)  # the access history stays, without the device id
     for chunk in _chunks(ids):
         n_dev += int(
             db.execute(

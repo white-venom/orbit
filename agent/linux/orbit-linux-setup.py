@@ -1158,6 +1158,11 @@ def send_enroll(server, ctx, code, details, consent, con, log):
     }
     if code:  # no code: the Orbit server has the install code switch off
         body['code'] = code
+    # The server's access history shows which agent and which Setup sent the request (an older server ignores both).
+    body['setup_version'] = SETUP_VERSION
+    agent_version = state.get('version')
+    if isinstance(agent_version, str) and VERSION_RE.match(agent_version):
+        body['agent_version'] = agent_version
     log.info("Sending this computer's details with its Orbit identity: alias '%s', branch %s, room %s, consent by "
              "'%s'" % (details['alias'], details['branch_id'], details['room_id'], consent['name']))
     r = request(server, ctx, 'POST', '/api/setup/enroll', body=body, auth='Orbit-Agent ' + identity, timeout=30)

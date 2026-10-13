@@ -503,12 +503,28 @@ class DeviceCategoryRef(BaseModel):
 
 
 class EnrollmentOut(BaseModel):
-    """What Orbit Setup (source "setup") or the PC's "Change details" (source "pc") last sent; the room it asked for."""
+    """What Orbit Setup (source "setup") or the PC's "Change details" (source "pc") last sent; the room it asked for
+    (source "admin": IT chose that room on the Pending page)."""
 
-    source: Literal["setup", "pc"]
+    source: Literal["setup", "pc", "admin"]
     created_at: Ts
     updated_at: Ts
     branch_name: str | None
+    room_name: str | None
+
+
+class PendingRequestOut(BaseModel):
+    """Pending list only (app/setup.py pending_requests): what the PC sent in Orbit Setup ("setup") or the tray's
+    "Change details" ("pc"), or what IT chose here since ("admin"): when, the Windows name, the notes and the room it
+    asked for. Its name, user, department, asset tag, category and consent are the device's own fields."""
+
+    source: Literal["setup", "pc", "admin"]
+    sent_at: Ts
+    hostname: str | None
+    notes: str | None
+    branch_id: int | None
+    branch_name: str | None
+    room_id: int | None
     room_name: str | None
 
 
@@ -592,6 +608,14 @@ class DeviceSummary(BaseModel):
     requested_at: Ts | None = None
     # What the PC is used for (Admin > Categories); null = no category. Pending: what Orbit Setup asked for.
     category: DeviceCategoryRef | None = None
+    # Pending list only (app/access_history.py): the newest request to join. request_code = the install code's NAME
+    # (never the code; null = no code); the agent and Orbit Setup versions that sent it (the agent's falls back to the
+    # version the device reports now).
+    request_code: str | None = None
+    request_agent_version: str | None = None
+    request_setup_version: str | None = None
+    # Pending list only: what the PC sent (T6); null = no Orbit Setup / "Change details" request of its own.
+    setup_request: PendingRequestOut | None = None
 
 
 class DiskOut(BaseModel):
@@ -1069,6 +1093,44 @@ class PendingList(BaseModel):
     total: int
 
 
+AccessEvent = Literal[
+    "requested",
+    "rejoined",
+    "setup_rerun",
+    "found",
+    "approved",
+    "rejected",
+    "retired",
+    "restored",
+    "purged",
+    "added",
+]
+
+
+class AccessHistoryOut(BaseModel):
+    """One row of a device's lifetime access history (app/access_history.py). install_code is the code's NAME, never
+    the code. hostname: the device's name at that time. actor "Orbit (automatic)": a change Orbit made by itself (the
+    reason is the note). source_ip: null for users without audit.view. backfilled = made from older records when the
+    history started (migration 0027)."""
+
+    id: int
+    at: Ts
+    event: AccessEvent
+    hostname: str
+    install_code: str | None
+    agent_version: str | None
+    setup_version: str | None
+    source_ip: str | None
+    actor: str | None
+    note: str | None
+    backfilled: bool
+
+
+class AccessHistoryList(BaseModel):
+    items: list[AccessHistoryOut]  # newest first, at most 500
+    total: int  # every row of the device's history
+
+
 class MetricsOut(BaseModel):
     metric: str
     unit: str
@@ -1151,6 +1213,20 @@ class DeviceCreateIn(BaseModel):
     serial: str | None = Field(default=None, max_length=128)
     notes: str | None = None
     snmp: SwitchSnmpIn | None = None  # type=switch only
+
+
+class PendingRequestIn(BaseModel):
+    """PATCH /devices/{id}/request: IT changes a waiting PC's request before approving it. Only the fields sent change
+    (empty or null clears a text field). room_id: the room "Approve to the requested room" uses. category_id: null =
+    no category."""
+
+    alias: str | None = Field(default=None, max_length=64)
+    assigned_user: str | None = Field(default=None, max_length=120)
+    department: str | None = Field(default=None, max_length=80)
+    asset_tag: str | None = Field(default=None, max_length=64)
+    notes: str | None = Field(default=None, max_length=2000)
+    room_id: int | None = None
+    category_id: int | None = None
 
 
 class DevicePatchIn(BaseModel):

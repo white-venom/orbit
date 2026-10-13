@@ -2416,8 +2416,10 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
     A second host that reports the key of a device bound to another host is never linked automatically
     (security review D1, see device_identity.py). A pending device gets what Orbit Setup sent for it once
     (app/setup.py: alias, user, department, asset tag, notes, consent; the room stays a request)."""
+    from .. import access_history
     from ..os_family import settle as settle_os_family
     from ..setup import apply_pending as apply_setup_enrollment
+    from ..setup import find_enrollment as find_setup_enrollment
 
     result = SyncResult()
     # The Orbit OS template of each host ("Orbit Windows" / "Orbit Linux", linked at auto-registration from the
@@ -2452,11 +2454,15 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
         device_key = (inv.get("device_key") or f"ZABBIX-{host_name}")[:128]
         device = db.scalar(select(Device).where(Device.device_key == device_key))
         key_arrived = False
+        history_event: str | None = None  # the access history row this sighting adds (app/access_history.py)
         if device is None:
             device = db.scalar(select(Device).where(Device.zabbix_host_id == hid))
             if device is not None and device.device_key.startswith("ZABBIX-") and inv.get("device_key"):
                 device.device_key = device_key  # inventory arrived after the first sync
                 key_arrived = True
+                # Its first request (it had no real key at the first sighting), also when an admin approved it early.
+                if find_setup_enrollment(db, device_key) is None and not access_history.has_request(db, device.id):
+                    history_event = "requested"
             elif device is not None and identity.other_hardware(device, inv.get("device_key")):
                 # Another PC reports through this device's own host (the same Windows name: a copied disk image, or
                 # new hardware). Lab bug L10: the serial and data flipped between the two PCs. Never merged: a retired
@@ -2491,6 +2497,10 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
                 )
             )
             result.created += 1
+            # Its first request to join, unless Orbit Setup sent one (Setup's enroll wrote that row). Without its real
+            # key yet (the inventory comes a few minutes later), it is decided when the key arrives.
+            if inv.get("device_key") and find_setup_enrollment(db, device_key) is None:
+                history_event = "requested"
         else:
             bound = device.zabbix_host_id
             if bound and bound != hid and not _may_follow(device, host_seen.get(bound), bound in host_names, now):
@@ -2577,6 +2587,19 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
                 )
             )
             result.revived += 1
+            history_event = "rejoined"
+        if history_event is not None:
+            access_history.record(
+                db,
+                history_event,
+                device=device,
+                agent_version=device.agent_version,
+                source_ip=device.primary_ip,
+                actor=access_history.AGENT_ACTOR,
+                note="Back on Pending: its agent reports again" if history_event == "rejoined" else None,
+                # A request decided when the real key arrived dates from the first sighting.
+                at=device.created_at if key_arrived and history_event == "requested" else None,
+            )
         # Once per enrollment (an admin's later edit is kept). An approved device gets it once, when its real key
         # arrives after it was approved early (lab bug L9): the consent and the details it has none of.
         if device.state == "pending" or (key_arrived and device.state == "approved"):

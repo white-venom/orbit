@@ -13,8 +13,10 @@ A serving server is seen when its `serves_branch_id` is one of the user's `branc
 
 A pending PC has no room yet. When Orbit Setup asked for a room in the user's scope (`asked_ids`), the user
 manages it like a device in that room, so branch staff who made the install code can approve the PC. Only rooms
-chosen in Orbit Setup (with an install code) by the identity the device has count: not a room chosen on the PC
-itself (the tray's "Change details" offers every room) and not an enrollment sent from another installation.
+chosen in Orbit Setup (with an install code) by the identity the device has count, or the room IT chose since on the
+Pending page for such a request (only a room in that user's scope, so branch staff keep a PC they move within their
+branches): not a room chosen on the PC itself (the tray's "Change details" offers every room) and not an enrollment
+sent from another installation.
 """
 
 from __future__ import annotations

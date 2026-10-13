@@ -46,6 +46,7 @@ from typing import Any
 from sqlalchemy import false, func, or_, select, update
 from sqlalchemy.orm import Session, joinedload, object_session
 
+from . import access_history
 from . import device_categories as dc
 from .agent_installer import _sha256 as _file_sha256
 from .agent_updates import RateLimiter, find_device, parse_version, sanitize_key
@@ -549,6 +550,12 @@ def _identity_refused(db: Session, d: Device) -> None:
 
 # ---------------------------------------------------------------------------------------------- enrollments
 
+ADMIN_SOURCE = "admin"  # Enrollment.source: the requested room was chosen by IT on the Pending page
+ENROLLMENT_SOURCES = ("setup", "pc", ADMIN_SOURCE)
+# A requested room that puts a waiting PC in branch staff's scope (requested_rooms verified_only): one chosen in Orbit
+# Setup with an install code, or chosen by IT since (with the code and the PC's identity still on the request).
+VERIFIED_SOURCES = ("setup", ADMIN_SOURCE)
+
 
 def find_enrollment(db: Session, device_key: str | None) -> Enrollment | None:
     """The enrollment for a device key: the same key, or the same after removing characters outside
@@ -570,6 +577,44 @@ def find_enrollment(db: Session, device_key: str | None) -> Enrollment | None:
 def enrollment_for(db: Session, d: Device) -> Enrollment | None:
     e = db.scalar(select(Enrollment).where(Enrollment.device_id == d.id).order_by(Enrollment.updated_at.desc()))
     return e or find_enrollment(db, d.device_key)
+
+
+def enrollments_for(db: Session, devices: Iterable[Device]) -> dict[int, Enrollment]:
+    """enrollment_for for many devices in a few queries: device id → its enrollment (the newest applied to it, else
+    the one with its key, else the one with its key spelled without some characters). Devices without one are left
+    out."""
+    devices = list(devices)
+    if not devices:
+        return {}
+    ids = [d.id for d in devices]
+    keys = [d.device_key for d in devices if d.device_key]
+    rows = db.scalars(
+        select(Enrollment)
+        .where(or_(Enrollment.device_id.in_(ids), Enrollment.device_key.in_(keys)))
+        .order_by(Enrollment.updated_at, Enrollment.id)
+    ).all()
+    by_id: dict[int, Enrollment] = {}
+    by_key: dict[str, Enrollment] = {}
+    for e in rows:  # oldest first, so the newest wins
+        if e.device_id is not None:
+            by_id[e.device_id] = e
+        by_key[e.device_key] = e
+    out: dict[int, Enrollment] = {}
+    missing: dict[str, int] = {}
+    for d in devices:
+        e = by_id.get(d.id) or by_key.get(d.device_key)
+        if e is not None:
+            out[d.id] = e
+        elif d.device_key and sanitize_key(d.device_key):
+            missing.setdefault(sanitize_key(d.device_key), d.id)
+    if missing:
+        for cand in db.scalars(select(Enrollment).order_by(Enrollment.updated_at.desc())):
+            did = missing.pop(sanitize_key(cand.device_key), None)
+            if did is not None:
+                out[did] = cand
+            if not missing:
+                break
+    return out
 
 
 def _apply(e: Enrollment, d: Device, *, only_empty: bool) -> list[str]:
@@ -656,7 +701,11 @@ def requested_room(db: Session, d: Device) -> Room | None:
 def _note(e: Enrollment, room: Room) -> str:
     # The Pending page tells these notes apart from an RDP record's room by their start (lib/setup.ts isRequestedRoom).
     where = f"{room.branch.name} → {room.name}"
-    return f"Chosen on the PC: {where}" if e.source == "pc" else f"Requested in Orbit Setup: {where}"
+    if e.source == "pc":
+        return f"Chosen on the PC: {where}"
+    if e.source == ADMIN_SOURCE:
+        return f"Chosen by IT: {where}"
+    return f"Requested in Orbit Setup: {where}"
 
 
 def requested_rooms(
@@ -664,8 +713,10 @@ def requested_rooms(
 ) -> dict[int, tuple[int, str]]:
     """Pending agent devices with an enrollment: device id → (the requested room, the Pending page's note).
     Enrollments from another identity are left out. verified_only (scope.asked_ids: who may approve the PC): only
-    rooms chosen in Orbit Setup with an install code, by the identity the device has (not a room chosen on the PC,
-    where every room is offered, and not an enrollment from before identities were sent)."""
+    rooms chosen in Orbit Setup with an install code, by the identity the device has, or chosen since by IT on the
+    Pending page for such a request (admin_update_request: only a room in that user's scope; the PC stays with the
+    staff who chose it). Not a room chosen on the PC, where every room is offered, and not an enrollment from before
+    identities were sent."""
     pending = [d for d in devices if d.state == "pending" and d.discovered_by == "agent"]
     if not pending:
         return {}
@@ -703,7 +754,11 @@ def requested_rooms(
             continue
         if verified_only:
             # Without a code (the switch is off) every room is offered, so the room asked for proves nothing.
-            if e.source != "setup" or e.install_code_id is None or not same_identity(known.get(d.id), e.identity_hash):
+            if (
+                e.source not in VERIFIED_SOURCES
+                or e.install_code_id is None
+                or not same_identity(known.get(d.id), e.identity_hash)
+            ):
                 continue
         elif not _trusted(e, known.get(d.id)):
             continue
@@ -719,12 +774,117 @@ def enrollment_info(db: Session, d: Device) -> dict[str, Any] | None:
     room = db.get(Room, e.room_id) if e.room_id is not None else None
     branch = room.branch if room is not None else (db.get(Branch, e.branch_id) if e.branch_id is not None else None)
     return {
-        "source": e.source if e.source in ("setup", "pc") else "setup",
+        "source": e.source if e.source in ENROLLMENT_SOURCES else "setup",
         "created_at": e.created_at,
         "updated_at": e.updated_at,
         "branch_name": branch.name if branch is not None else None,
         "room_name": room.name if room is not None else None,
     }
+
+
+# ---------------------------------------------------------------------------------------------- Pending: IT's view
+# T6: everything the PC's user typed (Orbit Setup or the tray's "Change details") shows on the Pending row, and IT may
+# change it there before approving (the same right as approving: devices.manage on a device it manages).
+
+
+def pending_requests(db: Session, devices: Iterable[Device]) -> dict[int, dict[str, Any]]:
+    """Pending devices with an enrollment from their own identity: device id → what it asked for (PendingRequestOut):
+    where it came from, when, the Windows name and notes it sent and the room it asked for. The other details (name,
+    user, department, asset tag, category, consent) are the device's own fields, which the enrollment filled in."""
+    pending = [d for d in devices if d.state == "pending" and d.discovered_by == "agent"]
+    if not pending:
+        return {}
+    known: dict[int, str | None] = dict(
+        db.execute(
+            select(AgentUpdateStatus.device_id, AgentUpdateStatus.secret_hash).where(
+                AgentUpdateStatus.device_id.in_([d.id for d in pending])
+            )
+        )
+        .tuples()
+        .all()
+    )
+    out: dict[int, dict[str, Any]] = {}
+    enrollments = enrollments_for(db, pending)
+    for d in pending:
+        e = enrollments.get(d.id)
+        if e is None or not _trusted(e, known.get(d.id)):
+            continue
+        room = db.get(Room, e.room_id) if e.room_id is not None else None
+        branch = room.branch if room is not None else (db.get(Branch, e.branch_id) if e.branch_id is not None else None)
+        out[d.id] = {
+            "source": e.source if e.source in ENROLLMENT_SOURCES else "setup",
+            "sent_at": e.updated_at,
+            "hostname": e.hostname or None,
+            "notes": e.notes,
+            "branch_id": branch.id if branch is not None else None,
+            "branch_name": branch.name if branch is not None else None,
+            "room_id": room.id if room is not None else None,
+            "room_name": room.name if room is not None else None,
+        }
+    return out
+
+
+def admin_update_request(
+    db: Session,
+    d: Device,
+    details: dict[str, str | None],
+    room: Room | None,
+    actor: str,
+    category: DeviceCategory | None = None,
+    category_set: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """IT changes a waiting PC's request on the Pending page (the caller checked the rights, the room's scope and the
+    values). `details`: only the fields to change (alias, assigned_user, department, asset_tag, notes; None clears).
+    `room`: the room it goes to on "Approve to the requested room" (None keeps it). The device gets the values at once,
+    and so does its enrollment, which is marked applied: neither the sync nor the approval copies the PC's older values
+    over IT's. A room chosen here is IT's (source "admin", "Chosen by IT: ..."), never "Requested in Orbit Setup". The
+    caller lets a user choose only a room in their scope; branch staff who change the room of a PC that came with an
+    install code keep it (requested_rooms verified_only), and the PC moves to the scope of the chosen room. Returns
+    {field: {from, to}} for the audit entry. The caller commits."""
+    # What the PC sent and the sync hasn't copied yet goes onto the device first, so IT edits what the PC sent.
+    apply_pending(db, d)
+    changes: dict[str, dict[str, Any]] = {}
+    for field, new in details.items():
+        if field not in DETAIL_FIELDS:
+            continue
+        old = getattr(d, field)
+        if (old or None) != new:
+            changes[field] = {"from": old, "to": new}
+            setattr(d, field, new)
+    if category_set:
+        moved = dc.set_category(db, d, category, actor)
+        if moved is not None:
+            changes["category"] = moved
+    known = device_identity(db, d)
+    e = enrollment_for(db, d)
+    if e is not None and not _trusted(e, known):
+        # Sent from another installation: nothing of it counts (like the PC's own "Change details").
+        e.install_code_id, e.branch_id, e.room_id = None, None, None
+        e.consent_at = e.consent_by = e.consent_version = None
+        e.identity_hash = known
+        e.source = ADMIN_SOURCE
+    before = db.get(Room, e.room_id) if e is not None and e.room_id is not None else None
+    if room is not None and (before is None or before.id != room.id):
+        changes["requested_room"] = {"from": room_label(before), "to": room_label(room)}
+        if e is None:
+            # A PC without Orbit Setup: the room needs a home. "Requested" stays when Orbit first saw the PC.
+            e = Enrollment(
+                device_key=d.device_key,
+                hostname=d.hostname,
+                identity_hash=known,
+                source=ADMIN_SOURCE,
+                created_at=d.created_at,
+                updated_at=d.created_at,
+            )
+            db.add(e)
+        e.branch_id, e.room_id = room.branch_id, room.id
+        e.source = ADMIN_SOURCE
+    if e is not None:
+        for field in DETAIL_FIELDS:
+            setattr(e, field, getattr(d, field) or ("" if field == "alias" else None))
+        e.category_id = d.category_id
+        e.device_id = d.id  # applied: the device has these values already
+    return changes
 
 
 @dataclass
@@ -1217,6 +1377,22 @@ def seed_demo(db: Session, now: datetime | None = None) -> None:
         db.add(e)
         db.flush()
         _apply(e, d, only_empty=False)
+        # The access history (app/access_history.py): the request, and the approval of the approved PCs.
+        access_history.record(
+            db,
+            "requested",
+            device=d,
+            code=code if pending else None,
+            agent_version=d.agent_version or "0.2.6",
+            setup_version="0.2.6",
+            actor=access_history.SETUP_ACTOR,
+            note=room_label(room),
+            at=at,
+        )
+        if not pending:
+            access_history.record(
+                db, "approved", device=d, actor=admin, note=room_label(room), at=at + timedelta(minutes=25)
+            )
         if pending:
             code.uses += 1
             code.last_used_at = at

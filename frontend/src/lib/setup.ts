@@ -4,7 +4,7 @@ import { apiGet, apiPatch, apiPost } from './api'
 import { absoluteTime } from './format'
 import { linkUrl } from './install-agent'
 import type { StatusView } from './status'
-import type { DeviceConsent, DeviceDetail, DeviceType, Ts } from './types'
+import type { DeviceConsent, DeviceDetail, DeviceSummary, DeviceType, Ts } from './types'
 
 export type InstallCodeState = 'active' | 'expired' | 'used_up' | 'revoked'
 
@@ -90,6 +90,22 @@ export interface DeviceDetailsInput {
   department?: string | null
   asset_tag?: string | null
   notes?: string | null
+  /** null = no category. */
+  category_id?: number | null
+  room_id?: number
+}
+
+/** PATCH /devices/{id}/request (T6): IT changes a waiting PC's request before approving it. Only the keys sent change. */
+export interface PendingRequestInput {
+  alias?: string | null
+  assigned_user?: string | null
+  department?: string | null
+  asset_tag?: string | null
+  notes?: string | null
+  /** The room "Approve to the requested room" uses. */
+  room_id?: number
+  /** null = no category. */
+  category_id?: number | null
 }
 
 export const SETUP_EXE_URL = '/api/setup/Orbit-Setup.exe'
@@ -110,6 +126,8 @@ export const setupApi = {
   setRequireCode: (requireCode: boolean) => apiPatch<SetupSettings>('/install-codes/settings', { require_code: requireCode }),
   downloadInfo: () => apiGet<SetupDownloadInfo>('/setup/download-info'),
   updateDetails: (id: number, b: DeviceDetailsInput) => apiPatch<DeviceDetail>(`/devices/${id}`, b),
+  /** Pending (T6): the waiting PC's request, changed by IT (same right as approving). */
+  updateRequest: (id: number, b: PendingRequestInput) => apiPatch<DeviceSummary>(`/devices/${id}/request`, b),
   /** Pending: each device goes to the room it asked for in Orbit Setup (devices without one are skipped). */
   approveToRequestedRooms: (ids: number[], types?: Record<number, DeviceType>, categories?: Record<number, number | null>) =>
     apiPost<{ approved: number; skipped: { id: number; reason: string }[] }>('/devices/approve-bulk', {
@@ -262,13 +280,17 @@ export function deviceLabel(d: { hostname: string; alias?: string | null }): str
   return n.secondary ? `${n.primary} (${n.secondary})` : n.primary
 }
 
+/** The starts of the backend's notes for a room a pending PC asked for (app/setup.py _note). */
+export const REQUESTED_ROOM_PREFIXES = ['Requested in Orbit Setup:', 'Chosen on the PC:', 'Chosen by IT:'] as const
+
 /**
- * A pending device's suggested room came from Orbit Setup (or the PC's "Change details"), not from an RDP-connected
- * PC record: the backend's note (app/setup.py _note) says so. Only these rooms "Approve to requested rooms" uses.
+ * A pending device's suggested room came from Orbit Setup (or the PC's "Change details", or IT on the Pending page),
+ * not from an RDP-connected PC record: the backend's note (app/setup.py _note) says so. Only these rooms "Approve to
+ * requested rooms" uses.
  */
 export function isRequestedRoom(d: { suggested_room_id?: number | null; placement_note?: string | null }): boolean {
   const note = d.placement_note ?? ''
-  return d.suggested_room_id != null && (note.startsWith('Requested in Orbit Setup:') || note.startsWith('Chosen on the PC:'))
+  return d.suggested_room_id != null && REQUESTED_ROOM_PREFIXES.some((p) => note.startsWith(p))
 }
 
 /** "Agreed by Neha Verma on 30 Sep 2026, 10:15" */
