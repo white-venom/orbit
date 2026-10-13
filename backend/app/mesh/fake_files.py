@@ -5,7 +5,7 @@ It behaves like MeshCentral's agent (agents/meshcore.js, protocol 5) where Orbit
 - paths in the agent's form ("" = the drives, "C:/Users/x", "/home/x" on Linux), Windows names compare without case;
 - mkdir / rename / delete fail silently (the agent sends no answer), so Orbit's "list again and check" is exercised;
 - C:/Windows (and /etc, /usr on Linux) refuse writes, like folders a PC protects; names starting with "~$" are
-  "open in a program" and can't be deleted or renamed;
+  "open in a program" and can't be read, deleted or renamed;
 - a listing of a missing folder is None.
 """
 
@@ -267,9 +267,10 @@ class MemFS:
                     del parent.children[self._key(name)]
 
     def read(self, path: str) -> bytes | None:
+        """The file's bytes; None when it is missing, a folder, or "open in a program" (a "~$" name)."""
         with self.lock:
             node = self._find(path)
-            if node is None or node.folder:
+            if node is None or node.folder or self.locked(node.name):
                 return None
             return bytes(node.data)
 

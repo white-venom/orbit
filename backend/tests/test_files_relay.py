@@ -331,3 +331,61 @@ def test_the_api_through_the_real_client(tmp_path: Path, mc: FakeMeshCentral, ad
     assert [x["result"] for x in audit_rows(admin, "files.upload")] == ["ok"]
     assert admin.delete(b).status_code == 204
     assert wait_for(lambda: not mc.shares)
+
+
+def test_folders_through_the_real_client(tmp_path: Path, mc: FakeMeshCentral, admin: Any) -> None:
+    """A .zip of a folder (one download after another through one tunnel) and a folder upload over the relay."""
+    import io
+    import zipfile
+
+    from control_helpers import audit_rows, dev_id, step_up
+    from sqlalchemy import select
+
+    from app.bootstrap import DEV_ADMIN_PASSWORD
+    from app.mesh import FakeMesh, MeshNodeInfo
+    from app.mesh.sync import sync_nodes
+    from app.models import Device
+
+    device = dev_id(admin, "HO-R1-PC01")
+    with admin.app.state.sessionmaker() as db:
+        d = db.scalar(select(Device).where(Device.id == device))
+        assert d is not None
+        d.mesh_node_id = PC1
+        db.commit()
+        listed = FakeMesh()
+        listed.nodes[PC1] = MeshNodeInfo(node_id=PC1, name="HO-R1-PC01", online=True)
+        sync_nodes(db, listed)
+    admin.app.state.mesh = client(tmp_path, mc)
+    step_up(admin, DEV_ADMIN_PASSWORD)
+    s = admin.post(f"/api/devices/{device}/files/sessions").json()
+    b = f"/api/devices/{device}/files/sessions/{s['session_id']}"
+    fs = mc.file_systems[PC1]
+    big = fs.open_write("C:/Users/orbit.user/Downloads", "big.bin")
+    assert big is not None
+    big.data = bytearray(os.urandom(100_000))  # several blocks, then the next file in the same tunnel
+    plan = admin.post(f"{b}/zips", json={"path": "C:\\Users\\orbit.user", "names": ["Downloads"]}).json()
+    got = admin.get(f"{b}/zips/{plan['zip_id']}/download")
+    assert got.status_code == 200
+    z = zipfile.ZipFile(io.BytesIO(got.content))
+    assert z.testzip() is None
+    for name in ("big.bin", "statement.pdf", "photo.jpg", "tools.zip", "setup.exe"):
+        assert z.read(f"Downloads/{name}") == fs.read(f"C:/Users/orbit.user/Downloads/{name}"), name
+    assert admin.get(f"{b}/zips/{plan['zip_id']}").json()["state"] == "done"
+
+    desk = "C:\\Users\\orbit.user\\Desktop"
+    tree = {"path": desk, "folders": ["Up/empty"], "files": [{"path": "Up/sub/a.bin", "size": 70_000}]}
+    up = admin.post(f"{b}/folder-uploads", json=tree).json()
+    assert up["folders_created"] == 3
+    data = os.urandom(70_000)
+    r = admin.post(
+        f"{b}/upload",
+        params={"path": desk + "\\Up\\sub", "name": "a.bin", "batch": up["upload_id"]},
+        content=data,
+        headers={"Content-Type": "application/octet-stream"},
+    )
+    assert r.status_code == 201, r.text
+    assert fs.read("C:/Users/orbit.user/Desktop/Up/sub/a.bin") == data
+    assert admin.post(f"{b}/folder-uploads/{up['upload_id']}/finish", json={}).json()["uploaded"] == 1
+    assert [x["result"] for x in audit_rows(admin, "files.upload_folder")] == ["ok"]
+    assert admin.delete(b).status_code == 204
+    assert wait_for(lambda: not mc.shares)

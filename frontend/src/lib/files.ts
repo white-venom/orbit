@@ -49,8 +49,55 @@ export interface FilesSession {
   expires_at: Ts
   idle_minutes: number
   max_upload_bytes: number
+  /** Files and bytes in one .zip or one folder upload. */
+  max_folder_files: number
+  max_folder_bytes: number
   drives: FileEntry[]
   places: PlaceGroup[]
+}
+
+/** "Download as .zip": the server counts the pick first, then streams the .zip while it reads the files. */
+export interface ZipJob {
+  zip_id: string
+  /** The .zip's file name ("Reports.zip"). */
+  name: string
+  state: 'ready' | 'running' | 'done' | 'failed' | 'cancelled'
+  files: number
+  folders: number
+  bytes: number
+  files_done: number
+  bytes_done: number
+  /** Files and folders left out (listed in _skipped.txt inside the .zip). */
+  skipped: number
+  error: string | null
+}
+
+/** What a folder upload meets on the PC. Paths are relative, with "/" ("Reports/2026/q2.pdf"). */
+export interface FolderCheck {
+  files: number
+  bytes: number
+  new_folders: number
+  /** Files already there. */
+  existing: string[]
+  /** A file where a folder goes, or the other way round. */
+  blocked: string[]
+}
+
+export interface FolderUploadStart {
+  /** The batch: every file of the folder goes to /upload with it. */
+  upload_id: string
+  files: number
+  folders_created: number
+  /** Files to leave out (already there, "Skip existing"). */
+  skip: string[]
+}
+
+export interface FolderSummary {
+  files: number
+  uploaded: number
+  skipped: number
+  failed: number
+  bytes: number
 }
 
 export interface DeleteResult {
@@ -74,11 +121,29 @@ export const filesApi = {
     apiPost<FileEntry>(`${base(deviceId, sid)}/rename`, { path, name, new_name: newName }),
   remove: (deviceId: number, sid: string, path: string, names: string[], recursive: boolean) =>
     apiPost<DeleteResult>(`${base(deviceId, sid)}/delete`, { path, names, recursive }),
+  /** Counts a pick for "Download as .zip" (413 over the limits); the .zip itself comes from zipUrl. */
+  zip: (deviceId: number, sid: string, path: string, names: string[]) =>
+    apiPost<ZipJob>(`${base(deviceId, sid)}/zips`, { path, names }),
+  zipProgress: (deviceId: number, sid: string, zipId: string) =>
+    apiGet<ZipJob>(`${base(deviceId, sid)}/zips/${encodeURIComponent(zipId)}`),
+  zipCancel: (deviceId: number, sid: string, zipId: string) =>
+    apiDelete<void>(`${base(deviceId, sid)}/zips/${encodeURIComponent(zipId)}`),
+  folderCheck: (deviceId: number, sid: string, path: string, tree: UploadTree) =>
+    apiPost<FolderCheck>(`${base(deviceId, sid)}/folder-uploads/check`, { path, ...treeBody(tree) }),
+  folderStart: (deviceId: number, sid: string, path: string, tree: UploadTree, mode: ConflictChoice) =>
+    apiPost<FolderUploadStart>(`${base(deviceId, sid)}/folder-uploads`, { path, ...treeBody(tree), mode }),
+  folderFinish: (deviceId: number, sid: string, uploadId: string, cancelled: boolean) =>
+    apiPost<FolderSummary>(`${base(deviceId, sid)}/folder-uploads/${encodeURIComponent(uploadId)}/finish`, { cancelled }),
 }
 
 /** The download link (same session cookie; the browser can also open it itself for very big files). */
 export function downloadUrl(deviceId: number, sid: string, path: string): string {
   return `/api${base(deviceId, sid)}/download?${new URLSearchParams({ path }).toString()}`
+}
+
+/** The .zip of a counted pick (once). */
+export function zipUrl(deviceId: number, sid: string, zipId: string): string {
+  return `/api${base(deviceId, sid)}/zips/${encodeURIComponent(zipId)}/download`
 }
 
 /** Ends the session while the page goes away (a normal request may be cut off then). */
@@ -124,11 +189,20 @@ export function uploadFile(
   sid: string,
   folder: string,
   file: Blob & { name: string },
-  opts: { overwrite?: boolean; onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal } = {},
+  opts: {
+    overwrite?: boolean
+    /** The name on the PC (default: the file's own name). */
+    name?: string
+    /** A file of a folder upload: its batch decides about replacing. */
+    batch?: string
+    onProgress?: (loaded: number, total: number) => void
+    signal?: AbortSignal
+  } = {},
 ): Promise<FileEntry> {
   return new Promise((resolve, reject) => {
-    const q = new URLSearchParams({ path: folder, name: file.name })
+    const q = new URLSearchParams({ path: folder, name: opts.name ?? file.name })
     if (opts.overwrite) q.set('overwrite', 'true')
+    if (opts.batch) q.set('batch', opts.batch)
     const xhr = new XMLHttpRequest()
     xhr.open('POST', `/api${base(deviceId, sid)}/upload?${q.toString()}`)
     xhr.withCredentials = true
@@ -455,10 +529,11 @@ export function selectionSummary(entries: FileEntry[], selected: Set<string>): s
 // ---- transfers ---------------------------------------------------------------------------------------------------
 
 export type TransferState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'browser'
+export type TransferKind = 'upload' | 'download' | 'upload-folder' | 'download-zip'
 
 export interface Transfer {
   id: number
-  kind: 'upload' | 'download'
+  kind: TransferKind
   name: string
   /** The folder it goes into (upload) or comes from (download). */
   folder: string
@@ -470,16 +545,27 @@ export interface Transfer {
   error?: string
   file?: File
   overwrite?: boolean
+  /** Folder transfers: how many files, how many are done, the one going now and how far it is (%). */
+  files?: number
+  filesDone?: number
+  current?: string
+  currentPct?: number
+  /** One line about it: what it does first ("Counting the files…"), or how it ended ("2 left out"). */
+  note?: string
+  /** Download as .zip: the names picked in `folder`. */
+  names?: string[]
+  /** Upload folder: the tree, and the choice about files already on the PC. */
+  tree?: UploadTree
+  choice?: ConflictChoice
 }
 
 export type NewTransfer = Omit<Transfer, 'id' | 'loaded' | 'state' | 'error'>
 
+/** A transfer's progress: bytes so far, the total when it is known, and folder details. */
+export type TransferProgress = (loaded: number, total?: number, detail?: Partial<Transfer>) => void
+
 /** Does one transfer; resolves with how it ended ("browser": handed to the browser's own download). */
-export type TransferRunner = (
-  t: Transfer,
-  signal: AbortSignal,
-  progress: (loaded: number, total?: number) => void,
-) => Promise<'done' | 'browser'>
+export type TransferRunner = (t: Transfer, signal: AbortSignal, progress: TransferProgress) => Promise<'done' | 'browser'>
 
 /**
  * The transfers panel's list: one transfer at a time (the PC's agent runs one upload or download per session), in
@@ -582,8 +668,8 @@ export class TransferQueue {
     const ctrl = new AbortController()
     this.aborts.set(next.id, ctrl)
     this.update(next.id, { state: 'running', loaded: 0 })
-    const progress = (loaded: number, total?: number) =>
-      this.update(next.id, total ? { loaded, total } : { loaded })
+    const progress: TransferProgress = (loaded, total, detail) =>
+      this.update(next.id, { ...(total ? { loaded, total } : { loaded }), ...detail })
     const settle = (error: unknown) => {
       const t = this.items.find((x) => x.id === next.id) ?? next
       for (const fn of this.settled) fn(t, error)
@@ -610,4 +696,372 @@ export class TransferQueue {
 /** A short, plain message for a failed files call (the server's own text when it has one). */
 export function filesErrorText(e: unknown, fallback = 'Something went wrong'): string {
   return e instanceof Error && e.message ? e.message : fallback
+}
+
+// ---- folders: upload a folder, download as .zip ---------------------------------------------------------------
+
+/** One file of a folder upload: its path inside what was picked or dropped ("Reports/2026/q2.pdf"). */
+export interface TreeFile {
+  path: string
+  file: File
+}
+
+export interface UploadTree {
+  /** The top names: the picked folder, or what was dropped. */
+  roots: string[]
+  /** Every folder, parents first, "/" between names (empty ones too). */
+  folders: string[]
+  /** Sorted by path. */
+  files: TreeFile[]
+  bytes: number
+  /** More files than were collected (reading stopped at the limit). */
+  more?: boolean
+}
+
+export type ConflictChoice = 'replace' | 'skip'
+
+const cleanRel = (p: string) => p.replace(/\\/g, '/').split('/').filter(Boolean).join('/')
+const depth = (p: string) => p.split('/').length
+
+/** The tree of a folder upload from file paths (and folders with nothing in them). */
+export function buildUploadTree(files: TreeFile[], emptyFolders: string[] = [], more = false): UploadTree {
+  const roots: string[] = []
+  const folders = new Set<string>()
+  const add = (parts: string[], upTo: number) => {
+    if (!roots.includes(parts[0])) roots.push(parts[0])
+    for (let i = 1; i <= upTo; i++) folders.add(parts.slice(0, i).join('/'))
+  }
+  const out: TreeFile[] = []
+  for (const f of files) {
+    const path = cleanRel(f.path)
+    if (!path) continue
+    const parts = path.split('/')
+    add(parts, parts.length - 1)
+    out.push({ path, file: f.file })
+  }
+  for (const d of emptyFolders) {
+    const path = cleanRel(d)
+    if (path) add(path.split('/'), path.split('/').length)
+  }
+  out.sort((a, b) => collator.compare(a.path, b.path))
+  return {
+    roots,
+    folders: [...folders].sort((a, b) => depth(a) - depth(b) || collator.compare(a, b)),
+    files: out,
+    bytes: out.reduce((t, f) => t + f.file.size, 0),
+    more,
+  }
+}
+
+/** A folder picked with <input webkitdirectory>: each file knows its path in `webkitRelativePath`. */
+export function treeFromDirectoryPick(files: File[]): UploadTree {
+  return buildUploadTree(files.map((file) => ({ path: file.webkitRelativePath || file.name, file })))
+}
+
+/** The part of the browser's FileSystemEntry API a drop uses (a small shape, so tests can fake it). */
+export interface DropEntry {
+  isFile: boolean
+  isDirectory: boolean
+  name: string
+  file?: (ok: (f: File) => void, fail?: (e: unknown) => void) => void
+  createReader?: () => { readEntries: (ok: (entries: DropEntry[]) => void, fail?: (e: unknown) => void) => void }
+}
+
+/** The dropped items as entries. Call it during the drop event: the browser empties the list afterwards. */
+export function dropEntries(items: ArrayLike<DataTransferItem> | null | undefined): DropEntry[] {
+  const out: DropEntry[] = []
+  for (const it of Array.from(items ?? [])) {
+    if (it.kind !== 'file') continue
+    const entry = (it as DataTransferItem & { webkitGetAsEntry?: () => DropEntry | null }).webkitGetAsEntry?.()
+    if (entry) out.push(entry)
+  }
+  return out
+}
+
+async function readAll(dir: DropEntry): Promise<DropEntry[]> {
+  const reader = dir.createReader?.()
+  if (!reader) return []
+  const all: DropEntry[] = []
+  // readEntries gives a batch at a time (Chrome: 100) until it gives an empty one.
+  for (;;) {
+    const batch = await new Promise<DropEntry[]>((ok, fail) => reader.readEntries(ok, fail))
+    if (!batch.length) return all
+    all.push(...batch)
+  }
+}
+
+/** The tree of dropped folders and files; reading stops after `maxFiles` + 1 files (the tree says `more`). */
+export async function treeFromDrop(entries: DropEntry[], maxFiles = Number.POSITIVE_INFINITY): Promise<UploadTree> {
+  const files: TreeFile[] = []
+  const empty: string[] = []
+  let more = false
+  const walk = async (e: DropEntry, prefix: string): Promise<void> => {
+    if (more) return
+    const path = prefix ? `${prefix}/${e.name}` : e.name
+    if (e.isFile && e.file) {
+      const file = await new Promise<File>((ok, fail) => e.file!(ok, fail))
+      if (files.length >= maxFiles) {
+        more = true
+        return
+      }
+      files.push({ path, file })
+    } else if (e.isDirectory) {
+      const children = await readAll(e)
+      if (!children.length) empty.push(path)
+      for (const c of children) await walk(c, path)
+    }
+  }
+  for (const e of entries) await walk(e, '')
+  return buildUploadTree(files, empty, more)
+}
+
+const count = (n: number) => n.toLocaleString('en-US')
+/** "2 GB" for the limit (2 GiB), like the server says it. */
+export const limitSize = (n: number) => (n % 1024 ** 3 === 0 ? `${n / 1024 ** 3} GB` : formatSize(n))
+const ONE_AT_A_TIME = 'pick fewer folders, or do the folders one at a time.'
+
+/** Why this folder can't be uploaded (the server checks the same), or null. */
+export function folderUploadProblem(
+  os: FilesOs,
+  tree: UploadTree,
+  limits: { maxFiles: number; maxBytes: number; maxFileBytes: number },
+): string | null {
+  if (!tree.files.length && !tree.folders.length) return 'Nothing to upload: the folder is empty'
+  if (tree.more || tree.files.length > limits.maxFiles) {
+    const n = tree.more ? `more than ${count(limits.maxFiles)}` : count(tree.files.length)
+    return `This has ${n} files. At most ${count(limits.maxFiles)} files can be uploaded at once: ${ONE_AT_A_TIME}`
+  }
+  if (tree.bytes > limits.maxBytes)
+    return `This is ${formatSize(tree.bytes)}. At most ${limitSize(limits.maxBytes)} can be uploaded at once: ${ONE_AT_A_TIME}`
+  const big = tree.files.find((f) => f.file.size > limits.maxFileBytes)
+  if (big) return `“${big.path}” is too big: files up to ${limitSize(limits.maxFileBytes)} can be uploaded`
+  const bad = new Set<string>()
+  for (const p of [...tree.folders, ...tree.files.map((f) => f.path)])
+    for (const part of p.split('/')) if (nameProblem(os, part)) bad.add(part)
+  if (bad.size) {
+    const shown = [...bad].slice(0, 5).join(', ')
+    return `These names can’t be used on the PC: ${shown}${bad.size > 5 ? ` and ${bad.size - 5} more` : ''}. Rename them and try again.`
+  }
+  return null
+}
+
+function treeBody(tree: UploadTree) {
+  return { folders: tree.folders, files: tree.files.map((f) => ({ path: f.path, size: f.file.size })) }
+}
+
+export interface PlannedUpload {
+  /** Its path in the tree. */
+  path: string
+  /** The folder on the PC it goes into, and its name there. */
+  folder: string
+  name: string
+  file: File
+}
+
+/**
+ * The person's answer when files of the folder are already on the PC: "replace" sends them all, "skip" leaves those
+ * out, "cancel" uploads nothing (null).
+ */
+export function conflictPlan(
+  os: FilesOs,
+  base: string,
+  tree: UploadTree,
+  existing: string[],
+  choice: ConflictChoice | 'cancel',
+): { send: PlannedUpload[]; skipped: number } | null {
+  if (choice === 'cancel') return null
+  const key = (p: string) => (os === 'windows' ? p.toLowerCase() : p)
+  const there = new Set(choice === 'skip' ? existing.map(key) : [])
+  const send: PlannedUpload[] = []
+  for (const f of tree.files) {
+    if (there.has(key(f.path))) continue
+    const parts = f.path.split('/')
+    const name = parts.pop()!
+    send.push({ path: f.path, folder: parts.reduce((dir, p) => joinPath(os, dir, p), base), name, file: f.file })
+  }
+  return { send, skipped: tree.files.length - send.length }
+}
+
+const cancelledError = (what: string) => new ApiError(0, `${what} cancelled`, 'cancelled')
+const isCancelled = (e: unknown) => e instanceof ApiError && e.code === 'cancelled'
+const isSessionEnded = (e: unknown) => e instanceof ApiError && e.status === 410
+
+/**
+ * Uploads a folder: the server makes its folders and starts the batch, then the files go one at a time (each with
+ * its own progress), then the server writes the one audit entry. A file that fails is named at the end; cancel or
+ * a session that ended stops it.
+ */
+export async function runFolderUpload(
+  deviceId: number,
+  sid: string,
+  os: FilesOs,
+  t: Transfer,
+  signal: AbortSignal,
+  progress: TransferProgress,
+  api: { start: typeof filesApi.folderStart; finish: typeof filesApi.folderFinish; upload: typeof uploadFile } = {
+    start: filesApi.folderStart,
+    finish: filesApi.folderFinish,
+    upload: uploadFile,
+  },
+): Promise<'done'> {
+  const tree = t.tree
+  if (!tree) throw new ApiError(0, 'Nothing to upload', 'bad_transfer')
+  const choice = t.choice ?? 'skip'
+  progress(0, tree.bytes, { files: tree.files.length, filesDone: 0, note: 'Making the folders on the PC…' })
+  const start = await api.start(deviceId, sid, t.folder, tree, choice)
+  const plan = conflictPlan(os, t.folder, tree, start.skip, 'skip')!
+  const total = plan.send.reduce((s, p) => s + p.file.size, 0)
+  const left = plan.skipped ? `${count(plan.skipped)} already there, left out` : undefined
+  progress(0, total, { files: plan.send.length, filesDone: 0, note: left })
+  const failed: string[] = []
+  let bytes = 0
+  let done = 0
+  try {
+    for (const p of plan.send) {
+      if (signal.aborted) throw cancelledError('Upload')
+      progress(bytes, total, { current: p.path, currentPct: 0 })
+      try {
+        await api.upload(deviceId, sid, p.folder, p.file, {
+          name: p.name,
+          batch: start.upload_id,
+          signal,
+          onProgress: (loaded, size) =>
+            progress(bytes + loaded, total, { currentPct: size ? Math.min(100, Math.round((loaded / size) * 100)) : 0 }),
+        })
+      } catch (e) {
+        if (isCancelled(e) || isSessionEnded(e)) throw e
+        failed.push(`${p.path} (${filesErrorText(e)})`)
+      }
+      bytes += p.file.size
+      done += 1
+      progress(bytes, total, { filesDone: done })
+    }
+  } catch (e) {
+    await api.finish(deviceId, sid, start.upload_id, true).catch(() => undefined)
+    throw e
+  }
+  await api.finish(deviceId, sid, start.upload_id, false)
+  progress(total, total, { current: undefined, currentPct: undefined, note: left })
+  if (failed.length) {
+    const more = failed.length > 3 ? ` and ${failed.length - 3} more` : ''
+    throw new ApiError(0, `${failed.length} of ${plan.send.length} files failed: ${failed.slice(0, 3).join('; ')}${more}`, 'some_failed')
+  }
+  return 'done'
+}
+
+function wait(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((ok, fail) => {
+    if (signal.aborted) return fail(cancelledError('Download'))
+    const onAbort = () => {
+      clearTimeout(timer)
+      fail(cancelledError('Download'))
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      ok()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/** How long a .zip may wait for the browser to start fetching it before Orbit says so. */
+const ZIP_START_MS = 30_000
+
+/** Lets the browser save a link itself (its download bar shows it). */
+export function browserSave(url: string, name: string): void {
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+}
+
+/**
+ * Downloads a pick as one .zip: the server counts it (limits), then builds the .zip while it reads the files. Up to
+ * BROWSER_DOWNLOAD_BYTES it comes through memory and is saved with its name; bigger ones go to the browser's own
+ * download. The server's counters give the progress (files and bytes); Cancel stops the server side too.
+ */
+export async function runZipDownload(
+  deviceId: number,
+  sid: string,
+  t: Transfer,
+  signal: AbortSignal,
+  progress: TransferProgress,
+  deps: {
+    plan: typeof filesApi.zip
+    poll: typeof filesApi.zipProgress
+    cancel: typeof filesApi.zipCancel
+    fetchBlob: typeof downloadFile
+    save: typeof saveBlob
+    browser: typeof browserSave
+    pollMs?: number
+  } = {
+    plan: filesApi.zip,
+    poll: filesApi.zipProgress,
+    cancel: filesApi.zipCancel,
+    fetchBlob: downloadFile,
+    save: saveBlob,
+    browser: browserSave,
+  },
+): Promise<'done'> {
+  const every = deps.pollMs ?? 800
+  progress(0, 0, { note: 'Counting the files on the PC…' })
+  const job = await deps.plan(deviceId, sid, t.folder, t.names ?? [])
+  const stopServer = () => void deps.cancel(deviceId, sid, job.zip_id).catch(() => undefined)
+  if (signal.aborted) {
+    stopServer()
+    throw cancelledError('Download')
+  }
+  progress(0, job.bytes, { name: job.name, files: job.files, filesDone: 0, note: undefined })
+  signal.addEventListener('abort', stopServer, { once: true })
+  const poll = async () => {
+    const j = await deps.poll(deviceId, sid, job.zip_id)
+    progress(j.bytes_done, j.bytes, { filesDone: j.files_done })
+    return j
+  }
+  // After a break: the server says why (a 410 means the session ended, and the page must know).
+  const why = async (e: unknown): Promise<never> => {
+    if (isCancelled(e) || signal.aborted) throw cancelledError('Download')
+    const j = await poll().catch((pe: unknown) => {
+      if (isSessionEnded(pe)) throw pe
+      return null
+    })
+    throw new ApiError(0, j?.error ?? filesErrorText(e, 'The download stopped'), 'zip_failed')
+  }
+  const ended = (j: ZipJob | null) => {
+    if (j && j.skipped) progress(job.bytes, job.bytes, { note: `${count(j.skipped)} could not be read: see _skipped.txt in the .zip` })
+  }
+  const url = zipUrl(deviceId, sid, job.zip_id)
+  try {
+    if (job.bytes > BROWSER_DOWNLOAD_BYTES) {
+      deps.browser(url, job.name)
+      const since = Date.now()
+      for (;;) {
+        await wait(every, signal)
+        const j = await poll()
+        if (j.state === 'done') {
+          ended(j)
+          return 'done'
+        }
+        if (j.state === 'failed' || j.state === 'cancelled') await why(new ApiError(0, j.error ?? 'The download stopped'))
+        if (j.state === 'ready' && Date.now() - since > ZIP_START_MS)
+          throw new ApiError(0, 'The browser did not start the download: try again', 'zip_failed')
+      }
+    }
+    const timer = setInterval(() => void poll().catch(() => undefined), every)
+    let blob: Blob
+    try {
+      blob = await deps.fetchBlob(url, { signal })
+    } catch (e) {
+      return await why(e)
+    } finally {
+      clearInterval(timer)
+    }
+    deps.save(blob, job.name)
+    ended(await poll().catch(() => null))
+    return 'done'
+  } finally {
+    signal.removeEventListener('abort', stopServer)
+  }
 }

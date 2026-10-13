@@ -325,12 +325,25 @@ class FilesSession:
     expires_at: datetime
     last_used: float = field(default_factory=time.monotonic)
     busy: int = 0  # transfers running now (a running transfer is never idle)
+    # Folder work of this session (app/remote_folders.py): .zip downloads (ZipJob) and folder uploads (FolderUpload).
+    zips: dict[str, Any] = field(default_factory=dict)
+    folder_uploads: dict[str, Any] = field(default_factory=dict)
 
     def touch(self) -> None:
         self.last_used = time.monotonic()
 
     def idle_seconds(self, now: float | None = None) -> float:
         return 0.0 if self.busy else (now or time.monotonic()) - self.last_used
+
+    def end_jobs(self) -> None:
+        """The session is closing: a running .zip stops, an unfinished folder upload writes its audit entry."""
+        for job in list(self.zips.values()):
+            with contextlib.suppress(Exception):
+                job.cancel.set()
+        for up in list(self.folder_uploads.values()):
+            with contextlib.suppress(Exception):
+                up.finish("session_ended")
+        self.folder_uploads.clear()
 
 
 class FilesSessions:
@@ -438,6 +451,7 @@ class FilesSessions:
 
 
 def _close_quietly(s: FilesSession) -> None:
+    s.end_jobs()
     with contextlib.suppress(Exception):
         s.channel.close()
 

@@ -1,22 +1,32 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   breadcrumbs,
+  buildUploadTree,
   collapseCrumbs,
+  conflictPlan,
   driveSpace,
+  dropEntries,
   fileIcon,
   fileTypeLabel,
+  folderUploadProblem,
   formatSize,
   joinPath,
   nameProblem,
   parentPath,
+  runFolderUpload,
+  runZipDownload,
   selectionSummary,
   sortEntries,
   tidyTypedPath,
   TransferQueue,
+  treeFromDirectoryPick,
+  treeFromDrop,
   uploadClashes,
   uploadFile,
+  type DropEntry,
   type FileEntry,
   type Transfer,
+  type ZipJob,
 } from './files'
 import { ApiError } from './api'
 
@@ -328,5 +338,313 @@ describe('transfer queue', () => {
       ['c', 'failed'],
     ])
     expect(q.snapshot()[2].error).toBe('The file session ended')
+  })
+
+  it('passes folder details along with the progress', async () => {
+    let finish: (how: 'done') => void = () => undefined
+    const q = new TransferQueue((_t, _signal, progress) => {
+      progress(5, 20, { files: 3, filesDone: 1, current: 'A/b.txt', currentPct: 40 })
+      return new Promise((resolve) => (finish = resolve))
+    })
+    q.add([{ ...nt('Reports', 'upload'), kind: 'upload-folder' }])
+    await tick()
+    expect(q.snapshot()[0]).toMatchObject({ loaded: 5, total: 20, files: 3, filesDone: 1, current: 'A/b.txt', currentPct: 40 })
+    finish('done')
+    await tick()
+    await tick()
+    expect(q.snapshot()[0]).toMatchObject({ state: 'done', loaded: 20 })
+  })
+})
+
+// ---- folders ----------------------------------------------------------------------------------------------------
+
+const file = (name: string, size = 1, rel = '') =>
+  Object.assign(new File([new Uint8Array(size)], name), rel ? { webkitRelativePath: rel } : {}) as File
+
+describe('folder upload: the tree', () => {
+  it('builds the tree of a folder picked with webkitdirectory', () => {
+    const tree = treeFromDirectoryPick([
+      file('b.txt', 2, 'Reports/2026/b.txt'),
+      file('a.txt', 3, 'Reports/a.txt'),
+      file('c.txt', 4, 'Reports/2026/Q2/c.txt'),
+    ])
+    expect(tree.roots).toEqual(['Reports'])
+    expect(tree.folders).toEqual(['Reports', 'Reports/2026', 'Reports/2026/Q2'])
+    expect(tree.files.map((f) => f.path)).toEqual(['Reports/2026/b.txt', 'Reports/2026/Q2/c.txt', 'Reports/a.txt'])
+    expect(tree.bytes).toBe(9)
+    expect(tree.more).toBe(false)
+  })
+
+  it('keeps empty folders, tidies paths and lists the top names in order', () => {
+    const tree = buildUploadTree([{ path: '\\x\\1.txt', file: file('1.txt') }, { path: 'top.txt', file: file('top.txt') }], ['x/empty/', 'y'])
+    expect(tree.roots).toEqual(['x', 'top.txt', 'y'])
+    expect(tree.folders).toEqual(['x', 'y', 'x/empty'])
+    expect(tree.files.map((f) => f.path)).toEqual(['top.txt', 'x/1.txt'])
+  })
+
+  // A fake of the browser's FileSystemEntry API: readEntries gives batches (like Chrome's 100) and then [].
+  const fileEntry = (name: string, size = 1): DropEntry => ({ isFile: true, isDirectory: false, name, file: (ok) => ok(file(name, size)) })
+  const dirEntry = (name: string, children: DropEntry[], batch = 2): DropEntry => ({
+    isFile: false,
+    isDirectory: true,
+    name,
+    createReader: () => {
+      let at = 0
+      return {
+        readEntries: (ok) => {
+          const out = children.slice(at, at + batch)
+          at += batch
+          setTimeout(() => ok(out), 0)
+        },
+      }
+    },
+  })
+
+  it('walks dropped folders, reading every batch of entries', async () => {
+    const dropped = [
+      dirEntry('Photos', [fileEntry('1.jpg', 5), fileEntry('2.jpg', 5), fileEntry('3.jpg', 5), dirEntry('Old', [fileEntry('0.jpg')]), dirEntry('Empty', [])]),
+      fileEntry('notes.txt', 2),
+    ]
+    const tree = await treeFromDrop(dropped)
+    expect(tree.roots).toEqual(['Photos', 'notes.txt'])
+    expect(tree.folders).toEqual(['Photos', 'Photos/Empty', 'Photos/Old'])
+    expect(tree.files.map((f) => f.path)).toEqual(['notes.txt', 'Photos/1.jpg', 'Photos/2.jpg', 'Photos/3.jpg', 'Photos/Old/0.jpg'])
+    expect(tree.bytes).toBe(18)
+  })
+
+  it('stops reading a drop over the file limit', async () => {
+    const tree = await treeFromDrop([dirEntry('Big', [fileEntry('a'), fileEntry('b'), fileEntry('c')])], 2)
+    expect(tree.files).toHaveLength(2)
+    expect(tree.more).toBe(true)
+  })
+
+  it('takes the entries of a drop while it happens', () => {
+    const entry = fileEntry('x.txt')
+    const items = [
+      { kind: 'file', webkitGetAsEntry: () => entry },
+      { kind: 'string', webkitGetAsEntry: () => null },
+      { kind: 'file', webkitGetAsEntry: () => null },
+    ] as unknown as DataTransferItem[]
+    expect(dropEntries(items)).toEqual([entry])
+    expect(dropEntries(null)).toEqual([])
+  })
+
+  it('says why a folder cannot be uploaded', () => {
+    const limits = { maxFiles: 2, maxBytes: 2 * 1024 ** 3, maxFileBytes: 2 * 1024 ** 3 }
+    const tree = (paths: string[], size = 1) => buildUploadTree(paths.map((p) => ({ path: p, file: file('f', size) })))
+    expect(folderUploadProblem('windows', tree(['A/a.txt', 'A/b.txt']), limits)).toBeNull()
+    expect(folderUploadProblem('windows', buildUploadTree([]), limits)).toBe('Nothing to upload: the folder is empty')
+    expect(folderUploadProblem('windows', tree(['a', 'b', 'c']), limits)).toBe(
+      'This has 3 files. At most 2 files can be uploaded at once: pick fewer folders, or do the folders one at a time.',
+    )
+    expect(folderUploadProblem('windows', { ...tree(['a']), more: true }, { ...limits, maxFiles: 5000 })).toMatch(
+      /^This has more than 5,000 files\. At most 5,000 files/,
+    )
+    expect(folderUploadProblem('windows', tree(['a'], 3000), { ...limits, maxBytes: 2000 })).toMatch(/^This is 3\.0 KB\. At most 2\.0 KB/)
+    expect(folderUploadProblem('windows', { ...tree(['a']), bytes: 3 * 1024 ** 3 }, limits)).toMatch(/At most 2 GB can be uploaded/)
+    expect(folderUploadProblem('windows', tree(['A/x'], 10), { ...limits, maxFileBytes: 5 })).toMatch(/“A\/x” is too big/)
+    expect(folderUploadProblem('windows', tree(['a:b/CON', 'ok/fine.txt']), limits)).toBe(
+      'These names can’t be used on the PC: a:b, CON. Rename them and try again.',
+    )
+    expect(folderUploadProblem('linux', tree(['a:b/x']), limits)).toBeNull()
+  })
+})
+
+describe('folder upload: files already on the PC', () => {
+  const tree = buildUploadTree(
+    ['Proj/a.txt', 'Proj/sub/b.txt', 'Proj/c.txt'].map((p) => ({ path: p, file: file(p.split('/').pop()!, 2) })),
+  )
+
+  it('replaces all, skips the existing ones, or cancels', () => {
+    const existing = ['proj/A.TXT', 'Proj/sub/b.txt'] // Windows names compare without case
+    const replace = conflictPlan('windows', 'C:\\Users\\x', tree, existing, 'replace')!
+    expect(replace.skipped).toBe(0)
+    expect(replace.send.map((p) => [p.folder, p.name])).toEqual([
+      ['C:\\Users\\x\\Proj', 'a.txt'],
+      ['C:\\Users\\x\\Proj', 'c.txt'],
+      ['C:\\Users\\x\\Proj\\sub', 'b.txt'],
+    ])
+    const skip = conflictPlan('windows', 'C:\\Users\\x', tree, existing, 'skip')!
+    expect(skip.skipped).toBe(2)
+    expect(skip.send.map((p) => p.path)).toEqual(['Proj/c.txt'])
+    expect(conflictPlan('windows', 'C:\\Users\\x', tree, existing, 'cancel')).toBeNull()
+    expect(conflictPlan('linux', '/home/x', tree, existing, 'skip')!.send.map((p) => p.folder)).toEqual([
+      '/home/x/Proj',
+      '/home/x/Proj',
+    ]) // case counts on Linux: only Proj/sub/b.txt is skipped
+  })
+
+  const folderTransfer = (choice: 'replace' | 'skip'): Transfer => ({
+    id: 1,
+    kind: 'upload-folder',
+    name: 'Proj',
+    folder: 'C:\\Users\\x',
+    path: '',
+    total: tree.bytes,
+    loaded: 0,
+    state: 'running',
+    tree,
+    choice,
+  })
+
+  it('uploads the files one by one with the batch, and names the ones that failed', async () => {
+    const sent: [string, string, string | undefined][] = []
+    const finished: boolean[] = []
+    const api = {
+      start: vi.fn().mockResolvedValue({ upload_id: 'u1', files: 3, folders_created: 2, skip: ['Proj/c.txt'] }),
+      finish: vi.fn((_d: number, _s: string, _id: string, cancelled: boolean) => {
+        finished.push(cancelled)
+        return Promise.resolve({ files: 3, uploaded: 1, skipped: 1, failed: 1, bytes: 2 })
+      }),
+      upload: vi.fn((_d: number, _s: string, folder: string, _f: Blob, o: { name?: string; batch?: string; onProgress?: (l: number, t: number) => void } = {}) => {
+        sent.push([folder, o.name ?? '', o.batch])
+        o.onProgress?.(1, 2)
+        if (o.name === 'b.txt') return Promise.reject(new ApiError(409, 'Windows did not let Orbit write this file', 'windows_refused'))
+        return Promise.resolve(e(o.name ?? ''))
+      }),
+    }
+    const updates: Partial<Transfer>[] = []
+    const run = runFolderUpload(
+      7,
+      'sess',
+      'windows',
+      folderTransfer('skip'),
+      new AbortController().signal,
+      (loaded, total, d) => updates.push({ loaded, total, ...d }),
+      api as never,
+    )
+    await expect(run).rejects.toMatchObject({
+      code: 'some_failed',
+      message: '1 of 2 files failed: Proj/sub/b.txt (Windows did not let Orbit write this file)',
+    })
+    expect(api.start).toHaveBeenCalledWith(7, 'sess', 'C:\\Users\\x', tree, 'skip')
+    expect(sent).toEqual([
+      ['C:\\Users\\x\\Proj', 'a.txt', 'u1'],
+      ['C:\\Users\\x\\Proj\\sub', 'b.txt', 'u1'],
+    ])
+    expect(finished).toEqual([false])
+    expect(updates).toContainEqual(expect.objectContaining({ current: 'Proj/a.txt', currentPct: 0, loaded: 0, total: 4 }))
+    expect(updates).toContainEqual(expect.objectContaining({ currentPct: 50, loaded: 1, total: 4 }))
+    expect(updates).toContainEqual(expect.objectContaining({ filesDone: 2, loaded: 4 }))
+    expect(updates).toContainEqual(expect.objectContaining({ note: '1 already there, left out' }))
+  })
+
+  it('tells the server when the person cancels', async () => {
+    const ctrl = new AbortController()
+    const api = {
+      start: vi.fn().mockResolvedValue({ upload_id: 'u2', files: 3, folders_created: 0, skip: [] }),
+      finish: vi.fn().mockResolvedValue({ files: 3, uploaded: 0, skipped: 0, failed: 0, bytes: 0 }),
+      upload: vi.fn(() => {
+        ctrl.abort()
+        return Promise.reject(new ApiError(0, 'Upload cancelled', 'cancelled'))
+      }),
+    }
+    await expect(runFolderUpload(7, 'sess', 'windows', folderTransfer('replace'), ctrl.signal, () => undefined, api as never)).rejects.toMatchObject({
+      code: 'cancelled',
+    })
+    expect(api.upload).toHaveBeenCalledTimes(1)
+    expect(api.finish).toHaveBeenCalledWith(7, 'sess', 'u2', true)
+  })
+})
+
+describe('download as .zip', () => {
+  const job = (extra: Partial<ZipJob> = {}): ZipJob => ({
+    zip_id: 'z1',
+    name: 'Reports.zip',
+    state: 'ready',
+    files: 3,
+    folders: 1,
+    bytes: 300,
+    files_done: 0,
+    bytes_done: 0,
+    skipped: 0,
+    error: null,
+    ...extra,
+  })
+  const zipTransfer: Transfer = {
+    id: 1,
+    kind: 'download-zip',
+    name: 'Reports.zip',
+    folder: 'C:\\x',
+    path: '',
+    total: 0,
+    loaded: 0,
+    state: 'running',
+    names: ['Reports'],
+  }
+
+  it('counts, fetches, saves, and says what was skipped', async () => {
+    const saved: string[] = []
+    const deps = {
+      plan: vi.fn().mockResolvedValue(job()),
+      poll: vi.fn().mockResolvedValue(job({ state: 'done', files_done: 3, bytes_done: 290, skipped: 1 })),
+      cancel: vi.fn().mockResolvedValue(undefined),
+      fetchBlob: vi.fn().mockResolvedValue(new Blob(['PK'])),
+      save: vi.fn((_b: Blob, name: string) => saved.push(name)),
+      browser: vi.fn(),
+      pollMs: 5,
+    }
+    const updates: Partial<Transfer>[] = []
+    await expect(
+      runZipDownload(7, 'sess', zipTransfer, new AbortController().signal, (loaded, total, d) => updates.push({ loaded, total, ...d }), deps),
+    ).resolves.toBe('done')
+    expect(deps.plan).toHaveBeenCalledWith(7, 'sess', 'C:\\x', ['Reports'])
+    expect(deps.fetchBlob).toHaveBeenCalledWith('/api/devices/7/files/sessions/sess/zips/z1/download', expect.anything())
+    expect(saved).toEqual(['Reports.zip'])
+    expect(deps.browser).not.toHaveBeenCalled()
+    expect(updates[0]).toMatchObject({ note: 'Counting the files on the PC…' })
+    expect(updates).toContainEqual(expect.objectContaining({ name: 'Reports.zip', files: 3, total: 300 }))
+    expect(updates).toContainEqual(expect.objectContaining({ filesDone: 3, loaded: 290 }))
+    expect(updates.at(-1)).toMatchObject({ note: '1 could not be read: see _skipped.txt in the .zip' })
+  })
+
+  it('hands a big .zip to the browser and follows it on the server', async () => {
+    const states = [job({ state: 'running', bytes: 2e9, bytes_done: 1e9, files_done: 1 }), job({ state: 'done', bytes: 2e9, bytes_done: 2e9, files_done: 3 })]
+    const deps = {
+      plan: vi.fn().mockResolvedValue(job({ bytes: 2e9 })),
+      poll: vi.fn(() => Promise.resolve(states.shift() ?? job({ state: 'done' }))),
+      cancel: vi.fn().mockResolvedValue(undefined),
+      fetchBlob: vi.fn(),
+      save: vi.fn(),
+      browser: vi.fn(),
+      pollMs: 5,
+    }
+    await expect(runZipDownload(7, 'sess', zipTransfer, new AbortController().signal, () => undefined, deps)).resolves.toBe('done')
+    expect(deps.browser).toHaveBeenCalledWith('/api/devices/7/files/sessions/sess/zips/z1/download', 'Reports.zip')
+    expect(deps.fetchBlob).not.toHaveBeenCalled()
+    expect(deps.poll).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops the server side on cancel, and gives the server’s reason when the stream breaks', async () => {
+    const ctrl = new AbortController()
+    const deps = {
+      plan: vi.fn().mockResolvedValue(job()),
+      poll: vi.fn().mockResolvedValue(job({ state: 'running' })),
+      cancel: vi.fn().mockResolvedValue(undefined),
+      fetchBlob: vi.fn(() => {
+        ctrl.abort()
+        return Promise.reject(new ApiError(0, 'Download cancelled', 'cancelled'))
+      }),
+      save: vi.fn(),
+      browser: vi.fn(),
+      pollMs: 5,
+    }
+    await expect(runZipDownload(7, 'sess', zipTransfer, ctrl.signal, () => undefined, deps)).rejects.toMatchObject({ code: 'cancelled' })
+    expect(deps.cancel).toHaveBeenCalledWith(7, 'sess', 'z1')
+    expect(deps.save).not.toHaveBeenCalled()
+
+    const broke = {
+      ...deps,
+      cancel: vi.fn().mockResolvedValue(undefined),
+      poll: vi.fn().mockResolvedValue(job({ state: 'failed', error: 'The PC did not answer in time' })),
+      fetchBlob: vi.fn().mockRejectedValue(new ApiError(0, 'The download stopped: the connection to Orbit was lost', 'download_failed')),
+    }
+    await expect(runZipDownload(7, 'sess', zipTransfer, new AbortController().signal, () => undefined, broke)).rejects.toMatchObject({
+      message: 'The PC did not answer in time',
+    })
+    expect(broke.cancel).not.toHaveBeenCalled()
+
+    const ended = { ...broke, poll: vi.fn().mockRejectedValue(new ApiError(410, 'This file session has ended', 'files_session_ended')) }
+    await expect(runZipDownload(7, 'sess', zipTransfer, new AbortController().signal, () => undefined, ended)).rejects.toMatchObject({ status: 410 })
   })
 })

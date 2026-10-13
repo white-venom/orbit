@@ -7,19 +7,28 @@ MeshCentral's relay (app/mesh/files.py, app/remote_files.py). See docs/api-contr
 - POST   /devices/{id}/files/sessions/{sid}/folders        {path, name}             new folder
 - POST   /devices/{id}/files/sessions/{sid}/rename         {path, name, new_name}
 - POST   /devices/{id}/files/sessions/{sid}/delete         {path, names, recursive}
-- POST   /devices/{id}/files/sessions/{sid}/upload?path=&name=&overwrite=   the file as application/octet-stream
+- POST   /devices/{id}/files/sessions/{sid}/upload?path=&name=&overwrite=&batch=   the file as application/octet-stream
 - GET    /devices/{id}/files/sessions/{sid}/download?path=  the file, streamed
+- POST   /devices/{id}/files/sessions/{sid}/zips            {path, names}  count a pick for "Download as .zip"
+- GET    /devices/{id}/files/sessions/{sid}/zips/{zid}      its progress
+- GET    /devices/{id}/files/sessions/{sid}/zips/{zid}/download   the .zip, streamed while the files are read
+- DELETE /devices/{id}/files/sessions/{sid}/zips/{zid}      cancel it
+- POST   /devices/{id}/files/sessions/{sid}/folder-uploads/check   {path, folders, files}  what is already there
+- POST   /devices/{id}/files/sessions/{sid}/folder-uploads         {..., mode}  make the folders, start the batch
+- POST   /devices/{id}/files/sessions/{sid}/folder-uploads/{uid}/finish   {cancelled}  its one audit entry
 
 Opening checks everything a remote session checks (remote.control, device visible, approved, manage scope, "Confirm
 it's you") and uses the device's consent mode. Every later call checks the right and the scope again (no new
 step-up: the session is the confirmation, like a remote link) and that the session is the caller's own. Every write
-and every download is audited with its path (and size).
+and every download is audited with its path (and size); a .zip and a folder upload get one entry each with the file
+count and the total size (the files of a folder upload also get their own upload entries).
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -29,6 +38,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 
+from .. import remote_folders as rfold
 from ..control import _check_permission, _refusal, record_control, require_device_control
 from ..deps import DbDep, ScopeDep, UserDep
 from ..errors import ApiError, not_found
@@ -131,6 +141,8 @@ class FilesSessionOut(BaseModel):
     expires_at: Ts  # MeshCentral ends the session then
     idle_minutes: int  # closed after this long without use
     max_upload_bytes: int
+    max_folder_files: int  # files in one .zip or one folder upload
+    max_folder_bytes: int  # bytes in one .zip or one folder upload
     drives: list[FileEntryOut]  # Windows: the drives (left pane); Linux: empty
     places: list[PlaceGroupOut]  # quick folders of the people who use the PC
 
@@ -157,6 +169,70 @@ class DeleteOut(BaseModel):
     deleted: list[str]
     failed: list[str]  # still there afterwards: open in a program, or Windows refused
     missing: list[str]  # were not in the folder any more
+
+
+class ZipIn(BaseModel):
+    path: str = Field(max_length=1024)  # the folder the pick was made in
+    names: list[str] = Field(min_length=1, max_length=500)
+
+
+class ZipJobOut(BaseModel):
+    zip_id: str
+    name: str  # the .zip's file name
+    state: Literal["ready", "running", "done", "failed", "cancelled"]
+    files: int  # files counted
+    folders: int
+    bytes: int  # their size
+    files_done: int  # read so far (in the .zip, or skipped)
+    bytes_done: int
+    skipped: int  # files and folders left out (listed in _skipped.txt)
+    error: str | None  # why it failed or stopped
+
+
+RelPath = Annotated[str, Field(min_length=1, max_length=1024)]
+
+
+class TreeFileIn(BaseModel):
+    path: RelPath  # relative, with "/" ("Reports/2026/q2.pdf")
+    size: int = Field(ge=0)
+
+
+class FolderTreeIn(BaseModel):
+    path: str = Field(max_length=1024)  # the folder the tree goes into
+    folders: list[RelPath] = Field(default_factory=list, max_length=rfold.MAX_FOLDERS)  # empty ones too
+    # More than the limit is accepted here so that the answer can say the limit in plain words.
+    files: list[TreeFileIn] = Field(default_factory=list, max_length=4 * rfold.MAX_FOLDER_FILES)
+
+
+class FolderCheckOut(BaseModel):
+    files: int
+    bytes: int
+    new_folders: int  # folders Orbit will make
+    existing: list[str]  # files already there (their relative paths, as sent)
+    blocked: list[str]  # a file where a folder goes, or the other way round
+
+
+class FolderUploadIn(FolderTreeIn):
+    mode: Literal["replace", "skip"] = "skip"  # files already there: replace them all, or leave them
+
+
+class FolderUploadOut(BaseModel):
+    upload_id: str  # the batch: each file goes to /upload with batch=<this>
+    files: int
+    folders_created: int
+    skip: list[str]  # files to leave out (already there and mode "skip")
+
+
+class FolderFinishIn(BaseModel):
+    cancelled: bool = False
+
+
+class FolderSummaryOut(BaseModel):
+    files: int
+    uploaded: int
+    skipped: int
+    failed: int
+    bytes: int
 
 
 # ---- helpers ----------------------------------------------------------------------------------------------------
@@ -341,6 +417,8 @@ def open_session(device_id: int, request: Request, db: DbDep, user: UserDep, sco
         expires_at=expires_at,
         idle_minutes=IDLE_MINUTES,
         max_upload_bytes=MAX_UPLOAD_BYTES,
+        max_folder_files=rfold.MAX_FOLDER_FILES,
+        max_folder_bytes=rfold.MAX_FOLDER_BYTES,
         drives=[_entry_out(os_kind, root, e) for e in sort_entries(top) if e.kind == "drive"],
         places=[
             PlaceGroupOut(
@@ -507,6 +585,17 @@ def delete_items(
 # ---- upload / download -------------------------------------------------------------------------------------------
 
 
+@dataclass
+class _UploadTarget:
+    s: FilesSession
+    d: Device
+    folder: str
+    name: str
+    overwrite: bool
+    batch: rfold.FolderUpload | None = None  # the folder upload this file belongs to
+    item: rfold.TreeFile | None = None
+
+
 def _upload_prepare(
     device_id: int,
     session_id: str,
@@ -517,19 +606,32 @@ def _upload_prepare(
     path: str,
     name: str,
     overwrite: bool,
-) -> tuple[FilesSession, Device, str, str]:
+    batch: str | None,
+) -> _UploadTarget:
     s, d = _use(device_id, session_id, request, db, user, scope, "files.upload")
     folder = _writable_folder(s, path)
     try:
         clean = check_name(s.os_kind, name, new=True)
     except PathError as exc:
         raise _bad(exc) from exc
+    if batch:
+        # A file of a folder upload: what is there was checked when the batch started (no listing per file).
+        up = s.folder_uploads.get(batch)
+        if up is None or up.done:
+            raise ApiError(409, "upload_over", "This folder upload is over: start it again")
+        item = up.file_for(folder, clean)
+        if item is None:
+            raise ApiError(422, "validation_error", "This file is not part of the folder upload")
+        replace = up.overwrite(item)
+        if replace is None:
+            raise ApiError(409, "file_exists", f'There is already a file named "{clean}" here')
+        return _UploadTarget(s, d, folder, item.name, replace, up, item)
     existing = find(_ls(request, s, folder), s.os_kind, clean)
     if existing is not None and existing.kind == "folder":
         raise ApiError(409, "exists", f'There is a folder named "{clean}" here: rename the file or the folder first')
     if existing is not None and not overwrite:
         raise ApiError(409, "file_exists", f'There is already a file named "{clean}" here')
-    return s, d, folder, existing.name if existing is not None else clean
+    return _UploadTarget(s, d, folder, existing.name if existing is not None else clean, overwrite)
 
 
 @router.post("/devices/{device_id}/files/sessions/{session_id}/upload", response_model=FileEntryOut, status_code=201)
@@ -543,20 +645,30 @@ async def upload_file(
     path: Annotated[str, Query(max_length=1024)],
     name: Annotated[str, Query(max_length=300)],
     overwrite: bool = False,
+    batch: Annotated[str | None, Query(max_length=64)] = None,
 ) -> FileEntryOut:
-    """The file is the request body (application/octet-stream), streamed to the PC as it arrives (at most 2 GiB)."""
+    """The file is the request body (application/octet-stream), streamed to the PC as it arrives (at most 2 GiB).
+    `batch`: a file of a folder upload (POST .../folder-uploads); the batch decides about replacing."""
     declared = request.headers.get("content-length")
     if declared is not None and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES:
         raise ApiError(413, "too_large", "Files up to 2 GB can be uploaded")
-    s, d, folder, file_name = await run_in_threadpool(
-        _upload_prepare, device_id, session_id, request, db, user, scope, path, name, overwrite
+    t = await run_in_threadpool(
+        _upload_prepare, device_id, session_id, request, db, user, scope, path, name, overwrite, batch
     )
+    s, d, folder, file_name = t.s, t.d, t.folder, t.name
     target = join(s.os_kind, folder, file_name)
     size = int(declared) if declared is not None and declared.isdigit() else 0
+    extra: dict[str, Any] = {"folder_upload": t.batch.id} if t.batch is not None else {}
+
+    def failed(code: str, sent: int, **more: Any) -> None:
+        if t.batch is not None and t.item is not None:
+            t.batch.file_failed(t.item)
+        _audit(db, request, user, "files.upload", d, "failed", code, path=target, size=sent, **more, **extra)
+
     try:
         up = await run_in_threadpool(s.channel.upload, to_agent(s.os_kind, folder), file_name, size)
     except FilesError as exc:
-        _audit(db, request, user, "files.upload", d, "failed", exc.code, path=target, size=size, overwrite=overwrite)
+        failed(exc.code, size, overwrite=t.overwrite)
         raise _api_error(exc) from exc
     s.busy += 1
     sent = 0
@@ -580,22 +692,26 @@ async def upload_file(
             await run_in_threadpool(up.finish)
         except ClientDisconnect as exc:
             await run_in_threadpool(up.cancel)
-            _audit(db, request, user, "files.upload", d, "failed", "cancelled", path=target, size=sent)
+            _audit(db, request, user, "files.upload", d, "failed", "cancelled", path=target, size=sent, **extra)
             raise ApiError(400, "upload_cancelled", "The upload was cancelled") from exc
         except ApiError:
             await run_in_threadpool(up.cancel)
-            _audit(db, request, user, "files.upload", d, "failed", "too_large", path=target, size=sent)
+            failed("too_large", sent)
             raise
         except FilesError as exc:
             await run_in_threadpool(up.cancel)
             if exc.code == "ended":
                 _registry(request).remove(s.id)
-            _audit(db, request, user, "files.upload", d, "failed", exc.code, path=target, size=sent)
+            failed(exc.code, sent)
             raise _api_error(exc) from exc
     finally:
         s.busy = max(0, s.busy - 1)
         s.touch()
-    _audit(db, request, user, "files.upload", d, "ok", path=target, size=sent, overwrite=overwrite)
+    _audit(db, request, user, "files.upload", d, "ok", path=target, size=sent, overwrite=t.overwrite, **extra)
+    if t.batch is not None and t.item is not None:
+        # A folder upload sends many files: no listing after each one.
+        t.batch.file_done(t.item, sent)
+        return _entry_out(s.os_kind, folder, RemoteFileEntry(name=file_name, kind="file", size=sent, modified=utcnow()))
     try:
         after = await run_in_threadpool(_ls, request, s, folder)
         entry = find(after, s.os_kind, file_name)
@@ -629,7 +745,7 @@ def download_file(
     if entry is None:
         raise ApiError(404, "path_not_found", f'"{name}" is not in this folder any more')
     if entry.kind != "file":
-        raise ApiError(422, "validation_error", "Folders can't be downloaded: open the folder and pick files")
+        raise ApiError(422, "validation_error", "A folder downloads as a .zip: use Download as .zip")
     full = join(s.os_kind, folder, entry.name)
     try:
         stream = s.channel.download(to_agent(s.os_kind, full))
@@ -677,3 +793,282 @@ def download_file(
     if size is not None:
         headers["Content-Length"] = str(size)
     return StreamingResponse(body(), media_type="application/octet-stream", headers=headers)
+
+
+# ---- folders: download as .zip ------------------------------------------------------------------------------------
+
+ZIP_ACTION = "files.download_zip"
+FOLDER_ACTION = "files.upload_folder"
+
+
+def _zip_out(job: rfold.ZipJob) -> ZipJobOut:
+    return ZipJobOut(
+        zip_id=job.id,
+        name=job.name,
+        state=job.state,
+        files=len(job.plan.files),
+        folders=len(job.plan.dirs),
+        bytes=job.plan.bytes,
+        files_done=job.files_done,
+        bytes_done=job.bytes_done,
+        skipped=len(job.skipped) if job.state != "ready" else len(job.plan.skipped),
+        error=job.error,
+    )
+
+
+def _zip_job(s: FilesSession, zip_id: str) -> rfold.ZipJob:
+    job = s.zips.get(zip_id)
+    if job is None:
+        raise ApiError(
+            404, "not_found", "This .zip is gone (it waited too long, or the session restarted): start again"
+        )
+    return job  # type: ignore[no-any-return]
+
+
+def _limit_error(exc: rfold.LimitError) -> ApiError:
+    return ApiError(413, "too_large", str(exc))
+
+
+def _files_call_error(request: Request, s: FilesSession, exc: FilesError) -> ApiError:
+    if exc.code == "ended":
+        _registry(request).remove(s.id)
+    if exc.code == "not_found":
+        return ApiError(404, "path_not_found", str(exc))
+    return _api_error(exc)
+
+
+@router.post("/devices/{device_id}/files/sessions/{session_id}/zips", response_model=ZipJobOut, status_code=201)
+def plan_zip(
+    device_id: int, session_id: str, body: ZipIn, request: Request, db: DbDep, user: UserDep, scope: ScopeDep
+) -> ZipJobOut:
+    """Counts what goes in the .zip (the limits are checked here, before anything moves) and keeps the plan for the
+    download. 413 too_large over MAX_FOLDER_FILES files or MAX_FOLDER_BYTES bytes."""
+    s, d = _use(device_id, session_id, request, db, user, scope, ZIP_ACTION)
+    try:
+        folder = normalize(s.os_kind, body.path)
+        names = list(dict.fromkeys(check_name(s.os_kind, n, new=False) for n in body.names))
+    except PathError as exc:
+        raise _bad(exc) from exc
+    entries = _ls(request, s, folder)
+    picked: list[RemoteFileEntry] = []
+    for n in names:
+        e = find(entries, s.os_kind, n)
+        if e is not None and all(p is not e for p in picked):
+            picked.append(e)
+    if not picked:
+        raise ApiError(404, "path_not_found", "None of these items is in this folder any more")
+    if any(e.kind == "drive" for e in picked):
+        raise ApiError(422, "validation_error", "A whole drive can't be downloaded as a .zip: open it and pick folders")
+    try:
+        plan = rfold.plan_zip(s.channel, s.os_kind, folder, picked, touch=s.touch)
+    except rfold.LimitError as exc:
+        _audit(db, request, user, ZIP_ACTION, d, "failed", "too_large", path=folder, names=names[:50])
+        raise _limit_error(exc) from exc
+    except FilesError as exc:
+        raise _files_call_error(request, s, exc) from exc
+    job = rfold.ZipJob(id=rfold.new_id(), name=rfold.zip_name(s.os_kind, folder, picked), plan=plan)
+    rfold.remember(s.zips, job)
+    return _zip_out(job)
+
+
+@router.get("/devices/{device_id}/files/sessions/{session_id}/zips/{zip_id}", response_model=ZipJobOut)
+def zip_progress(
+    device_id: int, session_id: str, zip_id: str, request: Request, db: DbDep, user: UserDep, scope: ScopeDep
+) -> ZipJobOut:
+    """How far the .zip is: files and bytes read from the PC, files skipped, and its state."""
+    s, _ = _use(device_id, session_id, request, db, user, scope, ZIP_ACTION)
+    return _zip_out(_zip_job(s, zip_id))
+
+
+@router.delete("/devices/{device_id}/files/sessions/{session_id}/zips/{zip_id}", status_code=204)
+def cancel_zip(
+    device_id: int, session_id: str, zip_id: str, request: Request, db: DbDep, user: UserDep, scope: ScopeDep
+) -> Response:
+    """Stops the .zip: the download breaks off (the browser shows it failed). A finished or unknown one: 204 too."""
+    s, _ = _use(device_id, session_id, request, db, user, scope, ZIP_ACTION)
+    job = s.zips.get(zip_id)
+    if job is not None:
+        job.cancel.set()
+        if job.state == "ready":
+            job.finish("cancelled", "The download was cancelled", "cancelled")
+    return Response(status_code=204)
+
+
+def _audit_zip(factory: Any, request: Request, user: User, d: Device, job: rfold.ZipJob) -> None:
+    ok = job.state == "done"
+    detail = {
+        "path": job.plan.folder,
+        "names": job.plan.names[:50],
+        "zip": job.name,
+        "count": len(job.plan.files),
+        "size": job.plan.bytes,
+        "files_done": job.files_done,
+        "sent": job.bytes_done,
+        "skipped": len(job.skipped),
+        "skipped_names": [n for n, _ in job.skipped][:20],
+    }
+    try:
+        with factory() as db2:
+            record_control(
+                db2, request, user, ZIP_ACTION, d, "ok" if ok else "failed", None if ok else job.error_code, detail
+            )
+    except Exception:  # the audit must not break the download's clean-up
+        log.exception("could not audit a .zip download")
+
+
+@router.get("/devices/{device_id}/files/sessions/{session_id}/zips/{zip_id}/download")
+def download_zip(
+    device_id: int, session_id: str, zip_id: str, request: Request, db: DbDep, user: UserDep, scope: ScopeDep
+) -> StreamingResponse:
+    """The .zip, built while the files are read from the PC (application/zip, no Content-Length: its size is known
+    only at the end). Once per plan. Cancelled or a session that ended: the stream breaks off, so the browser never
+    keeps a .zip that looks complete. One audit entry when it ends (files, size, skipped)."""
+    s, d = _use(device_id, session_id, request, db, user, scope, ZIP_ACTION)
+    job = _zip_job(s, zip_id)
+    if job.state != "ready":
+        raise ApiError(409, "zip_started", "This .zip was already downloaded or cancelled: start the download again")
+    job.state = "running"
+    registry = _registry(request)
+    factory = request.app.state.sessionmaker
+
+    def body() -> Iterator[bytes]:
+        s.busy += 1
+        try:
+            yield from rfold.stream_zip(job, s.channel, hostname=d.hostname, touch=s.touch)
+        except FilesError as exc:
+            log.warning("zip download from %s stopped after %s files: %s", d.hostname, job.files_done, exc)
+            if exc.code == "ended":
+                registry.remove(s.id)
+            raise
+        finally:
+            s.busy = max(0, s.busy - 1)
+            s.touch()
+            _audit_zip(factory, request, user, d, job)
+
+    headers = {"Content-Disposition": content_disposition(job.name)}
+    return StreamingResponse(body(), media_type="application/zip", headers=headers)
+
+
+# ---- folders: upload a folder -------------------------------------------------------------------------------------
+
+
+def _tree(s: FilesSession, body: FolderTreeIn) -> rfold.TreePlan:
+    folder = _writable_folder(s, body.path)
+    try:
+        return rfold.parse_tree(s.os_kind, folder, body.folders, [(f.path, f.size) for f in body.files])
+    except PathError as exc:
+        raise _bad(exc) from exc
+
+
+def _checked_tree(
+    request: Request, db: Any, user: User, s: FilesSession, d: Device, body: FolderTreeIn
+) -> rfold.TreePlan:
+    """The tree, checked against the limits and what is on the PC (limits refused are audited)."""
+    try:
+        plan = _tree(s, body)
+        return rfold.check_tree(s.channel, s.os_kind, plan, touch=s.touch)
+    except rfold.LimitError as exc:
+        size = sum(f.size for f in body.files)
+        _audit(
+            db, request, user, FOLDER_ACTION, d, "failed", "too_large", path=body.path, count=len(body.files), size=size
+        )
+        raise _limit_error(exc) from exc
+    except FilesError as exc:
+        raise _files_call_error(request, s, exc) from exc
+
+
+@router.post("/devices/{device_id}/files/sessions/{session_id}/folder-uploads/check", response_model=FolderCheckOut)
+def check_folder_upload(
+    device_id: int, session_id: str, body: FolderTreeIn, request: Request, db: DbDep, user: UserDep, scope: ScopeDep
+) -> FolderCheckOut:
+    """What a folder upload would meet on the PC: files already there (the dashboard asks once whether to replace
+    them all or skip them) and clashes between a file and a folder. Nothing is changed."""
+    s, d = _use(device_id, session_id, request, db, user, scope, FOLDER_ACTION)
+    plan = _checked_tree(request, db, user, s, d, body)
+    return FolderCheckOut(
+        files=len(plan.files),
+        bytes=plan.bytes,
+        new_folders=len(plan.missing),
+        existing=plan.existing,
+        blocked=plan.blocked,
+    )
+
+
+@router.post(
+    "/devices/{device_id}/files/sessions/{session_id}/folder-uploads", response_model=FolderUploadOut, status_code=201
+)
+def start_folder_upload(
+    device_id: int, session_id: str, body: FolderUploadIn, request: Request, db: DbDep, user: UserDep, scope: ScopeDep
+) -> FolderUploadOut:
+    """Makes the tree's folders that are missing and starts the batch the files are uploaded with (/upload with
+    batch=<upload_id>). A clash between a file and a folder: 409 exists, nothing is made."""
+    s, d = _use(device_id, session_id, request, db, user, scope, FOLDER_ACTION)
+    plan = _checked_tree(request, db, user, s, d, body)
+    if plan.blocked:
+        shown = ", ".join(plan.blocked[:5]) + (f" and {len(plan.blocked) - 5} more" if len(plan.blocked) > 5 else "")
+        raise ApiError(
+            409, "exists", f"A file and a folder would have the same name: {shown}. Rename one of them first."
+        )
+    detail: dict[str, Any] = {
+        "path": plan.folder,
+        "names": plan.roots[:20],
+        "count": len(plan.files),
+        "size": plan.bytes,
+        "mode": body.mode,
+    }
+    try:
+        not_made = rfold.make_folders(s.channel, s.os_kind, plan.missing)
+    except FilesError as exc:
+        _audit(db, request, user, FOLDER_ACTION, d, "failed", exc.code, **detail)
+        raise _files_call_error(request, s, exc) from exc
+    if not_made:
+        _audit(db, request, user, FOLDER_ACTION, d, "failed", "not_created", **detail, folders_failed=not_made[:20])
+        raise ApiError(
+            409,
+            "windows_refused",
+            f'The PC did not create the folder "{not_made[0]}": Orbit may not write in this folder',
+        )
+    factory = request.app.state.sessionmaker
+
+    def on_finish(result: str, reason: str | None, summary: dict[str, Any]) -> None:
+        with factory() as db2:
+            record_control(db2, request, user, FOLDER_ACTION, d, result, reason, summary)  # type: ignore[arg-type]
+
+    up = rfold.FolderUpload(
+        id=rfold.new_id(),
+        plan=plan,
+        os_kind=s.os_kind,
+        mode=body.mode,
+        folders_created=len(plan.missing),
+        on_finish=on_finish,
+    )
+    rfold.remember_upload(s.folder_uploads, up)
+    return FolderUploadOut(
+        upload_id=up.id,
+        files=len(plan.files),
+        folders_created=len(plan.missing),
+        skip=plan.existing if body.mode == "skip" else [],
+    )
+
+
+@router.post(
+    "/devices/{device_id}/files/sessions/{session_id}/folder-uploads/{upload_id}/finish",
+    response_model=FolderSummaryOut,
+)
+def finish_folder_upload(
+    device_id: int,
+    session_id: str,
+    upload_id: str,
+    body: FolderFinishIn,
+    request: Request,
+    db: DbDep,
+    user: UserDep,
+    scope: ScopeDep,
+) -> FolderSummaryOut:
+    """The browser is done with the folder (or the person cancelled it): one audit entry with the file count, the
+    size, what was uploaded, skipped and failed."""
+    s, _ = _use(device_id, session_id, request, db, user, scope, FOLDER_ACTION)
+    up = s.folder_uploads.pop(upload_id, None)
+    if up is None:
+        raise ApiError(404, "not_found", "This folder upload is over")
+    return FolderSummaryOut(**up.finish("cancelled" if body.cancelled else None))

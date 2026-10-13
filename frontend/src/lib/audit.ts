@@ -103,6 +103,8 @@ const ACTION_LABEL: Record<string, string> = {
   'files.delete': 'Deleted files on a PC',
   'files.upload': 'Uploaded a file to a PC',
   'files.download': 'Downloaded a file from a PC',
+  'files.upload_folder': 'Uploaded a folder to a PC',
+  'files.download_zip': 'Downloaded files from a PC as a .zip',
   // Phase 2: power
   'power.restart': 'Restarted a device',
   'power.shutdown': 'Shut down a device',
