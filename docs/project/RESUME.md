@@ -62,6 +62,40 @@ Re-import the Zabbix templates only with the agent release (batch 2).
   lab cleanup, key-rotation prep); orbit-29 = `fix/network-public-ip` + `feature/batch2-live`. Batch-1 #1–#3 are
   unowned: the next build session claims them on the board first, starting with #1 (verify + deploy 0.3.1).
 
+## Live PC data (orbit-be): finished 12 Oct, waits for merge + deploy + agent release
+- Branch `feature/batch2-live` at `ae8a907` (squash-merge is fine). Done and tested:
+  - instant updates: agent push over 8443 with the update identity, `agent/updater/OrbitLive.ps1` + the "Orbit Live" task, SSE `/api/live/stream`, `lib/live.ts`
+  - helper version check + a signed Linux updater (`agent/linux/updater/`, systemd timer, `/api/agent/latest` with its own rate limit, migration 0024 platform)
+  - the Network devices page, and the Linux platform on Agent updates
+  - the copy-paste report: tray `ClipboardLog.cs`, `collectors/clipboard.ps1`, policy `clipboard_log`, migration 0025, right `reports.clipboard`, 90-day retention
+- Tests:
+  - backend: about 1,100 on SQLite + 142 on PostgreSQL 16
+  - frontend: 424 + build; Playwright 180/180
+  - agent suites, tray self-test 65, Setup build 55, Linux 204
+  - two audits (`AUDIT.md` Batch 4 #18–#33), all fixed
+- Gotchas:
+  - re-chain migrations 0024/0025 with 0022 (devices) and 0026 (restrictions)
+  - no version bumps were made (agent 0.3.2 + `agent/linux/VERSION` at release)
+  - the consent text version is 2026-10-12; the user chose no re-consent and no notice
+  - re-import `orbit-windows-template.yaml` (`orbit.clipboard`) after PCs run the new agent
+  - Playwright runs with workers=1 per server
+- Left, not built:
+  - Linux push for instant updates (needs the Linux update identity)
+  - lock/unlock events in Orbit Live
+  - Linux clipboard (X11 only)
+  - **the user's quick win:** Zabbix → Orbit sync every 1 min instead of 5, and an immediate details push at registration
+- Lab checks: `docs/live-updates.md`, `docs/clipboard-report.md`, `docs/usb-events.md`; a standard user can run the update task; the Linux updater on ORBIT-LAB-LNX.
+
+## Outside PCs: the user's "wrapper" design (request 71, not built)
+- The user's idea: outside PCs connect to a secure "wrapper" on the internet. It checks each request and only then passes it to the local dashboard; the dashboard stays local, and local PCs keep connecting directly as now (no clash).
+- The agreed shape:
+  - The wrapper runs on a small VPS the office rents.
+  - The office Orbit server keeps an **outgoing** connection to it (a reverse tunnel), so the office opens **no** inbound port: no port-forward, no VPN, no third-party app.
+  - The wrapper accepts only the agent endpoints (the same allowlist as the 8444 entrance).
+  - Per-PC client certificates (mutual TLS 1.3 / AES-256) issued at approval, a Revoke button, attempt limits + auto-block, Alerts entries for refused tries.
+  - Requests still land in Pending for approval.
+- Needs: the VPS, and the firewall team's OK for one outgoing connection. Plan with request 71 (`PLACEMENT-PLAN.md` §10) after 0.4.0.
+
 ## Next (batch 2, after batch 1)
 - The agent 0.3.2 release goes to lab PCs, then this PC, then the rest; the user OKs each stage.
 - Also part of the release: the policy-key volume in the nightly backup, the templates, the public page.
