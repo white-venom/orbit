@@ -326,9 +326,19 @@ try {
         $ncLive = @($live | Where-Object { $_ -like 'PASS live: no code:*' }).Count
         Add-Result 'live: install codes switched off: no code asked, info, package and enroll without one; switched on: asked' ($ncLive -eq 4) "$ncLive of 4"
     }
+    # T11: "Allow PC Helper in your antivirus" (AntivirusPage.cs): defender.json, when it shows, products, steps,
+    # pictures, the installer switch; and the page drawn once per antivirus into pages\antivirus.
+    $n = & $count 'antivirus:'
+    Add-Result 'Orbit-Setup.exe /selftest: the "Allow PC Helper in your antivirus" page (shown only when needed, product steps and pictures, -NoDefenderExclusion)' ($n -eq 15) "$n of 15"
+    $avPng = @(Get-ChildItem -LiteralPath (Join-Path $pages 'antivirus') -Filter '7-antivirus-*.png' -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 5000 })
+    Add-Result 'windows: the antivirus page draws for each of the 8 antivirus choices (pages\antivirus)' ($avPng.Count -eq 8) "$($avPng.Count) pictures"
+    Add-Result 'Orbit-Setup.exe has the antivirus page, the tick box and the installer switch' ((Test-BytesContain $setupBytes $u16.GetBytes('Allow PC Helper in your antivirus')) -and
+        (Test-BytesContain $setupBytes $u16.GetBytes("Add Orbit's folder to &Windows Security's allowed list")) -and (Test-BytesContain $setupBytes $u16.GetBytes(' -NoDefenderExclusion')))
     foreach ($l in @($lines | Where-Object { $_ -like 'INFO *' })) { Write-Host "      $l" }
 
     # ---------------------------------------------------------------- 5. /quiet guards
+    $r = Invoke-Exe $setupExe '/quiet /defender-exclusion=maybe' -AsInvoker
+    Add-Result 'Orbit-Setup.exe: /defender-exclusion takes yes or no only (exit code 2)' ($r.Code -eq 2 -and $r.Err -match 'defender-exclusion must be yes or no') "exit $($r.Code)"
     $r = Invoke-Exe $setupExe '/quiet /colour=blue' -AsInvoker
     Add-Result 'Orbit-Setup.exe: unknown arguments stop with exit code 2' ($r.Code -eq 2 -and $r.Err -match "unknown setting '/colour=blue'") "exit $($r.Code)"
     if (-not $isAdmin) {
@@ -355,6 +365,25 @@ try {
     Add-Result 'Orbit.exe /selftest: PC details show the category (a dash without one)' ($catRows.Count -eq 2) "$($catRows.Count) of 2"
     $usbPng = Join-Path $pages 'usb\tray-usb.png'
     Add-Result 'windows: the tray''s "Ask IT for USB access" window draws' ((Test-Path -LiteralPath $usbPng) -and (Get-Item -LiteralPath $usbPng).Length -gt 5000)
+    # T11, no VBScript: "Orbit.exe /start-helper" starts helper\OrbitSessionHelper.ps1 next to its folder (a stand-in
+    # script here that only writes a marker file), hidden, and ends at once without a tray icon.
+    $n = @($lines | Where-Object { $_ -like 'PASS helper launcher:*' }).Count
+    Add-Result 'Orbit.exe /selftest: the helper launcher (arguments, script path, PowerShell by full path, missing script)' ($n -eq 5) "$n of 5"
+    $lp = Join-Path $Root 'launch\Orbit'
+    New-Item -ItemType Directory -Path (Join-Path $lp 'tray'), (Join-Path $lp 'helper') -Force | Out-Null
+    Copy-Item -LiteralPath $trayExe -Destination (Join-Path $lp 'tray\Orbit.exe')
+    $marker = Join-Path $Root 'launch\helper-started.txt'
+    [IO.File]::WriteAllText((Join-Path $lp 'helper\OrbitSessionHelper.ps1'), ("[IO.File]::WriteAllText('{0}', ([Environment]::CommandLine))`r`n" -f $marker.Replace("'", "''")))
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $lr = Invoke-Exe (Join-Path $lp 'tray\Orbit.exe') '/start-helper'
+    $quick = $sw.Elapsed.TotalSeconds
+    for ($i = 0; $i -lt 60 -and -not (Test-Path -LiteralPath $marker); $i++) { Start-Sleep -Milliseconds 250 }
+    $cmdSeen = if (Test-Path -LiteralPath $marker) { [IO.File]::ReadAllText($marker) } else { '' }
+    Add-Result 'Orbit.exe /start-helper starts the helper next to its folder (hidden PowerShell, -File) and ends at once' (
+        $lr.Code -eq 0 -and $quick -lt 20 -and $cmdSeen -match '-WindowStyle Hidden -File "[^"]*\\launch\\Orbit\\helper\\OrbitSessionHelper\.ps1"') "exit $($lr.Code), $([math]::Round($quick, 1)) s: $cmdSeen"
+    Remove-Item -LiteralPath (Join-Path $lp 'helper\OrbitSessionHelper.ps1') -Force
+    $lr = Invoke-Exe (Join-Path $lp 'tray\Orbit.exe') '/start-helper'
+    Add-Result 'Orbit.exe /start-helper without the helper script: exit code 2, nothing started' ($lr.Code -eq 2) "exit $($lr.Code)"
 
     # ---------------------------------------------------------------- 7. Install-Orbit.ps1 knows the tray
     $probe = Join-Path $Root 'probe.ps1'

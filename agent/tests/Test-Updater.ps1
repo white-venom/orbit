@@ -90,7 +90,9 @@ try {
         ($paths -contains 'installer/update-pubkey.txt') -and ($paths -contains 'VERSION') -and
         -not ($paths | Where-Object { $_ -match 'tests/|README|\.msi$|\.exe$|Push-OrbitInstall' })) ("$($paths.Count) files")
     Add-Result 'package carries the session relaunch (old helpers / tray icons restarted after the update)' (
-        ($paths -contains 'updater/SessionRelaunch.ps1') -and ($paths -contains 'helper/OrbitSessionHelper.vbs'))
+        ($paths -contains 'updater/SessionRelaunch.ps1') -and ($paths -contains 'helper/OrbitSessionHelper.ps1'))
+    Add-Result 'package: no VBScript (the tray app starts the helper), the Windows Security functions and orbit.antivirus' (
+        -not ($paths | Where-Object { $_ -match '\.vbs$' }) -and ($paths -contains 'collectors/OrbitDefender.ps1') -and ($paths -contains 'collectors/antivirus.ps1'))
 
     # ------------------------------------------------------------ 3. HTTPS backend
     $work = Join-Path $Root 'server'

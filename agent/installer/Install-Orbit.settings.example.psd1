@@ -33,4 +33,8 @@
 
     # auto | pc | server | rdp_server
     Role           = 'auto'
+
+    # T11: by default the installer adds exactly Orbit's own folders to Windows Security's allowed list and checks them
+    # (docs/setup/antivirus-allow-pc-helper.md). $true = don't (and remove Orbit's earlier ones).
+    # NoDefenderExclusion = $true
 }

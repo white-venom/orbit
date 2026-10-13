@@ -118,12 +118,30 @@ try {
     $want = '0:helper:106:True:True 2:helper:101:True:False 2:tray:102:True:False 3:helper:103:True:False 3:tray:104:False:False 5:helper:107:True:True 6:helper:108:True:False 9:helper:117+118:True:False'
     Add-Result 'plan: old ones per session; session 0 and no-user sessions skipped; no start where a current copy runs; no start time = left alone' ($sig -eq $want) $sig
 
-    $cmdHelper = Get-OrbitRelaunchCommandLine -Kind helper -Paths $paths
+    # T11, no VBScript: the helper starts through "Orbit.exe /start-helper" when the installed tray can do it, else a
+    # hidden PowerShell; the old .vbs (still in this fake folder) is never used again.
+    $cmdHelper = Get-OrbitRelaunchCommandLine -Kind helper -Paths $paths -TrayLaunches $true
     $cmdTray = Get-OrbitRelaunchCommandLine -Kind tray -Paths $paths
-    Add-Result 'start command = the logon task''s (wscript //B the .vbs; the tray exe)' ($cmdHelper -eq $vbsCmd -and $cmdTray -eq ('"{0}"' -f $paths.TrayExe)) "$cmdHelper | $cmdTray"
+    Add-Result 'start command = the logon task''s (Orbit.exe /start-helper; the tray exe)' ($cmdHelper -eq ('"{0}" /start-helper' -f $paths.TrayExe) -and $cmdTray -eq ('"{0}"' -f $paths.TrayExe)) "$cmdHelper | $cmdTray"
     $noWs = Join-Path $Root 'nowindows'
-    $fallback = Get-OrbitRelaunchCommandLine -Kind helper -Paths $paths -SystemRoot $noWs
-    Add-Result 'without wscript: the hidden PowerShell fallback' ($fallback -eq ('"{0}\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{1}"' -f $noWs, $paths.HelperPs1)) $fallback
+    $fallback = Get-OrbitRelaunchCommandLine -Kind helper -Paths $paths -SystemRoot $noWs -TrayLaunches $false
+    Add-Result 'a tray that can''t start the helper: the hidden PowerShell (no VBScript)' ($fallback -eq ('"{0}\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{1}"' -f $noWs, $paths.HelperPs1)) $fallback
+    $auto = Get-OrbitRelaunchCommandLine -Kind helper -Paths $paths
+    Add-Result 'a tray without a version (fake file, no version.txt) counts as unable: hidden PowerShell, never wscript' ($auto -eq $helperCmd -and $auto -notmatch 'wscript|\.vbs') $auto
+    # The tray's file version against version.txt: a copy of a Windows program stands in for Orbit.exe.
+    $vpf = Join-Path $Root 'versioned\Orbit'
+    New-Item -ItemType Directory -Path (Join-Path $vpf 'tray'), (Join-Path $vpf 'helper') -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\whoami.exe') -Destination (Join-Path $vpf 'tray\Orbit.exe')
+    [IO.File]::WriteAllText((Join-Path $vpf 'helper\OrbitSessionHelper.ps1'), 'fake')
+    $vfv = (Get-Item -LiteralPath (Join-Path $vpf 'tray\Orbit.exe')).VersionInfo
+    $vpaths = Get-OrbitRelaunchPaths -ProgramDir $vpf
+    [IO.File]::WriteAllText($vpaths.VersionFile, ('{0}.{1}.{2}' -f $vfv.FileMajorPart, $vfv.FileMinorPart, $vfv.FileBuildPart))
+    $same = Test-OrbitRelaunchTrayLauncher -Paths $vpaths
+    [IO.File]::WriteAllText($vpaths.VersionFile, ('{0}.{1}.{2}' -f ($vfv.FileMajorPart + 1), 0, 0))
+    $older = Test-OrbitRelaunchTrayLauncher -Paths $vpaths
+    Add-Result 'tray launcher: the tray of the installed version (or newer) starts the helper; an older tray does not' ($same -and -not $older) "same $same, older $older"
+    $launcherKind = Get-OrbitRelaunchKind -Process (P 120 'Orbit.exe' ('"{0}" /start-helper' -f $paths.TrayExe) $paths.TrayExe 2 $old) -Paths $paths
+    Add-Result 'a running "Orbit.exe /start-helper" (it ends at once) is not a tray icon' ($null -eq $launcherKind) "$launcherKind"
 
     $script:Stopped = New-Object System.Collections.Generic.List[int]
     $script:Started = New-Object System.Collections.Generic.List[string]
@@ -137,7 +155,7 @@ try {
     $stopText = ($script:Stopped | Sort-Object) -join ','
     Add-Result 'ends exactly the old Orbit processes of sessions it can start in' ($stopText -eq '101,102,103,104,117,118') $stopText
     $startText = $script:Started -join ' | '
-    Add-Result 'starts helper/tray in sessions 2, 3 (helper only) and 9, as that session''s user' ($startText -eq ("2=$vbsCmd | 2=$cmdTray | 3=$vbsCmd | 9=$vbsCmd")) $startText
+    Add-Result 'starts helper/tray in sessions 2, 3 (helper only) and 9, as that session''s user (never the old .vbs)' ($startText -eq ("2=$helperCmd | 2=$cmdTray | 3=$helperCmd | 9=$helperCmd")) $startText
     Add-Result 'no token (not SYSTEM / error 1314): old helper left running, nothing ended' ((@($lines | Where-Object { $_ -match '^session 6 \(OFFICE\\amit\): old session helper .*left running: .*Windows error 1314' }).Count -eq 1) -and ($script:Stopped -notcontains 108))
     Add-Result 'token checked once per session, before anything is ended' ((($script:TokenAsked | Sort-Object -Unique) -join ',') -eq '2,3,6,9' -and $script:TokenAsked.Count -eq 4) (($script:TokenAsked) -join ',')
     Add-Result 'one line per action plus a summary' ($lines.Count -eq 9 -and $lines[-1] -eq '5 restarted, 3 left as they were' -and @($lines | Where-Object { $_ -match 'session 2 \(OFFICE\\pankaj\): session helper restarted .*started process 5002' }).Count -eq 1) ($lines -join ' / ')

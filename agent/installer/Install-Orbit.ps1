@@ -29,7 +29,9 @@
          (Caddy's local root CA) into LocalMachine\Root, so browsers on this PC trust https://orbit:8443.
          Meant for the PCs of dashboard users only. The agent itself does not need it (the updater pins the
          CA file, the MeshCentral agent pins its server). A PC that already trusts it keeps it.
-      5. Copy collectors + helper to C:\Program Files\Orbit.
+      5. Windows Security (T11, collectors\OrbitDefender.ps1): add exactly Orbit's own folders to the allowed list and
+         check them (Tamper Protection or a policy can refuse: logged, the install goes on; -NoDefenderExclusion skips
+         it). Then copy collectors + helper to C:\Program Files\Orbit.
       6. Install/upgrade Zabbix Agent 2 (MSI, silent, Authenticode signer checked), write our
          zabbix_agent2.conf (ServerActive=orbit:<port>, HostMetadata=orbit;<role>;key=<device_key>,
          HostInterface=<this PC's IP towards Orbit>, no listening port, an allow-list of item keys) +
@@ -109,6 +111,11 @@
     TCP ports to test on every target IP, e.g. -OutsidePorts 443,3389. Default: 443. Ping is always done.
 .PARAMETER RemoveOutsideChecker
     Turns the outside-checker role off again (deletes the targets file, removes the metadata suffix).
+.PARAMETER NoDefenderExclusion
+    Don't add Orbit's folders to Windows Security's allowed list (by default the installer adds exactly Orbit's own
+    folders, checks that they are there, and -Uninstall removes them again; collectors\OrbitDefender.ps1). With this
+    switch Orbit's earlier exclusions are removed, and -Upgrade keeps the choice. Orbit Setup: the tick box on the
+    Permissions page.
 .PARAMETER Upgrade
     Non-interactive upgrade of an installed agent, used by the updater with a verified package. Keeps role,
     port set, server and outside-checker settings from C:\ProgramData\Orbit\installed.json and fails when the
@@ -150,6 +157,7 @@ param(
     [string[]]$OutsideTargets,
     [string[]]$OutsidePorts,
     [switch]$RemoveOutsideChecker,
+    [switch]$NoDefenderExclusion,
     [switch]$Upgrade,
     [switch]$Uninstall,
     [switch]$Force
@@ -216,6 +224,11 @@ $script:CopiedFrom = $null
 # updater\CopyGuard.ps1 (agent 0.3.0): the repair steps for a copied PC, shared with the updater. Functions only.
 $CopyGuardFile = Join-Path $SourceDir 'updater\CopyGuard.ps1'
 if (Test-Path -LiteralPath $CopyGuardFile) { . $CopyGuardFile }
+# T11: collectors\OrbitDefender.ps1 (Windows Security's allowed list for Orbit's own folders). Functions only; the
+# package's copy, else the installed one (an -Uninstall from an older package still removes Orbit's exclusions).
+foreach ($df in @((Join-Path $SourceDir 'collectors\OrbitDefender.ps1'), (Join-Path $ProgramDir 'collectors\OrbitDefender.ps1'))) {
+    if (Test-Path -LiteralPath $df) { . $df; break }
+}
 # install.log lines wait in memory until the data folder is known to be ours (New-OrbitDataDir): this script, running
 # as admin, never creates or writes into a C:\ProgramData\Orbit that a normal user made (security review B7).
 $script:LogReady = $false
@@ -280,6 +293,7 @@ function Import-Settings {
     if (-not $script:ZabbixPskPath -and $s.ContainsKey('ZabbixPskPath')) { $script:ZabbixPskPath = $s.ZabbixPskPath }
     if (-not $script:ZabbixPskIdentity -and $s.ContainsKey('ZabbixPskIdentity')) { $script:ZabbixPskIdentity = $s.ZabbixPskIdentity }
     if ($script:Role -eq 'auto' -and $s.ContainsKey('Role')) { $script:Role = $s.Role }
+    if (-not $script:NoDefenderExclusion -and $s.ContainsKey('NoDefenderExclusion') -and $s.NoDefenderExclusion -eq $true) { $script:NoDefenderExclusion = [switch]$true }   # T11
 }
 
 function Resolve-PackagePath {
@@ -1064,13 +1078,18 @@ function Restart-ZabbixService {
 
 # ---------------------------------------------------------------- scheduled tasks
 function Register-OrbitTasks {
-    $vbs = Join-Path $ProgramDir 'helper\OrbitSessionHelper.vbs'
     $ps1 = Join-Path $ProgramDir 'helper\OrbitSessionHelper.ps1'
-    $wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
-    if (Test-Path -LiteralPath $wscript) {
-        $action = New-ScheduledTaskAction -Execute $wscript -Argument ('//B //Nologo "{0}"' -f $vbs)
+    # T11, no VBScript (Windows is removing it): the tray app starts the helper with no window ("Orbit.exe /start-helper",
+    # setup\src\Tray\HelperLauncher.cs) when it is this release's tray (in this package, or installed at this version or
+    # newer); else a hidden PowerShell, which may flash a window once at sign-in.
+    $trayExe = Join-Path $TrayDir 'Orbit.exe'
+    $viaTray = Test-Path -LiteralPath (Join-Path $PSScriptRoot 'bin\tray\Orbit.exe')
+    if (-not $viaTray -and (Test-Path -LiteralPath $trayExe)) {
+        try { $fv = (Get-Item -LiteralPath $trayExe).VersionInfo; $viaTray = (New-Object Version($fv.FileMajorPart, $fv.FileMinorPart, $fv.FileBuildPart)) -ge [version]$OrbitVersion } catch { }
+    }
+    if ($viaTray) {
+        $action = New-ScheduledTaskAction -Execute $trayExe -Argument '/start-helper'
     } else {
-        # VBScript removed (future Windows): fall back to a hidden PowerShell (may flash briefly).
         $action = New-ScheduledTaskAction -Execute $PowerShellExe -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $ps1)
     }
     $trigger = New-ScheduledTaskTrigger -AtLogOn        # any user
@@ -1509,6 +1528,8 @@ function Invoke-Uninstall {
         Write-Log "Zabbix Agent 2 removed (exit $($p.ExitCode))"
     }
 
+    # T11: exactly the Windows Security exclusions Orbit added (defender.json), before the data folder goes.
+    if (Get-Command Invoke-OrbitDefenderStep -ErrorAction SilentlyContinue) { Invoke-OrbitDefenderStep -Mode Uninstall -DataDir $DataDir }
     if (Test-Path -LiteralPath $ProgramDir) { Remove-Item -LiteralPath $ProgramDir -Recurse -Force; Write-Log "Removed $ProgramDir" }
     try { Set-HostsEntry -Ip $null } catch { Write-Log "hosts cleanup failed: $($_.Exception.Message)" 'WARN' }
     try { Uninstall-OrbitRootCa } catch { Write-Log "Root CA cleanup failed: $($_.Exception.Message)" 'WARN' }
@@ -1588,6 +1609,11 @@ try {
 
     $caTrusted = $false
     try { $caTrusted = [bool](Install-OrbitRootCa) } catch { Write-Log "Root CA: $($_.Exception.Message)" 'WARN' }
+
+    # T11: Windows Security's allowed list for Orbit's own folders, before the files are copied (checked; never fails the run).
+    if (Get-Command Invoke-OrbitDefenderStep -ErrorAction SilentlyContinue) {
+        Invoke-OrbitDefenderStep -Mode Install -Skip:$NoDefenderExclusion -Upgrade:$Upgrade -ProgramDir $ProgramDir -DataDir $DataDir -MeshService $MeshService
+    }
 
     $filesSinceUtc = [datetime]::UtcNow   # session helpers / tray icons started before this run the old files
     Copy-OrbitFiles

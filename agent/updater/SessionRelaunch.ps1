@@ -13,14 +13,15 @@
     Run as SYSTEM right after an install (Install-Orbit.ps1 at the end of a run, updater.ps1 after an update). For every
     session with a signed-in user, active or disconnected (never session 0):
       1. finds Orbit's own processes there: powershell.exe running the INSTALLED helper\OrbitSessionHelper.ps1 with
-         -File, wscript.exe running the installed helper\OrbitSessionHelper.vbs, and Orbit.exe started from the
-         installed tray folder (Orbit-Setup.exe is never touched);
+         -File, wscript.exe running the installed helper\OrbitSessionHelper.vbs (the launcher of agents before T11),
+         and Orbit.exe started from the installed tray folder (Orbit-Setup.exe is never touched);
       2. the ones started before -SinceUtc are old (default: when version.txt was written, i.e. the last install);
       3. checks that it can get the session user's token (WTSQueryUserToken) BEFORE ending anything, ends the old
          processes (only when pid and start time still match), then starts the current helper (the logon task's
-         command line: wscript //B the .vbs, else a hidden PowerShell) and/or the tray in that session as that user
-         (CreateProcessAsUser with the user's environment, no window). When a current copy already runs in that
-         session (e.g. a helper that restarted itself), nothing new is started.
+         command line: "Orbit.exe /start-helper" when the installed tray is this version's, else a hidden PowerShell;
+         no VBScript) and/or the tray in that session as that user (CreateProcessAsUser with the user's environment,
+         no window). When a current copy already runs in that session (e.g. a helper that restarted itself), nothing
+         new is started.
     No other process is ever touched. Prints one line per action; the caller logs them (install.log / update.log).
     Not running as SYSTEM, it changes nothing and says so. -DryRun only shows the plan.
 
@@ -195,10 +196,24 @@ function Get-OrbitRelaunchPaths {
     return [pscustomobject]@{
         ProgramDir = $pd
         HelperPs1  = Join-Path $pd 'helper\OrbitSessionHelper.ps1'
-        HelperVbs  = Join-Path $pd 'helper\OrbitSessionHelper.vbs'
+        HelperVbs  = Join-Path $pd 'helper\OrbitSessionHelper.vbs'   # only to recognise the launcher of older agents
         TrayDir    = (Join-Path $pd 'tray') + '\'
         TrayExe    = Join-Path $pd 'tray\Orbit.exe'
+        VersionFile = Join-Path $pd 'version.txt'
     }
+}
+
+function Test-OrbitRelaunchTrayLauncher {
+    # True when the installed Orbit.exe can start the helper ("/start-helper", T11): its file version is the installed
+    # version (version.txt) or newer. An older tray (a package without one) would show an icon instead.
+    param([Parameter(Mandatory = $true)]$Paths)
+    try {
+        if (-not (Test-Path -LiteralPath $Paths.TrayExe -PathType Leaf) -or -not (Test-Path -LiteralPath $Paths.VersionFile -PathType Leaf)) { return $false }
+        $installed = ([IO.File]::ReadAllText($Paths.VersionFile)).Trim()
+        if ($installed -notmatch '^\d{1,4}\.\d{1,4}\.\d{1,6}$') { return $false }
+        $fv = (Get-Item -LiteralPath $Paths.TrayExe).VersionInfo
+        return ((New-Object Version($fv.FileMajorPart, $fv.FileMinorPart, $fv.FileBuildPart)) -ge [version]$installed)
+    } catch { return $false }
 }
 
 function Get-OrbitRelaunchKind {
@@ -216,6 +231,8 @@ function Get-OrbitRelaunchKind {
         return $null
     }
     if ($name -eq 'orbit.exe') {
+        # "Orbit.exe /start-helper" only starts the helper and ends at once: not a tray icon.
+        if ($cmd -match '(?i)\s[/-]start-helper(\s|$)') { return $null }
         # Orbit.exe, or the old copy an update renamed while it ran (Orbit.exe.old-<id>), in the tray folder itself.
         $path = [string]$Process.Path
         if ($path -and $path.StartsWith($Paths.TrayDir, [StringComparison]::OrdinalIgnoreCase)) {
@@ -265,17 +282,16 @@ function Get-OrbitRelaunchPlan {
 
 function Get-OrbitRelaunchCommandLine {
     # The command line the logon tasks use (Install-Orbit.ps1, Register-OrbitTasks / Install-OrbitTray); $null when the
-    # installed file is missing.
-    param([Parameter(Mandatory = $true)][string]$Kind, [Parameter(Mandatory = $true)]$Paths, [string]$SystemRoot = $env:SystemRoot)
+    # installed file is missing. The helper: "Orbit.exe /start-helper" (no window, no VBScript) when the installed tray
+    # can do it (-TrayLaunches; default: Test-OrbitRelaunchTrayLauncher), else a hidden PowerShell.
+    param([Parameter(Mandatory = $true)][string]$Kind, [Parameter(Mandatory = $true)]$Paths, [string]$SystemRoot = $env:SystemRoot, $TrayLaunches)
     if ($Kind -eq 'tray') {
         if (Test-Path -LiteralPath $Paths.TrayExe -PathType Leaf) { return ('"{0}"' -f $Paths.TrayExe) }
         return $null
     }
     if (-not (Test-Path -LiteralPath $Paths.HelperPs1 -PathType Leaf)) { return $null }
-    $wscript = Join-Path $SystemRoot 'System32\wscript.exe'
-    if ((Test-Path -LiteralPath $wscript -PathType Leaf) -and (Test-Path -LiteralPath $Paths.HelperVbs -PathType Leaf)) {
-        return ('"{0}" //B //Nologo "{1}"' -f $wscript, $Paths.HelperVbs)
-    }
+    if ($null -eq $TrayLaunches) { $TrayLaunches = Test-OrbitRelaunchTrayLauncher -Paths $Paths }
+    if ($TrayLaunches -and (Test-Path -LiteralPath $Paths.TrayExe -PathType Leaf)) { return ('"{0}" /start-helper' -f $Paths.TrayExe) }
     $ps = Join-Path $SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     return ('"{0}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{1}"' -f $ps, $Paths.HelperPs1)
 }

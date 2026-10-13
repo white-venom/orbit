@@ -420,6 +420,7 @@ namespace Orbit.Setup
                 args.Append(" -OrbitServer ").Append(server.Ip);
                 if (server.IsAltPortSet) args.Append(" -PortSet Alt");
             }
+            args.Append(AntivirusStep.InstallerArgs());   // T11: " -NoDefenderExclusion" when the tick box is off
             var psi = new ProcessStartInfo(PowerShellExe(), args.ToString());
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;

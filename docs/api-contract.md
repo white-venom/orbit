@@ -1130,6 +1130,17 @@ firewall: {domain: bool|null, private: bool|null, public: bool|null, active: ("d
 - A key is present only when the agent sent it (`app/pc_inventory.py`): **missing = not reported yet** (agent older than 0.2.4), which the device page, the Security page and the compliance report show as "Not reported"; a present key with `unknown` / `null` = the agent could not read that part. Strings are clipped and odd enum values become `unknown`; the agent's extra `sid` of an admin is not kept.
 - `local_admins` source `unknown` = an orphaned SID (a deleted account), listed by its SID. `screen_lock`: `policy` = the machine inactivity limit or the user's Group Policy screen saver; `user` = the users' own screen-saver lock; the device is "on" only when every signed-in user's screen locks (the longest timeout counts).
 
+T11, from the item `orbit.antivirus` (Windows, every 10 min) → `DeviceDetail.security.orbit_av` (`app/orbit_av.py`; null / missing = not reported yet):
+```
+orbit_av: {exclusion: {state: "yes"|"no"|"blocked"|"off"|"no_defender"|"unknown", reason|null, paths: [str], missing: [str],
+                       choice: "on"|"off"|null, set_at|null},
+           defender: {present: bool, mode|null, real_time: bool|null, tamper_protected: bool|null}|null,
+           other_av: [{name, enabled: bool, up_to_date: bool}],
+           detections: [{at|null, event_id: 1116|1117, threat|null, action|null, path|null}],   // newest first, 30 days, max 20
+           exclusion_changes: [{at|null, change: "added"|"removed", path}], events: "ok"|"missing"|"denied"|"error"|null, collected_at|null}
+```
+- Stored only next to `orbit.security` (never alone). Every value is clipped and checked on arrival. Device page: "Orbit allowed in Windows Security", "Other antivirus", "Antivirus acted on Orbit". Alert rule `pc.av_orbit` "Antivirus acted on an Orbit file" (newest detection within 7 days; a newer one bumps it; a person's close stands until a newer one; closes itself after 7 quiet days). Steps: `docs/setup/antivirus-allow-pc-helper.md`.
+
 New item `orbit.activity` (every 5 min; today's totals, IST day) → tables `user_activity_days`, `app_usage_days`:
 ```
 {day: "2026-09-30", users: [{username, domain|null, first_active_at|null, last_active_at|null, active_seconds, idle_seconds,

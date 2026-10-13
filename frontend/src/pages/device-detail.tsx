@@ -64,6 +64,7 @@ import { hasRestrictionsTab } from '@/lib/restrictions'
 import { ActivityTab } from '@/components/pc-activity'
 import { EventsTab } from '@/components/pc-events'
 import { pcHardwareRows, pcSecurityRows } from '@/components/pc-hardware'
+import { orbitAvRows } from '@/components/orbit-av-rows'
 import { linuxHardwareRows, linuxSecurityRows } from '@/components/linux-security'
 import { hasPcDataTabs, monitorsCountText } from '@/lib/pc-data'
 import { needsAgent } from '@/lib/install-agent'
@@ -672,6 +673,8 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
                 ],
                 // Agent 0.2.4: disk encryption, local admins, screen lock, Windows Firewall.
                 ...pcSecurityRows(d),
+                // T11: Orbit on Windows Security's allowed list, other antivirus, antivirus actions on Orbit files.
+                ...orbitAvRows(d),
                 ] as [string, React.ReactNode, boolean?][])),
                 ['Notes', d.notes ?? <Missing>None</Missing>],
               ]}

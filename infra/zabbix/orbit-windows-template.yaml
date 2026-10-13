@@ -212,6 +212,22 @@ zabbix_export:
           tags:
             - tag: component
               value: security
+        - uuid: 5c3e9a7d1b2f4e8a9d6c0b4f7e1a3d52
+          name: 'Orbit: antivirus versus PC Helper (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.antivirus
+          delay: 10m
+          timeout: 30s
+          history: 30d
+          value_type: TEXT
+          description: 'T11: is Orbit''s folder on Windows Security''s allowed list (yes / no / blocked by policy / off), other antivirus programs, and Microsoft Defender detections (events 1116 / 1117) and exclusion changes (5007) of Orbit files in the last 30 days: threat name, action, path and time only. The Orbit backend shows it on the device page and raises the alert "Antivirus acted on an Orbit file".'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
+          tags:
+            - tag: component
+              value: security
         - uuid: b7e4c2a19d3f4e6a8c5b1f0d2e7a9c34
           name: 'Orbit: logon events (JSON)'
           type: ZABBIX_ACTIVE

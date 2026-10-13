@@ -18,7 +18,8 @@ namespace Orbit.Setup
 {
     public sealed class SetupForm : Form
     {
-        enum Page { Welcome, Find, Code, Details, Consent, Install, Done }
+        // Antivirus (T11, AntivirusPage.cs): only after an install that needs it; no step number, like Done.
+        enum Page { Welcome, Find, Code, Details, Consent, Install, Antivirus, Done }
 
         readonly SetupEngine engine;
         readonly SetupOptions opts;
@@ -61,6 +62,8 @@ namespace Orbit.Setup
         Control categoryLabel, categoryCell;
         bool categoriesShown, categoryRefused;   // categoryRefused: enroll said "invalid_category" (Back lets the person choose again)
         CheckBox agreeBox;
+        CheckBox allowListBox;                // T11: "Add Orbit's folder to Windows Security's allowed list"
+        AntivirusPanel avPanel;               // T11: "Allow PC Helper in your antivirus"
         ProgressBar progress;
         Button retryFindButton;
 
@@ -109,6 +112,7 @@ namespace Orbit.Setup
             BuildDetails();
             BuildConsent();
             BuildInstall();
+            BuildAntivirus();
             BuildDone();
         }
 
@@ -321,7 +325,7 @@ namespace Orbit.Setup
             consentBox = new TextBox
             {
                 Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Font = fBody, BackColor = cSoft, ForeColor = cText,
-                Width = contentWidth - S(4), Height = S(220), AccessibleName = "What IT can do on this PC", Margin = new Padding(0, 0, 0, S(12)), TabStop = true
+                Width = contentWidth - S(4), Height = S(176), AccessibleName = "What IT can do on this PC", Margin = new Padding(0, 0, 0, S(10)), TabStop = true
             };
             p.Controls.Add(consentBox);
             var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, S(4)) };
@@ -334,7 +338,30 @@ namespace Orbit.Setup
             agreeBox = new CheckBox { Text = "I have read this and I &agree.", AutoSize = true, Font = fStrong, Margin = new Padding(0, S(4), 0, S(8)) };
             agreeBox.CheckedChanged += delegate { UpdateButtons(); };
             p.Controls.Add(agreeBox);
+            // T11: the installer adds Orbit's own folders to Windows Security's allowed list (default on).
+            allowListBox = new CheckBox { Text = AntivirusStep.OptionText, Checked = AntivirusStep.AllowList, AutoSize = true, Font = fBody, Margin = new Padding(0, S(2), 0, 0) };
+            allowListBox.CheckedChanged += delegate { AntivirusStep.AllowList = allowListBox.Checked; };
+            p.Controls.Add(allowListBox);
+            AddText(p, AntivirusStep.OptionHelp, fSmall, cMuted, 6).Margin = new Padding(S(18), 0, 0, S(6));
             consentError = AddText(p, "", fBody, cCrit, 0);
+        }
+
+        void BuildAntivirus()
+        {
+            var p = NewPage(Page.Antivirus);
+            avPanel = new AntivirusPanel(S, contentWidth, fTitle, fBody, fSmall, fMono, cText, cMuted, cSoft);
+            p.Controls.Add(avPanel);
+        }
+
+        // T11: after the install, the antivirus page when a person must allow PC Helper (AntivirusStep.Needed), else Done.
+        Page AfterInstallPage()
+        {
+            var r = AvResult.Load(AntivirusStep.StateFile, engine.Log);
+            if (!AntivirusStep.Needed(r)) return Page.Done;
+            engine.Log.Info("Antivirus page shown (Windows Security: " + (r.Status ?? "?") + ", other antivirus: " +
+                (r.Others.Count > 0 ? string.Join(", ", r.Others.Select(o => o.Name + (o.Enabled ? "" : " (off)")).ToArray()) : "none") + ")");
+            avPanel.ShowResult(r);
+            return Page.Antivirus;
         }
 
         void BuildInstall()
@@ -376,10 +403,11 @@ namespace Orbit.Setup
             copyButton.Visible = false;
             int n = (int)p + 1, total = 6;
             if (noCode) { total = 5; if (p > Page.Code) n--; }   // no install code page
-            stepLabel.Text = detailsMode || p == Page.Done ? "" : "Step " + n + " of " + total;
+            stepLabel.Text = detailsMode || p == Page.Done || p == Page.Antivirus ? "" : "Step " + n + " of " + total;
             UpdateButtons();
             switch (p)
             {
+                case Page.Antivirus: nextButton.Focus(); break;
                 case Page.Code: codeBox.Focus(); codeBox.SelectAll(); break;
                 case Page.Details: if (!detailsMode) PrepareDetails(); aliasBox.Focus(); break;
                 case Page.Consent: PrepareConsent(); consentBox.Focus(); consentBox.Select(0, 0); break;
@@ -391,8 +419,9 @@ namespace Orbit.Setup
         void UpdateButtons()
         {
             nextButton.Text = "&Next >";
-            backButton.Visible = !detailsMode && page != Page.Welcome && page != Page.Install && page != Page.Done;
+            backButton.Visible = !detailsMode && page != Page.Welcome && page != Page.Install && page != Page.Antivirus && page != Page.Done;
             cancelButton.Visible = page != Page.Done;
+            cancelButton.Text = page == Page.Antivirus ? "&Skip" : "Cancel";   // T11: the antivirus page never blocks
             cancelButton.Enabled = !installing || !busyInstaller;
             nextButton.Visible = true;
             nextButton.Enabled = !busy;
@@ -404,6 +433,7 @@ namespace Orbit.Setup
                 case Page.Details: if (detailsMode) nextButton.Text = "&Save"; nextButton.Enabled = !busy && (!detailsMode || agentCtx != null); break;
                 case Page.Consent: nextButton.Text = installedOk ? "&Send" : "&Install"; nextButton.Enabled = !busy && agreeBox.Checked && nameBox.Text.Trim().Length > 0; break;
                 case Page.Install: nextButton.Text = installedOk ? "&Send again" : "&Try again"; nextButton.Visible = !busy; backButton.Visible = categoryRefused && !busy; break;
+                case Page.Antivirus: nextButton.Text = "&I did it"; nextButton.Enabled = true; break;
                 case Page.Done: nextButton.Text = "&Close"; nextButton.Enabled = true; break;
             }
         }
@@ -445,12 +475,17 @@ namespace Orbit.Setup
                     if (ValidateConsent()) { ShowPage(Page.Install); await RunInstallAsync(); }
                     break;
                 case Page.Install: await RunInstallAsync(); break;
+                case Page.Antivirus:
+                    engine.Log.Info("Antivirus page: \"I did it\" (" + (avPanel.Current != null ? avPanel.Current.Name : "?") + ")");
+                    ShowPage(Page.Done);
+                    break;
                 case Page.Done: ExitCode = ExitCodes.Ok; Close(); break;
             }
         }
 
         void CancelClicked()
         {
+            if (page == Page.Antivirus) { engine.Log.Info("Antivirus page: skipped"); ShowPage(Page.Done); return; }   // T11
             if (installing && busyInstaller) return;
             if (installing && busy) { cancelRequested = true; installStep.Text = "Stopping\u2026"; return; }
             Close();
@@ -828,7 +863,7 @@ namespace Orbit.Setup
                 installing = false;
                 SetBusy(false);
                 ExitCode = ExitCodes.Ok;
-                ShowPage(Page.Done);
+                ShowPage(AfterInstallPage());   // T11: "Allow PC Helper in your antivirus" when needed, else Done
             }
             catch (SetupError e)
             {
@@ -946,6 +981,8 @@ namespace Orbit.Setup
         // ------------------------------------------------------------------ /selftest /render=<folder>
         // Draws every page of this window (sample data, nothing runs, no network) into PNG files, so the layout
         // can be checked without clicking through a real install. Only this window is drawn; no screen capture.
+        internal static int AntivirusPagesDrawn;   // T11: pictures of the antivirus page (one per antivirus), for /selftest
+
         internal static int RenderPages(SetupEngine engine, SetupInfo sample, string dir, TextWriter outw)
         {
             Directory.CreateDirectory(dir);
@@ -982,6 +1019,7 @@ namespace Orbit.Setup
                     f.codeBox.Text = "K7P-4QX-M2";
                     foreach (Page p in Enum.GetValues(typeof(Page)))
                     {
+                        if (p == Page.Antivirus) continue;   // T11: drawn once per antivirus below (antivirus\ subfolder)
                         f.ShowPage(p);
                         if (p == Page.Find) f.ShowFindResult();
                         if (p == Page.Code) { f.codeResult.Text = "\u2714  " + sample.CodeSummary; f.codeResult.ForeColor = f.cOk; }
@@ -1014,6 +1052,17 @@ namespace Orbit.Setup
                     f.ShowPage(Page.Code);
                     f.ShowError(f.codeResult, new SetupError("This code has expired. Ask IT for a new one.", null, 4));
                     n += f.Snap(dir, "3b-code-expired", outw);
+                    // T11: "Allow PC Helper in your antivirus", one picture per antivirus (counted apart from the pages).
+                    string avDir = Path.Combine(dir, "antivirus");
+                    Directory.CreateDirectory(avDir);
+                    AntivirusPagesDrawn = 0;
+                    f.installedOk = true;
+                    foreach (var s in AntivirusStep.Samples())
+                    {
+                        f.avPanel.ShowResult(s.Item2);
+                        f.ShowPage(Page.Antivirus);
+                        AntivirusPagesDrawn += f.Snap(avDir, "7-antivirus-" + s.Item1, outw);
+                    }
                     f.Close();
                 }
             }
