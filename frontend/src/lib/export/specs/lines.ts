@@ -3,7 +3,7 @@ import { api } from '@/lib/api'
 import { formatPct } from '@/lib/format'
 import { CHECK_METHOD_LABEL, exchangeGroups, LINE_KIND_LABEL, marketHoursLabel, PAIR_ROLE_LABEL, pairStatus } from '@/lib/lines'
 import { lineStatus } from '@/lib/status'
-import type { Line, LineList } from '@/lib/types'
+import type { Line, LineList, MetricSeries } from '@/lib/types'
 import { custom, defineSpec, mono, num, section, status, text, time } from '../fields'
 
 interface ProbeRow {
@@ -60,10 +60,35 @@ function staticRows(lines: Line[]): StaticRow[] {
 
 const internetOf = (d: LineList) => d.items.filter((l) => l.kind !== 'exchange')
 
-export const spec = defineSpec<LineList>({
+/** The charts' numbers for one line over 24 hours: average and worst latency and loss. */
+interface HistoryRow {
+  line: string
+  latency: MetricSeries | null
+  loss: MetricSeries | null
+}
+type LinesData = LineList & { history: HistoryRow[] }
+
+function stats(series: MetricSeries | null): { avg: number; max: number } | null {
+  const v = (series?.points ?? []).map((p) => p[1]).filter((x) => Number.isFinite(x))
+  return v.length ? { avg: v.reduce((a, b) => a + b, 0) / v.length, max: Math.max(...v) } : null
+}
+
+export const spec = defineSpec<LinesData>({
   page: 'lines',
   title: 'Lines',
-  load: () => api.lines(),
+  load: async () => {
+    const lines = await api.lines()
+    const history = await Promise.all(
+      lines.items.map(async (l) => {
+        const [latency, loss] = await Promise.all([
+          api.lineMetrics(l.id, 'latency', '24h').catch(() => null),
+          api.lineMetrics(l.id, 'loss', '24h').catch(() => null),
+        ])
+        return { line: l.name, latency, loss }
+      }),
+    )
+    return { ...lines, history }
+  },
   sections: [
     section<LineList, TradingRow>({
       key: 'trading',
@@ -157,6 +182,21 @@ export const spec = defineSpec<LineList>({
         custom<StaticRow>('latency', 'Latency', (r) => ms(r.latency, 0), { align: 'right', width: 'narrow' }),
       ],
       empty: 'No static IPs saved.',
+    }),
+    section<LinesData, HistoryRow>({
+      key: 'history',
+      title: 'Latency and loss (last 24 hours)',
+      description: "The charts' numbers: average and worst of each line.",
+      optional: true,
+      rows: (d) => d.history.filter((h) => stats(h.latency) || stats(h.loss)),
+      fields: [
+        text<HistoryRow>('line', 'Line', (h) => h.line, { width: 'wide' }),
+        custom<HistoryRow>('lat_avg', 'Average latency', (h) => ms(stats(h.latency)?.avg ?? null, 1), { align: 'right', width: 'narrow' }),
+        custom<HistoryRow>('lat_max', 'Worst latency', (h) => ms(stats(h.latency)?.max ?? null, 1), { align: 'right', width: 'narrow' }),
+        custom<HistoryRow>('loss_avg', 'Average loss', (h) => formatPct(stats(h.loss)?.avg ?? null, 1), { align: 'right', width: 'narrow' }),
+        custom<HistoryRow>('loss_max', 'Worst loss', (h) => formatPct(stats(h.loss)?.max ?? null, 1), { align: 'right', width: 'narrow' }),
+      ],
+      empty: 'No history yet.',
     }),
   ],
 })

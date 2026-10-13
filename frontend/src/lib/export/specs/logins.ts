@@ -67,7 +67,8 @@ export const spec = defineSpec<LoginsData>({
       title: 'Logins',
       description: 'One row per logon event, newest first.',
       rows: (d) => d.items,
-      note: (d) => cutNote(d.items.length, d.total, 'events'),
+      note: (d) => cutNote(d.items.length, d.total, 'events', 'newest', 'Pick a shorter period or one user to export the rest.'),
+      total: (d) => d.total,
       fields: [
         time<LogonEvent>('at', 'Time', (e) => e.at),
         text<LogonEvent>('user', 'User', (e) => e.username),

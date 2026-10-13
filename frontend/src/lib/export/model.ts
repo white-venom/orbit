@@ -1,21 +1,26 @@
 // The export model: rights, the remembered choice, filters and the document (all pure, unit tested).
-import type { Branch, Permission } from '@/lib/types'
+import type { Branch } from '@/lib/types'
 import { absoluteTime, DASH } from '@/lib/format'
 import type {
   DocCell,
   DocSection,
   ExportChoice,
   ExportDocument,
+  ExportField,
   ExportFilter,
   ExportFilterOption,
   ExportSection,
   ExportSpec,
+  ExportStatus,
   ExportValue,
   FilterValues,
   Orientation,
   PageParams,
+  Rights,
   SectionChoice,
 } from './types'
+
+export type { Rights } from './types'
 
 /** Rows per table in the PDF: more makes a file nobody reads and a browser tab that works for minutes. */
 export const ROW_CAP = 5000
@@ -23,11 +28,6 @@ export const ROW_CAP = 5000
 export const PREVIEW_ROWS = 100
 
 // ---- Rights ----
-
-export interface Rights {
-  can: (p: Permission) => boolean
-  isSuperAdmin: boolean
-}
 
 export function sectionAllowed<D>(s: ExportSection<D>, rights: Rights): boolean {
   if (s.superOnly && !rights.isSuperAdmin) return false
@@ -194,16 +194,112 @@ export function matchesText(needle: string, ...values: (string | null | undefine
 
 // ---- Cells and the document ----
 
-export function toCell(v: ExportValue): DocCell {
-  if (v === null || v === undefined) return DASH
-  if (typeof v === 'object') return { t: v.text?.trim() ? v.text : DASH, s: v.status }
+/** Characters per cell: a 100,000-character script would fill 30 pages; the rest is named, never dropped silently. */
+export const CELL_CAP = 10_000
+const STATUS_KINDS = new Set(['ok', 'warn', 'crit', 'info', 'unknown'])
+
+/** Any value as plain text: lists joined, objects as "key: value" pairs (a value the spec did not expect still prints). */
+function anyText(v: unknown, depth = 0): string {
+  if (v === null || v === undefined) return ''
+  if (typeof v === 'string') return v
+  if (typeof v === 'number' || typeof v === 'bigint') return String(v)
   if (typeof v === 'boolean') return v ? 'Yes' : 'No'
-  const s = String(v).replace(/\s+/g, ' ').trim()
-  return s === '' ? DASH : s
+  if (depth > 3) return '…'
+  if (Array.isArray(v)) return v.map((x) => anyText(x, depth + 1)).filter(Boolean).join(', ')
+  if (typeof v === 'object')
+    return Object.entries(v as Record<string, unknown>)
+      .map(([k, x]) => `${k.replace(/_/g, ' ')}: ${anyText(x, depth + 1)}`)
+      .join('; ')
+  return String(v)
+}
+
+function capText(s: string): string {
+  if (s.length <= CELL_CAP) return s
+  const more = s.length - CELL_CAP
+  return `${s.slice(0, CELL_CAP)} … (${new Intl.NumberFormat('en-IN').format(more)} more characters: see them in Orbit)`
+}
+
+/**
+ * Text of a cell: one line, or (multiline) the value's own lines with their indentation (scripts), tabs as four
+ * spaces, without trailing blanks, runs of empty lines, or empty lines at the start and end.
+ */
+function cleanText(s: string, multiline: boolean): string {
+  if (!multiline) return s.replace(/\s+/g, ' ').trim()
+  return s
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((l) => l.replace(/\t/g, '    ').trimEnd())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/^\n+|\n+$/g, '')
+}
+
+function isStatus(v: unknown): v is ExportStatus {
+  return typeof v === 'object' && v !== null && !Array.isArray(v) && STATUS_KINDS.has(String((v as { status?: unknown }).status))
+}
+
+export function toCell(v: ExportValue | unknown, multiline = false): DocCell {
+  if (v === null || v === undefined) return DASH
+  if (isStatus(v)) {
+    const t = cleanText(anyText(v.text), false)
+    return { t: t ? capText(t) : DASH, s: v.status }
+  }
+  const s = cleanText(anyText(v), multiline)
+  return s === '' ? DASH : capText(s)
+}
+
+/** A field's value; one that throws (a value from a newer agent the spec doesn't know) prints as a dash. */
+function safeCell<R>(f: ExportField<R>, row: R): DocCell {
+  try {
+    return toCell(f.value(row), !!f.multiline)
+  } catch {
+    return DASH
+  }
 }
 
 export function cellText(c: DocCell): string {
   return typeof c === 'string' ? c : c.t
+}
+
+/** A section's rows; a section whose rows can't be made is printed with the reason instead of breaking the export. */
+function safeRows<D>(s: ExportSection<D>, data: D, filters: FilterValues): { rows: unknown[]; error: string | null } {
+  try {
+    return { rows: s.rows(data, filters), error: null }
+  } catch (e) {
+    return { rows: [], error: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+function safeNote<D>(s: ExportSection<D>, data: D, filters: FilterValues): string | null {
+  try {
+    return s.note?.(data, filters) ?? null
+  } catch {
+    return null
+  }
+}
+
+function safeNumber(fn: () => number | null | undefined): number {
+  try {
+    const n = fn()
+    return typeof n === 'number' && Number.isFinite(n) ? n : 0
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * Rows of each table section: `rows` = what was loaded, `total` = what the server has (more when a paged list was
+ * cut), `printed` = what the file holds (at most ROW_CAP).
+ */
+export function sectionCounts<D>(spec: ExportSpec<D>, data: D, filters: FilterValues, rights: Rights): Record<string, { rows: number; total: number; printed: number }> {
+  const out: Record<string, { rows: number; total: number; printed: number }> = {}
+  for (const s of availableSections(spec, rights, data)) {
+    if (s.kind === 'details') continue
+    const rows = safeRows(s, data, filters).rows.length
+    const total = Math.max(rows, s.total ? safeNumber(() => s.total?.(data, filters)) : 0)
+    out[s.key] = { rows, total, printed: Math.min(rows, ROW_CAP) }
+  }
+  return out
 }
 
 export interface BuildOptions {
@@ -245,26 +341,35 @@ export function buildDocument<D>(
   const keys: string[] = []
   for (const s of chosenSections(spec, choice, rights, data)) {
     const fields = pickedFields(s, choice)
-    const all = s.rows(data, filters)
-    const note = s.note?.(data, filters) ?? null
+    const { rows: all, error } = safeRows(s, data, filters)
+    const note = error ? `This part could not be made: ${error}` : safeNote(s, data, filters)
     keys.push(s.key)
     if (s.kind === 'details') {
       const item = all[0]
-      const pairs = item === undefined ? [] : fields.map((f) => ({ label: f.label, value: toCell(f.value(item)), mono: !!f.mono }))
+      const pairs =
+        item === undefined ? [] : fields.map((f) => ({ label: f.label, value: safeCell(f, item), mono: !!f.mono, ...(f.multiline ? { multiline: true } : {}) }))
       sections.push({ kind: 'details', title: s.title, note, pairs, empty: s.empty ?? 'Nothing reported.' })
       continue
     }
+    // The server's count when a paged list was loaded only in part: the cut is shown, never hidden.
+    const total = Math.max(all.length, s.total ? safeNumber(() => s.total?.(data, filters)) : 0)
     const kept = all.slice(0, limit)
     rows += kept.length
-    totalRows += all.length
-    leftOut += all.length - kept.length
+    totalRows += total
+    leftOut += total - kept.length
     sections.push({
       kind: 'table',
       title: s.title,
       note,
-      columns: fields.map((f) => ({ label: f.label, align: f.align ?? 'left', mono: !!f.mono, width: f.width ?? 'normal' })),
-      rows: kept.map((r) => fields.map((f) => toCell(f.value(r)))),
-      total: all.length,
+      columns: fields.map((f) => ({
+        label: f.label,
+        align: f.align ?? 'left',
+        mono: !!f.mono,
+        width: f.width ?? 'normal',
+        ...(f.multiline ? { multiline: true } : {}),
+      })),
+      rows: kept.map((r) => fields.map((f) => safeCell(f, r))),
+      total,
       empty: s.empty ?? 'Nothing to show.',
     })
   }
@@ -284,10 +389,22 @@ export function buildDocument<D>(
   return { doc, rows, totalRows, sectionKeys: keys }
 }
 
-/** Orbit-<page>-<yyyy-mm-dd>.pdf (the IST date). */
-export function exportFileName(page: string, now: number = Date.now()): string {
+/** A piece of a file name: letters, digits, dot, dash and underscore only (no path, no spaces), at most 60. */
+export function safeFilePart(s: string | null | undefined): string {
+  return (s ?? '')
+    .normalize('NFKD')
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, 60)
+    .replace(/[-.]+$/g, '')
+}
+
+/** Orbit-<page>[-<name>]-<yyyy-mm-dd>.pdf (the IST date), e.g. Orbit-device-HO-R1-PC01-2026-10-13.pdf. */
+export function exportFileName(page: string, now: number = Date.now(), name?: string | null): string {
   const safe = page.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'export'
-  return `Orbit-${safe}-${istDate(now)}.pdf`
+  const extra = safeFilePart(name)
+  return `Orbit-${safe}${extra ? `-${extra}` : ''}-${istDate(now)}.pdf`
 }
 
 // ---- Loading many rows ----
@@ -313,9 +430,18 @@ export async function fetchAllPages<T>(
   return { items, total: Math.max(page.total, items.length) }
 }
 
-/** "Newest 5,000 of 12,340 events" when the list was cut, else null. */
-export function cutNote(shown: number, total: number, what: string): string | null {
+/**
+ * "Newest 5,000 of 12,340 events …" when the list was cut, else null. `order`: newest for time-ordered lists, first
+ * for lists in name order; `advice` says which filters help on this page.
+ */
+export function cutNote(
+  shown: number,
+  total: number,
+  what: string,
+  order: 'newest' | 'first' = 'newest',
+  advice = 'Narrow the filters (dates, branch) to export the rest.',
+): string | null {
   if (total <= shown) return null
   const fmt = (n: number) => new Intl.NumberFormat('en-IN').format(n)
-  return `Newest ${fmt(shown)} of ${fmt(total)} ${what}. Narrow the filters (dates, branch) to export the rest.`
+  return `${order === 'newest' ? 'Newest' : 'First'} ${fmt(shown)} of ${fmt(total)} ${what}. ${advice}`
 }

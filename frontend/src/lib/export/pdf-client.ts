@@ -3,13 +3,25 @@ import type { ExportDocument } from './types'
 import type { RenderedPdf } from './pdf-render'
 import type { WorkerReply } from './pdf.worker'
 
+/** preview: the dialog's live preview (only the newest one matters); save: the file the user asked for. */
+export type JobKind = 'preview' | 'save'
+
 interface Job {
   id: number
+  kind: JobKind
   doc: ExportDocument
   onProgress?: (fraction: number) => void
   resolve: (r: RenderedPdf) => void
   reject: (e: Error) => void
 }
+
+/** Builds a PDF on this thread (unit tests; the build leaves the default out, so pdfmake ships only in the worker). */
+type LocalRender = (doc: ExportDocument, onProgress?: (fraction: number) => void) => Promise<RenderedPdf>
+
+const defaultLocal: LocalRender = (doc, onProgress) =>
+  import.meta.env.MODE === 'test'
+    ? import('./pdf-render').then((m) => m.renderPdf(doc, onProgress))
+    : Promise.reject(new Error('This browser cannot build PDFs (no Web Workers). Use a current Chrome, Edge or Firefox.'))
 
 export class PdfMaker {
   private worker: Worker | null = null
@@ -18,22 +30,37 @@ export class PdfMaker {
   private running: Job | null = null
   private disposed = false
 
-  /** Builds the PDF. Requests wait for the one before them; a cancelled one rejects with an AbortError. */
-  render(doc: ExportDocument, onProgress?: (fraction: number) => void): Promise<RenderedPdf> {
+  /** `local`: how to build without a worker (tests pass their own); `useWorker: false` never starts one. */
+  constructor(
+    private readonly local: LocalRender = defaultLocal,
+    private readonly useWorker = true,
+  ) {}
+
+  /** Builds the PDF. Requests run one at a time, in order; a cancelled one rejects with an AbortError. */
+  render(doc: ExportDocument, onProgress?: (fraction: number) => void, kind: JobKind = 'preview'): Promise<RenderedPdf> {
     return new Promise((resolve, reject) => {
-      this.queue.push({ id: ++this.seq, doc, onProgress, resolve, reject })
+      if (this.disposed) {
+        reject(new DOMException('Closed', 'AbortError'))
+        return
+      }
+      this.queue.push({ id: ++this.seq, kind, doc, onProgress, resolve, reject })
       this.next()
     })
   }
 
-  /** Drops waiting requests (not the running one): only the newest preview matters. */
+  /** Drops waiting previews (never a waiting save, never the running job): only the newest preview matters. */
   dropQueued(): void {
-    for (const j of this.queue.splice(0)) j.reject(new DOMException('Replaced by a newer preview', 'AbortError'))
+    const keep: Job[] = []
+    for (const j of this.queue.splice(0)) {
+      if (j.kind === 'save') keep.push(j)
+      else j.reject(new DOMException('Replaced by a newer preview', 'AbortError'))
+    }
+    this.queue.push(...keep)
   }
 
   dispose(): void {
     this.disposed = true
-    this.dropQueued()
+    for (const j of this.queue.splice(0)) j.reject(new DOMException('Closed', 'AbortError'))
     this.running?.reject(new DOMException('Closed', 'AbortError'))
     this.running = null
     this.worker?.terminate()
@@ -49,13 +76,9 @@ export class PdfMaker {
       if (this.running === job) this.running = null
       this.next()
     }
-    const w = this.getWorker()
+    const w = this.useWorker ? this.getWorker() : null
     if (!w) {
-      // No workers: unit tests build on this thread (the build leaves this out, so pdfmake ships only in the worker).
-      const local =
-        import.meta.env.MODE === 'test'
-          ? import('./pdf-render').then((m) => m.renderPdf(job.doc, job.onProgress))
-          : Promise.reject(new Error('This browser cannot build PDFs (no Web Workers). Use a current Chrome, Edge or Firefox.'))
+      const local = this.local(job.doc, job.onProgress)
       local.then(job.resolve, (e: unknown) => job.reject(e instanceof Error ? e : new Error(String(e)))).finally(done)
       return
     }

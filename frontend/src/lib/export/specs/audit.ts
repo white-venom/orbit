@@ -29,7 +29,8 @@ export const spec = defineSpec<AuditData>({
       title: 'Audit entries',
       perm: 'audit.view',
       rows: (d) => d.items,
-      note: (d) => cutNote(d.items.length, d.total, 'entries'),
+      note: (d) => cutNote(d.items.length, d.total, 'entries', 'newest', 'Narrow the dates or the action to export the rest.'),
+      total: (d) => d.total,
       fields: [
         time('at', 'Time', (e) => e.at),
         text('user', 'User', (e) => e.username || 'Unknown'),

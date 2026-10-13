@@ -661,7 +661,7 @@ DiscoveryStatus = { enabled, running, interval_minutes, sources: ("agents"|"prob
 ### PDF export (T9, `routers/exports.py`)
 Every page's "Export PDF" builds the file in the browser (pdfmake in a Web Worker, preview with pdf.js) from the same API calls the page makes, so it holds only what the user can already see. The server only names the firm and records the export.
 - `GET /exports/info` → `{firm_name}` (any signed-in user): the name printed above the title (Reports settings, `""` = none).
-- `POST /exports/log` `{page, title?, sections: string[] (≤ 40), rows, device_id?}` → 204 (any signed-in user). `page` and each section: lower-case key `^[a-z0-9][a-z0-9_-]*$` (≤ 64); `title` ≤ 200 (one line is kept); `rows` ≥ 0; extra fields → 422. Audit `export.pdf` `{page, title, sections, rows, format: "pdf"}`, target the device only when the user sees it. Never the exported data.
+- `POST /exports/log` `{page, title?, note?, sections: string[] (≤ 40), rows, device_id?}` → 204 (any signed-in user). `page` must be one of the export pages (`EXPORT_PAGES`, the same 32 keys as `frontend/src/lib/export/registry.ts`, checked by `registry.test.ts`): overview, devices, device, placement, pending, rdp, logins, security, alerts, lines, firewalls, networks, network-devices, usage, jobs, job, scripts, software, power-schedules, messages, windows-updates, restrictions, work-hours, app-usage, copy-paste, compliance, locations, install-codes, staff, categories, agent-updates, audit; anything else → 422. Each section: lower-case key `^[a-z0-9][a-z0-9_-]*$` (≤ 64); `title` ≤ 200, `note` ≤ 500 (both kept as one line, with control and bidi characters removed); `rows` ≥ 0; extra fields → 422. At most 30 a minute per user, then `429 too_many_requests` with `Retry-After`. Audit `export.pdf` `{page, title, note?, sections, rows, format: "pdf"}`, target the device only when the user sees it. Never the exported data. Best effort: the browser sends it after the file is saved and ignores a failure.
 
 ## Agent updates
 Signed, staged updates of the Orbit agent (operator guide: `docs/setup/07-agent-updates.md`). Packages are built and signed on the host PC and registered with `python -m app.agent_update_cli register <folder>` inside the backend container, or uploaded as a signed release bundle (checked, never signed, by the server: see **Agent releases** at the end of this file). Files live in `ORBIT_AGENT_PACKAGES_DIR/<version>/` (`orbit-agent-<v>.zip`, `manifest.json`, `manifest.sig`, optional `rollback.json` + `rollback.sig`).
@@ -1156,7 +1156,7 @@ New item `orbit.events` (every 5 min; new since the last run) → table `device_
 | Method | Path | Returns |
 |---|---|---|
 | GET | `/devices/{id}/activity?days=7` | `DeviceActivity` (`days` 1–31, else 422) |
-| GET | `/devices/{id}/events?kind=&limit=50&offset=0` | `DeviceEventList`. `kind`: one kind or several, comma-separated (unknown → 422); `limit` 1–200 |
+| GET | `/devices/{id}/events?kind=&from=&to=&limit=50&offset=0` | `DeviceEventList`. `kind`: one kind or several, comma-separated (unknown → 422); `from` / `to`: ISO times, events at or after / at or before (the PDF export's dates; `total` counts within them, `counts` stay unfiltered; a bad time → 422); `limit` 1–200 |
 
 ```
 DeviceActivity = { device_id, work_hours: bool, app_usage: bool, needs_agent: bool, last_update|null,

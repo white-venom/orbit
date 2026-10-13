@@ -48,6 +48,7 @@ export const spec = defineSpec<WorkHours>({
       perm: 'reports.work_hours',
       rows: (d) => d.rows,
       note: (d) => (d.truncated ? `The first ${d.rows.length} of ${d.total_rows} rows. Narrow the dates or filters to see the rest.` : null),
+      total: (d) => d.total_rows,
       fields: [
         text('day', 'Day', (r) => dayLabel(r.day)),
         text('user', 'User', (r) => r.username),

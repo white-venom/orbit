@@ -25,6 +25,14 @@ export interface ExportField<R> {
   mono?: boolean
   /** Share of the table width: narrow (numbers, status), wide (names, paths, notes). */
   width?: 'narrow' | 'normal' | 'wide'
+  /** Keeps the value's line breaks (script text, job output, notes). */
+  multiline?: boolean
+}
+
+/** What the user may see: the same checks as the pages (useAuth's can / isSuperAdmin). */
+export interface Rights {
+  can: (p: Permission) => boolean
+  isSuperAdmin: boolean
 }
 
 /** The page's current filter values (strings; '' = no filter). */
@@ -51,6 +59,11 @@ export interface ExportSection<D, R = unknown> {
   fields: ExportField<R>[]
   /** A short line printed under the heading, e.g. "Newest 500 of 1,204 events". */
   note?: (data: D, filters: FilterValues) => string | null | undefined
+  /**
+   * How many rows the server has when the loader fetched only part of them (a paged list cut at its cap): the dialog
+   * warns and the PDF says how many are left out. Omit when `rows` is everything.
+   */
+  total?: (data: D, filters: FilterValues) => number | null | undefined
   /** Printed when there are no rows. */
   empty?: string
 }
@@ -88,6 +101,8 @@ export interface LoadContext {
   signal: AbortSignal
   /** Progress text while loading many pages of rows ("Loading events: 1,500 of 4,210"). */
   progress: (text: string) => void
+  /** The user's rights: skip calls for sections the user can't export (they would only answer 403). */
+  rights: Rights
 }
 
 export interface ExportSpec<D = unknown> {
@@ -99,6 +114,8 @@ export interface ExportSpec<D = unknown> {
   titleFrom?: (data: D, params: PageParams) => string
   /** A line under the title (the device page: type, branch and room). */
   subtitleFrom?: (data: D, params: PageParams) => string | null | undefined
+  /** A name for the file after the page: Orbit-device-<this>-<date>.pdf (made safe for file names). */
+  fileNameFrom?: (data: D, params: PageParams) => string | null | undefined
   filters?: ExportFilter[]
   load: (ctx: LoadContext) => Promise<D>
   // Each section has its own row type: the spec helpers (section(), table()) check each one; here they are mixed.
@@ -131,6 +148,8 @@ export interface DocColumn {
   align: 'left' | 'right'
   mono: boolean
   width: 'narrow' | 'normal' | 'wide'
+  /** Keeps line breaks and indentation. */
+  multiline?: boolean
 }
 
 export type DocSection =
@@ -148,7 +167,7 @@ export type DocSection =
       kind: 'details'
       title: string
       note: string | null
-      pairs: { label: string; value: DocCell; mono: boolean }[]
+      pairs: { label: string; value: DocCell; mono: boolean; multiline?: boolean }[]
       empty: string
     }
 

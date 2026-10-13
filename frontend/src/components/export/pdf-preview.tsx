@@ -1,10 +1,11 @@
 // The live preview: the real PDF bytes drawn page by page with pdf.js (Apache-2.0), so it looks the same in every
 // browser and on phones, and needs no PDF plugin or frame (the dashboard's CSP allows neither). Loaded with the
 // Export dialog only.
+// The modern build: current Chrome, Edge and Firefox (what the office uses); the legacy build only added polyfills.
 import { useEffect, useRef, useState } from 'react'
-import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
-import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
-import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs'
+import * as pdfjs from 'pdfjs-dist'
+import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
+import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { cn } from '@/lib/utils'
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
@@ -35,12 +36,14 @@ export function PdfPreview({
     let cancelled = false
     // pdf.js moves the buffer to its worker: give it a copy, the bytes are still needed for the download.
     const task = pdfjs.getDocument({
-      data: bytes.slice(),
+      data: new Uint8Array(bytes),
       // Glyphs are drawn as paths: no fonts to install in the page (and nothing for the CSP to block).
       disableFontFace: true,
       useSystemFonts: false,
       isOffscreenCanvasSupported: false,
       verbosity: 0,
+      // pdf.js 6 has no eval path left (the option is gone); kept so an older pdf.js could never use eval either.
+      ...({ isEvalSupported: false } as object),
     })
     task.promise.then(
       (d) => {

@@ -2,6 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { EXPORT_SPECS, loadSpec, type ExportPage } from './registry'
 import { defaultChoice } from './model'
 
+it('the backend accepts audit entries for exactly these pages (routers/exports.py EXPORT_PAGES)', async () => {
+  // Node's fs, without adding Node's types to the app's build.
+  const fs = (await import(/* @vite-ignore */ ['node', 'fs'].join(':'))) as { readFileSync: (p: string, enc: string) => string }
+  const cwd = (globalThis as unknown as { process: { cwd: () => string } }).process.cwd() // the frontend folder
+  const py = fs.readFileSync(`${cwd}/../backend/app/routers/exports.py`, 'utf8')
+  const block = /EXPORT_PAGES = frozenset\(\s*\{([\s\S]*?)\}\s*\)/.exec(py)?.[1] ?? ''
+  const backend = [...block.matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]).sort()
+  expect(backend).toEqual(Object.keys(EXPORT_SPECS).sort())
+})
+
 // Every page's export is well formed: its page key, sections with unique keys and fields, filters with unique keys,
 // and a default choice that prints something.
 describe('every export spec', () => {

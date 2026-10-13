@@ -59,29 +59,77 @@ export const CONFIDENTIAL = 'Confidential – internal use'
 
 const PAGE = { portrait: { w: 595.28, h: 841.89 }, landscape: { w: 841.89, h: 595.28 } } as const
 export const MARGIN_X = 40
+const MARGIN_TOP = 50
+const MARGIN_BOTTOM = 44
 const CELL_PAD_X = 4
 const CELL_PAD_Y = 2.6
 const DOT = '·'
 
-/** Characters the embedded font (Roboto) has no glyph for, written with ones it has. */
-const REPLACE: [RegExp, string][] = [
-  [/→/g, '›'],
-  [/←/g, '‹'],
-  [/⇒/g, '›'],
-  [/↓/g, 'down '],
-  [/↑/g, 'up '],
-  [/[\u202f\u2007]/g, ' '],
-  [/[✓✔]/g, 'Yes'],
-  [/[✕✗✘]/g, 'No'],
-]
-const ZWSP = '\u200b'
+// ---- Text and fonts ----
+// Roboto prints Latin, Greek and Cyrillic; Noto Sans Devanagari prints Hindi (names typed in Orbit Setup, notes, the
+// firm's name). Each string is cut into runs per script and every Devanagari run gets the Noto font. A character
+// neither font has prints as "?" (never an empty box).
 
-/** Text safe for the PDF font, with break points inside long unbroken values (paths, keys, MAC lists), so a cell
- *  wraps instead of running over its neighbour. */
-export function pdfText(s: string): string {
-  let out = s
-  for (const [re, to] of REPLACE) out = out.replace(re, to)
-  return out.replace(/\S{18,}/g, (tok) => {
+export const NOTO_DEVANAGARI = 'NotoDeva'
+
+/** Code points (ranges) Roboto Regular, Medium and Italic all have: measured with fontkit, checked in export.test.ts. */
+export const ROBOTO_RANGES: readonly [number, number][] = [
+  [0x20, 0x7e], [0xa0, 0x17f], [0x18f, 0x18f], [0x192, 0x192], [0x1a0, 0x1a1], [0x1af, 0x1b0], [0x1f0, 0x1f0],
+  [0x1fa, 0x1ff], [0x218, 0x21b], [0x237, 0x237], [0x259, 0x259], [0x2bc, 0x2bc], [0x2c6, 0x2c7], [0x2c9, 0x2c9],
+  [0x2d8, 0x2dd], [0x2f3, 0x2f3], [0x300, 0x301], [0x303, 0x303], [0x309, 0x309], [0x30f, 0x30f], [0x323, 0x323],
+  [0x384, 0x38a], [0x38c, 0x38c], [0x38e, 0x3a1], [0x3a3, 0x3ce], [0x3d1, 0x3d2], [0x3d6, 0x3d6], [0x400, 0x486],
+  [0x488, 0x513], [0x1e00, 0x1e01], [0x1e3e, 0x1e3f], [0x1e80, 0x1e85], [0x1e9e, 0x1e9e], [0x1ea0, 0x1ef9],
+  [0x1f4d, 0x1f4d], [0x2000, 0x200b], [0x2010, 0x2011], [0x2013, 0x2015], [0x2017, 0x201e], [0x2020, 0x2022],
+  [0x2025, 0x2027], [0x2030, 0x2030], [0x2032, 0x2033], [0x2039, 0x203a], [0x203c, 0x203c], [0x2044, 0x2044],
+  [0x2070, 0x2070], [0x2074, 0x208e], [0x20a3, 0x20a4], [0x20a6, 0x20ac], [0x20b1, 0x20b1], [0x20b9, 0x20ba],
+  [0x20bc, 0x20bd], [0x20c1, 0x20c1], [0x2105, 0x2105], [0x2113, 0x2113], [0x2116, 0x2116], [0x2122, 0x2122],
+  [0x2126, 0x2126], [0x212e, 0x212e], [0x215b, 0x215e], [0x2202, 0x2202], [0x2206, 0x2206], [0x220f, 0x220f],
+  [0x2211, 0x2212], [0x221a, 0x221a], [0x221e, 0x221e], [0x222b, 0x222b], [0x2248, 0x2248], [0x2260, 0x2260],
+  [0x2264, 0x2265], [0x25a0, 0x25a0], [0x25ca, 0x25cb], [0x25cf, 0x25cf], [0xfb01, 0xfb04], [0xfffd, 0xfffd],
+]
+
+export function robotoHas(cp: number): boolean {
+  let lo = 0
+  let hi = ROBOTO_RANGES.length - 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    const [a, b] = ROBOTO_RANGES[mid]
+    if (cp < a) hi = mid - 1
+    else if (cp > b) lo = mid + 1
+    else return true
+  }
+  return false
+}
+
+/** Devanagari, Vedic extensions, Devanagari extended, and the joiners that shape conjuncts. */
+export function isDevanagari(cp: number): boolean {
+  return (cp >= 0x900 && cp <= 0x97f) || (cp >= 0x1cd0 && cp <= 0x1cff) || (cp >= 0xa8e0 && cp <= 0xa8ff) || cp === 0x200c || cp === 0x200d
+}
+
+const ch = (cp: number) => String.fromCodePoint(cp)
+const ZWSP = ch(0x200b)
+
+/** Characters the fonts have no glyph for, written with ones they have. */
+const REPLACE: [string, string][] = [
+  [ch(0x2192), ch(0x203a)], // right arrow as a single right-pointing angle quote
+  [ch(0x2190), ch(0x2039)], // left arrow
+  [ch(0x21d2), ch(0x203a)], // double right arrow
+  [ch(0x2193), 'down '],
+  [ch(0x2191), 'up '],
+  [ch(0x202f), ' '], // narrow no-break space
+  [ch(0x2007), ' '], // figure space
+  [ch(0x2713), 'Yes'], // check marks
+  [ch(0x2714), 'Yes'],
+  [ch(0x2715), 'No'], // crosses
+  [ch(0x2717), 'No'],
+  [ch(0x2718), 'No'],
+  [ch(0x00ad), ''], // soft hyphen
+  [ch(0xfeff), ''], // byte order mark
+]
+
+/** Break points inside long unbroken values (paths, keys, MAC lists), so a cell wraps instead of running over. */
+function breakLong(s: string): string {
+  return s.replace(/\S{18,}/g, (tok) => {
     // Break after separators, then every 12 characters of a long run without one.
     const soft = tok.replace(/([\\/._\-:,;=&?@|+])/g, `$1${ZWSP}`)
     return soft
@@ -91,16 +139,73 @@ export function pdfText(s: string): string {
   })
 }
 
-function cellLen(c: DocCell): number {
-  return typeof c === 'string' ? c.length : c.t.length + 2
+/** The string cut into runs per font: Devanagari runs for Noto, the rest for Roboto (unknown characters as "?"). */
+export function fontRuns(s: string): { text: string; deva: boolean }[] {
+  let text = s
+  for (const [from, to] of REPLACE) if (text.includes(from)) text = text.split(from).join(to)
+  const runs: { text: string; deva: boolean }[] = []
+  for (const c of text) {
+    const cp = c.codePointAt(0) ?? 0
+    const deva = isDevanagari(cp)
+    const out = deva || cp === 10 || robotoHas(cp) ? c : cp < 0x20 ? ' ' : '?'
+    const last = runs[runs.length - 1]
+    if (last && last.deva === deva) last.text += out
+    else runs.push({ text: out, deva })
+  }
+  return runs
+}
+
+/** Text for the PDF as one plain string (measuring and tests): the font fixes and the wrap points. */
+export function pdfText(s: string): string {
+  return fontRuns(s)
+    .map((r) => (r.deva ? r.text : breakLong(r.text)))
+    .join('')
+}
+
+/** Text for a pdfmake text node: a string, or runs with the Devanagari font where needed. */
+export function pdfInline(s: string): string | { text: string; font?: string }[] {
+  const runs = fontRuns(s)
+  if (runs.length === 0) return ''
+  if (runs.length === 1 && !runs[0].deva) return breakLong(runs[0].text)
+  return runs.map((r) => (r.deva ? { text: r.text, font: NOTO_DEVANAGARI } : { text: breakLong(r.text) }))
 }
 
 function cellText(c: DocCell): string {
   return typeof c === 'string' ? c : c.t
 }
 
+/** Characters of the longest line (a multi-line cell is as wide as its widest line). */
+function cellLen(c: DocCell): number {
+  const t = cellText(c)
+  const longest = t.includes('\n') ? Math.max(...t.split('\n').map((l) => l.length)) : t.length
+  return longest + (typeof c === 'string' ? 0 : 2)
+}
+
 function longestWord(s: string): number {
   return Math.max(1, ...s.split(/\s+/).map((w) => w.length))
+}
+
+/** Lines a text takes in a column of `width` points at `fontSize` (a generous guess: ~0.55 em per character). */
+export function estimateLines(text: string, width: number, fontSize: number): number {
+  const perLine = Math.max(1, Math.floor(width / (fontSize * 0.55)))
+  return text.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(line.length / perLine)), 0)
+}
+
+/** The height a table may use on one page below its header row (points). */
+export function usableHeight(orientation: Orientation): number {
+  return PAGE[orientation].h - MARGIN_TOP - MARGIN_BOTTOM - 30
+}
+
+/** Line height of the document's text (Roboto's line box at lineHeight 1.15). */
+const linePt = (fontSize: number) => fontSize * 1.38
+
+/**
+ * True when a row may be taller than about half a page: such a table lets its rows continue on the next page
+ * (pdfmake can't place an unbreakable row taller than a page and would leave it out). Short rows stay whole.
+ */
+export function needsRowBreaks(rows: DocCell[][], widths: number[], fontSize: number, orientation: Orientation): boolean {
+  const limit = usableHeight(orientation) * 0.5
+  return rows.some((r) => Math.max(...r.map((c, i) => estimateLines(cellText(c), widths[i] ?? 100, fontSize))) * linePt(fontSize) + 2 * CELL_PAD_Y > limit)
 }
 
 const WIDTH_FACTOR = { narrow: 0.75, normal: 1, wide: 1.45 } as const
@@ -166,16 +271,17 @@ export function tableLayout(columns: DocColumn[], rows: DocCell[][], orientation
   return { fontSize, widths: widths.map((w) => Math.max(8, Math.floor(w * 100) / 100)) }
 }
 
-function textCell(c: DocCell, col: Pick<DocColumn, 'align' | 'mono'>, fontSize: number): Record<string, unknown> {
-  const base = { alignment: col.align, fontSize: col.mono ? fontSize - 0.5 : fontSize }
+function textCell(c: DocCell, col: Pick<DocColumn, 'align' | 'mono' | 'multiline'>, fontSize: number): Record<string, unknown> {
+  // Multi-line values (scripts, output) keep their indentation.
+  const base = { alignment: col.align, fontSize: col.mono ? fontSize - 0.5 : fontSize, ...(col.multiline ? { preserveLeadingSpaces: true } : {}) }
   if (typeof c === 'string') {
-    return c === DASH ? { ...base, text: DASH, color: PDF_COLORS.subtle } : { ...base, text: pdfText(c) }
+    return c === DASH ? { ...base, text: DASH, color: PDF_COLORS.subtle } : { ...base, text: pdfInline(c) }
   }
   return {
     ...base,
     text: [
       { text: '● ', color: STATUS_DOT[c.s], fontSize: fontSize - 1.5 },
-      { text: pdfText(c.t), color: STATUS_TEXT[c.s], bold: c.s === 'crit' },
+      { text: pdfInline(c.t), color: STATUS_TEXT[c.s], bold: c.s === 'crit' },
     ],
   }
 }
@@ -230,13 +336,13 @@ function sectionHeading(s: DocSection, keepWithTable: boolean): PdfNode[] {
   const count = rowCountText(s)
   const out: PdfNode[] = [
     {
-      text: [{ text: pdfText(s.title), style: 'h2' }, ...(count ? [{ text: `    ${count}`, style: 'count' }] : [])],
+      text: [{ text: pdfInline(s.title), style: 'h2' }, ...(count ? [{ text: `    ${count}`, style: 'count' }] : [])],
       // Never alone at the bottom of a page: pageBreakBefore moves it to the page where its table starts.
       ...(keepWithTable ? { headlineLevel: 1 } : {}),
       margin: [0, 14, 0, 4],
     },
   ]
-  if (s.note) out.push({ text: pdfText(s.note), style: 'sectionNote', margin: [0, 0, 0, 4] })
+  if (s.note) out.push({ text: pdfInline(s.note), style: 'sectionNote', margin: [0, 0, 0, 4] })
   return out
 }
 
@@ -250,21 +356,30 @@ export function keepHeadingWithTable(
 }
 
 function tableSection(s: Extract<DocSection, { kind: 'table' }>, orientation: Orientation): PdfNode[] {
-  if (s.rows.length === 0) return [...sectionHeading(s, false), { text: s.empty, style: 'empty' }]
+  if (s.rows.length === 0) return [...sectionHeading(s, false), { text: pdfInline(s.empty), style: 'empty' }]
   const { fontSize, widths } = tableLayout(s.columns, s.rows, orientation)
   const header = s.columns.map((c) => ({
-    text: pdfText(c.label),
+    text: pdfInline(c.label),
     bold: true,
     fontSize: Math.max(6, fontSize - 0.5),
     color: PDF_COLORS.muted,
     alignment: c.align,
   }))
   const body = s.rows.map((r) => s.columns.map((c, i) => textCell(r[i] ?? DASH, c, fontSize)))
+  // Rows stay whole, unless one is so tall (script text, job output) that it must continue on the next page: pdfmake
+  // leaves out an unbreakable row (or header + first row kept together) taller than a page.
+  const breakRows = needsRowBreaks(s.rows, widths, fontSize, orientation)
   return [
     ...sectionHeading(s, true),
     {
-      // The header row repeats on every page; a row is never split across two pages.
-      table: { headerRows: 1, keepWithHeaderRows: 1, dontBreakRows: true, widths, body: [header, ...body] },
+      // The header row repeats on every page.
+      table: {
+        headerRows: 1,
+        keepWithHeaderRows: breakRows ? 0 : 1,
+        dontBreakRows: !breakRows,
+        widths,
+        body: [header, ...body],
+      },
       layout: zebraLayout,
       fontSize,
     },
@@ -272,12 +387,15 @@ function tableSection(s: Extract<DocSection, { kind: 'table' }>, orientation: Or
 }
 
 function detailsSection(s: Extract<DocSection, { kind: 'details' }>, orientation: Orientation): PdfNode[] {
-  if (s.pairs.length === 0) return [...sectionHeading(s, false), { text: s.empty, style: 'empty' }]
+  if (s.pairs.length === 0) return [...sectionHeading(s, false), { text: pdfInline(s.empty), style: 'empty' }]
   type Pair = (typeof s.pairs)[number]
-  const label = (p: Pair) => ({ text: pdfText(p.label), color: PDF_COLORS.muted, fontSize: 8.5 })
-  const value = (p: Pair) => textCell(p.value, { align: 'left', mono: p.mono }, 9)
-  // Landscape: two pairs per line, so a short list doesn't leave half the page empty.
-  const twoUp = orientation === 'landscape' && s.pairs.length > 4
+  const label = (p: Pair) => ({ text: pdfInline(p.label), color: PDF_COLORS.muted, fontSize: 8.5 })
+  const value = (p: Pair) => textCell(p.value, { align: 'left', mono: p.mono, multiline: p.multiline }, 9)
+  // Landscape: two pairs per line, so a short list doesn't leave half the page empty (not with long values).
+  const width = contentWidth(orientation)
+  const valueWidth2 = (width - 220) / 2
+  const tall = (w: number) => needsRowBreaks(s.pairs.map((p) => [p.value]), [w], 9, orientation)
+  const twoUp = orientation === 'landscape' && s.pairs.length > 4 && !s.pairs.some((p) => cellLen(p.value) > 120)
   const body: PdfNode[][] = []
   if (twoUp) {
     const half = Math.ceil(s.pairs.length / 2)
@@ -289,13 +407,18 @@ function detailsSection(s: Extract<DocSection, { kind: 'details' }>, orientation
   } else {
     for (const p of s.pairs) body.push([label(p), value(p)])
   }
-  return [
-    ...sectionHeading(s, true),
-    {
-      table: { dontBreakRows: true, widths: twoUp ? [110, '*', 110, '*'] : [150, '*'], body },
-      layout: detailsLayout,
-    },
-  ]
+  const valueWidth = twoUp ? valueWidth2 : width - 150
+  const table = {
+    table: { dontBreakRows: !tall(valueWidth), widths: twoUp ? [110, '*', 110, '*'] : [150, '*'], body },
+    layout: detailsLayout,
+  }
+  // A details block that fits on one page moves to the next page whole, heading included (it is never left at the
+  // bottom of a page); a longer one flows, its heading kept with it by pageBreakBefore.
+  const rows = twoUp ? Math.ceil(s.pairs.length / 2) : s.pairs.length
+  const lines = s.pairs.reduce((n, p) => n + estimateLines(cellText(p.value), valueWidth, 9), 0)
+  const height = (twoUp ? lines / 2 : lines) * linePt(9) + rows * 6 + 40 + (s.note ? 14 : 0)
+  if (height < usableHeight(orientation) * 0.9) return [{ stack: [...sectionHeading(s, false), table], unbreakable: true }]
+  return [...sectionHeading(s, true), table]
 }
 
 /** The first page's title block: the mark, the firm, the title, who and when, the filters and what is inside. */
@@ -313,7 +436,7 @@ function firstPage(doc: ExportDocument): PdfNode[] {
     ['Contents', contents],
   ].map(([k, v]) => [
     { text: k, color: PDF_COLORS.muted, fontSize: 8 },
-    { text: pdfText(v), fontSize: 8.5 },
+    { text: pdfInline(v), fontSize: 8.5 },
   ])
   const out: PdfNode[] = [
     {
@@ -323,9 +446,9 @@ function firstPage(doc: ExportDocument): PdfNode[] {
           width: '*',
           margin: [10, 0, 0, 0],
           stack: [
-            { text: (doc.firm ? pdfText(doc.firm) : `Orbit ${DOT} Office network`).toUpperCase(), style: 'kicker' },
-            { text: pdfText(doc.title), style: 'title' },
-            ...(doc.subtitle ? [{ text: pdfText(doc.subtitle), style: 'subtitle' }] : []),
+            { text: pdfInline((doc.firm || `Orbit ${DOT} Office network`).toUpperCase()), style: 'kicker' },
+            { text: pdfInline(doc.title), style: 'title' },
+            ...(doc.subtitle ? [{ text: pdfInline(doc.subtitle), style: 'subtitle' }] : []),
           ],
         },
       ],
@@ -343,7 +466,7 @@ function firstPage(doc: ExportDocument): PdfNode[] {
     out.push({
       table: {
         widths: ['*'],
-        body: [[{ stack: [{ text: 'Note', bold: true, fontSize: 8, color: PDF_COLORS.primary }, { text: pdfText(doc.note), fontSize: 9 }] }]],
+        body: [[{ stack: [{ text: 'Note', bold: true, fontSize: 8, color: PDF_COLORS.primary }, { text: pdfInline(doc.note), fontSize: 9 }] }]],
       },
       layout: boxLayout(PDF_COLORS.primary, PDF_COLORS.noteBg),
       margin: [0, 8, 0, 0],
@@ -372,12 +495,12 @@ function firstPage(doc: ExportDocument): PdfNode[] {
 export function buildPdfDefinition(doc: ExportDocument): PdfDefinition {
   const content: PdfNode[] = [...firstPage(doc)]
   for (const s of doc.sections) content.push(...(s.kind === 'table' ? tableSection(s, doc.orientation) : detailsSection(s, doc.orientation)))
-  const runningTitle = pdfText(doc.subtitle ? `${doc.title} – ${doc.subtitle}` : doc.title)
+  const runningTitle = pdfInline(doc.subtitle ? `${doc.title} – ${doc.subtitle}` : doc.title)
   const lineTo = contentWidth(doc.orientation)
   return {
     pageSize: 'A4',
     pageOrientation: doc.orientation,
-    pageMargins: [MARGIN_X, 50, MARGIN_X, 44],
+    pageMargins: [MARGIN_X, MARGIN_TOP, MARGIN_X, MARGIN_BOTTOM],
     info: {
       title: doc.title,
       author: doc.generatedBy,
@@ -405,7 +528,7 @@ export function buildPdfDefinition(doc: ExportDocument): PdfDefinition {
               { svg: ORBIT_MARK_SVG, width: 11, height: 11 },
               { text: runningTitle, fontSize: 7.5, color: PDF_COLORS.muted, margin: [5, 1, 0, 0], width: '*' },
               {
-                text: doc.firm ? pdfText(doc.firm) : 'Orbit',
+                text: doc.firm ? pdfInline(doc.firm) : 'Orbit',
                 fontSize: 7.5,
                 color: PDF_COLORS.subtle,
                 alignment: 'right',

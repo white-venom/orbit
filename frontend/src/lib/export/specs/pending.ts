@@ -1,14 +1,17 @@
-// Pending devices: PCs and servers waiting for approval, and devices found by the network scan (no agent).
+// Pending devices: PCs and servers waiting for approval, devices found by the network scan (no agent), and the scan
+// finds an admin chose to ignore.
 import { api } from '@/lib/api'
 import { matchesPending, requestedRoomText } from '@/lib/pending'
 import { deviceNames } from '@/lib/setup'
 import { deviceTypeLabel, isRdpOnly } from '@/lib/status'
 import { KIND_LABEL, unknownDisplayName } from '@/lib/unknown-devices'
-import type { DeviceSummary } from '@/lib/types'
+import type { DeviceSummary, IgnoredDevice } from '@/lib/types'
 import { defineSpec, mono, section, text, time } from '../fields'
+import { matchesText } from '../model'
 
 interface PendingData {
   items: DeviceSummary[]
+  ignored: IgnoredDevice[] | null
 }
 
 export const spec = defineSpec<PendingData>({
@@ -24,7 +27,10 @@ export const spec = defineSpec<PendingData>({
       allLabel: 'All pending PCs',
     },
   ],
-  load: async () => ({ items: (await api.pending()).items }),
+  load: async () => {
+    const [pending, ignored] = await Promise.all([api.pending(), api.ignoredDevices().catch(() => null)])
+    return { items: pending.items, ignored: ignored?.items ?? null }
+  },
   sections: [
     section<PendingData, DeviceSummary>({
       key: 'devices',
@@ -69,6 +75,23 @@ export const spec = defineSpec<PendingData>({
         time<DeviceSummary>('seen', 'Last seen', (x) => x.last_seen_at),
       ],
       empty: 'The network scan found no unknown devices.',
+    }),
+    section<PendingData, IgnoredDevice>({
+      key: 'ignored',
+      title: 'Ignored devices',
+      description: 'Scan finds an admin hid from Pending (the scan keeps them hidden).',
+      optional: true,
+      when: (d) => d.ignored !== null,
+      rows: (d, f) => (d.ignored ?? []).filter((x) => !f.multi && matchesText(f.q ?? '', x.hostname, x.primary_ip, x.ignored_by)),
+      fields: [
+        mono<IgnoredDevice>('ip', 'IP address', (x) => x.primary_ip),
+        text<IgnoredDevice>('name', 'Name', (x) => (x.hostname && x.hostname !== x.primary_ip ? x.hostname : null), { width: 'wide' }),
+        text<IgnoredDevice>('kind', 'Looks like', (x) => (x.guessed_kind ? (KIND_LABEL[x.guessed_kind] ?? 'Unknown') : null)),
+        time<IgnoredDevice>('ignored', 'Ignored', (x) => x.ignored_at),
+        text<IgnoredDevice>('by', 'By', (x) => x.ignored_by),
+        time<IgnoredDevice>('seen', 'Last seen', (x) => x.last_seen_at, { optional: true }),
+      ],
+      empty: 'No ignored devices.',
     }),
   ],
 })

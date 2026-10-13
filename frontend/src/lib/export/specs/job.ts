@@ -19,6 +19,7 @@ export const spec = defineSpec<JobDetail>({
   title: 'Job',
   titleFrom: (j) => j.title,
   subtitleFrom: (j) => `${jobKindLabel(j.kind)} · job #${j.id}`,
+  fileNameFrom: (j) => `job-${j.id}`,
   filters: [
     {
       key: 'target_status',
@@ -59,12 +60,12 @@ export const spec = defineSpec<JobDetail>({
         text('hostname', 'Device', (t) => t.hostname, { width: 'wide' }),
         text('where', 'Branch › Room', (t) => (t.room_name ? `${t.branch_name} › ${t.room_name}` : (t.branch_name ?? 'No room')), { width: 'wide' }),
         status('status', 'Status', (t) => targetStatus[t.status]),
-        text('reason', 'Reason', (t) => t.reason, { width: 'wide' }),
+        text('reason', 'Reason', (t) => t.reason, { width: 'wide', multiline: true }),
         mono('exit', 'Exit code', (t) => t.exit_code, { align: 'right', width: 'narrow' }),
         num('attempts', 'Tries', (t) => t.attempts, { optional: true }),
         time('started', 'Started', (t) => t.started_at, { optional: true }),
         time('finished', 'Finished', (t) => t.finished_at, { optional: true }),
-        text('output', 'Output', (t) => t.output, { optional: true, width: 'wide' }),
+        text('output', 'Output', (t) => t.output, { optional: true, width: 'wide', multiline: true }),
       ],
       empty: 'No devices with this status.',
     }),

@@ -324,7 +324,7 @@ export const spec = defineSpec<Data>({
         text('where', 'Branch › Room', (e) => placeText(e.branch_name, e.room_name), { optional: true, width: 'wide' }),
         text('setting', 'Setting', (e) => e.setting_label, { width: 'wide' }),
         text('rule', 'Rule', (e) => `${e.mode}: ${e.value_label}`),
-        text('note', 'Note', (e) => e.note || null, { width: 'wide' }),
+        text('note', 'Note', (e) => e.note || null, { width: 'wide', multiline: true }),
         text('by', 'Set by', (e) => e.created_by),
         time('until', 'Until', (e) => e.until),
         custom('state', 'State', (e) => (e.active ? { status: 'info', text: 'Active' } : { status: 'unknown', text: 'Ended' }), { width: 'narrow' }),
@@ -356,7 +356,7 @@ function unlockFields(active: boolean) {
     text<Unlock>('host', 'Device', (u) => u.hostname, { width: 'wide' }),
     text<Unlock>('where', 'Branch › Room', (u) => placeText(u.branch_name, u.room_name), { optional: true, width: 'wide' }),
     text<Unlock>('setting', 'Setting', (u) => u.setting_label),
-    text<Unlock>('reason', 'Why', (u) => u.reason, { width: 'wide' }),
+    text<Unlock>('reason', 'Why', (u) => u.reason, { width: 'wide', multiline: true }),
     text<Unlock>('by', 'Unlocked by', (u) => u.created_by),
     time<Unlock>('from', 'From', (u) => u.starts_at),
     time<Unlock>('until', 'Until', (u) => u.until),
@@ -375,7 +375,7 @@ function requestFields(answered: boolean) {
     text<UsbRequest>('host', 'Device', (r) => r.hostname, { width: 'wide' }),
     text<UsbRequest>('where', 'Branch › Room', (r) => placeText(r.branch_name, r.room_name), { optional: true, width: 'wide' }),
     text<UsbRequest>('user', 'Asked by (name typed on the PC)', (r) => r.username),
-    text<UsbRequest>('reason', 'Why', (r) => r.reason, { width: 'wide' }),
+    text<UsbRequest>('reason', 'Why', (r) => r.reason, { width: 'wide', multiline: true }),
     text<UsbRequest>('for', 'For', (r) => durationLabel(r.minutes), { width: 'narrow' }),
     ...(answered
       ? [

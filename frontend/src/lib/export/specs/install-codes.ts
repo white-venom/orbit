@@ -12,8 +12,9 @@ interface CodesData {
 export const spec = defineSpec<CodesData>({
   page: 'install-codes',
   title: 'Install codes',
-  load: async () => {
-    const [codes, settings] = await Promise.all([setupApi.codes(), setupApi.settings().catch(() => null)])
+  load: async ({ rights }) => {
+    // The switch is a super admin's setting (the API refuses everyone else): not asked for otherwise.
+    const [codes, settings] = await Promise.all([setupApi.codes(), rights.isSuperAdmin ? setupApi.settings().catch(() => null) : Promise.resolve(null)])
     return { items: codes.items, total: codes.total, settings }
   },
   sections: [
@@ -21,6 +22,7 @@ export const spec = defineSpec<CodesData>({
       key: 'setting',
       title: 'Install code switch',
       kind: 'details',
+      superOnly: true,
       when: (d) => d.settings !== null,
       rows: (d) => (d.settings ? [d.settings] : []),
       fields: [custom('require', 'Orbit Setup asks for a code', (s) => requireCodeSummary(s.require_code))],

@@ -1,6 +1,6 @@
 // The Export dialog (T9): pick sections and fields, change the filters, page and title, see the real PDF, save it.
 // Loaded only when an Export button is clicked; the PDF is built in a worker (lib/export/pdf.worker.ts).
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import * as D from '@radix-ui/react-dialog'
 import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query'
 import {
@@ -33,13 +33,24 @@ import {
   PREVIEW_ROWS,
   ROW_CAP,
   saveChoice,
+  sectionCounts,
   setAllFields,
   setField,
   setSectionOn,
+  type BuiltDocument,
   type Rights,
 } from '@/lib/export/model'
 import { PdfMaker, saveFile } from '@/lib/export/pdf-client'
-import type { ExportChoice, ExportFilter, ExportFilterOption, ExportSection, ExportSpec, FilterValues, PageParams } from '@/lib/export/types'
+import type {
+  ExportChoice,
+  ExportFilter,
+  ExportFilterOption,
+  ExportSection,
+  ExportSpec,
+  FilterValues,
+  Orientation,
+  PageParams,
+} from '@/lib/export/types'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Input, NativeSelect } from '@/components/ui/form'
 import { ErrorState, Skeleton } from '@/components/ui/feedback'
@@ -54,6 +65,27 @@ function useDebounced<T>(value: T, ms: number): T {
     return () => clearTimeout(t)
   }, [value, ms])
   return v
+}
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+/** Arrow keys, Home and End move the choice of a tab list or radio group, and the focus with it. */
+function arrowKeys<T extends string>(e: KeyboardEvent, values: readonly T[], current: T, set: (v: T) => void, idPrefix: string) {
+  const i = values.indexOf(current)
+  const next =
+    e.key === 'ArrowRight' || e.key === 'ArrowDown'
+      ? (i + 1) % values.length
+      : e.key === 'ArrowLeft' || e.key === 'ArrowUp'
+        ? (i - 1 + values.length) % values.length
+        : e.key === 'Home'
+          ? 0
+          : e.key === 'End'
+            ? values.length - 1
+            : -1
+  if (next < 0) return
+  e.preventDefault()
+  set(values[next])
+  document.getElementById(`${idPrefix}-${values[next]}`)?.focus()
 }
 
 export function ExportDialog({ page, params, onClose }: { page: ExportPage; params: PageParams; onClose: () => void }) {
@@ -107,6 +139,8 @@ function DialogHead({ title, subtitle }: { title: string; subtitle: ReactNode })
 }
 
 type Saving = { pct: number } | null
+const TABS = ['options', 'preview'] as const
+const ORIENTATIONS: readonly Orientation[] = ['portrait', 'landscape']
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function ExportBody({ spec, params, onClose }: { spec: ExportSpec<any>; params: PageParams; onClose: () => void }) {
@@ -123,6 +157,7 @@ function ExportBody({ spec, params, onClose }: { spec: ExportSpec<any>; params: 
     setChoiceState(c)
     saveChoice(spec.page, c)
   }
+  // The page's filters (its own and its parts'), then each filter's default.
   const pageFilters = useMemo(() => initialFilters(spec, params), [spec, params])
   const [filters, setFilters] = useState<FilterValues>(pageFilters)
   const appliedFilters = useDebounced(filters, 450)
@@ -130,14 +165,23 @@ function ExportBody({ spec, params, onClose }: { spec: ExportSpec<any>; params: 
   const [note, setNote] = useState('')
   const previewNote = useDebounced(note, 500)
   const previewTitle = useDebounced(titleEdit, 500)
-  const [tab, setTab] = useState<'options' | 'preview'>('options')
+  const [tab, setTab] = useState<(typeof TABS)[number]>('options')
   const [loadText, setLoadText] = useState<string | null>(null)
   const [saving, setSaving] = useState<Saving>(null)
+  // The file name's date: the day the dialog was opened (India time).
+  const [openedAt] = useState(() => Date.now())
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   // ---- data ----
   const data = useQuery({
     queryKey: ['export-data', spec.page, params, appliedFilters],
-    queryFn: ({ signal }) => spec.load({ params, filters: appliedFilters, signal, progress: setLoadText }),
+    queryFn: ({ signal }) => spec.load({ params, filters: appliedFilters, signal, progress: setLoadText, rights }),
     placeholderData: keepPreviousData,
     staleTime: 30_000,
     retry: false,
@@ -162,10 +206,25 @@ function ExportBody({ spec, params, onClose }: { spec: ExportSpec<any>; params: 
   const optionsKey = JSON.stringify(loadedOptions)
   const info = useQuery({ queryKey: ['export-info'], queryFn: exportApi.info, staleTime: 5 * 60_000, retry: false })
 
-  const sections = useMemo(() => availableSections(spec, rights, data.data), [spec, rights, data.data])
-  const autoTitle = data.data && spec.titleFrom ? spec.titleFrom(data.data, params) : spec.title
+  const sections = useMemo(() => {
+    try {
+      return availableSections(spec, rights, data.data)
+    } catch {
+      return availableSections(spec, rights)
+    }
+  }, [spec, rights, data.data])
+  const fromData = <T,>(fn: ((d: unknown, p: PageParams) => T | undefined) | undefined, fallback: T): T => {
+    if (!data.data || !fn) return fallback
+    try {
+      return fn(data.data, params) ?? fallback
+    } catch {
+      return fallback
+    }
+  }
+  const autoTitle = fromData(spec.titleFrom, spec.title)
   const title = titleEdit ?? autoTitle
-  const subtitle = data.data && spec.subtitleFrom ? (spec.subtitleFrom(data.data, params) ?? null) : null
+  const subtitle = fromData<string | null>(spec.subtitleFrom, null)
+  const fileName = exportFileName(spec.page, openedAt, fromData<string | null>(spec.fileNameFrom, null))
 
   // ---- the preview document (first rows of each table) ----
   const generatedBy = user ? user.full_name || user.username : 'Unknown'
@@ -173,20 +232,25 @@ function ExportBody({ spec, params, onClose }: { spec: ExportSpec<any>; params: 
     () => filterSummary(spec, appliedFilters, tree.data, JSON.parse(optionsKey) as Record<string, ExportFilterOption[]>),
     [spec, appliedFilters, tree.data, optionsKey],
   )
-  const previewDoc = useMemo(() => {
-    if (!data.data) return null
-    return buildDocument(spec, data.data, choice, appliedFilters, rights, {
-      title: previewTitle ?? autoTitle,
-      subtitle,
-      note: previewNote,
-      firm: info.data?.firm_name,
-      generatedBy,
-      // The preview shows when its data was loaded; the saved file gets the time it is saved.
-      generatedAt: data.dataUpdatedAt,
-      filters: summary,
-      rowLimit: PREVIEW_ROWS,
-      preview: true,
-    })
+  const previewDoc = useMemo((): { built: BuiltDocument | null; error: string | null } => {
+    if (!data.data) return { built: null, error: null }
+    try {
+      const built = buildDocument(spec, data.data, choice, appliedFilters, rights, {
+        title: previewTitle ?? autoTitle,
+        subtitle,
+        note: previewNote,
+        firm: info.data?.firm_name,
+        generatedBy,
+        // The preview shows when its data was loaded; the saved file gets the time it is saved.
+        generatedAt: data.dataUpdatedAt,
+        filters: summary,
+        rowLimit: PREVIEW_ROWS,
+        preview: true,
+      })
+      return { built, error: null }
+    } catch (e) {
+      return { built: null, error: errorText(e) }
+    }
   }, [spec, data.data, data.dataUpdatedAt, choice, appliedFilters, rights, previewTitle, autoTitle, subtitle, previewNote, info.data, generatedBy, summary])
 
   // One PDF worker for as long as the dialog is open.
@@ -204,14 +268,17 @@ function ExportBody({ spec, params, onClose }: { spec: ExportSpec<any>; params: 
   const [previewBusy, setPreviewBusy] = useState(false)
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [shownPages, setShownPages] = useState<number | null>(null)
+  const isSaving = !!saving
   useEffect(() => {
     const m = maker.current
-    if (!previewDoc || !m) return
+    // While a file is being built, the preview waits (its options are locked anyway).
+    if (!previewDoc.built || !m || isSaving) return
+    const doc = previewDoc.built.doc
     let stale = false
     setPreviewBusy(true)
     m.dropQueued()
     const t = setTimeout(() => {
-      m.render(previewDoc.doc).then(
+      m.render(doc).then(
         (r) => {
           if (stale) return
           setPreview(r)
@@ -220,7 +287,7 @@ function ExportBody({ spec, params, onClose }: { spec: ExportSpec<any>; params: 
         },
         (e: unknown) => {
           if (stale || (e instanceof DOMException && e.name === 'AbortError')) return
-          setPreviewError(e instanceof Error ? e.message : 'The preview could not be built')
+          setPreviewError(errorText(e))
           setPreviewBusy(false)
         },
       )
@@ -229,54 +296,58 @@ function ExportBody({ spec, params, onClose }: { spec: ExportSpec<any>; params: 
       stale = true
       clearTimeout(t)
     }
-  }, [previewDoc])
+  }, [previewDoc, isSaving])
 
   // ---- totals for the footer and the cap notice ----
   const chosen = sections.filter((s) => choice.sections[s.key]?.on && pickedFields(s, choice).length > 0)
   const counts = useMemo(() => {
-    const out: Record<string, number> = {}
-    if (!data.data) return out
-    for (const s of sections) {
-      if (s.kind === 'details') continue
-      try {
-        out[s.key] = s.rows(data.data, appliedFilters).length
-      } catch {
-        out[s.key] = 0
-      }
+    if (!data.data) return {}
+    try {
+      return sectionCounts(spec, data.data, appliedFilters, rights)
+    } catch {
+      return {}
     }
-    return out
-  }, [sections, data.data, appliedFilters])
-  const totalRows = chosen.reduce((n, s) => n + Math.min(counts[s.key] ?? 0, ROW_CAP), 0)
-  const capped = chosen.filter((s) => (counts[s.key] ?? 0) > ROW_CAP)
-  const previewCut = chosen.some((s) => (counts[s.key] ?? 0) > PREVIEW_ROWS)
+  }, [spec, data.data, appliedFilters, rights])
+  const totalRows = chosen.reduce((n, s) => n + (counts[s.key]?.printed ?? 0), 0)
+  // Cut: more rows than the file takes, or (paged lists) more on the server than were loaded.
+  const capped = chosen.filter((s) => (counts[s.key]?.total ?? 0) > (counts[s.key]?.printed ?? 0))
+  const previewCut = chosen.some((s) => (counts[s.key]?.rows ?? 0) > PREVIEW_ROWS)
   const filtersPending = JSON.stringify(filters) !== JSON.stringify(appliedFilters) || data.isFetching
-  const canSave = !!data.data && chosen.length > 0 && !saving && !filtersPending
+  const buildError = previewDoc.error
+  const canSave = !!data.data && chosen.length > 0 && !saving && !filtersPending && !buildError
 
   async function save() {
     const m = maker.current
     if (!data.data || !m) return
+    let built: BuiltDocument
+    try {
+      built = buildDocument(spec, data.data, choice, appliedFilters, rights, {
+        title,
+        subtitle,
+        note,
+        firm: info.data?.firm_name,
+        generatedBy,
+        generatedAt: Date.now(),
+        filters: summary,
+        rowLimit: ROW_CAP,
+      })
+    } catch (e) {
+      toast.error(`The PDF could not be made: ${errorText(e)}`)
+      return
+    }
     setSaving({ pct: 0 })
     m.dropQueued()
-    const built = buildDocument(spec, data.data, choice, appliedFilters, rights, {
-      title,
-      subtitle,
-      note,
-      firm: info.data?.firm_name,
-      generatedBy,
-      generatedAt: Date.now(),
-      filters: summary,
-      rowLimit: ROW_CAP,
-    })
     try {
-      const r = await m.render(built.doc, (pct) => setSaving({ pct }))
-      const name = exportFileName(spec.page)
-      saveFile(r.bytes, name)
-      toast.success(`Saved ${name}: ${r.pages} ${r.pages === 1 ? 'page' : 'pages'}, ${formatNumber(built.rows)} rows`)
-      // The audit entry: who exported which page, sections and how many rows (never the data itself).
+      // A save is never dropped for a newer preview (only previews are replaced).
+      const r = await m.render(built.doc, (pct) => setSaving({ pct }), 'save')
+      saveFile(r.bytes, fileName)
+      toast.success(`Saved ${fileName}: ${r.pages} ${r.pages === 1 ? 'page' : 'pages'}, ${formatNumber(built.rows)} rows`)
+      // The audit entry: who exported which page, sections and how many rows (never the data itself). Best effort.
       exportApi
         .log({
           page: spec.page,
           title: built.doc.title,
+          note: built.doc.note,
           sections: built.sectionKeys,
           rows: built.rows,
           device_id: spec.page === 'device' && params.id != null ? Number(params.id) : null,
@@ -284,24 +355,38 @@ function ExportBody({ spec, params, onClose }: { spec: ExportSpec<any>; params: 
         .catch(() => undefined)
       onClose()
     } catch (e) {
-      if (!(e instanceof DOMException && e.name === 'AbortError')) toast.error(e instanceof Error ? `The PDF could not be built: ${e.message}` : 'The PDF could not be built')
+      // Closing the dialog cancels the build on purpose; any other failure is said.
+      if (!mounted.current) return
+      toast.error(`The PDF could not be built: ${errorText(e)}`)
       setSaving(null)
     }
   }
 
-  const fileName = exportFileName(spec.page)
+  const pagesShown = shownPages ?? preview?.pages ?? null
+  const sameAsPage = JSON.stringify(filters) === JSON.stringify(pageFilters)
   return (
     <>
-      <DialogHead title="Export to PDF" subtitle={<>{spec.title}: pick what goes into the file. It is saved as <span className="font-mono text-xs">{fileName}</span>.</>} />
+      <DialogHead
+        title="Export to PDF"
+        subtitle={
+          <>
+            {spec.title}: pick what goes into the file. It is saved as <span className="font-mono text-xs">{fileName}</span>.
+          </>
+        }
+      />
       {/* Phones and narrow windows: options and preview are two tabs. */}
       <div className="flex gap-1 border-b border-border px-3 py-2 lg:hidden" role="tablist" aria-label="Export">
-        {(['options', 'preview'] as const).map((t) => (
+        {TABS.map((t) => (
           <button
             key={t}
+            id={`export-tab-${t}`}
             type="button"
             role="tab"
             aria-selected={tab === t}
+            aria-controls={`export-panel-${t}`}
+            tabIndex={tab === t ? 0 : -1}
             onClick={() => setTab(t)}
+            onKeyDown={(e) => arrowKeys(e, TABS, tab, setTab, 'export-tab')}
             className={cn(
               'inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md text-sm font-medium transition-colors duration-[120ms] [&_svg]:size-4',
               tab === t ? 'bg-surface-3 text-text' : 'text-muted hover:bg-surface-2 hover:text-text',
@@ -314,8 +399,14 @@ function ExportBody({ spec, params, onClose }: { spec: ExportSpec<any>; params: 
       </div>
       <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(340px,400px)_1fr]">
         {/* ---- options ---- */}
-        <div className={cn('min-h-0 overflow-y-auto border-border px-5 py-4 lg:block lg:border-r', tab === 'options' ? 'block' : 'hidden')}>
-          <div className="flex flex-col gap-5">
+        <div
+          id="export-panel-options"
+          role="tabpanel"
+          aria-labelledby="export-tab-options"
+          className={cn('min-h-0 overflow-y-auto border-border px-5 py-4 lg:block lg:border-r', tab === 'options' ? 'block' : 'hidden')}
+        >
+          {/* Locked while the file is built, so the file is exactly what was picked. */}
+          <fieldset disabled={!!saving} className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0 disabled:opacity-70">
             <LabeledField label="Title" htmlFor="export-title">
               <Input id="export-title" value={title} maxLength={120} onChange={(e) => setTitleEdit(e.target.value)} />
             </LabeledField>
@@ -345,7 +436,7 @@ function ExportBody({ spec, params, onClose }: { spec: ExportSpec<any>; params: 
               ) : (
                 <ul className="flex flex-col gap-2">
                   {sections.map((s) => (
-                    <SectionChooser key={s.key} section={s} choice={choice} rows={counts[s.key]} onChange={setChoice} single={sections.length === 1} />
+                    <SectionChooser key={s.key} section={s} choice={choice} count={counts[s.key]} onChange={setChoice} single={sections.length === 1} />
                   ))}
                 </ul>
               )}
@@ -357,12 +448,12 @@ function ExportBody({ spec, params, onClose }: { spec: ExportSpec<any>; params: 
                   <h3 id="export-filters" className="text-sm font-semibold">
                     Filters
                   </h3>
-                  {JSON.stringify(filters) !== JSON.stringify(pageFilters) ? (
-                    <LinkButton onClick={() => setFilters(pageFilters)}>
-                      <RotateCcw className="size-3.5" aria-hidden /> Same as the page
-                    </LinkButton>
-                  ) : (
+                  {sameAsPage ? (
                     <span className="text-xs text-subtle">Same as the page</span>
+                  ) : (
+                    <LinkButton onClick={() => setFilters(pageFilters)}>
+                      <RotateCcw className="size-3.5" aria-hidden /> Back to the page's filters
+                    </LinkButton>
                   )}
                 </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
@@ -386,13 +477,16 @@ function ExportBody({ spec, params, onClose }: { spec: ExportSpec<any>; params: 
                 Page (A4)
               </h3>
               <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-labelledby="export-page">
-                {(['portrait', 'landscape'] as const).map((o) => (
+                {ORIENTATIONS.map((o) => (
                   <button
                     key={o}
+                    id={`export-orientation-${o}`}
                     type="button"
                     role="radio"
                     aria-checked={choice.orientation === o}
+                    tabIndex={choice.orientation === o ? 0 : -1}
                     onClick={() => setChoice({ ...choice, orientation: o })}
+                    onKeyDown={(e) => arrowKeys(e, ORIENTATIONS, choice.orientation, (v) => setChoice({ ...choice, orientation: v }), 'export-orientation')}
                     className={cn(
                       'flex h-10 items-center justify-center gap-2 rounded-md border text-sm transition-colors duration-[120ms] [&_svg]:size-4',
                       choice.orientation === o
@@ -419,15 +513,21 @@ function ExportBody({ spec, params, onClose }: { spec: ExportSpec<any>; params: 
                 placeholder="For the monthly IT review"
               />
             </LabeledField>
-          </div>
+          </fieldset>
         </div>
 
         {/* ---- preview ---- */}
-        <div className={cn('min-h-0 flex-col bg-surface-2 lg:flex', tab === 'preview' ? 'flex' : 'hidden')}>
+        <div
+          id="export-panel-preview"
+          role="tabpanel"
+          aria-labelledby="export-tab-preview"
+          className={cn('min-h-0 flex-col bg-surface-2 lg:flex', tab === 'preview' ? 'flex' : 'hidden')}
+        >
           <div className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-surface px-4 py-2 text-sm">
             <span className="font-medium">Preview</span>
             <span className="text-muted" data-testid="export-page-count">
-              {shownPages ?? preview?.pages ? `${shownPages ?? preview?.pages} ${(shownPages ?? preview?.pages) === 1 ? 'page' : 'pages'}` : null}
+              {/* A cut preview has fewer pages than the file: it says so. */}
+              {pagesShown ? `${pagesShown} ${previewCut ? 'preview ' : ''}${pagesShown === 1 ? 'page' : 'pages'}` : null}
             </span>
             {data.isFetching || previewBusy ? (
               <span className="inline-flex items-center gap-1.5 text-xs text-subtle" role="status">
@@ -439,9 +539,10 @@ function ExportBody({ spec, params, onClose }: { spec: ExportSpec<any>; params: 
           </div>
           {/* Focusable, so the pages can be scrolled with the keyboard too. */}
           <div className="min-h-0 flex-1 overflow-y-auto p-4 focus-visible:outline-2 focus-visible:outline-ring sm:p-6" tabIndex={0} role="region" aria-label="PDF preview">
-
             {data.isError && !data.data ? (
               <ErrorState error={data.error} onRetry={() => void data.refetch()} />
+            ) : buildError ? (
+              <ErrorState error={new Error(`The export could not be made: ${buildError}`)} />
             ) : previewError ? (
               <ErrorState error={new Error(previewError)} />
             ) : chosen.length === 0 && data.data ? (
@@ -466,11 +567,11 @@ function ExportBody({ spec, params, onClose }: { spec: ExportSpec<any>; params: 
               </span>
             </span>
           ) : capped.length ? (
-            <span className="flex items-start gap-1.5 text-warn">
+            <span className="flex items-start gap-1.5 text-warn" data-testid="export-cap-warning">
               <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
               <span>
-                {capped.map((s) => `${s.title} has ${formatNumber(counts[s.key])} rows`).join('; ')}. The PDF holds the first {formatNumber(ROW_CAP)} of each: narrow
-                the filters to export the rest.
+                {capped.map((s) => `${s.title}: ${formatNumber(counts[s.key].printed)} of ${formatNumber(counts[s.key].total)} rows`).join('; ')} go
+                into the file. Narrow the filters to export the rest.
               </span>
             </span>
           ) : data.data ? (
@@ -493,7 +594,7 @@ function ExportBody({ spec, params, onClose }: { spec: ExportSpec<any>; params: 
 
 function LinkButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
-    <button type="button" onClick={onClick} className="inline-flex items-center gap-1 text-xs font-medium text-link hover:underline">
+    <button type="button" onClick={onClick} className="inline-flex items-center gap-1 text-xs font-medium text-link hover:underline disabled:opacity-60">
       {children}
     </button>
   )
@@ -515,13 +616,13 @@ function LabeledField({ label, htmlFor, help, children }: { label: string; htmlF
 function SectionChooser<D>({
   section,
   choice,
-  rows,
+  count,
   onChange,
   single,
 }: {
   section: ExportSection<D>
   choice: ExportChoice
-  rows: number | undefined
+  count: { rows: number; total: number; printed: number } | undefined
   onChange: (c: ExportChoice) => void
   single: boolean
 }) {
@@ -539,9 +640,11 @@ function SectionChooser<D>({
             label={
               <span className="flex flex-wrap items-baseline gap-x-2">
                 <span className="font-medium">{section.title}</span>
-                {rows !== undefined ? (
-                  <span className="text-xs font-normal text-subtle">
-                    {formatNumber(rows)} {rows === 1 ? 'row' : 'rows'}
+                {count ? (
+                  <span className={cn('text-xs font-normal', count.total > count.printed ? 'text-warn' : 'text-subtle')}>
+                    {count.total > count.printed
+                      ? `${formatNumber(count.printed)} of ${formatNumber(count.total)} rows`
+                      : `${formatNumber(count.rows)} ${count.rows === 1 ? 'row' : 'rows'}`}
                   </span>
                 ) : null}
               </span>

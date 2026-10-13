@@ -54,6 +54,7 @@ import { RangeSwitch } from '@/components/data-usage'
 import { RequestsTab, RequestsTabLabel } from '@/components/restriction-requests'
 import { SiteListEditor } from '@/components/site-list-editor'
 import { ExportButton } from '@/components/export/export-button'
+import { useExportFilters } from '@/lib/export/page-filters'
 
 const TABS = ['profiles', 'assignments', 'compliance', 'unlocks', 'requests', 'blocked'] as const
 type Tab = (typeof TABS)[number]
@@ -1062,6 +1063,8 @@ function UnlocksTab() {
 
 function BlockedTab() {
   const [days, setDays] = useState(30)
+  // The Export button starts on this period.
+  useExportFilters('restrictions', { days })
   const q = useQuery({ queryKey: ['restrictions', 'blocked', days], queryFn: () => restrictionsApi.blocked({ days }) })
   const cols: Column<Blocked>[] = [
     {

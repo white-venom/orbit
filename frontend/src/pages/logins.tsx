@@ -25,6 +25,7 @@ import { Input, NativeSelect } from '@/components/ui/form'
 import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { ExportButton } from '@/components/export/export-button'
+import { istDayOf, useExportFilters } from '@/lib/export/page-filters'
 
 const PAGE_SIZE = 100
 
@@ -203,6 +204,8 @@ export function LogonHistory({ deviceId }: { deviceId?: number }) {
   const [range, setRange] = useState<LogonRange>('7d')
   const [page, setPage] = useState(0)
   const from = useMemo(() => logonRangeStart(range), [range])
+  // The Export button starts on what this list shows (the Login history page; a device page's logins dates).
+  useExportFilters(deviceId === undefined ? 'logins' : 'device', deviceId === undefined ? { username: user.trim(), event, range } : { from: istDayOf(from) })
   const q = useLogons({
     device_id: deviceId,
     username: user.trim(),

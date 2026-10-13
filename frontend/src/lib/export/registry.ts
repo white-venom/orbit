@@ -55,6 +55,6 @@ export interface ExportInfo {
 export const exportApi = {
   info: () => apiGet<ExportInfo>('/exports/info'),
   /** The audit entry for a saved PDF (page, sections, rows). */
-  log: (b: { page: string; title: string; sections: string[]; rows: number; device_id?: number | null }) =>
+  log: (b: { page: string; title: string; note?: string; sections: string[]; rows: number; device_id?: number | null }) =>
     apiPost<void>('/exports/log', b),
 }

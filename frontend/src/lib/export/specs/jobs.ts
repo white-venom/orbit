@@ -60,7 +60,8 @@ export const spec = defineSpec<JobsData>({
       key: 'jobs',
       title: 'Control jobs',
       rows: (d) => d.items,
-      note: (d) => cutNote(d.items.length, d.total, 'jobs'),
+      note: (d) => cutNote(d.items.length, d.total, 'jobs', 'newest', 'Pick one kind or status to export the rest.'),
+      total: (d) => d.total,
       fields: [
         text('id', 'Job number', (j) => `#${j.id}`, { width: 'narrow' }),
         text('title', 'Job', (j) => j.title, { width: 'wide' }),

@@ -24,10 +24,11 @@ export const spec = defineSpec<MessagesData>({
       title: 'Sent messages',
       description: 'Newest first. The page shows the last 20; this export has more.',
       rows: (d) => d.items,
-      note: (d) => cutNote(d.items.length, d.total, 'messages'),
+      note: (d) => cutNote(d.items.length, d.total, 'messages', 'newest', 'Older messages are on the Jobs page.'),
+      total: (d) => d.total,
       fields: [
         time('sent', 'Sent', (j) => j.created_at),
-        text('text', 'Message', (j) => jobText(j) || null, { width: 'wide' }),
+        text('text', 'Message', (j) => jobText(j) || null, { width: 'wide', multiline: true }),
         text('to', 'To', (j) => j.devices_label || null, { width: 'wide' }),
         text('by', 'By', (j) => j.created_by || null),
         status('result', 'Result', (j) => jobStatusView(j)),

@@ -30,7 +30,7 @@ export const spec = defineSpec<{ items: SoftwarePackage[]; total: number }>({
         ),
         mono('args', 'Silent-install arguments', (p) => p.install_args, { width: 'wide' }),
         text('detect', 'Skip PCs that already have', (p) => p.detect_name || null, { optional: true }),
-        text('notes', 'Notes', (p) => p.notes || null, { optional: true, width: 'wide' }),
+        text('notes', 'Notes', (p) => p.notes || null, { optional: true, width: 'wide', multiline: true }),
         text('file', 'File name', (p) => p.file_name, { optional: true, width: 'wide' }),
         mono('sha', 'SHA-256', (p) => shortSha(p.sha256), { optional: true }),
         time('uploaded', 'Uploaded', (p) => p.created_at),

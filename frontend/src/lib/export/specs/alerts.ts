@@ -36,7 +36,7 @@ export const spec = defineSpec<AlertsData>({
     },
     { key: 'q', label: 'Search', type: 'text', placeholder: 'Title or device' },
   ],
-  load: async ({ filters, signal, progress }) => {
+  load: async ({ filters, signal, progress, rights }) => {
     const status = (filters.status || 'open') as AlertStatus
     const severity = (filters.severity || undefined) as AlertSeverity | undefined
     const [list, rules] = await Promise.all([
@@ -45,7 +45,8 @@ export const spec = defineSpec<AlertsData>({
         pageSize: 200,
         onProgress: (n, total) => progress(`Loading alerts: ${n} of ${total}`),
       }),
-      alertsApi.rules().catch(() => null),
+      // The rules are a super admin's (the API refuses everyone else): not asked for otherwise.
+      rights.isSuperAdmin ? alertsApi.rules().catch(() => null) : Promise.resolve(null),
     ])
     return { items: list.items, total: list.total, rules }
   },
@@ -55,7 +56,8 @@ export const spec = defineSpec<AlertsData>({
       title: 'Alerts',
       description: 'One row per alert in the chosen list, newest first.',
       rows: (d) => d.items,
-      note: (d) => cutNote(d.items.length, d.total, 'alerts'),
+      note: (d) => cutNote(d.items.length, d.total, 'alerts', 'newest', 'Pick one status or severity to export the rest.'),
+      total: (d) => d.total,
       fields: [
         custom<AlertItem>('severity', 'Severity', (a) => ({ status: severityKind[a.severity], text: severityLabel[a.severity] }), { width: 'narrow' }),
         text<AlertItem>('title', 'Alert', (a) => a.title, { width: 'wide' }),

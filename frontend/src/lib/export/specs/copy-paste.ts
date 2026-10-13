@@ -88,7 +88,8 @@ export const spec = defineSpec<ClipboardReport>({
       description: 'Each copy and each file copied to a USB drive. The copied text itself is never printed.',
       perm: 'reports.clipboard',
       rows: (d) => d.items,
-      note: (d) => (d.truncated ? cutNote(d.items.length, d.total_rows, 'copies') : null),
+      note: (d) => (d.truncated ? cutNote(d.items.length, d.total_rows, 'copies', 'newest', 'Pick shorter dates, one user or one PC to export the rest.') : null),
+      total: (d) => d.total_rows,
       fields: [
         time('time', 'Time', (r) => r.at),
         text('user', 'User', (r) => r.username),

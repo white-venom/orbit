@@ -13,7 +13,7 @@ import {
   MONITOR_FILTERS,
 } from '@/lib/device-columns'
 import { downUpLabel, DATA_SORT_LABEL } from '@/lib/data-usage'
-import { formatBytesGb } from '@/lib/format'
+import { formatBps, formatBytesGb } from '@/lib/format'
 import { notReportedLabel } from '@/lib/security'
 import { deviceStatus, deviceTypeLabel, internetView } from '@/lib/status'
 import type { DeviceSummary, DeviceType } from '@/lib/types'
@@ -76,6 +76,11 @@ export function deviceFields() {
       { optional: true },
     ),
     mono<DeviceSummary>('serial', 'Serial', (d) => d.serial, { optional: true }),
+    // The page's live "Network down / up" column (the rate when the list was loaded).
+    custom<DeviceSummary>('net', 'Network now (down / up)', (d) => (d.rx_bps == null && d.tx_bps == null ? null : `${formatBps(d.rx_bps)} / ${formatBps(d.tx_bps)}`), {
+      optional: true,
+      align: 'right',
+    }),
   ]
 }
 
@@ -158,7 +163,9 @@ export const spec = defineSpec<DevicesData>({
         const rows = f.monitors ? d.items.filter(hasMultipleMonitors) : d.items
         return f.sort === 'data_today' ? rows : [...rows].sort((a, b) => a.hostname.localeCompare(b.hostname, undefined, { numeric: true }))
       },
-      note: (d) => cutNote(Math.min(d.items.length, ROW_CAP), d.total, 'devices'),
+      note: (d, f) => (f.monitors ? null : cutNote(Math.min(d.items.length, ROW_CAP), d.total, 'devices', 'first', 'Pick a branch, room or type to export the rest.')),
+      // The server's count, unless the monitors filter (applied here) leaves some of them out.
+      total: (d, f) => (f.monitors ? undefined : d.total),
       fields: deviceFields(),
       empty: 'No devices match these filters.',
     }),

@@ -22,7 +22,7 @@ export const spec = defineSpec<{ items: Script[]; total: number }>({
         mono('sha', 'SHA-256', (s) => shortSha(s.sha256), { optional: true }),
         time('updated', 'Changed', (s) => s.updated_at, { optional: true }),
         text('updated_by', 'Changed by', (s) => s.updated_by || s.created_by || null, { optional: true }),
-        mono('body', 'Script text', (s) => s.body, { optional: true, width: 'wide' }),
+        mono('body', 'Script text', (s) => s.body, { optional: true, width: 'wide', multiline: true }),
       ],
       empty: 'No scripts yet.',
     }),
