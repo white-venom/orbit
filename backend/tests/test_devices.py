@@ -81,6 +81,7 @@ DETAIL_KEYS = SUMMARY_KEYS | {
     "users_totals",
     "last_logons",
     "remote",
+    "remote_link",  # T7 (test_remote_link.py)
     "zabbix_host_id",
     "agent_version",
     "notes",

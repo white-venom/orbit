@@ -47,6 +47,7 @@ RULES: list[Rule] = [
     Rule("pc.antivirus_off", "Antivirus is off", "warning", "PC"),
     Rule("pc.risky_software", "Risky software installed", "warning", "PC"),
     Rule("pc.disk_health", "Disk health warning", "warning", "PC"),
+    Rule("pc.remote_link", "Remote control broken", "warning", "PC"),
     Rule("hardware.change", "Hardware changed (RAM or a disk removed...)", "warning", "PC"),
     Rule("server.offline", "Server or RDP server offline", "critical", "Network"),
     Rule("line.down", "Exchange line down or losing packets", "critical", "Network"),
@@ -569,6 +570,7 @@ def sync_status(db: Session, now: datetime, provider: Any = None) -> None:
     _reconcile(db, "pc.disk_health", disk_want)
     _reconcile(db, "pc.antivirus_off", av_want)
     _reconcile(db, "pc.risky_software", sw_want, reason="Removed")
+    _remote_link_alerts(db, agent, now)
 
     # Phase 3: an agent that went silent after a restriction change (RestrictionDeviceStatus.silent_at).
     from .models import RestrictionDeviceStatus
@@ -619,6 +621,49 @@ def sync_status(db: Session, now: datetime, provider: Any = None) -> None:
             room_id=d.room_id,
         )
     _reconcile(db, "device.pending", pending_want, reason="Approved or removed")
+
+
+REMOTE_SINCE = "alerts.remote_link_since"  # AppSetting row: {device id: when its link was first seen broken}
+REMOTE_BROKEN_FOR = timedelta(hours=1)
+
+
+def _remote_link_alerts(db: Session, devices: list[Any], now: datetime) -> None:
+    """Remote control broken on an approved agent device for over an hour (app/remote_link.py); resolved by itself
+    when it works again. When it started is kept in REMOTE_SINCE (a short blip never raises an alert)."""
+    from .remote_link import link_states
+    from .timeutil import as_utc, iso, parse_ts
+
+    row = db.get(AppSetting, REMOTE_SINCE)
+    old = row.value if row is not None and isinstance(row.value, dict) else {}
+    since: dict[str, str] = {}
+    want: dict[str, dict[str, Any]] = {}
+    links = link_states(db, devices) if devices else {}  # MeshCentral's list is judged by the real clock
+    for d in devices:
+        link = links.get(d.id)
+        if link is None or not link.broken:
+            continue
+        first = parse_ts(str(old.get(str(d.id)) or "")) or now
+        since[str(d.id)] = iso(first)
+        if now - as_utc(first) < REMOTE_BROKEN_FOR:
+            continue
+        av = {"yes": " (antivirus)", "likely": " (probably an antivirus)"}.get(link.antivirus, "")
+        want[f"remote_link:{d.id}"] = dict(
+            severity="warning",
+            title=f"Remote control broken on {d.hostname}{av}"[:255],
+            summary=" ".join(x for x in (link.reason, link.fix) if x)[:1000] or None,
+            device_id=d.id,
+            room_id=d.room_id,
+            detail={"state": link.state, "antivirus": link.antivirus},
+            at=first,
+        )
+    if since != old:
+        if row is None:
+            row = AppSetting(key=REMOTE_SINCE)
+            db.add(row)
+        row.value = since
+        row.updated_by = "alerts"
+        row.updated_at = now
+    _reconcile(db, "pc.remote_link", want, reason="Remote control works again")
 
 
 def alerts_sync(db: Session, provider: Any = None, now: datetime | None = None) -> None:

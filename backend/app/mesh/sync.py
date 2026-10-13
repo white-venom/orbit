@@ -36,7 +36,8 @@ SYNC_STATE = SyncState()
 
 def sync_nodes(db: Session, mesh: MeshApi) -> int:
     """Upserts every node MeshCentral lists; nodes it no longer lists are marked offline (kept). Returns the
-    number of nodes seen."""
+    number of nodes seen. updated_at = the last sync that listed the node: a node MeshCentral no longer lists keeps an
+    older one, which is how app/remote_link.py tells "MeshCentral doesn't know this node" apart."""
     now = utcnow()
     seen = mesh.list_nodes()
     rows = {n.node_id: n for n in db.scalars(select(MeshNode))}
@@ -55,9 +56,21 @@ def sync_nodes(db: Session, mesh: MeshApi) -> int:
     for gone in rows.values():
         if gone.online:
             gone.online = False
-            gone.updated_at = now
     db.commit()
     return len(seen)
+
+
+def _relink_repaired(db: Session) -> None:
+    """A PC whose MeshCentral agent was just repaired ("Repair remote control") is linked to its new node as soon as
+    MeshCentral lists it (app/device_identity.relink_after_repairs). Never fails the sync."""
+    from ..device_identity import relink_after_repairs
+
+    try:
+        if relink_after_repairs(db):
+            db.commit()
+    except Exception:
+        db.rollback()
+        log.exception("re-linking repaired MeshCentral agents failed")
 
 
 def run_sync(factory: sessionmaker[Session], mesh: MeshApi, state: SyncState = SYNC_STATE) -> int:
@@ -66,6 +79,7 @@ def run_sync(factory: sessionmaker[Session], mesh: MeshApi, state: SyncState = S
     try:
         with factory() as db:
             n = sync_nodes(db, mesh)
+            _relink_repaired(db)
     except MeshError as exc:
         state.last_error = str(exc)[:300]
         raise

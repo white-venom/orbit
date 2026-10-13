@@ -36,11 +36,33 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from .config import Settings
 from .linux import family_of
-from .mesh import MeshApi, MeshError, MeshUnavailableError
+from .mesh import MeshApi, MeshError, MeshUnavailableError, MeshUnknownNodeError
 from .models import ControlJob, ControlJobTarget, Device, MeshNode, User
 from .timeutil import as_utc, utcnow
 
 log = logging.getLogger("orbit.jobs")
+
+WAITING = "Waiting for the PC to come online"
+
+
+def _waiting_reason(db: Session, device: Device, cache: dict[str, Any]) -> str:
+    """Why a target waits: the PC is off, or (T7) its remote-control link is broken (then the plain reason, e.g.
+    MeshCentral doesn't know its MeshCentral agent), so nobody waits a day for a screenshot that can't come."""
+    from .remote_link import BROKEN_STATES, LinkFacts, MeshView, link_state
+
+    try:
+        with db.begin_nested():  # read only; a failure must not spoil the round's transaction
+            facts = cache.get("facts")
+            if facts is None:
+                facts = cache["facts"] = LinkFacts(view=MeshView.load(db))
+            link = link_state(db, device, facts)
+    except Exception:
+        log.exception("remote-control state of device %s failed", device.id)
+        return WAITING
+    if link.state in BROKEN_STATES and link.reason:
+        return f"Waiting: {link.reason}"[:255]
+    return WAITING
+
 
 MAX_OUTPUT = 64_000  # characters of command output kept per device
 DEFAULT_EXPIRES = timedelta(hours=24)  # a PC that is off this long ends "expired"
@@ -294,6 +316,7 @@ class JobRunner:
             self._time_out(db, now)
             self._sweep(db, now)
             online = {n.node_id: n.online for n in db.scalars(select(MeshNode))}
+            link_facts: dict[str, Any] = {}  # loaded once a round, only when a target starts to wait
             due = db.scalars(
                 select(ControlJobTarget)
                 .join(ControlJob, ControlJob.id == ControlJobTarget.job_id)
@@ -323,7 +346,7 @@ class JobRunner:
                     continue
                 if handler.needs_online and not online.get(node, False):
                     if t.status != "waiting":
-                        t.status, t.reason, t.updated_at = "waiting", "Waiting for the PC to come online", now
+                        t.status, t.reason, t.updated_at = "waiting", _waiting_reason(db, device, link_facts), now
                     continue
                 with self._lock:
                     busy = len(self._inflight)
@@ -404,6 +427,9 @@ class JobRunner:
             except MeshUnavailableError as exc:
                 outcome = None
                 self._retry_later(ctx, str(exc))
+            except MeshUnknownNodeError:
+                # "Invalid node id": the device's own reason and fix (app/remote_link.py), never MeshCentral's words.
+                outcome = TargetOutcome("failed", self._unknown_node_reason(ctx)[:255])
             except MeshError as exc:
                 outcome = TargetOutcome("failed", str(exc)[:255])
             except Exception:
@@ -414,6 +440,18 @@ class JobRunner:
         finally:
             with self._lock:
                 self._inflight.pop(ctx.target_id, None)
+
+    def _unknown_node_reason(self, ctx: JobContext) -> str:
+        from .remote_link import unknown_node_message
+
+        try:
+            with self.factory() as db:
+                d = db.get(Device, ctx.device_id)
+                if d is not None:
+                    return unknown_node_message(db, d)
+        except Exception:
+            log.exception("remote-control reason for device %s failed", ctx.device_id)
+        return "MeshCentral doesn't know this PC's MeshCentral agent: use Repair remote control on its page"
 
     def _retry_later(self, ctx: JobContext, message: str) -> None:
         now = utcnow()

@@ -17,6 +17,7 @@ from .base import (
     MeshError,
     MeshNodeInfo,
     MeshStatus,
+    MeshUnknownNodeError,
     PowerAction,
     ShareKind,
     ShareLink,
@@ -44,6 +45,8 @@ class FakeMesh:
         self.nodes: dict[str, MeshNodeInfo] = {}
         self.calls: list[FakeCall] = []
         self.fail_nodes: set[str] = set()
+        # Nodes MeshCentral answers "Invalid node id" for (it doesn't know them: app/remote_link.py unknown_node).
+        self.unknown_nodes: set[str] = set()
         self.outputs: dict[str, CommandResult] = {}
         self.public_url = public_url.rstrip("/")
         self._lock = threading.Lock()
@@ -61,6 +64,8 @@ class FakeMesh:
         return [c for c in self.calls if c.method == method]
 
     def _check(self, node_ids: list[str]) -> None:
+        if any(n in self.unknown_nodes for n in node_ids):
+            raise MeshUnknownNodeError("MeshCentral doesn't know this device's MeshCentral agent")
         bad = [n for n in node_ids if n in self.fail_nodes]
         if bad:
             raise MeshError(f"MeshCentral refused the request for {', '.join(bad)} (test)")
@@ -122,6 +127,8 @@ class FakeMesh:
         timeout_seconds: int = 300,
     ) -> CommandResult:
         self._record("run_command", [node_id], script=script, shell=shell, as_user=as_user, timeout=timeout_seconds)
+        if node_id in self.unknown_nodes:
+            raise MeshUnknownNodeError("MeshCentral doesn't know this device's MeshCentral agent")
         if node_id in self.fail_nodes:
             return CommandResult(ok=False, error="The script failed on this PC (test)", exit_code=1)
         if node_id in self.outputs:

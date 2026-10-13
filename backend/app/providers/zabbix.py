@@ -2538,7 +2538,8 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
                 setattr(device, field_name, inv[field_name])
         # The MeshCentral link is set only while empty; a different one waits for an admin (remote control
         # must never follow a changed id silently). A node id another device already has (a copied PC whose Mesh
-        # agent was not renewed yet) is never linked by itself either.
+        # agent was not renewed yet) is never linked by itself either. The one exception (T7): MeshCentral lists the
+        # new node in Orbit's group while it doesn't know the stored one (device_identity.auto_relink).
         mesh = inv.get("mesh_node_id")
         if mesh and not device.mesh_node_id:
             owner = identity.mesh_owner(db, mesh, device.id)
@@ -2547,7 +2548,9 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
             else:
                 identity.record_mesh_claim(db, device, mesh, hid, host_name, copied_of=owner.alias or owner.hostname)
         elif mesh and mesh != device.mesh_node_id:
-            identity.record_mesh_claim(db, device, mesh, hid, host_name, copied=bool(inv.get("copied_from")))
+            copied = bool(inv.get("copied_from"))
+            if not identity.auto_relink(db, device, mesh, f"Zabbix host {host_name}", copied=copied):
+                identity.record_mesh_claim(db, device, mesh, hid, host_name, copied=copied)
         if inv.get("ips"):
             # IPs keep following the bound host (DHCP); a new address of an "Open RDP" target is an event.
             new_ip = primary_ip_from(inv["ips"]) or device.primary_ip

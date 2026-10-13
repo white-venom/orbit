@@ -29,6 +29,7 @@ from ..net_purpose import IpNet, effective_internet, in_network
 from ..permissions import has_permission
 from ..providers.base import METRIC_UNITS
 from ..providers.zabbix import ZabbixError
+from ..remote_link import link_states
 from ..risk import AntivirusState
 from ..schemas import (
     ApproveBulkIn,
@@ -74,6 +75,7 @@ from .fleet_security import not_reported as security_not_reported
 router = APIRouter(prefix="/devices", tags=["devices"])
 InternetFilter = InternetState | Literal["lan_only_expected"]
 ActivationFilter = Literal["licensed", "not_licensed", "unknown"]
+RemoteFilter = Literal["broken"]
 ViewDep = Annotated[User, Depends(require_permission("devices.view"))]
 ManageDep = Annotated[User, Depends(require_permission("devices.manage"))]
 
@@ -212,6 +214,7 @@ def list_devices(
     network: str | None = None,
     sort: DeviceSort | None = None,
     category_id: Annotated[int | None, Query(ge=0)] = None,  # 0 = devices without a category
+    remote: RemoteFilter | None = None,  # broken = remote control should work but doesn't (app/remote_link.py)
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> DeviceList:
@@ -257,6 +260,9 @@ def list_devices(
     if net is not None:
         # Any of the device's addresses, not only the primary IP: the Networks page counts devices the same way.
         devices = [d for d in devices if in_network(d, net)]
+    if remote == "broken":
+        links = link_states(db, devices)
+        devices = [d for d in devices if links[d.id].broken]
     rows = summaries(db, provider, devices)
     if online is not None:
         rows = [r for r in rows if r[1].online == online]

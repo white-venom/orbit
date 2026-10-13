@@ -33,7 +33,7 @@ from ..control import _check_permission, _refusal, record_control, require_devic
 from ..deps import DbDep, ScopeDep, UserDep
 from ..errors import ApiError, not_found
 from ..linux import is_linux
-from ..mesh import Consent, MeshApi, MeshError, MeshUnavailableError
+from ..mesh import Consent, MeshApi, MeshError, MeshUnavailableError, MeshUnknownNodeError
 from ..mesh.files import FilesError, RemoteFileEntry
 from ..models import Device, User
 from ..remote import consent_for, guest_name, mesh_link, session_minutes
@@ -63,6 +63,7 @@ from ..remote_files import (
     sort_entries,
     to_agent,
 )
+from ..remote_link import unknown_node_message
 from ..scope import Scope
 from ..timeutil import Ts, iso, utcnow
 
@@ -311,8 +312,11 @@ def open_session(device_id: int, request: Request, db: DbDep, user: UserDep, sco
     except MeshError as exc:
         if channel is not None:
             channel.close()
-        record_control(db, request, user, "files.open", d, "failed", str(exc)[:200], detail=detail)
-        raise ApiError(502, "mesh_error", str(exc)) from exc
+        # "Invalid node id": the device's own reason and fix (app/remote_link.py), never MeshCentral's words.
+        unknown = isinstance(exc, MeshUnknownNodeError)
+        why = "unknown_node" if unknown else str(exc)[:200]
+        record_control(db, request, user, "files.open", d, "failed", why, detail=detail)
+        raise ApiError(502, "mesh_error", unknown_node_message(db, d) if unknown else str(exc)) from exc
     now = utcnow()
     expires_at: datetime = channel.expires_at
     session = FilesSession(

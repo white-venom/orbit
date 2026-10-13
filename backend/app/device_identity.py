@@ -10,7 +10,9 @@ other machine. Now (providers/zabbix.py, sync_hosts):
 - Otherwise the other host's facts are kept here as a claim (nothing is copied), with ONE `duplicate_device`
   event (critical) per device and host.
 - `mesh_node_id` is set automatically only while it is empty. A different value is kept as a claim with one
-  `mesh_link_changed` event (warning) per device and node id.
+  `mesh_link_changed` event (warning) per device and node id, except in the one safe case auto_relink accepts (T7):
+  the device's own agent reports a node MeshCentral lists in Orbit's device group, while the stored one is unknown
+  to MeshCentral (or long offline while the new one is online from the device's own address). Never by name.
 - An admin decides on the device page (POST /devices/{id}/identity): keep (ignore the claim for good), move
   (link the device to the other host: a real rename or reinstall) or accept_mesh (use the new node id).
 - A report of another OS family (Windows <-> Linux) that nothing confirms is a claim of kind `os_family` with one
@@ -45,9 +47,9 @@ from sqlalchemy.orm import Session
 from . import audit
 from .agent_updates import sanitize_key
 from .errors import ApiError
-from .models import AgentUpdateStatus, Device, DeviceIdentityClaim, Event, User
+from .models import AgentUpdateStatus, AuditLog, Device, DeviceIdentityClaim, Event, User
 from .schemas import IdentityClaimOut
-from .timeutil import utcnow
+from .timeutil import as_utc, utcnow
 
 KIND_HOST = "zabbix_host"
 KIND_MESH = "mesh_node"
@@ -178,6 +180,127 @@ def record_mesh_claim(
         db.add(Event(severity="warning", kind="mesh_link_changed", title=title[:255], device_id=device.id))
     db.flush()
     return new
+
+
+# ---- Safe automatic re-link of remote control (T7) ----------------------------------------------------------------
+
+RELINK_EVENT = "mesh_relinked"
+RELINK_BY = "Orbit (automatic)"
+# The stored node counts as replaced when it has been offline with its last connection this old.
+RELINK_OFFLINE_FOR = timedelta(days=7)
+
+
+def _device_ipv4s(device: Device) -> set[str]:
+    out = {str(device.primary_ip)} if device.primary_ip else set()
+    return out | set(_ipv4s(device.ips))
+
+
+def relink_reason(db: Session, device: Device, mesh_node_id: str, view: Any = None) -> str | None:
+    """Why the new node id may replace the stored one by itself, or None (then it stays the admin's decision):
+    - MeshCentral lists the new node now (mesh_nodes holds only Orbit's device groups) and no other device uses it;
+    - the admin did not choose "keep" (ignore) for this id before;
+    - and the stored node is unknown to MeshCentral ("unknown"), or it is offline with its last connection 7+ days old
+      while the new one is online from one of the device's own addresses ("replaced").
+    Behind the VirtualBox NAT MeshCentral sees one address for every agent, so the second case needs MeshCentral
+    to see real addresses (a later host); the first one is the usual case."""
+    from .remote_link import MeshView
+
+    old = device.mesh_node_id
+    key = mesh_node_id[:128]
+    if not old or key == old:
+        return None
+    if mesh_owner(db, key, device.id) is not None:
+        return None
+    claim = _claim(db, device, KIND_MESH, key)
+    if claim is not None and claim.status == "ignored":
+        return None
+    view = view or MeshView.load(db)
+    if not view.listed(key):
+        return None
+    known = view.known(old)
+    if known is False:
+        return "unknown"
+    old_row, new_row = view.nodes.get(old), view.nodes.get(key)
+    if known and old_row is not None and new_row is not None and not old_row.online and new_row.online:
+        last = old_row.last_connect_at
+        if (
+            last is not None
+            and view.now - as_utc(last) >= RELINK_OFFLINE_FOR
+            and new_row.last_address in _device_ipv4s(device)
+        ):
+            return "replaced"
+    return None
+
+
+def auto_relink(
+    db: Session, device: Device, mesh_node_id: str, source: str, *, copied: bool = False, view: Any = None
+) -> bool:
+    """Accept a new MeshCentral node id the device's own authenticated agent reported (its bound Zabbix host, or its
+    updater after a repair), when relink_reason allows it. A copied PC never re-links by itself. True when linked:
+    an open claim for this id is closed as accepted, one audit entry and one "Remote control re-linked" event."""
+    if copied:
+        return False
+    why = relink_reason(db, device, mesh_node_id, view)
+    if why is None:
+        return False
+    key = mesh_node_id[:128]
+    old = device.mesh_node_id
+    now = utcnow()
+    device.mesh_node_id = key
+    claim = _claim(db, device, KIND_MESH, key)
+    if claim is not None and claim.status == "open":
+        claim.status, claim.resolved_at, claim.resolved_by, claim.updated_at = "accepted", now, RELINK_BY, now
+    text = (
+        "its old MeshCentral agent is unknown to MeshCentral"
+        if why == "unknown"
+        else "its old MeshCentral agent has been offline for over 7 days"
+    )
+    db.add(
+        Event(
+            severity="info",
+            kind=RELINK_EVENT,
+            title=f"Remote control re-linked: {device.hostname} uses its new MeshCentral agent ({text})"[:255],
+            device_id=device.id,
+        )
+    )
+    db.add(
+        AuditLog(
+            user_id=None,
+            username=RELINK_BY,
+            action="device.mesh_relink",
+            target_type="device",
+            target_id=device.id,
+            detail={
+                "hostname": device.hostname,
+                "from_mesh_node_id": old,
+                "to_mesh_node_id": key,
+                "reason": why,
+                "reported_by": source[:128],
+            },
+        )
+    )
+    db.flush()
+    return True
+
+
+def relink_after_repairs(db: Session, view: Any = None) -> int:
+    """After a MeshCentral sync: devices whose updater reported the node id of a repaired MeshCentral agent are linked
+    to it as soon as MeshCentral lists it (same rules as auto_relink), instead of at the PC's next hourly report."""
+    from . import mesh_repair
+    from .remote_link import MeshView
+
+    view = view or MeshView.load(db)
+    linked = 0
+    for device_id, rec in mesh_repair.all_requests(db).items():
+        node = rec.get("node_id")
+        if rec.get("status") != "done" or not isinstance(node, str) or not node:
+            continue
+        d = db.get(Device, device_id)
+        if d is None or d.state == "retired" or d.mesh_node_id == node:
+            continue
+        if auto_relink(db, d, node, "the PC's updater (Repair remote control)", view=view):
+            linked += 1
+    return linked
 
 
 _OS_LABEL = {"windows": "Windows", "linux": "Linux"}

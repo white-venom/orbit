@@ -43,6 +43,7 @@ import { SplitView } from '@/components/layout/resizable'
 import { ColumnChooser } from '@/components/column-chooser'
 import { DownUp } from '@/components/data-usage'
 import { DATA_TODAY_HINT, DATA_SORT_LABEL, downUpLabel, readDataSort, totalBytes } from '@/lib/data-usage'
+import { readRemoteFilter, REMOTE_FILTERS } from '@/lib/remote-link'
 import { AddDeviceDialog } from './add-device-dialog'
 
 const TYPES: DeviceType[] = ['pc', 'shared_pc', 'server', 'rdp_server', 'rdp_client', 'switch', 'printer', 'firewall', 'other', 'unknown']
@@ -65,13 +66,29 @@ export function DevicesPage() {
   const notReported = readNotReported(params.get('not_reported'))
   const antivirus = readAntivirusFilter(params.get('antivirus'))
   const activation = readActivationFilter(params.get('activation'))
+  // "Remote control broken": it should work on the device but doesn't (GET /devices?remote=broken, lib/remote-link.ts).
+  const remote = readRemoteFilter(params.get('remote'))
   // "2 or more monitors": applied in the browser to the loaded list (monitors_count comes with every row).
   const monitorsFilter = readMonitorsFilter(params.get('monitors'))
   // From a Networks page row: devices with any IP in this network (GET /devices?network=).
   const network = params.get('network') ?? ''
   // "Top data users" (Overview link): ?sort=data_today shows the Data today column, biggest first.
   const dataSort = readDataSort(params.get('sort'))
-  const filtered = !!(branchId || roomId || type || online || internet || category || q || notReported || antivirus || activation || monitorsFilter || network)
+  const filtered = !!(
+    branchId ||
+    roomId ||
+    type ||
+    online ||
+    internet ||
+    category ||
+    q ||
+    notReported ||
+    antivirus ||
+    activation ||
+    remote ||
+    monitorsFilter ||
+    network
+  )
 
   // Optional columns: remembered per browser; the default is the compact set from the registry.
   const [shownCols, setShownCols] = useState<string[]>(choice.load)
@@ -104,6 +121,7 @@ export function DevicesPage() {
     not_reported: notReported,
     antivirus,
     activation,
+    remote,
     network,
     sort: dataSort,
     limit: 500,
@@ -227,6 +245,14 @@ export function DevicesPage() {
             >
               <option value="">Any Windows activation</option>
               {ACTIVATION_FILTERS.map((f) => (
+                <option key={f.value} value={f.value}>
+                  {f.label}
+                </option>
+              ))}
+            </NativeSelect>
+            <NativeSelect aria-label="Remote control" className="w-52" value={remote} onChange={(e) => set('remote', e.target.value)}>
+              <option value="">Any remote control</option>
+              {REMOTE_FILTERS.map((f) => (
                 <option key={f.value} value={f.value}>
                   {f.label}
                 </option>
