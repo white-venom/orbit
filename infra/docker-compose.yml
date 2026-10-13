@@ -173,7 +173,9 @@ services:
     logging: *logging
 
   meshcentral:
-    image: ${MESHCENTRAL_IMAGE:-ghcr.io/ylianst/meshcentral:latest}
+    # Pinned (1.2.6 = sha256:09c5abfcf0758f2a7ab9b43fa8acb838b92bba1498c1447fc8c09bb1d296b73e on 13 Oct 2026): Orbit's
+    # add-on below relies on its guest page; the backend checks the running version (backend/app/remote.py).
+    image: ${MESHCENTRAL_IMAGE:-ghcr.io/ylianst/meshcentral:1.2.6}
     restart: unless-stopped
     environment:
       DYNAMIC_CONFIG: "false"
@@ -187,8 +189,11 @@ services:
       - meshcentral-backups:/opt/meshcentral/meshcentral-backups
       # Rendered by bootstrap.sh from infra/meshcentral/config.json
       - ${ORBIT_STATE_DIR:-/opt/orbit}/meshcentral/config.json:/opt/meshcentral/meshcentral-data/config.json:ro
-      # Orbit's add-on for MeshCentral's guest page: opens a chosen Windows session (a Remote Desktop user's) instead
-      # of the console (infra/meshcentral/web/public/scripts/custom.js). A folder, so a changed file shows at once.
+      # Orbit's add-on for MeshCentral's guest page: asks for a chosen Windows session (a Remote Desktop user's)
+      # instead of the console (infra/meshcentral/web/public/scripts/custom.js). A folder, so a changed file shows at
+      # once. Careful: any file put under web/public replaces MeshCentral's own file with the same path. MeshCentral
+      # looks for this folder only when it starts: the first deploy recreates its container (agents reconnect, open
+      # remote sessions drop), so deploy after market hours.
       - ./meshcentral/web:/opt/meshcentral/meshcentral-web:ro
     deploy:
       resources:

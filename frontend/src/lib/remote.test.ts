@@ -5,15 +5,15 @@ import {
   CONSENT_TYPES,
   consentText,
   hasScreenPicker,
+  isConsoleSession,
   NO_PROMPT_TYPES,
   remoteApplies,
   remoteBlocker,
   remoteOptions,
   screenChoices,
   sessionLabel,
-  shadowCommand,
 } from './remote'
-import type { MeshLink, Permission, RdpSession } from './types'
+import type { DeviceUser, MeshLink, Permission, RdpSession } from './types'
 
 const rights = (...ps: Permission[]) => (p: Permission) => ps.includes(p)
 const link = (m: Partial<MeshLink> | undefined) => ({
@@ -88,12 +88,47 @@ const S = (s: Partial<RdpSession>): RdpSession => ({
   processes: [],
   ...s,
 })
+const U = (u: Partial<DeviceUser>): DeviceUser => ({
+  session_id: 1,
+  username: 'user',
+  domain: null,
+  state: 'active',
+  logon_at: null,
+  idle_seconds: null,
+  client_name: null,
+  client_ip: null,
+  client_device_id: null,
+  client_branch_name: null,
+  client_room_name: null,
+  cpu_pct: null,
+  mem_mb: null,
+  mem_pct: null,
+  process_count: null,
+  disk_read_bps: null,
+  disk_write_bps: null,
+  gpu_pct: null,
+  connections: null,
+  top_apps: [],
+  ...u,
+})
 type Host = Parameters<typeof screenChoices>[0]
-const host = (h: Partial<Host>): Host => ({ id: 7, type: 'rdp_server', sessions: [], session_host: true, os: { name: 'Windows Server 2022', version: null, build: null, install_date: null, last_boot_at: null }, ...h })
+const WINDOWS = { name: 'Windows Server 2022', version: null, build: null, install_date: null, last_boot_at: null }
+const host = (h: Partial<Host>): Host => ({
+  id: 7,
+  type: 'rdp_server',
+  sessions: [],
+  session_host: true,
+  os: WINDOWS,
+  users: [],
+  users_totals: null,
+  ...h,
+})
+const TOTALS = { cpu_count: 8, mem_total_mb: 32768, gpu_available: false, collected_at: '2026-10-13T05:00:00Z', cpu_window_s: 60 }
 
 describe("Remote → Screen (one user's session)", () => {
+  // The RDP session list (no station): session 1 without a client is the console.
   const sessions = [
-    S({ session_id: 1, username: 'admin' }), // signed in at the console
+    S({ session_id: 1, username: 'admin' }),
     S({ session_id: 4, username: 'ravi', state: 'disconnected' }),
     S({ session_id: 3, username: 'pankaj', client_name: 'BR1-R1-PC01' }),
     S({ session_id: 5, username: 'amit', state: 'idle', idle_seconds: 720, client_name: 'BR2-PC03' }),
@@ -101,37 +136,53 @@ describe("Remote → Screen (one user's session)", () => {
     S({ session_id: 8, username: 'gone', client_name: 'Y', ended_at: '2026-10-13T05:00:00Z' }),
   ]
 
-  it('lists the console, then each Remote Desktop user (active, idle, disconnected)', () => {
+  it('lists the console, then each user (active, idle, disconnected)', () => {
     const list = screenChoices(host({ sessions }))
     expect(list.map((c) => c.key)).toEqual(['console', 's3', 's5', 's4'])
-    expect(list[0]).toMatchObject({ sessionId: null, label: 'Console', disabled: null })
+    expect(list[0]).toMatchObject({ sessionId: null, username: null, label: 'Console', disabled: null })
     expect(list[0].detail).toBe('The screen at the server (admin is signed in there)')
-    expect(list[1]).toMatchObject({ sessionId: 3, label: 'pankaj', detail: 'from BR1-R1-PC01 · Active', disabled: null })
+    expect(list[1]).toMatchObject({ sessionId: 3, username: 'pankaj', detail: 'from BR1-R1-PC01 · Active', disabled: null })
     expect(list[2].detail).toBe('from BR2-PC03 · Idle 12m')
-    expect(list[3]).toMatchObject({ sessionId: 4, label: 'ravi', disabled: 'Disconnected: no screen until they connect again' })
+    expect(list[3]).toMatchObject({ sessionId: 4, label: 'ravi', detail: 'client unknown · Disconnected' })
+    expect(list[3].disabled).toBe('Disconnected: no screen until they connect again')
     const nobody = screenChoices(host({ type: 'shared_pc', sessions: sessions.slice(2, 3) }), 'PC')
     expect(nobody[0].detail).toBe('The screen at the PC: the sign-in screen when nobody is signed in there')
   })
 
-  it('shows the list only on Windows hosts with Remote Desktop users', () => {
+  it('prefers the live user list: the Console station is the console, a user without a client name is a user', () => {
+    const users = [
+      U({ session_id: 2, username: 'desk', station: 'Console' }),
+      U({ session_id: 1, username: 'kiosk', station: 'RDP-Tcp#0' }), // session 1 but over Remote Desktop
+      U({ session_id: 3, username: 'pankaj', station: 'RDP-Tcp#3', client_name: 'BR1-R1-PC01' }),
+    ]
+    const list = screenChoices(host({ users, users_totals: TOTALS, sessions: [S({ session_id: 7, username: 'old', client_name: 'Z' })] }))
+    expect(list.map((c) => c.key)).toEqual(['console', 's1', 's3'])
+    expect(list[0].detail).toBe('The screen at the server (desk is signed in there)')
+    expect(list[1]).toMatchObject({ username: 'kiosk', detail: 'client unknown · Active' })
+  })
+
+  it('shows the list only on Windows hosts with users besides the console', () => {
     expect(hasScreenPicker(host({ sessions }))).toBe(true)
     expect(hasScreenPicker(host({ sessions: [S({ username: 'admin' })] }))).toBe(false) // only the console user
+    expect(hasScreenPicker(host({ users: [U({ station: 'Console' })], users_totals: TOTALS, sessions }))).toBe(false)
     expect(hasScreenPicker(host({ sessions: [] }))).toBe(false)
     expect(hasScreenPicker(host({ type: 'pc', session_host: false, sessions }))).toBe(false)
     expect(hasScreenPicker(host({ type: 'pc', session_host: true, sessions }))).toBe(true)
-    expect(hasScreenPicker(host({ sessions, os: { ...host({}).os, name: 'Ubuntu 24.04', family: 'linux' } }))).toBe(false)
+    expect(hasScreenPicker(host({ sessions, os: { ...WINDOWS, name: 'Ubuntu 24.04', family: 'linux' } }))).toBe(false)
     expect(screenChoices(host({ sessions: [] }))).toEqual([])
   })
 
-  it('builds the shadow command with only what is asked, and a clean host', () => {
-    expect(shadowCommand('192.168.5.10', 3, { control: false, noPrompt: false })).toBe('mstsc /v:192.168.5.10 /shadow:3')
-    expect(shadowCommand('rdp01:3390', 3, { control: true, noPrompt: true })).toBe('mstsc /v:rdp01:3390 /shadow:3 /control /noConsentPrompt')
-    expect(shadowCommand('srv & del x', 2, { control: false, noPrompt: false })).toBe('mstsc /v:srvdelx /shadow:2')
+  it('tells the console by station, or by session 1 without a client', () => {
+    expect(isConsoleSession({ session_id: 5, client_name: null, station: 'Console' })).toBe(true)
+    expect(isConsoleSession({ session_id: 1, client_name: null, station: 'RDP-Tcp#0' })).toBe(false)
+    expect(isConsoleSession({ session_id: 1, client_name: null })).toBe(true)
+    expect(isConsoleSession({ session_id: 1, client_name: 'PC9' })).toBe(false)
+    expect(isConsoleSession({ session_id: 2, client_name: null, station: null })).toBe(false)
   })
 
-  it('names the chosen session and who is told', () => {
+  it('names the requested session and who is told', () => {
     const session = { session_id: 3, username: 'pankaj', client_name: 'BR1-R1-PC01', state: 'active' }
-    expect(sessionLabel({ kinds: ['desktop'], view_only: false, session })).toBe("Desktop · pankaj's session")
+    expect(sessionLabel({ kinds: ['desktop'], view_only: false, session })).toBe("Desktop · asked for pankaj's session")
     expect(sessionLabel({ kinds: ['desktop'], view_only: true, session: null })).toBe('Desktop — view only')
     expect(consentText('notify', 'server', 'pankaj')).toBe("pankaj sees a notice, and a bar at the top of their session while you're connected.")
     expect(consentText('prompt', 'server', 'pankaj')).toMatch(/^pankaj must click Allow first, in their session/)
@@ -139,3 +190,4 @@ describe("Remote → Screen (one user's session)", () => {
     expect(consentText('none', 'server', null)).toBe('Nobody at the server is told about this session.')
   })
 })
+

@@ -113,6 +113,9 @@ class LiveUser:
     # older agent that doesn't send the field). helper_reported: the agent sends the field at all (0.3.0+).
     helper_version: str | None = None
     helper_reported: bool = False
+    # The WTS station: "Console" for the machine's own screen, "RDP-Tcp#N" for a Remote Desktop session, None when not
+    # sent (older data) or none (a disconnected session).
+    station: str | None = None
     # The session's screens (agent 0.3.0+ helper); None = not reported (older helper or agent), [] never used.
     screens: list[LiveScreen] | None = None
 

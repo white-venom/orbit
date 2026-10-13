@@ -724,6 +724,7 @@ def map_users(value: Any) -> LiveUsers | None:
                 # Agent 0.3.0 (null: an older helper or none); older agents don't send the key.
                 helper_version=(_str_or_none(u.get("helper_version")) or "")[:32] or None,
                 helper_reported="helper_version" in u,
+                station=(_str_or_none(u.get("winstation")) or "")[:32] or None,
                 screens=map_screens(u.get("screens")),
             )
         )

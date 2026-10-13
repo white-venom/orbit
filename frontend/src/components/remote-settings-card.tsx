@@ -29,7 +29,8 @@ const CONSENTS: Consent[] = ['none', 'notify', 'prompt']
 /** A line under the fields that work differently: the console of a server, and one user's session (Remote → Screen). */
 const CONSENT_TYPE_HELP: Partial<Record<ConsentType, string>> = {
   server: "No Ask first: nobody sits at a server's console.",
-  rdp_server: "No Ask first: nobody sits at a server's console.",
+  rdp_server: "No Ask first. The desktop always gives at least a notice and the bar here (users work on it).",
+  shared_pc: 'The desktop always gives at least a notice and the bar (several people work on it).',
   rdp_session: "One user's session chosen under Remote → Screen: that user sees it.",
 }
 
@@ -136,6 +137,9 @@ function SettingsForm({ current }: { current: RemoteSettings }) {
             </li>
           ))}
         </ul>
+        <p className="text-xs text-muted">
+          Servers and RDP servers no longer offer Ask first: one saved before now works as Notice and bar (noted once in the audit log).
+        </p>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {CONSENT_TYPES.map((t) => (
             <Field key={t} label={CONSENT_TYPE_LABELS[t]} help={CONSENT_TYPE_HELP[t]}>

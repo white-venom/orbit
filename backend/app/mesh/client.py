@@ -698,6 +698,8 @@ def _node_info(doc: Any, mesh_id: str) -> MeshNodeInfo | None:
         connected_at = datetime.fromtimestamp(agct / 1000, UTC).replace(microsecond=0)
     ip = doc.get("ip")
     osdesc = doc.get("osdesc")
+    sessions = doc.get("sessions")
+    kvm = sessions.get("kvm") if isinstance(sessions, dict) else None
     return MeshNodeInfo(
         node_id=doc["_id"],
         name=str(doc.get("name") or doc.get("rname") or ""),
@@ -706,4 +708,9 @@ def _node_info(doc: Any, mesh_id: str) -> MeshNodeInfo | None:
         last_connect_at=connected_at,
         last_address=ip[:64] if isinstance(ip, str) and ip else None,
         os_desc=osdesc if isinstance(osdesc, str) and osdesc else None,
+        desktop_viewers={
+            str(k)[:512]: int(v)
+            for k, v in (kvm.items() if isinstance(kvm, dict) else [])
+            if isinstance(v, int) and v > 0
+        },
     )

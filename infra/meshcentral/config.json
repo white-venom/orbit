@@ -34,6 +34,10 @@
       "_passwordRequirementsNote": "force2factor: after the password, the web UI keeps an account without 2-step verification on My Account until it adds one (no lockout). Login tokens (meshctrl / Orbit backend) skip 2FA. Never set skip2factor: behind the VirtualBox NAT every browser has the same IP.",
       "passwordRequirements": {
         "force2factor": true
+      },
+      "_redirectsNote": "GET /orbit-version answers 'MeshCentral v<version>' (webserver.js handleDomainRedirect, ~showversion). Orbit's backend reads it before it offers a Remote Desktop user's session (backend/app/remote.py session_view_status): its add-on for the guest page (infra/meshcentral/web) is tested with MeshCentral 1.2.6 only.",
+      "redirects": {
+        "orbit-version": "~showversion"
       }
     }
   }

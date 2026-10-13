@@ -1,17 +1,17 @@
 // Remote on an RDP server (queue item T4), demo mode: the Remote menu lists the console and each signed-in Remote
-// Desktop user (Screen); Desktop then opens the chosen user's session (the link carries tsid=<session id>), the panel
-// says that user sees the notice; "Shadow this session" gives the mstsc /shadow command (audited). Settings: servers
-// don't offer "Ask first", users' sessions have their own setting. axe light + dark, 1440 and 375 px.
+// Desktop user (Screen); Desktop then asks for the chosen user's session (the link carries tsid=<session id>), the
+// panel says that user sees the notice; "Shadow this session" shows the mstsc /shadow command the server builds
+// (audited, /control only on request). Settings: servers don't offer "Ask first", users' sessions have their own
+// setting. axe light + dark, 1440 and 375 px.
 import { expect, test, type Page } from '@playwright/test'
 import { ADMIN, apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage } from './helpers'
 
-interface Session {
-  server_id: number
+interface User {
   session_id: number
   username: string
   state: string
   client_name: string | null
-  ended_at: string | null
+  station?: string | null
 }
 
 async function bothThemes(page: Page, label: string) {
@@ -35,22 +35,23 @@ async function recordOpens(page: Page) {
 }
 
 const opened = (page: Page) => page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** An online demo RDP server whose MeshCentral link is up and with a Remote Desktop user signed in now. */
-async function serverWithUsers(page: Page): Promise<{ id: number; hostname: string; user: Session }> {
+/** An online demo RDP server whose MeshCentral link is up, with a connected Remote Desktop user in its live list. */
+async function serverWithUsers(page: Page): Promise<{ id: number; hostname: string; user: User }> {
   const list = await (await page.request.get('/api/devices', { params: { type: 'rdp_server', limit: 50 } })).json()
   const ids = (list.items as { id: number; online: string }[]).filter((d) => d.online === 'online').map((d) => d.id)
   expect(ids.length, 'online demo RDP servers').toBeGreaterThan(0)
-  let found: { id: number; hostname: string; user: Session } | null = null
+  let found: { id: number; hostname: string; user: User } | null = null
   await expect
     .poll(
       async () => {
         for (const id of ids) {
           const d = await (await page.request.get(`/api/devices/${id}`)).json()
-          const user = (d.sessions as Session[]).find(
-            (s) => s.server_id === id && !s.ended_at && s.client_name && s.state !== 'disconnected',
+          const user = ((d.users ?? []) as User[]).find(
+            (u) => u.station !== 'Console' && u.client_name && u.state === 'active',
           )
-          if (d.remote.mesh?.online && user) {
+          if (d.remote.mesh?.online && d.users_totals && user) {
             found = { id, hostname: d.hostname, user }
             return true
           }
@@ -73,8 +74,8 @@ async function confirmItsMe(page: Page, password: string) {
 
 test.describe.configure({ mode: 'serial' })
 
-test.describe('remote on an RDP server: one user’s session', () => {
-  test('pick a user’s session, open its desktop, then shadow it (1440 px)', async ({ page, context }) => {
+test.describe("remote on an RDP server: one user's session", () => {
+  test("pick a user's session, open its desktop, then shadow it (1440 px)", async ({ page, context }) => {
     const watch = watchPage(page)
     watch.allow(/^\/api\/devices\/\d+\/remote$/, 403) // the first start answers step_up_required
     await context.grantPermissions(['clipboard-read', 'clipboard-write'])
@@ -84,28 +85,30 @@ test.describe('remote on an RDP server: one user’s session', () => {
     await page.context().clearCookies({ name: 'orbit_stepup' })
     const server = await serverWithUsers(page)
     const user = server.user
+    const name = escape(user.username)
     await page.goto(`/devices/${server.id}`)
     await settle(page)
 
     await page.getByRole('button', { name: /^Remote/ }).click()
     const menu = page.getByRole('menu')
-    const screens = menu.getByRole('group', { name: 'Screen (for Desktop)' })
+    const screens = menu.getByRole('group', { name: 'Screen' })
     await expect(screens).toBeVisible()
     const consoleItem = screens.getByRole('menuitemradio', { name: /^Console/ })
     await expect(consoleItem).toHaveAttribute('aria-checked', 'true')
     await expect(consoleItem).toContainText(/The screen at the server/)
-    const userItem = screens.getByRole('menuitemradio', { name: new RegExp(`^${user.username}\\s*from ${user.client_name}`) })
+    const userItem = screens.getByRole('menuitemradio', { name: new RegExp(`^${name}\\s*from ${escape(user.client_name!)}`) })
     await expect(userItem).toBeVisible()
     await expect(menu.getByText('Terminal and Files work on the whole machine.', { exact: false })).toBeVisible()
+    await expect(menu.getByText('Console only')).toHaveCount(0) // demo MeshCentral: sessions can be asked for
     await expect(menu.getByRole('menuitem', { name: /^Shadow this session/ })).toHaveCount(0) // the console: no shadow
     await bothThemes(page, 'remote menu, RDP server')
     await expectEnglishOnly(page, 'remote menu, RDP server')
 
-    // Picking a session keeps the menu open; Desktop now opens it.
+    // Picking a session keeps the menu open; Desktop now asks for it.
     await userItem.click()
     await expect(userItem).toHaveAttribute('aria-checked', 'true')
     const desktop = menu.getByRole('menuitem', { name: /^Desktop\s*See the screen and use/ })
-    await expect(desktop).toContainText(`Opens ${user.username}'s session`)
+    await expect(desktop).toContainText(`Asks for ${user.username}'s session`)
     await expect(menu.getByRole('menuitem', { name: /^Shadow this session/ })).toBeVisible()
     await screenshot(page, 'remote-server-menu-1440-light')
     await desktop.click()
@@ -113,7 +116,7 @@ test.describe('remote on an RDP server: one user’s session', () => {
 
     const panel = page.getByRole('dialog', { name: 'Remote session' })
     await expect(panel).toBeVisible()
-    await expect(panel.getByText(`Desktop · ${user.username}'s session`, { exact: true })).toBeVisible()
+    await expect(panel.getByText(`Desktop · asked for ${user.username}'s session`, { exact: true })).toBeVisible()
     await expect(panel.getByText(`${user.username} sees a notice, and a bar at the top of their session`)).toBeVisible()
     const urls = await opened(page)
     expect(urls).toHaveLength(1)
@@ -121,14 +124,15 @@ test.describe('remote on an RDP server: one user’s session', () => {
     await bothThemes(page, 'remote panel, user session')
     await panel.getByRole('button', { name: 'Close' }).click()
 
-    // Shadow this session: the command, with /control only when asked.
+    // Shadow this session: the server's command, with /control only when asked.
     await page.getByRole('button', { name: /^Remote/ }).click()
-    await page.getByRole('menu').getByRole('menuitemradio', { name: new RegExp(`^${user.username}\\s*from`) }).click()
+    await page.getByRole('menu').getByRole('menuitemradio', { name: new RegExp(`^${name}\\s*from`) }).click()
     await page.getByRole('menu').getByRole('menuitem', { name: /^Shadow this session/ }).click()
     const dialog = page.getByRole('dialog', { name: `Shadow ${user.username}'s session` })
     await expect(dialog).toBeVisible()
     const command = dialog.getByLabel('Shadow command')
     await expect(command).toHaveText(new RegExp(`^mstsc /v:\\S+ /shadow:${user.session_id}$`))
+    await expect(dialog.getByRole('checkbox', { name: /Don't ask/ })).toBeVisible() // users' sessions: notice, not Ask first
     await dialog.getByRole('checkbox', { name: /Control the session/ }).click()
     await expect(command).toHaveText(new RegExp(`^mstsc /v:\\S+ /shadow:${user.session_id} /control$`))
     await dialog.getByRole('button', { name: 'Copy command' }).click()
@@ -140,12 +144,15 @@ test.describe('remote on an RDP server: one user’s session', () => {
     await dialog.getByRole('button', { name: 'Close' }).first().click()
     await expect(dialog).toBeHidden()
 
-    // Audited: the chosen session for the desktop, and the shadow command.
+    // Audited: the session asked for (in the browser), the desktop never silent, and each shadow command with its flags.
     const started = await (await page.request.get('/api/audit', { params: { action: 'remote.session' } })).json()
-    expect(JSON.stringify(started.items)).toContain(`"user":"${user.username}"`)
-    expect(JSON.stringify(started.items)).not.toContain(urls[0])
+    const text = JSON.stringify(started.items)
+    expect(text).toContain(`"user":"${user.username}"`)
+    expect(text).toContain('"chosen_in":"browser"')
+    expect(text).not.toContain(urls[0])
     const shadowed = await (await page.request.get('/api/audit', { params: { action: 'remote.shadow' } })).json()
-    expect(shadowed.total).toBeGreaterThan(0)
+    expect(shadowed.total).toBeGreaterThanOrEqual(2)
+    expect(JSON.stringify(shadowed.items)).toContain('"control":true')
     watch.expectClean()
   })
 
@@ -162,14 +169,14 @@ test.describe('remote on an RDP server: one user’s session', () => {
 
     await page.getByRole('button', { name: /^Remote/ }).click()
     const menu = page.getByRole('menu')
-    await expect(menu.getByRole('group', { name: 'Screen (for Desktop)' })).toBeVisible()
+    await expect(menu.getByRole('group', { name: 'Screen' })).toBeVisible()
     const box = await menu.boundingBox()
     expect(box && box.x >= 0 && box.x + box.width <= 375, 'menu inside the screen').toBe(true)
     await expectNoOverflow(page, 'remote menu RDP server 375px')
     await bothThemes(page, 'remote menu RDP server 375px')
     await screenshot(page, 'remote-server-menu-375-light')
 
-    await menu.getByRole('menuitemradio', { name: new RegExp(`^${server.user.username}\\s*from`) }).click()
+    await menu.getByRole('menuitemradio', { name: new RegExp(`^${escape(server.user.username)}\\s*from`) }).click()
     await menu.getByRole('menuitem', { name: /^Shadow this session/ }).click()
     await confirmItsMe(page, ADMIN.password)
     const dialog = page.getByRole('dialog', { name: `Shadow ${server.user.username}'s session` })
@@ -182,7 +189,7 @@ test.describe('remote on an RDP server: one user’s session', () => {
     watch.expectClean()
   })
 
-  test('Settings: no "Ask first" for servers; users’ sessions have their own setting', async ({ page }) => {
+  test(`Settings: no "Ask first" for servers; users' sessions have their own setting`, async ({ page }) => {
     const watch = watchPage(page)
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await apiLogin(page)
@@ -194,11 +201,12 @@ test.describe('remote on an RDP server: one user’s session', () => {
       await expect(select).toHaveValue('none')
       await expect(select.locator('option')).toHaveText(['No notice', 'Notice and bar'])
     }
-    await expect(card.getByText("No Ask first: nobody sits at a server's console.").first()).toBeVisible()
+    await expect(card.getByText("No Ask first: nobody sits at a server's console.")).toBeVisible()
+    await expect(card.getByText(/Servers and RDP servers no longer offer Ask first/)).toBeVisible()
     const users = card.getByLabel("Remote Desktop users' sessions", { exact: true })
     await expect(users).toHaveValue('notify')
     await expect(users.locator('option')).toHaveText(['No notice', 'Notice and bar', 'Ask first'])
-    await bothThemes(page, 'remote settings with users’ sessions')
+    await bothThemes(page, "remote settings with users' sessions")
     watch.expectClean()
   })
 })
