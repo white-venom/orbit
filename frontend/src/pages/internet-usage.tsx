@@ -10,6 +10,7 @@ import { DataTable, type Column } from '@/components/ui/data-table'
 import { EmptyState, ErrorState, Freshness, PageHeader } from '@/components/ui/feedback'
 import { DownUp, FleetSitesTable, HelpPopover, RangeSwitch, SitesSetupState } from '@/components/data-usage'
 import { PurposeSplit } from '@/components/purpose-split'
+import { ExportButton } from '@/components/export/export-button'
 import { DATA_USED_HINT } from '@/lib/data-usage'
 import { SITE_RANGES, useFleetSites, useTopDataUsers } from '@/lib/data-usage-queries'
 
@@ -132,6 +133,7 @@ export function InternetUsagePage() {
               }}
               refreshing={sites.isFetching}
             />
+            <ExportButton page="usage" params={{ range }} />
             <RangeSwitch label="Period" value={range} onChange={setRange} options={SITE_RANGES} />
           </>
         }

@@ -48,6 +48,7 @@ import { Checkbox, Field, Input, NativeSelect } from '@/components/ui/form'
 import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
+import { ExportButton } from '@/components/export/export-button'
 
 type Editing = PowerSchedule | 'new' | null
 
@@ -165,9 +166,12 @@ export function PowerSchedulesPage() {
         title="Power schedules"
         description="Shut down or restart groups of PCs at a set time. Devices marked “never switch off” are always left out, and the power rules apply (RDP servers and shared PCs with users, Remote Desktop sessions, trading PCs in market hours). A PC that is off at that time is not switched later."
         actions={
-          <Button variant="primary" icon={<Plus />} onClick={() => setEditing('new')}>
-            Add schedule
-          </Button>
+          <>
+            <ExportButton page="power-schedules" />
+            <Button variant="primary" icon={<Plus />} onClick={() => setEditing('new')}>
+              Add schedule
+            </Button>
+          </>
         }
       />
       <Card>

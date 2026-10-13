@@ -41,6 +41,7 @@ import { Checkbox, Field, NativeSelect } from '@/components/ui/form'
 import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
+import { ExportButton } from '@/components/export/export-button'
 
 const PAGE_SIZE = 25
 const OPEN_REFRESH_MS = 3000
@@ -153,7 +154,12 @@ export function JobsPage() {
       <PageHeader
         title="Jobs"
         description="Every control action on PCs: restarts, shutdowns, scripts, installs and screenshots, with the result on each device."
-        actions={<Freshness asOf={q.data?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />}
+        actions={
+          <>
+            <Freshness asOf={q.data?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />
+            <ExportButton page="jobs" params={{ kind, status, mine: mine ? 'me' : undefined, device_id: deviceId }} />
+          </>
+        }
       />
       {deviceId ? (
         <Banner
@@ -465,6 +471,7 @@ export function JobDetailPage() {
           actions={
             <>
               <Freshness asOf={q.dataUpdatedAt ? new Date(q.dataUpdatedAt).toISOString() : null} />
+              <ExportButton page="job" params={{ id: job.id }} />
               {job.can_cancel ? (
                 <Button variant="danger" icon={<Ban />} onClick={() => setConfirmCancel(true)}>
                   Cancel job

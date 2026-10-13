@@ -33,6 +33,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { DevicePicker } from '@/components/device-picker'
 import { RangeSwitch } from '@/components/data-usage'
+import { ExportButton } from '@/components/export/export-button'
 
 const MODES: { value: TargetMode; label: string }[] = [
   { value: 'devices', label: 'Pick PCs' },
@@ -294,6 +295,7 @@ export function MessagesPage() {
       <PageHeader
         title="Messages to PCs"
         description="A pop-up on the screens of the PCs you pick. Each PC's result is on the Jobs page."
+        actions={<ExportButton page="messages" />}
       />
       <div className="flex flex-col gap-4">
         <Compose />

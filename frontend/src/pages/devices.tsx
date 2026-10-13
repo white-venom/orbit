@@ -43,6 +43,7 @@ import { SplitView } from '@/components/layout/resizable'
 import { ColumnChooser } from '@/components/column-chooser'
 import { DownUp } from '@/components/data-usage'
 import { DATA_TODAY_HINT, DATA_SORT_LABEL, downUpLabel, readDataSort, totalBytes } from '@/lib/data-usage'
+import { ExportButton } from '@/components/export/export-button'
 import { AddDeviceDialog } from './add-device-dialog'
 
 const TYPES: DeviceType[] = ['pc', 'shared_pc', 'server', 'rdp_server', 'rdp_client', 'switch', 'printer', 'firewall', 'other', 'unknown']
@@ -134,6 +135,7 @@ export function DevicesPage() {
         actions={
           <>
             <Freshness asOf={devices.data?.as_of} onRefresh={() => void devices.refetch()} refreshing={devices.isFetching} />
+            <ExportButton page="devices" params={Object.fromEntries(params)} />
             {can('devices.manage') ? (
               <Button variant="primary" icon={<Plus />} onClick={() => setAddOpen(true)}>
                 Add device

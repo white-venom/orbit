@@ -39,6 +39,7 @@ import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { DevicePicker } from '@/components/device-picker'
+import { ExportButton } from '@/components/export/export-button'
 
 const QUERY_KEY = ['scripts']
 const textareaCls =
@@ -405,11 +406,14 @@ export function ScriptsPage() {
             : 'Scripts from the library, kept by the super admins. Open one to read it before you run it.'
         }
         actions={
-          isSuperAdmin ? (
-            <Button variant="primary" icon={<Plus />} onClick={() => setEditing('new')}>
-              New script
-            </Button>
-          ) : null
+          <>
+            <ExportButton page="scripts" />
+            {isSuperAdmin ? (
+              <Button variant="primary" icon={<Plus />} onClick={() => setEditing('new')}>
+                New script
+              </Button>
+            ) : null}
+          </>
         }
       />
       <Card>

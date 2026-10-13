@@ -658,6 +658,11 @@ DiscoveryStatus = { enabled, running, interval_minutes, sources: ("agents"|"prob
 - `GET /audit?user_id=&action=&from=&to=&limit=&offset=` → `{items: [{id, at, user_id, username, action, target_type|null, target_id|null, target_name|null, detail: object, ip}], total}` (needs `audit.view`). `target_name` = the target's name now: a staff account's username, a device's host name, or for a bulk approval (`target_id` null) the approved devices ("A, B, C and 2 more"); null when unknown or deleted. `action` matches any part of the key (`login` finds `auth.login` and `auth.login_failed`).
 - Every write (POST/PATCH/DELETE), every login (success or fail) and every logout is audited.
 
+### PDF export (T9, `routers/exports.py`)
+Every page's "Export PDF" builds the file in the browser (pdfmake in a Web Worker, preview with pdf.js) from the same API calls the page makes, so it holds only what the user can already see. The server only names the firm and records the export.
+- `GET /exports/info` → `{firm_name}` (any signed-in user): the name printed above the title (Reports settings, `""` = none).
+- `POST /exports/log` `{page, title?, sections: string[] (≤ 40), rows, device_id?}` → 204 (any signed-in user). `page` and each section: lower-case key `^[a-z0-9][a-z0-9_-]*$` (≤ 64); `title` ≤ 200 (one line is kept); `rows` ≥ 0; extra fields → 422. Audit `export.pdf` `{page, title, sections, rows, format: "pdf"}`, target the device only when the user sees it. Never the exported data.
+
 ## Agent updates
 Signed, staged updates of the Orbit agent (operator guide: `docs/setup/07-agent-updates.md`). Packages are built and signed on the host PC and registered with `python -m app.agent_update_cli register <folder>` inside the backend container, or uploaded as a signed release bundle (checked, never signed, by the server: see **Agent releases** at the end of this file). Files live in `ORBIT_AGENT_PACKAGES_DIR/<version>/` (`orbit-agent-<v>.zip`, `manifest.json`, `manifest.sig`, optional `rollback.json` + `rollback.sig`).
 

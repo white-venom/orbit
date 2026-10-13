@@ -53,6 +53,7 @@ import { useToast } from '@/components/ui/toast'
 import { RangeSwitch } from '@/components/data-usage'
 import { RequestsTab, RequestsTabLabel } from '@/components/restriction-requests'
 import { SiteListEditor } from '@/components/site-list-editor'
+import { ExportButton } from '@/components/export/export-button'
 
 const TABS = ['profiles', 'assignments', 'compliance', 'unlocks', 'requests', 'blocked'] as const
 type Tab = (typeof TABS)[number]
@@ -94,22 +95,34 @@ export function RestrictionsPage() {
         title="Restrictions"
         description="USB storage, downloads, copy-paste and the other blocks, per profile. Report only first: nothing changes on a PC until a setting is set to Enforce."
         actions={
-          s?.rights.edit_profiles ? (
-            <>
-              <Button icon={<Settings2 />} onClick={() => setRules(true)}>
-                Rules
-              </Button>
-              {s.paused.on ? (
-                <Button variant="primary" icon={<Play />} onClick={() => setPausing(true)}>
-                  End pause
+          <>
+            <ExportButton
+              page="restrictions"
+              params={{
+                state: params.get('state'),
+                setting: params.get('setting'),
+                branch: params.get('branch_id'),
+                room: params.get('room_id'),
+                profile: params.get('profile_id'),
+              }}
+            />
+            {s?.rights.edit_profiles ? (
+              <>
+                <Button icon={<Settings2 />} onClick={() => setRules(true)}>
+                  Rules
                 </Button>
-              ) : (
-                <Button variant="danger" icon={<Pause />} onClick={() => setPausing(true)}>
-                  Emergency pause
-                </Button>
-              )}
-            </>
-          ) : undefined
+                {s.paused.on ? (
+                  <Button variant="primary" icon={<Play />} onClick={() => setPausing(true)}>
+                    End pause
+                  </Button>
+                ) : (
+                  <Button variant="danger" icon={<Pause />} onClick={() => setPausing(true)}>
+                    Emergency pause
+                  </Button>
+                )}
+              </>
+            ) : null}
+          </>
         }
       />
       {summary.isError && !s ? (

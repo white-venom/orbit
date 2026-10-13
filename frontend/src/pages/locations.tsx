@@ -36,6 +36,7 @@ import { HierarchyTree, type TreeSelection } from '@/components/hierarchy-tree'
 import { BranchServersSection } from '@/components/serves-branch'
 import { SplitView } from '@/components/layout/resizable'
 import { RoomIpRangesDialog } from '@/components/room-ip-ranges'
+import { ExportButton } from '@/components/export/export-button'
 import { roomKindLabel, roomKindPhrase } from '@/lib/placement'
 import {
   BranchDialog,
@@ -285,6 +286,7 @@ export function LocationsPage() {
             <Button icon={<Download />} onClick={downloadLayout}>
               Download CSV
             </Button>
+            <ExportButton page="locations" params={{ branch_id: branchId, room_id: roomId, unassigned: unassigned ? '1' : '', q }} />
             {allScope ? (
               <Button variant="primary" icon={<Plus />} onClick={() => setOpen({ kind: 'branch', branch: null })}>
                 Add branch

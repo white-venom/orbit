@@ -75,6 +75,7 @@ from .routers import alerts as alert_routes
 from .routers import clipboard as clipboard_routes
 from .routers import device_categories as device_category_routes
 from .routers import discovery as discovery_routes
+from .routers import exports as export_routes
 from .routers import live as live_routes
 from .routers import logons as logons_routes
 from .routers import placement as placement_routes
@@ -280,6 +281,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(placement_routes.router, prefix="/api")  # PCs in the wrong room / role, room IP ranges
     # Admin > Categories: what each PC is used for (Trading, Accounts, IT...)
     app.include_router(device_category_routes.router, prefix="/api")
+    # PDF exports: the firm's name for the title and the audit entry of each saved PDF (T9).
+    app.include_router(export_routes.router, prefix="/api")
     # Instant updates: the dashboard's event stream and the PCs' pushes (docs/live-updates.md).
     install_live_events()
     app.include_router(live_routes.router, prefix="/api")

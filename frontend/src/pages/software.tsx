@@ -34,6 +34,7 @@ import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { DevicePicker } from '@/components/device-picker'
+import { ExportButton } from '@/components/export/export-button'
 
 const QUERY_KEY = ['software']
 const ARGS_HELP = 'MSI: /qn /norestart. EXE: depends on the installer, for example /S, /VERYSILENT /NORESTART or /quiet /norestart.'
@@ -435,11 +436,14 @@ export function SoftwarePage() {
             : 'Software from the library, kept by the super admins. Installs run silently as SYSTEM.'
         }
         actions={
-          isSuperAdmin ? (
-            <Button variant="primary" icon={<Upload />} onClick={() => setUploading(true)}>
-              Upload installer
-            </Button>
-          ) : null
+          <>
+            <ExportButton page="software" />
+            {isSuperAdmin ? (
+              <Button variant="primary" icon={<Upload />} onClick={() => setUploading(true)}>
+                Upload installer
+              </Button>
+            ) : null}
+          </>
         }
       />
       <Card>

@@ -30,6 +30,7 @@ import { Banner, EmptyState, ErrorState, Freshness, PageHeader, Skeleton } from 
 import { Field, NativeSelect } from '@/components/ui/form'
 import { StatTile } from '@/components/ui/stat-tile'
 import { DownloadLink, ReportFilterBar } from '@/components/report-filters'
+import { ExportButton } from '@/components/export/export-button'
 
 const MAX_LIST = 10
 
@@ -120,6 +121,18 @@ export function ClipboardPage() {
         actions={
           <>
             <Freshness asOf={data?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />
+            <ExportButton
+              page="copy-paste"
+              params={{
+                from: filters.from,
+                to: filters.to,
+                branch: filters.branchId,
+                room: filters.roomId,
+                user: filters.username,
+                device: filters.deviceId,
+                kind: filters.kind,
+              }}
+            />
             <DownloadLink href={clipboardExcelUrl(filters)} disabled={!!error}>
               <Download aria-hidden />
               Download Excel

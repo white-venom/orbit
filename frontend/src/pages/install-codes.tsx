@@ -43,6 +43,7 @@ import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { QrCode } from '@/components/qr-code'
+import { ExportButton } from '@/components/export/export-button'
 
 /** A read-only address with Copy (and Open) buttons. */
 function CopyLine({ value, what, open = false, id }: { value: string; what: string; open?: boolean; id: string }) {
@@ -690,9 +691,12 @@ export function InstallCodesPage() {
         title="Install codes"
         description="A code lets Orbit Setup install on PCs for a limited time and number of PCs. Each PC then waits under Pending for your approval."
         actions={
-          <Button variant="primary" icon={<Plus />} onClick={() => setCreating(true)}>
-            Make a code
-          </Button>
+          <>
+            <ExportButton page="install-codes" />
+            <Button variant="primary" icon={<Plus />} onClick={() => setCreating(true)}>
+              Make a code
+            </Button>
+          </>
         }
       />
       <div className="flex flex-col gap-4">

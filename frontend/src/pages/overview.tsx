@@ -27,6 +27,7 @@ import type { LineCounts, OrbitEvent } from '@/lib/types'
 import { StatTile, type StatPart } from '@/components/ui/stat-tile'
 import { Card, CardHeader } from '@/components/ui/card'
 import { EmptyState, ErrorState, Freshness, PageHeader, Skeleton } from '@/components/ui/feedback'
+import { ExportButton } from '@/components/export/export-button'
 import { Tooltip } from '@/components/ui/tooltip'
 import { UpBar } from '@/components/domain'
 import { TopDataUsersCard } from '@/components/data-usage'
@@ -78,7 +79,12 @@ export function OverviewPage() {
       <PageHeader
         title="Overview"
         description={user ? `${welcome(user.full_name)} Here's the whole network at a glance.` : undefined}
-        actions={<Freshness asOf={d?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />}
+        actions={
+          <>
+            <Freshness asOf={d?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />
+            <ExportButton page="overview" />
+          </>
+        }
       />
 
       {q.isError && !d ? (

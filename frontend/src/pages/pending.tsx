@@ -24,6 +24,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { DeviceTypeIcon, Mono, NoAgentBadge } from '@/components/domain'
 import { CategoryPill } from '@/components/category-pill'
+import { ExportButton } from '@/components/export/export-button'
 import { KIND_LABEL, onlyListedSince, unknownDisplayName } from '@/lib/unknown-devices'
 import { ApproveUnknownDialog, IgnoreButton, IgnoredDevicesCard } from './unknown-devices'
 import { InstallAgentButton } from './install-agent-dialog'
@@ -574,6 +575,7 @@ export function PendingPage() {
         actions={
           <>
             <Freshness asOf={pending.data?.as_of} onRefresh={() => void pending.refetch()} refreshing={pending.isFetching} />
+            <ExportButton page="pending" params={{ q, multi: multiOnly ? '1' : '' }} />
             <InstallAgentButton label="Install agent on a PC" />
           </>
         }

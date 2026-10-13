@@ -25,6 +25,7 @@ import { Mono } from '@/components/domain'
 import { SeverityBadge } from '@/components/security'
 import { DiskHealthSection } from '@/components/disk-health-card'
 import { RestrictionsTile } from '@/components/restrictions-card'
+import { ExportButton } from '@/components/export/export-button'
 
 type PortGroup = SecurityFleet['risky_ports'][number]
 
@@ -194,7 +195,12 @@ export function SecurityPage() {
             ? `Antivirus, Windows Update, Windows activation, disk encryption, screen lock, firewall, local admins, risky open ports, risky software and low disk space on every PC and server. The ${tiles.linux} Linux ${tiles.linux === 1 ? 'device counts' : 'devices count'} only where the check applies (package updates, LUKS, firewall, sudo members, ports, software, disks).`
             : 'Antivirus, Windows Update, Windows activation, disk encryption, screen lock, Windows Firewall, local admins, risky open ports, risky software and low disk space on every PC and server.'
         }
-        actions={<Freshness asOf={data?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />}
+        actions={
+          <>
+            <Freshness asOf={data?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />
+            <ExportButton page="security" params={{ severity, kind, port, q: search }} />
+          </>
+        }
       />
 
       {q.isError && !data ? (

@@ -24,6 +24,7 @@ import { EmptyState, ErrorState, PageHeader } from '@/components/ui/feedback'
 import { Input, NativeSelect } from '@/components/ui/form'
 import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
+import { ExportButton } from '@/components/export/export-button'
 
 const PAGE_SIZE = 100
 
@@ -290,6 +291,7 @@ export function LoginsPage() {
       <PageHeader
         title="Login history"
         description="Who logged in on which PC or server, and when. Includes logoffs, failed logons and screen locks."
+        actions={<ExportButton page="logins" />}
       />
       <Card>
         <LogonHistory />

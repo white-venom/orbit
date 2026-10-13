@@ -10,6 +10,7 @@ import { DataTable, type Column } from '@/components/ui/data-table'
 import { EmptyState, ErrorState, PageHeader } from '@/components/ui/feedback'
 import { Input } from '@/components/ui/form'
 import { OverflowList } from '@/components/overflow-list'
+import { ExportButton } from '@/components/export/export-button'
 
 function actionKind(a: string): string {
   if (a.includes('fail') || a.includes('denied') || a.includes('locked')) return 'text-crit'
@@ -70,7 +71,11 @@ export function AuditPage() {
 
   return (
     <div className="mx-auto max-w-[1600px]">
-      <PageHeader title="Audit log" description="Who did what and when. Every sign-in and change is recorded here." />
+      <PageHeader
+        title="Audit log"
+        description="Who did what and when. Every sign-in and change is recorded here."
+        actions={<ExportButton page="audit" params={{ action }} />}
+      />
       <Card>
         <div className="flex flex-wrap items-center gap-2 border-b border-border p-3">
           <div className="relative min-w-[200px] max-w-sm flex-1">
