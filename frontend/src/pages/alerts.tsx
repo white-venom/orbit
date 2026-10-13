@@ -29,6 +29,7 @@ import { Checkbox, Input, NativeSelect } from '@/components/ui/form'
 import { StatusDot } from '@/components/ui/status'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useToast } from '@/components/ui/toast'
+import { ExportButton } from '@/components/export/export-button'
 
 const PAGE_SIZE = 50
 const chipTone: Record<string, string> = {
@@ -316,11 +317,14 @@ export function AlertsPage() {
         title="Alerts"
         description="Things that need a look. Status alerts close by themselves when the problem is gone. Event alerts (USB, crashes) stay until someone resolves them."
         actions={
-          isSuperAdmin ? (
-            <Button icon={<SlidersHorizontal />} onClick={() => setRulesOpen(true)}>
-              Rules
-            </Button>
-          ) : undefined
+          <>
+            <ExportButton page="alerts" params={{ status, severity, q: search }} />
+            {isSuperAdmin ? (
+              <Button icon={<SlidersHorizontal />} onClick={() => setRulesOpen(true)}>
+                Rules
+              </Button>
+            ) : null}
+          </>
         }
       />
       <div className="mb-4 flex flex-wrap gap-2">

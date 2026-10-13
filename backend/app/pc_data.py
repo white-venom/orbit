@@ -613,13 +613,28 @@ def activity_view(
     }
 
 
-def event_list(db: Session, device: Device, kinds: list[str] | None, limit: int, offset: int) -> dict[str, Any]:
-    """A device's events, newest first, optionally only some kinds; `counts` = all its events per kind."""
+def event_list(
+    db: Session,
+    device: Device,
+    kinds: list[str] | None,
+    limit: int,
+    offset: int,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> dict[str, Any]:
+    """A device's events, newest first, optionally only some kinds and a time range (the PDF export's dates);
+    `counts` = all its events per kind."""
     q = select(DeviceEvent).where(DeviceEvent.device_id == device.id)
     tq = select(func.count(DeviceEvent.id)).where(DeviceEvent.device_id == device.id)
     if kinds:
         q = q.where(DeviceEvent.kind.in_(kinds))
         tq = tq.where(DeviceEvent.kind.in_(kinds))
+    if since is not None:
+        q = q.where(DeviceEvent.at >= since)
+        tq = tq.where(DeviceEvent.at >= since)
+    if until is not None:
+        q = q.where(DeviceEvent.at <= until)
+        tq = tq.where(DeviceEvent.at <= until)
     items = db.scalars(q.order_by(DeviceEvent.at.desc(), DeviceEvent.id.desc()).offset(offset).limit(limit)).all()
     counts = {k: 0 for k in EVENT_KINDS}
     for kind, n in db.execute(

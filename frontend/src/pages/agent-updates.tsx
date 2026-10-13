@@ -50,6 +50,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { OverflowList } from '@/components/overflow-list'
 import { PlatformBadge } from '@/components/platform-badge'
+import { ExportButton } from '@/components/export/export-button'
 import { ReleasesCard } from './agent-releases'
 
 const QUERY_KEY = ['agent-updates']
@@ -713,7 +714,12 @@ export function AgentUpdatesPage() {
       <PageHeader
         title="Agent updates"
         description="Signed updates for the Orbit agent on every PC and server. Roll out to test PCs first, then a branch, then everyone."
-        actions={<Freshness asOf={page?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />}
+        actions={
+          <>
+            <Freshness asOf={page?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />
+            <ExportButton page="agent-updates" params={{ q: search.trim() || undefined, state: stateFilter || undefined }} />
+          </>
+        }
       />
 
       {/* One state per tile: "not checking in" and "no update planned" are different things. */}

@@ -21,6 +21,7 @@ import { Card, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { Banner, EmptyState, ErrorState, Freshness, PageHeader } from '@/components/ui/feedback'
 import { DownloadLink, ReportFilterBar } from '@/components/report-filters'
+import { ExportButton } from '@/components/export/export-button'
 
 function place(r: { branch_name: string | null; room_name: string | null }) {
   if (!r.branch_name) return <span className="text-subtle">No room yet</span>
@@ -135,6 +136,10 @@ export function WorkHoursPage() {
         actions={
           <>
             <Freshness asOf={data?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />
+            <ExportButton
+              page="work-hours"
+              params={{ from: filters.from, to: filters.to, branch: filters.branchId, room: filters.roomId, user: filters.username }}
+            />
             <DownloadLink href={workHoursExcelUrl(filters)} disabled={!!error}>
               <Download aria-hidden />
               Download Excel

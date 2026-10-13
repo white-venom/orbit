@@ -68,6 +68,7 @@ import { pcHardwareRows, pcSecurityRows } from '@/components/pc-hardware'
 import { linuxHardwareRows, linuxSecurityRows } from '@/components/linux-security'
 import { hasPcDataTabs, monitorsCountText } from '@/lib/pc-data'
 import { needsAgent } from '@/lib/install-agent'
+import { ExportButton } from '@/components/export/export-button'
 
 const CHASSIS_LABEL: Record<string, string> = {
   rack: 'Rack server',
@@ -376,6 +377,7 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Freshness asOf={asOf} onRefresh={onRefresh} refreshing={refreshing} />
+        <ExportButton page="device" params={{ id: d.id }} />
         {/* PCs Orbit knows without the agent (RDP sessions, network scan, added by hand): help install it. */}
         {needsAgent(d) && !d.view_only && !retired ? <InstallAgentButton target={d} /> : null}
         {isServer && rdpAddress && can('remote.control') ? (

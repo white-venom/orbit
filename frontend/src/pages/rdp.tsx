@@ -15,6 +15,7 @@ import { Input, NativeSelect } from '@/components/ui/form'
 import { StatusDot } from '@/components/ui/status'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Tooltip } from '@/components/ui/tooltip'
+import { ExportButton } from '@/components/export/export-button'
 import { SessionsTable } from './device-detail'
 
 const SESSION_STATES: SessionState[] = ['active', 'idle', 'disconnected']
@@ -165,7 +166,12 @@ export function RdpPage() {
       <PageHeader
         title="RDP sessions"
         description="Who is connected to which RDP server or shared PC, from which branch and room, and what they are running."
-        actions={<Freshness asOf={sessions.data?.as_of} onRefresh={() => void sessions.refetch()} refreshing={sessions.isFetching} />}
+        actions={
+          <>
+            <Freshness asOf={sessions.data?.as_of} onRefresh={() => void sessions.refetch()} refreshing={sessions.isFetching} />
+            <ExportButton page="rdp" params={{ q, server_id: serverId, branch_id: branchId, state, serves: servesFilter, user: hq }} />
+          </>
+        }
       />
 
       <Card className="mb-4">

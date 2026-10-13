@@ -18,6 +18,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { Button } from '@/components/ui/button'
 import { UpBar } from '@/components/domain'
+import { ExportButton } from '@/components/export/export-button'
 import { NetworkDialog, RemoveNetworkDialog } from './network-dialog'
 
 const sourceLabel: Record<Network['source'], string> = {
@@ -209,6 +210,7 @@ export function NetworksPage() {
               onRefresh={() => void q.refetch()}
               refreshing={q.isFetching}
             />
+            <ExportButton page="networks" params={{ purpose }} />
             {canManage ? (
               <Button variant="primary" icon={<Plus />} onClick={() => setEditing('new')}>
                 Add network

@@ -27,6 +27,7 @@ import { DeviceTypeIcon, Mono, NoAgentBadge } from '@/components/domain'
 import { CategoryPill } from '@/components/category-pill'
 import { PendingListSection, RowActionsMenu, type RowAction } from '@/components/pending-list'
 import { ApproveToDialog } from '@/components/approve-to-dialog'
+import { ExportButton } from '@/components/export/export-button'
 import { KIND_LABEL, onlyListedSince, unknownDisplayName } from '@/lib/unknown-devices'
 import { ApproveUnknownDialog, IgnoreButton, IgnoredDevicesCard } from './unknown-devices'
 import { InstallAgentButton } from './install-agent-dialog'
@@ -176,6 +177,8 @@ export function PendingPage() {
   // The room picked for "Approve to room"; null = not picked yet, so the suggested room (below) applies.
   const [roomPick, setRoomPick] = useState<string | null>(null)
   const [multiOnly, setMultiOnly] = useState(false)
+  // The "Waiting for approval" search text, so the PDF export starts from what the page shows.
+  const [waitingQ, setWaitingQ] = useState('')
   // Type picked per device on this page; devices not listed use Orbit's guess (approveTypeDefault).
   const [types, setTypes] = useState<Record<number, DeviceType>>({})
   // Category picked per device here; a device not listed keeps what Orbit Setup asked for (its category).
@@ -791,6 +794,7 @@ export function PendingPage() {
         actions={
           <>
             <Freshness asOf={pending.data?.as_of} onRefresh={() => void pending.refetch()} refreshing={pending.isFetching} />
+            <ExportButton page="pending" params={{ q: waitingQ, multi: multiOnly ? '1' : '' }} />
             <InstallAgentButton label="Install agent on a PC" />
           </>
         }
@@ -815,6 +819,7 @@ export function PendingPage() {
             rowKey={(d) => d.id}
             onRowClick={(d) => toggle(d.id)}
             onVisibleChange={onShownChange}
+            onSearchChange={setWaitingQ}
             // The several-branches checkbox is one of the list's filters: a chip, and "Clear" turns it off.
             pageFilter={
               multiOnly

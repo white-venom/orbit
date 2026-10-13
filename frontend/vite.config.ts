@@ -19,6 +19,8 @@ export default defineConfig({
     sourcemap: false,
     chunkSizeWarningLimit: 900,
   },
+  // The PDF export worker (lib/export/pdf.worker.ts) is a module worker, in dev and in the build alike.
+  worker: { format: 'es' },
   test: {
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],

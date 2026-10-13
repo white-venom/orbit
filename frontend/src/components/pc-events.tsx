@@ -18,6 +18,7 @@ import { Card, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { StatusBadge } from '@/components/ui/status'
 import { EmptyState, ErrorState, Skeleton } from '@/components/ui/feedback'
+import { useExportFilters } from '@/lib/export/page-filters'
 
 function EventRow({ e }: { e: DeviceEventItem }) {
   const rows = eventDetailRows(e)
@@ -49,6 +50,8 @@ function EventRow({ e }: { e: DeviceEventItem }) {
 export function EventsTab({ d }: { d: DeviceDetail }) {
   const [filter, setFilter] = useState(EVENT_FILTERS[0].key)
   const [page, setPage] = useState(0)
+  // The device page's Export starts on this kind of event.
+  useExportFilters('device', { event_kind: filter === 'all' ? '' : filter })
   const kinds = EVENT_FILTERS.find((f) => f.key === filter)?.kinds ?? []
   const q = useDeviceEvents(d.id, kinds, EVENTS_PAGE, page * EVENTS_PAGE)
   const data = q.data

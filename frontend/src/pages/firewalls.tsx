@@ -26,6 +26,7 @@ import { StatusBadge, StatusText } from '@/components/ui/status'
 import { Popover } from '@/components/ui/popover'
 import { useToast } from '@/components/ui/toast'
 import { Mono } from '@/components/domain'
+import { ExportButton } from '@/components/export/export-button'
 import { FirewallDialog } from './firewall-dialog'
 
 function Meter({ label, pct }: { label: string; pct: number | null }) {
@@ -348,6 +349,7 @@ export function FirewallsPage() {
         actions={
           <>
             <Freshness asOf={q.data?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />
+            <ExportButton page="firewalls" />
             {addButton}
           </>
         }

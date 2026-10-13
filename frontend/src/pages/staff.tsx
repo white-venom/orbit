@@ -20,6 +20,7 @@ import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { OverflowList } from '@/components/overflow-list'
+import { ExportButton } from '@/components/export/export-button'
 
 const MAX_SUPER_ADMINS = 2
 
@@ -175,9 +176,12 @@ export function StaffPage() {
         title="Staff"
         description={`Create staff accounts, set their designation and choose their rights. Super admins: ${superCount}/${MAX_SUPER_ADMINS}.`}
         actions={
-          <Button variant="primary" icon={<Plus />} onClick={() => setEditing('new')}>
-            Add staff
-          </Button>
+          <>
+            <ExportButton page="staff" />
+            <Button variant="primary" icon={<Plus />} onClick={() => setEditing('new')}>
+              Add staff
+            </Button>
+          </>
         }
       />
       <Card>

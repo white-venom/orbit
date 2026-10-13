@@ -11,6 +11,7 @@ number of users) and no user names.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
@@ -62,10 +63,14 @@ def device_events(
     kind: Annotated[str | None, Query(max_length=200, description="One kind or several, comma-separated")] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0, le=100000)] = 0,
+    from_: Annotated[
+        datetime | None, Query(alias="from", description="Events at or after (the PDF export's dates)")
+    ] = None,
+    to: datetime | None = None,
 ) -> DeviceEventListOut:
     kinds = [k.strip() for k in (kind or "").split(",") if k.strip()]
     bad = [k for k in kinds if k not in core.EVENT_KINDS]
     if bad:
         raise ApiError(422, "validation_error", f"kind: unknown value {bad[0]!r}")
     d = _device(db, scope, device_id)
-    return DeviceEventListOut.model_validate(core.event_list(db, d, kinds or None, limit, offset))
+    return DeviceEventListOut.model_validate(core.event_list(db, d, kinds or None, limit, offset, from_, to))

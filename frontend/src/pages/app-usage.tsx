@@ -17,6 +17,7 @@ import { Card, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { Banner, EmptyState, ErrorState, Freshness, PageHeader, Skeleton } from '@/components/ui/feedback'
 import { DownloadLink, ReportFilterBar } from '@/components/report-filters'
+import { ExportButton } from '@/components/export/export-button'
 
 const LIST_LIMIT = 25 // bars drawn; the rest are in the Excel file
 
@@ -74,6 +75,10 @@ export function AppUsagePage() {
         actions={
           <>
             <Freshness asOf={data?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />
+            <ExportButton
+              page="app-usage"
+              params={{ from: filters.from, to: filters.to, branch: filters.branchId, room: filters.roomId, user: filters.username }}
+            />
             <DownloadLink href={appUsageExcelUrl(filters)} disabled={!!error}>
               <Download aria-hidden />
               Download Excel

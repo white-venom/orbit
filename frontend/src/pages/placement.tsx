@@ -24,6 +24,7 @@ import { StatusText } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { Mono } from '@/components/domain'
 import { PlacementDialog } from '@/components/placement-dialog'
+import { ExportButton } from '@/components/export/export-button'
 import { cn } from '@/lib/utils'
 import type { StatusKind } from '@/lib/status'
 
@@ -134,6 +135,7 @@ export function PlacementPage() {
         description="Every PC in its own room, used only for its job. Orbit checks every 5 minutes."
         actions={
           <span className="flex items-center gap-2">
+            <ExportButton page="placement" params={{ filter, q }} />
             {can('placement.manage') ? (
               <Button size="sm" loading={checkAll.isPending} onClick={() => checkAll.mutate()}>
                 Check all now

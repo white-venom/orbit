@@ -156,6 +156,7 @@ const ACTION_LABEL: Record<string, string> = {
   'retention.run':'Nightly clean-up of old history',
   'policy.apply': 'Sent the restrictions to PCs now',
   'retention.settings': 'Changed how long history is kept',
+  'export.pdf': 'Exported a PDF',
 }
 
 /** "device.approve" → "Approved a device"; unknown keys become "Device: approve". */

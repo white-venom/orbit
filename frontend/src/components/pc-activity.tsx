@@ -19,6 +19,7 @@ import { activeShare, appName, hoursText, istClock, istToday } from '@/lib/repor
 import { absoluteTime } from '@/lib/format'
 import { Card, CardHeader } from '@/components/ui/card'
 import { Banner, EmptyState, ErrorState, Skeleton } from '@/components/ui/feedback'
+import { useExportFilters } from '@/lib/export/page-filters'
 
 function DaysPicker({ value, onChange }: { value: ActivityDays; onChange: (v: ActivityDays) => void }) {
   return (
@@ -142,6 +143,8 @@ function DayRow({ day, today, max, perUser }: { day: ActivityDay; today: string;
 
 export function ActivityTab({ d }: { d: DeviceDetail }) {
   const [days, setDays] = useState<ActivityDays>(7)
+  // The device page's Export starts on this period.
+  useExportFilters('device', { activity_days: days })
   const q = useDeviceActivity(d.id, days)
   const data = q.data
   const today = istToday()

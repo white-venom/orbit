@@ -52,6 +52,7 @@ import { StatTile } from '@/components/ui/stat-tile'
 import { StatusBadge } from '@/components/ui/status'
 import { useToast } from '@/components/ui/toast'
 import { DownloadLink } from '@/components/report-filters'
+import { ExportButton } from '@/components/export/export-button'
 
 const ALL_ROWS = 100_000 // print every row: no paging on this page
 const LOGIN_ROWS = 100
@@ -626,6 +627,7 @@ export function CompliancePage() {
           description="Assets, patches, antivirus, disk encryption, admin accounts, screen lock, firewall and logins for the yearly cyber audit."
           actions={
             <>
+              <ExportButton page="compliance" />
               <Button icon={<Printer />} onClick={() => window.print()} disabled={!data}>
                 Print / Save as PDF
               </Button>

@@ -27,6 +27,7 @@ import { DataTable, type Column } from '@/components/ui/data-table'
 import { EmptyState, ErrorState, Freshness, PageHeader, Skeleton } from '@/components/ui/feedback'
 import { StatusBadge, StatusText } from '@/components/ui/status'
 import { Mono } from '@/components/domain'
+import { ExportButton } from '@/components/export/export-button'
 import { ConnectedCell } from './switch-ports'
 
 const LIVE = { refetchInterval: 30_000 } as const
@@ -242,7 +243,12 @@ export function NetworkDevicesPage() {
       <PageHeader
         title="Network devices"
         description="Switches and routers of your networks. Click a switch for its ports."
-        actions={<Freshness asOf={d?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />}
+        actions={
+          <>
+            <Freshness asOf={d?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />
+            <ExportButton page="network-devices" />
+          </>
+        }
       />
       {q.isError && !d ? (
         <Card>

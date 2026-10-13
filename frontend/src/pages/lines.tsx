@@ -17,6 +17,7 @@ import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { Mono } from '@/components/domain'
 import { MetricChart, RangePicker } from '@/components/metric-chart'
+import { ExportButton } from '@/components/export/export-button'
 import { LineDialog, RemoveLineDialog } from './line-dialog'
 
 const marketOpen: StatusView = { kind: 'info', label: 'Market open' }
@@ -463,7 +464,12 @@ export function LinesPage() {
       <PageHeader
         title="Lines"
         description="Trading lines to members and exchanges (NSE, BSE, MCX) and internet lines. Trading lines count failures and uptime inside market hours."
-        actions={<Freshness asOf={lines.data?.as_of} onRefresh={() => void lines.refetch()} refreshing={lines.isFetching} />}
+        actions={
+          <>
+            <Freshness asOf={lines.data?.as_of} onRefresh={() => void lines.refetch()} refreshing={lines.isFetching} />
+            <ExportButton page="lines" />
+          </>
+        }
       />
       {lines.isError && !lines.data ? (
         <Card>

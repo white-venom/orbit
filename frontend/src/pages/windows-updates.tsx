@@ -29,6 +29,7 @@ import { StatTile } from '@/components/ui/stat-tile'
 import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
+import { ExportButton } from '@/components/export/export-button'
 
 function note(d: UpdateDevice): string | null {
   if (!d.linked) return 'No remote-control link yet'
@@ -167,7 +168,15 @@ export function WindowsUpdatesPage() {
       <PageHeader
         title="Windows updates"
         description="Install the pending Windows updates on PCs. Each PC's result is on the Jobs page; Windows never restarts by itself from here."
-        actions={<Freshness asOf={data?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />}
+        actions={
+          <>
+            <Freshness asOf={data?.as_of} onRefresh={() => void q.refetch()} refreshing={q.isFetching} />
+            <ExportButton
+              page="windows-updates"
+              params={{ branch: branchId, room: roomId, search, pending: onlyPending ? '1' : '0' }}
+            />
+          </>
+        }
       />
 
       {q.isError && !data ? (

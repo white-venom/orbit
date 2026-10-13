@@ -26,6 +26,7 @@ import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { CategoryPill } from '@/components/category-pill'
+import { ExportButton } from '@/components/export/export-button'
 
 export function CategoriesPage() {
   const q = useCategories()
@@ -153,9 +154,12 @@ export function CategoriesPage() {
         title="Categories"
         description={CATEGORIES_HINT}
         actions={
-          <Button variant="primary" icon={<Plus />} onClick={() => setEditing('new')}>
-            Add category
-          </Button>
+          <>
+            <ExportButton page="categories" />
+            <Button variant="primary" icon={<Plus />} onClick={() => setEditing('new')}>
+              Add category
+            </Button>
+          </>
         }
       />
       <Card>

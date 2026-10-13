@@ -52,6 +52,7 @@ export function PendingListSection<T>({
   empty,
   noMatchTitle,
   onVisibleChange,
+  onSearchChange,
   footer,
   pageFilter,
   initialSort,
@@ -79,6 +80,8 @@ export function PendingListSection<T>({
   noMatchTitle: string
   /** The keys of the rows the search and the filters leave (bulk actions act on these only); called when they change. */
   onVisibleChange?: (keys: (string | number)[]) => void
+  /** The search box's text, whenever it changes (the page's PDF export starts from it). */
+  onSearchChange?: (q: string) => void
   footer?: ReactNode
   /** A filter the page keeps (e.g. a checkbox in the toolbar): the rows it keeps, its chip, and how Clear turns it off. */
   pageFilter?: { keep: (row: T) => boolean; chip: string; clear: () => void } | null
@@ -99,6 +102,10 @@ export function PendingListSection<T>({
     onVisibleChange?.(keys)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the visible rows change
   }, [keyText])
+  useEffect(() => {
+    onSearchChange?.(q)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the search text changes
+  }, [q])
 
   const toggle = () => {
     setOpen((o) => {
