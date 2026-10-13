@@ -615,9 +615,11 @@ def setup_enroll(body: EnrollIn, request: Request, db: DbDep) -> EnrollOut:
         username=st.setup_actor(c),
         commit=False,
     )
+    # An already approved PC asks nothing: Setup ran again there (its room never changes from the PC).
+    event = "setup_rerun" if result.state == "approved" else "rejoined" if rejoined else "requested"
     access_history.record(
         db,
-        "rejoined" if rejoined else "requested",
+        event,
         device=d,
         device_key=device_key,
         hostname=hostname,

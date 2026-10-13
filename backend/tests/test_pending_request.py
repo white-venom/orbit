@@ -192,3 +192,25 @@ def test_scoped_staff_can_edit_a_pc_in_their_room(c: TestClient) -> None:  # noq
     # A room outside their branch: refused.
     br1_room = room_id(c, "BR1", "R1")
     assert staff.patch(f"/api/devices/{did}/request", json={"room_id": br1_room}).status_code == 404
+
+
+def test_branch_staff_keep_a_pc_they_move_to_another_room_of_their_branch(c: TestClient) -> None:  # noqa: F811
+    did = enrolled_pending(c)  # asked for Head Office → Sales (R2) with an install code
+    ho = branch_id(c, "HO")
+    staff = staff_client(
+        c, "hostaff", ["devices.view", "devices.manage"], {"all": False, "branch_ids": [ho], "room_ids": []}
+    )
+    r3 = room_id(c, "HO", "R3")
+    assert any(x["id"] == did for x in staff.get("/api/devices/pending").json()["items"])
+    r = staff.patch(f"/api/devices/{did}/request", json={"room_id": r3})
+    assert r.status_code == 200, r.text
+    assert r.json()["placement_note"].startswith("Chosen by IT: ")
+    # Still theirs: on their Pending list, and they approve it to the room they chose.
+    assert any(x["id"] == did for x in staff.get("/api/devices/pending").json()["items"])
+    r = staff.post(f"/api/devices/{did}/approve", json={})
+    assert r.status_code == 200, r.text
+    assert r.json()["room_id"] == r3
+    # Staff of another branch never saw it and still don't.
+    br1 = branch_id(c, "BR1")
+    other = staff_client(c, "br1staff", ["devices.view"], {"all": False, "branch_ids": [br1], "room_ids": []})
+    assert other.get(f"/api/devices/{did}").status_code == 404

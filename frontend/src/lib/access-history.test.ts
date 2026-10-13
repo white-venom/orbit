@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { ACCESS_EVENT, accessHistoryKey, accessSearchText, codeText, versionsText, type AccessEvent, type AccessHistoryItem } from './access-history'
+import {
+  ACCESS_EVENT,
+  accessHistoryKey,
+  actorText,
+  AUTO_ACTOR,
+  codeText,
+  formerName,
+  versionsText,
+  type AccessEvent,
+  type AccessHistoryItem,
+} from './access-history'
 import { matchesPending } from './pending'
 import type { DeviceSummary } from './types'
 
@@ -20,7 +30,7 @@ const row = (over: Partial<AccessHistoryItem> = {}): AccessHistoryItem => ({
 
 describe('access history', () => {
   it('has a label and a colour for every event', () => {
-    const events: AccessEvent[] = ['requested', 'rejoined', 'approved', 'rejected', 'retired', 'restored', 'purged', 'added']
+    const events: AccessEvent[] = ['requested', 'rejoined', 'setup_rerun', 'found', 'approved', 'rejected', 'retired', 'restored', 'purged', 'added']
     for (const e of events) expect(ACCESS_EVENT[e].label).toBeTruthy()
     expect(ACCESS_EVENT.approved.kind).toBe('ok')
     expect(ACCESS_EVENT.purged.kind).toBe('crit')
@@ -38,11 +48,19 @@ describe('access history', () => {
     expect(codeText(row({ install_code: null, event: 'approved', actor: 'admin' }))).toBeNull()
   })
 
-  it('searches every visible value and marks older records', () => {
-    const text = accessSearchText(row({ backfilled: true }))
-    for (const w of ['asked to join', 'sales pcs', '0.3.2', '0.4.0', '10.0.2.2', 'orbit setup', 'head office', 'from older records'])
-      expect(text).toContain(w)
-    expect(accessSearchText(row({ note: null }))).not.toContain('null')
+  it('says who did it: a user, or "Automatic" for the changes Orbit makes by itself', () => {
+    expect(actorText(row({ actor: 'admin' }))).toBe('By admin')
+    expect(actorText(row({ actor: AUTO_ACTOR }))).toBe('Automatic')
+    expect(actorText(row({ actor: null }))).toBeNull()
+    // Orbit Setup run again on an approved PC is not a request to join.
+    expect(ACCESS_EVENT.setup_rerun.label).toBe('Ran Orbit Setup again')
+    expect(codeText(row({ event: 'setup_rerun', install_code: null }))).toBe('No code')
+  })
+
+  it('names the device as it was called then, when that differs from today', () => {
+    expect(formerName(row({ hostname: 'OLD-PC' }), 'DESKTOP-NEW01')).toBe('as OLD-PC')
+    expect(formerName(row(), 'desktop-new01')).toBeNull()
+    expect(formerName(row({ hostname: '' }), 'DESKTOP-NEW01')).toBeNull()
   })
 
   it('keeps the history under the device query, so a device refresh refreshes it', () => {

@@ -2460,12 +2460,9 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
             if device is not None and device.device_key.startswith("ZABBIX-") and inv.get("device_key"):
                 device.device_key = device_key  # inventory arrived after the first sync
                 key_arrived = True
-                if (
-                    device.state == "pending"
-                    and find_setup_enrollment(db, device_key) is None
-                    and not access_history.has_rows(db, device.id)
-                ):
-                    history_event = "requested"  # its first request (it had no real key at the first sighting)
+                # Its first request (it had no real key at the first sighting), also when an admin approved it early.
+                if find_setup_enrollment(db, device_key) is None and not access_history.has_request(db, device.id):
+                    history_event = "requested"
             elif device is not None and identity.other_hardware(device, inv.get("device_key")):
                 # Another PC reports through this device's own host (the same Windows name: a copied disk image, or
                 # new hardware). Lab bug L10: the serial and data flipped between the two PCs. Never merged: a retired

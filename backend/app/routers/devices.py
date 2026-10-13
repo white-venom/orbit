@@ -83,6 +83,7 @@ ViewDep = Annotated[User, Depends(require_permission("devices.view"))]
 ManageDep = Annotated[User, Depends(require_permission("devices.manage"))]
 
 NAMING_RULE = re.compile(r"^(?P<branch>[A-Z0-9]+)-(?P<room>[A-Z0-9]+)-")
+HISTORY_LIMIT = 500  # access history rows per answer (newest first); `total` counts them all
 GUARD_NEEDS_POWER = (
     "This device is protected during market hours. Moving it out of a protected category needs the Power control right."
 )
@@ -663,10 +664,13 @@ def device_metrics(
 
 
 @router.get("/{device_id}/access-history", response_model=AccessHistoryList)
-def device_access_history(device_id: int, db: DbDep, scope: ScopeDep, _: ViewDep) -> AccessHistoryList:
-    """The device's lifetime access history, newest first (whoever can see the device; read only, never deleted)."""
+def device_access_history(device_id: int, db: DbDep, scope: ScopeDep, user: ViewDep) -> AccessHistoryList:
+    """The device's lifetime access history, newest first, at most HISTORY_LIMIT rows (`total` counts them all).
+    Whoever can see the device sees it, with who did what; the addresses only users who may read the audit log
+    (audit.view). Read only, never deleted."""
     d = _get_visible(db, scope, device_id)
-    rows = access_history.for_device(db, d)
+    rows, total = access_history.for_device(db, d, limit=HISTORY_LIMIT)
+    show_ip = has_permission(user, "audit.view")
     items = [
         AccessHistoryOut(
             id=r.id,
@@ -676,14 +680,14 @@ def device_access_history(device_id: int, db: DbDep, scope: ScopeDep, _: ViewDep
             install_code=r.install_code_label,
             agent_version=r.agent_version,
             setup_version=r.setup_version,
-            source_ip=r.source_ip,
+            source_ip=r.source_ip if show_ip else None,
             actor=r.actor,
             note=r.note,
             backfilled=bool(r.backfilled),
         )
         for r in rows
     ]
-    return AccessHistoryList(items=items, total=len(items))
+    return AccessHistoryList(items=items, total=total)
 
 
 @router.post("/{device_id}/approve", response_model=DeviceSummary)

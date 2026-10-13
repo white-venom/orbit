@@ -759,16 +759,19 @@ class Enrollment(Base):
 
 
 class DeviceAccessHistory(Base):
-    """A device's lifetime access history (app/access_history.py, 0027): every request to join and every admin
-    decision on it. Append-only and never deleted: not by the nightly clean-up (retention.py), not by "Delete for
-    good" (device_purge.py keeps the rows and clears device_id; hostname and device_key stay), and there is no delete
-    API. device_id is a plain column (no foreign key) for that reason.
+    """A device's lifetime access history (app/access_history.py, 0027): every request to join, every decision on it
+    and every change Orbit makes by itself. Append-only and never deleted: not by the nightly clean-up (retention.py),
+    not by "Delete for good" or the discovery clean-up (they keep the rows and clear device_id; hostname and device_key
+    stay), not by a downgrade of 0027, and there is no delete API. device_id is a plain column (no foreign key) for
+    that reason.
 
-    event: requested | rejoined | approved | rejected | retired | restored | purged | added. install_code_label is the
-    install code's NAME at that time (never the code itself). agent_version / setup_version: the Orbit agent and Orbit
-    Setup versions that sent the request (null = not known). source_ip: the address the request or action came from
-    (a sync sighting: the PC's own address). actor: the dashboard user for admin actions, else who sent it ("Orbit
-    Setup", "Orbit agent"). backfilled: made by migration 0027 from older records (enrollments, devices, audit log)."""
+    event: requested | rejoined | setup_rerun | found | approved | rejected | retired | restored | purged | added.
+    hostname: the device's name at that time. install_code_label is the install code's NAME at that time (never the
+    code itself). agent_version / setup_version: the Orbit agent and Orbit Setup versions that sent the request (null =
+    not known). source_ip: the address the request or action came from (a sync sighting: the PC's own address).
+    actor: the dashboard user for admin actions, "Orbit (automatic)" for Orbit's own changes (the reason in `note`),
+    else who sent it ("Orbit Setup", "Orbit agent"). backfilled: made by migration 0027 from older records
+    (enrollments, devices, audit log)."""
 
     __tablename__ = "device_access_history"
 

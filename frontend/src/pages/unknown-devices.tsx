@@ -1,22 +1,24 @@
 // Pending → Unknown devices (seen on the network by the PCs' agents or the scan, no agent): approve one as a printer, switch or other
 // device with a room and a name, ignore it, and bring ignored ones back.
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, EyeOff, RotateCcw } from 'lucide-react'
+import { AlertTriangle, ExternalLink, EyeOff, RotateCcw } from 'lucide-react'
 import { api } from '@/lib/api'
 import { categoryText, NO_CATEGORY_LABEL, selectToCategoryId, useCategories } from '@/lib/categories'
 import { useAuth } from '@/lib/auth'
 import { absoluteTime, relativeTime, DASH, ipSortKey } from '@/lib/format'
+import { networkLabel, type DateFilterDef, type FilterDef } from '@/lib/list-filters'
 import { deviceTypeLabel } from '@/lib/status'
 import type { Branch, DeviceSummary, DeviceType, IgnoredDevice } from '@/lib/types'
-import { Card, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { DataTable, type Column } from '@/components/ui/data-table'
+import { type Column } from '@/components/ui/data-table'
 import { Dialog } from '@/components/ui/dialog'
+import { EmptyState } from '@/components/ui/feedback'
 import { Field, Input, NativeSelect } from '@/components/ui/form'
-import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
+import { PendingListSection, RowActionsMenu, type RowAction } from '@/components/pending-list'
 import { KIND_LABEL, typeForKind, UNKNOWN_APPROVE_TYPES, unknownDisplayName as displayName } from '@/lib/unknown-devices'
 
 function refresh(qc: ReturnType<typeof useQueryClient>) {
@@ -158,13 +160,25 @@ export function IgnoreButton({ device }: { device: DeviceSummary }) {
   )
 }
 
-/** The ignored unknown devices, with Restore. Shown only when there are some. */
+/** "05 Oct 2026, 10:48 2 hours ago" for the search. */
+function when(ts: string | null | undefined): string {
+  return ts ? `${absoluteTime(ts)} ${relativeTime(ts)}` : ''
+}
+
+/**
+ * The ignored unknown devices, with Restore. Shown only when there are some. The same list as the other two on the
+ * Pending page (components/pending-list.tsx): opens and closes, search, filters with chips, sort, a row menu.
+ */
 export function IgnoredDevicesCard() {
   const { can } = useAuth()
   const canManage = can('devices.manage')
+  const navigate = useNavigate()
   const qc = useQueryClient()
   const toast = useToast()
   const q = useQuery({ queryKey: ['ignored-devices'], queryFn: api.ignoredDevices, staleTime: 15_000 })
+  // The Network filter names an address's Orbit network when the user may see the networks; else its /24.
+  const networks = useQuery({ queryKey: ['networks'], queryFn: api.networks, enabled: can('networks.view'), staleTime: 60_000 })
+  const nets = networks.data?.items ?? []
   const restore = useMutation({
     mutationFn: (d: IgnoredDevice) => api.restoreDevice(d.id),
     onSuccess: (_, d) => {
@@ -176,14 +190,38 @@ export function IgnoredDevicesCard() {
   const items = q.data?.items ?? []
   if (items.length === 0) return null
 
+  const kind = (d: IgnoredDevice) => (d.guessed_kind ? (KIND_LABEL[d.guessed_kind] ?? 'Unknown') : null)
+  const filters: FilterDef<IgnoredDevice>[] = [
+    { key: 'kind', label: 'Looks like', values: (d) => [kind(d)], noneLabel: 'Not known' },
+    { key: 'by', label: 'Ignored by', values: (d) => [d.ignored_by], noneLabel: 'Not known' },
+    { key: 'network', label: 'Network', values: (d) => [networkLabel(d.primary_ip, nets)], noneLabel: 'No address' },
+  ]
+  const date: DateFilterDef<IgnoredDevice> = { label: 'Ignored', value: (d) => d.ignored_at }
+  const searchText = (d: IgnoredDevice) =>
+    [d.primary_ip, d.hostname, kind(d) ?? 'Not known', d.ignored_by, when(d.ignored_at), relativeTime(d.last_seen_at), networkLabel(d.primary_ip, nets)]
+      .filter(Boolean)
+      .join(' ')
+  const actions = (d: IgnoredDevice): RowAction[] => [
+    ...(canManage ? [{ key: 'restore', label: 'Restore to Unknown devices', icon: <RotateCcw />, onSelect: () => restore.mutate(d) }] : []),
+    { key: 'open', label: 'Open device page', icon: <ExternalLink />, onSelect: () => navigate(`/devices/${d.id}`) },
+  ]
+
   const cols: Column<IgnoredDevice>[] = [
     { key: 'ip', header: 'IP', mono: true, sort: (d) => ipSortKey(d.primary_ip), cell: (d) => d.primary_ip ?? DASH },
-    { key: 'host', header: 'Name (if known)', mono: true, cell: (d) => (d.hostname !== d.primary_ip ? d.hostname : DASH), hideBelow: 'md' },
-    { key: 'kind', header: 'Looks like', cell: (d) => (d.guessed_kind ? (KIND_LABEL[d.guessed_kind] ?? 'Unknown') : DASH), hideBelow: 'md' },
+    {
+      key: 'host',
+      header: 'Name (if known)',
+      mono: true,
+      sort: (d) => (d.hostname !== d.primary_ip ? d.hostname.toLowerCase() : null),
+      cell: (d) => (d.hostname !== d.primary_ip ? d.hostname : DASH),
+      hideBelow: 'md',
+    },
+    { key: 'kind', header: 'Looks like', sort: (d) => kind(d), cell: (d) => kind(d) ?? DASH, hideBelow: 'md' },
     {
       key: 'at',
       header: 'Ignored',
       sort: (d) => (d.ignored_at ? Date.parse(d.ignored_at) : null),
+      sortDescFirst: true,
       cell: (d) => (
         <Tooltip content={absoluteTime(d.ignored_at)}>
           <span className="text-muted">
@@ -198,42 +236,50 @@ export function IgnoredDevicesCard() {
       header: 'Last seen',
       align: 'right',
       sort: (d) => (d.last_seen_at ? Date.parse(d.last_seen_at) : null),
+      sortDescFirst: true,
       cell: (d) => <span className="text-muted">{relativeTime(d.last_seen_at)}</span>,
       hideBelow: 'lg',
     },
-    ...(canManage
-      ? [
-          {
-            key: 'restore',
-            header: <span className="sr-only">Actions</span>,
-            align: 'right' as const,
-            cell: (d: IgnoredDevice) => (
-              <Button
-                size="sm"
-                variant="ghost"
-                icon={<RotateCcw />}
-                aria-label={`Restore ${displayName(d)}`}
-                loading={restore.isPending && restore.variables?.id === d.id}
-                onClick={() => restore.mutate(d)}
-              >
-                Restore
-              </Button>
-            ),
-          },
-        ]
-      : []),
+    {
+      key: 'actions',
+      header: <span className="sr-only">Actions</span>,
+      align: 'right' as const,
+      cell: (d: IgnoredDevice) => (
+        <span className="inline-flex items-center gap-1">
+          {canManage ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<RotateCcw />}
+              aria-label={`Restore ${displayName(d)}`}
+              loading={restore.isPending && restore.variables?.id === d.id}
+              onClick={() => restore.mutate(d)}
+            >
+              Restore
+            </Button>
+          ) : null}
+          <RowActionsMenu label={`Actions for ${displayName(d)}`} actions={actions(d)} />
+        </span>
+      ),
+    },
   ]
   return (
-    <Card>
-      <CardHeader
-        title={
-          <span className="flex items-center gap-2">
-            Ignored devices <StatusBadge status={{ kind: 'unknown', label: `${items.length}` }} />
-          </span>
-        }
-        description="Hidden from Pending. Orbit still sees them on the network but does not list them again."
-      />
-      <DataTable caption="Ignored devices" rows={items} columns={cols} rowKey={(d) => d.id} initialSort={{ key: 'at', dir: 'desc' }} />
-    </Card>
+    <PendingListSection
+      id="ignored"
+      title="Ignored devices"
+      description="Hidden from Pending. Orbit still sees them on the network but does not list them again."
+      rows={q.data ? items : undefined}
+      loading={q.isLoading}
+      caption="Ignored devices"
+      searchLabel="Search ignored devices"
+      searchText={searchText}
+      filters={filters}
+      date={date}
+      columns={cols}
+      rowKey={(d) => d.id}
+      initialSort={{ key: 'at', dir: 'desc' }}
+      noMatchTitle="No ignored device matches the search or filters"
+      empty={<EmptyState title="No ignored devices" />}
+    />
   )
 }

@@ -89,6 +89,15 @@ test.describe('Pending lists', () => {
     await page.getByRole('group', { name: 'Active filters: Unknown devices' }).getByRole('button', { name: 'Clear' }).click()
     await expect(unknownRows(page)).toHaveCount(unknownAll)
 
+    // The several-branches checkbox is one of the filters: a chip, and "Clear" turns it off.
+    const several = page.getByRole('checkbox', { name: /Only PCs that use RDP servers of several branches/ })
+    await several.click()
+    const waitingChips = page.getByRole('group', { name: 'Active filters: Waiting for approval' })
+    await expect(waitingChips).toContainText('Uses RDP servers of several branches')
+    await waitingChips.getByRole('button', { name: 'Clear' }).click()
+    await expect(several).not.toBeChecked()
+    await expect(waitingRows(page)).toHaveCount(all)
+
     await themes(page, 'pending lists')
     await expectEnglishOnly(page, 'pending lists')
     await expectNoOverflow(page, 'pending lists at 1440 px')
@@ -142,6 +151,23 @@ test.describe('Pending lists', () => {
     await expect(page.getByRole('menu').getByRole('menuitem')).toContainText(['Approve…', 'Ignore', 'Open device page'])
     await page.keyboard.press('Escape')
     await expect(page.getByRole('menu')).toHaveCount(0)
+
+    // The Ignored devices list is the same kind of list: ignore one from its menu, find it there, restore it.
+    const last = unknownRows(page).last()
+    const ip = (await last.locator('td').first().innerText()).trim()
+    const unknownRow = () => unknownRows(page).filter({ has: page.getByRole('cell', { name: ip, exact: true }) })
+    await last.getByRole('button', { name: /^Actions for / }).click()
+    await page.getByRole('menuitem', { name: 'Ignore' }).click()
+    await expect(unknownRow()).toHaveCount(0)
+    const ignoredHeader = page.getByRole('button', { name: /^Ignored devices/ })
+    await expect(ignoredHeader).toHaveAttribute('aria-expanded', 'true')
+    await page.getByRole('searchbox', { name: 'Search ignored devices' }).fill(ip)
+    const ignored = page.getByRole('table', { name: 'Ignored devices' }).locator('tbody tr')
+    await expect(ignored).toHaveCount(1)
+    await ignored.first().getByRole('button', { name: /^Actions for / }).click()
+    await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText(['Restore to Unknown devices', 'Open device page'])
+    await page.getByRole('menuitem', { name: 'Restore to Unknown devices' }).click()
+    await expect(unknownRow()).toHaveCount(1)
     await watch.expectClean()
   })
 

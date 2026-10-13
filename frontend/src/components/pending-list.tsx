@@ -53,6 +53,8 @@ export function PendingListSection<T>({
   noMatchTitle,
   onVisibleChange,
   footer,
+  pageFilter,
+  initialSort,
 }: {
   /** Remembers the open / closed state per browser. */
   id: string
@@ -78,6 +80,9 @@ export function PendingListSection<T>({
   /** The keys of the rows the search and the filters leave (bulk actions act on these only); called when they change. */
   onVisibleChange?: (keys: (string | number)[]) => void
   footer?: ReactNode
+  /** A filter the page keeps (e.g. a checkbox in the toolbar): the rows it keeps, its chip, and how Clear turns it off. */
+  pageFilter?: { keep: (row: T) => boolean; chip: string; clear: () => void } | null
+  initialSort?: { key: string; dir: 'asc' | 'desc' }
 }) {
   const [open, setOpen] = useState(() => readOpen(id, storage()))
   const [q, setQ] = useState('')
@@ -85,7 +90,9 @@ export function PendingListSection<T>({
   const bodyId = useId()
   const all = rows ?? []
   // Cheap for a few hundred rows; the filters and the search text depend on the page's data, so no memo.
-  const visible = applyFilters(all, filters, date ?? null, state).filter((r) => matchesWords(searchText(r), q))
+  const visible = applyFilters(all, filters, date ?? null, state).filter(
+    (r) => (!pageFilter || pageFilter.keep(r)) && matchesWords(searchText(r), q),
+  )
   const keys = visible.map(rowKey)
   const keyText = keys.join('\u0001')
   useEffect(() => {
@@ -101,10 +108,11 @@ export function PendingListSection<T>({
   }
   const chips = activeChips(filters, date ?? null, state)
   const searching = q.trim() !== ''
-  const narrowed = searching || isFiltered(state)
+  const narrowed = searching || isFiltered(state) || !!pageFilter
   const clear = () => {
     setQ('')
     setState(EMPTY_FILTERS)
+    pageFilter?.clear()
   }
   const count = narrowed && rows ? `${visible.length} of ${all.length}` : String(all.length)
 
@@ -149,6 +157,7 @@ export function PendingListSection<T>({
             {narrowed ? (
               <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-4 py-2" role="group" aria-label={`Active filters: ${title}`}>
                 {searching ? <FilterChip label={`Search: “${q.trim()}”`} onRemove={() => setQ('')} /> : null}
+                {pageFilter ? <FilterChip label={pageFilter.chip} onRemove={pageFilter.clear} /> : null}
                 {chips.map((c) => (
                   <FilterChip key={c.key} label={c.label} onRemove={() => setState((s) => withoutChip(s, c.key))} />
                 ))}
@@ -164,6 +173,7 @@ export function PendingListSection<T>({
               columns={columns}
               rowKey={rowKey}
               onRowClick={onRowClick}
+              initialSort={initialSort}
               empty={
                 narrowed && all.length > 0 ? (
                   <EmptyState

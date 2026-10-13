@@ -14,7 +14,6 @@ import { Button } from '@/components/ui/button'
 import { Checkbox, NativeSelect } from '@/components/ui/form'
 import { pendingSearchText, requestedBranchText, requestedRoomText } from '@/lib/pending'
 import { networkLabel, type DateFilterDef, type FilterDef } from '@/lib/list-filters'
-import { onlyMultiBranch } from '@/lib/serves'
 import { namingMatch, plural } from '@/lib/locations'
 import { Popover } from '@/components/ui/popover'
 import { EmptyState, ErrorState, Freshness, PageHeader } from '@/components/ui/feedback'
@@ -210,8 +209,8 @@ export function PendingPage() {
   const items = pending.data?.items
   const allAgentDevices = useMemo(() => items?.filter((d) => d.type !== 'unknown') ?? [], [items])
   const multiCount = allAgentDevices.filter((d) => d.rdp_multi_branch).length
-  const multiDevices = useMemo(() => onlyMultiBranch(allAgentDevices, multiOnly), [allAgentDevices, multiOnly])
-  const agentDevices = shown ? multiDevices.filter((d) => shown.has(d.id)) : multiDevices
+  // The rows the search, the filters and the several-branches checkbox leave (all of them until the list reports).
+  const agentDevices = shown ? allAgentDevices.filter((d) => shown.has(d.id)) : allAgentDevices
   const allUnknown = useMemo(() => items?.filter((d) => d.type === 'unknown') ?? [], [items])
   const roomCount = tree.data ? tree.data.reduce((s, b) => s + b.rooms.length, 0) : null
   // PCs whose agent replaced an RDP-connected PC record keep that record's room as a suggestion: when every
@@ -805,7 +804,7 @@ export function PendingPage() {
           <PendingListSection
             id="waiting"
             title="Waiting for approval"
-            rows={pending.data ? multiDevices : undefined}
+            rows={pending.data ? allAgentDevices : undefined}
             loading={pending.isLoading}
             caption="Pending devices"
             searchLabel="Search devices waiting for approval"
@@ -816,7 +815,22 @@ export function PendingPage() {
             rowKey={(d) => d.id}
             onRowClick={(d) => toggle(d.id)}
             onVisibleChange={onShownChange}
-            noMatchTitle="No pending device matches the search or filters"
+            // The several-branches checkbox is one of the list's filters: a chip, and "Clear" turns it off.
+            pageFilter={
+              multiOnly
+                ? {
+                    keep: (d) => !!d.rdp_multi_branch,
+                    chip: 'Uses RDP servers of several branches',
+                    clear: () => {
+                      setMultiOnly(false)
+                      setSelected(new Set())
+                    },
+                  }
+                : null
+            }
+            noMatchTitle={
+              multiOnly ? 'No pending PC uses servers of several branches' : 'No pending device matches the search or filters'
+            }
             toolbarExtra={
               <Checkbox
                 checked={multiOnly}
@@ -887,14 +901,10 @@ export function PendingPage() {
               ) : null
             }
             empty={
-              multiOnly ? (
-                <EmptyState icon={<Inbox />} title="No pending PC uses servers of several branches" />
-              ) : (
-                <EmptyState icon={<Inbox />} title="No pending devices">
-                  Install Orbit on a new PC with Orbit Setup and it appears here within 1–2 minutes, with the details it
-                  was given.
-                </EmptyState>
-              )
+              <EmptyState icon={<Inbox />} title="No pending devices">
+                Install Orbit on a new PC with Orbit Setup and it appears here within 1–2 minutes, with the details it
+                was given.
+              </EmptyState>
             }
           />
 

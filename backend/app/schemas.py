@@ -1093,12 +1093,25 @@ class PendingList(BaseModel):
     total: int
 
 
-AccessEvent = Literal["requested", "rejoined", "approved", "rejected", "retired", "restored", "purged", "added"]
+AccessEvent = Literal[
+    "requested",
+    "rejoined",
+    "setup_rerun",
+    "found",
+    "approved",
+    "rejected",
+    "retired",
+    "restored",
+    "purged",
+    "added",
+]
 
 
 class AccessHistoryOut(BaseModel):
     """One row of a device's lifetime access history (app/access_history.py). install_code is the code's NAME, never
-    the code. backfilled = made from older records when the history started (migration 0027)."""
+    the code. hostname: the device's name at that time. actor "Orbit (automatic)": a change Orbit made by itself (the
+    reason is the note). source_ip: null for users without audit.view. backfilled = made from older records when the
+    history started (migration 0027)."""
 
     id: int
     at: Ts
@@ -1114,8 +1127,8 @@ class AccessHistoryOut(BaseModel):
 
 
 class AccessHistoryList(BaseModel):
-    items: list[AccessHistoryOut]
-    total: int
+    items: list[AccessHistoryOut]  # newest first, at most 500
+    total: int  # every row of the device's history
 
 
 class MetricsOut(BaseModel):
