@@ -1,14 +1,27 @@
 // Remote sessions through MeshCentral (req 7, 16): API calls, types and the small rules the "Remote" button and the
 // Settings card use. A session is a time-limited guest link to one device; staff never get a MeshCentral account.
 import { apiDelete, apiGet, apiPatch, apiPost } from './api'
-import type { DeviceDetail, DeviceType, Permission, Ts } from './types'
+import { formatDuration } from './format'
+import { isLinux } from './status'
+import type { DeviceDetail, DeviceType, Permission, RdpSession, Ts } from './types'
 
 export type RemoteKind = 'desktop' | 'terminal' | 'files'
 /** How the person at the device is told: nothing, a notice + a bar on the screen, or an Allow prompt. */
 export type Consent = 'none' | 'notify' | 'prompt'
 
-export const CONSENT_TYPES = ['pc', 'rdp_client', 'shared_pc', 'server', 'rdp_server', 'default'] as const
+/** Device types with their own setting, plus rdp_session: one signed-in user's session (Remote → Screen). */
+export const CONSENT_TYPES = ['pc', 'rdp_client', 'shared_pc', 'server', 'rdp_server', 'rdp_session', 'default'] as const
 export type ConsentType = (typeof CONSENT_TYPES)[number]
+/** Nobody sits at a server's console: an Allow prompt there would wait until it times out (the server refuses it). */
+export const NO_PROMPT_TYPES: readonly ConsentType[] = ['server', 'rdp_server']
+
+/** The signed-in Windows session a desktop link opens (null = the console). */
+export interface RemoteTarget {
+  session_id: number
+  username: string
+  client_name: string | null
+  state: string
+}
 
 export interface RemoteSession {
   /** The guest link: open it now. Orbit never stores it. */
@@ -20,6 +33,18 @@ export interface RemoteSession {
   kinds: RemoteKind[]
   view_only: boolean
   minutes: number
+  /** The chosen user's session; null = the console. Missing from older backends. */
+  session?: RemoteTarget | null
+}
+
+/** The parts of `mstsc /v:<host> /shadow:<id>` for one user's Remote Desktop session. */
+export interface ShadowInfo {
+  host: string
+  session_id: number
+  username: string
+  client_name: string | null
+  /** remote.control: may add /control (else view only). */
+  control_allowed: boolean
 }
 
 export interface MeshStatus {
@@ -45,8 +70,12 @@ export interface RemoteSettings {
 }
 
 export const remoteApi = {
-  start: (deviceId: number, b: { kinds: RemoteKind[]; view_only: boolean }) =>
+  /** session_id: the desktop of that signed-in Windows session instead of the console. */
+  start: (deviceId: number, b: { kinds: RemoteKind[]; view_only: boolean; session_id?: number }) =>
     apiPost<RemoteSession>(`/devices/${deviceId}/remote`, b),
+  /** "Shadow this session": audited on the server; Windows does the rest (mstsc /shadow). */
+  shadow: (deviceId: number, sessionId: number) =>
+    apiPost<ShadowInfo>(`/devices/${deviceId}/remote/shadow`, { session_id: sessionId }),
   end: (deviceId: number, shareId: string) =>
     apiDelete<void>(`/devices/${deviceId}/remote/${encodeURIComponent(shareId)}`),
   /** Super admins: logs in to MeshCentral now. */
@@ -95,8 +124,18 @@ export function remoteBlocker(d: Pick<DeviceDetail, 'remote'>): string | null {
   return null
 }
 
-/** What the person at the device sees, for the session panel. */
-export function consentText(consent: Consent, noun = 'PC'): string {
+/** What the person at the device sees, for the session panel. `user`: a chosen user's session (they see it there). */
+export function consentText(consent: Consent, noun = 'PC', user?: string | null): string {
+  if (user) {
+    switch (consent) {
+      case 'none':
+        return `${user} isn't told about this session.`
+      case 'notify':
+        return `${user} sees a notice, and a bar at the top of their session while you're connected.`
+      case 'prompt':
+        return `${user} must click Allow first, in their session. It fails if they don't answer.`
+    }
+  }
   switch (consent) {
     case 'none':
       return `Nobody at the ${noun} is told about this session.`
@@ -120,14 +159,100 @@ export const CONSENT_TYPE_LABELS: Record<ConsentType, string> = {
   shared_pc: 'Shared PCs',
   server: 'Servers',
   rdp_server: 'RDP servers',
+  rdp_session: "Remote Desktop users' sessions",
   default: 'Other devices',
 }
 
-/** "Desktop — view only", "Terminal", "Desktop, files". */
-export function sessionLabel(s: Pick<RemoteSession, 'kinds' | 'view_only'>): string {
+/** "Desktop — view only", "Terminal", "Desktop, files", "Desktop · pankaj's session". */
+export function sessionLabel(s: Pick<RemoteSession, 'kinds' | 'view_only' | 'session'>): string {
   const names: Record<RemoteKind, string> = { desktop: 'Desktop', terminal: 'Terminal', files: 'Files' }
   const text = s.kinds.map((k, i) => (i === 0 ? names[k] : names[k].toLowerCase())).join(', ')
-  return s.view_only ? `${text} — view only` : text
+  const label = s.view_only ? `${text} — view only` : text
+  return s.session ? `${label} · ${s.session.username}'s session` : label
+}
+
+// ---- Remote → Screen: the console or one signed-in user's session (servers and shared PCs) -----------------------
+
+/** One entry of the Screen list in the Remote menu. */
+export interface ScreenChoice {
+  /** "console" or "s<session id>". */
+  key: string
+  /** The Windows session to open; null = the console. */
+  sessionId: number | null
+  /** The user name, or "Console". */
+  label: string
+  /** One line: who / from where / state. */
+  detail: string
+  /** Why it can't be opened (disconnected), else null. */
+  disabled: string | null
+}
+
+const STATE_ORDER: Record<RdpSession['state'], number> = { active: 0, idle: 1, disconnected: 2 }
+
+/** The sessions open on this machine now (d.sessions also lists the ones this PC opened elsewhere). */
+function hostedSessions(d: Pick<DeviceDetail, 'id' | 'sessions'>): RdpSession[] {
+  return d.sessions.filter((s) => s.server_id === d.id && !s.ended_at)
+}
+
+/** Someone signed in at the machine itself: a session without a client PC that isn't disconnected. */
+function atConsole(s: RdpSession): boolean {
+  return !s.client_name && s.state !== 'disconnected'
+}
+
+/** True when the Remote menu offers the Screen list: a Windows RDP server, shared PC or session host with at least
+ *  one Remote Desktop user signed in. */
+export function hasScreenPicker(d: Pick<DeviceDetail, 'id' | 'type' | 'sessions' | 'session_host' | 'os'>): boolean {
+  if (isLinux(d)) return false
+  if (d.type !== 'rdp_server' && d.type !== 'shared_pc' && !d.session_host) return false
+  return hostedSessions(d).some((s) => !atConsole(s))
+}
+
+/** The console first, then each Remote Desktop user's session (active, idle, then disconnected ones, which can't be
+ *  opened). Empty when the menu has no Screen list. */
+export function screenChoices(
+  d: Pick<DeviceDetail, 'id' | 'type' | 'sessions' | 'session_host' | 'os'>,
+  noun = 'server',
+): ScreenChoice[] {
+  if (!hasScreenPicker(d)) return []
+  const sessions = hostedSessions(d)
+  const console_ = sessions.find(atConsole)
+  const out: ScreenChoice[] = [
+    {
+      key: 'console',
+      sessionId: null,
+      label: 'Console',
+      detail: console_
+        ? `The screen at the ${noun} (${console_.username} is signed in there)`
+        : `The screen at the ${noun}: the sign-in screen when nobody is signed in there`,
+      disabled: null,
+    },
+  ]
+  const users = sessions
+    .filter((s) => !atConsole(s))
+    .sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || a.username.localeCompare(b.username) || a.session_id - b.session_id)
+  for (const s of users) {
+    const from = s.client_name ? `from ${s.client_name}` : null
+    const state =
+      s.state === 'idle' && s.idle_seconds ? `Idle ${formatDuration(s.idle_seconds)}` : s.state === 'idle' ? 'Idle' : s.state === 'active' ? 'Active' : 'Disconnected'
+    out.push({
+      key: `s${s.session_id}`,
+      sessionId: s.session_id,
+      label: s.username,
+      detail: [from, state].filter(Boolean).join(' · '),
+      disabled: s.state === 'disconnected' ? 'Disconnected: no screen until they connect again' : null,
+    })
+  }
+  return out
+}
+
+/** The mstsc line for "Shadow this session". The host comes from Orbit (one line); anything but a host name, an IP
+ *  address or a port is dropped, so nothing else can ride along. */
+export function shadowCommand(host: string, sessionId: number, opts: { control: boolean; noPrompt: boolean }): string {
+  const safeHost = host.replace(/[^\w.:[\]-]/g, '')
+  const parts = ['mstsc', `/v:${safeHost}`, `/shadow:${Math.trunc(sessionId)}`]
+  if (opts.control) parts.push('/control')
+  if (opts.noPrompt) parts.push('/noConsentPrompt')
+  return parts.join(' ')
 }
 
 /** Sessions whose link has not ended yet. */

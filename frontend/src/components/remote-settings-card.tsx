@@ -9,6 +9,7 @@ import {
   CONSENT_LABELS,
   CONSENT_TYPE_LABELS,
   CONSENT_TYPES,
+  NO_PROMPT_TYPES,
   remoteApi,
   type Consent,
   type ConsentType,
@@ -24,6 +25,13 @@ import { StatusBadge } from '@/components/ui/status'
 import { useToast } from '@/components/ui/toast'
 
 const CONSENTS: Consent[] = ['none', 'notify', 'prompt']
+
+/** A line under the fields that work differently: the console of a server, and one user's session (Remote → Screen). */
+const CONSENT_TYPE_HELP: Partial<Record<ConsentType, string>> = {
+  server: "No Ask first: nobody sits at a server's console.",
+  rdp_server: "No Ask first: nobody sits at a server's console.",
+  rdp_session: "One user's session chosen under Remote → Screen: that user sees it.",
+}
 
 function connection(s: MeshStatus): { kind: StatusKind; label: string } {
   if (s.demo) return { kind: 'info', label: 'Demo' }
@@ -130,10 +138,10 @@ function SettingsForm({ current }: { current: RemoteSettings }) {
         </ul>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {CONSENT_TYPES.map((t) => (
-            <Field key={t} label={CONSENT_TYPE_LABELS[t]}>
+            <Field key={t} label={CONSENT_TYPE_LABELS[t]} help={CONSENT_TYPE_HELP[t]}>
               {(p) => (
                 <NativeSelect {...p} value={consent[t]} onChange={(e) => setConsent({ ...consent, [t]: e.target.value as Consent })}>
-                  {CONSENTS.map((c) => (
+                  {CONSENTS.filter((c) => c !== 'prompt' || !NO_PROMPT_TYPES.includes(t)).map((c) => (
                     <option key={c} value={c}>
                       {CONSENT_LABELS[c].label}
                     </option>

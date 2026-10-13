@@ -187,6 +187,9 @@ services:
       - meshcentral-backups:/opt/meshcentral/meshcentral-backups
       # Rendered by bootstrap.sh from infra/meshcentral/config.json
       - ${ORBIT_STATE_DIR:-/opt/orbit}/meshcentral/config.json:/opt/meshcentral/meshcentral-data/config.json:ro
+      # Orbit's add-on for MeshCentral's guest page: opens a chosen Windows session (a Remote Desktop user's) instead
+      # of the console (infra/meshcentral/web/public/scripts/custom.js). A folder, so a changed file shows at once.
+      - ./meshcentral/web:/opt/meshcentral/meshcentral-web:ro
     deploy:
       resources:
         limits:

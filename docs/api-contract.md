@@ -805,26 +805,31 @@ Reasons: "Remote control works only for PCs and servers with the Orbit agent (Wi
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| POST | `/devices/{id}/remote` | `{kinds: ("desktop"\|"terminal"\|"files")[], view_only: bool}` | `RemoteSession`. `kinds`: 1–3, each at most once; `view_only: true` only with `["desktop"]` (422 otherwise). |
+| POST | `/devices/{id}/remote` | `{kinds: ("desktop"\|"terminal"\|"files")[], view_only: bool, session_id?: int}` | `RemoteSession`. `kinds`: 1–3, each at most once; `view_only: true` only with `["desktop"]` (422 otherwise). `session_id` (0–65535): the desktop of that signed-in Windows session instead of the console; only with `["desktop"]` (422 otherwise). |
+| POST | `/devices/{id}/remote/shadow` | `{session_id: int}` | `Shadow`: the parts of `mstsc /v:<host> /shadow:<session_id> [/control] [/noConsentPrompt]` for one user's Remote Desktop session (the Windows way in, when MeshCentral can't show it). Rights: `remote.control`, or `remote.view` (then `control_allowed: false`). Same guard rails and session checks as a chosen session (no MeshCentral needed). Audit `remote.shadow` `{session: {id, user, client, state}, control_allowed}`. |
 | DELETE | `/devices/{id}/remote/{share_id}` | – | `204`. Ends the session early. Staff end only sessions they started (else 404 `not_found`); super admins any. An id that isn't one: 422. |
 | GET | `/mesh/status` | – | `MeshStatus` (super admin; staff 403). Logs in to MeshCentral now (a few seconds at most). |
 | GET | `/remote/settings` | – | `RemoteSettings` (super admin) |
 | PATCH | `/remote/settings` | `{consent?: {<type>: consent}, session_minutes?}` | `RemoteSettings`. Super admin + step-up. Only the listed types change; an unknown type or value, or minutes outside 5–480: 422. Audit `remote.settings` with `{consent: {<type>: {from, to}}, session_minutes: {from, to}}` (only what changed). |
 
 ```
-RemoteSession  = { url, expires_at, share_id|null, consent: "none"|"notify"|"prompt", kinds, view_only: bool, minutes }
+RemoteSession  = { url, expires_at, share_id|null, consent: "none"|"notify"|"prompt", kinds, view_only: bool, minutes,
+                   session: { session_id, username, client_name|null, state } | null }   // null = the console
+Shadow         = { host, session_id, username, client_name|null, control_allowed: bool }
 MeshStatus     = { configured: bool,        // login token key set (always true in demo mode)
                    reachable: bool,         // Orbit logged in to MeshCentral just now
                    message, nodes, online,  // devices in the Orbit group / online now
                    checked_at|null, user|null, groups|null, demo: bool,
                    last_sync_at|null, last_sync_error|null,   // this server process's MeshCentral sync
                    devices_linked }         // approved devices whose agent reported a node id
-RemoteSettings = { consent: { pc, rdp_client, shared_pc, server, rdp_server, default },   // "default" = other types
+RemoteSettings = { consent: { pc, rdp_client, shared_pc, server, rdp_server, rdp_session, default },
+                   // "default" = other types; rdp_session = one signed-in user's session (not a device type)
                    session_minutes, min_minutes: 5, max_minutes: 480 }
 ```
+- **One user's session** (`session_id`, servers and shared PCs with Remote Desktop users). MeshCentral's desktop shows the console unless the viewer asks for a Windows session id ("tsid"): its agent supports that (`agents/meshcore.js`, the `options` control message before the desktop starts; the consent prompt, notice and bar then show in that session), but its guest page has no session list. Orbit adds `tsid=<id>` to the link, and Orbit's add-on for that page (`infra/meshcentral/web/public/scripts/custom.js`, mounted at `/opt/meshcentral/meshcentral-web`) passes it on. Checks after the link checks: Linux → 409 `windows_only`; no open session with that id on this machine (Orbit's RdpSession rows) → 409 `session_gone`; a disconnected session (no screen) → 409 `session_disconnected`; MeshCentral doesn't serve the add-on (checked over HTTP inside the Docker network, cached) → 409 `session_view_unavailable`. All audited; the audit detail adds `session: {id, user, client, state}`. With MeshCentral's desktop multiplexer, one desktop stream per device: the first viewer picks the session, later viewers join that stream.
 - **Rights, enforced on the server:** `remote.control` = any combination; `remote.view` = only `{kinds: ["desktop"], view_only: true}` (anything else: 403 "Missing permission: remote.control"). Then the guard rails (device visible, approved, manage scope, step-up), audit action `remote.session` / `remote.session_end`.
 - **Order after the guard rails:** no link → 409 `no_mesh_link` (detail = the reason above); MeshCentral lists the node offline → 409 `device_offline`; MeshCentral can't be reached or Orbit isn't set up → 503 `mesh_unavailable`; MeshCentral refused → 502 `mesh_error` (plain message). Refusals and failures are audited too.
-- **Consent** (`app_settings` `remote.consent`, per device type): `none` = nothing on the device; `notify` = a notice when the session starts and, for the desktop, a bar at the top of the screen for the whole session with the guest name and a button that ends it; `prompt` = the person at the device must click Allow (the session fails when nobody is there), plus the bar. Defaults: PCs, RDP-connected PCs and shared PCs `notify`; servers and RDP servers `none`. The guest name shown is "Orbit: <full name or username>".
+- **Consent** (`app_settings` `remote.consent`, per device type): `none` = nothing on the device; `notify` = a notice when the session starts and, for the desktop, a bar at the top of the screen for the whole session with the guest name and a button that ends it; `prompt` = the person at the device must click Allow (the session fails when nobody is there), plus the bar. Defaults: PCs, RDP-connected PCs and shared PCs `notify`; servers and RDP servers `none`; `rdp_session` (a chosen user's session) `notify`, shown to that user in their own session. Servers and RDP servers never prompt (nobody sits at their console): PATCH refuses `prompt` for them (422) and a stored `prompt` acts and reads as `notify`. The guest name shown is "Orbit: <full name or username>".
 - **View only** is enforced by MeshCentral's server (its desktop multiplexer drops a view-only viewer's keyboard and mouse input), not only by its page.
 - **Link lifetime:** `remote.session_minutes` (default 60).
 - **Audit detail** (`remote.session`): `{kinds, view_only, consent, minutes, expires_at, share_id}`; `remote.session_end`: `{share_id}`. Never the link.

@@ -15,19 +15,28 @@ from ..app_settings import set_setting
 from ..control import ControlTarget, record_control, require_device_control
 from ..deps import DbDep, ScopeDep, SuperAdminDep, SuperAdminStepUpDep, UserDep
 from ..errors import ApiError
+from ..linux import is_linux
 from ..mesh import Consent, MeshApi, MeshError, MeshUnavailableError
 from ..mesh.sync import SYNC_STATE
-from ..models import Device, User
+from ..models import Device, RdpSession, User
 from ..permissions import has_permission
 from ..remote import (
     CONSENT_TYPES,
     MAX_MINUTES,
+    MAX_SESSION_ID,
     MIN_MINUTES,
+    NO_PROMPT_TEXT,
+    NO_PROMPT_TYPES,
     consent_for,
     consent_setting,
     guest_name,
     mesh_link,
+    open_session,
+    session_detail,
     session_minutes,
+    session_picker_ready,
+    session_url,
+    shadow_host,
     started_by,
 )
 from ..scope import Scope
@@ -46,6 +55,9 @@ SHARE_ID_RE = re.compile(r"[A-Za-z0-9+/@$=_-]{4,64}")
 class RemoteIn(BaseModel):
     kinds: list[Kind] = Field(min_length=1, max_length=3)
     view_only: bool = False
+    # The desktop of one signed-in user's Windows session (a Remote Desktop user on a server or shared PC) instead of
+    # the console. Desktop alone; the session must be open and not disconnected (app/remote.py).
+    session_id: int | None = Field(default=None, ge=0, le=MAX_SESSION_ID)
 
     @model_validator(mode="after")
     def _check(self) -> RemoteIn:
@@ -53,7 +65,18 @@ class RemoteIn(BaseModel):
             raise ValueError("Each of desktop, terminal and files at most once")
         if self.view_only and self.kinds != ["desktop"]:
             raise ValueError("View only applies to the desktop alone")
+        if self.session_id is not None and self.kinds != ["desktop"]:
+            raise ValueError("A user's session applies to the desktop alone")
         return self
+
+
+class RemoteTargetOut(BaseModel):
+    """The signed-in session a desktop link opens (null = the console)."""
+
+    session_id: int
+    username: str
+    client_name: str | None
+    state: str
 
 
 class RemoteSessionOut(BaseModel):
@@ -64,6 +87,21 @@ class RemoteSessionOut(BaseModel):
     kinds: list[Kind]
     view_only: bool
     minutes: int
+    session: RemoteTargetOut | None = None
+
+
+class ShadowIn(BaseModel):
+    session_id: int = Field(ge=0, le=MAX_SESSION_ID)
+
+
+class ShadowOut(BaseModel):
+    """What the dashboard needs to build `mstsc /v:<host> /shadow:<id> [/control] [/noConsentPrompt]`."""
+
+    host: str
+    session_id: int
+    username: str
+    client_name: str | None
+    control_allowed: bool  # the user has remote.control (else view only: no /control)
 
 
 def _guard(
@@ -82,6 +120,27 @@ def _mesh(request: Request) -> MeshApi:
     return request.app.state.mesh  # type: ignore[no-any-return]
 
 
+def _chosen_session(
+    db: Any, request: Request, user: User, d: Device, session_id: int, action: str, detail: dict[str, Any]
+) -> RdpSession:
+    """The open, connected session `session_id` on this Windows machine; refusals are audited."""
+    if is_linux(d):
+        record_control(db, request, user, action, d, "refused", "windows_only", detail=detail)
+        raise ApiError(409, "windows_only", f"{d.hostname} runs Linux: it has no Windows sessions to choose")
+    row = open_session(db, d, session_id)
+    if row is None:
+        record_control(db, request, user, action, d, "refused", "session_gone", detail=detail)
+        raise ApiError(409, "session_gone", "That session has ended. Reload the page for the current sessions.")
+    if row.state == "disconnected":
+        record_control(db, request, user, action, d, "refused", "session_disconnected", detail=detail)
+        raise ApiError(
+            409,
+            "session_disconnected",
+            f"{row.username}'s session is disconnected: it has no screen until they connect again",
+        )
+    return row
+
+
 @router.post("/devices/{device_id}/remote", response_model=RemoteSessionOut)
 def start_session(
     device_id: int, body: RemoteIn, request: Request, db: DbDep, user: UserDep, scope: ScopeDep
@@ -91,6 +150,8 @@ def start_session(
     target = _guard(device_id, view_only_desktop, "remote.session", request, db, user, scope)
     d = target.device
     detail: dict[str, Any] = {"kinds": kinds, "view_only": body.view_only}
+    if body.session_id is not None:
+        detail["session"] = {"id": body.session_id}
     link = mesh_link(db, d)
     if not link.linked or not d.mesh_node_id:
         record_control(db, request, user, "remote.session", d, "refused", "no_mesh_link", detail=detail)
@@ -98,7 +159,21 @@ def start_session(
     if link.online is False:
         record_control(db, request, user, "remote.session", d, "refused", "offline", detail=detail)
         raise ApiError(409, "device_offline", link.reason or "The device is off")
-    consent = consent_for(db, d)  # "prompt" becomes "notify" where the PC's user agreed at install (Phase 2b)
+    chosen: RdpSession | None = None
+    if body.session_id is not None:
+        chosen = _chosen_session(db, request, user, d, body.session_id, "remote.session", detail)
+        detail["session"] = session_detail(chosen)
+        if not session_picker_ready(_mesh(request), request.app.state.settings.mesh_url):
+            record_control(db, request, user, "remote.session", d, "refused", "session_view_unavailable", detail=detail)
+            raise ApiError(
+                409,
+                "session_view_unavailable",
+                "MeshCentral can't open one user's session yet: Orbit's add-on for its guest page is missing (it comes "
+                "with the next Orbit update). Use Shadow this session or Screenshot meanwhile.",
+            )
+    # "prompt" becomes "notify" where the PC's user agreed at install (Phase 2b) and on a server's console; a chosen
+    # session uses the "Remote Desktop users' sessions" setting, shown to that user in their own session.
+    consent = consent_for(db, d, session=chosen is not None)
     minutes = session_minutes(db)
     detail |= {"consent": consent, "minutes": minutes}
     try:
@@ -120,13 +195,47 @@ def start_session(
     detail |= {"expires_at": iso(share.expires_at), "share_id": share.share_id}
     record_control(db, request, user, "remote.session", d, "ok", detail=detail)
     return RemoteSessionOut(
-        url=share.url,
+        url=session_url(share.url, chosen.session_id) if chosen is not None else share.url,
         expires_at=share.expires_at,
         share_id=share.share_id,
         consent=consent,
         kinds=kinds,  # type: ignore[arg-type]
         view_only=body.view_only,
         minutes=minutes,
+        session=(
+            RemoteTargetOut(
+                session_id=chosen.session_id,
+                username=chosen.username,
+                client_name=chosen.client_name,
+                state=chosen.state,
+            )
+            if chosen is not None
+            else None
+        ),
+    )
+
+
+@router.post("/devices/{device_id}/remote/shadow", response_model=ShadowOut)
+def shadow_session(
+    device_id: int, body: ShadowIn, request: Request, db: DbDep, user: UserDep, scope: ScopeDep
+) -> ShadowOut:
+    """The Windows way into one user's Remote Desktop session (mstsc /shadow), for when MeshCentral can't show it.
+    Orbit only gives the parts of the command; Windows checks the account and the server's shadowing policy. Same
+    rights as the desktop (remote.view: view only), audited as remote.shadow."""
+    target = _guard(device_id, True, "remote.shadow", request, db, user, scope)
+    d = target.device
+    control = has_permission(user, "remote.control")
+    detail: dict[str, Any] = {"session": {"id": body.session_id}, "control_allowed": control}
+    row = _chosen_session(db, request, user, d, body.session_id, "remote.shadow", detail)
+    detail["session"] = session_detail(row)
+    host = shadow_host(d)
+    record_control(db, request, user, "remote.shadow", d, "ok", detail=detail)
+    return ShadowOut(
+        host=host,
+        session_id=row.session_id,
+        username=row.username,
+        client_name=row.client_name,
+        control_allowed=control,
     )
 
 
@@ -218,6 +327,8 @@ class RemoteSettingsIn(BaseModel):
         unknown = sorted(set(self.consent or {}) - set(CONSENT_TYPES))
         if unknown:
             raise ValueError(f"Unknown device type: {', '.join(unknown)}")
+        if any((self.consent or {}).get(t) == "prompt" for t in NO_PROMPT_TYPES):
+            raise ValueError(NO_PROMPT_TEXT)
         return self
 
 

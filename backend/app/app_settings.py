@@ -13,13 +13,16 @@ from .timeutil import utcnow
 
 DEFAULTS: dict[str, Any] = {
     # How the person at a PC is told about a remote session, per device type (app/mesh/base.py Consent).
-    # PCs: a notice + a bar while connected; servers and shared PCs nobody sits at: nothing.
+    # PCs: a notice + a bar while connected; the console of a server nobody sits at: nothing (never "prompt" there,
+    # app/remote.py NO_PROMPT_TYPES). rdp_session: the desktop of one signed-in user's session on a server or shared
+    # PC (Remote -> Screen): that user sees the notice and the bar in their own session.
     "remote.consent": {
         "pc": "notify",
         "rdp_client": "notify",
         "shared_pc": "notify",
         "server": "none",
         "rdp_server": "none",
+        "rdp_session": "notify",
         "default": "notify",
     },
     # Minutes a remote-session guest link stays valid.
