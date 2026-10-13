@@ -299,6 +299,8 @@ async function emptyOffice(page: Page) {
     if (path === `/devices/${FRESH_PC.id}/placement/chip`)
       return route.fulfill({ json: { device_id: FRESH_PC.id, status: 'unknown', snoozed: false, headline: '', last_checked_at: null } })
     // Phase 2 panels of the device page, as the server answers for a PC that has reported nothing yet.
+    // Access history of a PC that has only just asked to join (nothing recorded yet in this made-up office).
+    if (path === `/devices/${FRESH_PC.id}/access-history`) return route.fulfill({ json: { items: [], total: 0 } })
     if (path === `/devices/${FRESH_PC.id}/disk-health`)
       return route.fulfill({ json: { device_id: FRESH_PC.id, state: 'unknown', has_data: false, needs_agent: true, disks: [] } })
     if (path === `/devices/${FRESH_PC.id}/power`)
