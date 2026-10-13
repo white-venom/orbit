@@ -46,6 +46,8 @@ describe('audit log labels', () => {
       'files.delete',
       'files.upload',
       'files.download',
+      'files.upload_folder',
+      'files.download_zip',
       'install_code.reveal',
       'agent.push_install_download',
       'restrictions.assign_refused',

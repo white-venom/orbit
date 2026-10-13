@@ -3,6 +3,8 @@
 // browses, uploads, downloads, renames and deletes like a desktop file explorer: an address bar with breadcrumbs (or
 // a typed path), drives and the users' Desktop / Documents / Downloads on the left, a sortable list with multi-select,
 // a toolbar, a right-click menu, keyboard keys, drag and drop, and a transfers panel with progress and cancel.
+// Folders: "Upload folder" (or drop folders) recreates the tree on the PC, asking once about files already there;
+// "Download as .zip" gets folders and picks as one .zip that the server builds while it reads the files.
 // Every write and download is audited by the server. MeshCentral's own page stays one click away as a fallback.
 import {
   useCallback,
@@ -45,6 +47,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  FolderUp,
   HardDrive,
   House,
   Monitor,
@@ -71,26 +74,38 @@ import { cn } from '@/lib/utils'
 import {
   BROWSER_DOWNLOAD_BYTES,
   breadcrumbs,
+  browserSave,
   closeOnExit,
   collapseCrumbs,
   downloadFile,
   downloadUrl,
   driveSpace,
+  dropEntries,
   fileIcon,
   filesApi,
   filesErrorText,
   fileTypeLabel,
+  folderUploadProblem,
+  followBrowserDownload,
   formatSize,
   nameProblem,
   parentPath,
+  retryWhileBusy,
+  runFolderUpload,
+  runZipDownload,
   sameName,
   saveBlob,
   selectionSummary,
   sortEntries,
   tidyTypedPath,
   TransferQueue,
+  treeFromDirectoryPick,
+  treeFromDrop,
   uploadClashes,
   uploadFile,
+  waitUntilFree,
+  WAITING_NOTE,
+  type ConflictChoice,
   type FileEntry,
   type FilesListing,
   type FilesOs,
@@ -100,7 +115,9 @@ import {
   type SortKey,
   type SortState,
   type Transfer,
+  type TransferKind,
   type TransferState,
+  type UploadTree,
 } from '@/lib/files'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -283,6 +300,50 @@ const TRANSFER_LABEL: Record<TransferState, string> = {
   browser: 'Saving in your browser',
 }
 
+const TRANSFER_TITLE: Record<TransferKind, string> = {
+  upload: 'Upload',
+  download: 'Download',
+  'upload-folder': 'Upload folder',
+  'download-zip': 'Download .zip',
+}
+const TRANSFER_DOING: Record<TransferKind, string> = {
+  upload: 'Uploading',
+  download: 'Downloading',
+  'upload-folder': 'Uploading folder',
+  'download-zip': 'Downloading',
+}
+const TRANSFER_ICON: Record<TransferKind, typeof File> = {
+  upload: Upload,
+  download: Download,
+  'upload-folder': FolderUp,
+  'download-zip': FileArchive,
+}
+
+/** A transfer's line under its name, and for folders a second one (the file going now, or how it ended). */
+function transferText(t: Transfer): { label: string; detail?: string } {
+  const folder = t.kind === 'upload-folder' || t.kind === 'download-zip'
+  const files = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'file' : 'files'}`
+  if (t.state === 'failed') return { label: t.error ?? TRANSFER_LABEL.failed }
+  if (!folder) {
+    if (t.state === 'running')
+      return t.note ? { label: t.note } : { label: `${formatSize(t.loaded)} of ${formatSize(t.total)}` }
+    if (t.state === 'done')
+      return { label: `${formatSize(t.total)} ${t.kind === 'upload' ? `to ${t.folder}` : 'saved by your browser'}` }
+    return { label: TRANSFER_LABEL[t.state] }
+  }
+  if (t.state === 'running') {
+    if (t.files === undefined || (t.note && !t.total && !t.loaded)) return { label: t.note ?? 'Starting…' }
+    const label = `${(t.filesDone ?? 0).toLocaleString('en-US')} of ${files(t.files)} · ${formatSize(t.loaded)} of ${formatSize(t.total)}`
+    const now = t.current ? `Now: ${t.current}${t.currentPct !== undefined ? ` (${t.currentPct}%)` : ''}` : undefined
+    return { label, detail: now ?? t.note }
+  }
+  if (t.state === 'done') {
+    const where = t.kind === 'upload-folder' ? `to ${t.folder}` : 'saved by your browser'
+    return { label: `${files(t.files ?? 0)}, ${formatSize(t.total)} ${where}`, detail: t.note }
+  }
+  return { label: TRANSFER_LABEL[t.state] }
+}
+
 // ---- the page --------------------------------------------------------------------------------------------------
 
 export function DeviceFilesPage() {
@@ -434,6 +495,9 @@ function Explorer({
   const uid = useId()
   const tableRef = useRef<HTMLTableElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
+  const folderInput = useRef<HTMLInputElement>(null)
+  // React has no typed prop for it: the folder picker of every current browser.
+  useEffect(() => folderInput.current?.setAttribute('webkitdirectory', ''), [])
 
   const [path, setPath] = useState(session.root)
   const [history, setHistory] = useState<string[]>([])
@@ -448,6 +512,9 @@ function Explorer({
   const [renaming, setRenaming] = useState<FileEntry | null>(null)
   const [deleting, setDeleting] = useState<FileEntry[] | null>(null)
   const [replacing, setReplacing] = useState<{ files: File[]; replace: string[] } | null>(null)
+  // A folder upload that meets files already on the PC: asked once (replace all / skip existing / cancel).
+  const [folderAsk, setFolderAsk] = useState<{ tree: UploadTree; existing: string[]; folder: string } | null>(null)
+  const [checkingFolder, setCheckingFolder] = useState(false)
   const [placesOpen, setPlacesOpen] = useState(false)
   const live = !ended
 
@@ -472,6 +539,7 @@ function Explorer({
   const picked = useMemo(() => entries.filter((e) => selected.has(e.name)), [entries, selected])
   const pickedNames = useMemo(() => new Set(picked.map((e) => e.name)), [picked])
   const canDownload = live && picked.length > 0 && picked.every((e) => e.kind === 'file')
+  const canZip = live && picked.length > 0 && picked.every((e) => e.kind !== 'drive')
   const canRename = live && picked.length === 1 && picked[0].kind !== 'drive'
   const canDelete = live && picked.length > 0 && picked.every((e) => e.kind !== 'drive')
   const parent = data ? data.parent : parentPath(os, path)
@@ -523,22 +591,32 @@ function Explorer({
   const [queue] = useState(
     () =>
       new TransferQueue(async (t, signal, progress) => {
+        if (t.kind === 'upload-folder') return runFolderUpload(deviceId, sid, os, t, signal, progress)
+        if (t.kind === 'download-zip') return runZipDownload(deviceId, sid, t, signal, progress)
+        // One transfer at a time per tunnel: a busy PC (another tab, or a big file the browser still saves) makes
+        // the transfer wait, never fail.
+        const waiting = (on: boolean) => progress(t.loaded, undefined, { note: on ? WAITING_NOTE : undefined })
+        const status = () => filesApi.status(deviceId, sid)
         if (t.kind === 'upload' && t.file) {
-          await uploadFile(deviceId, sid, t.folder, t.file, { overwrite: t.overwrite, signal, onProgress: progress })
+          const file = t.file
+          await retryWhileBusy(
+            () => uploadFile(deviceId, sid, t.folder, file, { overwrite: t.overwrite, signal, onProgress: progress }),
+            signal,
+            waiting,
+          )
           return 'done'
         }
         const url = downloadUrl(deviceId, sid, t.path)
         if (t.total > BROWSER_DOWNLOAD_BYTES) {
-          // Very big files: the browser saves them itself (its download bar shows the progress).
-          const a = document.createElement('a')
-          a.href = url
-          a.download = t.name
-          document.body.appendChild(a)
-          a.click()
-          a.remove()
+          // Very big files: the browser saves them itself (its download bar shows the progress). Start when the
+          // tunnel is free, and keep this slot until the server has sent it all.
+          await waitUntilFree(status, signal, waiting)
+          browserSave(url, t.name)
+          progress(0, undefined, { note: 'Saving in your browser: its download bar shows the progress' })
+          await followBrowserDownload(status, signal)
           return 'browser'
         }
-        const blob = await downloadFile(url, { signal, onProgress: progress })
+        const blob = await retryWhileBusy(() => downloadFile(url, { signal, onProgress: progress }), signal, waiting)
         saveBlob(blob, t.name)
         return 'done'
       }),
@@ -549,7 +627,8 @@ function Explorer({
     () =>
       queue.onSettled((t, error) => {
         if (error && isEnded(error)) onEnded()
-        else if (!error && t.kind === 'upload') refresh(t.folder)
+        // A folder upload that stopped half way still changed the folder.
+        else if (t.kind === 'upload-folder' || (!error && t.kind === 'upload')) refresh(t.folder)
       }),
     [queue, refresh, onEnded],
   )
@@ -595,6 +674,68 @@ function Explorer({
         .filter((e) => e.kind === 'file')
         .map<NewTransfer>((e) => ({ kind: 'download', name: e.name, folder: path, path: e.path, total: e.size ?? 0 })),
     )
+  }
+
+  // ---- folders (lib/files.ts runFolderUpload / runZipDownload)
+
+  const queueFolder = (tree: UploadTree, choice: ConflictChoice, folder: string) =>
+    queue.add([
+      {
+        kind: 'upload-folder',
+        name: tree.roots.length === 1 ? tree.roots[0] : `${tree.roots.length} items`,
+        folder,
+        path: '',
+        total: tree.bytes,
+        files: tree.files.length,
+        tree,
+        choice,
+      },
+    ])
+
+  const startFolderUpload = async (tree: UploadTree) => {
+    const problem = !canWrite
+      ? atTop
+        ? 'Open a drive or a folder first, then upload into it'
+        : 'The file session has ended'
+      : folderUploadProblem(os, tree, {
+          maxFiles: session.max_folder_files,
+          maxBytes: session.max_folder_bytes,
+          maxFileBytes: session.max_upload_bytes,
+        })
+    if (problem) {
+      setCheckingFolder(false)
+      toast.error(problem)
+      return
+    }
+    const folder = path
+    setCheckingFolder(true)
+    try {
+      const check = await filesApi.folderCheck(deviceId, sid, folder, tree)
+      if (check.blocked.length) {
+        const more = check.blocked.length > 5 ? ` and ${check.blocked.length - 5} more` : ''
+        toast.error(`A file and a folder would have the same name: ${check.blocked.slice(0, 5).join(', ')}${more}. Rename one of them first.`)
+      } else if (check.existing.length) setFolderAsk({ tree, existing: check.existing, folder })
+      else queueFolder(tree, 'skip', folder)
+    } catch (e) {
+      failed(e, 'Could not check the folder on the PC')
+    } finally {
+      setCheckingFolder(false)
+    }
+  }
+
+  const startZip = (items: FileEntry[]) => {
+    if (!items.length || items.some((e) => e.kind === 'drive')) return
+    const here = path.split(/[\\/]/).filter(Boolean).pop()?.replace(/:$/, '') || 'files'
+    queue.add([
+      {
+        kind: 'download-zip',
+        name: items.length === 1 && items[0].kind === 'folder' ? `${items[0].name}.zip` : `${here}.zip`,
+        folder: path,
+        path: '',
+        total: 0,
+        names: items.map((e) => e.name),
+      },
+    ])
   }
 
   // ---- actions
@@ -719,14 +860,29 @@ function Explorer({
     if (!hasFiles(ev)) return
     ev.preventDefault()
     setDragging(false)
-    const items = Array.from(ev.dataTransfer.items ?? [])
-    const folders = new Set<string>()
-    for (const it of items) {
-      const entry = (it as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory: boolean; name: string } | null }).webkitGetAsEntry?.()
-      if (entry?.isDirectory) folders.add(entry.name)
+    // Read the entries now: the browser empties the drop's list once this handler returns.
+    const entries = dropEntries(ev.dataTransfer.items)
+    if (entries.some((e) => e.isDirectory)) {
+      // Folders (and any files dropped with them) go up as one folder upload.
+      if (checkingFolder) {
+        toast.error('The last folder is still being checked on the PC: drop this one again in a moment')
+        return
+      }
+      if (!canWrite) {
+        toast.error(atTop ? 'Open a drive or a folder first, then upload into it' : 'The file session has ended')
+        return
+      }
+      setCheckingFolder(true)
+      treeFromDrop(entries, session.max_folder_files).then(
+        (tree) => void startFolderUpload(tree),
+        (e: unknown) => {
+          setCheckingFolder(false)
+          toast.error(filesErrorText(e, 'The browser could not read the dropped folder'))
+        },
+      )
+      return
     }
-    if (folders.size) toast.error(`Folders can’t be uploaded: zip them first, or open them and drop the files (${[...folders].join(', ')})`)
-    startUploads(Array.from(ev.dataTransfer.files).filter((f) => !folders.has(f.name)))
+    startUploads(Array.from(ev.dataTransfer.files))
   }
 
   const toggleSort = (key: SortKey) =>
@@ -817,9 +973,21 @@ function Explorer({
         ) : null}
         <ToolButton icon={<FolderPlus />} label="New folder" disabled={!canWrite} onClick={() => setNewFolder(true)} />
         <ToolButton icon={<Upload />} label="Upload" disabled={!canWrite} onClick={() => fileInput.current?.click()} />
+        <ToolButton
+          icon={<FolderUp />}
+          label="Upload folder"
+          disabled={!canWrite || checkingFolder}
+          onClick={() => folderInput.current?.click()}
+        />
         <ToolButton icon={<Download />} label="Download" disabled={!canDownload} onClick={() => startDownloads(picked)} />
+        <ToolButton icon={<FileArchive />} label="Download as .zip" disabled={!canZip} onClick={() => startZip(picked)} />
         <ToolButton icon={<Pencil />} label="Rename" hint="F2" disabled={!canRename} onClick={() => setRenaming(picked[0])} />
         <ToolButton icon={<Trash2 />} label="Delete" hint="Delete" danger disabled={!canDelete} onClick={() => setDeleting(picked)} />
+        {checkingFolder ? (
+          <span className="px-2 text-xs text-muted" role="status">
+            Checking the folder on the PC…
+          </span>
+        ) : null}
         <input
           ref={fileInput}
           type="file"
@@ -831,6 +999,21 @@ function Explorer({
             const files = Array.from(ev.target.files ?? [])
             ev.target.value = ''
             startUploads(files)
+          }}
+        />
+        <input
+          ref={folderInput}
+          type="file"
+          multiple
+          className="hidden"
+          aria-hidden
+          tabIndex={-1}
+          data-folder-picker=""
+          onChange={(ev) => {
+            const files = Array.from(ev.target.files ?? [])
+            ev.target.value = ''
+            if (files.length) void startFolderUpload(treeFromDirectoryPick(files))
+            else toast.error('Nothing to upload: the folder is empty')
           }}
         />
       </div>
@@ -990,7 +1173,7 @@ function Explorer({
             ) : null}
             {!listing.isLoading && !listError && data && entries.length === 0 ? (
               <EmptyState icon={<FolderOpen />} title="This folder is empty">
-                {canWrite ? 'Drop files here, or use Upload.' : null}
+                {canWrite ? 'Drop files or folders here, or use Upload.' : null}
               </EmptyState>
             ) : null}
           </div>
@@ -1021,6 +1204,11 @@ function Explorer({
                 <Download /> Download{picked.length > 1 ? ` (${picked.length})` : ''}
               </Dropdown.Item>
             ) : null}
+            {canZip ? (
+              <Dropdown.Item className={menuItem} onSelect={() => startZip(picked)}>
+                <FileArchive /> Download as .zip
+              </Dropdown.Item>
+            ) : null}
             {canRename ? (
               <Dropdown.Item className={menuItem} onSelect={() => setRenaming(picked[0])}>
                 <Pencil /> Rename
@@ -1047,6 +1235,9 @@ function Explorer({
             </Dropdown.Item>
             <Dropdown.Item className={menuItem} disabled={!canWrite} onSelect={() => fileInput.current?.click()}>
               <Upload /> Upload files
+            </Dropdown.Item>
+            <Dropdown.Item className={menuItem} disabled={!canWrite || checkingFolder} onSelect={() => folderInput.current?.click()}>
+              <FolderUp /> Upload folder
             </Dropdown.Item>
             <Dropdown.Item className={menuItem} onSelect={() => refresh()}>
               <RefreshCw /> Refresh
@@ -1166,6 +1357,48 @@ function Explorer({
         >
           <NameList names={replacing.replace} />
           <p className="mt-2 text-sm text-muted">Replacing overwrites the files on the PC. This can’t be undone.</p>
+        </Dialog>
+      ) : null}
+
+      {folderAsk ? (
+        <Dialog
+          open
+          onOpenChange={(o) => {
+            if (!o) setFolderAsk(null)
+          }}
+          title={
+            folderAsk.existing.length === 1
+              ? '1 file is already on the PC'
+              : `${folderAsk.existing.length.toLocaleString('en-US')} files are already on the PC`
+          }
+          description={`In ${folderAsk.folder}. Choose once for all of them.`}
+          footer={
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button onClick={() => setFolderAsk(null)}>Cancel</Button>
+              <Button
+                onClick={() => {
+                  queueFolder(folderAsk.tree, 'skip', folderAsk.folder)
+                  setFolderAsk(null)
+                }}
+              >
+                Skip existing
+              </Button>
+              <Button
+                variant="danger-solid"
+                onClick={() => {
+                  queueFolder(folderAsk.tree, 'replace', folderAsk.folder)
+                  setFolderAsk(null)
+                }}
+              >
+                Replace all
+              </Button>
+            </div>
+          }
+        >
+          <NameList names={folderAsk.existing} />
+          <p className="mt-2 text-sm text-muted">
+            Replace all overwrites these files on the PC (this can’t be undone). Skip existing uploads only the new files.
+          </p>
         </Dialog>
       ) : null}
 
@@ -1643,22 +1876,15 @@ function Transfers({
         <ul className="max-h-48 overflow-y-auto px-3 pb-2" aria-label="Transfers">
           {transfers.map((t) => {
             const pct = t.total > 0 ? Math.min(100, Math.round((t.loaded / t.total) * 100)) : t.state === 'done' ? 100 : 0
-            const Icon = t.kind === 'upload' ? Upload : Download
-            const label =
-              t.state === 'running'
-                ? `${formatSize(t.loaded)} of ${formatSize(t.total)}`
-                : t.state === 'failed'
-                  ? (t.error ?? TRANSFER_LABEL.failed)
-                  : t.state === 'done'
-                    ? `${formatSize(t.total)} ${t.kind === 'upload' ? `to ${t.folder}` : 'saved by your browser'}`
-                    : TRANSFER_LABEL[t.state]
+            const Icon = TRANSFER_ICON[t.kind]
+            const { label, detail } = transferText(t)
             return (
               <li key={t.id} className="flex items-center gap-2 border-b border-border py-1.5 last:border-b-0">
                 <Icon className="size-4 shrink-0 text-subtle" aria-hidden />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="truncate text-sm" title={t.name}>
-                      {t.kind === 'upload' ? 'Upload' : 'Download'}: {t.name}
+                      {TRANSFER_TITLE[t.kind]}: {t.name}
                     </span>
                     <span className={cn('shrink-0 text-xs tabular-nums', t.state === 'failed' ? 'text-crit' : 'text-muted')}>
                       {t.state === 'running' ? `${pct}%` : t.state === 'done' ? 'Done' : t.state === 'failed' ? 'Failed' : ''}
@@ -1667,7 +1893,7 @@ function Transfers({
                   {t.state === 'running' || t.state === 'queued' ? (
                     <div
                       role="progressbar"
-                      aria-label={`${t.kind === 'upload' ? 'Uploading' : 'Downloading'} ${t.name}`}
+                      aria-label={`${TRANSFER_DOING[t.kind]} ${t.name}`}
                       aria-valuemin={0}
                       aria-valuemax={100}
                       aria-valuenow={pct}
@@ -1679,6 +1905,17 @@ function Transfers({
                   <p className={cn('truncate text-xs', t.state === 'failed' ? 'text-crit' : 'text-subtle')} title={label}>
                     {label}
                   </p>
+                  {detail ? (
+                    <p className="truncate text-xs text-subtle" title={detail}>
+                      {detail}
+                    </p>
+                  ) : null}
+                  {t.warning && (t.state === 'running' || t.state === 'queued') ? (
+                    <p className="flex items-start gap-1 text-xs text-warn" role="note">
+                      <TriangleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
+                      <span>{t.warning}</span>
+                    </p>
+                  ) : null}
                 </div>
                 {t.state === 'running' || t.state === 'queued' ? (
                   <Tooltip content="Cancel">

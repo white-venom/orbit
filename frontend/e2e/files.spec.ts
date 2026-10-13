@@ -115,8 +115,9 @@ test('the file explorer: browse, new folder, upload, rename, download, delete, a
   await expect(page.getByRole('status').filter({ hasText: 'Folder “E2E folder” created' })).toBeVisible()
   await expect(row(page, 'E2E folder')).toBeVisible()
 
-  // Upload (the toolbar's file picker), with progress in the transfers panel.
-  await page.locator('input[type="file"]').setInputFiles(UPLOAD)
+  // Upload (the toolbar's file picker, not the folder picker), with progress in the transfers panel.
+  const filePicker = page.locator('input[type="file"]:not([webkitdirectory])')
+  await filePicker.setInputFiles(UPLOAD)
   const transfers = page.getByRole('list', { name: 'Transfers' })
   await expect(transfers.getByText(`Upload: ${UPLOAD.name}`)).toBeVisible()
   await expect(transfers.getByText('Done').first()).toBeVisible()
@@ -124,7 +125,7 @@ test('the file explorer: browse, new folder, upload, rename, download, delete, a
   await expect(row(page, UPLOAD.name)).toContainText('1.0 KB')
 
   // The same name again asks before replacing.
-  await page.locator('input[type="file"]').setInputFiles(UPLOAD)
+  await filePicker.setInputFiles(UPLOAD)
   const replace = page.getByRole('dialog', { name: `Replace “${UPLOAD.name}”?` })
   await expect(replace).toBeVisible()
   await replace.getByRole('button', { name: 'Cancel' }).click()
@@ -144,7 +145,7 @@ test('the file explorer: browse, new folder, upload, rename, download, delete, a
   await expect(menu.getByRole('menuitem', { name: 'Rename' })).toBeVisible()
   await bothThemes(page, 'files: right-click menu')
   const saved = page.waitForEvent('download')
-  await menu.getByRole('menuitem', { name: /^Download/ }).click()
+  await menu.getByRole('menuitem', { name: 'Download', exact: true }).click()
   const file = await saved
   expect(file.suggestedFilename()).toBe('e2e-renamed.txt')
   const path = await file.path()

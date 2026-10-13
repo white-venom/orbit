@@ -325,12 +325,30 @@ class FilesSession:
     expires_at: datetime
     last_used: float = field(default_factory=time.monotonic)
     busy: int = 0  # transfers running now (a running transfer is never idle)
+    # Folder work of this session (app/remote_folders.py): .zip downloads (ZipJob) and folder uploads (FolderUpload).
+    zips: dict[str, Any] = field(default_factory=dict)
+    folder_uploads: dict[str, Any] = field(default_factory=dict)
 
     def touch(self) -> None:
         self.last_used = time.monotonic()
 
     def idle_seconds(self, now: float | None = None) -> float:
         return 0.0 if self.busy else (now or time.monotonic()) - self.last_used
+
+    def seconds_left(self) -> int:
+        """Until MeshCentral ends the session (expires_at)."""
+        return max(0, int((as_utc(self.expires_at) - utcnow()).total_seconds()))
+
+    def end_jobs(self) -> None:
+        """The session is closing: a running .zip stops (its stream completes its audit entry), one that was asked
+        for but never started is audited as not started, and an unfinished folder upload writes its audit entry."""
+        for job in list(self.zips.values()):
+            with contextlib.suppress(Exception):
+                job.expire()
+        for up in list(self.folder_uploads.values()):
+            with contextlib.suppress(Exception):
+                up.finish("session_ended")
+        self.folder_uploads.clear()
 
 
 class FilesSessions:
@@ -438,6 +456,7 @@ class FilesSessions:
 
 
 def _close_quietly(s: FilesSession) -> None:
+    s.end_jobs()
     with contextlib.suppress(Exception):
         s.channel.close()
 
