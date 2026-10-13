@@ -402,6 +402,7 @@ namespace Orbit.Setup
             try { identity = InstalledState.UpdateIdentity(); }
             catch (Exception e) { Log.Warn("update-id.txt can't be read: " + e.Message); }
             d.Hostname = st.Hostname ?? Environment.MachineName;
+            d.AgentVersion = st.Version;
             string message = SendEnroll(server, code, info, d, st.DeviceKey, identity);
 
             var pd = new PcDetails();
@@ -463,6 +464,10 @@ namespace Orbit.Setup
             body["asset_tag"] = EnrollDetails.Opt(d.AssetTag);
             body["notes"] = EnrollDetails.Opt(d.Notes);
             AddCategory(body, d);
+            // The server's access history shows which agent and which Orbit Setup sent the request (an older server
+            // ignores both keys).
+            if (d != null && !string.IsNullOrEmpty(d.AgentVersion)) body["agent_version"] = d.AgentVersion;
+            body["setup_version"] = Version;
             var consent = new Dictionary<string, object>();
             consent["accepted"] = true;
             consent["name"] = d.ConsentName.Trim();

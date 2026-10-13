@@ -597,6 +597,8 @@ namespace Orbit.Setup
         // category on the server when there was nothing to choose.
         public CategoryItem Category;
         public bool CategoryOffered;
+        // The Orbit agent version installed on this PC (installed.json), for the server's access history; null = unknown.
+        public string AgentVersion;
 
         // The database limits; the server sends its own ("limits"), which win (ApplyLimits).
         public static int AliasMax = 64, UserMax = 120, DepartmentMax = 80, AssetMax = 64, NotesMax = 2000, ConsentNameMax = 120;

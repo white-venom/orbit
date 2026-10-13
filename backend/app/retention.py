@@ -25,6 +25,7 @@ Kept longer whatever its age: a job a stored screenshot points at (the screensho
 screenshots.keep_days) and the newest job of each power schedule (the schedule list links it).
 
 Kept by their own rules, not here: sites per device (site_usage.KEEP_DAYS), data used per card (data_usage.KEEP_DAYS).
+Kept for good, never deleted here: the devices' access history (device_access_history, app/access_history.py).
 Screenshots older than screenshots.keep_days are also removed here (otherwise only a new upload prunes them).
 
 The loop (retention_loop, demo and zabbix mode) runs once a night between 01:30 and 06:00 IST. Rows go in batches of

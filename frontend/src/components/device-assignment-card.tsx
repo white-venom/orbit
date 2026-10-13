@@ -4,14 +4,17 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Pencil } from 'lucide-react'
 import { useAuth } from '@/lib/auth'
+import { categoryText, NO_CATEGORY_LABEL, PROTECTED_HINT, removesProtection, selectToCategoryId, useCategories } from '@/lib/categories'
 import { absoluteTime, DASH } from '@/lib/format'
-import { cleanField, DETAIL_LIMITS, describeError, setupApi, type DeviceDetailsInput } from '@/lib/setup'
+import { useTree } from '@/lib/queries'
+import { cleanField, consentLine, DETAIL_LIMITS, describeError, setupApi, type DeviceDetailsInput } from '@/lib/setup'
 import { AGENT_DEVICE_TYPES } from '@/lib/status'
+import { isStepUpCancelled } from '@/lib/step-up'
 import type { DeviceDetail } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { Dialog } from '@/components/ui/dialog'
-import { Field, Input } from '@/components/ui/form'
+import { Field, Input, NativeSelect } from '@/components/ui/form'
 import { StatusBadge } from '@/components/ui/status'
 import { useToast } from '@/components/ui/toast'
 
@@ -34,28 +37,55 @@ function signedInNow(d: Pick<DeviceDetail, 'users' | 'logged_in_user'>): string 
   return li ? (li.split('\\').pop() ?? li) : null
 }
 
+/** "Branch → Room" of what the PC last sent, or null. */
+function enrollmentPlace(d: DeviceDetail): string | null {
+  const e = d.enrollment
+  if (!e?.room_name) return null
+  return `${e.branch_name ? `${e.branch_name} → ` : ''}${e.room_name}`
+}
+
 /** "From Orbit Setup, 30 Sep 2026, 10:15 · asked for Head Office → Sales" */
 function enrollmentLine(d: DeviceDetail): string | undefined {
   const e = d.enrollment
   if (!e) return undefined
-  const where = e.room_name ? `${e.branch_name ? `${e.branch_name} → ` : ''}${e.room_name}` : null
-  const from = e.source === 'pc' ? `Changed on the PC, ${absoluteTime(e.updated_at)}` : `From Orbit Setup, ${absoluteTime(e.updated_at)}`
+  const where = enrollmentPlace(d)
+  const when = absoluteTime(e.updated_at)
+  const from = e.source === 'pc' ? `Changed on the PC, ${when}` : e.source === 'admin' ? `Room chosen by IT before approval, ${when}` : `From Orbit Setup, ${when}`
   return where ? `${from} · asked for ${where}` : from
 }
 
+type TextKey = 'alias' | 'assigned_user' | 'department' | 'asset_tag' | 'notes'
+
+/**
+ * Edit details after approval: every field the PC's user typed in Orbit Setup or "Change details" (name, room, user,
+ * department, asset tag, notes, category) and the consent (read only). Taking market-hours protection away needs the
+ * power right and "Confirm it's you" (the API asks for it by itself).
+ */
 function EditDetailsDialog({ d, onClose }: { d: DeviceDetail; onClose: () => void }) {
   const qc = useQueryClient()
   const toast = useToast()
+  const { can } = useAuth()
+  const tree = useTree()
+  const categories = useCategories(true)
   const [alias, setAlias] = useState(d.alias ?? '')
   const [user, setUser] = useState(d.assigned_user ?? '')
   const [department, setDepartment] = useState(d.department ?? '')
   const [assetTag, setAssetTag] = useState(d.asset_tag ?? '')
   const [notes, setNotes] = useState(d.notes ?? '')
+  const [room, setRoom] = useState(d.room_id != null ? String(d.room_id) : '')
+  const [category, setCategory] = useState(d.category ? String(d.category.id) : '')
+  const current = d.category ?? null
+  const cats = categories.data?.items ?? []
+  const ownCat = current && !cats.some((c) => c.id === current.id) ? current : null
+  // Without the power right, the choices that would take the protection away are shown but can't be picked.
+  const locked = (c: { market_hours_guard: boolean } | null) => removesProtection(current, c) && !can('power.control')
+  const visibleRooms = new Set((tree.data ?? []).flatMap((b) => b.rooms.map((r) => r.id)))
+  const asked = enrollmentPlace(d)
 
   const save = useMutation({
     mutationFn: () => {
       const body: DeviceDetailsInput = {}
-      const set = <K extends keyof DeviceDetailsInput>(k: K, value: string, before: string | null | undefined) => {
+      const set = (k: TextKey, value: string, before: string | null | undefined) => {
         const v = cleanField(value)
         if (v !== (before ?? null)) body[k] = v
       }
@@ -64,14 +94,17 @@ function EditDetailsDialog({ d, onClose }: { d: DeviceDetail; onClose: () => voi
       set('department', department, d.department)
       set('asset_tag', assetTag, d.asset_tag)
       set('notes', notes, d.notes)
+      if (room && Number(room) !== d.room_id) body.room_id = Number(room)
+      if (category !== (current ? String(current.id) : '')) body.category_id = selectToCategoryId(category)
       return setupApi.updateDetails(d.id, body)
     },
     onSuccess: () => {
       toast.success('Details saved')
-      void qc.invalidateQueries({ queryKey: ['device', d.id] })
-      void qc.invalidateQueries({ queryKey: ['devices'] })
-      void qc.invalidateQueries({ queryKey: ['pending'] })
       onClose()
+    },
+    onSettled: () => {
+      for (const key of ['device', 'devices', 'pending', 'tree', 'power-info', 'device-categories'])
+        void qc.invalidateQueries({ queryKey: [key] })
     },
   })
   const submit = (e: FormEvent) => {
@@ -97,8 +130,42 @@ function EditDetailsDialog({ d, onClose }: { d: DeviceDetail; onClose: () => voi
       }
     >
       <form id="device-details" onSubmit={submit} className="flex flex-col gap-4">
+        <dl className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
+          <Item label="Windows name">
+            <span className="font-mono">{d.hostname}</span>
+          </Item>
+          <Item label="Consent">
+            <span className="text-sm">
+              {consentLine(d.consent)}
+              {d.consent?.version ? <span className="text-xs text-muted"> · text of {d.consent.version}</span> : null}
+            </span>
+          </Item>
+        </dl>
         <Field label="Name" help="A friendly name, e.g. “Reception desk”.">
           {(p) => <Input {...p} autoFocus maxLength={DETAIL_LIMITS.alias} value={alias} onChange={(e) => setAlias(e.target.value)} />}
+        </Field>
+        <Field
+          label="Room"
+          help={asked && d.enrollment?.source === 'pc' && d.enrollment.room_name !== d.room_name ? `Asked for on the PC: ${asked}` : 'Moves the device to this room.'}
+        >
+          {(p) => (
+            <NativeSelect {...p} value={room} onChange={(e) => setRoom(e.target.value)}>
+              {room === '' ? <option value="">No room</option> : null}
+              {/* Its room stays listed even when it is outside your access. */}
+              {d.room_id != null && !visibleRooms.has(d.room_id) ? (
+                <option value={d.room_id}>{`${d.branch_name ?? ''} → ${d.room_name ?? ''}`}</option>
+              ) : null}
+              {(tree.data ?? []).map((b) => (
+                <optgroup key={b.id} label={b.name}>
+                  {b.rooms.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {b.name} → {r.name}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </NativeSelect>
+          )}
         </Field>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="User" help={signedInNow(d) ? `Who normally uses it. Signed in now: ${signedInNow(d)}` : 'Who normally uses it.'}>
@@ -109,16 +176,31 @@ function EditDetailsDialog({ d, onClose }: { d: DeviceDetail; onClose: () => voi
               <Input {...p} maxLength={DETAIL_LIMITS.department} value={department} onChange={(e) => setDepartment(e.target.value)} />
             )}
           </Field>
+          <Field label="Asset tag">
+            {(p) => (
+              <Input {...p} className="font-mono" maxLength={DETAIL_LIMITS.asset_tag} value={assetTag} onChange={(e) => setAssetTag(e.target.value)} />
+            )}
+          </Field>
+          <Field label="Category" help={current?.market_hours_guard ? PROTECTED_HINT : undefined}>
+            {(p) => (
+              <NativeSelect {...p} value={category} disabled={categories.isLoading} onChange={(e) => setCategory(e.target.value)}>
+                <option value="" disabled={locked(null)}>
+                  {NO_CATEGORY_LABEL}
+                </option>
+                {ownCat ? <option value={ownCat.id}>{categoryText(ownCat)}</option> : null}
+                {cats.map((c) => (
+                  <option key={c.id} value={c.id} disabled={locked(c)}>
+                    {categoryText(c)}
+                  </option>
+                ))}
+              </NativeSelect>
+            )}
+          </Field>
         </div>
-        <Field label="Asset tag">
-          {(p) => (
-            <Input {...p} className="font-mono" maxLength={DETAIL_LIMITS.asset_tag} value={assetTag} onChange={(e) => setAssetTag(e.target.value)} />
-          )}
-        </Field>
         <Field label="Notes">
           {(p) => <textarea {...p} className={textarea} maxLength={DETAIL_LIMITS.notes} value={notes} onChange={(e) => setNotes(e.target.value)} />}
         </Field>
-        {save.isError ? (
+        {save.isError && !isStepUpCancelled(save.error) ? (
           <p role="alert" className="text-sm text-crit">
             {describeError(save.error, 'Could not save the details')}
           </p>

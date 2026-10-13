@@ -758,6 +758,37 @@ class Enrollment(Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
+class DeviceAccessHistory(Base):
+    """A device's lifetime access history (app/access_history.py, 0027): every request to join and every admin
+    decision on it. Append-only and never deleted: not by the nightly clean-up (retention.py), not by "Delete for
+    good" (device_purge.py keeps the rows and clears device_id; hostname and device_key stay), and there is no delete
+    API. device_id is a plain column (no foreign key) for that reason.
+
+    event: requested | rejoined | approved | rejected | retired | restored | purged | added. install_code_label is the
+    install code's NAME at that time (never the code itself). agent_version / setup_version: the Orbit agent and Orbit
+    Setup versions that sent the request (null = not known). source_ip: the address the request or action came from
+    (a sync sighting: the PC's own address). actor: the dashboard user for admin actions, else who sent it ("Orbit
+    Setup", "Orbit agent"). backfilled: made by migration 0027 from older records (enrollments, devices, audit log)."""
+
+    __tablename__ = "device_access_history"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
+    device_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    device_key: Mapped[str] = mapped_column(String(128), default="", index=True)
+    hostname: Mapped[str] = mapped_column(String(128), default="")
+    event: Mapped[str] = mapped_column(String(16), index=True)
+    install_code_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    install_code_label: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    agent_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    setup_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    source_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    actor: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    # A short plain-English addition, e.g. "Head office → Sales" (the room asked for or approved to).
+    note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    backfilled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+
+
 class UserActivityDay(Base):
     """Work hours: per device, IST day and Windows user (from agent 0.2.4's orbit.activity): first and last
     activity, active and idle seconds (idle = no keyboard / mouse for 5+ minutes)."""

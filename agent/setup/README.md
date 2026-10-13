@@ -66,7 +66,9 @@ signing key rotation or a new public address.
    - The run folder is always deleted afterwards (the package holds the Zabbix key).
 7. **Enroll**: `device_key` from `installed.json`, `POST /api/setup/enroll` with the details, the consent
    `{accepted: true, name, version}` and the header `Authorization: Orbit-Agent <identity>` (the PC's update
-   identity from `update-id.txt`; 0.2.6: the server binds the enrollment to this PC with it). Then `C:\ProgramData\Orbit\details.json` is written and the Done page shows
+   identity from `update-id.txt`; 0.2.6: the server binds the enrollment to this PC with it). The body also carries
+   `setup_version` (Setup's own) and `agent_version` (from `installed.json`, when it has one) for the device's access
+   history on the dashboard; an older server ignores both. Then `C:\ProgramData\Orbit\details.json` is written and the Done page shows
    the server's message ("This PC is waiting on the Orbit dashboard under Pending ...").
 
 Errors are plain English with **Copy details** (the whole log to the clipboard). The log is

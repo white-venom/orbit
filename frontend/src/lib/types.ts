@@ -245,6 +245,27 @@ export interface DeviceSummary {
   requested_at?: string | null
   /** The device's category (lib/categories.ts); null = none. On Pending: what Orbit Setup asked for. */
   category?: DeviceCategoryRef | null
+  /** Pending list only (lib/access-history.ts): the newest request's install code NAME (never the code; null = none),
+   *  and the agent / Orbit Setup versions that sent it (the agent's falls back to the version reported now). */
+  request_code?: string | null
+  request_agent_version?: string | null
+  request_setup_version?: string | null
+  /** Pending list only (T6): what the PC sent in Orbit Setup or "Change details"; null = nothing of its own. */
+  setup_request?: PendingRequest | null
+}
+
+/** What a waiting PC sent ("setup": Orbit Setup, "pc": the tray's "Change details") or IT chose since ("admin"). Its
+ *  name, user, department, asset tag, category and consent are the device's own fields. */
+export interface PendingRequest {
+  source: 'setup' | 'pc' | 'admin'
+  sent_at: Ts
+  /** The Windows name it sent. */
+  hostname: string | null
+  notes: string | null
+  branch_id: number | null
+  branch_name: string | null
+  room_id: number | null
+  room_name: string | null
 }
 
 /** The short form of a category on a device row. */
@@ -284,9 +305,10 @@ export interface DeviceConsent {
   version: string | null
 }
 
-/** What Orbit Setup ("setup") or the PC's "Change details" ("pc") last sent; the room it asked for. */
+/** What Orbit Setup ("setup") or the PC's "Change details" ("pc") last sent; the room it asked for ("admin": IT chose
+ *  that room on the Pending page). */
 export interface DeviceEnrollment {
-  source: 'setup' | 'pc'
+  source: 'setup' | 'pc' | 'admin'
   created_at: Ts
   updated_at: Ts
   branch_name: string | null

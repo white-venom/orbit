@@ -58,6 +58,7 @@ import { DeviceControls } from '@/components/device-controls'
 import { DeviceCategoryChip } from '@/components/device-category'
 import { PlacementChip } from '@/components/placement-dialog'
 import { DeviceAssignmentCard } from '@/components/device-assignment-card'
+import { AccessHistoryCard } from '@/components/access-history-card'
 import { DiskHealthCard } from '@/components/disk-health-card'
 import { RestrictionsCard } from '@/components/restrictions-card'
 import { hasRestrictionsTab } from '@/lib/restrictions'
@@ -678,6 +679,9 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
             />
           </CardBody>
         </Card>
+        {/* Every request to join and every decision on it (install code name, versions, who, when), kept for good.
+            In this column, so the pinned Usage card stays in view down to the end of the page. */}
+        <AccessHistoryCard d={d} />
       </div>
     </div>
   )
@@ -724,6 +728,7 @@ function AgentlessOverview({ d }: { d: DeviceDetail }) {
           </CardBody>
         </Card>
         <SessionHistoryCard sessions={d.session_history ?? []} />
+        <AccessHistoryCard d={d} />
       </div>
       <NoAgentCard title="Hardware & software" d={d} />
     </div>

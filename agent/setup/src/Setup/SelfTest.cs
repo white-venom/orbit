@@ -395,6 +395,12 @@ namespace Orbit.Setup
             Check("category: enroll sends the chosen category_id", object.Equals(chosen["category_id"], 7L) && Json.Long(Json.Parse(Json.Write(chosen)), "category_id") == 7, Json.Write(chosen));
             var notSet = SetupEngine.EnrollBody("K7P4QXM2", ci, det(null, ci.HasCategories), "KEY-1");
             Check("category: Not set is sent as null", notSet.ContainsKey("category_id") && notSet["category_id"] == null && Json.Write(notSet).Contains("\"category_id\":null"), Json.Write(notSet));
+            // The access history: Setup's own version always, the installed agent's when installed.json has it.
+            var withAgent = det(null, false);
+            withAgent.AgentVersion = "0.3.2";
+            var versions = SetupEngine.EnrollBody("K7P4QXM2", older, withAgent, "KEY-1");
+            Check("enroll sends the agent and Setup versions", object.Equals(versions["agent_version"], "0.3.2") && object.Equals(versions["setup_version"], SetupEngine.Version)
+                && !plain.ContainsKey("agent_version") && object.Equals(plain["setup_version"], SetupEngine.Version), Json.Write(versions));
 
             var agent = SetupEngine.ParseAgentDetails(@"{""alias"": ""Front desk"", ""branch_id"": 1, ""room_id"": 10, ""category_id"": 3,
                 ""categories"": [{""id"": 3, ""name"": ""Trading""}, {""id"": 7, ""name"": ""IT""}]}");
