@@ -432,6 +432,8 @@ class DeviceUserOut(BaseModel):
     helper_note: str | None = None
     # This session's screens (a Remote Desktop session with several monitors lists them too); null = not reported.
     screens: list[ScreenOut] | None = None
+    # The WTS station: "Console" (the machine's own screen), "RDP-Tcp#N" (Remote Desktop); null = not reported / none.
+    station: str | None = None
 
 
 class UsersTotalsOut(BaseModel):

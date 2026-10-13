@@ -126,6 +126,7 @@ def user_out(u: LiveUser, total_mb: float | None, client: Device | None, note: s
         helper_version=u.helper_version,
         helper_note=note,
         screens=[ScreenOut(w=s.w, h=s.h, primary=s.primary) for s in u.screens] if u.screens else None,
+        station=u.station,
     )
 
 

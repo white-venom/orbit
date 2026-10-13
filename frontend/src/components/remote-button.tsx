@@ -6,8 +6,8 @@ import { useEffect, useId, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import * as P from '@radix-ui/react-popover'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Check, ChevronDown, CircleStop, Copy, ExternalLink, Eye, FolderOpen, Monitor, ScreenShare, SquareTerminal, X } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Check, ChevronDown, CircleStop, Copy, ExternalLink, Eye, FolderOpen, Monitor, ScreenShare, SquareTerminal, Users, X } from 'lucide-react'
 import { useAuth } from '@/lib/auth'
 import { clockTime } from '@/lib/format'
 import { copyText } from '@/lib/install-agent'
@@ -19,14 +19,18 @@ import {
   remoteApplies,
   remoteBlocker,
   remoteOptions,
+  screenChoices,
   sessionLabel,
   type RemoteOption,
   type RemoteSession,
+  type ShadowInfo,
 } from '@/lib/remote'
 import type { DeviceDetail } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import { StatusBadge } from '@/components/ui/status'
 import { useToast } from '@/components/ui/toast'
+import { ScreenPicker, ShadowDialog } from './remote-sessions'
 
 const ICONS: Record<RemoteOption['key'], typeof Monitor> = {
   desktop: Monitor,
@@ -57,13 +61,6 @@ function PanelHeader({ title }: { title: string }) {
       </P.Close>
     </div>
   )
-}
-
-/** Shared PCs and RDP servers: MeshCentral's desktop is the console, not the users' Remote Desktop sessions. */
-function consoleHint(d: Pick<DeviceDetail, 'type'>): string | null {
-  const at = d.type === 'shared_pc' ? 'PC' : d.type === 'rdp_server' ? 'server' : null
-  if (!at) return null
-  return `Shows the console (the screen at the ${at}), not the Remote Desktop users' sessions. Use Screenshot to see each session.`
 }
 
 /** The disabled look, with the reason one tap / Enter away (a disabled button could not tell it on touch screens).
@@ -112,6 +109,22 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
   const [now, setNow] = useState(() => Date.now())
   const active = activeSessions(sessions, now)
   const noun = d.type === 'server' || d.type === 'rdp_server' ? 'server' : 'PC'
+  // RDP servers and shared PCs: the console or one signed-in user's session for the desktop (components/remote-sessions.tsx).
+  const [screen, setScreen] = useState('console')
+  const [shadow, setShadow] = useState<ShadowInfo | null>(null)
+  const choices = screenChoices(d, noun)
+  // A session that ended since (the page refreshed) falls back to the console.
+  const chosen = choices.find((c) => c.key === screen && !c.disabled) ?? null
+  const sessionId = chosen?.sessionId ?? null
+  // Can the desktop ask for a user's session here (tested MeshCentral version, Orbit's add-on)? Else console only.
+  const view = useQuery({
+    queryKey: ['remote-session-view'],
+    queryFn: remoteApi.sessionView,
+    enabled: choices.length > 0 && options.length > 0,
+    staleTime: 5 * 60_000,
+    retry: false,
+  })
+  const consoleOnly = view.data && !view.data.ready ? (view.data.reason ?? 'MeshCentral shows the console only') : null
 
   // Links end by themselves: drop them from the panel when they do.
   useEffect(() => {
@@ -120,8 +133,22 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
     return () => clearInterval(t)
   }, [sessions.length])
 
+  const loadShadow = useMutation({
+    mutationFn: (c: { sessionId: number; username: string }) =>
+      remoteApi.shadow(d.id, { session_id: c.sessionId, session_user: c.username }),
+    onSuccess: setShadow,
+    onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not get the session'),
+  })
+
   const start = useMutation({
-    mutationFn: (o: RemoteOption) => remoteApi.start(d.id, { kinds: o.kinds, view_only: o.viewOnly }),
+    mutationFn: (o: RemoteOption) =>
+      remoteApi.start(d.id, {
+        kinds: o.kinds,
+        view_only: o.viewOnly,
+        ...(chosen && sessionId !== null && o.kinds.includes('desktop')
+          ? { session_id: sessionId, session_user: chosen.username ?? '' }
+          : {}),
+      }),
     onSuccess: (s) => {
       window.open(s.url, '_blank', 'noopener,noreferrer')
       setNow(Date.now())
@@ -148,9 +175,6 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
   if (options.length === 0 || !remoteApplies(d) || d.view_only) return null
   const blocker = remoteBlocker(d)
   if (blocker && active.length === 0) return <UnavailableButton reason={blocker} />
-  // Said once, under the first desktop entry of the menu.
-  const desktopHint = consoleHint(d)
-  const firstDesktop = options.find((o) => o.kinds.includes('desktop'))?.key
 
   const copy = async (s: RemoteSession) => {
     const ok = await copyText(s.url)
@@ -177,20 +201,38 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
                 align="end"
                 sideOffset={6}
                 collisionPadding={16}
-                className="z-50 w-72 max-w-[calc(100vw-32px)] rounded-md border border-border bg-surface p-1 shadow-pop"
+                // Scrolls when it is taller than the screen (a server with many signed-in users, phones); focusable,
+                // so the scrolling works from the keyboard too.
+                tabIndex={0}
+                className="z-50 max-h-[var(--radix-dropdown-menu-content-available-height)] w-72 max-w-[calc(100vw-32px)] overflow-y-auto rounded-md border border-border bg-surface p-1 shadow-pop"
               >
                 <Dropdown.Label className="px-2 pb-1 pt-1.5 text-xs font-medium text-muted">
                   Remote session to {d.hostname}
                 </Dropdown.Label>
+                {!blocker && choices.length > 0 ? (
+                  <>
+                    {consoleOnly ? (
+                      // MeshCentral's version isn't the tested one, or Orbit's add-on is missing: the console only.
+                      <div className="flex flex-col gap-1 px-2 pb-1 pt-1.5">
+                        <StatusBadge status={{ kind: 'warn', label: 'Console only' }} />
+                        <p className="text-xs text-muted">{consoleOnly}. Shadow this session still works.</p>
+                      </div>
+                    ) : null}
+                    <ScreenPicker choices={choices} value={chosen?.key ?? 'console'} onChange={setScreen} />
+                    <Dropdown.Separator className="my-1 h-px bg-border" />
+                  </>
+                ) : null}
                 {blocker ? (
                   <p className="px-2 pb-1.5 text-xs text-muted">{blocker}</p>
                 ) : (
                   options.map((o) => {
                     const Icon = ICONS[o.key]
+                    const forSession = !!chosen && sessionId !== null && o.kinds.includes('desktop')
                     return (
                       <Dropdown.Item
                         key={o.key}
-                        className={menuItem}
+                        className={cn(menuItem, 'data-[disabled]:cursor-not-allowed data-[disabled]:text-muted')}
+                        disabled={forSession && !!consoleOnly}
                         // Files open Orbit's own file explorer (pages/device-files.tsx); MeshCentral's page is a
                         // fallback link there.
                         onSelect={() => (o.key === 'files' ? navigate(`/devices/${d.id}/files`) : start.mutate(o))}
@@ -199,12 +241,28 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
                         <span className="flex min-w-0 flex-col">
                           <span>{o.label}</span>
                           <span className="text-xs text-subtle">{o.hint}</span>
-                          {desktopHint && o.key === firstDesktop ? <span className="mt-1 text-xs text-muted">{desktopHint}</span> : null}
+                          {forSession && chosen ? (
+                            <span className="mt-1 text-xs text-muted">
+                              {consoleOnly ? 'Console only here: pick Console' : `Asks for ${chosen.label}'s session`}
+                            </span>
+                          ) : null}
                         </span>
                       </Dropdown.Item>
                     )
                   })
                 )}
+                {!blocker && chosen && sessionId !== null ? (
+                  <Dropdown.Item
+                    className={menuItem}
+                    onSelect={() => loadShadow.mutate({ sessionId, username: chosen.username ?? chosen.label })}
+                  >
+                    <Users className="mt-0.5 size-4 shrink-0 text-subtle" aria-hidden />
+                    <span className="flex min-w-0 flex-col">
+                      <span>Shadow this session</span>
+                      <span className="text-xs text-subtle">The Windows way (mstsc /shadow), if the desktop can't show it</span>
+                    </span>
+                  </Dropdown.Item>
+                ) : null}
                 {active.length > 0 ? (
                   <>
                     <Dropdown.Separator className="my-1 h-px bg-border" />
@@ -254,7 +312,12 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
                       </Button>
                     ) : null}
                   </div>
-                  <p className={cn('text-xs', s.consent === 'none' ? 'text-subtle' : 'text-muted')}>{consentText(s.consent, noun)}</p>
+                  {s.joined ? (
+                    <p className="text-xs text-warn">Someone is already viewing {s.joined}: you join that screen.</p>
+                  ) : null}
+                  <p className={cn('text-xs', s.consent === 'none' ? 'text-subtle' : 'text-muted')}>
+                    {consentText(s.consent, noun, s.session?.username)}
+                  </p>
                 </div>
               )
             })}
@@ -262,6 +325,7 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
           </div>
         </P.Content>
       </P.Portal>
+      {shadow ? <ShadowDialog deviceId={d.id} hostname={d.hostname} initial={shadow} onClose={() => setShadow(null)} /> : null}
     </P.Root>
   )
 }

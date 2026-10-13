@@ -135,29 +135,7 @@ test.describe('remote sessions', () => {
     watch.expectClean()
   })
 
-  test('RDP servers: Desktop says it shows the console, not the users’ sessions', async ({ page }) => {
-    const watch = watchPage(page)
-    await page.emulateMedia({ reducedMotion: 'reduce' })
-    await apiLogin(page)
-    const list = await (await page.request.get('/api/devices', { params: { type: 'rdp_server', limit: 50 } })).json()
-    const server = (list.items as { id: number; online: string }[]).find((d) => d.online === 'online')
-    expect(server, 'an online demo RDP server').toBeTruthy()
-    await expect
-      .poll(async () => (await (await page.request.get(`/api/devices/${server!.id}`)).json()).remote.mesh?.online, { timeout: 70_000 })
-      .toBe(true)
-    await page.goto(`/devices/${server!.id}`)
-    await settle(page)
-
-    await page.getByRole('button', { name: /^Remote/ }).click()
-    const menu = page.getByRole('menu')
-    await expect(menu.getByRole('menuitem', { name: /^Desktop\s*See the screen and use/ })).toContainText(
-      "Shows the console (the screen at the server), not the Remote Desktop users' sessions. Use Screenshot to see each session.",
-    )
-    await expect(menu.getByText(/Shows the console/)).toHaveCount(1) // once, not under every desktop entry
-    await bothThemes(page, 'remote menu (RDP server)')
-    await page.keyboard.press('Escape')
-    watch.expectClean()
-  })
+  // RDP servers and shared PCs (the console or one user's session, Shadow this session): remote-server-sessions.spec.ts.
 
   test('view-only staff see only "Desktop — view only"; 375 px', async ({ page }) => {
     const watch = watchPage(page)

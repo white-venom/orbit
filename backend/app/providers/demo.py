@@ -845,6 +845,8 @@ def _make_user(p: _PlannedSession, apps: _Apps, key: str, ts: float, gpu: bool, 
         connections=sum(_app_conns(a[0], key, b) for a in apps) if not disc else int(_h(key, "dc", b) * 3),
         top_apps=[LiveApp(name=a[0], count=a[1], cpu_pct=a[2], mem_mb=a[3]) for a in top],
         processes=[LiveProcess(a[0], a[4], a[2], a[3]) for a in sorted(apps, key=lambda a: -a[3])],
+        # As Windows names them: the machine's own screen, a Remote Desktop connection, none while disconnected.
+        station=None if disc else (f"RDP-Tcp#{p.session_id}" if p.client_name else "Console"),
         # Trading desks have 2 to 4 screens (a stable guess per session).
         screens=[LiveScreen(w=1920, h=1080, primary=i == 0) for i in range(2 + int(_h(key, "scr") * 3))],
     )

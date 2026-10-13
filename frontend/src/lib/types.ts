@@ -747,6 +747,8 @@ export interface DeviceUser {
   helper_note?: string | null
   /** This session's screens (a Remote Desktop session with several monitors too); null = not reported (older agent / helper). */
   screens?: Screen[] | null
+  /** The WTS station: "Console" (the machine's own screen), "RDP-Tcp#N" (Remote Desktop); null / missing = not reported or none. */
+  station?: string | null
 }
 
 /** One screen of a session: resolution in pixels. */

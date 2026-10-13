@@ -95,6 +95,7 @@ const ACTION_LABEL: Record<string, string> = {
   // Phase 2: remote sessions
   'remote.session': 'Started a remote session',
   'remote.session_end': 'Ended a remote session early',
+  'remote.shadow': "Got the command to shadow a user's session",
   'remote.settings': 'Changed the remote control settings',
   // Remote > Files (Orbit's file explorer)
   'files.open': "Opened a PC's files",

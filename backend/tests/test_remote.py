@@ -251,6 +251,7 @@ def test_remote_settings(admin: TestClient) -> None:
         "shared_pc": "notify",
         "server": "none",
         "rdp_server": "none",
+        "rdp_session": "notify",
         "default": "notify",
     }
     assert (got["session_minutes"], got["min_minutes"], got["max_minutes"]) == (60, 5, 480)

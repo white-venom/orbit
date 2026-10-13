@@ -45,6 +45,9 @@ class MeshNodeInfo:
     last_connect_at: datetime | None = None
     last_address: str | None = None
     os_desc: str | None = None
+    # Desktop viewers the agent reports now (MeshCentral node "sessions.kvm"): viewer key -> count. A guest's key is
+    # "<user id>/guest:<base64 guest name>". Empty = no desktop stream (app/remote.py desktop_stream).
+    desktop_viewers: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
