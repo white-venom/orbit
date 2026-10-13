@@ -655,6 +655,51 @@ def test_scan_finds_found_retired_back_and_deleted_with_their_history_kept(tmp_p
     db.close()
 
 
+def test_the_clean_up_unlinks_only_the_devices_it_really_deleted(tmp_path: Path, monkeypatch: Any) -> None:
+    """A device approved between the clean-up's choice and its delete stays, and so does the link of its history."""
+    import app.discovery_cli as cli
+
+    db = make_sessionmaker(_engine(tmp_path, "race.db"))()
+    start = utcnow() - timedelta(days=60)
+    discovery.apply_finds(
+        db,
+        [_find("192.168.5.50"), _find("192.168.5.51")],
+        start,
+        discovery.RunStats(id="run-1", trigger="manual", started_at=start),
+    )
+    db.commit()
+    gone = db.scalar(select(Device).where(Device.primary_ip == "192.168.5.50"))
+    kept = db.scalar(select(Device).where(Device.primary_ip == "192.168.5.51"))
+    assert gone is not None and kept is not None
+    gone_id, kept_id = gone.id, kept.id
+    discovery.retire_unknowns(
+        db, start + timedelta(days=8), discovery.RunStats(id="run-2", trigger="manual", started_at=start)
+    )
+    db.commit()
+
+    real = cli._find_references
+
+    def approve_in_between(session: Session, plan: Any) -> None:
+        real(session, plan)
+        session.execute(sa.update(Device).where(Device.id == kept_id).values(approved_at=utcnow()))
+
+    monkeypatch.setattr(cli, "_find_references", approve_in_between)
+    old = start + timedelta(days=8) + discovery.DELETE_RETIRED_AFTER + timedelta(days=1)
+    stats = discovery.RunStats(id="run-3", trigger="manual", started_at=old)
+    discovery.delete_old_unknowns(db, old, stats, [])
+    db.commit()
+    db.expire_all()
+    assert stats.deleted == 1
+    assert db.get(Device, gone_id) is None and db.get(Device, kept_id) is not None
+    by_key = {
+        r.device_key: r.device_id
+        for r in db.scalars(select(DeviceAccessHistory).where(DeviceAccessHistory.event == "found"))
+    }
+    assert by_key == {"SCAN-192.168.5.50": None, "SCAN-192.168.5.51": kept_id}
+    assert [e for e, _a, _n in _events(db, kept_id)] == ["found", "retired"]
+    db.close()
+
+
 def test_the_scan_run_purge_tool_keeps_the_history_too(tmp_path: Path) -> None:
     db = make_sessionmaker(_engine(tmp_path, "purge.db"))()
     now = utcnow()

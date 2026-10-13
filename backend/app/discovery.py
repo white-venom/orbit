@@ -1086,17 +1086,22 @@ def delete_old_unknowns(
         return
     if events:
         db.execute(delete(Event).where(Event.id.in_(events), Event.kind == "new_device"))
-    # The access history outlives the device: its rows stay, without the device id (like "Delete for good").
-    access_history.forget_devices(db, ids)
-    n = db.execute(
-        delete(Device).where(
-            Device.id.in_(ids),
-            Device.discovered_by == "scan",
-            Device.state == "retired",
-            Device.approved_at.is_(None),
-        )
-    ).rowcount
-    stats.deleted += int(n or 0)
+    deleted = list(
+        db.execute(
+            delete(Device)
+            .where(
+                Device.id.in_(ids),
+                Device.discovered_by == "scan",
+                Device.state == "retired",
+                Device.approved_at.is_(None),
+            )
+            .returning(Device.id)
+        ).scalars()
+    )
+    # The access history outlives the device: its rows stay, without the device id (like "Delete for good"). Only
+    # the devices really deleted: one approved or brought back in the meantime keeps its rows linked.
+    access_history.forget_devices(db, deleted)
+    stats.deleted += len(deleted)
     if stats.deleted:
         stats.errors.append(
             f"Unknown devices retired automatically over {after.days} days ago and never touched, deleted: "
