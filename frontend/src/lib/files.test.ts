@@ -9,20 +9,26 @@ import {
   fileIcon,
   fileTypeLabel,
   folderUploadProblem,
+  followBrowserDownload,
   formatSize,
   joinPath,
+  MAX_FAILS_IN_A_ROW,
   nameProblem,
   parentPath,
+  retryWhileBusy,
   runFolderUpload,
   runZipDownload,
   selectionSummary,
   sortEntries,
   tidyTypedPath,
+  timeWarning,
   TransferQueue,
   treeFromDirectoryPick,
   treeFromDrop,
   uploadClashes,
   uploadFile,
+  waitUntilFree,
+  WAITING_NOTE,
   type DropEntry,
   type FileEntry,
   type Transfer,
@@ -491,7 +497,8 @@ describe('folder upload: files already on the PC', () => {
     const sent: [string, string, string | undefined][] = []
     const finished: boolean[] = []
     const api = {
-      start: vi.fn().mockResolvedValue({ upload_id: 'u1', files: 3, folders_created: 2, skip: ['Proj/c.txt'] }),
+      start: vi.fn().mockResolvedValue({ upload_id: 'u1', files: 3, folders_created: 2, skip: ['Proj/c.txt'], seconds_left: 3600 }),
+      status: vi.fn().mockResolvedValue({ busy: false, seconds_left: 3600 }),
       finish: vi.fn((_d: number, _s: string, _id: string, cancelled: boolean) => {
         finished.push(cancelled)
         return Promise.resolve({ files: 3, uploaded: 1, skipped: 1, failed: 1, bytes: 2 })
@@ -532,7 +539,8 @@ describe('folder upload: files already on the PC', () => {
   it('tells the server when the person cancels', async () => {
     const ctrl = new AbortController()
     const api = {
-      start: vi.fn().mockResolvedValue({ upload_id: 'u2', files: 3, folders_created: 0, skip: [] }),
+      start: vi.fn().mockResolvedValue({ upload_id: 'u2', files: 3, folders_created: 0, skip: [], seconds_left: 3600 }),
+      status: vi.fn().mockResolvedValue({ busy: false, seconds_left: 3600 }),
       finish: vi.fn().mockResolvedValue({ files: 3, uploaded: 0, skipped: 0, failed: 0, bytes: 0 }),
       upload: vi.fn(() => {
         ctrl.abort()
@@ -559,6 +567,7 @@ describe('download as .zip', () => {
     bytes_done: 0,
     skipped: 0,
     error: null,
+    seconds_left: 3600,
     ...extra,
   })
   const zipTransfer: Transfer = {
@@ -579,6 +588,7 @@ describe('download as .zip', () => {
       plan: vi.fn().mockResolvedValue(job()),
       poll: vi.fn().mockResolvedValue(job({ state: 'done', files_done: 3, bytes_done: 290, skipped: 1 })),
       cancel: vi.fn().mockResolvedValue(undefined),
+      status: vi.fn().mockResolvedValue({ busy: false, seconds_left: 3600 }),
       fetchBlob: vi.fn().mockResolvedValue(new Blob(['PK'])),
       save: vi.fn((_b: Blob, name: string) => saved.push(name)),
       browser: vi.fn(),
@@ -604,6 +614,7 @@ describe('download as .zip', () => {
       plan: vi.fn().mockResolvedValue(job({ bytes: 2e9 })),
       poll: vi.fn(() => Promise.resolve(states.shift() ?? job({ state: 'done' }))),
       cancel: vi.fn().mockResolvedValue(undefined),
+      status: vi.fn().mockResolvedValue({ busy: false, seconds_left: 3600 }),
       fetchBlob: vi.fn(),
       save: vi.fn(),
       browser: vi.fn(),
@@ -621,6 +632,7 @@ describe('download as .zip', () => {
       plan: vi.fn().mockResolvedValue(job()),
       poll: vi.fn().mockResolvedValue(job({ state: 'running' })),
       cancel: vi.fn().mockResolvedValue(undefined),
+      status: vi.fn().mockResolvedValue({ busy: false, seconds_left: 3600 }),
       fetchBlob: vi.fn(() => {
         ctrl.abort()
         return Promise.reject(new ApiError(0, 'Download cancelled', 'cancelled'))
@@ -646,5 +658,170 @@ describe('download as .zip', () => {
 
     const ended = { ...broke, poll: vi.fn().mockRejectedValue(new ApiError(410, 'This file session has ended', 'files_session_ended')) }
     await expect(runZipDownload(7, 'sess', zipTransfer, new AbortController().signal, () => undefined, ended)).rejects.toMatchObject({ status: 410 })
+  })
+})
+
+describe('one transfer at a time per tunnel', () => {
+  const busy = () => new ApiError(409, 'Another file transfer with this PC is still running: wait for it to finish', 'transfer_busy')
+
+  it('waits while the tunnel is busy and runs the transfer again', async () => {
+    let calls = 0
+    const waits: boolean[] = []
+    const fn = () => (++calls < 3 ? Promise.reject(busy()) : Promise.resolve('ok'))
+    await expect(retryWhileBusy(fn, new AbortController().signal, (w) => waits.push(w), { stepsMs: [1] })).resolves.toBe('ok')
+    expect(calls).toBe(3)
+    expect(waits).toEqual([true, true, false])
+  })
+
+  it('gives up after the longest wait, stops on cancel, and passes other errors on', async () => {
+    const always = () => Promise.reject(busy())
+    await expect(retryWhileBusy(always, new AbortController().signal, undefined, { stepsMs: [1], maxMs: 5 })).rejects.toMatchObject({
+      code: 'transfer_busy',
+      message: 'Another file transfer with this PC kept it busy for 15 minutes: try again later',
+    })
+    const ctrl = new AbortController()
+    const run = retryWhileBusy(always, ctrl.signal, () => ctrl.abort(), { stepsMs: [10_000] })
+    await expect(run).rejects.toMatchObject({ code: 'cancelled' })
+    const other = () => Promise.reject(new ApiError(409, 'refused', 'windows_refused'))
+    await expect(retryWhileBusy(other, new AbortController().signal)).rejects.toMatchObject({ code: 'windows_refused' })
+  })
+
+  it('waits until the tunnel is free, and follows a download the browser saves', async () => {
+    const answers = [true, true, false]
+    const status = vi.fn(() => Promise.resolve({ busy: answers.shift() ?? false, seconds_left: 600 }))
+    const waits: boolean[] = []
+    await expect(waitUntilFree(status, new AbortController().signal, (w) => waits.push(w), { stepMs: 1 })).resolves.toMatchObject({
+      busy: false,
+    })
+    expect(status).toHaveBeenCalledTimes(3)
+    expect(waits).toEqual([true, true, false])
+
+    // The browser's request takes the tunnel, then gives it back: the slot is kept until then.
+    const seen = [false, true, true, false]
+    const follow = vi.fn(() => Promise.resolve({ busy: seen.shift() ?? false, seconds_left: 600 }))
+    await followBrowserDownload(follow, new AbortController().signal, { stepMs: 1, startMs: 10_000 })
+    expect(follow).toHaveBeenCalledTimes(4)
+    // Never busy (a tiny file, or the browser was quick): it stops after startMs.
+    const never = vi.fn(() => Promise.resolve({ busy: false, seconds_left: 600 }))
+    await followBrowserDownload(never, new AbortController().signal, { stepMs: 1, startMs: 5 })
+    // Cancel stops waiting without an error (the browser keeps its download).
+    const ctrl = new AbortController()
+    const stuck = vi.fn(() => Promise.resolve({ busy: true, seconds_left: 600 }))
+    const run = followBrowserDownload(stuck, ctrl.signal, { stepMs: 5 })
+    setTimeout(() => ctrl.abort(), 20)
+    await expect(run).resolves.toBeUndefined()
+  })
+
+  it('warns when the session may end before a big transfer', () => {
+    expect(timeWarning(50_000_000, 3600)).toBeNull()
+    expect(timeWarning(2_000_000_000, 600)).toBe(
+      'Only about 10 min left in this file session, and this may need longer. To be safe, cancel, end the session, reconnect and start again.',
+    )
+    expect(timeWarning(2_000_000_000, 20)).toMatch(/^Only about 1 min left/)
+  })
+
+  const tree = buildUploadTree(['F/a.txt', 'F/b.txt'].map((p) => ({ path: p, file: file(p.split('/').pop()!, 2) })))
+  const transfer: Transfer = { id: 1, kind: 'upload-folder', name: 'F', folder: 'C:\\x', path: '', total: 4, loaded: 0, state: 'running', tree, choice: 'skip' }
+
+  it('a folder upload waits for a busy tunnel instead of failing its files', async () => {
+    let tries = 0
+    const api = {
+      start: vi.fn().mockResolvedValue({ upload_id: 'u3', files: 2, folders_created: 1, skip: [], seconds_left: 3600 }),
+      finish: vi.fn().mockResolvedValue({ files: 2, uploaded: 2, skipped: 0, failed: 0, bytes: 4 }),
+      status: vi.fn().mockResolvedValue({ busy: false, seconds_left: 3600 }),
+      upload: vi.fn((_d: number, _s: string, _f: string, _b: Blob, o: { name?: string } = {}) =>
+        o.name === 'a.txt' && ++tries < 3 ? Promise.reject(busy()) : Promise.resolve(e(o.name ?? '')),
+      ),
+      busySteps: [1],
+    }
+    const notes: (string | undefined)[] = []
+    await expect(
+      runFolderUpload(7, 'sess', 'windows', transfer, new AbortController().signal, (_l, _t, d) => notes.push(d?.note), api as never),
+    ).resolves.toBe('done')
+    expect(api.upload).toHaveBeenCalledTimes(4) // a.txt three times (busy, busy, ok), b.txt once
+    expect(notes).toContain(WAITING_NOTE)
+    expect(api.finish).toHaveBeenCalledWith(7, 'sess', 'u3', false)
+  })
+
+  it('a folder upload stops after too many failures in a row', async () => {
+    const many = buildUploadTree(
+      Array.from({ length: MAX_FAILS_IN_A_ROW + 5 }, (_, i) => ({ path: `F/${String(i).padStart(2, '0')}.txt`, file: file('x', 1) })),
+    )
+    const api = {
+      start: vi.fn().mockResolvedValue({ upload_id: 'u4', files: many.files.length, folders_created: 0, skip: [], seconds_left: 3600 }),
+      finish: vi.fn().mockResolvedValue({ files: 15, uploaded: 0, skipped: 0, failed: 10, bytes: 0 }),
+      status: vi.fn().mockResolvedValue({ busy: false, seconds_left: 3600 }),
+      upload: vi.fn(() => Promise.reject(new ApiError(409, 'Windows did not let Orbit write this file', 'windows_refused'))),
+    }
+    await expect(
+      runFolderUpload(7, 'sess', 'windows', { ...transfer, tree: many }, new AbortController().signal, () => undefined, api as never),
+    ).rejects.toMatchObject({
+      code: 'too_many_failures',
+      message: expect.stringMatching(/^The upload stopped: 10 files in a row failed \(last: F\/09\.txt \(Windows did not let Orbit write this file\)\)\. 0 of 15 files went up before\.$/),
+    })
+    expect(api.upload).toHaveBeenCalledTimes(MAX_FAILS_IN_A_ROW)
+    expect(api.finish).toHaveBeenCalledWith(7, 'sess', 'u4', false)
+  })
+
+  it('a .zip waits for a busy tunnel, and a big one starts in the browser only when the tunnel is free', async () => {
+    const job: ZipJob = {
+      zip_id: 'z9',
+      name: 'Reports.zip',
+      state: 'ready',
+      files: 1,
+      folders: 0,
+      bytes: 10,
+      files_done: 0,
+      bytes_done: 0,
+      skipped: 0,
+      error: null,
+      seconds_left: 3600,
+    }
+    let fetches = 0
+    const deps = {
+      plan: vi.fn().mockResolvedValue(job),
+      poll: vi.fn().mockResolvedValue({ ...job, state: 'done', files_done: 1, bytes_done: 10 }),
+      cancel: vi.fn().mockResolvedValue(undefined),
+      status: vi.fn().mockResolvedValue({ busy: false, seconds_left: 3600 }),
+      fetchBlob: vi.fn(() => (++fetches < 2 ? Promise.reject(busy()) : Promise.resolve(new Blob(['PK'])))),
+      save: vi.fn(),
+      browser: vi.fn(),
+      pollMs: 5,
+    }
+    const t: Transfer = { id: 2, kind: 'download-zip', name: 'Reports.zip', folder: 'C:\\x', path: '', total: 0, loaded: 0, state: 'running', names: ['Reports'] }
+    const realSet = globalThis.setTimeout
+    // retryWhileBusy's first step is 1 s: run timers at once for this test.
+    vi.stubGlobal('setTimeout', ((fn: () => void) => realSet(fn, 0)) as typeof setTimeout)
+    try {
+      await expect(runZipDownload(7, 'sess', t, new AbortController().signal, () => undefined, deps)).resolves.toBe('done')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(deps.fetchBlob).toHaveBeenCalledTimes(2)
+    expect(deps.save).toHaveBeenCalledTimes(1)
+
+    const order: string[] = []
+    const answers = [true, false]
+    const big = {
+      ...deps,
+      plan: vi.fn().mockResolvedValue({ ...job, bytes: 2e9, seconds_left: 300 }),
+      poll: vi.fn().mockResolvedValue({ ...job, bytes: 2e9, state: 'done' }),
+      status: vi.fn(() => {
+        order.push('status')
+        return Promise.resolve({ busy: answers.shift() ?? false, seconds_left: 300 })
+      }),
+      browser: vi.fn(() => order.push('browser')),
+    }
+    const updates: Partial<Transfer>[] = []
+    const realSet2 = globalThis.setTimeout
+    vi.stubGlobal('setTimeout', ((fn: () => void) => realSet2(fn, 0)) as typeof setTimeout)
+    try {
+      await expect(runZipDownload(7, 'sess', t, new AbortController().signal, (_l, _t, d) => updates.push({ ...d }), big)).resolves.toBe('done')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(order).toEqual(['status', 'status', 'browser'])
+    expect(updates).toContainEqual(expect.objectContaining({ note: WAITING_NOTE }))
+    expect(updates).toContainEqual(expect.objectContaining({ warning: expect.stringMatching(/^Only about 5 min left/) }))
   })
 })

@@ -74,6 +74,7 @@ import { cn } from '@/lib/utils'
 import {
   BROWSER_DOWNLOAD_BYTES,
   breadcrumbs,
+  browserSave,
   closeOnExit,
   collapseCrumbs,
   downloadFile,
@@ -85,9 +86,11 @@ import {
   filesErrorText,
   fileTypeLabel,
   folderUploadProblem,
+  followBrowserDownload,
   formatSize,
   nameProblem,
   parentPath,
+  retryWhileBusy,
   runFolderUpload,
   runZipDownload,
   sameName,
@@ -100,6 +103,8 @@ import {
   treeFromDrop,
   uploadClashes,
   uploadFile,
+  waitUntilFree,
+  WAITING_NOTE,
   type ConflictChoice,
   type FileEntry,
   type FilesListing,
@@ -320,7 +325,8 @@ function transferText(t: Transfer): { label: string; detail?: string } {
   const files = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'file' : 'files'}`
   if (t.state === 'failed') return { label: t.error ?? TRANSFER_LABEL.failed }
   if (!folder) {
-    if (t.state === 'running') return { label: `${formatSize(t.loaded)} of ${formatSize(t.total)}` }
+    if (t.state === 'running')
+      return t.note ? { label: t.note } : { label: `${formatSize(t.loaded)} of ${formatSize(t.total)}` }
     if (t.state === 'done')
       return { label: `${formatSize(t.total)} ${t.kind === 'upload' ? `to ${t.folder}` : 'saved by your browser'}` }
     return { label: TRANSFER_LABEL[t.state] }
@@ -587,22 +593,30 @@ function Explorer({
       new TransferQueue(async (t, signal, progress) => {
         if (t.kind === 'upload-folder') return runFolderUpload(deviceId, sid, os, t, signal, progress)
         if (t.kind === 'download-zip') return runZipDownload(deviceId, sid, t, signal, progress)
+        // One transfer at a time per tunnel: a busy PC (another tab, or a big file the browser still saves) makes
+        // the transfer wait, never fail.
+        const waiting = (on: boolean) => progress(t.loaded, undefined, { note: on ? WAITING_NOTE : undefined })
+        const status = () => filesApi.status(deviceId, sid)
         if (t.kind === 'upload' && t.file) {
-          await uploadFile(deviceId, sid, t.folder, t.file, { overwrite: t.overwrite, signal, onProgress: progress })
+          const file = t.file
+          await retryWhileBusy(
+            () => uploadFile(deviceId, sid, t.folder, file, { overwrite: t.overwrite, signal, onProgress: progress }),
+            signal,
+            waiting,
+          )
           return 'done'
         }
         const url = downloadUrl(deviceId, sid, t.path)
         if (t.total > BROWSER_DOWNLOAD_BYTES) {
-          // Very big files: the browser saves them itself (its download bar shows the progress).
-          const a = document.createElement('a')
-          a.href = url
-          a.download = t.name
-          document.body.appendChild(a)
-          a.click()
-          a.remove()
+          // Very big files: the browser saves them itself (its download bar shows the progress). Start when the
+          // tunnel is free, and keep this slot until the server has sent it all.
+          await waitUntilFree(status, signal, waiting)
+          browserSave(url, t.name)
+          progress(0, undefined, { note: 'Saving in your browser: its download bar shows the progress' })
+          await followBrowserDownload(status, signal)
           return 'browser'
         }
-        const blob = await downloadFile(url, { signal, onProgress: progress })
+        const blob = await retryWhileBusy(() => downloadFile(url, { signal, onProgress: progress }), signal, waiting)
         saveBlob(blob, t.name)
         return 'done'
       }),
@@ -850,6 +864,10 @@ function Explorer({
     const entries = dropEntries(ev.dataTransfer.items)
     if (entries.some((e) => e.isDirectory)) {
       // Folders (and any files dropped with them) go up as one folder upload.
+      if (checkingFolder) {
+        toast.error('The last folder is still being checked on the PC: drop this one again in a moment')
+        return
+      }
       if (!canWrite) {
         toast.error(atTop ? 'Open a drive or a folder first, then upload into it' : 'The file session has ended')
         return
@@ -1890,6 +1908,12 @@ function Transfers({
                   {detail ? (
                     <p className="truncate text-xs text-subtle" title={detail}>
                       {detail}
+                    </p>
+                  ) : null}
+                  {t.warning && (t.state === 'running' || t.state === 'queued') ? (
+                    <p className="flex items-start gap-1 text-xs text-warn" role="note">
+                      <TriangleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
+                      <span>{t.warning}</span>
                     </p>
                   ) : null}
                 </div>

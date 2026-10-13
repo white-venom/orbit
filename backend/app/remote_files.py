@@ -335,11 +335,16 @@ class FilesSession:
     def idle_seconds(self, now: float | None = None) -> float:
         return 0.0 if self.busy else (now or time.monotonic()) - self.last_used
 
+    def seconds_left(self) -> int:
+        """Until MeshCentral ends the session (expires_at)."""
+        return max(0, int((as_utc(self.expires_at) - utcnow()).total_seconds()))
+
     def end_jobs(self) -> None:
-        """The session is closing: a running .zip stops, an unfinished folder upload writes its audit entry."""
+        """The session is closing: a running .zip stops (its stream completes its audit entry), one that was asked
+        for but never started is audited as not started, and an unfinished folder upload writes its audit entry."""
         for job in list(self.zips.values()):
             with contextlib.suppress(Exception):
-                job.cancel.set()
+                job.expire()
         for up in list(self.folder_uploads.values()):
             with contextlib.suppress(Exception):
                 up.finish("session_ended")

@@ -70,6 +70,14 @@ export interface ZipJob {
   /** Files and folders left out (listed in _skipped.txt inside the .zip). */
   skipped: number
   error: string | null
+  /** Until the file session ends. */
+  seconds_left: number
+}
+
+/** The session's tunnel: one transfer at a time (`busy`), and the time left. */
+export interface FilesStatus {
+  busy: boolean
+  seconds_left: number
 }
 
 /** What a folder upload meets on the PC. Paths are relative, with "/" ("Reports/2026/q2.pdf"). */
@@ -81,6 +89,7 @@ export interface FolderCheck {
   existing: string[]
   /** A file where a folder goes, or the other way round. */
   blocked: string[]
+  seconds_left: number
 }
 
 export interface FolderUploadStart {
@@ -90,6 +99,7 @@ export interface FolderUploadStart {
   folders_created: number
   /** Files to leave out (already there, "Skip existing"). */
   skip: string[]
+  seconds_left: number
 }
 
 export interface FolderSummary {
@@ -121,6 +131,7 @@ export const filesApi = {
     apiPost<FileEntry>(`${base(deviceId, sid)}/rename`, { path, name, new_name: newName }),
   remove: (deviceId: number, sid: string, path: string, names: string[], recursive: boolean) =>
     apiPost<DeleteResult>(`${base(deviceId, sid)}/delete`, { path, names, recursive }),
+  status: (deviceId: number, sid: string) => apiGet<FilesStatus>(`${base(deviceId, sid)}/status`),
   /** Counts a pick for "Download as .zip" (413 over the limits); the .zip itself comes from zipUrl. */
   zip: (deviceId: number, sid: string, path: string, names: string[]) =>
     apiPost<ZipJob>(`${base(deviceId, sid)}/zips`, { path, names }),
@@ -552,6 +563,8 @@ export interface Transfer {
   currentPct?: number
   /** One line about it: what it does first ("Counting the files…"), or how it ended ("2 left out"). */
   note?: string
+  /** A warning that stays on the row (the file session may end before a big folder is done). */
+  warning?: string
   /** Download as .zip: the names picked in `folder`. */
   names?: string[]
   /** Upload folder: the tree, and the choice about files already on the PC. */
@@ -885,11 +898,130 @@ export function conflictPlan(
 const cancelledError = (what: string) => new ApiError(0, `${what} cancelled`, 'cancelled')
 const isCancelled = (e: unknown) => e instanceof ApiError && e.code === 'cancelled'
 const isSessionEnded = (e: unknown) => e instanceof ApiError && e.status === 410
+export const isBusy = (e: unknown) => e instanceof ApiError && e.code === 'transfer_busy'
+
+function wait(ms: number, signal: AbortSignal, what = 'Transfer'): Promise<void> {
+  return new Promise((ok, fail) => {
+    if (signal.aborted) return fail(cancelledError(what))
+    const onAbort = () => {
+      clearTimeout(timer)
+      fail(cancelledError(what))
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      ok()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+// ---- one transfer at a time per tunnel ----------------------------------------------------------------------------
+
+/** How long a transfer waits for another one on the same PC (another tab, or a big file the browser saves). */
+export const BUSY_WAIT_MS = 15 * 60_000
+const BUSY_STEPS_MS = [1_000, 2_000, 3_000, 5_000, 10_000]
+export const WAITING_NOTE = 'Waiting for the other transfer with this PC to finish…'
+const busyTooLong = () =>
+  new ApiError(409, 'Another file transfer with this PC kept it busy for 15 minutes: try again later', 'transfer_busy')
+
+/**
+ * Runs `fn`, and while the PC's tunnel is busy with another transfer (409 transfer_busy: nothing was written or
+ * read) waits and runs it again, up to BUSY_WAIT_MS. `onWait(true)` while it waits. Cancel stops the wait.
+ */
+export async function retryWhileBusy<T>(
+  fn: () => Promise<T>,
+  signal: AbortSignal,
+  onWait?: (waiting: boolean) => void,
+  opts: { maxMs?: number; stepsMs?: number[] } = {},
+): Promise<T> {
+  const maxMs = opts.maxMs ?? BUSY_WAIT_MS
+  const steps = opts.stepsMs ?? BUSY_STEPS_MS
+  const since = Date.now()
+  for (let i = 0; ; i++) {
+    try {
+      const out = await fn()
+      if (i) onWait?.(false)
+      return out
+    } catch (e) {
+      if (!isBusy(e)) throw e
+      if (Date.now() - since >= maxMs) throw busyTooLong()
+      onWait?.(true)
+      await wait(steps[Math.min(i, steps.length - 1)], signal)
+    }
+  }
+}
+
+/** Waits until no transfer uses the PC's tunnel (the session's status), up to BUSY_WAIT_MS. */
+export async function waitUntilFree(
+  status: () => Promise<FilesStatus>,
+  signal: AbortSignal,
+  onWait?: (waiting: boolean) => void,
+  opts: { maxMs?: number; stepMs?: number } = {},
+): Promise<FilesStatus> {
+  const since = Date.now()
+  for (let waited = false; ; waited = true) {
+    const s = await status()
+    if (!s.busy) {
+      if (waited) onWait?.(false)
+      return s
+    }
+    if (Date.now() - since >= (opts.maxMs ?? BUSY_WAIT_MS)) throw busyTooLong()
+    onWait?.(true)
+    await wait(opts.stepMs ?? 2_000, signal)
+  }
+}
+
+/**
+ * After a big file was handed to the browser's own download: keeps the transfers panel's slot until the server
+ * has sent it all (the tunnel is busy while it does), so the next transfer doesn't find the PC busy. Stops waiting
+ * (without an error) on cancel; the browser keeps its download.
+ */
+export async function followBrowserDownload(
+  status: () => Promise<FilesStatus>,
+  signal: AbortSignal,
+  opts: { startMs?: number; stepMs?: number } = {},
+): Promise<void> {
+  const step = opts.stepMs ?? 1_500
+  const startBy = Date.now() + (opts.startMs ?? 15_000)
+  let seen = false
+  try {
+    for (;;) {
+      await wait(step, signal, 'Download')
+      const busy = (await status()).busy
+      if (busy) seen = true
+      else if (seen || Date.now() > startBy) return
+    }
+  } catch (e) {
+    if (isCancelled(e)) return
+    throw e
+  }
+}
+
+// ---- the file session's time left ---------------------------------------------------------------------------------
+
+/** A careful guess of what the PC's tunnel moves per second, for the session-time warning. */
+export const ASSUMED_BYTES_PER_SECOND = 1_000_000
+
+/** A warning when `bytes` may need longer than the file session has left (null: it should fit). */
+export function timeWarning(bytes: number, secondsLeft: number): string | null {
+  if (bytes / ASSUMED_BYTES_PER_SECOND <= secondsLeft) return null
+  const min = Math.max(1, Math.floor(secondsLeft / 60))
+  return (
+    `Only about ${min} min left in this file session, and this may need longer. ` +
+    'To be safe, cancel, end the session, reconnect and start again.'
+  )
+}
+
+// ---- upload a folder, download as .zip --------------------------------------------------------------------------
+
+/** A folder upload stops after this many files in a row failed (the PC refuses everything, or is gone). */
+export const MAX_FAILS_IN_A_ROW = 10
 
 /**
  * Uploads a folder: the server makes its folders and starts the batch, then the files go one at a time (each with
- * its own progress), then the server writes the one audit entry. A file that fails is named at the end; cancel or
- * a session that ended stops it.
+ * its own progress), then the server writes the one audit entry. A busy tunnel (another transfer) makes it wait,
+ * never fail. A file that fails is named at the end; MAX_FAILS_IN_A_ROW failures in a row, cancel or a session that
+ * ended stop it.
  */
 export async function runFolderUpload(
   deviceId: number,
@@ -898,46 +1030,78 @@ export async function runFolderUpload(
   t: Transfer,
   signal: AbortSignal,
   progress: TransferProgress,
-  api: { start: typeof filesApi.folderStart; finish: typeof filesApi.folderFinish; upload: typeof uploadFile } = {
+  api: {
+    start: typeof filesApi.folderStart
+    finish: typeof filesApi.folderFinish
+    upload: typeof uploadFile
+    status: typeof filesApi.status
+    busySteps?: number[]
+  } = {
     start: filesApi.folderStart,
     finish: filesApi.folderFinish,
     upload: uploadFile,
+    status: filesApi.status,
   },
 ): Promise<'done'> {
   const tree = t.tree
   if (!tree) throw new ApiError(0, 'Nothing to upload', 'bad_transfer')
   const choice = t.choice ?? 'skip'
+  let bytes = 0
+  const waiting = (on: boolean, otherwise?: string) => progress(bytes, undefined, { note: on ? WAITING_NOTE : otherwise })
   progress(0, tree.bytes, { files: tree.files.length, filesDone: 0, note: 'Making the folders on the PC…' })
+  await waitUntilFree(() => api.status(deviceId, sid), signal, (on) => waiting(on, 'Making the folders on the PC…'))
   const start = await api.start(deviceId, sid, t.folder, tree, choice)
   const plan = conflictPlan(os, t.folder, tree, start.skip, 'skip')!
   const total = plan.send.reduce((s, p) => s + p.file.size, 0)
   const left = plan.skipped ? `${count(plan.skipped)} already there, left out` : undefined
-  progress(0, total, { files: plan.send.length, filesDone: 0, note: left })
+  progress(0, total, {
+    files: plan.send.length,
+    filesDone: 0,
+    note: left,
+    warning: timeWarning(total, start.seconds_left) ?? undefined,
+  })
   const failed: string[] = []
-  let bytes = 0
+  let inARow = 0
   let done = 0
   try {
     for (const p of plan.send) {
       if (signal.aborted) throw cancelledError('Upload')
       progress(bytes, total, { current: p.path, currentPct: 0 })
       try {
-        await api.upload(deviceId, sid, p.folder, p.file, {
-          name: p.name,
-          batch: start.upload_id,
+        await retryWhileBusy(
+          () =>
+            api.upload(deviceId, sid, p.folder, p.file, {
+              name: p.name,
+              batch: start.upload_id,
+              signal,
+              onProgress: (loaded, size) =>
+                progress(bytes + loaded, total, { currentPct: size ? Math.min(100, Math.round((loaded / size) * 100)) : 0 }),
+            }),
           signal,
-          onProgress: (loaded, size) =>
-            progress(bytes + loaded, total, { currentPct: size ? Math.min(100, Math.round((loaded / size) * 100)) : 0 }),
-        })
+          (on) => waiting(on, left),
+          { stepsMs: api.busySteps },
+        )
+        inARow = 0
       } catch (e) {
-        if (isCancelled(e) || isSessionEnded(e)) throw e
+        if (isCancelled(e) || isSessionEnded(e) || isBusy(e)) throw e
         failed.push(`${p.path} (${filesErrorText(e)})`)
+        inARow += 1
+        if (inARow >= MAX_FAILS_IN_A_ROW) {
+          await api.finish(deviceId, sid, start.upload_id, false).catch(() => undefined)
+          throw new ApiError(
+            0,
+            `The upload stopped: ${inARow} files in a row failed (last: ${failed[failed.length - 1]}). ${done - failed.length + 1} of ${plan.send.length} files went up before.`,
+            'too_many_failures',
+          )
+        }
       }
       bytes += p.file.size
       done += 1
       progress(bytes, total, { filesDone: done })
     }
   } catch (e) {
-    await api.finish(deviceId, sid, start.upload_id, true).catch(() => undefined)
+    if ((e as ApiError | undefined)?.code !== 'too_many_failures')
+      await api.finish(deviceId, sid, start.upload_id, true).catch(() => undefined)
     throw e
   }
   await api.finish(deviceId, sid, start.upload_id, false)
@@ -949,23 +1113,8 @@ export async function runFolderUpload(
   return 'done'
 }
 
-function wait(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((ok, fail) => {
-    if (signal.aborted) return fail(cancelledError('Download'))
-    const onAbort = () => {
-      clearTimeout(timer)
-      fail(cancelledError('Download'))
-    }
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort)
-      ok()
-    }, ms)
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
-}
-
-/** How long a .zip may wait for the browser to start fetching it before Orbit says so. */
-const ZIP_START_MS = 30_000
+/** How long a big .zip handed to the browser may stay unfetched before Orbit says so. */
+const ZIP_START_MS = 10_000
 
 /** Lets the browser save a link itself (its download bar shows it). */
 export function browserSave(url: string, name: string): void {
@@ -980,7 +1129,8 @@ export function browserSave(url: string, name: string): void {
 /**
  * Downloads a pick as one .zip: the server counts it (limits), then builds the .zip while it reads the files. Up to
  * BROWSER_DOWNLOAD_BYTES it comes through memory and is saved with its name; bigger ones go to the browser's own
- * download. The server's counters give the progress (files and bytes); Cancel stops the server side too.
+ * download. It starts when the PC's tunnel is free. The server's counters give the progress (files and bytes);
+ * Cancel stops the server side too.
  */
 export async function runZipDownload(
   deviceId: number,
@@ -992,6 +1142,7 @@ export async function runZipDownload(
     plan: typeof filesApi.zip
     poll: typeof filesApi.zipProgress
     cancel: typeof filesApi.zipCancel
+    status: typeof filesApi.status
     fetchBlob: typeof downloadFile
     save: typeof saveBlob
     browser: typeof browserSave
@@ -1000,6 +1151,7 @@ export async function runZipDownload(
     plan: filesApi.zip,
     poll: filesApi.zipProgress,
     cancel: filesApi.zipCancel,
+    status: filesApi.status,
     fetchBlob: downloadFile,
     save: saveBlob,
     browser: browserSave,
@@ -1013,8 +1165,15 @@ export async function runZipDownload(
     stopServer()
     throw cancelledError('Download')
   }
-  progress(0, job.bytes, { name: job.name, files: job.files, filesDone: 0, note: undefined })
+  progress(0, job.bytes, {
+    name: job.name,
+    files: job.files,
+    filesDone: 0,
+    note: undefined,
+    warning: timeWarning(job.bytes, job.seconds_left) ?? undefined,
+  })
   signal.addEventListener('abort', stopServer, { once: true })
+  const waiting = (on: boolean) => progress(0, job.bytes, { note: on ? WAITING_NOTE : undefined })
   const poll = async () => {
     const j = await deps.poll(deviceId, sid, job.zip_id)
     progress(j.bytes_done, j.bytes, { filesDone: j.files_done })
@@ -1023,6 +1182,7 @@ export async function runZipDownload(
   // After a break: the server says why (a 410 means the session ended, and the page must know).
   const why = async (e: unknown): Promise<never> => {
     if (isCancelled(e) || signal.aborted) throw cancelledError('Download')
+    if (isBusy(e)) throw e
     const j = await poll().catch((pe: unknown) => {
       if (isSessionEnded(pe)) throw pe
       return null
@@ -1035,10 +1195,12 @@ export async function runZipDownload(
   const url = zipUrl(deviceId, sid, job.zip_id)
   try {
     if (job.bytes > BROWSER_DOWNLOAD_BYTES) {
+      // The browser saves it: start only when the tunnel is free, so its request is never refused.
+      await waitUntilFree(() => deps.status(deviceId, sid), signal, waiting)
       deps.browser(url, job.name)
       const since = Date.now()
       for (;;) {
-        await wait(every, signal)
+        await wait(every, signal, 'Download')
         const j = await poll()
         if (j.state === 'done') {
           ended(j)
@@ -1049,10 +1211,18 @@ export async function runZipDownload(
           throw new ApiError(0, 'The browser did not start the download: try again', 'zip_failed')
       }
     }
-    const timer = setInterval(() => void poll().catch(() => undefined), every)
+    let timer: ReturnType<typeof setInterval> | undefined
     let blob: Blob
     try {
-      blob = await deps.fetchBlob(url, { signal })
+      blob = await retryWhileBusy(
+        () => {
+          clearInterval(timer)
+          timer = setInterval(() => void poll().catch(() => undefined), every)
+          return deps.fetchBlob(url, { signal })
+        },
+        signal,
+        waiting,
+      )
     } catch (e) {
       return await why(e)
     } finally {

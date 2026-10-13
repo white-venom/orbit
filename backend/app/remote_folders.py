@@ -51,12 +51,19 @@ MAX_FOLDER_FILES = 5000  # files in one .zip or one folder upload
 MAX_FOLDER_BYTES = 2 * 1024**3  # bytes in one .zip or one folder upload (2 GiB)
 MAX_FOLDERS = 10_000  # folders looked into (a .zip) or made (an upload) in one go
 MAX_DEPTH = 64  # folders inside each other (a link that points back at its own folder ends here)
-PLAN_SECONDS = 120.0  # time to count a pick's files before Orbit gives up
-KEEP_SECONDS = 300.0  # a planned .zip nobody fetched, or a finished one, is forgotten after this
-BUSY_WAIT_SECONDS = 30.0  # a .zip waits this long for another transfer on the same session to end
+PLAN_SECONDS = 120.0  # time to count a pick's files, or to check and make a folder upload's folders
+KEEP_SECONDS = 300.0  # a planned .zip nobody fetched (or never started), or a finished one, is forgotten after this
+BUSY_WAIT_SECONDS = 120.0  # a .zip waits this long for another transfer on the same tunnel (another tab) to end
+MAX_NO_ANSWER = 3  # files in a row the PC did not answer for: then the .zip stops ("the PC stopped answering")
 ZIP_LEVEL = 1  # deflate level: the PC's tunnel is the bottleneck, so keep Orbit's CPU use low
 SKIPPED_NAME = "_skipped.txt"
 MAX_JOBS = 4  # .zip downloads and folder uploads a session keeps at once
+# The DOS date in a .zip covers 1980-01-01 to 2107-12-31 (2-second steps); other file dates are clamped to it.
+DOS_FIRST = (1980, 1, 1, 0, 0, 0)
+DOS_LAST = (2107, 12, 31, 23, 59, 58)
+# Characters that never go into a name inside the .zip: path separators, a drive's colon, and the ones Windows
+# refuses in names (a Linux PC may have them); control characters too.
+ARC_BAD = set('\\/:<>"|?*')
 
 ZipState = Literal["ready", "running", "done", "failed", "cancelled"]
 UploadMode = Literal["replace", "skip"]
@@ -66,14 +73,50 @@ TOO_DEEP = "left out: too many folders inside each other"
 CANT_READ = "could not be read (open in a program, or no access)"
 NO_ANSWER = "the PC did not answer in time"
 CUT_SHORT = "incomplete: the PC stopped sending it after {sent} (the copy in this .zip is cut short)"
+STOPPED_ANSWERING = "The PC stopped answering, so the .zip stopped after {done} of {count} files. Try again later."
 
 
 class LimitError(Exception):
     """Over a folder limit; the message says which one and what to do."""
 
 
+class TooSlowError(LimitError):
+    """Counting, checking or making folders took longer than PLAN_SECONDS (the message says what to do)."""
+
+
+class TooManyJobsError(Exception):
+    """A session already runs MAX_JOBS .zip downloads: a new one waits until one ends."""
+
+
 class ZipStoppedError(Exception):
-    """The .zip stopped before its end (cancelled, or the session ended): the browser must see a broken download."""
+    """The .zip stopped before its end on purpose (cancelled, or the session ended): the browser must see a broken
+    download. The ASGI server would log it with a traceback; QuietZipStops keeps it to the one line Orbit logs."""
+
+
+def _stops_quietly(exc: BaseException | None, depth: int = 0) -> bool:
+    if exc is None or depth > 8:
+        return False
+    if isinstance(exc, ZipStoppedError):
+        return True
+    if isinstance(exc, BaseExceptionGroup):
+        return all(_stops_quietly(e, depth + 1) for e in exc.exceptions)
+    return False
+
+
+class QuietZipStops(logging.Filter):
+    """Drops the ASGI server's "Exception in ASGI application" record (with its traceback) for a .zip stopped on
+    purpose; the router has already logged one line about it."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        exc = record.exc_info[1] if record.exc_info else None
+        return not _stops_quietly(exc)
+
+
+def install_quiet_zip_stops(names: Sequence[str] = ("uvicorn.error",)) -> None:
+    for name in names:
+        logger = logging.getLogger(name)
+        if not any(isinstance(f, QuietZipStops) for f in logger.filters):
+            logger.addFilter(QuietZipStops())
 
 
 def size_text(n: int) -> str:
@@ -155,13 +198,15 @@ def plan_zip(
     deadline = clock() + PLAN_SECONDS
     plan = ZipPlan(folder=folder, names=[e.name for e in picked])
     todo: deque[tuple[str, str, int]] = deque()
+    top: set[str] = {SKIPPED_NAME}  # _skipped.txt keeps its name; a picked file of that name becomes " (2)"
     for e in picked:
         path = join(os_kind, folder, e.name)
+        arc = unique_segment(e.name, top)
         if e.kind == "file":
-            plan.add_file(ZipItem(to_agent(os_kind, path), e.name, e.size or 0, e.modified))
+            plan.add_file(ZipItem(to_agent(os_kind, path), arc, e.size or 0, e.modified))
         elif e.kind == "folder":
-            plan.dirs.append((e.name + "/", e.modified))
-            todo.append((path, e.name, 1))
+            plan.dirs.append((arc + "/", e.modified))
+            todo.append((path, arc, 1))
     walked = 0
     while todo:
         path, arc, depth = todo.popleft()
@@ -171,7 +216,7 @@ def plan_zip(
                 f"This has more than {MAX_FOLDERS:,} folders. Pick fewer folders, or do the folders one at a time."
             )
         if clock() > deadline:
-            raise LimitError(
+            raise TooSlowError(
                 "Counting the files took too long (the folders are very big, or the PC is slow). "
                 "Pick fewer folders, or do the folders one at a time."
             )
@@ -185,9 +230,10 @@ def plan_zip(
         if entries is None:
             plan.skipped.append((arc + "/", CANT_LIST))
             continue
+        used: set[str] = set()
         for e in sort_entries(entries):
             child = join(os_kind, path, e.name)
-            child_arc = f"{arc}/{e.name}"
+            child_arc = f"{arc}/{unique_segment(e.name, used)}"
             if e.kind == "file":
                 plan.add_file(ZipItem(to_agent(os_kind, child), child_arc, e.size or 0, e.modified))
             elif e.kind == "folder":
@@ -197,6 +243,30 @@ def plan_zip(
                 plan.dirs.append((child_arc + "/", e.modified))
                 todo.append((child, child_arc, depth + 1))
     return plan
+
+
+def arc_segment(name: str) -> str:
+    """One name made safe for a .zip: no path separators, no drive colon, no control characters, nothing a Windows
+    PC refuses in a name, and never ".", ".." or empty. So a name from a Linux PC such as "..\\..\\run.bat" can't
+    make an unzip program write outside the folder it unzips into."""
+    clean = "".join("_" if ch in ARC_BAD or ord(ch) < 32 or ord(ch) == 127 else ch for ch in name)
+    clean = clean.rstrip(" ")  # Windows drops trailing spaces, which could make two names one
+    if clean.strip(".") == "":
+        return "_" * max(1, len(clean))
+    return clean
+
+
+def unique_segment(name: str, used: set[str]) -> str:
+    """arc_segment(name), with " (2)", " (3)"... when another name in the same folder became the same (compared
+    without case, like Windows does when it unzips)."""
+    base = arc_segment(name)
+    out, n = base, 1
+    while out.lower() in used:
+        n += 1
+        stem, dot, ext = base.rpartition(".")
+        out = f"{stem} ({n}).{ext}" if dot and stem else f"{base} ({n})"
+    used.add(out.lower())
+    return out
 
 
 def zip_name(os_kind: OsKind, folder: str, picked: Sequence[RemoteFileEntry]) -> str:
@@ -226,31 +296,86 @@ class ZipJob:
     error_code: str | None = None
     ended: float | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
+    claimed: float | None = None  # when its one download was asked for (the GET); None = not yet
+    # Completes the download's audit entry (set by the router when the download is asked for); runs once.
+    on_end: Callable[[ZipJob], None] | None = None
+    _reported: bool = False
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    @property
+    def shown_state(self) -> ZipState:
+        """What the progress shows: asked for counts as running (the stream is about to start)."""
+        return "running" if self.state == "ready" and self.claimed is not None else self.state
+
+    def claim(self) -> bool:
+        """Takes the one download of this plan; False when it was taken (or the plan ended) already."""
+        with self._lock:
+            if self.state != "ready" or self.claimed is not None:
+                return False
+            self.claimed = time.monotonic()
+            return True
+
+    def start(self) -> bool:
+        with self._lock:
+            if self.state != "ready":
+                return False
+            self.state = "running"
+            return True
 
     def finish(self, state: ZipState, error: str | None = None, code: str | None = None) -> None:
-        if self.state in ("ready", "running"):
-            self.state = state
-            self.error = error
-            self.error_code = code
-            self.ended = time.monotonic()
+        with self._lock:
+            if self.state in ("ready", "running"):
+                self.state = state
+                self.error = error
+                self.error_code = code
+                self.ended = time.monotonic()
+
+    def expire(self) -> None:
+        """A plan that will never run (never fetched, never started, or pushed out): it ends, and a download that
+        was asked for but never started gets its audit entry completed."""
+        self.cancel.set()
+        with self._lock:
+            if self.state != "ready":
+                return  # running: the stream sees the cancel and ends it itself
+        if self.claimed is not None:
+            self.finish("failed", "The download never started (the browser did not fetch it)", "not_started")
+        else:
+            self.finish("cancelled", "The download was cancelled", "cancelled")
+        self.report()
+
+    def report(self) -> None:
+        """Completes the audit entry of the download, once."""
+        with self._lock:
+            if self._reported or self.on_end is None:
+                return
+            self._reported = True
+        try:
+            self.on_end(self)
+        except Exception:  # the audit must not break the download's clean-up
+            log.exception("could not audit a .zip download")
 
 
 def new_id() -> str:
     return secrets.token_urlsafe(12)
 
 
-def remember(jobs: dict[str, Any], job: Any, now: float | None = None) -> None:
-    """Keeps `job` in a session's list of .zip jobs, forgetting old ones (finished, or never fetched)."""
+def remember(jobs: dict[str, Any], job: ZipJob, now: float | None = None) -> None:
+    """Keeps `job` in a session's .zip jobs. Forgets finished ones and ones that waited too long (never fetched, or
+    asked for but never started: those are audited as not started). A running one is never pushed out: with
+    MAX_JOBS running, TooManyJobsError."""
     t = time.monotonic() if now is None else now
     for key, j in list(jobs.items()):
-        ended = getattr(j, "ended", None)
-        old = (ended is not None and t - ended > KEEP_SECONDS) or (j.state == "ready" and t - j.created > KEEP_SECONDS)
-        if old:
+        if j.ended is not None and t - j.ended > KEEP_SECONDS:
+            jobs.pop(key, None)
+        elif j.state == "ready" and t - (j.claimed if j.claimed is not None else j.created) > KEEP_SECONDS:
+            j.expire()
             jobs.pop(key, None)
     while len(jobs) >= MAX_JOBS:
-        idle = [j for j in jobs.values() if j.state != "running"] or list(jobs.values())
+        idle = [j for j in jobs.values() if j.ended is not None or (j.state == "ready" and j.claimed is None)]
+        if not idle:
+            raise TooManyJobsError
         oldest = min(idle, key=lambda j: j.created)
-        oldest.cancel.set()
+        oldest.expire()
         jobs.pop(oldest.id, None)
     jobs[job.id] = job
 
@@ -276,11 +401,11 @@ class _Sink:
 
 
 def _dos_time(when: datetime | None) -> tuple[int, int, int, int, int, int]:
-    """A .zip keeps local wall-clock time (the office's, IST), from 1980 on."""
+    """A .zip keeps local wall-clock time (the office's, IST) as a DOS date: 1980 to 2107. Dates outside (a PC's
+    clock was wrong, or a program wrote a bogus date) are clamped, so one odd file never breaks the .zip."""
     t = (when or utcnow()).astimezone(IST)
-    if t.year < 1980:
-        return (1980, 1, 1, 0, 0, 0)
-    return (t.year, t.month, t.day, t.hour, t.minute, t.second)
+    value = (t.year, t.month, t.day, t.hour, t.minute, t.second)
+    return min(max(value, DOS_FIRST), DOS_LAST)
 
 
 def _file_info(name: str, when: datetime | None, size: int) -> zipfile.ZipInfo:
@@ -315,14 +440,9 @@ def skipped_text(job: ZipJob, hostname: str) -> str:
     return "\r\n".join(lines)
 
 
-def _skipped_entry_name(plan: ZipPlan) -> str:
-    taken = {i.arcname.lower() for i in plan.files if "/" not in i.arcname}
-    return SKIPPED_NAME if SKIPPED_NAME not in taken else "_skipped (Orbit).txt"
-
-
 def _open_file(channel: FilesChannel, item: ZipItem, job: ZipJob) -> DownloadStream | str:
-    """The PC's stream of one file, or why it is skipped. Waits a little while another transfer on this session
-    runs (a download in another tab); FilesError when the session ends or stays busy."""
+    """The PC's stream of one file, or why it is skipped. Waits while another transfer on this tunnel runs (a
+    download in another tab); FilesError when the session ends or stays busy."""
     give_up = time.monotonic() + BUSY_WAIT_SECONDS
     while True:
         if job.cancel.is_set():
@@ -346,13 +466,23 @@ def stream_zip(
     touch: Callable[[], None] = lambda: None,
 ) -> Iterator[bytes]:
     """The .zip, piece by piece, while the files come from the PC one at a time. Unreadable files are skipped and
-    listed in _skipped.txt. Cancelled (job.cancel) or a session that ended: ZipStoppedError / FilesError is raised,
-    so the browser sees a broken download instead of a .zip that looks complete. The job's counters and state
-    follow along (the progress endpoint shows them)."""
-    job.state = "running"
+    listed in _skipped.txt. Cancelled (job.cancel): ZipStoppedError; a session that ended, a busy tunnel, or a PC
+    that stopped answering (MAX_NO_ANSWER files in a row): FilesError. Either way the stream breaks off, so the
+    browser sees a broken download instead of a .zip that looks complete. The job's counters and state follow
+    along (the progress endpoint shows them)."""
+    if not job.start():
+        raise ZipStoppedError("not ready")
     job.skipped = list(job.plan.skipped)
     sink = _Sink()
     zf = zipfile.ZipFile(sink, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=ZIP_LEVEL, allowZip64=True)
+    no_answer = 0  # files in a row the PC did not answer for
+
+    def quiet_pc(reason: str) -> None:
+        nonlocal no_answer
+        no_answer += 1
+        if no_answer >= MAX_NO_ANSWER:
+            raise FilesError("timeout", STOPPED_ANSWERING.format(done=job.files_done, count=len(job.plan.files)))
+
     try:
         for name, when in job.plan.dirs:
             zf.mkdir(_dir_info(name, when))
@@ -364,8 +494,11 @@ def stream_zip(
             if isinstance(opened, str):
                 job.skipped.append((item.arcname, opened))
                 job.files_done += 1
+                if opened == NO_ANSWER:
+                    quiet_pc(opened)
                 continue
             got = 0
+            cut: FilesError | None = None
             try:
                 with zf.open(_file_info(item.arcname, item.modified, item.size), "w") as out:
                     for chunk in opened.chunks():
@@ -385,16 +518,20 @@ def stream_zip(
             except FilesError as exc:
                 if _hard_stop(exc):
                     raise
+                cut = exc
                 job.skipped.append((item.arcname, CUT_SHORT.format(sent=size_text(got))))
             finally:
                 opened.close()
             job.files_done += 1
+            if cut is not None and cut.code == "timeout":
+                quiet_pc(NO_ANSWER)
+            else:
+                no_answer = 0
             piece = sink.take()
             if piece:
                 yield piece
         if job.skipped:
-            info = _file_info(_skipped_entry_name(job.plan), utcnow(), 0)
-            zf.writestr(info, skipped_text(job, hostname).encode("utf-8"))
+            zf.writestr(_file_info(SKIPPED_NAME, utcnow(), 0), skipped_text(job, hostname).encode("utf-8"))
         zf.close()
         tail = sink.take()
         job.finish("done")
@@ -518,18 +655,19 @@ def check_tree(
     *,
     touch: Callable[[], None] = lambda: None,
     clock: Callable[[], float] = time.monotonic,
+    deadline: float | None = None,
 ) -> TreePlan:
     """Fills in what is already on the PC: files of the tree that are there (`existing`), clashes (`blocked`) and the
     folders still to make (`missing`). Lists only folders that exist. FilesError (not_found: the target folder
-    itself is gone) or LimitError (too slow)."""
-    deadline = clock() + PLAN_SECONDS
+    itself is gone) or TooSlowError (past `deadline`, by default PLAN_SECONDS from now)."""
+    until = clock() + PLAN_SECONDS if deadline is None else deadline
     cache: dict[str, list[RemoteFileEntry]] = {}
 
     def listing(path: str) -> list[RemoteFileEntry]:
         k = key_of(os_kind, path)
         if k not in cache:
-            if clock() > deadline:
-                raise LimitError("Checking what is already on the PC took too long. Upload its folders one at a time.")
+            if clock() > until:
+                raise TooSlowError(TOO_SLOW_CHECK)
             got = channel.ls(to_agent(os_kind, path))
             touch()
             if got is None:
@@ -580,16 +718,39 @@ def _rel(os_kind: OsKind, folder: str, path: str) -> str:
     return rest.replace("\\", "/")
 
 
-def make_folders(channel: FilesChannel, os_kind: OsKind, missing: Sequence[str]) -> list[str]:
+TOO_SLOW_CHECK = (
+    "Checking what is already on the PC took too long (the folder is very big, or the PC is slow). "
+    "Upload its folders one at a time."
+)
+TOO_SLOW_MAKE = (
+    "Making the folders on the PC took too long (there are very many, or the PC is slow). The ones made so far "
+    "stay; upload the folder again, or its folders one at a time."
+)
+
+
+def make_folders(
+    channel: FilesChannel,
+    os_kind: OsKind,
+    missing: Sequence[str],
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    deadline: float | None = None,
+) -> list[str]:
     """Makes the folders (parents first) and returns the ones the PC did not make. The agent answers mkdir with
-    nothing but runs commands in order, so one listing per parent afterwards shows what is there."""
+    nothing but runs commands in order, so one listing per parent afterwards shows what is there. TooSlowError past
+    `deadline` (by default PLAN_SECONDS from now)."""
+    until = clock() + PLAN_SECONDS if deadline is None else deadline
     for d in missing:
+        if clock() > until:
+            raise TooSlowError(TOO_SLOW_MAKE)
         channel.mkdir(to_agent(os_kind, d))
     by_parent: dict[str, list[str]] = {}
     for d in missing:
         by_parent.setdefault(parent(os_kind, d) or "", []).append(d)
     failed: list[str] = []
     for up, children in by_parent.items():
+        if clock() > until:
+            raise TooSlowError(TOO_SLOW_MAKE)
         entries = channel.ls(to_agent(os_kind, up)) or []  # None: the parent is not there either
         for d in children:
             e = find(entries, os_kind, base_name(os_kind, d))
@@ -610,13 +771,15 @@ class FolderUpload:
     created: float = field(default_factory=time.monotonic)
     uploaded: int = 0
     bytes: int = 0
-    failed: list[str] = field(default_factory=list)
+    failed: dict[str, None] = field(default_factory=dict)  # rel paths of files that failed (in order)
     done: bool = False
     files: dict[str, TreeFile] = field(default_factory=dict)  # by key_of(path)
     existing: set[str] = field(default_factory=set)  # keys of files that were there before
+    sent: set[str] = field(default_factory=set)  # keys uploaded already: each file goes once
+    sending: set[str] = field(default_factory=set)  # keys being uploaded now
     # Writes the one audit entry (set by the router): (result, reason, detail).
     on_finish: Callable[[str, str | None, dict[str, Any]], None] | None = None
-    _lock: threading.Lock = field(default_factory=threading.Lock)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
         self.files = {key_of(self.os_kind, f.path): f for f in self.plan.files}
@@ -637,14 +800,35 @@ class FolderUpload:
             return False
         return True if self.mode == "replace" else None
 
-    def file_done(self, f: TreeFile, size: int) -> None:
+    def take(self, f: TreeFile) -> str | None:
+        """Reserves the file for one upload; why not, when it went already or is going now."""
+        k = key_of(self.os_kind, f.path)
         with self._lock:
+            if k in self.sent:
+                return f'"{f.rel}" was already uploaded in this folder upload'
+            if k in self.sending:
+                return f'"{f.rel}" is being uploaded already'
+            self.sending.add(k)
+            return None
+
+    def release(self, f: TreeFile) -> None:
+        """The upload of the file did not happen (cancelled, or the tunnel was busy): it may go again."""
+        with self._lock:
+            self.sending.discard(key_of(self.os_kind, f.path))
+
+    def file_done(self, f: TreeFile, size: int) -> None:
+        k = key_of(self.os_kind, f.path)
+        with self._lock:
+            self.sending.discard(k)
+            self.sent.add(k)
+            self.failed.pop(f.rel, None)
             self.uploaded += 1
             self.bytes += size
 
     def file_failed(self, f: TreeFile) -> None:
         with self._lock:
-            self.failed.append(f.rel)
+            self.sending.discard(key_of(self.os_kind, f.path))
+            self.failed[f.rel] = None
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -674,7 +858,7 @@ class FolderUpload:
                 "uploaded_size": out["bytes"],
                 "skipped": out["skipped"],
                 "failed": out["failed"],
-                "failed_names": self.failed[:20],
+                "failed_names": list(self.failed)[:20],
                 "folders_created": self.folders_created,
                 "mode": self.mode,
             }
