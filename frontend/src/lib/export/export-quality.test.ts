@@ -157,6 +157,44 @@ describe('Hindi (Devanagari) prints and copies', () => {
     expect(new TextDecoder('latin1').decode(bytes)).toMatch(/NotoSansDevanagari/)
   }, 60_000)
 
+  it('prints Hindi in the title, the firm name, a bold (critical) cell and a details value', async () => {
+    const { renderPdf } = await import('./pdf-render')
+    const d: ExportDocument = doc([[`${RAM} PC`, 'x']], ['User', 'State'], { title: `${SHARMA} report`, firm: `${RAM} Broking`, subtitle: SHARMA, note: RAM })
+    const table = d.sections[0]
+    if (table.kind !== 'table') throw new Error('table expected')
+    table.rows[0][1] = { t: SHARMA, s: 'crit' }
+    d.sections.push({ kind: 'details', title: SHARMA, note: null, pairs: [{ label: RAM, value: { t: SHARMA, s: 'crit' }, mono: false }], empty: '' })
+    const { bytes, pages } = await renderPdf(d, undefined, { compress: false })
+    expect(pages).toBeGreaterThanOrEqual(1)
+    const raw = new TextDecoder('latin1').decode(bytes)
+    // Both Noto faces are embedded: regular, and the semi-bold used for bold (titles, critical states).
+    expect(raw).toMatch(/\/BaseFont \/[A-Z]{6}\+NotoSansDevanagari-Regular/)
+    expect(raw).toMatch(/\/BaseFont \/[A-Z]{6}\+NotoSansDevanagari-SemiBold/)
+    const actual = actualTexts(bytes)
+    for (const s of [RAM, SHARMA]) expect(actual).toContain(s)
+    expect(actual.length).toBeGreaterThanOrEqual(8)
+  }, 60_000)
+
+  it('both Noto faces can be read, shaped and subset with their outlines (fontkit inside pdfmake)', async () => {
+    const { PDF_VFS, PDF_FONTS } = await import('./pdf-fonts')
+    const deva = PDF_FONTS.NotoDeva
+    for (const file of new Set([deva.normal, deva.bold])) {
+      const bin = atob(PDF_VFS[file])
+      const buf = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i)
+      const font = fontkit.create(buf) as unknown as {
+        layout: (s: string) => { glyphs: { path: { commands: unknown[] } }[] }
+        createSubset: () => { includeGlyph: (g: unknown) => void; encode: () => Uint8Array }
+      }
+      const run = font.layout(SHARMA)
+      expect(run.glyphs.some((g) => g.path.commands.length > 0), file).toBe(true)
+      const sub = font.createSubset()
+      for (const g of run.glyphs) sub.includeGlyph(g)
+      const again = fontkit.create(sub.encode()) as unknown as { getGlyph: (i: number) => { path: { commands: unknown[] } } }
+      expect(again.getGlyph(1).path.commands.length, `${file} subset keeps outlines`).toBeGreaterThan(0)
+    }
+  })
+
   it('the Roboto coverage list matches the fonts', () => {
     const fonts = [robotoRegular, robotoMedium, robotoItalic].map((u) => {
       const b64 = String(u).slice(String(u).indexOf(',') + 1)

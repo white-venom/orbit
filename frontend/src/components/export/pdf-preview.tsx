@@ -3,15 +3,42 @@
 // Export dialog only.
 // The modern build: current Chrome, Edge and Firefox (what the office uses); the legacy build only added polyfills.
 import { useEffect, useRef, useState } from 'react'
-import * as pdfjs from 'pdfjs-dist'
+import { MonitorX } from 'lucide-react'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { cn } from '@/lib/utils'
 
-pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
-
 /** Pages drawn in the preview; the file has them all. */
 export const PREVIEW_PAGES = 25
+
+/** Said when this browser can't draw the preview (pdf.js needs a current browser); the PDF itself is built apart. */
+export const PREVIEW_UNAVAILABLE = 'Preview not available in this browser. Download PDF still works.'
+
+// pdf.js loads on its own, the first time a preview is drawn: a browser that can't run it still gets the dialog.
+let pdfjsModule: Promise<typeof import('pdfjs-dist')> | null = null
+function loadPdfjs() {
+  pdfjsModule ??= import('pdfjs-dist').then((m) => {
+    m.GlobalWorkerOptions.workerSrc = workerUrl
+    return m
+  })
+  return pdfjsModule
+}
+
+async function openPdf(bytes: Uint8Array): Promise<PDFDocumentProxy> {
+  const pdfjs = await loadPdfjs()
+  // pdf.js moves the buffer to its worker: give it a copy, the bytes are still needed for the download.
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(bytes),
+    // Glyphs are drawn as paths: no fonts to install in the page (and nothing for the CSP to block).
+    disableFontFace: true,
+    useSystemFonts: false,
+    isOffscreenCanvasSupported: false,
+    verbosity: 0,
+    // pdf.js 6 has no eval path left (the option is gone); kept so an older pdf.js could never use eval either.
+    ...({ isEvalSupported: false } as object),
+  })
+  return task.promise
+}
 
 export function PdfPreview({
   bytes,
@@ -34,18 +61,14 @@ export function PdfPreview({
   useEffect(() => {
     if (!bytes) return
     let cancelled = false
-    // pdf.js moves the buffer to its worker: give it a copy, the bytes are still needed for the download.
-    const task = pdfjs.getDocument({
-      data: new Uint8Array(bytes),
-      // Glyphs are drawn as paths: no fonts to install in the page (and nothing for the CSP to block).
-      disableFontFace: true,
-      useSystemFonts: false,
-      isOffscreenCanvasSupported: false,
-      verbosity: 0,
-      // pdf.js 6 has no eval path left (the option is gone); kept so an older pdf.js could never use eval either.
-      ...({ isEvalSupported: false } as object),
-    })
-    task.promise.then(
+    // Any failure here (pdf.js can't load or run in this browser, or can't read the file) only costs the preview.
+    let opening: Promise<PDFDocumentProxy>
+    try {
+      opening = openPdf(bytes)
+    } catch (e) {
+      opening = Promise.reject(e)
+    }
+    opening.then(
       (d) => {
         if (cancelled) {
           void d.loadingTask.destroy()
@@ -59,7 +82,7 @@ export function PdfPreview({
         onPagesRef.current?.(d.numPages)
       },
       (e: unknown) => {
-        if (!cancelled) setFailed(e instanceof Error ? e.message : 'The preview could not be drawn')
+        if (!cancelled) setFailed(e instanceof Error ? e.message : String(e))
       },
     )
     return () => {
@@ -74,7 +97,14 @@ export function PdfPreview({
   }, [doc])
   useEffect(() => () => void docRef.current?.loadingTask.destroy(), [])
 
-  if (failed) return <p className="p-6 text-center text-sm text-crit">The preview could not be drawn: {failed}</p>
+  if (failed)
+    return (
+      <div className="flex flex-col items-center gap-2 px-6 py-16 text-center" role="status" data-testid="export-preview-unavailable">
+        <MonitorX className="size-6 text-subtle" aria-hidden />
+        <p className="text-md font-medium">{PREVIEW_UNAVAILABLE}</p>
+        <p className="max-w-[48ch] text-xs text-subtle">Reason: {failed}</p>
+      </div>
+    )
   const pages = doc ? Math.min(doc.numPages, PREVIEW_PAGES) : 1
   return (
     <div className={cn('flex flex-col items-center gap-4', className)} data-testid="export-preview-pages">
