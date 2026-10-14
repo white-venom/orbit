@@ -298,6 +298,14 @@ async function emptyOffice(page: Page) {
     // Placement chip: a PC that was never checked (the chip stays hidden).
     if (path === `/devices/${FRESH_PC.id}/placement/chip`)
       return route.fulfill({ json: { device_id: FRESH_PC.id, status: 'unknown', snoozed: false, headline: '', last_checked_at: null } })
+    // The outside door card: a PC that never used the door.
+    if (path === `/devices/${FRESH_PC.id}/door`)
+      return route.fulfill({
+        json: {
+          state: 'none', blocked: false, blocked_at: null, blocked_by: null, blocked_reason: null, last_used_at: null,
+          last_ip: null, tunnels_open: 0, certificates: [], can_revoke: false, can_allow: false,
+        },
+      })
     // Phase 2 panels of the device page, as the server answers for a PC that has reported nothing yet.
     // Access history of a PC that has only just asked to join (nothing recorded yet in this made-up office).
     if (path === `/devices/${FRESH_PC.id}/access-history`) return route.fulfill({ json: { items: [], total: 0 } })

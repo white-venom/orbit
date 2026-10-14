@@ -76,7 +76,7 @@ def test_lock_and_unlock_are_stored_at_once_and_refresh_the_dashboards(admin: Te
     ]
     r = admin.post("/api/agent/push", json={"device_key": key, "kinds": ["logons"], "logons": events}, headers=AUTH)
     assert r.status_code == 200, r.text
-    assert r.json() == {"stored": 0}  # "stored" counts new USB events (unchanged for older agents)
+    assert {k: r.json()[k] for k in ("stored",)} == {"stored": 0}  # (update_waiting rides along, T1b); "stored" counts new USB events (unchanged for older agents)
     with _db(admin) as db:
         rows = db.scalars(select(LogonEvent).where(LogonEvent.device_id == did, LogonEvent.username == "ravi")).all()
         assert sorted(e.event for e in rows) == ["lock", "unlock"]
@@ -310,7 +310,7 @@ def test_details_of_an_enrolled_pc_make_it_pending_with_its_details(admin: TestC
     collect.messages()
     r = admin.post("/api/agent/push", json=_details(), headers=NEW_AUTH)
     assert r.status_code == 200, r.text
-    assert r.json() == {"stored": 0, "details": "created"}
+    assert {k: r.json()[k] for k in ("stored", "details")} == {"stored": 0, "details": "created"}
     d = _device(admin)
     assert d is not None and d.state == "pending" and d.discovered_by == "agent" and d.room_id is None
     assert d.hostname == "DESKTOP-NEW42" and d.zabbix_host_id is None  # bound when its Zabbix host reports
@@ -330,7 +330,7 @@ def test_details_of_an_enrolled_pc_make_it_pending_with_its_details(admin: TestC
 
     # Pushed again (the agent restarted): nothing to do, the sync keeps it current.
     r = admin.post("/api/agent/push", json=_details(), headers=NEW_AUTH)
-    assert r.json() == {"stored": 0, "details": "known"}
+    assert {k: r.json()[k] for k in ("stored", "details")} == {"stored": 0, "details": "known"}
 
 
 def test_details_need_the_identity_the_pc_was_enrolled_with(admin: TestClient) -> None:
