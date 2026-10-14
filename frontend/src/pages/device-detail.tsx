@@ -413,7 +413,7 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
       </div>
       {purging ? <PurgeDeviceDialog device={d} onClose={() => setPurging(false)} /> : null}
       {retired ? <RetiredNotice d={d} /> : null}
-      {d.state === 'pending' ? <PendingNotice /> : null}
+      {d.state === 'pending' ? <PendingNotice rdpOnly={isRdpOnly(d)} target={d} /> : null}
       {editing ? (
         // Name shown in Orbit + notes; the same dialog as Locations → Rename (PATCH /devices/{id}).
         <RenameDeviceDialog
@@ -1220,7 +1220,8 @@ export function SessionsTable({
       loading={loading}
       columns={cols}
       rowKey={(s) => s.id}
-      onRowClick={showServer ? (s) => navigate(`/devices/${s.server_id}`) : undefined}
+      // A row opens the session's client PC when it has one, else its server (the links in the cells stay).
+      onRowClick={showServer ? (s) => navigate(`/devices/${s.client_device_id ?? s.server_id}`) : undefined}
       initialSort={{ key: 'since', dir: 'asc' }}
       empty={<EmptyState title="No sessions">{emptyHint}</EmptyState>}
     />

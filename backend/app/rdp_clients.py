@@ -466,6 +466,12 @@ def merge_into_agents(db: Session, now: datetime) -> int:
             by_ip = target is not None
         if target is None:
             continue
+        # An RDP-only record is never merged into a server its own sessions are on (its sessions would then point
+        # at their own server).
+        if db.scalar(
+            select(RdpSession.id).where(RdpSession.client_device_id == r.id, RdpSession.server_id == target.id).limit(1)
+        ):
+            continue
         db.execute(update(RdpSession).where(RdpSession.client_device_id == r.id).values(client_device_id=target.id))
         info = _info(r)
         info.update({"superseded_by": target.id, "auto_retired": True})
@@ -648,7 +654,9 @@ class ClientResolver:
         key = name.upper()
         found = self.by_name.get(key)
         if found is not None:
-            return found
+            # A client name equal to the host's own is the host itself: no client device (never link a session to
+            # its own server).
+            return found if found.id != server.id else None
         if key in self.blocked:
             return None
         existing = self.db.scalar(select(Device).where(Device.device_key == device_key_for(name)))
@@ -662,7 +670,8 @@ class ClientResolver:
             self.by_name[key] = merged
             return merged
         if ip and _is_private(ip) and ip not in self.shared_ips and ip in self.by_ip:
-            return self.by_ip[ip]
+            by_ip = self.by_ip[ip]
+            return by_ip if by_ip.id != server.id else None  # the host's own address: not a client
         if existing is not None and not _info(existing).get("auto_retired"):
             self.blocked.add(key)  # removed by an admin: stays hidden
             return None

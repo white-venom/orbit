@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import make_sessionmaker
+from app.live import session_hosts
 from app.main import create_app
 from app.models import Device, Event, RdpSession
 from app.providers.base import LiveSession
@@ -382,3 +383,120 @@ def test_the_name_match_comes_before_the_address(env: tuple[TestClient, ExtraSes
     c.get("/api/rdp/sessions")
     state, info = _record_state(factory, record.id)
     assert state == "retired" and info["superseded_by"] == by_name != by_ip and MERGED_BY_KEY not in info
+
+
+# ---- Request 104: who counts as a host, and a session never links to its own server ---------------------------------
+
+
+def _ls(session_id: int, state: str, client: str | None) -> LiveSession:
+    return LiveSession(
+        session_id=session_id, username="u", state=state, logon_at=utcnow(), client_name=client, idle_seconds=5
+    )
+
+
+def test_pc_is_a_host_only_while_it_has_a_client_name_or_a_known_disconnected_session() -> None:
+    pc = Device(id=7, hostname="PC-7", type="pc", state="approved", discovered_by="agent")
+    logon = utcnow()
+    known = RdpSession(server_id=7, session_id=3, logon_at=logon, state="active")
+    console = LiveSession(session_id=3, username="u", state="active", logon_at=logon, client_name=None)
+    # Back at the console: active (or idle) without a client name, even though the row is known -> not a host.
+    assert session_hosts([pc], {7: [console]}, {7: [known]}) == []
+    idle = LiveSession(session_id=3, username="u", state="idle", logon_at=logon, client_name="")
+    assert session_hosts([pc], {7: [idle]}, {7: [known]}) == []
+    # Disconnected: Windows dropped the client name, the known session stays.
+    gone = LiveSession(session_id=3, username="u", state="disconnected", logon_at=logon, client_name=None)
+    [(d, sessions)] = session_hosts([pc], {7: [gone]}, {7: [known]})
+    assert d is pc and sessions == [gone]
+    # A disconnected session that is not known yet does not make a host.
+    assert session_hosts([pc], {7: [gone]}, {}) == []
+    # A client name now: a hosted session, known or not.
+    [(_, sessions)] = session_hosts([pc], {7: [_ls(4, "active", "LAPTOP-1")]}, {})
+    assert len(sessions or []) == 1
+
+
+def test_open_rows_of_a_pc_back_at_the_console_end(env: tuple[TestClient, ExtraSessionsProvider, Any]) -> None:
+    c, _provider, factory = env
+    with factory() as db:
+        pc = db.scalar(select(Device).where(Device.hostname == "HO-R1-PC01"))
+        assert pc is not None
+        pc_id = pc.id
+        db.add(RdpSession(server_id=pc_id, session_id=2, logon_at=utcnow(), state="active", username="x"))
+        db.commit()
+
+    class Console(ExtraSessionsProvider):
+        def sessions(self, servers: list[Device]) -> dict[int, list[LiveSession]]:
+            out = super().sessions(servers)
+            for s in servers:
+                if s.id == pc_id:
+                    out[s.id] = [_ls(2, "active", None)]
+            return out
+
+    c.app.state.provider = Console()  # type: ignore[attr-defined]
+    c.get("/api/rdp/sessions")
+    with factory() as db:
+        rows = db.scalars(select(RdpSession).where(RdpSession.server_id == pc_id)).all()
+        assert rows and all(r.ended_at is not None for r in rows)
+
+
+def test_session_never_links_to_its_own_server(env: tuple[TestClient, ExtraSessionsProvider, Any]) -> None:
+    """A client name equal to the host's own name (or an old row that already points at its server) never links."""
+    c, provider, factory = env
+    with factory() as db:
+        server = db.scalar(select(Device).where(Device.hostname == "HO-SR-RDP01"))
+        assert server is not None
+        server_id, server_ip = server.id, server.primary_ip
+        db.add(
+            RdpSession(
+                server_id=server_id,
+                session_id=7777,
+                username="u",
+                logon_at=utcnow() - timedelta(days=1),
+                ended_at=utcnow() - timedelta(hours=20),
+                state="disconnected",
+                client_device_id=server_id,  # bad row from before the guard
+            )
+        )
+        db.commit()
+    provider.extra = [("HO-SR-RDP01", server_ip, "active"), ("ho-sr-rdp01", None, "idle")]
+    c.get("/api/rdp/sessions")
+    c.get("/api/rdp/sessions")
+    with factory() as db:
+        assert not db.scalars(select(RdpSession).where(RdpSession.client_device_id == RdpSession.server_id)).all()
+        assert db.scalar(select(RdpSession).where(RdpSession.session_id == 7777)).client_device_id is None
+        assert not [d for d in _named(db, "HO-SR-RDP01") if d.discovered_by == "rdp"]  # no record made for it
+    for s in c.get("/api/rdp/sessions").json()["items"]:
+        assert s["client_device_id"] != s["server_id"]
+
+
+def test_rdp_only_record_is_not_merged_into_the_server_its_sessions_are_on(
+    env: tuple[TestClient, ExtraSessionsProvider, Any],
+) -> None:
+    _c, _provider, factory = env
+    with factory() as db:
+        server = db.scalar(select(Device).where(Device.hostname == "HO-SR-RDP01"))
+        assert server is not None
+        rec = Device(
+            device_key="RDP-HO-SR-RDP01",
+            serial="RDP-HO-SR-RDP01",
+            hostname="HO-SR-RDP01",
+            type="rdp_client",
+            state="pending",
+            discovered_by="rdp",
+        )
+        db.add(rec)
+        db.flush()
+        db.add(
+            RdpSession(
+                server_id=server.id,
+                session_id=8888,
+                username="u",
+                logon_at=utcnow(),
+                state="active",
+                client_device_id=rec.id,
+            )
+        )
+        db.commit()
+        assert merge_into_agents(db, utcnow()) == 0
+        db.refresh(rec)
+        assert rec.state != "retired"
+        assert db.scalar(select(RdpSession).where(RdpSession.session_id == 8888)).client_device_id == rec.id
