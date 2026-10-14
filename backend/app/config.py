@@ -137,6 +137,10 @@ class Settings(BaseSettings):
     door_cert_days: int = Field(default=90, ge=7, le=397)
     # Addresses never counted or blocked: the VM's NAT gateway, Docker's networks, this machine (comma separated CIDRs).
     door_ignore_nets: str = "127.0.0.0/8,10.0.2.0/24,172.16.0.0/12,::1/128"
+    # A secret the door guard sends (header X-Orbit-Guard) with its block-list question; the guard reads it from
+    # control\door-guard.secret on the host. Without it any local user of the host could fake the guard's status
+    # through 127.0.0.1:18444. Empty = not required (tests, first rollout).
+    door_guard_secret: str = ""
     # The door's background loop (log reading, auto-block, alerts, automatic revoke). Tests call it directly.
     door_loop: bool = True
 

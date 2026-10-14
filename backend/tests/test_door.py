@@ -447,7 +447,8 @@ def test_a_new_pc_needs_orbit_setup_with_an_install_code(env: Env) -> None:
     assert ask_cert(env, "KEY-NEW-3").json()["code"] == "door_not_allowed"
     add_enrollment(env, "KEY-NEW-4")
     assert ask_cert(env, "KEY-NEW-4", secret=OTHER_SECRET).json()["code"] == "door_not_allowed"
-    assert attempts(env).get("not_allowed", 0) >= 4
+    # KEY-NEW-1 had no enrollment at all (a made-up key: counted toward a block); the other three enrolled.
+    assert attempts(env).get("not_allowed", 0) >= 3 and attempts(env).get("unknown_pc", 0) == 1
 
 
 def test_identity_and_state_are_checked(env: Env) -> None:
@@ -570,7 +571,12 @@ def test_an_approved_pc_reaches_orbit_and_zabbix(env: Env) -> None:
     assert env.zabbix.proxy_lines == []  # Zabbix gets the agent's own bytes only
     with env.db() as db:
         row = db.scalar(select(DoorCertificate).where(DoorCertificate.fingerprint == fp))
-        assert row.uses == 2 and row.last_ip == PC_IP and row.last_used_at is not None
+        # The first open is written at once; the second is counted in memory and written by the door loop (M4).
+        assert row.uses == 1 and row.last_ip == PC_IP and row.last_used_at is not None
+        door.write_uses(db, door.runtime(env.app.state))
+        db.commit()
+        db.refresh(row)
+        assert row.uses == 2
     with (
         pytest.raises(WebSocketDenialResponse) as e,
         env.pc.websocket_connect("/api/door/tunnel?to=ssh", headers=tunnel_headers(fp)),
@@ -759,6 +765,80 @@ def test_waiting_pcs_and_unknown_certificates_never_block_a_branch(env: Env) -> 
     }
 
 
+def test_known_pc_refusals_count_per_pc_and_never_block_the_shared_address(env: Env) -> None:
+    """M3: revoked / identity refusals of known PCs behind one branch address never block it; anonymous ones do."""
+    rt = door.runtime(env.app.state)
+    with env.db() as db:
+        for i in range(10):  # ten different PCs behind the branch address, each refused a few times
+            for reason in ("revoked_certificate", "identity"):
+                for _ in range(3):
+                    assert door.record_attempt(db, rt, "198.51.100.91", reason, pc=f"KEY-BR-{i}") is None
+        db.commit()
+        assert db.get(DoorBlock, "198.51.100.91") is None and not door.active_blocks(db)
+        # Counted for the page, and per PC.
+        assert attempts(env, "198.51.100.91") == {"revoked_certificate": 30, "identity": 30}
+        assert rt.add_failures("pc:key-br-0", 0) == 6
+        # Without a PC (an anonymous refusal) the address is still blocked.
+        made = None
+        for _ in range(door.FAIL_LIMIT):
+            made = door.record_attempt(db, rt, "198.51.100.92", "identity") or made
+        assert made is not None
+    # Through the API: a reset PC asking again and again does not block its address.
+    add_device(env, "KEY-RESET-1")
+    for _ in range(8):
+        assert ask_cert(env, "KEY-RESET-1", secret=OTHER_SECRET).json()["code"] == "agent_identity_mismatch"
+    with env.db() as db:
+        assert door.is_blocked(db, PC_IP) is None
+
+
+def test_tunnel_opens_are_counted_in_memory_and_written_about_once_a_minute(env: Env) -> None:
+    """M4: no database write per tunnel open."""
+    rt = door.runtime(env.app.state)
+    assert rt.note_use(7, "198.51.100.1", 100.0) == 1  # the first open is written
+    assert [rt.note_use(7, "198.51.100.1", 100.0 + i) for i in range(1, 30)] == [None] * 29
+    assert rt.note_use(7, "198.51.100.2", 131.0) == 30  # another address: written now, with the pending ones
+    assert rt.note_use(7, "198.51.100.2", 200.0) == 1  # a minute later
+    assert rt.note_use(7, "198.51.100.2", 201.0) is None
+    assert rt.take_uses() == {7: 1}
+    assert rt.take_uses() == {}
+    assert door.GUARD_PER_IP_PER_MINUTE >= 1200
+
+
+def test_unknown_device_keys_have_their_own_limit_and_block_the_address(env: Env) -> None:
+    """M5: random device keys can't use up the global limit that real PCs need, and they lead to a block."""
+    add_device(env, "KEY-REAL-1")
+    codes = [ask_cert(env, f"KEY-RANDOM-{i}").status_code for i in range(door.CERT_UNKNOWN_LIMIT[0] + 6)]
+    assert codes[: door.CERT_UNKNOWN_LIMIT[0]] == [403] * door.CERT_UNKNOWN_LIMIT[0]
+    assert set(codes[door.CERT_UNKNOWN_LIMIT[0] :]) == {429}
+    got = attempts(env)
+    assert got["unknown_pc"] == door.CERT_UNKNOWN_LIMIT[0] and got["too_many"] == 6
+    # The global limit is untouched: the real PC still gets its certificate (from another address).
+    other = TestClient(env.app, base_url="http://testserver", client=("203.0.113.77", 41000))
+    _, csr = csr_pem()
+    r = other.post(
+        "/api/door/certificate",
+        json={"device_key": "KEY-REAL-1", "csr": csr},
+        headers={**OUTSIDE, "Authorization": f"Orbit-Agent {SECRET}"},
+    )
+    assert r.status_code == 200, r.text
+    rt = door.runtime(env.app.state)
+    with env.db() as db:
+        for _ in range(door.FAIL_LIMIT):  # a flood from one address ends in a block
+            door.record_attempt(db, rt, PC_IP, "unknown_pc")
+        db.commit()
+        assert door.is_blocked(db, PC_IP) is not None
+
+
+def test_the_guard_endpoint_wants_the_guard_secret_when_one_is_set(env: Env) -> None:
+    """L8: a local process on the host can't pose as the guard through 127.0.0.1:18444."""
+    env.app.state.settings.door_guard_secret = "s3cret-for-the-guard"
+    local = TestClient(env.app, base_url="http://testserver", client=("127.0.0.1", 41000))
+    assert local.get("/api/door/guard", headers=OUTSIDE).status_code == 403
+    assert local.get("/api/door/guard", headers={**OUTSIDE, "X-Orbit-Guard": "wrong"}).status_code == 403
+    r = local.get("/api/door/guard", headers={**OUTSIDE, "X-Orbit-Guard": "s3cret-for-the-guard"})
+    assert r.status_code == 200 and r.text.splitlines()[-1] == "end"
+
+
 def test_a_blocked_address_gets_no_certificate_and_no_tunnel(env: Env) -> None:
     add_device(env, "KEY-BLK-1")
     fp = issued(env, "KEY-BLK-1")["fingerprint"]
@@ -928,7 +1008,9 @@ def test_guard_gets_the_block_list_only_from_this_host(env: Env) -> None:
     lines = r.text.splitlines()
     assert lines[0] == "orbit-door-guard 1" and lines[-1] == "end"
     assert any(ln.startswith("block 198.51.100.40 ") for ln in lines)
-    assert "limit per_ip_open 200" in lines
+    assert f"limit per_ip_open {door.GUARD_PER_IP_OPEN}" in lines and door.GUARD_PER_IP_OPEN <= 50
+    assert f"limit per_ip_per_minute {door.GUARD_PER_IP_PER_MINUTE}" in lines
+    assert door.GUARD_PER_IP_PER_MINUTE >= 60 * 20 * 2  # a branch of ~60 PCs, ~20 connections a minute each
     # Its numbers show on the page; "too many connections" from the guard is counted but never blocks.
     for _ in range(5):
         local.get(q, headers=OUTSIDE)

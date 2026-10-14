@@ -42,6 +42,13 @@
 			}
 			tls
 		}
+		# Slowloris: a client that trickles bytes can't hold a connection for long. (Go ends these deadlines when a
+		# request turns into a WebSocket tunnel, so the tunnels are not affected.)
+		timeouts {
+			read_header 10s
+			read_body 30s
+			idle 2m
+		}
 	}
 	servers :8445 {
 		listener_wrappers {

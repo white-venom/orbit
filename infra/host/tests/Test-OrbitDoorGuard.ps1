@@ -65,6 +65,17 @@ Add-Result 'admission: open connections per address' ($null -eq $a1 -and $null -
 $t.Release('198.51.100.20'); $a4 = $t.Admit('198.51.100.20', $now); $t.Release('198.51.100.20'); $t.Release('198.51.100.20')
 $a5 = $t.Admit('198.51.100.20', $now)
 Add-Result 'admission: new connections per minute' ($null -eq $a4 -and $a5 -eq 'rate') "$a4/$a5"
+$threw = $false; $msg = ''; try { [void]$t.Ask('orbit', 500) } catch { $threw = $true; $msg = $_.Exception.Message }
+Add-Result 'L8: without the pinned Orbit root CA no block list is asked for or loaded' ($threw -and $msg -match 'pinned') $msg
+Add-Result 'L9/M4: default limits (50 open per address; a branch of ~60 PCs fits the per-minute limit)' ((New-Object OrbitDoorGuard.Guard -ArgumentList '127.0.0.1', 1, '127.0.0.1', 2, (Join-Path $env:TEMP 'orbit-guard-unit2.log'), 'test') | ForEach-Object { $_.PerIpOpen -eq 50 -and $_.PerIpPerMinute -ge 1200 -and $_.NeverBlockOpen -ge 200 })
+$u = New-Object OrbitDoorGuard.Guard -ArgumentList '127.0.0.1', 1, '127.0.0.1', 2, (Join-Path $env:TEMP 'orbit-guard-unit3.log'), 'test'
+[void]$u.ApplyList("orbit-door-guard 1`nnow $epoch`nlimit per_ip_open 2`nlimit per_ip_per_minute 3`nlimit never_block_open 6`nneverblock 198.51.100.64/28`nneverblock 203.0.113.5`nneverblock 0.0.0.0/0`nend`n", $now)
+$nb = 1..5 | ForEach-Object { $u.Admit('198.51.100.70', $now) }
+$nb6 = 1..2 | ForEach-Object { $u.Admit('198.51.100.70', $now) }
+$one = $u.Admit('203.0.113.5', $now)
+$plain = 1..3 | ForEach-Object { $u.Admit('192.0.2.9', $now) }
+$other = $u.Admit('203.0.113.6', $now)
+Add-Result 'M4: never-block addresses skip the per-minute limit (higher open cap); others do not; /0 is ignored' (@($nb | Where-Object { $null -ne $_ }).Count -eq 0 -and $null -eq $nb6[0] -and $nb6[1] -eq 'open' -and $null -eq $one -and $plain[2] -eq 'open' -and $null -eq $other) "$($nb -join ',')/$($nb6 -join ',')/$one/$($plain -join ',')/$other"
 $q = $t.ReportQuery()
 Add-Result 'report: counters and the refused addresses go with the question' ($q -match '^v=test&port=1&up=\d+&open=\d+&accepted=3&refused=2&blocked=1&top=' -and $q -match '198\.51\.100\.20%3A2') $q
 Add-Result 'report: the refused list starts again after each report' ($t.ReportQuery() -notmatch 'top=')
@@ -121,7 +132,7 @@ def handle(c):
                 req += d
             note("queries.log", req.split(b"\r\n")[0].decode())
             t = int(time.time())
-            body = f"orbit-door-guard 1\nnow {t}\nlimit per_ip_open 3\nlimit per_ip_per_minute 600\nblock 127.0.0.2 {t + 600}\nend\n".encode()
+            body = f"orbit-door-guard 1\nnow {t}\nlimit per_ip_open 3\nlimit per_ip_per_minute 600\nneverblock 127.0.0.6/32\nblock 127.0.0.2 {t + 600}\nend\n".encode()
             s.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
             s.close()
             return
@@ -156,7 +167,9 @@ while True:
     $upPort = [int]$Matches[1]
     $listen = Get-FreePort
     $vmRoot = Join-Path $Root 'vmroot'
-    New-Item -ItemType Directory -Path $vmRoot | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $vmRoot 'control') -Force | Out-Null
+    # The stand-in's certificate is the pinned "Orbit root CA" (the guard loads no list without the pin file).
+    Copy-Item -LiteralPath (Join-Path $Root 'stub.crt') -Destination (Join-Path $vmRoot 'control\orbit-root-ca.crt')
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $gargs = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -ListenAddress 127.0.0.1 -ListenPort {1} -UpstreamPort {2} -VmRoot "{3}" -RunSeconds 90 -PollSeconds 1 -FirstByteSeconds 2' -f (Join-Path $HostDir 'Orbit-DoorGuard.ps1'), $listen, $upPort, $vmRoot
     $gp = Start-Process -FilePath $ps -ArgumentList $gargs -WindowStyle Hidden -PassThru
@@ -212,6 +225,12 @@ while True:
     $s4.Close()
     $held | ForEach-Object { $_.Close() }
     Add-Result 'an address over its open-connection limit is refused (limit from Orbit: 3)' $closed4
+
+    # A never-block address (a branch) isn't held to the plain per-address open limit of 3.
+    $held6 = @(); $echoes6 = @()
+    foreach ($i in 1..5) { $h = Open-Conn '127.0.0.6'; $echoes6 += (Get-Echo $h "n$i"); $held6 += $h }
+    $held6 | ForEach-Object { $_.Close() }
+    Add-Result 'a never-block address (Orbit''s list) gets the higher open cap, not the plain limit of 3' (@($echoes6 | Where-Object { $_ -match '^n\d$' }).Count -eq 5) ($echoes6 -join ',')
 
     $s5 = Open-Conn '127.0.0.4'
     $t0 = Get-Date

@@ -72,7 +72,27 @@ CERT_LIMIT = (10, 600.0)  # certificate requests per PC per 10 minutes
 CERT_GLOBAL_LIMIT = (120, 60.0)
 LOG_READ_MAX = 4 * 1024 * 1024  # bytes per log file per pass
 LOG_MAX_AGE = timedelta(hours=1)  # a first read never counts older lines
-GUARD_LIMITS = {"per_ip_open": 200, "per_ip_per_minute": 600, "total_open": 2000}
+# The guard's limits per source address. Zabbix agent 2 opens one connection per send (about 20 a minute per PC), so
+# a branch of ~60 PCs behind one public address needs ~1200 new connections a minute: the rate limit leaves room.
+# Addresses on the never-block list (the branches' fixed IPs; a required rollout step) are exempt from the rate limit
+# and get the higher open-connection cap (one MeshCentral agent connection stays open per PC).
+GUARD_PER_IP_OPEN = 50  # open connections from one unlisted address (slowloris: a few addresses must not fill the door)
+GUARD_PER_IP_PER_MINUTE = 3000
+GUARD_NEVER_BLOCK_OPEN = 500
+GUARD_TOTAL_OPEN = 2000
+GUARD_LIMITS = {
+    "per_ip_open": GUARD_PER_IP_OPEN,
+    "per_ip_per_minute": GUARD_PER_IP_PER_MINUTE,
+    "never_block_open": GUARD_NEVER_BLOCK_OPEN,
+    "total_open": GUARD_TOTAL_OPEN,
+}
+# Refusals caused by a PC Orbit knows (its certificate was revoked, its identity is wrong) count per PC, never per
+# address: a few of them behind one branch's shared public address must not block the other PCs there.
+PER_PC_REASONS = frozenset({"revoked_certificate", "identity"})
+# Certificate requests for a PC key nobody enrolled: their own small per-address limit (so one address cannot use up
+# the global limit that real PCs need), and each one counts toward the address's block.
+CERT_UNKNOWN_LIMIT = (6, 600.0)
+USE_WRITE_SECONDS = 60.0  # a certificate's last-used time and use count reach the database at most this often
 
 TARGETS = ("web", "zabbix")
 SCOPE_FULL = "full"  # approved PC: Orbit API, MeshCentral agents, Zabbix
@@ -94,6 +114,7 @@ REASONS: dict[str, str] = {
     "revoked_certificate": "Revoked PC",
     "unknown_certificate": "Certificate Orbit doesn't know",
     "not_allowed": "PC not allowed",
+    "unknown_pc": "Certificate request for an unknown PC",
     "identity": "Wrong PC identity",
     "guard": "Too many connections (door guard)",
 }
@@ -114,12 +135,15 @@ class DoorRefusedError(Exception):
     """A certificate request or a tunnel the door refuses: HTTP status, API code, plain-English detail, and the
     reason counted for the address (None: not counted)."""
 
-    def __init__(self, status: int, code: str, detail: str, reason: str | None = None) -> None:
+    def __init__(
+        self, status: int, code: str, detail: str, reason: str | None = None, pc: str | None = None
+    ) -> None:
         super().__init__(detail)
         self.status = status
         self.code = code
         self.detail = detail
         self.reason = reason
+        self.pc = pc  # the device key when a PC Orbit knows caused the refusal (counted per PC, not per address)
 
 
 # ---- runtime state (app.state.door) ---------------------------------------------------------------------------
@@ -150,6 +174,10 @@ class DoorRuntime:
         self.ignore_nets = parse_nets(settings.door_ignore_nets)
         self.log_pos: dict[str, dict[str, int]] | None = None
         self.opened_total = 0
+        # Tunnel opens counted in memory (cert id -> opens not yet in the database, and when it was last written): a
+        # branch's Zabbix opens one tunnel per send, which must not become one database write each.
+        self._uses: dict[int, int] = {}
+        self._use_written: dict[int, tuple[float, str]] = {}
 
     # -- CA
     def ca(self) -> DoorCa | None:
@@ -214,6 +242,26 @@ class DoorRuntime:
     def clear_failures(self, ip: str) -> None:
         with self._lock:
             self._fails.pop(ip, None)
+
+    # -- tunnel use counters
+    def note_use(self, cert_id: int, ip: str, now_mono: float | None = None) -> int | None:
+        """Counts one tunnel open for the certificate in memory. Returns how many opens to write to the database now
+        (the pending ones), or None when nothing is due yet (a write at most every USE_WRITE_SECONDS per certificate,
+        sooner when the address changed)."""
+        now_mono = time.monotonic() if now_mono is None else now_mono
+        with self._lock:
+            self._uses[cert_id] = self._uses.get(cert_id, 0) + 1
+            last = self._use_written.get(cert_id)
+            if last is not None and now_mono - last[0] < USE_WRITE_SECONDS and last[1] == ip:
+                return None
+            self._use_written[cert_id] = (now_mono, ip)
+            return self._uses.pop(cert_id, 0)
+
+    def take_uses(self) -> dict[int, int]:
+        """The opens counted in memory and not yet written (the door loop writes them every pass)."""
+        with self._lock:
+            out, self._uses = self._uses, {}
+            return out
 
 
 def runtime(state: Any) -> DoorRuntime:
@@ -416,9 +464,21 @@ def standing(db: Session, device_key: str, identity_hash: str, now: datetime, *,
             None,
             "door_not_allowed",
             "Orbit doesn't know this PC. Run Orbit Setup with an install code first.",
-            "not_allowed",
+            # No device and no enrollment at all: a made-up key, counted toward the address's block. A PC that did
+            # enroll (and waits, or has no code yet) only shows as "not allowed yet" and never blocks a branch.
+            "not_allowed" if e is not None else "unknown_pc",
         )
     return Standing(SCOPE_MONITORING, None)
+
+
+def key_known(db: Session, device_key: str) -> bool:
+    """Does Orbit know this PC key at all (a device, a door record or an enrollment)? Made-up keys get their own small
+    per-address limit before the global one."""
+    return (
+        door_device(db, device_key) is not None
+        or device_for_key(db, device_key) is not None
+        or _enrollment(db, device_key) is not None
+    )
 
 
 # ---- certificates -----------------------------------------------------------------------------------------------
@@ -452,7 +512,7 @@ def issue(
     now = now or utcnow()
     st = standing(db, device_key, identity_hash, now, for_issue=True)
     if st.scope is None:
-        raise DoorRefusedError(403, st.code, st.detail, st.reason)
+        raise DoorRefusedError(403, st.code, st.detail, st.reason, device_key)
     ca = rt.ca()
     if ca is None:
         raise DoorRefusedError(503, "door_unavailable", "The outside door is not ready on the Orbit server (no CA).")
@@ -531,7 +591,9 @@ def admit(
         )
     if row.revoked_at is not None:
         note_revoked_use(db, row.device_key, row.hostname, row.for_device_id, ip, now)
-        raise DoorRefusedError(403, "door_revoked", "This PC's door certificate was revoked.", "revoked_certificate")
+        raise DoorRefusedError(
+            403, "door_revoked", "This PC's door certificate was revoked.", "revoked_certificate", row.device_key
+        )
     if as_utc(row.not_after) <= now:
         raise DoorRefusedError(
             403, "door_expired", "This PC's door certificate has expired. The PC asks for a new one."
@@ -542,13 +604,17 @@ def admit(
         db.flush()
         rt.close_cert([row.id])
         raise DoorRefusedError(
-            403, "door_revoked", f"This PC's door certificate was revoked: {why}.", "revoked_certificate"
+            403,
+            "door_revoked",
+            f"This PC's door certificate was revoked: {why}.",
+            "revoked_certificate",
+            row.device_key,
         )
     st = standing(db, row.device_key, row.identity_hash, now, for_issue=False)
     if st.scope is None:
         if st.code == "door_revoked":
             note_revoked_use(db, row.device_key, row.hostname, row.for_device_id, ip, now)
-        raise DoorRefusedError(403, st.code, st.detail, st.reason)
+        raise DoorRefusedError(403, st.code, st.detail, st.reason, row.device_key)
     if target == "web" and st.scope != SCOPE_FULL:
         raise DoorRefusedError(
             403,
@@ -558,10 +624,12 @@ def admit(
     if st.device is not None and row.for_device_id != st.device.id:
         row.for_device_id = st.device.id
         row.had_device = True
-    if row.last_used_at is None or (now - as_utc(row.last_used_at)) >= timedelta(minutes=1) or row.last_ip != ip:
+    # In memory first: a database write (last use + the opens counted so far) only about once a minute per certificate.
+    due = rt.note_use(row.id, ip)
+    if due is not None or row.last_used_at is None:
         row.last_used_at = now
         row.last_ip = ip[:64]
-    row.uses = (row.uses or 0) + 1
+        row.uses = (row.uses or 0) + (due or 0)
     return Grant(row.id, row.for_device_id, row.device_key, row.hostname, st.scope)
 
 
@@ -760,10 +828,19 @@ def _count(db: Session, ip: str, reason: str, n: int, at: datetime) -> None:
 
 
 def record_attempt(
-    db: Session, rt: DoorRuntime, ip: str | None, reason: str, *, n: int = 1, at: datetime | None = None
+    db: Session,
+    rt: DoorRuntime,
+    ip: str | None,
+    reason: str,
+    *,
+    n: int = 1,
+    at: datetime | None = None,
+    pc: str | None = None,
 ) -> DoorBlock | None:
     """Counts n refused attempts from ip; blocks the address when it reached FAIL_LIMIT within FAIL_WINDOW (unless it
-    is on the never-block list or an inside address). Returns the new block, if one was made now. Flushes."""
+    is on the never-block list or an inside address). Returns the new block, if one was made now. Flushes.
+    A refusal caused by a known PC (reason in PER_PC_REASONS, `pc` = its device key) is counted per PC and never
+    blocks the address: a branch's shared public address must survive a few revoked or reset PCs."""
     ip = clean_ip(ip)
     if ip is None or n <= 0 or _in(ip, rt.ignore_nets):
         return None
@@ -772,6 +849,12 @@ def record_attempt(
     _count(db, ip, reason, n, at)
     db.flush()
     if reason in NO_BLOCK_REASONS:
+        return None
+    if reason in PER_PC_REASONS and pc:
+        key = f"pc:{sanitize_key(pc).lower()}"
+        before = rt.add_failures(key, 0, None)
+        if before < FAIL_LIMIT <= rt.add_failures(key, n):
+            log.warning("outside door: PC %s keeps being refused (%s) from %s", pc, reason, ip)
         return None
     total = rt.add_failures(ip, n)
     if total < FAIL_LIMIT or _in(ip, parse_nets(never_block(db))):
@@ -1135,6 +1218,8 @@ def guard_text(db: Session, now: datetime | None = None) -> str:
     now = now or utcnow()
     lines = ["orbit-door-guard 1", f"now {int(now.timestamp())}"]
     lines += [f"limit {k} {v}" for k, v in GUARD_LIMITS.items()]
+    # The branches' fixed addresses: the guard exempts them from its per-address rate limit (never blocked here either).
+    lines += [f"neverblock {net}" for net in parse_nets(never_block(db))[:200]]
     for b in active_blocks(db, now):
         lines.append(f"block {b.ip} {int(as_utc(b.blocked_until).timestamp())}")
     lines.append("end")
@@ -1225,10 +1310,28 @@ def certificates(
 # ---- the background loop -----------------------------------------------------------------------------------------
 
 
+def write_uses(db: Session, rt: DoorRuntime) -> int:
+    """Writes the tunnel opens counted in memory since the last write (one update per certificate). Flushes."""
+    n = 0
+    for cert_id, count in rt.take_uses().items():
+        row = db.get(DoorCertificate, cert_id)
+        if row is not None and count > 0:
+            row.uses = (row.uses or 0) + count
+            n += 1
+    db.flush()
+    return n
+
+
 def run_once(db: Session, rt: DoorRuntime, now: datetime | None = None, *, sweep_now: bool = True) -> dict[str, int]:
     """One pass: read Caddy's logs, automatic revoke, the daily summary alert, old counts away. Commits."""
     now = now or utcnow()
     out = {"counted": 0, "revoked": 0}
+    try:
+        write_uses(db, rt)
+        db.commit()
+    except Exception:
+        db.rollback()
+        log.exception("outside door: saving the tunnel use counts failed")
     try:
         out["counted"] = read_logs(db, rt, now)
         db.commit()

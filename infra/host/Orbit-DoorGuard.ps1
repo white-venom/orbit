@@ -31,8 +31,10 @@
     The VM's NAT rule "outside" on 127.0.0.1 (18444; Alt 19444).
 .PARAMETER CaFile
     Orbit's root CA (orbit-root-ca.crt) to check Orbit's certificate when asking for the block list. Default:
-    <VmRoot>\control\orbit-root-ca.crt when it exists; without it the block list is read without that check (it comes
-    from 127.0.0.1 only and holds only addresses to refuse).
+    <VmRoot>\control\orbit-root-ca.crt when it exists. REQUIRED: without it the guard loads no block list at all (any
+    program on this host can talk to 127.0.0.1:18444 and could feed it a made-up list or tiny limits); it then only
+    applies its own limits. An optional control\door-guard.secret (same text as the backend's ORBIT_DOOR_GUARD_SECRET)
+    is sent with the question, so a local program can't pose as the guard towards Orbit either.
 .PARAMETER RunSeconds
     Tests: stop after this many seconds (0 = run until stopped).
 #>
@@ -80,9 +82,13 @@ using System.Threading.Tasks;
 namespace OrbitDoorGuard {
     public sealed class Guard {
         // Limits; Orbit's answer may change them ("limit <name> <value>").
-        public int PerIpOpen = 200;
-        public int PerIpPerMinute = 600;
+        // (Same numbers as backend/app/door.py GUARD_*: a branch of ~60 PCs behind one address opens ~1200 connections
+        // a minute, one per Zabbix send. Addresses on Orbit's never-block list skip the rate limit and get NeverBlockOpen.)
+        public int PerIpOpen = 50;
+        public int PerIpPerMinute = 3000;
+        public int NeverBlockOpen = 500;
         public int TotalOpen = 2000;
+        public string GuardSecret = "";   // sent as X-Orbit-Guard with the block-list question (control\door-guard.secret)
         public int FirstByteSeconds = 10;
         public int IdleSeconds = 600;
 
@@ -100,6 +106,7 @@ namespace OrbitDoorGuard {
         readonly Dictionary<string, int> open = new Dictionary<string, int>();
         readonly Dictionary<string, Queue<DateTime>> recent = new Dictionary<string, Queue<DateTime>>();
         Dictionary<string, DateTime> blocked = new Dictionary<string, DateTime>();
+        List<KeyValuePair<IPAddress, int>> neverBlock = new List<KeyValuePair<IPAddress, int>>();   // address + prefix length
         readonly Dictionary<string, int> refusedSince = new Dictionary<string, int>();   // since the last report
         int openTotal;
         long accepted, refusedLimit, refusedBlocked;
@@ -161,17 +168,37 @@ namespace OrbitDoorGuard {
                 if (openTotal >= TotalOpen) { refusedLimit++; Count(ip); return "total"; }
                 int n;
                 open.TryGetValue(ip, out n);
-                if (n >= PerIpOpen) { refusedLimit++; Count(ip); return "open"; }
-                Queue<DateTime> q;
-                if (!recent.TryGetValue(ip, out q)) { q = new Queue<DateTime>(); recent[ip] = q; }
-                while (q.Count > 0 && (now - q.Peek()).TotalSeconds >= 60) q.Dequeue();
-                if (q.Count >= PerIpPerMinute) { refusedLimit++; Count(ip); return "rate"; }
-                q.Enqueue(now);
+                bool listed = IsNeverBlock(ip);
+                if (n >= (listed ? NeverBlockOpen : PerIpOpen)) { refusedLimit++; Count(ip); return "open"; }
+                if (!listed) {   // a branch's fixed address (never-block list) has no per-minute limit
+                    Queue<DateTime> q;
+                    if (!recent.TryGetValue(ip, out q)) { q = new Queue<DateTime>(); recent[ip] = q; }
+                    while (q.Count > 0 && (now - q.Peek()).TotalSeconds >= 60) q.Dequeue();
+                    if (q.Count >= PerIpPerMinute) { refusedLimit++; Count(ip); return "rate"; }
+                    q.Enqueue(now);
+                }
                 open[ip] = n + 1;
                 openTotal++;
                 accepted++;
                 return null;
             }
+        }
+
+        // Is this address (IPv4) inside one of Orbit's never-block entries? Call with `gate` held.
+        bool IsNeverBlock(string ip) {
+            if (neverBlock.Count == 0) return false;
+            IPAddress a;
+            if (!IPAddress.TryParse(ip, out a) || a.AddressFamily != AddressFamily.InterNetwork) return false;
+            byte[] ab = a.GetAddressBytes();
+            foreach (var net in neverBlock) {
+                byte[] nb = net.Key.GetAddressBytes();
+                int bits = net.Value, i = 0;
+                bool same = true;
+                for (; bits >= 8 && i < 4; bits -= 8, i++) if (ab[i] != nb[i]) { same = false; break; }
+                if (same && bits > 0 && i < 4) { int mask = (0xFF << (8 - bits)) & 0xFF; if ((ab[i] & mask) != (nb[i] & mask)) same = false; }
+                if (same) return true;
+            }
+            return false;
         }
 
         void Count(string ip) {
@@ -219,11 +246,20 @@ namespace OrbitDoorGuard {
             long serverNow = 0;
             var list = new Dictionary<string, DateTime>();
             var limits = new Dictionary<string, int>();
+            var never = new List<KeyValuePair<IPAddress, int>>();
             foreach (string raw in lines) {
                 string l = raw.Trim();
                 if (l.Length == 0) continue;
                 string[] p = l.Split(' ');
                 if (p[0] == "end") { end = true; break; }
+                if (p[0] == "neverblock" && p.Length == 2 && never.Count < 200) {
+                    string[] cp = p[1].Split('/');
+                    IPAddress na; int plen = 32;
+                    if (IPAddress.TryParse(cp[0], out na) && na.AddressFamily == AddressFamily.InterNetwork &&
+                        (cp.Length == 1 || (int.TryParse(cp[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out plen) && plen >= 8 && plen <= 32)))
+                        never.Add(new KeyValuePair<IPAddress, int>(na, plen));   // /0 to /7 are ignored: not a branch address
+                    continue;
+                }
                 if (p[0] == "now" && p.Length == 2) long.TryParse(p[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out serverNow);
                 else if (p[0] == "limit" && p.Length == 3) {
                     int v;
@@ -240,7 +276,9 @@ namespace OrbitDoorGuard {
             if (!end) throw new InvalidDataException("the answer is incomplete");
             lock (gate) {
                 blocked = list;
+                neverBlock = never;
                 int v;
+                if (limits.TryGetValue("never_block_open", out v)) NeverBlockOpen = v;
                 if (limits.TryGetValue("per_ip_open", out v)) PerIpOpen = v;
                 if (limits.TryGetValue("per_ip_per_minute", out v)) PerIpPerMinute = v;
                 if (limits.TryGetValue("total_open", out v)) TotalOpen = v;
@@ -272,6 +310,10 @@ namespace OrbitDoorGuard {
         // ------------------------------------------------------------------ the question to Orbit (through the door)
         public static X509Certificate2 PinnedCa;
         public string Ask(string sni, int timeoutMs) {
+            // Without the pinned Orbit root CA the answer can't be told from one a local process on this host made up
+            // (anyone can talk to 127.0.0.1:18444 and send "limit total_open 1"): no list is loaded then. The guard
+            // keeps its own limits and the last list it had (none at start).
+            if (PinnedCa == null) throw new InvalidOperationException("no pinned Orbit root CA (control\\orbit-root-ca.crt): the block list is not loaded");
             using (var tcp = new TcpClient(AddressFamily.InterNetwork)) {
                 var ar = tcp.BeginConnect(upstreamHost, upstreamPort, null, null);
                 if (!ar.AsyncWaitHandle.WaitOne(timeoutMs)) throw new IOException("Orbit's door does not answer on " + upstreamHost + ":" + upstreamPort);
@@ -283,7 +325,7 @@ namespace OrbitDoorGuard {
                 using (var ssl = new SslStream(ns, false, ValidateOrbit)) {
                     ssl.AuthenticateAsClient(sni, null, SslProtocols.Tls12, false);
                     string req = "GET /api/door/guard?" + ReportQuery() + " HTTP/1.1\r\nHost: " + sni + "\r\nUser-Agent: OrbitDoorGuard/" + version +
-                                 "\r\nAccept: text/plain\r\nConnection: close\r\n\r\n";
+                                 "\r\nAccept: text/plain\r\n" + (GuardSecret.Length > 0 ? "X-Orbit-Guard: " + GuardSecret + "\r\n" : "") + "Connection: close\r\n\r\n";
                     byte[] rb = Encoding.ASCII.GetBytes(req);
                     ssl.Write(rb, 0, rb.Length);
                     ssl.Flush();
@@ -320,7 +362,7 @@ namespace OrbitDoorGuard {
 
         static bool ValidateOrbit(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors) {
             if (certificate == null) return false;
-            if (PinnedCa == null) return true;   // no pin configured: the answer comes from 127.0.0.1 only
+            if (PinnedCa == null) return false;   // no pin: refuse (Ask does not even connect)
             if ((errors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0) return false;
             using (var own = new X509Chain()) {
                 own.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
@@ -331,7 +373,7 @@ namespace OrbitDoorGuard {
                 foreach (X509ChainStatus s in own.ChainStatus)
                     if (s.Status != X509ChainStatusFlags.NoError && s.Status != X509ChainStatusFlags.UntrustedRoot) return false;
                 int n = own.ChainElements.Count;
-                return n >= 2 && string.Equals(own.ChainElements[n - 1].Certificate.Thumbprint, PinnedCa.Thumbprint, StringComparison.OrdinalIgnoreCase);
+                return n >= 1 && string.Equals(own.ChainElements[n - 1].Certificate.Thumbprint, PinnedCa.Thumbprint, StringComparison.OrdinalIgnoreCase);
             }
         }
 
@@ -481,7 +523,11 @@ try {
     Write-GuardLog "FAILED to listen on ${ListenAddress}:$ListenPort ($($_.Exception.Message)). Another program (or a second guard) has the port?"
     exit 3
 }
-if (-not [OrbitDoorGuard.Guard]::PinnedCa) { $guard.Log('No Orbit root CA file (control\orbit-root-ca.crt): the block list is read without checking Orbit''s certificate (127.0.0.1 only).') }
+if (-not [OrbitDoorGuard.Guard]::PinnedCa) { $guard.Log('No Orbit root CA file (control\orbit-root-ca.crt): the block list is NOT loaded (it could come from any local program). The guard keeps only its own limits. Copy orbit-root-ca.crt there.') }
+$secretFile = Join-Path (Split-Path -Parent $LogFile | Split-Path -Parent) 'control\door-guard.secret'
+if (Test-Path -LiteralPath $secretFile) {
+    try { $guard.GuardSecret = ((Get-Content -LiteralPath $secretFile -Raw) -replace '[^\x21-\x7E]', '') } catch { $guard.Log("Could not read $secretFile ($($_.Exception.Message))") }
+}
 
 $deadline = if ($RunSeconds -gt 0) { (Get-Date).AddSeconds($RunSeconds) } else { [datetime]::MaxValue }
 $failures = 0

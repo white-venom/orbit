@@ -236,3 +236,12 @@ def test_only_the_word_outside_counts_as_outside(tmp_path: Path) -> None:
         for value in ("office", "", "outside-ish", "1"):
             assert c.get(q, headers={**AGENT, "X-Orbit-Entrance": value}).status_code == 429, value
         assert c.get(q, headers={**AGENT, "X-Orbit-Entrance": " Outside "}).status_code == 200
+
+
+def test_the_door_site_has_slowloris_timeouts() -> None:
+    """L9: the door's server block (port 8444) closes slow clients: header 10 s, body 30 s, idle 2 min."""
+    text = CADDYFILE.read_text(encoding="utf-8")
+    m = re.search(r"servers :8444 \{(.*?)\n\t\}\n", text, re.S)
+    assert m, "the Caddyfile has no `servers :8444` block"
+    block = m.group(1)
+    assert re.search(r"timeouts \{[^}]*read_header 10s[^}]*read_body 30s[^}]*idle 2m[^}]*\}", block, re.S)

@@ -20,6 +20,7 @@ Dashboard:
 from __future__ import annotations
 
 import asyncio
+import hmac
 import ipaddress
 import logging
 from datetime import timedelta
@@ -67,7 +68,7 @@ def _refuse(db: Session, rt: door.DoorRuntime, ip: str, exc: door.DoorRefusedErr
     """Counts the refused attempt for the address (when it is one that counts), commits, returns the API error."""
     if exc.reason:
         try:
-            door.record_attempt(db, rt, ip, exc.reason)
+            door.record_attempt(db, rt, ip, exc.reason, pc=exc.pc)
         except Exception:
             log.exception("outside door: counting a refused attempt failed")
     db.commit()
@@ -98,11 +99,24 @@ def request_certificate(body: CertificateIn, request: Request, db: DbDep) -> Cer
     rt = _rt(request)
     ip = client_ip(request)
     secret = _agent_secret(request)
-    _limit(request, "door:cert:global", door.CERT_GLOBAL_LIMIT)
-    _limit(request, f"door:cert:{body.device_key}", door.CERT_LIMIT)
     now = utcnow()
     if door.is_blocked(db, ip, now) is not None:
         raise ApiError(403, "door_blocked", "This address is blocked for a while after refused attempts.")
+    if door.key_known(db, body.device_key):
+        _limit(request, "door:cert:global", door.CERT_GLOBAL_LIMIT)
+        _limit(request, f"door:cert:{body.device_key}", door.CERT_LIMIT)
+    else:
+        # A key nobody enrolled: a small limit per address, and it never touches the global limit that real PCs use.
+        # Over it, each request counts toward the address's block.
+        try:
+            _limit(request, f"door:cert:unknown:{ip}", door.CERT_UNKNOWN_LIMIT)
+        except ApiError:
+            try:
+                door.record_attempt(db, rt, ip, "too_many")
+            except Exception:
+                log.exception("outside door: counting a refused attempt failed")
+            db.commit()
+            raise
     try:
         row, cert, scope = door.issue(
             db, rt, device_key=body.device_key, identity_hash=identity_hash(secret), csr=body.csr, ip=ip, now=now
@@ -162,7 +176,7 @@ async def tunnel(ws: WebSocket, to: str = "web") -> None:
                 g = door.admit(db, rt, fingerprint=fp, target=to, ip=ip)
             except door.DoorRefusedError as exc:
                 if exc.reason:
-                    door.record_attempt(db, rt, ip, exc.reason)
+                    door.record_attempt(db, rt, ip, exc.reason, pc=exc.pc)
                 db.commit()
                 raise
             db.commit()
@@ -196,6 +210,9 @@ def guard(request: Request, db: DbDep) -> PlainTextResponse:
     except ValueError:
         local = False
     if not entrance.is_outside(request) or not local:
+        raise forbidden("Only the door guard on the Orbit host asks this")
+    want = request.app.state.settings.door_guard_secret
+    if want and not hmac.compare_digest(request.headers.get("x-orbit-guard", "").encode(), want.encode()):
         raise forbidden("Only the door guard on the Orbit host asks this")
     _limit(request, "door:guard", GUARD_LIMIT)
     rt = _rt(request)
