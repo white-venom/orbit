@@ -1,7 +1,7 @@
 """The Windows session of a lock / unlock
 
 Revision ID: 0034
-Revises: 0026
+Revises: 0031
 Create Date: 2026-10-14 12:00:00
 
 - logon_events.session_id: the Windows session (Security 4800 / 4801 carry it) of a lock or unlock, so the Users tab
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0034"
-down_revision: str | None = "0026"
+down_revision: str | None = "0031"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
