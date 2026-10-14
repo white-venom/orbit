@@ -1,6 +1,6 @@
 # Orbit Caddy config. One HTTPS port for the office network (443 in the VM = host port 8443, or 9443 for the
-# Alt port set), routed by host name, plus the outside entrance on 8444 for PCs on other networks (agents
-# only, at the end of this file):
+# Alt port set), routed by host name, plus the outside door on 8444 for PCs on other networks (per-PC client
+# certificates, at the end of this file) and its inside-only far end on 8445:
 #   {$ORBIT_SITE_NAME}  (orbit)         React build + /api -> orbit-backend:8000
 #   {$MESH_SITE_NAME}   (mesh.orbit)    MeshCentral (TLS ends here, MeshCentral runs plain HTTP on 4430)
 #   {$ZABBIX_SITE_NAME} (zabbix.orbit)  Zabbix web UI (admins only)
@@ -30,6 +30,46 @@
 	default_sni {$ORBIT_SITE_NAME}
 	servers {
 		protocols h1 h2
+	}
+	# The outside door (8444) and the far end of its tunnels (8445): every connection must start with the PROXY
+	# protocol line that carries the PC's real address (the door guard on the host writes it for 8444, the backend's
+	# tunnel for 8445). A connection without it is dropped before TLS. See the door sites at the end of this file.
+	servers :8444 {
+		listener_wrappers {
+			proxy_protocol {
+				timeout 5s
+				fallback_policy require
+			}
+			tls
+		}
+		# Slowloris: a client that trickles bytes can't hold a connection for long. (Go ends these deadlines when a
+		# request turns into a WebSocket tunnel, so the tunnels are not affected.)
+		timeouts {
+			read_header 10s
+			read_body 30s
+			idle 2m
+		}
+	}
+	servers :8445 {
+		listener_wrappers {
+			proxy_protocol {
+				timeout 5s
+				fallback_policy require
+			}
+			tls
+		}
+	}
+	# Failed TLS handshakes (wrong or missing door certificate, a scan) with the caller's address. The backend reads
+	# this file and counts them per address (app/door.py: automatic blocks, the Firewalls page, the Alerts tab).
+	log door_tls {
+		output file /var/log/orbit-door/tls.log {
+			roll_size 5MiB
+			roll_keep 3
+			mode 0644
+		}
+		format json
+		level DEBUG
+		include http.stdlib
 	}
 }
 
@@ -132,7 +172,7 @@
 	}
 }
 
-# The outside entrance (port 8444) has no page to show: only the 503 JSON, for the paths it passes on.
+# The outside door (8444) and its far end (8445) have no page to show: only the 503 JSON, for the paths they pass on.
 (orbit_updating_outside) {
 	handle_errors 502 503 504 {
 		@api path /api/*
@@ -156,8 +196,10 @@
 		Cross-Origin-Opener-Policy "same-origin"
 	}
 
-	# Only the outside entrance (below) may mark a request as coming from outside; never trust it from here.
+	# Only the outside door (below) may mark a request as coming from outside, or name a PC's door certificate;
+	# never trust either from here.
 	request_header -X-Orbit-Entrance
+	request_header -X-Orbit-Door-Cert
 
 	# The dashboard's live updates (Server-Sent Events, docs/live-updates.md): every message goes out at once, never
 	# buffered. The backend marks the stream "Cache-Control: no-transform", so the encoder above leaves it alone.
@@ -203,25 +245,93 @@
 	reverse_proxy zabbix-web:8080
 }
 
-# ---- The outside entrance: PCs on other networks (docs/setup/outside-networks.md) ----
-# Port 8444 in the VM = host port 8444 (9444 for the Alt port set). The office firewall forwards ONE public
-# port, 8443, to 192.168.5.67:8444, and its public 10051 to 192.168.5.67:10051 (Zabbix, PSK only).
-# Only what the Orbit programs on a PC call is passed on; the dashboard, its sign-in and API, the Zabbix web UI
-# and MeshCentral's web UI never answer here (they stay on the office network, port 8443 above). The VM's NAT
-# shows every client with the same address, so this separate port is what tells "outside" apart.
-# The PCs reach it by name (orbit, mesh.orbit in their hosts file, pointing at the public IP), so the
-# same certificates as above apply, and the MeshCentral agents keep their certificate check.
+# ---- The outside door: PCs on other networks (docs/setup/outside-door-safety.md, docs/setup/outside-networks.md) ----
+# Port 8444 in the VM. The office firewall forwards ONE public port (8443) to the host 192.168.5.67:8444, where the
+# door guard (infra/host/Orbit-DoorGuard.ps1) takes it: blocked addresses and floods end there, every other
+# connection comes here with the caller's real address first (PROXY protocol, required above; the VM's NAT would
+# otherwise show one address for everybody).
+# TLS: the "orbit" certificate (the PCs pin its root), and the PC's OWN client certificate, signed by Orbit's door CA
+# (backend/app/door_ca.py), is checked in the handshake: a wrong, expired or foreign certificate fails it. With client
+# certificates on, Caddy refuses a request whose Host differs from the TLS name (421), so this site's paths are only
+# reached with the name "orbit" (and its certificate check); any other name gets an empty answer.
+# Without a certificate only these answer: /api/health and Orbit Setup's enrollment (an install code is needed), and
+# the door certificate request (the PC proves itself with its update identity). With a certificate: only the tunnel
+# (backend/app/door_tunnel.py); the backend checks again that the certificate is Orbit's, not revoked, and its PC
+# not retired. Everything else: 403. Never the dashboard, its sign-in or API, MeshCentral's or Zabbix's web UI.
+# backend/tests/test_outside_entrance.py checks these lists against the backend's routes.
 {$ORBIT_SITE_NAME}:8444 {
+	tls internal {
+		client_auth {
+			mode verify_if_given
+			trust_pool file /etc/caddy/door/door-ca.crt
+		}
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+	# Every request through the door, with the caller's address (the backend counts the refused ones per address).
+	log door_access {
+		output file /var/log/orbit-door/access.log {
+			roll_size 5MiB
+			roll_keep 3
+			mode 0644
+		}
+		format json
+	}
+	import orbit_updating_outside
+	# The backend counts outside requests in their own rate-limit buckets (backend/app/entrance.py). Set here: a value
+	# the client sent is replaced. A client's own X-Orbit-Door-Cert never passes; the tunnel gets the real one.
+	request_header X-Orbit-Entrance outside
+
+	@enroll path /api/health /api/setup/info /api/setup/package /api/setup/enroll /api/door/certificate
+	handle @enroll {
+		request_header -X-Orbit-Door-Cert
+		reverse_proxy orbit-backend:8000
+	}
+	@tunnel {
+		path /api/door/tunnel
+		expression {http.request.tls.client.certificate_der_base64} != ""
+	}
+	handle @tunnel {
+		# The certificate the handshake checked: its SHA-256 for the backend, which checks it again (Orbit's, not
+		# revoked, PC not retired).
+		request_header X-Orbit-Door-Cert {http.request.tls.client.fingerprint}
+		reverse_proxy orbit-backend:8000 {
+			flush_interval -1
+		}
+	}
+	# The door guard asks for the block list through the door itself, from this host (127.0.0.1 in its PROXY line).
+	@guard {
+		path /api/door/guard
+		remote_ip 127.0.0.1/32
+	}
+	handle @guard {
+		request_header -X-Orbit-Door-Cert
+		reverse_proxy orbit-backend:8000
+	}
+	handle {
+		respond "Orbit: this address is only for the Orbit programs on office PCs." 403
+	}
+}
+
+# ---- The far end of the door's tunnels: port 8445, inside the VM only (never published) ----
+# The backend's tunnel (backend/app/door_tunnel.py) brings each of a PC's own connections here, after the door checked
+# its certificate, with the PC's address first (PROXY protocol, source port 0). The PC's programs talk TLS to "orbit"
+# and "mesh.orbit" exactly as in the office, so the same certificates apply (the MeshCentral agents keep their pin).
+# Only what the Orbit programs on a PC call is passed on, as on the office port's agent paths; nothing else.
+{$ORBIT_SITE_NAME}:8445 {
 	import orbit_common
 	import orbit_updating_outside
 	header X-Frame-Options "DENY"
 	# Orbit Setup (health, info, package, enroll) and everything under /api/agent/ (updater, tray details,
 	# screenshot upload, software download, policies): routes that a PC calls without a user session.
-	# backend/tests/test_outside_entrance.py checks this list against the backend's routes.
 	@pc path /api/health /api/setup/info /api/setup/package /api/setup/enroll /api/agent/*
-	# The backend counts these requests in their own rate-limit buckets (backend/app/entrance.py), so a flood from
-	# the internet can't use up the office PCs' limits. Set here (a value the client sent is replaced).
 	request_header X-Orbit-Entrance outside
+	request_header -X-Orbit-Door-Cert
 	handle @pc {
 		reverse_proxy orbit-backend:8000
 	}
@@ -230,7 +340,7 @@
 	}
 }
 
-{$MESH_SITE_NAME}:8444 {
+{$MESH_SITE_NAME}:8445 {
 	import orbit_headers
 	import mesh_tls_{$MESH_TLS_MODE:internal}
 	# The agent's control connection and the relay it opens for a remote session. Not the web UI, and not

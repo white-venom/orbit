@@ -25,6 +25,7 @@ from .db import Base, make_engine, make_sessionmaker, run_migrations
 from .device_categories import ensure_defaults as ensure_device_categories
 from .device_categories import seed_demo as seed_demo_categories
 from .discovery import build_runner, discovery_loop
+from .door import DoorRuntime, door_loop
 from .errors import install_error_handlers
 from .jobs import JobRunner, jobs_loop
 from .live import LiveState, live_loop
@@ -77,6 +78,7 @@ from .routers import alerts as alert_routes
 from .routers import clipboard as clipboard_routes
 from .routers import device_categories as device_category_routes
 from .routers import discovery as discovery_routes
+from .routers import door as door_routes
 from .routers import exports as export_routes
 from .routers import live as live_routes
 from .routers import logons as logons_routes
@@ -169,6 +171,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 live_loop(app.state.sessionmaker, app.state.provider, app.state.live_state, live_stop)
             )
         disc_task = asyncio.create_task(discovery_loop(app.state.discovery)) if settings.discovery_enabled else None
+        # The outside door (request 71): its CA, Caddy's door logs, automatic blocks and revokes, its alerts.
+        door_stop = asyncio.Event()
+        door_task = (
+            asyncio.create_task(door_loop(app.state.sessionmaker, app.state.door, door_stop))
+            if settings.door_loop
+            else None
+        )
         # Phase 2 control: MeshCentral device list, control jobs, power schedules (demo mode too, with the fake
         # MeshCentral, so the dashboard shows real-looking results). Tests start them only when they ask for it.
         control_stop = asyncio.Event()
@@ -206,6 +215,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             live_stop.set()
             control_stop.set()
+            door_stop.set()
+            if door_task:
+                with contextlib.suppress(TimeoutError, asyncio.CancelledError):
+                    await asyncio.wait_for(door_task, timeout=LIVE_STOP_SECONDS)
             if live_task:
                 # Let a refresh in progress finish (its DB session closes before the engine goes away).
                 with contextlib.suppress(TimeoutError, asyncio.CancelledError):
@@ -243,6 +256,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.agent_limiter = RateLimiter()
     app.state.mesh = build_mesh(settings, app.state.sessionmaker)
     app.state.jobs = JobRunner(app.state.sessionmaker, app.state.mesh, settings)
+    app.state.door = DoorRuntime(settings)  # the outside door's CA, open tunnels, failure windows (app/door.py)
 
     if settings.cors_origin_list:
         app.add_middleware(
@@ -293,6 +307,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_live_events()
     app.include_router(live_routes.router, prefix="/api")
     app.include_router(live_routes.agent_router, prefix="/api")
+    # The outside door (request 71): PCs' certificates and tunnels, the door guard, the Firewalls page panel, Revoke.
+    app.include_router(door_routes.router, prefix="/api")
     return app
 
 

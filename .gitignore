@@ -47,6 +47,10 @@ backend/agent-releases/
 # The restriction policy's private signing key (ORBIT_POLICY_KEY_DIR default)
 backend/policy-key/
 *policy-sign-private.pem
+# The outside door's CA (ORBIT_DOOR_CA_DIR / ORBIT_DOOR_PUB_DIR defaults; the key never goes into git)
+backend/door-ca/
+backend/door-pub/
+door-ca.key
 
 # OS / editor
 Thumbs.db

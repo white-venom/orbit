@@ -244,6 +244,11 @@ services:
       ORBIT_PACKAGE_STORE_DIR: /srv/orbit-packages
       # The restriction policy's signing key (made on first start; private, never served). Back it up with the volume.
       ORBIT_POLICY_KEY_DIR: /srv/orbit-policy-key
+      # The outside door (backend/app/door.py): its CA (private key, in the nightly backup), the CA certificate Caddy
+      # trusts, and Caddy's door logs (read-only here: refused attempts per address).
+      ORBIT_DOOR_CA_DIR: /srv/orbit-door-ca
+      ORBIT_DOOR_PUB_DIR: /srv/orbit-door-pub
+      ORBIT_DOOR_LOG_DIR: /var/log/orbit-door
       TZ: ${TZ:-Asia/Kolkata}
     # Unprivileged ICMP echo for the network scan (the container runs as a non-root user).
     sysctls:
@@ -259,6 +264,9 @@ services:
       - orbit-packages:/srv/orbit-packages
       - orbit-releases:/srv/orbit-releases
       - orbit-policy-key:/srv/orbit-policy-key
+      - orbit-door-ca:/srv/orbit-door-ca
+      - orbit-door-pub:/srv/orbit-door-pub
+      - orbit-door-logs:/var/log/orbit-door:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4).status == 200 else 1)"]
       interval: 30s
@@ -272,10 +280,37 @@ services:
     networks: [orbit]
     logging: *logging
 
+  # The outside door's CA (backend/app/door_ca.py): the ONLY place that makes it (the backend just reads it), on the
+  # first start; its certificate copied for Caddy on every start. A one-shot job (same image as the backend, no
+  # network) that always exits 0; Caddy starts after it finished (the door site needs that certificate) but never
+  # depends on it succeeding. After a host or VM restart Docker starts Caddy by itself: the files are already there.
+  door-ca:
+    # The image orbit-backend builds ("up --build" builds it before any container starts); never pulled.
+    image: orbit-backend:local
+    pull_policy: never
+    restart: "no"
+    command: ["python", "-m", "app.door_ca", "init", "--ca-dir", "/srv/orbit-door-ca", "--pub-dir", "/srv/orbit-door-pub"]
+    network_mode: none
+    healthcheck:
+      disable: true
+    volumes:
+      - orbit-door-ca:/srv/orbit-door-ca
+      - orbit-door-pub:/srv/orbit-door-pub
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    logging: *logging
+
   caddy:
     image: ${CADDY_IMAGE:-caddy:2-alpine}
     restart: unless-stopped
     depends_on:
+      # Ordering only: the door must never stop the office site. The job always exits 0 (and leaves Caddy a
+      # certificate file even when the CA is damaged); required: false lets Caddy start even if it could not run.
+      door-ca:
+        condition: service_completed_successfully
+        required: false
       orbit-backend:
         condition: service_started
       meshcentral:
@@ -294,11 +329,16 @@ services:
       N8N_SITE_NAME: ${N8N_SITE_NAME:-n8n.orbit}
     ports:
       - "443:443"
-      # The outside entrance for PCs on other networks (agents only; see the Caddyfile and
-      # docs/setup/outside-networks.md). Host port 8444 (Alt 9444) forwards here.
+      # The outside door for PCs on other networks (per-PC certificates; see the Caddyfile and
+      # docs/setup/outside-door-safety.md). The door guard on the host (its port 8444, Alt 9444) forwards here
+      # through the VM's NAT rule "outside" (host 127.0.0.1:18444, Alt 19444). Port 8445 (the tunnels' far end) is
+      # not published: only containers on the orbit network reach it.
       - "8444:8444"
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # The door CA's certificate (client_auth trust_pool) and the door logs the backend reads.
+      - orbit-door-pub:/etc/caddy/door:ro
+      - orbit-door-logs:/var/log/orbit-door
       # Made and renewed by infra/vm/orbit-mesh-cert.sh (run by bootstrap.sh); MeshCentral reads the same
       # certificate back from Caddy (certUrl https://caddy:443/ in infra/meshcentral/config.json).
       - ${ORBIT_STATE_DIR:-/opt/orbit}/mesh-cert:/etc/caddy/mesh-cert:ro
@@ -379,3 +419,6 @@ volumes:
   orbit-packages:
   orbit-releases:
   orbit-policy-key:
+  orbit-door-ca:
+  orbit-door-pub:
+  orbit-door-logs:

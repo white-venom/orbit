@@ -326,7 +326,7 @@ $fn = [regex]::Match($inst, '(?s)function Register-OrbitLiveTask \{.*?\n\}').Val
 Check 'installer: task "Orbit Live" runs the installed OrbitLive.ps1 with the full powershell.exe path, as SYSTEM' ($inst -match "LiveTaskName\s+= 'Orbit Live'" -and $fn -match "updater\\OrbitLive\.ps1" -and $fn -match '-Execute \$PowerShellExe' -and $fn -match "UserId 'S-1-5-18'")
 Check 'installer: one copy, no time limit, below-normal priority, restarted every 5 minutes and at start-up' ($fn -match 'MultipleInstances IgnoreNew' -and $fn -match 'ExecutionTimeLimit \(\[TimeSpan\]::Zero\)' -and $fn -match 'Priority 7' -and $fn -match 'RepetitionInterval \(New-TimeSpan -Minutes 5\)' -and $fn -match 'AtStartup')
 Check 'installer: registered with the other tasks (also on -Upgrade, before the update task''s early return)' ($inst -match '(?s)Register-OrbitPolicyTask\s*\r?\n\s*Register-OrbitLiveTask\s*\r?\n')
-Check 'installer: -Uninstall stops and removes it' ($inst -match 'Stop-ScheduledTask -TaskPath \$TaskPath -TaskName \$LiveTaskName' -and $inst -match 'PolicySignInTaskName, \$LiveTaskName\)\) \{' -and $inst -match "\*OrbitLive\.ps1\*")
+Check 'installer: -Uninstall stops and removes it' ($inst -match 'Stop-ScheduledTask -TaskPath \$TaskPath -TaskName \$LiveTaskName' -and $inst -match 'PolicySignInTaskName, \$LiveTaskName(, \$DoorTaskName)?\)\) \{' -and $inst -match "\*OrbitLive\.ps1\*")
 
 Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
 if ($fail -gt 0) { Write-Host "`n$fail FAILED" -ForegroundColor Red; exit 1 }

@@ -3,39 +3,59 @@
 A PC on another router, a branch line or a broadband connection can't reach the Orbit server at 192.168.5.67: that is a
 private address behind the office firewall (lab check, 6 Oct 2026: a PC on 192.168.0.247 behind 192.168.0.1 →
 192.168.2.1 → its ISP, public IP 103.163.63.199; Orbit Setup timed out on both Orbit addresses). Orbit already lists every
-network by itself; only the route is missing. It is fixed **once at the office**, not on each PC.
+network by itself; only the route is missing. It is fixed **once at the office**, with **one** forwarded port: the
+**outside door** (request 71, built in-house on this server; the sheet for the firewall team is
+`docs/setup/outside-door-safety.md`).
 
 ```
-PC on another network ──internet──►  office firewall, public 115.241.72.138
-                                          TCP 8443  ──►  192.168.5.67:8444   Orbit's outside entrance (agents only)
-                                          TCP 10051 ──►  192.168.5.67:10051  Zabbix (encrypted, PSK only)
+PC outside ──internet──► office firewall, public 115.241.72.138
+                          TCP 8443 ──► 192.168.5.67:8444  the door guard (Orbit-DoorGuard.ps1, on the host)
+                                         └─► 127.0.0.1:18444 ─(VM NAT)─► Caddy :8444, the door (per-PC certificates)
+                                                └─► the backend's tunnel ─► Caddy :8445 (agent paths) / Zabbix :10051
 ```
 
+- **One port.** Zabbix from outside goes through the same door (in the PC's tunnel), so 10051 is not forwarded.
 - **Outgoing traffic is allowed on every normal router**, so nothing changes on the other routers or the PCs' networks.
 - **Orbit Setup finds it by itself.** It tries 192.168.5.67 and 192.168.72.67 first, then the built-in public address
   (`agent\installer\orbit-public-address.txt`). Nobody types an address. A PC in the office never uses it.
-- **The installer** writes whichever address answered into the PC's hosts file (`orbit`, `mesh.orbit`), so Zabbix,
-  MeshCentral, the updater, the tray, screenshots and software installs all go the same way. Agent updates keep it.
 
-## The outside entrance (what is reachable from outside)
-Caddy listens on a second port, **8444** (host 8444 → VM 8444; 9444 on the Alt port set). It passes on only what the
-Orbit programs on a PC call (`infra/caddy/Caddyfile`, the `:8444` sites):
+## How a PC outside connects
+1. **Orbit Setup** (or the installer) reaches the door without a certificate: only the health check, Orbit Setup's
+   calls (an install code is needed) and the door certificate request answer there. The installer writes the address
+   that answered into the hosts file and keeps the public address in `installed.json` (`public_ip`).
+2. **The door client** (`agent\updater\OrbitDoor.ps1`, task "Orbit Door", SYSTEM, every 5 minutes when not running): in
+   the office it ends at once. Outside it makes a key in the machine store (not exportable), sends a certificate request
+   with the PC's update identity, and Orbit signs it when:
+   - the PC is approved (everything goes through), or waits on Pending, or
+   - it enrolled with an install code in the last 14 days (Orbit doesn't list it yet): then **only its monitoring data**
+     passes (Zabbix), which is how it shows up on Pending. After approval: everything.
+3. **The relay**: the door client listens on 127.0.0.1:8443 and 127.0.0.1:10051 and points the Orbit names (`orbit`,
+   `mesh.orbit`, ...) at 127.0.0.1. Every connection an Orbit program opens (updater, Orbit Live, tray, screenshots,
+   software downloads, the MeshCentral agent, the Zabbix agent) goes in its own tunnel: TLS to the public address with
+   the PC's certificate, then a WebSocket to `/api/door/tunnel?to=web|zabbix`. The programs' own TLS (pinned as in the
+   office) and Zabbix's own encryption run inside, unchanged. Nothing else on the PC changes.
+4. **Back in the office**, the door client sees an office address answer as Orbit and points the names there again.
+   A laptop installed in the office does the opposite when it leaves (it asks for its certificate then).
 
-| Reachable from outside | Never reachable from outside |
-|---|---|
-| `/api/health`; Orbit Setup's `/api/setup/info`, `/package`, `/enroll` (an install code is needed, and approval on Pending) | The dashboard pages, sign-in and every other `/api/...` route |
-| Everything under `/api/agent/` (update check and files, report, tray details, screenshot upload with a one-time token, software download with a one-time token, policies) | `/api/setup/download-info`, `/api/setup/Orbit-Setup.exe`, the installer's 1-hour link |
-| MeshCentral: `/agent.ashx` (the agent's connection, with its certificate check) and `/meshrelay.ashx` (remote sessions) | MeshCentral's web UI and `/meshagents` (agent downloads carry the group id); the Zabbix web UI |
+The certificate lasts 90 days; the PC renews it 30 days before the end. When Orbit refuses it (revoked, unknown after a
+restore) the PC drops it and asks again; while revoked, Orbit says no until a super admin clicks "Allow again".
 
-Everything else answers "Orbit: this address is only for the Orbit programs on office PCs." (403). The VM's NAT shows
-every client with one address, so the separate port is what tells "outside" apart. Checks:
-`infra\caddy\Test-OutsideEntrance.ps1` (real Caddy, stand-in services) and `backend/tests/test_outside_entrance.py`
-(the path list against the backend's routes: nothing that needs a signed-in user gets through).
+## What the door answers (Caddyfile, port 8444)
+| Without a certificate | With the PC's certificate | Never |
+|---|---|---|
+| `/api/health`; Orbit Setup's `/api/setup/info`, `/package`, `/enroll`; `/api/door/certificate` | `/api/door/tunnel` (the backend checks the certificate again: Orbit's, not revoked, PC not retired) | the dashboard and its API, `/api/agent/` directly, MeshCentral's and Zabbix's web UI, any other name than `orbit` |
 
-Outside requests are marked by Caddy (`X-Orbit-Entrance: outside`, removed on the office site) and the backend counts
-them in their own rate-limit buckets (`backend/app/entrance.py`), so a flood from the internet can't block the office
-PCs' update checks or Orbit Setup runs. A browser on `https://<public IP>:8443` sends the IP as its host name, which
-matches no site: it gets an empty page, never the dashboard.
+The guard's block-list question (`/api/door/guard`) passes only from this host. Behind the tunnel, Caddy's inside-only
+port 8445 passes the same agent paths as the office (`/api/agent/*`, Setup's calls, MeshCentral's `/agent.ashx` and
+`/meshrelay.ashx`), never the dashboard. Checks: `infra\caddy\Test-OutsideEntrance.ps1` (real Caddy, stand-ins),
+`backend/tests/test_outside_entrance.py` (the lists against the backend's routes), `backend/tests/test_door.py`,
+`infra\host\tests\Test-OrbitDoorGuard.ps1`, `agent\tests\Test-Door.ps1` and `infra\tests\Test-OutsideDoorEndToEnd.ps1`
+(the whole chain on this PC).
+
+**Limits and blocks**: the guard caps connections per address (200 open, 600 new a minute) and in total (2,000).
+20 refused attempts in 10 minutes block an address: 15 minutes, then 1 hour, 6 hours, 1 day, 7 days on repeats
+(Firewalls page → Outside door: counts, blocked addresses, Unblock, the never-block list). Alerts: a daily summary of
+refused attempts (info), each block (warning), a revoked PC trying again (critical).
 
 ## Check the public address first (with the firewall admin)
 - **115.241.72.138 must be a static IP that ends on the FortiGate itself** (not behind an ISP router's NAT, not a
@@ -46,101 +66,39 @@ matches no site: it gets an empty page, never the dashboard.
 - If the WAN port is an **SD-WAN member**, the policy's incoming interface is the SD-WAN zone.
 
 ## Before the port-forward opens (security, must be done)
-1. **Zabbix `psk-only`** (`infra\host\Set-OrbitZabbixPsk.ps1 -Mode psk-only`), after this PC and the trader PC run an
-   agent with the Zabbix key. With mode "both", anyone on the internet could send unencrypted data for a known host.
-2. **The test admin password replaced, and 2-step login on** for both super admins and in MeshCentral
+1. **The test admin password replaced, and 2-step login on** for both super admins and in MeshCentral
    (`BEFORE-ROLLOUT.md`, security review C3). The dashboard isn't reachable from outside, but this is the last line.
-3. **Install codes stay ON** (Admin → Install codes), so a stranger can't even put a PC on Pending.
-4. Recommended: the key change after the backup-folder exposure (security review C1) first, so no old key works.
+2. **Install codes stay ON** (Admin → Install codes): without a code nobody outside gets even a monitoring-only
+   certificate.
+3. Recommended: Zabbix `psk-only` (`infra\host\Set-OrbitZabbixPsk.ps1 -Mode psk-only`) and the key change after the
+   backup-folder exposure (security review C1).
 
 ## Steps to go live (in order)
 | # | Step | Who |
 |---|---|---|
-| 0 | `infra\caddy\Test-OutsideEntrance.ps1` passes on the commit (it validates the Caddyfile in both certificate modes and checks every allowed and refused path with a real Caddy) | Build |
-| 1 | Deploy the commit with the outside entrance: `infra\host\Update-OrbitVM.ps1 -Ref <commit>`. The new port recreates the Caddy container, so office dashboard and MeshCentral connections drop for a few seconds: **after market hours**. Nothing else changes for office PCs | Ops, with the live lock and the user's OK |
-| 2 | Give the running VM the new port, no restart: copy `infra\host\OrbitVM.Common.ps1` and `Orbit-VMControl.ps1` to `E:\Orbit-VM\bin`, then `infra\host\Invoke-OrbitVMControl.ps1 -Action addports -Name orbit-test -PortSet Main` → "added … outside". Check: `Test-NetConnection 192.168.5.67 -Port 8444` → True | Operator (no admin) |
-| 3 | Windows Firewall rules for 8444 and 10051 from any address: `infra\host\Setup-OrbitHost.ps1 -FirewallOnly` (admin PowerShell, about a minute, no restart). The host firewall is off today, so this keeps it working if someone turns it on | An admin |
-| 4 | The port-forward on the office firewall (below) | The firewall admin |
-| 5 | Check from a PC outside: `Test-NetConnection 115.241.72.138 -Port 8443` and `-Port 10051` → True; then, with the Orbit name (the entrance answers only to it): `curl.exe -sk --resolve orbit:8443:115.241.72.138 https://orbit:8443/api/health` → `{"status":"ok",…}`, and `curl.exe -sk --resolve orbit:8443:115.241.72.138 https://orbit:8443/` → "Orbit: this address is only for the Orbit programs on office PCs." A browser on `https://115.241.72.138:8443` shows an empty page: that is normal | Ops / user |
-| 6 | New Orbit Setup with the public address: `infra\tools\New-OrbitSetupExe.ps1 -Upload` (it reads `orbit-public-address.txt` and prints "Public address for PCs on other networks: …"), the installer zip and the release as usual (guide 07), then `Publish-OrbitSetupSite.ps1` | Ops |
-| 7 | On the outside PC: Orbit Setup → "Found the Orbit server at 115.241.72.138:8443" → install code, details → Pending → approve. One PC per network by hand; later the rest with "Install by IP" (a separate feature, not live yet) | User / IT |
-
-## The port-forward (for the firewall admin)
-**FortiGate (GUI):**
-1. *Policy & Objects → Virtual IPs → Create New → Virtual IP:* name `orbit-pub-https`, interface = the WAN port that
-   carries 115.241.72.138, external IP `115.241.72.138`, mapped IP `192.168.5.67`, **Port Forwarding** on, TCP,
-   external port **8443**, map to port **8444**.
-2. The same again: `orbit-pub-zabbix`, external port **10051** → map to port **10051**.
-3. *Policy & Objects → Firewall Policy → Create New:* incoming = that WAN port, outgoing = the port facing
-   192.168.5.x, source = the public IPs of the other lines where they are fixed (all only when they change),
-   destination = the two virtual IPs, service = TCP
-   **8444** and TCP **10051** (FortiOS checks the service after the translation, so the mapped ports), action ACCEPT,
-   NAT off, log all sessions.
-
-**FortiGate (CLI):**
-```
-config firewall vip
-    edit "orbit-pub-https"
-        set extintf "<WAN port>"
-        set extip 115.241.72.138
-        set mappedip "192.168.5.67"
-        set portforward enable
-        set extport 8443
-        set mappedport 8444
-    next
-    edit "orbit-pub-zabbix"
-        set extintf "<WAN port>"
-        set extip 115.241.72.138
-        set mappedip "192.168.5.67"
-        set portforward enable
-        set extport 10051
-        set mappedport 10051
-    next
-end
-config firewall service custom
-    edit "orbit-outside"
-        set tcp-portrange 8444 10051
-    next
-end
-config firewall policy
-    edit 0
-        set name "outside-pcs-to-orbit"
-        set srcintf "<WAN port>"
-        set dstintf "<port facing 192.168.5.x>"
-        set srcaddr "all"
-        set dstaddr "orbit-pub-https" "orbit-pub-zabbix"
-        set service "orbit-outside"
-        set schedule "always"
-        set action accept
-        set nat disable
-        set logtraffic all
-    next
-end
-```
-- Never forward 8443 to 192.168.5.67:**8443** (that is the full dashboard), never RDP (3389), never "all ports".
-- **Sophos:** a DNAT rule (Rules and policies → NAT rules) with the same two translations, plus a firewall rule that
-  allows the WAN zone to reach 192.168.5.67 on TCP 8444 and 10051.
-- Later the dashboard's firewall control can create and remove this itself ("Publish a server",
-  `docs/project/PHASE4-PLAN.md` §3.7).
+| 0 | The suites pass on the commit (above) | Build |
+| 1 | Deploy: `infra\host\Update-OrbitVM.ps1 -Ref <commit>`. The `door-ca` job makes the door CA (volume `orbit-door-ca`, in the nightly backup); Caddy is re-created (office dashboard and MeshCentral connections drop for a few seconds): **after market hours** | Ops, with the live lock and the user's OK |
+| 2 | Copy `infra\host\Orbit-VMControl.ps1`, `OrbitVM.Common.ps1` and `Orbit-DoorGuard.ps1` to `E:\Orbit-VM\bin`, and the Orbit root CA (`/opt/orbit/orbit-root-ca.crt`, also `agent\installer\bin\orbit-root-ca.crt`) to `E:\Orbit-VM\control\orbit-root-ca.crt` (the guard checks Orbit's certificate with it) | Operator (no admin) |
+| 3 | `infra\host\Invoke-OrbitVMControl.ps1 -Action door-on -Name orbit-test -PortSet Main`: the VM's rule "outside" moves to 127.0.0.1:18444 (no VM restart) and the door guard opens 8444. Check: `infra\host\Test-OrbitDoor.ps1` → all PASS | Operator (no admin) |
+| 4 | Restart-proof: the watchdog task ("\Orbit\Orbit VM autostart") keeps the guard running and starts it after a host restart, from its next start with the new `Orbit-VMControl.ps1` (the next host restart, or an admin ends and runs that task once: the VM keeps running). Until then the guard started in step 3 runs on its own | Admin (optional) |
+| 5 | Windows Firewall rules: `infra\host\Setup-OrbitHost.ps1 -FirewallOnly` (admin; removes the old "Zabbix agents on other networks" rule; the host firewall is off today, so this only keeps it working if someone turns it on) | An admin |
+| 6 | Agent release with `updater\OrbitDoor.ps1` (and the installer's "Orbit Door" task), then Orbit Setup with the public address: `infra\tools\New-OrbitSetupExe.ps1 -Upload`, the installer zip and the release as usual (guide 07), `Publish-OrbitSetupSite.ps1` | Ops |
+| 7 | The port-forward (`docs/setup/outside-door-safety.md`): **public 8443 → 192.168.5.67:8444, TCP, nothing else** | The firewall admin |
+| 8 | From a PC outside: `infra\tools\Test-OrbitDoorFromOutside.ps1 -PublicAddress 115.241.72.138` → all PASS | Ops / user |
+| 9 | On the outside PC: Orbit Setup → "Found the Orbit server at 115.241.72.138:8443" → install code, details → Pending (within a few minutes, through the door) → approve | User / IT |
 
 ## What works for a PC on another network
 Monitoring, RDP sessions, Remote (desktop, terminal, files), screenshots, restart/shutdown, scripts, software installs,
 messages, Windows updates, agent updates and the tray work as in the office. Limits:
 - **Wake-on-LAN** needs another Orbit PC on the same network (as in the office).
-- **MeshCentral's own agent updates** download from `/meshagents`, which stays closed from outside: such a PC updates
-  its MeshCentral agent with the next Orbit installer (or when it is in the office).
-- A PC that joined from outside and later moves into the office keeps the public address until its next agent update
-  (the update picks the office address again, its own subnet first). Meanwhile it works when the firewall allows
-  traffic from inside to its own public IP ("hairpin"); otherwise run Orbit Setup again there. The other way round, a
-  laptop installed in the office switches to the public address at its first agent update outside.
-- **Agent update packages** (`/api/agent/files`) can be downloaded from outside. They hold no secrets (they are
-  signed; the Zabbix key is only in the installer zip, which needs an install code), and `New-OrbitAgentPackage.ps1`
-  refuses `-IncludeMeshAgent` while a public address is set (the MeshCentral agent carries the group id).
-- Browsers on `https://<public IP>:8443` get the 403 sentence; Orbit's dashboard stays office-only (or over a VPN).
+- **MeshCentral's own agent updates** download from `/meshagents`, which is not passed: such a PC updates its
+  MeshCentral agent with the next Orbit installer (or when it is in the office).
+- Windows only for now: the Linux agent has no door client yet (a Linux PC outside needs a VPN).
 
 ## Undo
 - The firewall admin removes the port-forward: outside PCs go offline in Orbit, office PCs are untouched.
-- The port 8444 rule in the VM is harmless without the forward. To remove it anyway (operator, no admin, no restart):
-  `infra\host\Invoke-OrbitVMControl.ps1 -Action delport -Name orbit-test -Rule outside`.
+- On the server: `infra\host\Invoke-OrbitVMControl.ps1 -Action door-off` stops the guard and closes 8444 (it stays
+  closed after restarts until `door-on`). Check: `-Action door-status`.
+- A single PC: Revoke on its page (Overview → Outside door).
 - To build an Orbit Setup for the office only: `New-OrbitSetupExe.ps1 -PublicAddress none`, or leave only comments in
   `orbit-public-address.txt`.

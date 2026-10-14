@@ -286,9 +286,11 @@ def _setup_code(
     """The install code switch (app/setup.py require_code). On: exactly _checked_code; no code at all is 403
     code_required. Off: a valid code still counts (it preselects its branch / room and counts its use); a missing,
     unknown, expired or used-up one is ignored, so Orbit Setup 0.2.x (which always sends what was typed) keeps
-    working. (None, None): Setup goes without a code. Every call still counts towards ALL_CALLS."""
+    working. (None, None): Setup goes without a code. Every call still counts towards ALL_CALLS.
+    Through the outside door (entrance.is_outside) the switch does not matter: a valid install code is always needed,
+    so nobody on the internet can download the installer (it holds the Zabbix key and the MeshCentral agent)."""
     text = (raw or "").strip()
-    if st.require_code(db):
+    if st.require_code(db) or entrance.is_outside(request):
         if not text:
             wait = entrance.limiter(request, st.limiter_for(request.app.state)).hit("setup:all", *st.ALL_CALLS)
             if wait:

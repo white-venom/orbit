@@ -16,11 +16,13 @@ COPY app ./app
 
 # /srv/orbit-packages: the software library's installers; /srv/orbit-releases: agent release bundles uploaded on the
 # dashboard (named volumes; Docker copies each folder's owner into the new volume, so the backend's own user can
-# write them).
+# write them). /srv/orbit-door-ca: the outside door's CA key (private); /srv/orbit-door-pub: its certificate, which
+# Caddy reads (app/door_ca.py).
 RUN useradd --system --uid 10001 --home /app orbit \
-    && mkdir -p /app/data /srv/orbit-packages /srv/orbit-releases /srv/orbit-policy-key \
-    && chown -R orbit:orbit /app/data /srv/orbit-packages /srv/orbit-releases /srv/orbit-policy-key \
-    && chmod 0700 /srv/orbit-packages /srv/orbit-releases /srv/orbit-policy-key
+    && mkdir -p /app/data /srv/orbit-packages /srv/orbit-releases /srv/orbit-policy-key /srv/orbit-door-ca /srv/orbit-door-pub \
+    && chown -R orbit:orbit /app/data /srv/orbit-packages /srv/orbit-releases /srv/orbit-policy-key /srv/orbit-door-ca /srv/orbit-door-pub \
+    && chmod 0700 /srv/orbit-packages /srv/orbit-releases /srv/orbit-policy-key /srv/orbit-door-ca \
+    && chmod 0755 /srv/orbit-door-pub
 USER orbit
 
 ENV ORBIT_ENV=prod \

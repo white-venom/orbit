@@ -54,6 +54,9 @@ const child = spawn(python, ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0
     // Phase 2: the demo MeshCentral's online list and the job runner answer quickly in tests.
     ORBIT_MESH_SYNC_SECONDS: '5',
     ORBIT_JOBS_SECONDS: '1',
+    // The outside door's CA (request 71): a throw-away one per run, never in the backend folder.
+    ORBIT_DOOR_CA_DIR: join(dir, `door-ca-${port}`),
+    ORBIT_DOOR_PUB_DIR: join(dir, `door-pub-${port}`),
   },
 })
 
