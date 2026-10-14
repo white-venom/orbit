@@ -51,6 +51,9 @@ vitest 627, Playwright 233/235 (both reruns pass), all agent / infra / Linux sui
 - **Signing passphrase:** still the weak test one from 28 Sep (BEFORE-ROLLOUT row 41). The user changes it with
   `infra\tools\Set-OrbitSigningPassphrase.ps1` (same key; no PC reinstall). Never put it in files or chats.
 
+## Step 2b: fix stale marks in REQUESTS.md (cheap, do it with step 1's docs commit)
+Many rows still say 🟢 "in the ship" or "release 0.4.0" although they are live (0.3.0 on 6 Oct, 0.4.0 on 13 Oct): mark them ✅ (e.g. #6, #14–#21, #24 code part, #33, #39, #40, #42, #44 tools, #46, MCX, data clean-up, #45a/b/g/j, #57, #69, #72 Orbit side, #73, #75, #76, #77). After the 0.6.0 deploy also mark T1a, T2–T6, T7 server, T9, T10/T11 server parts ✅. Rows whose PC part waits for PC Helper 0.6.0 say so. The progress board reads these marks.
+
 ## Step 3: the queue (one helper at a time, REQUESTS.md "Queue")
 - **P2.13 request 98** ("Confirm it's you" lasts 5/15/30/60 min, default 30): a Sonnet helper was building it on
   `feature/next` in `..\Orbit-next` (from release/0.6.0; uncommitted work there). Check the tree, finish, test, merge into
