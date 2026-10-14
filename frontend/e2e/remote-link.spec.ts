@@ -3,7 +3,7 @@
 // device detail with page.route (it comes from the PC's agent and MeshCentral); the repair request is answered there
 // too (the demo server has no signed installer). 1440 px and 375 px, light and dark, no sideways scroll.
 import { expect, test, type Page } from '@playwright/test'
-import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage } from './helpers'
+import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, moreFilter, screenshot, settle, watchPage } from './helpers'
 
 async function bothThemes(page: Page, label: string) {
   for (const theme of ['light', 'dark'] as const) {
@@ -104,14 +104,15 @@ test('the Devices filter "Remote control broken"', async ({ page }) => {
   await apiLogin(page)
   await page.goto('/devices?remote=broken')
   await settle(page)
-  const select = page.getByRole('combobox', { name: 'Remote control' })
+  const select = await moreFilter(page, 'Remote control')
   await expect(select).toHaveValue('broken')
   await expect(select.locator('option:checked')).toHaveText('Remote control broken')
+  await page.keyboard.press('Escape')
   await page.setViewportSize({ width: 375, height: 812 })
   await settle(page)
   await expectNoOverflow(page, 'devices remote filter 375')
   await page.setViewportSize({ width: 1440, height: 900 })
-  await select.selectOption('')
+  await (await moreFilter(page, 'Remote control')).selectOption('')
   await expect(page).not.toHaveURL(/remote=/)
   watch.expectClean()
 })

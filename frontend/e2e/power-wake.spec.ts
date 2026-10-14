@@ -2,7 +2,7 @@
 // "Wake from sleep" card, the Power menu's wake state, Sleep's warning with the extra tick, "Fix wake settings" with
 // the network-drop tick, and the Devices list filter. axe light + dark, 1440 and 375 px.
 import { expect, test, type Page } from '@playwright/test'
-import { ADMIN, apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage } from './helpers'
+import { ADMIN, apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, moreFilter, screenshot, settle, watchPage } from './helpers'
 
 const SLEEP_TICK = 'I understand: someone at the PC must press its power button to wake it'
 
@@ -95,7 +95,7 @@ test.describe('wake from sleep', () => {
     // The Devices list filter.
     await page.goto('/devices?wake=no')
     await settle(page)
-    await expect(page.getByLabel('Wake from sleep')).toHaveValue('no')
+    await expect(await moreFilter(page, 'Wake from sleep')).toHaveValue('no')
     await expect(page.getByRole('link', { name: pc.hostname }).or(page.getByText(pc.hostname, { exact: true })).first()).toBeVisible()
     watch.expectClean()
   })

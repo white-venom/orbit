@@ -23,6 +23,7 @@ export function StatTile({
   loading,
   locked,
   emptyHint,
+  flat,
 }: {
   label: string
   value: number | null | undefined
@@ -35,12 +36,17 @@ export function StatTile({
   locked?: boolean
   /** Shown instead of the parts when `of` is 0, e.g. "No lines added yet" (so "0 of 0" is not a riddle). */
   emptyHint?: string
+  /**
+   * No box of its own: the tile sits in a shared card and is separated by hairlines (right and bottom edge; the card
+   * clips the outer ones). Calmer than one bordered box per number (UI tidy-up, PLACEMENT-PLAN §9).
+   */
+  flat?: boolean
 }) {
   const empty = !loading && of === 0 && !!emptyHint
   const head = (
     <>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium uppercase tracking-[0.04em] text-muted">{label}</span>
+        <span className={flat ? 'text-sm text-muted' : 'text-xs font-medium uppercase tracking-[0.04em] text-muted'}>{label}</span>
         {icon ? <span className="text-subtle [&_svg]:size-4">{icon}</span> : null}
       </div>
       {loading ? (
@@ -53,7 +59,7 @@ export function StatTile({
       )}
     </>
   )
-  const partCls = (p: StatPart) => cn('text-xs font-medium', p.value > 0 ? statusTextClass[p.kind] : 'text-subtle')
+  const partCls = (p: StatPart) => cn(flat ? 'text-xs' : 'text-xs font-medium', p.value > 0 ? statusTextClass[p.kind] : 'text-subtle')
   // "0 offline" is useful news; "0 not reported" (grey) is only noise.
   const shownParts = parts?.filter((p) => p.kind !== 'unknown' || p.value > 0) ?? []
   const partsRow = (links: boolean) =>
@@ -75,10 +81,12 @@ export function StatTile({
         )}
       </div>
     ) : null
-  const cls = 'block rounded-lg border border-border bg-surface p-4 transition-colors duration-[120ms]'
+  const cls = flat
+    ? 'block border-b border-r border-border bg-surface p-3 transition-colors duration-[120ms] sm:p-4'
+    : 'block rounded-lg border border-border bg-surface p-4 transition-colors duration-[120ms]'
   if (to)
     return (
-      <div className={cn(cls, 'relative hover:border-border-strong hover:bg-surface-2')}>
+      <div className={cn(cls, 'relative hover:bg-surface-2', !flat && 'hover:border-border-strong')}>
         {/* Stretched link: the whole tile opens `to`; part links sit on top of it. */}
         <Link to={to} className="block rounded-sm after:absolute after:inset-0 after:rounded-lg after:content-['']">
           {head}

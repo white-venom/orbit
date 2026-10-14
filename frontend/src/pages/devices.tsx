@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { Info, Plus, Search, X } from 'lucide-react'
+import { Info, Plus, Search, SlidersHorizontal, X } from 'lucide-react'
 import { useDevices, useTree } from '@/lib/queries'
 import { NO_CATEGORY_LABEL, readCategoryFilter, useCategories } from '@/lib/categories'
 import { useAuth } from '@/lib/auth'
@@ -39,6 +39,7 @@ import { EmptyState, ErrorState, Freshness, PageHeader, Skeleton } from '@/compo
 import { Input, NativeSelect } from '@/components/ui/form'
 import { StatusText } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
+import { Popover } from '@/components/ui/popover'
 import { Button } from '@/components/ui/button'
 import { DeviceTypeIcon, Mono, NoAgentBadge } from '@/components/domain'
 import { CategoryPill } from '@/components/category-pill'
@@ -148,6 +149,51 @@ export function DevicesPage() {
   )
   const agentOptions = useMemo(() => agentVersionOptions(devices.data?.items ?? []), [devices.data])
 
+  // The filters kept behind "More filters" (same labels, same URL parameters as before).
+  type Opt = { value: string; label: string }
+  const fromList = (list: readonly Opt[]): Opt[] => list.map((f) => ({ value: f.value, label: f.label }))
+  const moreFilters: { key: string; label: string; value: string; options: Opt[] }[] = [
+    {
+      key: 'category',
+      label: 'Category',
+      value: String(category ?? ''),
+      options: [
+        { value: '', label: 'All categories' },
+        { value: '0', label: NO_CATEGORY_LABEL },
+        ...(categories.data?.items ?? []).map((c) => ({ value: String(c.id), label: c.name })),
+      ],
+    },
+    { key: 'antivirus', label: 'Antivirus', value: String(antivirus ?? ''), options: [{ value: '', label: 'Any antivirus' }, ...fromList(ANTIVIRUS_FILTERS)] },
+    {
+      key: 'activation',
+      label: 'Windows activation',
+      value: String(activation ?? ''),
+      options: [{ value: '', label: 'Any Windows activation' }, ...fromList(ACTIVATION_FILTERS)],
+    },
+    { key: 'remote', label: 'Remote control', value: String(remote ?? ''), options: [{ value: '', label: 'Any remote control' }, ...fromList(REMOTE_FILTERS)] },
+    {
+      key: 'monitors',
+      label: 'Monitors',
+      value: String(monitorsFilter ?? ''),
+      options: [{ value: '', label: 'Any number of monitors' }, ...fromList(MONITOR_FILTERS)],
+    },
+    { key: 'wake', label: 'Wake from sleep', value: String(wake ?? ''), options: [{ value: '', label: 'Any wake from sleep' }, ...fromList(WAKE_FILTERS)] },
+    {
+      key: 'agent',
+      label: 'Orbit agent version',
+      value: String(agentFilter ?? ''),
+      options: [
+        { value: '', label: 'Any Orbit agent' },
+        ...(agentFilter && agentFilter !== NO_AGENT_FILTER && !agentOptions.includes(agentFilter)
+          ? [{ value: agentFilter, label: `Orbit agent ${agentFilter}` }]
+          : []),
+        ...agentOptions.map((v) => ({ value: v, label: `Orbit agent ${v}` })),
+        { value: NO_AGENT_FILTER, label: 'No Orbit agent' },
+      ],
+    },
+  ]
+  const moreActive = moreFilters.filter((f) => f.value !== '')
+
   // Picked columns show at every width (the table scrolls sideways in its card, the hostname stays pinned);
   // the default set hides its less important columns on small screens. Status always hides on phones,
   // where the hostname cell shows it. The type is a small line under the hostname unless its column is picked.
@@ -205,18 +251,20 @@ export function DevicesPage() {
         }
       >
         <Card className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2 border-b border-border p-3">
-            <div className="relative min-w-[200px] flex-1">
+          {/* Filters: the three everyday ones stay in the bar; the rest sit in "More filters" (one click). A filter that is
+              switched on shows as a chip below, so it is never hidden. */}
+          <div className="flex flex-wrap items-center gap-2 px-3 pb-2 pt-3">
+            <div className="relative min-w-[200px] flex-[2_1_14rem]">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
               <Input
                 aria-label="Search devices"
                 placeholder="Hostname, IP, serial or user…"
-                className="pl-8"
+                className="pl-8 max-sm:h-11"
                 value={q}
                 onChange={(e) => set('q', e.target.value)}
               />
             </div>
-            <NativeSelect aria-label="Type" className="w-44" value={type} onChange={(e) => set('type', e.target.value)}>
+            <NativeSelect aria-label="Type" className="min-w-0 flex-[1_1_8rem] max-sm:h-11 sm:w-40 sm:flex-none" value={type} onChange={(e) => set('type', e.target.value)}>
               <option value="">All types</option>
               {TYPES.map((t) => (
                 <option key={t} value={t}>
@@ -224,22 +272,13 @@ export function DevicesPage() {
                 </option>
               ))}
             </NativeSelect>
-            <NativeSelect aria-label="Category" className="w-44" value={category} onChange={(e) => set('category', e.target.value)}>
-              <option value="">All categories</option>
-              <option value="0">{NO_CATEGORY_LABEL}</option>
-              {(categories.data?.items ?? []).map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </NativeSelect>
-            <NativeSelect aria-label="Status" className="w-36" value={online} onChange={(e) => set('online', e.target.value)}>
+            <NativeSelect aria-label="Status" className="min-w-0 flex-[1_1_8rem] max-sm:h-11 sm:w-32 sm:flex-none" value={online} onChange={(e) => set('online', e.target.value)}>
               <option value="">Any status</option>
               <option value="online">Online</option>
               <option value="offline">Offline</option>
               <option value="unknown">Unknown</option>
             </NativeSelect>
-            <NativeSelect aria-label="Internet" className="w-48" value={internet} onChange={(e) => set('internet', e.target.value)}>
+            <NativeSelect aria-label="Internet" className="min-w-0 flex-[1_1_8rem] max-sm:h-11 sm:w-40 sm:flex-none" value={internet} onChange={(e) => set('internet', e.target.value)}>
               <option value="">Any internet</option>
               <option value="internet_ok">Internet OK</option>
               <option value="lan_only">LAN only</option>
@@ -247,63 +286,44 @@ export function DevicesPage() {
               <option value="offline">Offline</option>
               <option value="unknown">Unknown</option>
             </NativeSelect>
-            <NativeSelect aria-label="Antivirus" className="w-48" value={antivirus} onChange={(e) => set('antivirus', e.target.value)}>
-              <option value="">Any antivirus</option>
-              {ANTIVIRUS_FILTERS.map((f) => (
-                <option key={f.value} value={f.value}>
-                  {f.label}
-                </option>
-              ))}
-            </NativeSelect>
-            <NativeSelect
-              aria-label="Windows activation"
-              className="w-52"
-              value={activation}
-              onChange={(e) => set('activation', e.target.value)}
+            <Popover
+              title="More filters"
+              className="w-72 max-h-[min(32rem,var(--radix-popover-content-available-height))]"
+              trigger={
+                <Button size="sm" variant="secondary" icon={<SlidersHorizontal />} className="max-sm:h-11">
+                  More filters
+                  {moreActive.length > 0 ? (
+                    <span className="rounded-full bg-primary px-1.5 text-xs font-medium tabular-nums text-on-primary">{moreActive.length}</span>
+                  ) : null}
+                </Button>
+              }
             >
-              <option value="">Any Windows activation</option>
-              {ACTIVATION_FILTERS.map((f) => (
-                <option key={f.value} value={f.value}>
-                  {f.label}
-                </option>
-              ))}
-            </NativeSelect>
-            <NativeSelect aria-label="Remote control" className="w-52" value={remote} onChange={(e) => set('remote', e.target.value)}>
-              <option value="">Any remote control</option>
-              {REMOTE_FILTERS.map((f) => (
-                <option key={f.value} value={f.value}>
-                  {f.label}
-                </option>
-              ))}
-            </NativeSelect>
-            <NativeSelect aria-label="Monitors" className="w-48" value={monitorsFilter} onChange={(e) => set('monitors', e.target.value)}>
-              <option value="">Any number of monitors</option>
-              {MONITOR_FILTERS.map((f) => (
-                <option key={f.value} value={f.value}>
-                  {f.label}
-                </option>
-              ))}
-            </NativeSelect>
-            <NativeSelect aria-label="Wake from sleep" className="w-48" value={wake} onChange={(e) => set('wake', e.target.value)}>
-              <option value="">Any wake from sleep</option>
-              {WAKE_FILTERS.map((f) => (
-                <option key={f.value} value={f.value}>
-                  {f.label}
-                </option>
-              ))}
-            </NativeSelect>
-            <NativeSelect aria-label="Orbit agent version" className="w-48" value={agentFilter} onChange={(e) => set('agent', e.target.value)}>
-              <option value="">Any Orbit agent</option>
-              {agentFilter && agentFilter !== NO_AGENT_FILTER && !agentOptions.includes(agentFilter) ? (
-                <option value={agentFilter}>Orbit agent {agentFilter}</option>
-              ) : null}
-              {agentOptions.map((v) => (
-                <option key={v} value={v}>
-                  Orbit agent {v}
-                </option>
-              ))}
-              <option value={NO_AGENT_FILTER}>No Orbit agent</option>
-            </NativeSelect>
+              <div className="flex flex-col gap-3 p-3">
+                {moreFilters.map((f) => (
+                  <label key={f.key} className="flex flex-col gap-1">
+                    <span className="text-xs text-muted">{f.label}</span>
+                    <NativeSelect aria-label={f.label} className="max-sm:h-11" value={f.value} onChange={(e) => set(f.key, e.target.value)}>
+                      {f.options.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </label>
+                ))}
+              </div>
+            </Popover>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 pb-2">
+            <span className="text-xs text-subtle">
+              {devices.data ? `${monitorsFilter || agentFilter ? (rows?.length ?? 0) : devices.data.total} devices` : null}
+            </span>
+            {moreActive.map((f) => (
+              <Button key={f.key} size="sm" variant="secondary" icon={<X />} onClick={() => set(f.key, null)}>
+                <span className="sr-only">Clear filter: </span>
+                {f.label}: {f.options.find((o) => o.value === f.value)?.label ?? f.value}
+              </Button>
+            ))}
             {notReported ? (
               <Button size="sm" variant="secondary" icon={<X />} onClick={() => set('not_reported', null)}>
                 <span className="sr-only">Clear filter: </span>
@@ -322,10 +342,7 @@ export function DevicesPage() {
                 {DATA_SORT_LABEL}
               </Button>
             ) : null}
-            <div className="ml-auto flex items-center gap-2">
-              <span className="text-xs text-subtle">
-                {devices.data ? `${monitorsFilter || agentFilter ? (rows?.length ?? 0) : devices.data.total} devices` : null}
-              </span>
+            <div className="ml-auto">
               <ColumnChooser
                 columns={DEVICE_COLUMNS}
                 visible={shownCols}

@@ -564,7 +564,7 @@ export function TopDataUsersCard({ className }: { className?: string }) {
             <li key={u.device_id}>
               <Link
                 to={`/devices/${u.device_id}?tab=network`}
-                className="grid grid-cols-[1.5rem_minmax(0,1fr)_auto] items-center gap-x-3 border-b border-border px-4 py-2.5 transition-colors duration-[120ms] last:border-0 hover:bg-surface-2"
+                className="grid grid-cols-[1.5rem_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-2.5 transition-colors duration-[120ms] hover:bg-surface-2"
               >
                 <span className="text-sm tabular-nums text-subtle">{i + 1}</span>
                 <span className="min-w-0">
