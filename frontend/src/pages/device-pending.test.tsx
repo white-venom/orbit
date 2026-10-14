@@ -1,4 +1,4 @@
-// The "waiting for approval" notice on a device page: the normal text for a PC with the agent, and a different one for
+﻿// The "waiting for approval" notice on a device page: the normal text for a PC with the agent, and a different one for
 // a PC known only from Remote Desktop sessions (no data yet; PC Helper install offered).
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
@@ -49,7 +49,7 @@ async function setup(me: User, rdpOnly: boolean) {
       </QueryClientProvider>
     </MemoryRouter>,
   )
-  await screen.findByText(rdpOnly ? 'Seen only through Remote Desktop' : 'Waiting for approval')
+  await screen.findByText(rdpOnly ? /Seen only through Remote Desktop/ : /Waiting for approval/)
 }
 
 afterEach(() => {
