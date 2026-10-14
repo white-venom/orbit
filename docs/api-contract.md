@@ -275,6 +275,7 @@ Switch = {
 ```
 DeviceUser = {
   session_id, username, domain|null, state: session_state, logon_at|null, idle_seconds|null,
+  locked_at|null,                    // screen locked since (the user's newest lock, no unlock after it, since the logon)
   client_name|null, client_ip|null,                                   // remote sessions (CLIENTNAME + address)
   client_device_id|null, client_branch_name|null, client_room_name|null,   // client PC matched like RDP sessions
   cpu_pct|null,                      // share of the whole machine (all cores), average over the last ~60 s
@@ -1340,13 +1341,14 @@ What was copied on the Windows PCs (the Orbit tray app, every session) and which
 | GET | `/reports/clipboard/{id}` | – | `ClipDetail`; 404 when unknown or outside the manage scope. A record **with a preview**: audit `report.clipboard_preview_view` (target device) `{id, at, user, hostname}` |
 
 ```
-ClipKind = "text" | "files" | "image" | "other" | "excluded" | "throttled" | "usb"
+ClipKind = "text" | "files" | "image" | "other" | "excluded" | "throttled" | "usb" | "unsupported"   // unsupported: a Linux session where copies can't be recorded
 ClipRow = { id, at, device_id, hostname, alias|null, branch_name|null, room_name|null, username, session_id|null, kind: ClipKind,
             app|null,                       // process name; "rdpclip" = came from the PC the user connects from, "mstsc" = came from an RDP session
             length|null,                    // text: characters
             files_count|null, files_bytes|null,   // files / usb (bytes of the listed files)
             image_w|null, image_h|null, drive|null,   // drive: usb, "E: (KINGSTON)"
-            has_preview: bool }             // the list never carries the text
+            has_preview: bool,              // the list never carries the text
+            reason|null }                   // unsupported: "wayland" | "no_x11"
 ClipDetail = ClipRow & { window_title|null, sha256|null, files: [{name, size|null}] (≤ 50), format|null, preview|null }
 ClipboardReport = { start, end, as_of,
                     summary: { copies, usb_files, pcs, users, excluded, throttled },   // copies = text + files + image + other + excluded
@@ -1355,6 +1357,7 @@ ClipboardReport = { start, end, as_of,
                     top_users: [{ username, copies, usb_files }] (≤ 10), top_apps: [{ app, copies }] (≤ 10),
                     items: ClipRow[] (newest first, ≤ 2000), total_rows, truncated, note }
 ```
+- Linux PCs (X11 sessions; agent `agent/linux/clip`): the records come by push (`POST /agent/push` "clipboard"), checked and stored the same way; a Wayland session is one `unsupported` row (reason `wayland`).
 - Data: the agent item `orbit.clipboard` (`docs/zabbix-items.md`), read every minute by `clipboard_loop` (zabbix mode), each record kept once per device (`key`). A preview is kept only while the device's `clipboard_log` is `preview` (enforced); it is dropped on arrival otherwise. The restriction setting `clipboard_log` (off | metadata | preview, default metadata): `docs/policy-contract.md` section 6.
 
 ### Message to PCs, Windows Update install
@@ -1648,6 +1651,7 @@ Tiny "this changed" messages, never data: the browser refetches through the norm
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
 | GET | `/live/stream` | `last?` (the last message id this tab saw; an automatic reconnect sends `Last-Event-ID` instead) | `text/event-stream` (`Cache-Control: no-cache, no-transform`). Session cookie like every dashboard route (401 without; the sign-in is checked again every minute and the stream ends when it is no longer valid). Starts with `retry: 5000`, then `{"t":"hello"}`, or `{"t":"resync"}` when messages were sent since `last`. Frames `id: <n>` + `data: <Message>`; a comment `: hb` every 20 s. Ends after 30 minutes (the browser reconnects). 429 `too_many_streams` past 8 per user or 300 in all. |
-| POST | `/agent/push` | `{device_key, kinds: ("usb"\|"sessions"\|"idle")[] (1-3), at?, usb?: <the orbit.usb JSON, {events: [...]}>}`, at most 64 KB; `Authorization: Orbit-Agent <update identity>` (as `/agent/policy`: never claimed here, failed checks counted apart) | `{stored}` (new USB events). 401 no identity; 403 `agent_identity_mismatch` / `agent_identity_unknown`; 404 `unknown_device`; 413 `too_large`; 422 an unknown kind or a bad body; 429 past 20 per device per minute or 600 in all (`Retry-After`). Only the USB kinds of `usb.events` are stored, deduplicated by `key` with the Zabbix item `orbit.usb`, and turned into alerts at once. "sessions" / "idle" only tell open dashboards to refresh. |
+| POST | `/agent/push` | `{device_key, kinds: ("usb"\|"sessions"\|"idle"\|"logons"\|"clipboard")[] (1-6), at?, usb?: <the orbit.usb JSON, {events: [...]}>, logons?: <orbit.logons entries, at most 100>, clipboard?: <the orbit.clipboard JSON, {records: [...]}>}`, or `{device_key, kinds: ["details"], details: {inventory: <orbit.inventory>, ips?: <orbit.ips>}}`; at most 64 KB; `Authorization: Orbit-Agent <update identity>` (as `/agent/policy`: never claimed here, failed checks counted apart) | `{stored}` (new USB events); a details push `{stored: 0, details: "created"\|"updated"\|"known"\|"waiting"}`. 401 no identity; 403 `agent_identity_mismatch` / `agent_identity_unknown`; 404 `unknown_device`; 409 (details) `identity_in_use`, `key_in_use` (another device has this key in another spelling) or `identity_conflict` (the sync would have touched another device or opened an identity claim); 413 `too_large`; 422 an unknown kind, a bad body, "details" with another kind, or an inventory that doesn't name exactly the device's (or the enrollment's) key; 429 past 20 per device per minute or 600 in all (`Retry-After`; details: 6 per device per hour, 120 per minute in all, failures in their own bucket, the outside entrance's in buckets of their own; new devices from the outside entrance: 5 per source address and 30 in all per hour, then one alert `device.pending_flood`). Only the USB kinds of `usb.events` are stored, deduplicated by `key` with the Zabbix item `orbit.usb`, and turned into alerts at once. "sessions" / "idle" only tell open dashboards to refresh. "logons": only `lock` / `unlock` are stored (Windows Orbit Live, Security 4800 / 4801, with `session_id` = the Windows session, kept in `logon_events.session_id`, migration 0034), by the orbit.logons code (`map_logons`, `store_logons`: the item's copy is stored once). "clipboard": the Linux copy records, stored like the Zabbix ones (`clipboard.store_pushed`: the device's `clipboard_log` level, dedupe by `key`). "details": the PC's orbit.inventory + orbit.ips right after its install (`app/agent_details.py`): applied by the Zabbix host sync itself (`sync_hosts` with a one-host stand-in), only while Orbit has no inventory for it (else `known`); only to the device the identity owns, or to the one new Pending device Orbit Setup enrolled for it (an identity another device has: 409); never through another device's Zabbix host or a `ZABBIX-<name>` placeholder (the sync drops that placeholder once the host's own inventory names the key). |
+| GET | `/agent/live-settings` | `?device_key=`; `Authorization: Orbit-Agent <update identity>` | `{clipboard_log: "off"\|"metadata"\|"preview"}`: what the Linux copy recorder may record (restrictions' effective `clipboard_log`, else `metadata`). 401 / 403 / 404 as above; 429 past 10 per device per 10 minutes or 300 per minute in all. |
 
 `Message`: `{"t":"device","id":<device id>,"what":["status"|"events"|"sessions"|"logons"|"idle"]}` (only for devices in the user's scope, with `devices.view` or `rdp.view`), `{"t":"devices"}` (more than 50 devices changed at once; same rights), `{"t":"alerts"}` (`alerts.view`), `{"t":"placement"}` (`placement.view`), `{"t":"sessions"}` (`rdp.view`), `{"t":"resync"}`, `{"t":"hello"}`.

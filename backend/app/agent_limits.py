@@ -12,6 +12,7 @@ from contextlib import contextmanager
 
 from fastapi import FastAPI, Request
 
+from . import entrance
 from .agent_updates import RateLimiter
 from .errors import ApiError
 
@@ -34,7 +35,9 @@ def count_failures(request: Request, key: str) -> Iterator[None]:
     try:
         yield
     except ApiError:
-        lim = fail_limiter(request.app)
+        # Requests from the outside entrance fail in buckets of their own (app/entrance.py): a flood of bad calls from
+        # the internet never makes the office PCs' ordinary 403 / 404 answers turn into 429.
+        lim = entrance.limiter(request, fail_limiter(request.app))
         wait = lim.hit("fail:global", *FAIL_GLOBAL_LIMIT) or lim.hit(f"fail:{key}", *FAIL_LIMIT)
         if wait:
             raise ApiError(

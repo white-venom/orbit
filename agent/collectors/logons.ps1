@@ -1,9 +1,10 @@
 # logons.ps1 - Zabbix key orbit.logons (every 5 min)
 # Reads new logon-related events from the Windows Security log since the previous run and prints
 # a compact JSON array (oldest first):
-#   [{at, event, user, domain, logon_type, source_ip, source_host, logon_id}]
+#   [{at, event, user, domain, logon_type, source_ip, source_host, logon_id, session_id}]
 # event: logon (4624, logon types 2/7/10/11) | failed (4625, types 2/10) | logoff (4647, and 4634
 #        types 2/10/11 when no 4647 was seen for that logon id) | lock (4800) | unlock (4801).
+# session_id: the Windows session of a lock / unlock (their SessionId), else null (the same entry Orbit Live pushes).
 # Machine accounts (ending in $), SYSTEM, LOCAL SERVICE, NETWORK SERVICE, ANONYMOUS LOGON,
 # DWM-* and UMFD-* are skipped. The second event of an admin's linked logon pair is skipped.
 # Feeds the login history (req 24): LogonEvent rows in the Orbit DB (the backend de-duplicates).
@@ -155,6 +156,8 @@ foreach ($r in $raw) {
     }
     if (-not $kind) { continue }
     $domain = Get-CleanValue (Get-Data $r 'TargetDomainName')
+    $sessionId = $null; $sv = 0
+    if (($kind -eq 'lock' -or $kind -eq 'unlock') -and [int]::TryParse((Get-Data $r 'SessionId'), [ref]$sv) -and $sv -ge 0 -and $sv -le 65535) { $sessionId = $sv }
     [void]$out.Add([ordered]@{
         at          = ConvertTo-OrbitIso $r.At
         event       = $kind
@@ -164,6 +167,7 @@ foreach ($r in $raw) {
         source_ip   = $srcIp
         source_host = $srcHost
         logon_id    = $logonId
+        session_id  = $sessionId
     })
 }
 

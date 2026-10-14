@@ -65,7 +65,12 @@ All of them need **Windows admin rights on the PC** once.
    - Hosts file: one line `<IP>  orbit mesh.orbit zabbix.orbit n8n.orbit  # orbit-agent ...`, for the IP that answered.
    - Root CA: pinned for the auto-updates (`C:\Program Files\Orbit\orbit-root-ca.crt`); added to *Local Computer → Trusted Root Certification Authorities* only with `-TrustRootCa`.
    - Zabbix Agent 2 config: `ServerActive=orbit:10051`, `HostMetadata=orbit;<role>;key=<device_key>`, `HostInterface=<the PC's IP>`.
-   - MeshCentral agent, scheduled tasks (session helper, tray icon, Windows Update scan, agent update) and collectors.
+   - MeshCentral agent, scheduled tasks (session helper, tray icon, Windows Update scan, agent update, Orbit Live) and collectors.
+   - Audit policy: the subcategory **"Other Logon/Logoff Events"** (Success only) is turned on, so Windows logs the
+     PC's lock and unlock (4800 / 4801) for the login history and Orbit Live. Nothing else in the audit policy changes.
+     When it was already on, Orbit leaves it to its owner; when Orbit turned it on (`C:\ProgramData\Orbit\lock-audit.json`
+     says so), updates keep it on and `-Uninstall` turns it off again. Check:
+     `auditpol /get /subcategory:{0CCE921C-69AE-11D9-BED3-505054503030}`.
 5. Check `C:\ProgramData\Orbit\install.log`. The last line should be `=== Orbit install finished OK ===`. `C:\ProgramData\Orbit\installed.json` shows the chosen IP, port set, metadata and interface.
 6. Open `https://orbit:8443` in a browser on the PC. With `-TrustRootCa` (PCs of dashboard users) there is no certificate warning; other PCs show one, which is expected.
 

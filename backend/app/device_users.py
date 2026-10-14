@@ -19,14 +19,16 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from .agent_updates import agent_version_for, parse_version
-from .models import Device, RdpSession, Room
+from .models import Device, LogonEvent, RdpSession, Room
 from .providers.base import LiveUser, LiveUsers, Provider
 from .rdp_clients import NETBIOS_LEN, is_rdp_only
 from .schemas import DeviceUserOut, ScreenOut, UserAppOut, UserLoadOut, UsersTotalsOut
-from .timeutil import as_utc, utcnow
+from .timeutil import as_utc, parse_ts, utcnow
 
 # Device types that run Windows with the Orbit agent (and so can report logged-in users).
 USER_DEVICE_TYPES = ("pc", "server", "rdp_server", "shared_pc", "rdp_client")
+LOCK_LOOKBACK = timedelta(days=7)  # a lock older than this (without an unlock seen) is not shown
+LOCK_UNKNOWN_LOGON = timedelta(days=1)  # ... and older than this when the session's logon time is not known
 
 HELPER_NOTE = "Old session helper: work hours for this user may be missing until they sign out once"
 # A new session's helper writes its first file within a minute: no note before that.
@@ -100,7 +102,13 @@ def _client_devices(db: Session, d: Device, lu: LiveUsers) -> dict[int, Device]:
     return out
 
 
-def user_out(u: LiveUser, total_mb: float | None, client: Device | None, note: str | None = None) -> DeviceUserOut:
+def user_out(
+    u: LiveUser,
+    total_mb: float | None,
+    client: Device | None,
+    note: str | None = None,
+    locked_at: datetime | None = None,
+) -> DeviceUserOut:
     room = client.room if client is not None else None
     return DeviceUserOut(
         session_id=u.session_id,
@@ -109,6 +117,7 @@ def user_out(u: LiveUser, total_mb: float | None, client: Device | None, note: s
         state=u.state,  # type: ignore[arg-type]
         logon_at=u.logon_at,
         idle_seconds=u.idle_seconds,
+        locked_at=locked_at,
         client_name=u.client_name,
         client_ip=u.client_ip,
         client_device_id=client.id if client is not None else None,
@@ -140,6 +149,56 @@ def totals_out(lu: LiveUsers) -> UsersTotalsOut:
     )
 
 
+def _when(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        return as_utc(value)
+    return parse_ts(value) if isinstance(value, str) else None
+
+
+def lock_times(db: Session, device_id: int, users: list[LiveUser], now: datetime) -> dict[int, datetime]:
+    """Session id -> since when its screen is locked: the newest lock with no unlock after it, and not from before the
+    session's logon (Windows 4800 / 4801, through orbit.logons and Orbit Live). Events that carry their Windows session
+    (agents from this release on) count only for that session, so two sessions of one user are told apart; older events
+    count for the user's sessions, and only within a day when the logon time is not known. A disconnected session is
+    never shown as locked (it says "Disconnected")."""
+    names = {u.username.lower() for u in users if u.username}
+    if not names:
+        return {}
+    who = func.lower(LogonEvent.username)
+    rows = db.execute(
+        select(who, LogonEvent.session_id, LogonEvent.event, func.max(LogonEvent.at))
+        .where(
+            LogonEvent.device_id == device_id,
+            LogonEvent.event.in_(("lock", "unlock")),
+            LogonEvent.at >= now - LOCK_LOOKBACK,
+            who.in_(names),
+        )
+        .group_by(who, LogonEvent.session_id, LogonEvent.event)
+    ).tuples()
+    newest: dict[tuple[str, int | None], dict[str, datetime]] = {}
+    for name, session_id, event, at in rows:
+        when = _when(at)
+        if when is not None:
+            newest.setdefault((str(name), session_id), {})[str(event)] = when
+    out: dict[int, datetime] = {}
+    for u in users:
+        name = u.username.lower()
+        seen = newest.get((name, u.session_id))
+        if seen is None:
+            if any(k[0] == name and k[1] is not None for k in newest):
+                continue  # this user's locks name their sessions, and none is this one
+            seen = newest.get((name, None), {})
+            if u.logon_at is None:  # no logon time to compare with: only a recent lock counts
+                seen = {k: v for k, v in seen.items() if v >= now - LOCK_UNKNOWN_LOGON}
+        lock, unlock = seen.get("lock"), seen.get("unlock")
+        if lock is None or u.state == "disconnected" or (unlock is not None and unlock >= lock):
+            continue
+        if u.logon_at is not None and lock < as_utc(u.logon_at):
+            continue  # a lock of an earlier session
+        out[u.session_id] = lock
+    return out
+
+
 def users_info(db: Session, provider: Provider, d: Device) -> tuple[list[DeviceUserOut], UsersTotalsOut | None]:
     """(users busiest first, machine totals). ([], None) when there is no fresh data or no agent."""
     if not has_users(d) or d.state == "retired":
@@ -150,8 +209,9 @@ def users_info(db: Session, provider: Provider, d: Device) -> tuple[list[DeviceU
     clients = _client_devices(db, d, lu)
     agent = agent_version_for(db, d) if any(u.helper_reported for u in lu.users) else None
     now = utcnow()
+    locks = lock_times(db, d.id, lu.users, now)
     users = [
-        user_out(u, lu.mem_total_mb, clients.get(u.session_id), helper_note(u, agent, now))
+        user_out(u, lu.mem_total_mb, clients.get(u.session_id), helper_note(u, agent, now), locks.get(u.session_id))
         for u in busiest_first(lu.users)
     ]
     return users, totals_out(lu)

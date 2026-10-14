@@ -674,6 +674,7 @@ copy_files() {
         done
         # The signed updater (run as root by orbit-agent-update.timer; agent/linux/updater/orbit_updater.py).
         do_run install -m 0644 -o root -g root "$SCRIPT_DIR/updater/orbit_updater.py" "$PREFIX/updater/orbit_updater.py"
+        copy_live_files
         if [ -f "$SCRIPT_DIR/README.md" ]; then do_run install -m 0644 -o root -g root "$SCRIPT_DIR/README.md" "$PREFIX/README.md"; fi
         log "Orbit files copied to $PREFIX (version $ORBIT_VERSION)"
     fi
@@ -766,6 +767,59 @@ setup_update_timer() {
     done
     do_run systemctl daemon-reload
     do_run systemctl enable --now orbit-agent-update.timer
+}
+
+# ---------------------------------------------------------------- Orbit Live (docs/live-updates.md)
+# orbit-live.service (root): instant pushes (sign-ins, USB, in use / away), the machine's details right after the
+# install, and the copy records of the desktop sessions, which the recorder /opt/orbit/clip/orbit_clip.py (started in
+# every desktop session by /etc/xdg/autostart/orbit-clip.desktop) hands over on /run/orbit/clip.sock.
+LIVE_UNIT=orbit-live.service
+CLIP_AUTOSTART=/etc/xdg/autostart/orbit-clip.desktop
+
+copy_live_files() {
+    local f
+    [ -f "$SCRIPT_DIR/updater/orbit_live.py" ] || return 0
+    do_run install -d -m 0755 -o root -g root "$PREFIX/clip"
+    do_run install -m 0644 -o root -g root "$SCRIPT_DIR/updater/orbit_live.py" "$PREFIX/updater/orbit_live.py"
+    for f in orbit_clip.py orbit-clip.desktop; do
+        do_run install -m 0644 -o root -g root "$SCRIPT_DIR/clip/$f" "$PREFIX/clip/$f"
+    done
+    do_run install -m 0644 -o root -g root "$SCRIPT_DIR/systemd/$LIVE_UNIT" "$PREFIX/systemd/$LIVE_UNIT"
+}
+
+# Set up at the end of a run, once installed.json is written. On an update (inside orbit-agent-update.service) the
+# service is restarted, so the new files run at once. Never fails the install: without it the dashboard updates
+# through Zabbix as before.
+setup_live_service() {
+    local st
+    if [ ! -f "$PREFIX/updater/orbit_live.py" ] && [ "$DRY" -eq 0 ]; then
+        warn "No $PREFIX/updater/orbit_live.py: Orbit Live (instant updates, copy report) is off"
+        return 0
+    fi
+    st=$(setup_py render --template "$SCRIPT_DIR/systemd/$LIVE_UNIT" --out "$UNIT_DIR/$LIVE_UNIT" \
+        ${DRY_ARGS[@]+"${DRY_ARGS[@]}"} "PYTHON=$PY") || { warn "Unit $LIVE_UNIT not written"; return 0; }
+    log "Unit $LIVE_UNIT: $st"
+    [ "$DRY" -eq 1 ] || chmod 0644 "$UNIT_DIR/$LIVE_UNIT"
+    do_run systemctl daemon-reload
+    do_run systemctl enable "$LIVE_UNIT" || warn "Could not enable $LIVE_UNIT"
+    do_run systemctl restart "$LIVE_UNIT" || warn "Could not start $LIVE_UNIT (journalctl -u orbit-live)"
+    if [ -d /etc/xdg/autostart ] || [ "$ROLE" = pc ]; then
+        do_run install -d -m 0755 -o root -g root /etc/xdg/autostart
+        st=$(setup_py render --template "$SCRIPT_DIR/clip/orbit-clip.desktop" --out "$CLIP_AUTOSTART" \
+            ${DRY_ARGS[@]+"${DRY_ARGS[@]}"} "PYTHON=$PY") || { warn "$CLIP_AUTOSTART not written"; return 0; }
+        log "Copy recorder for desktop sessions: $CLIP_AUTOSTART ($st; starts at the next sign-in)"
+        [ "$DRY" -eq 1 ] || chmod 0644 "$CLIP_AUTOSTART"
+    fi
+}
+
+remove_live_service() {
+    local units
+    units=$(systemctl list-unit-files 2>/dev/null || true)
+    if has_line "$LIVE_UNIT" "$units"; then
+        do_run systemctl disable --now "$LIVE_UNIT" || true
+    fi
+    do_run rm -f "$UNIT_DIR/$LIVE_UNIT" "$CLIP_AUTOSTART"
+    log "Orbit Live and the copy recorder removed"
 }
 
 # ---------------------------------------------------------------- PSK and agent config
@@ -1037,6 +1091,8 @@ self_check() {
     if [ -f "$PREFIX/update-pubkey.txt" ] && systemctl is-active --quiet orbit-agent-update.timer; then
         log "Self-check: automatic agent updates are on (orbit-agent-update.timer)"
     else warn "Self-check: automatic agent updates are off (no update key, or orbit-agent-update.timer is not active)"; fi
+    if systemctl is-active --quiet "$LIVE_UNIT"; then log "Self-check: Orbit Live is running ($LIVE_UNIT)"
+    else warn "Self-check: Orbit Live is not running (journalctl -u orbit-live); the dashboard updates through Zabbix"; fi
     if [ "$SKIP_MESH" -eq 0 ]; then
         if systemctl is-active --quiet meshagent; then log "Self-check: MeshCentral agent is running"
         else warn "Self-check: MeshCentral agent is not running (remote control needs it)"; fi
@@ -1057,6 +1113,7 @@ uninstall() {
         do_run systemctl disable --now orbit-agent-update.timer || true
     fi
     do_run rm -f "$UNIT_DIR/orbit-agent-update.service" "$UNIT_DIR/orbit-agent-update.timer"
+    remove_live_service
     do_run systemctl daemon-reload
     log "Root data timer and update timer removed"
 
@@ -1147,6 +1204,7 @@ main() {
     reset_mesh_identity
     write_state
     setup_update_timer
+    setup_live_service
     self_check
     remove_package_secrets
     if [ "$WARNINGS" -gt 0 ]; then log "Finished with $WARNINGS warning(s); see above"; fi

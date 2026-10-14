@@ -24,6 +24,8 @@ Install, check and remove: `../../docs/setup/08-linux-agent.md`. The easy way is
 | `zabbix/zabbix_agent2.d/orbit-linux.conf` | The `UserParameter` lines (`{{PYTHON}}` is filled in) |
 | `systemd/orbit-root-collect.service`, `.timer` | The root data job, every 5 minutes |
 | `updater/orbit_updater.py` | The signed updater (root, standard library only): asks Orbit every 15 minutes (`systemd/orbit-agent-update.service`, `.timer`), checks the RSA signature with `/opt/orbit/update-pubkey.txt` (the Windows key, shipped as `bin/update-pubkey.txt`), the package and file hashes, runs the package's `install-orbit-linux.sh --upgrade` and puts the previous agent back when the new one fails its first run. Log `/var/log/orbit/update.log`; guide `../../docs/setup/07-agent-updates.md` ("Linux updates") |
+| `updater/orbit_live.py` | **Orbit Live** (root, `systemd/orbit-live.service`): pushes sign-ins, USB devices and in use / away to Orbit at once, the machine's details right after the install and after Orbit Linux Setup (`/var/lib/orbit/enrolled-at`), and the copy records of the desktop sessions; the same push, identity and limits as Windows (`../../docs/live-updates.md`, "Linux"). Log `/var/log/orbit/live.log` |
+| `clip/orbit_clip.py`, `clip/orbit-clip.desktop` | The copy recorder of each desktop session (X11 only; started by `/etc/xdg/autostart/orbit-clip.desktop` as the user): metadata of each copy to Orbit Live over `/run/orbit/clip.sock`; a Wayland session is reported as "not supported" (`../../docs/clipboard-report.md`, "Linux") |
 | `tests/` | `python -m unittest discover -s agent/linux/tests` (runs on Windows too), sample outputs in `tests/samples/` |
 
 ## Package layout (`Orbit-Agent-Linux-<version>.tar.gz`)
@@ -106,6 +108,10 @@ package or `openssl`; without either the HTTPS tests are skipped).
 | `/var/lib/orbit/root/` | root:zabbix 0750, files 0640 | the root data files (below) |
 | `/var/lib/orbit/agent/` | zabbix 0700 | the agent's own files: CPU samples, last `orbit.users`, logons cursor, `errors.log`, the Zabbix persistent buffer |
 | `/etc/systemd/system/orbit-root-collect.{service,timer}` | root 0644 | the root data job |
+| `/etc/systemd/system/orbit-live.service` | root 0644 | Orbit Live (instant pushes, details at registration, copy records) |
+| `/etc/xdg/autostart/orbit-clip.desktop` | root 0644 | starts the copy recorder in every desktop session (only where `/etc/xdg/autostart` exists, or role pc) |
+| `/run/orbit/` | root 0755 | `clip.sock` (0666: the recorders' local socket), `clipboard-log` (0644: off / metadata / preview), `live.lock` |
+| `/var/lib/orbit/live-state.json`, `clip-spool.jsonl`, `enrolled-at` | root 0600 | Orbit Live's state (the details marker), the copy records waiting for Orbit, Orbit Linux Setup's "details sent" mark |
 | `/var/log/orbit/install.log` | root 0700 folder, file 0600 | installer log (kept by `--uninstall`) |
 | `/etc/apt/sources.list.d/orbit-zabbix.list` + `/etc/apt/keyrings/orbit-zabbix.gpg`, or `/etc/yum.repos.d/orbit-zabbix.repo` + `/etc/pki/rpm-gpg/RPM-GPG-KEY-ORBIT-ZABBIX-B5333005` | root 0644 | the Zabbix repository, only when Orbit added it (removed by `--uninstall`) |
 

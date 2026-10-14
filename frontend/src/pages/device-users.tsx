@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { Info, UserX } from 'lucide-react'
 import { absoluteTime, DASH, formatDuration, relativeTime } from '@/lib/format'
 import { sessionStatus } from '@/lib/status'
-import { appItems, formatBytesRate, formatMemMb, formatShare, measuredOver, sortUsersByCpu, sumKnown } from '@/lib/users'
+import { appItems, formatBytesRate, formatMemMb, formatShare, lockedView, measuredOver, sortUsersByCpu, sumKnown } from '@/lib/users'
 import { clientPlaceText, noClientText } from '@/lib/rdp-hosts'
 import { screensText } from '@/lib/pc-data'
 import type { DeviceDetail, DeviceUser } from '@/lib/types'
@@ -120,9 +120,20 @@ export function UsersTab({ d }: { d: DeviceDetail }) {
       key: 'state',
       header: 'State',
       sort: (u) => u.state,
-      cell: (u) => (
-        <Stack main={<StatusText status={sessionStatus[u.state]} />} sub={u.idle_seconds !== null ? `idle ${formatDuration(u.idle_seconds)}` : null} />
-      ),
+      cell: (u) => {
+        // A locked screen (Windows lock / unlock events, at once through Orbit Live) says so, with since when.
+        const locked = lockedView(u, now)
+        if (locked) {
+          return (
+            <Tooltip content={u.locked_at ? `Screen locked ${absoluteTime(u.locked_at)}` : ''}>
+              <span>
+                <Stack main={<StatusText status={locked.status} />} sub={locked.since} />
+              </span>
+            </Tooltip>
+          )
+        }
+        return <Stack main={<StatusText status={sessionStatus[u.state]} />} sub={u.idle_seconds !== null ? `idle ${formatDuration(u.idle_seconds)}` : null} />
+      },
     },
     { key: 'from', header: 'From', sort: (u) => u.client_name ?? '', cell: (u) => <FromCell u={u} />, hideBelow: 'xl' },
     {

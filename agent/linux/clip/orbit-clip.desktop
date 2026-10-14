@@ -1,0 +1,14 @@
+[Desktop Entry]
+# /etc/xdg/autostart/orbit-clip.desktop - installed by install-orbit-linux.sh ({{PYTHON}} is filled in).
+# Starts the Orbit copy recorder (/opt/orbit/clip/orbit_clip.py) in every desktop session, as the signed-in user: it
+# records copies (metadata only, as the Orbit consent text says) in X11 sessions, and says "not supported" once in a
+# Wayland session. docs/clipboard-report.md ("Linux").
+Type=Application
+Name=Orbit copy report
+Comment=Records copies for the Orbit copy-paste report (no content unless IT turns on a short preview)
+Exec={{PYTHON}} -I /opt/orbit/clip/orbit_clip.py
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Phase=Applications
+X-KDE-autostart-after=panel

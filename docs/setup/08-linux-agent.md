@@ -120,8 +120,9 @@ the PSK. `sudo /opt/orbit/install-orbit-linux.sh --upgrade` keeps the role, serv
 ## Check
 On the machine:
 ```bash
-systemctl status zabbix-agent2 orbit-root-collect.timer meshagent
+systemctl status zabbix-agent2 orbit-root-collect.timer meshagent orbit-live
 sudo tail -n 20 /var/log/orbit/install.log
+sudo tail -n 20 /var/log/orbit/live.log   # Orbit Live: instant updates, details at registration, copy records
 sudo runuser -u zabbix -- /usr/bin/python3 -I /opt/orbit/collectors/orbit_collect.py orbit.inventory --debug
 sudo runuser -u zabbix -- /usr/bin/python3 -I /opt/orbit/collectors/orbit_collect.py orbit.internet.detail
 sudo runuser -u zabbix -- zabbix_agent2 -c /etc/zabbix/zabbix_agent2.conf -t orbit.users   # never as root itself
@@ -132,14 +133,16 @@ cat /var/lib/orbit/agent/errors.log # items that failed, with the reason (normal
 path into `/etc/zabbix/zabbix_agent2.d/orbit-linux.conf`.)
 
 On the dashboard: the machine shows up under **Pending** within a few minutes (Zabbix host = the short host name,
-metadata `orbit;linux;...`). Approve it and place it in its room. In Zabbix, *Monitoring -> Latest data* shows the
+metadata `orbit;linux;...`); installed with Orbit Linux Setup, within seconds with its details (Orbit Live sends them,
+`../live-updates.md` "Details at registration"). Approve it and place it in its room. In Zabbix, *Monitoring -> Latest data* shows the
 `orbit.*` items with values. In MeshCentral it appears in the **Orbit** group.
 
 ## Uninstall
 ```bash
 sudo /opt/orbit/install-orbit-linux.sh --uninstall
 ```
-Removes the root data timer, the MeshCentral agent (only when Orbit installed it), the Orbit config, PSK and
+Removes the root data timer, Orbit Live (`orbit-live.service`) and the copy recorder's autostart entry, the MeshCentral
+agent (only when Orbit installed it), the Orbit config, PSK and
 UserParameters, the `/etc/hosts` line, `/opt/orbit` and `/var/lib/orbit`. Zabbix Agent 2 itself is removed only if
 Orbit installed it (with the Zabbix repository definition it added); an agent that was there before gets its own
 config back from `zabbix_agent2.conf.orbit-orig`. The install log is kept. `--uninstall --dry-run` shows the steps first.
@@ -155,6 +158,8 @@ config back from `zabbix_agent2.conf.orbit-orig`. The install log is kept. `--un
 | Security: pending and security updates, firewall on/off, disk encryption (LUKS), admin accounts (sudo), antivirus if one runs | Agents without the updater: re-run the installer with a new tarball (newer agents update themselves: `07-agent-updates.md` → "Linux updates") |
 | Network discovery from the machine's ARP table | Work hours / app usage (`orbit.activity`), PC events (`orbit.events`), last keyboard / mouse input on servers |
 | Remote desktop, terminal and files through MeshCentral | Trading-line checker and outside checker roles |
+| Instant updates (sign-ins, USB, in use / away) and details at registration: `orbit-live.service` | Lock / unlock events |
+| Copy-paste report in X11 desktop sessions (Wayland: one "Not supported" row per session) | Files copied to USB drives (copy report) |
 
 ## Troubleshooting
 - **Not in Pending:** `journalctl -u zabbix-agent2 -n 50`. "cannot connect" = the firewall rule or the hosts line

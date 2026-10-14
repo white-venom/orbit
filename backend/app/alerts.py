@@ -40,6 +40,7 @@ RULES: list[Rule] = [
     Rule("usb.blocked", "USB device blocked by a restriction", "warning", "USB"),
     Rule("usb.request", "USB access requested", "warning", "USB"),
     Rule("device.pending", "New PC waiting in Pending", "info", "PC"),
+    Rule("device.pending_flood", "Many new PCs from outside the office (more refused)", "warning", "PC"),
     Rule("restrictions.agent_silent", "Agent silent after a restriction change", "critical", "USB"),
     Rule("pc.bsod", "PC crashed (blue screen)", "warning", "PC"),
     Rule("pc.admin_added", "Local administrator added", "critical", "PC"),

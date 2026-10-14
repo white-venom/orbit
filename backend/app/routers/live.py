@@ -9,6 +9,14 @@
                         with {"t": "resync"} (the browser refetches everything once). The sign-in is checked again
                         every minute (signed out, password changed, account off: the stream ends) and every stream ends
                         after 30 minutes (the browser reconnects). At most 8 streams per user and 300 in all (429).
+- GET  /agent/live-settings?device_key=   The Linux agent's live service: what its copy recorder may record
+                        ({"clipboard_log": off | metadata | preview}, the device's restriction setting). The update
+                        identity like the push; its own small rate limits.
+- POST /agent/push      Further kinds (the same identity and limits): "logons" (the PC's lock / unlock at once, the
+                        orbit.logons shape, app/agent_push_data.py), "clipboard" (Linux copy records, the shape of
+                        orbit.clipboard) and "details" (alone: the PC's orbit.inventory + orbit.ips right after its
+                        install, so a new PC is on Pending with its details at once, app/agent_details.py; answers
+                        "details": created | updated | known | waiting).
 - POST /agent/push      A PC's "something changed" poke from the Orbit Live task (agent/updater/OrbitLive.ps1):
                         {device_key, kinds: ["usb" | "sessions" | "idle"], at, usb?: {events: [...]}}. The update
                         identity like the policy fetch ("Authorization: Orbit-Agent <id>", never claimed here, failed
@@ -28,9 +36,9 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, FastAPI, Request
+from fastapi import APIRouter, BackgroundTasks, FastAPI, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
@@ -38,7 +46,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 
-from .. import alerts, entrance
+from .. import agent_details, agent_push_data, alerts, entrance
 from .. import live_events as le
 from ..agent_limits import count_failures
 from ..agent_updates import agent_version_for, find_device, parse_version
@@ -238,14 +246,22 @@ async def live_stream(request: Request, last: str | None = None) -> StreamingRes
 # ---------------------------------------------------------------------------------------------- the agent's push
 
 
+PushKind = Literal["usb", "sessions", "idle", "logons", "clipboard", "details"]
+
+
 class AgentPushIn(BaseModel):
     device_key: str = Field(min_length=1, max_length=128)
-    kinds: list[Literal["usb", "sessions", "idle"]] = Field(min_length=1, max_length=3)
+    kinds: list[PushKind] = Field(min_length=1, max_length=6)
     at: str | None = Field(default=None, max_length=40)  # when the PC saw the change (logged only)
     usb: dict[str, Any] | list[Any] | None = None  # the orbit.usb JSON ({"events": [...]}) for "usb"
+    logons: list[Any] | None = Field(default=None, max_length=100)  # "logons": lock / unlock, the orbit.logons shape
+    clipboard: dict[str, Any] | None = None  # "clipboard": {"records": [...]}, the orbit.clipboard shape (Linux)
+    details: dict[str, Any] | None = None  # "details": {"inventory": orbit.inventory, "ips": orbit.ips}
 
 
 class AgentPushOut(BaseModel):
+    # "details" pushes only: created | updated | known | waiting (app/agent_details.py).
+    details: str | None = None
     stored: int
     # T1b "check now": a version is waiting for this PC (the same offer /agent/update-check would make for the version
     # it last reported). Orbit Live then starts the "Orbit Agent Update" task at once. Older agents ignore it.
@@ -271,6 +287,11 @@ async def _read_body(request: Request) -> bytes:
 
 def _store_push(request: Request, body: AgentPushIn) -> AgentPushOut:
     secret = _agent_secret(request)
+    if "details" in body.kinds:
+        # The PC's details right after its install (app/agent_details.py): a push of its own, with its own checks.
+        if body.kinds != ["details"] or body.details is None:
+            raise ApiError(422, "validation_error", "A details push is {device_key, kinds: [details], details}")
+        return AgentPushOut(stored=0, details=agent_details.push(request, body.device_key, body.details, secret))
     with request.app.state.sessionmaker() as db:
         # The limits count only after the identity is verified (C21.7); failures go to their own small bucket.
         with count_failures(request, f"push:{body.device_key}"):
@@ -284,6 +305,8 @@ def _store_push(request: Request, body: AgentPushIn) -> AgentPushOut:
             db.rollback()
             raise ApiError(429, "too_many_requests", "Too many pushes; try later", {"Retry-After": str(wait)})
         device_id = d.id
+        # Lock / unlock events and Linux copy records (app/agent_push_data.py), each committed on its own first.
+        agent_push_data.store(db, d, list(body.kinds), body.logons, body.clipboard)
         events: list[dict[str, Any]] = []
         if "usb" in body.kinds and body.usb is not None:
             events = [e for e in parse_events(body.usb) if e["kind"] in USB_KINDS][:MAX_PUSH_USB_EVENTS]
@@ -332,14 +355,59 @@ def _alerts_now(app: FastAPI) -> None:
         alerts.sync_device_events_now(db)
 
 
-@agent_router.post("/push", response_model=AgentPushOut)
+@agent_router.post("/push", response_model=AgentPushOut, response_model_exclude_none=True)
 async def agent_push(request: Request, background: BackgroundTasks) -> AgentPushOut:
     raw = await _read_body(request)
     try:
         body = AgentPushIn.model_validate_json(raw)
     except ValidationError:
-        raise ApiError(422, "validation_error", "A push is {device_key, kinds: [usb|sessions|idle], at, usb}") from None
+        raise ApiError(
+            422,
+            "validation_error",
+            "A push is {device_key, kinds: [usb|sessions|idle|logons|clipboard] or [details], at, usb, logons, "
+            "clipboard, details}",
+        ) from None
     out = await run_in_threadpool(_store_push, request, body)
     if out.stored:
         background.add_task(_alerts_now, request.app)
     return out
+
+
+# ---------------------------------------------------------------------------------------------- Linux agent settings
+
+LIVE_SETTINGS_LIMIT = (10, 600.0)  # per device key (the live service asks every 10 minutes and at its start)
+LIVE_SETTINGS_GLOBAL_LIMIT = (300, 60.0)
+
+
+class LiveSettingsOut(BaseModel):
+    # What the PC's copy recorder records (restrictions' clipboard_log: the enforced value, else "metadata").
+    clipboard_log: Literal["off", "metadata", "preview"]
+
+
+def _live_settings(request: Request, device_key: str) -> LiveSettingsOut:
+    from ..clipboard import clipboard_levels
+
+    secret = _agent_secret(request)
+    with request.app.state.sessionmaker() as db:
+        with count_failures(request, f"settings:{device_key}"):
+            d = find_device(db, device_key)
+            if d is None or d.discovered_by != "agent":
+                raise ApiError(404, "unknown_device", "Orbit has no device with this key")
+            _status_row(db, request, d, secret, claim=False)
+        lim = entrance.limiter(request, request.app.state.agent_limiter)
+        wait = lim.hit("settings:global", *LIVE_SETTINGS_GLOBAL_LIMIT) or lim.hit(
+            f"settings:{d.device_key}", *LIVE_SETTINGS_LIMIT
+        )
+        if wait:
+            db.rollback()
+            raise ApiError(429, "too_many_requests", "Too many requests; try later", {"Retry-After": str(wait)})
+        level = clipboard_levels(db, [d], utcnow()).get(d.id) or "metadata"
+        db.commit()  # the identity check's last IP
+    return LiveSettingsOut(clipboard_log=level)  # type: ignore[arg-type]
+
+
+@agent_router.get("/live-settings", response_model=LiveSettingsOut)
+async def agent_live_settings(
+    request: Request, device_key: Annotated[str, Query(min_length=1, max_length=128)]
+) -> LiveSettingsOut:
+    return await run_in_threadpool(_live_settings, request, device_key)

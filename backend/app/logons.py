@@ -513,6 +513,7 @@ def store_logons(db: Session, device_id: int, events: Iterable[LiveLogon]) -> in
                 source_ip=(e.source_ip or None) and e.source_ip[:64],
                 source_host=(e.source_host or None) and e.source_host[:128],
                 logon_id=e.logon_id,
+                session_id=e.session_id,
             )
         )
         added += 1

@@ -269,10 +269,10 @@ The older, array-only form of `orbit.users` (same script, no `-Users`): the `use
   | 4625 | `failed` | LogonType 2 or 10 |
   | 4647 | `logoff` | always (user-initiated logoff) |
   | 4634 | `logoff` | LogonType 2, 10 or 11, and no 4647 for the same logon id in the same run |
-  | 4800 / 4801 | `lock` / `unlock` | always (needs the "Other Logon/Logoff Events" audit policy; off by default) |
+  | 4800 / 4801 | `lock` / `unlock` | always (needs the "Other Logon/Logoff Events" audit policy, off by default: the installer turns on its Success part; Orbit Live also pushes these at once, docs/live-updates.md) |
 
 - Skipped users: machine accounts (`...$`), SYSTEM, LOCAL SERVICE, NETWORK SERVICE, ANONYMOUS LOGON, `DWM-*`, `UMFD-*`. For an admin's linked logon pair (two 4624s, filtered + elevated token) only the first is kept.
-- `source_ip` / `source_host` come from 4624/4625 `IpAddress` / `WorkstationName`. `-`, loopback and empty values become `null`. `logon_type` is `null` for 4647, 4800 and 4801. `logon_id` is the hex `TargetLogonId` (`null` for 4625).
+- `source_ip` / `source_host` come from 4624/4625 `IpAddress` / `WorkstationName`. `-`, loopback and empty values become `null`. `logon_type` is `null` for 4647, 4800 and 4801. `logon_id` is the hex `TargetLogonId` (`null` for 4625). `session_id` (newer agents): the Windows session of a 4800 / 4801 (`SessionId`), `null` for every other event; the Users tab matches a lock to its session with it.
 - **Cursor:** `cache\logons-cursor.json` holds the time and record id of the last event read. The first run looks back 24 h; a cursor older than 7 days is ignored. At most 200 events are printed per run (the rest come next run), and reading stops after 3 s, so the item never hangs.
 - The query is a structured XPath query (`EventLogReader`), which filters the logon type inside the event log service. `Get-WinEvent -FilterHashtable` can't filter on `LogonType` in PowerShell 5.1 and has no read timeout.
 - **Rights:** the Security log needs LocalSystem (the agent) or admin. As a normal user the output is `[]` and a note goes to stderr.
