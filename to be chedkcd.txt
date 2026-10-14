@@ -1,0 +1,16 @@
+how secure the dasboard is 
+
+how secure the network is 
+
+how secure the connected system are is it opeing any vulnerability 
+
+logic flws 
+
+usablity 
+
+entire audit 
+
+flow to connect all the systems and multiple ips and internet peripherals 
+
+
+the task of this software is to brinbg all hardware at one place and everything should be controlled atleast tracked from one place 
