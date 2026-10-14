@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -13,6 +15,7 @@ from ..config import Settings
 from ..deps import (
     REMEMBER_IDLE_SETTING,
     REMEMBER_SETTING,
+    STEP_UP_SETTING,
     DbDep,
     SessionUserDep,
     SettingsDep,
@@ -21,6 +24,7 @@ from ..deps import (
     remember_allowed,
     remember_idle_days,
     step_up_expires,
+    step_up_minutes_setting,
 )
 from ..errors import ApiError
 from ..models import User
@@ -45,7 +49,6 @@ from ..security import (
     DUMMY_HASH,
     STEP_UP_COOKIE,
     STEP_UP_COOKIE_PATH,
-    STEP_UP_SECONDS,
     LoginLimiter,
     TotpReplayGuard,
     hash_password,
@@ -277,10 +280,15 @@ def _step_up_methods(user: User) -> list[str]:
 
 
 @router.get("/step-up", response_model=StepUpStateOut)
-def step_up_state(request: Request, user: UserDep) -> StepUpStateOut:
+def step_up_state(request: Request, db: DbDep, user: UserDep) -> StepUpStateOut:
     """Whether this browser has a valid step-up grant (the UI can say "confirmed for 4 more minutes")."""
     expires = step_up_expires(request, user)
-    return StepUpStateOut(active=expires is not None, expires_at=expires, methods=_step_up_methods(user))  # type: ignore[arg-type]
+    return StepUpStateOut(
+        active=expires is not None,
+        expires_at=expires,
+        methods=_step_up_methods(user),  # type: ignore[arg-type]
+        minutes=step_up_minutes_setting(db),
+    )
 
 
 @router.post("/step-up", response_model=StepUpOut)
@@ -288,7 +296,8 @@ def step_up(
     body: StepUpIn, request: Request, response: Response, db: DbDep, user: UserDep, settings: SettingsDep
 ) -> StepUpOut:
     """Confirm it's you before a sensitive action (security.py, "Step-up"). Wrong passwords and codes count
-    towards the login lockout (429 while locked). Success: a 5-minute grant for this session only."""
+    towards the login lockout (429 while locked). Success: a grant for this session only, for the time chosen in
+    Settings > Sign-in."""
     if (body.password is None) == (body.totp_code is None):
         raise ApiError(422, "validation_error", "Send either your password or a 2FA code")
     if body.password is not None and "password" not in _step_up_methods(user):
@@ -315,11 +324,12 @@ def step_up(
             raise ApiError(400, "invalid_totp", "The 2FA code is wrong or expired")
         raise ApiError(400, "wrong_password", "Your password is wrong")
     session_token = request.cookies.get(COOKIE_NAME) or ""
-    token, expires = make_step_up_token(settings, user.id, user.session_version, session_token)
+    minutes = step_up_minutes_setting(db)
+    token, expires = make_step_up_token(settings, user.id, user.session_version, session_token, minutes=minutes)
     response.set_cookie(
         STEP_UP_COOKIE,
         token,
-        max_age=STEP_UP_SECONDS,
+        max_age=minutes * 60,
         httponly=True,
         secure=settings.cookie_secure,
         samesite="strict",
@@ -419,11 +429,14 @@ class AuthOptionsOut(BaseModel):
     session_hours: int
     # A remembered sign-in also ends after this many days without use (auth.remember_idle_days).
     remember_idle_days: int
+    # How long one "Confirm it's you" lasts, in minutes (5, 15, 30 or 60; auth.step_up_minutes).
+    step_up_minutes: int
 
 
 class AuthOptionsIn(BaseModel):
     allow_remember: bool | None = None
     remember_idle_days: int | None = Field(default=None, ge=1, le=30)
+    step_up_minutes: Literal[5, 15, 30, 60] | None = None
 
 
 def _options_out(db: Session, settings: Settings) -> AuthOptionsOut:
@@ -432,6 +445,7 @@ def _options_out(db: Session, settings: Settings) -> AuthOptionsOut:
         remember_days=settings.remember_days,
         session_hours=settings.session_hours,
         remember_idle_days=remember_idle_days(db),
+        step_up_minutes=step_up_minutes_setting(db),
     )
 
 
@@ -457,6 +471,10 @@ def update_auth_options(
     if body.remember_idle_days is not None and body.remember_idle_days != idle_before:
         set_setting(db, REMEMBER_IDLE_SETTING, body.remember_idle_days, user)
         detail["remember_idle_days"] = {"from": idle_before, "to": body.remember_idle_days}
+    minutes_before = step_up_minutes_setting(db)
+    if body.step_up_minutes is not None and body.step_up_minutes != minutes_before:
+        set_setting(db, STEP_UP_SETTING, body.step_up_minutes, user)
+        detail["step_up_minutes"] = {"from": minutes_before, "to": body.step_up_minutes}
     if detail:
         audit.record(db, request, user, "auth.options", detail=detail, commit=False)
     db.commit()

@@ -11,12 +11,14 @@ export interface SignInOptions {
   session_hours: number
   /** A remembered sign-in also ends after this many days without use (1–30; super admins change it). */
   remember_idle_days?: number
+  /** How long one "Confirm it's you" lasts, in minutes (STEP_UP_CHOICES; super admins change it). */
+  step_up_minutes?: number
 }
 
 export const signInApi = {
   options: () => apiGet<SignInOptions>('/auth/options'),
   /** Super admins. Needs "Confirm it's you" (asked by lib/api.ts). Off also ends the sign-ins already remembered. */
-  update: (b: { allow_remember?: boolean; remember_idle_days?: number }) => apiPatch<SignInOptions>('/auth/options', b),
+  update: (b: { allow_remember?: boolean; remember_idle_days?: number; step_up_minutes?: number }) => apiPatch<SignInOptions>('/auth/options', b),
 }
 
 /** The idle limit that actually applies (none when it is not shorter than the remembered sign-in itself). */
@@ -25,6 +27,24 @@ function idleLimit(rememberDays: number, idleDays: number | undefined): number |
 }
 
 export const REMEMBER_LABEL = 'Remember me on this computer'
+
+/** The minutes "Confirm it's you" can last (the server accepts only these; 30 is the default). */
+export const STEP_UP_CHOICES = [5, 15, 30, 60] as const
+export const STEP_UP_DEFAULT_MINUTES = 30
+
+/** A saved value as one of the choices (anything else counts as the default, like the server does). */
+export function stepUpChoice(n: number | undefined): number {
+  return STEP_UP_CHOICES.some((c) => c === n) ? (n as number) : STEP_UP_DEFAULT_MINUTES
+}
+
+export function stepUpLabel(minutes: number): string {
+  return `${minutes} minutes`
+}
+
+/** The small line in the "Confirm it's you" dialog. */
+export function stepUpNote(minutes: number | undefined): string {
+  return `You won't be asked again for ${stepUpChoice(minutes)} minutes.`
+}
 
 export interface LoginForm {
   username: string

@@ -739,6 +739,8 @@ export interface StepUpState {
   active: boolean
   expires_at: Ts | null
   methods: ('password' | 'totp')[]
+  /** How long a new confirmation lasts (Settings > Sign-in). */
+  minutes?: number
 }
 
 export interface SwitchPort {

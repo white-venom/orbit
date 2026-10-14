@@ -48,6 +48,9 @@ DEFAULTS: dict[str, Any] = {
     # A remembered sign-in also ends after this many days without any request (1-30; deps.session_user). The
     # remember_days maximum (ORBIT_REMEMBER_DAYS) still applies.
     "auth.remember_idle_days": 3,
+    # How long one "Confirm it's you" lasts, in minutes: 5, 15, 30 or 60 (Settings > Sign-in, super admins, "confirm
+    # it's you"; security.step_up_minutes). Anything else counts as 30. A change does not stretch grants already issued.
+    "auth.step_up_minutes": 30,
     # The agent installer version new installs get ("Install agent", 1-hour links, Orbit Setup); "" = the newest.
     # Set on Admin > Agent updates > Releases (app/agent_releases.py).
     "agent.installer_version": "",

@@ -166,6 +166,8 @@ class StepUpStateOut(BaseModel):
     expires_at: Ts | None = None
     # ["password"], or ["totp"] for someone who has 2-step verification on (then the code is required).
     methods: list[Literal["password", "totp"]]
+    # How long a new confirmation lasts (Settings > Sign-in), for "You won't be asked again for N minutes".
+    minutes: int = 30
 
 
 class UserCreateIn(BaseModel):

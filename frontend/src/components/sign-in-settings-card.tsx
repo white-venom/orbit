@@ -5,10 +5,18 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { RefreshCw, Save } from 'lucide-react'
 import { isStepUpCancelled } from '@/lib/step-up'
-import { REMEMBER_LABEL, rememberSummary, signInApi, type SignInOptions } from '@/lib/sign-in'
+import {
+  REMEMBER_LABEL,
+  STEP_UP_CHOICES,
+  rememberSummary,
+  signInApi,
+  stepUpChoice,
+  stepUpLabel,
+  type SignInOptions,
+} from '@/lib/sign-in'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { Checkbox, Field, Input } from '@/components/ui/form'
+import { Checkbox, Field, Input, NativeSelect } from '@/components/ui/form'
 import { Banner, Skeleton } from '@/components/ui/feedback'
 import { useToast } from '@/components/ui/toast'
 
@@ -21,12 +29,16 @@ function SignInForm({ current }: { current: SignInOptions }) {
   const [idle, setIdle] = useState(String(savedIdle))
   const idleDays = Number(idle)
   const idleValid = /^\d+$/.test(idle) && idleDays >= 1 && idleDays <= 30
-  const changed = allow !== current.allow_remember || (idleValid && idleDays !== savedIdle)
+  // How long one "Confirm it's you" lasts (backend auth.step_up_minutes).
+  const savedStepUp = stepUpChoice(current.step_up_minutes)
+  const [stepUp, setStepUp] = useState(savedStepUp)
+  const changed = allow !== current.allow_remember || (idleValid && idleDays !== savedIdle) || stepUp !== savedStepUp
   const save = useMutation({
     mutationFn: () =>
       signInApi.update({
         allow_remember: allow,
         ...(idleValid && idleDays !== savedIdle ? { remember_idle_days: idleDays } : {}),
+        ...(stepUp !== savedStepUp ? { step_up_minutes: stepUp } : {}),
       }),
     onSuccess: (saved) => {
       qc.setQueryData(['auth-options'], saved)
@@ -65,6 +77,21 @@ function SignInForm({ current }: { current: SignInOptions }) {
           )}
         </Field>
       ) : null}
+      <Field
+        label="Confirm it's you lasts"
+        help="After you confirm with your password or a code, you are not asked again for this long. A change does not affect confirmations already given."
+        className="max-w-xs"
+      >
+        {(p) => (
+          <NativeSelect {...p} value={stepUp} onChange={(e) => setStepUp(Number(e.target.value))}>
+            {STEP_UP_CHOICES.map((m) => (
+              <option key={m} value={m}>
+                {stepUpLabel(m)}
+              </option>
+            ))}
+          </NativeSelect>
+        )}
+      </Field>
       {changed && !allow ? (
         <Banner kind="warn" title="Remembered sign-ins end">
           Everyone who ticked the box is signed out and must sign in again, you too if you ticked it.
@@ -85,7 +112,7 @@ export function SignInCard() {
     <Card>
       <CardHeader
         title="Sign-in"
-        description="Turn this off if Orbit is opened on shared PCs or RDP servers. Only super admins can change it."
+        description="Turn the remember box off if Orbit is opened on shared PCs or RDP servers. Only super admins can change these."
       />
       <CardBody className="flex flex-col gap-4">
         {q.isLoading ? (

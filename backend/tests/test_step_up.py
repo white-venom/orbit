@@ -3,17 +3,27 @@ it is required now (a super admin changing the other one, agent update actions).
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pyotp
+import pytest
 from conftest import STAFF_PASSWORD, login, make_staff, new_client, staff_client
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from app.app_settings import set_setting
 from app.bootstrap import DEV_ADMIN_PASSWORD
 from app.models import AgentRollout, AgentUpdateStatus, AuditLog, Event, User
-from app.security import COOKIE_NAME, STEP_UP_COOKIE, STEP_UP_SECONDS, make_step_up_token
+from app.security import (
+    COOKIE_NAME,
+    STEP_UP_COOKIE,
+    STEP_UP_DEFAULT_MINUTES,
+    make_purpose_token,
+    make_step_up_token,
+    session_fingerprint,
+    step_up_minutes,
+)
 from app.timeutil import utcnow
 
 # make_staff's temporary password.
@@ -59,13 +69,18 @@ def event_titles(c: TestClient, kind: str) -> list[str]:
 
 
 def test_step_up_with_password_sets_a_short_session_bound_cookie(admin: TestClient) -> None:
-    assert admin.get("/api/auth/step-up").json() == {"active": False, "expires_at": None, "methods": ["password"]}
+    assert admin.get("/api/auth/step-up").json() == {
+        "active": False,
+        "expires_at": None,
+        "methods": ["password"],
+        "minutes": 30,
+    }
 
     r = step_up(admin)
     assert r.status_code == 200, r.text
     cookie = r.headers["set-cookie"]
     assert cookie.startswith(f"{STEP_UP_COOKIE}=")
-    for part in ("HttpOnly", "Path=/api", "SameSite=strict", f"Max-Age={STEP_UP_SECONDS}"):
+    for part in ("HttpOnly", "Path=/api", "SameSite=strict", f"Max-Age={STEP_UP_DEFAULT_MINUTES * 60}"):
         assert part.lower() in cookie.lower(), part
     state = admin.get("/api/auth/step-up").json()
     assert state["active"] is True and state["expires_at"] == r.json()["expires_at"]
@@ -146,7 +161,7 @@ def test_expired_or_forged_grants_are_refused(admin: TestClient) -> None:
         user = db.get(User, me["id"])
         assert user is not None
         sv = user.session_version
-    past = utcnow() - timedelta(seconds=STEP_UP_SECONDS + 5)
+    past = utcnow() - timedelta(minutes=STEP_UP_DEFAULT_MINUTES, seconds=5)
     set_grant(admin, make_step_up_token(settings, me["id"], sv, session, now=past)[0])
     assert not active(admin)
     set_grant(admin, make_step_up_token(settings, me["id"], sv, session)[0])
@@ -324,3 +339,144 @@ def test_staff_get_forbidden_not_the_password_prompt(admin: TestClient) -> None:
     # Staff can confirm it's them too (Phase 2 control actions use it).
     assert step_up(c, STAFF_PASSWORD).status_code == 200
     assert active(c)
+
+
+# ---- How long one confirmation lasts (Settings > Sign-in: 5, 15, 30 or 60 minutes) ---------------------------
+
+
+def set_minutes(c: TestClient, minutes: Any) -> Any:
+    assert step_up(c).status_code == 200
+    return c.patch("/api/auth/options", json={"step_up_minutes": minutes})
+
+
+def grant_seconds(c: TestClient) -> tuple[int, int]:
+    """(Max-Age of the cookie, seconds until the token expires) of a fresh confirmation."""
+    r = step_up(c)
+    assert r.status_code == 200, r.text
+    max_age = int(r.headers["set-cookie"].lower().split("max-age=")[1].split(";")[0])
+    left = (datetime.fromisoformat(r.json()["expires_at"].replace("Z", "+00:00")) - utcnow()).total_seconds()
+    return max_age, round(left)
+
+
+def test_the_default_is_30_minutes(admin: TestClient) -> None:
+    assert admin.get("/api/auth/options").json()["step_up_minutes"] == 30
+    assert admin.get("/api/auth/step-up").json()["minutes"] == 30
+    max_age, left = grant_seconds(admin)
+    assert max_age == 30 * 60 and abs(left - 30 * 60) <= 5
+
+
+@pytest.mark.parametrize("minutes", [5, 15, 30, 60])
+def test_each_choice_sets_cookie_and_token_time(admin: TestClient, minutes: int) -> None:
+    r = set_minutes(admin, minutes)
+    assert r.status_code == 200 and r.json()["step_up_minutes"] == minutes
+    assert admin.get("/api/auth/step-up").json()["minutes"] == minutes
+    max_age, left = grant_seconds(admin)
+    assert max_age == minutes * 60 and abs(left - minutes * 60) <= 5
+    assert active(admin)
+
+
+@pytest.mark.parametrize("bad", [0, 1, 10, 45, 61, 120, 300, "30", "soon", None])
+def test_only_the_four_choices_are_accepted(admin: TestClient, bad: Any) -> None:
+    if bad is None:  # nothing sent = nothing changed
+        assert set_minutes(admin, None).json()["step_up_minutes"] == 30
+        return
+    assert set_minutes(admin, bad).status_code == 422
+    assert admin.get("/api/auth/options").json()["step_up_minutes"] == 30
+    assert audit_entries(admin, "auth.options") == []
+
+
+def test_a_stored_value_outside_the_list_falls_back_to_30(admin: TestClient) -> None:
+    for stored in (7, 600, "15", None, True):
+        with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+            set_setting(db, "auth.step_up_minutes", stored, None)
+            db.commit()
+        assert admin.get("/api/auth/step-up").json()["minutes"] == 30, stored
+        assert grant_seconds(admin)[0] == 30 * 60
+    assert [step_up_minutes(v) for v in (5, 15, 30, 60, 90, 0, -5, "5", 5.0, None)] == [
+        5,
+        15,
+        30,
+        60,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+    ]
+
+
+def test_the_server_never_issues_or_accepts_more_than_60_minutes(admin: TestClient) -> None:
+    me = admin.get("/api/auth/me").json()
+    session = admin.cookies.get(COOKIE_NAME)
+    assert session
+    settings = admin.app.state.settings  # type: ignore[attr-defined]
+    with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        user = db.get(User, me["id"])
+        assert user is not None
+        sv = user.session_version
+    _, exp = make_step_up_token(settings, me["id"], sv, session, minutes=24 * 60)
+    assert round((exp - utcnow()).total_seconds()) <= 60 * 60 + 5
+    # A token that carries a longer time (e.g. forged by an older build) is refused.
+    claims = {"sub": str(me["id"]), "sv": sv, "sid": session_fingerprint(session, settings)}
+    long_token = make_purpose_token(settings, "step-up", claims, timedelta(minutes=61))
+    set_grant(admin, long_token)
+    assert not active(admin)
+    ok_token = make_purpose_token(settings, "step-up", claims, timedelta(minutes=60))
+    set_grant(admin, ok_token)
+    assert active(admin)
+
+
+def test_changing_the_setting_needs_confirm_its_you_and_is_audited(admin: TestClient) -> None:
+    r = admin.patch("/api/auth/options", json={"step_up_minutes": 60})
+    assert r.status_code == 403 and r.json()["code"] == "step_up_required"
+    assert set_minutes(admin, 60).status_code == 200
+    assert audit_entries(admin, "auth.options")[-1]["detail"] == {"step_up_minutes": {"from": 30, "to": 60}}
+    n = len(audit_entries(admin, "auth.options"))
+    assert set_minutes(admin, 60).status_code == 200  # same value: nothing logged
+    assert len(audit_entries(admin, "auth.options")) == n
+
+
+def test_only_a_super_admin_changes_it(admin: TestClient) -> None:
+    staff = staff_client(admin, "stepup.staff", ["devices.view"], {"all": True, "branch_ids": [], "room_ids": []})
+    assert step_up(staff, STAFF_PASSWORD).status_code == 200
+    r = staff.patch("/api/auth/options", json={"step_up_minutes": 60})
+    assert r.status_code == 403 and r.json()["code"] == "forbidden"
+    assert new_client(admin).patch("/api/auth/options", json={"step_up_minutes": 60}).status_code == 401
+    assert admin.get("/api/auth/options").json()["step_up_minutes"] == 30
+    assert staff.get("/api/auth/step-up").json()["minutes"] == 30  # staff can read it for the dialog text
+
+
+def test_a_change_does_not_stretch_a_grant_already_issued(admin: TestClient) -> None:
+    assert set_minutes(admin, 5).status_code == 200
+    assert step_up(admin).status_code == 200
+    first = admin.get("/api/auth/step-up").json()["expires_at"]
+    # A super admin raises it in another browser; this browser's cookie keeps its own end.
+    other = new_client(admin)
+    assert login(other).status_code == 200
+    assert set_minutes(other, 60).status_code == 200
+    assert admin.get("/api/auth/step-up").json()["expires_at"] == first
+    me = admin.get("/api/auth/me").json()
+    session = admin.cookies.get(COOKIE_NAME)
+    assert session
+    settings = admin.app.state.settings  # type: ignore[attr-defined]
+    with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        user = db.get(User, me["id"])
+        assert user is not None
+        sv = user.session_version
+    # With 5 minutes chosen, a grant issued 6 minutes ago is over, even though 60 is chosen now.
+    past = utcnow() - timedelta(minutes=6)
+    set_grant(admin, make_step_up_token(settings, me["id"], sv, session, now=past, minutes=5)[0])
+    assert not active(admin)
+    # And one chosen at 60 minutes, 59 minutes ago, still counts.
+    past = utcnow() - timedelta(minutes=59)
+    set_grant(admin, make_step_up_token(settings, me["id"], sv, session, now=past, minutes=60)[0])
+    assert active(admin)
+
+
+def test_signing_out_clears_the_cookie(admin: TestClient) -> None:
+    assert set_minutes(admin, 60).status_code == 200
+    r = admin.post("/api/auth/logout")
+    assert r.status_code in (200, 204)
+    assert f"{STEP_UP_COOKIE}=" in r.headers.get("set-cookie", "") or STEP_UP_COOKIE in str(r.headers.raw)
+    assert admin.cookies.get(STEP_UP_COOKIE, path="/api") is None

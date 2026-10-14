@@ -26,6 +26,7 @@ from .security import (
     last_used,
     read_session_token,
     read_step_up,
+    step_up_minutes,
     touch_session_token,
 )
 from .timeutil import utcnow
@@ -36,6 +37,8 @@ DbDep = Annotated[Session, Depends(get_db)]
 REMEMBER_SETTING = "auth.allow_remember"
 # app_settings key: a remembered sign-in ends after this many days without a request (1-30).
 REMEMBER_IDLE_SETTING = "auth.remember_idle_days"
+# app_settings key: minutes one "Confirm it's you" lasts (5, 15, 30 or 60).
+STEP_UP_SETTING = "auth.step_up_minutes"
 # A remembered session's cookie gets a new last-use time at most once per hour (not on every request).
 REMEMBER_TOUCH_SECONDS = 3600
 
@@ -51,6 +54,11 @@ def remember_idle_days(db: Session) -> int:
     except (TypeError, ValueError):
         days = int(DEFAULTS[REMEMBER_IDLE_SETTING])
     return min(max(days, 1), 30)
+
+
+def step_up_minutes_setting(db: Session) -> int:
+    """Minutes one "Confirm it's you" lasts (auth.step_up_minutes: 5, 15, 30 or 60; anything else is 30)."""
+    return step_up_minutes(get_setting(db, STEP_UP_SETTING))
 
 
 def _renewed_session_cookie(settings: Settings, token: str, max_age: int) -> bytes:
@@ -163,7 +171,7 @@ def step_up_required() -> ApiError:
 
 
 def check_step_up(request: Request, user: User) -> None:
-    """403 step_up_required unless the user confirmed it's them in this session within the last 5 minutes.
+    """403 step_up_required unless the user confirmed it is them in this session within the chosen time (30 min).
     For handlers that need it only in some cases (e.g. a change to a super admin account)."""
     if step_up_expires(request, user) is None:
         raise step_up_required()
