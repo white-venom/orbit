@@ -29,6 +29,7 @@ from ..jobs import create_job
 from ..linux import is_linux
 from ..models import Device, MeshNode
 from ..net_purpose import load_index
+from ..pc_user import pc_user_name
 from ..permissions import has_permission
 from ..power import on_trading_network
 from ..timeutil import Ts
@@ -43,6 +44,7 @@ class UpdateDeviceOut(BaseModel):
     id: int
     hostname: str
     alias: str | None
+    user_name: str | None = None  # the person at the PC (request 103)
     type: str
     branch_id: int | None
     branch_name: str | None
@@ -125,6 +127,7 @@ def windows_updates_page(db: DbDep, user: UserDep, scope: ScopeDep) -> UpdatesPa
                 id=d.id,
                 hostname=d.hostname,
                 alias=d.alias,
+                user_name=pc_user_name(d.assigned_user),
                 type=d.type,
                 branch_id=room.branch_id if room else None,
                 branch_name=room.branch.name if room else None,

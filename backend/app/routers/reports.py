@@ -46,6 +46,7 @@ class WorkRowOut(BaseModel):
     last_active_at: Ts | None
     active_seconds: int
     idle_seconds: int
+    user_name: str | None = None  # the person at the PC (request 103); `username` is who was active
 
 
 class WorkUserOut(BaseModel):

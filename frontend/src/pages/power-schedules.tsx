@@ -39,6 +39,7 @@ import {
 } from '@/lib/power'
 import type { Branch } from '@/lib/types'
 import { cn } from '@/lib/utils'
+import { PcName } from '@/components/pc-name'
 import { Button, ButtonLink } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -562,7 +563,11 @@ function DevicePicker({
                   key={d.id}
                   checked={selected.includes(d.id)}
                   onCheckedChange={(on) => onChange(toggle(selected, d.id, on), { [d.id]: d.hostname })}
-                  label={<span className="font-mono text-[12.5px]">{d.hostname}</span>}
+                  label={
+                    <PcName name={d.hostname} user={d.user_name}>
+                      <span className="font-mono text-[12.5px]">{d.hostname}</span>
+                    </PcName>
+                  }
                   description={[d.branch_name, d.room_name].filter(Boolean).join(' → ') || undefined}
                 />
               ))}

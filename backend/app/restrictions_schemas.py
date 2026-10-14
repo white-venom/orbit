@@ -233,6 +233,7 @@ class BranchNodeOut(BaseModel):
 class DeviceAssignmentOut(BaseModel):
     device_id: int
     hostname: str
+    user_name: str | None = None  # the person at the PC (request 103)
     type: str
     branch_name: str | None
     room_name: str | None
@@ -295,6 +296,7 @@ class UnlockOut(BaseModel):
     id: int
     device_id: int
     hostname: str
+    user_name: str | None = None  # the person at the PC (request 103)
     branch_name: str | None
     room_name: str | None
     setting: str
@@ -331,6 +333,7 @@ class ComplianceItemOut(BaseModel):
     device_id: int
     hostname: str
     alias: str | None
+    user_name: str | None = None  # the person at the PC (request 103)
     type: str
     branch_id: int | None
     branch_name: str | None
@@ -393,6 +396,7 @@ class BlockedOut(BaseModel):
     id: int
     device_id: int
     hostname: str
+    user_name: str | None = None  # the person at the PC (request 103)
     branch_name: str | None
     room_name: str | None
     at: Ts

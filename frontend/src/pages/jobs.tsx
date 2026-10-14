@@ -32,6 +32,7 @@ import {
 } from '@/lib/jobs'
 import { deviceLabel } from '@/lib/setup'
 import { cn } from '@/lib/utils'
+import { PcUserLine } from '@/components/pc-name'
 import { Button, ButtonLink } from '@/components/ui/button'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -312,6 +313,7 @@ function TargetsCard({ job, onOutput }: { job: JobDetail; onOutput: (t: JobTarge
           <Link to={`/devices/${t.device_id}`} className="font-mono text-[12.5px] text-link hover:underline">
             {t.hostname}
           </Link>
+          <PcUserLine user={t.user_name} />
           <span className="text-xs text-subtle">{t.room_name ? `${t.branch_name} → ${t.room_name}` : (t.branch_name ?? 'No room')}</span>
         </div>
       ),

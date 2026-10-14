@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session, aliased, joinedload
 
 from .linux import SSH_LOGON_LABEL, SSH_LOGON_TYPE
 from .models import Device, LogonEvent, RdpSession, Room
+from .pc_user import pc_user_name
 from .providers.base import LiveLogon, Provider
 from .rdp_clients import client_ips, usable_client_ip
 from .schemas import LogonEventOut, LogonSessionOut
@@ -446,6 +447,7 @@ def logon_out(row: LogonEvent, sources: SourceIndex | None = None, facts: RowFac
         in_rdp_session=facts.in_rdp_session,
         device_id=row.device_id,
         hostname=device.hostname if device else "",
+        user_name=pc_user_name(device.assigned_user) if device else None,
         branch_name=room.branch.name if room else None,
         room_name=room.name if room else None,
     )

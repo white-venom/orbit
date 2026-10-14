@@ -115,6 +115,8 @@ export interface BranchNode {
 export interface DeviceAssignment {
   device_id: number
   hostname: string
+  /** The person at the PC (request 103); older backends: missing. */
+  user_name?: string | null
   type: DeviceType
   branch_name: string | null
   room_name: string | null
@@ -144,6 +146,8 @@ export interface ComplianceItem {
   device_id: number
   hostname: string
   alias: string | null
+  /** The person at the PC (request 103); older backends: missing. */
+  user_name?: string | null
   type: DeviceType
   branch_id: number | null
   branch_name: string | null
@@ -174,6 +178,8 @@ export interface Unlock {
   id: number
   device_id: number
   hostname: string
+  /** The person at the PC (request 103); older backends: missing. */
+  user_name?: string | null
   branch_name: string | null
   room_name: string | null
   setting: string
@@ -215,6 +221,8 @@ export interface Blocked {
   id: number
   device_id: number
   hostname: string
+  /** The person at the PC (request 103); older backends: missing. */
+  user_name?: string | null
   branch_name: string | null
   room_name: string | null
   at: Ts

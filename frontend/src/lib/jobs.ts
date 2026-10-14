@@ -46,6 +46,8 @@ export interface JobTarget {
   id: number
   device_id: number
   hostname: string
+  /** The person at the PC (request 103); older backends: missing. */
+  user_name?: string | null
   device_type: DeviceType
   branch_name: string | null
   room_name: string | null

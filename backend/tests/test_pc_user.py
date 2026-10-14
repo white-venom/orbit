@@ -46,7 +46,8 @@ def test_device_list_user_name_and_search(admin: TestClient) -> None:
 def test_device_list_search_finds_the_signed_in_user(admin: TestClient) -> None:
     items = admin.get("/api/devices", params={"limit": 500}).json()["items"]
     pc = next(i for i in items if not i["assigned_user"] and i["user_name"])
-    ids = [i["id"] for i in admin.get("/api/devices", params={"q": pc["user_name"].upper(), "limit": 500}).json()["items"]]
+    found = admin.get("/api/devices", params={"q": pc["user_name"].upper(), "limit": 500}).json()["items"]
+    ids = [i["id"] for i in found]
     assert pc["id"] in ids
 
 
@@ -58,3 +59,19 @@ def test_control_device_picker_carries_the_person_name(admin: TestClient) -> Non
     if pc["id"] in by_id:  # only PCs with the Orbit agent are listed
         assert by_id[pc["id"]]["user_name"] == "Neha Verma"
     assert all("user_name" in d for d in picked)
+
+
+def test_report_tables_carry_the_person_name(admin: TestClient) -> None:
+    pc = _pc(admin)
+    admin.patch(f"/api/devices/{pc['id']}", json={"assigned_user": "Ravi Shah"})
+    rows = admin.get("/api/reports/compliance").json()["devices"]
+    mine = next(r for r in rows if r["id"] == pc["id"])
+    assert mine["user_name"] == "Ravi Shah"
+    assert all("user_name" in r for r in rows)
+    updates = admin.get("/api/windows-updates").json()["items"]
+    assert all("user_name" in r for r in updates)
+    for r in updates:
+        if r["id"] == pc["id"]:
+            assert r["user_name"] == "Ravi Shah"
+    issues = admin.get("/api/security").json()["issues"]
+    assert all("user_name" in i for i in issues)

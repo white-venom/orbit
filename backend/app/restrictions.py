@@ -71,6 +71,7 @@ from .models import (
     Room,
 )
 from .net_purpose import NetIndex, load_index
+from .pc_user import pc_user_name
 from .power import market_open_now, on_trading_network
 from .providers.base import Provider
 from .text_rules import SITE_MAX_CHARS, normalize_site, site_problem, ssid_problem
@@ -1713,6 +1714,7 @@ def report_rows(db: Session, devices: list[Device], now: datetime) -> dict[str, 
                 "id": d.id,
                 "hostname": d.hostname,
                 "alias": d.alias,
+                "user_name": pc_user_name(d.assigned_user),
                 "type": d.type,
                 "branch_name": room.branch.name if room is not None else None,
                 "room_name": room.name if room is not None else None,

@@ -23,6 +23,7 @@ import {
 import { dayLabel, istClock, periodLabel, rangeError, useReportFilters } from '@/lib/reports'
 import { useDevices } from '@/lib/queries'
 import { formatNumber } from '@/lib/format'
+import { PcName } from '@/components/pc-name'
 import { Card, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { Dialog } from '@/components/ui/dialog'
@@ -96,10 +97,12 @@ export function ClipboardPage() {
       hideBelow: 'md',
       sort: (r) => r.hostname.toLowerCase(),
       cell: (r) => (
-        <span>
-          {pcName(r)}
-          {r.alias ? <span className="ml-1.5 text-subtle">{r.alias}</span> : null}
-        </span>
+        <PcName name={r.hostname} user={r.user_name}>
+          <span>
+            {pcName(r)}
+            {r.alias ? <span className="ml-1.5 text-subtle">{r.alias}</span> : null}
+          </span>
+        </PcName>
       ),
     },
     { key: 'app', header: 'App', hideBelow: 'md', sort: (r) => r.app ?? '', cell: (r) => r.app ?? '—' },
@@ -151,6 +154,7 @@ export function ClipboardPage() {
                 {pcOptions.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.hostname}
+                    {d.user_name ? ` (${d.user_name})` : ''}
                   </option>
                 ))}
               </NativeSelect>
@@ -352,6 +356,7 @@ function ClipDialog({ id, onClose }: { id: number | null; onClose: () => void })
             <Row label="PC">
               {d.hostname}
               {d.alias ? <span className="ml-1.5 text-subtle">{d.alias}</span> : null}
+              {d.user_name ? <div className="text-muted">User: {d.user_name}</div> : null}
               <div className="text-muted">{d.branch_name ? (d.room_name ? `${d.branch_name} → ${d.room_name}` : d.branch_name) : 'No room yet'}</div>
             </Row>
             <Row label="Session">{d.session_id ?? '—'}</Row>

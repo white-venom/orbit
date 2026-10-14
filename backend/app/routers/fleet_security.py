@@ -16,6 +16,7 @@ from .. import restrictions as rx
 from .. import risk
 from ..deps import DbDep, ScopeDep, require_permission
 from ..models import Device, User
+from ..pc_user import pc_user_name
 from ..schemas import (
     ActivationCount,
     AntivirusCount,
@@ -240,6 +241,7 @@ def fleet_security(db: DbDep, scope: ScopeDep, _: ViewDep) -> SecurityFleetStatu
                     **i,
                     device_id=d.id,
                     hostname=d.hostname,
+                    user_name=pc_user_name(d.assigned_user),
                     branch_name=room.branch.name if room else None,
                     room_name=room.name if room else None,
                 )

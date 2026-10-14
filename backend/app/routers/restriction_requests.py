@@ -34,6 +34,7 @@ from ..control import record_control, require_device_control
 from ..deps import DbDep, ProviderDep, ScopeDep
 from ..errors import ApiError, forbidden, not_found
 from ..models import Device, RestrictionRequest, RestrictionUnlock, Room, User
+from ..pc_user import pc_user_name
 from ..permissions import has_permission
 from ..providers.base import Provider
 from ..restrictions_schemas import UnlockIn
@@ -76,6 +77,7 @@ class UsbRequestOut(BaseModel):
     device_id: int
     hostname: str
     alias: str | None
+    user_name: str | None = None  # the person at the PC (request 103); not the typed `username`
     branch_name: str | None
     room_name: str | None
     username: str
@@ -272,6 +274,7 @@ def _rows_out(
                 device_id=d.id,
                 hostname=d.hostname,
                 alias=d.alias,
+                user_name=pc_user_name(d.assigned_user),
                 branch_name=bname,
                 room_name=rname,
                 username=r.username,

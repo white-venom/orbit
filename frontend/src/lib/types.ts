@@ -473,6 +473,8 @@ export interface LogonEvent {
   in_rdp_session?: LogonSessionClient | null
   device_id: number
   hostname: string
+  /** The person at the PC (request 103); `username` is who logged on. Older backends: missing. */
+  user_name?: string | null
   branch_name: string | null
   room_name: string | null
 }
@@ -1167,6 +1169,8 @@ export interface SecurityIssue {
 export interface FleetIssue extends SecurityIssue {
   device_id: number
   hostname: string
+  /** The person at the PC (request 103); older backends: missing. */
+  user_name?: string | null
   branch_name: string | null
   room_name: string | null
 }

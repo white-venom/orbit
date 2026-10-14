@@ -38,6 +38,7 @@ ITEM_KEYS = {
     "in_rdp_session",
     "device_id",
     "hostname",
+    "user_name",
     "branch_name",
     "room_name",
 }

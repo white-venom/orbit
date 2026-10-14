@@ -38,6 +38,7 @@ import {
   type RolloutTarget,
 } from '@/lib/agent-updates'
 import { Card, CardHeader } from '@/components/ui/card'
+import { PcName } from '@/components/pc-name'
 import { Button } from '@/components/ui/button'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { ConfirmDialog, Dialog } from '@/components/ui/dialog'
@@ -151,7 +152,10 @@ function RolloutDialog({
   const devices = useMemo(() => {
     const q = search.trim().toLowerCase()
     return platformDevices
-      .filter((d) => !q || d.hostname.toLowerCase().includes(q) || (d.room_name ?? '').toLowerCase().includes(q))
+      .filter(
+        (d) =>
+          !q || d.hostname.toLowerCase().includes(q) || (d.user_name ?? '').toLowerCase().includes(q) || (d.room_name ?? '').toLowerCase().includes(q),
+      )
       .slice()
       .sort((a, b) => a.hostname.localeCompare(b.hostname))
   }, [platformDevices, search])
@@ -237,7 +241,11 @@ function RolloutDialog({
                       key={d.device_id}
                       checked={ids.includes(d.device_id)}
                       onCheckedChange={(v) => toggle(d.device_id, v)}
-                      label={<span className="font-mono text-[12.5px]">{d.hostname}</span>}
+                      label={
+                        <PcName name={d.hostname} user={d.user_name}>
+                          <span className="font-mono text-[12.5px]">{d.hostname}</span>
+                        </PcName>
+                      }
                       description={locationLabel(d)}
                     />
                   ))}
@@ -349,9 +357,11 @@ function LinuxDevicesCard({ devices, installer, latestLinux }: { devices: LinuxA
       header: 'Device',
       sort: (d) => d.hostname,
       cell: (d) => (
-        <Link to={`/devices/${d.device_id}`} className="font-mono text-[12.5px] text-link hover:underline">
-          {d.hostname}
-        </Link>
+        <PcName name={d.hostname} user={d.user_name}>
+          <Link to={`/devices/${d.device_id}`} className="font-mono text-[12.5px] text-link hover:underline">
+            {d.hostname}
+          </Link>
+        </PcName>
       ),
     },
     {
@@ -422,7 +432,7 @@ export function AgentUpdatesPage() {
     return (page?.devices ?? []).filter(
       (d) =>
         (!stateFilter || d.state === stateFilter) &&
-        (!s || d.hostname.toLowerCase().includes(s) || [d.branch_name, d.room_name].join(' ').toLowerCase().includes(s)),
+        (!s || d.hostname.toLowerCase().includes(s) || (d.user_name ?? '').toLowerCase().includes(s) || [d.branch_name, d.room_name].join(' ').toLowerCase().includes(s)),
     )
   }, [page, stateFilter, search])
 
@@ -649,9 +659,11 @@ export function AgentUpdatesPage() {
       header: 'Device',
       sort: (d) => d.hostname,
       cell: (d) => (
-        <Link to={`/devices/${d.device_id}`} className="font-mono text-[12.5px] text-link hover:underline">
-          {d.hostname}
-        </Link>
+        <PcName name={d.hostname} user={d.user_name}>
+          <Link to={`/devices/${d.device_id}`} className="font-mono text-[12.5px] text-link hover:underline">
+            {d.hostname}
+          </Link>
+        </PcName>
       ),
     },
     {

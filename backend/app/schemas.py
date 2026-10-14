@@ -964,6 +964,7 @@ class RiskyPortGroupOut(BaseModel):
 class FleetIssueOut(SecurityIssueOut):
     device_id: int
     hostname: str
+    user_name: str | None = None  # the person at the PC (request 103)
     branch_name: str | None
     room_name: str | None
 
@@ -1102,6 +1103,7 @@ class LogonEventOut(BaseModel):
     in_rdp_session: LogonSessionOut | None = None
     device_id: int
     hostname: str
+    user_name: str | None = None  # the person at the PC (request 103); `username` is who logged on
     branch_name: str | None
     room_name: str | None
 

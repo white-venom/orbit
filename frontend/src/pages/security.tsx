@@ -17,6 +17,7 @@ import {
 import type { FleetIssue, SecurityFleet, SecurityIssueKind } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
+import { PcName, PcUserLine } from '@/components/pc-name'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { EmptyState, ErrorState, Freshness, PageHeader } from '@/components/ui/feedback'
 import { Input, NativeSelect } from '@/components/ui/form'
@@ -137,9 +138,11 @@ export function SecurityPage() {
       mono: true,
       sort: (i) => i.hostname,
       cell: (i) => (
-        <span className="block max-w-[9rem] truncate font-medium text-text" title={i.hostname}>
-          {i.hostname}
-        </span>
+        <PcName name={i.hostname} user={i.user_name}>
+          <span className="block max-w-[9rem] truncate font-medium text-text" title={i.hostname}>
+            {i.hostname}
+          </span>
+        </PcName>
       ),
       hideBelow: 'sm',
     },
@@ -179,6 +182,7 @@ export function SecurityPage() {
             <span className="font-mono text-[12.5px] font-medium text-text">{i.hostname}</span>
             <SeverityBadge severity={i.severity} />
           </span>
+          <PcUserLine user={i.user_name} className="sm:hidden" />
           <span className="text-text">{i.title}</span>
           <span className="text-xs text-muted">{i.detail}</span>
         </span>

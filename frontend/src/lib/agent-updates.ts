@@ -67,6 +67,8 @@ export type RolloutState = 'active' | 'paused' | 'finished' | 'superseded'
 export interface AgentDevice {
   device_id: number
   hostname: string
+  /** The person at the PC (request 103); older backends: missing. */
+  user_name?: string | null
   type: string
   branch_id: number | null
   branch_name: string | null
@@ -226,6 +228,8 @@ export interface AgentUpdatesPage {
 export interface LinuxAgentDevice {
   device_id: number
   hostname: string
+  /** The person at the PC (request 103); older backends: missing. */
+  user_name?: string | null
   type: string
   branch_name: string | null
   room_name: string | null
@@ -357,6 +361,7 @@ export function allTargetLabel(platform: AgentPlatform | undefined | null): stri
 export interface PickableDevice {
   device_id: number
   hostname: string
+  user_name?: string | null
   branch_name: string | null
   room_name: string | null
 }

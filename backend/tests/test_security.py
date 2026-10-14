@@ -186,6 +186,7 @@ def test_fleet_shape_and_demo_variety(admin: TestClient) -> None:
     assert set(issue) == {
         "device_id",
         "hostname",
+        "user_name",
         "branch_name",
         "room_name",
         "kind",

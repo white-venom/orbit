@@ -45,6 +45,7 @@ from .errors import ApiError
 from .logons import password_check_expr, visible_conditions
 from .market_hours import IST
 from .models import AppUsageDay, Branch, Device, LogonEvent, Room, User, UserActivityDay
+from .pc_user import pc_user_name
 from .scope import Scope
 from .timeutil import as_utc, parse_ts
 from .views import activation_raw, device_list_query, device_query, hosting_server_ids, risk_device_type
@@ -188,6 +189,7 @@ class WorkRow:
     last_active_at: datetime | None
     active_seconds: int
     idle_seconds: int
+    user_name: str | None = None  # the person at the PC (request 103); `username` is who was active
 
 
 @dataclass
@@ -237,6 +239,7 @@ def work_rows(db: Session, scope: Scope, f: ReportFilter) -> list[WorkRow]:
                 last_active_at=last_at,
                 active_seconds=max(0, int(active or 0)),
                 idle_seconds=max(0, int(idle or 0)),
+                user_name=pc_user_name(d.assigned_user) if d is not None else None,
             )
         )
     out.sort(key=lambda w: (-w.day.toordinal(), w.username.lower(), w.hostname.lower()))
@@ -650,6 +653,7 @@ def compliance_data(db: Session, scope: Scope, user: User, now: datetime) -> dic
                 "id": d.id,
                 "hostname": d.hostname,
                 "alias": d.alias,
+                "user_name": pc_user_name(d.assigned_user),
                 "type": d.type,
                 "branch_name": branch,
                 "room_name": room,

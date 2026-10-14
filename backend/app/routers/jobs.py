@@ -120,6 +120,7 @@ class JobTargetOut(BaseModel):
     id: int
     device_id: int
     hostname: str
+    user_name: str | None = None  # the person at the PC (request 103)
     device_type: str
     branch_name: str | None
     room_name: str | None
@@ -310,6 +311,7 @@ def _target_out(t: ControlJobTarget, full: bool = False) -> JobTargetOut:
         id=t.id,
         device_id=d.id,
         hostname=d.hostname,
+        user_name=pc_user_name(d.assigned_user),
         device_type=d.type,
         branch_name=room.branch.name if room is not None else None,
         room_name=room.name if room is not None else None,

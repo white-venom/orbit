@@ -17,6 +17,7 @@ import {
   type LogonRange,
 } from '@/lib/logons'
 import type { LogonEvent, LogonEventKind } from '@/lib/types'
+import { PcName } from '@/components/pc-name'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -142,9 +143,11 @@ export function LogonsTable({
             header: 'PC',
             mono: true,
             cell: (e: LogonEvent) => (
-              <Link to={`/devices/${e.device_id}`} onClick={(ev) => ev.stopPropagation()} className="text-link hover:underline">
-                {e.hostname}
-              </Link>
+              <PcName name={e.hostname} user={e.user_name}>
+                <Link to={`/devices/${e.device_id}`} onClick={(ev) => ev.stopPropagation()} className="text-link hover:underline">
+                  {e.hostname}
+                </Link>
+              </PcName>
             ),
           },
           {

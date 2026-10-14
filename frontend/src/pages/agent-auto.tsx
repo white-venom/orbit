@@ -25,6 +25,7 @@ import {
   type AutoUpdates,
 } from '@/lib/agent-updates'
 import { Card, CardHeader } from '@/components/ui/card'
+import { PcName } from '@/components/pc-name'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Checkbox, Field, Input, NativeSelect } from '@/components/ui/form'
@@ -203,7 +204,7 @@ function SettingsDialog({ auto, page, onOpenChange }: { auto: AutoUpdates; page:
     const all = [...page.devices, ...(page.linux_devices ?? [])]
     const q = search.trim().toLowerCase()
     return all
-      .filter((d) => !q || d.hostname.toLowerCase().includes(q) || (d.room_name ?? '').toLowerCase().includes(q) || s.pilot_device_ids.includes(d.device_id))
+      .filter((d) => !q || d.hostname.toLowerCase().includes(q) || (d.user_name ?? '').toLowerCase().includes(q) || (d.room_name ?? '').toLowerCase().includes(q) || s.pilot_device_ids.includes(d.device_id))
       .sort((a, b) => Number(s.pilot_device_ids.includes(b.device_id)) - Number(s.pilot_device_ids.includes(a.device_id)) || a.hostname.localeCompare(b.hostname))
   }, [page, search, s.pilot_device_ids])
   const soakOptions = SOAK_HOUR_OPTIONS.includes(s.soak_hours) ? SOAK_HOUR_OPTIONS : [...SOAK_HOUR_OPTIONS, s.soak_hours].sort((a, b) => a - b)
@@ -313,7 +314,11 @@ function SettingsDialog({ auto, page, onOpenChange }: { auto: AutoUpdates; page:
                     key={d.device_id}
                     checked={s.pilot_device_ids.includes(d.device_id)}
                     onCheckedChange={(v) => toggle(d.device_id, v)}
-                    label={<span className="font-mono text-[12.5px]">{d.hostname}</span>}
+                    label={
+                      <PcName name={d.hostname} user={d.user_name}>
+                        <span className="font-mono text-[12.5px]">{d.hostname}</span>
+                      </PcName>
+                    }
                     description={locationLabel(d)}
                   />
                 ))}
