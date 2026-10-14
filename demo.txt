@@ -1,6 +1,7 @@
 ORBIT - PHASE 2 DEMO GUIDE
 ==========================
-Last updated: 2026-10-12 - release 0.4.0 adds rows 20-28 below once it is deployed; the PCs keep agent
+Last updated: 2026-10-14 - release 0.5.0 adds rows 29-33 below once it is deployed (server only; no new
+              agent); 2026-10-12 - release 0.4.0 adds rows 20-28 below once it is deployed; the PCs keep agent
               0.2.6 until agent 0.3.2 is released; the 6 Oct ship (server 0.3.0, live) added rows 15-19;
               a ready demo PC (ORBIT-LAB-02) exists
 Same content as docs\project\DEMO-GUIDE.md. Kept up to date when anything changes.
@@ -113,6 +114,27 @@ NEW with release 0.4.0 (only when the user menu says Orbit 0.4.0; the PC-side pa
                                  (needs agent 0.3.2 on the demo PC; without it the change shows within a minute)
 28. Firewalls                  - Firewalls -> Test connection: each failed check says what to ask the firewall
                                  team for
+
+NEW with release 0.5.0 (only when the user menu says Orbit 0.5.0; no new agent is needed):
+29. Folders                    - demo PC -> Remote -> Files: download a whole folder (it comes as one .zip, nothing
+                                 is written on the PC); drop a folder to upload it with its sub-folders; on a name
+                                 clash choose Replace all or Skip. Limits: 5,000 files, 2 GB. Audit log shows it
+30. Pending page               - Pending: search, sort and filters (chips with Clear) on the three lists; click a
+                                 PC -> "Request of ..." shows everything the PC sent, editable before you approve;
+                                 the agent / Setup version shows on each row
+31. Access history             - a device page -> Access history: when the PC asked, with which install code
+                                 (name only), who approved it and when. Never deleted, even if the PC is retired
+                                 (the source IP shows only to staff with the audit right)
+32. Remote on a server         - an RDP server -> Remote: pick which user's session to open (the user sees a
+                                 notice), or copy the "Shadow this session" command. Only one desktop stream per
+                                 server: a second viewer joins the first one's session. (Use WIN-4MAVCETH9KR only
+                                 with a user signed in; not this PC during office hours)
+33. PDF export                 - any page -> Export -> PDF: choose sections and fields, set filters, check the live
+                                 preview, Download. Hindi names print correctly; tables stop at 5,000 rows and say so
+34. Sleep and wake            - demo PC -> Power -> Sleep (a warning tick says if wake may not work), then Wake:
+                                 never skipped as "already on"; the device page shows "Can be woken" yes / no /
+                                 unknown with reasons; "Fix wake settings" (not in market hours, nobody signed
+                                 in). The full data needs the next agent release
 
 
 4. DO NOT (during the demo)

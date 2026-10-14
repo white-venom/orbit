@@ -1,6 +1,7 @@
 # Orbit — repository map
 
-*Last updated: 2026-10-12 (release 0.4.0: Alerts, placement, USB events, PC categories, website lists, intake limits,
+*Last updated: 2026-10-14 (release 0.5.0: folder transfers, access history, Pending upgrade, remote view on servers,
+PDF export; before that 0.4.0: Alerts, placement, USB events, PC categories, website lists, intake limits,
 instant updates, helper update check, Network devices, copy-paste report, firewall connection)*
 
 ```
@@ -77,7 +78,14 @@ Orbit/
 │       │                  later: restrictions.ts, restriction-requests.ts, files.ts, linux.ts, push-install.ts,
 │       │                  retention.ts, sign-in.ts, pending.ts, device-purge.ts, updating.ts (when the "being
 │       │                  updated" card shows), audit.ts (action labels); 0.4.0: alerts.ts, placement.ts,
-│       │                  categories.ts, live.ts (the live-update stream), network-devices.ts, clipboard.ts
+│       │                  categories.ts, live.ts (the live-update stream), network-devices.ts, clipboard.ts;
+│       │                  0.5.0: access-history.ts, pending-request.ts, list-filters.ts (the shared search / sort /
+│       │                  filter chips), export/ (PDF export: registry.ts, model.ts, fields.ts, page-filters.ts,
+│       │                  pdf-definition.ts, pdf-render.ts, pdf.worker.ts, pdf-client.ts, pdf-fonts.ts, and
+│       │                  specs/ = one file per exported page); components 0.5.0: pending-list.tsx (the shared list on
+│       │                  the three Pending lists), pending-request-dialog.tsx ("Request of …"), approve-to-dialog.tsx,
+│       │                  access-history-card.tsx, remote-sessions.tsx (the session picker on RDP servers),
+│       │                  export/ (export-button, export-dialog, pdf-preview)
 │       └── styles/        tokens.css (design tokens), index.css
 │
 ├── backend/               API (FastAPI)
@@ -132,6 +140,9 @@ Orbit/
 │   │   │                  first start) · restriction_requests.py ("Ask IT for USB access") · text_rules.py
 │   │   ├── linux.py · os_family.py · linux_setup_script.py · linux_installer_ca.py   Linux agent devices
 │   │   ├── remote_files.py + mesh/files.py (+ mesh/fake_files.py) + routers/files.py   Remote → Files explorer
+│   │   ├── remote_folders.py   Folder download as a server-built .zip and folder upload (limits, conflicts, audit)
+│   │   ├── access_history.py + alembic 0027   Lifetime access history per PC (append-only, never deleted)
+│   │   ├── routers/exports.py   Audit call for PDF exports (`export.pdf`)
 │   │   ├── push_install.py + routers/agent_push.py   Install Orbit by IP through a relay PC
 │   │   ├── retention.py   Nightly clean-up of old history (Settings → Data kept) · device_purge.py (delete for good)
 │   │   ├── totp_secrets.py  2-step secrets encrypted at rest · entrance.py (own rate limits for the outside entrance)
@@ -216,7 +227,9 @@ Orbit/
     │                      agent tarball, -Upload); Test-OrbitFirewall.ps1 (read-only: can Orbit reach a firewall's
     │                      SNMP and API?); zabbix/orbit-linux-template.yaml = the "Orbit Linux" template
     ├── docker-compose.yml The stack: Postgres, Zabbix, MeshCentral, backend, Caddy, n8n (later)
-    ├── caddy/ meshcentral/ postgres/ syslog/ zabbix/ backup/   Config for each service; snmptraps/ = the trap
+    │                      (0.5.0: MeshCentral pinned to 1.2.6 through MESHCENTRAL_IMAGE; vm/bootstrap.sh sets it)
+    ├── caddy/ meshcentral/ postgres/ syslog/ zabbix/ backup/   Config for each service; meshcentral/web/public/scripts/
+    │                      custom.js = the read-only add-on that passes the chosen Windows session (0.5.0); snmptraps/ = the trap
     │                      receiver's config + orbit-trap-limit.sh (intake limits, infra/tests/Test-OrbitTrapLimit.ps1)
     └── probe/             Optional fallback only: cloud Zabbix proxy (the plan uses a branch PC instead)
 ```
