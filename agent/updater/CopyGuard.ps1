@@ -49,8 +49,11 @@ function Set-OrbitMetadataKey {
 
 function Get-OrbitZabbixConfPath {
     # zabbix_agent2.conf next to the service's zabbix_agent2.exe, else the default install folder.
-    $svc = Get-CimInstance -ClassName Win32_Service -Filter "Name='$($script:OrbitZabbixService)'" -ErrorAction SilentlyContinue
-    if ($svc -and $svc.PathName -match '^"?([^"]+\\)zabbix_agent2\.exe') { return (Join-Path $Matches[1].TrimEnd('\') 'zabbix_agent2.conf') }
+    # T12: after the rename the service is OrbitMonitor (OrbitMonitor.exe in the same folder).
+    foreach ($n in @('OrbitMonitor', $script:OrbitZabbixService)) {
+        $svc = Get-CimInstance -ClassName Win32_Service -Filter "Name='$n'" -ErrorAction SilentlyContinue
+        if ($svc -and $svc.PathName -match '^"?([^"]+\\)(zabbix_agent2|OrbitMonitor)\.exe') { return (Join-Path $Matches[1].TrimEnd('\') 'zabbix_agent2.conf') }
+    }
     return (Join-Path $env:ProgramFiles 'Zabbix Agent 2\zabbix_agent2.conf')
 }
 

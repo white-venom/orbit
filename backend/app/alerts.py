@@ -58,6 +58,10 @@ RULES: list[Rule] = [
     Rule("placement.role_misuse", "PC used in the wrong role", "critical", "Placement"),
     # T1b: the automatic agent update paused itself (failures, or a PC refused the package); app/agent_auto.py.
     Rule("agent.update_paused", "Automatic agent update paused itself", "warning", "Orbit agent"),
+    # T12: the PC's watchdog reports (routers/agent_watchdog.py): an Orbit service stopped, ended or disabled on a PC;
+    # the PC Helper (tray) or the session helper ended again and again in one user's session.
+    Rule("agent.service_stopped", "Orbit service stopped or disabled on a PC", "warning", "Orbit agent"),
+    Rule("agent.helper_ended", "PC Helper ended again and again", "warning", "Orbit agent"),
 ]
 RULE_BY_ID = {r.id: r for r in RULES}
 SETTING_KEY = "alert_rules"  # AppSetting row: {rule id: {"enabled": bool, "severity": str}}

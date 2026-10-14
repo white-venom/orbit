@@ -34,6 +34,15 @@
       "_passwordRequirementsNote": "force2factor: after the password, the web UI keeps an account without 2-step verification on My Account until it adds one (no lockout). Login tokens (meshctrl / Orbit backend) skip 2FA. Never set skip2factor: behind the VirtualBox NAT every browser has the same IP.",
       "passwordRequirements": {
         "force2factor": true
+      },
+      "_agentNamesNote": "T12: what Task Manager and Services show for the MeshCentral agent on a PC. agentFileInfo changes the agent program's file description, which Task Manager's Processes tab shows ('Orbit Remote'); MeshCentral applies it when it signs the Windows agents at start (it already signs them with its own code-signing certificate), and connected agents update to the new program by themselves. agentCustomization goes into the .msh of NEW installs: the service's display name and description only. The service name, folder and program stay 'Mesh Agent' / MeshAgent.exe on purpose: with a new service name MeshCentral's -fullinstall (also Orbit's 'Repair remote control') would add a second agent next to the old one. Existing PCs get the display name from the Orbit installer and updater (agent/updater/ServiceGuard.ps1, Set-OrbitMeshNames). After the change: download a new agent for the installer zip (agent/installer/bin/meshagent64-Orbit.exe).",
+      "agentCustomization": {
+        "displayName": "Orbit Remote",
+        "description": "Orbit: lets IT help you on this PC (remote screen, files). Don't stop it."
+      },
+      "agentFileInfo": {
+        "fileDescription": "Orbit Remote",
+        "productName": "Orbit Remote"
       }
     }
   }

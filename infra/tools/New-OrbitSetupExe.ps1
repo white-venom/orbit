@@ -278,7 +278,8 @@ using System.Reflection;
     $setupInfo = Join-Path $work 'SetupInfo.cs'
     $trayInfo = Join-Path $work 'TrayInfo.cs'
     [IO.File]::WriteAllText($setupInfo, ($info + "`n[assembly: AssemblyTitle(""Orbit Setup"")]`n[assembly: AssemblyDescription(""Installs Orbit, the office IT tool"")]`n"), (New-Object Text.UTF8Encoding($false)))
-    [IO.File]::WriteAllText($trayInfo, ($info + "`n[assembly: AssemblyTitle(""Orbit"")]`n[assembly: AssemblyDescription(""Orbit, the office IT tool"")]`n"), (New-Object Text.UTF8Encoding($false)))
+    # T12: Task Manager shows the tray app by its file description ("Orbit PC Helper"), so people recognise it.
+    [IO.File]::WriteAllText($trayInfo, ($info + "`n[assembly: AssemblyTitle(""Orbit PC Helper"")]`n[assembly: AssemblyDescription(""Orbit PC Helper: this PC's details for the office IT team. Please don't end it."")]`n"), (New-Object Text.UTF8Encoding($false)))
 
     $shared = @(Get-ChildItem -LiteralPath (Join-Path $Src 'src\Shared') -Filter '*.cs' -File | ForEach-Object { $_.FullName })
     $setupSrc = @(Get-ChildItem -LiteralPath (Join-Path $Src 'src\Setup') -Filter '*.cs' -File | ForEach-Object { $_.FullName })

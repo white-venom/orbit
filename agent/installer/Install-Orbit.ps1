@@ -36,6 +36,10 @@
          orbit.conf. The outside-checker PC gets HostMetadata=orbit;<role>;outside_checker;key=<device_key>
          and outside-targets.json. With bin\orbit-zabbix.psk the agent encrypts its traffic with that
          pre-shared key (C:\ProgramData\Orbit\zabbix-agent.psk, SYSTEM and Administrators only).
+         T12: the agent then runs as the service "OrbitMonitor" (display name "Orbit Monitor") from OrbitMonitor.exe, a
+         byte-for-byte copy of the signed zabbix_agent2.exe, with restart-on-failure actions; the MSI's "Zabbix Agent 2"
+         service is removed only once OrbitMonitor runs, else it is put back (updater\ServiceGuard.ps1). After step 8 the
+         MeshCentral agent's service (still named "Mesh Agent") is shown as "Orbit Remote", when it is Orbit's own.
       7. Register scheduled tasks: session helper (at logon of any user, in the user's session),
          the Windows Update scan (SYSTEM, every 6 h) and Orbit Agent Update (SYSTEM, every 15 min and
          after start-up: updater\updater.ps1 installs signed updates rolled out on the dashboard).
@@ -216,6 +220,13 @@ $script:CopiedFrom = $null
 # updater\CopyGuard.ps1 (agent 0.3.0): the repair steps for a copied PC, shared with the updater. Functions only.
 $CopyGuardFile = Join-Path $SourceDir 'updater\CopyGuard.ps1'
 if (Test-Path -LiteralPath $CopyGuardFile) { . $CopyGuardFile }
+# ---- T12: Orbit service names (OrbitMonitor, "Orbit Remote") and their restart actions: updater\ServiceGuard.ps1;
+# the MeshCentral agent's .msh reader (is it Orbit's agent?): collectors\MeshAgentStatus.ps1. Functions only.
+$ServiceGuardFile = Join-Path $SourceDir 'updater\ServiceGuard.ps1'
+if (Test-Path -LiteralPath $ServiceGuardFile) { . $ServiceGuardFile }
+$MeshStatusFile = Join-Path $SourceDir 'collectors\MeshAgentStatus.ps1'
+if (Test-Path -LiteralPath $MeshStatusFile) { . $MeshStatusFile }
+# ---- end T12 ----
 # install.log lines wait in memory until the data folder is known to be ours (New-OrbitDataDir): this script, running
 # as admin, never creates or writes into a C:\ProgramData\Orbit that a normal user made (security review B7).
 $script:LogReady = $false
@@ -910,8 +921,11 @@ function Get-MsiVersion {
 }
 
 function Get-ZabbixDir {
-    $svc = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ZabbixService'" -ErrorAction SilentlyContinue
-    if ($svc -and $svc.PathName -match '^"?([^"]+\\)zabbix_agent2\.exe') { return $Matches[1].TrimEnd('\') }
+    # T12: the service is OrbitMonitor (OrbitMonitor.exe, a copy of zabbix_agent2.exe) after the rename, else the MSI's own.
+    foreach ($n in @('OrbitMonitor', $ZabbixService)) {
+        $svc = Get-CimInstance -ClassName Win32_Service -Filter "Name='$n'" -ErrorAction SilentlyContinue
+        if ($svc -and $svc.PathName -match '^"?([^"]+\\)(zabbix_agent2|OrbitMonitor)\.exe') { return $Matches[1].TrimEnd('\') }
+    }
     return (Join-Path $env:ProgramFiles 'Zabbix Agent 2')
 }
 
@@ -997,6 +1011,9 @@ function Install-ZabbixAgent {
 
     if ($needMsi) {
         Assert-ZabbixMsiSignature -Path $msi
+        # T12: an MSI upgrade puts its own "Zabbix Agent 2" service back; stop OrbitMonitor first so the two never send
+        # at the same time (the rename below switches over again).
+        if (Get-Command Stop-OrbitService -ErrorAction SilentlyContinue) { [void](Stop-OrbitService -Name 'OrbitMonitor') }
         $msiLog = Join-Path $DataDir 'zabbix_msi.log'
         # SKIP=fw: do not open an inbound firewall rule (active checks only). Our config replaces the MSI one.
         $msiArgs = @('/i', "`"$msi`"", '/qn', '/norestart', "/l*v `"$msiLog`"",
@@ -1030,15 +1047,44 @@ function Install-ZabbixAgent {
     $oldOrbit = if (Test-Path -LiteralPath $orbitConfDst) { [IO.File]::ReadAllText($orbitConfDst) } else { '' }
     if ($oldOrbit -ne $newOrbit) { Write-TextNoBom -Path $orbitConfDst -Text $newOrbit; $changed = $true }
 
+    # A normal (non -Upgrade) install always restarts it: after a failed first run the config file is already ours
+    # but the running agent may still use the MSI's defaults (no PSK, no metadata), and nobody would notice.
+    $restart = [bool]($changed -or -not $Upgrade)
+    if (Get-Command Install-OrbitMonitorService -ErrorAction SilentlyContinue) {
+        # ---- T12: the service "OrbitMonitor" ("Orbit Monitor"), from the old "Zabbix Agent 2" with the way back ----
+        $how = $null
+        try {
+            $how = Invoke-OrbitWatchdogPaused {
+                Install-OrbitMonitorService -ZabbixDir $zdir -ConfPath $confPath -Restart:$restart -Log { param($m, $l) Write-Log $m $(if ($l) { $l } else { 'INFO' }) }
+            }
+        } catch {
+            Write-Log "Orbit Monitor: $($_.Exception.Message)" 'WARN'
+            $how = 'failed'
+        }
+        if ($how -in @('renamed', 'updated', 'started')) {
+            if ($restart -or $how -ne 'updated') { Write-Log "Zabbix Agent 2 restarted with new config (ServerActive=$ServerActive, HostMetadata=$HostMetadata, HostInterface=$HostInterface; service OrbitMonitor)" }
+            return
+        }
+        # rolled_back / failed: the MSI's own service runs it, as before.
+    }
     $svc = Get-Service -Name $ZabbixService -ErrorAction SilentlyContinue
     if (-not $svc) { throw "Service '$ZabbixService' not found after install" }
     Set-Service -Name $ZabbixService -StartupType Automatic
-    # A normal (non -Upgrade) install always restarts it: after a failed first run the config file is already ours
-    # but the running agent may still use the MSI's defaults (no PSK, no metadata), and nobody would notice.
-    if ($changed -or $svc.Status -ne 'Running' -or -not $Upgrade) {
+    if ($restart -or $svc.Status -ne 'Running') {
         Restart-ZabbixService
         Write-Log "Zabbix Agent 2 restarted with new config (ServerActive=$ServerActive, HostMetadata=$HostMetadata, HostInterface=$HostInterface)"
     }
+}
+
+function Invoke-OrbitWatchdogPaused {
+    # T12: runs -Script while holding the watchdog's lock (C:\ProgramData\Orbit\watchdog.lock), so Orbit Live's watchdog
+    # never starts a service this install has just stopped on purpose. Waits up to 60 s for the lock, then goes on.
+    param([scriptblock]$Script)
+    $lock = $null
+    for ($i = 0; $i -lt 60 -and -not $lock; $i++) {
+        try { $lock = [IO.File]::Open((Join-Path $DataDir 'watchdog.lock'), 'OpenOrCreate', 'ReadWrite', 'None') } catch { Start-Sleep -Seconds 1 }
+    }
+    try { return (& $Script) } finally { if ($lock) { $lock.Dispose() } }
 }
 
 function Restart-ZabbixService {
@@ -1503,6 +1549,10 @@ function Invoke-Uninstall {
 
     Uninstall-MeshAgent
 
+    # T12: Orbit's own service for the Zabbix agent (OrbitMonitor + OrbitMonitor.exe) goes first; the MSI removes the rest.
+    if (Get-Command Remove-OrbitMonitorService -ErrorAction SilentlyContinue) {
+        try { [void](Remove-OrbitMonitorService -ZabbixDir (Get-ZabbixDir) -Log { param($m, $l) Write-Log $m $(if ($l) { $l } else { 'INFO' }) }) } catch { Write-Log "Orbit Monitor: $($_.Exception.Message)" 'WARN' }
+    }
     $z = Get-InstalledProduct 'Zabbix Agent 2*'
     if ($z) {
         $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/x', $z.ProductCode, '/qn', '/norestart') -Wait -PassThru
@@ -1614,6 +1664,10 @@ try {
     Register-OrbitTasks
     try { [void](Install-OrbitTray) } catch { Write-Log "Tray app: $($_.Exception.Message)" 'WARN' }   # the icon is optional
     try { Install-MeshAgent -ServerIp $picked -HttpsPort $httpsPort } catch { Write-Log "MeshCentral agent: $($_.Exception.Message)" 'ERROR' }
+    # T12: Orbit's MeshCentral agent is shown as "Orbit Remote" with restart actions (another tool's agent is left alone).
+    if (-not $SkipMesh -and (Get-Command Set-OrbitMeshNames -ErrorAction SilentlyContinue)) {
+        try { [void](Set-OrbitMeshNames -Log { param($m, $l) Write-Log $m $(if ($l) { $l } else { 'INFO' }) }) } catch { Write-Log "MeshCentral agent names: $($_.Exception.Message)" 'WARN' }
+    }
 
     # version.txt last: the updater treats it as "this version is fully installed".
     Write-TextNoBom -Path (Join-Path $ProgramDir 'version.txt') -Text $OrbitVersion

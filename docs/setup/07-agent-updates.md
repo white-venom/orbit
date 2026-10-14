@@ -116,6 +116,14 @@ A stage moves on when its **soak time** (default 1 day) has passed since it star
 
 **On the PCs (agent 0.3.3+):** the update task runs 5 minutes after every start (a PC that was off for weeks updates then), every 15 minutes, and at once when the Orbit Live task hears "an update waits for this PC" in the answer to one of its pushes. The PC Helper (tray icon) and the session helper start at every sign-in; when one is no longer running in a signed-in session (ended in Task Manager, or crashed), Orbit Live starts it again there within about 3 minutes (`C:\ProgramData\Orbit\live.log`: "session guard: … started it again (2nd time today)").
 
+## 4b. Orbit names in Task Manager and the watchdog (T12)
+The agent release after T12 renames what people see, so traders stop ending "zabbix" and "meshagent" (details: `agent/README.md`, "Names in Task Manager and the watchdog"):
+- **Zabbix agent → service `OrbitMonitor` ("Orbit Monitor")**, run from `OrbitMonitor.exe`, a byte-for-byte copy of the signed `zabbix_agent2.exe`. The upgrade switches over and deletes the old "Zabbix Agent 2" service only when OrbitMonitor keeps running; otherwise it goes back to "Zabbix Agent 2" (install.log "rolled back"), so a PC is never left unmonitored. Task Manager's Processes tab still says `zabbix_agent2.exe` (the signed program's own description; changing it needs Orbit's code-signing certificate, T11).
+- **MeshCentral agent → shown as "Orbit Remote"** (service name `Mesh Agent` kept). For the Processes tab name, MeshCentral must serve agents with Orbit's file info: deploy the backend with the new `infra/meshcentral/config.json` (MeshCentral restarts once, signs its agents again, and connected agents update their program by themselves within minutes), then download a new agent for the installer zip (`agent/installer/bin/meshagent64-Orbit.exe`, MeshCentral → the Orbit group → Add Agent → Windows x64) before building the release.
+- **Tray → "Orbit PC Helper"** (rebuild with `New-OrbitSetupExe.ps1` as usual).
+- **Watchdog:** both services restart after 5 s / 10 s / 60 s when they end; Orbit Live starts a stopped one again within a minute (a disabled one is left alone and reported); the PC Helper comes back within about 3 minutes. The **Alerts** tab shows "Orbit service stopped or disabled on a PC" and, from the 3rd time a day, "PC Helper ended again and again".
+- Uninstall with the new installer removes `OrbitMonitor`; an older installer zip would leave it running, so uninstall with the current one.
+
 ## 5. Pause or roll back
 - **Pause** on a rollout row stops new installs at once. PCs keep the version they already have. **Resume** continues.
 - **Roll back** needs a signed rollback permission for the older version. Create it first on the host PC:

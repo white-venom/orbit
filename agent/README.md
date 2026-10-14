@@ -175,14 +175,14 @@ Plan: `docs/project/PHASE3-PLAN.md`; format between agent and server: `docs/poli
 Add these if the antivirus flags PowerShell running from these folders or blocks the agents:
 - `C:\Program Files\Orbit\` (collectors, helper)
 - `C:\ProgramData\Orbit\` (cache DLLs, idle files, logs, Zabbix buffer)
-- `C:\Program Files\Zabbix Agent 2\`, including the process `zabbix_agent2.exe`
+- `C:\Program Files\Zabbix Agent 2\`, including the processes `zabbix_agent2.exe` and `OrbitMonitor.exe` (the same signed program under Orbit's name, T12)
 - `C:\Program Files\Mesh Agent\`, including the process `MeshAgent.exe`
 - `%LOCALAPPDATA%\Orbit\` (the helper's compiled DLL, per user)
 - `C:\ProgramData\Orbit\cache\*.dll`: the compiled WTS, internet-check and updater helpers. Since 0.2.0 they are never built in or loaded from `%TEMP%` when running as SYSTEM (C:\Windows\Temp is writable by every user)
 
 ## Verify on one test PC
 1. Install, either by double-click or by push. Then open `C:\ProgramData\Orbit\install.log`, whose last line should be `Orbit install finished OK`.
-2. `Get-Service "Zabbix Agent 2","Mesh Agent"` should show both running.
+2. `Get-Service OrbitMonitor,"Mesh Agent"` should show both running (display names "Orbit Monitor" and "Orbit Remote"; an agent older than T12, or a rename that rolled back, still has `"Zabbix Agent 2"`).
 3. Run the collectors by hand, as admin:
    `powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\Orbit\collectors\internet.ps1" -Detail`
 4. Run the full check: `powershell -ExecutionPolicy Bypass -File <package>\agent\tests\Test-Collectors.ps1`, which should end with `Result: ALL OK`.
@@ -191,6 +191,22 @@ Add these if the antivirus flags PowerShell running from these folders or blocks
    - The host appears through auto-registration (metadata `orbit;pc;key=<device_key>`), with the PC's own IP as its interface.
    - Monitoring → Latest data shows the `orbit.*` items with values.
 7. In MeshCentral, the PC shows up in its device group.
+
+## Names in Task Manager and the watchdog (T12)
+Traders did not recognise "zabbix" and "meshagent" and ended them. What each tab shows now:
+
+| Program | Processes tab (file description) | Details tab (exe) | Services tab (name / description) |
+|---|---|---|---|
+| Zabbix agent | `zabbix_agent2.exe`, with the service "Orbit Monitor" under it | `OrbitMonitor.exe` | `OrbitMonitor` / Orbit Monitor |
+| MeshCentral agent | "Orbit Remote" (after the MeshCentral config change, see below; before: "MeshCentral Background Service Agent") | `MeshAgent.exe` | `Mesh Agent` / Orbit Remote |
+| Tray (PC Helper) | "Orbit PC Helper" | `Orbit.exe` | (not a service) |
+| Session helper, Orbit Live, policy, updater | "Windows PowerShell" | `powershell.exe` | (scheduled tasks under `\Orbit\`) |
+
+- **Zabbix agent:** the installer copies the signed `zabbix_agent2.exe` byte for byte to `OrbitMonitor.exe` (Authenticode signs the content, so the copy stays signed by Zabbix SIA) and runs it as the service `OrbitMonitor` with the MSI's own command line (`-c zabbix_agent2.conf -f=false`). On a PC with the old service it stops and disables "Zabbix Agent 2", starts OrbitMonitor, and deletes the old service only when OrbitMonitor still runs a few seconds later; otherwise it removes OrbitMonitor again and "Zabbix Agent 2" runs as before (install.log: "rolled back"). The Processes tab still says `zabbix_agent2.exe`: that is the program's own file description, and changing it would break Zabbix's signature. An Orbit-named description needs a rebuilt agent signed with Orbit's own code-signing certificate (T11).
+- **MeshCentral agent:** the service name, folder and exe stay `Mesh Agent` / `MeshAgent.exe` (a new service name would make MeshCentral's `-fullinstall`, also "Repair remote control", add a second agent). The installer and the updater show it as "Orbit Remote" with Orbit's description, only when its `.msh` names `mesh.orbit`. The Processes tab name comes from MeshCentral's `agentFileInfo` (`infra/meshcentral/config.json`): MeshCentral writes it into the agent program when it signs it at start, and connected agents update to that program by themselves.
+- **Restart actions:** both services restart after 5 s, 10 s and 60 s when they end unexpectedly (also ended in Task Manager), counting again after a day.
+- **Watchdog** (`updater\ServiceGuard.ps1`, Orbit Live every minute and the updater every 15 minutes, as SYSTEM): a stopped Orbit service is started again; a disabled one is left alone (an administrator did that) and reported; Windows' events 7031/7034 (ended unexpectedly) and 7040 (start type changed, with the account) are read. The PC Helper and the session helper start again in a user's session within about 3 minutes (`updater\SessionGuard.ps1`). Everything goes to `POST /api/agent/watchdog` and shows on the **Alerts** tab ("Orbit service stopped or disabled on a PC"; "PC Helper ended again and again" from the 3rd time in a day). Nothing locks administrators out: the services keep Windows' default permissions. Local log lines: `C:\ProgramData\Orbit\live.log` and `update.log`, queue in `watchdog.json`.
+- Standard users can't stop the services at all (Windows' default service permissions); only someone with local admin rights can. They can end the tray icon, which comes back.
 
 ## Limits and notes
 - **Placeholder serials:** some boards report a placeholder BIOS serial. This dev PC's Gigabyte B760M H returns `Default string`. Use `device_key` from `orbit.inventory` as the identity.
