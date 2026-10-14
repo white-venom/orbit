@@ -90,13 +90,6 @@ function writePrefs(key: string, prefs: { size: number; view: View }) {
     /* not remembered; the list still works */
   }
 }
-function isPhone(): boolean {
-  try {
-    return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 639px)').matches
-  } catch {
-    return false
-  }
-}
 /** A cell with nothing to show: left out of a card (the table shows the dash instead). */
 function isBlank(v: ReactNode): boolean {
   return v === null || v === undefined || v === false || v === '' || v === DASH
@@ -146,7 +139,7 @@ export function DataTable<T>({
   const prefKey = storageKey ?? `orbit.list:${typeof window === 'undefined' ? '' : window.location.pathname}${listId ? `#${listId}` : ''}`
   // `pageSize` is the list's default; a remembered choice wins. 0 = All.
   const [size, setSize] = useState<number>(() => readPrefs(prefKey).size ?? pageSize)
-  const [view, setView] = useState<View>(() => readPrefs(prefKey).view ?? (isPhone() ? 'cards' : 'table'))
+  const [view, setView] = useState<View>(() => readPrefs(prefKey).view ?? 'table')
   const hasSticky = columns.some((c) => c.sticky)
   const [scrollRef, sideways] = useSideOverflow()
 

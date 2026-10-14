@@ -122,6 +122,7 @@ function ServerTile({ s }: { s: RdpServer }) {
         HEALTH_BORDER[health],
       )}
       data-health={health}
+      aria-label={`${s.hostname} ${total} ${total === 1 ? 'session' : 'sessions'}${s.online === 'offline' ? ', offline' : ''}`}
     >
       <div className="flex items-start gap-2">
         <span className="mt-1 shrink-0">

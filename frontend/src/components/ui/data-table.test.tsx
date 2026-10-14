@@ -22,6 +22,7 @@ describe('DataTable toolbar', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('pages with the default size and changes the page size', () => {
@@ -50,6 +51,13 @@ describe('DataTable toolbar', () => {
     expect(screen.getByText('Act 1')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Table/ }))
     expect(screen.getByRole('table')).toBeInTheDocument()
+  })
+
+  it('starts in Table view even at phone width; Cards only when picked', () => {
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: true, media: q, addEventListener() {}, removeEventListener() {} }))
+    render(<DataTable rows={rows.slice(0, 2)} columns={columns} rowKey={rowKey} storageKey="t-phone" />)
+    expect(screen.getByRole('table')).toBeInTheDocument()
+    expect(document.querySelectorAll('[data-card]')).toHaveLength(0)
   })
 
   it('a card click acts like a row click', () => {
