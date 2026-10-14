@@ -32,13 +32,13 @@ namespace Orbit.Tray
         {
             if (args.Any(a => string.Equals(a.TrimStart('/', '-'), "selftest", StringComparison.OrdinalIgnoreCase))) return TraySelfTest.Run(args);
             // T11: the session helper's launcher instead of the old .vbs (HelperLauncher.cs); no tray icon in this mode.
-            if (HelperLauncher.Asked(args)) return HelperLauncher.Start(Application.ExecutablePath);
+            if (HelperLauncher.Asked(args)) return HelperLauncher.Run(args, Application.ExecutablePath);
             bool created;
             // Local\ = one per session (a mutex in another user's session never blocks this one).
             using (var m = new Mutex(true, @"Local\Orbit.Tray", out created))
             {
                 if (!created) return 0;
-                HelperLauncher.EnsureRunning(Application.ExecutablePath);
+                HelperLauncher.EnsureRunningLater(Application.ExecutablePath);
                 SelfUpdate.Start();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);

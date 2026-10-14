@@ -2,8 +2,10 @@
 // It replaces the old OrbitSessionHelper.vbs launcher (Windows is removing VBScript). A scheduled task that starts
 // powershell.exe itself always shows a console window for a moment, even with -WindowStyle Hidden; started from this
 // windowless program with CREATE_NO_WINDOW there is none. The logon task "\Orbit\Orbit Session Helper" and
-// updater\SessionRelaunch.ps1 use this command line; the tray icon also starts the helper when it is not running in
-// its session (the helper's own mutex "Local\OrbitSessionHelper" keeps it to one per session).
+// updater\SessionRelaunch.ps1 use this command line; the tray icon also starts the helper, 15 s after it starts, when it
+// is not running in its session (the helper's own mutex "Local\OrbitSessionHelper" keeps it to one per session).
+// When this program is missing or can't start (e.g. blocked by an antivirus), the installer and SessionRelaunch fall
+// back to the hidden PowerShell launch ("/start-helper /probe" is the installer's check; it starts nothing).
 // The script is always the one next to this program's folder (C:\Program Files\Orbit\helper\), which only admins change.
 using System;
 using System.Collections.Generic;
@@ -22,6 +24,19 @@ namespace Orbit.Tray
         public static bool Asked(string[] args)
         {
             return args != null && args.Any(a => a != null && string.Equals(a.Trim().TrimStart('/', '-'), Switch, StringComparison.OrdinalIgnoreCase));
+        }
+
+        // "/start-helper /probe": the installer's check that this program really starts (an antivirus may block it).
+        // Nothing is started: 0 when the helper script is there, 2 when not.
+        public static bool Probe(string[] args)
+        {
+            return args != null && args.Any(a => a != null && string.Equals(a.Trim().TrimStart('/', '-'), "probe", StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static int Run(string[] args, string exePath)
+        {
+            if (Probe(args)) return File.Exists(ScriptFor(exePath)) ? 0 : 2;
+            return Start(exePath);
         }
 
         // C:\Program Files\Orbit\tray\Orbit.exe -> C:\Program Files\Orbit\helper\OrbitSessionHelper.ps1
@@ -87,6 +102,17 @@ namespace Orbit.Tray
             try { if (!Running()) Start(exePath); } catch (Exception) { }
         }
 
+        // The tray checks only after a while: at sign-in the helper's own logon task starts it at the same moment, and
+        // checking at once would start a second PowerShell (it ends at once on the helper's mutex, but it is noise).
+        public const int EnsureDelayMs = 15000;
+        static Timer ensureTimer;
+
+        public static void EnsureRunningLater(string exePath)
+        {
+            try { ensureTimer = new Timer(delegate { EnsureRunning(exePath); }, null, EnsureDelayMs, Timeout.Infinite); }
+            catch (Exception) { }
+        }
+
         // /selftest checks (no process is started).
         public static IEnumerable<Tuple<string, bool, string>> Checks()
         {
@@ -101,6 +127,10 @@ namespace Orbit.Tray
             string ps = PowerShellPath();
             list.Add(Tuple.Create("helper launcher: Windows PowerShell by its full path", Path.IsPathRooted(ps) && ps.EndsWith(@"\WindowsPowerShell\v1.0\powershell.exe", StringComparison.OrdinalIgnoreCase), ps));
             list.Add(Tuple.Create("helper launcher: a missing script starts nothing (exit 2)", Start(Path.Combine(Path.GetTempPath(), @"orbit-no-such-folder\tray\Orbit.exe")) == 2, (string)null));
+            list.Add(Tuple.Create("helper launcher: /probe starts nothing and says whether the script is there",
+                Probe(new[] { "/start-helper", "/probe" }) && !Probe(new[] { "/start-helper" }) &&
+                Run(new[] { "/start-helper", "/probe" }, Path.Combine(Path.GetTempPath(), @"orbit-no-such-folder\tray\Orbit.exe")) == 2, (string)null));
+            list.Add(Tuple.Create("helper launcher: the tray checks for the helper 15 s after it starts (not with the logon task)", EnsureDelayMs >= 10000, (string)null));
             return list;
         }
     }

@@ -344,6 +344,12 @@ function Invoke-OrbitRelaunchPlan {
         }
         $newPid = 0
         try { $newPid = [int](& $Actions.StartInSession $item.SessionId $cmd) } catch { $newPid = -1 }
+        if ($newPid -le 0 -and $item.Kind -eq 'helper' -and $cmd -match '(?i)\s/start-helper$') {
+            # T11: Orbit.exe would not start (missing, or blocked by an antivirus): the hidden PowerShell launch instead.
+            $ps = Get-OrbitRelaunchCommandLine -Kind helper -Paths $Paths -TrayLaunches $false
+            if ($ps) { try { $newPid = [int](& $Actions.StartInSession $item.SessionId $ps) } catch { $newPid = -1 } }
+            if ($newPid -gt 0) { $stuckText += ' (Orbit.exe would not start: started with PowerShell)' }
+        }
         if ($newPid -gt 0) {
             $lines.Add(('{0}: {1} restarted with the current files (ended process {2}, started process {3}){4}' -f $who, $what, ($gone -join ', '), $newPid, $stuckText))
             $restarted++

@@ -461,7 +461,7 @@ export interface MeshLink {
 }
 
 /** Antivirus versus PC Helper (T11, the agent's orbit.antivirus item; backend app/orbit_av.py). */
-export type OrbitAvState = 'yes' | 'no' | 'blocked' | 'off' | 'no_defender' | 'unknown'
+export type OrbitAvState = 'yes' | 'no' | 'blocked' | 'off' | 'no_defender' | 'unknown' | 'unsafe'
 export interface OrbitAv {
   exclusion: {
     state: OrbitAvState
@@ -469,6 +469,8 @@ export interface OrbitAv {
     reason: string | null
     paths: string[]
     missing: string[]
+    /** Excluded but no longer safe (a normal user owns it or can write into it); older backends: missing. */
+    unsafe?: string[]
     choice: 'on' | 'off' | null
     set_at: Ts | null
   }

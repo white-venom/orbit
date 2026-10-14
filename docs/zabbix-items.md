@@ -454,7 +454,7 @@ Kinds `usb_connected`, `usb_removed`, `usb_at_boot`, `usb_unseen`; the detail fi
 ## orbit.antivirus (10m, stored on change / 1h; T11)
 ```json
 {"exclusion":{"state":"blocked","reason":"tamper_protection","paths":["C:\\Program Files\\Orbit","C:\\ProgramData\\Orbit\\cache","C:\\ProgramData\\Orbit\\update","C:\\Program Files\\Mesh Agent"],
-              "missing":["C:\\Program Files\\Orbit"],"choice":"on","set_at":"2026-10-13T04:00:00Z"},
+              "missing":["C:\\Program Files\\Orbit"],"unsafe":[],"choice":"on","set_at":"2026-10-13T04:00:00Z"},
  "defender":{"present":true,"mode":"Normal","real_time":true,"tamper_protected":true},
  "other_av":[{"name":"Quick Heal Total Security","enabled":true,"up_to_date":true}],
  "detections":[{"at":"2026-10-12T05:00:00Z","event_id":1117,"threat":"Trojan:Win32/Wacatac.B!ml","action":"Quarantine","path":"C:\\Program Files\\Orbit\\tray\\Orbit.exe"}],
@@ -463,13 +463,18 @@ Kinds `usb_connected`, `usb_removed`, `usb_at_boot`, `usb_unseen`; the detail fi
 ```
 - `exclusion.state`: `yes` | `no` (reason `not_tried`: installed before T11; `removed`; `users_can_write`) | `blocked` (Tamper
   Protection or the "ignore local exclusions" policy; reason `tamper_protection` / `policy` / `not_admin`) | `off` (the
-  install's choice) | `no_defender` (Defender not running) | `unknown` (reason `hidden`: Windows hides the list).
-  `paths`: the folders the installer asked for (`C:\ProgramData\Orbit\defender.json`), `missing`: of those, not on the
-  list now. Set by `Install-Orbit.ps1` (`collectors/OrbitDefender.ps1`, `-NoDefenderExclusion`).
-- `detections`: Defender events 1116 / 1117 of the last 30 days naming an Orbit file (Orbit's program / data folders, the
-  MeshCentral and Zabbix agents' folders, Orbit program names such as `Orbit-Setup*.exe`), newest first, at most 20;
-  `exclusion_changes`: event 5007 for an Orbit folder (at most 10). Names, paths and times only.
-- Collector: `collectors/antivirus.ps1` (SYSTEM, about 2-3 s); backend: `app/orbit_av.py` (cleaned into
+  install's choice) | `no_defender` (Defender not running) | `unknown` (reason `hidden`: Defender could not confirm every
+  folder; never `yes` then) | `unsafe` (an excluded folder is no longer safe: reason `owner` / `users_can_write` / `link`;
+  listed in `unsafe`; the next install or update takes it off). With the "ignore local exclusions" policy it is always
+  `blocked` / `policy`. Each folder is checked with `MpCmdRun -CheckExclusion` first, then the list.
+  `paths`: the safe folders the installer allowed (`C:\ProgramData\Orbit\defender.json` `allowed`; never a refused one;
+  the MeshCentral agent's only when its `.msh` names Orbit's server), `missing`: of those, not excluded now. Set by
+  `Install-Orbit.ps1` (`collectors/OrbitDefender.ps1`, `-NoDefenderExclusion`).
+- `detections`: Defender events 1116 / 1117 of the last 30 days for a file inside Orbit's own folders (the program and
+  data folders, the MeshCentral agent's when it is Orbit's, the Zabbix agent's when it has `orbit.conf`), newest first,
+  at most 20; `exclusion_changes`: event 5007 for an Orbit folder (at most 10). Names, paths and times only; codes,
+  passwords and tokens in a command line are masked (again on the server).
+- Collector: `collectors/antivirus.ps1` (SYSTEM, about 3-5 s); backend: `app/orbit_av.py` (cleaned into
   `security.orbit_av`, alert rule `pc.av_orbit`, closes after 7 days without a new detection). Windows only.
 
 ## orbit.clipboard (1m)

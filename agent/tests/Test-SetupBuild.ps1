@@ -333,7 +333,13 @@ try {
     $avPng = @(Get-ChildItem -LiteralPath (Join-Path $pages 'antivirus') -Filter '7-antivirus-*.png' -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 5000 })
     Add-Result 'windows: the antivirus page draws for each of the 8 antivirus choices (pages\antivirus)' ($avPng.Count -eq 8) "$($avPng.Count) pictures"
     Add-Result 'Orbit-Setup.exe has the antivirus page, the tick box and the installer switch' ((Test-BytesContain $setupBytes $u16.GetBytes('Allow PC Helper in your antivirus')) -and
-        (Test-BytesContain $setupBytes $u16.GetBytes("Add Orbit's folder to &Windows Security's allowed list")) -and (Test-BytesContain $setupBytes $u16.GetBytes(' -NoDefenderExclusion')))
+        (Test-BytesContain $setupBytes $u16.GetBytes("Add Orbit's folders to &Windows Security's allowed list")) -and (Test-BytesContain $setupBytes $u16.GetBytes(' -NoDefenderExclusion')))
+    # No placeholder pictures go into the program: only real screenshots in agent\setup\resources\antivirus are built in.
+    $avSrc = @(Get-ChildItem -LiteralPath (Join-Path $Repo 'agent\setup\resources\antivirus') -Filter '*.png' -ErrorAction SilentlyContinue)
+    $avKnown = @('defender', 'quickheal', 'k7', 'escan', 'kaspersky', 'bitdefender', 'symantec')
+    Add-Result "Orbit-Setup.exe: antivirus pictures only from real screenshots of a known antivirus ($($avSrc.Count) in resources\antivirus; steps alone without one)" (
+        @($avSrc | Where-Object { $avKnown -notcontains $_.BaseName }).Count -eq 0 -and
+        (@($lines | Where-Object { $_ -like 'PASS antivirus: pictures are optional*' }).Count -eq 1))
     foreach ($l in @($lines | Where-Object { $_ -like 'INFO *' })) { Write-Host "      $l" }
 
     # ---------------------------------------------------------------- 5. /quiet guards
@@ -368,12 +374,16 @@ try {
     # T11, no VBScript: "Orbit.exe /start-helper" starts helper\OrbitSessionHelper.ps1 next to its folder (a stand-in
     # script here that only writes a marker file), hidden, and ends at once without a tray icon.
     $n = @($lines | Where-Object { $_ -like 'PASS helper launcher:*' }).Count
-    Add-Result 'Orbit.exe /selftest: the helper launcher (arguments, script path, PowerShell by full path, missing script)' ($n -eq 5) "$n of 5"
+    Add-Result 'Orbit.exe /selftest: the helper launcher (arguments, script path, PowerShell by full path, missing script, /probe, the tray''s 15 s wait)' ($n -eq 7) "$n of 7"
     $lp = Join-Path $Root 'launch\Orbit'
     New-Item -ItemType Directory -Path (Join-Path $lp 'tray'), (Join-Path $lp 'helper') -Force | Out-Null
     Copy-Item -LiteralPath $trayExe -Destination (Join-Path $lp 'tray\Orbit.exe')
     $marker = Join-Path $Root 'launch\helper-started.txt'
     [IO.File]::WriteAllText((Join-Path $lp 'helper\OrbitSessionHelper.ps1'), ("[IO.File]::WriteAllText('{0}', ([Environment]::CommandLine))`r`n" -f $marker.Replace("'", "''")))
+    # The installer's check ("/start-helper /probe"): exit 0, and nothing is started.
+    $lr = Invoke-Exe (Join-Path $lp 'tray\Orbit.exe') '/start-helper /probe'
+    Start-Sleep -Milliseconds 1500
+    Add-Result 'Orbit.exe /start-helper /probe: exit 0 with the helper there, nothing started (the installer''s check)' ($lr.Code -eq 0 -and -not (Test-Path -LiteralPath $marker)) "exit $($lr.Code)"
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $lr = Invoke-Exe (Join-Path $lp 'tray\Orbit.exe') '/start-helper'
     $quick = $sw.Elapsed.TotalSeconds

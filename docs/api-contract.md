@@ -1132,8 +1132,8 @@ firewall: {domain: bool|null, private: bool|null, public: bool|null, active: ("d
 
 T11, from the item `orbit.antivirus` (Windows, every 10 min) → `DeviceDetail.security.orbit_av` (`app/orbit_av.py`; null / missing = not reported yet):
 ```
-orbit_av: {exclusion: {state: "yes"|"no"|"blocked"|"off"|"no_defender"|"unknown", reason|null, paths: [str], missing: [str],
-                       choice: "on"|"off"|null, set_at|null},
+orbit_av: {exclusion: {state: "yes"|"no"|"blocked"|"off"|"no_defender"|"unknown"|"unsafe", reason|null, paths: [str],
+                       missing: [str], unsafe: [str], choice: "on"|"off"|null, set_at|null},
            defender: {present: bool, mode|null, real_time: bool|null, tamper_protected: bool|null}|null,
            other_av: [{name, enabled: bool, up_to_date: bool}],
            detections: [{at|null, event_id: 1116|1117, threat|null, action|null, path|null}],   // newest first, 30 days, max 20

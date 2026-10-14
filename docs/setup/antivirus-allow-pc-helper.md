@@ -2,8 +2,9 @@
 
 PC Helper is Orbit's software on each PC: the Zabbix agent, the MeshCentral agent (remote help), Orbit's PowerShell
 collectors and updater (scheduled tasks as SYSTEM) and the Orbit icon near the clock (`Orbit.exe`). Orbit's programs are
-not code-signed yet, and PC Helper does things an antivirus watches closely (remote control, scripts run as SYSTEM,
-reading who is signed in). So an antivirus can stop or quarantine a PC Helper file by mistake (a "false positive").
+not code-signed (no certificate for now), and PC Helper does things an antivirus watches closely (remote control,
+scripts run as SYSTEM, reading who is signed in). So an antivirus can stop or quarantine a PC Helper file by mistake (a
+"false positive").
 
 This guide is for IT. It covers what Orbit does by itself, the steps per antivirus, how to report a false detection to
 the antivirus maker, and a checklist for every Orbit release. Orbit only uses legitimate, documented settings: it never
@@ -13,7 +14,7 @@ turns an antivirus, Tamper Protection or SmartScreen off, never hides itself, an
 
 **At install (Orbit Setup or `Install-Orbit.ps1`, as administrator):**
 
-- Adds exactly these folders to Windows Security's allowed list (Microsoft Defender exclusions, `Add-MpPreference
+- Adds these folders to Windows Security's allowed list (Microsoft Defender exclusions, `Add-MpPreference
   -ExclusionPath`), before Orbit's files are copied:
 
   | Folder | Why |
@@ -21,34 +22,46 @@ turns an antivirus, Tamper Protection or SmartScreen off, never hides itself, an
   | `C:\Program Files\Orbit` | Orbit's scripts, updater, `Orbit.exe` and `Orbit-Setup.exe` |
   | `C:\ProgramData\Orbit\cache` | the small programs Orbit's collectors compile once (SYSTEM and administrators only) |
   | `C:\ProgramData\Orbit\update` | where Orbit downloads and checks its signed updates (SYSTEM and administrators only) |
-  | `C:\Program Files\Mesh Agent` | the MeshCentral agent (remote help); the folder its service runs from |
+  | `C:\Program Files\Mesh Agent` | the MeshCentral agent (remote help), **only when it is Orbit's**: its `MeshAgent.msh` names Orbit's server (`mesh.orbit` or an Orbit address). Another MeshCentral agent on the PC (another company's, or one nobody knows) is never added; the install log says so. On a first install it is added right after Orbit installs it. |
 
   Never the whole `C:\ProgramData\Orbit` (its `idle\` and `clip\` folders let normal users create files, which would give
-  them a place the antivirus does not scan), never `powershell.exe` or any other program, never a file type. A folder
-  that normal users can write into is refused (the install log says so).
-- Checks afterwards that each folder really is on the list. With Tamper Protection or a policy, Windows can make the
-  change "appear to succeed" without keeping it. Then the install log says
+  them a place the antivirus does not scan), never `%LOCALAPPDATA%\Orbit`, never `powershell.exe` or any other program,
+  never a file type. Never a drive, Windows, or the Program Files / ProgramData / Users folders themselves.
+- Adds a folder only when it is safe: its owner is not a normal user, and no normal user can create, change or delete
+  files in it or in a subfolder, and it is not a link. A folder that is not safe is refused (the install log says which
+  and why). Every install and every automatic update checks again and **takes off** an Orbit exclusion whose folder is
+  no longer safe; the dashboard also shows it (**Unsafe folder**) until then.
+- Checks afterwards with Defender itself (`MpCmdRun -CheckExclusion`, else the exclusion list) that each folder really
+  is excluded. With Tamper Protection or a policy, Windows can make the change "appear to succeed" without keeping it;
+  when the policy *Configure local administrator merge behavior for lists* is off, Defender ignores exclusions made on
+  the PC, and Orbit says **Blocked by policy**, never Yes. Then the install log says
   `Windows Security: Orbit's folders could NOT be added (...)`, the install goes on, and the dashboard shows it.
 - Writes what happened to `C:\ProgramData\Orbit\defender.json` (administrators only).
 - Notes other antivirus programs (Windows Security Center) and, in Orbit Setup, shows the page **Allow PC Helper in your
-  antivirus** with the steps below, a picture, the folders and a **Copy the folder path** button. The page never blocks:
-  **I did it** or **Skip**.
+  antivirus** with the steps below, the safe folders (never a refused one) and a **Copy the folder path** button (a
+  picture of where to click once real screenshots are added). The page never blocks: **I did it** or **Skip**.
 
-**Switching it off for a PC:** untick **Add Orbit's folder to Windows Security's allowed list** on Orbit Setup's
-Permissions page, or `Orbit-Setup.exe /quiet ... /defender-exclusion=no`, or `Install-Orbit.ps1 -NoDefenderExclusion`.
-Orbit's earlier exclusions on that PC are then removed, and later automatic updates keep the choice.
+**Switching it off for a PC:** untick **Add Orbit's folders to Windows Security's allowed list** on Orbit Setup's
+Permissions page, or `Orbit-Setup.exe /quiet ... /defender-exclusion=no`, or `Install-Orbit.ps1 -NoDefenderExclusion`
+(or `NoDefenderExclusion = $true` in `Install-Orbit.settings.psd1`). Orbit's earlier exclusions on that PC are then
+removed, and later automatic updates keep the choice. This is the only way to keep them off: **an Orbit exclusion
+removed by hand in Windows Security comes back at the next agent update** while the PC is not switched off.
 
-**At uninstall (`Install-Orbit.cmd -Uninstall`):** removes exactly the exclusions Orbit added. An exclusion an
-administrator made by hand is never touched.
+**At uninstall (`Install-Orbit.cmd -Uninstall`):** removes Orbit's exclusions: the ones `defender.json` names, and
+Orbit's fixed folders (`C:\Program Files\Orbit`, `C:\ProgramData\Orbit\cache` and `\update`) also when that file is
+gone. Exclusions of other folders are never touched. If an administrator added one of Orbit's folders by hand as well,
+it is the same entry and goes too. Uninstall with this or a newer package (an older one doesn't know about the
+exclusions). When Windows refuses the removal, the install log names the folders to remove by hand.
 
-**Automatic updates:** each update checks the exclusions again (and adds them when they are missing, unless the PC was
-switched off).
+**Automatic updates:** each update checks the exclusions again: adds missing ones (unless the PC was switched off) and
+takes off unsafe ones.
 
 ## Where to see it in Orbit
 
 - **Device page > Overview > Software & security:**
-  - **Orbit allowed in Windows Security**: Yes / No / Blocked by policy / Off / Not in use (another antivirus is in
-    charge) / Unknown (Windows hides the list).
+  - **Orbit allowed in Windows Security**: Yes / No / Blocked by policy / Blocked (Tamper Protection or access denied) /
+    Off / Not in use (another antivirus is in charge) / Unknown (Defender could not confirm every folder) / **Unsafe
+    folder** (an allowed folder became writable by normal users: check who changed it; the next update takes it off).
   - **Other antivirus**: the other antivirus programs on the PC, with a pointer to this guide.
   - **Antivirus acted on Orbit**: the newest time Windows Security found or quarantined an Orbit file (threat name,
     action, file path).
@@ -56,8 +69,10 @@ switched off).
   a new detection, counts newer ones, and closes by itself after 7 days without one. A person who closes it is not asked
   again for the same detection. Rules dialog: switch it off or change its severity like any other rule.
 - The data comes from the agent item `orbit.antivirus` (every 10 minutes): Defender events 1116 / 1117 (and 5007 when
-  an Orbit exclusion was added or removed) of the last 30 days that name an Orbit file. File names, paths, threat names
-  and times only, never a file's contents. It needs the agent with this check and the re-imported Windows template.
+  an Orbit exclusion was added or removed) of the last 30 days for a file **inside Orbit's own folders** (a file named
+  like an Orbit program elsewhere, e.g. a `MeshAgent.exe` in Downloads, is not Orbit's and is not reported as such).
+  File names, paths, threat names and times only, never a file's contents; codes, passwords and tokens in a command line
+  are masked. It needs the agent with this check and the re-imported Windows template.
 
 ## The folders to allow
 
@@ -65,10 +80,13 @@ switched off).
 C:\Program Files\Orbit
 C:\ProgramData\Orbit\cache
 C:\ProgramData\Orbit\update
-C:\Program Files\Mesh Agent
+C:\Program Files\Mesh Agent        (only when it is Orbit's MeshCentral agent: its MeshAgent.msh names mesh.orbit)
 ```
 
-Allow the folders with their subfolders. Never allow `powershell.exe`, `C:\Windows\Temp` or a whole drive.
+Allow the folders with their subfolders, and only these. Never allow the whole `C:\ProgramData\Orbit`,
+`%LOCALAPPDATA%\Orbit`, `C:\Windows\Temp`, a whole drive, or a program or process (`powershell.exe`, `MeshAgent.exe`,
+`zabbix_agent2.exe`, `Orbit.exe`): a process exclusion makes the antivirus skip every file that program opens. Orbit
+Setup's page lists exactly the folders that are safe on that PC.
 
 ## Steps per antivirus
 
@@ -216,10 +234,13 @@ Do this for each new agent release and each new Orbit Setup, before the rollout 
 4. **After the rollout:** watch the Alerts tab for a day. A new detection: restore, report (above) and allow.
 5. Keep the reply / case numbers of the submissions with the release notes.
 
-## The lasting fix: code signing
+## Code signing
 
-Signing Orbit's programs (and scripts) with a company code-signing certificate (OV, with a cloud or USB key) makes
-Windows SmartScreen and Smart App Control trust them over time, and makes false detections rarer and faster to clear.
-It is planned (T11, waiting for the purchase decision). Until then: the steps above, and on a web download of Orbit
-Setup, Windows may show "Windows protected your PC": **More info** > **Run anyway** (only for the file from Orbit's own
-page).
+There is no code-signing certificate for now (decided 14 Oct 2026), so the steps above, the release checklist and the
+false-positive reports are the whole solution at the moment. Signing Orbit's programs and scripts with a company
+certificate (OV, with a cloud or USB key) would make Windows SmartScreen and Smart App Control trust them over time and
+make false detections rarer and faster to clear, if it is bought later. On a web download of Orbit Setup, Windows may
+show "Windows protected your PC": **More info** > **Run anyway** (only for the file from Orbit's own page).
+
+The vendor steps above and the Setup page's steps still need checking on lab PCs with each antivirus (menus move between
+versions), and the screenshots for Orbit Setup are still to be taken (`agent/setup/resources/antivirus/README.md`).

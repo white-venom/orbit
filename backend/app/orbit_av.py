@@ -1,13 +1,14 @@
 """Antivirus versus PC Helper (T11): the Windows agent's orbit.antivirus item (agent/collectors/antivirus.ps1).
 
 clean() turns the raw JSON into Device.security["orbit_av"] (providers/zabbix.py map_inventory, next to orbit.security):
-  exclusion          is Orbit's folder on Windows Security's allowed list: state yes | no | blocked (Tamper Protection
-                     or a policy) | off (switched off at install) | no_defender (Defender not running) | unknown;
-                     reason; the folders Orbit wants allowed and the ones missing now.
+  exclusion          are Orbit's folders on Windows Security's allowed list: state yes | no | blocked (Tamper
+                     Protection, or a policy that makes Defender ignore exclusions made on the PC) | off (switched off
+                     at install) | no_defender (Defender not running) | unknown | unsafe (an excluded folder is no
+                     longer safe); reason; the safe folders Orbit allowed, the ones missing now and the unsafe ones.
   defender           Microsoft Defender Antivirus: present, mode, real-time protection, Tamper Protection.
   other_av           other antivirus programs registered in Windows Security Center (name, enabled, up to date).
-  detections         Defender events 1116 / 1117 of the last 30 days that name an Orbit file: time, threat, action,
-                     path.
+  detections         Defender events 1116 / 1117 of the last 30 days for a file inside Orbit's own folders: time,
+                     threat, action, path (secrets in a command line masked).
   exclusion_changes  event 5007: an exclusion of an Orbit folder added or removed.
 Every value is clipped and checked here, so the stored dict always validates (schemas.OrbitAvOut): a bad value would
 otherwise empty the whole security card (views.py falls back to an empty SecurityOut).
@@ -19,6 +20,7 @@ closes it by itself after QUIET_DAYS days without a new one."""
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -33,7 +35,9 @@ KEY = "orbit.antivirus"
 RULE = "pc.av_orbit"
 GUIDE = "docs/setup/antivirus-allow-pc-helper.md"
 QUIET_DAYS = 7
-EXCLUSION_STATES = ("yes", "no", "blocked", "off", "no_defender", "unknown")
+# unsafe: an excluded Orbit folder is no longer safe (a normal user owns it or can write into it or a subfolder, or it
+# became a link); the next install or update takes it off the list.
+EXCLUSION_STATES = ("yes", "no", "blocked", "off", "no_defender", "unknown", "unsafe")
 REASONS = (
     "tamper_protection",
     "policy",
@@ -44,8 +48,30 @@ REASONS = (
     "not_tried",
     "removed",
     "users_can_write",
+    "owner",
+    "link",
+    "unreadable",
+    "drive_root",
+    "system_folder",
+    "top_folder",
+    "user_folder",
     "unknown",
 )
+# The agent masks secrets in command lines; this does it again before anything is stored (defence in depth).
+_SECRET_ARG = re.compile(
+    r"(?i)((?:^|[\s\"'])[/-]{1,2}(?:code|install-?code|password|passwd|pwd|pass|token|secret|key|psk|apikey|api-key|auth|"
+    r"authorization|credential)(?:[=:]|\s+))(\"[^\"]*\"|'[^']*'|\S+)"
+)
+_SECRET_KV = re.compile(r"(?i)\b(password|pwd|token|secret|apikey|api_key|code)=([^&\s;\"']+)")
+
+
+def mask_secrets(text: str | None) -> str | None:
+    """'/code=K7P-4QX-M2' -> '/code=***' (also passwords, tokens and keys in a command line)."""
+    if not text:
+        return text
+    return _SECRET_KV.sub(r"\1=***", _SECRET_ARG.sub(r"\1***", text))
+
+
 EVENT_LOG_STATES = ("ok", "missing", "denied", "error")
 MAX_DETECTIONS = 20
 MAX_CHANGES = 10
@@ -91,6 +117,7 @@ def clean(raw: Any) -> dict[str, Any] | None:
         "reason": reason,
         "paths": _paths(ex.get("paths")),
         "missing": _paths(ex.get("missing")),
+        "unsafe": _paths(ex.get("unsafe")),
         "choice": choice,
         "set_at": _ts(ex.get("set_at")),
     }
@@ -123,7 +150,7 @@ def clean(raw: Any) -> dict[str, Any] | None:
                 "event_id": event_id,
                 "threat": _text(x.get("threat"), 120),
                 "action": _text(x.get("action"), 40),
-                "path": _text(x.get("path"), 260),
+                "path": mask_secrets(_text(x.get("path"), 260)),
             }
         )
     changes = []

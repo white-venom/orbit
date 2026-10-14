@@ -89,6 +89,7 @@ def test_clean_keeps_the_shape_and_clips_bad_values() -> None:
         "reason": None,
         "paths": ["x" * 260, "5"],
         "missing": [],
+        "unsafe": [],
         "choice": None,
         "set_at": None,
     }
@@ -97,10 +98,30 @@ def test_clean_keeps_the_shape_and_clips_bad_values() -> None:
     assert len(bad["detections"]) == orbit_av.MAX_DETECTIONS
     assert bad["detections"][0] == {"at": None, "event_id": 1116, "threat": None, "action": None, "path": "p" * 260}
     assert bad["exclusion_changes"] == [{"at": None, "change": "removed", "path": "C:\\Program Files\\Orbit"}]
+    unsafe = orbit_av.clean(
+        _raw(None, state="unsafe", reason="users_can_write", unsafe=["C:\\ProgramData\\Orbit\\cache"])
+    )
+    assert unsafe is not None and unsafe["exclusion"]["state"] == "unsafe"
+    assert unsafe["exclusion"]["unsafe"] == ["C:\\ProgramData\\Orbit\\cache"]
     # Whatever comes in, the device page's security card still validates (a bad value would empty it).
-    for v in (good, bad):
+    for v in (good, bad, unsafe):
         out = SecurityOut.model_validate({"antivirus": None, "orbit_av": v})
         assert out.orbit_av is not None
+
+
+def test_secrets_in_command_lines_are_masked() -> None:
+    m = orbit_av.mask_secrets
+    assert m('C:\\Users\\amit\\Downloads\\Orbit-Setup.exe /quiet /code=K7P-4QX-M2 /alias="Desk"') == (
+        'C:\\Users\\amit\\Downloads\\Orbit-Setup.exe /quiet /code=*** /alias="Desk"'
+    )
+    assert m("tool.exe -Password hunter2 -User amit") == "tool.exe -Password *** -User amit"
+    assert m("x.exe --token abc123 /key:ZZZ") == "x.exe --token *** /key:***"
+    assert m("https://h/x?code=ABC&b=1") == "https://h/x?code=***&b=1"
+    assert m("C:\\Program Files\\Orbit\\tray\\Orbit.exe") == "C:\\Program Files\\Orbit\\tray\\Orbit.exe"
+    assert m(None) is None
+    raw = _raw([{**_hit("2026-10-12T05:00:00Z"), "path": "C:\\x\\Orbit-Setup.exe /code=K7P-4QX-M2"}])
+    cleaned = orbit_av.clean(raw)
+    assert cleaned is not None and cleaned["detections"][0]["path"] == "C:\\x\\Orbit-Setup.exe /code=***"
 
 
 def test_map_inventory_puts_it_next_to_orbit_security() -> None:

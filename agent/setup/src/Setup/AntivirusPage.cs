@@ -4,10 +4,11 @@
 // It never blocks the install: "I did it" or "Skip". Nothing here changes any antivirus setting: the person (or IT) does
 // it in the antivirus itself. Install-Orbit.ps1 writes what happened to C:\ProgramData\Orbit\defender.json
 // (collectors\OrbitDefender.ps1); that file is read here.
-// The tick box "Add Orbit's folder to Windows Security's allowed list" (Permissions page, default on; /quiet:
+// The tick box "Add Orbit's folders to Windows Security's allowed list" (Permissions page, default on; /quiet:
 // /defender-exclusion=no) decides whether the installer adds Windows Security exclusions (-NoDefenderExclusion when off).
-// Pictures: agent\setup\resources\antivirus\<id>.png, built in as "Orbit.Antivirus.<id>.png" (README.md there lists
-// which screenshot each one must be).
+// The folders shown are only the safe ones the installer allowed (defender.json "allowed"), never one it refused.
+// Pictures: agent\setup\resources\antivirus\<id>.png, built in as "Orbit.Antivirus.<id>.png" only when the real
+// screenshot is there (README.md there lists which one each must be); without one the page shows the steps alone.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -39,7 +40,10 @@ namespace Orbit.Setup
     public sealed class AvResult
     {
         public string Choice, Status, Reason;
-        public List<string> Paths = new List<string>();
+        public List<string> Paths = new List<string>();      // every folder the installer looked at
+        public List<string> Allowed = new List<string>();    // the safe ones (null in an older file: Paths minus Refused)
+        public bool HasAllowed;
+        public List<string> Refused = new List<string>();    // folders normal users can write into, or not Orbit's: never shown
         public List<string> Missing = new List<string>();
         public List<AvOther> Others = new List<AvOther>();
         public bool DefenderPresent;
@@ -57,6 +61,9 @@ namespace Orbit.Setup
                 DefenderPresent = Json.Bool(Json.Obj(j, "defender"), "present")
             };
             foreach (object p in Json.List(j, "paths")) { var s = p as string; if (!string.IsNullOrWhiteSpace(s) && r.Paths.Count < 8) r.Paths.Add(s.Trim()); }
+            r.HasAllowed = Json.Obj(j).ContainsKey("allowed");
+            foreach (object p in Json.List(j, "allowed")) { var s = p as string; if (!string.IsNullOrWhiteSpace(s) && r.Allowed.Count < 8) r.Allowed.Add(s.Trim()); }
+            foreach (object p in Json.List(j, "refused")) { var s = p as string; if (!string.IsNullOrWhiteSpace(s) && r.Refused.Count < 8) r.Refused.Add(s.Trim()); }
             foreach (object p in Json.List(j, "missing")) { var s = p as string; if (!string.IsNullOrWhiteSpace(s) && r.Missing.Count < 8) r.Missing.Add(s.Trim()); }
             foreach (object o in Json.List(j, "other_av"))
             {
@@ -103,8 +110,8 @@ namespace Orbit.Setup
             return false;
         }
 
-        public const string OptionText = "Add Orbit's folder to &Windows Security's allowed list";
-        public const string OptionHelp = "So Windows Security never stops PC Helper by mistake. Only Orbit's own folders; the antivirus stays on.";
+        public const string OptionText = "Add Orbit's folders to &Windows Security's allowed list";
+        public const string OptionHelp = "Orbit's program folder, its cache and update folders and its remote-help agent: only if no normal user can write there. The antivirus stays on.";
 
         public static readonly AvProduct Defender = new AvProduct
         {
@@ -256,20 +263,26 @@ namespace Orbit.Setup
             return sb.ToString();
         }
 
-        // The folders the installer asked for (defender.json), else Orbit's usual ones.
+        // The folders to allow: only the safe ones the installer allowed (defender.json "allowed"; an older file: its
+        // folders minus the refused ones), never a folder it refused; without a file Orbit's fixed three (the MeshCentral
+        // agent's folder only when the installer confirmed it is Orbit's).
         public static List<string> FoldersFor(AvResult r)
         {
-            if (r != null && r.Paths.Count > 0) return new List<string>(r.Paths);
-            string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-            return new List<string>
-            {
-                OrbitPaths.ProgramDir, Path.Combine(OrbitPaths.DataDir, "cache"), Path.Combine(OrbitPaths.DataDir, "update"), Path.Combine(pf, "Mesh Agent")
-            };
+            if (r != null && r.HasAllowed) return new List<string>(r.Allowed);
+            if (r != null && r.Paths.Count > 0)
+                return r.Paths.Where(p => !r.Refused.Any(x => string.Equals(x, p, StringComparison.OrdinalIgnoreCase))).ToList();
+            return new List<string> { OrbitPaths.ProgramDir, Path.Combine(OrbitPaths.DataDir, "cache"), Path.Combine(OrbitPaths.DataDir, "update") };
         }
 
         public static string ResourceName(AvProduct p) { return p.Picture == null ? null : "Orbit.Antivirus." + p.Picture; }
 
-        // The picture built into this program; null when there is none.
+        // The pictures built into this program (only real screenshots are: the build takes what is in resources\antivirus).
+        public static string[] BuiltInPictures()
+        {
+            return Assembly.GetExecutingAssembly().GetManifestResourceNames().Where(n => n.StartsWith("Orbit.Antivirus.", StringComparison.Ordinal)).ToArray();
+        }
+
+        // The picture built into this program; null when there is none (the page then shows the steps alone).
         public static Image Picture(AvProduct p)
         {
             string name = ResourceName(p);
@@ -291,9 +304,11 @@ namespace Orbit.Setup
             var list = new List<Tuple<string, AvResult>>();
             foreach (var p in Products)
             {
+                const string folders = "\"paths\":[\"C:\\\\Program Files\\\\Orbit\",\"C:\\\\ProgramData\\\\Orbit\\\\cache\",\"C:\\\\ProgramData\\\\Orbit\\\\update\",\"C:\\\\Program Files\\\\Mesh Agent\"]," +
+                    "\"allowed\":[\"C:\\\\Program Files\\\\Orbit\",\"C:\\\\ProgramData\\\\Orbit\\\\cache\",\"C:\\\\ProgramData\\\\Orbit\\\\update\",\"C:\\\\Program Files\\\\Mesh Agent\"],\"refused\":[],";
                 string json = p == Defender
-                    ? "{\"choice\":\"on\",\"status\":\"blocked\",\"reason\":\"tamper_protection\",\"paths\":[\"C:\\\\Program Files\\\\Orbit\",\"C:\\\\ProgramData\\\\Orbit\\\\cache\",\"C:\\\\ProgramData\\\\Orbit\\\\update\",\"C:\\\\Program Files\\\\Mesh Agent\"],\"defender\":{\"present\":true},\"other_av\":[]}"
-                    : "{\"choice\":\"on\",\"status\":\"no_defender\",\"paths\":[\"C:\\\\Program Files\\\\Orbit\",\"C:\\\\ProgramData\\\\Orbit\\\\cache\",\"C:\\\\ProgramData\\\\Orbit\\\\update\",\"C:\\\\Program Files\\\\Mesh Agent\"],\"defender\":{\"present\":false},\"other_av\":[{\"name\":\"" +
+                    ? "{\"choice\":\"on\",\"status\":\"blocked\",\"reason\":\"tamper_protection\"," + folders + "\"defender\":{\"present\":true},\"other_av\":[]}"
+                    : "{\"choice\":\"on\",\"status\":\"no_defender\"," + folders + "\"defender\":{\"present\":false},\"other_av\":[{\"name\":\"" +
                       (p == Other ? "Avast Free Antivirus" : p.Name.Split('/')[0].Trim() + " Total Security") + "\",\"enabled\":true}]}";
                 list.Add(Tuple.Create(p.Id, AvResult.Parse(json)));
             }
@@ -331,9 +346,17 @@ namespace Orbit.Setup
                 add("product names matched (Quick Heal / Seqrite, K7, eScan, Kaspersky, Bitdefender, Symantec / Norton, else generic)", wrong.Length == 0, wrong);
                 add("every product has four short steps", Products.All(p => p.Steps.Length == 4 && p.Steps.All(s => s.Length > 10 && s.Length <= 110)), null);
                 add("the generic steps never suggest excluding powershell.exe", Other.Steps.Any(s => s.Contains("never powershell.exe")), null);
-                var missing = Products.Where(p => p.Picture != null && Picture(p) == null).Select(p => p.Id).ToArray();
-                add("a picture per product is built in (resources\\antivirus)", missing.Length == 0, string.Join(",", missing));
-                add("folders: the ones the installer asked for, else Orbit's usual four", FoldersFor(blocked).SequenceEqual(new[] { @"C:\Program Files\Orbit" }) && FoldersFor(null).Count == 4, null);
+                var pics = BuiltInPictures();
+                var known = Products.Where(p => p.Picture != null).Select(p => ResourceName(p)).ToArray();
+                var badPic = pics.Where(n => !known.Contains(n) || Picture(Products.First(p => ResourceName(p) == n)) == null).ToArray();
+                add("pictures are optional (steps alone until real screenshots exist); every one built in is a known product's and loads",
+                    badPic.Length == 0, pics.Length + " built in" + (badPic.Length > 0 ? "; bad: " + string.Join(",", badPic) : ""));
+                var old = AvResult.Parse("{\"status\":\"no\",\"paths\":[\"C:\\\\A\",\"C:\\\\B\",\"C:\\\\C\"],\"refused\":[\"c:\\\\b\"]}");
+                var cur = AvResult.Parse("{\"status\":\"yes\",\"paths\":[\"C:\\\\A\",\"C:\\\\B\"],\"allowed\":[\"C:\\\\A\"],\"refused\":[\"C:\\\\B\"]}");
+                var none = AvResult.Parse("{\"status\":\"no\",\"paths\":[\"C:\\\\B\"],\"allowed\":[],\"refused\":[\"C:\\\\B\"]}");
+                add("folders shown: only the safe ones the installer allowed, never a refused one; without a file Orbit's fixed three",
+                    FoldersFor(cur).SequenceEqual(new[] { @"C:\A" }) && FoldersFor(old).SequenceEqual(new[] { @"C:\A", @"C:\C" }) && FoldersFor(none).Count == 0 &&
+                    FoldersFor(blocked).SequenceEqual(new[] { @"C:\Program Files\Orbit" }) && FoldersFor(null).Count == 3, string.Join("|", FoldersFor(old).ToArray()));
                 AllowList = true;
                 add("installer: nothing extra while the tick box is on", InstallerArgs() == "", InstallerArgs());
                 string err;
@@ -356,9 +379,12 @@ namespace Orbit.Setup
     public sealed class AntivirusPanel : TableLayoutPanel
     {
         readonly Func<int, int> S;
-        readonly Label intro, steps, noPicture;
+        readonly Label intro, steps;
         readonly ComboBox productBox;
         readonly PictureBox picture;
+        readonly TableLayoutPanel mid;
+        readonly Panel frame;
+        readonly int width;
         readonly TextBox folders;
         public readonly Button CopyButton;
         AvResult result;
@@ -367,6 +393,7 @@ namespace Orbit.Setup
         public AntivirusPanel(Func<int, int> scale, int width, Font title, Font body, Font small, Font mono, Color text, Color muted, Color soft)
         {
             S = scale;
+            this.width = width;
             Dock = DockStyle.Fill;
             ColumnCount = 1;
             BackColor = SystemColors.Window;
@@ -383,15 +410,14 @@ namespace Orbit.Setup
             pick.Controls.Add(productBox);
             Controls.Add(pick);
 
-            var mid = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Margin = new Padding(0, 0, 0, S(6)) };
+            // Steps, and the picture beside them when this antivirus has one (else the steps take the whole width).
+            mid = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Margin = new Padding(0, 0, 0, S(6)) };
             mid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, width - S(312)));
             mid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(306)));
             steps = new Label { Font = body, ForeColor = text, AutoSize = true, UseMnemonic = false, MaximumSize = new Size(width - S(326), 0), Margin = new Padding(0, 0, S(12), 0) };
-            var frame = new Panel { Size = new Size(S(300), S(186)), BackColor = soft, Margin = new Padding(0) };
+            frame = new Panel { Size = new Size(S(300), S(186)), BackColor = soft, Margin = new Padding(0) };
             picture = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, BorderStyle = BorderStyle.FixedSingle, AccessibleName = "Where to click" };
-            noPicture = new Label { Dock = DockStyle.Fill, Text = "Follow the steps on the left.", Font = small, ForeColor = muted, TextAlign = ContentAlignment.MiddleCenter, Visible = false };
             frame.Controls.Add(picture);
-            frame.Controls.Add(noPicture);
             mid.Controls.Add(steps);
             mid.Controls.Add(frame);
             Controls.Add(mid);
@@ -426,7 +452,9 @@ namespace Orbit.Setup
             foreach (var p in AntivirusStep.Products) if (!found.Contains(p)) productBox.Items.Add(p);
             productBox.EndUpdate();
             productBox.SelectedIndex = productBox.Items.Count > 0 ? 0 : -1;
-            folders.Text = string.Join("\r\n", AntivirusStep.FoldersFor(r).ToArray());
+            var list = AntivirusStep.FoldersFor(r);
+            folders.Text = list.Count > 0 ? string.Join("\r\n", list.ToArray()) : "None of Orbit's folders is safe to allow on this PC. Ask IT.";
+            CopyButton.Enabled = list.Count > 0;
             CopyButton.Text = "&Copy the folder path";
             ShowProduct();
         }
@@ -439,8 +467,11 @@ namespace Orbit.Setup
             var old = picture.Image;
             picture.Image = AntivirusStep.Picture(p);
             if (old != null) old.Dispose();
-            picture.Visible = picture.Image != null;
-            noPicture.Visible = picture.Image == null;
+            bool pic = picture.Image != null;
+            frame.Visible = pic;
+            mid.ColumnStyles[0].Width = pic ? width - S(312) : width;
+            mid.ColumnStyles[1].Width = pic ? S(306) : 0;
+            steps.MaximumSize = new Size(pic ? width - S(326) : width - S(12), 0);
         }
 
         void CopyFolders()

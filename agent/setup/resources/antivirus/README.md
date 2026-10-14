@@ -2,9 +2,10 @@
 
 Orbit Setup shows one of these pictures next to the steps for each antivirus (`agent/setup/src/Setup/AntivirusPage.cs`).
 `infra/tools/New-OrbitSetupExe.ps1` builds every `*.png` in this folder into Orbit-Setup.exe as `Orbit.Antivirus.<file name>`.
-The files here now are **placeholders** (a dashed frame with the word PLACEHOLDER). Replace each one with a real
-screenshot taken on a test PC, keep the file name, then rebuild Orbit Setup. The Setup self-test checks that every
-picture below is built in.
+**There are none yet:** until a real screenshot is here, Setup shows the steps for that antivirus alone (no picture),
+so nothing unfinished reaches a user. Add each real screenshot below with exactly its file name, then rebuild Orbit
+Setup. Only real screenshots go in this folder (no placeholders). The Setup self-test checks that every picture built
+in belongs to a known antivirus and loads.
 
 ## How to take them
 

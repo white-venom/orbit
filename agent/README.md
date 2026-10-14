@@ -25,7 +25,7 @@ No inbound port is opened on the PCs. Everything works with Windows PowerShell 5
 | `collectors/idle.ps1` | `orbit.idle`: last keyboard/mouse input per session, from the helper files |
 | `collectors/security.ps1` | `orbit.security`: antivirus and Windows Update state. `-WuScan` is the slow update search run by a scheduled task |
 | `collectors/antivirus.ps1` | `orbit.antivirus` (T11): is Orbit's folder on Windows Security's allowed list, other antivirus programs, Defender detections (1116 / 1117) and exclusion changes (5007) of Orbit files in the last 30 days |
-| `collectors/OrbitDefender.ps1` | Functions only (T11), shared by the installer and `antivirus.ps1`: adds exactly Orbit's folders to Windows Security's allowed list, checks them, removes exactly those at uninstall (`-NoDefenderExclusion` to skip). See `docs/setup/antivirus-allow-pc-helper.md` |
+| `collectors/OrbitDefender.ps1` | Functions only (T11), shared by the installer and `antivirus.ps1`: adds Orbit's safe folders to Windows Security's allowed list (the MeshCentral agent's only when it is Orbit's), checks them with Defender, takes off any that became unsafe, removes Orbit's own at uninstall (`-NoDefenderExclusion` to skip). See "Antivirus" below and `docs/setup/antivirus-allow-pc-helper.md` |
 | `collectors/logons.ps1` | `orbit.logons`: new logon, logoff, failed logon, lock and unlock events from the Security log since the last run (login history) |
 | `collectors/outside.ps1` | `orbit.outside`: **outside-checker PC only**. Pings and TCP-checks the head office's static IPs from a branch broadband line; targets in `C:\ProgramData\Orbit\outside-targets.json` |
 | `collectors/linecheck.ps1` | `orbit.linecheck[<ips>]`: **line-checker PC only** (a PC on the trading network). 5 pings per trading-gateway IP every 30 s (loss, avg/max ms). The IPs come from the Zabbix host macro `{$ORBIT.LINE.TARGETS}`, set by the Orbit backend when a trading line names this PC as its checker; fallback `C:\ProgramData\Orbit\line-targets.json`. No installer switch needed. |
@@ -172,14 +172,21 @@ Plan: `docs/project/PHASE3-PLAN.md`; format between agent and server: `docs/poli
 - Reliability (security review C21): `before.json` is saved before the first write of every setting and again at the end, with a `before.json.bak` copy used when the main file is damaged; `netsh` / `sc.exe` calls time out after 20 / 30 s; after 7 days of 404 / 403 answers the originals come back and `orbit.policy` says "stopped: this PC is no longer known to Orbit" (it also shows `last_fetch_at` and `policy_age_seconds`); unlock end times follow the server's clock (`generated_at`) and `orbit.policy` shows `clock_skew_seconds` when the PC clock is over 5 minutes off; an engine failure is written to `state.json` as `last_error` and every enabled setting shows `error`; a run asked for while another holds the lock leaves `policy\rerun.flag` and the run in progress goes through once more; the sign-in trigger is a separate task `Orbit Policy Sign-in` (`-OnSignIn`) that skips when the last run is under 2 minutes old; an upgrade disables the policy tasks and waits for the run lock before replacing the files.
 - Lab checks still open (need admin, so not run on the dev PC): AppLocker path rules `*\<name>.exe`, `netsh wlan show filters` parsing (English Windows), whether a re-plug is enough for the storage rules, Firefox `AllowFileSelectionDialogs`, NCM / RNDIS deny list vs USB Ethernet dongles.
 
-## Antivirus whitelist
-Add these if the antivirus flags PowerShell running from these folders or blocks the agents:
-- `C:\Program Files\Orbit\` (collectors, helper)
-- `C:\ProgramData\Orbit\` (cache DLLs, idle files, logs, Zabbix buffer)
-- `C:\Program Files\Zabbix Agent 2\`, including the process `zabbix_agent2.exe`
-- `C:\Program Files\Mesh Agent\`, including the process `MeshAgent.exe`
-- `%LOCALAPPDATA%\Orbit\` (the helper's compiled DLL, per user)
-- `C:\ProgramData\Orbit\cache\*.dll`: the compiled WTS, internet-check and updater helpers. Since 0.2.0 they are never built in or loaded from `%TEMP%` when running as SYSTEM (C:\Windows\Temp is writable by every user)
+## Antivirus: allowing PC Helper (T11)
+The installer adds Orbit's folders to Windows Security's allowed list by itself and checks them; for another antivirus,
+allow the same folders. Full steps: `docs/setup/antivirus-allow-pc-helper.md`. Allow **only** these folders (with their
+subfolders), exactly what the installer adds:
+- `C:\Program Files\Orbit` (collectors, helper, updater, tray app)
+- `C:\ProgramData\Orbit\cache` (the compiled helpers; SYSTEM and administrators only)
+- `C:\ProgramData\Orbit\update` (the signed update downloads; SYSTEM and administrators only)
+- `C:\Program Files\Mesh Agent`, only when it is Orbit's MeshCentral agent (its `MeshAgent.msh` names `mesh.orbit`)
+
+Never allow: the whole `C:\ProgramData\Orbit` (its `idle\` and `clip\` folders let normal users create files),
+`%LOCALAPPDATA%\Orbit` (every user can write there), `%TEMP%` / `C:\Windows\Temp`, a drive, or any program or process
+(`powershell.exe`, `zabbix_agent2.exe`, `MeshAgent.exe`, `Orbit.exe`): a process exclusion makes the antivirus skip every
+file that program opens. The installer refuses any folder a normal user owns or can write into (also in a subfolder) and
+takes off an earlier one that became so. An exclusion removed by hand comes back at the next agent update unless the PC
+is switched off (`-NoDefenderExclusion`, or the tick box in Orbit Setup).
 
 ## Verify on one test PC
 1. Install, either by double-click or by push. Then open `C:\ProgramData\Orbit\install.log`, whose last line should be `Orbit install finished OK`.
@@ -201,6 +208,6 @@ Add these if the antivirus flags PowerShell running from these folders or blocks
 - **Per-user resources (`orbit.users`):** CPU and I/O are averages since the previous run (about 60 s), so the first run after a restart shows them empty. The I/O numbers are the Windows per-process I/O counters (files, disks, devices and some network I/O), not pure disk. GPU is empty on machines without "GPU Engine" counters. There is **no per-user network speed**: Windows has no reliable per-user byte counter, so Orbit shows the number of open TCP connections per user as an activity hint and keeps the machine's traffic from the NIC counters. Run as a normal user, only your own processes have CPU and I/O values; the agent runs as SYSTEM and sees all users.
 - **Outside checker:** `orbit.outside` makes one HTTPS call to `https://api.ipify.org` per run to learn the checker's public IP (best effort, `null` if blocked). The test runner probes only `192.0.2.1` (TEST-NET, never answers) and `127.0.0.1`.
 - **Helper start:** on a first install, users who are already logged on get the helper at their next logon (the installer also tries to start it right away). On an update or re-run as SYSTEM, the helpers and tray icons in signed-in sessions are restarted with the new files ("Signed-in sessions get the new helper and tray right away").
-- **No VBScript (T11):** Windows is removing VBScript, so the old `OrbitSessionHelper.vbs` launcher is gone. The logon task runs `Orbit.exe /start-helper` (`setup/src/Tray/HelperLauncher.cs`): the windowless tray program starts the helper's hidden PowerShell with no console window, and the tray icon also starts the helper when it isn't running in its session. Without this version's tray (a package without one) the task runs a hidden PowerShell directly, which may flash a window once at logon.
+- **No VBScript (T11):** Windows is removing VBScript, so the old `OrbitSessionHelper.vbs` launcher is gone. The logon task runs `Orbit.exe /start-helper` (`setup/src/Tray/HelperLauncher.cs`): the windowless tray program starts the helper's hidden PowerShell with no console window, and the tray icon also starts the helper (15 s after it starts) when it isn't running in its session. The installer points the task at `Orbit.exe` only when the installed one is this version and really starts (`/start-helper /probe`); when it is missing, older, or blocked (e.g. by an antivirus), the task runs a hidden PowerShell directly (it may flash a window once at logon), and `updater\SessionRelaunch.ps1` falls back the same way when `Orbit.exe` won't start.
 - **Screenshots** need no agent change: an Orbit control job runs one SYSTEM script over MeshCentral that captures each signed-in session with that user's token and uploads the pictures (`backend/app/screenshots.py`).
 - **Work hours after an update:** up to 0.2.6 the old session helper kept running until the user signed out once (the 0.2.4 self-restart compared file times, which update packages don't change). From 0.3.0 the install restarts old helpers in every signed-in session, and helpers watch `version.txt`.

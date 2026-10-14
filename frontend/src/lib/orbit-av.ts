@@ -20,11 +20,11 @@ const BLOCKED_NOTE: Record<string, string> = {
 
 const NO_NOTE: Record<string, string> = {
   not_tried: 'Orbit was installed before this check. The next Orbit install or update adds it.',
-  removed: 'It was on the list and has been removed on the PC.',
+  removed: 'It was on the list and has been removed on the PC. The next Orbit update adds it again (unless it is switched off for this PC).',
   users_can_write: 'Not added: normal users can write into that folder.',
 }
 
-/** "Orbit allowed in Windows Security": yes / no / blocked by policy / off / not in use / unknown. */
+/** "Orbit allowed in Windows Security": yes / no / blocked by policy / blocked / off / not in use / unknown / unsafe. */
 export function exclusionView(av: OrbitAv): OrbitAvView {
   const ex = av.exclusion
   const reason = ex.reason ?? ''
@@ -32,8 +32,14 @@ export function exclusionView(av: OrbitAv): OrbitAvView {
     yes: { status: { kind: 'ok', label: 'Yes' }, note: null },
     no: { status: { kind: 'warn', label: 'No' }, note: NO_NOTE[reason] ?? null },
     blocked: {
-      status: { kind: 'crit', label: 'Blocked by policy' },
+      status: { kind: 'crit', label: reason === 'policy' ? 'Blocked by policy' : 'Blocked' },
       note: BLOCKED_NOTE[reason] ?? 'Windows did not keep the change. Add Orbit’s folder by hand in Windows Security.',
+    },
+    unsafe: {
+      status: { kind: 'crit', label: 'Unsafe folder' },
+      note:
+        `An allowed Orbit folder is no longer safe (${(ex.unsafe ?? []).join(', ') || 'see the PC'}): ` +
+        'a normal user owns it or can write into it. The next Orbit install or update takes it off the list; check who changed it.',
     },
     off: { status: { kind: 'unknown', label: 'Off' }, note: 'Switched off when Orbit was installed on this PC.' },
     no_defender: {

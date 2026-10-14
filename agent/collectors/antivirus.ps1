@@ -1,14 +1,18 @@
 # antivirus.ps1 - Zabbix key orbit.antivirus (every 10 min): antivirus versus PC Helper (T11). Read-only, never throws.
-# Output: {exclusion:{state,reason,paths,missing,choice,set_at}, defender:{present,mode,real_time,tamper_protected},
+# Output: {exclusion:{state,reason,paths,missing,unsafe,choice,set_at}, defender:{present,mode,real_time,tamper_protected},
 #          other_av:[{name,enabled,up_to_date}], detections:[{at,event_id,threat,action,path}],
 #          exclusion_changes:[{at,change,path}], events:"ok|missing|denied|error", collected_at}
-#   exclusion   is Orbit's folder on Windows Security's allowed list (collectors\OrbitDefender.ps1, set by the installer):
-#               state yes | no | blocked (Tamper Protection / policy) | off (switched off at install) | no_defender
-#               (Defender is not running) | unknown (Windows hides the list).
-#   detections  Microsoft Defender events 1116 (found) / 1117 (action taken) of the last 30 days that name an Orbit
-#               file: Orbit's program and data folders, the MeshCentral and Zabbix agents' folders, or an Orbit program
-#               name (Orbit-Setup*.exe, Orbit.exe, ...). Threat name, action, the file's path and the time only; never
-#               the file's contents. Newest first, at most 20.
+#   exclusion   are Orbit's folders on Windows Security's allowed list (collectors\OrbitDefender.ps1, set by the
+#               installer): state yes | no | blocked (Tamper Protection, or the policy that makes Defender ignore
+#               exclusions made on the PC) | off (switched off at install) | no_defender (Defender is not running) |
+#               unknown (Defender could not confirm every folder) | unsafe (an excluded folder is no longer safe: a normal
+#               user owns it or can write into it or a subfolder; the next install or update takes it off). paths: the
+#               safe folders the installer asked for (never one it refused).
+#   detections  Microsoft Defender events 1116 (found) / 1117 (action taken) of the last 30 days for a file inside
+#               Orbit's own folders: the program and data folders, the MeshCentral agent's folder when it is Orbit's,
+#               the Zabbix agent's folder when it has Orbit's settings. Threat name, action, the file's path and the
+#               time only; never the file's contents; passwords, codes and tokens in a command line are masked.
+#               Newest first, at most 20.
 #   exclusion_changes  event 5007 (settings changed) that added or removed an exclusion of an Orbit folder (at most 10).
 #   other_av    antivirus programs other than Defender in Windows Security Center (workstations only).
 # Runs as SYSTEM (Zabbix Agent 2), which can read the exclusion list and the Defender log; a normal user gets "unknown".
@@ -19,23 +23,35 @@ param([switch]$FunctionsOnly, [int]$Days = 30)
 . (Join-Path $PSScriptRoot 'OrbitDefender.ps1')
 
 $script:OrbitAvLog = 'Microsoft-Windows-Windows Defender/Operational'
-# Orbit program names that may sit outside Orbit's folders (a download, the installer zip, the MeshCentral agent).
-$script:OrbitAvNameRe = '(^|[\\/])(orbit-setup[^\\/]*\.exe|orbit\.exe|orbit-meshagent\.exe|meshagent[^\\/]*\.exe|meshservice[^\\/]*\.exe|install-orbit\.(ps1|cmd)|orbitsessionhelper\.ps1|orbit-agent-installer[^\\/]*\.zip|orbit-agent-[0-9.]+\.zip)($|[\s;"''>,])'
+
+function Get-OrbitAvOrbitHosts {
+    # The Orbit server addresses this PC knows (installed.json server_ip), for the MeshCentral agent check.
+    param([string]$DataDir)
+    $out = @()
+    try {
+        $st = Read-OrbitInstalledState -DataDir $DataDir
+        if ($null -ne $st -and $st.PSObject.Properties['server_ip'] -and [string]$st.server_ip) { $out += [string]$st.server_ip }
+    } catch { }
+    return $out
+}
 
 function Get-OrbitAvWatchFolders {
-    # Folders whose files count as Orbit's (PC Helper): program and data folders, the MeshCentral and Zabbix agents.
-    param([string]$ProgramDir = (Join-Path $env:ProgramFiles 'Orbit'), [string]$DataDir = (Join-Path $env:ProgramData 'Orbit'), [string]$MeshDir)
-    if (-not $MeshDir) { $MeshDir = Get-OrbitAvMeshDir }
+    # Orbit's own folders (PC Helper): the program and data folders, the MeshCentral agent's folder when it is Orbit's
+    # (-MeshDir, from Get-OrbitAvMeshInfo), the Zabbix agent's folder when it holds Orbit's settings (orbit.conf).
+    param([string]$ProgramDir = (Join-Path $env:ProgramFiles 'Orbit'), [string]$DataDir = (Join-Path $env:ProgramData 'Orbit'), [string]$MeshDir, [string]$ZabbixDir = (Join-Path $env:ProgramFiles 'Zabbix Agent 2'))
+    $zbx = $null
+    try { if ($ZabbixDir -and (Test-Path -LiteralPath (Join-Path $ZabbixDir 'zabbix_agent2.d\orbit.conf'))) { $zbx = $ZabbixDir } } catch { }
     $out = @()
-    foreach ($p in @($ProgramDir, $DataDir, $MeshDir, (Join-Path $env:ProgramFiles 'Zabbix Agent 2'))) {
+    foreach ($p in @($ProgramDir, $DataDir, $MeshDir, $zbx)) {
         $n = ConvertTo-OrbitAvPath $p
-        if ($n -and $out -notcontains $n) { $out += $n }
+        if ($n -and -not (Get-OrbitAvForbiddenReason $n) -and $out -notcontains $n) { $out += $n }
     }
     return $out
 }
 
 function Test-OrbitAvOrbitPath {
-    # True when a Defender path text names an Orbit file (a folder above, or an Orbit program name).
+    # True when a Defender path text names a file inside one of Orbit's own folders (a file of the same name elsewhere,
+    # e.g. a MeshAgent.exe in Downloads, is not Orbit's).
     param([string]$Text, [string[]]$Folders)
     if (-not $Text) { return $false }
     $t = $Text.ToLowerInvariant()
@@ -44,7 +60,16 @@ function Test-OrbitAvOrbitPath {
         $x = $f.TrimEnd('\').ToLowerInvariant()
         if ($t.Contains($x + '\') -or $t.EndsWith($x)) { return $true }
     }
-    return [bool]($t -match $script:OrbitAvNameRe)
+    return $false
+}
+
+function Protect-OrbitAvText {
+    # Masks secrets in a command line before it leaves the PC: /code=..., -Password ..., token=..., keys and the like.
+    param([string]$Text)
+    if (-not $Text) { return $Text }
+    $re = '(?i)((?:^|[\s"''])[/-]{1,2}(?:code|install-?code|password|passwd|pwd|pass|token|secret|key|psk|apikey|api-key|auth|authorization|credential)(?:[=:]|\s+))("[^"]*"|''[^'']*''|\S+)'
+    $t = [regex]::Replace($Text, $re, '$1***')
+    return [regex]::Replace($t, '(?i)\b(password|pwd|token|secret|apikey|api_key|code)=([^&\s;"'']+)', '$1=***')
 }
 
 function Get-OrbitAvEventData {
@@ -62,12 +87,13 @@ function Get-OrbitAvEventData {
 
 function Select-OrbitAvResource {
     # Defender's "Path" lists the resources it found, e.g. "file:_C:\x\y.exe; CmdLine:_powershell -File C:\...": the
-    # first one that names an Orbit file (without its "file:_" style prefix), else the first one. At most 260 characters.
+    # first one inside an Orbit folder (without its "file:_" style prefix), else the first one; secrets masked. At most
+    # 260 characters.
     param([string]$PathText, [string[]]$Folders)
     $parts = @(([string]$PathText) -split ';' | ForEach-Object { ($_.Trim() -replace '^[A-Za-z]+:_', '').Trim() } | Where-Object { $_ })
     if ($parts.Count -eq 0) { return $null }
     $pick = @($parts | Where-Object { Test-OrbitAvOrbitPath -Text $_ -Folders $Folders } | Select-Object -First 1)
-    $p = if ($pick.Count -gt 0) { [string]$pick[0] } else { [string]$parts[0] }
+    $p = Protect-OrbitAvText $(if ($pick.Count -gt 0) { [string]$pick[0] } else { [string]$parts[0] })
     return $p.Substring(0, [math]::Min(260, $p.Length))
 }
 
@@ -101,7 +127,8 @@ function Get-OrbitAvEvents {
 }
 
 function Get-OrbitAvDetections {
-    # 1116 / 1117 rows that name an Orbit file -> @{ at; event_id; threat; action; path }, newest first, at most -Max.
+    # 1116 / 1117 rows for a file inside Orbit's folders -> @{ at; event_id; threat; action; path }, newest first, at
+    # most -Max.
     param([object[]]$Rows, [string[]]$Folders, [int]$Max = 20)
     $out = New-Object System.Collections.Generic.List[object]
     foreach ($r in @($Rows)) {
@@ -144,34 +171,53 @@ function Get-OrbitAvExclusionChanges {
     return @($out.ToArray())
 }
 
+function Get-OrbitAvSafePaths {
+    # The folders to report on: defender.json "allowed" (the safe ones the installer asked for), else its "paths" minus
+    # the refused ones, else Orbit's usual folders (-Default).
+    param($State, [string[]]$Default)
+    $allowed = @(Get-OrbitAvStateList $State 'allowed')
+    $off = $null -ne $State -and $State.PSObject.Properties['choice'] -and [string]$State.choice -eq 'off'
+    if ($null -ne $State -and $State.PSObject.Properties['allowed'] -and -not $off) { return $allowed }
+    $paths = @(Get-OrbitAvStateList $State 'paths')
+    if ($paths.Count -gt 0) {
+        $refused = @(Get-OrbitAvStateList $State 'refused')
+        return @($paths | Where-Object { $refused -notcontains $_ })
+    }
+    return @($Default)
+}
+
 function Get-OrbitAvExclusionReport {
-    # Is Orbit's folder on the allowed list now? -State: defender.json (the installer's record); -List / -Defender: as
-    # read now (tests pass them).
-    param($State, [string[]]$Paths, $List, $Defender)
+    # Are Orbit's folders on the allowed list now, and still safe? -State: defender.json; -Paths: the safe folders
+    # (Get-OrbitAvSafePaths); -List / -Defender / -Policy: as read now (tests pass them); -Safety { param($Path) } is
+    # Get-OrbitAvFolderSafety unless a test passes another.
+    param($State, [string[]]$Paths, $List, $Defender, $Policy = 'read', [scriptblock]$Safety)
+    if (-not $Safety) { $Safety = { param($P) Get-OrbitAvFolderSafety -Path $P } }
+    if ($Policy -eq 'read') { $Policy = Get-OrbitAvPolicyBlock }
     $choice = if ($null -ne $State -and $State.PSObject.Properties['choice'] -and $State.choice) { [string]$State.choice } else { $null }
     $setAt = if ($null -ne $State -and $State.PSObject.Properties['checked_at']) { [string]$State.checked_at } else { $null }
-    $refused = @(Get-OrbitAvStateList $State 'refused')
-    $want = @($Paths | Where-Object { $refused -notcontains $_ })
-    $out = [ordered]@{ state = 'unknown'; reason = $null; paths = @($want); missing = @(); choice = $choice; set_at = $setAt }
+    $want = @($Paths | Where-Object { $_ })
+    $out = [ordered]@{ state = 'unknown'; reason = $null; paths = @($want); missing = @(); unsafe = @(); choice = $choice; set_at = $setAt }
     if (-not $Defender.present) { $out.state = 'no_defender'; return $out }
-    $missing = @(); $unknown = 0
+    $missing = @(); $unknown = 0; $unsafe = @(); $unsafeWhy = $null
     foreach ($p in $want) {
-        $r = Test-OrbitAvPathExcluded -Path $p -List $List
-        if ($r -eq $false) { $missing += $p } elseif ($null -eq $r) { $unknown++ }
+        $r = Test-OrbitAvPathExcluded -Path $p -List $List -Effective
+        if ($r -eq $false) { $missing += $p; continue }
+        if ($null -eq $r) { $unknown++; continue }
+        $why = & $Safety $p
+        if ($why) { $unsafe += $p; if (-not $unsafeWhy) { $unsafeWhy = [string]$why } }
     }
     $out.missing = @($missing)
+    $out.unsafe = @($unsafe)
+    # An excluded folder a normal user can write into comes first: it is a place to hide files from the antivirus.
+    if ($unsafe.Count -gt 0) { $out.state = 'unsafe'; $out.reason = $unsafeWhy; return $out }
+    if ($choice -eq 'off' -and ($missing.Count -gt 0 -or $want.Count -eq 0)) { $out.state = 'off'; $out.reason = 'skipped'; return $out }
+    if ($Policy) { $out.state = 'blocked'; $out.reason = [string]$Policy; return $out }   # Defender ignores them: never "yes"
     $prevStatus = if ($null -ne $State -and $State.PSObject.Properties['status']) { [string]$State.status } else { $null }
     $prevReason = if ($null -ne $State -and $State.PSObject.Properties['reason'] -and $State.reason) { [string]$State.reason } else { $null }
     if ($want.Count -eq 0) { $out.state = 'no'; $out.reason = 'users_can_write'; return $out }
     if ($missing.Count -eq 0 -and $unknown -eq 0) { $out.state = 'yes'; return $out }
-    if ($missing.Count -eq 0) { $out.reason = 'hidden'; return $out }   # Windows hides the list: can't tell
-    if ($choice -eq 'off') { $out.state = 'off'; $out.reason = 'skipped'; return $out }
-    $policy = Get-OrbitAvPolicyBlock
-    if ($prevStatus -eq 'blocked' -or $policy) {
-        $out.state = 'blocked'
-        $out.reason = $(if ($policy) { $policy } elseif ($prevReason) { $prevReason } else { 'unknown' })
-        return $out
-    }
+    if ($missing.Count -eq 0) { $out.reason = 'hidden'; return $out }   # Defender could not tell for some: never "yes"
+    if ($prevStatus -eq 'blocked') { $out.state = 'blocked'; $out.reason = $(if ($prevReason) { $prevReason } else { 'unknown' }); return $out }
     $out.state = 'no'
     $out.reason = $(if ($null -eq $State) { 'not_tried' } elseif ($prevStatus -eq 'yes') { 'removed' } else { $prevReason })
     return $out
@@ -180,15 +226,15 @@ function Get-OrbitAvExclusionReport {
 if ($FunctionsOnly) { return }
 
 $result = [ordered]@{
-    exclusion = [ordered]@{ state = 'unknown'; reason = 'error'; paths = @(); missing = @(); choice = $null; set_at = $null }
+    exclusion = [ordered]@{ state = 'unknown'; reason = 'error'; paths = @(); missing = @(); unsafe = @(); choice = $null; set_at = $null }
     defender = $null; other_av = @(); detections = @(); exclusion_changes = @(); events = 'error'; collected_at = Get-OrbitNowIso
 }
 try {
     $dataDir = Get-OrbitDataDir
     $state = Read-OrbitAvState -DataDir $dataDir
-    $meshDir = Get-OrbitAvMeshDir
-    $paths = @(Get-OrbitAvStateList $state 'paths')
-    if ($paths.Count -eq 0) { $paths = @(Get-OrbitAvAllowPaths -DataDir $dataDir -MeshDir $meshDir) }
+    $mesh = Get-OrbitAvMeshInfo -OrbitHosts (Get-OrbitAvOrbitHosts -DataDir $dataDir)
+    $meshDir = if ($mesh.ours) { $mesh.dir } else { $null }
+    $paths = @(Get-OrbitAvSafePaths -State $state -Default (Get-OrbitAvAllowPaths -DataDir $dataDir -MeshDir $meshDir))
     $defender = Get-OrbitAvDefenderInfo
     $result.defender = $defender
     $list = if ($defender.present) { Get-OrbitAvExclusionList } else { [ordered]@{ Readable = $false; Paths = @() } }

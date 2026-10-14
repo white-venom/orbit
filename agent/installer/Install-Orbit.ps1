@@ -1077,21 +1077,56 @@ function Restart-ZabbixService {
 }
 
 # ---------------------------------------------------------------- scheduled tasks
-function Register-OrbitTasks {
+function Get-OrbitHelperLaunch {
+    # T11, no VBScript (Windows is removing it): how the logon task starts the session helper. "Orbit.exe /start-helper"
+    # (setup\src\Tray\HelperLauncher.cs, no window) only when the installed Orbit.exe is this version or newer and really
+    # starts ("/start-helper /probe" starts nothing; an antivirus may block the program); else the hidden PowerShell
+    # launch, which may flash a window once at sign-in. -Initial (before the tray is installed): this package's tray
+    # counts, no probe. -Probe { param($Exe) -> $true when it ran } is for the tests. Returns @{Execute; Argument; Via; Why}.
+    param([string]$TrayExe = (Join-Path $TrayDir 'Orbit.exe'), [string]$Version = $OrbitVersion, [switch]$Initial, [scriptblock]$Probe)
     $ps1 = Join-Path $ProgramDir 'helper\OrbitSessionHelper.ps1'
-    # T11, no VBScript (Windows is removing it): the tray app starts the helper with no window ("Orbit.exe /start-helper",
-    # setup\src\Tray\HelperLauncher.cs) when it is this release's tray (in this package, or installed at this version or
-    # newer); else a hidden PowerShell, which may flash a window once at sign-in.
-    $trayExe = Join-Path $TrayDir 'Orbit.exe'
-    $viaTray = Test-Path -LiteralPath (Join-Path $PSScriptRoot 'bin\tray\Orbit.exe')
-    if (-not $viaTray -and (Test-Path -LiteralPath $trayExe)) {
-        try { $fv = (Get-Item -LiteralPath $trayExe).VersionInfo; $viaTray = (New-Object Version($fv.FileMajorPart, $fv.FileMinorPart, $fv.FileBuildPart)) -ge [version]$OrbitVersion } catch { }
+    $ps = [ordered]@{ Execute = $PowerShellExe; Argument = ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $ps1); Via = 'powershell'; Why = $null }
+    $tray = [ordered]@{ Execute = $TrayExe; Argument = '/start-helper'; Via = 'tray'; Why = $null }
+    if ($Initial -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'bin\tray\Orbit.exe'))) { return $tray }
+    if (-not (Test-Path -LiteralPath $TrayExe -PathType Leaf)) { $ps.Why = 'Orbit.exe is not installed'; return $ps }
+    $current = $false
+    try { $fv = (Get-Item -LiteralPath $TrayExe).VersionInfo; $current = (New-Object Version($fv.FileMajorPart, $fv.FileMinorPart, $fv.FileBuildPart)) -ge [version]$Version } catch { }
+    if (-not $current) { $ps.Why = 'the installed Orbit.exe is older than this version'; return $ps }
+    if ($Initial) { return $tray }
+    if (-not $Probe) {
+        $Probe = {
+            param($Exe)
+            $p = Start-Process -FilePath $Exe -ArgumentList @('/start-helper', '/probe') -PassThru -WindowStyle Hidden -ErrorAction Stop
+            if (-not $p.WaitForExit(15000)) { try { $p.Kill() } catch { }; return $false }
+            return ($p.ExitCode -eq 0)
+        }
     }
-    if ($viaTray) {
-        $action = New-ScheduledTaskAction -Execute $trayExe -Argument '/start-helper'
-    } else {
-        $action = New-ScheduledTaskAction -Execute $PowerShellExe -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $ps1)
-    }
+    $ran = $false
+    try { $ran = [bool](& $Probe $TrayExe) } catch { $ran = $false }
+    if (-not $ran) { $ps.Why = 'Orbit.exe did not start (blocked by an antivirus?)'; return $ps }
+    return $tray
+}
+
+function Update-OrbitHelperLauncher {
+    # T11: after the tray is installed, point the helper's logon task at what really works now (Get-OrbitHelperLaunch):
+    # a failed tray copy, an old Orbit.exe or one an antivirus blocks gets the hidden PowerShell launch. Never fails the run.
+    try {
+        $task = Get-ScheduledTask -TaskPath $TaskPath -TaskName $HelperTaskName -ErrorAction SilentlyContinue
+        if (-not $task) { return }
+        $want = Get-OrbitHelperLaunch
+        $cur = @($task.Actions)[0]
+        if ($cur -and $cur.Execute -eq $want.Execute -and [string]$cur.Arguments -eq $want.Argument) { return }
+        Set-ScheduledTask -TaskPath $TaskPath -TaskName $HelperTaskName -Action (New-ScheduledTaskAction -Execute $want.Execute -Argument $want.Argument) | Out-Null
+        if ($want.Via -eq 'tray') { Write-Log 'Session helper: started by Orbit.exe at sign-in (no window)' }
+        else { Write-Log "Session helper: started by a hidden PowerShell at sign-in ($($want.Why))" 'WARN' }
+    } catch { Write-Log "Session helper launcher: $($_.Exception.Message)" 'WARN' }
+}
+
+function Register-OrbitTasks {
+    # The helper's launcher: this package's tray if it has one (Update-OrbitHelperLauncher checks it after the tray is
+    # installed), else the installed one at this version, else the hidden PowerShell.
+    $launch = Get-OrbitHelperLaunch -Initial
+    $action = New-ScheduledTaskAction -Execute $launch.Execute -Argument $launch.Argument
     $trigger = New-ScheduledTaskTrigger -AtLogOn        # any user
     # BUILTIN\Users, limited token: runs inside each user's own session as that user.
     $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
@@ -1529,7 +1564,7 @@ function Invoke-Uninstall {
     }
 
     # T11: exactly the Windows Security exclusions Orbit added (defender.json), before the data folder goes.
-    if (Get-Command Invoke-OrbitDefenderStep -ErrorAction SilentlyContinue) { Invoke-OrbitDefenderStep -Mode Uninstall -DataDir $DataDir }
+    if (Get-Command Invoke-OrbitDefenderStep -ErrorAction SilentlyContinue) { Invoke-OrbitDefenderStep -Mode Uninstall -ProgramDir $ProgramDir -DataDir $DataDir }
     if (Test-Path -LiteralPath $ProgramDir) { Remove-Item -LiteralPath $ProgramDir -Recurse -Force; Write-Log "Removed $ProgramDir" }
     try { Set-HostsEntry -Ip $null } catch { Write-Log "hosts cleanup failed: $($_.Exception.Message)" 'WARN' }
     try { Uninstall-OrbitRootCa } catch { Write-Log "Root CA cleanup failed: $($_.Exception.Message)" 'WARN' }
@@ -1612,7 +1647,7 @@ try {
 
     # T11: Windows Security's allowed list for Orbit's own folders, before the files are copied (checked; never fails the run).
     if (Get-Command Invoke-OrbitDefenderStep -ErrorAction SilentlyContinue) {
-        Invoke-OrbitDefenderStep -Mode Install -Skip:$NoDefenderExclusion -Upgrade:$Upgrade -ProgramDir $ProgramDir -DataDir $DataDir -MeshService $MeshService
+        Invoke-OrbitDefenderStep -Mode Install -Skip:$NoDefenderExclusion -Upgrade:$Upgrade -ProgramDir $ProgramDir -DataDir $DataDir -MeshService $MeshService -OrbitHosts (@($OrbitServer) + $DefaultServers)
     }
 
     $filesSinceUtc = [datetime]::UtcNow   # session helpers / tray icons started before this run the old files
@@ -1639,7 +1674,12 @@ try {
     try { Set-PolicyKey -HttpsPort $httpsPort } catch { Write-Log "Policy key: $($_.Exception.Message)" 'WARN' }
     Register-OrbitTasks
     try { [void](Install-OrbitTray) } catch { Write-Log "Tray app: $($_.Exception.Message)" 'WARN' }   # the icon is optional
+    Update-OrbitHelperLauncher   # T11: the helper's logon task uses Orbit.exe only when it really starts
     try { Install-MeshAgent -ServerIp $picked -HttpsPort $httpsPort } catch { Write-Log "MeshCentral agent: $($_.Exception.Message)" 'ERROR' }
+    # T11: the MeshCentral agent's folder too, once its .msh shows it is Orbit's (on a first install it exists only now).
+    if (Get-Command Invoke-OrbitDefenderStep -ErrorAction SilentlyContinue) {
+        Invoke-OrbitDefenderStep -Mode Install -AfterMesh -Skip:$NoDefenderExclusion -Upgrade:$Upgrade -ProgramDir $ProgramDir -DataDir $DataDir -MeshService $MeshService -OrbitHosts (@($OrbitServer) + $DefaultServers)
+    }
 
     # version.txt last: the updater treats it as "this version is fully installed".
     Write-TextNoBom -Path (Join-Path $ProgramDir 'version.txt') -Text $OrbitVersion

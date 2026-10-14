@@ -765,10 +765,15 @@ class LuksOut(BaseModel):
 class OrbitAvExclusionOut(BaseModel):
     """Is Orbit's folder on Windows Security's allowed list (T11, app/orbit_av.py)."""
 
-    state: Literal["yes", "no", "blocked", "off", "no_defender", "unknown"] = "unknown"
-    reason: str | None = None  # tamper_protection | policy | not_admin | hidden | skipped | not_tried | removed | ...
-    paths: list[str] = Field(default_factory=list)  # the folders Orbit wants allowed
+    state: Literal["yes", "no", "blocked", "off", "no_defender", "unknown", "unsafe"] = "unknown"
+    reason: str | None = (
+        None  # tamper_protection | policy | not_admin | hidden | skipped | not_tried | removed | owner ...
+    )
+    paths: list[str] = Field(default_factory=list)  # the safe folders Orbit allowed (never one it refused)
     missing: list[str] = Field(default_factory=list)  # of those, not on the list now
+    unsafe: list[str] = Field(
+        default_factory=list
+    )  # excluded but no longer safe (the next install / update takes it off)
     choice: Literal["on", "off"] | None = None  # the install's choice; null = installed before T11
     set_at: str | None = None
 

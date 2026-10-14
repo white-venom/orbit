@@ -50,7 +50,7 @@ signing key rotation or a new public address.
    if it is still in the list, else Not set. A category deleted meanwhile (422 `invalid_category`) leaves the list
    and **< Back** returns to this page to choose again.
 5. **Permissions**: the server's consent text (sections), "Your name" (default: the signed-in user's full name),
-   the agree box. Install stays off until both are there. T11: the tick box **Add Orbit's folder to Windows
+   the agree box. Install stays off until both are there. T11: the tick box **Add Orbit's folders to Windows
    Security's allowed list** (default on; off adds `-NoDefenderExclusion` to the installer, `/defender-exclusion=no`
    in `/quiet`).
 6. **Install**:
@@ -74,7 +74,9 @@ signing key rotation or a new public address.
    wrote `C:\ProgramData\Orbit\defender.json`, and another antivirus is on or Windows Security did not keep Orbit's
    folders (blocked / not added / can't be checked). Short steps for the antivirus found (Windows Security, Quick Heal /
    Seqrite, K7, eScan, Kaspersky, Bitdefender, Symantec / Norton, else general steps), a picture from
-   `resources/antivirus/<id>.png` (see the README there), the folders and **Copy the folder path**. **I did it** or
+   `resources/antivirus/<id>.png` only once a real screenshot is there (none yet: the steps alone; see the README
+   there), the safe folders the installer allowed (`allowed` in defender.json, never a refused one) and **Copy the
+   folder path**. **I did it** or
    **Skip** (Esc) go to Done; nothing is blocked. Same steps for IT: `docs/setup/antivirus-allow-pc-helper.md`.
 
 Errors are plain English with **Copy details** (the whole log to the clipboard). The log is

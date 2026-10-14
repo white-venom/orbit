@@ -140,6 +140,16 @@ try {
     [IO.File]::WriteAllText($vpaths.VersionFile, ('{0}.{1}.{2}' -f ($vfv.FileMajorPart + 1), 0, 0))
     $older = Test-OrbitRelaunchTrayLauncher -Paths $vpaths
     Add-Result 'tray launcher: the tray of the installed version (or newer) starts the helper; an older tray does not' ($same -and -not $older) "same $same, older $older"
+    # T11 fallback: when Orbit.exe won't start (missing, blocked by an antivirus), the hidden PowerShell starts the helper.
+    [IO.File]::WriteAllText($vpaths.VersionFile, ('{0}.{1}.{2}' -f $vfv.FileMajorPart, $vfv.FileMinorPart, $vfv.FileBuildPart))
+    $script:FbStarted = New-Object System.Collections.Generic.List[string]
+    $fb = @{ TestToken = { 0 }; StopProcess = { $true }
+             StartInSession = { param($SessionId, $CommandLine) $script:FbStarted.Add($CommandLine); if ($CommandLine -match '/start-helper$') { -1260 } else { 4321 } } }
+    $fbItem = [pscustomobject]@{ SessionId = 2; User = 'OFFICE\pankaj'; Kind = 'helper'; EndProcs = @((P 130 'powershell.exe' 'x' $psExe 2 $old)); Start = $true; Skip = $null }
+    $fl = @(Invoke-OrbitRelaunchPlan -Plan @($fbItem) -Paths $vpaths -Actions $fb)
+    Add-Result 'Orbit.exe would not start (e.g. blocked by an antivirus): the helper starts with the hidden PowerShell instead' (
+        $script:FbStarted.Count -eq 2 -and $script:FbStarted[0] -match '/start-helper$' -and $script:FbStarted[1] -match '-WindowStyle Hidden -File ' -and
+        $fl[0] -match 'restarted with the current files .*started process 4321.*Orbit\.exe would not start: started with PowerShell') ($fl -join ' / ')
     $launcherKind = Get-OrbitRelaunchKind -Process (P 120 'Orbit.exe' ('"{0}" /start-helper' -f $paths.TrayExe) $paths.TrayExe 2 $old) -Paths $paths
     Add-Result 'a running "Orbit.exe /start-helper" (it ends at once) is not a tray icon' ($null -eq $launcherKind) "$launcherKind"
 
