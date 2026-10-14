@@ -78,7 +78,8 @@
 ## File claims (build session and its helpers; remove your row when committed)
 | Area / files | Owner | Since |
 |---|---|---|
-| **`release/0.6.0`** (`..\Orbit-r6`, pushed): 0.5.0 + 0.6.0, fully tested; deploy after 15:30 (RESUME.md step 1). **`feature/next`** (`..\Orbit-next`): request 98 being built. **`feature/ui-tidy`** (`..\Orbit-ui`): UI pilot + batch 2 committed. All other Phase 2 worktrees were merged and removed on 14 Oct | free for the next session | 2026-10-14 |
+| **`feature/next`** (`..\Orbit-next`): 0.6.1 work, requests 104 → 106 → 105 → 107 (`docs/project/HANDOFF-0.6.1.md`); now #104: `backend/app/live.py`, `rdp_clients.py`, `frontend/src/pages/device-detail.tsx`, `device-pending.tsx`, `rdp.tsx` | 0.6.1 lead (14 Oct, 17:30) | 2026-10-14 |
+| **`release/0.6.0`** (`..\Orbit-r6`, pushed): 0.5.0 + 0.6.0, fully tested; **deployed 14 Oct ~16:00 and merged to main**. **`feature/next`** (`..\Orbit-next`): request 98 being built. **`feature/ui-tidy`** (`..\Orbit-ui`): UI pilot + batch 2 committed. All other Phase 2 worktrees were merged and removed on 14 Oct | free for the next session | 2026-10-14 |
 | **Branch `ops/lab-cleanup`** — committed `1145a57`, then the auditor's 4 fixes `14a8eb3` (committed by orbit-d6 on 6 Oct; offline test passed), pushed; waiting for orbit-4b's review + merge | `orbit-b9` | 2026-10-05 |
 | **Branch `ops/get-page-style`** — committed `878ad77`, pushed; waiting for orbit-4b's review + merge (Playwright spec to run in the full suite) | `orbit-b9` | 2026-10-05 |
 | **Branch `ops/key-rotation`** (worktree `..\Orbit-ops-key-rotation`): infra/host/Rotate-OrbitKeys.ps1 + docs/setup section + offline test; never run live until the user says "rotate now" | `orbit-b9` helper (Opus) | 2026-10-05 |
