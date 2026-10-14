@@ -81,6 +81,12 @@ test.describe('wake from sleep', () => {
     await bothThemes(page, 'fix wake settings dialog')
     await screenshot(page, 'power-fix-wake-1440-light')
     await fix.getByRole('checkbox', { name: /network drops for a few seconds/ }).click()
+    // People signed in on the demo PC: their sessions drop too, so a second tick is needed before the job can start.
+    const usersTick = fix.getByRole('checkbox', { name: /signed in; their session will drop/ })
+    if (await usersTick.isVisible()) {
+      await expect(go).toBeDisabled()
+      await usersTick.click()
+    }
     await go.click()
     await expect(fix.getByText('Started.')).toBeVisible()
     await expect(fix.getByRole('link', { name: 'Open the job' })).toHaveAttribute('href', /\/control\/jobs\/\d+$/)
