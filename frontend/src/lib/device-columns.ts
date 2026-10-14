@@ -152,11 +152,12 @@ export function formatStorage(total: number | null | undefined, free: number | n
 }
 
 export const antivirusStatus: Record<AntivirusState, StatusView> = {
-  ok: { kind: 'ok', label: 'OK' },
-  outdated: { kind: 'warn', label: 'Outdated' },
-  off: { kind: 'crit', label: 'Off' },
-  none: { kind: 'unknown', label: 'None found' },
-  not_reported: { kind: 'unknown', label: 'Not reported' },
+  // Each label names its subject: a bare "Outdated" was read as an old PC Helper.
+  ok: { kind: 'ok', label: 'Antivirus OK' },
+  outdated: { kind: 'warn', label: 'Antivirus outdated' },
+  off: { kind: 'crit', label: 'Antivirus off' },
+  none: { kind: 'unknown', label: 'No antivirus found' },
+  not_reported: { kind: 'unknown', label: 'Antivirus not reported' },
 }
 /** Problems first when sorted ascending. */
 export const ANTIVIRUS_RANK: Record<AntivirusState, number> = { off: 0, outdated: 1, none: 2, not_reported: 3, ok: 4 }
@@ -166,7 +167,7 @@ export const activationStatus: Record<ActivationStatus, StatusView> = {
   unlicensed: { kind: 'warn', label: 'Not activated' },
   notification: { kind: 'warn', label: 'Not activated' },
   grace: { kind: 'warn', label: 'Grace period' },
-  unknown: { kind: 'unknown', label: 'Could not check' },
+  unknown: { kind: 'unknown', label: "Activation: can't check" },
 }
 export const ACTIVATION_RANK: Record<ActivationStatus, number> = { unlicensed: 0, notification: 1, grace: 2, unknown: 3, licensed: 4 }
 

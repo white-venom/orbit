@@ -8,7 +8,7 @@ import { missingReason, type StatusView } from './status'
 import type { Bitlocker, DeviceDetail, DeviceType, LocalAdmin, Monitor, NetworkLink, Printer, ScreenLock, Ts, WindowsFirewall } from './types'
 
 export const PC_DATA_AGENT = '0.2.4'
-export const NEEDS_AGENT_024 = 'Not reported yet (needs agent 0.2.4)'
+export const NEEDS_AGENT_024 = 'Needs PC Helper 0.2.4 or newer'
 /** Same limit as the backend's security rule (app/risk.py SCREEN_LOCK_MAX_MINUTES). */
 export const SCREEN_LOCK_MAX_MINUTES = 15
 

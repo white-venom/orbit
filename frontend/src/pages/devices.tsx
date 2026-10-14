@@ -705,7 +705,7 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
         </span>
       ) : d.antivirus ? (
         // A Windows PC with the agent (it has an antivirus state) whose agent predates the activation check.
-        <StatusText status={{ kind: 'unknown', label: 'Not reported' }} />
+        <StatusText status={{ kind: 'unknown', label: 'Activation not reported' }} />
       ) : (
         <Dash />
       ),

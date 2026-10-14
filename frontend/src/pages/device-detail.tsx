@@ -68,6 +68,7 @@ import { hasRestrictionsTab } from '@/lib/restrictions'
 import { ActivityTab } from '@/components/pc-activity'
 import { EventsTab } from '@/components/pc-events'
 import { pcHardwareRows, pcSecurityRows } from '@/components/pc-hardware'
+import { HelperTooOld } from '@/components/helper-too-old'
 import { orbitAvRows } from '@/components/orbit-av-rows'
 import { linuxHardwareRows, linuxSecurityRows } from '@/components/linux-security'
 import { hasPcDataTabs, monitorsCountText } from '@/lib/pc-data'
@@ -582,6 +583,7 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
         <Card>
           <CardHeader title="Hardware" description={monitorsCountText(d.monitors_count) || undefined} />
           <CardBody>
+            <HelperTooOld d={d} features={['pc_hardware']} />
             <KeyValue
               items={[
                 ...(hw.manufacturer || d.type !== 'switch' ? [['Brand', hw.manufacturer || miss] as [string, React.ReactNode]] : []),
@@ -630,6 +632,7 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
         <Card>
           <CardHeader title="Software & security" />
           <CardBody>
+            <HelperTooOld d={d} features={['windows_activation', 'security_status']} />
             <KeyValue
               items={[
                 // Linux names carry their version ("Ubuntu 24.04.1 LTS"): no second "24.04".
@@ -654,7 +657,7 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
                     <span className="flex flex-wrap items-center gap-1.5">
                       {av.name}
                       <StatusBadge status={av.enabled ? { kind: 'ok', label: 'On' } : { kind: 'crit', label: 'Off' }} />
-                      {!av.up_to_date ? <StatusBadge status={{ kind: 'warn', label: 'Outdated' }} /> : null}
+                      {!av.up_to_date ? <StatusBadge status={{ kind: 'warn', label: 'Antivirus outdated' }} /> : null}
                     </span>
                   ) : (
                     miss

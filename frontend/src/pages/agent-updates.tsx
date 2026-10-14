@@ -14,7 +14,10 @@ import {
   allTargetLabel,
   canPauseRollout,
   canRollBackTo,
+  DEVICE_SORT_OPTIONS,
   formatSize,
+  helperVersionSortKey,
+  isOutdatedDevice,
   latestFor,
   linuxAgentNote,
   locationLabel,
@@ -33,6 +36,7 @@ import {
   type AgentRollout,
   type AgentUpdatesPage,
   type AgentVersion,
+  type DeviceSortMode,
   type LinuxAgentDevice,
   type RolloutKind,
   type RolloutTarget,
@@ -407,6 +411,8 @@ export function AgentUpdatesPage() {
   const [resetFor, setResetFor] = useState<AgentDevice | null>(null)
   const [stateFilter, setStateFilter] = useState<AgentDeviceState | ''>('')
   const [search, setSearch] = useState('')
+  const [onlyOutdated, setOnlyOutdated] = useState(false)
+  const [sortMode, setSortMode] = useState<DeviceSortMode>('status')
   const page = q.data
 
   const pause = useMutation({
@@ -432,9 +438,10 @@ export function AgentUpdatesPage() {
     return (page?.devices ?? []).filter(
       (d) =>
         (!stateFilter || d.state === stateFilter) &&
+        (!onlyOutdated || isOutdatedDevice(d, page?.latest_version ?? null)) &&
         (!s || d.hostname.toLowerCase().includes(s) || (d.user_name ?? '').toLowerCase().includes(s) || [d.branch_name, d.room_name].join(' ').toLowerCase().includes(s)),
     )
-  }, [page, stateFilter, search])
+  }, [page, stateFilter, search, onlyOutdated])
 
   const latest = page?.latest_version ?? null
   const latestLinux = page?.latest_linux_version ?? null
@@ -677,8 +684,16 @@ export function AgentUpdatesPage() {
       key: 'current',
       header: 'Installed',
       mono: true,
-      sort: (d) => d.current_version,
-      cell: (d) => d.current_version ?? <span className="font-sans text-subtle">Not reported</span>,
+      sort: (d) => helperVersionSortKey(d.current_version),
+      cell: (d) =>
+        d.current_version ? (
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {d.current_version}
+            {isOutdatedDevice(d, latest) ? <StatusBadge status={{ kind: 'warn', label: 'Outdated' }} /> : null}
+          </span>
+        ) : (
+          <span className="font-sans text-subtle">Not reported</span>
+        ),
     },
     {
       key: 'target',
@@ -807,6 +822,16 @@ export function AgentUpdatesPage() {
               ))}
             </NativeSelect>
           </div>
+          <div className="w-60">
+            <NativeSelect aria-label="Sort devices" value={sortMode} onChange={(e) => setSortMode(e.target.value as DeviceSortMode)}>
+              {DEVICE_SORT_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </NativeSelect>
+          </div>
+          <Checkbox checked={onlyOutdated} onCheckedChange={setOnlyOutdated} label="Only outdated" />
           <span className="ml-auto text-xs text-subtle">{page ? `${devices.length} of ${page.devices.length} devices` : null}</span>
         </div>
         {t?.no_agent_version ? (
@@ -823,8 +848,9 @@ export function AgentUpdatesPage() {
           loading={q.isLoading}
           columns={deviceCols}
           rowKey={(d) => d.device_id}
-          initialSort={{ key: 'state', dir: 'asc' }}
-          empty={<EmptyState title="No devices found">{stateFilter || search ? 'Clear the filter to see every device.' : 'Devices appear once the Orbit agent reports.'}</EmptyState>}
+          key={sortMode}
+          initialSort={DEVICE_SORT_OPTIONS.find((o) => o.value === sortMode)?.sort}
+          empty={<EmptyState title="No devices found">{stateFilter || search || onlyOutdated ? 'Clear the filter to see every device.' : 'Devices appear once the Orbit agent reports.'}</EmptyState>}
         />
       </Card>
 
