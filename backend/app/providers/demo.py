@@ -301,8 +301,10 @@ class DemoProvider(Provider):
         return out
 
     # ---- lines ----------------------------------------------------------------------
-    def line_live(self, lines: list[Line]) -> dict[int, LineLive]:
-        now = self._now()
+    def line_live(self, lines: list[Line], at: datetime | None = None) -> dict[int, LineLive]:
+        # `at`: evaluate the model at a past time (line_metrics). Never swap self._now for that: requests run in
+        # threads, and another request would then see the past time (a stale session list, refused remote links).
+        now = at or self._now()
         ts = now.timestamp()
         out: dict[int, LineLive] = {}
         for ln in lines:
@@ -390,12 +392,7 @@ class DemoProvider(Provider):
     def line_metrics(self, line: Line, metric: str, range_: str) -> Points:
         def value(ts: float) -> float:
             # Evaluate the same model as line_live at a past time.
-            saved = self._now
-            self._now = lambda: datetime.fromtimestamp(ts, UTC)
-            try:
-                lv = self.line_live([line])[line.id]
-            finally:
-                self._now = saved
+            lv = self.line_live([line], at=datetime.fromtimestamp(ts, UTC))[line.id]
             if metric == "latency":
                 return lv.latency_ms or 0.0
             if metric == "loss":
