@@ -22,15 +22,24 @@ UMask=0077
 # /run/orbit (root, 0755): the recorders' socket and the copy report setting they read.
 RuntimeDirectory=orbit
 RuntimeDirectoryMode=0755
-# Hardening (as orbit-root-collect.service, each line checked against what it does): nothing it starts can gain rights
-# through setuid / setgid files; /usr, /boot, /efi and /etc read-only; it writes only /var/lib/orbit (its state and
-# the waiting copy records), /var/log/orbit and /run/orbit. runuser (to run the collectors as the zabbix user) only
-# gives up rights, which NoNewPrivileges allows.
-NoNewPrivileges=yes
-RestrictSUIDSGID=yes
-ProtectSystem=full
+# Hardening, each line checked against what it does:
+# - The whole file system is read-only for it (ProtectSystem=strict) except what it writes: /var/lib/orbit (its state,
+#   the waiting copy records; the collectors it runs as the zabbix user keep their own state in /var/lib/orbit/agent),
+#   /var/log/orbit (live.log) and /run/orbit (the socket and the copy report setting). Nothing in /opt/orbit (its own
+#   code), /etc or /usr can be changed by it. Home folders are read-only; /tmp is its own.
+# - Rights: only what runuser needs to run the collectors as the zabbix user (switch user and groups, the PAM audit
+#   message) and to end a collector that took too long (it runs as another user). Nothing it starts can gain rights
+#   through setuid / setgid files (runuser only gives rights up, which NoNewPrivileges allows).
+# - Networks: the local socket (AF_UNIX), Orbit (AF_INET / AF_INET6), and AF_NETLINK (PAM's audit message, interface
+#   lookups).
+ProtectSystem=strict
+ReadWritePaths=/var/lib/orbit -/var/log/orbit -/run/orbit
 ProtectHome=read-only
 PrivateTmp=yes
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE CAP_KILL
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 ProtectKernelModules=yes
 ProtectKernelTunables=yes
 ProtectKernelLogs=yes
@@ -40,8 +49,7 @@ LockPersonality=yes
 RestrictRealtime=yes
 SystemCallArchitectures=native
 # Left out on purpose: PrivateNetwork (it talks to Orbit), ProtectProc (it reads the copy recorders' sessions in
-# /proc/<pid>/cgroup and the USB devices in /sys), RestrictAddressFamilies (AF_UNIX for the socket, AF_INET/AF_INET6
-# for Orbit: a narrower set is not tested on every supported distribution yet).
+# /proc/<pid>/cgroup), PrivateDevices (the USB collector reads the devices).
 
 [Install]
 WantedBy=multi-user.target

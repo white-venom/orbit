@@ -28,6 +28,7 @@ from .timeutil import as_utc, parse_ts, utcnow
 # Device types that run Windows with the Orbit agent (and so can report logged-in users).
 USER_DEVICE_TYPES = ("pc", "server", "rdp_server", "shared_pc", "rdp_client")
 LOCK_LOOKBACK = timedelta(days=7)  # a lock older than this (without an unlock seen) is not shown
+LOCK_UNKNOWN_LOGON = timedelta(days=1)  # ... and older than this when the session's logon time is not known
 
 HELPER_NOTE = "Old session helper: work hours for this user may be missing until they sign out once"
 # A new session's helper writes its first file within a minute: no note before that.
@@ -154,36 +155,45 @@ def _when(value: object) -> datetime | None:
 
 
 def lock_times(db: Session, device_id: int, users: list[LiveUser], now: datetime) -> dict[int, datetime]:
-    """Session id -> since when its screen is locked: the user's newest lock on this device (Windows 4800 / 4801,
-    through orbit.logons and Orbit Live) with no unlock after it, and not from before the session's logon. A
-    disconnected session is never shown as locked (it says "Disconnected")."""
+    """Session id -> since when its screen is locked: the newest lock with no unlock after it, and not from before the
+    session's logon (Windows 4800 / 4801, through orbit.logons and Orbit Live). Events that carry their Windows session
+    (agents from this release on) count only for that session, so two sessions of one user are told apart; older events
+    count for the user's sessions, and only within a day when the logon time is not known. A disconnected session is
+    never shown as locked (it says "Disconnected")."""
     names = {u.username.lower() for u in users if u.username}
     if not names:
         return {}
     who = func.lower(LogonEvent.username)
     rows = db.execute(
-        select(who, LogonEvent.event, func.max(LogonEvent.at))
+        select(who, LogonEvent.session_id, LogonEvent.event, func.max(LogonEvent.at))
         .where(
             LogonEvent.device_id == device_id,
             LogonEvent.event.in_(("lock", "unlock")),
             LogonEvent.at >= now - LOCK_LOOKBACK,
             who.in_(names),
         )
-        .group_by(who, LogonEvent.event)
+        .group_by(who, LogonEvent.session_id, LogonEvent.event)
     ).tuples()
-    newest: dict[str, dict[str, datetime]] = {}
-    for name, event, at in rows:
+    newest: dict[tuple[str, int | None], dict[str, datetime]] = {}
+    for name, session_id, event, at in rows:
         when = _when(at)
         if when is not None:
-            newest.setdefault(str(name), {})[str(event)] = when
+            newest.setdefault((str(name), session_id), {})[str(event)] = when
     out: dict[int, datetime] = {}
     for u in users:
-        seen = newest.get(u.username.lower(), {})
+        name = u.username.lower()
+        seen = newest.get((name, u.session_id))
+        if seen is None:
+            if any(k[0] == name and k[1] is not None for k in newest):
+                continue  # this user's locks name their sessions, and none is this one
+            seen = newest.get((name, None), {})
+            if u.logon_at is None:  # no logon time to compare with: only a recent lock counts
+                seen = {k: v for k, v in seen.items() if v >= now - LOCK_UNKNOWN_LOGON}
         lock, unlock = seen.get("lock"), seen.get("unlock")
         if lock is None or u.state == "disconnected" or (unlock is not None and unlock >= lock):
             continue
         if u.logon_at is not None and lock < as_utc(u.logon_at):
-            continue  # a lock of an earlier session of this user
+            continue  # a lock of an earlier session
         out[u.session_id] = lock
     return out
 

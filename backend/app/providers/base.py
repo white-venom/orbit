@@ -163,6 +163,7 @@ class LiveLogon:
     source_ip: str | None = None
     source_host: str | None = None
     logon_id: str = ""
+    session_id: int | None = None  # lock / unlock: the Windows session (agents from this release on)
 
 
 @dataclass

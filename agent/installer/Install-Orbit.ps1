@@ -1179,19 +1179,80 @@ function Register-OrbitLiveTask {
 }
 
 # ---------------------------------------------------------------- lock / unlock events (docs/live-updates.md)
-function Enable-OrbitLockAudit {
-    # Windows writes "workstation locked / unlocked" (Security 4800 / 4801) only with the audit subcategory "Other
-    # Logon/Logoff Events" on (off by default). Only that subcategory (by GUID: locale-safe) and only Success are turned
-    # on (it also logs RDP reconnect / disconnect 4778 / 4779 and the screen saver 4802 / 4803: a few events a day per
-    # user). Setting it again is harmless; never fails the install. -Uninstall leaves it on (harmless).
-    # -Native: tests pass a mock { param($Exe, [string[]]$Arguments) <exit code> }.
-    param([scriptblock]$Native = { param($Exe, [string[]]$Arguments) & $Exe @Arguments | Out-Null; $LASTEXITCODE })
+# Windows writes "workstation locked / unlocked" (Security 4800 / 4801) only with the audit subcategory "Other
+# Logon/Logoff Events" on (off by default). Only that subcategory (by GUID: locale-safe) and only Success are touched (it
+# also logs RDP reconnect / disconnect 4778 / 4779 and the screen saver 4802 / 4803: a few events a day per user).
+# Who owns it is kept in C:\ProgramData\Orbit\lock-audit.json: when it was already on before Orbit, Orbit never touches it
+# (not on updates, not on -Uninstall); when Orbit turned it on, updates turn it on again and -Uninstall turns it off.
+# Never fails the install. Tests pass mocks: -Native { param($Exe, [string[]]$Arguments) <exit code> } and -Read { <value> }.
+function Get-OrbitLockAuditFile { return (Join-Path $DataDir 'lock-audit.json') }
+
+function Get-OrbitLockAuditValue {
+    # The subcategory's setting now, from auditpol /backup ("Setting Value": 0 none, 1 success, 2 failure, 3 both; the
+    # file's columns are the same in every language). $null when it can't be read.
+    $tmp = Join-Path $env:TEMP ('orbit-audit-{0}.csv' -f [guid]::NewGuid().ToString('N'))
     try {
         $exe = Join-Path $env:SystemRoot 'System32\auditpol.exe'
+        & $exe '/backup' "/file:$tmp" | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tmp)) { return $null }
+        foreach ($row in @(Import-Csv -LiteralPath $tmp)) {
+            if ([string]$row.'Subcategory GUID' -eq '{0CCE921C-69AE-11D9-BED3-505054503030}') {
+                $v = 0
+                if ([int]::TryParse([string]$row.'Setting Value', [ref]$v)) { return $v }
+                return $null
+            }
+        }
+        return 0   # not listed: no auditing
+    } catch { return $null } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+}
+
+function Read-OrbitLockAuditState {
+    $f = Get-OrbitLockAuditFile
+    try { if (Test-Path -LiteralPath $f) { return ([IO.File]::ReadAllText($f) | ConvertFrom-Json) } } catch { }
+    return $null
+}
+
+function Enable-OrbitLockAudit {
+    param([scriptblock]$Native = { param($Exe, [string[]]$Arguments) & $Exe @Arguments | Out-Null; $LASTEXITCODE },
+        [scriptblock]$Read = { Get-OrbitLockAuditValue })
+    try {
+        $state = Read-OrbitLockAuditState
+        if ($state -and $state.PSObject.Properties['owned'] -and -not [bool]$state.owned) {
+            Write-Log 'Audit policy for lock / unlock: it was on before Orbit; Orbit leaves it as it is'
+            return
+        }
+        $before = $null
+        if ($state -and $state.PSObject.Properties['before']) { $before = $state.before }
+        if (-not $state) {
+            $before = & $Read
+            if ($null -ne $before -and ([int]$before -band 1)) {
+                $o = [ordered]@{ owned = $false; before = [int]$before; at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+                Write-TextNoBom -Path (Get-OrbitLockAuditFile) -Text (ConvertTo-Json -InputObject $o -Compress)
+                Write-Log 'Audit policy: "Other Logon/Logoff Events" (Success) was already on; Orbit leaves it to its owner'
+                return
+            }
+        }
+        $exe = Join-Path $env:SystemRoot 'System32\auditpol.exe'
         $code = & $Native $exe @('/set', '/subcategory:{0CCE921C-69AE-11D9-BED3-505054503030}', '/success:enable')
-        if ($code -eq 0) { Write-Log 'Audit policy: "Other Logon/Logoff Events" (Success) on, for lock / unlock events' }
-        else { Write-Log "Audit policy for lock / unlock not set (auditpol exit $code); lock / unlock then don't show" 'WARN' }
+        if ($code -eq 0) {
+            $o = [ordered]@{ owned = $true; before = $before; at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+            Write-TextNoBom -Path (Get-OrbitLockAuditFile) -Text (ConvertTo-Json -InputObject $o -Compress)
+            Write-Log 'Audit policy: "Other Logon/Logoff Events" (Success) on, for lock / unlock events (Orbit turns it off again on -Uninstall)'
+        } else { Write-Log "Audit policy for lock / unlock not set (auditpol exit $code); lock / unlock then don't show" 'WARN' }
     } catch { Write-Log "Audit policy for lock / unlock not set: $($_.Exception.Message)" 'WARN' }
+}
+
+function Restore-OrbitLockAudit {
+    # -Uninstall: turns Success of the subcategory off again, only when Orbit turned it on (lock-audit.json).
+    param([scriptblock]$Native = { param($Exe, [string[]]$Arguments) & $Exe @Arguments | Out-Null; $LASTEXITCODE })
+    $state = Read-OrbitLockAuditState
+    if (-not $state -or -not $state.PSObject.Properties['owned'] -or -not [bool]$state.owned) { return }
+    $exe = Join-Path $env:SystemRoot 'System32\auditpol.exe'
+    $code = & $Native $exe @('/set', '/subcategory:{0CCE921C-69AE-11D9-BED3-505054503030}', '/success:disable')
+    if ($code -eq 0) {
+        Remove-Item -LiteralPath (Get-OrbitLockAuditFile) -Force -ErrorAction SilentlyContinue
+        Write-Log 'Audit policy: "Other Logon/Logoff Events" (Success) off again (Orbit had turned it on)'
+    } else { Write-Log "Audit policy for lock / unlock not turned off (auditpol exit $code)" 'WARN' }
 }
 
 # ---------------------------------------------------------------- restrictions (agent 0.3.0)
@@ -1529,6 +1590,7 @@ function Invoke-Uninstall {
     if (Test-Path -LiteralPath $ProgramDir) { Remove-Item -LiteralPath $ProgramDir -Recurse -Force; Write-Log "Removed $ProgramDir" }
     try { Set-HostsEntry -Ip $null } catch { Write-Log "hosts cleanup failed: $($_.Exception.Message)" 'WARN' }
     try { Uninstall-OrbitRootCa } catch { Write-Log "Root CA cleanup failed: $($_.Exception.Message)" 'WARN' }
+    try { Restore-OrbitLockAudit } catch { Write-Log "Audit policy cleanup failed: $($_.Exception.Message)" 'WARN' }
     # Keep install.log for the record; remove the rest of the data folder.
     Get-ChildItem -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'install.log' } |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue

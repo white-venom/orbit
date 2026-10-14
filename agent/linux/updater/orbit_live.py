@@ -19,7 +19,7 @@ What it watches (every 2 seconds it compares a few small files and folders; noth
   - copies in X11 desktop sessions: the per-session recorder (agent/linux/clip/orbit_clip.py) hands each copy
     over on the local socket /run/orbit/clip.sock. The user is the one the kernel names for the connecting process
     (SO_PEERCRED), never one written in the line; the session comes from that process's cgroup. Records wait in
-    /var/lib/orbit/clip-spool.jsonl (root only) and go out every 30 s                                 -> "clipboard"
+    /var/lib/orbit/clip-spool.jsonl (root only, appended to, at most 8 MB) and go out every 30 s      -> "clipboard"
     What may be recorded (Orbit's restriction setting clipboard_log: off | metadata | preview) is asked every 10
     minutes (GET /api/agent/live-settings) and written to /run/orbit/clipboard-log for the recorders.
 
@@ -97,7 +97,7 @@ LEVELS = ('off', 'metadata', 'preview')
 DEFAULT_LEVEL = 'metadata'  # what the recorder records while Orbit's answer is not known (like the Windows tray)
 CLIP_PUSH_EVERY_S = 30
 CLIP_MAX_PER_PUSH = 200
-CLIP_SPOOL_MAX = 1000
+CLIP_SPOOL_BYTES = 8 * 1024 * 1024  # the spool file: one cap for writing and reading; a record past it is not kept
 CLIP_KINDS = ('text', 'files', 'image', 'other', 'excluded', 'unsupported')
 UNSUPPORTED_REASONS = ('wayland', 'no_x11')
 CLIP_HOUR_CAP = 300  # copies per user and hour, like the Windows tray; then one "throttled" record
@@ -459,6 +459,7 @@ class Live(object):
         self.level_at = 0.0
         self.clip_next = 0.0
         self.clip_blocked_until = 0.0
+        self.spool_bytes = 0
         self.spool = self._load_spool()
         self.cap = HourCap()
         self.server = None
@@ -481,21 +482,49 @@ class Live(object):
         except (OSError, IOError) as exc:
             self.log.once('state', 'could not save %s: %s' % (self.state_file, exc))
 
+    @staticmethod
+    def _spool_line(rec):
+        return (json.dumps(rec, separators=(',', ':'), ensure_ascii=False) + '\n').encode('utf-8')
+
     def _load_spool(self):
+        """The records still waiting (read up to CLIP_SPOOL_BYTES: the same cap as for writing, so nothing written is
+        cut off when it is read back)."""
         out = []
-        for line in (read_text(self.spool_file, 8 * 1024 * 1024) or '').splitlines():
+        for line in (read_text(self.spool_file, CLIP_SPOOL_BYTES) or '').splitlines():
             try:
                 rec = json.loads(line)
             except ValueError:
                 continue
             if isinstance(rec, dict) and rec.get('kind') in CLIP_KINDS + ('throttled',):
                 out.append(rec)
-        return out[-CLIP_SPOOL_MAX:]
+        self.spool_bytes = sum(len(self._spool_line(r)) for r in out)
+        return out
+
+    def _append_spool(self, rec):
+        """One record more: appended to the spool file (root only, never through a link). False when the file would
+        grow past CLIP_SPOOL_BYTES (the record is not kept) or can't be written."""
+        line = self._spool_line(rec)
+        if self.spool_bytes + len(line) > CLIP_SPOOL_BYTES:
+            self.log.once('spool-full', 'copy records: %s is full (%d bytes); new records wait for Orbit to take the '
+                                        'older ones' % (self.spool_file, CLIP_SPOOL_BYTES))
+            return False
+        try:
+            fd = os.open(self.spool_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0) |
+                         getattr(os, 'O_BINARY', 0), 0o600)
+            with os.fdopen(fd, 'ab') as f:
+                f.write(line)
+        except (OSError, IOError) as exc:
+            self.log.once('spool', 'could not write %s: %s' % (self.spool_file, exc))
+            return False
+        self.spool_bytes += len(line)
+        return True
 
     def _save_spool(self):
+        """The whole spool again (after Orbit took some records, or "off" emptied it)."""
+        lines = [self._spool_line(r) for r in self.spool]
         try:
-            write_atomic(self.spool_file, ''.join(json.dumps(r, separators=(',', ':'), ensure_ascii=False) + '\n'
-                                                  for r in self.spool))
+            write_atomic(self.spool_file, b''.join(lines).decode('utf-8'))
+            self.spool_bytes = sum(len(x) for x in lines)
         except (OSError, IOError) as exc:
             self.log.once('spool', 'could not save %s: %s' % (self.spool_file, exc))
 
@@ -769,11 +798,9 @@ class Live(object):
             state['unsupported'] = (seen + [mark])[-200:]
             self.save_state(state)
         rec = self.cap.admit(rec, now)
-        if rec is None:
+        if rec is None or not self._append_spool(rec):
             return None
         self.spool.append(rec)
-        self.spool = self.spool[-CLIP_SPOOL_MAX:]
-        self._save_spool()
         return rec
 
     def push_clipboard(self, now=None):

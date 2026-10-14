@@ -128,7 +128,8 @@ The same report, the same right (`reports.clipboard`), the same 90-day retention
 - **Orbit Live** (`orbit-live.service`, root) takes the records on the local socket `/run/orbit/clip.sock`. The user
   name is the one the kernel names for the connecting process (`SO_PEERCRED`), never a name written in the line, and
   the session comes from that process's cgroup: a user can only add records of their own, can't read anyone's, and
-  root's own sessions are not recorded. Records wait in `/var/lib/orbit/clip-spool.jsonl` (root only, at most 1000)
+  root's own sessions are not recorded. Records wait in `/var/lib/orbit/clip-spool.jsonl` (root only; each record is
+  appended; at most 8 MB, the same cap for writing and reading back after a restart: a record past it is not kept)
   and go to Orbit every 30 seconds (`POST /api/agent/push` "clipboard", with the machine's update identity); Orbit
   stores them like the Windows ones (`clipboard.store_pushed`: nothing while the level is `off`, a preview only while it
   is `preview`). Every 10 minutes it asks Orbit for the level (`GET /api/agent/live-settings`) and writes it to

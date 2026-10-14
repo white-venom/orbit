@@ -21,12 +21,15 @@ PC (SYSTEM task "Orbit Live")  --POST /api/agent/push-->  backend  --SSE /api/li
    - In use / away: the session helper's files in `C:\ProgramData\Orbit\idle\`. A push only when a session appears or
      goes, or crosses 5 minutes without input.
    - Lock / unlock: the Security log (4800 locked, 4801 unlocked), through an event log watcher. Each
-     event goes in the push itself ("logons", the orbit.logons entry `collectors/logons.ps1` makes of it), so the login
-     lists and the Users tab ("Locked", since when) show it at once. Windows writes these events only with the audit
-     subcategory **"Other Logon/Logoff Events" (Success)**, which the installer turns on (only that subcategory, by its
-     GUID; also on `-Upgrade`; `-Uninstall` leaves it on). It also logs RDP reconnect / disconnect (4778 / 4779) and
-     the screen saver (4802 / 4803): a few events a day per user. The orbit.logons item reports the same lock / unlock
-     events again within 5 minutes (stored once), so a PC whose Orbit Live is down still gets them.
+     event goes in the push itself ("logons", the orbit.logons entry `collectors/logons.ps1` makes of it, with its
+     Windows session, `session_id`), so the login lists and the Users tab ("Locked", since when, for that session) show
+     it at once. Windows writes these events only with the audit subcategory **"Other Logon/Logoff Events" (Success)**.
+     The installer turns on only that subcategory (by its GUID), only Success, and keeps in
+     `C:\ProgramData\Orbit\lock-audit.json` whether it did: when it was already on before Orbit, Orbit never touches it
+     again; when Orbit turned it on, each update turns it on again and `-Uninstall` turns it off. It also logs RDP
+     reconnect / disconnect (4778 / 4779) and the screen saver (4802 / 4803): a few events a day per user. The
+     orbit.logons item reports the same lock / unlock events again within 5 minutes (stored once), so a PC whose Orbit
+     Live is down still gets them.
    - The PC's details: see "Details at registration" below.
 
    The push is `POST /api/agent/push` over the updater's channel: HTTPS pinned to the Orbit root CA, the header
@@ -66,20 +69,30 @@ host sync: until then it showed as `ZABBIX-<name>` without details. Now the PC s
 - **What.** The two collectors Zabbix runs, `orbit.inventory` and `orbit.ips` (Linux: as the zabbix user), their JSON as
   they printed it: `{device_key, kinds: ["details"], details: {inventory, ips}}` (at most 60 KB; the ips part is left
   out first).
-- **Who may.** The PC's update identity, as strictly as every push: a device Orbit knows must have this identity (a
-  pending device with no identity yet: the identity of its own Orbit Setup enrollment, which it then gets, exactly as
-  when the inventory comes through Zabbix). A PC Orbit doesn't know yet only with an Orbit Setup enrollment for its key
-  sent with this identity (Setup's enroll checked the install code, or the code switch is off), and an identity no other
-  device has (409 `identity_in_use`, like Setup). Without one (a manual install): 404, and it comes through Zabbix as
-  before. 6 pushes per PC per hour, 120 a minute in all; failed checks in their own bucket.
+- **Only its own device** (security review D1, audit of 14 Oct 2026). A push updates the device its own update
+  identity owns (checked as strictly as every push, never claimed here), or creates the one Pending device Orbit Setup
+  enrolled for it: an enrollment for its key sent with this identity (Setup's enroll checked the install code, or the
+  code switch is off) and an identity no other device has (409 `identity_in_use`). Without one (a manual install): 404,
+  and it comes through Zabbix as before. The inventory must name exactly that key (the device's own, or the
+  enrollment's; else 422), and no other device may have the key in any spelling, letter case included (409
+  `key_in_use`). It never follows a Zabbix host, claims, merges or opens an identity claim: a MeshCentral node id another
+  device has (or that differs from the device's own) is left out, an OS family that differs from the device's is not
+  applied (`known`), and a guard refuses the whole push (409 `identity_conflict`) if the sync would still add an identity
+  claim or event or change any other device.
+- **Limits.** 6 pushes per PC per hour, 120 a minute in all. Failed checks count in their own bucket, and those from
+  the outside entrance (8444) in buckets of their own, so a flood from the internet never makes the office PCs' answers
+  429. New devices from the outside entrance: at most `OUTSIDE_NEW_PER_SOURCE` (5) per source address and
+  `OUTSIDE_NEW_TOTAL` (30) in all per hour; past that 429 and one summarised alert (rule "Many new PCs from outside the
+  office", Alerts tab).
 - **How it is applied.** Through the Zabbix host sync itself (`sync_hosts`, with a stand-in for the Zabbix client that
-  returns this one PC's values), so every rule is the same: the device key, copied PCs, the MeshCentral node, the OS
-  family (no template is known for a pushed host: a later change of family stays a claim for an admin), hardware
-  change events, the type guess, networks and the Setup enrollment (alias, user, room request, consent). Only while
-  Orbit has no inventory for the PC (else the answer is `known` and the sync keeps it current).
+  returns this one PC's values): the same parsing, new-device rules, hardware change events, type guess, networks and
+  the Setup enrollment (alias, user, room request, consent). Only while Orbit has no inventory for the PC (else the
+  answer is `known` and the sync keeps it current).
 - **Its Zabbix host.** A new PC made this way has no Zabbix host yet; it is bound when its host's own inventory names
-  its key (never by the name). Until then the sync doesn't add a second `ZABBIX-<name>` device for that host. When the
-  host was already on Pending as `ZABBIX-<name>` (the sync was quicker), the details fill in that device.
+  its key, never by the name. Until then the sync doesn't add a second `ZABBIX-<name>` device for that host. When the
+  host was already on Pending as `ZABBIX-<name>` (the sync was quicker), the push leaves it alone and makes the PC's
+  own device; when the host's inventory names the key, the sync binds the host to that device and drops the
+  placeholder (a pending one; an approved one stays for an admin).
 - **Answers.** `created` / `updated` / `known`: done. `waiting` (a retired PC, or the sync made it in the same moment):
   a few more tries a minute apart. 404 (Setup has not sent the details yet): a few tries (Windows 30 s, 2 and 5 min;
   Linux 15 s to 5 min), then only the next trigger. Refused (401 / 403 / 409 / 413 / 422): until the next trigger.
@@ -124,8 +137,8 @@ marks the stream `no-transform` so the compression leaves it alone. The backend 
 - Sessions and idle data themselves still come through Zabbix (about a minute); the push makes the dashboard pick them
   up as soon as the backend has them. USB events, lock / unlock, Linux copy records and the details arrive with the
   push itself.
-- The Users tab's "Locked" is the user's newest lock on that PC with no unlock after it, since the session's logon
-  (two sessions of one user on an RDP server share it).
+- The Users tab's "Locked" is the session's newest lock with no unlock after it, since its logon. Events from older
+  agents carry no session: they count for the user's sessions, and only within a day when the logon time is unknown.
 - Automated browsers (`navigator.webdriver`, e.g. the Playwright suite) stay on polling; `window.__orbitLive = true`
   turns the stream on for a test.
 

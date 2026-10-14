@@ -139,6 +139,36 @@ def test_users_tab_says_locked_since_the_newest_lock(admin: TestClient) -> None:
     assert abs((got[2] - (now - timedelta(minutes=10))).total_seconds()) < 2
 
 
+def test_locks_count_for_their_own_session(admin: TestClient) -> None:
+    """One user, two sessions on an RDP server: a lock in session 7 and an unlock in session 8 leave only session 7
+    locked (the push and orbit.logons carry the session of 4800 / 4801)."""
+    did, key = _agent_pc(admin)
+    events = [
+        {**_lock("lock", user="sunil", minutes_ago=6, logon_id="0x1"), "session_id": 7},
+        {**_lock("lock", user="sunil", minutes_ago=5, logon_id="0x2"), "session_id": 8},
+        {**_lock("unlock", user="sunil", minutes_ago=4, logon_id="0x2"), "session_id": 8},
+        {**_lock("lock", user="old", minutes_ago=60 * 30, logon_id="0x3")},  # no session (an older agent), 30 h old
+        {**_lock("lock", user="kiran", minutes_ago=4, logon_id="0x4"), "session_id": 99999},  # not a session number
+    ]
+    r = admin.post("/api/agent/push", json={"device_key": key, "kinds": ["logons"], "logons": events}, headers=AUTH)
+    assert r.status_code == 200, r.text
+    now = utcnow()
+    with _db(admin) as db:
+        rows = db.scalars(select(LogonEvent).where(LogonEvent.device_id == did, LogonEvent.username == "sunil"))
+        assert sorted((e.event, e.session_id) for e in rows) == [("lock", 7), ("lock", 8), ("unlock", 8)]
+        kiran = db.scalars(select(LogonEvent).where(LogonEvent.device_id == did, LogonEvent.username == "kiran")).one()
+        assert kiran.session_id is None
+        users = [
+            LiveUser(session_id=7, username="sunil", state="active", logon_at=now - timedelta(hours=1)),
+            LiveUser(session_id=8, username="sunil", state="active", logon_at=now - timedelta(hours=1)),
+            LiveUser(session_id=9, username="sunil", state="active", logon_at=now - timedelta(hours=1)),
+            LiveUser(session_id=3, username="old", state="active", logon_at=None),
+        ]
+        got = lock_times(db, did, users, now)
+    # Session 9 has no lock of its own; the user's 30-hour-old lock without a session and an unknown logon time: no.
+    assert set(got) == {7}
+
+
 # ---- "clipboard": the Linux agent's copy records -------------------------------------------------------------------
 
 
@@ -327,9 +357,10 @@ def test_details_with_an_identity_another_device_has_are_refused(admin: TestClie
     assert _device(admin) is None
 
 
-def test_details_fill_in_the_hosts_placeholder(admin: TestClient) -> None:
-    """The Zabbix sync put the PC's host on Pending before its inventory came ("ZABBIX-<name>"): the pushed details fill
-    in that device (the sync's own "the inventory arrived" path), no second device."""
+def test_a_push_never_binds_a_placeholder_the_sync_drops_it_by_key(admin: TestClient) -> None:
+    """The Zabbix sync put the PC's host on Pending before its inventory came ("ZABBIX-<name>"). The push never binds to
+    it (no binding by name): it makes its own device without a host. When the host's own inventory names the key, the
+    sync binds that host to the pushed device and drops the placeholder."""
     _enrollment(admin)
     w = World()
     w.add("20042", "DESKTOP-NEW42", key="")
@@ -338,11 +369,184 @@ def test_details_fill_in_the_hosts_placeholder(admin: TestClient) -> None:
     ph = _device(admin, "ZABBIX-DESKTOP-NEW42")
     assert ph is not None and ph.zabbix_host_id == "20042"
     r = admin.post("/api/agent/push", json=_details(), headers=NEW_AUTH)
-    assert r.status_code == 200 and r.json()["details"] == "updated", r.text
+    assert r.status_code == 200 and r.json()["details"] == "created", r.text
     d = _device(admin)
-    assert d is not None and d.id == ph.id and d.zabbix_host_id == "20042" and d.hardware
-    assert d.alias == "Accounts 42"
-    assert _device(admin, "ZABBIX-DESKTOP-NEW42") is None
+    assert d is not None and d.id != ph.id and d.zabbix_host_id is None and d.hardware and d.alias == "Accounts 42"
+    still = _device(admin, "ZABBIX-DESKTOP-NEW42")
+    assert still is not None and still.zabbix_host_id == "20042" and still.id == ph.id  # untouched
+    w.hosts["20042"]["key"] = NEW_KEY  # the host's own inventory arrives
+    with _db(admin) as db:
+        res = sync_hosts(db, w.client())
+    assert res.conflicts == 0
+    d = _device(admin)
+    assert d is not None and d.zabbix_host_id == "20042"
+    assert _device(admin, "ZABBIX-DESKTOP-NEW42") is None  # the same PC: dropped
+
+
+def test_a_name_never_lends_a_placeholder_to_another_pc(admin: TestClient) -> None:
+    """Auditor PoC 3: an enrollment that names another PC's host (its placeholder is on Pending) gets its own device;
+    the real PC's host keeps its placeholder, which becomes the real device when its inventory names its key."""
+    w = World()
+    w.add("30002", "VICTIM2", key="")
+    with _db(admin) as db:
+        sync_hosts(db, w.client())
+    _enrollment(admin, key="ATT-KEY-2", secret=ATT_SECRET, hostname="VICTIM2")
+    r = admin.post("/api/agent/push", json=_details("ATT-KEY-2", "VICTIM2"), headers=ATT_AUTH)
+    assert r.status_code == 200 and r.json()["details"] == "created"
+    att = _device(admin, "ATT-KEY-2")
+    assert att is not None and att.zabbix_host_id is None
+    w.hosts["30002"]["key"] = "VICTIM2-REAL"
+    with _db(admin) as db:
+        res = sync_hosts(db, w.client())
+    assert res.conflicts == 0
+    real = _device(admin, "VICTIM2-REAL")
+    assert real is not None and real.zabbix_host_id == "30002"
+    assert _device(admin, "ATT-KEY-2").zabbix_host_id is None  # type: ignore[union-attr]
+
+
+ATT_SECRET = "a1" * 32
+ATT_AUTH = {"Authorization": f"Orbit-Agent {ATT_SECRET}"}
+
+
+def _victim(c: TestClient, hid: str, name: str, key: str, state: str) -> Device:
+    w = World()
+    w.add(hid, name, key=key, ip="192.168.5.77")
+    with _db(c) as db:
+        sync_hosts(db, w.client())
+        v = db.scalar(select(Device).where(Device.device_key == key))
+        assert v is not None
+        v.state = state
+        db.commit()
+    v = _device(c, key)
+    assert v is not None
+    return v
+
+
+@pytest.mark.parametrize("state", ["pending", "approved"])
+def test_a_case_variant_key_never_reaches_another_device(admin: TestClient, state: str) -> None:
+    """Auditor PoC 1 and 2: an Orbit Setup enrollment for the lower-case spelling of another device's key, with a fresh
+    identity, then a push whose inventory names the real key (or the variant): refused, the other device unchanged, no
+    claim, no identity event, no new device."""
+    from app.models import Event
+
+    v = _victim(admin, "30001", "VICTIM-PC", "VICTIM-KEY-1", state)
+    _enrollment(admin, key="victim-key-1", secret=ATT_SECRET, hostname="ATTACKER")
+    with _db(admin) as db:
+        devices_before = db.scalar(select(func.count()).select_from(Device))
+    for named in ("VICTIM-KEY-1", "victim-key-1"):
+        inv: dict[str, Any] = {**_inventory(named, "ATTACKER"), "mesh_node_id": "node//attackerAAAA", "cpu": "EVIL CPU"}
+        body = {
+            "device_key": "victim-key-1",
+            "kinds": ["details"],
+            "details": {"inventory": inv, "ips": [{**IPS[0], "ip": "10.9.9.9"}]},
+        }
+        r = admin.post("/api/agent/push", json=body, headers=ATT_AUTH)
+        assert r.status_code in (409, 422), r.text
+        if named == "victim-key-1":
+            assert r.json()["code"] == "key_in_use"
+    after = _device(admin, "VICTIM-KEY-1")
+    assert after is not None
+    assert (after.zabbix_host_id, after.mesh_node_id, after.primary_ip, after.state) == (
+        "30001",
+        v.mesh_node_id,
+        v.primary_ip,
+        state,
+    )
+    assert (after.hardware or {}).get("cpu") != "EVIL CPU"
+    with _db(admin) as db:
+        assert db.scalar(select(func.count()).select_from(DeviceIdentityClaim)) == 0
+        kinds = set(db.scalars(select(Event.kind).where(Event.device_id == v.id)))
+        assert not kinds & set(agent_details.IDENTITY_EVENTS), kinds
+        assert db.scalar(select(func.count()).select_from(Device)) == devices_before
+
+
+def test_a_mesh_node_of_another_device_is_left_out(admin: TestClient) -> None:
+    did, _ = _agent_pc(admin)
+    with _db(admin) as db:
+        d = db.get(Device, did)
+        d.mesh_node_id = "node//takenAAAA"
+        db.commit()
+    _enrollment(admin)
+    inv = {**_inventory(), "mesh_node_id": "node//takenAAAA"}
+    r = admin.post("/api/agent/push", json={**_details(), "details": {"inventory": inv, "ips": IPS}}, headers=NEW_AUTH)
+    assert r.status_code == 200 and r.json()["details"] == "created", r.text
+    new = _device(admin)
+    assert new is not None and new.mesh_node_id is None
+    with _db(admin) as db:
+        assert db.scalar(select(func.count()).select_from(DeviceIdentityClaim)) == 0
+
+
+def test_the_guard_refuses_a_claim_or_another_device(admin: TestClient) -> None:
+    did, _ = _agent_pc(admin)
+    with _db(admin) as db:
+        guard = agent_details._guard(db, None)
+        db.add(DeviceIdentityClaim(device_id=did, kind="mesh_node", claim_key="x", status="open"))
+        with pytest.raises(agent_details._RefusedError):
+            db.flush()
+        db.rollback()
+        db.get(Device, did).alias = "changed"
+        with pytest.raises(agent_details._RefusedError):
+            db.flush()
+        db.rollback()
+        from sqlalchemy import event as sa_event
+
+        sa_event.remove(db, "before_flush", guard)
+
+
+def test_a_known_device_with_another_os_family_is_left_to_the_sync(admin: TestClient) -> None:
+    did, key = _agent_pc(admin)
+    with _db(admin) as db:
+        d = db.get(Device, did)
+        d.hardware = None
+        d.os = {**(d.os or {}), "family": "windows", "name": "Windows 11 Pro"}
+        db.commit()
+    inv = {**_inventory(key), "os": {"family": "linux", "name": "Ubuntu 24.04", "version": "24.04"}}
+    r = admin.post("/api/agent/push", json={**_details(key), "details": {"inventory": inv}}, headers=AUTH)
+    assert r.status_code == 200 and r.json()["details"] == "known"
+    with _db(admin) as db:
+        assert db.get(Device, did).hardware is None
+        assert db.scalar(select(func.count()).select_from(DeviceIdentityClaim)) == 0
+
+
+def test_new_pcs_from_outside_are_capped(admin: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The outside entrance: at most OUTSIDE_NEW_PER_SOURCE new devices per address (and OUTSIDE_NEW_TOTAL in all) an
+    hour; then 429 and one summarised alert. Office pushes are not counted."""
+    from app.models import Alert
+
+    monkeypatch.setattr(agent_details, "OUTSIDE_NEW_PER_SOURCE", (2, 3600.0))
+    outside = {"X-Orbit-Entrance": "outside"}
+    codes = []
+    for i in range(4):
+        secret = f"{i + 1:02x}" * 32
+        key = f"OUT-PC-{i}"
+        _enrollment(admin, key=key, secret=secret, hostname=f"OUT-{i}")
+        r = admin.post(
+            "/api/agent/push",
+            json=_details(key, f"OUT-{i}"),
+            headers={"Authorization": f"Orbit-Agent {secret}", **outside},
+        )
+        codes.append(r.status_code)
+    assert codes == [200, 200, 429, 429]
+    with _db(admin) as db:
+        flood = db.scalars(select(Alert).where(Alert.rule == agent_details.FLOOD_RULE)).all()
+        assert len(flood) == 1 and flood[0].count == 2  # one summarised entry
+    assert _device(admin, "OUT-PC-2") is None
+    # From the office the cap doesn't apply.
+    _enrollment(admin, key="OFFICE-PC-9", secret="9f" * 32, hostname="OFFICE-9")
+    r = admin.post(
+        "/api/agent/push",
+        json=_details("OFFICE-PC-9", "OFFICE-9"),
+        headers={"Authorization": "Orbit-Agent " + "9f" * 32},
+    )
+    assert r.status_code == 200 and r.json()["details"] == "created"
+
+
+def test_outside_failures_never_block_the_office(admin: TestClient) -> None:
+    outside = {**NEW_AUTH, "X-Orbit-Entrance": "outside"}
+    for _ in range(9):
+        admin.post("/api/agent/push", json=_details(), headers=outside)
+    assert admin.post("/api/agent/push", json=_details(), headers=outside).status_code == 429
+    assert admin.post("/api/agent/push", json=_details(), headers=NEW_AUTH).status_code == 404  # the office: own bucket
 
 
 def test_the_sync_binds_the_pushed_pc_by_its_key_never_by_name(admin: TestClient) -> None:

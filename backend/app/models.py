@@ -364,6 +364,8 @@ class LogonEvent(Base):
     source_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
     source_host: Mapped[str | None] = mapped_column(String(128), nullable=True)
     logon_id: Mapped[str] = mapped_column(String(32), default="")
+    # The Windows session of a lock / unlock (Security 4800 / 4801; 0034); null for other events and older agents.
+    session_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     device: Mapped[Device] = relationship()
 

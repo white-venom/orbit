@@ -3,7 +3,7 @@
 #     for the next "logons" push;
 #   - the PC's details at registration: the push body, the triggers (start, Orbit Setup's details.json), the marker, and
 #     every answer of the server (mock server and mock collectors);
-#   - the installer's audit subcategory for lock / unlock (mock auditpol).
+#   - the installer's audit subcategory for lock / unlock: who owns it, updates, -Uninstall (mock auditpol).
 # No Pester. Nothing on this PC is changed: no task, no service, no audit or event log setting.
 #
 # Usage:  powershell -NoProfile -ExecutionPolicy Bypass -File .\Test-LiveLeftovers.ps1
@@ -25,10 +25,10 @@ function Check { param([string]$Name, [bool]$Ok, $Info = '')
 }
 function Utc { param([string]$s) return [datetime]::Parse($s, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal) }
 function Json { param($Bytes) return ((New-Object Text.UTF8Encoding($false)).GetString($Bytes) | ConvertFrom-Json) }
-function LockXml { param([int]$Id = 4800, [string]$User = 'ravi', [string]$Domain = 'OFFICE', [string]$LogonId = '0x3e7a1')
+function LockXml { param([int]$Id = 4800, [string]$User = 'ravi', [string]$Domain = 'OFFICE', [string]$LogonId = '0x3e7a1', [string]$Session = '2')
     return @"
 <Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><System><Provider Name="Microsoft-Windows-Security-Auditing"/><EventID>$Id</EventID></System>
-<EventData><Data Name="TargetUserSid">S-1-5-21-1-2-3-1001</Data><Data Name="TargetUserName">$User</Data><Data Name="TargetDomainName">$Domain</Data><Data Name="TargetLogonId">$LogonId</Data><Data Name="SessionId">2</Data></EventData></Event>
+<EventData><Data Name="TargetUserSid">S-1-5-21-1-2-3-1001</Data><Data Name="TargetUserName">$User</Data><Data Name="TargetDomainName">$Domain</Data><Data Name="TargetLogonId">$LogonId</Data><Data Name="SessionId">$Session</Data></EventData></Event>
 "@
 }
 
@@ -36,14 +36,14 @@ $now = Utc '2026-10-13T09:00:30Z'
 
 # ============================================================ 1. lock / unlock entries (pure)
 $e = ConvertFrom-LiveLockEvent -Id 4800 -TimeUtc (Utc '2026-10-13T09:00:12Z') -Xml (LockXml)
-Check 'lock: 4800 -> the orbit.logons entry (lock, user, domain, logon id; no type, no source)' ($e -and $e.at -eq '2026-10-13T09:00:12Z' -and $e.event -eq 'lock' -and $e.user -eq 'ravi' -and $e.domain -eq 'OFFICE' -and $e.logon_id -eq '0x3e7a1' -and $null -eq $e.logon_type -and $null -eq $e.source_ip -and $null -eq $e.source_host) ($e | ConvertTo-Json -Compress)
-Check 'lock: the same keys in the same order as collectors\logons.ps1' ((@($e.Keys) -join ',') -eq 'at,event,user,domain,logon_type,source_ip,source_host,logon_id') (@($e.Keys) -join ',')
-$u = ConvertFrom-LiveLockEvent -Id 4801 -TimeUtc (Utc '2026-10-13T09:05:00Z') -Xml (LockXml -Id 4801 -Domain '-' -LogonId '')
-Check 'unlock: 4801 -> unlock; "-" and empty values are no value' ($u.event -eq 'unlock' -and $null -eq $u.domain -and $null -eq $u.logon_id) ($u | ConvertTo-Json -Compress)
+Check 'lock: 4800 -> the orbit.logons entry (lock, user, domain, logon id, its Windows session; no type, no source)' ($e -and $e.at -eq '2026-10-13T09:00:12Z' -and $e.event -eq 'lock' -and $e.user -eq 'ravi' -and $e.domain -eq 'OFFICE' -and $e.logon_id -eq '0x3e7a1' -and $e.session_id -eq 2 -and $null -eq $e.logon_type -and $null -eq $e.source_ip -and $null -eq $e.source_host) ($e | ConvertTo-Json -Compress)
+Check 'lock: the same keys in the same order as collectors\logons.ps1' ((@($e.Keys) -join ',') -eq 'at,event,user,domain,logon_type,source_ip,source_host,logon_id,session_id') (@($e.Keys) -join ',')
+$u = ConvertFrom-LiveLockEvent -Id 4801 -TimeUtc (Utc '2026-10-13T09:05:00Z') -Xml (LockXml -Id 4801 -Domain '-' -LogonId '' -Session 'x')
+Check 'unlock: 4801 -> unlock; "-", empty values and a session that is not a number are no value' ($u.event -eq 'unlock' -and $null -eq $u.domain -and $null -eq $u.logon_id -and $null -eq $u.session_id) ($u | ConvertTo-Json -Compress)
 Check 'lock: system, machine (...$), DWM- and UMFD- accounts are left out' ($null -eq (ConvertFrom-LiveLockEvent -Id 4800 -TimeUtc $now -Xml (LockXml -User 'SYSTEM')) -and $null -eq (ConvertFrom-LiveLockEvent -Id 4800 -TimeUtc $now -Xml (LockXml -User 'PC01$')) -and $null -eq (ConvertFrom-LiveLockEvent -Id 4800 -TimeUtc $now -Xml (LockXml -User 'DWM-3')) -and $null -eq (ConvertFrom-LiveLockEvent -Id 4800 -TimeUtc $now -Xml (LockXml -User 'umfd-1')))
 Check 'lock: another event id, no XML or broken XML -> nothing' ($null -eq (ConvertFrom-LiveLockEvent -Id 4624 -TimeUtc $now -Xml (LockXml)) -and $null -eq (ConvertFrom-LiveLockEvent -Id 4800 -TimeUtc $now -Xml '') -and $null -eq (ConvertFrom-LiveLockEvent -Id 4800 -TimeUtc $now -Xml '<Event'))
 $logonsText = [IO.File]::ReadAllText((Join-Path $agentDir 'collectors\logons.ps1'))
-Check 'lock: collectors\logons.ps1 maps 4800 / 4801 the same way (lock / unlock, no logon type)' ($logonsText -match "4800 \{ \`$kind = 'lock'; \`$lt = \`$null \}" -and $logonsText -match "4801 \{ \`$kind = 'unlock'; \`$lt = \`$null \}")
+Check 'lock: collectors\logons.ps1 maps 4800 / 4801 the same way (lock / unlock, no logon type, the session)' ($logonsText -match "4800 \{ \`$kind = 'lock'; \`$lt = \`$null \}" -and $logonsText -match "4801 \{ \`$kind = 'unlock'; \`$lt = \`$null \}" -and $logonsText -match 'session_id  = \$sessionId' -and $logonsText -match "Get-Data \`$r 'SessionId'")
 
 # The queued event of the watcher (its EventRecord) -> the entry; the record is disposed.
 $script:Disposed = 0
@@ -196,20 +196,44 @@ $instPath = Join-Path $agentDir 'installer\Install-Orbit.ps1'
 $inst = [IO.File]::ReadAllText($instPath)
 $tokens = $null; $errs = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($instPath, [ref]$tokens, [ref]$errs)
-$fnAst = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Enable-OrbitLockAudit' }, $true)
-Check 'installer: Enable-OrbitLockAudit exists and the script parses' ($null -ne $fnAst -and @($errs).Count -eq 0) (@($errs) -join '; ')
+$names = @('Get-OrbitLockAuditFile', 'Get-OrbitLockAuditValue', 'Read-OrbitLockAuditState', 'Enable-OrbitLockAudit', 'Restore-OrbitLockAudit', 'Write-TextNoBom')
+$fns = @($names | ForEach-Object { $n = $_; $ast.Find({ param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true) })
+Check 'installer: the lock-audit functions exist and the script parses' (@($fns | Where-Object { $_ }).Count -eq $names.Count -and @($errs).Count -eq 0) (@($errs) -join '; ')
 $liveFn = [regex]::Match($inst, '(?s)function Register-OrbitLiveTask \{.*?\n\}').Value
-Check 'installer: called with the Orbit Live task (so also on -Upgrade)' ($liveFn -match 'Enable-OrbitLockAudit')
+$unFn = [regex]::Match($inst, '(?s)function Invoke-Uninstall \{.*?\n\}').Value
+Check 'installer: turned on with the Orbit Live task (also on -Upgrade); -Uninstall restores it' ($liveFn -match 'Enable-OrbitLockAudit' -and $unFn -match 'Restore-OrbitLockAudit')
 $script:Logged = New-Object System.Collections.ArrayList
 function Write-Log { param([string]$Message, [string]$Level = 'INFO') [void]$script:Logged.Add("$Level $Message") }
-. ([scriptblock]::Create($fnAst.Extent.Text))
+foreach ($f in $fns) { . ([scriptblock]::Create($f.Extent.Text)) }
+$DataDir = Join-Path $Root 'auditdata'
+New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
 $script:Calls = New-Object System.Collections.ArrayList
-Enable-OrbitLockAudit -Native { param($Exe, [string[]]$Arguments) [void]$script:Calls.Add(($Exe + ' ' + ($Arguments -join ' '))); 0 }
-Check 'installer: only "Other Logon/Logoff Events" (by GUID), only Success, with auditpol.exe from System32' ($script:Calls.Count -eq 1 -and $script:Calls[0] -like '*\System32\auditpol.exe /set /subcategory:{0CCE921C-69AE-11D9-BED3-505054503030} /success:enable' -and $script:Calls[0] -notmatch 'failure') ($script:Calls -join ' | ')
-Enable-OrbitLockAudit -Native { 5 }
-Check 'installer: auditpol failing is a warning, never a failed install' ($script:Logged[$script:Logged.Count - 1] -like 'WARN *exit 5*')
-Enable-OrbitLockAudit -Native { throw 'no auditpol' }
+$mock = { param($Exe, [string[]]$Arguments) [void]$script:Calls.Add(($Exe + ' ' + ($Arguments -join ' '))); 0 }
+$auditFile = Join-Path $DataDir 'lock-audit.json'
+Enable-OrbitLockAudit -Native $mock -Read { 0 }
+$st1 = [IO.File]::ReadAllText($auditFile) | ConvertFrom-Json
+Check 'installer: off before -> only "Other Logon/Logoff Events" (by GUID), only Success, auditpol from System32; Orbit owns it' ($script:Calls.Count -eq 1 -and $script:Calls[0] -like '*\System32\auditpol.exe /set /subcategory:{0CCE921C-69AE-11D9-BED3-505054503030} /success:enable' -and $script:Calls[0] -notmatch 'failure' -and $st1.owned -eq $true -and $st1.before -eq 0) ($script:Calls -join ' | ')
+Enable-OrbitLockAudit -Native $mock -Read { throw 'not read again' }
+Check 'installer: an update turns it on again while Orbit owns it' ($script:Calls.Count -eq 2 -and $script:Calls[1] -like '*/success:enable')
+Restore-OrbitLockAudit -Native $mock
+Check 'installer: -Uninstall turns Success off again (Orbit had turned it on) and forgets it' ($script:Calls.Count -eq 3 -and $script:Calls[2] -like '*\System32\auditpol.exe /set /subcategory:{0CCE921C-69AE-11D9-BED3-505054503030} /success:disable' -and -not (Test-Path -LiteralPath $auditFile)) ($script:Calls -join ' | ')
+$script:Calls.Clear()
+Enable-OrbitLockAudit -Native $mock -Read { 1 }
+$st2 = [IO.File]::ReadAllText($auditFile) | ConvertFrom-Json
+Check 'installer: already on before Orbit -> left alone, not owned' ($script:Calls.Count -eq 0 -and $st2.owned -eq $false -and $st2.before -eq 1)
+Enable-OrbitLockAudit -Native $mock -Read { 0 }
+Restore-OrbitLockAudit -Native $mock
+Check 'installer: ... never touched on an update or on -Uninstall' ($script:Calls.Count -eq 0 -and (Test-Path -LiteralPath $auditFile))
+Remove-Item -LiteralPath $auditFile
+Enable-OrbitLockAudit -Native $mock -Read { $null }
+Check 'installer: the old setting unreadable -> turned on and owned' ($script:Calls.Count -eq 1 -and ([IO.File]::ReadAllText($auditFile) | ConvertFrom-Json).owned -eq $true)
+Remove-Item -LiteralPath $auditFile
+Enable-OrbitLockAudit -Native { 5 } -Read { 0 }
+Check 'installer: auditpol failing is a warning, never a failed install (and nothing owned)' ($script:Logged[$script:Logged.Count - 1] -like 'WARN *exit 5*' -and -not (Test-Path -LiteralPath $auditFile))
+Enable-OrbitLockAudit -Native { throw 'no auditpol' } -Read { 0 }
 Check 'installer: ... also when auditpol is missing' ($script:Logged[$script:Logged.Count - 1] -like 'WARN *no auditpol*')
+$v = Get-OrbitLockAuditValue
+Check ("installer: the current setting can be read here, or is unknown without admin rights ({0})" -f $(if ($null -eq $v) { 'unknown' } else { $v })) ($null -eq $v -or @(0, 1, 2, 3) -contains $v)
 
 Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
 if ($fail -gt 0) { Write-Host "`n$fail FAILED" -ForegroundColor Red; exit 1 }

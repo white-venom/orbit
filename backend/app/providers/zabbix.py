@@ -798,9 +798,21 @@ def map_logons(value: Any) -> list[LiveLogon]:
                 source_ip=_str_or_none(e.get("source_ip")),
                 source_host=_str_or_none(e.get("source_host")),
                 logon_id=str(e.get("logon_id") or ""),
+                session_id=_session_number(e.get("session_id")) if event in ("lock", "unlock") else None,
             )
         )
     return out
+
+
+def _session_number(value: Any) -> int | None:
+    """A Windows session number (0..65535) from orbit.logons / a push; None for anything else."""
+    if isinstance(value, bool):
+        return None
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return None
+    return n if 0 <= n <= 65535 else None
 
 
 def _norm_ip(value: Any) -> str:
@@ -2517,7 +2529,14 @@ def sync_hosts(db: Session, client: ZabbixClient, *, commit: bool = True) -> Syn
                 guess = guess_for_host(db, device, host_name, host_items, inv)
                 own = device.type in ("pc", "unknown") or device.type == device.type_guess
                 _apply_guess(device, guess, set_type=own)
+        newly_bound = device.zabbix_host_id != hid
         device.zabbix_host_id = hid
+        if newly_bound and inv.get("device_key"):
+            from ..agent_details import drop_placeholders
+
+            # A PC whose details came by push: its host's own inventory proved the key, so the host's "ZABBIX-<name>"
+            # placeholder (made before that inventory) is the same PC and goes (app/agent_details.py).
+            drop_placeholders(db, device, hid)
         if device.discovered_by == "scan":
             device.discovered_by = "agent"
             guess = guess_for_host(db, device, host_name, host_items, inv)

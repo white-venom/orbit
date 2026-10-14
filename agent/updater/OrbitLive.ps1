@@ -301,8 +301,9 @@ function Get-LiveCleanValue {
 
 function ConvertFrom-LiveLockEvent {
     # One Security-log event 4800 (workstation locked) / 4801 (unlocked) -> the orbit.logons entry collectors\logons.ps1
-    # makes of it ({at, event, user, domain, logon_type, source_ip, source_host, logon_id}; the server stores the two
-    # copies once), or $null for another event or a system account.
+    # makes of it ({at, event, user, domain, logon_type, source_ip, source_host, logon_id, session_id}; the server stores
+    # the two copies once), or $null for another event or a system account. session_id: the Windows session (SessionId),
+    # so the Users tab says "Locked" for that session only.
     param([int]$Id, [datetime]$TimeUtc, [string]$Xml)
     $kind = $null
     if ($Id -eq 4800) { $kind = 'lock' } elseif ($Id -eq 4801) { $kind = 'unlock' }
@@ -316,6 +317,8 @@ function ConvertFrom-LiveLockEvent {
     $user = if ($data.ContainsKey('TargetUserName')) { [string]$data['TargetUserName'] } else { '' }
     if (Test-LiveSkipUser $user) { return $null }
     $get = { param($n) if ($data.ContainsKey($n)) { Get-LiveCleanValue ([string]$data[$n]) } else { $null } }
+    $sid = $null; $sv = 0
+    if ([int]::TryParse([string](& $get 'SessionId'), [ref]$sv) -and $sv -ge 0 -and $sv -le 65535) { $sid = $sv }
     return [ordered]@{
         at          = ConvertTo-OrbitIso $TimeUtc
         event       = $kind
@@ -325,6 +328,7 @@ function ConvertFrom-LiveLockEvent {
         source_ip   = $null
         source_host = $null
         logon_id    = (& $get 'TargetLogonId')
+        session_id  = $sid
     }
 }
 

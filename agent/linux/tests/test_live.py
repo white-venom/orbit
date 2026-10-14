@@ -436,6 +436,29 @@ class ClipServiceTests(Base):
         self.assertEqual(self.live.spool, [])
         self.assertEqual(ol.Live(data_dir=self.data, prefix=self.prefix, run_dir=self.run_dir).spool, [])
 
+    def test_the_spool_is_appended_to_and_has_one_cap(self):
+        spool = os.path.join(self.data, 'clip-spool.jsonl')
+        self.live.take_line(self.line(len=1), 1000, 500, NOW)
+        with open(spool, 'rb') as f:
+            first = f.read()
+        self.live.take_line(self.line(len=2), 1000, 500, NOW + 3)
+        with open(spool, 'rb') as f:
+            both = f.read()
+        self.assertTrue(both.startswith(first) and both.count(b'\n') == 2)  # appended, not rewritten
+        self.assertEqual(self.live.spool_bytes, len(both))
+        # The same cap for writing and for reading back: a record that doesn't fit is not kept at all.
+        with mock.patch.object(ol, 'CLIP_SPOOL_BYTES', len(both) + 10):
+            self.assertIsNone(self.live.take_line(self.line(len=3), 1000, 500, NOW + 6))
+            self.assertEqual(len(self.live.spool), 2)
+            with open(spool, 'rb') as f:
+                self.assertEqual(f.read(), both)
+            again = ol.Live(data_dir=self.data, prefix=self.prefix, run_dir=self.run_dir, http_factory=FakeHttp,
+                            runner=self.runner, log=self.live.log)
+            self.assertEqual([x['len'] for x in again.spool], [1, 2])
+        # After a push the rest is written once (the records Orbit took are gone).
+        self.assertEqual(self.live.push_clipboard(NOW + 40), 'sent')
+        self.assertEqual((self.live.spool, self.live.spool_bytes, os.path.getsize(spool)), ([], 0, 0))
+
     def test_a_wayland_session_is_reported_once(self):
         self.assertIsNotNone(self.live.take_line(self.line(kind='unsupported', fmt='wayland'), 1000, 500, NOW))
         self.assertIsNone(self.live.take_line(self.line(kind='unsupported', fmt='wayland'), 1000, 500, NOW + 5))
@@ -742,8 +765,18 @@ class PackagingTests(unittest.TestCase):
         rendered = st.render_text(unit, {'PYTHON': '/usr/bin/python3'})
         self.assertIn('ExecStart=/usr/bin/python3 -I /opt/orbit/updater/orbit_live.py', rendered)
         for line in ('Type=simple', 'Restart=always', 'RuntimeDirectory=orbit', 'RuntimeDirectoryMode=0755',
-                     'NoNewPrivileges=yes', 'ProtectSystem=full', 'WantedBy=multi-user.target'):
+                     'NoNewPrivileges=yes', 'ProtectSystem=strict', 'ProtectHome=read-only', 'PrivateTmp=yes',
+                     'WantedBy=multi-user.target'):
             self.assertRegex(unit, r'(?m)^%s$' % line)
+        # Writable: only Orbit's own folders and the recorders' /run/orbit (the socket path stays usable).
+        rw = [l.split('=', 1)[1].split() for l in unit.splitlines() if l.startswith('ReadWritePaths=')]
+        self.assertEqual(rw, [['/var/lib/orbit', '-/var/log/orbit', '-/run/orbit']])
+        caps = [l.split('=', 1)[1].split() for l in unit.splitlines() if l.startswith('CapabilityBoundingSet=')]
+        self.assertEqual(caps, [['CAP_SETUID', 'CAP_SETGID', 'CAP_AUDIT_WRITE', 'CAP_KILL']])
+        self.assertNotRegex(unit, r'(?m)^ProtectSystem=full$')
+        self.assertEqual(os.path.dirname(ol.CLIP_SOCKET), '/run/orbit')
+        self.assertTrue(ol.STATE_FILE.startswith('/var/lib/orbit/') and ol.CLIP_SPOOL.startswith('/var/lib/orbit/'))
+        self.assertTrue(ol.LOG_FILE.startswith('/var/log/orbit/'))
         desktop = read('clip', 'orbit-clip.desktop')
         self.assertEqual(set(st.PLACEHOLDER_RE.findall(desktop)), {'PYTHON'})
         self.assertIn('Exec={{PYTHON}} -I /opt/orbit/clip/orbit_clip.py', desktop)
