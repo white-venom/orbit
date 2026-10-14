@@ -94,6 +94,39 @@ On **Admin → Agent updates**:
 
 The newest rollout that includes a device decides its version. PCs only move up with a normal rollout; they never go back.
 
+## 4a. Automatic updates (pilot → 25 % → all, by itself)
+Instead of rolling out by hand, a super admin can let each new version roll out by itself: **Admin → Agent updates → Automatic updates settings** → tick **Roll out new versions automatically** → **Save** (Orbit asks "Confirm it's you").
+
+**Which version:** the one new installs get (**Releases → Use for new installs**; without a choice, the newest release), once its update package is on the server. So uploading a release and choosing it for new installs is all it takes: new PCs and old PCs end up on the same version. With no installer zip on the server at all, the newest published version is used. Linux: the newest published Linux version.
+
+**Stages** (one automatic rollout per version, shown as rows with an **Automatic** badge under Rollouts):
+1. **Pilot devices**: the ones picked in the settings; none picked = the devices in rooms named "Lab" or "Test"; none there = the first 5 online PCs that are not trading PCs. Only when not even those exist does it start at 25 %.
+2. **25 % of devices**: a fixed quarter (the same PCs at every check).
+3. **All devices**.
+
+A stage moves on when its **soak time** (default 1 day) has passed since it started, at least **Successes needed** of its devices (default 2; all of them when there are fewer; at 25 % also at least half of the PCs that check in) run the new version, and **none failed**. The card shows the stage, how many updated, the time of the next step and, in plain words, what it waits for.
+
+**It stops itself:** when **Pause after failures** devices (default 2) failed to install the version, or at once when a PC **refused** the package (a signature or file check failed). Its rollouts pause (PCs keep what they have), the card says why and an entry appears on the **Alerts** tab ("Automatic agent update paused itself"). Check the failed PCs (`C:\ProgramData\Orbit\install.log`), then **Resume automatic update**: the failures seen so far are accepted and the stage's soak time starts again. A single failure doesn't pause it but holds the stage until the PC succeeds on its own retry (or **Next stage now**).
+
+**By hand:** **Pause automatic update** (no confirmation), **Resume automatic update** and **Next stage now** (skips the soak time; both ask "Confirm it's you"). Turning automatic updates off stops a running automatic rollout; turning it on again goes on from there. A newer version for new installs replaces the running one (its pilot stage starts).
+
+**Manual rollouts win:** a rollout you make by hand after the automatic one started decides for its PCs at every stage (for example to keep one room on the old version: roll the old version out to that room). An automatic rollout counts from when it started, so a newer version's automatic rollout replaces older decisions like any newer rollout.
+
+**Trading PCs** (a category "protected during market hours", or an address on a trading network) get any agent update, automatic or manual, only outside market hours (the segments the office trades; MCX's evening session, 23:55 in the US winter). The device table says "Trading PC: it updates after the market closes …" while it waits. The setting **Trading PCs update only outside market hours** switches this off. An update never restarts a PC; it restarts the Orbit services and the tray icon for a moment.
+
+**On the PCs (agent 0.3.3+):** the update task runs 5 minutes after every start (a PC that was off for weeks updates then), every 15 minutes, and at once when the Orbit Live task hears "an update waits for this PC" in the answer to one of its pushes. The PC Helper (tray icon) and the session helper start at every sign-in; when one is no longer running in a signed-in session (ended in Task Manager, or crashed), Orbit Live starts it again there within about 3 minutes (`C:\ProgramData\Orbit\live.log`: "session guard: … started it again (2nd time today)").
+
+## 4b. Orbit names in Task Manager and the watchdog (T12)
+The agent release after T12 renames what people see, so traders stop ending "zabbix" and "meshagent" (details: `agent/README.md`, "Names in Task Manager and the watchdog"):
+- **Zabbix agent → service `OrbitMonitor` ("Orbit Monitor")**, run from `OrbitMonitor.exe`, a byte-for-byte copy of the signed `zabbix_agent2.exe`. The upgrade switches over and deletes the old "Zabbix Agent 2" service only when OrbitMonitor keeps running; otherwise it goes back to "Zabbix Agent 2" (install.log "rolled back"), so a PC is never left unmonitored. Task Manager's Processes tab still says `zabbix_agent2.exe` (the signed program's own description; changing it needs Orbit's code-signing certificate, T11).
+- **MeshCentral agent → shown as "Orbit Remote"** (service name `Mesh Agent` kept). For the Processes tab name, MeshCentral must serve agents with Orbit's file info: deploy the backend with the new `infra/meshcentral/config.json` (MeshCentral restarts once, signs its agents again, and connected agents update their program by themselves within minutes), then download a new agent for the installer zip (`agent/installer/bin/meshagent64-Orbit.exe`, MeshCentral → the Orbit group → Add Agent → Windows x64) before building the release.
+- **Tray → "Orbit PC Helper"** (rebuild with `New-OrbitSetupExe.ps1` as usual).
+- **Watchdog:** both services restart after 5 s / 10 s / 60 s when they end; Orbit Live starts a stopped one again within a minute (a disabled one is left alone and reported); the PC Helper comes back within about 3 minutes. The **Alerts** tab shows "Orbit service stopped or disabled on a PC" and, from the 3rd time a day, "PC Helper ended again and again".
+- **Deploy the MeshCentral config change after market close.** The new `agentFileInfo` makes every connected MeshAgent download its new program (about 3-4 MB) and restart once, all at about the same time; remote sessions drop for a moment and branch links see a burst.
+- PCs that come in through the outside entrance (port 8444) cannot fetch `/meshagents` there, so their agent keeps the old program and retries; they get the new name later, when they are on the office network or after a reinstall.
+- The TLS pin is not affected (the certificate and `ignoreAgentHashCheck` are unchanged), so nobody has to re-enrol.
+- Uninstall with the new installer removes `OrbitMonitor`; an older installer zip would leave it running, so uninstall with the current one.
+
 ## 5. Pause or roll back
 - **Pause** on a rollout row stops new installs at once. PCs keep the version they already have. **Resume** continues.
 - **Roll back** needs a signed rollback permission for the older version. Create it first on the host PC:
@@ -112,6 +145,7 @@ The newest rollout that includes a device decides its version. PCs only move up 
 | Rejected | A signature or file check failed; nothing was installed | Take it seriously: the package or the network was tampered with, or the PC has another public key |
 | Identity mismatch | Another update identity was used for this PC | After you reinstalled the agent yourself, **Reset identity**. Otherwise find out who else calls with this PC's key |
 | Paused | Its rollout is paused | Resume when ready |
+| Waiting + "Trading PC: it updates after the market closes" | A trading PC during market hours | Nothing: it updates at its first check after the close |
 | No update planned | No rollout includes it | Nothing |
 | Not checking in | No updater has called yet | Install the current agent once (step 2), or the PC is off |
 

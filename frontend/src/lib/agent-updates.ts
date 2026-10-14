@@ -58,6 +58,8 @@ export interface AgentRollout {
   /** finished: every device it decides for runs its version; superseded: newer rollouts decide for all its devices.
    *  Neither has anything to pause. Older backends: missing. */
   state?: RolloutState
+  /** Made by Automatic updates: paused, resumed and widened there, not row by row (older backends: missing). */
+  automatic?: boolean
 }
 
 export type RolloutState = 'active' | 'paused' | 'finished' | 'superseded'
@@ -77,6 +79,122 @@ export interface AgentDevice {
   rollout_id: number | null
   last_check_at: string | null
   last_report_at: string | null
+  /** A waiting trading PC while the market is open: why it doesn't update yet. */
+  hold?: string | null
+}
+
+// ---- Automatic updates (backend app/agent_auto.py) ----
+
+export type AutoStageKey = 'pilot' | 'quarter' | 'all'
+export type AutoRunStatus = 'running' | 'paused' | 'done' | 'stopped' | 'replaced'
+
+export interface AutoSettings {
+  enabled: boolean
+  /** [] = the devices in rooms named "Lab" or "Test". */
+  pilot_device_ids: number[]
+  soak_hours: number
+  min_successes: number
+  max_failures: number
+  /** Trading PCs update only outside market hours (every rollout). */
+  market_hours_guard: boolean
+}
+
+export interface AutoStage {
+  key: AutoStageKey
+  label: string
+  state: 'done' | 'current' | 'next' | 'skipped'
+  devices: number | null
+  updated: number | null
+}
+
+export interface AutoRun {
+  id: number
+  version: string
+  stage: AutoStageKey
+  status: AutoRunStatus
+  started_at: string
+  stage_started_at: string
+  finished_at: string | null
+  paused_at: string | null
+  paused_by: string | null
+  pause_reason: string | null
+  /** In words: what the run waits for, or why it paused. */
+  why: string
+  /** When the soak time of the current stage ends. */
+  next_step_at: string | null
+  stages: AutoStage[]
+  devices: number
+  updated: number
+  failed: string[]
+  accepted_failures: number
+  history: { at: string; text: string }[]
+}
+
+export interface AutoPlatform {
+  platform: AgentPlatform
+  target_version: string | null
+  target_why: string
+  pilots: string[]
+  pilot_source: 'picked' | 'lab' | 'auto' | 'none'
+  run: AutoRun | null
+}
+
+export interface AutoUpdates {
+  as_of: string
+  settings: AutoSettings
+  platforms: AutoPlatform[]
+}
+
+export const SOAK_HOUR_OPTIONS = [4, 12, 24, 48, 72, 168]
+export const AUTO_LIMITS = { soak: [1, 336], successes: [1, 50], failures: [1, 50], pilots: 50 } as const
+
+const RUN_STATUS: Record<AutoRunStatus, StatusView> = {
+  running: { kind: 'info', label: 'Rolling out' },
+  paused: { kind: 'warn', label: 'Paused' },
+  done: { kind: 'ok', label: 'Done' },
+  stopped: { kind: 'unknown', label: 'Stopped' },
+  replaced: { kind: 'unknown', label: 'Replaced' },
+}
+
+/** The name the backend writes for what Automatic updates did (rollouts, the audit log, a pause). */
+export const AUTO_USER = 'Automatic updates'
+
+/** The run's badge; a run that paused itself says so. */
+export function autoRunStatus(run: Pick<AutoRun, 'status' | 'paused_by'>): StatusView {
+  if (run.status === 'paused' && run.paused_by === AUTO_USER) return { kind: 'crit', label: 'Paused itself' }
+  return RUN_STATUS[run.status]
+}
+
+/** "Pilot devices (2 of 3 updated)" for the current stage; just the label for the others. */
+export function stageText(s: AutoStage): string {
+  if (s.state === 'skipped') return `${s.label}: skipped (no pilot devices)`
+  if (s.state === 'current' && s.devices !== null && s.updated !== null) return `${s.label}: ${s.updated} of ${s.devices} updated`
+  return s.label
+}
+
+/** "24 hours", "2 days", "1 week". */
+export function hoursLabel(h: number): string {
+  if (h % 168 === 0) return h === 168 ? '1 week' : `${h / 168} weeks`
+  if (h % 24 === 0) return h === 24 ? '1 day' : `${h / 24} days`
+  return h === 1 ? '1 hour' : `${h} hours`
+}
+
+/** Where the pilot devices of a new run come from, in one line. */
+export function pilotText(p: Pick<AutoPlatform, 'pilots' | 'pilot_source'>): string {
+  if (p.pilot_source === 'none') return 'No pilot devices: a new version starts at 25 % of devices. Pick some, or name a room "Lab".'
+  const n = p.pilots.length
+  const who = n <= 3 ? p.pilots.join(', ') : `${p.pilots.slice(0, 3).join(', ')} and ${n - 3} more`
+  return `${n} pilot ${n === 1 ? 'device' : 'devices'} (${p.pilot_source === 'picked' ? 'picked' : p.pilot_source === 'lab' ? 'in the Lab/Test rooms' : 'online PCs that are not trading PCs, as no Lab room exists'}): ${who}`
+}
+
+/** Pause / Resume / Next stage now, per run status. */
+export function autoActions(run: Pick<AutoRun, 'status' | 'stage'> | null): { pause: boolean; resume: boolean; advance: boolean } {
+  if (!run) return { pause: false, resume: false, advance: false }
+  return {
+    pause: run.status === 'running',
+    resume: run.status === 'paused',
+    advance: run.status === 'running' && run.stage !== 'all',
+  }
 }
 
 export interface AgentUpdatesPage {
@@ -101,6 +219,8 @@ export interface AgentUpdatesPage {
   linux_installer_version?: string | null
   /** The newest published Linux agent version (null / missing: no Linux release published). */
   latest_linux_version?: string | null
+  /** Automatic updates (older backends: missing). */
+  automatic?: AutoUpdates | null
 }
 
 export interface LinuxAgentDevice {

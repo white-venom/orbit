@@ -25,6 +25,9 @@
          already does this; here it is a safety net.
       7. "Repair remote control" (T7): when the check-in answer carries mesh_repair, reinstalls the
          MeshCentral agent from the SIGNED installer release the server names (see Invoke-OrbitMeshRepair).
+      8. T12: the service watchdog (ServiceGuard.ps1, a backup of Orbit Live's every-minute check): stopped Orbit
+         services start again, the MeshCentral agent keeps its "Orbit Remote" name, and queued watchdog events go to
+         <dashboard>/api/agent/watchdog.
     Copied PCs (lab bug L10, agent 0.3.0): before every check the PC's own device key is compared with the one in
     installed.json. When that key is none of this PC's identity values, the PC was made from a disk image of another
     PC: CopyGuard.ps1 gives it its own identity (new update-id.txt, HostMetadata key, MeshCentral node id,
@@ -87,6 +90,10 @@ if (Test-Path -LiteralPath $script:MeshStatusFile) { . $script:MeshStatusFile }
 # Copied PCs (L10). A package without it (older than 0.3.0) still updates; the copy check is then skipped.
 $script:CopyGuardFile = Join-Path $PSScriptRoot 'CopyGuard.ps1'
 if (Test-Path -LiteralPath $script:CopyGuardFile) { . $script:CopyGuardFile }
+# ---- T12: Orbit service names and the service watchdog (ServiceGuard.ps1). A package without it still updates. ----
+$script:ServiceGuardFile = Join-Path $PSScriptRoot 'ServiceGuard.ps1'
+if (Test-Path -LiteralPath $script:ServiceGuardFile) { . $script:ServiceGuardFile }
+# ---- end T12 ----
 # Tests run the updater with their own -ProgramDir / -DataDir and fake device keys: then the copy repair never runs, so
 # it can't touch this PC's real Zabbix config, MeshCentral agent or services (Test-CopiedPc.ps1 replaces those functions
 # and sets $script:CopyHealInTests).
@@ -439,10 +446,40 @@ $script:ZabbixRestartMinInterval = 60  # minutes
 
 function Restart-OrbitZabbixService {
     # Restarts the Zabbix Agent 2 service. Tests dot-source the updater and override this. Returns $true on success.
-    $svc = Get-Service -Name $script:ZabbixServiceName -ErrorAction SilentlyContinue
+    # T12: after the rename it is the service "OrbitMonitor" (ServiceGuard.ps1), else the MSI's "Zabbix Agent 2".
+    $name = $script:ZabbixServiceName
+    if (Get-Command Get-OrbitMonitorService -ErrorAction SilentlyContinue) {
+        $m = Get-OrbitMonitorService
+        if ($m) { $name = $m.Name }
+    }
+    $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
     if (-not $svc) { return $false }
-    Restart-Service -Name $script:ZabbixServiceName -Force -ErrorAction Stop
+    Restart-Service -Name $name -Force -ErrorAction Stop
     return $true
+}
+
+# ---------------------------------------------------------------- T12: the service watchdog (a backup of Orbit Live's)
+function Invoke-OrbitUpdaterWatchdog {
+    # Every run as SYSTEM: Orbit's services are started again when stopped (ServiceGuard.ps1), the MeshCentral agent keeps
+    # its Orbit name, and the watchdog's queued events go to Orbit (POST /api/agent/watchdog). Never fails the run.
+    # Tests dot-source the updater and call it with their own -Send.
+    param([scriptblock]$Send)
+    if (-not (Get-Command Invoke-OrbitServiceGuard -ErrorAction SilentlyContinue)) { return }
+    try {
+        $g = Invoke-OrbitServiceGuard -DataDir $DataDir -FromUpdater
+        foreach ($l in @($g.Lines)) { Write-UpdLog $l 'WARN' }
+        [void](Set-OrbitMeshNames -Log { param($m, $l) Write-UpdLog $m $(if ($l) { $l } else { 'INFO' }) })
+        if (-not $Send) {
+            $Send = {
+                param([byte[]]$Body)
+                $r = Invoke-OrbitCall -Method POST -Path '/api/agent/watchdog' -Body $Body -TimeoutSec 20
+                if ($r.Error) { return 0 }
+                return $r.Status
+            }
+        }
+        $s = Send-OrbitWatchdogQueue -DataDir $DataDir -DeviceKey $script:DeviceKey -Send $Send
+        if ($s -eq 'failed') { Write-UpdLog 'watchdog: the queued events were not accepted; sent again next time' 'WARN' }
+    } catch { Write-UpdLog "watchdog: $($_.Exception.Message)" 'WARN' }
 }
 
 function Invoke-OrbitZabbixWatchdog {
@@ -894,6 +931,9 @@ function Invoke-OrbitUpdate {
         if ($repair -and -not $VerifyOnly) {
             try { [void](Invoke-OrbitMeshRepair -Offer $repair -State $state -Key $key) } catch { Write-UpdLog "remote-control repair: $($_.Exception.Message)" 'WARN' }
         }
+        # ---- T12: the service watchdog (after a repair, so a reinstalled MeshCentral agent gets its Orbit name again) ----
+        if (-not $VerifyOnly -and -not $script:UpdaterTestFolders) { Invoke-OrbitUpdaterWatchdog }
+        # ---- end T12 ----
         if (-not (Get-Prop $offer 'update')) {
             Write-UpdLog ("no update (installed {0}, {1})" -f $current, (Get-Prop $offer 'reason'))
             Save-UpdState $state

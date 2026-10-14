@@ -189,7 +189,10 @@ namespace Orbit.Tray
                 }
             }
             catch (Exception) { }
-            return Evaluate(version != null, version, ServiceRunning("Zabbix Agent 2"), ServiceRunning("Mesh Agent"), link, serverIp);
+            // T12: the Zabbix agent runs as the service "OrbitMonitor" after the rename (older installs: "Zabbix Agent 2").
+            bool? monitor = ServiceRunning("OrbitMonitor");
+            if (monitor == null) monitor = ServiceRunning("Zabbix Agent 2");
+            return Evaluate(version != null, version, monitor, ServiceRunning("Mesh Agent"), link, serverIp);
         }
     }
 

@@ -61,7 +61,7 @@ function Add-ChildResults($R) {
 try {
     # ------------------------------------------------------------ 1. parser
     $bad = @()
-    foreach ($f in @($Relaunch, $Updater, $Installer, $Helper, $Sessions, $PSCommandPath)) {
+    foreach ($f in @($Relaunch, $Updater, $Installer, $Helper, $Sessions, $PSCommandPath, (Join-Path $Agent 'updater\SessionGuard.ps1'), (Join-Path $Agent 'updater\OrbitLive.ps1'))) {
         $errs = $null; $tok = $null
         [void][Management.Automation.Language.Parser]::ParseFile($f, [ref]$tok, [ref]$errs)
         if ($errs -and @($errs).Count) { $bad += ('{0}: {1}' -f (Split-Path -Leaf $f), @($errs)[0].Message) }
@@ -298,6 +298,69 @@ if (($script:LogBuffer -join "`n") -match 'Session relaunch: not in this package
     $sessText = [IO.File]::ReadAllText($Sessions)
     Add-Result 'helper writes helper_version; orbit.users passes it on per session (extra field, old fields unchanged)' (
         $helperText -match 'helper_version\s*=\s*\$selfVersion' -and $sessText -match "helper_version\s*=\s*if \(\`$h -and \`$h\.PSObject\.Properties\['helper_version'\]")
+
+    # ------------------------------------------------------------ 5b. T1b: the session guard (PC Helper / helper start again)
+    . (Join-Path $Agent 'updater\SessionGuard.ps1')
+    $g0 = [datetime]::SpecifyKind([datetime]'2026-10-13 05:00:00', 'Utc')
+    $gUsers = @{ 2 = 'OFFICE\pankaj'; 3 = 'OFFICE\sujeet'; 10 = 'OFFICE\lata' }
+    $gProcs = @(
+        (P 201 'powershell.exe' $helperCmd $psExe 2 $old)
+        (P 202 'Orbit.exe' $null $paths.TrayExe 2 $old)
+        (P 203 'Orbit.exe' $null $paths.TrayExe 3 $old)
+        (P 204 'Orbit.exe' $null $paths.TrayExe 11 $old)      # a session without a signed-in user
+        (P 205 'powershell.exe' $helperCmd $psExe 0 $old)     # session 0
+    )
+    $both = @{ tray = $true; helper = $true }
+    $p1 = Get-OrbitGuardPlan -Processes $gProcs -Sessions $gUsers -Seen @{} -Paths $paths -Installed $both -NowUtc $g0
+    $seenKeys = (@($p1.Seen.Keys) | Sort-Object) -join ','
+    Add-Result 'guard: the first look only notes what is missing (a fresh sign-in is left alone)' (@($p1.Start).Count -eq 0 -and $seenKeys -eq '10|helper,10|tray,3|helper') $seenKeys
+    $p2 = Get-OrbitGuardPlan -Processes $gProcs -Sessions $gUsers -Seen $p1.Seen -Paths $paths -Installed $both -NowUtc $g0.AddSeconds(60)
+    Add-Result 'guard: still inside the 90 seconds: nothing started' (@($p2.Start).Count -eq 0)
+    $p3 = Get-OrbitGuardPlan -Processes $gProcs -Sessions $gUsers -Seen $p2.Seen -Paths $paths -Installed $both -NowUtc $g0.AddSeconds(100)
+    $sig = (@($p3.Start | ForEach-Object { '{0}:{1}:{2}' -f $_.SessionId, $_.Kind, $_.User })) -join ' '
+    Add-Result 'guard: missing at two checks 90 s apart: started in that session as its user; never session 0 or a session without a user' ($sig -eq '3:helper:OFFICE\sujeet 10:tray:OFFICE\lata 10:helper:OFFICE\lata') $sig
+    $back = @($gProcs) + @((P 206 'Orbit.exe' $null $paths.TrayExe 10 $new))
+    $p4 = Get-OrbitGuardPlan -Processes $back -Sessions $gUsers -Seen $p3.Seen -Paths $paths -Installed $both -NowUtc $g0.AddSeconds(160)
+    Add-Result 'guard: a program running again leaves the list' (-not $p4.Seen.ContainsKey('10|tray') -and -not $p4.Seen.ContainsKey('10|tray|tried') -and @($p4.Start).Count -eq 0)
+    $p5 = Get-OrbitGuardPlan -Processes $back -Sessions $gUsers -Seen $p4.Seen -Paths $paths -Installed $both -NowUtc $g0.AddSeconds(650)
+    $p6 = Get-OrbitGuardPlan -Processes $back -Sessions $gUsers -Seen $p5.Seen -Paths $paths -Installed $both -NowUtc $g0.AddSeconds(710)
+    $sig6 = (@($p6.Start | ForEach-Object { '{0}:{1}' -f $_.SessionId, $_.Kind })) -join ' '
+    Add-Result 'guard: a start that did not take is tried again only after 10 minutes' (@($p5.Start).Count -eq 0 -and $sig6 -eq '3:helper 10:helper') $sig6
+    $noTray = Get-OrbitGuardPlan -Processes @() -Sessions @{ 4 = 'OFFICE\x' } -Seen @{ '4|tray' = $g0; '4|helper' = $g0 } -Paths $paths -Installed @{ tray = $false; helper = $true } -NowUtc $g0.AddMinutes(5)
+    Add-Result 'guard: a PC without the tray file never gets one started' ((@($noTray.Start | ForEach-Object { $_.Kind }) -join ',') -eq 'helper')
+    $counts = @{}
+    $n1 = Add-OrbitGuardCount -Counts $counts -User 'OFFICE\Lata' -Kind tray -NowUtc $g0
+    $n2 = Add-OrbitGuardCount -Counts $counts -User 'office\lata' -Kind tray -NowUtc $g0.AddHours(2)
+    $n3 = Add-OrbitGuardCount -Counts $counts -User 'OFFICE\Lata' -Kind tray -NowUtc $g0.AddDays(1)
+    Add-Result 'guard: starts are counted per user and program per IST day (any letter case); other days are dropped' ($n1 -eq 1 -and $n2 -eq 2 -and $n3 -eq 1 -and $counts.Count -eq 1) "$n1 $n2 $n3"
+    Add-Result 'guard: count words' ((Format-OrbitGuardTimes 1) -eq 'first time today' -and (Format-OrbitGuardTimes 3) -eq '3rd time today' -and (Format-OrbitGuardTimes 5) -eq '5th time today')
+
+    $gData = Join-Path $Root 'guard-data'
+    New-Item -ItemType Directory -Path $gData -Force | Out-Null
+    $script:GuardStarted = New-Object System.Collections.Generic.List[string]
+    $gFake = @{ StartInSession = { param($SessionId, $CommandLine) $script:GuardStarted.Add(('{0}={1}' -f $SessionId, $CommandLine)); 7000 + [int]$SessionId } }
+    $only = @{ 3 = 'OFFICE\sujeet' }
+    $r1 = Invoke-OrbitSessionGuard -ProgramDir $pf -DataDir $gData -NowUtc $g0 -Processes $gProcs -Sessions $only -Actions $gFake -IsSystem $true
+    $r2 = Invoke-OrbitSessionGuard -ProgramDir $pf -DataDir $gData -NowUtc $g0.AddSeconds(120) -Processes $gProcs -Sessions $only -Actions $gFake -IsSystem $true
+    Add-Result 'guard step: the state survives between runs (state file); the helper starts in session 3 with the logon task''s command' (@($r1.Lines).Count -eq 0 -and $script:GuardStarted.Count -eq 1 -and $script:GuardStarted[0] -eq ('3=' + (Get-OrbitRelaunchCommandLine -Kind helper -Paths $paths)) -and (Test-Path -LiteralPath (Join-Path $gData 'session-guard.json'))) (($r2.Lines) -join ' / ')
+    Add-Result 'guard step: one log line with the count, and the start is reported back' ((@($r2.Lines) -join '') -match 'session helper was not running in session 3 \(OFFICE\\sujeet\); started it again \(process 7003, first time today\)' -and @($r2.Started).Count -eq 1 -and $r2.Started[0].Count -eq 1) (($r2.Lines) -join ' / ')
+    $r3 = Invoke-OrbitSessionGuard -ProgramDir $pf -DataDir $gData -NowUtc $g0.AddSeconds(180) -Processes ($gProcs + @((P 207 'powershell.exe' $helperCmd $psExe 3 $new))) -Sessions $only -Actions $gFake -IsSystem $true
+    $r4 = Invoke-OrbitSessionGuard -ProgramDir $pf -DataDir $gData -NowUtc $g0.AddSeconds(240) -Processes $gProcs -Sessions $only -Actions $gFake -IsSystem $true
+    $r5 = Invoke-OrbitSessionGuard -ProgramDir $pf -DataDir $gData -NowUtc $g0.AddSeconds(340) -Processes $gProcs -Sessions $only -Actions $gFake -IsSystem $true
+    Add-Result 'guard step: ended again by the user -> started again, "2nd time today"' ((@($r5.Lines) -join '') -match '2nd time today' -and $script:GuardStarted.Count -eq 2 -and @($r3.Lines).Count -eq 0 -and @($r4.Lines).Count -eq 0) (($r5.Lines) -join ' / ')
+    $gData2 = Join-Path $Root 'guard-data2'
+    New-Item -ItemType Directory -Path $gData2 -Force | Out-Null
+    [void](Invoke-OrbitSessionGuard -ProgramDir $pf -DataDir $gData2 -NowUtc $g0 -Processes $gProcs -Sessions $only -Actions $throw -IsSystem $false)
+    $rn = Invoke-OrbitSessionGuard -ProgramDir $pf -DataDir $gData2 -NowUtc $g0.AddSeconds(120) -Processes $gProcs -Sessions $only -Actions $throw -IsSystem $false
+    Add-Result 'guard step: not SYSTEM -> says it needs SYSTEM, starts nothing' ((@($rn.Lines) -join '') -match 'needs SYSTEM' -and @($rn.Started).Count -eq 0) (($rn.Lines) -join ' / ')
+    $gFail = @{ StartInSession = { param($SessionId, $CommandLine) -5 } }
+    $gData3 = Join-Path $Root 'guard-data3'
+    New-Item -ItemType Directory -Path $gData3 -Force | Out-Null
+    [void](Invoke-OrbitSessionGuard -ProgramDir $pf -DataDir $gData3 -NowUtc $g0 -Processes $gProcs -Sessions $only -Actions $gFail -IsSystem $true)
+    $rf = Invoke-OrbitSessionGuard -ProgramDir $pf -DataDir $gData3 -NowUtc $g0.AddSeconds(120) -Processes $gProcs -Sessions $only -Actions $gFail -IsSystem $true
+    Add-Result 'guard step: a failed start says so (Windows error) and is tried again later' ((@($rf.Lines) -join '') -match 'could not be started \(Windows error 5\); trying again in 10 minutes' -and @($rf.Started).Count -eq 0) (($rf.Lines) -join ' / ')
+    $liveText = [IO.File]::ReadAllText((Join-Path $Agent 'updater\OrbitLive.ps1'))
+    Add-Result 'Orbit Live runs the guard every 2 minutes from its watchdog' ($liveText -match '\$script:GuardEveryMinutes = 2' -and $liveText -match 'Invoke-LiveSessionGuard -NowUtc \$now')
 
     # ------------------------------------------------------------ 6. -Live: this PC, read-only + one throwaway process
     if ($Live) {

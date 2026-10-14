@@ -68,6 +68,7 @@ SUMMARY_KEYS = {
     "request_agent_version",
     "request_setup_version",
     "setup_request",  # what the PC sent in Orbit Setup (test_pending_request.py)
+    "agent_version",  # T1b: the Devices list's "Orbit agent" column and filter (test_agent_auto.py)
 }
 DETAIL_KEYS = SUMMARY_KEYS | {
     "hardware",

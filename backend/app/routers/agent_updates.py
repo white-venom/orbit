@@ -14,6 +14,14 @@ Releases (super admins, app/agent_releases.py):
 - POST /agent-updates/releases/preflight  {size_bytes} "confirm it's you" and size / disk checks before an upload
 - POST /agent-updates/releases            the bundle as application/octet-stream (streamed to disk, at most 300 MB)
 - POST /agent-updates/installer-version   {version | null}: the installer new installs get (null = the newest)
+
+Automatic updates (super admins, app/agent_auto.py; also in GET /agent-updates as "automatic"):
+- GET  /agent-updates/auto                      settings, each platform's version, stage, next step and why
+- PUT  /agent-updates/auto                      the settings ("confirm it's you" unless it only turns things off)
+- POST /agent-updates/auto/{platform}/pause     pause the running automatic update
+- POST /agent-updates/auto/{platform}/resume    go on (accepts the failures seen so far; "confirm it's you")
+- POST /agent-updates/auto/{platform}/advance   "Next stage now" (skips the soak time; "confirm it's you")
+Trading PCs get no offer while the market is open (reason market_hours), for every rollout.
 """
 
 from __future__ import annotations
@@ -33,17 +41,17 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from starlette.requests import ClientDisconnect
 
+from .. import agent_auto, audit, device_identity, entrance, mesh_repair, remote_link
 from .. import agent_installer as ai
 from .. import agent_releases as ar
 from .. import agent_updates as au
-from .. import audit, device_identity, entrance, mesh_repair, remote_link
 from .. import setup as orbit_setup
-from ..app_settings import set_setting
+from ..app_settings import get_setting, set_setting
 from ..audit import client_ip
 from ..deps import DbDep, SettingsDep, SuperAdminDep, SuperAdminStepUpDep, check_step_up
 from ..errors import ApiError, not_found
 from ..models import AgentRollout, AgentUpdateStatus, AgentVersion, Branch, Device, Event, Room
-from ..timeutil import Ts, utcnow
+from ..timeutil import Ts, parse_ts, utcnow
 
 log = logging.getLogger("orbit.agent_updates")
 
@@ -146,9 +154,9 @@ class MeshRepairOfferOut(BaseModel):
 
 class UpdateCheckOut(BaseModel):
     update: bool
-    reason: (
-        str | None
-    )  # no_rollout, paused, up_to_date, newer_installed, rollback_not_signed, package_missing, unknown_device
+    # no_rollout, paused, up_to_date, newer_installed, rollback_not_signed, package_missing, unknown_device,
+    # market_hours (a trading PC waits for the market to close; agent_updates.market_holds)
+    reason: str | None
     version: str | None
     kind: Literal["upgrade", "rollback"] | None
     manifest_url: str | None = None
@@ -171,12 +179,19 @@ Platform = Literal["windows", "linux"]
 def _offer_for(
     db: DbDep, settings: SettingsDep, device: Device, version: str, platform: str | None
 ) -> tuple[AgentRollout | None, au.Offer]:
-    """The governing rollout and the offer for this device (no DB writes)."""
+    """The governing rollout and the offer for this device (no DB writes). A trading PC gets no offer while the market
+    is open (reason market_hours): it updates at its first check after the close."""
     plat = au.check_platform(device, platform)
     if plat is None:
         return None, au.Offer(False, "wrong_platform")
+    now = utcnow()
     rollout = au.governing_rollout(au.load_rollouts(db), device, plat)
-    return rollout, au.decide_offer(rollout, version, utcnow(), au.package_dirs(settings))
+    offer = au.decide_offer(rollout, version, now, au.package_dirs(settings))
+    # ---- T1b: trading PCs update only outside market hours (every rollout, manual or automatic) ----
+    if offer.update and au.market_hold(db, device, now):
+        offer = au.Offer(False, "market_hours", offer.version)
+    # ---- end T1b ----
+    return rollout, offer
 
 
 @agent_router.get("/update-check", response_model=UpdateCheckOut)
@@ -476,6 +491,8 @@ class AgentRolloutOut(BaseModel):
     # active | paused | finished (every device it decides for runs its version) | superseded (newer rollouts decide
     # for all the devices it covers). Finished and superseded rollouts have nothing to pause.
     state: Literal["active", "paused", "finished", "superseded"] = "active"
+    # Made by Automatic updates (app/agent_auto.py): paused, resumed and widened there, not row by row.
+    automatic: bool = False
 
 
 AgentDeviceState = Literal[
@@ -506,6 +523,8 @@ class AgentDeviceOut(BaseModel):
     rollout_id: int | None
     last_check_at: Ts | None
     last_report_at: Ts | None
+    # A waiting trading PC while the market is open: why it doesn't update yet (agent_updates.market_holds).
+    hold: str | None = None
 
 
 class AgentUpdatesTotals(BaseModel):
@@ -541,6 +560,68 @@ class LinuxAgentDeviceOut(BaseModel):
     rollout_id: int | None = None
     last_check_at: Ts | None = None
     last_report_at: Ts | None = None
+    hold: str | None = None
+
+
+# ---- Automatic updates (app/agent_auto.py) ------------------------------------------------------------------------
+
+
+class AutoSettingsOut(BaseModel):
+    enabled: bool
+    pilot_device_ids: list[int]  # [] = the devices in rooms named "Lab" or "Test", else 5 online non-trading PCs
+    soak_hours: int
+    min_successes: int
+    max_failures: int
+    market_hours_guard: bool  # trading PCs update only outside market hours (every rollout)
+
+
+class AutoStageOut(BaseModel):
+    key: Literal["pilot", "quarter", "all"]
+    label: str
+    state: Literal["done", "current", "next", "skipped"]
+    devices: int | None = None  # the current stage: devices it decides for
+    updated: int | None = None  # ... that run the version
+
+
+class AutoHistoryOut(BaseModel):
+    at: Ts
+    text: str
+
+
+class AutoRunOut(BaseModel):
+    id: int
+    version: str
+    stage: Literal["pilot", "quarter", "all"]
+    status: Literal["running", "paused", "done", "stopped", "replaced"]
+    started_at: Ts
+    stage_started_at: Ts
+    finished_at: Ts | None
+    paused_at: Ts | None
+    paused_by: str | None
+    pause_reason: str | None
+    why: str  # in words: what the run waits for, or why it paused
+    next_step_at: Ts | None  # when the soak time of the current stage ends
+    stages: list[AutoStageOut]
+    devices: int  # every device the run decides for
+    updated: int  # ... that run its version
+    failed: list[str]  # hostnames that failed on it (not accepted)
+    accepted_failures: int
+    history: list[AutoHistoryOut]  # newest first, at most 10
+
+
+class AutoPlatformOut(BaseModel):
+    platform: Platform
+    target_version: str | None  # the version the automatic run rolls out
+    target_why: str  # how it was picked, or why there is none
+    pilots: list[str]  # the pilot devices a new run starts with (hostnames)
+    pilot_source: Literal["picked", "lab", "auto", "none"]
+    run: AutoRunOut | None
+
+
+class AutoUpdatesOut(BaseModel):
+    as_of: Ts
+    settings: AutoSettingsOut
+    platforms: list[AutoPlatformOut]
 
 
 class AgentUpdatesOut(BaseModel):
@@ -554,6 +635,7 @@ class AgentUpdatesOut(BaseModel):
     linux_devices: list[LinuxAgentDeviceOut] = Field(default_factory=list)
     linux_installer_version: str | None = None
     latest_linux_version: str | None = None  # the newest published Linux agent version (versions with platform linux)
+    automatic: AutoUpdatesOut | None = None  # Automatic updates: settings, stage, next step and why
 
 
 def _names(db: DbDep) -> dict[str, dict[int, str]]:
@@ -581,6 +663,7 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
     matched: dict[int, int] = {}  # rollout id -> listed devices it covers (newer rollouts may decide for them)
     on_version: dict[tuple[str, str], int] = {}  # (platform, version) -> devices running it
     no_agent_version = 0
+    holds = au.market_holds(db, now)  # trading PCs wait for the market to close
 
     def place(
         d: Device, s: AgentUpdateStatus | None, current: str | None
@@ -621,6 +704,7 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
                 rollout_id=r.id if r else None,
                 last_check_at=s.last_check_at if s else None,
                 last_report_at=s.last_report_at if s else None,
+                hold=holds(d) if state == "pending" else None,
             )
         )
     rows.sort(key=lambda x: (au.DEVICE_STATES.index(x.state), x.hostname.lower()))
@@ -628,7 +712,7 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
     def count(*states: str) -> int:
         return sum(1 for x in rows if x.state in states)
 
-    linux_rows, linux_newest = _linux_rows(db, settings, names["branches"], status, place)
+    linux_rows, linux_newest = _linux_rows(db, settings, names["branches"], status, place, holds)
     windows_versions = [v for v in versions if (v.platform or au.WINDOWS) == au.WINDOWS]
     linux_versions = [v for v in versions if v.platform == au.LINUX]
     return AgentUpdatesOut(
@@ -681,6 +765,7 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
                     len(per_rollout.get(r.id, [])),
                     sum(1 for s in per_rollout.get(r.id, []) if s == "updated"),
                 ),
+                automatic=r.auto_run_id is not None,
             )
             for r in rollouts
         ],
@@ -696,6 +781,56 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
         ),
         linux_devices=linux_rows,
         linux_installer_version=linux_newest,
+        automatic=build_auto(db, settings),
+    )
+
+
+def build_auto(db: DbDep, settings: SettingsDep) -> AutoUpdatesOut:
+    now = utcnow()
+    cfg, platforms = agent_auto.view(db, settings, now)
+    out: list[AutoPlatformOut] = []
+    for p in platforms:
+        run = None
+        if p.run is not None:
+            r = p.run
+            run = AutoRunOut(
+                id=r.id,
+                version=r.version,
+                stage=r.stage,  # type: ignore[arg-type]
+                status=r.status,  # type: ignore[arg-type]
+                started_at=r.started_at,
+                stage_started_at=r.stage_started_at,
+                finished_at=r.finished_at,
+                paused_at=r.paused_at,
+                paused_by=r.paused_by,
+                pause_reason=r.pause_reason,
+                why=r.why,
+                next_step_at=r.next_step_at,
+                stages=[AutoStageOut(**vars(s)) for s in r.stages],
+                devices=r.devices,
+                updated=r.updated,
+                failed=r.failed,
+                accepted_failures=r.accepted_failures,
+                history=[
+                    AutoHistoryOut(at=at, text=str(h.get("text") or ""))
+                    for h in r.history
+                    if (at := parse_ts(str(h.get("at") or ""))) is not None
+                ],
+            )
+        out.append(
+            AutoPlatformOut(
+                platform=p.platform,  # type: ignore[arg-type]
+                target_version=p.target_version,
+                target_why=p.target_why,
+                pilots=p.pilots,
+                pilot_source=p.pilot_source,  # type: ignore[arg-type]
+                run=run,
+            )
+        )
+    return AutoUpdatesOut(
+        as_of=now,
+        settings=AutoSettingsOut(**cfg.as_dict(), market_hours_guard=bool(get_setting(db, au.MARKET_HOURS_SETTING))),
+        platforms=out,
     )
 
 
@@ -706,6 +841,7 @@ def _linux_rows(
     status: dict[int, AgentUpdateStatus] | None = None,
     place: Callable[[Device, AgentUpdateStatus | None, str | None], tuple[AgentRollout | None, str, str | None]]
     | None = None,
+    holds: Callable[[Device], str | None] | None = None,
 ) -> tuple[list[LinuxAgentDeviceOut], str | None]:
     """The Linux agent devices (apart from the Windows ones) and the newest Linux installer on the server. With
     `place`, each device also gets its rollout state (Linux agents with the updater check in like Windows PCs)."""
@@ -739,6 +875,7 @@ def _linux_rows(
             row.rollout_id = r.id if r else None
             row.last_check_at = s.last_check_at if s else None
             row.last_report_at = s.last_report_at if s else None
+            row.hold = holds(d) if holds is not None and state == "pending" else None
         out.append(row)
     return out, newest
 
@@ -798,6 +935,20 @@ def _get_rollout(db: DbDep, rollout_id: int) -> AgentRollout:
     return r
 
 
+def _manual_rollout(db: DbDep, rollout_id: int) -> AgentRollout:
+    """A rollout a super admin made. The automatic runs' rollouts change only through Automatic updates (its pause,
+    resume and stages), so the run and its rows never disagree."""
+    r = _get_rollout(db, rollout_id)
+    if r.auto_run_id is not None:
+        raise ApiError(
+            409,
+            "automatic_rollout",
+            "This rollout belongs to Automatic updates: pause, resume or move it on there (Agent updates, top of the "
+            "page).",
+        )
+    return r
+
+
 def _rollout_detail(r: AgentRollout) -> dict[str, object]:
     return {
         "version": r.version.version,
@@ -827,6 +978,30 @@ def create_rollout(
             f"Publish-OrbitAgentUpdate.ps1 -RollbackTo {v.version} first.",
         )
     ids = _check_target_ids(db, body.target, body.target_ids, v.platform or au.WINDOWS)
+    if (
+        body.kind == "rollback"
+        and body.target == "devices"
+        and (v.platform or au.WINDOWS) == au.WINDOWS
+        and au.compare_versions(v.version, au.SERVICE_RENAME_AGENT) < 0
+    ):
+        # Audit F9: an installer older than the service rename can't upgrade a PC whose agent runs as OrbitMonitor.
+        reported = au.reported_versions(db, ids)
+        renamed = sorted(
+            d.hostname
+            for d in au.platform_devices(db, au.WINDOWS)
+            if d.id in ids
+            and (cur := au.agent_version_of(d, reported.get(d.id))) is not None
+            and au.compare_versions(cur, au.SERVICE_RENAME_AGENT) >= 0
+        )
+        if renamed:
+            raise ApiError(
+                409,
+                "rollback_below_rename",
+                f"Version {v.version} is older than {au.SERVICE_RENAME_AGENT}, which renamed the Orbit service "
+                f"(OrbitMonitor). A rollback that old would fail on {', '.join(renamed[:5])}"
+                f"{' and more' if len(renamed) > 5 else ''}. Roll back to {au.SERVICE_RENAME_AGENT} or newer, or "
+                "reinstall those PCs by hand.",
+            )
     now = utcnow()
     r = AgentRollout(
         version_id=v.id,
@@ -857,7 +1032,7 @@ def _rollout_out(db: DbDep, settings: SettingsDep, rollout_id: int) -> AgentRoll
 def _set_paused(
     db: DbDep, settings: SettingsDep, request: Request, admin: SuperAdminDep, rollout_id: int, paused: bool
 ) -> AgentRolloutOut:
-    r = _get_rollout(db, rollout_id)
+    r = _manual_rollout(db, rollout_id)
     if r.paused != paused:
         r.paused = paused
         r.updated_at = utcnow()
@@ -888,7 +1063,7 @@ class RolloutPatchIn(BaseModel):
 def update_rollout(
     rollout_id: int, body: RolloutPatchIn, request: Request, db: DbDep, settings: SettingsDep, admin: SuperAdminDep
 ) -> AgentRolloutOut:
-    r = _get_rollout(db, rollout_id)
+    r = _manual_rollout(db, rollout_id)
     if r.target == "devices":
         raise ApiError(422, "validation_error", "A rollout to picked devices always covers all of them")
     if body.percent > r.percent:
@@ -919,6 +1094,99 @@ def reset_identity(device_id: int, request: Request, db: DbDep, admin: SuperAdmi
     row.identity_mismatch_at = None
     audit.record(db, request, admin, "agent_update.reset_identity", "device", device_id, {"hostname": device.hostname})
     return Response(status_code=204)
+
+
+# ---------------------------------------------------------------------------------------------- automatic updates
+# Turning automatic updates on, and every change that lets code reach PCs sooner or more widely, needs "confirm it's
+# you"; turning it off, pausing and switching the market-hours rule on never do. Everything is in the audit log.
+
+
+class AutoSettingsIn(BaseModel):
+    enabled: bool
+    pilot_device_ids: list[int] = Field(default_factory=list, max_length=agent_auto.MAX_PILOTS)
+    soak_hours: int = Field(ge=agent_auto.SOAK_HOURS[0], le=agent_auto.SOAK_HOURS[1])
+    min_successes: int = Field(ge=agent_auto.MIN_SUCCESSES[0], le=agent_auto.MIN_SUCCESSES[1])
+    max_failures: int = Field(ge=agent_auto.MAX_FAILURES[0], le=agent_auto.MAX_FAILURES[1])
+    market_hours_guard: bool = True
+
+
+def _auto_error(exc: agent_auto.AutoError) -> ApiError:
+    return ApiError(exc.status, exc.code, exc.detail)
+
+
+@router.get("/auto", response_model=AutoUpdatesOut)
+def auto_page(db: DbDep, settings: SettingsDep, _: SuperAdminDep) -> AutoUpdatesOut:
+    return build_auto(db, settings)
+
+
+@router.put("/auto", response_model=AutoUpdatesOut)
+def save_auto(
+    body: AutoSettingsIn, request: Request, db: DbDep, settings: SettingsDep, admin: SuperAdminDep
+) -> AutoUpdatesOut:
+    before = agent_auto.load_config(db)
+    guard_before = bool(get_setting(db, au.MARKET_HOURS_SETTING))
+    ids = sorted(set(body.pilot_device_ids))
+    if ids:
+        known = {d.id for d in au.agent_devices(db)} | {d.id for d in au.linux_agent_devices(db)}
+        if missing := [i for i in ids if i not in known]:
+            raise ApiError(
+                422, "validation_error", f"Pilot devices must be devices with the Orbit agent: {missing[:20]}"
+            )
+    after = agent_auto.AutoConfig(
+        enabled=body.enabled,
+        pilot_device_ids=tuple(ids),
+        soak_hours=body.soak_hours,
+        min_successes=body.min_successes,
+        max_failures=body.max_failures,
+    )
+    old = {**before.as_dict(), "market_hours_guard": guard_before}
+    new = {**after.as_dict(), "market_hours_guard": body.market_hours_guard}
+    changed = {k: {"from": old[k], "to": new[k]} for k in new if old[k] != new[k]}
+    if not changed:
+        return build_auto(db, settings)
+    safer_only = all(
+        (k == "enabled" and v["to"] is False) or (k == "market_hours_guard" and v["to"] is True)
+        for k, v in changed.items()
+    )
+    if not safer_only:
+        check_step_up(request, admin)
+    agent_auto.save_config(db, after, admin)
+    if "market_hours_guard" in changed:
+        set_setting(db, au.MARKET_HOURS_SETTING, body.market_hours_guard, admin)
+    agent_auto.settings_changed(db, settings, before, after, admin)
+    audit.record(db, request, admin, "agent_update.auto_settings", None, None, changed)
+    return build_auto(db, settings)
+
+
+@router.post("/auto/{platform}/pause", response_model=AutoUpdatesOut)
+def pause_auto(platform: Platform, db: DbDep, settings: SettingsDep, admin: SuperAdminDep) -> AutoUpdatesOut:
+    try:
+        agent_auto.pause_run(db, platform, admin)
+    except agent_auto.AutoError as exc:
+        raise _auto_error(exc) from exc
+    db.commit()
+    return build_auto(db, settings)
+
+
+@router.post("/auto/{platform}/resume", response_model=AutoUpdatesOut)
+def resume_auto(platform: Platform, db: DbDep, settings: SettingsDep, admin: SuperAdminStepUpDep) -> AutoUpdatesOut:
+    try:
+        agent_auto.resume_run(db, settings, platform, admin)
+    except agent_auto.AutoError as exc:
+        raise _auto_error(exc) from exc
+    db.commit()
+    return build_auto(db, settings)
+
+
+@router.post("/auto/{platform}/advance", response_model=AutoUpdatesOut)
+def advance_auto(platform: Platform, db: DbDep, settings: SettingsDep, admin: SuperAdminStepUpDep) -> AutoUpdatesOut:
+    """ "Next stage now": the manual override of the soak time and the success count."""
+    try:
+        agent_auto.advance_run(db, platform, admin)
+    except agent_auto.AutoError as exc:
+        raise _auto_error(exc) from exc
+    db.commit()
+    return build_auto(db, settings)
 
 
 # ---------------------------------------------------------------------------------------------- releases

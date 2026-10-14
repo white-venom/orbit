@@ -213,7 +213,7 @@ def test_push_stores_usb_events_at_once_deduplicated(admin: TestClient, collect:
     collect.messages()
     r = admin.post("/api/agent/push", json=body, headers=AUTH)
     assert r.status_code == 200, r.text
-    assert r.json() == {"stored": 1}  # only USB kinds come in through a push
+    assert r.json() == {"stored": 1, "update_waiting": False}  # only USB kinds come in through a push
     with _db(admin) as db:
         mine = ("usb:connected:0781:SER1", "usb:connected:0781:SER2")
         rows = db.scalars(select(DeviceEvent).where(DeviceEvent.device_id == did, DeviceEvent.key.in_(mine))).all()
@@ -227,13 +227,13 @@ def test_push_stores_usb_events_at_once_deduplicated(admin: TestClient, collect:
     assert {"t": "device", "id": did, "what": ["events"]} in got and {"t": "alerts"} in got
     # The same event again (the Zabbix item reports it a minute later, or a retry): stored once.
     r = admin.post("/api/agent/push", json=body, headers=AUTH)
-    assert r.json() == {"stored": 0}
+    assert r.json() == {"stored": 0, "update_waiting": False}
 
 
 def test_push_sessions_and_idle_tell_the_dashboards(admin: TestClient, collect: Collect) -> None:
     did, key = _agent_pc(admin)
     r = admin.post("/api/agent/push", json={"device_key": key, "kinds": ["sessions", "idle"]}, headers=AUTH)
-    assert r.status_code == 200 and r.json() == {"stored": 0}
+    assert r.status_code == 200 and r.json() == {"stored": 0, "update_waiting": False}
     got = collect.messages()
     assert {"t": "device", "id": did, "what": ["sessions"]} in got
     assert {"t": "device", "id": did, "what": ["idle"]} in got

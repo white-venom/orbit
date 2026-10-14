@@ -52,6 +52,7 @@ import { OverflowList } from '@/components/overflow-list'
 import { PlatformBadge } from '@/components/platform-badge'
 import { ExportButton } from '@/components/export/export-button'
 import { ReleasesCard } from './agent-releases'
+import { AutomaticUpdatesCard } from './agent-auto'
 
 const QUERY_KEY = ['agent-updates']
 
@@ -524,6 +525,7 @@ export function AgentUpdatesPage() {
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="font-medium text-text">{r.version}</span>
             <PlatformBadge platform={r.platform} />
+            {r.automatic ? <StatusBadge status={{ kind: 'info', label: 'Automatic' }} /> : null}
           </span>
           {/* Phones: the Kind column is hidden, a rollback still says so. */}
           {r.kind === 'rollback' ? (
@@ -613,7 +615,11 @@ export function AgentUpdatesPage() {
       key: 'actions',
       header: <span className="sr-only">Actions</span>,
       align: 'right',
-      cell: (r) => (
+      cell: (r) =>
+        r.automatic ? (
+          // Paused, resumed and widened by Automatic updates (the card at the top), never row by row.
+          <span className="text-xs text-subtle">In Automatic updates</span>
+        ) : (
         <span className="inline-flex gap-1.5">
           {r.target !== 'devices' ? (
             <Button size="sm" icon={<SlidersHorizontal />} onClick={() => setPercentFor(r)} aria-label={`Change the share of the ${r.version} rollout`}>
@@ -676,7 +682,8 @@ export function AgentUpdatesPage() {
       sort: (d) => STATE_ORDER.indexOf(d.state),
       className: 'whitespace-normal',
       cell: (d) => {
-        const hint = notCheckingInHint(d)
+        // A waiting trading PC during market hours says why it doesn't update yet.
+        const hint = notCheckingInHint(d) ?? d.hold ?? null
         return (
           <span className="flex flex-col items-start gap-0.5">
             <StateBadge d={d} />
@@ -731,6 +738,8 @@ export function AgentUpdatesPage() {
         <StatTile label="No update planned" value={t?.no_rollout} loading={q.isLoading} />
       </div>
 
+      {page ? <AutomaticUpdatesCard page={page} /> : null}
+
       <ReleasesCard />
 
       <Card>
@@ -756,7 +765,7 @@ export function AgentUpdatesPage() {
       <Card>
         <CardHeader
           title="Rollouts"
-          description="The newest rollout that includes a device decides its version. Pause stops new installs; PCs keep what they have."
+          description="The newest rollout that includes a device decides its version (an automatic one counts from when it started). Pause stops new installs; PCs keep what they have."
         />
         <DataTable
           caption="Agent rollouts"

@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ACTIVATION_FILTERS,
   activationText,
+  agentVersionOptions,
+  matchesAgentFilter,
+  readAgentFilter,
   brandLabel,
   columnChoice,
   cpuLabel,
@@ -133,5 +136,17 @@ describe('inventory column values', () => {
     expect(readAntivirusFilter('off')).toBe('off')
     expect(readAntivirusFilter(null)).toBe('')
     expect(ACTIVATION_FILTERS.map((f) => f.value)).toEqual(['licensed', 'not_licensed', 'unknown'])
+  })
+
+  it('filters by the Orbit agent version', () => {
+    expect(readAgentFilter('0.3.2')).toBe('0.3.2')
+    expect(readAgentFilter('none')).toBe('none')
+    expect(readAgentFilter('latest')).toBe('')
+    expect(readAgentFilter(null)).toBe('')
+    const rows = [{ agent_version: '0.3.2' }, { agent_version: '0.10.0' }, { agent_version: null }, { agent_version: '0.9.1' }, {}]
+    expect(agentVersionOptions(rows)).toEqual(['0.10.0', '0.9.1', '0.3.2'])
+    expect(rows.filter((d) => matchesAgentFilter(d, '0.3.2'))).toEqual([{ agent_version: '0.3.2' }])
+    expect(rows.filter((d) => matchesAgentFilter(d, 'none'))).toHaveLength(2)
+    expect(rows.filter((d) => matchesAgentFilter(d, ''))).toHaveLength(5)
   })
 })

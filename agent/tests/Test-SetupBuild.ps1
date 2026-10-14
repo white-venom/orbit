@@ -168,6 +168,9 @@ try {
         Add-Result "version: $(Split-Path -Leaf $exe) is $version" ($vi.FileVersion -eq "$version.0" -and $vi.ProductName -eq 'Orbit') "$($vi.FileVersion) $($vi.ProductName)"
     }
     Add-Result 'size: Orbit.exe stays small (< 400 KB)' ((Get-Item -LiteralPath $trayExe).Length -lt 400KB) ('{0:N0} bytes' -f (Get-Item -LiteralPath $trayExe).Length)
+    # T12: Task Manager's Processes tab shows the file description: "Orbit PC Helper", company and product "Orbit".
+    $tvi = (Get-Item -LiteralPath $trayExe).VersionInfo
+    Add-Result 'Task Manager name: Orbit.exe says "Orbit PC Helper" (company and product Orbit)' ($tvi.FileDescription -eq 'Orbit PC Helper' -and $tvi.CompanyName -eq 'Orbit' -and $tvi.ProductName -eq 'Orbit') "$($tvi.FileDescription) / $($tvi.CompanyName) / $($tvi.ProductName)"
 
     # ---------------------------------------------------------------- 2. manifests and secrets
     $setupBytes = [IO.File]::ReadAllBytes($setupExe)

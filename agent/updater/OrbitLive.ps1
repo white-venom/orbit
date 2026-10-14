@@ -24,6 +24,11 @@
     waits 10 minutes, after 429 the server's Retry-After, after a network error 30 s.
     A watchdog every minute re-creates a subscription that broke, and ends the script when its own file changed (an
     update) or after 12 hours; the task starts it again within 5 minutes. One copy at a time (live.lock).
+    T1b: when the push answer says update_waiting, it starts the task "Orbit Agent Update" at once (at most every 10
+    minutes), and every 2 minutes the session guard (SessionGuard.ps1) starts the PC Helper and the session helper again
+    in signed-in sessions where they are no longer running.
+    T12: every minute the service watchdog (ServiceGuard.ps1) starts Orbit's services again when someone stopped them,
+    and sends what happened (and every PC Helper restart) to <dashboard>/api/agent/watchdog for the Alerts tab.
     Log: C:\ProgramData\Orbit\live.log (512 KB, one old copy).
 
 .PARAMETER NoRun
@@ -140,7 +145,7 @@ function Get-LiveChannel {
     if (-not (Test-Path -LiteralPath $idFile)) { return (& $fail 'no update identity yet (update-id.txt; the updater creates it)') }
     $identity = ([IO.File]::ReadAllText($idFile)).Trim()
     if ($identity -notmatch '^[0-9a-f]{64}$') { return (& $fail 'update-id.txt is damaged') }
-    return @{ Ok = $true; Url = $base + $script:PushPath; Key = $key; Auth = "Orbit-Agent $identity"; Ca = $ca; Error = $null }
+    return @{ Ok = $true; Url = $base + $script:PushPath; Base = $base; Key = $key; Auth = "Orbit-Agent $identity"; Ca = $ca; Error = $null }
 }
 
 function New-LivePushBody {
@@ -166,8 +171,98 @@ function Send-LivePush {
     [OrbitAgent.UpdateHttp]::PinnedCa = $Channel.Ca
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $r = [OrbitAgent.UpdateHttp]::Send('POST', $Channel.Url, $Channel.Auth, $Body, 64KB, $script:PushTimeoutMs)
-    return @{ Status = $r.Status; Error = $r.Error; RetryAfter = $r.RetryAfter }
+    return @{ Status = $r.Status; Error = $r.Error; RetryAfter = $r.RetryAfter; Body = $r.Body }
 }
+
+# ---------------------------------------------------------------- T1b: "check now" and the session guard
+# The push answer says update_waiting=true when a rollout offers this PC another version (Orbit 0.4.x+): Orbit Live then
+# starts the SYSTEM task "Orbit Agent Update" at once instead of waiting up to 15 minutes; at most once per 10 minutes.
+$script:UpdateTaskPath = '\Orbit\'
+$script:UpdateTaskName = 'Orbit Agent Update'
+$script:UpdateStartGapMinutes = 10
+$script:LastUpdateStart = [datetime]::MinValue
+$script:UpdateStarter = $null   # tests: { } instead of Start-ScheduledTask
+$script:GuardEveryMinutes = 2
+$script:NextGuard = [datetime]::MinValue
+$script:SessionGuardFile = Join-Path $PSScriptRoot 'SessionGuard.ps1'
+if (Test-Path -LiteralPath $script:SessionGuardFile) { . $script:SessionGuardFile }
+
+function Test-LiveUpdateWaiting {
+    # The push answer's update_waiting (a JSON body as bytes); $false for anything else.
+    param($Body)
+    if ($null -eq $Body -or $Body.Length -eq 0) { return $false }
+    try {
+        $o = (New-Object Text.UTF8Encoding($false)).GetString([byte[]]$Body) | ConvertFrom-Json
+        $p = $o.PSObject.Properties['update_waiting']
+        return [bool]($p -and $p.Value -eq $true)
+    } catch { return $false }
+}
+
+function Start-LiveUpdateCheck {
+    # Starts "\Orbit\Orbit Agent Update" now (its own lock keeps one run at a time). Returns started | throttled | failed.
+    param([datetime]$NowUtc = [datetime]::UtcNow)
+    if (($NowUtc - $script:LastUpdateStart).TotalMinutes -lt $script:UpdateStartGapMinutes) { return 'throttled' }
+    $script:LastUpdateStart = $NowUtc
+    try {
+        if ($script:UpdateStarter) { [void](& $script:UpdateStarter) }
+        else { Start-ScheduledTask -TaskPath $script:UpdateTaskPath -TaskName $script:UpdateTaskName -ErrorAction Stop }
+        Write-LiveLog 'Orbit says an agent update waits for this PC: started the task "Orbit Agent Update" now'
+        return 'started'
+    } catch {
+        Write-LiveLogOnce 'update-start' "could not start the task ""Orbit Agent Update"": $($_.Exception.Message) (it runs on its own within 15 minutes)"
+        return 'failed'
+    }
+}
+
+function Invoke-LiveSessionGuard {
+    # Every -GuardEveryMinutes: the PC Helper and the session helper start again where they died (SessionGuard.ps1).
+    param([datetime]$NowUtc = [datetime]::UtcNow)
+    if ($NowUtc -lt $script:NextGuard) { return $null }
+    $script:NextGuard = $NowUtc.AddMinutes($script:GuardEveryMinutes)
+    if (-not (Get-Command Invoke-OrbitSessionGuard -ErrorAction SilentlyContinue)) { return $null }
+    $r = Invoke-OrbitSessionGuard -ProgramDir $ProgramDir -DataDir $DataDir -NowUtc $NowUtc
+    foreach ($l in @($r.Lines)) { Write-LiveLog $l }
+    # ---- T12: every start is reported to Orbit (the Alerts tab shows a user who keeps ending it) ----
+    if (@($r.Started).Count -and (Get-Command Add-OrbitWatchdogEvents -ErrorAction SilentlyContinue)) {
+        $ev = @($r.Started | ForEach-Object { New-OrbitWatchdogEvent -Kind 'app_restarted' -What $_.Kind -AtUtc $NowUtc -User $_.User -Count $_.Count })
+        Add-OrbitWatchdogEvents -DataDir $DataDir -Events $ev
+    }
+    return $r
+}
+
+# ---------------------------------------------------------------- T12: the service watchdog (every minute)
+$script:ServiceGuardFile = Join-Path $PSScriptRoot 'ServiceGuard.ps1'
+if (Test-Path -LiteralPath $script:ServiceGuardFile) { . $script:ServiceGuardFile }
+$script:WatchdogPath = '/api/agent/watchdog'
+$script:WatchdogSender = $null   # tests: { param($Url, $Auth, [byte[]]$Body) -> HTTP status }
+
+function Send-LiveWatchdog {
+    # POST <dashboard>/api/agent/watchdog over the push channel. Returns the HTTP status (0 = no answer).
+    param([byte[]]$Body)
+    $ch = Get-LiveChannel
+    if (-not $ch.Ok) { return 0 }
+    $url = $ch.Base + $script:WatchdogPath
+    if ($script:WatchdogSender) { return [int](& $script:WatchdogSender $url $ch.Auth $Body) }
+    Import-OrbitType -Name 'OrbitAgent.UpdateHttp' -Source (Get-OrbitHttpHelperSource)
+    [OrbitAgent.UpdateHttp]::PinnedCa = $ch.Ca
+    $r = [OrbitAgent.UpdateHttp]::Send('POST', $url, $ch.Auth, $Body, 64KB, 10000)
+    if ($r.Error) { return 0 }
+    return [int]$r.Status
+}
+
+function Invoke-LiveServiceGuard {
+    # Every minute: Orbit's services start again when stopped (ServiceGuard.ps1), then the queued events go to Orbit.
+    param([datetime]$NowUtc = [datetime]::UtcNow)
+    if (-not (Get-Command Invoke-OrbitServiceGuard -ErrorAction SilentlyContinue)) { return $null }
+    $g = Invoke-OrbitServiceGuard -DataDir $DataDir -NowUtc $NowUtc
+    foreach ($l in @($g.Lines)) { Write-LiveLog $l 'WARN' }
+    $ch = Get-LiveChannel
+    if (-not $ch.Ok) { return $g }
+    $s = Send-OrbitWatchdogQueue -DataDir $DataDir -DeviceKey $ch.Key -Send { param([byte[]]$Body) Send-LiveWatchdog -Body $Body }
+    if ($s -eq 'failed') { Write-LiveLogOnce 'watchdog-send' 'watchdog: Orbit did not take the queued events; they are sent again later' }
+    return $g
+}
+# ---- end T12 ----
 
 function Invoke-LivePush {
     # One push. Never throws, never retries. Returns sent | blocked | no_channel | throttled | refused | failed.
@@ -183,7 +278,10 @@ function Invoke-LivePush {
         $bytes = New-LivePushBody -DeviceKey $ch.Key -Kinds $Kinds -UsbEvents $UsbEvents -NowUtc $NowUtc
         $r = Send-LivePush -Body $bytes -Channel $ch
     } catch { $r = @{ Status = 0; Error = $_.Exception.Message; RetryAfter = $null } }
-    if (-not $r.Error -and $r.Status -eq 200) { return 'sent' }
+    if (-not $r.Error -and $r.Status -eq 200) {
+        if ($r.ContainsKey('Body') -and (Test-LiveUpdateWaiting $r.Body)) { [void](Start-LiveUpdateCheck -NowUtc $NowUtc) }
+        return 'sent'
+    }
     if ($r.Status -eq 429) {
         $wait = 60; $ra = 0
         if ([int]::TryParse([string]$r.RetryAfter, [ref]$ra) -and $ra -gt 0) { $wait = [math]::Min($ra, 3600) }
@@ -393,6 +491,8 @@ function Invoke-OrbitLive {
                 $st.IdleDirty = $true   # also notices "away" when the helper stopped writing
                 try { if ((Get-Item -LiteralPath $PSCommandPath).LastWriteTimeUtc -ne $stamp) { Write-LiveLog 'updated: this copy ends, the task starts the new one'; break } } catch { }
                 if (($now - $started).TotalMinutes -ge $MaxMinutes) { Write-LiveLog 'restarting (every 12 hours)'; break }
+                try { [void](Invoke-LiveSessionGuard -NowUtc $now) } catch { Write-LiveLogOnce 'guard' "session guard failed: $($_.Exception.Message)" 'ERROR' }
+                try { [void](Invoke-LiveServiceGuard -NowUtc $now) } catch { Write-LiveLogOnce 'svcguard' "service watchdog failed: $($_.Exception.Message)" 'ERROR' }
             }
             $wait = $TickSeconds
             if ($st.WaitSeconds -gt 0) { $wait = [math]::Max(1, [math]::Min($wait, $st.WaitSeconds)) }

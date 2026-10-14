@@ -193,6 +193,23 @@ export const ACTIVATION_FILTERS: { value: ActivationFilter; label: string }[] = 
   { value: 'unknown', label: 'Activation not reported' },
 ]
 
+/** "Orbit agent" filter (URL param `agent`, applied in the browser on the loaded list): a version, or "none". */
+export const NO_AGENT_FILTER = 'none'
+export function readAgentFilter(v: string | null): string {
+  return v === NO_AGENT_FILTER || (v !== null && /^\d{1,4}\.\d{1,4}\.\d{1,6}$/.test(v)) ? v : ''
+}
+export function matchesAgentFilter(d: { agent_version?: string | null }, filter: string): boolean {
+  if (!filter) return true
+  return filter === NO_AGENT_FILTER ? !d.agent_version : d.agent_version === filter
+}
+/** The versions in the loaded list, newest first ("0.10.0" after "0.9.9"). */
+export function agentVersionOptions(rows: { agent_version?: string | null }[]): string[] {
+  const key = (v: string) => v.split('.').map((n) => n.padStart(6, '0')).join('.')
+  return [...new Set(rows.map((d) => d.agent_version).filter((v): v is string => !!v && /^\d+\.\d+\.\d+$/.test(v)))].sort(
+    (a, b) => key(b).localeCompare(key(a)),
+  )
+}
+
 /** Monitors filter (URL param `monitors`, applied in the browser on the loaded list): 2 or more connected screens. */
 export const MONITOR_FILTERS: { value: 'multi'; label: string }[] = [{ value: 'multi', label: '2 or more monitors' }]
 export function readMonitorsFilter(v: string | null): 'multi' | '' {

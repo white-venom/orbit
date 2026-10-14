@@ -51,6 +51,21 @@ DEFAULTS: dict[str, Any] = {
     # The agent installer version new installs get ("Install agent", 1-hour links, Orbit Setup); "" = the newest.
     # Set on Admin > Agent updates > Releases (app/agent_releases.py).
     "agent.installer_version": "",
+    # Automatic agent updates (T1b, app/agent_auto.py; Admin > Agent updates, super admins, "confirm it's you"): the
+    # version new installs get rolls out by itself in stages (pilot devices -> 25 % -> all). pilot_device_ids [] = the
+    # devices in rooms named "Lab" or "Test". soak_hours: how long a stage runs before the next one; min_successes:
+    # devices of a stage that must run the version first (all of them when fewer); max_failures: failed devices that
+    # pause the run (any refused package pauses it at once).
+    "agent.auto_update": {
+        "enabled": False,
+        "pilot_device_ids": [],
+        "soak_hours": 24,
+        "min_successes": 2,
+        "max_failures": 2,
+    },
+    # Trading PCs (a category "protected during market hours", or an address on a trading network) get agent updates
+    # only outside market hours, manual rollouts included (app/agent_updates.py market_hold).
+    "agent.market_hours_guard": True,
     # Days each kind of history is kept before the nightly clean-up deletes it (app/retention.py; Settings > Data
     # kept, super admins). A kind missing from a stored value keeps its default.
     "retention.days": {

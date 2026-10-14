@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session, sessionmaker
 
 from . import __version__, policy_signing
+from .agent_auto import auto_update_loop
 from .agent_updates import RateLimiter
 from .agent_updates import seed_demo as seed_demo_agent_updates
 from .bootstrap import ensure_admin, warn_insecure
@@ -71,6 +72,7 @@ from .routers import (
     usage,
     users,
 )
+from .routers import agent_watchdog as agent_watchdog_routes
 from .routers import alerts as alert_routes
 from .routers import clipboard as clipboard_routes
 from .routers import device_categories as device_category_routes
@@ -183,6 +185,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 asyncio.create_task(restart_followup_loop(factory, app.state.provider, control_stop)),
                 # Data kept: old history is deleted once a night (01:30 IST), in small batches.
                 asyncio.create_task(retention_loop(factory, control_stop)),
+                # Automatic agent updates: stages, soak times, pauses (app/agent_auto.py), every minute.
+                asyncio.create_task(auto_update_loop(factory, settings, control_stop)),
             ]
             if settings.data_source == "zabbix":
                 # Work hours, app usage and PC events from agent 0.2.4 (demo mode seeds them instead).
@@ -257,6 +261,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(logons_routes.router, prefix="/api")
     app.include_router(agent_updates.agent_router, prefix="/api")
     app.include_router(agent_updates.router, prefix="/api")
+    # T12: the PCs' watchdog reports (an Orbit service stopped or disabled, the PC Helper ended again and again).
+    app.include_router(agent_watchdog_routes.agent_router, prefix="/api")
     app.include_router(agent_installer.router, prefix="/api")
     # Install Orbit on a PC by its IP, through a relay PC (importing agent_push registers the job handler).
     app.include_router(agent_push.router, prefix="/api")

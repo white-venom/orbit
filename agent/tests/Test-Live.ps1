@@ -145,6 +145,44 @@ $script:Sender = { throw 'boom' }
 $script:PushBlockedUntil = [datetime]::MinValue
 Check 'push: an exception is a failed push, not a crash' ((Invoke-LivePush -Kinds @('idle') -NowUtc $now) -eq 'failed')
 
+# ============================================================ 4b. T1b "check now": the push answer starts the update task
+$enc = New-Object Text.UTF8Encoding($false)
+$script:UpdateStarts = 0
+$script:UpdateStarter = { $script:UpdateStarts++ }
+$script:LastUpdateStart = [datetime]::MinValue
+$script:Sender = { param($Url, $Auth, [byte[]]$Body) return $script:Answer }
+$script:PushBlockedUntil = [datetime]::MinValue
+$script:Answer = @{ Status = 200; Error = $null; RetryAfter = $null; Body = $enc.GetBytes('{"stored":0,"update_waiting":false}') }
+Check 'check now: no update waiting -> the update task is not started' ((Invoke-LivePush -Kinds @('idle') -NowUtc $now) -eq 'sent' -and $script:UpdateStarts -eq 0)
+$script:Answer.Body = $enc.GetBytes('{"stored":0,"update_waiting":true}')
+Check 'check now: update_waiting -> the update task starts at once' ((Invoke-LivePush -Kinds @('idle') -NowUtc $now) -eq 'sent' -and $script:UpdateStarts -eq 1)
+[void](Invoke-LivePush -Kinds @('idle') -NowUtc $now.AddMinutes(5))
+$five = $script:UpdateStarts
+[void](Invoke-LivePush -Kinds @('idle') -NowUtc $now.AddMinutes(11))
+Check 'check now: at most once every 10 minutes' ($five -eq 1 -and $script:UpdateStarts -eq 2) "$five $($script:UpdateStarts)"
+Check 'check now: an answer that is not JSON, or an older server without the field, starts nothing' (-not (Test-LiveUpdateWaiting $enc.GetBytes('junk')) -and -not (Test-LiveUpdateWaiting $enc.GetBytes('{"stored":1}')) -and -not (Test-LiveUpdateWaiting $null))
+$script:UpdateStarter = { throw 'no such task' }
+$script:LastUpdateStart = [datetime]::MinValue
+Check 'check now: a task that cannot start is a log line, not a crash' ((Start-LiveUpdateCheck -NowUtc $now) -eq 'failed')
+$script:UpdateStarter = $null
+Check 'the session guard is loaded next to Orbit Live (SessionGuard.ps1)' ([bool](Get-Command Invoke-OrbitSessionGuard -ErrorAction SilentlyContinue))
+
+# ============================================================ 4c. T12: watchdog reports over the push channel
+Check 'the service watchdog is loaded next to Orbit Live (ServiceGuard.ps1)' ([bool](Get-Command Invoke-OrbitServiceGuard -ErrorAction SilentlyContinue))
+$script:WatchdogCalls = New-Object System.Collections.ArrayList
+$script:WatchdogSender = { param($Url, $Auth, [byte[]]$Body) [void]$script:WatchdogCalls.Add(@{ Url = $Url; Auth = $Auth; Body = (Json $Body) }); 204 }
+$code = Send-LiveWatchdog -Body ((New-Object Text.UTF8Encoding($false)).GetBytes('{"device_key":"K","events":[]}'))
+Check 'watchdog report: POST <dashboard>/api/agent/watchdog with the update identity' ($code -eq 204 -and $script:WatchdogCalls[0].Url -eq 'https://localhost:1/api/agent/watchdog' -and $script:WatchdogCalls[0].Auth -eq "Orbit-Agent $identity")
+$script:NextGuard = [datetime]::MinValue
+function Invoke-OrbitSessionGuard { param($ProgramDir, $DataDir, $NowUtc) return @{ Lines = @('session guard: test line'); Started = @([pscustomobject]@{ User = 'PC\Lata'; Kind = 'tray'; Count = 3; SessionId = 2 }) } }
+[void](Invoke-LiveSessionGuard -NowUtc $now)
+$q = @((Read-OrbitWatchdogState -DataDir $Pd).Queue)
+Check 'session guard: a PC Helper start is queued for Orbit (user, how often today)' ($q.Count -eq 1 -and $q[0].kind -eq 'app_restarted' -and $q[0].what -eq 'tray' -and $q[0].user -eq 'PC\Lata' -and $q[0].count -eq 3)
+$s = Send-OrbitWatchdogQueue -DataDir $Pd -DeviceKey 'TEST KEY/1' -Send { param([byte[]]$Body) Send-LiveWatchdog -Body $Body }
+$lastBody = $script:WatchdogCalls[$script:WatchdogCalls.Count - 1].Body
+Check 'watchdog report: the queue goes out and is emptied' ($s -eq 'sent' -and $lastBody.device_key -eq 'TEST KEY/1' -and @($lastBody.events).Count -eq 1 -and @((Read-OrbitWatchdogState -DataDir $Pd).Queue).Count -eq 0)
+$script:WatchdogSender = $null
+
 # ============================================================ 5. one step of the loop (mock collector + server)
 $script:Sent.Clear()
 $script:Answer = @{ Status = 200; Error = $null; RetryAfter = $null }

@@ -77,6 +77,14 @@ const ACTION_LABEL: Record<string, string> = {
   'agent_update.release_upload': 'Uploaded a signed agent release',
   'agent_update.release_refused': 'Agent release refused (signature or file check)',
   'agent_update.installer_version': 'Chose the installer for new installs',
+  // Automatic agent updates (the dashboard's "Automatic updates" writes the ones without a person)
+  'agent_update.auto_settings': 'Changed the automatic agent update settings',
+  'agent_update.auto_start': 'Automatic agent update started',
+  'agent_update.auto_stage': 'Automatic agent update moved to the next stage',
+  'agent_update.auto_pause': 'Automatic agent update paused',
+  'agent_update.auto_resume': 'Automatic agent update resumed',
+  'agent_update.auto_stop': 'Automatic agent update stopped (turned off)',
+  'agent_update.auto_done': 'Automatic agent update finished',
   // Phase 2: scripts, software and jobs
   'script.create': 'Added a script to the library',
   'script.update': 'Changed a script',
@@ -179,6 +187,7 @@ const TARGET_LABEL: Record<string, string> = {
   network: 'Network',
   user: 'Staff account',
   agent_rollout: 'Agent rollout',
+  agent_auto_run: 'Automatic agent update',
   agent_version: 'Agent version',
   power_schedule: 'Power schedule',
   script: 'Script',

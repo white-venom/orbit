@@ -619,6 +619,9 @@ class DeviceSummary(BaseModel):
     request_setup_version: str | None = None
     # Pending list only: what the PC sent (T6); null = no Orbit Setup / "Change details" request of its own.
     setup_request: PendingRequestOut | None = None
+    # The Orbit agent version (the newest of the Zabbix inventory's and the updater's report; agent_updates.
+    # agent_version_of); null = no Orbit agent reported one. The Devices list's "Orbit agent" column and filter.
+    agent_version: str | None = None
 
 
 class DiskOut(BaseModel):
