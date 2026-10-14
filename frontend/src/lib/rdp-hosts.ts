@@ -1,7 +1,7 @@
-// RDP hosts: the machines people work on over Remote Desktop. Rack RDP servers and shared PCs (Windows Server
+﻿// RDP hosts: the machines people work on over Remote Desktop. Rack RDP servers and shared PCs (Windows Server
 // desktops several people use) always count; a PC or server counts while someone from another machine is connected.
 // One wording everywhere (Overview, RDP page, device page): "RDP hosts", with the kinds spelled out.
-import type { DeviceDetail, DeviceType, RdpSession } from './types'
+import type { DeviceDetail, DeviceType, RdpServer, RdpSession } from './types'
 
 const HOST_KIND: Partial<Record<DeviceType, [string, string]>> = {
   rdp_server: ['RDP server', 'RDP servers'],
@@ -24,11 +24,11 @@ export function hostKinds(byType: Partial<Record<DeviceType, number>> | undefine
   return [...known, ...other].map((t) => ({ type: t, count: byType[t] ?? 0, label: hostKindLabel(t, byType[t] ?? 0) }))
 }
 
-/** "12 RDP servers · 1 shared PC" (empty string when there are none). */
+/** "12 RDP servers Â· 1 shared PC" (empty string when there are none). */
 export function hostKindsText(byType: Partial<Record<DeviceType, number>> | undefined): string {
   return hostKinds(byType)
     .map((k) => `${k.count} ${k.label}`)
-    .join(' · ')
+    .join(' Â· ')
 }
 
 /** Counts per type of a list of hosts. */
@@ -39,7 +39,7 @@ export function countByType(hosts: { type: DeviceType }[]): Partial<Record<Devic
 }
 
 export const NO_RDP_HOSTS =
-  'No RDP servers or shared PCs yet. A machine shows here once its Orbit agent reports and it has the type RDP server or Shared PC (Locations → Change type), or while someone works on it over Remote Desktop.'
+  'No RDP servers or shared PCs yet. A machine shows here once its Orbit agent reports and it has the type RDP server or Shared PC (Locations â†’ Change type), or while someone works on it over Remote Desktop.'
 
 /** A session with no client PC: someone at the machine itself. Same words as the login history (lib/logons.ts). */
 export const AT_THE_MACHINE = 'At the machine'
@@ -49,7 +49,7 @@ export const AT_THE_MACHINE = 'At the machine'
  * connected session without one is someone at the machine itself; a disconnected session has lost its client name.
  */
 export function noClientText(s: Pick<RdpSession, 'state'> & { ended_at?: string | null }): string {
-  if (s.state === 'disconnected' || s.ended_at) return '— (disconnected)'
+  if (s.state === 'disconnected' || s.ended_at) return 'â€” (disconnected)'
   return AT_THE_MACHINE
 }
 
@@ -60,7 +60,7 @@ export function clientPlaceText(s: {
   client_branch_name: string | null
   client_room_name: string | null
 }): string | null {
-  if (s.client_branch_name) return null // shown as "Branch → Room"
+  if (s.client_branch_name) return null // shown as "Branch â†’ Room"
   if (s.client_device_id) return 'No room yet'
   if (s.client_name) return 'Not in Orbit'
   return null
@@ -86,4 +86,37 @@ export function splitSessions(deviceId: number, sessions: RdpSession[]): { hoste
     hosted: sessions.filter((s) => s.server_id === deviceId),
     opened: sessions.filter((s) => s.server_id !== deviceId),
   }
+}
+
+export type HostHealth = 'ok' | 'warn' | 'crit'
+
+/** Card colour from the load: offline or CPU / RAM at 90 % or more = red, 70 % or more = amber, else green. */
+export function hostHealth(s: Pick<RdpServer, 'online' | 'cpu_pct' | 'ram_pct'>): HostHealth {
+  if (s.online === 'offline') return 'crit'
+  return loadLevel(Math.max(s.cpu_pct ?? 0, s.ram_pct ?? 0))
+}
+
+export function loadLevel(pct: number | null): HostHealth {
+  const v = pct ?? 0
+  return v >= 90 ? 'crit' : v >= 70 ? 'warn' : 'ok'
+}
+
+/** Most sessions first; ties by name. */
+export function sortBySessions(list: RdpServer[]): RdpServer[] {
+  const n = (s: RdpServer) => s.sessions_active + s.sessions_idle + s.sessions_disconnected
+  return [...list].sort((a, b) => n(b) - n(a) || a.hostname.localeCompare(b.hostname))
+}
+
+export const NO_BRANCH = 'No branch'
+
+/** Branch groups by name; inside each, the busiest host first. "No branch" last. */
+export function groupByBranch(list: RdpServer[]): [string, RdpServer[]][] {
+  const groups = new Map<string, RdpServer[]>()
+  for (const s of list) {
+    const key = s.branch_name || NO_BRANCH
+    groups.set(key, [...(groups.get(key) ?? []), s])
+  }
+  return [...groups.entries()]
+    .map(([k, v]) => [k, sortBySessions(v)] as [string, RdpServer[]])
+    .sort(([a], [b]) => (a === NO_BRANCH ? 1 : b === NO_BRANCH ? -1 : a.localeCompare(b)))
 }

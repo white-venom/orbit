@@ -1,4 +1,4 @@
-import { useState } from 'react'
+﻿import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Search } from 'lucide-react'
 import { useRdpHistory, useRdpServers, useRdpSessions, useTree } from '@/lib/queries'
@@ -7,7 +7,7 @@ import { deviceTypeLabel, onlineStatus, sessionStatus } from '@/lib/status'
 import { matchesServesFilter } from '@/lib/serves'
 import { cn } from '@/lib/utils'
 import { formatShare, stackSegments, stackTotal, type StackSegment } from '@/lib/users'
-import { countByType, hostKindsText, NO_RDP_HOSTS } from '@/lib/rdp-hosts'
+import { countByType, groupByBranch, hostHealth, hostKindsText, loadLevel, NO_RDP_HOSTS, sortBySessions, type HostHealth } from '@/lib/rdp-hosts'
 import type { RdpServer, SessionState } from '@/lib/types'
 import { Card, CardHeader } from '@/components/ui/card'
 import { ErrorState, Freshness, PageHeader, Skeleton } from '@/components/ui/feedback'
@@ -55,7 +55,7 @@ function LoadLegend({ s, cpu, ram, cpuMeasured }: { s: RdpServer; cpu: StackSegm
             <span className="size-2.5 shrink-0 rounded-sm" style={{ backgroundColor: `var(--chart-${x.slot})` }} aria-hidden />
             <span className="min-w-0 flex-1 truncate">{x.label}</span>
             <span className="text-muted">
-              CPU {cpuMeasured ? formatShare(cpu.find((c) => c.key === x.key)?.value ?? 0) : '—'} · RAM {formatShare(byKey.get(x.key)?.value ?? 0)}
+              CPU {cpuMeasured ? formatShare(cpu.find((c) => c.key === x.key)?.value ?? 0) : 'â€”'} Â· RAM {formatShare(byKey.get(x.key)?.value ?? 0)}
             </span>
           </li>
         ))}
@@ -63,7 +63,7 @@ function LoadLegend({ s, cpu, ram, cpuMeasured }: { s: RdpServer; cpu: StackSegm
           <span className="size-2.5 shrink-0 rounded-sm bg-border-strong" aria-hidden />
           <span className="min-w-0 flex-1">System and services</span>
           <span className="text-muted">
-            CPU {cpuMeasured ? formatShare(Math.max(0, (s.cpu_pct ?? 0) - stackTotal(cpu))) : '—'} · RAM{' '}
+            CPU {cpuMeasured ? formatShare(Math.max(0, (s.cpu_pct ?? 0) - stackTotal(cpu))) : 'â€”'} Â· RAM{' '}
             {formatShare(Math.max(0, (s.ram_pct ?? 0) - stackTotal(ram)))}
           </span>
         </li>
@@ -74,9 +74,40 @@ function LoadLegend({ s, cpu, ram, cpuMeasured }: { s: RdpServer; cpu: StackSegm
   )
 }
 
+
+const HEALTH_BORDER: Record<HostHealth, string> = {
+  ok: 'border-l-ok-dot',
+  warn: 'border-l-warn-dot',
+  crit: 'border-l-crit-dot',
+}
+
+
+const TILE_GRID = 'grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4'
+
+
+/** "RAM 18.2 / 32 GB" when the total is known, else just the percentage. */
+function ramText(s: RdpServer): string {
+  if (s.ram_pct == null) return `RAM ${formatPct(null)}`
+  if (!s.mem_total_mb) return `RAM ${formatPct(s.ram_pct)}`
+  const total = s.mem_total_mb / 1024
+  return `RAM ${((total * s.ram_pct) / 100).toFixed(1)} / ${total >= 10 ? Math.round(total) : total.toFixed(1)} GB`
+}
+
+function MeterBar({ pct, health }: { pct: number | null; health: HostHealth }) {
+  return (
+    <div className="h-1.5 w-full overflow-hidden rounded-sm bg-surface-3" aria-hidden>
+      <div
+        className={cn('h-full', health === 'crit' ? 'bg-crit-dot' : health === 'warn' ? 'bg-warn-dot' : 'bg-ok-dot')}
+        style={{ width: `${Math.max(0, Math.min(100, pct ?? 0))}%` }}
+      />
+    </div>
+  )
+}
+
 function ServerTile({ s }: { s: RdpServer }) {
   const total = s.sessions_active + s.sessions_idle + s.sessions_disconnected
-  const hot = (s.cpu_pct ?? 0) >= 85 || (s.ram_pct ?? 0) >= 90
+  const health = hostHealth(s)
+  const alias = s.alias?.trim()
   const loads = s.online === 'online' ? (s.user_loads ?? []) : []
   const cpu = stackSegments(loads, 'cpu')
   const ram = stackSegments(loads, 'ram')
@@ -87,33 +118,52 @@ function ServerTile({ s }: { s: RdpServer }) {
     <Link
       to={`/devices/${s.id}?tab=users`}
       className={cn(
-        'flex flex-col gap-1.5 rounded-lg border border-border bg-surface p-3 transition-colors duration-[120ms] hover:border-border-strong hover:bg-surface-2',
-        s.online === 'offline' && 'border-crit-dot',
+        'flex min-w-0 flex-col gap-1.5 rounded-lg border border-l-4 border-border bg-surface p-3 transition-colors duration-[120ms] hover:border-border-strong hover:bg-surface-2',
+        HEALTH_BORDER[health],
       )}
+      data-health={health}
     >
-      <div className="flex items-center gap-2">
-        <StatusDot status={onlineStatus[s.online]} />
-        <span className="truncate font-mono text-[12.5px] font-medium">{s.hostname}</span>
+      <div className="flex items-start gap-2">
+        <span className="mt-1 shrink-0">
+          <StatusDot status={onlineStatus[s.online]} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="break-words text-sm font-semibold leading-tight">{alias || s.hostname}</div>
+          {alias ? <div className="break-all font-mono text-xs text-muted">{s.hostname}</div> : null}
+        </div>
+      </div>
+      <div className="text-xs text-muted">
+        {s.branch_name ? (
+          <>
+            {s.branch_name}
+            {s.room_name ? <span className="text-subtle"> â†’ </span> : null}
+            {s.room_name}
+          </>
+        ) : (
+          <span className="text-subtle">No branch yet</span>
+        )}
+        {s.primary_ip ? <span className="font-mono text-subtle"> Â· {s.primary_ip}</span> : null}
       </div>
       {/* Not a rack RDP server: say what it is (a shared PC, or a PC / server someone works on over RDP now). */}
-      {s.type !== 'rdp_server' ? <div className="-mt-1 text-xs text-muted">{deviceTypeLabel[s.type]}</div> : null}
+      {s.type !== 'rdp_server' ? <div className="text-xs text-muted">{deviceTypeLabel[s.type]}</div> : null}
       {s.online === 'offline' ? (
         <div className="text-sm font-medium text-crit">Offline</div>
       ) : (
-        <>
-          <div className="flex items-baseline gap-1">
-            <span className="text-lg font-semibold">{total}</span>
-            <span className="text-xs text-subtle">{total === 1 ? 'session' : 'sessions'}</span>
-          </div>
-          <div className="flex flex-wrap gap-x-2 text-xs">
-            <span className={s.sessions_active ? 'text-ok' : 'text-subtle'}>{s.sessions_active} active</span>
-            <span className={s.sessions_idle ? 'text-warn' : 'text-subtle'}>{s.sessions_idle} idle</span>
-            <span className="text-subtle">{s.sessions_disconnected} disconnected</span>
-          </div>
-        </>
+        <div className="flex flex-wrap items-baseline gap-x-1.5 text-xs">
+          <span className="text-lg font-semibold">{total}</span>
+          <span className="text-subtle">{total === 1 ? 'session:' : 'sessions:'}</span>
+          <span className={s.sessions_active ? 'text-ok' : 'text-subtle'}>{s.sessions_active} active</span>
+          <span className="text-subtle">Â·</span>
+          <span className={s.sessions_idle ? 'text-warn' : 'text-subtle'}>{s.sessions_idle} idle</span>
+          <span className="text-subtle">Â·</span>
+          <span className="text-subtle">{s.sessions_disconnected} disconnected</span>
+        </div>
       )}
-      <div className={cn('text-xs', hot ? 'font-medium text-warn' : 'text-subtle')}>
-        CPU {formatPct(s.cpu_pct)} · RAM {formatPct(s.ram_pct)}
+      <div className="flex flex-col gap-1">
+        <div className="text-xs text-muted">CPU {formatPct(s.cpu_pct)}</div>
+        <MeterBar pct={s.cpu_pct} health={loadLevel(s.cpu_pct)} />
+        <div className="text-xs text-muted">{ramText(s)}</div>
+        <MeterBar pct={s.ram_pct} health={loadLevel(s.ram_pct)} />
       </div>
       {loads.length > 0 ? (
         <Tooltip content={<LoadLegend s={s} cpu={cpu} ram={ram} cpuMeasured={cpuMeasured} />}>
@@ -121,14 +171,14 @@ function ServerTile({ s }: { s: RdpServer }) {
             {cpuMeasured ? <StackBar label="CPU" segs={cpu} machine={s.cpu_pct} /> : null}
             <StackBar label="RAM" segs={ram} machine={s.ram_pct} />
             {top ? (
-              <div className="truncate text-xs text-muted">
-                Top: {top.username} · {cpuMeasured ? formatShare(top.cpu_pct) : `RAM ${formatShare(top.mem_pct)}`}
+              <div className="break-words text-xs text-muted">
+                Top: {top.username} Â· {cpuMeasured ? formatShare(top.cpu_pct) : `RAM ${formatShare(top.mem_pct)}`}
               </div>
             ) : null}
           </div>
         </Tooltip>
       ) : null}
-      {s.serves_branch_name ? <div className="truncate text-xs text-muted">Serves {s.serves_branch_name}</div> : null}
+      {s.serves_branch_name ? <div className="break-words text-xs text-muted">Serves {s.serves_branch_name}</div> : null}
     </Link>
   )
 }
@@ -139,7 +189,7 @@ export function RdpPage() {
   const [q, setQ] = useState('')
   const [serverId, setServerId] = useState('')
   const [branchId, setBranchId] = useState('')
-  // "Servers of branch…": filters the server tiles, the server list and the live sessions.
+  // "Servers of branchâ€¦": filters the server tiles, the server list and the live sessions.
   const [servesFilter, setServesFilter] = useState('')
   // ?state=idle etc.: the Overview "RDP sessions" numbers link here.
   const [params, setParams] = useSearchParams()
@@ -181,7 +231,7 @@ export function RdpPage() {
             shownServers
               ? [`${shownServers.filter((s) => s.online === 'online').length} of ${shownServers.length} online`, hostKindsText(countByType(shownServers))]
                   .filter(Boolean)
-                  .join(' · ')
+                  .join(' Â· ')
               : undefined
           }
           actions={
@@ -204,24 +254,39 @@ export function RdpPage() {
             </NativeSelect>
           }
         />
-        {/* Phones: one tile per row (two were half-width and cut the session counts). */}
-        <div
-          role="group"
-          aria-label="RDP host tiles"
-          className="grid grid-cols-1 gap-2 p-3 min-[480px]:grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-10"
-        >
+        {/* Wide tiles so names fit; one per row on phones. With all branches shown, tiles sit under a branch heading. */}
+        <div role="group" aria-label="RDP host tiles" className="flex flex-col gap-4 p-3">
           {servers.isError && !servers.data ? (
-            <div className="col-span-full">
-              <ErrorState error={servers.error} onRetry={() => void servers.refetch()} />
-            </div>
+            <ErrorState error={servers.error} onRetry={() => void servers.refetch()} />
           ) : shownServers ? (
             shownServers.length === 0 ? (
-              <p className="col-span-full px-1 py-4 text-sm text-muted">{noServers ? NO_RDP_HOSTS : 'No RDP host matches this filter.'}</p>
+              <p className="px-1 py-4 text-sm text-muted">{noServers ? NO_RDP_HOSTS : 'No RDP host matches this filter.'}</p>
+            ) : servesFilter ? (
+              <div className={TILE_GRID}>
+                {sortBySessions(shownServers).map((s) => (
+                  <ServerTile key={s.id} s={s} />
+                ))}
+              </div>
             ) : (
-              shownServers.map((s) => <ServerTile key={s.id} s={s} />)
+              groupByBranch(shownServers).map(([branch, list]) => (
+                <section key={branch} aria-label={branch}>
+                  <h3 className="mb-2 text-sm font-semibold text-muted">
+                    {branch} <span className="text-xs font-normal text-subtle">{list.length}</span>
+                  </h3>
+                  <div className={TILE_GRID}>
+                    {list.map((s) => (
+                      <ServerTile key={s.id} s={s} />
+                    ))}
+                  </div>
+                </section>
+              ))
             )
           ) : (
-            Array.from({ length: 10 }).map((_, i) => <Skeleton key={i} className="h-24" />)
+            <div className={TILE_GRID}>
+              {Array.from({ length: 6 }).map((_, i) => (
+                <Skeleton key={i} className="h-40" />
+              ))}
+            </div>
           )}
         </div>
       </Card>
@@ -240,7 +305,7 @@ export function RdpPage() {
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
                 <Input
                   aria-label="Search sessions"
-                  placeholder="User, PC or app (e.g. Tally)…"
+                  placeholder="User, PC or app (e.g. Tally)â€¦"
                   className="pl-8"
                   value={q}
                   onChange={(e) => setQ(e.target.value)}
@@ -289,7 +354,7 @@ export function RdpPage() {
             <div className="flex flex-wrap items-center gap-2 border-b border-border p-3">
               <div className="relative min-w-[200px] max-w-sm flex-1">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
-                <Input aria-label="Search by user" placeholder="Username…" className="pl-8" value={hq} onChange={(e) => setHq(e.target.value)} />
+                <Input aria-label="Search by user" placeholder="Usernameâ€¦" className="pl-8" value={hq} onChange={(e) => setHq(e.target.value)} />
               </div>
               <span className="text-xs text-subtle">Ended sessions (latest 200)</span>
             </div>
