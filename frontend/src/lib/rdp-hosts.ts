@@ -24,11 +24,11 @@ export function hostKinds(byType: Partial<Record<DeviceType, number>> | undefine
   return [...known, ...other].map((t) => ({ type: t, count: byType[t] ?? 0, label: hostKindLabel(t, byType[t] ?? 0) }))
 }
 
-/** "12 RDP servers Â· 1 shared PC" (empty string when there are none). */
+/** "12 RDP servers · 1 shared PC" (empty string when there are none). */
 export function hostKindsText(byType: Partial<Record<DeviceType, number>> | undefined): string {
   return hostKinds(byType)
     .map((k) => `${k.count} ${k.label}`)
-    .join(' Â· ')
+    .join(' · ')
 }
 
 /** Counts per type of a list of hosts. */
@@ -39,7 +39,7 @@ export function countByType(hosts: { type: DeviceType }[]): Partial<Record<Devic
 }
 
 export const NO_RDP_HOSTS =
-  'No RDP servers or shared PCs yet. A machine shows here once its Orbit agent reports and it has the type RDP server or Shared PC (Locations â†’ Change type), or while someone works on it over Remote Desktop.'
+  'No RDP servers or shared PCs yet. A machine shows here once its Orbit agent reports and it has the type RDP server or Shared PC (Locations → Change type), or while someone works on it over Remote Desktop.'
 
 /** A session with no client PC: someone at the machine itself. Same words as the login history (lib/logons.ts). */
 export const AT_THE_MACHINE = 'At the machine'
@@ -49,7 +49,7 @@ export const AT_THE_MACHINE = 'At the machine'
  * connected session without one is someone at the machine itself; a disconnected session has lost its client name.
  */
 export function noClientText(s: Pick<RdpSession, 'state'> & { ended_at?: string | null }): string {
-  if (s.state === 'disconnected' || s.ended_at) return 'â€” (disconnected)'
+  if (s.state === 'disconnected' || s.ended_at) return '— (disconnected)'
   return AT_THE_MACHINE
 }
 
@@ -60,7 +60,7 @@ export function clientPlaceText(s: {
   client_branch_name: string | null
   client_room_name: string | null
 }): string | null {
-  if (s.client_branch_name) return null // shown as "Branch â†’ Room"
+  if (s.client_branch_name) return null // shown as "Branch → Room"
   if (s.client_device_id) return 'No room yet'
   if (s.client_name) return 'Not in Orbit'
   return null

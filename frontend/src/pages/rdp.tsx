@@ -55,7 +55,7 @@ function LoadLegend({ s, cpu, ram, cpuMeasured }: { s: RdpServer; cpu: StackSegm
             <span className="size-2.5 shrink-0 rounded-sm" style={{ backgroundColor: `var(--chart-${x.slot})` }} aria-hidden />
             <span className="min-w-0 flex-1 truncate">{x.label}</span>
             <span className="text-muted">
-              CPU {cpuMeasured ? formatShare(cpu.find((c) => c.key === x.key)?.value ?? 0) : 'â€”'} Â· RAM {formatShare(byKey.get(x.key)?.value ?? 0)}
+              CPU {cpuMeasured ? formatShare(cpu.find((c) => c.key === x.key)?.value ?? 0) : '—'} · RAM {formatShare(byKey.get(x.key)?.value ?? 0)}
             </span>
           </li>
         ))}
@@ -63,7 +63,7 @@ function LoadLegend({ s, cpu, ram, cpuMeasured }: { s: RdpServer; cpu: StackSegm
           <span className="size-2.5 shrink-0 rounded-sm bg-border-strong" aria-hidden />
           <span className="min-w-0 flex-1">System and services</span>
           <span className="text-muted">
-            CPU {cpuMeasured ? formatShare(Math.max(0, (s.cpu_pct ?? 0) - stackTotal(cpu))) : 'â€”'} Â· RAM{' '}
+            CPU {cpuMeasured ? formatShare(Math.max(0, (s.cpu_pct ?? 0) - stackTotal(cpu))) : '—'} · RAM{' '}
             {formatShare(Math.max(0, (s.ram_pct ?? 0) - stackTotal(ram)))}
           </span>
         </li>
@@ -136,13 +136,13 @@ function ServerTile({ s }: { s: RdpServer }) {
         {s.branch_name ? (
           <>
             {s.branch_name}
-            {s.room_name ? <span className="text-subtle"> â†’ </span> : null}
+            {s.room_name ? <span className="text-subtle"> → </span> : null}
             {s.room_name}
           </>
         ) : (
           <span className="text-subtle">No branch yet</span>
         )}
-        {s.primary_ip ? <span className="font-mono text-subtle"> Â· {s.primary_ip}</span> : null}
+        {s.primary_ip ? <span className="font-mono text-subtle"> · {s.primary_ip}</span> : null}
       </div>
       {/* Not a rack RDP server: say what it is (a shared PC, or a PC / server someone works on over RDP now). */}
       {s.type !== 'rdp_server' ? <div className="text-xs text-muted">{deviceTypeLabel[s.type]}</div> : null}
@@ -153,9 +153,9 @@ function ServerTile({ s }: { s: RdpServer }) {
           <span className="text-lg font-semibold">{total}</span>
           <span className="text-subtle">{total === 1 ? 'session:' : 'sessions:'}</span>
           <span className={s.sessions_active ? 'text-ok' : 'text-subtle'}>{s.sessions_active} active</span>
-          <span className="text-subtle">Â·</span>
+          <span className="text-subtle">·</span>
           <span className={s.sessions_idle ? 'text-warn' : 'text-subtle'}>{s.sessions_idle} idle</span>
-          <span className="text-subtle">Â·</span>
+          <span className="text-subtle">·</span>
           <span className="text-subtle">{s.sessions_disconnected} disconnected</span>
         </div>
       )}
@@ -172,7 +172,7 @@ function ServerTile({ s }: { s: RdpServer }) {
             <StackBar label="RAM" segs={ram} machine={s.ram_pct} />
             {top ? (
               <div className="break-words text-xs text-muted">
-                Top: {top.username} Â· {cpuMeasured ? formatShare(top.cpu_pct) : `RAM ${formatShare(top.mem_pct)}`}
+                Top: {top.username} · {cpuMeasured ? formatShare(top.cpu_pct) : `RAM ${formatShare(top.mem_pct)}`}
               </div>
             ) : null}
           </div>
@@ -189,7 +189,7 @@ export function RdpPage() {
   const [q, setQ] = useState('')
   const [serverId, setServerId] = useState('')
   const [branchId, setBranchId] = useState('')
-  // "Servers of branchâ€¦": filters the server tiles, the server list and the live sessions.
+  // "Servers of branch…": filters the server tiles, the server list and the live sessions.
   const [servesFilter, setServesFilter] = useState('')
   // ?state=idle etc.: the Overview "RDP sessions" numbers link here.
   const [params, setParams] = useSearchParams()
@@ -231,7 +231,7 @@ export function RdpPage() {
             shownServers
               ? [`${shownServers.filter((s) => s.online === 'online').length} of ${shownServers.length} online`, hostKindsText(countByType(shownServers))]
                   .filter(Boolean)
-                  .join(' Â· ')
+                  .join(' · ')
               : undefined
           }
           actions={
@@ -305,7 +305,7 @@ export function RdpPage() {
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
                 <Input
                   aria-label="Search sessions"
-                  placeholder="User, PC or app (e.g. Tally)â€¦"
+                  placeholder="User, PC or app (e.g. Tally)…"
                   className="pl-8"
                   value={q}
                   onChange={(e) => setQ(e.target.value)}
@@ -354,7 +354,7 @@ export function RdpPage() {
             <div className="flex flex-wrap items-center gap-2 border-b border-border p-3">
               <div className="relative min-w-[200px] max-w-sm flex-1">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
-                <Input aria-label="Search by user" placeholder="Usernameâ€¦" className="pl-8" value={hq} onChange={(e) => setHq(e.target.value)} />
+                <Input aria-label="Search by user" placeholder="Username…" className="pl-8" value={hq} onChange={(e) => setHq(e.target.value)} />
               </div>
               <span className="text-xs text-subtle">Ended sessions (latest 200)</span>
             </div>
