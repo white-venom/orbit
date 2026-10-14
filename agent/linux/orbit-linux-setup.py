@@ -90,6 +90,9 @@ DEFAULT_CANDIDATES = ('192.168.5.67', '192.168.72.67')
 DATA_DIR = '/var/lib/orbit'
 STATE_FILE = DATA_DIR + '/installed.json'  # written by install-orbit-linux.sh: device_key, hostname, ...
 UPDATE_ID_FILE = DATA_DIR + '/update-id'  # this computer's Orbit identity (64 hex digits, root only)
+# Touched once the details were sent: Orbit Live (orbit-live.service) then sends this computer's hardware details at
+# once, so it is on Pending with them in seconds (agent/linux/updater/orbit_live.py).
+ENROLLED_FILE = DATA_DIR + '/enrolled-at'
 LOG_FILE = '/var/log/orbit-setup.log'
 LOCK_FILE = '/run/orbit-linux-setup.lock'
 WORK_BASE = None  # where the root-only work folder is made (None: the system's temp folder)
@@ -1167,7 +1170,20 @@ def send_enroll(server, ctx, code, details, consent, con, log):
                          EXIT_ENROLL_FAILED, e.detail, e.code)
     j = r.json() if isinstance(r.json(), dict) else {}
     log.info('Details sent (state %s)' % j.get('state'))
+    mark_enrolled(log)
     return j.get('state'), j.get('message')
+
+
+def mark_enrolled(log, path=None):
+    """Tells Orbit Live that Orbit has this computer's details now (it then sends the hardware details at once).
+    Best effort: without it they come a few seconds or minutes later."""
+    path = path or ENROLLED_FILE
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        with os.fdopen(fd, 'w') as f:
+            f.write(time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()) + '\n')
+    except OSError as exc:
+        log.info('Could not tell Orbit Live (%s): %s' % (path, exc))
 
 
 # ---------------------------------------------------------------------------------------------- the steps

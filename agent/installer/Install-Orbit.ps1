@@ -1161,6 +1161,7 @@ function Register-OrbitLiveTask {
     # never the caller), so the new files run at once. Never fails the install: without it the dashboard updates as before.
     $ps1 = Join-Path $ProgramDir 'updater\OrbitLive.ps1'
     if (-not (Test-Path -LiteralPath $ps1)) { return }
+    Enable-OrbitLockAudit   # lock / unlock events for Orbit Live and orbit.logons
     try {
         $action = New-ScheduledTaskAction -Execute $PowerShellExe -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $ps1)
         $t1 = New-ScheduledTaskTrigger -Once -At ((Get-Date).Date) -RepetitionInterval (New-TimeSpan -Minutes 5)
@@ -1175,6 +1176,22 @@ function Register-OrbitLiveTask {
         Write-Log "Scheduled task registered: $TaskPath$LiveTaskName"
         try { Start-ScheduledTask -TaskPath $TaskPath -TaskName $LiveTaskName } catch { }
     } catch { Write-Log "Task $TaskPath$LiveTaskName not registered: $($_.Exception.Message) (the dashboard still updates through Zabbix)" 'WARN' }
+}
+
+# ---------------------------------------------------------------- lock / unlock events (docs/live-updates.md)
+function Enable-OrbitLockAudit {
+    # Windows writes "workstation locked / unlocked" (Security 4800 / 4801) only with the audit subcategory "Other
+    # Logon/Logoff Events" on (off by default). Only that subcategory (by GUID: locale-safe) and only Success are turned
+    # on (it also logs RDP reconnect / disconnect 4778 / 4779 and the screen saver 4802 / 4803: a few events a day per
+    # user). Setting it again is harmless; never fails the install. -Uninstall leaves it on (harmless).
+    # -Native: tests pass a mock { param($Exe, [string[]]$Arguments) <exit code> }.
+    param([scriptblock]$Native = { param($Exe, [string[]]$Arguments) & $Exe @Arguments | Out-Null; $LASTEXITCODE })
+    try {
+        $exe = Join-Path $env:SystemRoot 'System32\auditpol.exe'
+        $code = & $Native $exe @('/set', '/subcategory:{0CCE921C-69AE-11D9-BED3-505054503030}', '/success:enable')
+        if ($code -eq 0) { Write-Log 'Audit policy: "Other Logon/Logoff Events" (Success) on, for lock / unlock events' }
+        else { Write-Log "Audit policy for lock / unlock not set (auditpol exit $code); lock / unlock then don't show" 'WARN' }
+    } catch { Write-Log "Audit policy for lock / unlock not set: $($_.Exception.Message)" 'WARN' }
 }
 
 # ---------------------------------------------------------------- restrictions (agent 0.3.0)

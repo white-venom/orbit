@@ -582,7 +582,7 @@ class PackagingTests(unittest.TestCase):
         self.assertIn('"$key" "$PREFIX/update-pubkey.txt"', sh)
         self.assertIn('systemctl enable --now orbit-agent-update.timer', sh)
         self.assertIn('systemctl disable --now orbit-agent-update.timer', sh)
-        self.assertRegex(sh, r'write_state\n\s+setup_update_timer\n\s+self_check')   # after installed.json
+        self.assertRegex(sh, r'write_state\n\s+setup_update_timer\n\s+setup_live_service\n\s+self_check')  # after installed.json
         self.assertNotRegex(sh, r'systemctl (re)?start[^\n]*orbit-agent-update\.service')  # never restarts its caller
 
 

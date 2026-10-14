@@ -701,6 +701,8 @@ export interface DeviceUser {
   state: SessionState
   logon_at: Ts | null
   idle_seconds: number | null
+  /** The screen is locked since then (Windows lock / unlock events); null = not locked, or not known. */
+  locked_at?: Ts | null
   client_name: string | null
   client_ip: string | null
   client_device_id: number | null

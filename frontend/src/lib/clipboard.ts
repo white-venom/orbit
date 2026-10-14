@@ -4,7 +4,8 @@ import { apiGet } from './api'
 import { reportQuery, type ReportFilters } from './reports'
 import type { Ts } from './types'
 
-export type ClipKind = 'text' | 'files' | 'image' | 'other' | 'excluded' | 'throttled' | 'usb'
+/** 'unsupported': a session where copies can't be recorded (a Linux Wayland session), one row per session. */
+export type ClipKind = 'text' | 'files' | 'image' | 'other' | 'excluded' | 'throttled' | 'usb' | 'unsupported'
 
 export interface ClipRow {
   id: number
@@ -26,6 +27,8 @@ export interface ClipRow {
   image_h: number | null
   drive: string | null
   has_preview: boolean
+  /** 'unsupported' rows: why copies can't be recorded there ("wayland", "no_x11"). */
+  reason?: string | null
 }
 
 export interface ClipDetail extends ClipRow {
@@ -60,7 +63,7 @@ export interface ClipFilters extends ReportFilters {
 /** At most this many days per request (the server's limit, app/clipboard.py MAX_DAYS). */
 export const CLIP_MAX_DAYS = 92
 
-export const KIND_ORDER: ClipKind[] =['text', 'files', 'image', 'other', 'usb', 'excluded', 'throttled']
+export const KIND_ORDER: ClipKind[] =['text', 'files', 'image', 'other', 'usb', 'excluded', 'throttled', 'unsupported']
 
 export const KIND_LABELS: Record<ClipKind, string> = {
   text: 'Text',
@@ -70,6 +73,14 @@ export const KIND_LABELS: Record<ClipKind, string> = {
   excluded: 'Hidden (password manager)',
   throttled: 'Limit reached',
   usb: 'Files to USB',
+  unsupported: 'Not supported',
+}
+
+/** Why copies can't be recorded in a session ('unsupported' rows). */
+export function unsupportedText(reason: string | null | undefined): string {
+  if (reason === 'wayland') return "Wayland session: copies can't be recorded"
+  if (reason === 'no_x11') return "No X11 libraries: copies can't be recorded"
+  return "Copies can't be recorded in this session"
 }
 
 export function isClipKind(v: string | null | undefined): v is ClipKind {
@@ -116,7 +127,9 @@ function filesText(n: number | null): string {
 }
 
 /** The size column: "1,234 characters", "3 files · 12.4 MB", "1920 × 1080", "5 files · 40.0 MB → E: (KINGSTON)". */
-export function sizeText(r: Pick<ClipRow, 'kind' | 'length' | 'files_count' | 'files_bytes' | 'image_w' | 'image_h' | 'drive'>): string {
+export function sizeText(
+  r: Pick<ClipRow, 'kind' | 'length' | 'files_count' | 'files_bytes' | 'image_w' | 'image_h' | 'drive'> & { reason?: string | null },
+): string {
   switch (r.kind) {
     case 'text':
       if (r.length === null) return '—'
@@ -134,6 +147,8 @@ export function sizeText(r: Pick<ClipRow, 'kind' | 'length' | 'files_count' | 'f
       return 'Not recorded'
     case 'throttled':
       return 'Limit reached'
+    case 'unsupported':
+      return unsupportedText(r.reason)
     default:
       return '—'
   }

@@ -2410,7 +2410,7 @@ def _may_follow(device: Device, old_seen: datetime | None, old_listed: bool, now
     return now - old_seen >= identity.FOLLOW_AFTER_SILENT
 
 
-def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
+def sync_hosts(db: Session, client: ZabbixClient, *, commit: bool = True) -> SyncResult:
     """Upsert Zabbix hosts that run the Orbit agent into Orbit devices.
     New hosts land as 'pending'. Identity is the BIOS serial from orbit.inventory, else the host name.
     A second host that reports the key of a device bound to another host is never linked automatically
@@ -2470,6 +2470,13 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
                     result.conflicts += 1
                     continue
         if device is None:
+            if not inv.get("device_key"):
+                from ..agent_details import pushed_twin
+
+                if pushed_twin(db, host_name):
+                    # Its details came by push (app/agent_details.py): no second, "ZABBIX-<name>" device for the same
+                    # PC. The host is bound to it once the host's own inventory names its key (never by the name alone).
+                    continue
             guess = guess_for_host(db, None, host_name, host_items, inv)
             device = Device(
                 device_key=device_key,
@@ -2586,7 +2593,8 @@ def sync_hosts(db: Session, client: ZabbixClient) -> SyncResult:
     db.flush()
     # Every subnet the agents report gets a row on the Networks page (never overwrites admin edits).
     result.networks_created = ensure_agent_networks(db)
-    db.commit()
+    if commit:  # commit=False: a pushed PC's details (app/agent_details.py), committed by the caller
+        db.commit()
     return result
 
 

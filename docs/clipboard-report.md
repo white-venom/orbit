@@ -1,7 +1,7 @@
 # Copy-paste report
 
-**Reports > Copy-paste** shows what was copied on the Windows PCs and RDP servers, by whom, from which app, and which
-files were written to USB drives. It is a record of **copies**: Windows has no paste event, so a paste can't be seen.
+**Reports > Copy-paste** shows what was copied on the Windows PCs and RDP servers (and in X11 sessions of Linux PCs, see
+"Linux" below), by whom, from which app, and which files were written to USB drives. It is a record of **copies**: Windows has no paste event, so a paste can't be seen.
 
 ## What is recorded
 
@@ -109,11 +109,41 @@ The page shows at most 92 days at a time (the Excel file too); without dates the
 The tray reads `C:\ProgramData\Orbit\policy\clipboard-log.json` (the policy engine writes it after each run) every minute.
 Without it (an older engine, or Orbit's restrictions not in use) the tray records metadata.
 
-## Linux
+## Linux (X11 sessions)
 
-Not built. What is possible: on X11 a helper in the user's session could poll the selection with `xclip` (no copy event
-exists either), metadata only; on Wayland, programs can't read another program's clipboard without focus, so a
-background recorder is not possible there. USB file writes could be watched with `inotify` on the mount points.
+The same report, the same right (`reports.clipboard`), the same 90-day retention and the same setting
+(`clipboard_log`: off / metadata / preview, default metadata). Built from two parts of the Linux agent:
+
+- **The recorder** (`/opt/orbit/clip/orbit_clip.py`, `agent/linux/clip/`), started in every desktop session by
+  `/etc/xdg/autostart/orbit-clip.desktop`, as the signed-in user. In an **X11** session the XFixes extension tells it
+  when a program takes the clipboard (a copy; nothing is polled). It asks that program which formats it offers and
+  records the same fields as the Windows tray: `text` (the number of characters and the SHA-256 of the text, read in
+  chunks so a long text never sits in memory; the first 100 characters only with `preview`), `files` (copied in a file
+  manager: how many, the names and sizes of the first 50), `image` (a picture; its size is not read, that would pull
+  the whole picture over X), `other` (the format's name), `excluded` (a password manager's copy: it offers
+  `x-kde-passwordManagerHint`, e.g. KeePassXC; nothing is read), plus the program (its process name through the XRes
+  extension, else the window in front) and the title of the window in front. The same thing copied again within 2
+  seconds counts once; more than 300 copies an hour: one "Limit reached" row. "Not recorded" (`off`): it stops
+  watching.
+- **Orbit Live** (`orbit-live.service`, root) takes the records on the local socket `/run/orbit/clip.sock`. The user
+  name is the one the kernel names for the connecting process (`SO_PEERCRED`), never a name written in the line, and
+  the session comes from that process's cgroup: a user can only add records of their own, can't read anyone's, and
+  root's own sessions are not recorded. Records wait in `/var/lib/orbit/clip-spool.jsonl` (root only, at most 1000)
+  and go to Orbit every 30 seconds (`POST /api/agent/push` "clipboard", with the machine's update identity); Orbit
+  stores them like the Windows ones (`clipboard.store_pushed`: nothing while the level is `off`, a preview only while it
+  is `preview`). Every 10 minutes it asks Orbit for the level (`GET /api/agent/live-settings`) and writes it to
+  `/run/orbit/clipboard-log`, which the recorders read every minute.
+
+**Wayland** sessions: no program may watch another program's clipboard there, so copies can't be recorded. The
+recorder sends one record for the session instead, shown in the report as **Not supported** ("Wayland session: copies
+can't be recorded"), and ends. The same with `no_x11` when the X11 libraries are missing.
+
+Not on Linux (yet): files copied to USB drives (the Windows `usb` rows), the preview of other formats than text.
+
+Lab checks (ORBIT-LAB-LNX with a desktop): sign in to an X11 session ("Ubuntu on Xorg"), copy text in the text editor,
+a file in Files, a screenshot, an entry in KeePassXC: within about a minute the report lists four rows (the last one
+"Hidden (password manager)") with the user and the program (`gnome-text-editor`, `nautilus`, ...). Sign in to a Wayland
+session: one "Not supported" row. `ls -l /run/orbit` shows `clip.sock` (srw-rw-rw-) and `clipboard-log`.
 
 ## Lab checks
 

@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { appHint, bytesText, CLIP_MAX_DAYS, clipboardExcelUrl, clipboardQuery, dayBars, isClipKind, sizeText, type ClipFilters } from './clipboard'
+import {
+  appHint,
+  bytesText,
+  CLIP_MAX_DAYS,
+  clipboardExcelUrl,
+  clipboardQuery,
+  dayBars,
+  isClipKind,
+  KIND_LABELS,
+  KIND_ORDER,
+  sizeText,
+  type ClipFilters,
+} from './clipboard'
 import { rangeError } from './reports'
 
 const base = { length: null, files_count: null, files_bytes: null, image_w: null, image_h: null, drive: null }
@@ -53,6 +65,14 @@ describe('sizeText', () => {
     expect(sizeText({ ...base, kind: 'excluded' })).toBe('Not recorded')
     expect(sizeText({ ...base, kind: 'throttled' })).toBe('Limit reached')
     expect(sizeText({ ...base, kind: 'other' })).toBe('—')
+  })
+  it('unsupported: why copies cannot be recorded in that session (Linux)', () => {
+    expect(sizeText({ ...base, kind: 'unsupported', reason: 'wayland' })).toBe("Wayland session: copies can't be recorded")
+    expect(sizeText({ ...base, kind: 'unsupported', reason: 'no_x11' })).toBe("No X11 libraries: copies can't be recorded")
+    expect(sizeText({ ...base, kind: 'unsupported' })).toBe("Copies can't be recorded in this session")
+    expect(KIND_LABELS.unsupported).toBe('Not supported')
+    expect(KIND_ORDER.at(-1)).toBe('unsupported')
+    expect(isClipKind('unsupported')).toBe(true)
   })
 })
 

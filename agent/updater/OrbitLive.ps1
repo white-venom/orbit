@@ -14,6 +14,14 @@
         23, 24, 25), through an event log watcher.
       - In use / away: the files the session helper writes to C:\ProgramData\Orbit\idle\ every 30 s. A push only when a
         session appears or goes, or crosses 5 minutes without input (not for every file write).
+      - Lock / unlock: the Security log (4800 locked, 4801 unlocked) through an event log watcher. Each
+        event goes in the push ("logons", the orbit.logons shape collectors\logons.ps1 makes of it), so the login lists
+        and the Users tab show it at once; the orbit.logons item reports the same events again (stored once). Windows
+        logs them only with the audit subcategory "Other Logon/Logoff Events" (success), which the installer turns on.
+      - The PC's details: right after Orbit Setup has sent this PC's details (it writes
+        C:\ProgramData\Orbit\details.json), and once after each install or update, it runs collectors\inventory.ps1
+        and ips.ps1 and pushes their JSON ("details"), so a new PC is on Pending with its details in seconds instead of
+        after the first Zabbix inventory. Done once per device key and agent version (live-details.json).
     A push is POST <dashboard>/api/agent/push {device_key, kinds, at, usb?} over the updater's channel: HTTPS pinned to
     the Orbit root CA (C:\Program Files\Orbit\orbit-root-ca.crt, thumbprint in installed.json), the header
     "Authorization: Orbit-Agent <update identity>" (update-id.txt), no proxy, no redirects, 3 s timeout. The TLS
@@ -56,7 +64,7 @@ $script:CollectorsDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'collectors
 $script:LogFile = Join-Path $DataDir 'live.log'
 $script:IdleDir = Join-Path $DataDir 'idle'
 $script:PushPath = '/api/agent/push'
-$script:PushKinds = @('usb', 'sessions', 'idle')
+$script:PushKinds = @('usb', 'sessions', 'idle', 'logons')
 $script:PushTimeoutMs = 3000
 $script:MaxPushBytes = 60KB          # the server takes 64 KB
 $script:MaxPushEvents = 25           # the newest; older ones come through Zabbix
@@ -72,7 +80,19 @@ $script:Src = @{
     Volume  = 'OrbitLive.Volume'
     Session = 'OrbitLive.Session'
     Idle    = @('OrbitLive.Idle.Changed', 'OrbitLive.Idle.Created', 'OrbitLive.Idle.Deleted', 'OrbitLive.Idle.Renamed')
+    Lock    = 'OrbitLive.Lock'
 }
+$script:LockWatcher = $null
+$script:MaxPushLogons = 50          # lock / unlock events waiting for the next push (older ones come through Zabbix)
+# The PC's details (Invoke-LiveDetailsStep): the marker of the last accepted push, Orbit Setup's details file (written
+# right after it enrolled this PC), and the waits after "not enrolled yet" (404): a few tries, then the next trigger.
+$script:DetailsMarker = Join-Path $DataDir 'live-details.json'
+$script:SetupDetailsFile = Join-Path $DataDir 'details.json'
+$script:DetailsRetrySeconds = @(30, 120, 300)
+$script:DetailsGiveUpMinutes = 30
+$script:DetailsTimeoutMs = 10000
+$script:CollectorTimeoutMs = 60000
+$script:DetailsRunner = $null      # tests: { param($Name) <the collector's JSON text> }
 $script:PushBlockedUntil = [datetime]::MinValue
 $script:LastLogged = @{}
 $script:SessionWatcher = $null
@@ -144,15 +164,18 @@ function Get-LiveChannel {
 }
 
 function New-LivePushBody {
-    # -> UTF-8 JSON bytes: {device_key, kinds, at, usb?: {events}}. At most MaxPushEvents events (the newest) and
-    # MaxPushBytes; what does not fit still comes through Zabbix.
-    param([string]$DeviceKey, [string[]]$Kinds, [object[]]$UsbEvents = @(), [datetime]$NowUtc = [datetime]::UtcNow)
+    # -> UTF-8 JSON bytes: {device_key, kinds, at, usb?: {events}, logons?: [...]}. At most MaxPushEvents events (the
+    # newest) and MaxPushBytes; what does not fit still comes through Zabbix.
+    param([string]$DeviceKey, [string[]]$Kinds, [object[]]$UsbEvents = @(), [datetime]$NowUtc = [datetime]::UtcNow,
+        [object[]]$Logons = @())
     $kinds = @($Kinds | Where-Object { $script:PushKinds -contains $_ } | Select-Object -Unique)
     $events = @($UsbEvents | Where-Object { $null -ne $_ } | Select-Object -Last $script:MaxPushEvents)
+    $locks = @($Logons | Where-Object { $null -ne $_ } | Select-Object -Last $script:MaxPushLogons)
     $enc = New-Object Text.UTF8Encoding($false)
     while ($true) {
         $body = [ordered]@{ device_key = $DeviceKey; kinds = $kinds; at = (ConvertTo-OrbitIso $NowUtc) }
         if ($kinds -contains 'usb' -and $events.Count -gt 0) { $body.usb = [ordered]@{ events = $events } }
+        if ($kinds -contains 'logons' -and $locks.Count -gt 0) { $body.logons = $locks }
         $bytes = $enc.GetBytes((ConvertTo-Json -InputObject $body -Depth 8 -Compress))
         if ($bytes.Length -le $script:MaxPushBytes -or $events.Count -eq 0) { return , $bytes }
         $events = @($events | Select-Object -Last ([math]::Floor($events.Count / 2)))
@@ -166,12 +189,12 @@ function Send-LivePush {
     [OrbitAgent.UpdateHttp]::PinnedCa = $Channel.Ca
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $r = [OrbitAgent.UpdateHttp]::Send('POST', $Channel.Url, $Channel.Auth, $Body, 64KB, $script:PushTimeoutMs)
-    return @{ Status = $r.Status; Error = $r.Error; RetryAfter = $r.RetryAfter }
+    return @{ Status = $r.Status; Error = $r.Error; RetryAfter = $r.RetryAfter; Body = $r.Body }
 }
 
 function Invoke-LivePush {
     # One push. Never throws, never retries. Returns sent | blocked | no_channel | throttled | refused | failed.
-    param([string[]]$Kinds, [object[]]$UsbEvents = @(), [datetime]$NowUtc = [datetime]::UtcNow)
+    param([string[]]$Kinds, [object[]]$UsbEvents = @(), [datetime]$NowUtc = [datetime]::UtcNow, [object[]]$Logons = @())
     if ($NowUtc -lt $script:PushBlockedUntil) { return 'blocked' }
     try {
         $ch = Get-LiveChannel
@@ -180,7 +203,7 @@ function Invoke-LivePush {
             $script:PushBlockedUntil = $NowUtc.AddMinutes($script:RefusedWaitMinutes)
             return 'no_channel'
         }
-        $bytes = New-LivePushBody -DeviceKey $ch.Key -Kinds $Kinds -UsbEvents $UsbEvents -NowUtc $NowUtc
+        $bytes = New-LivePushBody -DeviceKey $ch.Key -Kinds $Kinds -UsbEvents $UsbEvents -NowUtc $NowUtc -Logons $Logons
         $r = Send-LivePush -Body $bytes -Channel $ch
     } catch { $r = @{ Status = 0; Error = $_.Exception.Message; RetryAfter = $null } }
     if (-not $r.Error -and $r.Status -eq 200) { return 'sent' }
@@ -255,6 +278,56 @@ function ConvertFrom-LiveUsbOutput {
     return @($j.events | Where-Object { $null -ne $_ -and $_.PSObject.Properties['kind'] -and ([string]$_.kind) -like 'usb_*' -and $_.PSObject.Properties['key'] })
 }
 
+# ---------------------------------------------------------------- lock / unlock (pure)
+$script:LockSkipUsers = @('SYSTEM', 'LOCAL SERVICE', 'NETWORK SERVICE', 'ANONYMOUS LOGON', 'ANONYMOUS', '-')
+
+function Test-LiveSkipUser {
+    # The accounts collectors\logons.ps1 leaves out: empty, system accounts, machine accounts (...$), DWM-* and UMFD-*.
+    param([string]$User)
+    if ([string]::IsNullOrEmpty($User)) { return $true }
+    $u = $User.ToUpperInvariant()
+    if ($script:LockSkipUsers -contains $u -or $u.EndsWith('$') -or $u.StartsWith('DWM-') -or $u.StartsWith('UMFD-')) { return $true }
+    return $false
+}
+
+function Get-LiveCleanValue {
+    # Like collectors\logons.ps1: '', '-' and loopback / zero addresses are "no value".
+    param([string]$Value)
+    if ([string]::IsNullOrEmpty($Value)) { return $null }
+    $v = $Value.Trim()
+    if (@('', '-', '::1', '127.0.0.1', '0.0.0.0') -contains $v) { return $null }
+    return $v
+}
+
+function ConvertFrom-LiveLockEvent {
+    # One Security-log event 4800 (workstation locked) / 4801 (unlocked) -> the orbit.logons entry collectors\logons.ps1
+    # makes of it ({at, event, user, domain, logon_type, source_ip, source_host, logon_id}; the server stores the two
+    # copies once), or $null for another event or a system account.
+    param([int]$Id, [datetime]$TimeUtc, [string]$Xml)
+    $kind = $null
+    if ($Id -eq 4800) { $kind = 'lock' } elseif ($Id -eq 4801) { $kind = 'unlock' }
+    if (-not $kind -or -not $Xml) { return $null }
+    $data = @{}
+    try {
+        $doc = New-Object Xml.XmlDocument
+        $doc.LoadXml($Xml)
+        foreach ($n in $doc.GetElementsByTagName('Data')) { $data[$n.GetAttribute('Name')] = $n.InnerText }
+    } catch { return $null }
+    $user = if ($data.ContainsKey('TargetUserName')) { [string]$data['TargetUserName'] } else { '' }
+    if (Test-LiveSkipUser $user) { return $null }
+    $get = { param($n) if ($data.ContainsKey($n)) { Get-LiveCleanValue ([string]$data[$n]) } else { $null } }
+    return [ordered]@{
+        at          = ConvertTo-OrbitIso $TimeUtc
+        event       = $kind
+        user        = $user
+        domain      = (& $get 'TargetDomainName')
+        logon_type  = $null
+        source_ip   = $null
+        source_host = $null
+        logon_id    = (& $get 'TargetLogonId')
+    }
+}
+
 # ---------------------------------------------------------------- Windows (I/O)
 function Invoke-LiveUsbCollect {
     # collectors\usb.ps1 -KeepPending -NoSetup as a child process (exactly the Zabbix item's code; its events stay pending
@@ -298,6 +371,18 @@ function Register-LiveWatchers {
             $script:SessionWatcher.Enabled = $true
         } catch { Write-LiveLogOnce 'sub-session' "cannot watch sign-ins: $($_.Exception.Message)" }
     }
+    if (-not (Test-LiveSubscribed $script:Src.Lock)) {
+        # Lock / unlock: the Security log (SYSTEM may read it). Without the audit subcategory "Other Logon/Logoff Events"
+        # Windows writes no such events: the watcher then simply never fires.
+        try {
+            if ($script:LockWatcher) { try { $script:LockWatcher.Dispose() } catch { } }
+            $q = New-Object Diagnostics.Eventing.Reader.EventLogQuery('Security', [Diagnostics.Eventing.Reader.PathType]::LogName,
+                '*[System[(EventID=4800 or EventID=4801)]]')
+            $script:LockWatcher = New-Object Diagnostics.Eventing.Reader.EventLogWatcher($q)
+            Register-ObjectEvent -InputObject $script:LockWatcher -EventName EventRecordWritten -SourceIdentifier $script:Src.Lock | Out-Null
+            $script:LockWatcher.Enabled = $true
+        } catch { Write-LiveLogOnce 'sub-lock' "cannot watch lock / unlock: $($_.Exception.Message)" }
+    }
     $idleOk = $true
     foreach ($s in $script:Src.Idle) { if (-not (Test-LiveSubscribed $s)) { $idleOk = $false } }
     if (-not $idleOk -and (Test-Path -LiteralPath $script:IdleDir)) {
@@ -317,25 +402,210 @@ function Register-LiveWatchers {
 }
 
 function Unregister-LiveWatchers {
-    foreach ($s in @($script:Src.Device, $script:Src.Volume, $script:Src.Session) + $script:Src.Idle) {
+    foreach ($s in @($script:Src.Device, $script:Src.Volume, $script:Src.Session, $script:Src.Lock) + $script:Src.Idle) {
         try { Unregister-Event -SourceIdentifier $s -ErrorAction Stop } catch { }
     }
-    foreach ($w in @($script:SessionWatcher, $script:IdleWatcher)) { if ($w) { try { $w.Dispose() } catch { } } }
-    $script:SessionWatcher = $null; $script:IdleWatcher = $null
+    foreach ($w in @($script:SessionWatcher, $script:IdleWatcher, $script:LockWatcher)) { if ($w) { try { $w.Dispose() } catch { } } }
+    $script:SessionWatcher = $null; $script:IdleWatcher = $null; $script:LockWatcher = $null
     Get-Event -ErrorAction SilentlyContinue | Remove-Event -ErrorAction SilentlyContinue
 }
 
+function Get-LiveLockRecord {
+    # The orbit.logons entry of one queued lock / unlock event (its EventRecord), or $null.
+    param($Event)
+    try {
+        $rec = $Event.SourceEventArgs.EventRecord
+        if ($null -eq $rec) { return $null }
+        try {
+            if ($null -eq $rec.TimeCreated) { return $null }
+            return (ConvertFrom-LiveLockEvent -Id ([int]$rec.Id) -TimeUtc $rec.TimeCreated.ToUniversalTime() -Xml $rec.ToXml())
+        } finally { $rec.Dispose() }
+    } catch { return $null }
+}
+
 function Receive-LiveEvents {
-    # Takes every queued event off the queue -> @{ usb; sessions; idle } (what was hit).
-    $hit = @{ usb = $false; sessions = $false; idle = $false }
+    # Takes every queued event off the queue -> @{ usb; sessions; idle; logons; locks } (what was hit; locks: the lock /
+    # unlock entries, oldest first).
+    $hit = @{ usb = $false; sessions = $false; idle = $false; logons = $false; locks = @() }
     foreach ($ev in @(Get-Event -ErrorAction SilentlyContinue)) {
         $s = [string]$ev.SourceIdentifier
         if ($s -eq $script:Src.Device -or $s -eq $script:Src.Volume) { $hit.usb = $true }
         elseif ($s -eq $script:Src.Session) { $hit.sessions = $true }
         elseif ($s -like 'OrbitLive.Idle.*') { $hit.idle = $true }
+        elseif ($s -eq $script:Src.Lock) {
+            $l = Get-LiveLockRecord $ev
+            if ($l) { $hit.logons = $true; $hit.locks += , $l }
+        }
         try { Remove-Event -EventIdentifier $ev.EventIdentifier -ErrorAction Stop } catch { }
     }
     return $hit
+}
+
+# ---------------------------------------------------------------- the PC's details at registration
+# Right after Orbit Setup has sent this PC's details (it writes details.json then), and once after each install or update,
+# the two collectors run and their JSON goes to Orbit: POST /api/agent/push {kinds: ["details"], details: {inventory, ips}}.
+# Orbit answers created | updated | known | waiting (app/agent_details.py). 404 = Orbit doesn't know this PC yet (Orbit
+# Setup has not enrolled it, or it was installed without Orbit Setup): a few tries, then only the next trigger.
+function New-LiveDetailsState {
+    # StartedAt: the first look (also when details.json changed); SetupStamp: details.json's time at the last look.
+    return @{ Done = $false; NextAt = [datetime]::MinValue; Tries = 0; Waiting = 0; Body = $null; BodyAt = [datetime]::MinValue
+        SetupStamp = $null; StartedAt = $null }
+}
+
+function Read-LiveDetailsMarker {
+    try { return ([IO.File]::ReadAllText($script:DetailsMarker) | ConvertFrom-Json) } catch { return $null }
+}
+
+function Test-LiveDetailsSent {
+    # The marker says Orbit took this PC's details for this device key and agent version.
+    param($Marker, [string]$DeviceKey, [string]$Version)
+    if ($null -eq $Marker) { return $false }
+    $k = $Marker.PSObject.Properties['device_key']; $v = $Marker.PSObject.Properties['version']
+    return [bool]($k -and $v -and [string]$k.Value -ceq $DeviceKey -and [string]$v.Value -eq $Version)
+}
+
+function Save-LiveDetailsMarker {
+    param([string]$DeviceKey, [string]$Version, [string]$Outcome, [datetime]$NowUtc)
+    $o = [ordered]@{ device_key = $DeviceKey; version = $Version; outcome = $Outcome; sent_at = (ConvertTo-OrbitIso $NowUtc) }
+    try { [IO.File]::WriteAllText($script:DetailsMarker, (ConvertTo-Json -InputObject $o -Compress)) } catch { }
+}
+
+function Get-LiveSetupStamp {
+    # When Orbit Setup (or "Change details") last wrote details.json; $null when there is none.
+    try { if (Test-Path -LiteralPath $script:SetupDetailsFile) { return (Get-Item -LiteralPath $script:SetupDetailsFile).LastWriteTimeUtc } } catch { }
+    return $null
+}
+
+function Invoke-LiveCollectorText {
+    # collectors\<Name>.ps1 as a child process (exactly the Zabbix item's code) -> its stdout text, or '' on a timeout.
+    param([string]$Name)
+    if ($script:DetailsRunner) { return [string](& $script:DetailsRunner $Name) }
+    $ps1 = Join-Path $script:CollectorsDir ($Name + '.ps1')
+    if (-not (Test-Path -LiteralPath $ps1)) { return '' }
+    $psi = New-Object Diagnostics.ProcessStartInfo $script:PowerShellExe, ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $ps1)
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $p = [Diagnostics.Process]::Start($psi)
+    try { $p.PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
+    $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit($script:CollectorTimeoutMs)) {
+        try { $p.Kill() } catch { }
+        Write-LiveLogOnce "collector-$Name" "collectors\$Name.ps1 did not finish in 60 s"
+        return ''
+    }
+    [void]$o.Wait(2000); [void]$e.Wait(2000)
+    return [string]$o.Result
+}
+
+function New-LiveDetailsBody {
+    # -> UTF-8 JSON bytes {device_key, kinds: ["details"], at, details: {inventory, ips}}, with the collectors' JSON as they
+    # printed it (no round trip through PowerShell objects), or $null when the inventory is not a JSON object with a
+    # device_key. Without the ips part when both would not fit in MaxPushBytes; $null when the inventory alone doesn't.
+    param([string]$DeviceKey, [string]$InventoryJson, [string]$IpsJson, [datetime]$NowUtc = [datetime]::UtcNow)
+    $inv = ([string]$InventoryJson).Trim()
+    $ips = ([string]$IpsJson).Trim()
+    if (-not $inv.StartsWith('{')) { return $null }
+    try { $o = $inv | ConvertFrom-Json } catch { return $null }
+    if ($null -eq $o -or -not $o.PSObject.Properties['device_key'] -or -not [string]$o.device_key) { return $null }
+    $ipsOk = $false
+    if ($ips.StartsWith('[')) { try { [void]($ips | ConvertFrom-Json); $ipsOk = $true } catch { } }
+    $head = '{"device_key":' + (ConvertTo-Json -InputObject $DeviceKey -Compress) + ',"kinds":["details"],"at":' +
+        (ConvertTo-Json -InputObject (ConvertTo-OrbitIso $NowUtc) -Compress) + ',"details":{"inventory":' + $inv
+    $enc = New-Object Text.UTF8Encoding($false)
+    $bytes = $enc.GetBytes($head + $(if ($ipsOk) { ',"ips":' + $ips } else { '' }) + '}}')
+    if ($bytes.Length -gt $script:MaxPushBytes -and $ipsOk) { $bytes = $enc.GetBytes($head + '}}') }
+    if ($bytes.Length -gt $script:MaxPushBytes) { return $null }
+    return , $bytes
+}
+
+function Send-LiveDetails {
+    # The push channel with a longer timeout (Orbit runs its host sync for it).
+    param([byte[]]$Body, [hashtable]$Channel)
+    if ($script:Sender) { return (& $script:Sender $Channel.Url $Channel.Auth $Body) }
+    Import-OrbitType -Name 'OrbitAgent.UpdateHttp' -Source (Get-OrbitHttpHelperSource)
+    [OrbitAgent.UpdateHttp]::PinnedCa = $Channel.Ca
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $r = [OrbitAgent.UpdateHttp]::Send('POST', $Channel.Url, $Channel.Auth, $Body, 64KB, $script:DetailsTimeoutMs)
+    return @{ Status = $r.Status; Error = $r.Error; RetryAfter = $r.RetryAfter; Body = $r.Body }
+}
+
+function Get-LiveDetailsOutcome {
+    # The "details" word of Orbit's answer (bytes), or ''.
+    param($Body)
+    if ($null -eq $Body -or $Body.Length -eq 0) { return '' }
+    try {
+        $o = (New-Object Text.UTF8Encoding($false)).GetString([byte[]]$Body) | ConvertFrom-Json
+        $p = $o.PSObject.Properties['details']
+        if ($p) { return [string]$p.Value }
+    } catch { }
+    return ''
+}
+
+function Invoke-LiveDetailsStep {
+    # One look: send the PC's details when due. Never throws. Returns $null (nothing to do now) or what happened:
+    # created | updated | known | waiting | not_enrolled | refused | throttled | failed | no_channel | no_inventory | gave_up.
+    param([hashtable]$State, [datetime]$NowUtc = [datetime]::UtcNow)
+    $stamp = Get-LiveSetupStamp
+    if ($null -eq $State.StartedAt) { $State.StartedAt = $NowUtc; $State.SetupStamp = $stamp }   # the first look
+    elseif ($null -ne $stamp -and $stamp -ne $State.SetupStamp) {
+        # Orbit Setup has just sent this PC's details (or someone changed them on the PC): Orbit knows the PC now.
+        $State.SetupStamp = $stamp; $State.Done = $false; $State.Tries = 0; $State.Waiting = 0
+        $State.StartedAt = $NowUtc; $State.NextAt = $NowUtc
+    }
+    if ($State.Done -or $NowUtc -lt $State.NextAt) { return $null }
+    if (($NowUtc - $State.StartedAt).TotalMinutes -ge $script:DetailsGiveUpMinutes) {
+        $State.Done = $true
+        Write-LiveLog 'details: not sent (Orbit did not take them within 30 minutes); they come through Zabbix'
+        return 'gave_up'
+    }
+    $ch = Get-LiveChannel
+    if (-not $ch.Ok) { $State.NextAt = $NowUtc.AddMinutes(1); return 'no_channel' }
+    if (Test-LiveDetailsSent (Read-LiveDetailsMarker) $ch.Key $script:OrbitVersion) { $State.Done = $true; return 'known' }
+    if ($null -eq $State.Body -or ($NowUtc - $State.BodyAt).TotalMinutes -ge 10) {
+        $State.Body = New-LiveDetailsBody -DeviceKey $ch.Key -InventoryJson (Invoke-LiveCollectorText 'inventory') -IpsJson (Invoke-LiveCollectorText 'ips') -NowUtc $NowUtc
+        $State.BodyAt = $NowUtc
+    }
+    if ($null -eq $State.Body) {
+        $State.Done = $true
+        Write-LiveLogOnce 'details-inventory' 'details: the inventory collector gave no usable JSON; they come through Zabbix'
+        return 'no_inventory'
+    }
+    try { $r = Send-LiveDetails -Body $State.Body -Channel $ch } catch { $r = @{ Status = 0; Error = $_.Exception.Message; RetryAfter = $null } }
+    $status = [int]$r.Status
+    if (-not $r.Error -and $status -eq 200) {
+        $outcome = Get-LiveDetailsOutcome $(if ($r.ContainsKey('Body')) { $r.Body } else { $null })
+        if (@('created', 'updated', 'known') -contains $outcome) {
+            $State.Done = $true
+            Save-LiveDetailsMarker -DeviceKey $ch.Key -Version $script:OrbitVersion -Outcome $outcome -NowUtc $NowUtc
+            if ($outcome -ne 'known') { Write-LiveLog "details: sent to Orbit ($outcome)" }
+            return $outcome
+        }
+        # waiting (or an older Orbit that ignores the kind): a few more tries a minute apart.
+        $State.Waiting++
+        if ($State.Waiting -ge 5) { $State.Done = $true } else { $State.NextAt = $NowUtc.AddMinutes(1) }
+        return 'waiting'
+    }
+    if ($status -eq 404) {
+        # Not enrolled yet: Orbit Setup sends the details a moment after the installer; details.json then starts a try at once.
+        $State.Tries++
+        if ($State.Tries -gt $script:DetailsRetrySeconds.Count) { $State.NextAt = [datetime]::MaxValue }
+        else { $State.NextAt = $NowUtc.AddSeconds($script:DetailsRetrySeconds[$State.Tries - 1]) }
+        return 'not_enrolled'
+    }
+    if ($status -eq 429) {
+        $wait = 60; $ra = 0
+        if ([int]::TryParse([string]$r.RetryAfter, [ref]$ra) -and $ra -gt 0) { $wait = [math]::Min($ra, 3600) }
+        $State.NextAt = $NowUtc.AddSeconds($wait)
+        return 'throttled'
+    }
+    if (@(401, 403, 409, 413, 422) -contains $status) {
+        $State.NextAt = [datetime]::MaxValue   # until the next trigger (details.json) or the next start
+        Write-LiveLogOnce 'details-refused' "details: Orbit refused them (HTTP $status); they come through Zabbix"
+        return 'refused'
+    }
+    $State.NextAt = $NowUtc.AddMinutes(1)
+    Write-LiveLogOnce 'details-failed' "details: push failed: $(if ($r.Error) { $r.Error } else { "HTTP $status" }) (tried again in a minute)"
+    return 'failed'
 }
 
 # ---------------------------------------------------------------- the loop
@@ -346,6 +616,13 @@ function Invoke-LiveStep {
     if ($Hits.usb) { $State.Dirty.usb = $true }
     if ($Hits.sessions) { $State.Dirty.sessions = $true; $State.IdleDirty = $true }
     if ($Hits.idle) { $State.IdleDirty = $true }
+    if ($Hits.ContainsKey('logons') -and $Hits.logons) {
+        # Lock / unlock entries wait for the next "logons" push (at most MaxPushLogons, the newest).
+        if (-not $State.ContainsKey('Locks')) { $State.Locks = New-Object Collections.ArrayList }
+        foreach ($l in @($Hits.locks)) { if ($null -ne $l) { [void]$State.Locks.Add($l) } }
+        while ($State.Locks.Count -gt $script:MaxPushLogons) { $State.Locks.RemoveAt(0) }
+        if ($State.Locks.Count -gt 0) { $State.Dirty.logons = $true }
+    }
     if ($State.IdleDirty -and ($NowUtc - $State.IdleCheckAt).TotalSeconds -ge $script:IdleCheckSeconds) {
         $State.IdleCheckAt = $NowUtc; $State.IdleDirty = $false
         $cur = Get-LiveIdleState -Files (& $ReadIdle) -NowUtc $NowUtc
@@ -363,13 +640,19 @@ function Invoke-LiveStep {
         # Nothing new (another kind of device, or the minute's Zabbix run took it a moment earlier with nothing left).
         if ($events.Count -eq 0) { $kinds = @($kinds | Where-Object { $_ -ne 'usb' }) }
     }
+    $logons = @()
+    if ($kinds -contains 'logons') {
+        if ($State.ContainsKey('Locks')) { $logons = @($State.Locks.ToArray()); $State.Locks.Clear() }
+        if ($logons.Count -eq 0) { $kinds = @($kinds | Where-Object { $_ -ne 'logons' }) }
+    }
     if ($kinds.Count -eq 0) { return $null }
-    return (Invoke-LivePush -Kinds $kinds -UsbEvents $events -NowUtc $NowUtc)
+    return (Invoke-LivePush -Kinds $kinds -UsbEvents $events -NowUtc $NowUtc -Logons $logons)
 }
 
 function New-LiveState {
-    return @{ Dirty = @{ usb = $false; sessions = $false; idle = $false }; LastSent = @{}; IdlePrev = $null
-        IdleCheckAt = [datetime]::MinValue; IdleDirty = $true; WaitSeconds = 0 }
+    return @{ Dirty = @{ usb = $false; sessions = $false; idle = $false; logons = $false }; LastSent = @{}; IdlePrev = $null
+        IdleCheckAt = [datetime]::MinValue; IdleDirty = $true; WaitSeconds = 0; Locks = (New-Object Collections.ArrayList)
+        Details = (New-LiveDetailsState) }
 }
 
 function Invoke-OrbitLive {
@@ -402,10 +685,14 @@ function Invoke-OrbitLive {
                 # One plug fires several events, and the drive letter comes a moment later: let them settle.
                 Start-Sleep -Milliseconds 1500
                 $more = Receive-LiveEvents
-                foreach ($k in 'sessions', 'idle') { if ($more[$k]) { $hits[$k] = $true } }
+                foreach ($k in 'sessions', 'idle', 'logons') { if ($more[$k]) { $hits[$k] = $true } }
+                $hits.locks = @($hits.locks) + @($more.locks)
             }
             try { [void](Invoke-LiveStep -State $st -Hits $hits -NowUtc ([datetime]::UtcNow) -ReadIdle $readIdle) }
             catch { Write-LiveLogOnce 'step' "step failed: $($_.Exception.Message)" 'ERROR' }
+            # The PC's details: at the start, and right after Orbit Setup has sent this PC's details.
+            try { [void](Invoke-LiveDetailsStep -State $st.Details -NowUtc ([datetime]::UtcNow)) }
+            catch { Write-LiveLogOnce 'details' "details failed: $($_.Exception.Message)" 'ERROR' }
         }
     } finally {
         Unregister-LiveWatchers

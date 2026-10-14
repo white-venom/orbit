@@ -15,6 +15,11 @@ Data path
   once per device (`key`). A preview is kept only when the device's clipboard_log is "preview" now (a record from a
   PC whose policy says otherwise loses it); a device whose clipboard_log is enforced "off" gets nothing stored (its
   tray may still send records: an older engine or a missing policy file, audit #30).
+- Linux PCs (X11 sessions only): the agent's per-session recorder (agent/linux/clip/orbit_clip.py) hands each copy to
+  the root live service over a local socket (the user name from the kernel's peer credentials, never from the line),
+  which pushes the records (POST /api/agent/push "clipboard", the PC's update identity): store_pushed applies the same
+  checks, level and dedupe. A Wayland session, where no program may watch another one's clipboard, is one row of kind
+  "unsupported" (`format_name` "wayland").
 - One user's bad line can't stop the report (audit #26): every number is clamped to its column, each device is stored
   in its own SAVEPOINT (a failing one is retried record by record, then skipped and logged), and the run's bookmark
   always moves on.
@@ -68,7 +73,9 @@ LOOP_SECONDS = 60
 HISTORY_OVERLAP = 90  # seconds read again at the start of each window (values that arrived late)
 FIRST_LOOKBACK = 24 * 3600  # the first run after a start
 COPY_KINDS = ("text", "files", "image", "other", "excluded")
-KINDS = (*COPY_KINDS, "throttled", "usb")
+# "unsupported": a session where copies can't be recorded (a Linux Wayland session), one row per session; `fmt`: why.
+KINDS = (*COPY_KINDS, "throttled", "usb", "unsupported")
+UNSUPPORTED_REASONS = ("wayland", "no_x11")
 KIND_TEXT = {
     "text": "Text",
     "files": "Files",
@@ -77,6 +84,7 @@ KIND_TEXT = {
     "excluded": "Hidden (password manager)",
     "throttled": "Limit reached",
     "usb": "Files to USB",
+    "unsupported": "Not supported",
 }
 MAX_RECORDS = 1000  # per value (the collector sends about 200)
 MAX_FILES = 50
@@ -137,6 +145,15 @@ def _files(raw: Any) -> list[dict[str, Any]] | None:
     return out
 
 
+def _format_name(kind: str, fmt: Any) -> str | None:
+    """kind "other": the clipboard format's name; kind "unsupported": why (UNSUPPORTED_REASONS, else "unknown")."""
+    if kind == "other":
+        return _text(fmt, 64)
+    if kind == "unsupported":
+        return fmt if fmt in UNSUPPORTED_REASONS else "unknown"
+    return None
+
+
 def record_key(r: dict[str, Any]) -> str:
     """The dedupe key of one record: the same copy read twice (a value read again, a collector run repeated) is
     stored once."""
@@ -184,7 +201,7 @@ def parse_record(raw: Any) -> dict[str, Any] | None:
         "files_count": _int(raw.get("count"), high=INT32_MAX) if kind in ("files", "usb") else None,
         "files_bytes": _int(raw.get("bytes")) if kind in ("files", "usb") else None,
         "image_wh": f"{w}x{h}" if kind == "image" and w and h else None,
-        "format_name": _text(raw.get("fmt"), 64) if kind == "other" else None,
+        "format_name": _format_name(kind, raw.get("fmt")),
         "preview": _text(raw.get("preview"), PREVIEW_MAX) if kind == "text" else None,
         "drive": _text(raw.get("drive"), 64) if kind == "usb" else None,
     }
@@ -403,6 +420,27 @@ def run_zabbix_clipboard(db: Session, client: Any, state: ClipState, now: dateti
     return res
 
 
+def store_pushed(db: Session, d: Device, value: Any, now: datetime | None = None) -> int:
+    """Copy records an agent pushes itself (the Linux agent's X11 recorder, through its live service: POST
+    /api/agent/push "clipboard", app/agent_push_data.py), in the orbit.clipboard shape. Checked, clipped, deduplicated
+    and stored exactly like a Zabbix value (the push time stands in for the value's clock): nothing while the device's
+    clipboard_log is "off", a preview only while it is "preview". Commits. Returns how many records were new."""
+    now = now or utcnow()
+    clock = int(now.timestamp())
+    by_key: dict[str, dict[str, Any]] = {}
+    for rec in parse_value(value):
+        by_key.setdefault(rec["key"], clamp_at(rec, clock))
+    if not by_key:
+        return 0
+    level = clipboard_levels(db, [d], now).get(d.id)
+    if level == "off":
+        return 0
+    res = ClipResult()
+    _store_device(db, d.id, list(by_key.values()), now, level == "preview", res)
+    db.commit()
+    return res.added
+
+
 async def clipboard_loop(
     factory: sessionmaker[Session], provider: Provider, settings: Settings, stop: asyncio.Event
 ) -> None:
@@ -524,6 +562,7 @@ def row_out(e: ClipboardEvent, d: Device | None) -> dict[str, Any]:
         "image_h": h,
         "drive": e.drive,
         "has_preview": e.preview is not None,
+        "reason": e.format_name if e.kind == "unsupported" else None,  # why copies can't be recorded there
     }
 
 

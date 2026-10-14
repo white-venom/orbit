@@ -28,7 +28,7 @@ from .reports import FromQ, ToQ, UserQ, _filter_names, _meta, _xlsx
 
 router = APIRouter(tags=["reports"])
 ClipDep = Annotated[User, Depends(require_permission("reports.clipboard"))]
-ClipKind = Literal["text", "files", "image", "other", "excluded", "throttled", "usb"]
+ClipKind = Literal["text", "files", "image", "other", "excluded", "throttled", "usb", "unsupported"]
 KindQ = Annotated[ClipKind | None, Query()]
 
 
@@ -51,6 +51,7 @@ class ClipRowOut(BaseModel):
     image_h: int | None
     drive: str | None  # usb: "E: (KINGSTON)"
     has_preview: bool
+    reason: str | None = None  # unsupported: why copies can't be recorded there ("wayland": a Linux Wayland session)
 
 
 class ClipFileOut(BaseModel):

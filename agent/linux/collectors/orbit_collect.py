@@ -3400,7 +3400,59 @@ def usb_reconcile(state, entries, sessions, now, boot_id, boot_ts, user=None, ga
     return events, {'snapshot_at': now, 'boot_id': boot_id, 'present': present, 'seen': seen}
 
 
+USB_KEEP_PENDING = False   # "orbit.usb --keep-pending": the live service's run (agent/linux/updater/orbit_live.py)
+USB_LOCK_WAIT_S = 5
+
+
+def usb_state_lock(wait_s=USB_LOCK_WAIT_S):
+    """One run at a time on the USB state (the Zabbix item and the live service's run can meet): an open lock file
+    (flock), None without fcntl or as root (no state then), False when another run held it for wait_s."""
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    if is_root():
+        return None
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        fd = os.open(os.path.join(STATE_DIR, 'usb-state.lock'), flags, 0o600)
+    except OSError:
+        return None
+    until = time.time() + wait_s
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except OSError:
+            if time.time() >= until:
+                os.close(fd)
+                return False
+            time.sleep(0.1)
+
+
+def split_usb_pending(pending, events, keep_pending=False, max_events=50):
+    """(what this run prints, what stays pending). A normal (Zabbix) run prints up to max_events and keeps the rest;
+    --keep-pending (the live service's run) prints them too but keeps them all pending, so the next Zabbix run reports
+    them again (the server stores each key once) and a push that gets lost loses nothing."""
+    allev = list(pending) + list(events)
+    if keep_pending:
+        return allev[-max_events:], allev[-500:]
+    return allev[:max_events], allev[max_events:][-500:]
+
+
 def collect_usb():
+    lock = usb_state_lock()
+    if lock is False:
+        return {'v': 1, 'events': [], 'present': None, 'logs': None,
+                'error': 'busy: another run is reading the USB devices'}
+    try:
+        return _collect_usb()
+    finally:
+        if lock:
+            os.close(lock)
+
+
+def _collect_usb():
     now = time.time()
     out = {'v': 1, 'events': [], 'present': None, 'logs': None, 'error': None}
     raw = load_state_json(USB_STATE_FILE)
@@ -3428,9 +3480,7 @@ def collect_usb():
         pass
     events, new_state = usb_reconcile(state, entries, sessions, now, boot_id, boot_ts or now, user)
     pending = list((state or {}).get('pending') or [])
-    allev = pending + events
-    out['events'] = allev[:50]
-    new_state['pending'] = allev[50:][-500:]
+    out['events'], new_state['pending'] = split_usb_pending(pending, events, USB_KEEP_PENDING)
     try:
         write_state(USB_STATE_FILE, to_json(new_state))
     except Exception as e:
@@ -3516,9 +3566,12 @@ def run_item(key, debug=False):
 
 
 def main(argv):
+    global USB_KEEP_PENDING
     args = list(argv[1:])
     debug = '--debug' in args
-    args = [a for a in args if a != '--debug']
+    if '--keep-pending' in args:   # orbit.usb run by the live service (orbit_live.py): its events stay pending too
+        USB_KEEP_PENDING = True
+    args = [a for a in args if a not in ('--debug', '--keep-pending')]
     if not args or args[0] in ('-h', '--help'):
         sys.stdout.write(__doc__ + '\n')
         return 0

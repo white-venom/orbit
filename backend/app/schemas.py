@@ -412,6 +412,9 @@ class DeviceUserOut(BaseModel):
     state: SessionState
     logon_at: Ts | None = None
     idle_seconds: int | None = None
+    # The screen is locked since then (the newest lock of this user with no unlock after it, since the logon; Windows
+    # 4800 / 4801 through orbit.logons and Orbit Live). null = not locked, or not known.
+    locked_at: Ts | None = None
     client_name: str | None = None
     client_ip: str | None = None
     client_device_id: int | None = None

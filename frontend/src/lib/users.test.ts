@@ -7,6 +7,7 @@ import {
   formatMemMb,
   formatShare,
   hasUsersView,
+  lockedView,
   sortUsersByCpu,
   stackSegments,
   stackTotal,
@@ -123,5 +124,20 @@ describe('users view helpers', () => {
       slot: 5,
     })
     expect(stackSegments([], 'cpu')).toEqual([])
+  })
+})
+
+describe('lockedView', () => {
+  const now = Date.parse('2026-10-13T09:30:00Z')
+  it('says "Locked" with since when for a signed-in session whose screen is locked', () => {
+    const v = lockedView({ locked_at: '2026-10-13T09:18:00Z', state: 'active' }, now)
+    expect(v?.status).toEqual({ kind: 'unknown', label: 'Locked' })
+    expect(v?.since).toBe('locked 12m')
+  })
+  it('nothing when not locked, not known, or disconnected (that state says more)', () => {
+    expect(lockedView({ locked_at: null, state: 'active' }, now)).toBeNull()
+    expect(lockedView({ state: 'idle' }, now)).toBeNull()
+    expect(lockedView({ locked_at: '2026-10-13T09:18:00Z', state: 'disconnected' }, now)).toBeNull()
+    expect(lockedView({ locked_at: 'not a time', state: 'active' }, now)).toBeNull()
   })
 })

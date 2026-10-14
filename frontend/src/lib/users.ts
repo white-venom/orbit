@@ -1,7 +1,7 @@
 // Helpers for the logged-in users view (agent item orbit.users): formatting and the stacked
 // per-user bars on the RDP page. Unknown values render as an em dash, never as 0.
-import { DASH } from './format'
-import { isRdpOnly } from './status'
+import { DASH, formatDuration } from './format'
+import { isRdpOnly, type StatusView } from './status'
 import type { DeviceType, DiscoveredBy, DeviceUser, Process, UserApp, UserLoad } from './types'
 
 const USER_TYPES: DeviceType[] = ['pc', 'server', 'rdp_server', 'shared_pc', 'rdp_client']
@@ -51,6 +51,18 @@ export function measuredOver(windowS: number | null | undefined): string {
     return 'the last minute'
   }
   return `a ${Math.max(1, Math.round(windowS))}-second sample`
+}
+
+/** The State column of a session whose screen is locked (Windows lock / unlock events): "Locked" and "locked 12 min"
+ * under it. null when it isn't locked, the lock is not known, or the session is disconnected (that state says more). */
+export function lockedView(
+  u: Pick<DeviceUser, 'locked_at' | 'state'>,
+  now: number,
+): { status: StatusView; since: string } | null {
+  if (!u.locked_at || u.state === 'disconnected') return null
+  const at = Date.parse(u.locked_at)
+  if (Number.isNaN(at)) return null
+  return { status: { kind: 'unknown', label: 'Locked' }, since: `locked ${formatDuration(Math.max(0, (now - at) / 1000))}` }
 }
 
 /** Busiest CPU first, then memory; stable by session id. */
