@@ -95,6 +95,17 @@ export function watchPage(page: Page) {
   }
 }
 
+/**
+ * A Devices list filter that sits behind "More filters" (Category, Antivirus, Windows activation, Remote control,
+ * Monitors, Wake from sleep, Orbit agent version): opens the popover if it is closed and returns the filter's select.
+ */
+export async function moreFilter(page: Page, name: string) {
+  const group = page.getByRole('group', { name: 'More filters' })
+  if ((await group.count()) === 0) await page.getByRole('button', { name: /^More filters/ }).click()
+  await expect(group).toBeVisible()
+  return page.getByRole('combobox', { name, exact: true })
+}
+
 /** Waits until data is loaded: no skeletons and no requests in flight. */
 export async function settle(page: Page) {
   await page.waitForLoadState('networkidle')

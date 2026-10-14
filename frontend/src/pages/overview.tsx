@@ -96,7 +96,7 @@ export function OverviewPage() {
           {d && (d.pending_devices > 0 || d.unknown_devices > 0) && can('devices.manage') ? (
             <Link
               to="/pending"
-              className="mb-4 flex items-center gap-3 rounded-lg border border-border bg-warn-soft px-4 py-2.5 text-base text-warn transition-colors duration-[120ms] hover:border-warn-dot"
+              className="mb-4 flex items-center gap-3 rounded-lg bg-warn-soft px-4 py-2.5 text-base text-warn transition-colors duration-[120ms] hover:bg-warn-soft/70 max-sm:min-h-11"
             >
               <Inbox className="size-4 shrink-0" aria-hidden />
               <span className="flex-1">
@@ -121,12 +121,16 @@ export function OverviewPage() {
             </Link>
           ) : null}
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {/* One card for all the key numbers (hairlines between them, not a box each). The grid is pulled 1 px out on the
+              right and bottom so the tiles' last hairlines are clipped by the card. Two columns on a phone. */}
+          <Card className="overflow-hidden">
+            <div className="-mb-px -mr-px grid grid-cols-2 xl:grid-cols-4">
             {/* Each small number under a tile opens the list behind it (e.g. "3 offline" → the offline devices). */}
             {/* A broker's first question: are the exchanges reachable? */}
             <StatTile
               label="Trading lines up"
               icon={<Landmark />}
+              flat
               loading={!d}
               value={exchangeLines?.up}
               of={exchangeLines?.total}
@@ -138,6 +142,7 @@ export function OverviewPage() {
             <StatTile
               label="Systems up"
               icon={<Monitor />}
+              flat
               loading={!d}
               value={d?.systems.online}
               of={d?.systems.total}
@@ -162,6 +167,7 @@ export function OverviewPage() {
             <StatTile
               label="RDP hosts up"
               icon={<ServerCog />}
+              flat
               loading={!d}
               value={d?.rdp_servers.online}
               of={d?.rdp_servers.total}
@@ -181,6 +187,7 @@ export function OverviewPage() {
             <StatTile
               label="RDP sessions"
               icon={<Users />}
+              flat
               loading={!d}
               value={d ? d.rdp_servers.sessions_active + d.rdp_servers.sessions_idle + d.rdp_servers.sessions_disconnected : undefined}
               to={can('rdp.view') ? '/rdp' : undefined}
@@ -198,6 +205,7 @@ export function OverviewPage() {
             <StatTile
               label="Internet OK"
               icon={<Globe />}
+              flat
               loading={!d}
               value={d?.internet.internet_ok}
               of={
@@ -232,6 +240,7 @@ export function OverviewPage() {
             <StatTile
               label="Internet lines up"
               icon={<Cable />}
+              flat
               loading={!d}
               value={internetLines?.up}
               of={internetLines?.total}
@@ -243,6 +252,7 @@ export function OverviewPage() {
             <StatTile
               label="Firewalls healthy"
               icon={<ShieldCheck />}
+              flat
               loading={!d}
               value={d?.firewalls.ok}
               of={d?.firewalls.total}
@@ -259,18 +269,19 @@ export function OverviewPage() {
                   : undefined
               }
             />
-          </div>
+            </div>
+          </Card>
 
           {/* Left: branches, then the top data users (the branches card alone left the column mostly empty); right:
               the recent events, with no inner scroll box that cut the last line in half (QA 2026-10-04). */}
-          <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] xl:items-start">
-            <div className="flex min-w-0 flex-col gap-4">
+          <div className="mt-5 grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] xl:items-start">
+            <div className="flex min-w-0 flex-col gap-5">
               <Card>
                 <CardHeader title="Branches" description="Online systems per branch" />
                 <div className="flex flex-col">
                   {!d
                     ? Array.from({ length: 4 }).map((_, i) => (
-                        <div key={i} className="flex items-center gap-3 border-b border-border px-4 py-3 last:border-0">
+                        <div key={i} className="flex items-center gap-3 px-4 py-3">
                           <Skeleton className="w-32" />
                           <Skeleton className="flex-1" />
                         </div>
@@ -300,7 +311,7 @@ export function OverviewPage() {
                             <UpBar online={b.online} total={b.total} />
                           </>
                         )
-                        const cls = 'grid grid-cols-[minmax(0,160px)_1fr] items-center gap-4 border-b border-border px-4 py-2.5 text-left last:border-0'
+                        const cls = 'grid w-full grid-cols-[minmax(0,160px)_1fr] items-center gap-4 px-4 py-2.5 text-left'
                         // Only clickable when the user may open the device list.
                         return can('devices.view') ? (
                           <button
@@ -354,7 +365,7 @@ export function OverviewPage() {
                           </Tooltip>
                         </>
                       )
-                      const cls = 'flex items-start gap-2.5 border-b border-border px-4 py-2.5 last:border-0'
+                      const cls = 'flex items-start gap-2.5 px-4 py-2.5'
                       return (
                         <li key={e.id}>
                           {to ? (
@@ -369,10 +380,10 @@ export function OverviewPage() {
                     })}
                   </ul>
                   {d.recent_events.length > EVENTS_SHOWN ? (
-                    <div className="border-t border-border px-4 py-2">
+                    <div className="px-4 pb-2 pt-1">
                       <button
                         type="button"
-                        className="inline-flex items-center gap-1 text-sm font-medium text-link hover:underline"
+                        className="inline-flex items-center gap-1 text-sm font-medium text-link hover:underline max-sm:min-h-11"
                         aria-expanded={allEvents}
                         onClick={() => setAllEvents((v) => !v)}
                       >

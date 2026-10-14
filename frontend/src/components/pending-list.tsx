@@ -125,7 +125,8 @@ export function PendingListSection<T>({
 
   return (
     <section className="rounded-lg border border-border bg-surface" aria-labelledby={`${bodyId}-title`}>
-      <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border px-4 py-2">
+      {/* Title and tools share one quiet block; the only hairline sits above the table. */}
+      <div className="flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 pb-1 pt-2">
         <div className="min-w-0 flex-[1_1_12rem]">
           <h2 id={`${bodyId}-title`} className="text-md font-medium">
             <button
@@ -133,7 +134,7 @@ export function PendingListSection<T>({
               aria-expanded={open}
               aria-controls={bodyId}
               onClick={toggle}
-              className="-ml-1 inline-flex max-w-full items-center gap-2 rounded-sm px-1 text-left hover:text-link focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+              className="-ml-1 inline-flex max-w-full items-center gap-2 rounded-sm px-1 text-left max-sm:min-h-11 hover:text-link focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
             >
               <ChevronRight className={cn('size-4 shrink-0 text-subtle transition-transform duration-[120ms]', open && 'rotate-90')} aria-hidden />
               <span className="truncate">{title}</span>
@@ -151,10 +152,10 @@ export function PendingListSection<T>({
       <div id={bodyId} hidden={!open}>
         {open ? (
           <>
-            <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
+            <div className={cn('flex flex-wrap items-center gap-2 px-4 pb-3 pt-2', !narrowed && 'border-b border-border')}>
               <div className="relative w-full sm:w-72">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
-                <Input type="search" aria-label={searchLabel} placeholder="Search…" className="pl-8" value={q} onChange={(e) => setQ(e.target.value)} />
+                <Input type="search" aria-label={searchLabel} placeholder="Search…" className="pl-8 max-sm:h-11" value={q} onChange={(e) => setQ(e.target.value)} />
               </div>
               {filters.length || date ? (
                 <FiltersPopover title={`Filter: ${title}`} rows={all} filters={filters} date={date ?? null} state={state} onChange={setState} />
@@ -162,7 +163,7 @@ export function PendingListSection<T>({
               {toolbarExtra}
             </div>
             {narrowed ? (
-              <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-4 py-2" role="group" aria-label={`Active filters: ${title}`}>
+              <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-4 pb-3" role="group" aria-label={`Active filters: ${title}`}>
                 {searching ? <FilterChip label={`Search: “${q.trim()}”`} onRemove={() => setQ('')} /> : null}
                 {pageFilter ? <FilterChip label={pageFilter.chip} onRemove={pageFilter.clear} /> : null}
                 {chips.map((c) => (
@@ -207,13 +208,13 @@ export function PendingListSection<T>({
 
 function FilterChip({ label, onRemove }: { label: string; onRemove: () => void }) {
   return (
-    <span className="inline-flex h-6 max-w-full items-center gap-1 rounded-sm bg-surface-2 pl-2 pr-0.5 text-xs text-text">
+    <span className="inline-flex h-6 max-w-full items-center gap-1 rounded-sm bg-surface-2 pl-2 pr-0.5 text-xs text-text max-sm:h-9">
       <span className="truncate">{label}</span>
       <button
         type="button"
         aria-label={`Remove ${label}`}
         onClick={onRemove}
-        className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-surface-3 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+        className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted max-sm:size-8 hover:bg-surface-3 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
       >
         <X className="size-3.5" aria-hidden />
       </button>
@@ -242,7 +243,7 @@ function FiltersPopover<T>({
       title={title}
       align="start"
       trigger={
-        <Button size="sm" icon={<Filter />} aria-label={n ? `Filters (${n} on)` : 'Filters'}>
+        <Button size="sm" icon={<Filter />} className="max-sm:h-11" aria-label={n ? `Filters (${n} on)` : 'Filters'}>
           Filters{n ? ` (${n})` : ''}
         </Button>
       }

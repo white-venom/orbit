@@ -2,7 +2,7 @@
 // why), the settings dialog (on/off with "confirm it's you", pilot devices, soak time, thresholds, market hours), and the
 // Devices list's "Orbit agent" column and filter. axe in light and dark, 375 px, English only.
 import { expect, test, type Page } from '@playwright/test'
-import { ADMIN, apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage } from './helpers'
+import { ADMIN, apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, moreFilter, screenshot, settle, watchPage } from './helpers'
 
 async function bothThemes(page: Page, label: string) {
   for (const theme of ['light', 'dark'] as const) {
@@ -101,7 +101,7 @@ test.describe('automatic agent updates', () => {
     expect(versions.length).toBeGreaterThan(0)
     await page.goto('/devices')
     await settle(page)
-    const filter = page.getByLabel('Orbit agent version')
+    const filter = await moreFilter(page, 'Orbit agent version')
     await expect(filter.getByRole('option', { name: `Orbit agent ${versions[0]}` })).toHaveCount(1)
     await filter.selectOption(versions[0])
     await expect(page).toHaveURL(new RegExp(`agent=${versions[0].replace(/\./g, '\\.')}`))
@@ -113,7 +113,8 @@ test.describe('automatic agent updates', () => {
     await page.keyboard.press('Escape')
     await expect(page.getByRole('columnheader', { name: 'Orbit agent' })).toBeVisible()
     await expect(page.getByRole('table', { name: 'Devices' }).getByRole('row').nth(1)).toContainText(versions[0])
-    await filter.selectOption('none')
+    // The Columns menu closed the "More filters" popover: open it again.
+    await (await moreFilter(page, 'Orbit agent version')).selectOption('none')
     const none = list.items.filter((d) => !d.agent_version).length
     await expect(page.getByText(`${none} devices`, { exact: true })).toBeVisible()
     await bothThemes(page, 'devices with the agent column')

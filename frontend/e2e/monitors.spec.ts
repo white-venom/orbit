@@ -1,7 +1,7 @@
 // Multiple monitors (demo mode): the "Monitors" optional column and its "2 or more monitors" filter in the Devices list,
 // the "N monitors" line in the device page's Hardware card header, and each session's screens in the Users tab.
 import { expect, test } from '@playwright/test'
-import { apiLogin, expectA11y, settle, watchPage } from './helpers'
+import { apiLogin, expectA11y, moreFilter, settle, watchPage } from './helpers'
 
 const SHOWCASE = 'HO-R1-PC01' // the demo PC with two monitors (backend app/demo_pc_data.py)
 
@@ -24,7 +24,7 @@ test.describe('Monitors', () => {
     await header.getByRole('button').click()
     await expect(header).toHaveAttribute('aria-sort', /ascending|descending/)
 
-    await page.getByRole('combobox', { name: 'Monitors' }).selectOption('multi')
+    await (await moreFilter(page, 'Monitors')).selectOption('multi')
     await expect(page).toHaveURL(/monitors=multi/)
     await settle(page)
     const rows = page.getByRole('table', { name: 'Devices' }).locator('tbody tr')

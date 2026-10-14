@@ -3,7 +3,7 @@
 // the device page and the Security page's activation numbers.
 // Checks axe in light and dark, English only, 1440 px fit and no sideways page scroll at 375 px.
 import { expect, test, type Page } from '@playwright/test'
-import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage } from './helpers'
+import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, moreFilter, screenshot, settle, watchPage } from './helpers'
 
 // The type is a small line under the hostname in the default set (the Type column is one tick away).
 // The default set at 1440 px. Its 7th column, 'User' (who normally uses the PC, as typed in Orbit Setup; request 75;
@@ -111,22 +111,22 @@ test.describe('Device list columns', () => {
     await settle(page)
 
     // Filters: Windows not activated, then antivirus off.
-    await page.getByRole('combobox', { name: 'Windows activation' }).selectOption('not_licensed')
+    await (await moreFilter(page, 'Windows activation')).selectOption('not_licensed')
     await expect(page).toHaveURL(/activation=not_licensed/)
     await settle(page)
     const rows = table(page).locator('tbody tr')
     await expect(rows).toHaveCount(4)
     await expect(rows.filter({ hasText: 'HO-R3-PC11' })).toContainText('Not activated')
     await expect(rows.filter({ hasText: 'HO-R2-PC19' })).toContainText('Grace period')
-    await page.getByRole('combobox', { name: 'Windows activation' }).selectOption('')
-    await page.getByRole('combobox', { name: 'Antivirus' }).selectOption('off')
+    await (await moreFilter(page, 'Windows activation')).selectOption('')
+    await (await moreFilter(page, 'Antivirus')).selectOption('off')
     await expect(page).toHaveURL(/antivirus=off/)
     await settle(page)
     // Retrying check: the previous rows stay on screen until the filtered list arrives (a one-time read saw them).
     // The Antivirus cell itself says "Off" (not "Offline" in the status column).
     await expect(rows).not.toHaveCount(0)
     await expect(rows.filter({ hasNot: page.getByRole('cell', { name: 'Off', exact: true }) })).toHaveCount(0)
-    await page.getByRole('combobox', { name: 'Antivirus' }).selectOption('')
+    await (await moreFilter(page, 'Antivirus')).selectOption('')
     await settle(page)
 
     // Remembered per browser.

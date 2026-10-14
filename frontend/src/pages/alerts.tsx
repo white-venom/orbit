@@ -27,7 +27,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { EmptyState, ErrorState, PageHeader, Skeleton } from '@/components/ui/feedback'
 import { Checkbox, Input, NativeSelect } from '@/components/ui/form'
 import { StatusDot } from '@/components/ui/status'
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useToast } from '@/components/ui/toast'
 import { ExportButton } from '@/components/export/export-button'
 
@@ -58,12 +58,10 @@ function Chip({
       <span className="text-sm text-muted">{label}</span>
     </>
   )
-  const cls = cn(
-    'inline-flex h-9 items-center gap-2 rounded-md border px-3',
-    active ? 'border-primary bg-surface-2' : 'border-border bg-surface',
-  )
+  // No box of its own: it sits in the page card, and only the picked one is marked.
+  const cls = cn('inline-flex h-9 items-center gap-2 rounded-md px-3 max-sm:h-11', active && 'bg-surface-3')
   return onClick ? (
-    <button type="button" onClick={onClick} aria-pressed={active} className={cn(cls, 'hover:bg-surface-2')}>
+    <button type="button" onClick={onClick} aria-pressed={active} className={cn(cls, !active && 'hover:bg-surface-2')}>
       {body}
     </button>
   ) : (
@@ -86,7 +84,7 @@ function AlertRow({
 }) {
   const muted = isMuted(a)
   return (
-    <li className="flex items-center gap-2 px-3 py-2 hover:bg-surface-2">
+    <li className="flex items-center gap-2 px-3 py-2 hover:bg-surface-2 max-sm:min-h-11">
       {canSelect ? (
         <input
           type="checkbox"
@@ -96,7 +94,7 @@ function AlertRow({
           aria-label={`Select: ${a.title}`}
         />
       ) : null}
-      <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+      <button type="button" onClick={onOpen} className="flex min-h-9 min-w-0 flex-1 items-center gap-2 text-left max-sm:min-h-11">
         <StatusDot status={{ kind: severityKind[a.severity], label: severityLabel[a.severity] }} />
         <span className={cn('min-w-0 flex-1 truncate text-base', muted && 'text-subtle')}>{a.title}</span>
         {a.device_name ? (
@@ -327,12 +325,7 @@ export function AlertsPage() {
           </>
         }
       />
-      <div className="mb-4 flex flex-wrap gap-2">
-        <Chip label="Critical" value={s?.critical ?? 0} tone="critical" active={severity === 'critical'} onClick={() => pick('critical')} />
-        <Chip label="Warning" value={s?.warning ?? 0} tone="warning" active={severity === 'warning'} onClick={() => pick('warning')} />
-        <Chip label="Info" value={s?.info ?? 0} tone="info" active={severity === 'info'} onClick={() => pick('info')} />
-        <Chip label="Resolved today" value={s?.resolved_today ?? 0} tone="resolved" />
-      </div>
+      {/* One card: the counts, the status tabs, the search and the list (hairlines, not a box each). */}
       <Tabs
         value={status}
         onValueChange={(v) => {
@@ -340,19 +333,25 @@ export function AlertsPage() {
           reset()
         }}
       >
-        <TabsList>
+      <Card className="overflow-hidden">
+      <div className="flex flex-wrap gap-1 px-2 pt-2 sm:px-3 sm:pt-3">
+        <Chip label="Critical" value={s?.critical ?? 0} tone="critical" active={severity === 'critical'} onClick={() => pick('critical')} />
+        <Chip label="Warning" value={s?.warning ?? 0} tone="warning" active={severity === 'warning'} onClick={() => pick('warning')} />
+        <Chip label="Info" value={s?.info ?? 0} tone="info" active={severity === 'info'} onClick={() => pick('info')} />
+        <Chip label="Resolved today" value={s?.resolved_today ?? 0} tone="resolved" />
+      </div>
+        <TabsList className="mt-2 px-3">
           {TABS.map((t) => (
             <TabsTrigger key={t.value} value={t.value}>
               {t.label}
             </TabsTrigger>
           ))}
         </TabsList>
-      </Tabs>
-      <div className="my-3 flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 p-3">
         <div className="relative min-w-0 flex-1 basis-52">
-          <Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-subtle" aria-hidden />
+          <Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-subtle max-sm:top-3.5" aria-hidden />
           <Input
-            className="pl-8"
+            className="pl-8 max-sm:h-11"
             value={search}
             onChange={(e) => {
               setSearch(e.target.value)
@@ -373,7 +372,7 @@ export function AlertsPage() {
           </Button>
         ) : null}
       </div>
-      <Card className="overflow-hidden">
+        <TabsContent value={status} className="border-t border-border">
         {q.isLoading ? (
           <div className="space-y-2 p-3">
             <Skeleton className="h-6" />
@@ -400,7 +399,9 @@ export function AlertsPage() {
             ))}
           </ul>
         )}
+        </TabsContent>
       </Card>
+      </Tabs>
       {total > PAGE_SIZE ? (
         <div className="mt-3 flex items-center justify-between text-sm text-muted">
           <span>

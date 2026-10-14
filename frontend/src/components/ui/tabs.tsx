@@ -25,7 +25,7 @@ export function TabsTrigger({ value, children }: { value: string; children: Reac
     <T.Trigger
       value={value}
       // The active underline is an inset shadow, so it doesn't stick out of the tab bar.
-      className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap px-3 text-base text-muted transition-colors duration-[120ms] hover:text-text data-[state=active]:font-medium data-[state=active]:text-text data-[state=active]:shadow-[inset_0_-2px_0_var(--primary)] [&_svg]:size-4"
+      className="inline-flex h-9 shrink-0 items-center max-sm:h-11 gap-1.5 whitespace-nowrap px-3 text-base text-muted transition-colors duration-[120ms] hover:text-text data-[state=active]:font-medium data-[state=active]:text-text data-[state=active]:shadow-[inset_0_-2px_0_var(--primary)] [&_svg]:size-4"
     >
       {children}
     </T.Trigger>
