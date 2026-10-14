@@ -1,4 +1,5 @@
 // Types mirror docs/api-contract.md exactly. Change the contract first, then this file.
+import type { WakeReadiness } from './wake'
 
 export type DeviceType =
   | 'pc'
@@ -564,6 +565,8 @@ export interface DeviceDetail extends DeviceSummary {
   identity_claims?: IdentityClaim[]
   /** Phase 2b: what Orbit Setup (or the PC's "Change details") last sent; null = none. */
   enrollment?: DeviceEnrollment | null
+  /** Can Orbit wake it again after a Sleep (lib/wake.ts); null / missing = not a PC or server with the agent. */
+  wake?: WakeReadiness | null
 }
 
 // ---- Agent 0.2.4 hardware and security fields (docs/api-contract.md "New agent data") ----

@@ -126,6 +126,16 @@ class FakeMesh:
             return CommandResult(ok=False, error="The script failed on this PC (test)", exit_code=1)
         if node_id in self.outputs:
             return self.outputs[node_id]
+        # Orbit's own scripts answer the way the real ones do (app/wake.py: a wake-up sender, "Fix wake settings").
+        if "ORBIT-WOL sent" in script:
+            return CommandResult(ok=True, output="ORBIT-WOL sent 12", exit_code=0)
+        if "ORBIT-WAKEFIX" in script:
+            answer = (
+                '{"card":"(demo) network card","changed":["Wake on Magic Packet"],'
+                '"already":["Allow this device to wake the computer"],"failed":[],'
+                '"before":{"Wake on Magic Packet":"Disabled"},"restart":true}'
+            )
+            return CommandResult(ok=True, output=f"ORBIT-WAKEFIX {answer}", exit_code=0)
         first = next((line.strip() for line in script.splitlines() if line.strip()), "")
         return CommandResult(ok=True, output=f"(demo) ran: {first[:80]}", exit_code=0)
 

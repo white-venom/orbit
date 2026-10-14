@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, object_session
 
 from .. import device_identity as identity
 from .. import exchange_lines as exl
-from .. import hw_change, pc_inventory
+from .. import hw_change, pc_inventory, wake
 from .. import linux as linux_os
 from .. import market_hours as mhours
 from ..agent_networks import ensure_agent_networks
@@ -81,6 +81,8 @@ KEY_LOGONS = "orbit.logons"
 # orbit.activity and orbit.events (agent 0.2.4) are read by app/pc_data.py.
 # Outside view of the static IPs from the branch-PC outside checker (template "Orbit Outside Checker").
 KEY_OUTSIDE = "orbit.outside"
+# Wake readiness (every 15 min, Windows, small): kept with the hardware by the host sync (map_inventory, app/wake.py).
+KEY_POWER = "orbit.power"
 OUTSIDE_STALE_SECONDS = 600
 VALUE_TYPE_TEXT = 4
 LOGON_FIRST_LOOKBACK = 24 * 3600  # first pull after a backend start (Zabbix keeps 7 days)
@@ -132,6 +134,7 @@ ORBIT_ITEM_PREFIXES = [
     KEY_SECURITY,
     KEY_LOGONS,
     KEY_OUTSIDE,
+    KEY_POWER,
     "orbit.linecheck.",  # KEY_LINECHECK_PREFIX (defined further down)
     "orbit.switch.",
 ]
@@ -524,6 +527,12 @@ def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
             out["copied_from"] = copied.strip()[:128]
             out["hardware"]["copied_from"] = out["copied_from"]
             out["hardware"]["identity_renewed"] = bool(inv.get("identity_renewed"))
+        # Can Orbit wake it from sleep (orbit.power): the wired card's wake settings, sleep states, the last sleep/wake.
+        wake_value = wake.clean(parse_json_value(items[KEY_POWER].get("lastvalue"))) if KEY_POWER in items else None
+        if wake_value is not None:
+            clock = _clock(items[KEY_POWER])
+            wake_value["as_of"] = clock.strftime("%Y-%m-%dT%H:%M:%SZ") if clock else None
+            out["hardware"]["wake"] = wake_value
 
     ips = parse_json_value(items[KEY_IPS].get("lastvalue")) if KEY_IPS in items else None
     if isinstance(ips, list):

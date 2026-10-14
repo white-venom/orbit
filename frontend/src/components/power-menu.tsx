@@ -1,10 +1,12 @@
 // "Power": restart, shut down, sleep, wake and "never switch off" for this device. Each action opens a confirm
 // dialog naming the device, with the warning minutes, and (when the guard rules refuse it) the reason plus a
 // "Force" option for super admins. After it starts, the dialog links to the job.
+// Wake-on-LAN (T10): Sleep warns, and needs an extra tick, when Orbit may not be able to wake the PC again; Wake says
+// when no other Orbit PC on its network is on to send the wake-up; "Fix wake settings" opens components/wake-card.tsx.
 import { useState } from 'react'
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Check, ChevronDown, Moon, Power, RotateCcw, Sunrise, TimerOff } from 'lucide-react'
+import { Check, ChevronDown, Moon, Power, RotateCcw, Sunrise, TimerOff, Wrench } from 'lucide-react'
 import type { DeviceDetail } from '@/lib/types'
 import { useAuth } from '@/lib/auth'
 import {
@@ -27,6 +29,15 @@ import {
   type PowerJob,
   type PowerOutcome,
 } from '@/lib/power'
+import {
+  isWakeRefusal,
+  needsWakeConfirm,
+  noSenderWarning,
+  SLEEP_CONFIRM_LABEL,
+  sleepWarningTitle,
+  wakeStatus,
+} from '@/lib/wake'
+import { FixWakeDialog } from '@/components/wake-card'
 import { Button, ButtonLink } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Banner } from '@/components/ui/feedback'
@@ -53,6 +64,7 @@ export function PowerMenu({ d }: { d: DeviceDetail }) {
   const qc = useQueryClient()
   const toast = useToast()
   const [action, setAction] = useState<PowerAction | null>(null)
+  const [fixing, setFixing] = useState(false)
 
   const protect = useMutation({
     mutationFn: (on: boolean) => powerApi.protect(d.id, on),
@@ -83,6 +95,9 @@ export function PowerMenu({ d }: { d: DeviceDetail }) {
   if (!allowed) return null
   const protectedNow = info.data?.power_protect ?? false
   const tradingNow = info.data?.trading_pc ?? false
+  const wake = info.data?.wake ?? null
+  // "Fix wake settings": the user may change devices, and the PC has a setting Orbit can turn on.
+  const canFix = !!info.data?.can_fix_wake && !!wake?.fixable && d.os_family !== 'linux'
   // "Trading PC" = the PC's category is protected during market hours. On: it moves into "Trading" (a PC already in a
   // protected category stays there). Off: it has no category.
   const tradingHint = tradingNow
@@ -129,6 +144,17 @@ export function PowerMenu({ d }: { d: DeviceDetail }) {
                 </Dropdown.Item>
               )
             })}
+            {wake ? (
+              <p className="flex max-w-60 items-center gap-1.5 px-2 pb-1 text-xs text-subtle">
+                Wake from sleep: <StatusBadge status={wakeStatus[wake.state]} />
+              </p>
+            ) : null}
+            {canFix ? (
+              <Dropdown.Item className={itemCls} onSelect={() => setFixing(true)}>
+                <Wrench className="size-4 text-subtle" aria-hidden />
+                Fix wake settings…
+              </Dropdown.Item>
+            ) : null}
             <Dropdown.Separator className="my-1 h-px bg-border" />
             <Dropdown.Item className={itemCls} onSelect={() => setAction('cancel')}>
               <TimerOff className="size-4 text-subtle" aria-hidden />
@@ -173,8 +199,17 @@ export function PowerMenu({ d }: { d: DeviceDetail }) {
           info={info.data}
           infoLoading={info.isLoading}
           onClose={() => setAction(null)}
+          onFixWake={
+            canFix
+              ? () => {
+                  setAction(null)
+                  setFixing(true)
+                }
+              : undefined
+          }
         />
       ) : null}
+      {fixing ? <FixWakeDialog d={d} onClose={() => setFixing(false)} /> : null}
     </>
   )
 }
@@ -185,18 +220,22 @@ function PowerDialog({
   info,
   infoLoading,
   onClose,
+  onFixWake,
 }: {
   d: DeviceDetail
   action: PowerAction
   info: PowerInfo | undefined
   infoLoading: boolean
   onClose: () => void
+  /** Opens "Fix wake settings" instead (when the user may and the PC has a setting Orbit can turn on). */
+  onFixWake?: () => void
 }) {
   const qc = useQueryClient()
   const toast = useToast()
   const defaultWarn = info?.warn_minutes ?? 5
   const [warn, setWarn] = useState(defaultWarn)
   const [force, setForce] = useState(false)
+  const [confirmNoWake, setConfirmNoWake] = useState(false)
   const [done, setDone] = useState<{ job: PowerJob; outcome: PowerOutcome } | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -206,6 +245,7 @@ function PowerDialog({
         action,
         ...(hasWarning(action) ? { warn_minutes: warn } : {}),
         ...(force ? { force: true } : {}),
+        ...(action === 'sleep' && confirmNoWake ? { confirm_no_wake: true } : {}),
       }),
     onSuccess: (job) => {
       const outcome = outcomeOf(job, action, d.hostname)
@@ -220,13 +260,19 @@ function PowerDialog({
 
   // A refusal the server just gave wins over the earlier check (things change: someone logged in meanwhile).
   const refusedNow = done?.outcome.kind === 'refused' ? done.outcome.reason : null
-  const refusal = refusedNow ?? (isGuarded(action) ? (info?.refusals[action] ?? null) : null)
+  // Sleep refused because Orbit may not wake the PC again: that is the wake warning below (a tick, not a force).
+  const wakeRefusedNow = isWakeRefusal(refusedNow)
+  const refusal = (wakeRefusedNow ? null : refusedNow) ?? (isGuarded(action) ? (info?.refusals[action] ?? null) : null)
   const skip = done ? null : (info?.skips[action] ?? null)
   const canForce = info?.can_force ?? false
   const started = done !== null && done.outcome.kind !== 'refused'
   // Without a remote-control link Orbit can't reach the PC (wake goes through another PC on its network).
   const noLink = info !== undefined && !info.linked && action !== 'wake'
-  const blocked = noLink || skip !== null || (refusal !== null && !(canForce && force))
+  const wake = info?.wake ?? null
+  const sleepWarning = action === 'sleep' && (needsWakeConfirm(wake) || wakeRefusedNow) ? wake : null
+  const needsTick = action === 'sleep' && (needsWakeConfirm(wake) || wakeRefusedNow) && !confirmNoWake
+  const senderWarning = action === 'wake' ? noSenderWarning(wake) : null
+  const blocked = noLink || skip !== null || (refusal !== null && !(canForce && force)) || needsTick
 
   const footer = started ? (
     <>
@@ -287,6 +333,36 @@ function PowerDialog({
               </Field>
             ) : null}
             {action === 'wake' ? <p className="text-sm text-subtle">{WAKE_HINT}</p> : null}
+            {action === 'wake' && wake && wake.state !== 'yes' ? (
+              <p className="text-sm text-muted">
+                <StatusBadge status={wakeStatus[wake.state]} /> {wake.reason}.
+              </p>
+            ) : null}
+            {senderWarning && !skip ? (
+              <Banner kind="warn" title="Nothing on its network can send the wake-up now">
+                {senderWarning}
+              </Banner>
+            ) : null}
+            {sleepWarning || (action === 'sleep' && wakeRefusedNow) ? (
+              <>
+                <Banner
+                  kind={sleepWarning?.state === 'no' ? 'crit' : 'warn'}
+                  title={sleepWarning ? sleepWarningTitle(sleepWarning) : 'Orbit may not be able to wake this PC again'}
+                  action={
+                    onFixWake && sleepWarning?.fixable ? (
+                      <Button size="sm" icon={<Wrench />} onClick={onFixWake}>
+                        Fix wake settings
+                      </Button>
+                    ) : undefined
+                  }
+                >
+                  {sleepWarning ? `${sleepWarning.reason}.` : refusedNow}{' '}
+                  Someone at the PC must press its power button to wake it.
+                  {sleepWarning?.fix ? ` ${sleepWarning.fix}.` : ''}
+                </Banner>
+                <Checkbox checked={confirmNoWake} onCheckedChange={setConfirmNoWake} label={SLEEP_CONFIRM_LABEL} />
+              </>
+            ) : null}
             {skip ? (
               <Banner kind="unknown" title="Nothing to do now">
                 {skip}.

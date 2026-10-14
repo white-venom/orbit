@@ -10,6 +10,7 @@ export type JobKind =
   | 'power.sleep'
   | 'power.wake'
   | 'power.cancel'
+  | 'power.fix_wake'
   | 'script.run'
   | 'software.install'
   | 'screenshot'
@@ -160,6 +161,7 @@ const KIND_LABEL: Record<string, string> = {
   'power.sleep': 'Sleep',
   'power.wake': 'Wake-on-LAN',
   'power.cancel': 'Cancel shutdown',
+  'power.fix_wake': 'Fix wake settings',
   'script.run': 'Script run',
   'software.install': 'Software install',
   screenshot: 'Screenshot',

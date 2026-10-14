@@ -474,6 +474,10 @@ def retry_job(job_id: int, body: RetryIn, request: Request, db: DbDep, user: Use
     devices = bulk.check(ids)
     params = {**(job.params or {}), "retry_of": job.id}
     handler = jobs_core.HANDLERS.get(job.kind)
+    # A kind can make fresh params for the retry (power.wake: who sends the wake-up is chosen again).
+    fresh = handler.extra.get("retry_params") if handler else None
+    if callable(fresh):
+        params.update(fresh(db, job, devices))
     new = jobs_core.create_job(
         db,
         kind=job.kind,

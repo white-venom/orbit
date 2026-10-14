@@ -98,6 +98,11 @@ try {
     $clipOk = ($keys -contains 'orbit.clipboard') -and (Test-KeyAllowed $rules 'orbit.clipboard') -and ($confText -match '(?m)^UserParameter=orbit\.clipboard,.*\\collectors\\clipboard\.ps1"\s*$') -and
               ($clipBlock -match 'delay: 1m') -and ($clipBlock -match 'timeout: 30s') -and ($clipBlock -match 'value_type: TEXT') -and ($clipBlock -match 'DISCARD_UNCHANGED_HEARTBEAT')
     Add-Result 'copy-paste report key orbit.clipboard: in the template (1m, 30s, text, discard unchanged), allowed and in orbit.conf' $clipOk
+    # Wake readiness: orbit.power (15m, 30s, 7d, text, discard unchanged), the same way.
+    $powBlock = [regex]::Match([IO.File]::ReadAllText($TemplateYaml), '(?ms)^\s+key: orbit\.power\s*$.*?(?=^\s+- uuid:|^\s+discovery_rules:)').Value
+    $powOk = ($keys -contains 'orbit.power') -and (Test-KeyAllowed $rules 'orbit.power') -and ($confText -match '(?m)^UserParameter=orbit\.power,.*\\collectors\\power\.ps1"\s*$') -and
+             ($powBlock -match 'delay: 15m') -and ($powBlock -match 'timeout: 30s') -and ($powBlock -match 'value_type: TEXT') -and ($powBlock -match 'DISCARD_UNCHANGED_HEARTBEAT')
+    Add-Result 'wake readiness key orbit.power: in the template (15m, 30s, text, discard unchanged), allowed and in orbit.conf' $powOk
 
     # ------------------------------------------------------------ 3. orbit.conf
     $ups = @(Get-Content -LiteralPath $OrbitConf | Where-Object { $_ -match '^UserParameter=' })

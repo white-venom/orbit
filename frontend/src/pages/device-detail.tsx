@@ -60,6 +60,7 @@ import { PlacementChip } from '@/components/placement-dialog'
 import { DeviceAssignmentCard } from '@/components/device-assignment-card'
 import { AccessHistoryCard } from '@/components/access-history-card'
 import { DiskHealthCard } from '@/components/disk-health-card'
+import { WakeCard } from '@/components/wake-card'
 import { RestrictionsCard } from '@/components/restrictions-card'
 import { hasRestrictionsTab } from '@/lib/restrictions'
 import { ActivityTab } from '@/components/pc-activity'
@@ -598,6 +599,8 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
           </CardBody>
         </Card>
         <DiskHealthCard d={d} />
+        {/* Can Orbit wake it again after a Sleep (T10): the reason, the checks and "Fix wake settings". */}
+        <WakeCard d={d} />
         <Card>
           <CardHeader
             title="Security issues"

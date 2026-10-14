@@ -113,6 +113,9 @@ $specs = @(
     # has now (the real HKLM is only read). The engine itself is tested by Test-Policy.ps1.
     @{ Key = 'orbit.policy'; Script = 'policy.ps1'; Kind = 'object'; ItemFields = @()
        Fields = @('v','agent','edition','policy_version','fetched_at','applied_at','paused','settings','unlocks','usb_devices','blocked','errors') }
+    # Wake readiness (read-only): the wired card's wake settings, sleep states, Fast Startup. Test-Power.ps1 has the details.
+    @{ Key = 'orbit.power'; Script = 'power.ps1'; Kind = 'object'; ItemFields = @()
+       Fields = @('v','link','wired_present','nic','wol','wake_armed','magic_only','sleep.s3','sleep.s0_low_power_idle','sleep.hibernate','fast_startup','last_sleep','last_wake','errors') }
 )
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 

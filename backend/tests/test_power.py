@@ -175,7 +175,9 @@ def test_wake_works_on_an_offline_pc_and_cancel_reads_the_exit_code(
         sync_nodes(db, mesh)
     wake = admin.post(f"/api/devices/{pc}/power", json={"action": "wake"}).json()
     run_jobs(admin)
-    assert job(admin, wake["id"]).targets[0].output.startswith("Wake-up sent")  # type: ignore[union-attr]
+    t = job(admin, wake["id"]).targets[0]
+    # Sent; the job then waits for the PC to come back (tests/test_wake.py).
+    assert t.status == "running" and t.output.startswith("MeshCentral sent the wake-up")  # type: ignore[union-attr]
     assert mesh.calls_of("wake")[-1].node_ids == [nid]
 
     # Cancel: "nothing to cancel" is fine; another error fails with the code.

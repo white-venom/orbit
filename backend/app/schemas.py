@@ -9,6 +9,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from .risk import ActivationStatus, AntivirusState
 from .timeutil import Ts
+from .wake import WakeReadinessOut
 
 DeviceType = Literal[
     "pc", "server", "rdp_server", "shared_pc", "rdp_client", "firewall", "switch", "printer", "other", "unknown"
@@ -1082,6 +1083,9 @@ class DeviceDetail(DeviceSummary):
     identity_claims: list[IdentityClaimOut] = Field(default_factory=list)
     # Phase 2b: what Orbit Setup (or the PC's "Change details") last sent for this PC; null = none.
     enrollment: EnrollmentOut | None = None
+    # Can Orbit wake it again after a Sleep (app/wake.py, agent item orbit.power); null = not a PC or server with the
+    # agent.
+    wake: WakeReadinessOut | None = None
 
 
 class DeviceList(BaseModel):
