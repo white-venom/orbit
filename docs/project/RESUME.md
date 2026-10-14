@@ -37,6 +37,10 @@ vitest 627, Playwright 233/235 (both reruns pass), all agent / infra / Linux sui
 - Read-only live DB checks over SSH worked with the pattern in `infra\host\Test-OrbitMeshLink.ps1` (VM guest password
   from `E:\Orbit-VM\secrets\orbit-test-guest-password.dpapi`); a second, broader read was once refused by the permission check.
 
+- **Request 96 relief (14 Oct ~15:25):** the users/sessions item timeout 60 s is on main (`a018788`) and release/0.6.0 (`290da6b`);
+  the user re-imports the template from the main folder by hand (`Import-OrbitZabbixTemplates.ps1`; the permission check refused it for me).
+  Agent `Timeout=30` is on feature/next only (the signed 0.6.0 helper has 10; item timeouts from the server win on Zabbix 7.0).
+
 ## Step 2: PC Helper 0.6.0 (signed 14 Oct 14:29)
 `C:\Users\SUJEET\Orbit-releases\Orbit-Release-0.6.0.zip` (built from a clean `git archive 286b6e4` in
 `C:\Users\SUJEET\Orbit-build-060`; Setup: `C:\Users\SUJEET\Downloads\Orbit-Setup-0.6.0.exe`).
