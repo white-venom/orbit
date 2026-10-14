@@ -1,10 +1,13 @@
-﻿# inventory.ps1 - Zabbix key orbit.inventory (every 1h)
+# inventory.ps1 - Zabbix key orbit.inventory (every 1h)
 # Hardware + OS inventory as one JSON object. Feeds DeviceDetail.hardware, .os, windows_activation,
 # DeviceSummary.hostname/serial/os_name/logged_in_user/uptime_seconds, agent_version.
 # Agent 0.2.4 adds monitors, peripherals (keyboards / mice), printers and network_link (cable or Wi-Fi).
+# T7 agents add mesh_agent: the MeshCentral agent's health (MeshAgentStatus.ps1), so the dashboard can say why
+# remote control does not work on a PC.
 # Read-only. Windows PowerShell 5.1.
 
 . (Join-Path $PSScriptRoot 'OrbitCommon.ps1')
+. (Join-Path $PSScriptRoot 'MeshAgentStatus.ps1')
 
 function Get-Cim1 { param([string]$Class, [string]$Ns = 'root/cimv2', [string]$Filter)
     try {
@@ -229,7 +232,8 @@ $biosSerial = $idFacts.BiosSerial
 $deviceKey = $idFacts.DeviceKey; $deviceKeySource = $idFacts.Source
 # Agent 0.3.0 (lab bug L10): installed with another PC's key = this PC is a copy of that PC (a disk image). The updater
 # and the installer (SYSTEM) renew its Orbit identity; this item only tells Orbit, so the Pending page can say so.
-$copyReport = Get-OrbitCopyReport -State (Read-OrbitInstalledState) -Facts $idFacts
+$installedState = Read-OrbitInstalledState
+$copyReport = Get-OrbitCopyReport -State $installedState -Facts $idFacts
 
 # ---- Chassis (Pending-page type guess: rack server vs desktop "shared PC") ----
 # Win32_SystemEnclosure.ChassisTypes (SMBIOS): 23 rack; 17 main system, 22 storage, 25 multi-system,
@@ -249,12 +253,11 @@ elseif ($chassisTypes.Count -gt 0 -and @($chassisTypes | Where-Object { $_ -ne 2
 
 # ---- MeshCentral agent id (links the device to remote access in the dashboard) ----
 # The Mesh agent keeps its node id in the registry, in MeshCentral's own base64 alphabet (@ and $).
-$meshNodeId = $null
-try {
-    $n = Get-Trim ([string](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Open Source\Mesh Agent' -Name NodeId -ErrorAction Stop).NodeId)
-    $n = $n.Replace('+', '@').Replace('/', '$')
-    if ($n -match '^[A-Za-z0-9@$]{40,100}$') { $meshNodeId = "node//$n" }
-} catch { }
+$meshNodeId = Get-OrbitMeshNodeId
+# Its health (T7): service, program file, server and group of its .msh, a TCP check of that server (at most
+# 3 s) and a Defender detection of its files. The backend tells from it why remote control fails (app/remote_link.py).
+$meshAgent = $null
+try { $meshAgent = Get-OrbitMeshAgentStatus -State $installedState } catch { }
 
 $cpuName = $null; $cores = 0; $threads = 0
 foreach ($c in $cpus) { if (-not $cpuName) { $cpuName = (Get-Trim $c.Name) -replace '\s+', ' ' }; $cores += [int]$c.NumberOfCores; $threads += [int]$c.NumberOfLogicalProcessors }
@@ -447,6 +450,7 @@ $result = [ordered]@{
     windows_activation = Get-WindowsActivation   # collected last: the query ran in parallel
     uptime_seconds  = $uptime
     mesh_node_id    = $meshNodeId
+    mesh_agent      = $meshAgent
     copied_from     = $copyReport.copied_from
     identity_renewed = $copyReport.identity_renewed
     agent_version   = $script:OrbitVersion

@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from mesh_fake_server import OTHER_PC, PC1, PC2, SERVER1, FakeMeshCentral
 
 from app.config import Settings
-from app.mesh import DisabledMesh, FakeMesh, MeshError, MeshUnavailableError, build_mesh
+from app.mesh import DisabledMesh, FakeMesh, MeshError, MeshUnavailableError, MeshUnknownNodeError, build_mesh
 from app.mesh.client import (
     MeshClient,
     build_launcher,
@@ -188,7 +188,7 @@ def test_share_link(tmp_path: Path, mc: FakeMeshCentral) -> None:
 
 def test_share_link_refusals(tmp_path: Path, mc: FakeMeshCentral) -> None:
     c = client_for(tmp_path, mc)
-    with pytest.raises(MeshError, match="doesn't know this PC") as e:
+    with pytest.raises(MeshUnknownNodeError, match="doesn't know this device's MeshCentral agent") as e:
         c.share_link("node//gone", kinds={"desktop"}, view_only=False, consent="none", minutes=5, guest_name="x")
     assert not isinstance(e.value, MeshUnavailableError)
     mc.silent.add("createDeviceShareLink")  # guestDeviceSharing false: MeshCentral says nothing at all
@@ -284,7 +284,7 @@ def test_run_command_refusals_and_silence(tmp_path: Path, mc: FakeMeshCentral) -
     c = client_for(tmp_path, mc)
     with pytest.raises(MeshUnavailableError, match="not connected"):
         c.run_command(PC2, "Get-Date", timeout_seconds=5)  # off: the job runner tries again later
-    with pytest.raises(MeshError, match="doesn't know this PC"):
+    with pytest.raises(MeshUnknownNodeError, match="doesn't know this device's MeshCentral agent"):
         c.run_command("node//gone", "Get-Date", timeout_seconds=5)
     with pytest.raises(MeshError, match="too long"):
         c.run_command(PC1, "x" * 60_000, timeout_seconds=5)

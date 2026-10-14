@@ -72,7 +72,8 @@ $specs = @(
        Fields = @('hostname','manufacturer','model','bios_serial','cpu','cpu_cores','ram_gb','disks','domain','workgroup','logged_in_user',
                   'chassis','chassis_types','os.name','os.version','os.build','os.install_date','os.last_boot_at','os.product_type',
                   'windows_activation.status','windows_activation.status_code','windows_activation.channel','windows_activation.partial_key',
-                  'monitors','peripherals.keyboards','peripherals.mice','printers','network_link.kind','network_link.wifi'); ItemFields = @() }
+                  'monitors','peripherals.keyboards','peripherals.mice','printers','network_link.kind','network_link.wifi',
+                  'mesh_agent.service','mesh_agent.exe','mesh_agent.server_host','mesh_agent.reachable','mesh_agent.defender_log'); ItemFields = @() }
     @{ Key = 'orbit.ips'; Script = 'ips.ps1'; Kind = 'array'; Fields = @(); ItemFields = @('interface','ip','prefix','mac','gateway','dhcp') }
     @{ Key = 'orbit.software'; Script = 'software.ps1'; Kind = 'array'; Fields = @(); ItemFields = @('name','version','publisher','installed_on') }
     @{ Key = 'orbit.ports'; Script = 'ports.ps1'; Kind = 'array'; Fields = @(); ItemFields = @('proto','port','address','process') }

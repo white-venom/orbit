@@ -687,11 +687,13 @@ Every call sends `Authorization: Orbit-Agent <id>`, the PC's random update ident
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| GET | `/agent/update-check` | `?device_key=&version=x.y.z[&platform=linux]` | `UpdateCheck` (below). Unknown device key: `{update:false, reason:"unknown_device"}` and nothing is stored. The Linux updater sends `platform=linux`; Windows updaters send nothing. A platform that is not the device's own (`Device.os`) gets `{update:false, reason:"wrong_platform"}`. |
+| GET | `/agent/update-check` | `?device_key=&version=x.y.z[&platform=linux][&caps=mesh_repair][&mesh_node=node//...]` | `UpdateCheck` (below). T7: `caps` = what the updater can do (kept as `agent_update_status.caps`); `mesh_node` = the MeshCentral node id in the PC's registry, vouched for by this identity (`agent_update_status.mesh_node_id/_at`: the only id that re-links remote control by itself; 422 when it is not a node id). Unknown device key: `{update:false, reason:"unknown_device"}` and nothing is stored. The Linux updater sends `platform=linux`; Windows updaters send nothing. A platform that is not the device's own (`Device.os`) gets `{update:false, reason:"wrong_platform"}`. |
 | POST | `/agent/report` | `{device_key, version, target_version?, status: "started"\|"updated"\|"failed"\|"rejected", error?}` | `204`. `version` = installed now. `updated` also sets the device's `agent_version`. 404 `unknown_device`. |
 | GET | `/agent/files/{version}/{name}` | – | The file, only for registered versions and only `manifest.json`, `manifest.sig`, `rollback.json`, `rollback.sig`, `orbit-agent-<v>.zip`; else 404. |
 | GET | `/agent/files/linux/{version}/{name}` | – | The same for registered **Linux** versions (`<packages dir>/linux/<v>/`, package `orbit-agent-linux-<v>.tar.gz`). |
 | GET | `/agent/latest` | `?device_key=&version=x.y.z&platform=windows\|linux` | **No identity needed, no database write** (agent 0.3.1 session helpers). `{update, reason, version, kind, check_after_seconds}`: the offer `/agent/update-check` would make, without download addresses. Its own rate limit: 10 per 10 min per device key (separate from update-check). 422 for a bad version. |
+| GET | `/agent/mesh-repair/files/{version}/{name}` | `?device_key=` | "Repair remote control" (T7): `release.json`, `release.sig`, and `meshagent.exe` (the MeshCentral agent alone, read from the zip and checked against `release.json` `installer.meshagent`) or, for older releases without that entry, `installer.zip`. Only with the device's own identity (no first-use claim: 403 otherwise) and only while it has an open repair for exactly that version (else 404 `no_repair`). 12 per hour per device key, counted after the identity check (before it only the global cap). |
+| POST | `/agent/mesh-repair` | `{device_key, id (16 hex), status: "done"\|"failed"\|"refused", detail?, node_id?}` | `204`; 404 `no_repair` for another id or a request that is no longer open (a late or repeated result is ignored). Event `mesh_repair` and audit `remote.repair_result`. A `done` with `node_id` vouches for that node (identity-bound) and links it as soon as MeshCentral lists it, also over an old node that is known but not online. |
 
 ```
 UpdateCheck = {
@@ -702,7 +704,9 @@ UpdateCheck = {
   manifest_url, signature_url, package_url,            // relative: /api/agent/files/<v>/...
   rollback_url|null, rollback_signature_url|null,      // only for kind "rollback"
   check_after_seconds: 900,
-  zabbix_stale: bool                                  // agent watchdog (below); older updaters ignore it
+  zabbix_stale: bool,                                 // agent watchdog (below); older updaters ignore it
+  mesh_repair: null | {id, version, release_url, release_signature_url, package_url,   // T7, only to updaters
+                       package: "exe"|"zip", replace_unknown: bool}                    // that sent caps=mesh_repair
 }
 ```
 - **Agent watchdog (`zabbix_stale`, req 28):** `true` when this device's last Zabbix data (`Device.last_seen_at`) is older than 20 minutes while the updater is reaching Orbit (so the PC is on and the Zabbix agent itself stopped sending — the 34-hour silence of 27-28 Sep). Agent 0.2.3's updater then restarts the "Zabbix Agent 2" service, at most once an hour. A device never seen yet is not flagged (a fresh install is left alone while Zabbix starts).
@@ -807,6 +811,36 @@ mesh = { linked: bool,        // the device's own Orbit agent reported its MeshC
          reason|null }        // why a remote session can't start now; null = it can
 ```
 Reasons: "Remote control works only for PCs and servers with the Orbit agent (Windows or Linux)" (switch, printer, …), "No Orbit agent on this PC: …" (agentless), "This PC's Orbit agent is older than 0.2.1: update it to link remote control", "The Orbit agent hasn't reported a MeshCentral id yet: is the MeshCentral agent installed on this PC?", "MeshCentral hasn't seen this PC yet", "The PC is off, or its MeshCentral agent isn't connected" ("server" instead of "PC" for servers and RDP servers).
+
+**Remote-control link (T7)** (`DeviceDetail.remote_link`, `app/remote_link.py`): why remote control works or not, in plain English, with what to do.
+```
+remote_link = { state: "ok"|"offline"|"unknown_node"|"no_mesh_agent"|"other_server"|"blocked"|"not_reported",
+                 reason|null, fix|null,
+                 antivirus: "yes"|"likely"|"no"|"unknown",   // yes: Defender flagged it; likely: its program file is gone
+                 antivirus_note|null,  // the answer in words; "unknown" also when Defender's log is unreadable or
+                                       // another antivirus is the active one ("Can't tell: Quick Heal is ...")
+                 broken: bool,       // it should work on this device but doesn't (filter + alert below)
+                 applies: bool,      // false: switches, printers, devices without the Orbit agent
+                 report: null | {service, start_type, exe, msh, server_host, server_port, server_ours, group_ours,
+                                  checked_host, checked_port, reachable, defender_threat, defender_at, defender_action,
+                                  skipped, checked_at},
+                 can_repair: bool, repair_blocker|null,
+                 can_replace_unknown: bool,   // no readable .msh: only "Replace anyway"
+                 repair: null | {status: "requested"|"sent"|"done"|"failed"|"refused"|"expired", requested_at, requested_by,
+                                  sent_at|null, finished_at|null, detail|null, replace_unknown: bool,
+                                  waits_for_close|null} }   // a Trading PC in market hours: runs after this close time
+```
+- `unknown_node`: the node id the device reported is not in MeshCentral's list (Orbit's group), judged only while that list is current (last good sync within 30 min; `mesh_nodes.updated_at` = the last sync that listed the node). `other_server`: its `.msh` names another server than `mesh.orbit`, or another device group (compared by a 16-hex hash of the group id; the PC never sends the id). `blocked`: a Defender detection (events 1116/1117, 30 days) of its files, its program file missing, or its service stopped / disabled. `offline` is `broken` only while the PC itself is online. Not broken (no alert, not in the filter): a PC installed without MeshCentral on purpose (`-SkipMesh`, kept in installed.json `skip_mesh`, reported as `report.skipped`), a Linux device without the MeshCentral agent. Without `report` (agents without the T7 code, Linux) the state comes from MeshCentral's list alone.
+- `report` is the T7 agents' `orbit.inventory` `mesh_agent` (`agent/collectors/MeshAgentStatus.ps1`), kept as `Device.hardware.mesh_agent`.
+- **Devices filter:** `GET /devices?remote=broken` = the devices whose `remote_link.broken` is true.
+- **"Invalid node id"** from MeshCentral (remote sessions, files, and power / screenshot / script jobs): the error says the device's `reason` and `fix`, never MeshCentral's text; status codes stay (502 `mesh_error`; a job target `failed`). A job target that waits for a device whose link is broken says `Waiting: <reason>`.
+- **Automatic re-link** (`device_identity.auto_relink`): only a node id the PC's own updater vouches for with its update identity (its check-in's `mesh_node` within 2 h, or a repair result). An id seen only in the Zabbix report (which a LAN device could forge through the PC's own host) stays an identity claim. The vouched node must be listed by MeshCentral, used by no other device that is not retired, and not "kept" (ignored) by an admin before; and the stored node must be unknown to MeshCentral, or offline with its last connection 7+ days old while the new one is online, or (a repair the admin asked for, finished within 24 h) simply not online. Then: audit `device.mesh_relink` (user "Orbit (automatic)"), event `mesh_relinked` "Remote control re-linked: …". A copied PC never re-links by itself. One node belongs to one device (unique index, migration 0028): linking takes it from a retired device first; an admin's accept of a node another device uses is 409 `mesh_node_in_use`.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| POST | `/devices/{id}/remote-link/repair` | `{replace_unknown?: bool}` | `remote_link` with the new `repair`. Needs `devices.manage` and `remote.control` + the guard rails (scope, step-up). 409 `nothing_to_repair` (not broken), `cannot_repair` (`repair_blocker`: Linux, another server's agent, an updater without the `mesh_repair` capability, no readable `.msh` without `replace_unknown`), `repair_pending` (an open request younger than 30 min), `no_update_channel` (its updater never checked in), `no_signed_installer` (none as new as the PC's agent); 429 after 10 requests per user and hour. Audit `remote.repair` `{request_id, installer_version, state, replace_unknown}`. |
+
+How the repair works (`app/mesh_repair.py`): the request waits in app setting `mesh_repair:<device id>`; the PC's next `/agent/update-check` with `caps=mesh_repair` gets `mesh_repair` and the request becomes `sent` (a Trading PC only after the market closes: `repair.waits_for_close`). The updater checks `release.json` with `release.sig` (the update key) and refuses a release older than its own agent. It then takes the MeshCentral agent alone (`installer.meshagent` path, size and SHA-256 in the signed `release.json`; `New-OrbitRelease.ps1` adds it) or, for older releases, the zip (its signed size and SHA-256) and its one `agent/installer/bin/meshagent*.exe`; runs it with `-fullinstall`, and reports to `/agent/mesh-repair`. It refuses when the PC's MeshCentral agent belongs to another server, and when its `.msh` can't be read unless the admin chose "Replace anyway". A request not picked up in 24 h shows `expired`; a done repair's node is looked at for 24 h (until linked).
 
 **Remote sessions** (req 7, 16). A session is a MeshCentral guest link for that one device, made by Orbit's account: staff never get a MeshCentral account. The link ends, and MeshCentral closes the session, at `expires_at` or when it is ended early. The link is returned only to the requester; Orbit never stores or logs it.
 
@@ -1584,6 +1618,8 @@ The in-dashboard Alerts tab: one row per thing that needs a person's eye. Readin
 | POST | `/alerts/{id}/resolve` | `{note?}` (max 500) | `Alert` |
 | POST | `/alerts/{id}/mute` | `{hours}` (> 0, max 720) | `Alert` with `muted_until` |
 | POST | `/alerts/bulk` | `{ids: number[] (1-500), action: "ack"|"resolve", note?}` | `{changed}` |
+
+Rule `pc.remote_link` "Remote control broken" (warning, T7): an approved agent device whose `remote_link.broken` has lasted over an hour (when it started is kept in app setting `alerts.remote_link_since`); summary = its reason and fix; resolved by itself ("Remote control works again"; a retired or unapproved device: "The device was retired or is no longer approved"). When at least 20 % of the linked devices (and at least 10) are due at once: one critical alert "MeshCentral link down for N PCs" (key `remote_link:fleet`) instead of one per PC. The rule runs in its own savepoint.
 
 ## PC placement (`app/placement.py`, `routers/placement.py`, migration `0021`)
 Finds PCs in the wrong room (their IP is in another room's IP range) and PCs used in the wrong role. Reading needs `placement.view`; actions and room IP ranges need `placement.manage`. Staff see the PCs in their scope; an action needs the PC in their manage scope (for "change room" the new room too); IP ranges need the room's whole branch. Every action is audited.

@@ -148,6 +148,22 @@ function Test-InstallerFile([string]$Path, [string]$Version, [string[]]$TrustedI
     } finally { $z.Dispose() }
 }
 
+function Get-MeshAgentEntry([string]$Path) {
+    # The installer zip's one agent/installer/bin/meshagent*.exe as {path, size, sha256}, or $null without exactly one.
+    # release.json names it (signed), so "Repair remote control" (T7, backend app/mesh_repair.py) can send a PC just
+    # that program instead of the whole zip.
+    $z = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        $hits = @($z.Entries | Where-Object { $_.FullName.Replace('\', '/') -imatch '^agent/installer/bin/meshagent[^/]*\.exe$' })
+        if ($hits.Count -ne 1) { return $null }
+        $e = $hits[0]
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $s = $e.Open()
+        try { $hash = (-join ($sha.ComputeHash($s) | ForEach-Object { $_.ToString('x2') })) } finally { $s.Dispose(); $sha.Dispose() }
+        return [ordered]@{ path = $e.FullName.Replace('\', '/'); size = [long]$e.Length; sha256 = $hash }
+    } finally { $z.Dispose() }
+}
+
 function Add-ZipFile([IO.Compression.ZipArchive]$Zip, [string]$Name, [string]$Path) {
     # Forward slashes and fixed names only: the server reads the bundle by these exact member names.
     $level = if ($Name -like '*.zip' -or $Name -like '*.tar.gz') { [IO.Compression.CompressionLevel]::NoCompression } else { [IO.Compression.CompressionLevel]::Optimal }
@@ -457,6 +473,8 @@ try {
         update     = [ordered]@{ manifest_sha256 = (Get-OrbitSha256Hex $manifestBytes) }
         installer  = [ordered]@{ filename = $instName; size = [long](Get-Item -LiteralPath $inst).Length; sha256 = (Get-FileSha256 $inst) }
     }
+    $meshAgent = Get-MeshAgentEntry $inst
+    if ($meshAgent) { $doc.installer.meshagent = $meshAgent }   # T7: "Repair remote control" sends PCs just this program
     $relBytes = $Utf8.GetBytes((ConvertTo-Json -InputObject $doc -Depth 4))
     $relSig = New-OrbitSignatureJson -Rsa $rsa -Data $relBytes
     if (-not (Test-OrbitSignatureJson -Data $relBytes -SigJson $relSig -PublicKeyJson $signerPub)) { throw 'release.sig check failed' }

@@ -134,12 +134,16 @@ export function remoteApplies(d: Pick<DeviceDetail, 'type'>): boolean {
   return !NO_REMOTE.includes(d.type)
 }
 
-/** Why a remote session can't start now (shown with the disabled button), or null when it can. */
-export function remoteBlocker(d: Pick<DeviceDetail, 'remote'>): string | null {
+/** Why a remote session can't start now (shown with the disabled button), or null when it can. A broken link (T7,
+ *  lib/remote-link.ts) says why in the backend's words, e.g. "MeshCentral doesn't know this PC's MeshCentral agent". */
+export function remoteBlocker(d: Pick<DeviceDetail, 'remote'> & Partial<Pick<DeviceDetail, 'remote_link'>>): string | null {
   const m = d.remote.mesh
   if (!m) return 'This Orbit server has no remote control yet'
+  const link = d.remote_link
+  const broken = link && link.applies && link.broken && link.reason ? link.reason : null
+  if (broken && link?.state !== 'offline') return broken
   if (!m.linked) return m.reason ?? 'This device has no remote-control link'
-  if (m.online === false) return m.reason ?? 'The device is off'
+  if (m.online === false) return broken ?? m.reason ?? 'The device is off'
   return null
 }
 

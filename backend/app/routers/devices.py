@@ -30,6 +30,7 @@ from ..net_purpose import IpNet, effective_internet, in_network
 from ..permissions import has_permission
 from ..providers.base import METRIC_UNITS
 from ..providers.zabbix import ZabbixError
+from ..remote_link import link_states
 from ..risk import AntivirusState
 from ..schemas import (
     AccessHistoryList,
@@ -79,6 +80,7 @@ from .fleet_security import not_reported as security_not_reported
 router = APIRouter(prefix="/devices", tags=["devices"])
 InternetFilter = InternetState | Literal["lan_only_expected"]
 ActivationFilter = Literal["licensed", "not_licensed", "unknown"]
+RemoteFilter = Literal["broken"]
 ViewDep = Annotated[User, Depends(require_permission("devices.view"))]
 ManageDep = Annotated[User, Depends(require_permission("devices.manage"))]
 
@@ -227,6 +229,7 @@ def list_devices(
     sort: DeviceSort | None = None,
     category_id: Annotated[int | None, Query(ge=0)] = None,  # 0 = devices without a category
     wake_state: Annotated[wake.WakeState | None, Query(alias="wake")] = None,  # can Orbit wake it (app/wake.py)
+    remote: RemoteFilter | None = None,  # broken = remote control should work but doesn't (app/remote_link.py)
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> DeviceList:
@@ -276,6 +279,9 @@ def list_devices(
         # Only PCs and servers with the agent have a wake state (switches, printers and agentless PCs never match).
         peers = wake.PeerIndex(db)
         devices = [d for d in devices if (r := wake.readiness(d, peers)) is not None and r.state == wake_state]
+    if remote == "broken":
+        links = link_states(db, devices)
+        devices = [d for d in devices if links[d.id].broken]
     rows = summaries(db, provider, devices)
     if online is not None:
         rows = [r for r in rows if r[1].online == online]

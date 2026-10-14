@@ -506,6 +506,68 @@ export interface OrbitAv {
   collected_at: Ts | null
 }
 
+/** Remote control's link to MeshCentral (backend app/remote_link.py; lib/remote-link.ts). */
+export type RemoteLinkState = 'ok' | 'offline' | 'unknown_node' | 'no_mesh_agent' | 'other_server' | 'blocked' | 'not_reported'
+/** Is an antivirus the cause? yes: a Defender detection; likely: the program file is gone; unknown: Orbit can't tell
+ *  (no report, Defender's log unreadable, another antivirus active): RemoteLink.antivirus_note says which. */
+export type AntivirusCause = 'yes' | 'likely' | 'no' | 'unknown'
+export type MeshRepairStatus = 'requested' | 'sent' | 'done' | 'failed' | 'refused' | 'expired'
+
+/** What the PC's Orbit agent (T7 agents) reports about its MeshCentral agent. */
+export interface MeshAgentReport {
+  service: string
+  start_type: string | null
+  exe: boolean
+  /** Its settings file (.msh) was read. */
+  msh?: boolean
+  server_host: string | null
+  server_port: number | null
+  server_ours: boolean | null
+  group_ours: boolean | null
+  checked_host: string | null
+  checked_port: number | null
+  reachable: boolean | null
+  defender_threat: string | null
+  defender_at: string | null
+  defender_action: string | null
+  /** Installed without MeshCentral on purpose (-SkipMesh). */
+  skipped?: boolean
+  checked_at: string | null
+}
+
+/** The last "Repair remote control" of a device. */
+export interface MeshRepair {
+  status: MeshRepairStatus
+  requested_at: Ts
+  requested_by: string
+  sent_at: Ts | null
+  finished_at: Ts | null
+  detail: string | null
+  /** The admin chose "Replace anyway" (no readable .msh on the PC). */
+  replace_unknown?: boolean
+  /** A Trading PC in market hours: the PC gets the repair after this close time ("15:30"). */
+  waits_for_close?: string | null
+}
+
+export interface RemoteLink {
+  state: RemoteLinkState
+  reason: string | null
+  fix: string | null
+  antivirus: AntivirusCause
+  /** The antivirus answer in plain words ("Can't tell: Quick Heal is the active antivirus, ..."). */
+  antivirus_note?: string | null
+  /** Remote control should work on this device but doesn't. */
+  broken: boolean
+  /** false: remote control never serves this device (switches, printers, no Orbit agent). */
+  applies: boolean
+  report: MeshAgentReport | null
+  can_repair: boolean
+  repair_blocker: string | null
+  /** No readable .msh: Orbit can't tell whose MeshCentral agent it is; only "Replace anyway" remains. */
+  can_replace_unknown?: boolean
+  repair: MeshRepair | null
+}
+
 export interface DeviceDetail extends DeviceSummary {
   windows_activation?: WindowsActivationDetail | null
   hardware: {
@@ -574,6 +636,8 @@ export interface DeviceDetail extends DeviceSummary {
     /** Remote control through MeshCentral (lib/remote.ts). Missing from older backends. */
     mesh?: MeshLink
   }
+  /** Why remote control works or not, and its repair (lib/remote-link.ts). Missing from older backends. */
+  remote_link?: RemoteLink | null
   zabbix_host_id: string | null
   agent_version: string | null
   notes: string | null

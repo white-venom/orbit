@@ -36,6 +36,11 @@ class MeshUnavailableError(MeshError):
     """MeshCentral can't be reached, or Orbit isn't set up to talk to it (no login token key)."""
 
 
+class MeshUnknownNodeError(MeshError):
+    """MeshCentral answered "Invalid node id": it doesn't know the device's node. Callers replace the message with the
+    device's own remote-control reason and fix (app/remote_link.py), never MeshCentral's raw text."""
+
+
 @dataclass
 class MeshNodeInfo:
     node_id: str  # "node//<base64>"

@@ -36,13 +36,13 @@ from starlette.requests import ClientDisconnect
 from .. import agent_installer as ai
 from .. import agent_releases as ar
 from .. import agent_updates as au
-from .. import audit, device_identity, entrance
+from .. import audit, device_identity, entrance, mesh_repair, remote_link
 from .. import setup as orbit_setup
 from ..app_settings import set_setting
 from ..audit import client_ip
 from ..deps import DbDep, SettingsDep, SuperAdminDep, SuperAdminStepUpDep, check_step_up
 from ..errors import ApiError, not_found
-from ..models import AgentRollout, AgentUpdateStatus, AgentVersion, Branch, Device, Room
+from ..models import AgentRollout, AgentUpdateStatus, AgentVersion, Branch, Device, Event, Room
 from ..timeutil import Ts, utcnow
 
 log = logging.getLogger("orbit.agent_updates")
@@ -134,6 +134,16 @@ def _status_row(db: DbDep, request: Request, device: Device, secret: str, *, cla
 # ---------------------------------------------------------------------------------------------- agent API
 
 
+class MeshRepairOfferOut(BaseModel):
+    id: str
+    version: str  # the signed installer release the MeshCentral agent comes from
+    release_url: str
+    release_signature_url: str
+    package_url: str  # .../meshagent.exe (the release names it) or .../installer.zip (older releases)
+    package: Literal["exe", "zip"]
+    replace_unknown: bool = False  # the admin chose "Replace anyway" (no readable .msh on the PC)
+
+
 class UpdateCheckOut(BaseModel):
     update: bool
     reason: (
@@ -150,6 +160,9 @@ class UpdateCheckOut(BaseModel):
     # Agent watchdog: true when this PC's Zabbix data is stale while the updater can reach Orbit. The updater then
     # restarts the Zabbix Agent 2 service (at most once an hour). Older updaters ignore this field.
     zabbix_stale: bool = False
+    # "Repair remote control" (app/mesh_repair.py): reinstall the MeshCentral agent from the signed release at these
+    # addresses; only to updaters that declared caps=mesh_repair. Older updaters ignore this field.
+    mesh_repair: MeshRepairOfferOut | None = None
 
 
 Platform = Literal["windows", "linux"]
@@ -174,6 +187,8 @@ def update_check(
     device_key: Annotated[str, Query(min_length=1, max_length=128)],
     version: Annotated[str, Query(min_length=5, max_length=32)],
     platform: Platform | None = None,  # the Linux updater sends "linux"; Windows updaters send nothing
+    caps: Annotated[str | None, Query(max_length=128, pattern=r"^[a-z0-9_,]*$")] = None,  # T7: e.g. "mesh_repair"
+    mesh_node: Annotated[str | None, Query(max_length=128, pattern=r"^node//[A-Za-z0-9@$]{40,100}$")] = None,
 ) -> UpdateCheckOut:
     secret = _agent_secret(request)
     _limit(request, f"check:{device_key}", au.CHECK_LIMIT)
@@ -192,6 +207,9 @@ def update_check(
     if offer.update:
         row.target_version = offer.version
     stale = au.zabbix_stale(device, now)
+    # T7: what the updater can do and the MeshCentral node it vouches for (app/mesh_repair.py check_in).
+    caps_set = set() if platform == au.LINUX else remote_link.parse_caps(caps)
+    repair = mesh_repair.check_in(db, device, row, caps_set, mesh_node, settings, now)
     db.commit()
     out = UpdateCheckOut(
         update=offer.update,
@@ -199,6 +217,7 @@ def update_check(
         version=offer.version,
         kind=offer.kind,  # type: ignore[arg-type]
         zabbix_stale=stale,
+        mesh_repair=MeshRepairOfferOut(**repair) if repair else None,
     )
     if offer.update and rollout is not None:
         for k, v in au.file_urls(rollout.version, offer.kind == "rollback").items():
@@ -276,6 +295,106 @@ def agent_report(body: AgentReportIn, request: Request, db: DbDep) -> Response:
         device.agent_version = body.version
     if body.status == "rejected":
         log.warning("agent update REJECTED on %s (%s): %s", device.hostname, body.target_version, row.error)
+    db.commit()
+    return Response(status_code=204)
+
+
+# ---- "Repair remote control" (app/mesh_repair.py): the signed release files and the PC's result -------------------
+
+
+def _repair_device(request: Request, db: DbDep, device_key: str, bucket: str, limit: tuple[int, float]) -> Device:
+    """The device whose own updater identity sent this request. The device's own rate bucket is counted only after
+    that check (before it, only the shared global cap), so nobody can use up a PC's repair budget with its key."""
+    secret = _agent_secret(request)
+    lim = _limiter(request)
+    wait = lim.hit("global", *au.GLOBAL_LIMIT)
+    if wait:
+        raise ApiError(429, "too_many_requests", "Too many update requests; try later", {"Retry-After": str(wait)})
+    device = au.find_device(db, device_key)
+    if device is None:
+        raise ApiError(404, "unknown_device", "Unknown device")
+    _status_row(db, request, device, secret, claim=False)
+    wait = lim.hit(f"{bucket}:{device_key}", *limit)
+    if wait:
+        db.commit()
+        raise ApiError(429, "too_many_requests", "Too many repair requests; try later", {"Retry-After": str(wait)})
+    return device
+
+
+@agent_router.get("/mesh-repair/files/{version}/{name}")
+def mesh_repair_file(
+    version: str,
+    name: str,
+    request: Request,
+    db: DbDep,
+    settings: SettingsDep,
+    device_key: Annotated[str, Query(min_length=1, max_length=128)],
+) -> Response:
+    """One file of the signed release a repair uses: release.json, release.sig, and the MeshCentral agent alone
+    (meshagent.exe, when the release names it) or the installer zip (older releases). Only for the device's own
+    updater (its identity) while that device has an open repair for exactly this version: the zip holds the Zabbix
+    key and the MeshCentral group, and never goes to anyone else."""
+    if name not in mesh_repair.FILE_TYPES or au.parse_version(version) is None:
+        raise not_found("File")
+    device = _repair_device(request, db, device_key, "repair-file", mesh_repair.FILE_LIMIT)
+    rec = mesh_repair.open_request(db, device.id)
+    if rec is None or rec.get("version") != version:
+        db.commit()
+        raise ApiError(404, "no_repair", "No open remote-control repair for this PC")
+    found = mesh_repair.repair_file(settings, rec, name)
+    db.commit()
+    if isinstance(found, bytes):
+        return Response(content=found, media_type=mesh_repair.FILE_TYPES[name])
+    if found is None or not os.path.isfile(found):
+        raise ApiError(404, "not_found", "This file of the repair's release is not on the Orbit server")
+    return FileResponse(found, media_type=mesh_repair.FILE_TYPES[name], filename=f"orbit-repair-{version}-{name}")
+
+
+class MeshRepairReportIn(BaseModel):
+    device_key: str = Field(min_length=1, max_length=128)
+    id: str = Field(pattern=r"^[0-9a-f]{16}$")
+    status: Literal["done", "failed", "refused"]
+    detail: str | None = Field(default=None, max_length=2000)
+    node_id: str | None = Field(default=None, max_length=128)  # the MeshCentral agent's id after the repair
+
+
+_NODE_RE = re.compile(r"^node//[A-Za-z0-9@$]{40,100}$")
+
+
+@agent_router.post("/mesh-repair", status_code=204)
+def mesh_repair_report(body: MeshRepairReportIn, request: Request, db: DbDep) -> Response:
+    """The PC's result of a repair: done (the MeshCentral agent was reinstalled), failed, or refused (e.g. its
+    MeshCentral agent belongs to another server). Accepted only while that request is open. The new node id is
+    vouched for by the PC's identity (linked once MeshCentral lists it). One audit entry and one event per result."""
+    device = _repair_device(request, db, body.device_key, "repair-report", mesh_repair.REPORT_LIMIT)
+    node = body.node_id if body.node_id and _NODE_RE.match(body.node_id) else None
+    now = utcnow()
+    if not mesh_repair.report(db, device, body.id, body.status, body.detail, node, now):
+        db.commit()
+        raise ApiError(404, "no_repair", "No open remote-control repair with this id for this PC")
+    if node and body.status == "done":
+        row = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == device.id))
+        if row is not None:
+            row.mesh_node_id, row.mesh_node_at = node, now
+    detail = (body.detail or "").strip()[:200]
+    titles = {
+        "done": ("info", f"Remote control repaired on {device.hostname}: its MeshCentral agent was reinstalled"),
+        "failed": ("warning", f"Remote control repair failed on {device.hostname}: {detail or 'see update.log'}"),
+        "refused": ("warning", f"Remote control repair refused by {device.hostname}: {detail or 'see update.log'}"),
+    }
+    severity, title = titles[body.status]
+    db.add(Event(severity=severity, kind="mesh_repair", title=title[:255], device_id=device.id))
+    audit.record(
+        db,
+        request,
+        None,
+        "remote.repair_result",
+        "device",
+        device.id,
+        {"hostname": device.hostname, "request_id": body.id, "result": body.status, "detail": detail or None},
+        username=f"PC {device.hostname}"[:64],
+        commit=False,
+    )
     db.commit()
     return Response(status_code=204)
 

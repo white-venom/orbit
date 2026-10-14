@@ -132,8 +132,56 @@ def network_link(raw: Any) -> dict[str, Any]:
     }
 
 
+MESH_SERVICE_STATES = ("running", "stopped", "starting", "stopping", "paused", "missing", "unknown")
+MESH_START_TYPES = ("auto", "delayed", "manual", "disabled", "boot", "system")
+DEFENDER_LOGS = ("ok", "missing", "denied", "error")
+
+
+def _hex16(value: Any) -> str | None:
+    text = clip(value, 16)
+    return text.lower() if text and len(text) == 16 and all(c in "0123456789abcdefABCDEF" for c in text) else None
+
+
+def mesh_agent(raw: Any) -> dict[str, Any]:
+    """T7 agents: the MeshCentral agent's health (agent/collectors/MeshAgentStatus.ps1), read by app/remote_link.py.
+    The PC never sends the device group id itself, only mesh_id_hash (16 hex characters)."""
+    raw = raw if isinstance(raw, dict) else {}
+    service = raw.get("service")
+    start = raw.get("start_type")
+    log = raw.get("defender_log")
+    host = clip(raw.get("server_host"), 128)
+    checked = clip(raw.get("checked_host"), 128)
+    hit = raw.get("defender")
+    return {
+        "service": service if service in MESH_SERVICE_STATES else "unknown",
+        "start_type": start if start in MESH_START_TYPES else None,
+        "exe": raw.get("exe") is True,
+        "msh": raw.get("msh") is True,
+        "server_host": host.lower() if host else None,
+        "server_port": _int(raw.get("server_port"), 1, 65535),
+        "mesh_name": clip(raw.get("mesh_name"), 64),
+        "mesh_id_hash": _hex16(raw.get("mesh_id_hash")),
+        "checked_host": checked.lower() if checked else None,
+        "checked_port": _int(raw.get("checked_port"), 1, 65535),
+        "reachable": _opt_bool(raw.get("reachable")),
+        "connect_ms": _int(raw.get("connect_ms"), 0, 600000),
+        "defender": (
+            {
+                "threat": clip(hit.get("threat"), 120),
+                "at": clip(hit.get("at"), 32),
+                "action": clip(hit.get("action"), 40),
+            }
+            if isinstance(hit, dict)
+            else None
+        ),
+        "defender_log": log if log in DEFENDER_LOGS else None,
+        "skipped": raw.get("skipped") is True,  # installed without MeshCentral on purpose (-SkipMesh)
+        "checked_at": clip(raw.get("checked_at"), 32),
+    }
+
+
 def hardware_fields(inv: dict[str, Any]) -> dict[str, Any]:
-    """The agent 0.2.4 hardware fields present in one orbit.inventory value."""
+    """The agent 0.2.4 hardware fields present in one orbit.inventory value (and T7 agents' mesh_agent)."""
     out: dict[str, Any] = {}
     if "monitors" in inv:
         out["monitors"] = monitors(inv.get("monitors"))
@@ -143,6 +191,8 @@ def hardware_fields(inv: dict[str, Any]) -> dict[str, Any]:
         out["printers"] = printers(inv.get("printers"))
     if "network_link" in inv:
         out["network_link"] = network_link(inv.get("network_link"))
+    if isinstance(inv.get("mesh_agent"), dict):  # null: the agent could not read it (then "not reported")
+        out["mesh_agent"] = mesh_agent(inv.get("mesh_agent"))
     return out
 
 

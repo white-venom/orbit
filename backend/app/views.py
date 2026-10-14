@@ -14,7 +14,7 @@ from . import agent_updates as au
 from . import exchange_lines as exl
 from . import linux as linux_os
 from . import market_hours as mhours
-from . import risk
+from . import remote_link, risk
 from .data_usage import attach_totals as attach_data_totals
 from .device_categories import ref as category_ref
 from .device_identity import copy_notes
@@ -473,6 +473,7 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
         session_host=session_host,
         last_logons=_last_logons(db, d.id),
         remote=RemoteOut(mesh_node_id=d.mesh_node_id, rdp_address=rdp_address, mesh=mesh_link(db, d)),
+        remote_link=remote_link.link_state(db, d, with_repair=True),
         zabbix_host_id=d.zabbix_host_id,
         agent_version=au.agent_version_for(db, d),  # the newest of Zabbix inventory and the updater's report
         notes=d.notes,

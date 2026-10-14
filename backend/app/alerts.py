@@ -48,6 +48,7 @@ RULES: list[Rule] = [
     Rule("pc.av_orbit", "Antivirus acted on an Orbit file", "warning", "PC"),  # T11, app/orbit_av.py
     Rule("pc.risky_software", "Risky software installed", "warning", "PC"),
     Rule("pc.disk_health", "Disk health warning", "warning", "PC"),
+    Rule("pc.remote_link", "Remote control broken", "warning", "PC"),
     Rule("hardware.change", "Hardware changed (RAM or a disk removed...)", "warning", "PC"),
     Rule("server.offline", "Server or RDP server offline", "critical", "Network"),
     Rule("line.down", "Exchange line down or losing packets", "critical", "Network"),
@@ -574,6 +575,7 @@ def sync_status(db: Session, now: datetime, provider: Any = None) -> None:
     from . import orbit_av
 
     orbit_av.sync_alerts(db, [d for d in agent if not is_linux(d)], now)
+    _remote_link_alerts(db, agent, now)
 
     # Phase 3: an agent that went silent after a restriction change (RestrictionDeviceStatus.silent_at).
     from .models import RestrictionDeviceStatus
@@ -624,6 +626,83 @@ def sync_status(db: Session, now: datetime, provider: Any = None) -> None:
             room_id=d.room_id,
         )
     _reconcile(db, "device.pending", pending_want, reason="Approved or removed")
+
+
+REMOTE_SINCE = "alerts.remote_link_since"  # AppSetting row: {device id: when its link was first seen broken}
+REMOTE_BROKEN_FOR = timedelta(hours=1)
+# Many links broken at once is one MeshCentral problem (its port-forward, its certificate...), not N PC problems: one
+# summary alert instead of one per PC when at least this share of the linked devices (and at least this many) is due.
+REMOTE_FLEET_SHARE = 0.2
+REMOTE_FLEET_MIN = 10
+REMOTE_FLEET_KEY = "remote_link:fleet"
+
+
+def _remote_link_alerts(db: Session, devices: list[Any], now: datetime) -> None:
+    """The rule pc.remote_link, inside its own savepoint: one failing device row must not stop the other rules."""
+    try:
+        with db.begin_nested():
+            _remote_link_alerts_inner(db, devices, now)
+    except Exception:
+        log.exception("remote-control link alerts skipped")
+
+
+def _remote_link_alerts_inner(db: Session, devices: list[Any], now: datetime) -> None:
+    """Remote control broken on an approved agent device for over an hour (app/remote_link.py); resolved by itself
+    when it works again. When it started is kept in REMOTE_SINCE (a short blip never raises an alert). Devices
+    installed without MeshCentral on purpose and Linux devices without it are not broken (no alert). When many break
+    at once: one "MeshCentral link down for N PCs" alert instead of one per PC."""
+    from .remote_link import link_states
+    from .timeutil import as_utc, iso, parse_ts
+
+    row = db.get(AppSetting, REMOTE_SINCE)
+    old = row.value if row is not None and isinstance(row.value, dict) else {}
+    since: dict[str, str] = {}
+    due: dict[str, dict[str, Any]] = {}
+    links = link_states(db, devices) if devices else {}  # MeshCentral's list is judged by the real clock
+    linked = sum(1 for d in devices if d.mesh_node_id)
+    for d in devices:
+        link = links.get(d.id)
+        if link is None or not link.broken:
+            continue
+        first = parse_ts(str(old.get(str(d.id)) or "")) or now
+        since[str(d.id)] = iso(first)
+        if now - as_utc(first) < REMOTE_BROKEN_FOR:
+            continue
+        av = {"yes": " (antivirus)", "likely": " (probably an antivirus)"}.get(link.antivirus, "")
+        due[f"remote_link:{d.id}"] = dict(
+            severity="warning",
+            title=f"Remote control broken on {d.hostname}{av}"[:255],
+            summary=" ".join(x for x in (link.reason, link.fix) if x)[:1000] or None,
+            device_id=d.id,
+            room_id=d.room_id,
+            detail={"state": link.state, "antivirus": link.antivirus},
+            at=first,
+        )
+    if since != old:
+        if row is None:
+            row = AppSetting(key=REMOTE_SINCE)
+            db.add(row)
+        row.value = since
+        row.updated_by = "alerts"
+        row.updated_at = now
+    open_keys = set(db.scalars(select(Alert.key).where(Alert.rule == "pc.remote_link", Alert.status.in_(OPEN))))
+    if len(due) >= max(REMOTE_FLEET_MIN, REMOTE_FLEET_SHARE * linked):
+        # One summary; per-PC alerts already open stay as they are, no new ones.
+        want = {k: v for k, v in due.items() if k in open_keys}
+        want[REMOTE_FLEET_KEY] = dict(
+            severity="critical",
+            title=f"MeshCentral link down for {len(due)} PCs",
+            summary="Remote control is broken on many PCs at once: check MeshCentral, its port-forward and its "
+            "certificate before the single PCs.",
+            detail={"devices": len(due), "linked": linked},
+        )
+    else:
+        want = due
+    # A device that left the list (retired, no longer approved) gets its own reason, not "works again".
+    present = {f"remote_link:{d.id}" for d in devices}
+    for key in open_keys - set(want) - present - {REMOTE_FLEET_KEY}:
+        resolve_alert(db, key=key, reason="The device was retired or is no longer approved")
+    _reconcile(db, "pc.remote_link", want, reason="Remote control works again")
 
 
 def alerts_sync(db: Session, provider: Any = None, now: datetime | None = None) -> None:

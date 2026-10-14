@@ -52,6 +52,7 @@ from .base import (
     MeshNodeInfo,
     MeshStatus,
     MeshUnavailableError,
+    MeshUnknownNodeError,
     PowerAction,
     ShareKind,
     ShareLink,
@@ -307,11 +308,25 @@ def _answer_error(reply: dict[str, Any]) -> str | None:
     return None
 
 
+UNKNOWN_NODE_TEXTS = ("invalid node id", "invalid nodeid", "invalid device id")
+UNKNOWN_NODE = "MeshCentral doesn't know this device's MeshCentral agent"
+
+
+def _is_unknown_node(error: str) -> bool:
+    return error.strip().lower() in UNKNOWN_NODE_TEXTS
+
+
+def _refusal(error: str) -> MeshError:
+    """The exception for one of MeshCentral's refusals. "Invalid node id" becomes MeshUnknownNodeError without
+    MeshCentral's own words: the routes replace it with the device's remote-control reason (app/remote_link.py)."""
+    if _is_unknown_node(error):
+        return MeshUnknownNodeError(UNKNOWN_NODE)
+    return MeshError(_friendly(error))
+
+
 def _friendly(error: str) -> str:
     """MeshCentral's short refusal texts in plain English (its own words kept at the end)."""
     known = {
-        "Invalid node id": "MeshCentral doesn't know this PC (its MeshCentral agent may have been removed)",
-        "Invalid nodeid": "MeshCentral doesn't know this PC (its MeshCentral agent may have been removed)",
         "Access denied": "MeshCentral refused: Orbit's MeshCentral account lacks this right on the device group",
         "Agent not connected": "The PC's MeshCentral agent is not connected right now",
         "Invalid group id": "MeshCentral doesn't know that device group",
@@ -419,7 +434,7 @@ class MeshClient:
                 wanted[m["_id"]] = str(m.get("name") or "")
         error = _answer_error(reply)
         if error:
-            raise MeshError(_friendly(error))
+            raise _refusal(error)
         groups = reply.get("nodes")
         out: list[MeshNodeInfo] = []
         for mesh_id, docs in groups.items() if isinstance(groups, dict) else []:
@@ -497,7 +512,7 @@ class MeshClient:
                 raise MeshError("MeshCentral did not answer (is guest device sharing turned off?)") from exc
         error = _answer_error(reply)
         if error or reply.get("result") != "OK":
-            raise MeshError(_friendly(error or "no link in the answer"))
+            raise _refusal(error or "no link in the answer")
         url = reply.get("url")
         share_id = reply.get("publicid")
         if not isinstance(url, str) or not url:
@@ -531,7 +546,7 @@ class MeshClient:
             return  # the first answer: {removed: <share> | null}
         error = _answer_error(reply)
         if error and not error.startswith("Invalid device share"):
-            raise MeshError(_friendly(error))
+            raise _refusal(error)
 
     def run_command(
         self,
@@ -574,7 +589,7 @@ class MeshClient:
             error = _answer_error(reply) or "unknown answer"
             if error == "Agent not connected":
                 raise MeshUnavailableError(_friendly(error))
-            raise MeshError(_friendly(error))
+            raise _refusal(error)
         output, exit_code = parse_command_output(str(reply.get("result") or ""), marker)
         if exit_code is None:
             return CommandResult(ok=False, output=output, error="The PC did not report how the script ended")
@@ -595,7 +610,7 @@ class MeshClient:
             )
         error = _answer_error(reply)
         if error:
-            raise MeshError(_friendly(error))
+            raise _refusal(error)
 
     def wake(self, node_ids: list[str]) -> None:
         """One request per PC (MeshCentral reports details only for a single device). Raises MeshError naming the
@@ -684,6 +699,8 @@ def _wake_problem(result: str) -> str | None:
         return None
     if "MAC" in result or "network information" in result:
         return "MeshCentral doesn't know this PC's network card yet (it must have been online once with the agent)"
+    if _is_unknown_node(result):
+        return UNKNOWN_NODE
     return _friendly(result or "no answer")
 
 

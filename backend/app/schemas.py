@@ -984,6 +984,77 @@ class RemoteOut(BaseModel):
     mesh: MeshLinkOut = Field(default_factory=MeshLinkOut)
 
 
+# The remote-control link state (app/remote_link.py, T7).
+RemoteLinkState = Literal["ok", "offline", "unknown_node", "no_mesh_agent", "other_server", "blocked", "not_reported"]
+# Is an antivirus the cause? yes: a Defender detection of the MeshCentral agent; likely: its program file is gone
+# while its service is still installed; no: the PC's report shows no sign of it; unknown: no report (older agent).
+AntivirusCause = Literal["yes", "likely", "no", "unknown"]
+MeshRepairStatus = Literal["requested", "sent", "done", "failed", "refused", "expired"]
+
+
+class MeshAgentReportOut(BaseModel):
+    """What the PC's Orbit agent (T7 agents) reports about its MeshCentral agent (agent/collectors/MeshAgentStatus.ps1).
+    service: running / stopped / starting / stopping / paused / missing / unknown. msh: its settings file was read.
+    server_ours: its .msh names Orbit's MeshCentral (mesh.orbit); group_ours: its device group is one of Orbit's
+    (null = can't tell). reachable: a TCP connect from the PC to checked_host:checked_port worked (null = not checked).
+    skipped: the PC was installed without MeshCentral on purpose (-SkipMesh)."""
+
+    service: str = "unknown"
+    start_type: str | None = None
+    exe: bool = False
+    msh: bool = False
+    server_host: str | None = None
+    server_port: int | None = None
+    server_ours: bool | None = None
+    group_ours: bool | None = None
+    checked_host: str | None = None
+    checked_port: int | None = None
+    reachable: bool | None = None
+    defender_threat: str | None = None
+    defender_at: str | None = None
+    defender_action: str | None = None
+    skipped: bool = False
+    checked_at: str | None = None
+
+
+class MeshRepairOut(BaseModel):
+    """The last "Repair remote control" of this device (app/mesh_repair.py): asked by an admin, sent to the PC by its
+    updater's next check-in (every 15 minutes), then done / failed / refused as the PC reports it."""
+
+    status: MeshRepairStatus
+    requested_at: Ts
+    requested_by: str
+    sent_at: Ts | None = None
+    finished_at: Ts | None = None
+    detail: str | None = None
+    # "Replace anyway": the admin chose to replace a MeshCentral agent of unknown origin (no readable .msh).
+    replace_unknown: bool = False
+    # A Trading PC during market hours: the PC gets the repair only after this close time ("15:30"); null = no wait.
+    waits_for_close: str | None = None
+
+
+class RemoteLinkOut(BaseModel):
+    """Can remote control (remote sessions, files, screenshots, power) reach this device through MeshCentral, and if
+    not, why and what to do, in plain English (app/remote_link.py). broken: it should work on this device but doesn't
+    (Devices filter "Remote control broken", the Alerts rule pc.remote_link). applies: false for devices remote
+    control never serves (switches, printers, devices without the Orbit agent)."""
+
+    state: RemoteLinkState
+    reason: str | None = None
+    fix: str | None = None
+    antivirus: AntivirusCause = "unknown"
+    antivirus_note: str | None = None  # the answer in plain words ("Can't tell: Quick Heal is the active antivirus...")
+    broken: bool = False
+    applies: bool = True
+    report: MeshAgentReportOut | None = None
+    # "Repair remote control" (devices.manage + remote.control): offered now, else why not (null = nothing to repair).
+    can_repair: bool = False
+    repair_blocker: str | None = None
+    # No readable .msh: Orbit can't tell whose MeshCentral agent it is; only "Replace anyway" (with a warning) remains.
+    can_replace_unknown: bool = False
+    repair: MeshRepairOut | None = None
+
+
 LogonEventKind = Literal["logon", "logoff", "failed", "lock", "unlock"]
 
 
@@ -1126,6 +1197,8 @@ class DeviceDetail(DeviceSummary):
     users_totals: UsersTotalsOut | None = None
     last_logons: list[LogonEventOut] = Field(default_factory=list)
     remote: RemoteOut
+    # Why remote control works or not, and the repair (T7). null from code paths that don't fill it.
+    remote_link: RemoteLinkOut | None = None
     zabbix_host_id: str | None
     agent_version: str | None
     notes: str | None

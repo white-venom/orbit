@@ -11,6 +11,7 @@ from sqlalchemy import (
     Boolean,
     Date,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     String,
@@ -18,6 +19,7 @@ from sqlalchemy import (
     UniqueConstraint,
     event,
     false,
+    text,
     true,
     update,
 )
@@ -94,6 +96,17 @@ class DeviceCategory(Base):
 
 class Device(Base):
     __tablename__ = "devices"
+    # T7 (0028): one MeshCentral node belongs to one device at most (also retired ones: linking a node to a device
+    # first takes it from a retired one, device_identity.take_node).
+    __table_args__ = (
+        Index(
+            "uq_devices_mesh_node_id",
+            "mesh_node_id",
+            unique=True,
+            sqlite_where=text("mesh_node_id IS NOT NULL"),
+            postgresql_where=text("mesh_node_id IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     # Identity. From the agent: orbit.inventory.device_key (first real value of BIOS serial,
@@ -434,6 +447,12 @@ class AgentUpdateStatus(Base):
     identity_mismatch_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     last_ip: Mapped[str] = mapped_column(String(64), default="")
     checks: Mapped[int] = mapped_column(Integer, default=0)
+    # T7 (0028): what the updater declared at its last check-in (comma list, e.g. "mesh_repair"), and the MeshCentral
+    # node id it read from the PC's registry then. Only this identity-bound id re-links remote control by itself
+    # (device_identity.auto_relink); an id seen only in the Zabbix report stays an identity claim for an admin.
+    caps: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    mesh_node_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    mesh_node_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
 
 class DeviceIdentityClaim(Base):

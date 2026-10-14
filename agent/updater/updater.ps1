@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     Orbit agent updater: installs signed agent updates from the Orbit server.
@@ -23,6 +23,8 @@
       6. After an update: runs the installed updater\SessionRelaunch.ps1, which restarts session helpers and tray
          icons still running the old code in signed-in (also disconnected) sessions. The new Install-Orbit.ps1
          already does this; here it is a safety net.
+      7. "Repair remote control" (T7): when the check-in answer carries mesh_repair, reinstalls the
+         MeshCentral agent from the SIGNED installer release the server names (see Invoke-OrbitMeshRepair).
     Copied PCs (lab bug L10, agent 0.3.0): before every check the PC's own device key is compared with the one in
     installed.json. When that key is none of this PC's identity values, the PC was made from a disk image of another
     PC: CopyGuard.ps1 gives it its own identity (new update-id.txt, HostMetadata key, MeshCentral node id,
@@ -79,6 +81,9 @@ $script:PathRe    = '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$'
 $script:VersionRe = '^\d{1,4}\.\d{1,4}\.\d{1,6}$'
 
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'collectors\OrbitCommon.ps1')
+# "Repair remote control" (T7) reads the MeshCentral agent's service and .msh with the inventory's functions.
+$script:MeshStatusFile = Join-Path (Split-Path -Parent $PSScriptRoot) 'collectors\MeshAgentStatus.ps1'
+if (Test-Path -LiteralPath $script:MeshStatusFile) { . $script:MeshStatusFile }
 # Copied PCs (L10). A package without it (older than 0.3.0) still updates; the copy check is then skipped.
 $script:CopyGuardFile = Join-Path $PSScriptRoot 'CopyGuard.ps1'
 if (Test-Path -LiteralPath $script:CopyGuardFile) { . $script:CopyGuardFile }
@@ -477,6 +482,224 @@ function Invoke-OrbitUpdaterRelaunch {
     } catch { Write-UpdLog "session relaunch failed: $($_.Exception.Message)" 'WARN' }
 }
 
+# ---------------------------------------------------------------- Repair remote control (T7)
+# Every check-in declares that this updater can repair (caps=mesh_repair) and sends the MeshCentral node id in the
+# registry (mesh_node): the only node id Orbit links by itself, because it comes with this PC's update identity.
+# An admin pressed "Repair remote control" (backend app/mesh_repair.py): this PC's MeshCentral agent is broken, so
+# MeshCentral can't carry the repair. The check-in answer then has mesh_repair {id, version, release_url,
+# release_signature_url, package_url, package: exe | zip, replace_unknown}, and the updater (SYSTEM) reinstalls the
+# MeshCentral agent:
+#   1. refuses when this PC's MeshCentral agent belongs to another server (its .msh names another host than
+#      mesh.orbit): that is another tool's agent, and -fullinstall would replace it. An installed agent without a
+#      readable .msh is replaced only when the admin chose "Replace anyway" (replace_unknown);
+#   2. downloads release.json + release.sig and checks the signature with the update key (exactly like an update's
+#      manifest), the product, version and file name; refuses a release older than this PC's own agent;
+#   3. a release that names its MeshCentral agent (installer.meshagent: path, size, SHA-256) gets that one program,
+#      checked against the signed size and SHA-256. An older release: the zip, checked against the signed size and
+#      SHA-256, and the one agent/installer/bin/meshagent*.exe taken out of it. Either must be a Windows program; it
+#      runs with -fullinstall (at most 5 minutes);
+#   4. waits up to 60 s for the "Mesh Agent" service to run and reads its node id;
+#   5. reports done / failed / refused to /api/agent/mesh-repair. A request is carried out once (update-state.json
+#      mesh_repair_done); a lost result is sent again at the next check-in.
+# Nothing that failed a check is run, and nothing but that one program is used.
+$script:MaxRepairZipBytes = 200MB
+$script:MaxMeshAgentBytes = 50MB
+$script:MeshAgentEntryRe = '^agent/installer/bin/meshagent[^/]*\.exe$'
+
+function Get-OrbitCheckInExtras {
+    # "&caps=mesh_repair&mesh_node=<id>" for the update check (the node id only when the registry has one).
+    $q = '&caps=mesh_repair'
+    try {
+        if (Get-Command Get-OrbitMeshNodeId -ErrorAction SilentlyContinue) {
+            $n = Get-OrbitMeshNodeId
+            if ($n) { $q += '&mesh_node=' + [uri]::EscapeDataString($n) }
+        }
+    } catch { }
+    return $q
+}
+
+function Write-OrbitMeshAgentExe {
+    # The MeshCentral agent's bytes to $Dest\orbit-meshagent.exe (admin-only data folder). Throws when it is not a
+    # Windows program.
+    param([byte[]]$Bytes, [string]$Dest)
+    if ($Bytes.Length -lt 2 -or $Bytes[0] -ne 0x4D -or $Bytes[1] -ne 0x5A) { throw 'the MeshCentral agent of the release is not a Windows program' }
+    if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Recurse -Force }
+    New-Item -ItemType Directory -Path $Dest -Force | Out-Null
+    $exe = Join-Path $Dest 'orbit-meshagent.exe'
+    [IO.File]::WriteAllBytes($exe, $Bytes)
+    return $exe
+}
+
+function Test-OrbitRepairUrl {
+    param([string]$Url, [string]$Version, [string]$Name)
+    return ($Url -ceq ('/api/agent/mesh-repair/files/{0}/{1}' -f $Version, $Name))
+}
+
+function Get-OrbitRepairFile {
+    # One repair file from the server (the same pinned channel as the update check). Tests replace Get-OrbitFile.
+    param([string]$Url, [long]$MaxBytes, [int]$TimeoutSec = 60)
+    $path = '{0}?device_key={1}' -f $Url, [uri]::EscapeDataString($script:DeviceKey)
+    return ,([byte[]](Get-OrbitFile $path $MaxBytes -TimeoutSec $TimeoutSec))
+}
+
+function Expand-OrbitMeshAgent {
+    # The one agent/installer/bin/meshagent*.exe of the installer zip, written to $Dest\orbit-meshagent.exe. Throws
+    # when there is none, more than one, or it is not a Windows program.
+    param([byte[]]$ZipBytes, [string]$Dest)
+    Add-Type -AssemblyName System.IO.Compression
+    $ms = New-Object IO.MemoryStream(, $ZipBytes)
+    $zip = New-Object IO.Compression.ZipArchive($ms, [IO.Compression.ZipArchiveMode]::Read)
+    try {
+        $hits = @($zip.Entries | Where-Object { $_.FullName.Replace('\', '/') -imatch $script:MeshAgentEntryRe })
+        if ($hits.Count -ne 1) { throw "the installer zip has $($hits.Count) MeshCentral agent programs (agent/installer/bin/meshagent*.exe), not 1" }
+        $entry = $hits[0]
+        if ($entry.Length -lt 2 -or $entry.Length -gt $script:MaxMeshAgentBytes) { throw 'the MeshCentral agent in the installer zip has an odd size' }
+        if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Recurse -Force }
+        New-Item -ItemType Directory -Path $Dest -Force | Out-Null
+        $exe = Join-Path $Dest 'orbit-meshagent.exe'
+        $in = $entry.Open()
+        try {
+            $out = [IO.File]::Create($exe)
+            try { $in.CopyTo($out) } finally { $out.Dispose() }
+        } finally { $in.Dispose() }
+    } finally { $zip.Dispose(); $ms.Dispose() }
+    $head = New-Object byte[] 2
+    $fs = [IO.File]::OpenRead($exe)
+    try { [void]$fs.Read($head, 0, 2) } finally { $fs.Dispose() }
+    if ($head[0] -ne 0x4D -or $head[1] -ne 0x5A) { throw 'the MeshCentral agent in the installer zip is not a Windows program' }
+    return $exe
+}
+
+function Install-OrbitMeshAgentExe {
+    # "<exe> -fullinstall" (replaces an installed MeshCentral agent of the same server). Tests replace it.
+    param([string]$Exe)
+    $p = Start-Process -FilePath $Exe -ArgumentList '-fullinstall' -PassThru -WindowStyle Hidden
+    if (-not $p.WaitForExit(300000)) { try { $p.Kill() } catch { }; throw 'the MeshCentral agent install did not finish in 5 minutes' }
+    return $p.ExitCode
+}
+
+function Wait-OrbitMeshAgentRunning {
+    # @{ Running; NodeId } after waiting up to $Seconds for the "Mesh Agent" service. Tests replace it.
+    param([int]$Seconds = 60)
+    $until = (Get-Date).AddSeconds($Seconds)
+    do {
+        $svc = Get-OrbitMeshServiceInfo
+        if ($svc.State -eq 'running') { return [ordered]@{ Running = $true; NodeId = (Get-OrbitMeshNodeId) } }
+        Start-Sleep -Seconds 3
+    } while ((Get-Date) -lt $until)
+    return [ordered]@{ Running = $false; NodeId = (Get-OrbitMeshNodeId) }
+}
+
+function Send-OrbitMeshRepairReport {
+    # POST /api/agent/mesh-repair. True when the server took it. Tests replace it.
+    param([string]$Id, [string]$Status, [string]$Detail, [string]$NodeId)
+    try {
+        $body = [ordered]@{ device_key = $script:DeviceKey; id = $Id; status = $Status }
+        if ($Detail) { $body.detail = $Detail.Substring(0, [Math]::Min(1000, $Detail.Length)) }
+        if ($NodeId) { $body.node_id = $NodeId }
+        $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes((ConvertTo-Json -InputObject $body -Compress))
+        $r = Invoke-OrbitCall -Method POST -Path '/api/agent/mesh-repair' -Body $bytes -TimeoutSec 20
+        if ($r.Error -or $r.Status -ne 204) { Write-UpdLog "remote-control repair result not accepted: $($r.Error) HTTP $($r.Status)" 'WARN'; return $false }
+        return $true
+    } catch { Write-UpdLog "remote-control repair result not sent: $($_.Exception.Message)" 'WARN'; return $false }
+}
+
+function Invoke-OrbitMeshRepair {
+    # Carries out one mesh_repair instruction. Returns done | failed | refused | skipped. Never throws.
+    param($Offer, [hashtable]$State, $Key)
+    $id = [string](Get-Prop $Offer 'id')
+    $version = [string](Get-Prop $Offer 'version')
+    if ($id -notmatch '^[0-9a-f]{16}$' -or -not (Test-OrbitVersionText $version)) { Write-UpdLog 'remote-control repair: the instruction is not valid; ignored' 'WARN'; return 'skipped' }
+    if ([string]$State['mesh_repair_done'] -eq $id) {
+        # Carried out before, but the server still asks: the result did not arrive. Send it again.
+        if (-not [string]$State['mesh_repair_sent']) {
+            if (Send-OrbitMeshRepairReport -Id $id -Status ([string]$State['mesh_repair_status']) -Detail ([string]$State['mesh_repair_detail']) -NodeId ([string]$State['mesh_repair_node'])) {
+                $State['mesh_repair_sent'] = Get-NowIso; Save-UpdState $State
+            }
+        }
+        return 'skipped'
+    }
+    $status = 'failed'; $detail = ''; $nodeId = $null
+    $stage = Join-Path $DataDir 'mesh-repair'
+    Write-UpdLog "remote-control repair asked: reinstalling the MeshCentral agent from installer $version"
+    try {
+        if (-not (Get-Command Read-OrbitMeshSettings -ErrorAction SilentlyContinue)) { throw 'collectors\MeshAgentStatus.ps1 is missing (update the Orbit agent)' }
+        foreach ($pair in @(@('release_url', 'release.json'), @('release_signature_url', 'release.sig'))) {
+            if (-not (Test-OrbitRepairUrl ([string](Get-Prop $Offer $pair[0])) $version $pair[1])) { throw "the server gave an unexpected address for $($pair[1])" }
+        }
+        # 1. Another tool's MeshCentral agent is never replaced; one Orbit can't identify only on the admin's choice.
+        $svc = Get-OrbitMeshServiceInfo
+        $msh = Read-OrbitMeshSettings -Path $(if ($svc.Exe) { [IO.Path]::ChangeExtension([string]$svc.Exe, '.msh') } else { $null })
+        if ($msh.ServerHost -and $msh.ServerHost -ne $script:OrbitMeshHost) {
+            $status = 'refused'
+            throw "this PC's MeshCentral agent belongs to another server ($($msh.ServerHost)), not to Orbit's; remove that agent first if nobody needs it"
+        }
+        if ($svc.State -ne 'missing' -and -not $msh.ServerHost -and -not [bool](Get-Prop $Offer 'replace_unknown')) {
+            $status = 'refused'
+            throw "this PC's MeshCentral agent has no readable settings file (.msh), so it may belong to another remote tool; an admin can choose Replace anyway"
+        }
+        # 2. The signed release.
+        $relBytes = Get-OrbitRepairFile (Get-Prop $Offer 'release_url') 64KB
+        $sigBytes = Get-OrbitRepairFile (Get-Prop $Offer 'release_signature_url') $script:MaxSigBytes
+        if (-not (Test-OrbitSignature -Data $relBytes -SigBytes $sigBytes -Key $Key)) { throw 'release.sig is not a valid signature of release.json for the Orbit update key' }
+        $rel = ConvertFrom-OrbitJsonBytes $relBytes
+        $inst = Get-Prop $rel 'installer'
+        if ((Get-Prop $rel 'format') -ne 1 -or (Get-Prop $rel 'kind') -ne 'release' -or (Get-Prop $rel 'product') -ne 'orbit-agent' -or (Get-Prop $rel 'version') -ne $version) {
+            throw "release.json is not the Orbit agent release $version"
+        }
+        if ((Get-Prop $inst 'filename') -ne "Orbit-Agent-Installer-$version.zip") { throw 'release.json names another installer file' }
+        $mine = Get-InstalledVersion
+        if ((Compare-OrbitVersion $version $mine) -lt 0) {
+            $status = 'refused'
+            throw "the server named installer $version, older than this PC's agent $mine"
+        }
+        # 3. The MeshCentral agent: alone when the signed release names it, else out of the signed zip.
+        $ma = Get-Prop $inst 'meshagent'
+        if ($ma) {
+            if (-not (Test-OrbitRepairUrl ([string](Get-Prop $Offer 'package_url')) $version 'meshagent.exe')) { throw 'the server gave an unexpected address for meshagent.exe' }
+            $size = [long]0; [void][long]::TryParse([string](Get-Prop $ma 'size'), [ref]$size)
+            $sha = [string](Get-Prop $ma 'sha256')
+            if ($size -le 1 -or $size -gt $script:MaxMeshAgentBytes -or $sha -notmatch '^[0-9a-f]{64}$') { throw 'release.json has no valid MeshCentral agent size or SHA-256' }
+            $bytes = Get-OrbitRepairFile (Get-Prop $Offer 'package_url') $size -TimeoutSec 300
+            if ($bytes.Length -ne $size) { throw 'the MeshCentral agent does not have the signed size' }
+            if ((Get-Sha256Hex $bytes) -ne $sha) { throw 'the MeshCentral agent does not match the signed SHA-256' }
+            $exe = Write-OrbitMeshAgentExe -Bytes $bytes -Dest $stage
+        } else {
+            if (-not (Test-OrbitRepairUrl ([string](Get-Prop $Offer 'package_url')) $version 'installer.zip')) { throw 'the server gave an unexpected address for installer.zip' }
+            $size = [long]0; [void][long]::TryParse([string](Get-Prop $inst 'size'), [ref]$size)
+            $sha = [string](Get-Prop $inst 'sha256')
+            if ($size -le 0 -or $size -gt $script:MaxRepairZipBytes -or $sha -notmatch '^[0-9a-f]{64}$') { throw 'release.json has no valid installer size or SHA-256' }
+            $zip = Get-OrbitRepairFile (Get-Prop $Offer 'package_url') $size -TimeoutSec 300
+            if ($zip.Length -ne $size) { throw 'the installer zip does not have the signed size' }
+            if ((Get-Sha256Hex $zip) -ne $sha) { throw 'the installer zip does not match the signed SHA-256' }
+            $exe = Expand-OrbitMeshAgent -ZipBytes $zip -Dest $stage
+        }
+        $code = Install-OrbitMeshAgentExe -Exe $exe
+        # 4. Its service runs.
+        $run = Wait-OrbitMeshAgentRunning -Seconds 60
+        $nodeId = $run.NodeId
+        if (-not $run.Running) {
+            throw "the MeshCentral agent was installed (exit $code) but its service does not run; an antivirus may block it (Windows Security > Protection history)"
+        }
+        $status = 'done'
+        $detail = "MeshCentral agent reinstalled from installer $version (exit $code); its service runs"
+    } catch {
+        $detail = [string]$_.Exception.Message
+        if ($status -ne 'refused') { $status = 'failed' }
+    } finally {
+        if (Test-Path -LiteralPath $stage) { try { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Stop } catch { } }
+    }
+    Write-UpdLog ("remote-control repair {0}: {1}" -f $status, $detail) $(if ($status -eq 'done') { 'INFO' } else { 'WARN' })
+    $State['mesh_repair_done'] = $id
+    $State['mesh_repair_status'] = $status
+    $State['mesh_repair_detail'] = $detail
+    $State['mesh_repair_node'] = $(if ($nodeId) { [string]$nodeId } else { '' })
+    $State.Remove('mesh_repair_sent')
+    if (Send-OrbitMeshRepairReport -Id $id -Status $status -Detail $detail -NodeId $nodeId) { $State['mesh_repair_sent'] = Get-NowIso }
+    Save-UpdState $State
+    return $status
+}
+
 function Get-InstallError {
     $log = Join-Path $DataDir 'install.log'
     if (-not (Test-Path -LiteralPath $log)) { return 'no install.log' }
@@ -632,7 +855,7 @@ function Invoke-OrbitUpdate {
 
         if (-not $NoJitter -and -not $IdentityCheck) { Start-Sleep -Seconds (Get-Random -Minimum 0 -Maximum 300) }
 
-        $q = '/api/agent/update-check?device_key={0}&version={1}' -f [uri]::EscapeDataString($script:DeviceKey), $current
+        $q = ('/api/agent/update-check?device_key={0}&version={1}' -f [uri]::EscapeDataString($script:DeviceKey), $current) + (Get-OrbitCheckInExtras)
         $r = Invoke-OrbitCall -Method GET -Path $q -TimeoutSec 30
         if (-not $r.Error -and $r.Status -eq 409 -and (Get-OrbitErrorCode $r) -eq 'identity_in_use') {
             # L10: this PC's update identity belongs to another device (a copied disk image whose key check could not
@@ -641,7 +864,7 @@ function Invoke-OrbitUpdate {
             $healed = $false
             try { $healed = Invoke-OrbitUpdaterCopyCheck -ServerRefused } catch { Write-UpdLog "copy repair failed: $($_.Exception.Message)" 'ERROR' }
             if (-not $healed -or -not (Read-OrbitUpdateId)) { return 1 }
-            $q = '/api/agent/update-check?device_key={0}&version={1}' -f [uri]::EscapeDataString($script:DeviceKey), $current
+            $q = ('/api/agent/update-check?device_key={0}&version={1}' -f [uri]::EscapeDataString($script:DeviceKey), $current) + (Get-OrbitCheckInExtras)
             $r = Invoke-OrbitCall -Method GET -Path $q -TimeoutSec 30
         }
         if ($r.Error) { Write-UpdLog "update check failed: $($r.Error)" 'WARN'; return 1 }
@@ -665,6 +888,12 @@ function Invoke-OrbitUpdate {
         # Agent watchdog: restart the Zabbix agent if the server says its data went stale (runs even when there
         # is no update to install).
         [void](Invoke-OrbitZabbixWatchdog -State $state -Stale ([bool](Get-Prop $offer 'zabbix_stale')) -NowUtc ([datetime]::UtcNow))
+        # "Repair remote control" (T7): an admin asked this PC to reinstall its MeshCentral agent. Before an
+        # update, and never in -VerifyOnly; a failure never stops the update check.
+        $repair = Get-Prop $offer 'mesh_repair'
+        if ($repair -and -not $VerifyOnly) {
+            try { [void](Invoke-OrbitMeshRepair -Offer $repair -State $state -Key $key) } catch { Write-UpdLog "remote-control repair: $($_.Exception.Message)" 'WARN' }
+        }
         if (-not (Get-Prop $offer 'update')) {
             Write-UpdLog ("no update (installed {0}, {1})" -f $current, (Get-Prop $offer 'reason'))
             Save-UpdState $state
