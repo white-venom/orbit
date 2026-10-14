@@ -161,7 +161,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.idle
           delay: 60s
-          timeout: 20s
+          timeout: 30s
           history: 7d
           value_type: TEXT
           description: 'From the Orbit session helper: seconds since last keyboard/mouse input per session (req 13).'
@@ -173,7 +173,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.users
           delay: 60s
-          timeout: 30s
+          timeout: 60s
           history: 7d
           value_type: TEXT
           description: 'Every user session on the machine with state, idle time and per-user CPU %, RAM, process I/O, GPU %, open TCP connections and top apps, plus machine totals {cpu_count, mem_total_mb}. On RDP servers the Orbit backend also builds the RDP session list from it (req 3, 9, 19).'
@@ -426,7 +426,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.sessions
           delay: 60s
-          timeout: 30s
+          timeout: 60s
           history: 7d
           value_type: TEXT
           description: 'Live RDP sessions with CLIENTNAME, client IP and processes (req 3, 9, 19). The Orbit backend keeps the long history.'
