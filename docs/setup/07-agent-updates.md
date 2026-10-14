@@ -100,7 +100,7 @@ Instead of rolling out by hand, a super admin can let each new version roll out 
 **Which version:** the one new installs get (**Releases → Use for new installs**; without a choice, the newest release), once its update package is on the server. So uploading a release and choosing it for new installs is all it takes: new PCs and old PCs end up on the same version. With no installer zip on the server at all, the newest published version is used. Linux: the newest published Linux version.
 
 **Stages** (one automatic rollout per version, shown as rows with an **Automatic** badge under Rollouts):
-1. **Pilot devices**: the ones picked in the settings; none picked = the devices in rooms named "Lab" or "Test". No pilot devices at all: it starts at 25 %.
+1. **Pilot devices**: the ones picked in the settings; none picked = the devices in rooms named "Lab" or "Test"; none there = the first 5 online PCs that are not trading PCs. Only when not even those exist does it start at 25 %.
 2. **25 % of devices**: a fixed quarter (the same PCs at every check).
 3. **All devices**.
 
@@ -122,6 +122,9 @@ The agent release after T12 renames what people see, so traders stop ending "zab
 - **MeshCentral agent → shown as "Orbit Remote"** (service name `Mesh Agent` kept). For the Processes tab name, MeshCentral must serve agents with Orbit's file info: deploy the backend with the new `infra/meshcentral/config.json` (MeshCentral restarts once, signs its agents again, and connected agents update their program by themselves within minutes), then download a new agent for the installer zip (`agent/installer/bin/meshagent64-Orbit.exe`, MeshCentral → the Orbit group → Add Agent → Windows x64) before building the release.
 - **Tray → "Orbit PC Helper"** (rebuild with `New-OrbitSetupExe.ps1` as usual).
 - **Watchdog:** both services restart after 5 s / 10 s / 60 s when they end; Orbit Live starts a stopped one again within a minute (a disabled one is left alone and reported); the PC Helper comes back within about 3 minutes. The **Alerts** tab shows "Orbit service stopped or disabled on a PC" and, from the 3rd time a day, "PC Helper ended again and again".
+- **Deploy the MeshCentral config change after market close.** The new `agentFileInfo` makes every connected MeshAgent download its new program (about 3-4 MB) and restart once, all at about the same time; remote sessions drop for a moment and branch links see a burst.
+- PCs that come in through the outside entrance (port 8444) cannot fetch `/meshagents` there, so their agent keeps the old program and retries; they get the new name later, when they are on the office network or after a reinstall.
+- The TLS pin is not affected (the certificate and `ignoreAgentHashCheck` are unchanged), so nobody has to re-enrol.
 - Uninstall with the new installer removes `OrbitMonitor`; an older installer zip would leave it running, so uninstall with the current one.
 
 ## 5. Pause or roll back

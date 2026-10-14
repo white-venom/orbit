@@ -296,7 +296,7 @@ function SettingsDialog({ auto, page, onOpenChange }: { auto: AutoUpdates; page:
           <p className="text-sm font-medium text-text">Pilot devices</p>
           <p className="text-xs text-subtle">
             {s.pilot_device_ids.length === 0
-              ? 'None picked: the devices in rooms named "Lab" or "Test" are the pilots.'
+              ? 'None picked: the devices in rooms named "Lab" or "Test" are the pilots (none there: 5 online PCs that are not trading PCs).'
               : `${s.pilot_device_ids.length} picked. They get each new version first.`}
           </p>
           <div className="relative">

@@ -133,6 +133,7 @@ describe('agent updates helpers', () => {
     expect(pilotText({ pilots: [], pilot_source: 'none' })).toContain('25 %')
     expect(pilotText({ pilots: ['LAB-01', 'LAB-02'], pilot_source: 'lab' })).toBe('2 pilot devices (in the Lab/Test rooms): LAB-01, LAB-02')
     expect(pilotText({ pilots: ['A', 'B', 'C', 'D', 'E'], pilot_source: 'picked' })).toBe('5 pilot devices (picked): A, B, C and 2 more')
+    expect(pilotText({ pilots: ['A'], pilot_source: 'auto' })).toBe('1 pilot device (online PCs that are not trading PCs, as no Lab room exists): A')
     expect(autoActions(null)).toEqual({ pause: false, resume: false, advance: false })
     expect(autoActions({ status: 'running', stage: 'pilot' })).toEqual({ pause: true, resume: false, advance: true })
     expect(autoActions({ status: 'running', stage: 'all' })).toEqual({ pause: true, resume: false, advance: false })

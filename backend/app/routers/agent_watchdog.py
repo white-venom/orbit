@@ -87,7 +87,9 @@ def apply_event(db: DbDep, device: Device, ev: WatchdogEventIn) -> bool:
         alerts.raise_alert(
             db,
             rule="agent.helper_ended",
-            key=f"agent_app:{device.id}:{ev.what}:{user.lower()}:{day}",
+            # At most one such alert per PC and day (audit F9 / F10.3): the user is free text from the PC, so it never
+            # becomes part of the key; later reports update the title and bump the count.
+            key=f"agent_app:{device.id}:{day}",
             severity="warning",
             title=f"{label} was ended {ev.count} times today on {host} ({user})",
             summary="Orbit started it again each time. Someone may be ending it in Task Manager; tell them it is "

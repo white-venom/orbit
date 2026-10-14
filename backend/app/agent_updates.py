@@ -529,6 +529,9 @@ class Offer:
 
 
 MARKET_HOURS_SETTING = "agent.market_hours_guard"
+# T12: the first Windows agent version that runs the Zabbix agent as the service "OrbitMonitor" (the lead sets it to the
+# release T12 ships in). A PC on it or newer is never offered a rollback below it (decide_offer).
+SERVICE_RENAME_AGENT = "0.3.3"
 
 
 def market_holds(db: Session, now: datetime) -> Callable[[Device], str | None]:
@@ -571,6 +574,14 @@ def decide_offer(rollout: AgentRollout | None, current: str, now: datetime, pack
             return Offer(False, "newer_installed", v.version)
         if not rollback_valid(v, now):
             return Offer(False, "rollback_not_signed", v.version)
+        if (
+            (v.platform or WINDOWS) == WINDOWS
+            and compare_versions(current, SERVICE_RENAME_AGENT) >= 0
+            and compare_versions(v.version, SERVICE_RENAME_AGENT) < 0
+        ):
+            # T12 (audit F9): an installer older than the service rename looks for "Zabbix Agent 2", which a renamed PC
+            # no longer has (it runs OrbitMonitor), so its -Upgrade would fail. Never offered; reinstall by hand.
+            return Offer(False, "rollback_below_rename", v.version)
         kind = "rollback"
     if not files_present(packages_dir, v, rollback=kind == "rollback"):
         return Offer(False, "package_missing", v.version)

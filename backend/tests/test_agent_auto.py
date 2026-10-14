@@ -233,7 +233,7 @@ def test_stages_soak_successes_and_done(app_client: TestClient) -> None:
     assert "agent_update.auto_done" in actions
 
 
-def test_no_pilot_devices_starts_at_quarter_and_lab_rooms_are_pilots(app_client: TestClient) -> None:
+def test_pilots_auto_lab_and_a_replaced_run_stops_offering(app_client: TestClient) -> None:
     c = app_client
     register(c, "0.3.0")
     configure(c)
@@ -241,6 +241,67 @@ def test_no_pilot_devices_starts_at_quarter_and_lab_rooms_are_pilots(app_client:
         for room in db.scalars(select(Room)):
             if agent_auto.LAB_ROOM_RE.search(room.name or ""):
                 room.name = f"Room {room.id}"  # no Lab/Test room in this office
+        trading = agent_auto.trading_check(db)
+        devices = sorted(au.agent_devices(db), key=lambda d: d.id)
+        for i, dv in enumerate(devices):
+            dv.last_online_state = "online" if i % 2 == 0 else "offline"  # the live loop's state
+        want = [d.id for d in devices if d.state == "approved" and d.last_online_state == "online" and not trading(d)][
+            : agent_auto.AUTO_PILOTS
+        ]
+        db.commit()
+    assert len(want) == agent_auto.AUTO_PILOTS
+    # Audit F8: no picked and no Lab/Test pilots -> the first 5 online PCs that are not trading PCs, not 25 %.
+    step(c, au.utcnow())
+    run = run_of(c)
+    rows = rows_of(c, run.id)
+    assert run.stage == "pilot" and [(r.target, sorted(r.target_ids)) for r in rows] == [("devices", want)]
+    page = next(p for p in auto_page(c)["platforms"] if p["platform"] == "windows")
+    assert page["pilot_source"] == "auto" and len(page["pilots"]) == agent_auto.AUTO_PILOTS
+
+    # The old run's pilot gets 0.3.0 now.
+    old_pilot = want[0]
+    with sm(c)() as db:
+        od = db.get(Device, old_pilot)
+        assert od is not None
+        old_key = od.device_key
+        # A room named "Lab (test PCs)" (not the old pilot's): its devices are the pilots of the next run.
+        lab_dev = next(
+            d for d in au.agent_devices(db) if d.room is not None and d.id not in want and d.room_id != od.room_id
+        )
+        lab_dev.room.name = "Lab (test PCs)"  # type: ignore[union-attr]
+        lab_id, lab_host = lab_dev.id, lab_dev.hostname
+        db.commit()
+    hdr = {"Authorization": "Orbit-Agent " + "4c" * 32}
+    q = {"device_key": old_key, "version": "0.2.0"}
+    first = c.get("/api/agent/update-check", params=q, headers=hdr).json()
+    assert first["update"] is True and first["version"] == "0.3.0"
+    register(c, "0.3.1")  # a newer version replaces the run
+    step(c, au.utcnow())
+    new = run_of(c)
+    assert new.id != run.id and new.stage == "pilot" and new.version.version == "0.3.1"
+    new_pilots = rows_of(c, new.id)[0].target_ids
+    assert lab_id in new_pilots and old_pilot not in new_pilots
+    with sm(c)() as db:
+        assert db.get(AgentAutoRun, run.id).status == "replaced"  # type: ignore[union-attr]
+    # Audit F2: the replaced run's rollouts are paused at once: its old pilot no longer gets 0.3.0, it waits.
+    assert all(r.paused for r in rows_of(c, run.id))
+    reset_limits(c)
+    again = c.get("/api/agent/update-check", params=q, headers=hdr).json()
+    assert again["update"] is False and again["reason"] == "paused"
+    page = next(p for p in auto_page(c)["platforms"] if p["platform"] == "windows")
+    assert page["pilot_source"] == "lab" and lab_host in page["pilots"]
+
+
+def test_no_pilot_at_all_starts_at_quarter(app_client: TestClient) -> None:
+    c = app_client
+    register(c, "0.3.0")
+    configure(c)
+    with sm(c)() as db:
+        for room in db.scalars(select(Room)):
+            if agent_auto.LAB_ROOM_RE.search(room.name or ""):
+                room.name = f"Room {room.id}"
+        for d in au.agent_devices(db):
+            d.last_online_state = "offline"  # no online PC to start with
         db.commit()
     step(c, au.utcnow())
     run = run_of(c)
@@ -248,23 +309,38 @@ def test_no_pilot_devices_starts_at_quarter_and_lab_rooms_are_pilots(app_client:
     stages = next(p for p in auto_page(c)["platforms"] if p["platform"] == "windows")["run"]["stages"]
     assert [s["state"] for s in stages] == ["skipped", "current", "next"]
 
-    # A room named "Lab (test PCs)": its devices are the pilots of the next run.
+
+def test_one_run_per_platform_even_when_two_steps_meet(app_client: TestClient) -> None:
+    # Audit F8: the step commits inside its lock, so a second step right after never starts a second run.
+    c = app_client
+    register(c, "0.3.0")
+    configure(c, pilot_device_ids=[pick_device(c).id])
+    now = au.utcnow()
+    with sm(c)() as db1, sm(c)() as db2:
+        agent_auto.step(db1, c.app.state.settings, now)  # type: ignore[attr-defined]
+        agent_auto.step(db2, c.app.state.settings, now)  # type: ignore[attr-defined]
+    with sm(c)() as db:
+        runs = list(db.scalars(select(AgentAutoRun).where(AgentAutoRun.platform == "windows")))
+    assert len(runs) == 1
+
+
+def test_no_rollback_offer_below_the_service_rename(app_client: TestClient) -> None:
+    # Audit F9: an installer older than T12 can't upgrade a PC whose Zabbix agent runs as OrbitMonitor.
+    from test_agent_updates import key, pubkey_text, write_rollback
+
+    c = app_client
+    old = "0.3.2"
+    assert au.compare_versions(old, au.SERVICE_RENAME_AGENT) < 0
+    register(c, old)
+    folder = packages(c) / old
+    write_rollback(folder)
+    with sm(c)() as db:
+        au.register_rollback(db, folder, au.load_public_key(pubkey_text(key())))
     dev = pick_device(c)
-    with sm(c)() as db:
-        d = db.get(Device, dev.id)
-        assert d is not None and d.room is not None
-        d.room.name = "Lab (test PCs)"
-        db.commit()
-    register(c, "0.3.1")  # a newer version replaces the run
-    step(c, au.utcnow())
-    new = run_of(c)
-    assert new.id != run.id and new.stage == "pilot" and new.version.version == "0.3.1"
-    pilot_row = rows_of(c, new.id)[0]
-    assert dev.id in pilot_row.target_ids
-    with sm(c)() as db:
-        assert db.get(AgentAutoRun, run.id).status == "replaced"  # type: ignore[union-attr]
-    page = next(p for p in auto_page(c)["platforms"] if p["platform"] == "windows")
-    assert page["pilot_source"] == "lab" and dev.hostname in page["pilots"]
+    body = {"version": old, "kind": "rollback", "target": "devices", "target_ids": [dev.id]}
+    assert c.post("/api/agent-updates/rollouts", json=body).status_code == 201
+    r = check(c, dev, au.SERVICE_RENAME_AGENT).json()
+    assert r["update"] is False and r["reason"] == "rollback_below_rename"
 
 
 # ---------------------------------------------------------------------------------------------- failures

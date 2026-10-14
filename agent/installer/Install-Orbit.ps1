@@ -1054,9 +1054,8 @@ function Install-ZabbixAgent {
         # ---- T12: the service "OrbitMonitor" ("Orbit Monitor"), from the old "Zabbix Agent 2" with the way back ----
         $how = $null
         try {
-            $how = Invoke-OrbitWatchdogPaused {
-                Install-OrbitMonitorService -ZabbixDir $zdir -ConfPath $confPath -Restart:$restart -Log { param($m, $l) Write-Log $m $(if ($l) { $l } else { 'INFO' }) }
-            }
+            # The caller holds the watchdog's lock for the whole Zabbix step (the MSI too: audit F6).
+            $how = Install-OrbitMonitorService -ZabbixDir $zdir -ConfPath $confPath -Restart:$restart -DataDir $DataDir -Log { param($m, $l) Write-Log $m $(if ($l) { $l } else { 'INFO' }) }
         } catch {
             Write-Log "Orbit Monitor: $($_.Exception.Message)" 'WARN'
             $how = 'failed'
@@ -1065,7 +1064,7 @@ function Install-ZabbixAgent {
             if ($restart -or $how -ne 'updated') { Write-Log "Zabbix Agent 2 restarted with new config (ServerActive=$ServerActive, HostMetadata=$HostMetadata, HostInterface=$HostInterface; service OrbitMonitor)" }
             return
         }
-        # rolled_back / failed: the MSI's own service runs it, as before.
+        # rolled_back / kept_old (the old service would not stop) / failed: the MSI's own service runs it, as before.
     }
     $svc = Get-Service -Name $ZabbixService -ErrorAction SilentlyContinue
     if (-not $svc) { throw "Service '$ZabbixService' not found after install" }
@@ -1657,7 +1656,9 @@ try {
     if ($isOutsideChecker) { $hostMetadata += ';outside_checker' }
     if ($deviceKey) { $hostMetadata += ";key=$deviceKey" } else { Write-Log 'device_key not available; HostMetadata without key' 'WARN' }
     $tls = Get-ZabbixTlsSettings -PreviousIdentity $prevPskIdentity
-    Install-ZabbixAgent -ServerActive $serverActive -HostMetadata $hostMetadata -HostInterface $hostInterface -TlsSettings $tls.Text
+    # T12: the whole Zabbix step (the MSI, the config, the rename) runs while the watchdog is paused (its lock), so it never
+    # starts a service this step stopped on purpose.
+    Invoke-OrbitWatchdogPaused { Install-ZabbixAgent -ServerActive $serverActive -HostMetadata $hostMetadata -HostInterface $hostInterface -TlsSettings $tls.Text }
     $caThumb = $null
     try { $caThumb = Set-UpdateTrust } catch { Write-Log "Auto-update setup: $($_.Exception.Message)" 'WARN' }
     try { Set-PolicyKey -HttpsPort $httpsPort } catch { Write-Log "Policy key: $($_.Exception.Message)" 'WARN' }

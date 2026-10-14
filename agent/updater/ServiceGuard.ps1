@@ -20,8 +20,11 @@
                      key would make MeshCentral's own reinstall add a second agent next to it).
 
     The watchdog (Invoke-OrbitServiceGuard), as SYSTEM:
-      - an Orbit service that is stopped (start type automatic or manual) is started again;
-      - a disabled one is left alone (a Windows administrator decided that) and reported;
+      - an Orbit service whose start type is Automatic and that was found stopped at two looks 60 to 90 s apart is
+        started again; never in the first 5 minutes after Windows started, and never while Orbit's updater or installer
+        runs (they stop and start these services on purpose, also for the Zabbix MSI and "Repair remote control");
+      - a Manual one is left alone; a Disabled one is left alone (a Windows administrator decided that) and reported;
+      - 7040 events Orbit caused itself (the rename, its way back) are never reported (Add-OrbitOwnChange);
       - Windows' own records are read for what happened in between: event 7031/7034 (the service ended unexpectedly:
         ended in Task Manager or crashed; Windows starts it again after 5 s by the recovery actions) and 7040 (its start
         type was changed, with the account that did it);
@@ -49,6 +52,9 @@ $script:WatchdogStateName = 'watchdog.json'
 $script:WatchdogMaxQueue = 50
 $script:WatchdogFirstLook = 15   # minutes of event log looked at on the first run
 $script:WatchdogDisabledEvery = 24   # hours between two reports of the same disabled service
+$script:WatchdogSecondLook = 60      # seconds: a service must be stopped at two looks at least this far apart ...
+$script:WatchdogLookMax = 90         # ... and at most this far (else the older look is stale and counts as the first)
+$script:WatchdogBootGrace = 300      # seconds after Windows started when the watchdog does nothing
 
 # ---------------------------------------------------------------- small system wrappers (tests replace them)
 function ConvertTo-OrbitArg {
@@ -126,6 +132,87 @@ function Stop-OrbitService {
     } catch { return $false }
 }
 
+function Wait-OrbitServiceSettled {
+    # Waits up to -Seconds while the service is in a *Pending state (right after the MSI it is often START_PENDING, and
+    # Windows refuses to stop it then). Returns the status it settled on. Tests replace it.
+    param([string]$Name, [int]$Seconds = 60)
+    $until = (Get-Date).AddSeconds($Seconds)
+    $st = 'Missing'
+    do {
+        try { $st = [string](Get-Service -Name $Name -ErrorAction Stop).Status } catch { return 'Missing' }
+        if ($st -notlike '*Pending') { return $st }
+        Start-Sleep -Seconds 2
+    } while ((Get-Date) -lt $until)
+    return $st
+}
+
+function Start-OrbitServiceGuarded {
+    # The watchdog's start: started | running (it already ran: Windows error 1056) | shutdown (Windows is shutting down:
+    # 1115) | failed. Only "failed" is worth an alert. Tests replace it.
+    param([string]$Name, [int]$Seconds = 30)
+    try {
+        Start-Service -Name $Name -ErrorAction Stop
+        (Get-Service -Name $Name -ErrorAction Stop).WaitForStatus('Running', [TimeSpan]::FromSeconds($Seconds))
+        return 'started'
+    } catch {
+        $e = $_.Exception
+        while ($e) {
+            if ($e -is [ComponentModel.Win32Exception]) {
+                if ($e.NativeErrorCode -eq 1056) { return 'running' }
+                if ($e.NativeErrorCode -eq 1115) { return 'shutdown' }
+            }
+            $e = $e.InnerException
+        }
+        try { if ([string](Get-Service -Name $Name -ErrorAction Stop).Status -eq 'Running') { return 'running' } } catch { }
+        return 'failed'
+    }
+}
+
+function Get-OrbitUptimeSeconds {
+    # Seconds since Windows started (the performance counter starts at boot). Tests replace it.
+    return [double]([Diagnostics.Stopwatch]::GetTimestamp() / [Diagnostics.Stopwatch]::Frequency)
+}
+
+function Test-OrbitAgentBusy {
+    # $true while Orbit's updater (also its "Repair remote control" and the installer it runs, the Zabbix MSI included)
+    # or the Orbit installer run by hand is at work: they stop and start these services on purpose. Tests replace it.
+    try {
+        $p = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe'" -ErrorAction Stop |
+                Where-Object { $_.CommandLine -match '(?i)\\updater\.ps1|Install-Orbit\.ps1' })
+        return ($p.Count -gt 0)
+    } catch { return $false }
+}
+
+function ConvertTo-OrbitGuardUtc {
+    param($Value)
+    if ($Value -is [datetime]) { return $Value.ToUniversalTime() }
+    try { return [datetime]::Parse([string]$Value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal) } catch { return [datetime]::MinValue }
+}
+
+function Add-OrbitOwnChange {
+    # Audit F5: notes that Orbit itself changed this service's start type now, so the watchdog never reports Windows'
+    # event 7040 for it as someone else's doing. Never throws.
+    param([string]$DataDir, [string]$Display, [datetime]$AtUtc = [datetime]::UtcNow)
+    if (-not $DataDir -or -not $Display -or -not (Test-Path -LiteralPath $DataDir)) { return }
+    try {
+        $state = Read-OrbitWatchdogState -DataDir $DataDir
+        $keep = @($state.Own | Where-Object { $_ -and ($AtUtc - (ConvertTo-OrbitGuardUtc $_.at)).TotalHours -lt 24 })
+        $state.Own = @(@($keep) + @([pscustomobject]@{ display = $Display; at = $AtUtc.ToString('o') }) | Select-Object -Last 40)
+        Save-OrbitWatchdogState -DataDir $DataDir -State $state
+    } catch { }
+}
+
+function Test-OrbitOwnChange {
+    # $true when Orbit itself changed this service's start type within -60 s / +180 s of the event (audit F5).
+    param($Own, [string]$Display, [datetime]$AtUtc)
+    foreach ($o in @($Own)) {
+        if (-not $o -or [string]$o.display -ne $Display) { continue }
+        $d = ($AtUtc - (ConvertTo-OrbitGuardUtc $o.at)).TotalSeconds
+        if ($d -ge -60 -and $d -le 180) { return $true }
+    }
+    return $false
+}
+
 function Test-OrbitServiceStaysUp {
     # Running now and still running -Seconds later (a service that starts and dies at once is not "up"). Tests replace it.
     param([string]$Name, [int]$Seconds = 8)
@@ -145,7 +232,14 @@ function Get-OrbitMonitorService {
     # The service that runs Orbit's Zabbix agent now: OrbitMonitor, else the old "Zabbix Agent 2", else $null.
     foreach ($n in @($script:OrbitMonitorName, $script:ZabbixLegacyName)) {
         $s = Get-OrbitServiceState -Name $n
-        if ($s.Exists) { return $s }
+        if ($s.Exists) {
+            # A disabled OrbitMonitor next to a working "Zabbix Agent 2" (a rename that rolled back): the old one runs it.
+            if ($n -eq $script:OrbitMonitorName -and $s.StartType -eq 'disabled') {
+                $legacy = Get-OrbitServiceState -Name $script:ZabbixLegacyName
+                if ($legacy.Exists -and $legacy.StartType -ne 'disabled') { return $legacy }
+            }
+            return $s
+        }
     }
     return $null
 }
@@ -173,7 +267,7 @@ function Install-OrbitMonitorService {
     # -Restart: the config changed (restart a running OrbitMonitor). Returns renamed | updated | started | rolled_back |
     # no_agent. Throws only when neither service can be made to run.
     param([Parameter(Mandatory = $true)][string]$ZabbixDir, [Parameter(Mandatory = $true)][string]$ConfPath,
-        [switch]$Restart, [scriptblock]$Log = { param($m, $l) })
+        [switch]$Restart, [scriptblock]$Log = { param($m, $l) }, [string]$DataDir)
     $src = Join-Path $ZabbixDir $script:ZabbixExeName
     $dst = Join-Path $ZabbixDir $script:OrbitMonitorExe
     $name = $script:OrbitMonitorName
@@ -205,21 +299,30 @@ function Install-OrbitMonitorService {
 
     # 3. Switch over from the old service, with the way back.
     if ($old.Exists) {
-        [void](Stop-OrbitService -Name $script:ZabbixLegacyName)
+        # Audit F3: right after the MSI the old service is often START_PENDING, when Windows refuses to stop it. Let it
+        # settle (up to 60 s) and stop it; if it still runs, nothing is switched: never two agents, never a running
+        # service deleted. "Zabbix Agent 2" stays as it is and the next install tries again.
+        [void](Wait-OrbitServiceSettled -Name $script:ZabbixLegacyName -Seconds 60)
+        $stopped = Stop-OrbitService -Name $script:ZabbixLegacyName -Seconds 60
+        if (-not $stopped -or (Get-OrbitServiceState -Name $script:ZabbixLegacyName).Status -ne 'Stopped') {
+            Disable-OrbitMonitorCopy -Created:$created -Copied:$copied -Dst $dst -DataDir $DataDir
+            [void](Start-OrbitService -Name $script:ZabbixLegacyName)
+            & $Log 'Orbit Monitor: "Zabbix Agent 2" would not stop, so nothing was switched; it keeps running under its old name (the next install tries again)' 'WARN'
+            return 'kept_old'
+        }
         [void](Invoke-OrbitSc @('config', $script:ZabbixLegacyName, 'start=', 'disabled'))
+        Add-OrbitOwnChange -DataDir $DataDir -Display $old.Display
         if (Test-OrbitServiceStaysUp -Name $name) {
             $d = Invoke-OrbitSc @('delete', $script:ZabbixLegacyName)
             if ($d.Code -ne 0) { & $Log "Orbit Monitor: the old service ""Zabbix Agent 2"" could not be removed (sc.exe $($d.Code)); it stays disabled" 'WARN' }
             & $Log 'Zabbix Agent 2 restarted as the service OrbitMonitor ("Orbit Monitor"); the old service "Zabbix Agent 2" was removed'
             return 'renamed'
         }
-        # The way back: Zabbix Agent 2 as before.
-        [void](Stop-OrbitService -Name $name)
-        if ($created) {
-            [void](Invoke-OrbitSc @('delete', $name))
-            if ($copied) { try { Remove-Item -LiteralPath $dst -Force -ErrorAction Stop } catch { } }
-        }
+        # The way back: Zabbix Agent 2 as before; OrbitMonitor removed (this run made it) or disabled (audit F4: never
+        # left Automatic, or the watchdog would keep starting it next to the old one).
+        Disable-OrbitMonitorCopy -Created:$created -Copied:$copied -Dst $dst -DataDir $DataDir
         [void](Invoke-OrbitSc @('config', $script:ZabbixLegacyName, 'start=', 'auto'))
+        Add-OrbitOwnChange -DataDir $DataDir -Display $old.Display
         if (-not (Start-OrbitService -Name $script:ZabbixLegacyName)) { throw 'Orbit Monitor did not start, and Zabbix Agent 2 did not start again either' }
         & $Log 'Orbit Monitor did not stay running: Zabbix Agent 2 runs as before under its old name (rolled back)' 'WARN'
         return 'rolled_back'
@@ -231,6 +334,21 @@ function Install-OrbitMonitorService {
         return $(if ($created) { 'started' } else { 'updated' })
     }
     return 'updated'
+}
+
+function Disable-OrbitMonitorCopy {
+    # OrbitMonitor out of the way after a switch that did not happen: deleted with its exe copy when this run made it,
+    # else set to Disabled (it existed before, e.g. a Zabbix MSI upgrade brought "Zabbix Agent 2" back).
+    param([switch]$Created, [switch]$Copied, [string]$Dst, [string]$DataDir)
+    $name = $script:OrbitMonitorName
+    [void](Stop-OrbitService -Name $name)
+    if ($Created) {
+        [void](Invoke-OrbitSc @('delete', $name))
+        if ($Copied) { try { Remove-Item -LiteralPath $Dst -Force -ErrorAction Stop } catch { } }
+    } else {
+        [void](Invoke-OrbitSc @('config', $name, 'start=', 'disabled'))
+        Add-OrbitOwnChange -DataDir $DataDir -Display $script:OrbitMonitorDisplay
+    }
 }
 
 function Remove-OrbitMonitorService {
@@ -278,7 +396,9 @@ function Set-OrbitMeshNames {
 # ---------------------------------------------------------------- the watchdog
 function Read-OrbitWatchdogState {
     param([string]$DataDir)
-    $s = @{ Queue = @(); EventsSince = $null; Disabled = @{} }
+    # Queue: events for Orbit; EventsSince: the last look at the event log; Disabled: what -> last report; Stopped:
+    # what -> when it was first seen stopped (the two-look rule); Own: Orbit's own start-type changes (audit F5).
+    $s = @{ Queue = @(); EventsSince = $null; Disabled = @{}; Stopped = @{}; Own = @() }
     try {
         $f = Join-Path $DataDir $script:WatchdogStateName
         if (-not (Test-Path -LiteralPath $f)) { return $s }
@@ -286,6 +406,8 @@ function Read-OrbitWatchdogState {
         if ($o.PSObject.Properties['queue']) { $s.Queue = @($o.queue | Where-Object { $null -ne $_ }) }
         if ($o.PSObject.Properties['events_since']) { $s.EventsSince = [string]$o.events_since }
         if ($o.PSObject.Properties['disabled'] -and $o.disabled) { foreach ($p in $o.disabled.PSObject.Properties) { $s.Disabled[$p.Name] = [string]$p.Value } }
+        if ($o.PSObject.Properties['stopped'] -and $o.stopped) { foreach ($p in $o.stopped.PSObject.Properties) { $s.Stopped[$p.Name] = [string]$p.Value } }
+        if ($o.PSObject.Properties['own']) { $s.Own = @($o.own | Where-Object { $null -ne $_ }) }
     } catch { }
     return $s
 }
@@ -294,7 +416,9 @@ function Save-OrbitWatchdogState {
     param([string]$DataDir, [hashtable]$State)
     try {
         $q = @($State.Queue | Select-Object -Last $script:WatchdogMaxQueue)
-        $doc = [ordered]@{ queue = $q; events_since = $State.EventsSince; disabled = $State.Disabled }
+        $stopped = if ($State.ContainsKey('Stopped') -and $State.Stopped) { $State.Stopped } else { @{} }
+        $own = if ($State.ContainsKey('Own')) { @($State.Own) } else { @() }
+        $doc = [ordered]@{ queue = $q; events_since = $State.EventsSince; disabled = $State.Disabled; stopped = $stopped; own = $own }
         [IO.File]::WriteAllText((Join-Path $DataDir $script:WatchdogStateName), (ConvertTo-Json -InputObject $doc -Depth 6 -Compress), (New-Object Text.UTF8Encoding($false)))
     } catch { }
 }
@@ -337,9 +461,12 @@ function Resolve-OrbitAccount {
 function Invoke-OrbitServiceGuard {
     # One watchdog check (see the top of this file). Returns @{ Lines; Events (new ones) }. Never throws. A lock file
     # keeps Orbit Live and the updater from checking at the same moment.
-    param([Parameter(Mandatory = $true)][string]$DataDir, [datetime]$NowUtc = [datetime]::UtcNow)
+    # -FromUpdater: the updater's own call (it is the busy process itself, and it runs no install at that point).
+    param([Parameter(Mandatory = $true)][string]$DataDir, [datetime]$NowUtc = [datetime]::UtcNow, [switch]$FromUpdater)
     $lines = New-Object System.Collections.Generic.List[string]
     $new = New-Object System.Collections.ArrayList
+    # Audit F6: nothing in the first 5 minutes after Windows started (services are still starting).
+    if ((Get-OrbitUptimeSeconds) -lt $script:WatchdogBootGrace) { return @{ Lines = @(); Events = @() } }
     $lock = $null
     try { $lock = [IO.File]::Open((Join-Path $DataDir 'watchdog.lock'), 'OpenOrCreate', 'ReadWrite', 'None') } catch { return @{ Lines = @(); Events = @() } }
     try {
@@ -361,6 +488,7 @@ function Invoke-OrbitServiceGuard {
             if ($e.Id -eq 7031 -or $e.Id -eq 7034) {
                 [void]$new.Add((New-OrbitWatchdogEvent -Kind 'service_killed' -What $what -AtUtc $e.TimeUtc -Detail ('{0} ended unexpectedly (ended in Task Manager, or it crashed); Windows starts it again by itself' -f $e.Display)))
             } elseif ($e.Id -eq 7040 -and ([string]$e.Param3) -match 'disabled') {
+                if (Test-OrbitOwnChange -Own $state.Own -Display ([string]$e.Display) -AtUtc $e.TimeUtc) { continue }   # Orbit's own change (F5)
                 $who = Resolve-OrbitAccount $e.Sid
                 [void]$new.Add((New-OrbitWatchdogEvent -Kind 'service_disabled' -What $what -AtUtc $e.TimeUtc -User $who -Detail ('{0}: start type changed from {1} to {2}' -f $e.Display, $e.Param2, $e.Param3)))
                 $state.Disabled[$what] = $NowUtc.ToString('o')
@@ -380,13 +508,23 @@ function Invoke-OrbitServiceGuard {
                 continue
             }
             if ($state.Disabled.ContainsKey($w.What)) { $state.Disabled.Remove($w.What) }   # enabled again
-            if ($s.Status -eq 'Stopped') {
-                $ok = Start-OrbitService -Name $s.Name
-                $text = if ($ok) { 'was stopped; started it again' } else { 'is stopped and did not start' }
-                $lines.Add(('watchdog: {0} ({1}) {2}' -f $w.Label, $s.Name, $text))
-                $kind = if ($ok) { 'service_restarted' } else { 'service_down' }
-                [void]$new.Add((New-OrbitWatchdogEvent -Kind $kind -What $w.What -AtUtc $NowUtc -Detail ('{0} {1}' -f $w.Label, $text)))
-            }
+            # Only an Automatic service is put back (a Manual one is an administrator's choice too), and only when it
+            # was stopped at two looks 60 to 90 s apart (audit F6: a stop/start of Windows, MeshCentral's own
+            # self-update or a short restart is never caught).
+            if ($s.StartType -ne 'auto' -or $s.Status -ne 'Stopped') { $state.Stopped.Remove($w.What); continue }
+            $first = if ($state.Stopped.ContainsKey($w.What)) { ConvertTo-OrbitGuardUtc $state.Stopped[$w.What] } else { [datetime]::MinValue }
+            $age = ($NowUtc - $first).TotalSeconds
+            if ($first -eq [datetime]::MinValue -or $age -lt 0 -or $age -gt $script:WatchdogLookMax) { $state.Stopped[$w.What] = $NowUtc.ToString('o'); continue }
+            if ($age -lt $script:WatchdogSecondLook) { continue }
+            if (-not $FromUpdater -and (Test-OrbitAgentBusy)) { continue }   # Orbit's updater / installer at work
+            $state.Stopped.Remove($w.What)
+            $res = Start-OrbitServiceGuarded -Name $s.Name
+            if ($res -eq 'running' -or $res -eq 'shutdown') { continue }   # 1056 / 1115: nothing to report
+            $ok = $res -eq 'started'
+            $text = if ($ok) { 'was stopped; started it again' } else { 'is stopped and did not start' }
+            $lines.Add(('watchdog: {0} ({1}) {2}' -f $w.Label, $s.Name, $text))
+            $kind = if ($ok) { 'service_restarted' } else { 'service_down' }
+            [void]$new.Add((New-OrbitWatchdogEvent -Kind $kind -What $w.What -AtUtc $NowUtc -Detail ('{0} {1}' -f $w.Label, $text)))
         }
         $state.Queue = @($state.Queue) + @($new)
         Save-OrbitWatchdogState -DataDir $DataDir -State $state

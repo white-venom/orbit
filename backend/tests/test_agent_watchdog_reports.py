@@ -92,9 +92,13 @@ def test_helper_restarts_alert_from_the_third_time(admin: TestClient) -> None:
     assert _report(c, d, _ev("app_restarted", "tray", user="office\\LATA", count=4)).status_code == 204
     rows = _alerts(c, "agent.helper_ended", d.id)
     assert len(rows) == 1 and rows[0].count == 2 and "4 times" in rows[0].title  # the same user, any letter case
-    # Another user: an alert of their own.
-    assert _report(c, d, _ev("app_restarted", "helper", user="OFFICE\\ravi", count=3)).status_code == 204
-    assert len(_alerts(c, "agent.helper_ended", d.id)) == 2
+    # Another user, or the session helper: still the one alert of this PC today (audit F9: the user is free text from
+    # the PC and never makes a new alert); its title says the latest.
+    for n in range(3, 40):
+        c.app.state.agent_limiter = au.RateLimiter()  # type: ignore[attr-defined]
+        assert _report(c, d, _ev("app_restarted", "helper", user=f"OFFICE\\user{n}", count=3)).status_code == 204
+    rows = _alerts(c, "agent.helper_ended", d.id)
+    assert len(rows) == 1 and "OFFICE\\user39" in rows[0].title
 
 
 def test_times_rules_and_bad_input(admin: TestClient) -> None:

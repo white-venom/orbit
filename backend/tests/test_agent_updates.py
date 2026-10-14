@@ -450,7 +450,9 @@ def test_targeting_percent_branch_room_and_order(app_client: TestClient) -> None
     assert c.post("/api/agent-updates/rollouts", json={"version": "9.9.9", "target": "all"}).status_code == 404
 
 
-def test_rollback_needs_signed_authorization(app_client: TestClient) -> None:
+def test_rollback_needs_signed_authorization(app_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    # These test versions are all from before the T12 service rename (test_agent_auto.py tests that block).
+    monkeypatch.setattr(au, "SERVICE_RENAME_AGENT", "9.0.0")
     c = app_client
     register(c, "0.3.0")
     register(c, "0.4.0")

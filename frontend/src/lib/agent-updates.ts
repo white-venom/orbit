@@ -135,7 +135,7 @@ export interface AutoPlatform {
   target_version: string | null
   target_why: string
   pilots: string[]
-  pilot_source: 'picked' | 'lab' | 'none'
+  pilot_source: 'picked' | 'lab' | 'auto' | 'none'
   run: AutoRun | null
 }
 
@@ -184,7 +184,7 @@ export function pilotText(p: Pick<AutoPlatform, 'pilots' | 'pilot_source'>): str
   if (p.pilot_source === 'none') return 'No pilot devices: a new version starts at 25 % of devices. Pick some, or name a room "Lab".'
   const n = p.pilots.length
   const who = n <= 3 ? p.pilots.join(', ') : `${p.pilots.slice(0, 3).join(', ')} and ${n - 3} more`
-  return `${n} pilot ${n === 1 ? 'device' : 'devices'} (${p.pilot_source === 'picked' ? 'picked' : 'in the Lab/Test rooms'}): ${who}`
+  return `${n} pilot ${n === 1 ? 'device' : 'devices'} (${p.pilot_source === 'picked' ? 'picked' : p.pilot_source === 'lab' ? 'in the Lab/Test rooms' : 'online PCs that are not trading PCs, as no Lab room exists'}): ${who}`
 }
 
 /** Pause / Resume / Next stage now, per run status. */

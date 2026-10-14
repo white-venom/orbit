@@ -552,7 +552,7 @@ class LinuxAgentDeviceOut(BaseModel):
 
 class AutoSettingsOut(BaseModel):
     enabled: bool
-    pilot_device_ids: list[int]  # [] = the devices in rooms named "Lab" or "Test"
+    pilot_device_ids: list[int]  # [] = the devices in rooms named "Lab" or "Test", else 5 online non-trading PCs
     soak_hours: int
     min_successes: int
     max_failures: int
@@ -598,7 +598,7 @@ class AutoPlatformOut(BaseModel):
     target_version: str | None  # the version the automatic run rolls out
     target_why: str  # how it was picked, or why there is none
     pilots: list[str]  # the pilot devices a new run starts with (hostnames)
-    pilot_source: Literal["picked", "lab", "none"]
+    pilot_source: Literal["picked", "lab", "auto", "none"]
     run: AutoRunOut | None
 
 

@@ -43,7 +43,7 @@ test.describe('automatic agent updates', () => {
     await card.getByRole('button', { name: 'Automatic updates settings' }).click()
     const dlg = page.getByRole('dialog', { name: 'Automatic updates' })
     await expect(dlg).toBeVisible()
-    await expect(dlg.getByText('None picked: the devices in rooms named "Lab" or "Test" are the pilots.')).toBeVisible()
+    await expect(dlg.getByText('None picked: the devices in rooms named "Lab" or "Test" are the pilots (none there: 5 online PCs that are not trading PCs).')).toBeVisible()
     await dlg.getByRole('checkbox', { name: /Roll out new versions automatically/ }).click()
     const picks = dlg.getByRole('group', { name: 'Pilot devices' }).getByRole('checkbox')
     await picks.nth(0).click()

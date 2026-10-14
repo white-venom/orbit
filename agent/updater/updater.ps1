@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     Orbit agent updater: installs signed agent updates from the Orbit server.
@@ -466,7 +466,7 @@ function Invoke-OrbitUpdaterWatchdog {
     param([scriptblock]$Send)
     if (-not (Get-Command Invoke-OrbitServiceGuard -ErrorAction SilentlyContinue)) { return }
     try {
-        $g = Invoke-OrbitServiceGuard -DataDir $DataDir
+        $g = Invoke-OrbitServiceGuard -DataDir $DataDir -FromUpdater
         foreach ($l in @($g.Lines)) { Write-UpdLog $l 'WARN' }
         [void](Set-OrbitMeshNames -Log { param($m, $l) Write-UpdLog $m $(if ($l) { $l } else { 'INFO' }) })
         if (-not $Send) {

@@ -124,7 +124,7 @@ function Invoke-OrbitCopyHeal {
         [string]$NewKey,
         [string]$ConfPath,
         [scriptblock]$Log = { param($m, $l) },
-        [scriptblock]$RestartZabbix = { Restart-Service -Name $script:OrbitZabbixService -Force -ErrorAction Stop }
+        [scriptblock]$RestartZabbix = { $n = if (Get-Service -Name 'OrbitMonitor' -ErrorAction SilentlyContinue) { 'OrbitMonitor' } else { $script:OrbitZabbixService }; Restart-Service -Name $n -Force -ErrorAction Stop }
     )
     $now = [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
     Reset-OrbitUpdateIdentity -DataDir $DataDir

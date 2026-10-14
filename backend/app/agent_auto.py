@@ -9,7 +9,7 @@ Which version (one rule per platform):
 
 Stages (one AgentAutoRun per version and platform, owning the AgentRollout rows it makes):
   pilot    the pilot devices: the ones picked in the settings, else the devices in rooms named "Lab" or "Test"
-           (no pilot devices: the run starts at 25 %)
+           (none of those: the first 5 online PCs that are not trading PCs; none at all: the run starts at 25 %)
   quarter  25 % of the platform's devices (a stable share: the same devices at every check, widened in place)
   all      every device of the platform
 A stage moves on when its soak time (soak_hours) has passed since it started, at least min_successes of its devices
@@ -38,7 +38,7 @@ import contextlib
 import logging
 import re
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -249,21 +249,45 @@ def _alert_key(run: AgentAutoRun) -> str:
     return f"agent_auto:{run.platform}:{run.id}"
 
 
-def pilot_devices(cfg: AutoConfig, devices: list[Device]) -> tuple[list[Device], str]:
-    """(pilot devices of this platform, how they were found: picked | lab | none). Picked devices of another platform
-    don't count; when none of the picked ones is of this platform, the Lab/Test rooms rule applies."""
+AUTO_PILOTS = 5  # audit F8: without picked or Lab/Test pilots, this many online non-trading PCs go first
+
+
+def trading_check(db: Session) -> Callable[[Device], bool]:
+    """device -> a trading PC for the market-hours rules (power.on_trading_network, read once)."""
+    from . import power
+    from .net_purpose import load_index
+
+    index = load_index(db)
+    return lambda d: power.on_trading_network(d, index)
+
+
+def pilot_devices(
+    cfg: AutoConfig, devices: list[Device], is_trading: Callable[[Device], bool] | None = None
+) -> tuple[list[Device], str]:
+    """(pilot devices of this platform, how they were found: picked | lab | auto | none). Picked devices of another
+    platform don't count; when none of the picked ones is of this platform, the Lab/Test rooms rule applies; with no
+    Lab/Test devices either, the first AUTO_PILOTS online PCs that are not trading PCs (by id, so the same ones every
+    time). none: not even those (the run then starts at 25 %)."""
     by_id = {d.id: d for d in devices}
     picked = [by_id[i] for i in cfg.pilot_device_ids if i in by_id]
     if picked:
         return picked, "picked"
     lab = [d for d in devices if d.room is not None and LAB_ROOM_RE.search(d.room.name or "")]
-    return (lab, "lab") if lab else ([], "none")
+    if lab:
+        return lab, "lab"
+    trading = is_trading or (lambda _d: False)
+    auto = [
+        d
+        for d in sorted(devices, key=lambda x: x.id)
+        if d.state == "approved" and d.last_online_state == "online" and not trading(d)
+    ][:AUTO_PILOTS]
+    return (auto, "auto") if auto else ([], "none")
 
 
 def _start_run(
     db: Session, platform: str, v: AgentVersion, cfg: AutoConfig, now: datetime, user: User | None = None
 ) -> AgentAutoRun:
-    pilots, source = pilot_devices(cfg, au.platform_devices(db, platform))
+    pilots, source = pilot_devices(cfg, au.platform_devices(db, platform), trading_check(db))
     run = AgentAutoRun(
         platform=platform,
         version_id=v.id,
@@ -280,7 +304,7 @@ def _start_run(
     run.version = v
     if pilots:
         _add_rollout(db, run, v, "devices", sorted(d.id for d in pilots), 100, now)
-        how = "picked" if source == "picked" else "in the Lab/Test rooms"
+        how = {"picked": "picked", "lab": "in the Lab/Test rooms"}.get(source, "online PCs that are not trading PCs")
         _note(run, now, f"Started: {v.version} goes to {len(pilots)} pilot device(s) ({how}) first")
     else:
         _add_rollout(db, run, v, "all", [], QUARTER, now)
@@ -476,7 +500,8 @@ def next_step(run: AgentAutoRun, st: RunStats, cfg: AutoConfig, now: datetime) -
 
 
 def step(db: Session, settings: Settings, now: datetime | None = None) -> None:
-    """One look at both platforms: start, replace, pause, move on or finish runs. The caller commits."""
+    """One look at both platforms: start, replace, pause, move on or finish runs. Commits inside the lock, so the
+    minute loop and a settings save at the same moment never both start a run (audit F8)."""
     now = now or utcnow()
     with _lock:
         cfg = load_config(db)
@@ -486,6 +511,7 @@ def step(db: Session, settings: Settings, now: datetime | None = None) -> None:
                     _step_platform(db, settings, cfg, platform, now)
             except Exception:  # one platform's trouble never stops the other
                 log.exception("automatic update step failed for %s", platform)
+        db.commit()
 
 
 def _step_platform(db: Session, settings: Settings, cfg: AutoConfig, platform: str, now: datetime) -> None:
@@ -503,6 +529,9 @@ def _step_platform(db: Session, settings: Settings, cfg: AutoConfig, platform: s
         if run is not None:
             run.status = "replaced"
             run.finished_at = run.finished_at or now
+            # Audit F2: its rollouts stop offering its version at once (paused rollouts still decide for their PCs,
+            # which then wait for the new run instead of getting the old version).
+            _set_rows_paused(db, run, True, now)
             _note(run, now, f"Replaced by the automatic update to {target.version.version}")
             _resolve_alert(db, run, f"Replaced by {target.version.version}", AUTO_USER)
         _start_run(db, platform, target.version, cfg, now)
@@ -576,6 +605,7 @@ def pause_run(db: Session, platform: str, user: User, now: datetime | None = Non
         if run.status != "running":
             raise AutoError("not_running", "Only a running automatic update can be paused")
         _pause(db, run, now, f"by {user.username}", user)
+        db.commit()
         return run
 
 
@@ -602,6 +632,7 @@ def resume_run(db: Session, settings: Settings, platform: str, user: User, now: 
         _note(run, now, f"Resumed by {user.username}{extra}" + ("; the soak time starts again" if by_itself else ""))
         _audit(db, "agent_update.auto_resume", run, {"accepted": [i for i, _ in st.failed]}, user)
         _resolve_alert(db, run, f"Resumed by {user.username}", user.username)
+        db.commit()
         return run
 
 
@@ -618,6 +649,7 @@ def advance_run(db: Session, platform: str, user: User, now: datetime | None = N
         if st.failed:
             run.accepted_failures = sorted({*(run.accepted_failures or []), *(i for i, _ in st.failed)})
         _advance(db, run, now, f"moved on by {user.username}", user)
+        db.commit()
         return run
 
 
@@ -630,6 +662,7 @@ def settings_changed(db: Session, settings: Settings, before: AutoConfig, after:
             run = current_run(db, platform)
             if before.enabled and not after.enabled and run is not None and run.status == "running":
                 _stop(db, run, now, user)
+        db.commit()
     if after.enabled:
         step(db, settings, now)
 
@@ -674,7 +707,7 @@ class PlatformView:
     target_version: str | None
     target_why: str
     pilots: list[str]  # hostnames
-    pilot_source: str  # picked | lab | none
+    pilot_source: str  # picked | lab | auto | none
     run: RunView | None
 
 
@@ -705,7 +738,7 @@ def view(db: Session, settings: Settings, now: datetime | None = None) -> tuple[
     out: list[PlatformView] = []
     for platform in au.PLATFORMS:
         devices = au.platform_devices(db, platform)
-        pilots, source = pilot_devices(cfg, devices)
+        pilots, source = pilot_devices(cfg, devices, trading_check(db))
         target = target_for(db, settings, platform)
         run = current_run(db, platform)
         rv: RunView | None = None
