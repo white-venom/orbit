@@ -1139,7 +1139,7 @@ orbit_av: {exclusion: {state: "yes"|"no"|"blocked"|"off"|"no_defender"|"unknown"
            detections: [{at|null, event_id: 1116|1117, threat|null, action|null, path|null}],   // newest first, 30 days, max 20
            exclusion_changes: [{at|null, change: "added"|"removed", path}], events: "ok"|"missing"|"denied"|"error"|null, collected_at|null}
 ```
-- Stored only next to `orbit.security` (never alone). Every value is clipped and checked on arrival. Device page: "Orbit allowed in Windows Security", "Other antivirus", "Antivirus acted on Orbit". Alert rule `pc.av_orbit` "Antivirus acted on an Orbit file" (newest detection within 7 days; a newer one bumps it; a person's close stands until a newer one; closes itself after 7 quiet days). Steps: `docs/setup/antivirus-allow-pc-helper.md`.
+- Stored only next to `orbit.security` (never alone). Every value is clipped and checked on arrival. Device page: "Orbit allowed", "Other antivirus", "Antivirus actions". Alert rule `pc.av_orbit` "Antivirus acted on an Orbit file" (newest detection within 7 days; a newer one bumps it; a person's close stands until a newer one; closes itself after 7 quiet days). Steps: `docs/setup/antivirus-allow-pc-helper.md`.
 
 New item `orbit.activity` (every 5 min; today's totals, IST day) → tables `user_activity_days`, `app_usage_days`:
 ```

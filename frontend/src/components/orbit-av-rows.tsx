@@ -19,7 +19,7 @@ export function orbitAvRows(d: DeviceDetail): Row[] {
     const why = pcDataMissing(d)
     return [
       [
-        'Orbit allowed in Windows Security',
+        'Orbit allowed',
         <span key="oa" className="text-subtle">
           {why === 'Not reported yet' ? 'Not reported yet (needs the agent with the antivirus check)' : why}
         </span>,
@@ -29,7 +29,7 @@ export function orbitAvRows(d: DeviceDetail): Row[] {
   const rows: Row[] = []
   const v = exclusionView(av)
   rows.push([
-    'Orbit allowed in Windows Security',
+    'Orbit allowed',
     <span key="oa" className="flex flex-col gap-0.5">
       <span>
         <StatusBadge status={v.status} />
@@ -53,7 +53,7 @@ export function orbitAvRows(d: DeviceDetail): Row[] {
   if (last) {
     const d0 = av.detections[0]
     rows.push([
-      'Antivirus acted on Orbit',
+      'Antivirus actions',
       <span key="ad" className="flex flex-col gap-0.5">
         <span className="flex flex-wrap items-center gap-1.5">
           <StatusBadge status={{ kind: 'warn', label: `${av.detections.length} in 30 days` }} />

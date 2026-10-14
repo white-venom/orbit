@@ -59,11 +59,11 @@ takes off unsafe ones.
 ## Where to see it in Orbit
 
 - **Device page > Overview > Software & security:**
-  - **Orbit allowed in Windows Security**: Yes / No / Blocked by policy / Blocked (Tamper Protection or access denied) /
+  - **Orbit allowed**: Yes / No / Blocked by policy / Blocked (Tamper Protection or access denied) /
     Off / Not in use (another antivirus is in charge) / Unknown (Defender could not confirm every folder) / **Unsafe
     folder** (an allowed folder became writable by normal users: check who changed it; the next update takes it off).
   - **Other antivirus**: the other antivirus programs on the PC, with a pointer to this guide.
-  - **Antivirus acted on Orbit**: the newest time Windows Security found or quarantined an Orbit file (threat name,
+  - **Antivirus actions**: the newest time Windows Security found or quarantined an Orbit file (threat name,
     action, file path).
 - **Alerts tab:** rule **Antivirus acted on an Orbit file** ("Antivirus acted on an Orbit file on PC-NAME"). It opens on
   a new detection, counts newer ones, and closes by itself after 7 days without one. A person who closes it is not asked
@@ -229,7 +229,7 @@ Do this for each new agent release and each new Orbit Setup, before the rollout 
    antivirus** rows): submit the same files through the addresses above.
 3. **Lab test:** install the release on a lab PC with Windows Security on (Tamper Protection on), and on one with each
    antivirus in use. Check the install log (`Windows Security: Orbit's folders are on the allowed list (checked)`), the
-   device page (**Orbit allowed in Windows Security: Yes**) and that the Alerts tab has no **Antivirus acted on an Orbit
+   device page (**Orbit allowed: Yes**) and that the Alerts tab has no **Antivirus acted on an Orbit
    file**.
 4. **After the rollout:** watch the Alerts tab for a day. A new detection: restore, report (above) and allow.
 5. Keep the reply / case numbers of the submissions with the release notes.

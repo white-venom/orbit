@@ -24,7 +24,7 @@ const NO_NOTE: Record<string, string> = {
   users_can_write: 'Not added: normal users can write into that folder.',
 }
 
-/** "Orbit allowed in Windows Security": yes / no / blocked by policy / blocked / off / not in use / unknown / unsafe. */
+/** "Orbit allowed": yes / no / blocked by policy / blocked / off / not in use / unknown / unsafe. */
 export function exclusionView(av: OrbitAv): OrbitAvView {
   const ex = av.exclusion
   const reason = ex.reason ?? ''
