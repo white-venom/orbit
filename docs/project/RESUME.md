@@ -1,102 +1,88 @@
-# Resume here (handoff, 12 Oct 2026)
+# Resume here (handoff, 14 Oct 2026, ~15:00)
 
 A new session starts with this file instead of the long chat history. Read it, then the rules at the top of
-`COORDINATION.md` (sections 1–3) and the Queue in `REQUESTS.md`. **Use the code map before reading code:**
+`COORDINATION.md` (sections 1–3) and the Queue in `REQUESTS.md` **on branch `release/0.6.0`** (the newest copy, in
+`..\Orbit-r6\docs\project\REQUESTS.md`; main gets it with the merge below). **Code map first:**
 `& "$env:APPDATA\Python\Python312\Scripts\graphify.exe" query "<question>"` (see CLAUDE.md).
 
-## Where things stand
-- **Live:** version 0.3.0 (commit `eb6b833`, was `f53df4e` before the 7 Oct relabel), healthy. The "Orbit is being
-  updated" page shows during every deploy.
-- **All work was paused by the user on 7 Oct**; on 12 Oct they asked to resume it in a new session.
-- **Firewall FG-60F** is added but can't connect: 192.168.5.67 can't reach 192.168.22.200 (no ping, no TCP 443).
-  It waits for the firewall team (request 72). Nothing to build.
-- **orbit-29** (was orbit-45) may be running. It's fixing request 73 on `fix/network-public-ip` and owns
-  `feature/batch2-live`. Message it, don't edit its branches.
+## The user's working rules (12–14 Oct; keep them)
+- A numbered queue; Build → Test locally → Deploy → Test live → Done; ask when blocked; never skip silently.
+- **Tokens first (14 Oct): one helper at a time**; choose the model per task (Haiku lookups, Sonnet clear fixes / UI /
+  docs / re-checks, Opus only for first security audits or cross-cutting design); small briefs with a step budget
+  (~40 tool calls); helpers run only targeted tests; the lead runs full suites once per release; no long-running helpers.
+- The outgoing lead's "move forward" counted as the user's "start" (12 Oct). Reply in simple English (user writes Hinglish).
+- Progress board: `Documents\Orbit-Progress\build.ps1` now reads the newest `REQUESTS.md` by itself (every ask + the queue);
+  keep REQUESTS.md current and rerun build.ps1 after each item.
 
-## Paused work, in merge order
-| # | Work | Where | State |
-|---|---|---|---|
-| 1 | Alerts tab, PC placement, USB events, hardware change alert → server 0.3.1 | worktree `..\Orbit-merge`, branch `release/0.3.1` (`c99babe` = orbit-45's `d8930bf` + version bump) | code done; final verification interrupted |
-| 2 | Devices: PC categories (dashboard part, Trading PC kept consistent) + RDP-only ↔ agent merge by IP (request 69, the "manik" duplicate) | `..\Orbit-w1`, `feature/devices-batch` | 14 uncommitted files, mid-edit |
-| 3 | Restrictions: website block/allow lists (`PHASE3-PLAN.md` §9a), USB-request badge + pruning, C6 syslog/trap limits | `..\Orbit-w3`, `feature/restrictions-batch` | 17 uncommitted files; website lists mid-way |
-| 4 | Live PC data: instant updates, helper self-update, copy-paste report (network devices page done) | orbit-29, `feature/batch2-live` (WIP `758593e`) | mid-way |
+## Live now
+**0.4.0** (`3ff024d`), deployed 13 Oct. Health OK at the last check.
 
-**Migrations:** 0021 is the head of #1. Then 0022 (#2), 0023–0025 (#4), 0026 (#3). Each branch points its first
-migration at 0021; re-chain `down_revision` at merge.
+## Step 1 for the new session: deploy 0.6.0 (it contains 0.5.0), after 15:30 (MeshCentral restarts once)
+Branch `release/0.6.0` in `C:\Users\SUJEET\Downloads\Orbit-r6` (pushed). Full suites on 14 Oct: backend SQLite + PostgreSQL
+(the only failures were 3 exact-match asserts in test_live_leftovers.py, fixed; 2 PG tests that passed alone),
+vitest 627, Playwright 233/235 (both reruns pass), all agent / infra / Linux suites green. Migrations chain:
+0026 → 0027 → 0028 → 0031 → 0034 → 0035 (one head).
+1. In `..\Orbit-r6`: `git merge main` (main has only docs), then in the main folder `git merge --ff-only release/0.6.0`
+   (or a normal merge if main moved), push.
+2. Take the live lock in COORDINATION.md.
+3. From `..\Orbit-r6` (it has a real `frontend\node_modules`): `& .\infra\host\Update-OrbitVM.ps1 -Ref <commit>`. Don't wrap it
+   in `2>&1`. The bootstrap pins MeshCentral to 1.2.6 in the VM's .env when it says `:latest` (logs one line).
+4. Live checks: `curl.exe -sk https://192.168.5.67:8443/api/health` shows 0.6.0 (also on 192.168.72.67);
+   `infra\host\Test-OrbitMeshLink.ps1` and `Test-OrbitMeshTls.ps1` OK; outside entrance:
+   `curl.exe -sk -o NUL -w "%{http_code}" --resolve orbit:8444:192.168.5.67 https://orbit:8444/` = 403 and `/api/health` = 200;
+   pages 200 (/, /devices, /pending, /alerts, /firewalls, /reports/copy-paste); from the backend container
+   `/scripts/custom.js` contains `orbit-session-picker` and `/orbit-version` says `MeshCentral v1.2.6`.
+5. Release the lock, add a Log line, update PROGRESS "Live now", commit, push, rebuild the board.
+- The outside door stays **off** (no `door-on`) until the firewall team forwards one port (`docs/setup/outside-door-safety.md`).
+- Read-only live DB checks over SSH worked with the pattern in `infra\host\Test-OrbitMeshLink.ps1` (VM guest password
+  from `E:\Orbit-VM\secrets\orbit-test-guest-password.dpapi`); a second, broader read was once refused by the permission check.
 
-## How to finish #1 (then the others the same way)
-1. Rebase `release/0.3.1` onto `origin/main` (only docs commits are new on main).
-2. Verify:
-   - backend pytest on PostgreSQL: portable server `C:\Users\SUJEET\tools\pgsql16`, data `..\pgdata-orbit-test`, start/stop with `pg_ctl`, password file `orbit-password.txt` there, `ORBIT_TEST_DATABASE_URL=postgresql+psycopg://orbit:<pw>@127.0.0.1:55432/orbit_test`
-   - frontend vitest + `tsc -b --noEmit`
-   - the full Playwright suite with a **real copy** of `frontend\node_modules` (vite refuses files through a junction; ports 8050/5180)
-3. Fast-forward main and push.
-4. Take the live lock in COORDINATION.
-5. Deploy from the worktree with `infra\host\Update-OrbitVM.ps1 -Ref <commit>`. The UI build needs a `frontend\node_modules` junction; remove it with `cmd /c rmdir` afterwards.
-6. Check: health shows 0.3.1, `Test-OrbitMeshLink.ps1` and `Test-OrbitMeshTls.ps1` OK, and the outside entrance gives 403 for `/` with `curl --resolve orbit:8444:192.168.5.67`.
-7. Release the lock and log it.
+- **Request 96 relief (14 Oct ~15:25):** the users/sessions item timeout 60 s is on main (`a018788`) and release/0.6.0 (`290da6b`);
+  the user re-imports the template from the main folder by hand (`Import-OrbitZabbixTemplates.ps1`; the permission check refused it for me).
+  Agent `Timeout=30` is on feature/next only (the signed 0.6.0 helper has 10; item timeouts from the server win on Zabbix 7.0).
 
-Re-import the Zabbix templates only with the agent release (batch 2).
+## Step 2: PC Helper 0.6.0 (signed 14 Oct 14:29)
+`C:\Users\SUJEET\Orbit-releases\Orbit-Release-0.6.0.zip` (built from a clean `git archive 286b6e4` in
+`C:\Users\SUJEET\Orbit-build-060`; Setup: `C:\Users\SUJEET\Downloads\Orbit-Setup-0.6.0.exe`).
+1. The **user** uploads it: Admin → Agent updates → Releases → Upload release ("Confirm it's you"). Not "Use for new installs" yet.
+2. Roll out: lab PCs first (`docs/project/HANDOFF-OPS.md`; LAB-05 `before-policy`, LAB-02; start one VM at a time, keep
+   ≥ 3 GB free RAM), then this PC, then WIN-4MAVCETH9KR (its users list is empty since the users check timed out on
+   14 Oct ~08:49; 0.6.0 fixes it), then the rest, the user OKs each stage.
+3. Then `infra\host\Import-OrbitZabbixTemplates.ps1` (new items orbit.power, orbit.antivirus, longer users timeouts),
+   then "Use for new installs" + `New-OrbitSetupExe.ps1 -UploadOnly` and `Publish-OrbitSetupSite.ps1` with Setup 0.6.0.
+- Watch on the first PCs: the OrbitMonitor service rename (never run on a real PC yet; it rolls back by itself), the
+  MeshCentral agent re-download after the agentFileInfo change (after market close), the users check on WIN-4MAVCETH9KR.
+- **Signing passphrase:** still the weak test one from 28 Sep (BEFORE-ROLLOUT row 41). The user changes it with
+  `infra\tools\Set-OrbitSigningPassphrase.ps1` (same key; no PC reinstall). Never put it in files or chats.
 
-## Rules for workers
-- Briefs name only the needed files and tell the worker to use the code map.
-- Best model per task (top model for security or cross-cutting work).
-- Workers don't bump versions; the lead sets server 0.3.x and agent 0.3.2 at merge.
-- Workers don't edit `docs/project/*`; the lead updates docs once per batch.
-- `(Get-Process -Id $PID).PriorityClass = 'BelowNormal'` before tests, one suite at a time (this PC serves RDP users).
-- Playwright ports per worker: 8061/5191, 8062/5192, 8063/5193.
-- Commits as `white-venom <kansalsujeetdps@gmail.com>`. Update `Desktop\Orbit-Progress.html`: edit `Documents\Orbit-Progress\data.js`, run `build.ps1`.
+## Step 2b: stale marks in REQUESTS.md: DONE 14 Oct (38 rows on release/0.6.0); after the deploy only mark the 0.6.0 items
+Many rows still say 🟢 "in the ship" or "release 0.4.0" although they are live (0.3.0 on 6 Oct, 0.4.0 on 13 Oct): mark them ✅ (e.g. #6, #14–#21, #24 code part, #33, #39, #40, #42, #44 tools, #46, MCX, data clean-up, #45a/b/g/j, #57, #69, #72 Orbit side, #73, #75, #76, #77). After the 0.6.0 deploy also mark T1a, T2–T6, T7 server, T9, T10/T11 server parts ✅. Rows whose PC part waits for PC Helper 0.6.0 say so. The progress board reads these marks.
 
-**Ops** (lab, live checks, lab tests, lab cleanup, key-rotation prep): resume from `docs/project/HANDOFF-OPS.md`.
+## Step 3: the queue (one helper at a time, REQUESTS.md "Queue")
+- **P2.13 request 98** ("Confirm it's you" lasts 5/15/30/60 min, default 30): BUILT and committed 14 Oct (`55d6ce9` on
+  `feature/next` in `..\Orbit-next`, from release/0.6.0; pytest 49, vitest 11, tsc, eslint clean). Ships in 0.6.1 with the next items.
+- **P2.14 request 99** file access with permission, switchable (Settings → Remote: nobody / only staff / everyone;
+  ask or notice; auto-deny after 60 s; servers notice only; a notice on file copy; audited; MeshCentral's own consent prompt).
+- **P2.15 requests 101 + 102** room IP ranges on/off switch; "keep in this room" PCs outside the range.
+- **P2.16 request 100** install / update PC Helper on many PCs (all / picked / older than X).
+- **P2.17 UI tidy-up**, remaining pages, batches of 3 (done on `feature/ui-tidy` in `..\Orbit-ui`: Overview, Devices, device
+  page, Pending, Alerts; proof screenshots in `frontend\test-results\ui-tidy\`; the user hasn't reviewed them yet).
+- Then: firewall panel (waits for the firewall team), recovery script (when the user says), test-data cleanup, Phase 5.
 
-## Old build session (orbit-4b → orbit-f7), closed 12 Oct
-- **Nothing of its own is open.** Everything it built 4–5 Oct shipped in 0.3.0 (`43b88c1`, merged and deployed by
-  orbit-d6 on 6 Oct): Phase 3 engine + Restrictions page, signed policies, USB requests, Linux agent + Linux setup
-  script, QA-0.2.6 fixes, session-helper relaunch, file explorer, Install by IP, copied-PC fix (L10), L11, purge,
-  retention, Remember me + eye fields, TOTP encryption, multi-monitor, chart ticks, Pending date/search/approve,
-  screenshot reasons, public page design. Its claim rows are removed from the board.
-- **Its one unfinished piece:** PC categories (dashboard part) → batch 1 #2 above (`..\Orbit-w1`).
-- **Don't resume its old helper agents** (ids from 5 Oct): their work either shipped or moved into the batch-1
-  worktrees; resuming them would edit the main folder.
-- **Sessions on 12 Oct:** orbit-53 (was orbit-d6) handed over and owns nothing; orbit-1c = ops (live checks, lab,
-  lab cleanup, key-rotation prep); orbit-29 = `fix/network-public-ip` + `feature/batch2-live`. Batch-1 #1–#3 are
-  unowned: the next build session claims them on the board first, starting with #1 (verify + deploy 0.3.1).
+## Waiting on the user
+- Upload the 0.6.0 release after the deploy; change the signing passphrase.
+- Backups: `infra\host\Push-OrbitBackupToGitHub.ps1 -PullFirst` was running on 14 Oct ~14:55 (the passphrase is saved;
+  repo `white-venom/orbit-backups` private, README added); then `-RegisterTask` (Windows password). Check with
+  `gh release list -R white-venom/orbit-backups`.
+- Real-PC check: 2–3 office PCs and a time outside market hours. The trader PC DESKTOP-1SN61KF needs one admin install.
+- The `orbit-check` view-only staff account + `E:\Orbit-VM\secrets\orbit-check.dpapi` for Playwright checks on live.
+- The firewall team: FG-60F access (request 72) and the one port-forward for the outside door.
 
-## Live PC data (orbit-be): finished 12 Oct, waits for merge + deploy + agent release
-- Branch `feature/batch2-live` at `ae8a907` (squash-merge is fine). Done and tested:
-  - instant updates: agent push over 8443 with the update identity, `agent/updater/OrbitLive.ps1` + the "Orbit Live" task, SSE `/api/live/stream`, `lib/live.ts`
-  - helper version check + a signed Linux updater (`agent/linux/updater/`, systemd timer, `/api/agent/latest` with its own rate limit, migration 0024 platform)
-  - the Network devices page, and the Linux platform on Agent updates
-  - the copy-paste report: tray `ClipboardLog.cs`, `collectors/clipboard.ps1`, policy `clipboard_log`, migration 0025, right `reports.clipboard`, 90-day retention
-- Tests:
-  - backend: about 1,100 on SQLite + 142 on PostgreSQL 16
-  - frontend: 424 + build; Playwright 180/180
-  - agent suites, tray self-test 65, Setup build 55, Linux 204
-  - two audits (`AUDIT.md` Batch 4 #18–#33), all fixed
-- Gotchas:
-  - re-chain migrations 0024/0025 with 0022 (devices) and 0026 (restrictions)
-  - no version bumps were made (agent 0.3.2 + `agent/linux/VERSION` at release)
-  - the consent text version is 2026-10-12; the user chose no re-consent and no notice
-  - re-import `orbit-windows-template.yaml` (`orbit.clipboard`) after PCs run the new agent
-  - Playwright runs with workers=1 per server
-- Left, not built:
-  - Linux push for instant updates (needs the Linux update identity)
-  - lock/unlock events in Orbit Live
-  - Linux clipboard (X11 only)
-  - **the user's quick win:** Zabbix → Orbit sync every 1 min instead of 5, and an immediate details push at registration
-- Lab checks: `docs/live-updates.md`, `docs/clipboard-report.md`, `docs/usb-events.md`; a standard user can run the update task; the Linux updater on ORBIT-LAB-LNX.
-
-## Outside PCs: the user's "wrapper" design (request 71, not built)
-- The user's idea: outside PCs connect to a secure "wrapper" on the internet. It checks each request and only then passes it to the local dashboard; the dashboard stays local, and local PCs keep connecting directly as now (no clash).
-- The agreed shape:
-  - The wrapper runs on a small VPS the office rents.
-  - The office Orbit server keeps an **outgoing** connection to it (a reverse tunnel), so the office opens **no** inbound port: no port-forward, no VPN, no third-party app.
-  - The wrapper accepts only the agent endpoints (the same allowlist as the 8444 entrance).
-  - Per-PC client certificates (mutual TLS 1.3 / AES-256) issued at approval, a Revoke button, attempt limits + auto-block, Alerts entries for refused tries.
-  - Requests still land in Pending for approval.
-- Needs: the VPS, and the firewall team's OK for one outgoing connection. Plan with request 71 (`PLACEMENT-PLAN.md` §10) after 0.4.0.
-
-## Next (batch 2, after batch 1)
-- The agent 0.3.2 release goes to lab PCs, then this PC, then the rest; the user OKs each stage.
-- Also part of the release: the policy-key volume in the nightly backup, the templates, the public page.
-- Then the lab tests (Phase 3, USB checklist, Linux) and slimming CLAUDE.md / COORDINATION.
+## Gotchas
+- Run backend shards with `shard.ps1` directly (a scratch copy of the outgoing lead's script; the Start-Job wrapper
+  hangs from a background shell). Playwright needs a real `frontend\node_modules` (vite refuses a junction).
+- **Removing a worktree:** first delete its junctions (`backend\.venv` → main's venv, `frontend\node_modules`) with
+  `[IO.Directory]::Delete($path, $false)` (removes only the link), then `git worktree remove --force`.
+  `..\Orbit-next\frontend\node_modules` is a junction to `..\Orbit-r6\frontend\node_modules`: copy it before removing Orbit-r6.
+- PowerShell 5.1: pass commit messages with `-F <file>` when they contain quotes.
+- The demo provider no longer swaps its clock (a race made the RDP session check fail under load).
