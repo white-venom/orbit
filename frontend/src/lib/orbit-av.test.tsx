@@ -30,7 +30,7 @@ const device = (orbit_av: OrbitAv | null | undefined, over: Partial<DeviceDetail
     ...over,
   }) as DeviceDetail
 
-describe('Orbit allowed in Windows Security', () => {
+describe('Orbit allowed', () => {
   it('says yes / no / blocked by policy / off / not in use / unknown, with the reason in words', () => {
     expect(exclusionView(av()).status).toEqual({ kind: 'ok', label: 'Yes' })
     expect(exclusionView(av({}, { state: 'no', reason: 'not_tried' })).note).toMatch(/installed before this check/)
@@ -92,7 +92,7 @@ describe('device page rows', () => {
       ),
     )
     render(<KeyValue items={orbitAvRows(d)} />)
-    expect(screen.getByText('Orbit allowed in Windows Security')).toBeTruthy()
+    expect(screen.getByText('Orbit allowed')).toBeTruthy()
     expect(screen.getByText('Not in use')).toBeTruthy()
     expect(screen.getByText('Quick Heal Total Security')).toBeTruthy()
     expect(screen.getByText(new RegExp(ORBIT_AV_GUIDE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))).toBeTruthy()
@@ -110,6 +110,6 @@ describe('device page rows', () => {
 
   it('a blocked exclusion without another antivirus points to the guide', () => {
     const rows = orbitAvRows(device(av({}, { state: 'blocked', reason: 'tamper_protection' })))
-    expect(rows.map((r) => r[0])).toEqual(['Orbit allowed in Windows Security', 'How to fix'])
+    expect(rows.map((r) => r[0])).toEqual(['Orbit allowed', 'How to fix'])
   })
 })
