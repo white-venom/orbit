@@ -297,10 +297,13 @@ using System.Reflection;
         [IO.File]::WriteAllText($paFileWork, ($PublicAddress.Trim() + "`n"), (New-Object Text.UTF8Encoding($false)))
         $publicRes = @("/resource:$paFileWork,Orbit.PublicAddress.txt")
     }
+    # T11: the pictures of "Allow PC Helper in your antivirus" (agent\setup\resources\antivirus\<id>.png, see its README).
+    $avRes = @(Get-ChildItem -LiteralPath (Join-Path $Src 'resources\antivirus') -Filter '*.png' -File -ErrorAction SilentlyContinue |
+        Sort-Object Name | ForEach-Object { "/resource:$($_.FullName),Orbit.Antivirus.$($_.Name)" })
     $setupArgs = $common + $refs + @('/r:System.IO.Compression.dll', '/target:winexe', "/out:$setupExe",
         "/win32manifest:$(Join-Path $Src 'Setup.manifest')", "/win32icon:$ico",
         "/resource:$RootCaPath,Orbit.RootCa.crt", "/resource:$keysFile,Orbit.UpdateKeys.txt", "/resource:$ico,Orbit.Icon.ico") +
-        $publicRes + @('/main:Orbit.Setup.Program') + $shared + $setupSrc + @($setupInfo)
+        $publicRes + $avRes + @('/main:Orbit.Setup.Program') + $shared + $setupSrc + @($setupInfo)
     Invoke-Csc $csc $setupArgs 'Orbit-Setup.exe'
 
     # ---- 4. Orbit.exe (tray)

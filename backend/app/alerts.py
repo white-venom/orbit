@@ -45,6 +45,7 @@ RULES: list[Rule] = [
     Rule("pc.admin_added", "Local administrator added", "critical", "PC"),
     Rule("pc.offline", "Trading PC offline in market hours", "warning", "PC"),
     Rule("pc.antivirus_off", "Antivirus is off", "warning", "PC"),
+    Rule("pc.av_orbit", "Antivirus acted on an Orbit file", "warning", "PC"),  # T11, app/orbit_av.py
     Rule("pc.risky_software", "Risky software installed", "warning", "PC"),
     Rule("pc.disk_health", "Disk health warning", "warning", "PC"),
     Rule("hardware.change", "Hardware changed (RAM or a disk removed...)", "warning", "PC"),
@@ -569,6 +570,10 @@ def sync_status(db: Session, now: datetime, provider: Any = None) -> None:
     _reconcile(db, "pc.disk_health", disk_want)
     _reconcile(db, "pc.antivirus_off", av_want)
     _reconcile(db, "pc.risky_software", sw_want, reason="Removed")
+    # T11: antivirus acted on an Orbit file (orbit.antivirus detections); closes itself after 7 quiet days.
+    from . import orbit_av
+
+    orbit_av.sync_alerts(db, [d for d in agent if not is_linux(d)], now)
 
     # Phase 3: an agent that went silent after a restriction change (RestrictionDeviceStatus.silent_at).
     from .models import RestrictionDeviceStatus

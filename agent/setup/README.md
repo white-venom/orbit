@@ -50,7 +50,9 @@ signing key rotation or a new public address.
    if it is still in the list, else Not set. A category deleted meanwhile (422 `invalid_category`) leaves the list
    and **< Back** returns to this page to choose again.
 5. **Permissions**: the server's consent text (sections), "Your name" (default: the signed-in user's full name),
-   the agree box. Install stays off until both are there.
+   the agree box. Install stays off until both are there. T11: the tick box **Add Orbit's folders to Windows
+   Security's allowed list** (default on; off adds `-NoDefenderExclusion` to the installer, `/defender-exclusion=no`
+   in `/quiet`).
 6. **Install**:
    - A fresh folder `C:\Program Files\Orbit\setup-temp\run-<time>-<random>`, created admin-only (SYSTEM +
      Administrators) in the create call (0.2.6; before: under `C:\ProgramData\Orbit\setup`, which is cleaned up).
@@ -70,6 +72,14 @@ signing key rotation or a new public address.
    `setup_version` (Setup's own) and `agent_version` (from `installed.json`, when it has one) for the device's access
    history on the dashboard; an older server ignores both. Then `C:\ProgramData\Orbit\details.json` is written and the Done page shows
    the server's message ("This PC is waiting on the Orbit dashboard under Pending ...").
+8. **Allow PC Helper in your antivirus** (T11, `src/Setup/AntivirusPage.cs`), only when needed: `Install-Orbit.ps1`
+   wrote `C:\ProgramData\Orbit\defender.json`, and another antivirus is on or Windows Security did not keep Orbit's
+   folders (blocked / not added / can't be checked). Short steps for the antivirus found (Windows Security, Quick Heal /
+   Seqrite, K7, eScan, Kaspersky, Bitdefender, Symantec / Norton, else general steps), a picture from
+   `resources/antivirus/<id>.png` only once a real screenshot is there (none yet: the steps alone; see the README
+   there), the safe folders the installer allowed (`allowed` in defender.json, never a refused one) and **Copy the
+   folder path**. **I did it** or
+   **Skip** (Esc) go to Done; nothing is blocked. Same steps for IT: `docs/setup/antivirus-allow-pc-helper.md`.
 
 Errors are plain English with **Copy details** (the whole log to the clipboard). The log is
 `C:\ProgramData\Orbit\setup.log` (the install code is written as `K7P-***`, never in full; the update identity is
@@ -81,6 +91,7 @@ never written).
 Orbit-Setup.exe /quiet /code=K7P-4QX-M2 /alias="Front desk" /branch=HO /room=R2
                 [/user="Name"] [/department=Accounts] [/asset=AT-0042] [/notes="..."]
                 [/agree-name="Name of the person who agrees"] [/server=192.168.5.67] [/category=Trading]
+                [/defender-exclusion=no]
 Orbit-Setup.exe /details      change this PC's details (started by the tray icon, UAC)
 Orbit-Setup.exe /selftest     build check: no network, no admin rights, no changes
 Orbit-Setup.exe /help

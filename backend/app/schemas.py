@@ -789,6 +789,61 @@ class LuksOut(BaseModel):
     volumes: list[LuksVolumeOut] = Field(default_factory=list)
 
 
+class OrbitAvExclusionOut(BaseModel):
+    """Is Orbit's folder on Windows Security's allowed list (T11, app/orbit_av.py)."""
+
+    state: Literal["yes", "no", "blocked", "off", "no_defender", "unknown", "unsafe"] = "unknown"
+    reason: str | None = (
+        None  # tamper_protection | policy | not_admin | hidden | skipped | not_tried | removed | owner ...
+    )
+    paths: list[str] = Field(default_factory=list)  # the safe folders Orbit allowed (never one it refused)
+    missing: list[str] = Field(default_factory=list)  # of those, not on the list now
+    unsafe: list[str] = Field(
+        default_factory=list
+    )  # excluded but no longer safe (the next install / update takes it off)
+    choice: Literal["on", "off"] | None = None  # the install's choice; null = installed before T11
+    set_at: str | None = None
+
+
+class OrbitAvDefenderOut(BaseModel):
+    present: bool = False
+    mode: str | None = None  # Normal | Passive Mode | EDR Block Mode | ...
+    real_time: bool | None = None
+    tamper_protected: bool | None = None
+
+
+class OrbitAvProductOut(BaseModel):
+    name: str
+    enabled: bool = False
+    up_to_date: bool = True
+
+
+class OrbitAvDetectionOut(BaseModel):
+    at: str | None = None
+    event_id: int = 1116  # 1116 found, 1117 action taken
+    threat: str | None = None
+    action: str | None = None
+    path: str | None = None
+
+
+class OrbitAvChangeOut(BaseModel):
+    at: str | None = None
+    change: Literal["added", "removed"]
+    path: str
+
+
+class OrbitAvOut(BaseModel):
+    """Antivirus versus PC Helper (the agent's orbit.antivirus item). null on SecurityOut = not reported yet."""
+
+    exclusion: OrbitAvExclusionOut = Field(default_factory=OrbitAvExclusionOut)
+    defender: OrbitAvDefenderOut | None = None
+    other_av: list[OrbitAvProductOut] = Field(default_factory=list)
+    detections: list[OrbitAvDetectionOut] = Field(default_factory=list)  # newest first, last 30 days
+    exclusion_changes: list[OrbitAvChangeOut] = Field(default_factory=list)
+    events: str | None = None  # the Defender log: ok | missing | denied | error
+    collected_at: str | None = None
+
+
 class SecurityOut(BaseModel):
     antivirus: AntivirusOut | None = None
     windows_update: WindowsUpdateOut | None = None
@@ -803,6 +858,8 @@ class SecurityOut(BaseModel):
     linux_updates: LinuxUpdatesOut | None = None
     linux_firewall: LinuxFirewallOut | None = None
     luks: LuksOut | None = None
+    # T11 (Windows agent, orbit.antivirus): Orbit on Windows Security's allowed list, other antivirus, detections.
+    orbit_av: OrbitAvOut | None = None
 
 
 RiskSeverity = Literal["critical", "warning", "info"]

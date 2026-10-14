@@ -31,11 +31,14 @@ namespace Orbit.Tray
         public static int Main(string[] args)
         {
             if (args.Any(a => string.Equals(a.TrimStart('/', '-'), "selftest", StringComparison.OrdinalIgnoreCase))) return TraySelfTest.Run(args);
+            // T11: the session helper's launcher instead of the old .vbs (HelperLauncher.cs); no tray icon in this mode.
+            if (HelperLauncher.Asked(args)) return HelperLauncher.Run(args, Application.ExecutablePath);
             bool created;
             // Local\ = one per session (a mutex in another user's session never blocks this one).
             using (var m = new Mutex(true, @"Local\Orbit.Tray", out created))
             {
                 if (!created) return 0;
+                HelperLauncher.EnsureRunningLater(Application.ExecutablePath);
                 SelfUpdate.Start();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
@@ -648,6 +651,7 @@ namespace Orbit.Tray
                 foreach (var c in UsbAccess.SelfChecks()) Check(c.Item1, c.Item2, c.Item3);
                 // The copy-paste report (ClipboardLog.cs): rules, limits, records and the writer (no clipboard listener).
                 foreach (var c in ClipboardSelfTest.Checks()) Check(c.Item1, c.Item2, c.Item3);
+                foreach (var c in HelperLauncher.Checks()) Check(c.Item1, c.Item2, c.Item3);   // T11: no .vbs
                 if (!string.IsNullOrEmpty(render))
                 {
                     // Its window goes into a subfolder (the main folder holds the Setup pages and the two tray windows).

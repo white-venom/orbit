@@ -774,8 +774,8 @@ def test_linux_template_has_the_windows_keys() -> None:
     # Phase 3 restrictions (Windows policy engine); work hours / app usage and PC events (the Windows session helper
     # and event logs), and the copy-paste report (the Windows tray app): the Linux agent has none of them
     # (agent/linux/zabbix/zabbix_agent2.d/orbit-linux.conf). Wake readiness (orbit.power) reads Windows' network card
-    # and power settings.
-    windows_only = {"orbit.policy", "orbit.activity", "orbit.events", "orbit.clipboard", "orbit.power"}
+    # and power settings; T11: antivirus versus PC Helper (Windows Security).
+    windows_only = {"orbit.policy", "orbit.activity", "orbit.events", "orbit.clipboard", "orbit.power", "orbit.antivirus"}
     assert lkeys == wkeys - windows_only
     witems = {i["key"]: i for i in wt["items"]}
     for i in lt["items"]:  # same intervals, timeouts and value types as on Windows

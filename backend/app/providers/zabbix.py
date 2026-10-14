@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, object_session
 
 from .. import device_identity as identity
 from .. import exchange_lines as exl
-from .. import hw_change, pc_inventory, wake
+from .. import hw_change, orbit_av, pc_inventory, wake
 from .. import linux as linux_os
 from .. import market_hours as mhours
 from ..agent_networks import ensure_agent_networks
@@ -77,6 +77,7 @@ KEY_SESSIONS = "orbit.sessions"
 KEY_USERS = "orbit.users"
 KEY_USERS_COUNT = "orbit.users.count"
 KEY_SECURITY = "orbit.security"
+KEY_ANTIVIRUS = "orbit.antivirus"  # T11: antivirus versus PC Helper (app/orbit_av.py), kept in security["orbit_av"]
 KEY_LOGONS = "orbit.logons"
 # orbit.activity and orbit.events (agent 0.2.4) are read by app/pc_data.py.
 # Outside view of the static IPs from the branch-PC outside checker (template "Orbit Outside Checker").
@@ -132,6 +133,7 @@ ORBIT_ITEM_PREFIXES = [
     KEY_SESSIONS,  # also orbit.sessions.count
     KEY_USERS,  # also orbit.users.count
     KEY_SECURITY,
+    KEY_ANTIVIRUS,
     KEY_LOGONS,
     KEY_OUTSIDE,
     KEY_POWER,
@@ -613,6 +615,12 @@ def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
             # Agent 0.2.4: BitLocker, local admins, screen lock, Windows Firewall (only the keys the agent sent).
             **pc_inventory.security_fields(sec),
         }
+        # T11: antivirus versus PC Helper (orbit.antivirus), only with the security status it belongs to.
+        av_watch = (
+            orbit_av.clean(parse_json_value(items[KEY_ANTIVIRUS].get("lastvalue"))) if KEY_ANTIVIRUS in items else None
+        )
+        if av_watch is not None:
+            out["security"]["orbit_av"] = av_watch
     return out
 
 

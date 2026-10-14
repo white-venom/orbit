@@ -13,14 +13,15 @@
     Run as SYSTEM right after an install (Install-Orbit.ps1 at the end of a run, updater.ps1 after an update). For every
     session with a signed-in user, active or disconnected (never session 0):
       1. finds Orbit's own processes there: powershell.exe running the INSTALLED helper\OrbitSessionHelper.ps1 with
-         -File, wscript.exe running the installed helper\OrbitSessionHelper.vbs, and Orbit.exe started from the
-         installed tray folder (Orbit-Setup.exe is never touched);
+         -File, wscript.exe running the installed helper\OrbitSessionHelper.vbs (the launcher of agents before T11),
+         and Orbit.exe started from the installed tray folder (Orbit-Setup.exe is never touched);
       2. the ones started before -SinceUtc are old (default: when version.txt was written, i.e. the last install);
       3. checks that it can get the session user's token (WTSQueryUserToken) BEFORE ending anything, ends the old
          processes (only when pid and start time still match), then starts the current helper (the logon task's
-         command line: wscript //B the .vbs, else a hidden PowerShell) and/or the tray in that session as that user
-         (CreateProcessAsUser with the user's environment, no window). When a current copy already runs in that
-         session (e.g. a helper that restarted itself), nothing new is started.
+         command line: "Orbit.exe /start-helper" when the installed tray is this version's, else a hidden PowerShell;
+         no VBScript) and/or the tray in that session as that user (CreateProcessAsUser with the user's environment,
+         no window). When a current copy already runs in that session (e.g. a helper that restarted itself), nothing
+         new is started.
     No other process is ever touched. Prints one line per action; the caller logs them (install.log / update.log).
     Not running as SYSTEM, it changes nothing and says so. -DryRun only shows the plan.
 
@@ -75,6 +76,8 @@ public static class SessionLauncher {
     [DllImport("wtsapi32.dll", SetLastError = true)] static extern bool WTSQueryUserToken(int sessionId, out IntPtr token);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern int WaitForSingleObject(IntPtr h, int ms);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
     [DllImport("userenv.dll", SetLastError = true)] static extern bool CreateEnvironmentBlock(out IntPtr env, IntPtr token, bool inherit);
     [DllImport("userenv.dll", SetLastError = true)] static extern bool DestroyEnvironmentBlock(IntPtr env);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -134,7 +137,15 @@ public static class SessionLauncher {
 
     // Starts a command line in the session, as its signed-in user, on that user's desktop, with the user's own
     // environment and no window. Does not wait. Returns the new process id, or minus the Windows error code.
-    public static int Start(int sessionId, string commandLine, string workDir) {
+    public static int Start(int sessionId, string commandLine, string workDir) { return Start(sessionId, commandLine, workDir, 0); }
+
+    // The exit code of the process the last Start(..., waitMs > 0) began, when it ended within waitMs; -1 while it was
+    // still running (or when it was not waited for).
+    public static int LastExit = -1;
+
+    // As above; with waitMs > 0 it waits up to that long for the new process to end and keeps its exit code in LastExit.
+    public static int Start(int sessionId, string commandLine, string workDir, int waitMs) {
+        LastExit = -1;
         EnablePrivilege("SeAssignPrimaryTokenPrivilege");
         EnablePrivilege("SeIncreaseQuotaPrivilege");
         IntPtr token;
@@ -155,6 +166,10 @@ public static class SessionLauncher {
                     flags, env, workDir, ref si, out pi);
             if (!ok) return -Marshal.GetLastWin32Error();
             CloseHandle(pi.hThread);
+            if (waitMs > 0 && WaitForSingleObject(pi.hProcess, waitMs) == 0) {
+                uint code;
+                if (GetExitCodeProcess(pi.hProcess, out code)) LastExit = unchecked((int)code);
+            }
             CloseHandle(pi.hProcess);
             return pi.dwProcessId;
         } finally {
@@ -195,10 +210,24 @@ function Get-OrbitRelaunchPaths {
     return [pscustomobject]@{
         ProgramDir = $pd
         HelperPs1  = Join-Path $pd 'helper\OrbitSessionHelper.ps1'
-        HelperVbs  = Join-Path $pd 'helper\OrbitSessionHelper.vbs'
+        HelperVbs  = Join-Path $pd 'helper\OrbitSessionHelper.vbs'   # only to recognise the launcher of older agents
         TrayDir    = (Join-Path $pd 'tray') + '\'
         TrayExe    = Join-Path $pd 'tray\Orbit.exe'
+        VersionFile = Join-Path $pd 'version.txt'
     }
+}
+
+function Test-OrbitRelaunchTrayLauncher {
+    # True when the installed Orbit.exe can start the helper ("/start-helper", T11): its file version is the installed
+    # version (version.txt) or newer. An older tray (a package without one) would show an icon instead.
+    param([Parameter(Mandatory = $true)]$Paths)
+    try {
+        if (-not (Test-Path -LiteralPath $Paths.TrayExe -PathType Leaf) -or -not (Test-Path -LiteralPath $Paths.VersionFile -PathType Leaf)) { return $false }
+        $installed = ([IO.File]::ReadAllText($Paths.VersionFile)).Trim()
+        if ($installed -notmatch '^\d{1,4}\.\d{1,4}\.\d{1,6}$') { return $false }
+        $fv = (Get-Item -LiteralPath $Paths.TrayExe).VersionInfo
+        return ((New-Object Version($fv.FileMajorPart, $fv.FileMinorPart, $fv.FileBuildPart)) -ge [version]$installed)
+    } catch { return $false }
 }
 
 function Get-OrbitRelaunchKind {
@@ -216,6 +245,8 @@ function Get-OrbitRelaunchKind {
         return $null
     }
     if ($name -eq 'orbit.exe') {
+        # "Orbit.exe /start-helper" only starts the helper and ends at once: not a tray icon.
+        if ($cmd -match '(?i)\s[/-]start-helper(\s|$)') { return $null }
         # Orbit.exe, or the old copy an update renamed while it ran (Orbit.exe.old-<id>), in the tray folder itself.
         $path = [string]$Process.Path
         if ($path -and $path.StartsWith($Paths.TrayDir, [StringComparison]::OrdinalIgnoreCase)) {
@@ -265,17 +296,16 @@ function Get-OrbitRelaunchPlan {
 
 function Get-OrbitRelaunchCommandLine {
     # The command line the logon tasks use (Install-Orbit.ps1, Register-OrbitTasks / Install-OrbitTray); $null when the
-    # installed file is missing.
-    param([Parameter(Mandatory = $true)][string]$Kind, [Parameter(Mandatory = $true)]$Paths, [string]$SystemRoot = $env:SystemRoot)
+    # installed file is missing. The helper: "Orbit.exe /start-helper" (no window, no VBScript) when the installed tray
+    # can do it (-TrayLaunches; default: Test-OrbitRelaunchTrayLauncher), else a hidden PowerShell.
+    param([Parameter(Mandatory = $true)][string]$Kind, [Parameter(Mandatory = $true)]$Paths, [string]$SystemRoot = $env:SystemRoot, $TrayLaunches)
     if ($Kind -eq 'tray') {
         if (Test-Path -LiteralPath $Paths.TrayExe -PathType Leaf) { return ('"{0}"' -f $Paths.TrayExe) }
         return $null
     }
     if (-not (Test-Path -LiteralPath $Paths.HelperPs1 -PathType Leaf)) { return $null }
-    $wscript = Join-Path $SystemRoot 'System32\wscript.exe'
-    if ((Test-Path -LiteralPath $wscript -PathType Leaf) -and (Test-Path -LiteralPath $Paths.HelperVbs -PathType Leaf)) {
-        return ('"{0}" //B //Nologo "{1}"' -f $wscript, $Paths.HelperVbs)
-    }
+    if ($null -eq $TrayLaunches) { $TrayLaunches = Test-OrbitRelaunchTrayLauncher -Paths $Paths }
+    if ($TrayLaunches -and (Test-Path -LiteralPath $Paths.TrayExe -PathType Leaf)) { return ('"{0}" /start-helper' -f $Paths.TrayExe) }
     $ps = Join-Path $SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     return ('"{0}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{1}"' -f $ps, $Paths.HelperPs1)
 }
@@ -327,7 +357,24 @@ function Invoke-OrbitRelaunchPlan {
             $lines.Add(('{0}: ended the old {1} (process {2}); a current one already runs{3}' -f $who, $what, ($gone -join ', '), $stuckText)); $restarted++; continue
         }
         $newPid = 0
-        try { $newPid = [int](& $Actions.StartInSession $item.SessionId $cmd) } catch { $newPid = -1 }
+        $viaTray = ($item.Kind -eq 'helper' -and $cmd -match '(?i)\s/start-helper$')
+        # "Orbit.exe /start-helper" ends at once: wait up to 10 s for it (the third argument), so an exit with an error is seen.
+        try { $newPid = [int](& $Actions.StartInSession $item.SessionId $cmd $(if ($viaTray) { 10000 } else { 0 })) } catch { $newPid = -1 }
+        $why = $null
+        if ($viaTray -and $newPid -le 0) { $why = 'would not start' }
+        elseif ($viaTray -and $Actions.ContainsKey('LastExit')) {
+            # N6: Orbit.exe started but ended with an error within 10 s (an antivirus stopped it, a broken copy): no helper yet.
+            $code = $null
+            try { $code = & $Actions.LastExit } catch { $code = $null }
+            if ($null -ne $code -and [int]$code -ne 0 -and [int]$code -ne -1) { $why = ('ended with error {0}' -f [int]$code) }
+        }
+        if ($why) {
+            # T11: the hidden PowerShell launch instead. The helper's own mutex keeps it to one helper per session.
+            $ps = Get-OrbitRelaunchCommandLine -Kind helper -Paths $Paths -TrayLaunches $false
+            $newPid = 0
+            if ($ps) { try { $newPid = [int](& $Actions.StartInSession $item.SessionId $ps 0) } catch { $newPid = -1 } }
+            if ($newPid -gt 0) { $stuckText += " (Orbit.exe ${why}: started with PowerShell)" }
+        }
         if ($newPid -gt 0) {
             $lines.Add(('{0}: {1} restarted with the current files (ended process {2}, started process {3}){4}' -f $who, $what, ($gone -join ', '), $newPid, $stuckText))
             $restarted++
@@ -407,7 +454,8 @@ function Invoke-OrbitSessionRelaunch {
         $Actions = @{
             TestToken      = { param($SessionId) [OrbitAgent.SessionLauncher]::TestToken([int]$SessionId) }
             StopProcess    = { param($Process) Stop-OrbitRelaunchProcess -Process $Process }
-            StartInSession = { param($SessionId, $CommandLine) [OrbitAgent.SessionLauncher]::Start([int]$SessionId, [string]$CommandLine, $workDir) }.GetNewClosure()
+            StartInSession = { param($SessionId, $CommandLine, $WaitMs = 0) [OrbitAgent.SessionLauncher]::Start([int]$SessionId, [string]$CommandLine, $workDir, [int]$WaitMs) }.GetNewClosure()
+            LastExit       = { [OrbitAgent.SessionLauncher]::LastExit }
         }
     }
     $plan = @(Get-OrbitRelaunchPlan -Processes $Processes -Sessions $Sessions -SinceUtc $SinceUtc -Paths $Paths)

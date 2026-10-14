@@ -32,6 +32,7 @@ The backend's regular 30-second read asks Zabbix only for the items it maps (`OR
 | `orbit.usb` | 1m | 30s | all Windows and Linux (agent 0.3.1) | JSON object | `device_events` (device Events tab): USB and peripheral events, also plugged in while the PC was off (`docs/usb-events.md`); unchanged values are not stored (heartbeat 1h) |
 | `orbit.clipboard` | 1m | 30s | all Windows (the tray app with the copy report) | JSON object | `clipboard_events` (Reports > Copy-paste): copies in every session and files copied to USB drives, at most 200 per run (`docs/clipboard-report.md`); unchanged values are not stored (heartbeat 1h) |
 | `orbit.power` | 15m | 30s | all Windows | JSON object | `Device.hardware.wake` (app/wake.py): "Can be woken" on the device page, the Power menu, the Sleep warning and `GET /devices?wake=`; read by the host sync, not the 30 s refresh; unchanged values are not stored (heartbeat 1h) |
+| `orbit.antivirus` | 10m / 1h | 30s | all Windows (T11) | JSON object | `DeviceDetail.security.orbit_av`: Orbit on Windows Security's allowed list, other antivirus, Defender detections of Orbit files (alert "Antivirus acted on an Orbit file"); `docs/setup/antivirus-allow-pc-helper.md` |
 | `orbit.neighbors` | 15m | 30s | all Windows (agent 0.2.4) | JSON object | network discovery ("Unknown devices" on Pending): the PC's ARP table, merged over all approved PCs |
 | `orbit.policy` | 5m | 30s | all Windows (agent 0.3.0) | JSON object | restrictions (Phase 3): required vs actual and state per setting, USB devices, blocked items (`docs/policy-contract.md` section 3) |
 | `orbit.outside` | 2m | 30s | **outside-checker PC only** | JSON object | `Line.static_ip_checks[].outside_ok / latency_ms`, `Line.outside_ok`, req 11, 26 |
@@ -450,6 +451,32 @@ Agent 0.2.4, measured 2026-09-30 (same PC, normal user, `agent\tests\Test-Collec
  "logs":{"partition":"ok","pnp":"ok","umdf":"ok","security":"ok"},"cleared":[],"error":null}
 ```
 Kinds `usb_connected`, `usb_removed`, `usb_at_boot`, `usb_unseen`; the detail fields, how each layer works and the limits are in `docs/usb-events.md`.
+
+## orbit.antivirus (10m, stored on change / 1h; T11)
+```json
+{"exclusion":{"state":"blocked","reason":"tamper_protection","paths":["C:\\Program Files\\Orbit","C:\\ProgramData\\Orbit\\cache","C:\\ProgramData\\Orbit\\update","C:\\Program Files\\Mesh Agent"],
+              "missing":["C:\\Program Files\\Orbit"],"unsafe":[],"choice":"on","set_at":"2026-10-13T04:00:00Z"},
+ "defender":{"present":true,"mode":"Normal","real_time":true,"tamper_protected":true},
+ "other_av":[{"name":"Quick Heal Total Security","enabled":true,"up_to_date":true}],
+ "detections":[{"at":"2026-10-12T05:00:00Z","event_id":1117,"threat":"Trojan:Win32/Wacatac.B!ml","action":"Quarantine","path":"C:\\Program Files\\Orbit\\tray\\Orbit.exe"}],
+ "exclusion_changes":[{"at":"2026-10-08T04:00:00Z","change":"removed","path":"C:\\Program Files\\Orbit"}],
+ "events":"ok","collected_at":"2026-10-13T08:00:00Z"}
+```
+- `exclusion.state`: `yes` | `no` (reason `not_tried`: installed before T11; `removed`; `users_can_write`) | `blocked` (Tamper
+  Protection or the "ignore local exclusions" policy; reason `tamper_protection` / `policy` / `not_admin`) | `off` (the
+  install's choice) | `no_defender` (Defender not running) | `unknown` (reason `hidden`: Defender could not confirm every
+  folder; never `yes` then) | `unsafe` (an excluded folder is no longer safe: reason `owner` / `users_can_write` / `link`;
+  listed in `unsafe`; the next install or update takes it off). With the "ignore local exclusions" policy it is always
+  `blocked` / `policy`. Each folder is checked with `MpCmdRun -CheckExclusion` first, then the list.
+  `paths`: the safe folders the installer allowed (`C:\ProgramData\Orbit\defender.json` `allowed`; never a refused one;
+  the MeshCentral agent's only when its `.msh` names Orbit's server), `missing`: of those, not excluded now. Set by
+  `Install-Orbit.ps1` (`collectors/OrbitDefender.ps1`, `-NoDefenderExclusion`).
+- `detections`: Defender events 1116 / 1117 of the last 30 days for a file inside Orbit's own folders (the program and
+  data folders, the MeshCentral agent's when it is Orbit's, the Zabbix agent's when it has `orbit.conf`), newest first,
+  at most 20; `exclusion_changes`: event 5007 for an Orbit folder (at most 10). Names, paths and times only; codes,
+  passwords and tokens in a command line are masked (again on the server).
+- Collector: `collectors/antivirus.ps1` (SYSTEM, about 3-5 s); backend: `app/orbit_av.py` (cleaned into
+  `security.orbit_av`, alert rule `pc.av_orbit`, closes after 7 days without a new detection). Windows only.
 
 ## orbit.clipboard (1m)
 ```json

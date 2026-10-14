@@ -1,5 +1,5 @@
 # OrbitSessionHelper.ps1 - runs hidden inside every user session (started at logon by the
-# scheduled task "Orbit\Orbit Session Helper", via OrbitSessionHelper.vbs so no window flashes).
+# scheduled task "Orbit\Orbit Session Helper", via "Orbit.exe /start-helper" so no window flashes; no VBScript).
 #
 # Every 30 s it writes C:\ProgramData\Orbit\idle\<session_id>.json (atomic: temp file + replace):
 #   {user, session_id, last_input_at, idle_seconds, helper_pid, helper_version (0.3.0), foreground:{pid,name,title}|null,
@@ -524,16 +524,10 @@ function Test-HelperReplaced {
     try { return ([IO.File]::GetLastWriteTimeUtc($selfPath) -ne $selfStamp) } catch { return $false }
 }
 function Start-NewHelper {
-    # The same way the logon task starts it: the .vbs next to this script (no window), else a hidden PowerShell.
-    $dir = Split-Path -Parent $selfPath
-    $vbs = Join-Path $dir 'OrbitSessionHelper.vbs'
-    $wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
-    if ((Test-Path -LiteralPath $vbs) -and (Test-Path -LiteralPath $wscript)) {
-        Start-Process -FilePath $wscript -ArgumentList @('//B', '//Nologo', ('"{0}"' -f $vbs)) -WindowStyle Hidden
-    } else {
-        $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        Start-Process -FilePath $ps -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"{0}"' -f $selfPath)) -WindowStyle Hidden
-    }
+    # A hidden PowerShell started from this (windowless) one: its console is created hidden, so nothing flashes. No
+    # VBScript launcher any more (Windows is removing VBScript).
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    Start-Process -FilePath $ps -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"{0}"' -f $selfPath)) -WindowStyle Hidden
 }
 
 while ($true) {

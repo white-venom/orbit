@@ -44,6 +44,9 @@ namespace Orbit.Setup
                 case "notes": Notes = v; break;
                 case "agree-name": case "agree_name": AgreeName = v; break;
                 case "category": Category = v; break;
+                case "defender-exclusion":   // T11: yes (default) / no = don't add Orbit's folders to Windows Security's allowed list
+                    { string err; if (!AntivirusStep.ApplyOption(v, out err)) Errors.Add(source + ": " + err); }
+                    break;
                 case "certs": CertsDir = v; break;
                 case "render": RenderDir = v; break;
                 case "tlstest": TlsTest = v; break;
@@ -147,9 +150,10 @@ namespace Orbit.Setup
                     "  Orbit-Setup.exe /quiet /code=K7P-4QX-M2 /alias=\"Front desk\" /branch=HO /room=R2\r\n" +
                     "      [/user=\"Name\"] [/department=Accounts] [/asset=AT-0042] [/notes=\"...\"]\r\n" +
                     "      [/agree-name=\"Name of the person who agrees\"] [/server=192.168.5.67]\r\n" +
-                    "      [/category=Trading]\r\n" +
+                    "      [/category=Trading] [/defender-exclusion=no]\r\n" +
                     "  /code can be left out when IT has switched install codes off.\r\n" +
                     "  /category takes the ID or the name (none = not set).\r\n" +
+                    "  /defender-exclusion=no: don't add Orbit's folders to Windows Security's allowed list.\r\n" +
                     "  /branch and /room take the ID, the code or the name. Exit code 0 = done;\r\n" +
                     "  the log is C:\\ProgramData\\Orbit\\setup.log.\r\n\r\n" +
                     "orbit-setup.ini next to this program on a pendrive (or a CD) can hold the same\r\n" +

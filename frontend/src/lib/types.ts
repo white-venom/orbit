@@ -483,6 +483,29 @@ export interface MeshLink {
   reason: string | null
 }
 
+/** Antivirus versus PC Helper (T11, the agent's orbit.antivirus item; backend app/orbit_av.py). */
+export type OrbitAvState = 'yes' | 'no' | 'blocked' | 'off' | 'no_defender' | 'unknown' | 'unsafe'
+export interface OrbitAv {
+  exclusion: {
+    state: OrbitAvState
+    /** tamper_protection | policy | not_admin | hidden | skipped | not_tried | removed | users_can_write | ... */
+    reason: string | null
+    paths: string[]
+    missing: string[]
+    /** Excluded but no longer safe (a normal user owns it or can write into it); older backends: missing. */
+    unsafe?: string[]
+    choice: 'on' | 'off' | null
+    set_at: Ts | null
+  }
+  defender: { present: boolean; mode: string | null; real_time: boolean | null; tamper_protected: boolean | null } | null
+  other_av: { name: string; enabled: boolean; up_to_date: boolean }[]
+  /** Defender events 1116 / 1117 of the last 30 days that name an Orbit file, newest first. */
+  detections: { at: Ts | null; event_id: number; threat: string | null; action: string | null; path: string | null }[]
+  exclusion_changes: { at: Ts | null; change: 'added' | 'removed'; path: string }[]
+  events: string | null
+  collected_at: Ts | null
+}
+
 export interface DeviceDetail extends DeviceSummary {
   windows_activation?: WindowsActivationDetail | null
   hardware: {
@@ -528,6 +551,8 @@ export interface DeviceDetail extends DeviceSummary {
     linux_updates?: LinuxUpdates | null
     linux_firewall?: LinuxFirewall | null
     luks?: Luks | null
+    // T11 (lib/orbit-av.ts): Orbit on Windows Security's allowed list, other antivirus, detections. null = not reported.
+    orbit_av?: OrbitAv | null
   }
   risky_ports: RiskyPort[]
   /** Installed programs that match a risky-software rule (older backends: missing). */
