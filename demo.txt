@@ -1,6 +1,7 @@
 ORBIT - PHASE 2 DEMO GUIDE
 ==========================
-Last updated: 2026-10-14 - release 0.5.0 adds rows 29-33 below once it is deployed (server only; no new
+Last updated: 2026-10-14 (later) - release 0.6.0 (deploys together with 0.5.0) adds rows 35-38 below;
+              2026-10-14 - release 0.5.0 adds rows 29-33 below once it is deployed (server only; no new
               agent); 2026-10-12 - release 0.4.0 adds rows 20-28 below once it is deployed; the PCs keep agent
               0.2.6 until agent 0.3.2 is released; the 6 Oct ship (server 0.3.0, live) added rows 15-19;
               a ready demo PC (ORBIT-LAB-02) exists
@@ -135,6 +136,21 @@ NEW with release 0.5.0 (only when the user menu says Orbit 0.5.0; no new agent i
                                  never skipped as "already on"; the device page shows "Can be woken" yes / no /
                                  unknown with reasons; "Fix wake settings" (not in market hours, nobody signed
                                  in). The full data needs the next agent release
+35. Remote link (0.6.0)       - a device page -> the remote-link chip: says if remote control is linked and, if not,
+                                 why (with an honest antivirus answer). "Repair remote control" shows only when the
+                                 PC can be repaired; "Replace anyway" asks "Confirm it's you"; trading PCs are
+                                 repaired after the close
+36. Automatic updates (0.6.0) - Admin -> Agent updates -> Automatic updates: off by default. When on: 5
+                                 non-trading pilot PCs, then 25 %, then all; pauses on failures; never updates
+                                 trading PCs in market hours. Show it; do not switch it on in the demo
+37. Orbit names (0.6.0)       - a PC with the new agent -> Task Manager / Services: "OrbitMonitor", "Orbit Remote",
+                                 "Orbit PC Helper" instead of "zabbix" and "meshagent"; a watchdog restarts a
+                                 stopped Orbit service. The Processes tab still shows zabbix_agent2.exe (no
+                                 certificate). Needs PC Helper 0.6.0
+38. Outside door (0.6.0)      - Firewalls page -> Outside door: one port-forward to this PC lets PCs outside the
+                                 office join safely (a certificate per PC, Revoke, blocks, alerts). It shows OFF
+                                 until the firewall team forwards the port; the safety sheet for them is
+                                 docs\setup\outside-door-safety.md
 
 
 4. DO NOT (during the demo)

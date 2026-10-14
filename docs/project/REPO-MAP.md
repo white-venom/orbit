@@ -1,6 +1,6 @@
 # Orbit — repository map
 
-*Last updated: 2026-10-14 (release 0.5.0: folder transfers, access history, Pending upgrade, remote view on servers,
+*Last updated: 2026-10-14 (release 0.6.0 on top of 0.5.0: remote-control link repair, automatic updates, Orbit names, live-updates leftovers, the outside door; docs/setup/outside-door-safety.md = the one-page sheet for the firewall team; e2e/remote-link.spec.ts and e2e/agent-auto.spec.ts. Before that, release 0.5.0: folder transfers, access history, Pending upgrade, remote view on servers,
 PDF export; before that 0.4.0: Alerts, placement, USB events, PC categories, website lists, intake limits,
 instant updates, helper update check, Network devices, copy-paste report, firewall connection)*
 
@@ -79,6 +79,9 @@ Orbit/
 │       │                  retention.ts, sign-in.ts, pending.ts, device-purge.ts, updating.ts (when the "being
 │       │                  updated" card shows), audit.ts (action labels); 0.4.0: alerts.ts, placement.ts,
 │       │                  categories.ts, live.ts (the live-update stream), network-devices.ts, clipboard.ts;
+│       │                  0.6.0: remote-link.ts (link states and reasons), door.ts (outside door); components
+│       │                  0.6.0: remote-link-chip.tsx (+ Repair remote control), door-card.tsx, door-panel.tsx;
+│       │                  pages/agent-auto.tsx (the Automatic updates card);
 │       │                  0.5.0: access-history.ts, pending-request.ts, list-filters.ts (the shared search / sort /
 │       │                  filter chips), export/ (PDF export: registry.ts, model.ts, fields.ts, page-filters.ts,
 │       │                  pdf-definition.ts, pdf-render.ts, pdf.worker.ts, pdf-client.ts, pdf-fonts.ts, and
@@ -151,7 +154,17 @@ Orbit/
 │   │   │                  stream /api/live/stream
 │   │   ├── network_devices.py  Switches and routers per network, their ports and the PCs behind them
 │   │   ├── clipboard.py + routers/clipboard.py   The copy-paste report (orbit.clipboard → clipboard_events)
-│   ├── alembic/           Database migrations (head `0026`: 0017 restrictions, 0018 install codes kept encrypted,
+│   │   ├── remote_link.py + mesh_repair.py   0.6.0 (T7): MeshCentral link states with reasons, the vouched
+│   │   │                  automatic re-link, "Repair remote control" (capability-gated; alembic 0028)
+│   │   ├── agent_auto.py   0.6.0 (T1b): automatic updates (5 non-trading pilots → 25 % → all, pauses on failures,
+│   │   │                  market-hours and session guards; alembic 0031) · routers/agent_watchdog.py (watchdog reports
+│   │   │                  from the PCs, T12) · agent_details.py + agent_push_data.py (details pushed at registration,
+│   │   │                  exact-key rules; lock / unlock per session, alembic 0034)
+│   │   ├── door.py + door_ca.py + door_models.py + door_tunnel.py + routers/door.py   0.6.0: the outside door (mutual
+│   │   │                  TLS per PC, tunnel, Revoke, block ladder, alerts; alembic 0035; off until the firewall forward)
+│   ├── alembic/           Database migrations (0.6.0 adds 0028 link vouched, 0031 automatic update runs, 0034 logon
+│   │                      session id, 0035 outside door; no 0029–0030 or 0032–0033 on this branch; 0027 = access history;
+│   │                      older head `0026`: 0017 restrictions, 0018 install codes kept encrypted,
 │   │                      0019 wider 2-step secret columns, 0020 alerts, 0021 PC placement, 0022 device categories,
 │   │                      0024 agent versions per platform, 0025 clipboard events, 0026 website lists; no 0023)
 │   └── tests/             pytest (fixtures/: sample FortiGate + Sophos traffic logs, fake addresses only;
@@ -162,7 +175,9 @@ Orbit/
 │   ├── collectors/        PowerShell scripts behind the orbit.* Zabbix items (linecheck.ps1 = trading
 │   │                      line pings from a PC on the trading network; neighbors.ps1 = the PC's ARP table for
 │   │                      network discovery; activity.ps1 / events.ps1 = agent 0.2.4 PC data; usb.ps1 = orbit.usb, USB and peripheral events;
-│   │                      clipboard.ps1 = orbit.clipboard, the copy-paste records the tray writes)
+│   │                      clipboard.ps1 = orbit.clipboard, the copy-paste records the tray writes;
+│   │                      MeshAgentStatus.ps1 = 0.6.0, the state of "Orbit Remote" for the link checks;
+│   │                      sessions.ps1 got the 20 s budget, the background GPU read and one-run-at-a-time, request 96)
 │   ├── helper/            Runs in each user session (idle time, window titles, today's active time and foreground
 │   │                      apps for work hours / app usage; screenshots are taken by a SYSTEM job through
 │   │                      MeshCentral instead, see backend/app/screenshots.py)
@@ -170,12 +185,17 @@ Orbit/
 │   │                      restarts a silent Zabbix agent when Orbit says so (watchdog); SessionRelaunch.ps1 (old
 │   │                      session helpers and trays restarted after an update); CopyGuard.ps1 (a copied PC image
 │   │                      gets its own Orbit identity, lab bug L10); OrbitLive.ps1 (SYSTEM task "Orbit Live": pushes
-│   │                      USB, sign-in and away changes to the dashboard at once)
+│   │                      USB, sign-in and away changes to the dashboard at once); 0.6.0: ServiceGuard.ps1 (the Orbit names,
+│   │                      restart actions and the watchdog: two-look rule, boot grace), SessionGuard.ps1, OrbitDoor.ps1
+│   │                      (the PC side of the outside door); tests: Test-ServiceGuard, Test-SessionsBudget,
+│   │                      Test-MeshAgentStatus, Test-LiveLeftovers, Test-Door (+ door_test_server.py)
 │   ├── policy/            Phase 3 engine (agent 0.3.0, not released yet): Orbit-Policy.ps1 + OrbitPolicy.Common.ps1
 │   │                      apply the signed policy (task "\Orbit\Orbit Policy"); collectors/policy.ps1 = orbit.policy
 │   ├── linux/             The Linux agent: collectors/orbit_collect.py, install-orbit-linux.sh, orbit-linux-setup.py
 │   │                      (the public setup script), updater/orbit_updater.py (signed updates, systemd timer
-│   │                      orbit-agent-update), systemd/, zabbix/, tests/ (python -m unittest); own VERSION (0.1.1)
+│   │                      orbit-agent-update), systemd/, zabbix/, tests/ (python -m unittest); own VERSION (0.1.1);
+│   │                      0.6.0: updater/orbit_live.py + systemd/orbit-live.service (Linux push), clip/orbit_clip.py +
+│   │                      orbit-clip.desktop (X11 copy-paste), tests/test_live.py
 │   ├── VERSION            Windows agent version (0.3.2; released with server 0.4.0)
 │   ├── setup/             Orbit Setup.exe (the installer window) + Orbit.exe (tray icon): C# for .NET Framework 4,
 │   │                      built by infra/tools/New-OrbitSetupExe.ps1 with Windows' own csc.exe (README inside);
@@ -213,7 +233,9 @@ Orbit/
     │                      first, typed CLEAN LAB), Push-OrbitBackupToGitHub.ps1 / Get-OrbitBackupFromGitHub.ps1
     │                      (encrypted backup copy in a private GitHub repo; OrbitBackup.Common.ps1), OrbitPrivateFolder.ps1
     │                      (secret folders made and kept private; tools/Test-HostSecretAcl.ps1); tests in host/tests and
-    │                      infra/tests
+    │                      infra/tests; 0.6.0: Orbit-DoorGuard.ps1 (the host guard that drops blocked addresses before TLS
+    │                      on the door's port), Test-OrbitDoor.ps1, tools/Test-OrbitDoorFromOutside.ps1 (the outside scan),
+    │                      tests/Test-OutsideDoorEndToEnd.ps1, host/tests/Test-OrbitDoorGuard.ps1
     ├── vm/                bootstrap.sh (once inside the VM) and the helper scripts the host tools run there;
     │                      orbit-mesh-cert.sh (fixed mesh.orbit certificate), orbit-mesh-hashcheck.sh (on/off
     │                      rollback switch, installed as `orbit-mesh-hashcheck`), orbit-meshtls-check.sh,
