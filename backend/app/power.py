@@ -246,8 +246,12 @@ def _run_wake(ctx: JobContext) -> TargetOutcome:
     targets = [t for t in plan.get("targets") or [] if isinstance(t, str)]
     senders = [s for s in plan.get("senders") or [] if isinstance(s, dict) and s.get("node_id")]
     sent_by: list[str] = []
+    batched = plan.get("batched_with") if isinstance(plan.get("batched_with"), str) else None
     if not macs:
         lines.append("Orbit doesn't know this PC's network card (MAC) yet, so no other Orbit PC could send it")
+    elif batched:
+        via = ", ".join(str(v) for v in plan.get("via") or [])
+        lines.append(f"Sent in one batch with {batched} by {via} on {network}")
     elif not senders:
         lines.append(
             f"No other Orbit PC in {network} was on to send it"
@@ -268,8 +272,9 @@ def _run_wake(ctx: JobContext) -> TargetOutcome:
             else:
                 lines.append(f"{name} could not send it: {res.error or 'no packet left the PC'}")
         if sent_by:
-            lines.insert(1 if mesh_ok else 0, f"Sent by {', '.join(sent_by)} on {network}")
-    if not mesh_ok and not sent_by:
+            batch = f" (for {plan['batch_size']} PCs)" if isinstance(plan.get("batch_size"), int) else ""
+            lines.insert(1 if mesh_ok else 0, f"Sent by {', '.join(sent_by)} on {network}{batch}")
+    if not mesh_ok and not sent_by and not batched:
         return TargetOutcome("failed", "Nothing could send the wake-up: " + "; ".join(lines), output="\n".join(lines))
     lines.append(WAKE_WAIT)
     return TargetOutcome("running", output="\n".join(lines))
@@ -300,6 +305,10 @@ def _watch_wake(db: Session, t: ControlJobTarget, now: datetime) -> TargetOutcom
     d = t.device
     back = back_online_at(db, d, started)
     if back is not None:
+        plan = ((t.job.params or {}).get("wake") or {}).get(str(d.id)) or {}
+        if plan.get("was_awake"):
+            line = "It was already awake: monitoring saw it online when the wake-up was sent, so it never slept"
+            return TargetOutcome("ok", output=_with(t.output, line))
         secs = max(0, int((back - started).total_seconds()))
         return TargetOutcome("ok", output=_with(t.output, f"Woke up: online again about {secs} s after the wake-up"))
     if now - sent < timedelta(seconds=wake.WATCH_SECONDS):
@@ -552,11 +561,23 @@ class PowerCheck:
 
     def state_skip(self, d: Device, action: str) -> str | None:
         """Nothing to do: a PC that is off (except for wake), or one that is on (for wake). A PC Orbit put to sleep or
-        shut down in the last RECENT_OFF is never "Already on": MeshCentral may not have noticed yet."""
+        shut down in the last RECENT_OFF is never "Already on": MeshCentral may not have noticed yet. The same when the
+        agent's latest power report says it went to sleep after its last sign of life, or monitoring says it's
+        offline."""
         online = self.online(d)
         if action == "wake":
-            return ALREADY_ON if online is True and d.id not in self.recent_off else None
+            if online is not True or d.id in self.recent_off:
+                return None
+            if wake.slept_after_last_sign(d) or d.last_online_state == "offline":
+                return None
+            return ALREADY_ON
         return IS_OFF if online is False else None
+
+    def seen_awake(self, d: Device) -> bool:
+        """Monitoring saw the PC online in the last 5 minutes and nothing says it slept since."""
+        if d.last_online_state != "online" or d.last_seen_at is None or d.id in self.recent_off:
+            return False
+        return self.now - as_utc(d.last_seen_at) < timedelta(minutes=5) and not wake.slept_after_last_sign(d)
 
     def user_skip(self, d: Device) -> str | None:
         """Schedules with skip_if_user_active: someone is logged in (at the console too)."""
@@ -614,14 +635,51 @@ def fix_wake_refusal(d: Device, check: PowerCheck) -> str | None:
     return f"{why}: changing its network card drops the network for a few seconds" if why else None
 
 
+def fix_wake_users(d: Device, p: Presence) -> str | None:
+    """Fix wake settings restarts the network card, which drops the sessions of everyone signed in (RDP users on a
+    server or shared PC included): the sentence the caller must tick (None: nobody is signed in)."""
+    if p.count is None:
+        host = HOST_LABEL.get(d.type)
+        return (
+            f"Orbit has no fresh data on who is signed in ({host}); their sessions may drop for a few seconds"
+            if host
+            else None
+        )
+    if p.count == 0:
+        return None
+    who = "1 person is signed in" if p.count == 1 else f"{p.count} people are signed in"
+    return f"{who}; their session will drop for a few seconds"
+
+
 def _retry_fix(
     db: Session, job: Any, devices: list[Device], user: User | None, *, provider: Provider | None = None
 ) -> dict[int, str]:
-    """Retry of "Fix wake settings": the right to change devices (devices.manage) and the market-hours rule again."""
+    """Retry of "Fix wake settings": the right to change devices (devices.manage), the market-hours rule again, and
+    nobody signed in (the tick for signed-in users is only given on the device page)."""
     if user is None or not has_permission(user, "devices.manage"):
         raise forbidden("Missing permission: devices.manage")
     check = PowerCheck(db, devices, provider=provider)
-    return {d.id: why for d in devices if (why := fix_wake_refusal(d, check))}
+    out: dict[int, str] = {}
+    for d in devices:
+        why = fix_wake_refusal(d, check) or fix_wake_users(d, check.presence.get(d.id, Presence()))
+        if why:
+            out[d.id] = why
+    return out
+
+
+def plan_wake(devices: list[Device], check: PowerCheck, peers: wake.PeerIndex) -> dict[int, dict[str, Any]]:
+    """The wake plans of these PCs (wake.wake_plans) and, for each, whether monitoring saw it awake just now."""
+    plans = wake.wake_plans(devices, peers)
+    for d in devices:
+        plans[d.id]["was_awake"] = check.seen_awake(d)
+    return plans
+
+
+def _retry_wake_params(db: Session, job: Any, devices: list[Device]) -> dict[str, Any]:
+    """Retry of a Wake: the senders are chosen again (who is online has changed since the first try)."""
+    check = PowerCheck(db, devices, provider=None)
+    plans = plan_wake(devices, check, wake.PeerIndex(db))
+    return {"wake": {str(i): p for i, p in plans.items()}}
 
 
 # The Jobs page's "Retry failed / expired" (routers/jobs.py): guarded kinds re-check their rules, and a retried
@@ -629,6 +687,7 @@ def _retry_fix(
 for _kind in ("power.restart", "power.shutdown", "power.sleep", "power.wake", "power.cancel"):
     HANDLERS[_kind].extra["retry"] = _retry_check if _kind.split(".", 1)[1] in GUARDED else True
     HANDLERS[_kind].extra["expires_in"] = ACTION_EXPIRES
+HANDLERS["power.wake"].extra["retry_params"] = _retry_wake_params
 HANDLERS["power.fix_wake"].extra["retry"] = _retry_fix
 HANDLERS["power.fix_wake"].extra["expires_in"] = ACTION_EXPIRES
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   canFixWake,
+  fixWakeReady,
   hibernateAfterLabel,
   isWakeRefusal,
   needsWakeConfirm,
@@ -36,6 +37,16 @@ function readiness(p: Partial<WakeReadiness> = {}): WakeReadiness {
     ...p,
   }
 }
+
+describe('fix wake settings ticks', () => {
+  it('needs the network-drop tick, and the signed-in-users tick when anyone is signed in', () => {
+    const users = '2 people are signed in; their session will drop for a few seconds'
+    expect(fixWakeReady({ confirmDrop: false, confirmUsers: true, users: null })).toBe(false)
+    expect(fixWakeReady({ confirmDrop: true, confirmUsers: false, users: null })).toBe(true)
+    expect(fixWakeReady({ confirmDrop: true, confirmUsers: false, users })).toBe(false)
+    expect(fixWakeReady({ confirmDrop: true, confirmUsers: true, users })).toBe(true)
+  })
+})
 
 describe('wake readiness', () => {
   it('asks for the extra confirm before Sleep unless Orbit can wake the PC', () => {

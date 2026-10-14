@@ -11,6 +11,7 @@ import subprocess
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -21,7 +22,7 @@ from sqlalchemy import select
 from app import jobs as jobs_mod
 from app import power, wake
 from app.bootstrap import DEV_ADMIN_PASSWORD
-from app.mesh import CommandResult, FakeMesh, MeshNodeInfo
+from app.mesh import CommandResult, FakeMesh, MeshNodeInfo, MeshUnavailableError
 from app.mesh.sync import sync_nodes
 from app.models import AuditLog, ControlJob, Device
 from app.providers import zabbix as zbx
@@ -755,3 +756,261 @@ def test_the_generated_powershell_parses_and_the_sender_sends(tmp_path: Path) ->
         timeout=120,
     )
     assert wake.packets_sent(out.stdout) == 6, out.stdout + out.stderr  # 3 rounds x 1 MAC x 1 address x 2 ports
+
+
+# ---- the audit fixes (F1-F7) -----------------------------------------------------------------------------------------
+
+
+def db_set(c: TestClient, hostname: str, **fields: Any) -> None:
+    with sm(c)() as db:
+        d = db.scalar(select(Device).where(Device.hostname == hostname))
+        assert d is not None
+        for k, v in fields.items():
+            setattr(d, k, v)
+        db.commit()
+
+
+def iso(t: datetime) -> str:
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_wake_is_not_skipped_for_a_pc_that_fell_asleep_by_itself(
+    admin: TestClient, mesh: FakeMesh, now: Callable[[datetime], None]
+) -> None:
+    host = "HO-R1-PC01"
+    pc = dev(admin, host)
+    step_up(admin)
+
+    def skip() -> Any:
+        return admin.get(f"/api/devices/{pc}/power").json()["skips"]["wake"]
+
+    # MeshCentral still shows it online; the agent's last report says it slept 30 minutes ago, after its last sign.
+    slept = {"at": iso(SATURDAY - timedelta(minutes=30)), "state": "sleep"}
+    set_wake(admin, host, GOOD, last_sleep=slept)
+    db_set(admin, host, last_seen_at=SATURDAY - timedelta(minutes=40), last_online_state="online")
+    assert skip() is None
+    # It woke up since (a later last wake): it is on.
+    set_wake(
+        admin,
+        host,
+        GOOD,
+        last_sleep=slept,
+        last_wake={"at": iso(SATURDAY - timedelta(minutes=5)), "source": "Power Button"},
+    )
+    assert skip() == "Already on"
+    # It reported after the sleep (it is running): on.
+    set_wake(admin, host, GOOD, last_sleep=slept)
+    db_set(admin, host, last_seen_at=SATURDAY - timedelta(minutes=2))
+    assert skip() == "Already on"
+    # No sleep report at all, but monitoring says it is offline although MeshCentral's connection is still there.
+    set_wake(admin, host, GOOD)
+    db_set(admin, host, last_online_state="offline")
+    assert skip() is None
+    w = admin.post(f"/api/devices/{pc}/power", json={"action": "wake"}).json()
+    assert w["targets"][0]["status"] == "queued"
+
+
+def test_fix_wake_needs_a_tick_when_people_are_signed_in(
+    admin: TestClient, mesh: FakeMesh, monkeypatch: pytest.MonkeyPatch, now: Callable[[datetime], None]
+) -> None:
+    host = "HO-R1-PC02"
+    set_wake(admin, host, GOOD, wol={**GOOD["wol"], "magic": "off"})
+    pc = dev(admin, host)
+    step_up(admin)
+    users = [SimpleNamespace(username=u, client_name="CLIENT-1" if u == "b" else None) for u in ("a", "b")]
+    monkeypatch.setattr(admin.app.state.provider, "users", lambda devices: {pc: SimpleNamespace(users=users)})  # type: ignore[attr-defined]
+    sentence = "2 people are signed in; their session will drop for a few seconds"
+    assert admin.get(f"/api/devices/{pc}/power").json()["fix_wake_users"] == sentence
+    r = admin.post(f"/api/devices/{pc}/wake-fix", json={"confirm_network_drop": True})
+    assert r.status_code == 409 and r.json()["code"] == "users_signed_in" and sentence in r.json()["detail"]
+    assert audit(admin, "power.fix_wake")[-1]["reason"] == sentence
+    r = admin.post(f"/api/devices/{pc}/wake-fix", json={"confirm_network_drop": True, "confirm_users": True})
+    assert r.status_code == 201, r.text
+    assert audit(admin, "power.fix_wake")[-1]["confirmed_users"] == sentence
+    # The Jobs page's retry never carries the tick: it is refused while people are signed in.
+    with sm(admin)() as db:
+        j = db.get(ControlJob, r.json()["id"])
+        assert j is not None
+        j.targets[0].status = "failed"
+        db.commit()
+    r2 = admin.post(f"/api/jobs/{r.json()['id']}/retry", json={"which": "failed"})
+    assert r2.status_code == 201 and r2.json()["counts"]["refused"] == 1
+    # Nobody signed in: no tick needed.
+    monkeypatch.setattr(admin.app.state.provider, "users", lambda devices: {})  # type: ignore[attr-defined]
+    assert admin.get(f"/api/devices/{pc}/power").json()["fix_wake_users"] is None
+    assert admin.post(f"/api/devices/{pc}/wake-fix", json={"confirm_network_drop": True}).status_code == 201
+
+
+def test_a_bulk_wake_plans_the_senders_once_per_network_and_batches_the_macs(
+    admin: TestClient, mesh: FakeMesh, monkeypatch: pytest.MonkeyPatch, now: Callable[[datetime], None]
+) -> None:
+    hosts = ["HO-R1-PC03", "HO-R1-PC04", "HO-R1-PC05", "HO-R1-PC06", "HO-R1-PC07"]
+    for h in hosts:
+        set_wake(admin, h, GOOD)
+        offline(admin, mesh, h)
+    ids = [dev(admin, h) for h in hosts]
+    step_up(admin)
+    # Plans: the first PC of each group carries the one script with every MAC of the group, the others only point to it.
+    with sm(admin)() as db:
+        devices = [db.get(Device, i) for i in ids]
+        assert all(d is not None for d in devices)
+        plans = wake.wake_plans([d for d in devices if d is not None], wake.PeerIndex(db))
+    lead = plans[ids[0]]
+    assert len(lead["senders"]) == wake.MAX_SENDERS and lead["batch_size"] == len(ids)
+    assert len(lead["macs"]) == len(set(lead["macs"])) > len(plans[ids[1]]["macs"])
+    assert set(plans[ids[1]]["macs"]) <= set(lead["macs"]) and set(plans[ids[4]]["macs"]) <= set(lead["macs"])
+    for i in ids[1:]:
+        assert plans[i]["senders"] == [] and plans[i]["batched_with"] == hosts[0]
+        assert plans[i]["via"] == [s["hostname"] for s in lead["senders"]]
+    # A group is capped: two groups, each with its own leader, and the senders are taken in turn.
+    monkeypatch.setattr(wake, "WAKE_CHUNK", 2)
+    with sm(admin)() as db:
+        devices = [d for i in ids if (d := db.get(Device, i)) is not None]
+        plans = wake.wake_plans(devices, wake.PeerIndex(db))
+    leaders = [i for i in ids if plans[i]["senders"]]
+    assert leaders == [ids[0], ids[2], ids[4]] or leaders == [ids[0], ids[2]]
+    assert plans[ids[0]]["macs"] != plans[ids[2]]["macs"]
+    assert [s["node_id"] for s in plans[ids[0]]["senders"]] != [s["node_id"] for s in plans[ids[2]]["senders"]]
+
+    # Through the API: with the cap back to 20, each sender runs ONE script for all five PCs.
+    monkeypatch.setattr(wake, "WAKE_CHUNK", 20)
+    r = admin.post("/api/power/run", json={"action": "wake", "device_ids": ids})
+    assert r.status_code == 201, r.text
+    job = r.json()
+    run_jobs(admin)
+    calls = [c for c in mesh.calls_of("run_command") if "ORBIT-WOL" in c.args["script"]]
+    assert len(calls) == wake.MAX_SENDERS
+    assert all(f"'{m}'" in calls[0].args["script"] for m in job["params"]["wake"][str(ids[0])]["macs"])
+    with sm(admin)() as db:
+        outputs = {t.device_id: t.output or "" for t in db.get(ControlJob, job["id"]).targets}  # type: ignore[union-attr]
+    assert f"(for {len(ids)} PCs)" in outputs[ids[0]]
+    assert f"Sent in one batch with {hosts[0]} by" in outputs[ids[1]]
+
+
+def test_a_retried_wake_chooses_its_senders_again(
+    admin: TestClient, mesh: FakeMesh, now: Callable[[datetime], None]
+) -> None:
+    host = "HO-R1-PC03"
+    set_wake(admin, host, GOOD)
+    offline(admin, mesh, host)
+    pc = dev(admin, host)
+    step_up(admin)
+    first = admin.post(f"/api/devices/{pc}/power", json={"action": "wake"}).json()
+    old = [s["node_id"] for s in first["params"]["wake"][str(pc)]["senders"]]
+    assert len(old) == wake.MAX_SENDERS
+    run_jobs(admin)
+    with sm(admin)() as db:
+        j = db.get(ControlJob, first["id"])
+        assert j is not None
+        j.targets[0].status = "failed"
+        db.commit()
+    # The first sender went off since: the retry must not ask it.
+    mesh.nodes[old[0]].online = False
+    with sm(admin)() as db:
+        sync_nodes(db, mesh)
+    r = admin.post(f"/api/jobs/{first['id']}/retry", json={"which": "failed"})
+    assert r.status_code == 201, r.text
+    new = [s["node_id"] for s in r.json()["params"]["wake"][str(pc)]["senders"]]
+    assert old[0] not in new and len(new) == wake.MAX_SENDERS and r.json()["params"]["retry_of"] == first["id"]
+
+
+def test_readiness_old_report_and_no_sender_online(admin: TestClient, mesh: FakeMesh) -> None:
+    host = "HO-R1-PC03"
+    set_wake(admin, host, GOOD)
+    assert readiness(admin, host).state == "yes"
+
+    def as_of(t: datetime) -> None:
+        with sm(admin)() as db:
+            d = db.scalar(select(Device).where(Device.hostname == host))
+            assert d is not None
+            d.hardware = {**d.hardware, "wake": {**d.hardware["wake"], "as_of": iso(t)}}
+            db.commit()
+
+    as_of(datetime.now(UTC) - timedelta(hours=1))
+    assert readiness(admin, host).state == "yes"
+    as_of(datetime.now(UTC) - timedelta(hours=30))
+    r = readiness(admin, host)
+    assert r.state == "unknown" and r.reason.startswith("Unknown (report is old)")
+    # Fresh report, but no other Orbit PC is on right now: still "yes" (a warning, not blocking) and says so.
+    as_of(datetime.now(UTC))
+    for n in list(mesh.nodes.values()):
+        if n.name != host:
+            n.online = False
+    with sm(admin)() as db:
+        sync_nodes(db, mesh)
+    r = readiness(admin, host)
+    assert r.state == "yes" and r.senders_online == 0 and r.senders > 0
+    assert r.reason.startswith("Yes, but no other Orbit PC is online on its network right now")
+
+
+def test_fix_wake_returns_the_old_values(admin: TestClient, mesh: FakeMesh, now: Callable[[datetime], None]) -> None:
+    host = "HO-R1-PC02"
+    set_wake(admin, host, GOOD, wol={**GOOD["wol"], "magic": "off"})
+    pc = dev(admin, host)
+    step_up(admin)
+    answer = (
+        '{"card":"X","changed":["Wake on Magic Packet","Hibernate after sleep: never"],"already":[],"failed":[],'
+        '"before":{"Wake on Magic Packet":"Disabled","Hibernate after sleep: never":"on mains after 10800 s, '
+        'on battery after 1800 s (0 = never)"},"restart":true}'
+    )
+    mesh.outputs[node(admin, host)] = CommandResult(ok=True, output=f"ORBIT-WAKEFIX {answer}", exit_code=0)
+    job = admin.post(f"/api/devices/{pc}/wake-fix", json={"confirm_network_drop": True}).json()
+    run_jobs(admin)
+    t = target(admin, job["id"])
+    assert t.status == "ok"
+    assert (
+        "Old values (to put back by hand): Wake on Magic Packet: Disabled; Hibernate after sleep: never: on mains"
+        in t.output
+    )
+    assert wake.parse_fix(f"ORBIT-WAKEFIX {answer}").before["Wake on Magic Packet"] == "Disabled"
+    assert wake.parse_fix('ORBIT-WAKEFIX {"before":[1],"changed":[]}').before == {}
+    # The script itself records them.
+    script = wake.fix_script("AA:BB:CC:DD:EE:01", fast_startup_off=True, hibernate_after_off=True)
+    assert "$before[$label]" in script and "before = $before" in script and "HIBERNATEIDLE" in script
+
+
+def test_wake_says_so_when_the_pc_never_slept(
+    admin: TestClient, mesh: FakeMesh, now: Callable[[datetime], None]
+) -> None:
+    host = "HO-R1-PC03"
+    set_wake(admin, host, GOOD)
+    pc = dev(admin, host)
+    nid = node(admin, host)
+    # MeshCentral lost the PC, but monitoring saw it a minute ago: awake. Wake is still sent (the PC is unknown).
+    mesh.nodes[nid].online = False
+    with sm(admin)() as db:
+        sync_nodes(db, mesh)
+    db_set(admin, host, last_online_state="online", last_seen_at=SATURDAY - timedelta(minutes=1))
+    step_up(admin)
+    job = admin.post(f"/api/devices/{pc}/power", json={"action": "wake"}).json()
+    assert job["params"]["wake"][str(pc)]["was_awake"] is True
+    run_jobs(admin)
+    assert target(admin, job["id"]).status == "running"
+    now(SATURDAY + timedelta(seconds=30))
+    db_set(admin, host, last_seen_at=SATURDAY + timedelta(seconds=20))
+    run_jobs(admin)
+    t = target(admin, job["id"])
+    assert t.status == "ok" and t.output.endswith(
+        "It was already awake: monitoring saw it online when the wake-up was sent, so it never slept"
+    )
+
+
+def test_wake_still_asks_the_orbit_senders_when_meshcentral_is_unavailable(
+    admin: TestClient, mesh: FakeMesh, monkeypatch: pytest.MonkeyPatch, now: Callable[[datetime], None]
+) -> None:
+    host = "HO-R1-PC03"
+    set_wake(admin, host, GOOD)
+    offline(admin, mesh, host)
+
+    def down(node_ids: list[str]) -> None:
+        raise MeshUnavailableError("MeshCentral is not running")
+
+    monkeypatch.setattr(mesh, "wake", down)
+    step_up(admin)
+    job = admin.post(f"/api/devices/{dev(admin, host)}/power", json={"action": "wake"}).json()
+    run_jobs(admin)
+    t = target(admin, job["id"])
+    assert t.status == "running", t.reason
+    assert t.output.splitlines()[0].startswith("Sent by ")
+    assert "MeshCentral: MeshCentral is not running" in t.output
+    assert [c for c in mesh.calls_of("run_command") if "ORBIT-WOL" in c.args["script"]]

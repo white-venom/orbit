@@ -132,7 +132,8 @@ class FakeMesh:
         if "ORBIT-WAKEFIX" in script:
             answer = (
                 '{"card":"(demo) network card","changed":["Wake on Magic Packet"],'
-                '"already":["Allow this device to wake the computer"],"failed":[],"restart":true}'
+                '"already":["Allow this device to wake the computer"],"failed":[],'
+                '"before":{"Wake on Magic Packet":"Disabled"},"restart":true}'
             )
             return CommandResult(ok=True, output=f"ORBIT-WAKEFIX {answer}", exit_code=0)
         first = next((line.strip() for line in script.splitlines() if line.strip()), "")

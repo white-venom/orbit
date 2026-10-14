@@ -55,6 +55,13 @@ export interface FixWakeInput {
   hibernate_after_off?: boolean
   /** The card restarts a few seconds after the change: a short network drop. */
   confirm_network_drop: boolean
+  /** Someone is signed in (RDP users included): their session drops while the card restarts. */
+  confirm_users?: boolean
+}
+
+/** Whether "Fix wake settings" may start: the network-drop tick, and the signed-in-users tick when anyone is signed in. */
+export function fixWakeReady(o: { confirmDrop: boolean; confirmUsers: boolean; users: string | null | undefined }): boolean {
+  return o.confirmDrop && (!o.users || o.confirmUsers)
 }
 
 export const wakeApi = {

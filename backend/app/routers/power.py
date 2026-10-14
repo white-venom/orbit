@@ -66,6 +66,9 @@ class FixWakeIn(BaseModel):
     hibernate_after_off: bool = False
     # The network card restarts a few seconds after the change (a short network drop): the caller confirms it.
     confirm_network_drop: bool = False
+    # Someone is signed in (RDP users on a server or shared PC included): their session drops while the card restarts.
+    # The caller ticks it (the sentence is PowerInfoOut.fix_wake_users); without it the server refuses.
+    confirm_users: bool = False
 
 
 class BulkPowerIn(PowerIn):
@@ -143,6 +146,8 @@ class PowerInfoOut(BaseModel):
     wake: WakeReadinessOut | None = None
     can_fix_wake: bool = False  # the user may run "Fix wake settings" (devices.manage)
     fix_wake_refusal: str | None = None  # why "Fix wake settings" is refused now (a trading PC in market hours)
+    # "N people are signed in; their session will drop for a few seconds": needs a tick in the dialog (null = nobody)
+    fix_wake_users: str | None = None
 
 
 class NamedRef(BaseModel):
@@ -305,13 +310,13 @@ def _start(
     plans: dict[int, dict[str, Any]] = {}
     if body.action in ("sleep", "wake"):
         peers = wake.PeerIndex(db)
-        for d in devices:
-            if d.id in refused or d.id in skipped:
-                continue
-            if body.action == "wake":
-                plans[d.id] = wake.wake_plan(d, peers)
-            elif (r := wake.readiness(d, peers)) is not None and r.state != "yes":
-                no_wake[d.id] = r
+        todo = [d for d in devices if d.id not in refused and d.id not in skipped]
+        if body.action == "wake":
+            plans = power.plan_wake(todo, check, peers)  # senders planned once per network, not per PC
+        else:
+            for d in todo:
+                if (r := wake.readiness(d, peers)) is not None and r.state != "yes":
+                    no_wake[d.id] = r
         if body.action == "sleep" and not body.confirm_no_wake:
             refused.update({i: wake.sleep_refusal(r) for i, r in no_wake.items()})
     if plans:
@@ -344,7 +349,7 @@ def _start(
         if d.id in no_wake:  # put to sleep although Orbit may not wake it again: the user confirmed it
             detail["confirmed_no_wake"] = no_wake[d.id].reason
         if d.id in plans:
-            detail["wake_senders"] = [s["hostname"] for s in plans[d.id]["senders"]]
+            detail["wake_senders"] = plans[d.id].get("via") or [s["hostname"] for s in plans[d.id]["senders"]]
             detail["network"] = plans[d.id]["network"]
         record_control(db, request, user, act, d, "ok", None, detail, commit=False)
     db.commit()
@@ -403,6 +408,7 @@ def device_power_info(
         wake=wake.readiness(d, wake.PeerIndex(db)),
         can_fix_wake=has_permission(user, "devices.manage"),
         fix_wake_refusal=power.fix_wake_refusal(d, check),
+        fix_wake_users=power.fix_wake_users(d, p),
     )
 
 
@@ -453,6 +459,9 @@ def fix_wake(body: FixWakeIn, target: FixWakeTarget, request: Request, db: DbDep
     why = power.fix_wake_refusal(d, check)
     if why:
         raise refuse(why, ApiError(409, "market_hours", why))
+    users = power.fix_wake_users(d, check.presence.get(d.id, power.Presence()))
+    if users and not body.confirm_users:
+        raise refuse(users, ApiError(409, "users_signed_in", f"{users}. Tick the box to go on"))
     params: dict[str, Any] = {
         "action": "fix_wake",
         "mac": mac,
@@ -474,6 +483,8 @@ def fix_wake(body: FixWakeIn, target: FixWakeTarget, request: Request, db: DbDep
         "fast_startup_off": body.fast_startup_off,
         "hibernate_after_off": body.hibernate_after_off,
     }
+    if users:
+        detail["confirmed_users"] = users
     record_control(db, request, user, act, d, "ok", None, detail, commit=False)
     db.commit()
     return job_out(job)

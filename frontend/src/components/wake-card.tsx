@@ -9,6 +9,7 @@ import { absoluteTime, relativeTime } from '@/lib/format'
 import { jobPath, usePowerInfo, type PowerJob } from '@/lib/power'
 import {
   canFixWake,
+  fixWakeReady,
   FIX_WAKE_TEXT,
   NETWORK_DROP_TEXT,
   offersHibernateFix,
@@ -112,8 +113,11 @@ export function FixWakeDialog({ d, onClose }: { d: Pick<DeviceDetail, 'id' | 'ho
   const refusal = info.data?.fix_wake_refusal ?? null
   const offerHibernate = offersHibernateFix(wake)
   const [fastStartup, setFastStartup] = useState(false)
-  const [hibernate, setHibernate] = useState(true)
+  const users = info.data?.fix_wake_users ?? null
+  // "Hibernate after: never" changes the power plan (mains and battery): off unless the admin ticks it.
+  const [hibernate, setHibernate] = useState(false)
   const [confirm, setConfirm] = useState(false)
+  const [confirmUsers, setConfirmUsers] = useState(false)
   const [job, setJob] = useState<PowerJob | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -123,6 +127,7 @@ export function FixWakeDialog({ d, onClose }: { d: Pick<DeviceDetail, 'id' | 'ho
         fast_startup_off: fastStartup,
         hibernate_after_off: offerHibernate && hibernate,
         confirm_network_drop: confirm,
+        ...(users ? { confirm_users: confirmUsers } : {}),
       }),
     onSuccess: (j) => {
       setJob(j)
@@ -151,7 +156,7 @@ export function FixWakeDialog({ d, onClose }: { d: Pick<DeviceDetail, 'id' | 'ho
         icon={<Wrench />}
         onClick={() => run.mutate()}
         loading={run.isPending}
-        disabled={!confirm || refusal !== null || info.isLoading}
+        disabled={!fixWakeReady({ confirmDrop: confirm, confirmUsers, users }) || refusal !== null || info.isLoading}
       >
         Fix wake settings
       </Button>
@@ -200,6 +205,14 @@ export function FixWakeDialog({ d, onClose }: { d: Pick<DeviceDetail, 'id' | 'ho
               label="I understand the PC’s network drops for a few seconds"
               description={NETWORK_DROP_TEXT}
             />
+            {users ? (
+              <Checkbox
+                checked={confirmUsers}
+                onCheckedChange={setConfirmUsers}
+                label={`${users}. I understand`}
+                description="The people signed in on this PC or server lose their connection until the card is back."
+              />
+            ) : null}
             {error ? (
               <p role="alert" className="text-sm text-crit">
                 {error}

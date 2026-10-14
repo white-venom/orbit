@@ -62,7 +62,7 @@ function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 }
 
-function setup(me: User, posts: unknown[] = []) {
+function setup(me: User, posts: unknown[] = [], users: string | null = null) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
@@ -70,7 +70,8 @@ function setup(me: User, posts: unknown[] = []) {
         posts.push(JSON.parse(String(init?.body)))
         return json({ id: 77, kind: 'power.fix_wake', title: 'Fix wake settings on HO-R1-PC05', targets: [], counts: {} }, 201)
       }
-      if (url.endsWith('/devices/5/power')) return json({ wake, can_fix_wake: true, fix_wake_refusal: null })
+      if (url.endsWith('/devices/5/power'))
+        return json({ wake, can_fix_wake: true, fix_wake_refusal: null, fix_wake_users: users })
       return json(me)
     }),
   )
@@ -111,7 +112,7 @@ describe('Wake from sleep card', () => {
     expect(screen.queryByRole('button', { name: 'Fix wake settings' })).not.toBeInTheDocument()
   })
 
-  it('fixes the settings after the network-drop tick, with the hibernate fix on', async () => {
+  it('fixes the settings after the network-drop tick, with the hibernate fix off unless ticked', async () => {
     const posts: unknown[] = []
     setup(user(['devices.view', 'devices.manage', 'power.control']), posts)
     fireEvent.click(await screen.findByRole('button', { name: 'Fix wake settings' }))
@@ -119,13 +120,31 @@ describe('Wake from sleep card', () => {
     expect(dialog).toBeInTheDocument()
     const go = () => screen.getAllByRole('button', { name: 'Fix wake settings' }).at(-1)!
     expect(go()).toBeDisabled()
-    expect(await screen.findByRole('checkbox', { name: /Hibernate after/ })).toBeChecked()
+    expect(await screen.findByRole('checkbox', { name: /Hibernate after/ })).not.toBeChecked()
     fireEvent.click(screen.getByRole('checkbox', { name: /network drops for a few seconds/ }))
     await waitFor(() => expect(go()).toBeEnabled())
     fireEvent.click(go())
     await waitFor(() =>
-      expect(posts).toEqual([{ fast_startup_off: false, hibernate_after_off: true, confirm_network_drop: true }]),
+      expect(posts).toEqual([{ fast_startup_off: false, hibernate_after_off: false, confirm_network_drop: true }]),
     )
     expect(await screen.findByRole('link', { name: 'Open the job' })).toHaveAttribute('href', '/control/jobs/77')
+  })
+
+  it('needs a second tick when people are signed in, and sends it', async () => {
+    const posts: unknown[] = []
+    setup(user(['devices.view', 'devices.manage', 'power.control']), posts, '2 people are signed in; their session will drop for a few seconds')
+    fireEvent.click(await screen.findByRole('button', { name: 'Fix wake settings' }))
+    await screen.findByRole('dialog', { name: 'Fix wake settings on HO-R1-PC05?' })
+    const go = () => screen.getAllByRole('button', { name: 'Fix wake settings' }).at(-1)!
+    fireEvent.click(await screen.findByRole('checkbox', { name: /network drops for a few seconds/ }))
+    expect(go()).toBeDisabled()
+    fireEvent.click(await screen.findByRole('checkbox', { name: /2 people are signed in/ }))
+    await waitFor(() => expect(go()).toBeEnabled())
+    fireEvent.click(go())
+    await waitFor(() =>
+      expect(posts).toEqual([
+        { fast_startup_off: false, hibernate_after_off: false, confirm_network_drop: true, confirm_users: true },
+      ]),
+    )
   })
 })

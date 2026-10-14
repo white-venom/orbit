@@ -26,6 +26,7 @@ import ipaddress
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Literal
 
@@ -35,7 +36,7 @@ from sqlalchemy.orm import Session
 
 from .linux import is_linux
 from .models import Device, MeshNode, Room
-from .timeutil import Ts, parse_ts
+from .timeutil import Ts, as_utc, parse_ts, utcnow
 
 WakeState = Literal["yes", "no", "unknown"]
 CheckState = Literal["ok", "bad", "unknown"]
@@ -46,6 +47,9 @@ POWER_TYPES = ("pc", "rdp_client", "shared_pc", "server", "rdp_server")
 ALWAYS_ON_TYPES = ("server", "rdp_server", "shared_pc")
 MAX_SENDERS = 3
 MAX_MACS = 4
+WAKE_CHUNK = 20  # PCs one sender script wakes (a bulk Wake sends one batch per sender group, not one script per PC)
+REPORT_STALE = timedelta(hours=24)  # an older power report no longer proves the PC can be woken
+ASLEEP_TOLERANCE = timedelta(minutes=2)  # the PC's last report may be a minute older than its sleep
 WATCH_SECONDS = 180  # how long Orbit waits for a woken PC to come back online
 SWITCH = ("on", "off", "not_supported", "unknown")
 LINKS = ("ethernet", "wifi", "none")
@@ -172,6 +176,21 @@ def wake_data(d: Device) -> dict[str, Any] | None:
     hw = d.hardware if isinstance(d.hardware, dict) else {}
     w = hw.get("wake")
     return w if isinstance(w, dict) else None
+
+
+def slept_after_last_sign(d: Device) -> bool:
+    """The agent's latest power report says the PC went to sleep / hibernate and hasn't woken since: its last sleep is
+    newer than its last wake and than the monitoring agent's last sign of life (a PC that fell asleep by itself, or
+    that someone else put to sleep, while MeshCentral still shows it online)."""
+    w = wake_data(d) or {}
+    sleep = parse_ts((w.get("last_sleep") or {}).get("at")) if isinstance(w.get("last_sleep"), dict) else None
+    if sleep is None:
+        return False
+    sleep = as_utc(sleep)
+    woke = parse_ts((w.get("last_wake") or {}).get("at")) if isinstance(w.get("last_wake"), dict) else None
+    if woke is not None and as_utc(woke) >= sleep:
+        return False
+    return not (d.last_seen_at is not None and as_utc(d.last_seen_at) > sleep + ASLEEP_TOLERANCE)
 
 
 # ---- the networks ------------------------------------------------------------------------------------------------
@@ -538,9 +557,10 @@ def applies(d: Device) -> bool:
     return d.type in POWER_TYPES and (d.discovered_by or "agent") == "agent" and d.state != "retired"
 
 
-def readiness(d: Device, index: PeerIndex) -> WakeReadinessOut | None:
+def readiness(d: Device, index: PeerIndex, now: datetime | None = None) -> WakeReadinessOut | None:
     """Can Orbit wake this PC again: yes / no / unknown, the first problem as the reason, and every check. None for
-    devices it doesn't apply to (switches, agentless PCs…)."""
+    devices it doesn't apply to (switches, agentless PCs…). A "yes" from a power report older than 24 hours is
+    "unknown"; a "yes" with no other Orbit PC online on its network right now stays "yes" but says so."""
     if not applies(d):
         return None
     net = target_network(d)
@@ -578,6 +598,17 @@ def readiness(d: Device, index: PeerIndex) -> WakeReadinessOut | None:
         plural = "s" if senders != 1 else ""
         reason = f"Wake on Magic Packet is on and {senders} other Orbit PC{plural} on its network can send the wake-up"
         fix = None
+        as_of = parse_ts(w.get("as_of")) if isinstance(w.get("as_of"), str) else None
+        if as_of is not None and (now or utcnow()) - as_utc(as_of) > REPORT_STALE:
+            state = "unknown"
+            reason = "Unknown (report is old): the PC's agent last reported its wake settings more than 24 hours ago"
+            fix = "Check that the Orbit agent is running on this PC"
+        elif online == 0:
+            reason = (
+                "Yes, but no other Orbit PC is online on its network right now: the wake-up has nobody to send it "
+                "until one is on"
+            )
+            fix = "Switch on another Orbit PC in that network (a server or shared PC is best)"
     notes: list[str] = []
     if w.get("fast_startup") is True:
         notes.append("Fast Startup is on: after a Shut down, wake-on-LAN often fails (it doesn't affect Sleep).")
@@ -617,24 +648,62 @@ def sleep_refusal(r: WakeReadinessOut) -> str:
 # ---- who sends the wake-up ---------------------------------------------------------------------------------------
 
 
+def _sender(p: Peer, net: ipaddress.IPv4Network | None) -> dict[str, Any]:
+    return {"node_id": p.node_id, "hostname": p.hostname, "bind": p.address_in(net) if net is not None else None}
+
+
+def wake_plans(devices: list[Device], index: PeerIndex) -> dict[int, dict[str, Any]]:
+    """What a wake job needs for its PCs (stored in the job's params, so the handler needs no database): the PC's
+    network, its MACs, where to send (the subnet broadcast and 255.255.255.255) and up to MAX_SENDERS online Orbit PCs
+    there, each with its own address in that network (the packet then leaves through the right card).
+
+    The senders are planned once per network (and branch), not per PC: the PCs of one network are split into groups of
+    WAKE_CHUNK, each group is sent by one set of senders (taken in turn from the online peers, so a big Wake spreads
+    over them), and the group's first PC carries the one script with every MAC of the group. The others only say
+    "batched_with" that PC (so a sender runs one script per group, never one per PC)."""
+    groups: dict[tuple[str | None, int | None], list[Device]] = {}
+    for d in devices:
+        net = target_network(d)
+        groups.setdefault((str(net) if net is not None else None, index.branch_of(d)), []).append(d)
+    plans: dict[int, dict[str, Any]] = {}
+    for (net_key, branch), members in groups.items():
+        net = ipaddress.IPv4Network(net_key) if net_key is not None else None
+        member_ids = {m.id for m in members}
+        peers = [p for p in index.in_network(net, branch_id=branch) if p.device_id not in member_ids] if net else []
+        online = [p for p in peers if p.online]
+        targets = [str(net.broadcast_address), "255.255.255.255"] if net is not None else ["255.255.255.255"]
+        for ci, start in enumerate(range(0, len(members), WAKE_CHUNK)):
+            chunk = members[start : start + WAKE_CHUNK]
+            if len(online) <= MAX_SENDERS:
+                picked = online
+            else:
+                first = (ci * MAX_SENDERS) % len(online)
+                picked = [online[(first + k) % len(online)] for k in range(MAX_SENDERS)]
+            senders = [_sender(p, net) for p in picked]
+            own = {m.id: target_macs(m, net) for m in chunk}
+            for m in chunk:
+                plans[m.id] = {
+                    "network": net_key,
+                    "macs": own[m.id],
+                    "targets": targets,
+                    "senders": senders,
+                    "others": len(peers),
+                }
+            if senders and len(chunk) > 1:
+                lead = chunk[0]
+                everyone = list(dict.fromkeys(mac for m in chunk for mac in own[m.id]))
+                plans[lead.id]["macs"] = everyone
+                plans[lead.id]["batch_size"] = len(chunk)
+                for m in chunk[1:]:
+                    plans[m.id]["senders"] = []
+                    plans[m.id]["batched_with"] = lead.hostname
+                    plans[m.id]["via"] = [s["hostname"] for s in senders]
+    return plans
+
+
 def wake_plan(d: Device, index: PeerIndex) -> dict[str, Any]:
-    """What a wake job needs for one PC (stored in the job's params, so the handler needs no database): its network,
-    its MACs, where to send (the subnet broadcast and 255.255.255.255) and up to MAX_SENDERS online Orbit PCs there,
-    each with its own address in that network (the packet then leaves through the right card)."""
-    net = target_network(d)
-    peers = index.peers_of(d, net)
-    online = [p for p in peers if p.online]
-    targets = [str(net.broadcast_address), "255.255.255.255"] if net is not None else ["255.255.255.255"]
-    return {
-        "network": str(net) if net is not None else None,
-        "macs": target_macs(d, net),
-        "targets": targets,
-        "senders": [
-            {"node_id": p.node_id, "hostname": p.hostname, "bind": p.address_in(net) if net is not None else None}
-            for p in online[:MAX_SENDERS]
-        ],
-        "others": len(peers),
-    }
+    """The wake plan of one PC (wake_plans)."""
+    return wake_plans([d], index)[d.id]
 
 
 MAGIC_SCRIPT = r"""# Orbit: send the wake-on-LAN magic packet for another PC on this network (UDP 9 and 7, 3 times).
@@ -714,6 +783,7 @@ $hibernateAfterOff = __HIBER__
 $changed = New-Object System.Collections.Generic.List[string]
 $already = New-Object System.Collections.Generic.List[string]
 $failed = New-Object System.Collections.Generic.List[string]
+$before = [ordered]@{}   # the old value of everything that was changed (to put back by hand)
 $restart = $false
 $nic = $null
 try {
@@ -735,6 +805,9 @@ if ($nic) {
             Set-NetAdapterAdvancedProperty -Name $nic.Name -RegistryKeyword $kw -RegistryValue 1 -NoRestart `
                 -ErrorAction Stop
             $changed.Add($label); $restart = $true
+            $old = [string]$p.DisplayValue
+            if (-not $old) { $old = [string](@($p.RegistryValue)[0]) }
+            $before[$label] = $old
         } catch { $failed.Add($label + ': ' + $_.Exception.Message) }
     }
     $armedLabel = 'Allow this device to wake the computer'
@@ -748,11 +821,13 @@ if ($nic) {
         else {
             Set-CimInstance -InputObject $w -Property @{ Enable = $true } -ErrorAction Stop
             $changed.Add($armedLabel)
+            $before[$armedLabel] = 'off'
         }
     } catch {
         $msg = $_.Exception.Message
         & "$env:SystemRoot\System32\powercfg.exe" /deviceenablewake ([string]$nic.InterfaceDescription) | Out-Null
-        if ($LASTEXITCODE -eq 0) { $changed.Add($armedLabel) } else { $failed.Add($armedLabel + ': ' + $msg) }
+        if ($LASTEXITCODE -eq 0) { $changed.Add($armedLabel); $before[$armedLabel] = 'off' }
+        else { $failed.Add($armedLabel + ': ' + $msg) }
     }
 }
 if ($fastStartupOff) {
@@ -763,16 +838,29 @@ if ($fastStartupOff) {
         else {
             Set-ItemProperty -LiteralPath $key -Name 'HiberbootEnabled' -Value 0 -Type DWord -ErrorAction Stop
             $changed.Add('Fast Startup off')
+            $was = 'Fast Startup setting was not set'
+            if ($v) { $was = 'Fast Startup was on (HiberbootEnabled ' + $v.HiberbootEnabled + ')' }
+            $before['Fast Startup off'] = $was
         }
     } catch { $failed.Add('Fast Startup: ' + $_.Exception.Message) }
 }
 if ($hibernateAfterOff) {
     $pc = "$env:SystemRoot\System32\powercfg.exe"
+    $old = 'unknown'
+    try {
+        $q = & $pc /query SCHEME_CURRENT SUB_SLEEP HIBERNATEIDLE
+        $secs = @($q | ForEach-Object {
+            if ($_ -match 'Index:\s*0x([0-9a-fA-F]+)') { [Convert]::ToInt64($Matches[1], 16) }
+        })
+        if ($secs.Count -ge 2) {
+            $old = 'on mains after ' + $secs[0] + ' s, on battery after ' + $secs[1] + ' s (0 = never)'
+        }
+    } catch { }
     & $pc /setacvalueindex SCHEME_CURRENT SUB_SLEEP HIBERNATEIDLE 0 | Out-Null
     $a = $LASTEXITCODE
     & $pc /setdcvalueindex SCHEME_CURRENT SUB_SLEEP HIBERNATEIDLE 0 | Out-Null
     & $pc /setactive SCHEME_CURRENT | Out-Null
-    if ($a -eq 0) { $changed.Add('Hibernate after sleep: never') }
+    if ($a -eq 0) { $changed.Add('Hibernate after sleep: never'); $before['Hibernate after sleep: never'] = $old }
     else { $failed.Add('Hibernate after sleep: powercfg exit code ' + $a) }
 }
 if ($restart -and $nic) {
@@ -793,6 +881,7 @@ $result = [ordered]@{
     changed = [object[]]$changed.ToArray()
     already = [object[]]$already.ToArray()
     failed = [object[]]$failed.ToArray()
+    before = $before
     restart = [bool]$restart
 }
 Write-Output ('ORBIT-WAKEFIX ' + (ConvertTo-Json -InputObject $result -Compress -Depth 3))
@@ -820,6 +909,7 @@ class FixResult:
     already: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
     restart: bool = False
+    before: dict[str, str] = field(default_factory=dict)  # what was changed -> its old value (to put back by hand)
 
 
 def parse_fix(output: str | None) -> FixResult:
@@ -837,6 +927,13 @@ def parse_fix(output: str | None) -> FixResult:
         v = data.get(key)
         return [t for x in (v if isinstance(v, list) else []) if (t := _text(x, 200))]
 
+    raw_before = data.get("before")
+    before: dict[str, str] = {}
+    if isinstance(raw_before, dict):
+        for k, v in list(raw_before.items())[:12]:
+            key, val = _text(k, 120), _text(v, 160)
+            if key and val:
+                before[key] = val
     return FixResult(
         found=True,
         card=_text(data.get("card"), 128),
@@ -844,6 +941,7 @@ def parse_fix(output: str | None) -> FixResult:
         already=strings("already"),
         failed=strings("failed"),
         restart=data.get("restart") is True,
+        before=before,
     )
 
 
@@ -855,6 +953,8 @@ def fix_summary(r: FixResult) -> str:
         parts.append("Already right: " + ", ".join(r.already) + ".")
     if r.failed:
         parts.append("Could not change: " + "; ".join(r.failed) + ".")
+    if r.before:
+        parts.append("Old values (to put back by hand): " + "; ".join(f"{k}: {v}" for k, v in r.before.items()) + ".")
     if r.restart:
         parts.append(f"The network card restarts about {RESTART_SECONDS} seconds after this (a short network drop).")
     parts.append("The device page shows the new settings after the PC's next report (within 15 minutes).")

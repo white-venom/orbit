@@ -77,6 +77,8 @@ export interface PowerInfo {
   can_fix_wake?: boolean
   /** Why "Fix wake settings" is refused now (a trading PC in market hours). */
   fix_wake_refusal?: string | null
+  /** "N people are signed in; their session will drop for a few seconds" (null = nobody): Fix wake settings needs a tick for it. */
+  fix_wake_users?: string | null
 }
 
 export interface NamedRef {
