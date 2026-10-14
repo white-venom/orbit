@@ -12,13 +12,20 @@ need to send it their monitoring data and get updates and remote help. This shee
 
 No 10051, no RDP (3389), no SSH, no "all ports". Never forward to `192.168.5.67:8443` (that is the office dashboard).
 
+**Delete any old public 10051 forward.** An earlier design forwarded a public port 10051 (Zabbix) to this server. If
+such a port-forward or policy exists on any firewall, delete it now: the server's Windows Firewall is off, so nothing
+on the server closes it. After the change, the outside test below must show that 10051 is closed.
+
 ## What answers there
 A small guard program on the Orbit server takes the port, then Orbit's web server (Caddy) answers **only Orbit's own
 PC programs**:
 
-- **Without an Orbit PC certificate** (anyone on the internet): a health check (`{"status":"ok"}`) and Orbit Setup's
-  enrollment. Enrollment needs an install code from IT, and the PC then waits on Orbit's Pending list until IT approves
-  it. Everything else is refused (403).
+- **Without an Orbit PC certificate** (anyone on the internet): a health check (`{"status":"ok"}`), Orbit Setup's
+  installer download and enrollment, and the request for a PC certificate. **Through this port the installer download
+  and the enrollment always need a valid install code from IT**, even if the office's "ask for an install code" switch
+  is off (that switch only applies on the office LAN). The certificate request needs the PC's own Orbit identity plus
+  an earlier enrollment with an install code. The PC then waits on Orbit's Pending list until IT approves it.
+  Everything else is refused (403).
 - **With a PC certificate**: one encrypted tunnel for that PC's Orbit programs (monitoring, updates, remote help),
   exactly what the PC does in the office. Orbit signs one certificate per PC; its key is made on the PC and can't be
   exported from it.

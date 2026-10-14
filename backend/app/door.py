@@ -45,7 +45,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from . import alerts
 from .agent_updates import find_device, sanitize_key
 from .config import Settings
-from .door_ca import BadCsrError, DoorCa, DoorCaError, Issued, ensure_ca, sign_csr
+from .door_ca import BadCsrError, DoorCa, DoorCaError, Issued, load_ca, sign_csr
 from .door_models import DoorAttempt, DoorBlock, DoorCertificate, DoorDevice
 from .models import AgentUpdateStatus, AppSetting, Device, Enrollment
 from .timeutil import as_utc, iso, utcnow
@@ -153,15 +153,16 @@ class DoorRuntime:
 
     # -- CA
     def ca(self) -> DoorCa | None:
+        """The door CA, only ever READ here. Exactly one place makes it: the one-shot job (`python -m app.door_ca
+        init`, service door-ca in infra/docker-compose.yml). Until it exists (or if it is damaged) the door reports
+        "door CA not ready" and signs nothing; this is tried again on the next call."""
         if self._ca is None:
             try:
-                self._ca, made = ensure_ca(self.settings.door_ca_dir, self.settings.door_pub_dir)
+                self._ca = load_ca(self.settings.door_ca_dir)
                 self.ca_error = None
-                if made:
-                    log.warning("outside door: made a new door CA (SHA-256 %s)", self._ca.fingerprint)
-            except (DoorCaError, OSError) as exc:
-                self.ca_error = str(exc)
-                log.error("outside door: no CA: %s", exc)
+            except DoorCaError as exc:
+                self.ca_error = f"door CA not ready: {exc}"
+                log.error("outside door: %s", self.ca_error)
         return self._ca
 
     # -- tunnels
@@ -311,6 +312,18 @@ def _known_identity(db: Session, device: Device) -> str | None:
     return db.scalar(select(AgentUpdateStatus.secret_hash).where(AgentUpdateStatus.device_id == device.id))
 
 
+def _identity_confirmed(db: Session, device: Device) -> bool:
+    """The PC's own updater has already checked in with this identity (not only an enrollment claimed it)."""
+    return (
+        db.scalar(
+            select(AgentUpdateStatus.last_check_at).where(
+                AgentUpdateStatus.device_id == device.id, AgentUpdateStatus.secret_hash.is_not(None)
+            )
+        )
+        is not None
+    )
+
+
 def _enrollment(db: Session, device_key: str) -> Enrollment | None:
     from .setup import find_enrollment
 
@@ -388,7 +401,11 @@ def standing(db: Session, device_key: str, identity_hash: str, now: datetime, *,
                 "Orbit Setup again.",
                 "identity",
             )
-        return Standing(SCOPE_FULL if d.state == "approved" else SCOPE_MONITORING, d)
+        # FULL (remote control through the tunnel) only for an approved PC whose update identity already existed and
+        # was confirmed by its own updater. An identity that only an install-code enrollment claimed (device key +
+        # code are not secret enough to take over an approved PC) gets monitoring only.
+        full = d.state == "approved" and _identity_confirmed(db, d)
+        return Standing(SCOPE_FULL if full else SCOPE_MONITORING, d)
     e = _enrollment(db, device_key)
     ok = e is not None and e.install_code_id is not None and _same(e.identity_hash, identity_hash)
     if ok and for_issue and e is not None:

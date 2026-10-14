@@ -272,9 +272,10 @@ services:
     networks: [orbit]
     logging: *logging
 
-  # The outside door's CA (backend/app/door_ca.py): made on the first start, its certificate copied for Caddy on every
-  # start. A one-shot job (same image as the backend, no network); Caddy starts after it finished, because the door
-  # site needs that certificate. After a host or VM restart Docker starts Caddy by itself: the files are already there.
+  # The outside door's CA (backend/app/door_ca.py): the ONLY place that makes it (the backend just reads it), on the
+  # first start; its certificate copied for Caddy on every start. A one-shot job (same image as the backend, no
+  # network) that always exits 0; Caddy starts after it finished (the door site needs that certificate) but never
+  # depends on it succeeding. After a host or VM restart Docker starts Caddy by itself: the files are already there.
   door-ca:
     # The image orbit-backend builds ("up --build" builds it before any container starts); never pulled.
     image: orbit-backend:local
@@ -297,8 +298,11 @@ services:
     image: ${CADDY_IMAGE:-caddy:2-alpine}
     restart: unless-stopped
     depends_on:
+      # Ordering only: the door must never stop the office site. The job always exits 0 (and leaves Caddy a
+      # certificate file even when the CA is damaged); required: false lets Caddy start even if it could not run.
       door-ca:
         condition: service_completed_successfully
+        required: false
       orbit-backend:
         condition: service_started
       meshcentral:

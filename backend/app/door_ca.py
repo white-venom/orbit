@@ -10,9 +10,11 @@ Files:
 - <door_ca_dir>/door-ca.crt   the CA certificate (20 years).
 - <door_pub_dir>/door-ca.crt  a copy for Caddy: the only door file Caddy can read (volume orbit-door-pub, read-only).
 
-`python -m app.door_ca init` (the one-shot service door-ca in infra/docker-compose.yml, which Caddy waits for) makes
-them on the first start and copies the public certificate again on every later start. Nothing else ever replaces
-them: a new CA would cut off every PC outside at once.
+`python -m app.door_ca init` (the one-shot service door-ca in infra/docker-compose.yml) is the ONLY place that makes
+them: on the first start, and it copies the public certificate again on every later start. The backend only reads them
+(app/door.py: "door CA not ready" until they exist). Nothing else ever replaces them: a new CA would cut off every PC
+outside at once. The job always exits 0 and Caddy does not depend on it succeeding: the door must never stop the
+office site.
 """
 
 from __future__ import annotations
@@ -169,6 +171,19 @@ def ensure_ca(
     return ca, made
 
 
+def ensure_placeholder(pub_dir: str | Path) -> bool:
+    """Only when <pub_dir>/door-ca.crt is missing: a throwaway self-signed certificate whose key is dropped at once,
+    so Caddy's trust_pool file always exists and loads. No door certificate can verify against it (the door refuses
+    them all) until the real CA's certificate replaces it. Never touches an existing file. True = written."""
+    p = Path(pub_dir)
+    target = p / CERT_FILE
+    if target.exists():
+        return False
+    p.mkdir(parents=True, exist_ok=True)
+    _write_public(target, _new_ca(utcnow()).cert.public_bytes(serialization.Encoding.PEM))
+    return True
+
+
 def _csr_bytes(text: str) -> bytes:
     """PEM ("CERTIFICATE REQUEST", or Windows certreq's "NEW CERTIFICATE REQUEST") or bare base64 DER -> DER."""
     raw = text.strip()
@@ -274,17 +289,28 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--ca-dir", default=os.environ.get("ORBIT_DOOR_CA_DIR", "./door-ca"))
     p.add_argument("--pub-dir", default=os.environ.get("ORBIT_DOOR_PUB_DIR", "./door-pub"))
     args = p.parse_args(argv)
-    try:
-        if args.action == "init":
+    if args.action == "init":
+        # The door must never stop the office site (Caddy serves 443 and 8443 too): this job ALWAYS exits 0. If the CA
+        # can't be made or read, it says so, never makes a second CA over damaged files, and leaves Caddy a
+        # certificate to load (a throwaway one that no PC's door certificate was signed by), so the door site only
+        # refuses every certificate until an admin restores the CA and the job runs again.
+        try:
             ca, made = ensure_ca(args.ca_dir, args.pub_dir)
             print(("made a new door CA" if made else "door CA ready") + f", SHA-256 {ca.fingerprint}")
-        else:
-            ca = load_ca(args.ca_dir)
-            until = ca.cert.not_valid_after_utc
-            print(f"{ca.cert.subject.rfc4514_string()} SHA-256 {ca.fingerprint} until {until:%Y-%m-%d}")
+        except (DoorCaError, OSError) as exc:
+            print(f"door CA NOT ready (the door stays closed, the office site is not affected): {exc}", file=sys.stderr)
+            try:
+                ensure_placeholder(args.pub_dir)
+            except OSError as exc2:
+                print(f"door CA: no placeholder certificate for Caddy either: {exc2}", file=sys.stderr)
+        return 0
+    try:
+        ca = load_ca(args.ca_dir)
     except DoorCaError as exc:
         print(f"door CA: {exc}", file=sys.stderr)
         return 1
+    until = ca.cert.not_valid_after_utc
+    print(f"{ca.cert.subject.rfc4514_string()} SHA-256 {ca.fingerprint} until {until:%Y-%m-%d}")
     return 0
 
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -125,6 +126,7 @@ def env(tmp_path: Path) -> Iterator[Env]:
         door_log_dir=str(tmp_path / "door-logs"),
         auto_seed=False,  # no demo data: faster, and nothing else in the tables
     )
+    ensure_ca(settings.door_ca_dir, settings.door_pub_dir)  # what the one-shot job door-ca does; the backend only reads
     app = create_app(settings)
     with TestClient(app, base_url="http://testserver") as admin:
         assert login(admin).status_code == 200
@@ -157,7 +159,13 @@ def any_room(db: Any) -> Room:
 
 
 def add_device(
-    env: Env, key: str, *, state: str = "approved", secret: str | None = SECRET, host: str = "PC-OUT"
+    env: Env,
+    key: str,
+    *,
+    state: str = "approved",
+    secret: str | None = SECRET,
+    host: str = "PC-OUT",
+    seen: bool = True,  # the PC's own updater has already checked in with this identity (not only an enrollment)
 ) -> int:
     with env.db() as db:
         d = Device(
@@ -172,7 +180,15 @@ def add_device(
         db.add(d)
         db.flush()
         if secret is not None:
-            db.add(AgentUpdateStatus(device_id=d.id, secret_hash=st.identity_hash(secret), checks=0, last_ip=""))
+            db.add(
+                AgentUpdateStatus(
+                    device_id=d.id,
+                    secret_hash=st.identity_hash(secret),
+                    checks=1 if seen else 0,
+                    last_ip="",
+                    last_check_at=utcnow() if seen else None,
+                )
+            )
         db.commit()
         return d.id
 
@@ -303,8 +319,67 @@ def test_the_door_ca_job(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
     assert main(["show", *args]) == 0
     assert "Orbit outside door CA" in capsys.readouterr().out
     (tmp_path / "ca" / "door-ca.crt").write_text("damaged")
-    assert main(["init", *args]) == 1  # never a new CA over a damaged one: the job fails, Caddy waits
-    assert "door CA:" in capsys.readouterr().err
+    good_pub = (tmp_path / "pub" / "door-ca.crt").read_bytes()
+    # M1: never a new CA over a damaged one, and the job still exits 0 (the door must never stop the office site).
+    assert main(["init", *args]) == 0
+    assert "door CA NOT ready" in capsys.readouterr().err
+    assert (tmp_path / "pub" / "door-ca.crt").read_bytes() == good_pub  # an existing file is never touched
+    assert (tmp_path / "ca" / "door-ca.crt").read_text() == "damaged"
+    assert main(["show", *args]) == 1
+
+
+def test_a_failed_ca_job_still_leaves_caddy_a_certificate_and_never_blocks_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """M1: the CA job failed (only the key survived, e.g. a partial restore) and the pub volume is empty: the job exits
+    0 and writes a throwaway certificate, so Caddy's trust_pool file loads and 443/8443 keep serving. Compose and the
+    Caddyfile must not make Caddy wait for the job to succeed."""
+    from app.door_ca import ensure_placeholder, main
+
+    ca_dir, pub = tmp_path / "ca", tmp_path / "pub"
+    ensure_ca(ca_dir)
+    (ca_dir / "door-ca.crt").unlink()  # key without certificate: ensure_ca raises
+    assert main(["init", "--ca-dir", str(ca_dir), "--pub-dir", str(pub)]) == 0
+    capsys.readouterr()
+    placeholder = x509.load_pem_x509_certificate((pub / "door-ca.crt").read_bytes())
+    assert placeholder.fingerprint(hashes.SHA256()).hex() != load_ca_fingerprint_or_none(ca_dir)
+    assert not ensure_placeholder(pub)  # never replaces an existing file
+    # The real CA (restored) replaces the placeholder on the next run.
+    (ca_dir / "door-ca.key").unlink()
+    ca, made = ensure_ca(ca_dir, pub)
+    assert made and (pub / "door-ca.crt").read_bytes() == ca.cert.public_bytes(serialization.Encoding.PEM)
+    # Compose: Caddy's dependency on the job is not required, and the job's own exit code is not what Caddy needs.
+    repo = Path(__file__).resolve().parents[2]
+    compose = (repo / "infra" / "docker-compose.yml").read_text(encoding="utf-8")
+    m = re.search(r"^  caddy:\n(.*?)^  \S", compose, re.S | re.M)
+    assert m is not None
+    dep = re.search(r"^      door-ca:\n((?:        .*\n)+)", m.group(1), re.M)
+    assert dep is not None and "required: false" in dep.group(1), "caddy must not hard-depend on the door-ca job"
+    # And the door-ca job is the only creator: the backend service never gets the make-a-CA command.
+    assert compose.count("app.door_ca") == 1
+
+
+def load_ca_fingerprint_or_none(ca_dir: Path) -> str:
+    try:
+        return load_ca(ca_dir).fingerprint
+    except door.DoorCaError:
+        return ""
+
+
+def test_the_backend_only_reads_the_door_ca_and_never_makes_one(tmp_path: Path) -> None:
+    """M2: without the job's files the backend reports "door CA not ready", creates nothing, and picks the CA up as
+    soon as the job has made it (no restart)."""
+    settings = make_settings(tmp_path, door_log_dir=str(tmp_path / "door-logs"), auto_seed=False)
+    app = create_app(settings)
+    with TestClient(app, base_url="http://testserver", client=(PC_IP, 40000)):
+        rt = door.runtime(app.state)
+        assert rt.ca() is None
+        assert rt.ca_error is not None and "door CA not ready" in rt.ca_error
+        assert not Path(settings.door_ca_dir).exists() or not any(Path(settings.door_ca_dir).iterdir())
+        assert not (Path(settings.door_pub_dir) / "door-ca.crt").exists()
+        made, _ = ensure_ca(settings.door_ca_dir, settings.door_pub_dir)  # the one-shot job
+        got = rt.ca()
+        assert got is not None and got.fingerprint == made.fingerprint and rt.ca_error is None
 
 
 @pytest.mark.parametrize(
@@ -391,6 +466,42 @@ def test_identity_and_state_are_checked(env: Env) -> None:
     _, pem = csr_pem()
     r = env.pc.post("/api/door/certificate", json={"device_key": "KEY-ID-1", "csr": pem}, headers=OUTSIDE)
     assert r.status_code == 401
+
+
+def test_the_installer_through_the_door_always_needs_an_install_code(env: Env) -> None:
+    """M6: with the office's "ask for an install code" switch OFF, the LAN still gets the installer without a code, but a
+    request through the outside door (X-Orbit-Entrance: outside) needs a valid code (no code, a wrong code: refused)."""
+    step_up(env.admin, DEV_ADMIN_PASSWORD)
+    r = env.admin.patch("/api/install-codes/settings", json={"require_code": False})
+    assert r.status_code == 200 and r.json()["require_code"] is False, r.text
+    wrong = env.pc.get("/api/setup/package?code=K7P4QXM2", headers=OUTSIDE)
+    assert wrong.status_code in (403, 404, 410), wrong.text  # a code that does not exist: refused, never the file
+    no_code = env.pc.get("/api/setup/package", headers=OUTSIDE)
+    assert no_code.status_code == 403 and no_code.json()["code"] == "code_required"
+    # The office (no outside header) is unchanged: the switch is off, so it passes the code check (then the missing
+    # installer file in this test setup is the only thing that stops it: 404, not 403 code_required).
+    office = env.pc.get("/api/setup/package")
+    assert office.status_code != 403 or office.json()["code"] != "code_required", office.text
+
+
+def test_an_install_code_never_takes_over_an_approved_pc_without_an_identity(env: Env) -> None:
+    """L7: a full certificate only when the PC's update identity already existed (seen by its own updater) and
+    matches. Device key + install code (neither is secret enough) never give an approved PC's full tunnel."""
+    # Approved, no identity at all: an enrollment (code + key) is not enough for any certificate to be FULL.
+    add_device(env, "KEY-APPR-NOID", secret=None)
+    assert ask_cert(env, "KEY-APPR-NOID").json()["code"] == "agent_identity_unknown"
+    add_enrollment(env, "KEY-APPR-NOID", secret=OTHER_SECRET)
+    assert ask_cert(env, "KEY-APPR-NOID").json()["code"] == "agent_identity_unknown"  # another identity: refused
+    add_enrollment(env, "KEY-APPR-NOID-2", secret=SECRET)  # (separate key: enrollment rows are one per key)
+    add_device(env, "KEY-APPR-NOID-2", secret=None)
+    got = issued(env, "KEY-APPR-NOID-2")
+    assert got["scope"] == "monitoring", got  # claimed by an enrollment only: never full
+    # An identity that was only claimed (the updater never checked in with it) is not full either.
+    add_device(env, "KEY-APPR-CLAIMED", seen=False)
+    assert issued(env, "KEY-APPR-CLAIMED")["scope"] == "monitoring"
+    # The updater's own identity, already confirmed: full.
+    add_device(env, "KEY-APPR-SEEN")
+    assert issued(env, "KEY-APPR-SEEN")["scope"] == "full"
 
 
 def test_bad_csr_is_a_422(env: Env) -> None:
@@ -927,10 +1038,13 @@ def test_run_once_reads_sweeps_and_summarises(env: Env) -> None:
 
 
 def test_the_app_starts_with_the_door_loop(tmp_path: Path) -> None:
-    app = create_app(make_settings(tmp_path, door_loop=True))
+    settings = make_settings(tmp_path, door_loop=True)
+    ensure_ca(settings.door_ca_dir, settings.door_pub_dir)  # the one-shot job; the backend never makes the CA
+    app = create_app(settings)
     with TestClient(app, base_url="http://testserver") as c:
         deadline = time.time() + 10
-        while time.time() < deadline and not (tmp_path / "door-pub" / "door-ca.crt").exists():
+        rt = door.runtime(app.state)
+        while time.time() < deadline and rt.ca() is None:
             time.sleep(0.1)
-        assert (tmp_path / "door-pub" / "door-ca.crt").exists()
+        assert rt.ca() is not None
         assert c.get("/api/health").status_code == 200
