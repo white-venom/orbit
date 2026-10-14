@@ -42,6 +42,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { DeviceTypeIcon, Mono, NoAgentBadge } from '@/components/domain'
 import { CategoryPill } from '@/components/category-pill'
+import { PcUserLine } from '@/components/pc-name'
 import { HierarchyTree } from '@/components/hierarchy-tree'
 import { SplitView } from '@/components/layout/resizable'
 import { ColumnChooser } from '@/components/column-chooser'
@@ -739,6 +740,7 @@ function HostnameCell({ d, withType }: { d: DeviceSummary; withType: boolean }) 
             <StatusText status={deviceStatus(d)} />
           </span>
         </span>
+        <PcUserLine user={d.user_name} />
         {withType ? <span className="text-xs text-subtle">{deviceTypeLabel[d.type]}</span> : null}
       </span>
     </span>

@@ -25,6 +25,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { DeviceTypeIcon, Mono, NoAgentBadge } from '@/components/domain'
 import { CategoryPill } from '@/components/category-pill'
+import { PcUserLine } from '@/components/pc-name'
 import { PendingListSection, RowActionsMenu, type RowAction } from '@/components/pending-list'
 import { ApproveToDialog } from '@/components/approve-to-dialog'
 import { ExportButton } from '@/components/export/export-button'
@@ -455,6 +456,7 @@ export function PendingPage() {
                 {/* Icon only (tooltip + screen-reader text), like the Devices list. */}
                 {isRdpOnly(d) ? <NoAgentBadge compact /> : null}
               </span>
+              <PcUserLine user={d.user_name} />
               {names.secondary ? (
                 <span className="relative block max-w-44 truncate font-mono text-xs text-muted" title={`Windows name: ${names.secondary}`}>
                   <span className="sr-only">Windows name: </span>

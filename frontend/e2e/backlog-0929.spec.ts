@@ -191,7 +191,7 @@ test.describe('Audit backlog 2026-09-29', () => {
     await page.goto('/admin/locations')
     await settle(page)
     const where = page.getByRole('table', { name: 'Devices in All branches' })
-    await expect(where.getByText(LONG.user).first()).toHaveAttribute('title', `Logged in: ${LONG.user}`)
+    await expect(where.getByText(LONG.user).first()).toHaveAttribute('title', `User: ${LONG.user}`)
     await expectTableFits(page, 'Devices in All branches')
     await checkPage(page, 'locations, long names')
     await onPhone(page, 'locations, long names')

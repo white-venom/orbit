@@ -39,6 +39,7 @@ from ..control import record_control, require_bulk_control
 from ..deps import DbDep, ScopeDep, UserDep
 from ..errors import ApiError, forbidden, not_found
 from ..models import ControlJob, ControlJobTarget, Device, MeshNode, Room, User
+from ..pc_user import pc_user_name
 from ..permissions import has_permission
 from ..scope import Scope
 from ..timeutil import Ts, utcnow
@@ -163,6 +164,7 @@ class ControlDeviceOut(BaseModel):
     pc_online: bool | None = None
     power_protect: bool
     os_family: Literal["windows", "linux"] | None = None  # scripts: bash for Linux, PowerShell / cmd for Windows
+    user_name: str | None = None  # the person set in the PC's details (app/pc_user.py); null = none set
 
 
 class ControlDeviceList(BaseModel):
@@ -534,6 +536,7 @@ def control_devices(right: ControlRight, db: DbDep, user: UserDep, scope: ScopeD
             pc_online={"online": True, "offline": False}.get(d.last_online_state or ""),
             power_protect=bool(d.power_protect),
             os_family=linux_os.family_of(d),
+            user_name=pc_user_name(d.assigned_user),
         )
         for d in devices
     ]

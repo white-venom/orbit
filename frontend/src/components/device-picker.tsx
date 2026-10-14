@@ -8,6 +8,7 @@ import { Search } from 'lucide-react'
 import { controlDevices, devicesForOs, filterDevices, linkStateText, type ControlDevice, type ControlRight } from '@/lib/jobs'
 import { deviceTypeLabel } from '@/lib/status'
 import type { DeviceType } from '@/lib/types'
+import { PcName } from '@/components/pc-name'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Field, Input, NativeSelect } from '@/components/ui/form'
 import { ErrorState, Skeleton } from '@/components/ui/feedback'
@@ -116,7 +117,7 @@ export function DevicePicker({
           {(p) => (
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
-              <Input {...p} className="pl-8" placeholder="Device or room name" value={search} onChange={(e) => setSearch(e.target.value)} />
+              <Input {...p} className="pl-8" placeholder="Device, user or room name" value={search} onChange={(e) => setSearch(e.target.value)} />
             </div>
           )}
         </Field>
@@ -159,7 +160,11 @@ export function DevicePicker({
                 checked={chosen.has(d.id)}
                 disabled={!d.linked}
                 onCheckedChange={(v) => toggle(d.id, v)}
-                label={<span className="font-mono text-[12.5px]">{d.hostname}</span>}
+                label={
+                  <PcName name={d.hostname} user={d.user_name}>
+                    <span className="font-mono text-[12.5px]">{d.hostname}</span>
+                  </PcName>
+                }
                 description={`${place(d)} · ${deviceTypeLabel[d.type]}${d.os_family === 'linux' ? ' · Linux' : ''} · ${stateText(d)}`}
               />
             ))}

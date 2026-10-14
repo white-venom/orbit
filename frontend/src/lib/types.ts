@@ -240,6 +240,9 @@ export interface DeviceSummary {
   alias?: string | null
   /** Who normally uses this PC. */
   assigned_user?: string | null
+  /** The user to show next to the PC name in every table (request 103): the person set in the PC's details, else the
+   * signed-in Windows user, else null / missing. Render with components/pc-name.tsx. */
+  user_name?: string | null
   department?: string | null
   asset_tag?: string | null
   /** The PC's user agreed once, at install; null = no consent recorded. */

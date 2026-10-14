@@ -609,6 +609,9 @@ class DeviceSummary(BaseModel):
     # Windows name (hostname stays the Windows name: RDP sessions are matched by it).
     alias: str | None = None
     assigned_user: str | None = None  # who normally uses this PC
+    # The person to show next to the PC's name in every table (app/pc_user.py): assigned_user, else the signed-in
+    # Windows user, else null. Computed, never stored; the device search matches it.
+    user_name: str | None = None
     department: str | None = None
     asset_tag: str | None = None
     consent: DeviceConsentOut | None = None  # null = no consent recorded
