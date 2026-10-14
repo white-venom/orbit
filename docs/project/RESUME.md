@@ -55,9 +55,8 @@ vitest 627, Playwright 233/235 (both reruns pass), all agent / infra / Linux sui
 Many rows still say 🟢 "in the ship" or "release 0.4.0" although they are live (0.3.0 on 6 Oct, 0.4.0 on 13 Oct): mark them ✅ (e.g. #6, #14–#21, #24 code part, #33, #39, #40, #42, #44 tools, #46, MCX, data clean-up, #45a/b/g/j, #57, #69, #72 Orbit side, #73, #75, #76, #77). After the 0.6.0 deploy also mark T1a, T2–T6, T7 server, T9, T10/T11 server parts ✅. Rows whose PC part waits for PC Helper 0.6.0 say so. The progress board reads these marks.
 
 ## Step 3: the queue (one helper at a time, REQUESTS.md "Queue")
-- **P2.13 request 98** ("Confirm it's you" lasts 5/15/30/60 min, default 30): a Sonnet helper was building it on
-  `feature/next` in `..\Orbit-next` (from release/0.6.0; uncommitted work there). Check the tree, finish, test, merge into
-  a 0.6.1 with the next items.
+- **P2.13 request 98** ("Confirm it's you" lasts 5/15/30/60 min, default 30): BUILT and committed 14 Oct (`55d6ce9` on
+  `feature/next` in `..\Orbit-next`, from release/0.6.0; pytest 49, vitest 11, tsc, eslint clean). Ships in 0.6.1 with the next items.
 - **P2.14 request 99** file access with permission, switchable (Settings → Remote: nobody / only staff / everyone;
   ask or notice; auto-deny after 60 s; servers notice only; a notice on file copy; audited; MeshCentral's own consent prompt).
 - **P2.15 requests 101 + 102** room IP ranges on/off switch; "keep in this room" PCs outside the range.

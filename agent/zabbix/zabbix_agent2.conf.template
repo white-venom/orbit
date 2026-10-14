@@ -36,8 +36,9 @@ HostInterface={{HOST_INTERFACE}}
 
 ### Timeouts and buffering
 # Zabbix 7.0 servers send each active item's own timeout (set in the Orbit template); this value is
-# used for server communication and as the fallback.
-Timeout=10
+# used for server communication and as the fallback. 30 s is the highest value Agent 2 accepts: a lower one can cut a slow
+# collector (orbit.users on a big RDP server) short before the template's own timeout. sessions.ps1 keeps itself under 24 s.
+Timeout=30
 BufferSend=5
 BufferSize=1000
 # Keep values in a local file while the server is unreachable (e.g. branch VPN down), send later.
