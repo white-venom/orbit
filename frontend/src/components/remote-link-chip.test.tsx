@@ -44,12 +44,12 @@ function json(body: unknown, status = 200) {
 }
 
 function show(permissions: Permission[], l: RemoteLink | null = link) {
-  const posts: string[] = []
+  const posts: { url: string; body: unknown }[] = []
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url.endsWith('/remote-link/repair') && init?.method === 'POST') {
-        posts.push(url)
+        posts.push({ url, body: JSON.parse(String(init.body)) })
         return json({ ...link, repair: { status: 'requested', requested_at: '2026-10-13T10:00:00Z', requested_by: 'ravi', sent_at: null, finished_at: null, detail: null } })
       }
       return json(user(permissions))
@@ -89,10 +89,32 @@ describe('remote-control chip', () => {
     await waitFor(() => expect(repair).toBeEnabled())
     fireEvent.click(repair)
     const dialog = await screen.findByRole('dialog', { name: 'Repair remote control on DESKTOP-IM6BU2R?' })
-    expect(dialog).toHaveTextContent("reinstalls its MeshCentral agent from Orbit's signed agent installer")
+    expect(dialog).toHaveTextContent("reinstalls its MeshCentral agent from Orbit's signed agent release")
     fireEvent.click(screen.getByRole('button', { name: 'Repair' }))
     await waitFor(() => expect(posts).toHaveLength(1))
-    expect(posts[0]).toMatch(/\/api\/devices\/5\/remote-link\/repair$/)
+    expect(posts[0].url).toMatch(/\/api\/devices\/5\/remote-link\/repair$/)
+    expect(posts[0].body).toEqual({ replace_unknown: false })
+  })
+
+  it('offers "Replace anyway" with a warning when Orbit cannot tell whose agent it is', async () => {
+    const blocker =
+      "This PC's MeshCentral agent has no readable settings file (.msh), so Orbit can't tell whose agent it is. Use " +
+      'Replace anyway only if no other remote tool on it uses MeshCentral.'
+    const posts = show(['devices.view', 'devices.manage', 'remote.control'], {
+      ...link,
+      can_repair: false,
+      repair_blocker: blocker,
+      can_replace_unknown: true,
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Remote control: blocked by antivirus/ }))
+    expect(await screen.findByText(blocker)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Repair remote control' })).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Replace anyway' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Replace the MeshCentral agent on DESKTOP-IM6BU2R?' })
+    expect(dialog).toHaveTextContent('that tool stops working')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Replace anyway' }).at(-1)!)
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0].body).toEqual({ replace_unknown: true })
   })
 
   it('offers no repair without both rights, and says why it cannot repair', async () => {
@@ -107,7 +129,7 @@ describe('remote-control chip', () => {
     expect(screen.queryByRole('button', { name: 'Repair remote control' })).toBeNull()
     cleanup()
     vi.unstubAllGlobals()
-    const blocker = 'Repair needs Orbit agent 0.3.3 or newer on the PC (it has 0.3.2): update its agent first'
+    const blocker = "Repair needs the next Orbit agent release on this PC: its updater can't do it yet"
     show(['devices.view', 'devices.manage', 'remote.control'], { ...link, can_repair: false, repair_blocker: blocker })
     fireEvent.click(screen.getByRole('button', { name: /Remote control: blocked by antivirus/ }))
     expect(await screen.findByText(blocker)).toBeInTheDocument()

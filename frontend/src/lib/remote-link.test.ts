@@ -1,7 +1,7 @@
 // Remote control's link (T7): the chip only when it should work but doesn't, the PC's report as rows, the repair line,
 // the Devices filter, and the Remote button's reason from the link.
 import { describe, expect, it } from 'vitest'
-import { readRemoteFilter, remoteLinkChip, repairOpen, repairText, reportRows, REMOTE_FILTERS } from './remote-link'
+import { antivirusText, readRemoteFilter, remoteLinkChip, repairOpen, repairText, reportRows, REMOTE_FILTERS } from './remote-link'
 import { remoteBlocker } from './remote'
 import type { MeshAgentReport, MeshRepair, RemoteLink } from './types'
 
@@ -88,6 +88,12 @@ describe('remote-control link', () => {
     )
     expect(repairText(r({ status: 'refused', finished_at: '2026-10-13T09:59:00Z', detail: 'another server' }), now)).toMatch(/refused/)
     expect(repairText(r({ status: 'expired' }), now)).toMatch(/did not pick it up in 24 hours/)
+    expect(repairText(r({ waits_for_close: '15:30' }), now)).toBe(
+      'Repair asked by admin 5m ago: this is a Trading PC, so it runs after the market closes (15:30).',
+    )
+    expect(repairText(r({ status: 'done', finished_at: '2026-10-13T09:59:55Z' }), now)).toMatch(
+      /Orbit links the new agent as soon as MeshCentral sees it/,
+    )
     expect(repairText(r({ status: 'done', finished_at: '2026-10-13T09:59:55Z' }), now)).toMatch(/^Repaired just now: the MeshCentral agent/)
     expect([repairOpen(r({})), repairOpen(r({ status: 'sent' })), repairOpen(r({ status: 'done' })), repairOpen(null)]).toEqual([
       true,
@@ -95,6 +101,16 @@ describe('remote-control link', () => {
       false,
       false,
     ])
+  })
+
+  it("answers 'is it antivirus?' with the backend's words when it has them", () => {
+    const note = "Can't tell: Quick Heal is the active antivirus, and Orbit can't read its log."
+    expect(antivirusText(link({ antivirus: 'unknown', antivirus_note: note }))).toBe(note)
+    expect(antivirusText(link({ antivirus: 'unknown' }))).toBe("Can't tell from what the PC reports")
+    expect(antivirusText(link({ antivirus: 'yes', antivirus_note: null }))).toMatch(/^Yes: Microsoft Defender/)
+    const unreadable = reportRows({ ...report, service: 'running', msh: false, server_host: null, skipped: false })
+    expect(unreadable).toContainEqual(['Settings file (.msh)', 'Not readable'])
+    expect(reportRows({ ...report, service: 'missing', skipped: true })).toContainEqual(['Installed', 'Without MeshCentral, on purpose'])
   })
 
   it('reads the Devices filter from the address', () => {

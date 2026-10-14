@@ -1,8 +1,8 @@
-﻿# inventory.ps1 - Zabbix key orbit.inventory (every 1h)
+# inventory.ps1 - Zabbix key orbit.inventory (every 1h)
 # Hardware + OS inventory as one JSON object. Feeds DeviceDetail.hardware, .os, windows_activation,
 # DeviceSummary.hostname/serial/os_name/logged_in_user/uptime_seconds, agent_version.
 # Agent 0.2.4 adds monitors, peripherals (keyboards / mice), printers and network_link (cable or Wi-Fi).
-# Agent 0.3.3 adds mesh_agent: the MeshCentral agent's health (MeshAgentStatus.ps1), so the dashboard can say why
+# T7 agents add mesh_agent: the MeshCentral agent's health (MeshAgentStatus.ps1), so the dashboard can say why
 # remote control does not work on a PC.
 # Read-only. Windows PowerShell 5.1.
 
@@ -254,7 +254,7 @@ elseif ($chassisTypes.Count -gt 0 -and @($chassisTypes | Where-Object { $_ -ne 2
 # ---- MeshCentral agent id (links the device to remote access in the dashboard) ----
 # The Mesh agent keeps its node id in the registry, in MeshCentral's own base64 alphabet (@ and $).
 $meshNodeId = Get-OrbitMeshNodeId
-# Its health (agent 0.3.3): service, program file, server and group of its .msh, a TCP check of that server (at most
+# Its health (T7): service, program file, server and group of its .msh, a TCP check of that server (at most
 # 3 s) and a Defender detection of its files. The backend tells from it why remote control fails (app/remote_link.py).
 $meshAgent = $null
 try { $meshAgent = Get-OrbitMeshAgentStatus -State $installedState } catch { }

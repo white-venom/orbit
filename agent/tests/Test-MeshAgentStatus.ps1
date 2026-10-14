@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     T7: the MeshCentral agent's health in orbit.inventory (collectors\MeshAgentStatus.ps1) and the updater's
@@ -127,6 +127,8 @@ Emit 'report: never the group id or the certificate hash' (($json -notmatch $hex
 Remove-Item -LiteralPath $mshPath
 $s = Get-OrbitMeshAgentStatus -State ([pscustomobject]@{ dashboard = 'https://orbit:9443' }) -Service $svc -Events @() -SkipNetwork
 Emit 'report without .msh: Orbit''s own server and the dashboard port are checked' (($s.msh -eq $false) -and ($null -eq $s.server_host) -and ($null -eq $s.server_ours) -and ($s.checked_port -eq 9443))
+$skip = Get-OrbitMeshAgentStatus -State ([pscustomobject]@{ dashboard = 'https://orbit:8443'; skip_mesh = $true }) -Service $svc -Events @() -SkipNetwork
+Emit 'report: installed without MeshCentral on purpose (installed.json skip_mesh)' (($skip.skipped -eq $true) -and ($s.skipped -eq $false))
 $gone = Get-OrbitMeshAgentStatus -State $null -Service ([ordered]@{ State = 'running'; StartType = 'auto'; Exe = (Join-Path $Root 'nowhere\MeshAgent.exe') }) -Events @() -SkipNetwork
 Emit 'report: program file gone (an antivirus?)' (($gone.exe -eq $false) -and ($gone.msh -eq $false) -and ($gone.checked_port -eq 8443))
 $missing = Get-OrbitMeshServiceInfo -Name ('Orbit-Test-NoSuchService-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
@@ -162,6 +164,7 @@ $pd = Join-Path $Root 'pd3'; New-Item -ItemType Directory -Path $pd -Force | Out
 . (Join-Path $Agent 'updater\updater.ps1') -DataDir $pd -ProgramDir $pd
 Import-OrbitType -Name 'OrbitAgent.UpdateHttp' -Source $script:HelperSource
 $script:DeviceKey = 'KEY-T7-TEST'
+$script:Installed = $null   # Invoke-OrbitUpdate reads installed.json; no file here: version.txt or 0.0.0
 
 # A test signing key (RSA 3072, like the real one) and an attacker's key.
 $rsa = New-Object Security.Cryptography.RSACryptoServiceProvider(3072)
@@ -270,11 +273,55 @@ $script:Running = $true
 $script:Downloads.Clear()
 Test-Failed 'repair: another server''s MeshCentral agent is never replaced' 'belongs to another server (rmm.example.com)' 'refused'
 Emit 'repair: refused before downloading anything' ($script:Downloads.Count -eq 0)
+
+# An agent Orbit can't identify (no readable .msh): only when the admin chose "Replace anyway".
+Remove-Item -LiteralPath (Join-Path $meshDir 'MeshAgent.msh')
+$script:FakeSvc.State = 'running'
+Test-Failed 'repair: an agent without a readable .msh is not replaced by default' 'no readable settings file (.msh)' 'refused'
+$o = New-Offer; $o | Add-Member -NotePropertyName replace_unknown -NotePropertyValue $true
+Emit 'repair: ... unless the admin chose Replace anyway' ((Invoke-OrbitMeshRepair -Offer $o -State $state -Key $key) -eq 'done')
+[IO.File]::WriteAllText((Join-Path $meshDir 'MeshAgent.msh'), "MeshServer=wss://mesh.orbit:8443/agent.ashx`r`n")
+
+# Never a release older than this PC's own agent.
+[IO.File]::WriteAllText((Join-Path $pd 'version.txt'), '0.3.4')
+Test-Failed 'repair: a release older than this PC''s agent is refused' 'older than this PC''s agent 0.3.4' 'refused'
+Remove-Item -LiteralPath (Join-Path $pd 'version.txt')
+
+# Releases that name their MeshCentral agent (SHA-256 in release.json): that one program alone, never the zip.
+function Set-ReleaseExe([byte[]]$Exe, [byte[]]$Served = $null) {
+    $rel = [ordered]@{ format = 1; kind = 'release'; product = 'orbit-agent'; version = '0.3.3'; update = [ordered]@{ manifest_sha256 = ('0' * 64) }
+        installer = [ordered]@{ filename = 'Orbit-Agent-Installer-0.3.3.zip'; size = $goodZip.Length; sha256 = (Get-Sha256Hex $goodZip)
+            meshagent = [ordered]@{ path = 'agent/installer/bin/meshagent64-Orbit.exe'; size = $Exe.Length; sha256 = (Get-Sha256Hex $Exe) } } }
+    $relBytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $rel -Compress -Depth 5))
+    $script:Files.Clear()
+    $script:Files["$base/release.json"] = $relBytes
+    $script:Files["$base/release.sig"] = Get-SigBytes $relBytes $rsa
+    $script:Files["$base/meshagent.exe"] = $(if ($Served) { $Served } else { $Exe })
+}
+function New-ExeOffer { $o = New-Offer; $o.package_url = "$base/meshagent.exe"; $o | Add-Member -NotePropertyName package -NotePropertyValue 'exe'; return $o }
+Set-ReleaseExe $program
+$script:Downloads.Clear()
+$count = $script:Installs.Count
+$r = Invoke-OrbitMeshRepair -Offer (New-ExeOffer) -State $state -Key $key
+Emit 'repair: the signed MeshCentral agent alone is installed' (($r -eq 'done') -and ($script:Installs.Count -eq $count + 1) -and (@($script:Downloads | Where-Object { $_ -like '*installer.zip*' }).Count -eq 0)) "$r"
+$other = [byte[]]$program.Clone(); $other[10] = 9
+Set-ReleaseExe $program $other
+$count = $script:Installs.Count
+$r = Invoke-OrbitMeshRepair -Offer (New-ExeOffer) -State $state -Key $key
+Emit 'repair: a MeshCentral agent with other bytes than the signed SHA-256 is never run' (($r -eq 'failed') -and ($script:Installs.Count -eq $count) -and ($script:Reports[$script:Reports.Count - 1].Detail -like '*signed SHA-256*'))
+Set-ReleaseExe $program
+Test-Failed 'repair: the zip is not taken when the release names its agent' 'unexpected address for meshagent.exe'
+
+# The check-in declares the capability and vouches for the registry's node id.
+function Get-OrbitMeshNodeId { return ('node//' + ('K' * 43)) }
+Emit 'check-in: capability and node id' ((Get-OrbitCheckInExtras) -eq ('&caps=mesh_repair&mesh_node=' + [uri]::EscapeDataString('node//' + ('K' * 43))))
+function Get-OrbitMeshNodeId { return $null }
+Emit 'check-in: no node id, only the capability' ((Get-OrbitCheckInExtras) -eq '&caps=mesh_repair')
 $bad = [pscustomobject]@{ id = 'nope'; version = '0.3.3' }
 Emit 'repair: an instruction that is not valid is ignored' ((Invoke-OrbitMeshRepair -Offer $bad -State $state -Key $key) -eq 'skipped')
 '@
 $r3 = Invoke-Unit $unit3 @('-Agent', $Agent, '-Root', $Root)
-if ($r3.Seen -lt 17) { Add-Result 'unit 3 ran to the end' $false "exit $($r3.Code), $($r3.Seen) results" }
+if ($r3.Seen -lt 25) { Add-Result 'unit 3 ran to the end' $false "exit $($r3.Code), $($r3.Seen) results" }
 
 Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
 $failed = @($script:Results | Where-Object { -not $_.Ok }).Count

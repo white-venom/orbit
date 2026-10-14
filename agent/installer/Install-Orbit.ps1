@@ -1555,6 +1555,8 @@ try {
         $pv = @{}; foreach ($p in $prev.PSObject.Properties) { $pv[$p.Name] = [string]$p.Value }
         if (-not $BoundParams.ContainsKey('Role') -and @('pc', 'server', 'rdp_server') -contains $pv['role']) { $Role = $pv['role'] }
         if (-not $BoundParams.ContainsKey('PortSet') -and @('Main', 'Alt') -contains $pv['port_set']) { $PortSet = $pv['port_set'] }
+        # T7: a PC installed without MeshCentral on purpose stays so (its inventory says so: no "remote control broken").
+        if (-not $BoundParams.ContainsKey('SkipMesh') -and $pv['skip_mesh'] -eq 'True') { $SkipMesh = [switch]$true }
         if ((-not $OrbitServer -or $OrbitServer.Count -eq 0) -and $pv['server_ip'] -and (Test-IsIp $pv['server_ip'])) {
             # The address it had first, then the office ones, then the public one: a laptop installed in the office
             # that now updates outside switches to the public address (and back, since its own subnet comes first).
@@ -1626,6 +1628,7 @@ try {
         ca_thumbprint = $caThumb
         root_ca_trusted = $caTrusted
         zabbix_psk_identity = $tls.Identity
+        skip_mesh = [bool]$SkipMesh   # T7: read by collectors\MeshAgentStatus.ps1
         auto_update = [bool]($caThumb -and (Test-Path -LiteralPath (Join-Path $ProgramDir 'update-pubkey.txt')) -and (Test-Path -LiteralPath (Join-Path $ProgramDir 'updater\updater.ps1')))
         installed_at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     }

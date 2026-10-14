@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 
 from .. import audit
 from .. import mesh_repair as mr
+from ..agent_updates import agent_version_for
 from ..app_settings import set_setting
 from ..control import ControlTarget, record_control, require_device_control
 from ..deps import DbDep, ScopeDep, SuperAdminDep, SuperAdminStepUpDep, UserDep
@@ -171,12 +172,22 @@ def end_session(device_id: int, share_id: str, request: Request, db: DbDep, user
 # ---- the remote-control link and its repair (T7) --------------------------------------------------------------------
 
 
+class RepairIn(BaseModel):
+    # "Replace anyway": replace a MeshCentral agent Orbit can't identify (no readable .msh). It may be another remote
+    # tool's agent; only when remote_link.can_replace_unknown, and audited as such.
+    replace_unknown: bool = False
+
+
 @router.post("/devices/{device_id}/remote-link/repair", response_model=RemoteLinkOut)
-def repair_remote_link(device_id: int, request: Request, db: DbDep, user: UserDep, scope: ScopeDep) -> RemoteLinkOut:
-    """Repair remote control: the PC's own Orbit updater reinstalls its MeshCentral agent from the signed agent
-    installer at its next check-in (app/mesh_repair.py). Needs devices.manage and remote.control, "confirm it's you";
-    audited; at most one open request per device (a new one after 30 minutes) and 10 per user an hour."""
+def repair_remote_link(
+    device_id: int, request: Request, db: DbDep, user: UserDep, scope: ScopeDep, body: RepairIn | None = None
+) -> RemoteLinkOut:
+    """Repair remote control: the PC's own Orbit updater reinstalls its MeshCentral agent from a signed agent release
+    at its next check-in (app/mesh_repair.py; a Trading PC after the market closes). Needs devices.manage and
+    remote.control, "confirm it's you"; audited; at most one open request per device (a new one after 30 minutes) and
+    10 per user an hour."""
     action = "remote.repair"
+    replace_unknown = bool(body and body.replace_unknown)
     if not has_permission(user, "devices.manage"):
         record_control(
             db, request, user, action, None, "refused", "missing_permission:devices.manage", device_id=device_id
@@ -185,14 +196,14 @@ def repair_remote_link(device_id: int, request: Request, db: DbDep, user: UserDe
     d = require_device_control("remote.control", action)(device_id, request, db, user, scope).device
 
     def refuse(status: int, code: str, message: str, headers: dict[str, str] | None = None) -> ApiError:
-        record_control(db, request, user, action, d, "refused", code)
+        record_control(db, request, user, action, d, "refused", code, detail={"replace_unknown": replace_unknown})
         return ApiError(status, code, message, headers)
 
     wait = request.app.state.agent_limiter.hit(f"mesh-repair:user:{user.id}", *mr.USER_LIMIT)
     if wait:
         raise refuse(429, "too_many_requests", "Too many repair requests; try again later", {"Retry-After": str(wait)})
     link = link_state(db, d)
-    if not link.can_repair:
+    if not (link.can_repair or (replace_unknown and link.can_replace_unknown)):
         if not link.broken:
             raise refuse(409, "nothing_to_repair", "Remote control isn't broken on this device: nothing to repair")
         raise refuse(409, "cannot_repair", link.repair_blocker or "This device's remote control can't be repaired")
@@ -212,16 +223,22 @@ def repair_remote_link(device_id: int, request: Request, db: DbDep, user: UserDe
             "This PC's Orbit updater has never checked in, so it can't get the repair. On the PC, look at "
             "C:\\ProgramData\\Orbit\\update.log, or run the Orbit installer again with -ForceMesh.",
         )
-    installer = mr.pick_installer(db, request.app.state.settings)
+    agent = agent_version_for(db, d)
+    installer = mr.pick_installer(db, request.app.state.settings, agent)
     if installer is None:
         raise refuse(
             409,
             "no_signed_installer",
-            "No signed agent installer is on the Orbit server: upload a signed release in Admin > Agent updates first "
-            "(the repair takes the MeshCentral agent from it).",
+            f"No signed agent release as new as this PC's agent ({agent or 'unknown'}) is on the Orbit server: "
+            "upload one in Admin > Agent updates first (the repair takes the MeshCentral agent from it).",
         )
-    rec = mr.request(db, d, user.username, installer)
-    detail = {"request_id": rec["id"], "installer_version": installer.version, "state": link.state}
+    rec = mr.request(db, d, user.username, installer, replace_unknown=replace_unknown)
+    detail = {
+        "request_id": rec["id"],
+        "installer_version": installer.version,
+        "state": link.state,
+        "replace_unknown": replace_unknown,
+    }
     record_control(db, request, user, action, d, "ok", detail=detail, commit=False)
     db.commit()
     return link_state(db, d, with_repair=True)

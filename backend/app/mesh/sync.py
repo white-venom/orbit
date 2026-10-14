@@ -60,17 +60,17 @@ def sync_nodes(db: Session, mesh: MeshApi) -> int:
     return len(seen)
 
 
-def _relink_repaired(db: Session) -> None:
-    """A PC whose MeshCentral agent was just repaired ("Repair remote control") is linked to its new node as soon as
-    MeshCentral lists it (app/device_identity.relink_after_repairs). Never fails the sync."""
-    from ..device_identity import relink_after_repairs
+def _relink_vouched(db: Session) -> None:
+    """A PC whose updater vouched for a new MeshCentral node (at its check-in, or after "Repair remote control") is
+    linked to it as soon as MeshCentral lists it (app/device_identity.relink_vouched). Never fails the sync."""
+    from ..device_identity import relink_vouched
 
     try:
-        if relink_after_repairs(db):
-            db.commit()
+        relink_vouched(db)
+        db.commit()
     except Exception:
         db.rollback()
-        log.exception("re-linking repaired MeshCentral agents failed")
+        log.exception("re-linking vouched MeshCentral agents failed")
 
 
 def run_sync(factory: sessionmaker[Session], mesh: MeshApi, state: SyncState = SYNC_STATE) -> int:
@@ -79,7 +79,7 @@ def run_sync(factory: sessionmaker[Session], mesh: MeshApi, state: SyncState = S
     try:
         with factory() as db:
             n = sync_nodes(db, mesh)
-            _relink_repaired(db)
+            _relink_vouched(db)
     except MeshError as exc:
         state.last_error = str(exc)[:300]
         raise

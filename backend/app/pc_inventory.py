@@ -143,7 +143,7 @@ def _hex16(value: Any) -> str | None:
 
 
 def mesh_agent(raw: Any) -> dict[str, Any]:
-    """Agent 0.3.3: the MeshCentral agent's health (agent/collectors/MeshAgentStatus.ps1), read by app/remote_link.py.
+    """T7 agents: the MeshCentral agent's health (agent/collectors/MeshAgentStatus.ps1), read by app/remote_link.py.
     The PC never sends the device group id itself, only mesh_id_hash (16 hex characters)."""
     raw = raw if isinstance(raw, dict) else {}
     service = raw.get("service")
@@ -175,12 +175,13 @@ def mesh_agent(raw: Any) -> dict[str, Any]:
             else None
         ),
         "defender_log": log if log in DEFENDER_LOGS else None,
+        "skipped": raw.get("skipped") is True,  # installed without MeshCentral on purpose (-SkipMesh)
         "checked_at": clip(raw.get("checked_at"), 32),
     }
 
 
 def hardware_fields(inv: dict[str, Any]) -> dict[str, Any]:
-    """The agent 0.2.4 hardware fields present in one orbit.inventory value (and agent 0.3.3's mesh_agent)."""
+    """The agent 0.2.4 hardware fields present in one orbit.inventory value (and T7 agents' mesh_agent)."""
     out: dict[str, Any] = {}
     if "monitors" in inv:
         out["monitors"] = monitors(inv.get("monitors"))

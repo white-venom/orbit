@@ -909,14 +909,16 @@ MeshRepairStatus = Literal["requested", "sent", "done", "failed", "refused", "ex
 
 
 class MeshAgentReportOut(BaseModel):
-    """What the PC's Orbit agent (0.3.3+) reports about its MeshCentral agent (agent/collectors/MeshAgentStatus.ps1).
-    service: running / stopped / starting / stopping / paused / missing / unknown. server_ours: its .msh names
-    Orbit's MeshCentral (mesh.orbit); group_ours: its device group is one of Orbit's (null = can't tell).
-    reachable: a TCP connect from the PC to checked_host:checked_port worked (null = not checked)."""
+    """What the PC's Orbit agent (T7 agents) reports about its MeshCentral agent (agent/collectors/MeshAgentStatus.ps1).
+    service: running / stopped / starting / stopping / paused / missing / unknown. msh: its settings file was read.
+    server_ours: its .msh names Orbit's MeshCentral (mesh.orbit); group_ours: its device group is one of Orbit's
+    (null = can't tell). reachable: a TCP connect from the PC to checked_host:checked_port worked (null = not checked).
+    skipped: the PC was installed without MeshCentral on purpose (-SkipMesh)."""
 
     service: str = "unknown"
     start_type: str | None = None
     exe: bool = False
+    msh: bool = False
     server_host: str | None = None
     server_port: int | None = None
     server_ours: bool | None = None
@@ -927,6 +929,7 @@ class MeshAgentReportOut(BaseModel):
     defender_threat: str | None = None
     defender_at: str | None = None
     defender_action: str | None = None
+    skipped: bool = False
     checked_at: str | None = None
 
 
@@ -940,6 +943,10 @@ class MeshRepairOut(BaseModel):
     sent_at: Ts | None = None
     finished_at: Ts | None = None
     detail: str | None = None
+    # "Replace anyway": the admin chose to replace a MeshCentral agent of unknown origin (no readable .msh).
+    replace_unknown: bool = False
+    # A Trading PC during market hours: the PC gets the repair only after this close time ("15:30"); null = no wait.
+    waits_for_close: str | None = None
 
 
 class RemoteLinkOut(BaseModel):
@@ -952,12 +959,15 @@ class RemoteLinkOut(BaseModel):
     reason: str | None = None
     fix: str | None = None
     antivirus: AntivirusCause = "unknown"
+    antivirus_note: str | None = None  # the answer in plain words ("Can't tell: Quick Heal is the active antivirus...")
     broken: bool = False
     applies: bool = True
     report: MeshAgentReportOut | None = None
     # "Repair remote control" (devices.manage + remote.control): offered now, else why not (null = nothing to repair).
     can_repair: bool = False
     repair_blocker: str | None = None
+    # No readable .msh: Orbit can't tell whose MeshCentral agent it is; only "Replace anyway" (with a warning) remains.
+    can_replace_unknown: bool = False
     repair: MeshRepairOut | None = None
 
 

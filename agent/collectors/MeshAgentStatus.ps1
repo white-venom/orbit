@@ -1,4 +1,4 @@
-# MeshAgentStatus.ps1 - the MeshCentral agent's health on this PC (agent 0.3.3). Functions only, dot-sourced by
+# MeshAgentStatus.ps1 - the MeshCentral agent's health on this PC (T7). Functions only, dot-sourced by
 # inventory.ps1 (orbit.inventory "mesh_agent") and by the updater (the "Repair remote control" check of the .msh).
 # Windows PowerShell 5.1. Read-only, fast (one TCP connect of at most 3 s, one event-log query), never throws.
 #
@@ -13,6 +13,8 @@
 #   reachable, connect_ms a TCP connect to that server and port (at most 3 s)
 #   defender              the newest Microsoft Defender detection (events 1116 / 1117, last 30 days) of a file in the
 #                         MeshCentral agent's folder or named like its program: threat name, time and action only.
+#   skipped               the PC was installed without MeshCentral on purpose (-SkipMesh, installed.json skip_mesh):
+#                         then a missing agent is not a fault.
 
 $script:OrbitMeshServiceName = 'Mesh Agent'
 $script:OrbitMeshHost = 'mesh.orbit'
@@ -200,7 +202,12 @@ function Get-OrbitMeshExpected {
         $p = if ($null -ne $State) { $State.PSObject.Properties['dashboard'] } else { $null }
         if ($p -and ([string]$p.Value) -match '^https://[^:/]+:(\d{1,5})$') { $port = [int]$Matches[1] }
     } catch { }
-    return [ordered]@{ Host = $script:OrbitMeshHost; Port = $port }
+    $skipped = $false
+    try {
+        $s = if ($null -ne $State) { $State.PSObject.Properties['skip_mesh'] } else { $null }
+        $skipped = [bool]($s -and $s.Value -eq $true)
+    } catch { }
+    return [ordered]@{ Host = $script:OrbitMeshHost; Port = $port; Skipped = $skipped }
 }
 
 function Get-OrbitMeshAgentStatus {
@@ -239,6 +246,7 @@ function Get-OrbitMeshAgentStatus {
         connect_ms   = $conn.Ms
         defender     = $def.Hit
         defender_log = $def.Log
+        skipped      = [bool]$expected.Skipped
         checked_at   = Get-OrbitNowIso
     }
 }

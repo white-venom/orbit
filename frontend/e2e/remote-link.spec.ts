@@ -94,6 +94,8 @@ test('a broken remote-control link says why and asks the PC to repair it', async
   await ask.getByRole('button', { name: 'Repair', exact: true }).click()
   await expect(page.getByRole('status').filter({ hasText: 'Repair asked' })).toBeVisible()
   expect(posts).toBe(1)
+  // The device page refetches after the repair: a route still fetching then ends quietly with the test.
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
   watch.expectClean()
 })
 
