@@ -15,9 +15,13 @@ A new session starts with this file instead of the long chat history. Read it, t
   keep REQUESTS.md current and rerun build.ps1 after each item.
 
 ## Live now
-**0.4.0** (`3ff024d`), deployed 13 Oct. Health OK at the last check.
+**0.6.0** (`2a406ce` = `main`, includes 0.5.0), deployed 14 Oct ~16:00; all checks OK (COORDINATION Log). Step 1 and
+Step 2b are done; next is Step 2 (the user uploads PC Helper 0.6.0). Note for later deploys: since 0.6.0 port 8444 needs
+the door guard's PROXY line, so the old "8444 = 403 / health 200" check fails while the door is off; use
+`infra\host\Test-OrbitDoor.ps1` (door off = only the 4 "door on" checks fail). Never redirect the deploy's output
+(`*>` or `2>&1`): vite's stderr then stops the script at the UI build.
 
-## Step 1 for the new session: deploy 0.6.0 (it contains 0.5.0), after 15:30 (MeshCentral restarts once)
+## Step 1 (DONE 14 Oct): deploy 0.6.0 (it contains 0.5.0), after 15:30 (MeshCentral restarts once)
 Branch `release/0.6.0` in `C:\Users\SUJEET\Downloads\Orbit-r6` (pushed). Full suites on 14 Oct: backend SQLite + PostgreSQL
 (the only failures were 3 exact-match asserts in test_live_leftovers.py, fixed; 2 PG tests that passed alone),
 vitest 627, Playwright 233/235 (both reruns pass), all agent / infra / Linux suites green. Migrations chain:

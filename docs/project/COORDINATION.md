@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last: version 0.4.0 (`3ff024d` = `main`) deployed by orbit-dd | 2026-10-13 |
+| — (free) | Last: version 0.6.0 (`2a406ce` = `main`, includes 0.5.0) deployed by the new lead | 2026-10-14 16:05 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
@@ -88,6 +88,7 @@
 ## Log (newest first; one line per finished item)
 | When | Who | Done |
 |---|---|---|
+| 2026-10-14 | new lead | **Live: deployed 0.6.0 (`2a406ce` = `main`, with 0.5.0)** via `Update-OrbitVM.ps1 -Ref 2a406ce` from `..\Orbit-r6`. Migrations to 0035; MeshCentral 1.2.6 (restarted once). Health 0.6.0 db ok on 192.168.5.67 + 192.168.72.67; 6 pages 200; MeshLink OK (14/14 linked, 6 online); MeshTls OK; custom.js has the session picker. Door off as planned (`Test-OrbitDoor.ps1` fails only the 4 "door on" checks; host 8444 still has the old VirtualBox NAT rule but the VM drops it without the PROXY line). Live lock released. |
 | 2026-10-14 | orbit-dd (user ran it) | **Live: Zabbix templates re-imported from main** (`aa3c6f9`): only change vs 0.4.0 = orbit.users / orbit.sessions timeout 60 s, orbit.idle 30 s (request 96 relief for WIN-4MAVCETH9KR); the script also created the missing "Orbit - Linux" auto-registration action. The full fix (sessions.ps1 budget) comes with PC Helper 0.6.0. |
 | 2026-10-14 | orbit-dd | **Handover.** 0.5.0 + 0.6.0 built, audited, fully tested on `release/0.6.0` (pushed); PC Helper 0.6.0 signed (`C:\Users\SUJEET\Orbit-releases\Orbit-Release-0.6.0.zip`); deploy left to a new session after 15:30 (user). Downloads tidied: 19 merged worktrees removed (junctions unlinked first), old installer zips and Setup EXEs deleted. Backup repo `white-venom/orbit-backups` created; the user saved the backup passphrase and started the first upload. Progress board now built from REQUESTS.md. Live unchanged: 0.4.0. |
 | 2026-10-13 | orbit-dd | **PAUSED by the user ("pause").** All 5 running helpers and 3 test runs stopped; no test process left; test PostgreSQL stopped. Live unchanged: 0.4.0 (`3ff024d`). **Resume points:** (1) P1.2 agent 0.3.2: Setup 0.3.2 + tray built in `C:\Users\SUJEET\Orbit-build-032` (clean `git archive 3ff024d`); waits for the user to run `New-OrbitRelease.ps1` (passphrase) and upload it. (2) `integrate/phase2` (`..\Orbit-p2`) `67deae6` = main + T3 + Pending trio + T4 + T9, all audited; the T3 + Pending run was fully green (backend 1268 SQLite + PG, vitest 495, Playwright 191); the run with T4 + T9 was interrupted: rerun it. (3) Committed and audited: `feature/t3-folders` `9e69e3a`, `feature/t-pending` `6522dc3`-merge tip, `feature/t4-server-remote` `94c93a1`, `feature/t9-pdf-export` `a15c5ff`. (4) Committed, audit interrupted: `feature/t11-antivirus` `1f79a2c` (rerun the audit). (5) Stopped mid-work, uncommitted in their worktrees: T7 audit fixes (`..\Orbit-t7`, was updating docs/api-contract.md last), T10 (`..\Orbit-t10`), T1b → T12 (`..\Orbit-tagent`, T1b near done), live-data leftovers (`..\Orbit-live2`). Resume each helper with its brief; open user questions: Phase 2 deploys before Phase 1 ends?, sign + upload 0.3.2, certificate buy/skip, relay server, the PC that didn't wake, the server for T4. |
