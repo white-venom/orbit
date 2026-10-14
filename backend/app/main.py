@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session, sessionmaker
 
 from . import __version__, policy_signing
+from .agent_auto import auto_update_loop
 from .agent_updates import RateLimiter
 from .agent_updates import seed_demo as seed_demo_agent_updates
 from .bootstrap import ensure_admin, warn_insecure
@@ -182,6 +183,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 asyncio.create_task(restart_followup_loop(factory, app.state.provider, control_stop)),
                 # Data kept: old history is deleted once a night (01:30 IST), in small batches.
                 asyncio.create_task(retention_loop(factory, control_stop)),
+                # Automatic agent updates: stages, soak times, pauses (app/agent_auto.py), every minute.
+                asyncio.create_task(auto_update_loop(factory, settings, control_stop)),
             ]
             if settings.data_source == "zabbix":
                 # Work hours, app usage and PC events from agent 0.2.4 (demo mode seeds them instead).

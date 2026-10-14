@@ -12,6 +12,10 @@ import {
   ACTIVATION_FILTERS,
   ACTIVATION_RANK,
   activationStatus,
+  agentVersionOptions,
+  matchesAgentFilter,
+  NO_AGENT_FILTER,
+  readAgentFilter,
   ANTIVIRUS_FILTERS,
   ANTIVIRUS_RANK,
   antivirusStatus,
@@ -70,6 +74,8 @@ export function DevicesPage() {
   const remote = readRemoteFilter(params.get('remote'))
   // "2 or more monitors": applied in the browser to the loaded list (monitors_count comes with every row).
   const monitorsFilter = readMonitorsFilter(params.get('monitors'))
+  // "Orbit agent" version (or "none"): applied in the browser too (agent_version comes with every row).
+  const agentFilter = readAgentFilter(params.get('agent'))
   // From a Networks page row: devices with any IP in this network (GET /devices?network=).
   const network = params.get('network') ?? ''
   // "Top data users" (Overview link): ?sort=data_today shows the Data today column, biggest first.
@@ -87,6 +93,7 @@ export function DevicesPage() {
     activation ||
     remote ||
     monitorsFilter ||
+    agentFilter ||
     network
   )
 
@@ -127,9 +134,13 @@ export function DevicesPage() {
     limit: 500,
   })
   const rows = useMemo(
-    () => (monitorsFilter ? devices.data?.items.filter(hasMultipleMonitors) : devices.data?.items),
-    [devices.data, monitorsFilter],
+    () =>
+      monitorsFilter || agentFilter
+        ? devices.data?.items.filter((d) => (!monitorsFilter || hasMultipleMonitors(d)) && matchesAgentFilter(d, agentFilter))
+        : devices.data?.items,
+    [devices.data, monitorsFilter, agentFilter],
   )
+  const agentOptions = useMemo(() => agentVersionOptions(devices.data?.items ?? []), [devices.data])
 
   // Picked columns show at every width (the table scrolls sideways in its card, the hostname stays pinned);
   // the default set hides its less important columns on small screens. Status always hides on phones,
@@ -266,6 +277,18 @@ export function DevicesPage() {
                 </option>
               ))}
             </NativeSelect>
+            <NativeSelect aria-label="Orbit agent version" className="w-48" value={agentFilter} onChange={(e) => set('agent', e.target.value)}>
+              <option value="">Any Orbit agent</option>
+              {agentFilter && agentFilter !== NO_AGENT_FILTER && !agentOptions.includes(agentFilter) ? (
+                <option value={agentFilter}>Orbit agent {agentFilter}</option>
+              ) : null}
+              {agentOptions.map((v) => (
+                <option key={v} value={v}>
+                  Orbit agent {v}
+                </option>
+              ))}
+              <option value={NO_AGENT_FILTER}>No Orbit agent</option>
+            </NativeSelect>
             {notReported ? (
               <Button size="sm" variant="secondary" icon={<X />} onClick={() => set('not_reported', null)}>
                 <span className="sr-only">Clear filter: </span>
@@ -285,7 +308,9 @@ export function DevicesPage() {
               </Button>
             ) : null}
             <div className="ml-auto flex items-center gap-2">
-              <span className="text-xs text-subtle">{devices.data ? `${monitorsFilter ? (rows?.length ?? 0) : devices.data.total} devices` : null}</span>
+              <span className="text-xs text-subtle">
+                {devices.data ? `${monitorsFilter || agentFilter ? (rows?.length ?? 0) : devices.data.total} devices` : null}
+              </span>
               <ColumnChooser
                 columns={DEVICE_COLUMNS}
                 visible={shownCols}
@@ -668,6 +693,15 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
       ) : (
         <Dash />
       ),
+  },
+  {
+    // The Orbit agent's version (T1b): which PCs still run an old one. The "Any Orbit agent" filter picks one version.
+    key: 'agent',
+    header: 'Orbit agent',
+    label: 'Orbit agent version',
+    mono: true,
+    sort: (d) => (d.agent_version ? d.agent_version.split('.').map((n) => n.padStart(6, '0')).join('.') : null),
+    cell: (d) => d.agent_version ?? <Dash />,
   },
 ]
 

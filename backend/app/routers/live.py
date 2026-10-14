@@ -16,13 +16,15 @@
                         buckets, never the updater's). USB events (the orbit.usb JSON) are stored at once (deduplicated
                         by key, like the Zabbix item that reports them again a minute later) and turned into alerts at
                         once; "sessions" / "idle" only tell open dashboards to refresh (their data still comes through
-                        Zabbix). Answers {"stored": <new USB events>}.
+                        Zabbix). Answers {"stored": <new USB events>, "update_waiting": <a version waits for this PC>}
+                        (T1b "check now": Orbit Live then starts the update task at once).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -39,7 +41,7 @@ from sqlalchemy.orm import joinedload
 from .. import alerts, entrance
 from .. import live_events as le
 from ..agent_limits import count_failures
-from ..agent_updates import find_device
+from ..agent_updates import agent_version_for, find_device, parse_version
 from ..deps import current_user, session_user
 from ..errors import ApiError
 from ..models import Device
@@ -48,8 +50,9 @@ from ..permissions import has_permission
 from ..scope import Scope
 from ..timeutil import as_utc, utcnow
 from ..usb_events import USB_KINDS
-from .agent_updates import _agent_secret, _status_row
+from .agent_updates import _agent_secret, _offer_for, _status_row
 
+log = logging.getLogger("orbit.live")
 router = APIRouter(tags=["live"])
 agent_router = APIRouter(prefix="/agent", tags=["agent"])
 
@@ -244,6 +247,9 @@ class AgentPushIn(BaseModel):
 
 class AgentPushOut(BaseModel):
     stored: int
+    # T1b "check now": a version is waiting for this PC (the same offer /agent/update-check would make for the version
+    # it last reported). Orbit Live then starts the "Orbit Agent Update" task at once. Older agents ignore it.
+    update_waiting: bool = False
 
 
 async def _read_body(request: Request) -> bytes:
@@ -297,12 +303,27 @@ def _store_push(request: Request, body: AgentPushIn) -> AgentPushOut:
                     raise
                 d = db.get(Device, device_id)
                 assert d is not None
+        waiting = _update_waiting(request, db, d)
     for kind in body.kinds:
         if kind in ("sessions", "idle"):
             le.publish({"t": "device", "id": device_id, "what": [kind]})
     if "sessions" in body.kinds:
         le.publish({"t": "sessions"})
-    return AgentPushOut(stored=stored)
+    return AgentPushOut(stored=stored, update_waiting=waiting)
+
+
+# ---- T1b "check now" (automatic agent updates) -------------------------------------------------------------------
+def _update_waiting(request: Request, db: Any, d: Device) -> bool:
+    """True when a rollout offers this PC another version now (market hours included). Read-only; never fails a push."""
+    try:
+        current = agent_version_for(db, d)
+        if current is None or parse_version(current) is None:
+            return False
+        _rollout, offer = _offer_for(db, request.app.state.settings, d, current, None)
+        return bool(offer.update)
+    except Exception:
+        log.exception("push: the update check for %s failed", d.hostname)
+        return False
 
 
 def _alerts_now(app: FastAPI) -> None:

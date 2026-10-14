@@ -226,6 +226,8 @@ export interface DeviceSummary {
   windows_activation?: WindowsActivation | null
   /** Connected monitors: the EDID count, else the most screens any session reports; null = not known (older backends: missing). */
   monitors_count?: number | null
+  /** The Orbit agent version ("0.3.2"); null = no Orbit agent reported one (older backends: missing on the list). */
+  agent_version?: string | null
   /** Data used (all traffic of the network cards, agent counters, IST days); null = no data. See lib/data-usage.ts. */
   data_today?: DataTotals | null
   data_7d?: DataTotals | null

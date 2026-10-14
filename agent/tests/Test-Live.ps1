@@ -145,6 +145,28 @@ $script:Sender = { throw 'boom' }
 $script:PushBlockedUntil = [datetime]::MinValue
 Check 'push: an exception is a failed push, not a crash' ((Invoke-LivePush -Kinds @('idle') -NowUtc $now) -eq 'failed')
 
+# ============================================================ 4b. T1b "check now": the push answer starts the update task
+$enc = New-Object Text.UTF8Encoding($false)
+$script:UpdateStarts = 0
+$script:UpdateStarter = { $script:UpdateStarts++ }
+$script:LastUpdateStart = [datetime]::MinValue
+$script:Sender = { param($Url, $Auth, [byte[]]$Body) return $script:Answer }
+$script:PushBlockedUntil = [datetime]::MinValue
+$script:Answer = @{ Status = 200; Error = $null; RetryAfter = $null; Body = $enc.GetBytes('{"stored":0,"update_waiting":false}') }
+Check 'check now: no update waiting -> the update task is not started' ((Invoke-LivePush -Kinds @('idle') -NowUtc $now) -eq 'sent' -and $script:UpdateStarts -eq 0)
+$script:Answer.Body = $enc.GetBytes('{"stored":0,"update_waiting":true}')
+Check 'check now: update_waiting -> the update task starts at once' ((Invoke-LivePush -Kinds @('idle') -NowUtc $now) -eq 'sent' -and $script:UpdateStarts -eq 1)
+[void](Invoke-LivePush -Kinds @('idle') -NowUtc $now.AddMinutes(5))
+$five = $script:UpdateStarts
+[void](Invoke-LivePush -Kinds @('idle') -NowUtc $now.AddMinutes(11))
+Check 'check now: at most once every 10 minutes' ($five -eq 1 -and $script:UpdateStarts -eq 2) "$five $($script:UpdateStarts)"
+Check 'check now: an answer that is not JSON, or an older server without the field, starts nothing' (-not (Test-LiveUpdateWaiting $enc.GetBytes('junk')) -and -not (Test-LiveUpdateWaiting $enc.GetBytes('{"stored":1}')) -and -not (Test-LiveUpdateWaiting $null))
+$script:UpdateStarter = { throw 'no such task' }
+$script:LastUpdateStart = [datetime]::MinValue
+Check 'check now: a task that cannot start is a log line, not a crash' ((Start-LiveUpdateCheck -NowUtc $now) -eq 'failed')
+$script:UpdateStarter = $null
+Check 'the session guard is loaded next to Orbit Live (SessionGuard.ps1)' ([bool](Get-Command Invoke-OrbitSessionGuard -ErrorAction SilentlyContinue))
+
 # ============================================================ 5. one step of the loop (mock collector + server)
 $script:Sent.Clear()
 $script:Answer = @{ Status = 200; Error = $null; RetryAfter = $null }

@@ -63,6 +63,7 @@ SUMMARY_KEYS = {
     "requested_at",
     "discovery_listed_at",
     "category",  # what the PC is used for (test_device_categories.py)
+    "agent_version",  # T1b: the Devices list's "Orbit agent" column and filter (test_agent_auto.py)
 }
 DETAIL_KEYS = SUMMARY_KEYS | {
     "hardware",

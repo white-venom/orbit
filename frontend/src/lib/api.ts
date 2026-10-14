@@ -39,7 +39,7 @@ import type {
   User,
 } from './types'
 import { StepUpGate, stepUpStore, STEP_UP_CANCELLED, STEP_UP_CANCELLED_MESSAGE, STEP_UP_REQUIRED, type StepUpPrompt } from './step-up'
-import type { AgentRollout, AgentRolloutInput, AgentUpdatesPage } from './agent-updates'
+import type { AgentPlatform, AgentRollout, AgentRolloutInput, AgentUpdatesPage, AutoSettings, AutoUpdates } from './agent-updates'
 import type { AgentInstallerInfo, AgentInstallerLink } from './install-agent'
 import type { NetworkDevices } from './network-devices'
 import { isProxyFailure, isUpdatingResponse, reportBackendFailure, reportBackendOk, reportUpdatingResponse } from './updating'
@@ -308,6 +308,11 @@ export const api = {
   resumeAgentRollout: (id: number) => post<AgentRollout>(`/agent-updates/rollouts/${id}/resume`),
   setAgentRolloutPercent: (id: number, percent: number) => patch<AgentRollout>(`/agent-updates/rollouts/${id}`, { percent }),
   resetAgentIdentity: (deviceId: number) => post<void>(`/agent-updates/devices/${deviceId}/reset-identity`),
+  // Automatic updates (super admin; turning on, Resume and "Next stage now" ask "confirm it's you")
+  saveAgentAuto: (b: AutoSettings) => apiPut<AutoUpdates>('/agent-updates/auto', b),
+  pauseAgentAuto: (platform: AgentPlatform) => post<AutoUpdates>(`/agent-updates/auto/${platform}/pause`),
+  resumeAgentAuto: (platform: AgentPlatform) => post<AutoUpdates>(`/agent-updates/auto/${platform}/resume`),
+  advanceAgentAuto: (platform: AgentPlatform) => post<AutoUpdates>(`/agent-updates/auto/${platform}/advance`),
 
   // agent installer for PCs without the agent (devices.manage)
   agentInstaller: () => get<AgentInstallerInfo>('/agent-installer'),

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  AUTO_USER,
+  autoActions,
+  autoRunStatus,
+  hoursLabel,
+  pilotText,
+  stageText,
   agentStateStatus,
   allTargetLabel,
   canRollBackTo,
@@ -109,4 +115,30 @@ describe('agent updates helpers', () => {
     expect(pickableDevices(page, 'windows')).toEqual([{ device_id: 1 }])
     expect(allTargetLabel('linux')).toBe('All Linux PCs')
     expect(allTargetLabel(undefined)).toBe('All Windows PCs')
-  })})
+  })
+
+  it('describes automatic updates: run badge, stages, soak time, pilots and buttons', () => {
+    expect(autoRunStatus({ status: 'running', paused_by: null })).toEqual({ kind: 'info', label: 'Rolling out' })
+    expect(autoRunStatus({ status: 'paused', paused_by: AUTO_USER })).toEqual({ kind: 'crit', label: 'Paused itself' })
+    expect(autoRunStatus({ status: 'paused', paused_by: 'admin' }).label).toBe('Paused')
+    expect(autoRunStatus({ status: 'done', paused_by: null }).kind).toBe('ok')
+    expect(stageText({ key: 'pilot', label: 'Pilot devices', state: 'current', devices: 3, updated: 2 })).toBe('Pilot devices: 2 of 3 updated')
+    expect(stageText({ key: 'pilot', label: 'Pilot devices', state: 'skipped', devices: null, updated: null })).toContain('skipped')
+    expect(stageText({ key: 'all', label: 'All devices', state: 'next', devices: null, updated: null })).toBe('All devices')
+    expect(hoursLabel(24)).toBe('1 day')
+    expect(hoursLabel(48)).toBe('2 days')
+    expect(hoursLabel(168)).toBe('1 week')
+    expect(hoursLabel(4)).toBe('4 hours')
+    expect(hoursLabel(1)).toBe('1 hour')
+    expect(pilotText({ pilots: [], pilot_source: 'none' })).toContain('25 %')
+    expect(pilotText({ pilots: ['LAB-01', 'LAB-02'], pilot_source: 'lab' })).toBe('2 pilot devices (in the Lab/Test rooms): LAB-01, LAB-02')
+    expect(pilotText({ pilots: ['A', 'B', 'C', 'D', 'E'], pilot_source: 'picked' })).toBe('5 pilot devices (picked): A, B, C and 2 more')
+    expect(autoActions(null)).toEqual({ pause: false, resume: false, advance: false })
+    expect(autoActions({ status: 'running', stage: 'pilot' })).toEqual({ pause: true, resume: false, advance: true })
+    expect(autoActions({ status: 'running', stage: 'all' })).toEqual({ pause: true, resume: false, advance: false })
+    expect(autoActions({ status: 'paused', stage: 'quarter' })).toEqual({ pause: false, resume: true, advance: false })
+    expect(autoActions({ status: 'stopped', stage: 'quarter' })).toEqual({ pause: false, resume: false, advance: false })
+    expect(auditActionLabel('agent_update.auto_pause')).toBe('Automatic agent update paused')
+    expect(auditTargetLabel('agent_auto_run')).toBe('Automatic agent update')
+  })
+})

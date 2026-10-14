@@ -56,6 +56,8 @@ RULES: list[Rule] = [
     Rule("placement.moved", "PC moved to another room", "warning", "Placement"),
     Rule("placement.possible_move", "PC may have moved", "info", "Placement"),
     Rule("placement.role_misuse", "PC used in the wrong role", "critical", "Placement"),
+    # T1b: the automatic agent update paused itself (failures, or a PC refused the package); app/agent_auto.py.
+    Rule("agent.update_paused", "Automatic agent update paused itself", "warning", "Orbit agent"),
 ]
 RULE_BY_ID = {r.id: r for r in RULES}
 SETTING_KEY = "alert_rules"  # AppSetting row: {rule id: {"enabled": bool, "severity": str}}

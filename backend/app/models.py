@@ -397,8 +397,37 @@ class AgentVersion(Base):
     demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
+class AgentAutoRun(Base):
+    """One automatic rollout of one version (T1b, app/agent_auto.py): the stages pilot -> 25 % -> all devices of a
+    platform, each after a soak time with enough successes and no failures. It owns the AgentRollout rows it made
+    (AgentRollout.auto_run_id); they rank by this run's started_at, so a manual rollout made later always wins.
+    status: running | paused | done | stopped (automatic updates turned off) | replaced (a newer version's run)."""
+
+    __tablename__ = "agent_auto_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    platform: Mapped[str] = mapped_column(String(16), default="windows")  # windows | linux
+    version_id: Mapped[int] = mapped_column(ForeignKey("agent_versions.id"), index=True)
+    stage: Mapped[str] = mapped_column(String(16), default="pilot")  # pilot | quarter | all
+    status: Mapped[str] = mapped_column(String(16), default="running", index=True)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    stage_started_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    paused_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    pause_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    paused_by: Mapped[str | None] = mapped_column(String(64), nullable=True)  # "Automatic updates" or a username
+    # Devices whose failure on this version a super admin accepted (Resume / Next stage now): they no longer count.
+    accepted_failures: Mapped[list[int]] = mapped_column(JSON, default=list)
+    # [{"at": iso, "text": "..."}], newest last, at most 50: stage changes, pauses, resumes.
+    history: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+
+    version: Mapped[AgentVersion] = relationship()
+
+
 class AgentRollout(Base):
-    """Who gets which agent version. Evaluated newest first: the first rollout that matches a device decides."""
+    """Who gets which agent version. Evaluated newest first: the first rollout that matches a device decides. A row
+    made by an automatic run (auto_run_id) ranks by that run's start, so manual rollouts made later win over it."""
 
     __tablename__ = "agent_rollouts"
 
@@ -412,8 +441,11 @@ class AgentRollout(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     created_by: Mapped[str] = mapped_column(String(64), default="")
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    # T1b: the automatic run that made this rollout (null = made by a super admin).
+    auto_run_id: Mapped[int | None] = mapped_column(ForeignKey("agent_auto_runs.id"), nullable=True, index=True)
 
     version: Mapped[AgentVersion] = relationship()
+    auto_run: Mapped[AgentAutoRun | None] = relationship()
 
 
 class AgentUpdateStatus(Base):

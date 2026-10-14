@@ -201,6 +201,8 @@ def list_devices(
     scope: ScopeDep,
     _: ViewDep,
     branch_id: int | None = None,
+    # The Orbit agent version ("0.3.2"), or "none" = devices without one (T1b; the Devices list's filter).
+    agent_version: Annotated[str | None, Query(max_length=32, pattern=r"^(none|\d{1,4}\.\d{1,4}\.\d{1,6})$")] = None,
     room_id: int | None = None,
     type: DeviceType | None = None,  # noqa: A002 - contract name
     online: OnlineState | None = None,
@@ -269,6 +271,9 @@ def list_devices(
     if internet is not None:
         # lan_only = LAN only where internet is expected; lan_only_expected = on trading-only devices.
         rows = [r for r in rows if effective_internet(r[1].internet, r[2].internet_expected) == internet]
+    if agent_version is not None:
+        want = None if agent_version == "none" else agent_version
+        rows = [r for r in rows if r[2].agent_version == want]
     if sort in DATA_SORTS:
         # Most data first (download + upload); devices without data last; hostname order within a tie.
         rows.sort(key=lambda r: -data_sort_value(r[2], sort))

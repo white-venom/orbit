@@ -25,7 +25,7 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -478,10 +478,36 @@ def rollout_matches(r: AgentRollout, device: Device, platform: str | None = None
     return hit and (r.percent >= 100 or bucket(r.id, device.device_key) < r.percent)
 
 
+AUTO_USER = "Automatic updates"  # created_by / audit name of the rollouts the automatic runs make (app/agent_auto.py)
+
+
+def rollout_rank(r: AgentRollout, first_ids: dict[int, int] | None = None) -> tuple[datetime, int, int]:
+    """Newest first by this key. A manual rollout counts from when it was made; a rollout an automatic run made counts
+    from when that run started (its first row), so a manual rollout made after the run started wins over every stage
+    of it (T1b: "manual rollouts win"), and a newer version's run wins over older decisions like any newer rollout.
+    Within one second the row ids decide (a later stage's row keeps its run's place). first_ids: run id -> the id of
+    the run's first rollout row."""
+    run = r.auto_run
+    if run is None or r.auto_run_id is None:
+        return as_utc(r.created_at), r.id, r.id
+    first = (first_ids or {}).get(r.auto_run_id, r.id)
+    return as_utc(run.started_at), first, r.id
+
+
 def load_rollouts(db: Session) -> list[AgentRollout]:
-    return list(
-        db.scalars(select(AgentRollout).options(joinedload(AgentRollout.version)).order_by(AgentRollout.id.desc()))
+    rows = list(
+        db.scalars(
+            select(AgentRollout)
+            .options(joinedload(AgentRollout.version), joinedload(AgentRollout.auto_run))
+            .order_by(AgentRollout.id.desc())
+        )
     )
+    first_ids: dict[int, int] = {}
+    for r in rows:
+        if r.auto_run_id is not None:
+            first_ids[r.auto_run_id] = min(first_ids.get(r.auto_run_id, r.id), r.id)
+    rows.sort(key=lambda r: rollout_rank(r, first_ids), reverse=True)
+    return rows
 
 
 def governing_rollout(
@@ -500,6 +526,34 @@ class Offer:
     reason: str | None
     version: str | None = None
     kind: str | None = None  # upgrade | rollback
+
+
+MARKET_HOURS_SETTING = "agent.market_hours_guard"
+
+
+def market_holds(db: Session, now: datetime) -> Callable[[Device], str | None]:
+    """device -> why it gets no agent update now (None = it may update). Trading PCs (a category "protected during
+    market hours", or an address on a trading network: power.on_trading_network, the rule every market-hours guard
+    uses) update only outside market hours (the segments the office trades, MCX's winter close included), for manual
+    and automatic rollouts alike. agent.market_hours_guard = False switches it off. An update never restarts a PC, but
+    it restarts the Orbit services and the tray icon for a moment. The facts are read once per call."""
+    from . import power
+    from .app_settings import get_setting
+    from .net_purpose import load_index
+
+    if not get_setting(db, MARKET_HOURS_SETTING):
+        return lambda _d: None
+    market = power.market_open_now(db, now)
+    if market is None:
+        return lambda _d: None
+    index = load_index(db)
+    segs, end = market
+    text = f"Trading PC: it updates after the market closes ({', '.join(segs)} open until {end} IST)"
+    return lambda d: text if power.on_trading_network(d, index) else None
+
+
+def market_hold(db: Session, device: Device, now: datetime) -> str | None:
+    return market_holds(db, now)(device)
 
 
 def decide_offer(rollout: AgentRollout | None, current: str, now: datetime, packages_dir: PackageDirs) -> Offer:

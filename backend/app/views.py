@@ -309,12 +309,14 @@ def summaries(db: Session, provider: Provider, devices: list[Device]) -> list[tu
     carried = carried_rooms(db, devices)  # pending agent PCs that replaced a placed RDP-only record
     requested = requested_rooms(db, devices)  # pending PCs that asked for a room in Orbit Setup (wins over carried)
     copies = copy_notes(db, devices)  # pending PCs whose agent says they are a copy of another PC (wins over all)
+    reported = au.reported_versions(db, [d.id for d in devices])  # the updaters' versions (one query)
     out = []
     for d in devices:
         lv = live.get(d.id, DeviceLive())
         # Open RDP sessions on it: RDP servers and shared PCs always (0 = none), a PC / server only while it hosts some.
         sc = sum(counts.get(d.id, {}).values()) if is_session_host(d, set(counts)) else None
         s = device_summary(d, lv, sc, internet_expected(d, index))
+        s.agent_version = au.agent_version_of(d, reported.get(d.id))
         if d.id in copies:
             # "Copy of <original>? ...": no room is suggested, an admin looks at it first.
             s.suggested_room_id, s.placement_note = None, copies[d.id]
@@ -445,7 +447,7 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
     software = _safe_list(SoftwareOut, d.software)
     software_dicts = [s.model_dump() for s in software]
     return DeviceDetail(
-        **summary.model_dump(exclude={"windows_activation"}),
+        **summary.model_dump(exclude={"windows_activation", "agent_version"}),
         windows_activation=activation,
         hardware=hardware,
         os=os_,

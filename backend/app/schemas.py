@@ -592,6 +592,9 @@ class DeviceSummary(BaseModel):
     requested_at: Ts | None = None
     # What the PC is used for (Admin > Categories); null = no category. Pending: what Orbit Setup asked for.
     category: DeviceCategoryRef | None = None
+    # The Orbit agent version (the newest of the Zabbix inventory's and the updater's report; agent_updates.
+    # agent_version_of); null = no Orbit agent reported one. The Devices list's "Orbit agent" column and filter.
+    agent_version: str | None = None
 
 
 class DiskOut(BaseModel):

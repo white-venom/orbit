@@ -1,0 +1,770 @@
+"""Automatic agent updates (T1b): a new Orbit agent version reaches every PC by itself, in stages, and stops itself
+when something goes wrong.
+
+Which version (one rule per platform):
+- Windows: the version new installs get (Releases > "Use for new installs"; by default the newest release), once its
+  signed update package is on the server. One version for everyone: new PCs and old PCs end up on the same one. With no
+  installer zip on the server at all, the newest published version.
+- Linux: the newest published Linux version (new Linux installs always get the newest Linux installer too).
+
+Stages (one AgentAutoRun per version and platform, owning the AgentRollout rows it makes):
+  pilot    the pilot devices: the ones picked in the settings, else the devices in rooms named "Lab" or "Test"
+           (no pilot devices: the run starts at 25 %)
+  quarter  25 % of the platform's devices (a stable share: the same devices at every check, widened in place)
+  all      every device of the platform
+A stage moves on when its soak time (soak_hours) has passed since it started, at least min_successes of its devices
+(all of them when there are fewer) run the version, and none of the run's devices failed on it. A failed PC tries
+again by itself; when it then succeeds it no longer counts.
+The run pauses itself when max_failures of its devices failed, or at once when a PC refused the package (a signature or
+file check failed: every PC would refuse it). It raises an Alerts-tab entry (rule agent.update_paused) that resolves
+itself when the run goes on. Resume (super admin, "confirm it's you") accepts the failures seen so far.
+"Next stage now" skips the wait (also accepting the failures seen so far). Turning automatic updates off stops a
+running run: its rollouts are paused (PCs keep what they have); turning it on again goes on from there. A paused run
+stays paused either way.
+
+Manual rollouts win: rollouts are evaluated newest first and an automatic run's rollouts count from when the run started
+(agent_updates.rollout_rank), so a manual rollout made after that decides for its devices at every stage. A newer
+version's run replaces older decisions like any newer rollout.
+Trading PCs get an update only outside market hours (agent_updates.market_hold, every rollout); an update never
+restarts a PC (Install-Orbit.ps1 -Upgrade, MSI /norestart).
+Runs every minute (auto_update_loop) and after every change on the page. Everything it does is in the audit log as
+"Automatic updates".
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import re
+import threading
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from . import agent_installer as ai
+from . import agent_updates as au
+from . import alerts
+from .app_settings import DEFAULTS, get_setting, set_setting
+from .config import Settings
+from .market_hours import IST
+from .models import AgentAutoRun, AgentRollout, AgentUpdateStatus, AgentVersion, AuditLog, Device, User
+from .timeutil import as_utc, iso, utcnow
+
+log = logging.getLogger("orbit.agent_auto")
+
+SETTING = "agent.auto_update"
+AUTO_USER = au.AUTO_USER
+STAGES = ("pilot", "quarter", "all")
+STAGE_LABELS = {"pilot": "Pilot devices", "quarter": "25 % of devices", "all": "All devices"}
+QUARTER = 25
+OPEN = ("running", "paused")
+CHECK_SECONDS = 60.0
+RECENT = timedelta(hours=24)  # a device that checked in within this counts as "checking in"
+HISTORY_KEEP = 50
+ALERT_RULE = "agent.update_paused"
+# Rooms whose devices are the default pilot devices ("Lab", "Lab (test PCs)", "Test room", "IT test").
+LAB_ROOM_RE = re.compile(r"\b(lab|test)", re.IGNORECASE)
+SOAK_HOURS = (1, 336)  # 1 hour .. 14 days
+MIN_SUCCESSES = (1, 50)
+MAX_FAILURES = (1, 50)
+MAX_PILOTS = 50
+
+# One step at a time in this process: the minute loop and the page's buttons never change a run together.
+_lock = threading.RLock()
+
+
+# ---------------------------------------------------------------------------------------------- settings
+
+
+@dataclass(frozen=True)
+class AutoConfig:
+    enabled: bool = False
+    pilot_device_ids: tuple[int, ...] = ()
+    soak_hours: int = 24
+    min_successes: int = 2
+    max_failures: int = 2
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "pilot_device_ids": list(self.pilot_device_ids),
+            "soak_hours": self.soak_hours,
+            "min_successes": self.min_successes,
+            "max_failures": self.max_failures,
+        }
+
+
+def _clamp(value: Any, bounds: tuple[int, int], default: int) -> int:
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return default
+    return min(max(n, bounds[0]), bounds[1])
+
+
+def load_config(db: Session) -> AutoConfig:
+    """The stored settings, every value checked (a damaged row gives the defaults, never an error)."""
+    raw = get_setting(db, SETTING)
+    raw = raw if isinstance(raw, dict) else {}
+    base = DEFAULTS[SETTING]
+    ids = raw.get("pilot_device_ids")
+    good = (
+        {i for i in ids if isinstance(i, int) and not isinstance(i, bool) and i > 0} if isinstance(ids, list) else set()
+    )
+    pilots = tuple(sorted(good))[:MAX_PILOTS]
+    return AutoConfig(
+        enabled=bool(raw.get("enabled", base["enabled"])),
+        pilot_device_ids=pilots,
+        soak_hours=_clamp(raw.get("soak_hours"), SOAK_HOURS, base["soak_hours"]),
+        min_successes=_clamp(raw.get("min_successes"), MIN_SUCCESSES, base["min_successes"]),
+        max_failures=_clamp(raw.get("max_failures"), MAX_FAILURES, base["max_failures"]),
+    )
+
+
+def save_config(db: Session, cfg: AutoConfig, user: User | None) -> None:
+    set_setting(db, SETTING, cfg.as_dict(), user)
+
+
+# ---------------------------------------------------------------------------------------------- which version
+
+
+@dataclass(frozen=True)
+class Target:
+    version: AgentVersion | None
+    why: str  # how the version was picked, or why there is none
+
+
+def _usable(settings: Settings, v: AgentVersion | None) -> bool:
+    return v is not None and not v.demo and au.files_present(au.package_dirs(settings), v)
+
+
+def _newest(db: Session, platform: str) -> list[AgentVersion]:
+    rows = [v for v in db.scalars(select(AgentVersion)) if (v.platform or au.WINDOWS) == platform]
+    rows.sort(key=lambda v: au.parse_version(v.version) or (0, 0, 0), reverse=True)
+    return rows
+
+
+def target_for(db: Session, settings: Settings, platform: str) -> Target:
+    """The version the automatic run of this platform rolls out (module docstring), or None with the reason."""
+    if platform == au.LINUX:
+        for v in _newest(db, au.LINUX):
+            if _usable(settings, v):
+                return Target(v, f"{v.version}: the newest published Linux version")
+        return Target(None, "No Linux version with its package files is published yet")
+    try:
+        choice: ai.Choice | None = ai.chosen(db, settings)
+    except OSError:
+        choice = None
+    if choice is not None and choice.file is not None:
+        ver = choice.file.version
+        v = au.find_version(db, ver, au.WINDOWS)
+        if _usable(settings, v):
+            how = "chosen under Releases" if choice.setting == ver else "the newest release"
+            return Target(v, f"{ver}: the version new installs get ({how})")
+        return Target(
+            None,
+            f"{ver} is the version new installs get, but its update package is not on the Orbit server. Upload its "
+            "release bundle under Releases, or choose another version for new installs.",
+        )
+    for v in _newest(db, au.WINDOWS):
+        if _usable(settings, v):
+            return Target(v, f"{v.version}: the newest published version (no installer is on the server)")
+    return Target(None, "No version with its package files is published yet")
+
+
+# ---------------------------------------------------------------------------------------------- runs and rows
+
+
+def current_run(db: Session, platform: str) -> AgentAutoRun | None:
+    """The platform's newest run that is not replaced (running, paused, done or stopped)."""
+    return db.scalars(
+        select(AgentAutoRun)
+        .where(AgentAutoRun.platform == platform, AgentAutoRun.status != "replaced")
+        .order_by(AgentAutoRun.id.desc())
+    ).first()
+
+
+def run_rollouts(db: Session, run: AgentAutoRun) -> list[AgentRollout]:
+    return list(db.scalars(select(AgentRollout).where(AgentRollout.auto_run_id == run.id).order_by(AgentRollout.id)))
+
+
+def _stage_row(rows: Iterable[AgentRollout], stage: str) -> AgentRollout | None:
+    want = "devices" if stage == "pilot" else "all"
+    return next((r for r in rows if r.target == want), None)
+
+
+def _note(run: AgentAutoRun, now: datetime, text: str) -> None:
+    run.history = [*(run.history or []), {"at": iso(now), "text": text[:300]}][-HISTORY_KEEP:]
+    run.updated_at = now
+
+
+def _audit(db: Session, action: str, run: AgentAutoRun, detail: dict[str, Any], user: User | None = None) -> None:
+    db.add(
+        AuditLog(
+            user_id=user.id if user else None,
+            username=user.username if user else AUTO_USER,
+            action=action,
+            target_type="agent_auto_run",
+            target_id=run.id,
+            detail={"platform": run.platform, "version": run.version.version, "stage": run.stage, **detail},
+            ip="",
+        )
+    )
+
+
+def _add_rollout(
+    db: Session, run: AgentAutoRun, v: AgentVersion, target: str, ids: list[int], percent: int, now: datetime
+) -> AgentRollout:
+    r = AgentRollout(
+        version_id=v.id,
+        kind="update",
+        target=target,
+        target_ids=ids,
+        percent=percent,
+        paused=run.status != "running",
+        created_at=now,
+        updated_at=now,
+        created_by=AUTO_USER,
+        auto_run_id=run.id,
+    )
+    db.add(r)
+    db.flush()
+    r.version, r.auto_run = v, run
+    return r
+
+
+def _set_rows_paused(db: Session, run: AgentAutoRun, paused: bool, now: datetime) -> None:
+    for r in run_rollouts(db, run):
+        if r.paused != paused:
+            r.paused = paused
+            r.updated_at = now
+
+
+def _alert_key(run: AgentAutoRun) -> str:
+    return f"agent_auto:{run.platform}:{run.id}"
+
+
+def pilot_devices(cfg: AutoConfig, devices: list[Device]) -> tuple[list[Device], str]:
+    """(pilot devices of this platform, how they were found: picked | lab | none). Picked devices of another platform
+    don't count; when none of the picked ones is of this platform, the Lab/Test rooms rule applies."""
+    by_id = {d.id: d for d in devices}
+    picked = [by_id[i] for i in cfg.pilot_device_ids if i in by_id]
+    if picked:
+        return picked, "picked"
+    lab = [d for d in devices if d.room is not None and LAB_ROOM_RE.search(d.room.name or "")]
+    return (lab, "lab") if lab else ([], "none")
+
+
+def _start_run(
+    db: Session, platform: str, v: AgentVersion, cfg: AutoConfig, now: datetime, user: User | None = None
+) -> AgentAutoRun:
+    pilots, source = pilot_devices(cfg, au.platform_devices(db, platform))
+    run = AgentAutoRun(
+        platform=platform,
+        version_id=v.id,
+        stage="pilot" if pilots else "quarter",
+        status="running",
+        started_at=now,
+        stage_started_at=now,
+        updated_at=now,
+        accepted_failures=[],
+        history=[],
+    )
+    db.add(run)
+    db.flush()
+    run.version = v
+    if pilots:
+        _add_rollout(db, run, v, "devices", sorted(d.id for d in pilots), 100, now)
+        how = "picked" if source == "picked" else "in the Lab/Test rooms"
+        _note(run, now, f"Started: {v.version} goes to {len(pilots)} pilot device(s) ({how}) first")
+    else:
+        _add_rollout(db, run, v, "all", [], QUARTER, now)
+        _note(run, now, f"Started: {v.version} goes to 25 % of devices first (no pilot devices)")
+    _audit(db, "agent_update.auto_start", run, {"pilots": len(pilots)}, user)
+    log.info("automatic update: %s %s started at stage %s", platform, v.version, run.stage)
+    return run
+
+
+def _advance(db: Session, run: AgentAutoRun, now: datetime, why: str, user: User | None = None) -> None:
+    rows = run_rollouts(db, run)
+    before = run.stage
+    if run.stage == "pilot":
+        row = _stage_row(rows, "quarter")
+        if row is None:
+            _add_rollout(db, run, run.version, "all", [], QUARTER, now)
+        else:
+            row.percent, row.updated_at = QUARTER, now
+        run.stage = "quarter"
+    elif run.stage == "quarter":
+        row = _stage_row(rows, "all")
+        if row is None:
+            _add_rollout(db, run, run.version, "all", [], 100, now)
+        else:
+            row.percent, row.updated_at = 100, now
+        run.stage = "all"
+    else:
+        return
+    run.stage_started_at = now
+    _note(run, now, f"{STAGE_LABELS[run.stage]}: {why}")
+    _audit(db, "agent_update.auto_stage", run, {"from": before, "to": run.stage, "why": why}, user)
+    log.info("automatic update: %s %s now at stage %s (%s)", run.platform, run.version.version, run.stage, why)
+
+
+def _pause(db: Session, run: AgentAutoRun, now: datetime, reason: str, user: User | None = None) -> None:
+    run.status = "paused"
+    run.paused_at = now
+    run.paused_by = user.username if user else AUTO_USER
+    run.pause_reason = reason[:500]
+    _set_rows_paused(db, run, True, now)
+    _note(run, now, f"Paused{'' if user else ' by itself'}: {reason}")
+    _audit(db, "agent_update.auto_pause", run, {"reason": reason[:300]}, user)
+    if user is None:
+        alerts.raise_alert(
+            db,
+            rule=ALERT_RULE,
+            key=_alert_key(run),
+            severity="warning",
+            title=f"Automatic update to {run.version.version} paused itself ({_platform_word(run.platform)})"[:255],
+            summary=f"{reason} Check the PCs, then Resume it on Admin > Agent updates.",
+            detail={"platform": run.platform, "version": run.version.version, "stage": run.stage},
+            at=now,
+        )
+
+
+def _platform_word(platform: str) -> str:
+    return "Linux" if platform == au.LINUX else "Windows"
+
+
+def _resolve_alert(db: Session, run: AgentAutoRun, reason: str, by: str | None) -> None:
+    alerts.resolve_alert(db, key=_alert_key(run), reason=reason, by=by)
+
+
+# ---------------------------------------------------------------------------------------------- stage numbers
+
+
+@dataclass
+class RunStats:
+    stage_total: int = 0  # devices the current stage decides for
+    stage_updated: int = 0  # ... that run the version (or newer)
+    stage_waiting: int = 0  # ... that checked in within RECENT and don't run it yet
+    stage_not_checking: int = 0  # ... with no check-in within RECENT
+    run_total: int = 0  # every device a rollout of this run decides for
+    run_updated: int = 0
+    failed: list[tuple[int, str]] = field(default_factory=list)  # (device id, hostname), not accepted
+    rejected: list[tuple[int, str]] = field(default_factory=list)  # a subset of failed: refused the package
+    pilot_total: int = 0
+    has_pilot: bool = False  # the run began with a pilot stage (else it started at 25 %)
+
+
+def run_stats(db: Session, run: AgentAutoRun, now: datetime) -> RunStats:
+    devices = au.platform_devices(db, run.platform)
+    ids = [d.id for d in devices]
+    rollouts = au.load_rollouts(db)
+    reported = au.reported_versions(db, ids)
+    status = (
+        {s.device_id: s for s in db.scalars(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id.in_(ids)))}
+        if ids
+        else {}
+    )
+    rows = [r for r in rollouts if r.auto_run_id == run.id]
+    stage = _stage_row(rows, run.stage)
+    pilot = _stage_row(rows, "pilot")
+    target = run.version.version
+    accepted = set(run.accepted_failures or [])
+    st = RunStats(has_pilot=pilot is not None)
+    for d in devices:
+        g = au.governing_rollout(rollouts, d, run.platform)
+        if g is None or g.auto_run_id != run.id:
+            continue  # a manual rollout (or another run) decides for this device
+        current = au.agent_version_of(d, reported.get(d.id))
+        on = current is not None and au.parse_version(current) is not None and au.compare_versions(current, target) >= 0
+        s = status.get(d.id)
+        st.run_total += 1
+        st.run_updated += on
+        if pilot is not None and g.id == pilot.id:
+            st.pilot_total += 1
+        failed = s is not None and not on and s.target_version == target and s.status in ("failed", "rejected")
+        if s is not None and failed and d.id not in accepted:
+            st.failed.append((d.id, d.hostname))
+            if s.status == "rejected":
+                st.rejected.append((d.id, d.hostname))
+        in_stage = run.stage == "all" or (stage is not None and g.id == stage.id)
+        if not in_stage:
+            continue
+        st.stage_total += 1
+        recent = s is not None and s.last_check_at is not None and now - as_utc(s.last_check_at) <= RECENT
+        if on:
+            st.stage_updated += 1
+        elif recent:
+            st.stage_waiting += 1
+        else:
+            st.stage_not_checking += 1
+    return st
+
+
+def _names(pairs: list[tuple[int, str]], limit: int = 3) -> str:
+    names = [h for _, h in pairs]
+    more = len(names) - limit
+    return ", ".join(names[:limit]) + (f" and {more} more" if more > 0 else "")
+
+
+def ist_text(when: datetime) -> str:
+    return as_utc(when).astimezone(IST).strftime("%d %b %H:%M IST").lstrip("0")
+
+
+def needed_successes(stage: str, st: RunStats, cfg: AutoConfig) -> int:
+    """Devices of the stage that must run the version before it moves on: min_successes (all of them when there are
+    fewer); at 25 % also at least half of the stage's devices that check in (PCs that are off don't hold it up)."""
+    needed = min(cfg.min_successes, st.stage_total)
+    if stage == "quarter":
+        checking = st.stage_updated + st.stage_waiting
+        needed = max(needed, (checking + 1) // 2)
+    return needed
+
+
+@dataclass(frozen=True)
+class NextStep:
+    ready: bool
+    why: str
+    at: datetime | None  # when the soak time ends (None: not waiting for it)
+
+
+def next_step(run: AgentAutoRun, st: RunStats, cfg: AutoConfig, now: datetime) -> NextStep:
+    """Whether the run may move to the next stage now, and in words why not (with the soak end when it waits for it)."""
+    ver = run.version.version
+    if run.status == "paused":
+        return NextStep(False, f"Paused: {run.pause_reason or 'by a super admin'}", None)
+    if run.status == "stopped":
+        return NextStep(False, "Stopped: automatic updates are off", None)
+    if run.status == "done":
+        return NextStep(False, f"Done: every device that checks in runs {ver}", None)
+    if run.stage == "all":
+        left = st.stage_waiting + st.stage_not_checking
+        off = (
+            f" ({st.stage_not_checking} not checking in: they update at their next start)"
+            if st.stage_not_checking
+            else ""
+        )
+        return NextStep(False, f"Last stage: {left} of {st.stage_total} devices still to update{off}", None)
+    soak_end = as_utc(run.stage_started_at) + timedelta(hours=cfg.soak_hours)
+    at = soak_end if soak_end > now else None
+    label = "pilot devices" if run.stage == "pilot" else "devices of this stage"
+    if st.failed:
+        return NextStep(
+            False,
+            f"{len(st.failed)} device(s) failed on {ver} ({_names(st.failed)}): a stage moves on only without "
+            "failures. A failed PC tries again by itself; 'Next stage now' goes on anyway.",
+            at,
+        )
+    needed = needed_successes(run.stage, st, cfg)
+    if st.stage_updated < needed:
+        return NextStep(
+            False, f"Waiting for {needed} {label} to run {ver} ({st.stage_updated} of {st.stage_total} so far)", at
+        )
+    if at is not None:
+        nxt = STAGE_LABELS["quarter" if run.stage == "pilot" else "all"]
+        return NextStep(False, f"Soak time: {nxt.lower()} at {ist_text(at)} if nothing fails", at)
+    return NextStep(True, f"{st.stage_updated} of {st.stage_total} {label} run {ver}, none failed", None)
+
+
+# ---------------------------------------------------------------------------------------------- the step
+
+
+def step(db: Session, settings: Settings, now: datetime | None = None) -> None:
+    """One look at both platforms: start, replace, pause, move on or finish runs. The caller commits."""
+    now = now or utcnow()
+    with _lock:
+        cfg = load_config(db)
+        for platform in au.PLATFORMS:
+            try:
+                with db.begin_nested():
+                    _step_platform(db, settings, cfg, platform, now)
+            except Exception:  # one platform's trouble never stops the other
+                log.exception("automatic update step failed for %s", platform)
+
+
+def _step_platform(db: Session, settings: Settings, cfg: AutoConfig, platform: str, now: datetime) -> None:
+    run = current_run(db, platform)
+    if not cfg.enabled:
+        # A paused run stays paused (its rollouts are paused already): turning automatic updates off and on again
+        # never skips a pause.
+        if run is not None and run.status == "running":
+            _stop(db, run, now)
+        return
+    target = target_for(db, settings, platform)
+    if target.version is None:
+        return
+    if run is None or run.version_id != target.version.id:
+        if run is not None:
+            run.status = "replaced"
+            run.finished_at = run.finished_at or now
+            _note(run, now, f"Replaced by the automatic update to {target.version.version}")
+            _resolve_alert(db, run, f"Replaced by {target.version.version}", AUTO_USER)
+        _start_run(db, platform, target.version, cfg, now)
+        return
+    if run.status == "stopped":
+        run.status = "running"
+        _set_rows_paused(db, run, False, now)
+        _note(run, now, "Going on: automatic updates are on again")
+        _audit(db, "agent_update.auto_resume", run, {"why": "automatic updates on again"})
+    if run.status != "running":
+        return
+    st = run_stats(db, run, now)
+    if st.rejected:
+        _pause(
+            db,
+            run,
+            now,
+            f"{_names(st.rejected)} refused the package of {run.version.version} (a signature or file check failed); "
+            "nothing was installed there.",
+        )
+        return
+    if len(st.failed) >= cfg.max_failures:
+        _pause(
+            db,
+            run,
+            now,
+            f"{len(st.failed)} devices failed to install {run.version.version} ({_names(st.failed)}); the limit is "
+            f"{cfg.max_failures}.",
+        )
+        return
+    if run.stage == "all":
+        if st.stage_waiting == 0 and not st.failed and st.stage_total > st.stage_not_checking:
+            run.status = "done"
+            run.finished_at = now
+            _note(run, now, f"Done: every device that checks in runs {run.version.version}")
+            _audit(db, "agent_update.auto_done", run, {"devices": st.stage_total})
+        return
+    ns = next_step(run, st, cfg, now)
+    if ns.ready:
+        _advance(db, run, now, ns.why)
+
+
+def _stop(db: Session, run: AgentAutoRun, now: datetime, user: User | None = None) -> None:
+    run.status = "stopped"
+    _set_rows_paused(db, run, True, now)
+    _note(run, now, "Stopped: automatic updates were turned off (PCs keep what they have)")
+    _audit(db, "agent_update.auto_stop", run, {}, user)
+    _resolve_alert(db, run, "Automatic updates turned off", user.username if user else AUTO_USER)
+
+
+# ---------------------------------------------------------------------------------------------- page actions
+
+
+class AutoError(Exception):
+    def __init__(self, code: str, detail: str, status: int = 409) -> None:
+        super().__init__(detail)
+        self.code, self.detail, self.status = code, detail, status
+
+
+def _open_run(db: Session, platform: str) -> AgentAutoRun:
+    run = current_run(db, platform)
+    if run is None or run.status in ("replaced",):
+        raise AutoError("no_automatic_run", f"No automatic {_platform_word(platform)} update is running", 404)
+    return run
+
+
+def pause_run(db: Session, platform: str, user: User, now: datetime | None = None) -> AgentAutoRun:
+    now = now or utcnow()
+    with _lock:
+        run = _open_run(db, platform)
+        if run.status != "running":
+            raise AutoError("not_running", "Only a running automatic update can be paused")
+        _pause(db, run, now, f"by {user.username}", user)
+        return run
+
+
+def resume_run(db: Session, settings: Settings, platform: str, user: User, now: datetime | None = None) -> AgentAutoRun:
+    """Goes on after a pause. The failures seen so far are accepted (they no longer pause or block the run); after a
+    pause the run made by itself, the stage's soak time starts again."""
+    now = now or utcnow()
+    with _lock:
+        run = _open_run(db, platform)
+        if run.status != "paused":
+            raise AutoError("not_paused", "This automatic update is not paused")
+        if not load_config(db).enabled:
+            raise AutoError("automatic_off", "Turn automatic updates on first")
+        st = run_stats(db, run, now)
+        accepted = sorted({*(run.accepted_failures or []), *(i for i, _ in st.failed)})
+        by_itself = run.paused_by == AUTO_USER
+        run.status = "running"
+        run.accepted_failures = accepted
+        run.paused_at = run.paused_by = run.pause_reason = None
+        if by_itself:
+            run.stage_started_at = now
+        _set_rows_paused(db, run, False, now)
+        extra = f"; {len(st.failed)} failure(s) accepted" if st.failed else ""
+        _note(run, now, f"Resumed by {user.username}{extra}" + ("; the soak time starts again" if by_itself else ""))
+        _audit(db, "agent_update.auto_resume", run, {"accepted": [i for i, _ in st.failed]}, user)
+        _resolve_alert(db, run, f"Resumed by {user.username}", user.username)
+        return run
+
+
+def advance_run(db: Session, platform: str, user: User, now: datetime | None = None) -> AgentAutoRun:
+    """ "Next stage now": skips the soak time and the success count (and accepts the failures seen so far)."""
+    now = now or utcnow()
+    with _lock:
+        run = _open_run(db, platform)
+        if run.status != "running":
+            raise AutoError("not_running", "Resume the automatic update first")
+        if run.stage == "all":
+            raise AutoError("last_stage", "This automatic update is already at its last stage (all devices)")
+        st = run_stats(db, run, now)
+        if st.failed:
+            run.accepted_failures = sorted({*(run.accepted_failures or []), *(i for i, _ in st.failed)})
+        _advance(db, run, now, f"moved on by {user.username}", user)
+        return run
+
+
+def settings_changed(db: Session, settings: Settings, before: AutoConfig, after: AutoConfig, user: User) -> None:
+    """After new settings were saved: turning off stops the open run now; turning on starts (or continues) at once.
+    New pilot devices apply to the next run (a running pilot stage keeps its devices)."""
+    now = utcnow()
+    with _lock:
+        for platform in au.PLATFORMS:
+            run = current_run(db, platform)
+            if before.enabled and not after.enabled and run is not None and run.status == "running":
+                _stop(db, run, now, user)
+    if after.enabled:
+        step(db, settings, now)
+
+
+# ---------------------------------------------------------------------------------------------- the page
+
+
+@dataclass
+class StageView:
+    key: str
+    label: str
+    state: str  # done | current | next | skipped
+    devices: int | None = None
+    updated: int | None = None
+
+
+@dataclass
+class RunView:
+    id: int
+    version: str
+    stage: str
+    status: str
+    started_at: datetime
+    stage_started_at: datetime
+    finished_at: datetime | None
+    paused_at: datetime | None
+    paused_by: str | None
+    pause_reason: str | None
+    why: str
+    next_step_at: datetime | None
+    stages: list[StageView]
+    devices: int
+    updated: int
+    failed: list[str]
+    accepted_failures: int
+    history: list[dict[str, Any]]
+
+
+@dataclass
+class PlatformView:
+    platform: str
+    target_version: str | None
+    target_why: str
+    pilots: list[str]  # hostnames
+    pilot_source: str  # picked | lab | none
+    run: RunView | None
+
+
+def _stages(run: AgentAutoRun, st: RunStats) -> list[StageView]:
+    order = STAGES.index(run.stage)
+    out: list[StageView] = []
+    for i, key in enumerate(STAGES):
+        if key == "pilot" and not st.has_pilot:
+            state = "skipped"
+        elif run.status == "done" or i < order:
+            state = "done"
+        elif i == order:
+            state = "current"
+        else:
+            state = "next"
+        v = StageView(key=key, label=STAGE_LABELS[key], state=state)
+        if state == "current":
+            v.devices, v.updated = st.stage_total, st.stage_updated
+        elif key == "pilot" and state == "done":
+            v.devices = st.pilot_total
+        out.append(v)
+    return out
+
+
+def view(db: Session, settings: Settings, now: datetime | None = None) -> tuple[AutoConfig, list[PlatformView]]:
+    now = now or utcnow()
+    cfg = load_config(db)
+    out: list[PlatformView] = []
+    for platform in au.PLATFORMS:
+        devices = au.platform_devices(db, platform)
+        pilots, source = pilot_devices(cfg, devices)
+        target = target_for(db, settings, platform)
+        run = current_run(db, platform)
+        rv: RunView | None = None
+        if run is not None:
+            st = run_stats(db, run, now)
+            ns = next_step(run, st, cfg, now)
+            rv = RunView(
+                id=run.id,
+                version=run.version.version,
+                stage=run.stage,
+                status=run.status,
+                started_at=run.started_at,
+                stage_started_at=run.stage_started_at,
+                finished_at=run.finished_at,
+                paused_at=run.paused_at,
+                paused_by=run.paused_by,
+                pause_reason=run.pause_reason,
+                why=ns.why,
+                next_step_at=ns.at,
+                stages=_stages(run, st),
+                devices=st.run_total,
+                updated=st.run_updated,
+                failed=[h for _, h in st.failed],
+                accepted_failures=len(run.accepted_failures or []),
+                history=list(reversed((run.history or [])[-10:])),
+            )
+        # A platform with no device and no run says nothing (no Linux agents yet).
+        if not devices and run is None and platform == au.LINUX:
+            continue
+        out.append(
+            PlatformView(
+                platform=platform,
+                target_version=target.version.version if target.version else None,
+                target_why=target.why,
+                pilots=sorted(d.hostname for d in pilots),
+                pilot_source=source,
+                run=rv,
+            )
+        )
+    return cfg, out
+
+
+# ---------------------------------------------------------------------------------------------- the loop
+
+
+async def auto_update_loop(
+    factory: sessionmaker[Session], settings: Settings, stop: asyncio.Event, check_seconds: float = CHECK_SECONDS
+) -> None:
+    """step() every minute in a worker thread. Never raises."""
+
+    def once() -> None:
+        with factory() as db:
+            step(db, settings)
+            db.commit()
+
+    while not stop.is_set():
+        try:
+            await asyncio.to_thread(once)
+        except Exception:
+            log.exception("automatic update loop crashed")
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=check_seconds)
