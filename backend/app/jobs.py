@@ -392,6 +392,25 @@ class JobRunner:
                 if t.id in self._inflight:
                     continue
             handler = HANDLERS.get(t.job.kind)
+            # A kind can watch its running targets (Handler.extra["watch"](db, target, now) -> TargetOutcome or None),
+            # e.g. a wake-up that waits for the PC to come back online. It may read the database, not change it.
+            watch = handler.extra.get("watch") if handler else None
+            if watch is not None:
+                try:
+                    outcome = watch(db, t, now)
+                except Exception:
+                    log.exception("watching control job %s (%s) failed", t.job_id, t.job.kind)
+                    outcome = None
+                if outcome is not None and outcome.status != "running":
+                    if outcome.output is not None:
+                        t.output = clip(outcome.output)
+                    if outcome.exit_code is not None:
+                        t.exit_code = outcome.exit_code
+                    self._end(t, outcome.status, outcome.reason or "", now)
+                    if not outcome.reason:
+                        t.reason = None
+                    _settle(db, t.job, now)
+                    continue
             limit = timedelta(seconds=handler.timeout_seconds if handler else 900)
             if t.started_at is None or now - as_utc(t.started_at) > limit:
                 self._end(t, "failed", TIMED_OUT, now)

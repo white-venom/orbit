@@ -88,6 +88,10 @@ AGENT_UPDATE_REASON = (
     "(before agent/linux/updater) is updated by running install-orbit-linux.sh from the newer Linux installer again "
     "(it upgrades in place)."
 )
+FIX_WAKE_REASON = (
+    "'Fix wake settings' changes Windows network card settings. On a Linux device, run a bash script instead "
+    "(for example ethtool -s <card> wol g)."
+)
 
 WINDOWS_ONLY: dict[str, str] = {
     "remote.screenshot": SCREENSHOT_REASON,
@@ -97,6 +101,7 @@ WINDOWS_ONLY: dict[str, str] = {
     "windows.update": UPDATES_REASON,
     "updates.install": UPDATES_REASON,
     "software.install": SOFTWARE_REASON,
+    "power.fix_wake": FIX_WAKE_REASON,
 }
 
 

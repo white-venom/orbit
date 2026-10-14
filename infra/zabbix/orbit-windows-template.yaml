@@ -280,6 +280,22 @@ zabbix_export:
           tags:
             - tag: component
               value: security
+        - uuid: 6f3b9d2e81c44a57b0e2c9a4d7f15e63
+          name: 'Orbit: wake readiness (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.power
+          delay: 15m
+          timeout: 30s
+          history: 7d
+          value_type: TEXT
+          description: 'Can Orbit wake this PC from sleep: the wired network card used for the LAN (name, MAC, IPv4 address), its Wake on Magic Packet settings, "Allow this device to wake the computer", the sleep states Windows offers (S3, Modern Standby, hibernate, "Hibernate after"), Fast Startup, Wi-Fi or cable, and the last sleep and wake. Read-only. An unchanged value is not stored (heartbeat 1h). The Orbit backend keeps the latest value with the device (app/wake.py).'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
+          tags:
+            - tag: component
+              value: power
         - uuid: 2524347d66f14fc9898f988f0a9a03e6
           name: 'Orbit: network neighbours (JSON)'
           type: ZABBIX_ACTIVE

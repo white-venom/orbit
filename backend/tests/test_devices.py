@@ -91,6 +91,7 @@ DETAIL_KEYS = SUMMARY_KEYS | {
     "replaced_by",
     "identity_claims",
     "enrollment",  # Phase 2b (test_device_details.py)
+    "wake",  # can Orbit wake it from sleep (test_wake.py)
 }
 
 

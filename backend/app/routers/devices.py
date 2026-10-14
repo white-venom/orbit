@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
-from .. import audit, device_identity, rdp_clients, risk
+from .. import audit, device_identity, rdp_clients, risk, wake
 from .. import device_categories as dc
 from .. import setup as orbit_setup
 from ..data_usage import DATA_SORTS, DeviceSort
@@ -118,6 +118,7 @@ def _detail(db: DbDep, provider: ProviderDep, scope: Scope, d: Device) -> Device
     detail.users, detail.users_totals = users_info(db, provider, d)
     detail.view_only = scope.view_only(d)
     detail.identity_claims = device_identity.open_claims(db, d)
+    detail.wake = wake.readiness(d, wake.PeerIndex(db)) if wake.applies(d) else None
     if d.state == "retired":
         detail.retired_at = d.retired_at
         new = rdp_clients.replaced_by(db, [d.id]).get(d.id)
@@ -212,6 +213,7 @@ def list_devices(
     network: str | None = None,
     sort: DeviceSort | None = None,
     category_id: Annotated[int | None, Query(ge=0)] = None,  # 0 = devices without a category
+    wake_state: Annotated[wake.WakeState | None, Query(alias="wake")] = None,  # can Orbit wake it (app/wake.py)
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> DeviceList:
@@ -257,6 +259,10 @@ def list_devices(
     if net is not None:
         # Any of the device's addresses, not only the primary IP: the Networks page counts devices the same way.
         devices = [d for d in devices if in_network(d, net)]
+    if wake_state is not None:
+        # Only PCs and servers with the agent have a wake state (switches, printers and agentless PCs never match).
+        peers = wake.PeerIndex(db)
+        devices = [d for d in devices if (r := wake.readiness(d, peers)) is not None and r.state == wake_state]
     rows = summaries(db, provider, devices)
     if online is not None:
         rows = [r for r in rows if r[1].online == online]

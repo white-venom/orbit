@@ -5,9 +5,15 @@ Every action becomes a control job (app/jobs.py), one target per device:
 - power.restart / power.shutdown: with a warning (warn_minutes > 0) Orbit runs `shutdown.exe /r|/s /t <seconds>` as
   SYSTEM, so Windows shows every logged-in user its own countdown with Orbit's message; without one, MeshCentral's
   power action switches the PC at once.
-- power.sleep: MeshCentral's sleep action (no warning: nothing is lost).
-- power.wake: MeshCentral asks other online agents in the same network to send the wake-on-LAN packet. It works only
-  where the PC's BIOS and network card allow it; the job says "Wake-up sent" and the PC's state shows later.
+- power.sleep: MeshCentral's sleep action (no warning: nothing is lost). A PC Orbit may not be able to wake again
+  (app/wake.py readiness: not "yes") needs an extra confirm (routers/power.py).
+- power.wake: MeshCentral asks other online agents in the same network to send the wake-on-LAN packet, and up to 3
+  online Orbit PCs in the PC's subnet broadcast it too (app/wake.py wake_plan, kept in the job's params). Then the job
+  waits up to 3 minutes for the PC to come back (_watch_wake): "Woke up" or "Didn't wake" with the likely reason.
+  Right after a sleep or shutdown MeshCentral may still show the PC online: Wake isn't skipped as "Already on" then.
+- power.fix_wake ("Fix wake settings", devices.manage): turns on the wired card's Wake on Magic Packet and "Allow this
+  device to wake the computer" (optionally Fast Startup off, "Hibernate after" never) through a SYSTEM script; the
+  card restarts a few seconds later (a short network drop), so trading PCs are refused in market hours.
 - power.cancel: `shutdown.exe /a` stops a warned restart / shutdown that hasn't happened yet ("Nothing to cancel" is
   fine too).
 - Linux devices (app/linux.py; JobContext.os_family): the warned restart / shutdown is `shutdown -r|-h +<minutes>
@@ -50,14 +56,27 @@ from sqlalchemy.orm import Session, joinedload, sessionmaker
 
 from . import exchange_lines as exl
 from . import market_hours as mhours
+from . import wake
 from .app_settings import get_setting
 from .config import Settings
 from .errors import forbidden
 from .jobs import HANDLERS, Handler, JobContext, JobRunner, TargetOutcome, clip, create_job, register
 from .linux import is_linux
-from .mesh import CommandResult
-from .models import AuditLog, ControlJob, Device, Line, MeshNode, PowerSchedule, RdpSession, Room, User
+from .mesh import CommandResult, MeshError
+from .models import (
+    AuditLog,
+    ControlJob,
+    ControlJobTarget,
+    Device,
+    Line,
+    MeshNode,
+    PowerSchedule,
+    RdpSession,
+    Room,
+    User,
+)
 from .net_purpose import NetIndex, device_ips, load_index
+from .permissions import has_permission
 from .providers.base import Provider
 from .timeutil import as_utc, utcnow
 
@@ -75,6 +94,12 @@ ACTION_EXPIRES = timedelta(minutes=30)
 SCHEDULE_LATE = timedelta(minutes=5)  # a schedule runs at most this long after its time (never hours late)
 SCHEDULE_CHECK_SECONDS = 30
 COMMAND_TIMEOUT = 60
+SENDER_TIMEOUT = 45  # one wake-up sender's script (it sends for about a second)
+FIX_TIMEOUT = 120
+# MeshCentral can show a PC online for a few minutes after it went to sleep (its connection isn't closed): within this
+# time after a sleep or shutdown Orbit sent, Wake is not skipped as "Already on".
+RECENT_OFF = timedelta(minutes=15)
+OFF_KINDS = ("power.sleep", "power.shutdown")
 
 LABEL = {
     "restart": "Restart",
@@ -82,6 +107,7 @@ LABEL = {
     "sleep": "Sleep",
     "wake": "Wake",
     "cancel": "Cancel pending restart or shutdown",
+    "fix_wake": "Fix wake settings",
 }
 HOST_LABEL = {"rdp_server": "RDP server", "shared_pc": "shared PC"}
 
@@ -199,9 +225,117 @@ def _run_sleep(ctx: JobContext) -> TargetOutcome:
     return TargetOutcome("ok", output="Sleep sent")
 
 
+WAKE_WAIT = f"Waiting up to {wake.WATCH_SECONDS // 60} minutes for the PC to come online"
+
+
 def _run_wake(ctx: JobContext) -> TargetOutcome:
-    ctx.mesh.wake([ctx.node_id])
-    return TargetOutcome("ok", output="Wake-up sent (the PC shows as online once it has started)")
+    """MeshCentral's wake-up, plus the magic packet from up to 3 online Orbit PCs in the PC's subnet (the job's params
+    "wake" -> device id -> wake.wake_plan, made when the job was created). Then the target stays running and
+    _watch_wake waits for the PC to come back. Fails only when nothing at all could send the wake-up."""
+    plan = (ctx.params.get("wake") or {}).get(str(ctx.device_id)) or {}
+    lines: list[str] = []
+    mesh_ok = False
+    try:
+        ctx.mesh.wake([ctx.node_id])
+        mesh_ok = True
+        lines.append("MeshCentral sent the wake-up through its agents on that network")
+    except MeshError as exc:
+        lines.append(f"MeshCentral: {exc}")
+    network = plan.get("network") if isinstance(plan.get("network"), str) else None
+    macs = [m for m in plan.get("macs") or [] if isinstance(m, str)]
+    targets = [t for t in plan.get("targets") or [] if isinstance(t, str)]
+    senders = [s for s in plan.get("senders") or [] if isinstance(s, dict) and s.get("node_id")]
+    sent_by: list[str] = []
+    if not macs:
+        lines.append("Orbit doesn't know this PC's network card (MAC) yet, so no other Orbit PC could send it")
+    elif not senders:
+        lines.append(
+            f"No other Orbit PC in {network} was on to send it"
+            if network
+            else "Orbit doesn't know this PC's network, so no other Orbit PC could send it"
+        )
+    else:
+        for s in senders[: wake.MAX_SENDERS]:
+            name = str(s.get("hostname") or "another PC")[:64]
+            try:
+                script = wake.magic_script(macs, targets, s.get("bind"))
+                res = ctx.mesh.run_command(str(s["node_id"]), script, timeout_seconds=SENDER_TIMEOUT)
+            except (MeshError, ValueError) as exc:
+                lines.append(f"{name} could not send it: {exc}")
+                continue
+            if wake.packets_sent(res.output) > 0:
+                sent_by.append(name)
+            else:
+                lines.append(f"{name} could not send it: {res.error or 'no packet left the PC'}")
+        if sent_by:
+            lines.insert(1 if mesh_ok else 0, f"Sent by {', '.join(sent_by)} on {network}")
+    if not mesh_ok and not sent_by:
+        return TargetOutcome("failed", "Nothing could send the wake-up: " + "; ".join(lines), output="\n".join(lines))
+    lines.append(WAKE_WAIT)
+    return TargetOutcome("running", output="\n".join(lines))
+
+
+def back_online_at(db: Session, d: Device, since: datetime) -> datetime | None:
+    """When the PC came back after `since`: its MeshCentral agent connected again, or its monitoring agent reported."""
+    if d.mesh_node_id:
+        node = db.scalar(select(MeshNode).where(MeshNode.node_id == d.mesh_node_id))
+        if node is not None and node.online and node.last_connect_at is not None:
+            at = as_utc(node.last_connect_at)
+            if at >= since - timedelta(seconds=5):
+                return at
+    if d.last_seen_at is not None and as_utc(d.last_seen_at) > since:
+        return as_utc(d.last_seen_at)
+    return None
+
+
+def _with(output: str | None, line: str) -> str:
+    base = (output or "").replace(WAKE_WAIT, "").rstrip()
+    return f"{base}\n{line}" if base else line
+
+
+def _watch_wake(db: Session, t: ControlJobTarget, now: datetime) -> TargetOutcome | None:
+    """A running wake-up: "ok" once the PC is back, "failed" with the likely reason after WATCH_SECONDS, else None."""
+    started = as_utc(t.started_at) if t.started_at is not None else now
+    sent = max(started, as_utc(t.updated_at)) if t.updated_at is not None else started
+    d = t.device
+    back = back_online_at(db, d, started)
+    if back is not None:
+        secs = max(0, int((back - started).total_seconds()))
+        return TargetOutcome("ok", output=_with(t.output, f"Woke up: online again about {secs} s after the wake-up"))
+    if now - sent < timedelta(seconds=wake.WATCH_SECONDS):
+        return None
+    r = wake.readiness(d, wake.PeerIndex(db))
+    if r is None or r.state == "yes":
+        why = (
+            "its wake settings look right, so the BIOS may have wake-on-LAN off, the PC may be fully off or in "
+            "hibernate, or the packet didn't reach its network"
+        )
+    else:
+        why = r.reason
+    reason = f"Didn't wake in {wake.WATCH_SECONDS // 60} minutes: {why}"
+    return TargetOutcome("failed", reason[:255], output=_with(t.output, reason))
+
+
+def _run_fix_wake(ctx: JobContext) -> TargetOutcome:
+    """Fix wake settings: one SYSTEM script on the PC (app/wake.py FIX_SCRIPT); its answer line says what changed."""
+    try:
+        script = wake.fix_script(
+            str(ctx.params.get("mac") or ""),
+            fast_startup_off=bool(ctx.params.get("fast_startup_off")),
+            hibernate_after_off=bool(ctx.params.get("hibernate_after_off")),
+        )
+    except ValueError:
+        return TargetOutcome("failed", "Orbit doesn't know this PC's wired network card (its MAC) yet")
+    result = ctx.mesh.run_command(ctx.node_id, script, timeout_seconds=FIX_TIMEOUT)
+    fix = wake.parse_fix(result.output)
+    if not fix.found:
+        return TargetOutcome(
+            "failed", result.error or "The PC did not report what it changed", output=clip(result.output)
+        )
+    text = wake.fix_summary(fix)
+    if fix.failed:
+        return TargetOutcome("failed", ("Could not change: " + "; ".join(fix.failed))[:255], output=text)
+    return TargetOutcome("ok", output=text, exit_code=0)
 
 
 def _run_cancel(ctx: JobContext) -> TargetOutcome:
@@ -226,8 +360,17 @@ def _run_cancel(ctx: JobContext) -> TargetOutcome:
 register("power.restart", Handler(run=_run_switch))
 register("power.shutdown", Handler(run=_run_switch))
 register("power.sleep", Handler(run=_run_sleep))
-register("power.wake", Handler(run=_run_wake, needs_online=False))
+register(
+    "power.wake",
+    Handler(
+        run=_run_wake,
+        needs_online=False,
+        timeout_seconds=wake.WATCH_SECONDS + 300,  # the senders' scripts, then the wait; the watch ends it first
+        extra={"watch": _watch_wake},
+    ),
+)
 register("power.cancel", Handler(run=_run_cancel))
+register("power.fix_wake", Handler(run=_run_fix_wake, timeout_seconds=FIX_TIMEOUT + 60))
 
 
 # ---- facts for the guard rules ---------------------------------------------------------------------------------
@@ -317,6 +460,30 @@ def market_open_now(db: Session, now: datetime) -> tuple[list[str], str] | None:
     return [s for s in order if s in names], end
 
 
+def recently_off(db: Session, device_ids: list[int], now: datetime) -> set[int]:
+    """Devices Orbit put to sleep or shut down in the last RECENT_OFF, with no successful wake-up since."""
+    if not device_ids:
+        return set()
+    since = now - RECENT_OFF
+    last: dict[int, tuple[datetime, str]] = {}
+    for i in range(0, len(device_ids), 500):
+        rows = db.execute(
+            select(ControlJobTarget.device_id, ControlJobTarget.started_at, ControlJob.kind)
+            .join(ControlJob, ControlJob.id == ControlJobTarget.job_id)
+            .where(
+                ControlJobTarget.device_id.in_(device_ids[i : i + 500]),
+                ControlJob.kind.in_((*OFF_KINDS, "power.wake")),
+                ControlJobTarget.status.in_(("ok", "running")),
+                ControlJobTarget.started_at >= since,
+            )
+        ).all()
+        for device_id, started_at, kind in rows:
+            at = as_utc(started_at)
+            if device_id not in last or at > last[device_id][0]:
+                last[device_id] = (at, kind)
+    return {did for did, (_at, kind) in last.items() if kind in OFF_KINDS}
+
+
 def on_trading_network(d: Device, index: NetIndex) -> bool:
     """A trading PC for the market-hours rules (power, Windows updates, Phase 3's change window): its device category
     is "protected during market hours" (Device.trading_pc), or it has an address in a trading network. Every
@@ -353,6 +520,15 @@ class PowerCheck:
         for i in range(0, len(nodes), 500):
             for n in db.scalars(select(MeshNode).where(MeshNode.node_id.in_(nodes[i : i + 500]))):
                 self.mesh_online[n.node_id] = n.online
+        self.recent_off = recently_off(db, [d.id for d in self.devices], self.now)
+
+    def market_refusal(self, d: Device) -> str | None:
+        """Rule 3: a trading PC or server while the market is open."""
+        if self.market is not None and on_trading_network(d, self.index):
+            segs, end = self.market
+            what = "Trading server" if d.type in ("server", "rdp_server") else "Trading PC"
+            return f"{what} during market hours ({', '.join(segs)} open until {end})"
+        return None
 
     def refusal(self, d: Device, action: str) -> str | None:
         """Why the guard rules refuse this action on this device (None: allowed, with the warning)."""
@@ -363,11 +539,7 @@ class PowerCheck:
         busy = busy_reason(d, self.presence.get(d.id, Presence()))
         if busy:
             return busy
-        if self.market is not None and on_trading_network(d, self.index):
-            segs, end = self.market
-            what = "Trading server" if d.type in ("server", "rdp_server") else "Trading PC"
-            return f"{what} during market hours ({', '.join(segs)} open until {end})"
-        return None
+        return self.market_refusal(d)
 
     def online(self, d: Device) -> bool | None:
         """True / False when MeshCentral and the monitoring agree; None when unknown or they disagree."""
@@ -379,10 +551,11 @@ class PowerCheck:
         return None
 
     def state_skip(self, d: Device, action: str) -> str | None:
-        """Nothing to do: a PC that is off (except for wake), or one that is on (for wake)."""
+        """Nothing to do: a PC that is off (except for wake), or one that is on (for wake). A PC Orbit put to sleep or
+        shut down in the last RECENT_OFF is never "Already on": MeshCentral may not have noticed yet."""
         online = self.online(d)
         if action == "wake":
-            return ALREADY_ON if online is True else None
+            return ALREADY_ON if online is True and d.id not in self.recent_off else None
         return IS_OFF if online is False else None
 
     def user_skip(self, d: Device) -> str | None:
@@ -434,11 +607,30 @@ def _retry_check(
     return power_refusals(db, devices, job.kind.split(".", 1)[1], forced=forced, user=user, provider=provider)
 
 
+def fix_wake_refusal(d: Device, check: PowerCheck) -> str | None:
+    """Fix wake settings restarts the network card (a few seconds without network): refused on a trading PC or server
+    while the market is open (the market-hours rule; power.market_hours_guard switches it off too). Never forced."""
+    why = check.market_refusal(d)
+    return f"{why}: changing its network card drops the network for a few seconds" if why else None
+
+
+def _retry_fix(
+    db: Session, job: Any, devices: list[Device], user: User | None, *, provider: Provider | None = None
+) -> dict[int, str]:
+    """Retry of "Fix wake settings": the right to change devices (devices.manage) and the market-hours rule again."""
+    if user is None or not has_permission(user, "devices.manage"):
+        raise forbidden("Missing permission: devices.manage")
+    check = PowerCheck(db, devices, provider=provider)
+    return {d.id: why for d in devices if (why := fix_wake_refusal(d, check))}
+
+
 # The Jobs page's "Retry failed / expired" (routers/jobs.py): guarded kinds re-check their rules, and a retried
 # power job expires as quickly as a new one (a PC that is off now must not switch later).
 for _kind in ("power.restart", "power.shutdown", "power.sleep", "power.wake", "power.cancel"):
     HANDLERS[_kind].extra["retry"] = _retry_check if _kind.split(".", 1)[1] in GUARDED else True
     HANDLERS[_kind].extra["expires_in"] = ACTION_EXPIRES
+HANDLERS["power.fix_wake"].extra["retry"] = _retry_fix
+HANDLERS["power.fix_wake"].extra["expires_in"] = ACTION_EXPIRES
 
 
 def default_warn_minutes(db: Session) -> int:

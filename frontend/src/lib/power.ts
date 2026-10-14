@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import { apiDelete, apiGet, apiPatch, apiPost } from './api'
 import { absoluteTime } from './format'
 import type { DeviceDetail, DeviceType, Ts } from './types'
+import type { WakeReadiness } from './wake'
 
 export type PowerAction = 'restart' | 'shutdown' | 'sleep' | 'wake' | 'cancel'
 export type GuardedAction = 'restart' | 'shutdown' | 'sleep'
@@ -70,6 +71,12 @@ export interface PowerInfo {
   skips: Record<PowerAction, string | null>
   can_force: boolean
   as_of: Ts
+  /** Can Orbit wake it again after a Sleep (lib/wake.ts); null = not a PC or server with the agent. */
+  wake?: WakeReadiness | null
+  /** The user may run "Fix wake settings" (devices.manage). */
+  can_fix_wake?: boolean
+  /** Why "Fix wake settings" is refused now (a trading PC in market hours). */
+  fix_wake_refusal?: string | null
 }
 
 export interface NamedRef {
@@ -132,6 +139,8 @@ export interface PowerRunInput {
   action: PowerAction
   warn_minutes?: number
   force?: boolean
+  /** Sleep: also PCs Orbit may not be able to wake again (otherwise they are refused with the reason). */
+  confirm_no_wake?: boolean
 }
 
 export const powerApi = {

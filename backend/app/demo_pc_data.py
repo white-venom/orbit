@@ -38,6 +38,10 @@ IST = timedelta(hours=5, minutes=30)
 SHOWCASE_PC = "HO-R1-PC01"
 WIFI_PCS = frozenset({"HO-R2-PC04", "HO-R2-PC11", "HO-R3-PC08"})
 EXTRA_ADMIN_PCS = {"HO-R2-PC07": "rahul.ho", "BR2-R2-PC11": "vikas.br2", SHOWCASE_PC: "support"}
+# Wake readiness (orbit.power, app/wake.py): these PCs' cards have "Wake on Magic Packet" off / may not wake the PC
+# (plus about one PC in ten by hash); Wi-Fi PCs can't be woken; laptops use Modern Standby.
+WAKE_OFF_PCS = frozenset({"HO-R2-PC05", "HO-R3-PC02", "BR1-R1-PC03"})
+WAKE_NOT_ARMED_PCS = frozenset({"HO-R2-PC09"})
 
 # (process name, program description): what the agent's session helper reports.
 EXCEL = ("excel", "Microsoft Excel")
@@ -209,11 +213,59 @@ def _hardware(d: Device) -> dict[str, Any]:
             "rx_mbps": 433.3 if five else 144.4,
             "tx_mbps": 390.0 if five else 130.0,
         }
-    return {
+    out: dict[str, Any] = {
         "monitors": monitors,
         "peripherals": {"keyboards": keyboards, "mice": mice},
         "printers": printers,
         "network_link": link,
+    }
+    if (d.os or {}).get("family") != "linux":
+        out["wake"] = _wake(d, wifi=wifi, laptop=laptop, rack=rack)
+    return out
+
+
+def _wake(d: Device, *, wifi: bool, laptop: bool, rack: bool) -> dict[str, Any]:
+    """The orbit.power value (already cleaned) of a demo Windows PC or server."""
+    h = d.hostname
+    first = next((e for e in d.ips or [] if isinstance(e, dict) and e.get("ip")), None)
+    nic = None
+    if not wifi and first is not None:
+        intel = _h(h, "nicmaker") < 0.4
+        nic = {
+            "name": first.get("interface") or "Ethernet",
+            "description": "Intel(R) Ethernet Connection (7) I219-V" if intel else "Realtek PCIe GbE Family Controller",
+            "mac": str(first.get("mac") or "").upper() or None,
+            "ip": first.get("ip"),
+            "prefix": first.get("prefix") or 24,
+            "gateway": first.get("gateway"),
+            "speed_mbps": 1000,
+        }
+    r = _h(h, "wol")
+    magic = "off" if h in WAKE_OFF_PCS or (not rack and h != SHOWCASE_PC and r < 0.05) else "on"
+    armed = not (h in WAKE_NOT_ARMED_PCS or (not rack and h != SHOWCASE_PC and 0.05 <= r < 0.08))
+    hibernate = laptop or _h(h, "hib") < 0.1
+    return {
+        "link": "wifi" if wifi else "ethernet",
+        "wired_present": not wifi or not laptop,
+        "nic": nic,
+        "wol": {
+            "magic": magic if nic else "unknown",
+            "shutdown": "on" if _h(h, "s5") < 0.7 else "off",
+            "modern_standby": "on" if laptop else "not_supported",
+        },
+        "wake_armed": armed if nic else None,
+        "magic_only": None,
+        "sleep": {
+            "s3": not laptop,
+            "s0_low_power_idle": laptop,
+            "hibernate": hibernate,
+            "hybrid_sleep": False,
+            "hibernate_after_s": 10800 if hibernate and not laptop else 0,
+        },
+        "fast_startup": hibernate,
+        "last_sleep": None,
+        "last_wake": None,
+        "errors": [],
     }
 
 

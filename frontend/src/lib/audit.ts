@@ -109,6 +109,7 @@ const ACTION_LABEL: Record<string, string> = {
   'power.sleep': 'Put a device to sleep',
   'power.wake': 'Woke a device',
   'power.cancel': 'Stopped a pending restart or shutdown',
+  'power.fix_wake': 'Fixed wake settings on a device',
   'power.protect': 'Changed "Never switch off"',
   'power.trading_pc': 'Changed "Trading PC" (moved the device between categories)',
   'power.schedule_create': 'Added a power schedule',
