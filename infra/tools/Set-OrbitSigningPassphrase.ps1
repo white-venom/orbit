@@ -15,7 +15,9 @@
 [CmdletBinding()]
 param(
     [string]$SecretsDir = 'E:\Orbit-VM\secrets',
-    [switch]$NoPassphrase
+    [switch]$NoPassphrase,
+    # The current passphrase as text, typed by you on the command line (when the hidden prompt is awkward).
+    [string]$OldPassphrase
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\OrbitSigning.Common.ps1"
@@ -26,7 +28,12 @@ $pubFile = Join-Path $SecretsDir 'orbit-agent-signing.pub.txt'
 if (-not (Test-Path -LiteralPath $keyFile)) { throw "Signing key not found: $keyFile" }
 
 # 1. Open the key with the current passphrase (Import-OrbitSigningKey asks for it when the key has one).
-$rsa = Import-OrbitSigningKey -SecretsDir $SecretsDir
+if ($OldPassphrase) {
+    $rsa = Import-OrbitSigningKey -SecretsDir $SecretsDir -Passphrase (ConvertTo-SecureString $OldPassphrase -AsPlainText -Force)
+    $OldPassphrase = $null
+} else {
+    $rsa = Import-OrbitSigningKey -SecretsDir $SecretsDir
+}
 $keyId = Get-OrbitKeyId $rsa.ExportParameters($false).Modulus
 if (Test-Path -LiteralPath $pubFile) {
     $pubId = ([IO.File]::ReadAllText($pubFile).TrimStart([char]0xFEFF) | ConvertFrom-Json).key_id
