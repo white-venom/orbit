@@ -962,6 +962,30 @@ def create_rollout(
             f"Publish-OrbitAgentUpdate.ps1 -RollbackTo {v.version} first.",
         )
     ids = _check_target_ids(db, body.target, body.target_ids, v.platform or au.WINDOWS)
+    if (
+        body.kind == "rollback"
+        and body.target == "devices"
+        and (v.platform or au.WINDOWS) == au.WINDOWS
+        and au.compare_versions(v.version, au.SERVICE_RENAME_AGENT) < 0
+    ):
+        # Audit F9: an installer older than the service rename can't upgrade a PC whose agent runs as OrbitMonitor.
+        reported = au.reported_versions(db, ids)
+        renamed = sorted(
+            d.hostname
+            for d in au.platform_devices(db, au.WINDOWS)
+            if d.id in ids
+            and (cur := au.agent_version_of(d, reported.get(d.id))) is not None
+            and au.compare_versions(cur, au.SERVICE_RENAME_AGENT) >= 0
+        )
+        if renamed:
+            raise ApiError(
+                409,
+                "rollback_below_rename",
+                f"Version {v.version} is older than {au.SERVICE_RENAME_AGENT}, which renamed the Orbit service "
+                f"(OrbitMonitor). A rollback that old would fail on {', '.join(renamed[:5])}"
+                f"{' and more' if len(renamed) > 5 else ''}. Roll back to {au.SERVICE_RENAME_AGENT} or newer, or "
+                "reinstall those PCs by hand.",
+            )
     now = utcnow()
     r = AgentRollout(
         version_id=v.id,

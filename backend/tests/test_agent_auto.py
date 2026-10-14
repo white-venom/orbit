@@ -341,6 +341,10 @@ def test_no_rollback_offer_below_the_service_rename(app_client: TestClient) -> N
     assert c.post("/api/agent-updates/rollouts", json=body).status_code == 201
     r = check(c, dev, au.SERVICE_RENAME_AGENT).json()
     assert r["update"] is False and r["reason"] == "rollback_below_rename"
+    # The same PC is now known to run the renamed service: a new rollback to that old version is refused up front.
+    r2 = c.post("/api/agent-updates/rollouts", json=body)
+    assert r2.status_code == 409 and r2.json()["code"] == "rollback_below_rename"
+    assert au.SERVICE_RENAME_AGENT in str(r2.json())
 
 
 # ---------------------------------------------------------------------------------------------- failures
