@@ -10,7 +10,7 @@ const read = (f) => new Set(JSON.parse(readFileSync(join(dir, f), 'utf8')))
 // Per page and width: "after" = the page itself + its opened "More filters" popover.
 const groups = new Map()
 for (const f of files) {
-  const m = f.match(/^inventory-before-(\w+)-(\d+)(-more)?\.json$/)
+  const m = f.match(/^inventory-before-([\w-]+?)-(\d+)(-more)?\.json$/)
   if (!m) continue
   const key = `${m[1]} @${m[2]}`
   const g = groups.get(key) ?? { before: new Set(), after: new Set() }
@@ -36,3 +36,4 @@ for (const [key, g] of groups) {
 }
 console.log(lost === 0 ? '\nRESULT: nothing lost' : `\nRESULT: ${lost} item(s) lost`)
 process.exit(lost === 0 ? 0 : 1)
+

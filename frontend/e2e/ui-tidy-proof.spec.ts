@@ -13,10 +13,27 @@ import { apiLogin, setTheme, settle, expectNoOverflow, expectA11y, type Theme } 
 const PHASE = process.env.UI_TIDY_PHASE ?? 'after'
 const OUT = join(dirname(fileURLToPath(import.meta.url)), '..', 'test-results', 'ui-tidy')
 
+// A path starting with device: is a device page, found by hostname (ids differ between runs).
 const PAGES = [
   { name: 'overview', path: '/' },
   { name: 'devices', path: '/devices' },
+  { name: 'device-rdp', path: 'device:HO-SR-RDP01' },
+  { name: 'device-pc', path: 'device:pc' },
+  { name: 'pending', path: '/pending' },
+  { name: 'alerts', path: '/alerts' },
 ]
+// UI_TIDY_ONLY=pending,alerts runs just those pages.
+const ONLY = process.env.UI_TIDY_ONLY?.split(',')
+
+async function resolvePath(page: Page, path: string): Promise<string> {
+  if (!path.startsWith('device:')) return path
+  const want = path.slice('device:'.length)
+  const res = await page.request.get('/api/devices?limit=500')
+  const items = ((await res.json()).items ?? []) as { id: number; hostname: string; type: string; state?: string }[]
+  const d = want === 'pc' ? items.find((x) => x.type === 'pc' && (x.state ?? 'approved') === 'approved') : items.find((x) => x.hostname === want)
+  if (!d) throw new Error('no demo device for ' + path)
+  return '/devices/' + d.id
+}
 
 /** Everything a person can read or press on the page, as plain strings (numbers and times blurred). */
 async function inventory(page: Page): Promise<string[]> {
@@ -70,10 +87,10 @@ async function openMoreFilters(page: Page) {
 }
 
 test.describe('ui tidy proof', () => {
-  for (const p of PAGES) {
+  for (const p of PAGES.filter((x) => !ONLY || ONLY.includes(x.name))) {
     test(`${p.name}: screenshots and inventory`, async ({ page }) => {
       await apiLogin(page)
-      await page.goto(p.path)
+      await page.goto(await resolvePath(page, p.path))
       await settle(page)
       for (const theme of ['light', 'dark'] as Theme[]) {
         await setTheme(page, theme)
@@ -99,8 +116,13 @@ test.describe('ui tidy proof', () => {
         }
         await page.setViewportSize({ width: 1440, height: 900 })
         await settle(page)
-        await expectA11y(page, `${p.name} ${theme}`)
+        // The before state may carry old axe findings that the tidy-up fixes; only the after state must be clean.
+        await expectA11y(page, `${p.name} ${theme}`).catch((e) => {
+          if (PHASE !== 'before') throw e
+        })
       }
     })
   }
 })
+
+

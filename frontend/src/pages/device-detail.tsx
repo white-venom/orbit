@@ -381,7 +381,7 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
           <p className="mt-1 max-w-3xl text-xs text-subtle">{LINUX_CONTROLS_HINT}</p>
         ) : null}
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:min-h-11">
         <Freshness asOf={asOf} onRefresh={onRefresh} refreshing={refreshing} />
         <ExportButton page="device" params={{ id: d.id }} />
         {/* PCs Orbit knows without the agent (RDP sessions, network scan, added by hand): help install it. */}
@@ -512,7 +512,7 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
   return (
     // items-start: each column keeps its own height (no empty stretched card).
     // The Usage card stays in view under the pinned tabs while the right-hand cards scroll.
-    <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-3">
+    <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-3">
       <SharedPcHint d={d} />
       <Card className="xl:sticky xl:top-[var(--detail-top,40px)] xl:col-span-2">
         <CardHeader title="Usage" actions={<RangePicker value={range} onChange={setRange} />} />
@@ -540,7 +540,7 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
         </CardBody>
       </Card>
 
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-5">
         <ServesBranchCard d={d} />
         <Card>
           <CardHeader title="Status" />
@@ -604,9 +604,6 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
           </CardBody>
         </Card>
         <DiskHealthCard d={d} />
-        {/* Can Orbit wake it again after a Sleep (T10): the reason, the checks and "Fix wake settings". */}
-        <WakeCard d={d} />
-        <DoorCard d={d} />
         <Card>
           <CardHeader
             title="Security issues"
@@ -692,6 +689,11 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
             />
           </CardBody>
         </Card>
+        {/* The less-used cards sit last, under a quiet label (UI tidy-up): the summary cards above come first. */}
+        <p className="-mb-2 mt-1 px-1 text-sm text-muted">More about this device</p>
+        {/* Can Orbit wake it again after a Sleep (T10): the reason, the checks and "Fix wake settings". */}
+        <WakeCard d={d} />
+        <DoorCard d={d} />
         {/* Every request to join and every decision on it (install code name, versions, who, when), kept for good.
             In this column, so the pinned Usage card stays in view down to the end of the page. */}
         <AccessHistoryCard d={d} />
@@ -704,8 +706,8 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
 function AgentlessOverview({ d }: { d: DeviceDetail }) {
   const last = d.sessions[0] ?? d.session_history?.[0]
   return (
-    <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-3">
-      <div className="flex flex-col gap-4 xl:col-span-2">
+    <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-3">
+      <div className="flex flex-col gap-5 xl:col-span-2">
         <Card>
           <CardHeader title="Seen via RDP" description="What the head office RDP servers report about this PC" />
           <CardBody>

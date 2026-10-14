@@ -804,7 +804,7 @@ export function PendingPage() {
           <ErrorState error={pending.error} onRetry={() => void pending.refetch()} />
         </Card>
       ) : (
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-5">
           <PendingListSection
             id="waiting"
             title="Waiting for approval"
