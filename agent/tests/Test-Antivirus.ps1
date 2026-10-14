@@ -133,13 +133,15 @@ try {
     Set-Item function:Get-OrbitAvTrustedWriters { @('S-1-5-18', 'S-1-5-32-544', $me) }
     Set-Item function:Get-OrbitAvUntrustedOwners { @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545') }
     # Test roots with their own ACL (this account, SYSTEM, Administrators), not what they inherit from C:\ProgramData.
-    function New-PrivateDir([string]$Path) {
+    function New-PrivateDir([string]$Path, [string]$UsersRight) {
         New-Item -ItemType Directory -Path $Path -Force | Out-Null
         $a = New-Object Security.AccessControl.DirectorySecurity
         $a.SetAccessRuleProtection($true, $false)
         foreach ($sid in @($me, 'S-1-5-18', 'S-1-5-32-544')) {
             $a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier($sid)), 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
         }
+        # -UsersRight: one right for BUILTIN\Users on this folder only (not passed on to its children).
+        if ($UsersRight) { $a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')), $UsersRight, 'None', 'None', 'Allow'))) }
         Set-Acl -LiteralPath $Path -AclObject $a
     }
     $tree = Join-Path $Root 'tree'
@@ -158,9 +160,54 @@ try {
     New-Item -ItemType Junction -Path (Join-Path $tree2 'link') -Target $target | Out-Null
     $linked = Get-OrbitAvFolderSafety $tree2
     $selfLink = Get-OrbitAvFolderSafety (Join-Path $tree2 'link')
+    # N2: a tree that is too deep or too big is "unreadable", never "safe".
+    $tree3 = Join-Path $Root 'tree3'
+    New-PrivateDir $tree3
+    New-Item -ItemType Directory -Path (Join-Path $tree3 'a\b\c\d') -Force | Out-Null
+    $okDeep = Get-OrbitAvFolderSafety $tree3
+    $tooDeep = Get-OrbitAvFolderSafety $tree3 -MaxDepth 2
+    $tooMany = Get-OrbitAvFolderSafety $tree3 -MaxFolders 2
+    # N1: the folders ABOVE it are checked: a normal user who may delete from / replace the parent, or a junction above.
+    $anc = Join-Path $Root 'anc'
+    New-PrivateDir $anc
+    New-PrivateDir (Join-Path $anc 'kid')
+    $ancOk = Get-OrbitAvFolderSafety (Join-Path $anc 'kid')
+    $ancNew = Get-OrbitAvFolderSafety (Join-Path $anc 'not-made-yet')
+    $anc2 = Join-Path $Root 'anc2'
+    New-PrivateDir $anc2 -UsersRight 'DeleteSubdirectoriesAndFiles'
+    New-PrivateDir (Join-Path $anc2 'kid')
+    $ancOpen = Get-OrbitAvFolderSafety (Join-Path $anc2 'kid')
+    $ancOpenNew = Get-OrbitAvFolderSafety (Join-Path $anc2 'not-made-yet')
+    $jt = Join-Path $Root 'jt'
+    New-PrivateDir $jt
+    $jtarget = Join-Path $Root 'jtarget'
+    New-PrivateDir $jtarget
+    New-PrivateDir (Join-Path $jtarget 'kid')
+    New-Item -ItemType Junction -Path (Join-Path $jt 'jl') -Target $jtarget | Out-Null
+    $jlAbove = Get-OrbitAvFolderSafety (Join-Path $jt 'jl\kid')
     Set-Item function:Get-OrbitAvTrustedWriters $origW; Set-Item function:Get-OrbitAvUntrustedOwners $origB
     Add-Result 'folder walk: a clean tree is safe; a subfolder that lets Users create files, or a junction (also the folder itself), is not' (
         $null -eq $clean -and $opened -eq 'users_can_write' -and $linked -eq 'link' -and $selfLink -eq 'link') "clean=$clean opened=$opened linked=$linked self=$selfLink"
+    Add-Result 'folder walk: deeper or bigger than the limits is "unreadable", never safe' (
+        $null -eq $okDeep -and $tooDeep -eq 'unreadable' -and $tooMany -eq 'unreadable') "ok=$okDeep depth=$tooDeep cap=$tooMany"
+    Add-Result 'parents are checked up to the drive root: a parent Users can delete from (also for a folder not made yet), or a junction above, is not safe' (
+        $null -eq $ancOk -and $null -eq $ancNew -and $ancOpen -eq 'users_can_write' -and $ancOpenNew -eq 'users_can_write' -and $jlAbove -eq 'link') "ok=$ancOk new=$ancNew open=$ancOpen openNew=$ancOpenNew junction=$jlAbove"
+    $pAnc = @(
+        (Test-OrbitAvAclSafe -Owner 'S-1-5-18' -Rules @((Rule 'S-1-5-32-545' 0x2)) -Ancestor -Writers $w -BadOwners $b) -eq $null                      # Users may create in C:\ProgramData: fine
+        (Test-OrbitAvAclSafe -Owner 'S-1-5-18' -Rules @((Rule 'S-1-5-11' 0x1301BF)) -Ancestor -Writers $w -BadOwners $b) -eq 'users_can_write'     # Modify
+        (Test-OrbitAvAclSafe -Owner 'S-1-5-18' -Rules @((Rule 'S-1-5-11' 0x40)) -Ancestor -Writers $w -BadOwners $b) -eq 'users_can_write'        # delete child
+        (Test-OrbitAvAclSafe -Owner 'S-1-5-18' -Rules @((Rule 'S-1-1-0' 0x40000)) -Ancestor -Writers $w -BadOwners $b) -eq 'users_can_write'      # change permissions
+        (Test-OrbitAvAclSafe -Owner 'S-1-5-21-1-2-3-1001' -Rules @() -Ancestor -Writers $w -BadOwners $b) -eq 'owner'
+        (Test-OrbitAvAclSafe -Owner 'S-1-5-18' -Rules @([pscustomobject]@{ IdentityReference = 'S-1-5-11'; FileSystemRights = 0x1301BF; AccessControlType = 'Allow'; IsInherited = $false; PropagationFlags = 2 }) -Ancestor -Writers $w -BadOwners $b) -eq $null   # inherit-only
+    )
+    Add-Result 'parent rules: creating is fine, delete-child / modify / change permissions / a user as owner are not; an inherit-only entry does not count' (
+        @($pAnc | Where-Object { -not $_ }).Count -eq 0) (($pAnc | ForEach-Object { [int]$_ }) -join '')
+    $mask = @(
+        (Test-OrbitAvAclSafe -Owner 'S-1-5-18' -Rules @((Rule 'S-1-5-32-545' 0x40)) -Writers $w -BadOwners $b) -eq 'users_can_write'      # FILE_DELETE_CHILD
+        (Test-OrbitAvAclSafe -Owner 'S-1-5-18' -Rules @((Rule 'S-1-5-32-545' 0x80000)) -Writers $w -BadOwners $b) -eq 'users_can_write'   # WriteOwner
+        (Test-OrbitAvAclSafe -Owner 'S-1-5-18' -Rules @((Rule 'S-1-5-32-545' 0x40000)) -Writers $w -BadOwners $b) -eq 'users_can_write'   # WriteDAC
+    )
+    Add-Result 'write rights include delete-child, WriteOwner and WriteDAC' (@($mask | Where-Object { -not $_ }).Count -eq 0)
 
     # ------------------------------------------------------------ 3. the MeshCentral agent: only Orbit's
     $mroot = Join-Path $Root 'pf'
@@ -186,6 +233,25 @@ try {
     Add-Result 'MeshCentral agent: Orbit''s only when its .msh names mesh.orbit or an Orbit address; another server, no .msh, Program Files itself or Windows: never' (
         $sig -eq 'True/ours False/not_orbit_mesh True/ours False/no_msh False/bad_folder False/bad_folder False/bad_folder False/not_installed' -and
         $foreign.server -eq 'support.othervendor.com' -and $ours.dir -eq $mdir) $sig
+
+    # N3: ALL servers in the .msh must be Orbit's, and the program must be MeshAgent.exe.
+    [IO.File]::WriteAllText($msh, "MeshServer=wss://mesh.orbit:8443/agent.ashx,wss://evil.example.com:443/agent.ashx`r`n")
+    $mixed = & $mi $mexe
+    [IO.File]::WriteAllText($msh, "MeshServer=wss://mesh.orbit:8443/agent.ashx`r`nMeshServer=wss://other.example.com/agent.ashx`r`n")
+    $mixed2 = & $mi $mexe
+    [IO.File]::WriteAllText($msh, "MeshServer=wss://mesh.orbit:8443/agent.ashx,wss://192.168.5.67:8443/agent.ashx`r`n")
+    $allOurs = & $mi $mexe @('192.168.5.67')
+    Remove-Item -LiteralPath $msh
+    $odir = Join-Path $mroot 'Other Tool'
+    New-Item -ItemType Directory -Path $odir -Force | Out-Null
+    $oexe = Join-Path $odir 'RemoteThing.exe'
+    [IO.File]::WriteAllText($oexe, 'fake')
+    [IO.File]::WriteAllText((Join-Path $odir 'RemoteThing.msh'), "MeshServer=wss://mesh.orbit:8443/agent.ashx`r`n")
+    $wrongExe = & $mi $oexe
+    $renamed = Get-OrbitAvMeshInfo -ImagePath $oexe -ProgramFilesRoots @($mroot) -ProgramNames @('RemoteThing.exe')
+    $sig2 = (@($mixed, $mixed2, $allOurs, $wrongExe, $renamed) | ForEach-Object { '{0}/{1}' -f $_.ours, $_.reason }) -join ' '
+    Add-Result 'MeshCentral agent: one foreign server in the list, or a program that is not MeshAgent.exe (unless Orbit''s renamed name is given): never' (
+        $sig2 -eq 'False/not_orbit_mesh False/not_orbit_mesh True/ours False/not_meshagent True/ours' -and $mixed.server -eq 'evil.example.com') $sig2
 
     $want = @(Get-OrbitAvAllowPaths -ProgramDir $pf -DataDir 'C:\ProgramData\Orbit' -MeshDir 'C:\Program Files\Mesh Agent')
     Add-Result 'allowed folders: program folder, data cache + update (never the data folder itself), the MeshCentral agent only when given' (
@@ -328,7 +394,19 @@ try {
     Invoke-OrbitDefenderStep -Mode Uninstall -ProgramDir $pf -DataDir $dd
     Add-Result 'uninstall refused by Windows: the folders to remove by hand are named, with the hint to uninstall with this or a newer package' (
         @($script:Logged | Where-Object { $_ -match '^\[WARN\] Windows Security: still on the allowed list; remove them by hand .*newer package: .*Orbit-T11Test' }).Count -eq 1) ($script:Logged -join ' / ')
+    $kept = Read-OrbitAvState -DataDir $dd
+    Add-Result 'uninstall refused by Windows: defender.json is kept (removal_pending, the folders left) and the log says so' (
+        $script:OrbitAvKeepState -and $null -ne $kept -and $kept.status -eq 'removal_pending' -and @($kept.added_by_orbit) -contains $pf -and
+        @($script:Logged | Where-Object { $_ -match 'defender\.json is kept in .* so that a later uninstall can finish this' }).Count -eq 1) ($script:Logged -join ' / ')
     function Remove-MpPreference { [CmdletBinding()] param([string[]]$ExclusionPath) $script:Mp.RemoveCalls.Add(($ExclusionPath -join ';')); foreach ($p in $ExclusionPath) { [void]$script:Mp.Excl.Remove($p) } }
+    # A later uninstall finishes it, and the flag is off again.
+    Invoke-OrbitDefenderStep -Mode Uninstall -ProgramDir $pf -DataDir $dd
+    Add-Result 'a later uninstall removes the folders left over; defender.json is no longer kept' (-not $script:OrbitAvKeepState -and -not $script:Mp.Excl.Contains($pf))
+    # N8: an administrator's own exclusion of a folder ABOVE Orbit's is not Orbit's leftover.
+    Reset-Mp; $script:Mp.Excl.Add((Split-Path -Parent $pf)); $script:Logged.Clear()
+    Invoke-OrbitDefenderStep -Mode Uninstall -ProgramDir $pf -DataDir $dd
+    Add-Result 'uninstall: an admin''s exclusion of a parent folder is not counted as Orbit''s leftover (no warning, left alone)' (
+        @($script:Logged | Where-Object { $_ -match 'still on the allowed list' }).Count -eq 0 -and $script:Mp.Excl.Contains((Split-Path -Parent $pf)) -and -not $script:OrbitAvKeepState) ($script:Logged -join ' / ')
     Reset-Mp; $script:Mp.AddIgnored = $true; $script:Mp.TP = $true; $script:MeshNow = [ordered]@{ dir = $null; ours = $false; reason = 'not_installed'; server = $null }; $script:Logged.Clear()
     Invoke-OrbitDefenderStep -Mode Install -ProgramDir $pf -DataDir $dd
     Add-Result 'blocked by Tamper Protection: one WARN line that says so and that the install continues' (
@@ -336,9 +414,13 @@ try {
     Set-Item function:Get-OrbitAvMeshInfo $origMesh
 
     # ------------------------------------------------------------ 6. the collector's parts
-    $folders = @('C:\Program Files\Orbit', 'C:\ProgramData\Orbit', 'C:\Program Files\Mesh Agent', 'C:\Program Files\Zabbix Agent 2')
-    $orbitYes = @('C:\Program Files\Orbit\tray\Orbit.exe', 'file:_C:\ProgramData\Orbit\cache\Sessions-1a2b.dll', 'C:\Program Files\Mesh Agent\MeshAgent.exe', 'C:\Program Files\Orbit')
-    $orbitNo = @('C:\Program Files\Orbital\x.exe', 'C:\Users\amit\orbit.txt', 'C:\Windows\System32\cmd.exe', '', 'C:\Users\amit\Downloads\Orbit-Setup-0.3.2.exe',
+    $folders = @('C:\Program Files\Orbit', 'C:\ProgramData\Orbit\cache', 'C:\ProgramData\Orbit\update', 'C:\Program Files\Mesh Agent', 'C:\Program Files\Zabbix Agent 2')
+    $orbitYes = @('C:\Program Files\Orbit\tray\Orbit.exe', 'file:_C:\ProgramData\Orbit\cache\Sessions-1a2b.dll', 'C:\Program Files\Mesh Agent\MeshAgent.exe', 'C:\Program Files\Orbit',
+        'process:_pid:4321,ProcessStart:1; file:_C:\Program Files\Mesh Agent\MeshAgent.exe', 'CmdLine:_C:\Program Files\Orbit\tray\Orbit-Setup.exe /quiet')
+    # N5: not the data folder's idle\ and clip\ (normal users create files there); the path must START with an Orbit folder.
+    $orbitNo = @('file:_C:\ProgramData\Orbit\idle\x.ps1', 'C:\ProgramData\Orbit\clip\y.png', 'C:\ProgramData\Orbit\installed.json',
+        'CmdLine:_powershell -File "C:\Program Files\Orbit\x.ps1"', 'file:_C:\Users\amit\Downloads\C:\Program Files\Orbit\x.exe', 'C:\Users\amit\Downloads\Program Files\Orbit\x.exe',
+        'C:\Program Files\Orbital\x.exe', 'C:\Users\amit\orbit.txt', 'C:\Windows\System32\cmd.exe', '', 'C:\Users\amit\Downloads\Orbit-Setup-0.3.2.exe',
         'C:\Users\amit\Downloads\MeshAgent.exe', 'containerfile:_C:\Users\amit\Downloads\Orbit-Agent-Installer-0.3.2.zip')
     $yes = @($orbitYes | Where-Object { -not (Test-OrbitAvOrbitPath -Text $_ -Folders $folders) })
     $no = @($orbitNo | Where-Object { Test-OrbitAvOrbitPath -Text $_ -Folders $folders })
@@ -348,13 +430,20 @@ try {
     $w1 = @(Get-OrbitAvWatchFolders -ProgramDir 'C:\Program Files\Orbit' -DataDir 'C:\ProgramData\Orbit' -ZabbixDir $zbx)
     [IO.File]::WriteAllText((Join-Path $zbx 'zabbix_agent2.d\orbit.conf'), '# orbit')
     $w2 = @(Get-OrbitAvWatchFolders -ProgramDir 'C:\Program Files\Orbit' -DataDir 'C:\ProgramData\Orbit' -ZabbixDir $zbx -MeshDir 'C:\Program Files\Mesh Agent')
-    Add-Result 'watched folders: program + data; the MeshCentral agent''s only when Orbit''s; the Zabbix agent''s only with Orbit''s orbit.conf' (
-        $w1.Count -eq 2 -and $w2.Count -eq 4 -and $w2 -contains $zbx) (($w2) -join ' | ')
+    Add-Result 'watched folders: program + data cache / update (never the data folder itself); the MeshCentral agent''s only when Orbit''s; the Zabbix agent''s only with Orbit''s orbit.conf' (
+        $w1.Count -eq 3 -and $w2.Count -eq 5 -and $w2 -contains $zbx -and $w1 -notcontains 'C:\ProgramData\Orbit' -and $w1 -contains 'C:\ProgramData\Orbit\cache') (($w2) -join ' | ')
     $masked = @(
         (Protect-OrbitAvText 'C:\Users\amit\Downloads\Orbit-Setup.exe /quiet /code=K7P-4QX-M2 /alias="Desk"') -eq 'C:\Users\amit\Downloads\Orbit-Setup.exe /quiet /code=*** /alias="Desk"'
         (Protect-OrbitAvText 'tool.exe -Password hunter2 -User amit') -eq 'tool.exe -Password *** -User amit'
         (Protect-OrbitAvText 'x.exe --token abc /key:ZZZ https://h/x?code=ABC&b=1') -eq 'x.exe --token *** /key:*** https://h/x?code=***&b=1'
         (Protect-OrbitAvText 'C:\Program Files\Orbit\keyboard.ps1 -File x') -eq 'C:\Program Files\Orbit\keyboard.ps1 -File x'
+        # N4: bare code:, JSON, Authorization / Bearer, token= / PASSWORD= in any case
+        (Protect-OrbitAvText 'setup.exe code: K7P-4QX-M2 done') -eq 'setup.exe code: *** done'
+        (Protect-OrbitAvText '{"code":"K7P-4QX-M2","a":"b"}') -eq '{"code":***,"a":"b"}'
+        (Protect-OrbitAvText 'curl -H Authorization: Bearer abc.DEF-123 https://h') -eq 'curl -H Authorization: *** https://h'
+        (Protect-OrbitAvText 'x --header Bearer abc.DEF-123456') -eq 'x --header Bearer ***'
+        (Protect-OrbitAvText 'a.exe TOKEN=abc123 PassWord=hunter2&b=1') -eq 'a.exe TOKEN=*** PassWord=***&b=1'
+        (Protect-OrbitAvText 'C:\code\keyboard.ps1 -File x') -eq 'C:\code\keyboard.ps1 -File x'
     )
     Add-Result 'secrets in a command line are masked before they leave the PC (/code=, -Password, tokens, keys)' (@($masked | Where-Object { -not $_ }).Count -eq 0) (($masked) -join ',')
     function New-AvRow($Id, $At, [hashtable]$Data) { [pscustomobject]@{ Id = $Id; At = $At; Data = $Data } }

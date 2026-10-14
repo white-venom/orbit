@@ -150,6 +150,23 @@ try {
     Add-Result 'Orbit.exe would not start (e.g. blocked by an antivirus): the helper starts with the hidden PowerShell instead' (
         $script:FbStarted.Count -eq 2 -and $script:FbStarted[0] -match '/start-helper$' -and $script:FbStarted[1] -match '-WindowStyle Hidden -File ' -and
         $fl[0] -match 'restarted with the current files .*started process 4321.*Orbit\.exe would not start: started with PowerShell') ($fl -join ' / ')
+    # N6: Orbit.exe starts but ends with an error within 10 s: the same fallback at once (and no second start when it ended well).
+    $script:FbStarted.Clear(); $script:FbWaits = New-Object System.Collections.Generic.List[int]; $script:FbExit = 5
+    $fb2 = @{ TestToken = { 0 }; StopProcess = { $true }
+              StartInSession = { param($SessionId, $CommandLine, $WaitMs = 0) $script:FbStarted.Add($CommandLine); $script:FbWaits.Add([int]$WaitMs); if ($CommandLine -match '/start-helper$') { 4000 } else { 4321 } }
+              LastExit = { $script:FbExit } }
+    $fl2 = @(Invoke-OrbitRelaunchPlan -Plan @($fbItem) -Paths $vpaths -Actions $fb2)
+    Add-Result 'Orbit.exe starts but ends with an error within 10 s: the helper starts with the hidden PowerShell at once (waits 10 s only for Orbit.exe)' (
+        $script:FbStarted.Count -eq 2 -and $script:FbStarted[1] -match '-WindowStyle Hidden -File ' -and $script:FbWaits[0] -eq 10000 -and $script:FbWaits[1] -eq 0 -and
+        $fl2[0] -match 'started process 4321.*Orbit\.exe ended with error 5: started with PowerShell') ($fl2 -join ' / ')
+    foreach ($ok in 0, -1, $null) {
+        $script:FbStarted.Clear(); $script:FbExit = $ok
+        $fl3 = @(Invoke-OrbitRelaunchPlan -Plan @($fbItem) -Paths $vpaths -Actions $fb2)
+        Add-Result "Orbit.exe ends well or is still running (exit '$ok'): no second start" ($script:FbStarted.Count -eq 1 -and $fl3[0] -match 'started process 4000' -and $fl3[0] -notmatch 'PowerShell') ($fl3 -join ' / ')
+    }
+    $script:FbStarted.Clear()
+    $fl4 = @(Invoke-OrbitRelaunchPlan -Plan @([pscustomobject]@{ SessionId = 2; User = 'OFFICE\pankaj'; Kind = 'tray'; EndProcs = @((P 131 'Orbit.exe' 'x' $paths.TrayExe 2 $old)); Start = $true; Skip = $null }) -Paths $vpaths -Actions $fb2)
+    Add-Result 'the tray icon is never waited for or retried with PowerShell' ($script:FbStarted.Count -eq 1 -and $script:FbWaits[-1] -eq 0) ($fl4 -join ' / ')
     $launcherKind = Get-OrbitRelaunchKind -Process (P 120 'Orbit.exe' ('"{0}" /start-helper' -f $paths.TrayExe) $paths.TrayExe 2 $old) -Paths $paths
     Add-Result 'a running "Orbit.exe /start-helper" (it ends at once) is not a tray icon' ($null -eq $launcherKind) "$launcherKind"
 

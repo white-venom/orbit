@@ -76,6 +76,8 @@ public static class SessionLauncher {
     [DllImport("wtsapi32.dll", SetLastError = true)] static extern bool WTSQueryUserToken(int sessionId, out IntPtr token);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern int WaitForSingleObject(IntPtr h, int ms);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
     [DllImport("userenv.dll", SetLastError = true)] static extern bool CreateEnvironmentBlock(out IntPtr env, IntPtr token, bool inherit);
     [DllImport("userenv.dll", SetLastError = true)] static extern bool DestroyEnvironmentBlock(IntPtr env);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -135,7 +137,15 @@ public static class SessionLauncher {
 
     // Starts a command line in the session, as its signed-in user, on that user's desktop, with the user's own
     // environment and no window. Does not wait. Returns the new process id, or minus the Windows error code.
-    public static int Start(int sessionId, string commandLine, string workDir) {
+    public static int Start(int sessionId, string commandLine, string workDir) { return Start(sessionId, commandLine, workDir, 0); }
+
+    // The exit code of the process the last Start(..., waitMs > 0) began, when it ended within waitMs; -1 while it was
+    // still running (or when it was not waited for).
+    public static int LastExit = -1;
+
+    // As above; with waitMs > 0 it waits up to that long for the new process to end and keeps its exit code in LastExit.
+    public static int Start(int sessionId, string commandLine, string workDir, int waitMs) {
+        LastExit = -1;
         EnablePrivilege("SeAssignPrimaryTokenPrivilege");
         EnablePrivilege("SeIncreaseQuotaPrivilege");
         IntPtr token;
@@ -156,6 +166,10 @@ public static class SessionLauncher {
                     flags, env, workDir, ref si, out pi);
             if (!ok) return -Marshal.GetLastWin32Error();
             CloseHandle(pi.hThread);
+            if (waitMs > 0 && WaitForSingleObject(pi.hProcess, waitMs) == 0) {
+                uint code;
+                if (GetExitCodeProcess(pi.hProcess, out code)) LastExit = unchecked((int)code);
+            }
             CloseHandle(pi.hProcess);
             return pi.dwProcessId;
         } finally {
@@ -343,12 +357,23 @@ function Invoke-OrbitRelaunchPlan {
             $lines.Add(('{0}: ended the old {1} (process {2}); a current one already runs{3}' -f $who, $what, ($gone -join ', '), $stuckText)); $restarted++; continue
         }
         $newPid = 0
-        try { $newPid = [int](& $Actions.StartInSession $item.SessionId $cmd) } catch { $newPid = -1 }
-        if ($newPid -le 0 -and $item.Kind -eq 'helper' -and $cmd -match '(?i)\s/start-helper$') {
-            # T11: Orbit.exe would not start (missing, or blocked by an antivirus): the hidden PowerShell launch instead.
+        $viaTray = ($item.Kind -eq 'helper' -and $cmd -match '(?i)\s/start-helper$')
+        # "Orbit.exe /start-helper" ends at once: wait up to 10 s for it (the third argument), so an exit with an error is seen.
+        try { $newPid = [int](& $Actions.StartInSession $item.SessionId $cmd $(if ($viaTray) { 10000 } else { 0 })) } catch { $newPid = -1 }
+        $why = $null
+        if ($viaTray -and $newPid -le 0) { $why = 'would not start' }
+        elseif ($viaTray -and $Actions.ContainsKey('LastExit')) {
+            # N6: Orbit.exe started but ended with an error within 10 s (an antivirus stopped it, a broken copy): no helper yet.
+            $code = $null
+            try { $code = & $Actions.LastExit } catch { $code = $null }
+            if ($null -ne $code -and [int]$code -ne 0 -and [int]$code -ne -1) { $why = ('ended with error {0}' -f [int]$code) }
+        }
+        if ($why) {
+            # T11: the hidden PowerShell launch instead. The helper's own mutex keeps it to one helper per session.
             $ps = Get-OrbitRelaunchCommandLine -Kind helper -Paths $Paths -TrayLaunches $false
-            if ($ps) { try { $newPid = [int](& $Actions.StartInSession $item.SessionId $ps) } catch { $newPid = -1 } }
-            if ($newPid -gt 0) { $stuckText += ' (Orbit.exe would not start: started with PowerShell)' }
+            $newPid = 0
+            if ($ps) { try { $newPid = [int](& $Actions.StartInSession $item.SessionId $ps 0) } catch { $newPid = -1 } }
+            if ($newPid -gt 0) { $stuckText += " (Orbit.exe ${why}: started with PowerShell)" }
         }
         if ($newPid -gt 0) {
             $lines.Add(('{0}: {1} restarted with the current files (ended process {2}, started process {3}){4}' -f $who, $what, ($gone -join ', '), $newPid, $stuckText))
@@ -429,7 +454,8 @@ function Invoke-OrbitSessionRelaunch {
         $Actions = @{
             TestToken      = { param($SessionId) [OrbitAgent.SessionLauncher]::TestToken([int]$SessionId) }
             StopProcess    = { param($Process) Stop-OrbitRelaunchProcess -Process $Process }
-            StartInSession = { param($SessionId, $CommandLine) [OrbitAgent.SessionLauncher]::Start([int]$SessionId, [string]$CommandLine, $workDir) }.GetNewClosure()
+            StartInSession = { param($SessionId, $CommandLine, $WaitMs = 0) [OrbitAgent.SessionLauncher]::Start([int]$SessionId, [string]$CommandLine, $workDir, [int]$WaitMs) }.GetNewClosure()
+            LastExit       = { [OrbitAgent.SessionLauncher]::LastExit }
         }
     }
     $plan = @(Get-OrbitRelaunchPlan -Processes $Processes -Sessions $Sessions -SinceUtc $SinceUtc -Paths $Paths)

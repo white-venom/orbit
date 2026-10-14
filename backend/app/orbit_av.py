@@ -62,14 +62,23 @@ _SECRET_ARG = re.compile(
     r"(?i)((?:^|[\s\"'])[/-]{1,2}(?:code|install-?code|password|passwd|pwd|pass|token|secret|key|psk|apikey|api-key|auth|"
     r"authorization|credential)(?:[=:]|\s+))(\"[^\"]*\"|'[^']*'|\S+)"
 )
-_SECRET_KV = re.compile(r"(?i)\b(password|pwd|token|secret|apikey|api_key|code)=([^&\s;\"']+)")
+_SECRET_AUTH = re.compile(r"(?i)(\bauthorization[\"']?\s*[:=]\s*[\"']?)(?:(?:bearer|basic|token)\s+)?[^\s\"',;]+")
+_SECRET_BEARER = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=\-]{6,}")
+# code / password / token ... with = or : (also JSON "code":"X" and a bare "code: X"), any case.
+_SECRET_KV = re.compile(
+    r"(?i)([\"']?\b(?:install[_-]?code|code|password|passwd|pwd|token|secret|apikey|api[_-]?key|access[_-]?token)\b[\"']?\s*[:=]\s*)"
+    r"(\"[^\"]*\"|'[^']*'|[^\s,;&\"'}]+)"
+)
 
 
 def mask_secrets(text: str | None) -> str | None:
-    """'/code=K7P-4QX-M2' -> '/code=***' (also passwords, tokens and keys in a command line)."""
+    """'/code=K7P-4QX-M2' -> '/code=***' (also passwords, tokens, keys, JSON "code":"X", Authorization: Bearer X)."""
     if not text:
         return text
-    return _SECRET_KV.sub(r"\1=***", _SECRET_ARG.sub(r"\1***", text))
+    t = _SECRET_ARG.sub(r"\1***", text)
+    t = _SECRET_AUTH.sub(r"\1***", t)
+    t = _SECRET_BEARER.sub("Bearer ***", t)
+    return _SECRET_KV.sub(r"\1***", t)
 
 
 EVENT_LOG_STATES = ("ok", "missing", "denied", "error")

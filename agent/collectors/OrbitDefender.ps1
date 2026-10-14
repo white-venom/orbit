@@ -29,11 +29,19 @@ $script:OrbitAvCreatorSids = @('S-1-3-0', 'S-1-3-4')
 # Owners that make a folder unsafe: groups of normal users (Everyone, Authenticated Users, Users, INTERACTIVE, Guests,
 # ANONYMOUS, NETWORK, REMOTE INTERACTIVE) and this PC's own accounts that are not administrators.
 $script:OrbitAvLowSids = @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-4', 'S-1-5-32-546', 'S-1-5-7', 'S-1-5-2', 'S-1-5-14')
-# Rights that let an account put or change files in a folder: create files / folders, delete, change permissions,
-# take ownership, generic write / all.
-$script:OrbitAvWriteMask = 0x2 -bor 0x4 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+# Rights that let an account put or change files in a folder: create files / folders (0x2, 0x4), delete the folder or
+# a file in it (0x10000, FILE_DELETE_CHILD 0x40), change permissions (WriteDAC 0x40000), take ownership (WriteOwner
+# 0x80000), generic write / all.
+$script:OrbitAvWriteMask = 0x2 -bor 0x4 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+# The same for a folder ABOVE the excluded one (its parents up to the drive root): creating files there is normal
+# (C:\ProgramData), but deleting or replacing the excluded folder, or changing the parent's permissions, is not.
+$script:OrbitAvAncestorMask = 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
 $script:OrbitAvMeshHosts = @('mesh.orbit')
+# The MeshCentral agent's program in its folder (case does not matter); Orbit's renamed copy, if one is ever set up, goes here.
+$script:OrbitAvMeshPrograms = @('MeshAgent.exe')
 $script:OrbitAvCache = @{}
+# Set by an -Mode Uninstall run that could not take every exclusion off: the installer keeps defender.json then.
+$script:OrbitAvKeepState = $false
 
 function Write-OrbitAvLog {
     # The installer's Write-Log when there is one (install.log); else nothing (the collector prints only JSON).
@@ -123,35 +131,54 @@ function Test-OrbitAvAclSafe {
     # create, change or delete files there, or change its permissions). -ExplicitOnly: only the folder's own entries
     # (its inherited ones were checked on the folder above). Rules: IdentityReference (a SID), FileSystemRights,
     # AccessControlType, IsInherited.
-    param([string]$Owner, $Rules, [switch]$ExplicitOnly, [string[]]$Writers, [string[]]$BadOwners)
+    # -Ancestor: a folder above the excluded one: only the rights that let an account delete or replace the folder below
+    # or change this folder's permissions count (not creating files), and entries that pass on to children only are skipped.
+    param([string]$Owner, $Rules, [switch]$ExplicitOnly, [switch]$Ancestor, [string[]]$Writers, [string[]]$BadOwners)
     if (-not $Owner) { return 'unreadable' }
     if (@($BadOwners) -contains $Owner) { return 'owner' }
+    $mask = if ($Ancestor) { $script:OrbitAvAncestorMask } else { $script:OrbitAvWriteMask }
     foreach ($r in @($Rules)) {
         if ($null -eq $r -or [string]$r.AccessControlType -ne 'Allow') { continue }
         if ($ExplicitOnly -and $r.IsInherited) { continue }
+        if ($Ancestor -and $r.PSObject.Properties['PropagationFlags'] -and (([int]$r.PropagationFlags -band 2) -ne 0)) { continue }   # InheritOnly
         $id = $r.IdentityReference
         $sid = if ($id -is [string]) { $id } else { [string]$id.Value }
         if (@($Writers) -contains $sid -or $script:OrbitAvCreatorSids -contains $sid -or $sid -like 'S-1-5-80-*') { continue }
-        if (([int64]$r.FileSystemRights -band $script:OrbitAvWriteMask) -ne 0) { return 'users_can_write' }
+        if (([int64]$r.FileSystemRights -band $mask) -ne 0) { return 'users_can_write' }
     }
     return $null
 }
 
 function Test-OrbitAvFolderAcl {
-    param([IO.DirectoryInfo]$Dir, [switch]$ExplicitOnly)
+    param([IO.DirectoryInfo]$Dir, [switch]$ExplicitOnly, [switch]$Ancestor)
     $acl = $Dir.GetAccessControl([Security.AccessControl.AccessControlSections]'Owner, Access')
     $owner = $null
     try { $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value } catch { }
     $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-    return Test-OrbitAvAclSafe -Owner $owner -Rules $rules -ExplicitOnly:$ExplicitOnly -Writers (Get-OrbitAvTrustedWriters) -BadOwners (Get-OrbitAvUntrustedOwners)
+    return Test-OrbitAvAclSafe -Owner $owner -Rules $rules -ExplicitOnly:$ExplicitOnly -Ancestor:$Ancestor -Writers (Get-OrbitAvTrustedWriters) -BadOwners (Get-OrbitAvUntrustedOwners)
+}
+
+function Test-OrbitAvAncestors {
+    # The folders above -Start (inclusive, up to the drive root): $null when none is a junction / symbolic link, owned
+    # by a normal user, or open for a normal user to delete from, replace or re-permission; else link | owner |
+    # users_can_write | unreadable (a retargeted junction or a user-writable parent would move the excluded folder).
+    param([IO.DirectoryInfo]$Start)
+    for ($up = $Start; $null -ne $up; $up = $up.Parent) {
+        if ($up.Attributes -band [IO.FileAttributes]::ReparsePoint) { return 'link' }
+        $why = Test-OrbitAvFolderAcl -Dir $up -Ancestor
+        if ($why) { return $why }
+    }
+    return $null
 }
 
 function Get-OrbitAvFolderSafety {
     # Is -Path safe to leave unscanned? $null = yes; else why not: drive_root | system_folder | top_folder | user_folder
     # (never these) | link (the folder or a subfolder is a junction / symbolic link) | owner | users_can_write |
     # unreadable. A folder that doesn't exist yet: the nearest folder above it decides (whoever can write there could
-    # make it). Subfolders are checked too (folders only, -MaxDepth levels, at most -MaxFolders).
-    param([string]$Path, [int]$MaxDepth = 3, [int]$MaxFolders = 400)
+    # make it). The folders ABOVE it, up to the drive root, are checked too (a junction, a normal user as owner, or
+    # rights to delete / replace / re-permission there would move the excluded folder). Subfolders are checked (folders
+    # only, -MaxDepth levels, at most -MaxFolders): a tree that is deeper or bigger than that is 'unreadable', never safe.
+    param([string]$Path, [int]$MaxDepth = 6, [int]$MaxFolders = 400)
     try {
         $forbidden = Get-OrbitAvForbiddenReason $Path
         if ($forbidden) { return $forbidden }
@@ -161,20 +188,27 @@ function Get-OrbitAvFolderSafety {
             while ($null -ne $up -and -not $up.Exists) { $up = $up.Parent }
             if ($null -eq $up -or $up.FullName.Length -le 3) { return 'drive_root' }
             if ($up.Attributes -band [IO.FileAttributes]::ReparsePoint) { return 'link' }
-            return (Test-OrbitAvFolderAcl -Dir $up)
+            $why = Test-OrbitAvFolderAcl -Dir $up
+            if ($why) { return $why }
+            return (Test-OrbitAvAncestors -Start $up.Parent)
         }
         if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { return 'link' }
         $why = Test-OrbitAvFolderAcl -Dir $dir
+        if ($why) { return $why }
+        $why = Test-OrbitAvAncestors -Start $dir.Parent
         if ($why) { return $why }
         $queue = New-Object System.Collections.Queue
         $queue.Enqueue(@($dir, 0))
         $seen = 0
         while ($queue.Count -gt 0) {
             $item = $queue.Dequeue()
-            if ([int]$item[1] -ge $MaxDepth) { continue }
+            if ([int]$item[1] -ge $MaxDepth) {
+                if (@($item[0].GetDirectories()).Count -gt 0) { return 'unreadable' }   # not looked at: not "safe"
+                continue
+            }
             foreach ($c in $item[0].GetDirectories()) {
                 $seen++
-                if ($seen -gt $MaxFolders) { return $null }
+                if ($seen -gt $MaxFolders) { return 'unreadable' }
                 if ($c.Attributes -band [IO.FileAttributes]::ReparsePoint) { return 'link' }
                 $why = Test-OrbitAvFolderAcl -Dir $c -ExplicitOnly
                 if ($why) { return $why }
@@ -211,9 +245,11 @@ function Read-OrbitAvMeshHosts {
 function Get-OrbitAvMeshInfo {
     # The MeshCentral agent's folder and whether it is Orbit's: @{ dir; ours; reason; server }. ours only when the
     # service's program is MeshAgent in its own folder under Program Files (never Program Files itself or Windows) and
-    # the .msh next to it names Orbit's server (mesh.orbit or one of -OrbitHosts). reason: ours | not_installed |
-    # bad_service | bad_folder | no_program | no_msh | not_orbit_mesh. -ImagePath / -ProgramFilesRoots are for the tests.
-    param([string]$Service = 'Mesh Agent', [string[]]$OrbitHosts, [string]$ImagePath, [string[]]$ProgramFilesRoots)
+    # the .msh next to it names ONLY Orbit's servers (mesh.orbit or one of -OrbitHosts: one foreign server in the list
+    # is enough to refuse) and the program is MeshAgent.exe (or a name in -ProgramNames). reason: ours | not_installed |
+    # bad_service | bad_folder | no_program | not_meshagent | no_msh | not_orbit_mesh. -ImagePath / -ProgramFilesRoots
+    # are for the tests.
+    param([string]$Service = 'Mesh Agent', [string[]]$OrbitHosts, [string]$ImagePath, [string[]]$ProgramFilesRoots, [string[]]$ProgramNames = $script:OrbitAvMeshPrograms)
     $out = [ordered]@{ dir = $null; ours = $false; reason = 'not_installed'; server = $null }
     try {
         if (-not $ImagePath) {
@@ -230,12 +266,15 @@ function Get-OrbitAvMeshInfo {
         $inRoot = @($roots | Where-Object { $_ -and (Test-OrbitAvUnder $dir $_) -and ($dir -ine (ConvertTo-OrbitAvPath $_)) }).Count -gt 0
         if (-not $inRoot -or (Get-OrbitAvForbiddenReason $dir)) { $out.reason = 'bad_folder'; return $out }
         if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { $out.reason = 'no_program'; return $out }
+        $leaf = [IO.Path]::GetFileName($exe)
+        if (@($ProgramNames | Where-Object { $_ -and $_ -ieq $leaf }).Count -eq 0) { $out.reason = 'not_meshagent'; return $out }
         $hosts = @(Read-OrbitAvMeshHosts ([IO.Path]::ChangeExtension($exe, '.msh')))
         if ($hosts.Count -eq 0) { $out.reason = 'no_msh'; return $out }
         $out.server = $hosts[0]
         $known = @($script:OrbitAvMeshHosts + @($OrbitHosts) | Where-Object { $_ } | ForEach-Object { ([string]$_).Trim().ToLowerInvariant() })
-        if (@($hosts | Where-Object { $known -contains $_ }).Count -gt 0) { $out.ours = $true; $out.reason = 'ours' }
-        else { $out.reason = 'not_orbit_mesh' }
+        $foreign = @($hosts | Where-Object { $known -notcontains $_ })
+        if ($foreign.Count -eq 0) { $out.ours = $true; $out.reason = 'ours' }
+        else { $out.reason = 'not_orbit_mesh'; $out.server = $foreign[0] }
     } catch { $out.reason = 'bad_service' }
     return $out
 }
@@ -332,6 +371,20 @@ function Test-OrbitAvPathExcluded {
     return $false
 }
 
+function Test-OrbitAvPathListed {
+    # Is there an exclusion for exactly this folder (not one above it)? $true / $false; with a hidden list Defender is
+    # asked (its answer also counts a folder above); $null when it can't be told.
+    param([Parameter(Mandatory = $true)][string]$Path, $List)
+    $p = ConvertTo-OrbitAvPath $Path
+    if (-not $p) { return $null }
+    if ($null -eq $List -or -not $List.Readable) { return (Invoke-OrbitAvMpCmdCheck -Path $p) }
+    foreach ($e in @($List.Paths)) {
+        $x = ConvertTo-OrbitAvPath ([string]$e -replace '\\\*$', '')
+        if ($x -and $x -ieq $p) { return $true }
+    }
+    return $false
+}
+
 function Get-OrbitAvPolicyBlock {
     # 'policy' when Group Policy / MDM makes Defender ignore exclusions made on the PC (DisableLocalAdminMerge = 1);
     # else $null.
@@ -424,14 +477,16 @@ function Get-OrbitAvFixedPaths {
 }
 
 function Remove-OrbitAvPaths {
-    # Remove-MpPreference for these paths; returns the ones still on the list afterwards (Defender asked).
+    # Remove-MpPreference for these paths; returns the ones still on the list afterwards. Only an entry for the folder
+    # itself counts as "left": an administrator's own exclusion of a folder above it is not Orbit's and stays (when
+    # Windows hides the list, Defender is asked and can't tell the two apart).
     param([string[]]$Paths)
     $Paths = @($Paths | Where-Object { $_ })
     if ($Paths.Count -eq 0) { return @() }
     try { Remove-MpPreference -ExclusionPath $Paths -ErrorAction Stop }
     catch { Write-OrbitAvLog "Windows Security: taking Orbit's folders off the allowed list failed: $($_.Exception.Message)" 'WARN' }
     $after = Get-OrbitAvExclusionList
-    return @($Paths | Where-Object { (Test-OrbitAvPathExcluded -Path $_ -List $after) -eq $true })
+    return @($Paths | Where-Object { (Test-OrbitAvPathListed -Path $_ -List $after) -eq $true })
 }
 
 function Set-OrbitDefenderExclusion {
@@ -545,8 +600,8 @@ function Invoke-OrbitDefenderStep {
         # installer's check, security review B7): a folder a normal user made could name other exclusions.
         if ((Get-Command -Name Test-OrbitDataDirOurs -CommandType Function -ErrorAction SilentlyContinue) -and -not (Test-OrbitDataDirOurs)) {
             Write-OrbitAvLog 'Windows Security: the data folder is not Orbit''s own; its record is not used' 'WARN'
-            $prev = $null
-        } else { $prev = Read-OrbitAvState -DataDir $DataDir }
+            $prev = $null; $dirOurs = $false
+        } else { $prev = Read-OrbitAvState -DataDir $DataDir; $dirOurs = $true }
         if ($Mode -eq 'Uninstall') {
             $cands = New-Object System.Collections.Generic.List[string]
             $fixed = @(Get-OrbitAvFixedPaths -ProgramDir $ProgramDir -DataDir $DataDir)
@@ -556,11 +611,20 @@ function Invoke-OrbitDefenderStep {
                 if ($n -and (Test-OrbitAvOwnFolder -Path $n -DataDir $DataDir) -and -not ($cands | Where-Object { $_ -ieq $n })) { $cands.Add($n) }
             }
             $list = Get-OrbitAvExclusionList
-            $present = @($cands | Where-Object { (Test-OrbitAvPathExcluded -Path $_ -List $list -Effective) -ne $false })
+            $script:OrbitAvKeepState = $false
+            # Only an entry for the folder itself is Orbit's (an administrator's exclusion of a parent folder is not).
+            $present = @($cands | Where-Object { (Test-OrbitAvPathListed -Path $_ -List $list) -ne $false })
             if ($present.Count -eq 0) { Write-OrbitAvLog 'Windows Security: no Orbit folders on the allowed list; nothing to remove'; return }
             $left = @(Remove-OrbitAvPaths -Paths $present)
             if ($left.Count -eq 0) { Write-OrbitAvLog "Windows Security: Orbit's $($present.Count) folder(s) removed from the allowed list" }
-            else { Write-OrbitAvLog ("Windows Security: still on the allowed list; remove them by hand (Windows Security > Virus & threat protection > Manage settings > Exclusions) or uninstall again with this or a newer package: " + ($left -join '; ')) 'WARN' }
+            else {
+                # Keep the record (the uninstall keeps defender.json while $script:OrbitAvKeepState is set): a later
+                # uninstall with this or a newer package can still take them off; ProgramData\Orbit stays excluded until then.
+                $keep = [ordered]@{ version = 2; choice = 'off'; status = 'removal_pending'; reason = 'remove_failed'; added_by_orbit = @($left)
+                    checked_at = [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture) }
+                if ($dirOurs -and (Write-OrbitAvState -DataDir $DataDir -State $keep)) { $script:OrbitAvKeepState = $true }
+                Write-OrbitAvLog ("Windows Security: still on the allowed list; remove them by hand (Windows Security > Virus & threat protection > Manage settings > Exclusions) or uninstall again with this or a newer package: " + ($left -join '; ') + $(if ($script:OrbitAvKeepState) { ". $($script:OrbitAvStateFile) is kept in $DataDir so that a later uninstall can finish this." } else { '' })) 'WARN'
+            }
             return
         }
         $choiceOff = [bool]$Skip
@@ -595,6 +659,7 @@ function Invoke-OrbitDefenderStep {
                 'not_orbit_mesh' { "it is not Orbit's (its server is $($mesh.server))" }
                 'no_msh' { 'its settings file (.msh) names no server' }
                 'bad_folder' { 'it is not in a folder of its own under Program Files' }
+                'not_meshagent' { 'its program is not MeshAgent.exe' }
                 default { "it can't be checked ($($mesh.reason))" }
             }
             Write-OrbitAvLog "Windows Security: the MeshCentral agent in $($mesh.dir) is not added: $why" 'WARN'

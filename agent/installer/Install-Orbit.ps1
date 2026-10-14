@@ -1569,7 +1569,10 @@ function Invoke-Uninstall {
     try { Set-HostsEntry -Ip $null } catch { Write-Log "hosts cleanup failed: $($_.Exception.Message)" 'WARN' }
     try { Uninstall-OrbitRootCa } catch { Write-Log "Root CA cleanup failed: $($_.Exception.Message)" 'WARN' }
     # Keep install.log for the record; remove the rest of the data folder.
-    Get-ChildItem -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'install.log' } |
+    # T11: also keep defender.json when an exclusion could not be taken off (a later uninstall can finish it).
+    $keepNames = @('install.log')
+    if ($script:OrbitAvKeepState) { $keepNames += 'defender.json'; Write-Log 'Windows Security: defender.json is kept in the data folder because some exclusions are still on the allowed list' 'WARN' }
+    Get-ChildItem -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue | Where-Object { $keepNames -notcontains $_.Name } |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     Write-Log '=== Orbit uninstall finished ==='
 }

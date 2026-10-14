@@ -9,8 +9,9 @@
 #               user owns it or can write into it or a subfolder; the next install or update takes it off). paths: the
 #               safe folders the installer asked for (never one it refused).
 #   detections  Microsoft Defender events 1116 (found) / 1117 (action taken) of the last 30 days for a file inside
-#               Orbit's own folders: the program and data folders, the MeshCentral agent's folder when it is Orbit's,
-#               the Zabbix agent's folder when it has Orbit's settings. Threat name, action, the file's path and the
+#               Orbit's own folders (the file's path must START with one): the program folder, the data folder's cache and
+#               update folders (not idle\ or clip\), the MeshCentral agent's folder when it is Orbit's, the Zabbix agent's
+#               folder when it has Orbit's settings. Threat name, action, the file's path and the
 #               time only; never the file's contents; passwords, codes and tokens in a command line are masked.
 #               Newest first, at most 20.
 #   exclusion_changes  event 5007 (settings changed) that added or removed an exclusion of an Orbit folder (at most 10).
@@ -36,13 +37,14 @@ function Get-OrbitAvOrbitHosts {
 }
 
 function Get-OrbitAvWatchFolders {
-    # Orbit's own folders (PC Helper): the program and data folders, the MeshCentral agent's folder when it is Orbit's
-    # (-MeshDir, from Get-OrbitAvMeshInfo), the Zabbix agent's folder when it holds Orbit's settings (orbit.conf).
+    # Orbit's own folders (PC Helper): the program folder, the data folder's cache and update folders (admin-only; never
+    # the data folder itself: its idle\ and clip\ let normal users create files), the MeshCentral agent's folder when it
+    # is Orbit's (-MeshDir, from Get-OrbitAvMeshInfo), the Zabbix agent's folder when it holds Orbit's settings (orbit.conf).
     param([string]$ProgramDir = (Join-Path $env:ProgramFiles 'Orbit'), [string]$DataDir = (Join-Path $env:ProgramData 'Orbit'), [string]$MeshDir, [string]$ZabbixDir = (Join-Path $env:ProgramFiles 'Zabbix Agent 2'))
     $zbx = $null
     try { if ($ZabbixDir -and (Test-Path -LiteralPath (Join-Path $ZabbixDir 'zabbix_agent2.d\orbit.conf'))) { $zbx = $ZabbixDir } } catch { }
     $out = @()
-    foreach ($p in @($ProgramDir, $DataDir, $MeshDir, $zbx)) {
+    foreach ($p in @($ProgramDir, (Join-Path $DataDir 'cache'), (Join-Path $DataDir 'update'), $MeshDir, $zbx)) {
         $n = ConvertTo-OrbitAvPath $p
         if ($n -and -not (Get-OrbitAvForbiddenReason $n) -and $out -notcontains $n) { $out += $n }
     }
@@ -50,15 +52,19 @@ function Get-OrbitAvWatchFolders {
 }
 
 function Test-OrbitAvOrbitPath {
-    # True when a Defender path text names a file inside one of Orbit's own folders (a file of the same name elsewhere,
-    # e.g. a MeshAgent.exe in Downloads, is not Orbit's).
+    # True when one resource of a Defender path text (resources are separated by ";", each may start with a "file:_"
+    # style prefix) STARTS with one of Orbit's own folders: a file of the same name elsewhere (a MeshAgent.exe in
+    # Downloads) or a command line that only mentions an Orbit path is not Orbit's.
     param([string]$Text, [string[]]$Folders)
     if (-not $Text) { return $false }
-    $t = $Text.ToLowerInvariant()
-    foreach ($f in @($Folders)) {
-        if (-not $f) { continue }
-        $x = $f.TrimEnd('\').ToLowerInvariant()
-        if ($t.Contains($x + '\') -or $t.EndsWith($x)) { return $true }
+    foreach ($part in ($Text -split ';')) {
+        $t = ($part.Trim() -replace '^[A-Za-z]+:_', '').Trim().Trim('"').ToLowerInvariant()
+        if (-not $t) { continue }
+        foreach ($f in @($Folders)) {
+            if (-not $f) { continue }
+            $x = $f.TrimEnd('\').ToLowerInvariant()
+            if ($t.StartsWith($x + '\') -or $t -eq $x) { return $true }
+        }
     }
     return $false
 }
@@ -69,7 +75,11 @@ function Protect-OrbitAvText {
     if (-not $Text) { return $Text }
     $re = '(?i)((?:^|[\s"''])[/-]{1,2}(?:code|install-?code|password|passwd|pwd|pass|token|secret|key|psk|apikey|api-key|auth|authorization|credential)(?:[=:]|\s+))("[^"]*"|''[^'']*''|\S+)'
     $t = [regex]::Replace($Text, $re, '$1***')
-    return [regex]::Replace($t, '(?i)\b(password|pwd|token|secret|apikey|api_key|code)=([^&\s;"'']+)', '$1=***')
+    # "Authorization: Bearer X" / "Basic X", and a bare "Bearer X".
+    $t = [regex]::Replace($t, '(?i)(\bauthorization["'']?\s*[:=]\s*["'']?)(?:(?:bearer|basic|token)\s+)?[^\s"'',;]+', '$1***')
+    $t = [regex]::Replace($t, '(?i)\bbearer\s+[A-Za-z0-9._~+/=\-]{6,}', 'Bearer ***')
+    # code / password / token ... with = or : (also JSON "code":"X" and a bare "code: X"), any case.
+    return [regex]::Replace($t, '(?i)(["'']?\b(?:install[_-]?code|code|password|passwd|pwd|token|secret|apikey|api[_-]?key|access[_-]?token)\b["'']?\s*[:=]\s*)("[^"]*"|''[^'']*''|[^\s,;&"''}]+)', '$1***')
 }
 
 function Get-OrbitAvEventData {

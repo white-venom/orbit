@@ -119,6 +119,13 @@ def test_secrets_in_command_lines_are_masked() -> None:
     assert m("https://h/x?code=ABC&b=1") == "https://h/x?code=***&b=1"
     assert m("C:\\Program Files\\Orbit\\tray\\Orbit.exe") == "C:\\Program Files\\Orbit\\tray\\Orbit.exe"
     assert m(None) is None
+    # bare code:, JSON "code":"X", Authorization: Bearer X, token= / PASSWORD= in any case
+    assert m("setup.exe code: K7P-4QX-M2 done") == "setup.exe code: *** done"
+    assert m('{"code":"K7P-4QX-M2","a":"b"}') == '{"code":***,"a":"b"}'
+    assert m("curl -H Authorization: Bearer abc.DEF-123 https://h") == "curl -H Authorization: *** https://h"
+    assert m("x --header Bearer abc.DEF-123456") == "x --header Bearer ***"
+    assert m("a.exe TOKEN=abc123 PassWord=hunter2&b=1") == "a.exe TOKEN=*** PassWord=***&b=1"
+    assert "K7P" not in (m("run Install-Code: K7P-4QX") or "")
     raw = _raw([{**_hit("2026-10-12T05:00:00Z"), "path": "C:\\x\\Orbit-Setup.exe /code=K7P-4QX-M2"}])
     cleaned = orbit_av.clean(raw)
     assert cleaned is not None and cleaned["detections"][0]["path"] == "C:\\x\\Orbit-Setup.exe /code=***"
