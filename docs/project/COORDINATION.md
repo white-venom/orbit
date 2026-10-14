@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last: version 0.6.0 (`2a406ce` = `main`, includes 0.5.0) deployed by the new lead | 2026-10-14 16:05 |
+| — (free) | Last: Zabbix templates re-imported + Orbit Setup 0.6.0 on `/get` and the public page (0.6.1 lead) | 2026-10-14 17:50 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
@@ -89,6 +89,7 @@
 ## Log (newest first; one line per finished item)
 | When | Who | Done |
 |---|---|---|
+| 2026-10-14 | 0.6.1 lead | **Live ("make all live", user):** Zabbix templates re-imported from main (Windows, Linux, Sophos, switch; orbit.power, orbit.antivirus, users timeouts). Orbit Setup 0.6.0 uploaded (`/api/setup/download-info` = 0.6.0, SHA-256 65135180…) and the public page https://orbitsetup.vercel.app republished (also the Linux setup script). Still for the user: "Use for new installs" on release 0.6.0 (until then a new PC gets 0.2.6, then the All-devices rollout lifts it). Live lock released. |
 | 2026-10-14 | new lead | **PC Helper 0.6.0 uploaded and rolled out to All devices by the user (~16:05).** By 16:20: DESKTOP-3M2L8UG and DESKTOP-I0ICHHL on 0.6.0 (Zabbix data fresh, remote link OK). Trading PCs (WIN-OBU4J742GQC, WIN-4MAVCETH9KR, DESKTOP-1SN61KF, lab PCs) wait for the MCX close at 23:30 (market-hours guard, by design). Offline PCs update when they come back. WIN-4MAVCETH9KR's updater last checked in 13 Oct 11:05 IST: watch it tomorrow. LAB-02 started for the test, then shut down (not needed). Setup page stays 0.2.6 until the PCs are checked tomorrow. |
 | 2026-10-14 | new lead | **Live: deployed 0.6.0 (`2a406ce` = `main`, with 0.5.0)** via `Update-OrbitVM.ps1 -Ref 2a406ce` from `..\Orbit-r6`. Migrations to 0035; MeshCentral 1.2.6 (restarted once). Health 0.6.0 db ok on 192.168.5.67 + 192.168.72.67; 6 pages 200; MeshLink OK (14/14 linked, 6 online); MeshTls OK; custom.js has the session picker. Door off as planned (`Test-OrbitDoor.ps1` fails only the 4 "door on" checks; host 8444 still has the old VirtualBox NAT rule but the VM drops it without the PROXY line). Live lock released. |
 | 2026-10-14 | orbit-dd (user ran it) | **Live: Zabbix templates re-imported from main** (`aa3c6f9`): only change vs 0.4.0 = orbit.users / orbit.sessions timeout 60 s, orbit.idle 30 s (request 96 relief for WIN-4MAVCETH9KR); the script also created the missing "Orbit - Linux" auto-registration action. The full fix (sessions.ps1 budget) comes with PC Helper 0.6.0. |
