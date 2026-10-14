@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronsRight, ChevronsUpDown, ChevronUp } from 'lucide-react'
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsRight,
+  ChevronsUpDown,
+  ChevronUp,
+  LayoutGrid,
+  Table2,
+} from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { DASH } from '@/lib/format'
 import { Button } from './button'
@@ -56,6 +65,47 @@ function useSideOverflow(): [(el: HTMLDivElement | null) => void, boolean] {
   return [setEl, overflow]
 }
 
+const PAGE_SIZES = [25, 50, 100]
+const ALL = 0 // page-size value for "All"
+type View = 'table' | 'cards'
+
+/** What a list remembers per page: its page size and Cards / Table view. Storage may throw (private window, blocked). */
+function readPrefs(key: string): { size?: number; view?: View } {
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (!raw) return {}
+    const v = JSON.parse(raw) as { size?: unknown; view?: unknown }
+    return {
+      size: typeof v.size === 'number' && v.size >= 0 ? v.size : undefined,
+      view: v.view === 'cards' || v.view === 'table' ? v.view : undefined,
+    }
+  } catch {
+    return {}
+  }
+}
+function writePrefs(key: string, prefs: { size: number; view: View }) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(prefs))
+  } catch {
+    /* not remembered; the list still works */
+  }
+}
+function isPhone(): boolean {
+  try {
+    return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 639px)').matches
+  } catch {
+    return false
+  }
+}
+/** A cell with nothing to show: left out of a card (the table shows the dash instead). */
+function isBlank(v: ReactNode): boolean {
+  return v === null || v === undefined || v === false || v === '' || v === DASH
+}
+/** Action columns have no header text; they go to the card's top-right corner instead of a "label: value" line. */
+function isActionColumn<T>(c: Column<T>): boolean {
+  return c.header === null || c.header === undefined || c.header === false || c.header === '' || /^(actions?|menu)$/i.test(c.key)
+}
+
 export function DataTable<T>({
   rows,
   columns,
@@ -68,7 +118,13 @@ export function DataTable<T>({
   selectedKey,
   caption,
   rowLinked = false,
+  storageKey,
+  listId,
 }: {
+  /** Where the page size and the Cards / Table choice are remembered. Default: the route path (+ `listId`). */
+  storageKey?: string
+  /** Tells two lists on one page apart when `storageKey` is not given. */
+  listId?: string
   rows: T[] | undefined
   columns: Column<T>[]
   rowKey: (row: T) => string | number
@@ -87,6 +143,10 @@ export function DataTable<T>({
 }) {
   const [sort, setSort] = useState(initialSort ?? null)
   const [page, setPage] = useState(0)
+  const prefKey = storageKey ?? `orbit.list:${typeof window === 'undefined' ? '' : window.location.pathname}${listId ? `#${listId}` : ''}`
+  // `pageSize` is the list's default; a remembered choice wins. 0 = All.
+  const [size, setSize] = useState<number>(() => readPrefs(prefKey).size ?? pageSize)
+  const [view, setView] = useState<View>(() => readPrefs(prefKey).view ?? (isPhone() ? 'cards' : 'table'))
   const hasSticky = columns.some((c) => c.sticky)
   const [scrollRef, sideways] = useSideOverflow()
 
@@ -108,9 +168,20 @@ export function DataTable<T>({
     })
   }, [rows, sort, columns])
 
-  const pages = Math.max(1, Math.ceil(sorted.length / pageSize))
+  const perPage = size === ALL ? Math.max(1, sorted.length) : size
+  const pages = Math.max(1, Math.ceil(sorted.length / perPage))
   const safePage = Math.min(page, pages - 1)
-  const visible = sorted.slice(safePage * pageSize, safePage * pageSize + pageSize)
+  const visible = sorted.slice(safePage * perPage, safePage * perPage + perPage)
+  const sizeOptions = PAGE_SIZES.includes(pageSize) || pageSize <= 0 ? PAGE_SIZES : [...PAGE_SIZES, pageSize].sort((a, b) => a - b)
+
+  function choose(next: { size?: number; view?: View }) {
+    const s = next.size ?? size
+    const v = next.view ?? view
+    setSize(s)
+    setView(v)
+    setPage(0)
+    writePrefs(prefKey, { size: s, view: v })
+  }
 
   function toggleSort(key: string) {
     setPage(0)
@@ -120,12 +191,123 @@ export function DataTable<T>({
 
   return (
     <div className="min-w-0">
-      {sideways ? (
+      {rows && rows.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-1.5 text-xs text-muted" data-list-toolbar>
+          <span>
+            {safePage * perPage + 1}–{Math.min(sorted.length, (safePage + 1) * perPage)} of {sorted.length}
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5">
+              Rows
+              <select
+                aria-label="Rows per page"
+                value={size}
+                onChange={(e) => choose({ size: Number(e.target.value) })}
+                className="h-7 rounded-md border border-border bg-surface px-1.5 text-xs text-text"
+              >
+                {sizeOptions.map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+                <option value={ALL}>All</option>
+              </select>
+            </label>
+            <div role="group" aria-label="View" className="flex gap-0.5 rounded-md border border-border p-0.5">
+              {(
+                [
+                  ['table', 'Table', Table2],
+                  ['cards', 'Cards', LayoutGrid],
+                ] as const
+              ).map(([v, label, Icon]) => (
+                <Button
+                  key={v}
+                  size="sm"
+                  variant={view === v ? 'secondary' : 'ghost'}
+                  aria-pressed={view === v}
+                  onClick={() => choose({ view: v })}
+                  className="h-6 gap-1 px-2 text-xs"
+                >
+                  <Icon className="size-3.5" aria-hidden />
+                  {label}
+                </Button>
+              ))}
+            </div>
+            {pages > 1 ? (
+              <div className="flex gap-1">
+                <Button size="icon-sm" variant="ghost" aria-label="Previous page" disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>
+                  <ChevronLeft />
+                </Button>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label="Next page"
+                  disabled={safePage >= pages - 1}
+                  onClick={() => setPage(safePage + 1)}
+                >
+                  <ChevronRight />
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+      {view === 'table' && sideways ? (
         <p className="flex items-center gap-1 border-b border-border px-3 py-1 text-xs text-subtle" aria-hidden data-scroll-hint>
           <ChevronsRight className="size-3.5 shrink-0" />
           Scroll sideways to see every column
         </p>
       ) : null}
+      {view === 'cards' ? (
+        <div className="grid grid-cols-1 gap-2 p-2 sm:grid-cols-2 xl:grid-cols-3">
+          {loading && !rows
+            ? Array.from({ length: 4 }).map((_, i) => <div key={i} className="skeleton h-24 rounded-md" />)
+            : visible.map((row) => {
+                const k = rowKey(row)
+                const selected = selectedKey !== undefined && selectedKey === k
+                const [first, ...rest] = columns
+                const actions = rest.filter(isActionColumn)
+                const fields = rest.filter((c) => !isActionColumn(c))
+                return (
+                  <div
+                    key={k}
+                    data-card
+                    onClick={onRowClick ? () => onRowClick(row) : undefined}
+                    onKeyDown={
+                      onRowClick && !rowLinked
+                        ? (e) => {
+                            if (e.key === 'Enter' && e.target === e.currentTarget) onRowClick(row)
+                          }
+                        : undefined
+                    }
+                    tabIndex={onRowClick && !rowLinked ? 0 : undefined}
+                    className={cn(
+                      'min-w-0 rounded-md border border-border bg-surface p-3 text-sm transition-colors duration-[120ms]',
+                      onRowClick && 'cursor-pointer hover:bg-surface-2',
+                      selected && 'bg-surface-3 shadow-[inset_2px_0_0_var(--primary)]',
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 break-words font-medium">{first ? emptyCell(first.cell(row)) : null}</div>
+                      {actions.length > 0 ? <div className="flex shrink-0 items-center gap-1">{actions.map((c) => <span key={c.key}>{c.cell(row)}</span>)}</div> : null}
+                    </div>
+                    <dl className="mt-2 space-y-1">
+                      {fields.map((c) => {
+                        const v = c.cell(row)
+                        if (isBlank(v)) return null
+                        return (
+                          <div key={c.key} className="flex min-w-0 items-baseline gap-2">
+                            <dt className="w-2/5 max-w-36 shrink-0 text-xs text-muted">{c.header}</dt>
+                            <dd className={cn('min-w-0 flex-1 break-words', c.mono && 'font-mono text-[12.5px]')}>{v}</dd>
+                          </div>
+                        )
+                      })}
+                    </dl>
+                  </div>
+                )
+              })}
+        </div>
+      ) : (
       <div ref={scrollRef} className="overflow-x-auto">
         <table className="w-full border-collapse text-sm">
           {caption ? <caption className="sr-only">{caption}</caption> : null}
@@ -222,28 +404,8 @@ export function DataTable<T>({
           </tbody>
         </table>
       </div>
+      )}
       {!loading && rows && rows.length === 0 ? (empty ?? <EmptyState title="Nothing found" />) : null}
-      {sorted.length > pageSize ? (
-        <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-2 text-xs text-muted">
-          <span>
-            {safePage * pageSize + 1}–{Math.min(sorted.length, (safePage + 1) * pageSize)} of {sorted.length}
-          </span>
-          <div className="flex gap-1">
-            <Button size="icon-sm" variant="ghost" aria-label="Previous page" disabled={safePage === 0} onClick={() => setPage(safePage - 1)}>
-              <ChevronLeft />
-            </Button>
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label="Next page"
-              disabled={safePage >= pages - 1}
-              onClick={() => setPage(safePage + 1)}
-            >
-              <ChevronRight />
-            </Button>
-          </div>
-        </div>
-      ) : null}
     </div>
   )
 }
