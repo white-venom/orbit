@@ -32,6 +32,7 @@ Status key: ✅ done and live · 🟢 done in code (tested; in the ship branch `
 | P2.15 | **Requests 101 + 102** room IP ranges on/off, special PCs kept in a room | | ⚪ after P2.14 |
 | P2.16 | **Request 100** install / update PC Helper on many PCs | | ⚪ after P2.15 |
 | P2.17 | **UI tidy-up, the remaining pages** (pilot + batch 2 done on `feature/ui-tidy`: Overview, Devices, device page, Pending, Alerts) | | 🔨 batches of 3 pages, one helper at a time |
+| P2.18 | **Request 108** server sessions + Users tab: "last used" for disconnected sessions, connection time for active and idle ones | | ⚪ after P2.17 |
 | — | **Blocked on others:** FG-60F access (72, firewall team); outside PCs' port-forward refused (50/65); the user's steps: `psk-only`, admin password + 2-step, key rotation (35, "later"), answers (manik, shared admin password, 1-hour link, Phase 4 questions, room IP ranges, switch SNMP) | | ⏳ |
 
 ## Requests since 4 Oct 2026
@@ -98,6 +99,7 @@ Status key: ✅ done and live · 🟢 done in code (tested; in the ship branch `
 | — | Found by us: MCX trades until 23:55 from November to March | ✅ live since 0.3.0 (6 Oct) | Power, Windows-update and Phase 3 rules now know it. In the ship. |
 | — | Found by us: data clean-up, faster Excel, screenshot size | ✅ live since 0.3.0 (6 Oct) | Nightly clean-up with Settings → Data kept; app-usage Excel 4.1 s → 0.8 s. |
 | — | Found in the lab (L10): a copied PC image keeps the original PC's Orbit identity | ✅ live since 0.3.0 (6 Oct) (server); the agent part with PC Helper 0.6.0 🟢 | Copies are detected and get their own identity (agent 0.3.0 + server + a guide section on copying PC images); the server never lets a copy take over the original's identity or remote link. In the ship. |
+| 108 | (14 Oct) On the server's RDP sessions and Users pages: for a disconnected session show when it was last used; for an active or idle session show how long it has been connected | ⚪ queue P2.18 | Per session: "Last used" (disconnect time, or the last input before it) for disconnected ones; "Connected for" (since logon / reconnect) next to the idle time for active and idle ones. Asked with the question "is a user's app usage on a server the server's CPU?" (answered: yes, that user's share of the server's CPU and RAM). |
 | — | Phase 4 (firewall control) plan | ✅ | `PHASE4-PLAN.md`, about 10 working days; 12 questions for the user in §8 (16 since 6 Oct). |
 | 103 | (14 Oct) EVERY table and list in the whole panel that shows a PC name also shows its user's name (people don't remember DESKTOP-… names), and finds a PC by user name, e.g. "Sujeet Kansal" | ⚪ queue P2.13 (with 98) | The shared PC picker (messages, scripts, power, rollouts, export) and every PC list: the PC Helper name (else the signed-in Windows user) first, the PC name under it; search covers user, PC Helper name and department; RDP servers list the users signed in now. Today: Devices → Columns → User + its search. |
 | 98 | (14 Oct) "Confirm it's you" should last a set time, not every action | 🟢 built 14 Oct on `feature/next`, ships in 0.6.1 | Super-admin choice 5 / 15 / 30 / 60 min (default 30), shown in the dialog; today it is 5 min. |
