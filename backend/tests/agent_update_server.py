@@ -116,6 +116,9 @@ def main() -> int:
         auto_seed=True,
         refresh_seconds=0,
         agent_packages_dir=str(packages),
+        door_ca_dir=str(work / "door-ca"),
+        door_pub_dir=str(work / "door-pub"),
+        door_loop=False,
     )
     engine = make_engine(settings.database_url)
     Base.metadata.create_all(engine)

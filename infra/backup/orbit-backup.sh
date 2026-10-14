@@ -9,6 +9,7 @@
 #                        trends, config, events and inventory are always included)
 #   meshcentral.tar.gz   MeshCentral data + files (device list, agent certs, users)
 #   caddy-data.tar.gz    Caddy local CA (keep it: a new CA means re-trusting the root cert on every PC)
+#   door-ca.tar.gz       the outside door's CA (private key; without it every PC outside needs a new certificate)
 #   n8n.tar.gz           n8n data (only if the n8n container exists)
 #   agent-packages.tar.gz, orbit-releases-packages.tar.gz   signed agent update packages (host-published, uploaded)
 #   orbit-secrets.tar.gz /opt/orbit/.env + rendered configs  (SECRETS: the backup folder is root:orbit 0750)
@@ -66,6 +67,12 @@ $COMPOSE exec -T meshcentral tar czf - -C /opt/meshcentral meshcentral-data mesh
 
 # --- Caddy local CA
 $COMPOSE exec -T caddy tar czf - -C /data caddy > "$work/caddy-data.tar.gz"
+
+# --- the outside door's CA (backend/app/door_ca.py, volume orbit-door-ca). Restore: put the folder back into the
+# volume (owner 10001, key mode 600) before the stack starts; the door-ca job then copies its certificate for Caddy.
+if $COMPOSE exec -T orbit-backend test -d /srv/orbit-door-ca; then
+    $COMPOSE exec -T orbit-backend tar czf - -C /srv orbit-door-ca > "$work/door-ca.tar.gz"
+fi
 
 # --- n8n (phase 5, only if running)
 if [[ -n "$($COMPOSE ps -q n8n 2>/dev/null)" ]]; then

@@ -26,6 +26,7 @@ import { StatusBadge, StatusText } from '@/components/ui/status'
 import { Popover } from '@/components/ui/popover'
 import { useToast } from '@/components/ui/toast'
 import { Mono } from '@/components/domain'
+import { DoorPanel } from '@/components/door-panel'
 import { FirewallDialog } from './firewall-dialog'
 
 function Meter({ label, pct }: { label: string; pct: number | null }) {
@@ -381,6 +382,8 @@ export function FirewallsPage() {
           ))}
         </div>
       )}
+      {/* The outside door (request 71): PCs on other networks through one forwarded port. */}
+      <DoorPanel />
       {editing ? (
         <FirewallDialog
           key={editing === 'new' ? 'new' : editing.id}

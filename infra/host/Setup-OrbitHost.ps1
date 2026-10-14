@@ -107,6 +107,8 @@ Set-StrictMode -Version 2.0
 
 $ScriptVersion = '1.2.0'   # 1.1.0: COM launch permission for the service account (step c2); 1.2.0: PCs on other networks (8444)
 $TaskFolder    = '\Orbit\'
+# The control scripts copied to <VmRoot>\bin (Orbit-DoorGuard.ps1: the outside door's guard, request 71).
+$ControlScripts = @('Orbit-VMControl.ps1', 'OrbitVM.Common.ps1', 'Orbit-DoorGuard.ps1')
 $FwGroup       = 'Orbit'
 $PrivateRanges = @('LocalSubnet', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')
 $SidAdmins     = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
@@ -116,12 +118,12 @@ $SidSystem     = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-
 # Not 443: IIS on this host already serves RD Web Access / RD Gateway there.
 # Device = only from -FirewallSources (syslog and SNMP traps come from firewalls/switches, not from PCs).
 # Outside = from any address: PCs on other networks arrive through the office firewall's port-forward with their
-# public IPs. 8444 is Caddy's agents-only entrance (no dashboard); 10051 is Zabbix (PSK only before it opens).
+# public IPs. 8444 is the outside door (its guard, Orbit-DoorGuard.ps1; no dashboard). Zabbix from outside goes
+# through the door's tunnel, so 10051 stays for the office networks only.
 $FirewallPorts = @(
     @{ Name = 'Orbit - HTTPS dashboard + MeshCentral (TCP 8443)'; Proto = 'TCP'; Port = 8443; Test = $false; Device = $false },
     @{ Name = 'Orbit - Zabbix agents (TCP 10051)';               Proto = 'TCP'; Port = 10051; Test = $false; Device = $false },
     @{ Name = 'Orbit - PCs on other networks, agents only (TCP 8444)'; Proto = 'TCP'; Port = 8444; Test = $false; Device = $false; Outside = $true },
-    @{ Name = 'Orbit - Zabbix agents on other networks (TCP 10051)';   Proto = 'TCP'; Port = 10051; Test = $false; Device = $false; Outside = $true },
     @{ Name = 'Orbit - test VM PCs on other networks (TCP 9444)';      Proto = 'TCP'; Port = 9444; Test = $true; Device = $false; Outside = $true },
     @{ Name = 'Orbit - Syslog from firewalls (UDP 514)';         Proto = 'UDP'; Port = 514;   Test = $false; Device = $true },
     @{ Name = 'Orbit - SNMP traps (UDP 162)';                    Proto = 'UDP'; Port = 162;   Test = $false; Device = $true },
@@ -130,6 +132,7 @@ $FirewallPorts = @(
     @{ Name = 'Orbit - test VM Syslog (UDP 5514)';               Proto = 'UDP'; Port = 5514;  Test = $true; Device = $true },
     @{ Name = 'Orbit - test VM SNMP traps (UDP 5162)';           Proto = 'UDP'; Port = 5162;  Test = $true; Device = $true }
 )
+$RetiredFirewallRules = @('Orbit - Zabbix agents on other networks (TCP 10051)')
 $DeviceSources = if ($FirewallSources) { @($FirewallSources | ForEach-Object { "$_" -split '[,;\s]+' } | Where-Object { $_ }) } else { $PrivateRanges }
 if ($NoTestPorts) { $FirewallPorts = @($FirewallPorts | Where-Object { -not $_.Test }) }
 
@@ -168,6 +171,13 @@ function Write-Section([string]$Title) { Write-Host ''; Write-Host "== $Title ==
 
 function Set-OrbitFirewallRules {
     # Step b: one inbound allow rule per forwarded port (Domain, Private, Public: Ethernet 2 is on Public).
+    # Rules of earlier versions that must go: PCs on other networks reach Zabbix through the outside door's tunnel now
+    # (request 71), so 10051 is no longer open to any address.
+    foreach ($n in $RetiredFirewallRules) {
+        if (Get-NetFirewallRule -DisplayName $n -ErrorAction SilentlyContinue) {
+            Invoke-Step "Remove old rule '$n'" { Get-NetFirewallRule -DisplayName $n -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
+        }
+    }
     foreach ($fp in $FirewallPorts) {
         $n = $fp.Name
         $from = if ($fp.ContainsKey('Outside') -and $fp.Outside) { @('Any') } elseif ($fp.Device) { $DeviceSources } else { $PrivateRanges }
@@ -384,8 +394,8 @@ function Invoke-Main {
         Invoke-Step "Grant $ServiceUser local launch/activation (and VBoxSDS access) on the VirtualBox COM AppIDs" {
             Set-OrbitComPermission -Sid $svcSid
         }
-        Invoke-Step "Copy Orbit-VMControl.ps1 + OrbitVM.Common.ps1 to $VmRoot\bin" {
-            foreach ($f in @('Orbit-VMControl.ps1', 'OrbitVM.Common.ps1')) {
+        Invoke-Step "Copy $($ControlScripts -join ' + ') to $VmRoot\bin" {
+            foreach ($f in $ControlScripts) {
                 Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $VmRoot "bin\$f") -Force
             }
         }
@@ -406,8 +416,8 @@ function Invoke-Main {
     if ($FirewallOnly) {
         Write-Section 'b. Windows Firewall inbound rules (only this step)'
         Set-OrbitFirewallRules
-        Invoke-Step "Copy Orbit-VMControl.ps1 + OrbitVM.Common.ps1 to $VmRoot\bin" {
-            foreach ($f in @('Orbit-VMControl.ps1', 'OrbitVM.Common.ps1')) {
+        Invoke-Step "Copy $($ControlScripts -join ' + ') to $VmRoot\bin" {
+            foreach ($f in $ControlScripts) {
                 Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $VmRoot "bin\$f") -Force
             }
         }
@@ -684,8 +694,8 @@ function Invoke-Main {
         }
         Set-Acl -LiteralPath $VmRoot -AclObject $acl
     }
-    Invoke-Step "Copy Orbit-VMControl.ps1 + OrbitVM.Common.ps1 to $VmRoot\bin" {
-        foreach ($f in @('Orbit-VMControl.ps1', 'OrbitVM.Common.ps1')) {
+    Invoke-Step "Copy $($ControlScripts -join ' + ') to $VmRoot\bin" {
+        foreach ($f in $ControlScripts) {
             $src = Join-Path $PSScriptRoot $f
             if (-not (Test-Path -LiteralPath $src)) { throw "Missing $src (run this script from infra\host of the Orbit repo)." }
             Copy-Item -LiteralPath $src -Destination (Join-Path $VmRoot "bin\$f") -Force

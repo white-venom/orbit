@@ -14,8 +14,11 @@
 
     Watchdog : keeps the autostart VM running. It restarts it after a crash, unless
                control\<vm>.manual-stop exists (the operator stopped it on purpose).
+               It also keeps the outside door's guard (Orbit-DoorGuard.ps1) running while control\door.json says the
+               door is on and its VM runs, so the door comes back by itself after a host restart.
     Request  : handles every control\requests\request-*.json and writes control\results\result-<id>.json.
-               The operator writes requests with Invoke-OrbitVMControl.ps1.
+               The operator writes requests with Invoke-OrbitVMControl.ps1 (door-on / door-off / door-status: the
+               outside door, docs/setup/outside-door-safety.md).
     Shutdown : ACPI power button to every running VM, waits up to 90 s, then saves the state
                of any VM that is still running. Best effort only (see docs/setup/01-admin-one-time.md).
 
@@ -103,6 +106,40 @@ function Stop-OrbitVm([string]$Name, [int]$TimeoutSec = 180) {
     return 'stopped'
 }
 
+# ------------------------------------------------------------------ the outside door's guard
+function Invoke-OrbitDoorCheck {
+    # The door on (control\door.json enabled) and its VM running: the guard must run (started here when it doesn't,
+    # with the VM's loopback rule made sure first). The door off: no guard. Returns a short status text.
+    $cfg = Get-OrbitDoorConfig -ControlDir $ControlDir
+    $running = Get-OrbitDoorGuardProcess -ControlDir $ControlDir
+    if (-not $cfg -or -not $cfg.enabled) {
+        if ($running) { [void](Stop-OrbitDoorGuard -ControlDir $ControlDir); Log 'Door guard stopped (the door is off).' }
+        return 'off'
+    }
+    if ($running) { return "running (pid $($running.Id))" }
+    $vm = [string]$cfg.vm
+    if ($vm -notmatch $VmNameRegex) { return "door.json names no Orbit VM ('$vm')" }
+    if ((Get-OrbitVmState -Name $vm) -ne 'running') { return "waiting for $vm" }
+    try { [void](Set-OrbitDoorRuleLive -Name $vm -PortSet ([string]$cfg.portSet)) } catch { Log "Door: NAT rule check failed: $($_.Exception.Message)" }
+    $p = Start-OrbitDoorGuard -VmRoot $VmRoot -ListenPort ([int]$cfg.listenPort) -UpstreamPort ([int]$cfg.upstreamPort)
+    Log "Door guard started (pid $($p.Id), public port $($cfg.listenPort) -> 127.0.0.1:$($cfg.upstreamPort))."
+    return "started (pid $($p.Id))"
+}
+
+function Set-OrbitDoorConfig([bool]$Enabled, [string]$Vm, [string]$PortSet, [string]$By) {
+    $cfg = [ordered]@{
+        enabled      = $Enabled
+        vm           = $Vm
+        portSet      = $PortSet
+        listenPort   = $script:OrbitDoorPorts[$PortSet]
+        upstreamPort = $script:OrbitPortSets[$PortSet]['outside']
+        changedAt    = (Get-Date -Format s)
+        changedBy    = $By
+    }
+    Set-Content -LiteralPath (Join-Path $ControlDir 'door.json') -Value ($cfg | ConvertTo-Json) -Encoding UTF8
+    return $cfg
+}
+
 # ------------------------------------------------------------------ Watchdog
 function Invoke-Watchdog {
     Log "Watchdog started (VBOX_USER_HOME=$($env:VBOX_USER_HOME))."
@@ -123,6 +160,8 @@ function Invoke-Watchdog {
                     $failures = 0
                 }
             }
+            # The outside door's guard (request 71): kept running while the door is on.
+            try { [void](Invoke-OrbitDoorCheck) } catch { Log "Door guard check failed: $($_.Exception.Message)" }
         } catch {
             $failures++
             Log "ERROR ($failures in a row): $($_.Exception.Message)"
@@ -141,7 +180,7 @@ function Invoke-Watchdog {
 function Invoke-OneRequest($req) {
     $vm = [string]$req.vm
     $act = [string]$req.action
-    $needsVm = @('start', 'stop', 'poweroff', 'register', 'unregister', 'setautostart', 'setports', 'addports', 'delport', 'export')
+    $needsVm = @('start', 'stop', 'poweroff', 'register', 'unregister', 'setautostart', 'setports', 'addports', 'delport', 'export', 'door-on')
     if ($needsVm -contains $act -and $vm -notmatch $VmNameRegex) { throw "Invalid VM name '$vm'." }
 
     switch ($act) {
@@ -218,6 +257,60 @@ function Invoke-OneRequest($req) {
             if ($rule -ne 'outside') { throw "Only the 'outside' rule can be removed this way." }
             if (Remove-OrbitNatRuleLive -Name $vm -Rule $rule) { return "removed rule '$rule' from $vm" }
             return "$vm has no '$rule' rule"
+        }
+        'door-on' {
+            # The outside door (docs/setup/outside-door-safety.md): the VM's "outside" rule on 127.0.0.1 only, then the
+            # door guard on the public port. Kept running by the watchdog from now on (also after a host restart).
+            $s = Get-OrbitVmState -Name $vm
+            if ($s -ne 'running') { throw "VM '$vm' is '$s'. 'door-on' works on a running VM." }
+            $ps = [string]$req.portSet
+            if (@('Main', 'Alt') -notcontains $ps) { throw "portSet must be Main or Alt." }
+            $rule = Set-OrbitDoorRuleLive -Name $vm -PortSet $ps
+            $cfg = Set-OrbitDoorConfig -Enabled $true -Vm $vm -PortSet $ps -By ([string]$req.requestedBy)
+            [void](Stop-OrbitDoorGuard -ControlDir $ControlDir)   # a running one restarts with these settings
+            Start-Sleep -Milliseconds 500
+            $p = Start-OrbitDoorGuard -VmRoot $VmRoot -ListenPort $cfg.listenPort -UpstreamPort $cfg.upstreamPort
+            $deadline = (Get-Date).AddSeconds(20)
+            while ((Get-Date) -lt $deadline -and -not (Test-OrbitPortListening -Port $cfg.listenPort)) {
+                if ($p.HasExited) { break }
+                Start-Sleep -Milliseconds 500
+            }
+            if (-not (Test-OrbitPortListening -Port $cfg.listenPort)) {
+                throw "The door guard did not open port $($cfg.listenPort) (see $VmRoot\logs\doorguard.log). The door stays closed."
+            }
+            Log "Door on ($rule; guard pid $($p.Id))."
+            return "door on: $rule; door guard pid $($p.Id) listening on port $($cfg.listenPort)"
+        }
+        'door-off' {
+            $old = Get-OrbitDoorConfig -ControlDir $ControlDir
+            $ps = if ($old -and $old.portSet) { [string]$old.portSet } else { 'Main' }
+            $vmName = if ($old -and $old.vm) { [string]$old.vm } else { '' }
+            [void](Set-OrbitDoorConfig -Enabled $false -Vm $vmName -PortSet $ps -By ([string]$req.requestedBy))
+            $was = Stop-OrbitDoorGuard -ControlDir $ControlDir
+            Log 'Door off.'
+            return ("door off: " + $(if ($was) { 'guard stopped' } else { 'no guard was running' }) + "; port $($script:OrbitDoorPorts[$ps]) is closed")
+        }
+        'door-status' {
+            $cfg = Get-OrbitDoorConfig -ControlDir $ControlDir
+            $p = Get-OrbitDoorGuardProcess -ControlDir $ControlDir
+            $lines = @()
+            if (-not $cfg) { $lines += 'Door: never turned on (no control\door.json).' }
+            else {
+                $lines += ('Door: {0} (VM {1}, {2}; public port {3} -> 127.0.0.1:{4}; changed {5} by {6})' -f $(if ($cfg.enabled) { 'ON' } else { 'off' }),
+                    $cfg.vm, $cfg.portSet, $cfg.listenPort, $cfg.upstreamPort, $cfg.changedAt, $cfg.changedBy)
+                $lines += ('Guard: ' + $(if ($p) { "running, pid $($p.Id), since $($p.StartTime)" } else { 'not running' }))
+                $lines += ('Port {0} answers: {1}' -f $cfg.listenPort, (Test-OrbitPortListening -Port ([int]$cfg.listenPort)))
+                if ($cfg.vm -match $VmNameRegex) {
+                    $info = Get-OrbitVmInfo -Name ([string]$cfg.vm)
+                    if ($info) {
+                        $r = @(Get-OrbitVmHostPorts -Info $info | Where-Object { $_.Rule -eq 'outside' })
+                        $lines += ('VM rule outside: ' + $(if ($r.Count) { '{0}:{1}' -f $(if ($r[0].HostIp) { $r[0].HostIp } else { 'any address' }), $r[0].HostPort } else { 'none' }))
+                    }
+                }
+            }
+            $log = Join-Path $VmRoot 'logs\doorguard.log'
+            if (Test-Path -LiteralPath $log) { $lines += 'Last guard log lines:'; $lines += @(Get-Content -LiteralPath $log -Tail 5 | ForEach-Object { '  ' + $_ }) }
+            return ($lines -join "`n")
         }
         'export' {
             $s = Get-OrbitVmState -Name $vm

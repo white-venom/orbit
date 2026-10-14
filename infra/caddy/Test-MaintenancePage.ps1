@@ -10,10 +10,14 @@
     With the backend stand-in STOPPED:
       - office: "/" and other page paths give 503 with the "Orbit is being updated" page (and its own CSP);
       - office: /api/devices and /api/health give 503 JSON {"status":"updating",...} with Retry-After: 30;
-      - outside (8444): the allowed /api/agent/... and /api/health give the same 503 JSON; the dashboard path is still 403.
+      - outside door (8444, a PROXY line first as the door guard sends it): /api/health and Orbit Setup's calls give
+        the same 503 JSON; the dashboard path is still 403;
+      - the door's inside end (8445, PROXY line): the agent paths (/api/agent/...) give the 503 JSON; "/" is still 403.
     With the backend stand-in RUNNING: everything is normal again (200 from the backend, the dashboard page is served).
     Prints PASS/FAIL lines; exit code 0 when everything passed.
     Caddy: -CaddyExe, else C:\Users\<you>\tools\caddy\caddy.exe. Without Caddy the test says so and exits 0 (skipped).
+    The door's CA certificate (a throw-away one) needs a Python with the cryptography package (-CertPython, default the
+    repo's backend\.venv); without it the test is skipped. curl 8.2 or newer (--haproxy-clientip).
 
 .EXAMPLE
     .\infra\caddy\Test-MaintenancePage.ps1
@@ -83,10 +87,13 @@ s.serve_forever()
     return $p
 }
 
-function Invoke-Req([string]$Name, [int]$Port, [string]$Path, [string]$Method = 'GET') {
+function Invoke-Req([string]$Name, [int]$Port, [string]$Path, [string]$Method = 'GET', [switch]$Proxy) {
+    # -Proxy: a PROXY protocol line first, as the door guard (8444) and the tunnel (8445) send it.
+    $cargs = @('-sk', '-i', '--max-time', '10', '-X', $Method, '--resolve', "${Name}:${Port}:127.0.0.1")
+    if ($Proxy) { $cargs += @('--haproxy-clientip', '203.0.113.9') }
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
-        $out = @(& curl.exe -sk -i --max-time 10 -X $Method --resolve "${Name}:${Port}:127.0.0.1" "https://${Name}:$Port$Path" 2>$null)
+        $out = @(& curl.exe @cargs "https://${Name}:$Port$Path" 2>$null)
     } finally { $ErrorActionPreference = $old }
     $text = $out -join "`n"
     $code = if ($text -match '^HTTP/\S+ (\d+)') { $Matches[1] } else { '000' }
@@ -97,17 +104,18 @@ function Invoke-Req([string]$Name, [int]$Port, [string]$Path, [string]$Method = 
 function Test-Mode([string]$Mode, [string]$CertDir) {
     $label = "MESH_TLS_MODE=$Mode"
     [Environment]::SetEnvironmentVariable('MESH_TLS_MODE', $Mode, 'Process')
-    $pBackend = Get-FreePort; $pOffice = Get-FreePort; $pOutside = Get-FreePort; $pHttp = Get-FreePort
+    $pBackend = Get-FreePort; $pOffice = Get-FreePort; $pOutside = Get-FreePort; $pInside = Get-FreePort; $pHttp = Get-FreePort
     $ui = Join-Path $Root "ui-$Mode"; New-Item -ItemType Directory -Path $ui | Out-Null
     [IO.File]::WriteAllText((Join-Path $ui 'index.html'), '<html>ORBIT-DASHBOARD</html>')
     $text = [IO.File]::ReadAllText($Caddyfile)
     $orig = $text
     $text = $text.Replace("`tskip_install_trust", "`tskip_install_trust`n`tadmin off`n`thttps_port $pOffice`n`thttp_port $pHttp")
-    $text = $text.Replace(':8444 {', ":$pOutside {")
+    $text = $text.Replace(':8444 {', ":$pOutside {").Replace(':8445 {', ":$pInside {")
+    $text = $text.Replace('/etc/caddy/door/door-ca.crt', $script:DoorCa.Replace('\', '/')).Replace('/var/log/orbit-door/', ($Root.Replace('\', '/') + '/logs-' + $Mode + '/'))
     $text = $text.Replace('orbit-backend:8000', "127.0.0.1:$pBackend")
     $text = $text.Replace('root * /srv/orbit-ui', "root * `"$($ui.Replace('\', '/'))`"")
     if ($CertDir) { $text = $text.Replace('/etc/caddy/mesh-cert/', ($CertDir.Replace('\', '/') + '/')) }
-    if ($text -eq $orig -or $text.Contains(':8444 {') -or $text.Contains('orbit-backend:8000')) { throw 'the test could not adapt the Caddyfile (its layout changed?)' }
+    if ($text -eq $orig -or $text.Contains(':8444 {') -or $text.Contains(':8445 {') -or $text.Contains('orbit-backend:8000') -or $text.Contains('/etc/caddy/door/')) { throw 'the test could not adapt the Caddyfile (its layout changed?)' }
     $testFile = Join-Path $Root "Caddyfile.$Mode"
     [IO.File]::WriteAllText($testFile, $text, (New-Object Text.UTF8Encoding($false)))
     $cpsi = New-Object Diagnostics.ProcessStartInfo($CaddyExe, ('run --config "{0}" --adapter caddyfile' -f $testFile))
@@ -132,15 +140,22 @@ function Test-Mode([string]$Mode, [string]$CertDir) {
             $ok = $r.Code -eq '503' -and $r.Headers -match '(?im)^retry-after: 30' -and $r.Headers -match 'application/json' -and $r.Body.Trim() -eq '{"status":"updating","detail":"Orbit is being updated. Try again in a minute."}'
             Add-Result "$label backend down: office $p is 503 JSON with Retry-After 30" $ok "$($r.Code) $($r.Body.Trim())"
         }
-        foreach ($p in '/api/agent/update-check?key=x', '/api/health', '/api/setup/info?code=K7P4QXM2') {
-            $r = Invoke-Req 'orbit' $pOutside $p
+        foreach ($p in '/api/health', '/api/setup/info?code=K7P4QXM2') {
+            $r = Invoke-Req 'orbit' $pOutside $p -Proxy
             $ok = $r.Code -eq '503' -and $r.Headers -match '(?im)^retry-after: 30' -and $r.Body.Trim() -eq '{"status":"updating","detail":"Orbit is being updated. Try again in a minute."}'
-            Add-Result "$label backend down: outside $p is 503 JSON" $ok "$($r.Code) $($r.Body.Trim())"
+            Add-Result "$label backend down: outside door $p is 503 JSON" $ok "$($r.Code) $($r.Body.Trim())"
         }
-        $r = Invoke-Req 'orbit' $pOutside '/'
+        foreach ($p in '/api/agent/update-check?key=x', '/api/health') {
+            $r = Invoke-Req 'orbit' $pInside $p -Proxy
+            $ok = $r.Code -eq '503' -and $r.Headers -match '(?im)^retry-after: 30' -and $r.Body.Trim() -eq '{"status":"updating","detail":"Orbit is being updated. Try again in a minute."}'
+            Add-Result "$label backend down: the door's inside end $p is 503 JSON" $ok "$($r.Code) $($r.Body.Trim())"
+        }
+        $r = Invoke-Req 'orbit' $pOutside '/' -Proxy
         Add-Result "$label backend down: outside / is still 403, no updating page" ($r.Code -eq '403' -and $r.Body -notmatch 'being updated') "$($r.Code)"
-        $r = Invoke-Req 'orbit' $pOutside '/api/devices'
+        $r = Invoke-Req 'orbit' $pOutside '/api/devices' -Proxy
         Add-Result "$label backend down: outside /api/devices is still 403" ($r.Code -eq '403') "$($r.Code)"
+        $r = Invoke-Req 'orbit' $pInside '/' -Proxy
+        Add-Result "$label backend down: the inside end's / is still 403" ($r.Code -eq '403' -and $r.Body -notmatch 'being updated') "$($r.Code)"
 
         # Backend UP: back to normal.
         $script:backend = Start-Backend $pBackend
@@ -148,9 +163,9 @@ function Test-Mode([string]$Mode, [string]$CertDir) {
         Add-Result "$label backend up: office /api/health is 200 from the backend" ($r.Code -eq '200' -and $r.Body -match 'BACKEND GET /api/health') "$($r.Code)"
         $r = Invoke-Req 'orbit' $pOffice '/'
         Add-Result "$label backend up: / is the dashboard" ($r.Code -eq '200' -and $r.Body -match 'ORBIT-DASHBOARD' -and $r.Body -notmatch 'being updated') "$($r.Code)"
-        $r = Invoke-Req 'orbit' $pOutside '/api/agent/report' 'POST'
-        Add-Result "$label backend up: outside /api/agent/report reaches the backend" ($r.Code -eq '200' -and $r.Body -match 'BACKEND POST /api/agent/report') "$($r.Code)"
-        $r = Invoke-Req 'orbit' $pOutside '/'
+        $r = Invoke-Req 'orbit' $pInside '/api/agent/report' 'POST' -Proxy
+        Add-Result "$label backend up: a tunnelled /api/agent/report reaches the backend" ($r.Code -eq '200' -and $r.Body -match 'BACKEND POST /api/agent/report') "$($r.Code)"
+        $r = Invoke-Req 'orbit' $pOutside '/' -Proxy
         Add-Result "$label backend up: outside / is 403" ($r.Code -eq '403') "$($r.Code)"
     } finally {
         try { if (-not $caddy.HasExited) { $caddy.Kill() } } catch { }
@@ -165,6 +180,33 @@ try {
         N8N_SITE_NAME = 'n8n.orbit'; MESH_TLS_MODE = 'internal'; XDG_DATA_HOME = (Join-Path $Root 'data'); XDG_CONFIG_HOME = (Join-Path $Root 'config')
     }
     foreach ($k in $script:envVars.Keys) { $oldEnv[$k] = [Environment]::GetEnvironmentVariable($k, 'Process'); [Environment]::SetEnvironmentVariable($k, $script:envVars[$k], 'Process') }
+
+    # The door site needs its CA certificate (client_auth trust_pool): a throw-away one.
+    if (-not $CertPython) {
+        Write-Host 'SKIPPED: no Python with the cryptography package (give -CertPython): the door site needs a CA certificate.' -ForegroundColor Yellow
+        exit 0
+    }
+    $script:DoorCa = Join-Path $Root 'door-ca.crt'
+    $caGen = Join-Path $Root 'gen-door-ca.py'
+    $caSrc = @'
+import datetime, sys
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+k = ec.generate_private_key(ec.SECP256R1())
+n = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "door CA (test)")])
+now = datetime.datetime.now(datetime.timezone.utc)
+c = (x509.CertificateBuilder().subject_name(n).issuer_name(n).public_key(k.public_key()).serial_number(x509.random_serial_number())
+     .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=30))
+     .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True).sign(k, hashes.SHA256()))
+open(sys.argv[1], "wb").write(c.public_bytes(serialization.Encoding.PEM))
+print("ok")
+'@
+    [IO.File]::WriteAllText($caGen, $caSrc, (New-Object Text.UTF8Encoding($false)))
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { $cg = @(& $CertPython -I $caGen $script:DoorCa.Replace('\', '/') 2>&1) } finally { $ErrorActionPreference = $old }
+    if (($cg -join ' ') -notmatch 'ok') { throw "door CA for the test: $($cg -join ' ')" }
 
     Test-Mode 'internal' $null
 

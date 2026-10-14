@@ -20,11 +20,16 @@
     .\Invoke-OrbitVMControl.ps1 -Action delport -Name orbit-test -Rule outside
     (undo for PCs on other networks: removes that rule from the running VM)
     .\Invoke-OrbitVMControl.ps1 -Action export -Name orbit-live -TimeoutSec 7200
+    .\Invoke-OrbitVMControl.ps1 -Action door-on -Name orbit-test -PortSet Main
+    (the outside door: the VM's "outside" rule on 127.0.0.1:18444 only, and the door guard on port 8444; it stays on
+     after a host restart. docs/setup/outside-door-safety.md)
+    .\Invoke-OrbitVMControl.ps1 -Action door-off      (closes port 8444: outside PCs go offline, office PCs untouched)
+    .\Invoke-OrbitVMControl.ps1 -Action door-status
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('status', 'start', 'stop', 'poweroff', 'register', 'unregister', 'setautostart', 'setports', 'addports', 'delport', 'export')]
+    [ValidateSet('status', 'start', 'stop', 'poweroff', 'register', 'unregister', 'setautostart', 'setports', 'addports', 'delport', 'export', 'door-on', 'door-off', 'door-status')]
     [string]$Action,
     [ValidateSet('orbit-test', 'orbit-live')][string]$Name,
     [ValidateSet('Main', 'Alt')][string]$PortSet,
@@ -47,8 +52,8 @@ if ($TimeoutSec -le 0) {
     }
 }
 
-if ($Action -ne 'status' -and -not $Name) { throw "-Name is required for action '$Action'." }
-if (@('setports', 'addports') -contains $Action -and -not $PortSet) { throw "-PortSet (Main or Alt) is required for '$Action'." }
+if (@('status', 'door-off', 'door-status') -notcontains $Action -and -not $Name) { throw "-Name is required for action '$Action'." }
+if (@('setports', 'addports', 'door-on') -contains $Action -and -not $PortSet) { throw "-PortSet (Main or Alt) is required for '$Action'." }
 if ($Action -eq 'delport' -and -not $Rule) { throw "-Rule outside is required for 'delport'." }
 
 $requestDir = Join-Path $VmRoot 'control\requests'

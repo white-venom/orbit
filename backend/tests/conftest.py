@@ -88,6 +88,10 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "bootstrap_admin_user": None,
         "bootstrap_admin_password": None,
         "policy_key_dir": str(tmp_path / "policy-key"),
+        # The outside door's CA and its loop (tests/test_door*.py call the loop's steps directly).
+        "door_ca_dir": str(tmp_path / "door-ca"),
+        "door_pub_dir": str(tmp_path / "door-pub"),
+        "door_loop": False,
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)  # type: ignore[call-arg]

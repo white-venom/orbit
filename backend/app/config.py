@@ -123,6 +123,23 @@ class Settings(BaseSettings):
     # Run the MeshCentral sync, job runner and power schedule loops (tests turn them off and call them directly).
     control_loops: bool = True
 
+    # ---- The outside door (request 71, app/door.py, docs/setup/outside-door-safety.md) ----
+    # The door's own CA: its private key (backend only; volume orbit-door-ca, in the nightly backup) and the public
+    # certificate Caddy trusts for client certificates (volume orbit-door-pub, read-only in Caddy).
+    door_ca_dir: str = "./door-ca"
+    door_pub_dir: str = "./door-pub"
+    # Caddy's door logs (handshake errors, the door's requests; volume orbit-door-logs, read-only here). Empty = off.
+    door_log_dir: str = ""
+    # Where a PC's tunnel leads: Caddy's inside-only agent site (Orbit API, MeshCentral agents) and the Zabbix server.
+    door_web_target: str = "caddy:8445"
+    door_zabbix_target: str = "zabbix-server:10051"
+    # How long a PC's door certificate lasts (the PC renews it 30 days before the end).
+    door_cert_days: int = Field(default=90, ge=7, le=397)
+    # Addresses never counted or blocked: the VM's NAT gateway, Docker's networks, this machine (comma separated CIDRs).
+    door_ignore_nets: str = "127.0.0.0/8,10.0.2.0/24,172.16.0.0/12,::1/128"
+    # The door's background loop (log reading, auto-block, alerts, automatic revoke). Tests call it directly.
+    door_loop: bool = True
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
