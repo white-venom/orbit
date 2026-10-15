@@ -177,7 +177,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.users
           delay: 60s
-          timeout: 30s
+          timeout: 60s
           history: 7d
           value_type: TEXT
           description: 'Every user session on the machine (console, graphical, SSH) with state, idle time and per-user CPU %, RAM and top apps, plus machine totals {cpu_count, mem_total_mb}.'
