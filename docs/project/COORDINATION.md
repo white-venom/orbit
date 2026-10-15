@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last: 0.6.3 (`8bdeaff`; main `8ff8afd`) deployed by orbit-9c | 2026-10-15 14:25 |
+| — (free) | Last: orbit-9c released it for the 0.6.1 lead's deploy (main 84c71b4); the Linux remote-control check on ORBIT-LAB-LNX waits for a new install code (the old one is used up) | 2026-10-15 15:05 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
