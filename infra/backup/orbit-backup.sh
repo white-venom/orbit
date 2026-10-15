@@ -10,6 +10,7 @@
 #   meshcentral.tar.gz   MeshCentral data + files (device list, agent certs, users)
 #   caddy-data.tar.gz    Caddy local CA (keep it: a new CA means re-trusting the root cert on every PC)
 #   door-ca.tar.gz       the outside door's CA (private key; without it every PC outside needs a new certificate)
+#   policy-key.tar.gz    the restriction-policy signing key (private; without it PCs distrust a rebuilt server's policies)
 #   n8n.tar.gz           n8n data (only if the n8n container exists)
 #   agent-packages.tar.gz, orbit-releases-packages.tar.gz   signed agent update packages (host-published, uploaded)
 #   orbit-secrets.tar.gz /opt/orbit/.env + rendered configs  (SECRETS: the backup folder is root:orbit 0750)
@@ -72,6 +73,13 @@ $COMPOSE exec -T caddy tar czf - -C /data caddy > "$work/caddy-data.tar.gz"
 # volume (owner 10001, key mode 600) before the stack starts; the door-ca job then copies its certificate for Caddy.
 if $COMPOSE exec -T orbit-backend test -d /srv/orbit-door-ca; then
     $COMPOSE exec -T orbit-backend tar czf - -C /srv orbit-door-ca > "$work/door-ca.tar.gz"
+fi
+
+# --- the restriction-policy signing key (backend policy signing, volume orbit-policy-key). Without it a rebuilt
+# server signs with a new key and every PC distrusts its policy until it gets the new public key. Restore: put the
+# folder back into the volume (owner 10001, key mode 600) before the stack starts.
+if $COMPOSE exec -T orbit-backend test -d /srv/orbit-policy-key; then
+    $COMPOSE exec -T orbit-backend tar czf - -C /srv orbit-policy-key > "$work/policy-key.tar.gz"
 fi
 
 # --- n8n (phase 5, only if running)
