@@ -370,6 +370,10 @@ class RdpSessionOut(BaseModel):
     client_branch_name: str | None
     client_room_name: str | None
     logon_at: Ts
+    # PC Helper times (null when the agent doesn't send them): connected since, disconnected at, last keyboard / mouse.
+    connect_at: Ts | None = None
+    disconnect_at: Ts | None = None
+    last_input_at: Ts | None = None
     idle_seconds: int | None
     ended_at: Ts | None
     processes: list[ProcessOut]
@@ -414,6 +418,9 @@ class DeviceUserOut(BaseModel):
     domain: str | None = None
     state: SessionState
     logon_at: Ts | None = None
+    connect_at: Ts | None = None
+    disconnect_at: Ts | None = None
+    last_input_at: Ts | None = None
     idle_seconds: int | None = None
     # The screen is locked since then (the newest lock of this user with no unlock after it, since the logon; Windows
     # 4800 / 4801 through orbit.logons and Orbit Live). null = not locked, or not known.

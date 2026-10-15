@@ -1,10 +1,36 @@
 // Helpers for the logged-in users view (agent item orbit.users): formatting and the stacked
 // per-user bars on the RDP page. Unknown values render as an em dash, never as 0.
-import { DASH, formatDuration } from './format'
+import { DASH, formatDuration, relativeTime } from './format'
 import { isRdpOnly, type StatusView } from './status'
 import type { DeviceType, DiscoveredBy, DeviceUser, Process, UserApp, UserLoad } from './types'
 
-const USER_TYPES: DeviceType[] = ['pc', 'server', 'rdp_server', 'shared_pc', 'rdp_client']
+interface SessionTimes {
+  state: 'active' | 'idle' | 'disconnected'
+  logon_at?: string | null
+  connect_at?: string | null
+  disconnect_at?: string | null
+  last_input_at?: string | null
+}
+
+function laterTs(a: string | null | undefined, b: string | null | undefined): string | null {
+  if (!a) return b ?? null
+  if (!b) return a
+  return Date.parse(b) > Date.parse(a) ? b : a
+}
+
+/** Request 108: a disconnected session says "Last used 3h ago" (its disconnect time, or the last input when that is
+ *  newer); an active or idle one says "Connected for 2h 5m" (since connect, else logon). null when no time is known. */
+export function sessionTimeText(s: SessionTimes, now: number = Date.now()): string | null {
+  if (s.state === 'disconnected') {
+    const last = laterTs(s.disconnect_at, s.last_input_at)
+    return last ? `Last used ${relativeTime(last, now)}` : null
+  }
+  const since = s.connect_at ?? s.logon_at
+  if (!since || Number.isNaN(Date.parse(since))) return null
+  return `Connected for ${formatDuration((now - Date.parse(since)) / 1000)}`
+}
+
+const USER_TYPES: DeviceType[] =['pc', 'server', 'rdp_server', 'shared_pc', 'rdp_client']
 
 /** Windows machines with the Orbit agent report who is logged in; agentless and network devices don't. */
 export function hasUsersView(d: { type: DeviceType; discovered_by?: DiscoveredBy }): boolean {

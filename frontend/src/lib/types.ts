@@ -435,6 +435,10 @@ export interface RdpSession {
   client_branch_name: string | null
   client_room_name: string | null
   logon_at: Ts
+  /** PC Helper times; null/absent when the agent does not send them. */
+  connect_at?: Ts | null
+  disconnect_at?: Ts | null
+  last_input_at?: Ts | null
   idle_seconds: number | null
   ended_at: Ts | null
   processes: Process[]
@@ -823,6 +827,9 @@ export interface DeviceUser {
   domain: string | null
   state: SessionState
   logon_at: Ts | null
+  connect_at?: Ts | null
+  disconnect_at?: Ts | null
+  last_input_at?: Ts | null
   idle_seconds: number | null
   /** The screen is locked since then (Windows lock / unlock events); null = not locked, or not known. */
   locked_at?: Ts | null

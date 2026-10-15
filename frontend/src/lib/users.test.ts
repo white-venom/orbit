@@ -8,10 +8,25 @@ import {
   formatShare,
   hasUsersView,
   lockedView,
+  sessionTimeText,
   sortUsersByCpu,
   stackSegments,
   stackTotal,
 } from './users'
+
+describe('sessionTimeText (request 108)', () => {
+  const now = Date.parse('2026-10-15T12:00:00Z')
+  it('says "Connected for" for active and idle sessions', () => {
+    expect(sessionTimeText({ state: 'active', connect_at: '2026-10-15T09:55:00Z', logon_at: '2026-10-14T00:00:00Z' }, now)).toBe('Connected for 2h 5m')
+    expect(sessionTimeText({ state: 'idle', logon_at: '2026-10-15T11:30:00Z' }, now)).toBe('Connected for 30m')
+    expect(sessionTimeText({ state: 'active' }, now)).toBeNull()
+  })
+  it('says "Last used" for a disconnected session, using the newer of disconnect and last input', () => {
+    expect(sessionTimeText({ state: 'disconnected', disconnect_at: '2026-10-15T09:00:00Z' }, now)).toBe('Last used 3h ago')
+    expect(sessionTimeText({ state: 'disconnected', disconnect_at: '2026-10-15T09:00:00Z', last_input_at: '2026-10-15T11:00:00Z' }, now)).toBe('Last used 1h ago')
+    expect(sessionTimeText({ state: 'disconnected' }, now)).toBeNull()
+  })
+})
 import type { UserLoad } from './types'
 
 function load(session_id: number, cpu_pct: number | null, mem_pct: number | null = null): UserLoad {

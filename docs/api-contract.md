@@ -274,7 +274,9 @@ Switch = {
 ```
 ```
 DeviceUser = {
-  session_id, username, domain|null, state: session_state, logon_at|null, idle_seconds|null,
+  session_id, username, domain|null, state: session_state, logon_at|null,
+  connect_at|null, disconnect_at|null, last_input_at|null,          // PC Helper times (null: older agent); "Connected for" / "Last used"
+  idle_seconds|null,
   locked_at|null,                    // screen locked since (the user's newest lock, no unlock after it, since the logon)
   client_name|null, client_ip|null,                                   // remote sessions (CLIENTNAME + address)
   client_device_id|null, client_branch_name|null, client_room_name|null,   // client PC matched like RDP sessions
@@ -483,7 +485,8 @@ RdpSession = {
                                      // else what the client reported (see "Agentless RDP-connected PCs")
   client_ip_reported|null,           // the client's own report, only when it differs from client_ip
   client_device_id|null, client_branch_name|null, client_room_name|null,
-  logon_at, idle_seconds|null, ended_at|null,
+  logon_at, connect_at|null, disconnect_at|null, last_input_at|null,   // PC Helper times (null: older agent)
+  idle_seconds|null, ended_at|null,
   processes: [{ name, title|null, cpu_pct|null, mem_mb|null }]
 }
 ```

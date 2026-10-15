@@ -74,6 +74,11 @@ class LiveSession:
     client_ip: str | None = None
     idle_seconds: int | None = None
     processes: list[LiveProcess] = field(default_factory=list)
+    # PC Helper times (orbit.users): when the user connected, when the session was disconnected, the last keyboard or
+    # mouse input. None when the agent doesn't send them.
+    connect_at: datetime | None = None
+    disconnect_at: datetime | None = None
+    last_input_at: datetime | None = None
 
 
 @dataclass
@@ -96,6 +101,9 @@ class LiveUser:
     username: str
     state: str  # session_state
     logon_at: datetime | None = None
+    connect_at: datetime | None = None
+    disconnect_at: datetime | None = None
+    last_input_at: datetime | None = None
     domain: str | None = None
     client_name: str | None = None
     client_ip: str | None = None
@@ -149,6 +157,9 @@ def users_to_sessions(lu: LiveUsers) -> list[LiveSession]:
                 client_ip=u.client_ip,
                 idle_seconds=u.idle_seconds,
                 processes=procs,
+                connect_at=u.connect_at,
+                disconnect_at=u.disconnect_at,
+                last_input_at=u.last_input_at,
             )
         )
     return out

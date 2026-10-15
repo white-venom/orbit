@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { Info, UserX } from 'lucide-react'
 import { absoluteTime, DASH, formatDuration, relativeTime } from '@/lib/format'
 import { sessionStatus } from '@/lib/status'
-import { appItems, formatBytesRate, formatMemMb, formatShare, lockedView, measuredOver, sortUsersByCpu, sumKnown } from '@/lib/users'
+import { appItems, formatBytesRate, formatMemMb, formatShare, lockedView, measuredOver, sessionTimeText, sortUsersByCpu, sumKnown } from '@/lib/users'
 import { clientPlaceText, noClientText } from '@/lib/rdp-hosts'
 import { screensText } from '@/lib/pc-data'
 import type { DeviceDetail, DeviceUser } from '@/lib/types'
@@ -132,7 +132,9 @@ export function UsersTab({ d }: { d: DeviceDetail }) {
             </Tooltip>
           )
         }
-        return <Stack main={<StatusText status={sessionStatus[u.state]} />} sub={u.idle_seconds !== null ? `idle ${formatDuration(u.idle_seconds)}` : null} />
+        // Request 108: "Connected for ..." (active / idle) or "Last used ..." (disconnected), then the idle time.
+        const sub = [sessionTimeText(u), u.idle_seconds !== null ? `idle ${formatDuration(u.idle_seconds)}` : null].filter(Boolean).join(' · ')
+        return <Stack main={<StatusText status={sessionStatus[u.state]} />} sub={sub || null} />
       },
     },
     { key: 'from', header: 'From', sort: (u) => u.client_name ?? '', cell: (u) => <FromCell u={u} />, hideBelow: 'xl' },

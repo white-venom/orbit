@@ -288,6 +288,9 @@ def sync_sessions(db: Session, provider: Provider, device_live: dict[int, Device
             row.client_name = s.client_name
             row.client_ip = s.client_ip  # what the client reported (the API shows the preferred one next to it)
             row.idle_seconds = s.idle_seconds
+            row.connect_at = s.connect_at
+            row.disconnect_at = s.disconnect_at
+            row.last_input_at = s.last_input_at
             row.processes = [
                 {"name": p.name, "title": p.title, "cpu_pct": p.cpu_pct, "mem_mb": p.mem_mb} for p in s.processes
             ]

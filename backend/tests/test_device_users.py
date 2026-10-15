@@ -32,6 +32,8 @@ USERS = {
             "client_name": "BR1-R1-PC01",
             "client_ip": "10.10.1.100",
             "logon_at": "2026-09-25T03:10:02Z",
+            "connect_at": "2026-09-25T03:10:01Z",
+            "last_input_at": "2026-09-25T08:50:35Z",
             "idle_seconds": 28,
             "cpu_pct": 12.5,
             "mem_mb": 4096.4,
@@ -48,6 +50,7 @@ USERS = {
             "username": "Administrator",
             "state": "disconnected",
             "logon_at": "2026-09-22T22:07:36Z",
+            "disconnect_at": "2026-09-23T01:00:00Z",
             "idle_seconds": None,
             "cpu_pct": None,
             "mem_mb": 13108.2,
@@ -103,6 +106,19 @@ def test_map_users_shape_and_limits() -> None:
     assert map_users(None) is None
     empty = map_users(json.dumps({"cpu_count": 0, "mem_total_mb": -1, "users": []}))
     assert empty is not None and empty.users == [] and empty.cpu_count is None and empty.mem_total_mb is None
+
+
+def test_session_times_pass_through() -> None:
+    """Request 108: connect / disconnect / last input reach the user list and the RDP session list."""
+    lu = map_users(json.dumps(USERS))
+    assert lu is not None
+    p, gone = lu.users[0], lu.users[1]
+    assert p.connect_at == datetime(2026, 9, 25, 3, 10, 1, tzinfo=UTC) and p.disconnect_at is None
+    assert p.last_input_at == datetime(2026, 9, 25, 8, 50, 35, tzinfo=UTC)
+    assert gone.disconnect_at == datetime(2026, 9, 23, 1, 0, tzinfo=UTC) and gone.connect_at is None
+    sessions = users_to_sessions(lu)
+    assert sessions[0].connect_at == p.connect_at and sessions[0].last_input_at == p.last_input_at
+    assert sessions[1].disconnect_at == gone.disconnect_at
 
 
 def test_users_to_sessions_falls_back_to_top_apps() -> None:
