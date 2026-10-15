@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last: 0.6.2 (`415e404` = main) deployed by orbit-94 | 2026-10-15 12:45 |
+| — (free) | Last: 0.6.3 (`8bdeaff`; main `8ff8afd`) deployed by orbit-9c | 2026-10-15 14:25 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
@@ -79,7 +79,6 @@
 ## File claims (build session and its helpers; remove your row when committed)
 | Area / files | Owner | Since |
 |---|---|---|
-| **`release/0.6.3`** (`..\Orbit-062`): #108 server-session times (rdp.tsx, device-detail.tsx sessions/users), #103 part 3 (user names: internet-usage, data-usage, disk-health-card, placement, install-codes, device-retired, line-dialog, locations-dialogs, alerts, overview lists, export specs), #105 step 2 (pages + Cards/Table on the remaining lists), #101 + #102 (room IP range switch, keep-in-room; locations/placement backend + a migration), Linux Setup → MeshCentral agent (agent/linux/orbit-linux-setup.py, routers/setup.py), policy key in the nightly backup (infra/backup/orbit-backup.sh) | orbit-94 | 2026-10-15 |
 | **`feature/next`** (`..\Orbit-next`) = 0.6.1 candidate `cff6851`, all four requests built; deploy 15 Oct (see the Log). `..\Orbit-r6` is detached at 9eca87e + the same fixes (test folder) | 0.6.1 lead | 2026-10-14 |
 | **`release/0.6.0`** (`..\Orbit-r6`, pushed): 0.5.0 + 0.6.0, fully tested; **deployed 14 Oct ~16:00 and merged to main**. **`feature/next`** (`..\Orbit-next`): request 98 being built. **`feature/ui-tidy`** (`..\Orbit-ui`): UI pilot + batch 2 committed. All other Phase 2 worktrees were merged and removed on 14 Oct | free for the next session | 2026-10-14 |
 | **Branch `ops/lab-cleanup`** — committed `1145a57`, then the auditor's 4 fixes `14a8eb3` (committed by orbit-d6 on 6 Oct; offline test passed), pushed; waiting for orbit-4b's review + merge | `orbit-b9` | 2026-10-05 |
