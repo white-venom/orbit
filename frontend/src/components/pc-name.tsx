@@ -9,7 +9,7 @@ export function PcUserLine({ user, className }: { user?: string | null; classNam
   const name = user?.trim()
   if (!name) return null
   return (
-    <span className={cn('block max-w-40 truncate text-xs text-subtle sm:max-w-52', className)} title={`User: ${name}`}>
+    <span className={cn('relative block max-w-40 truncate text-xs text-subtle sm:max-w-52', className)} title={`User: ${name}`}>
       <span className="sr-only">User: </span>
       {name}
     </span>
