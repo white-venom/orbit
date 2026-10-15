@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { isValidElement, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -29,12 +31,22 @@ export interface Column<T> {
   sticky?: boolean
   /** The first click sorts biggest first (e.g. data used). */
   sortDescFirst?: boolean
+  /** The name in the toolbar's "Sort by" list when the header isn't plain text (default: the header's text). */
+  sortLabel?: string
   /**
    * Takes the width the other columns leave, so it never makes the table wider than its card. Give the column a
    * minimum width in `className` (e.g. `min-w-30`; below that the table scrolls sideways as usual) and let its
    * content cut itself with "…" (`block truncate`), with the full value in a title or a popover.
    */
   fill?: boolean
+}
+
+/** A column's name for the "Sort by" list: sortLabel, a text header, or a header element's `label` prop (e.g. Hint). */
+function sortName<T>(c: Column<T>): string {
+  if (c.sortLabel) return c.sortLabel
+  if (typeof c.header === 'string') return c.header
+  if (isValidElement<{ label?: unknown }>(c.header) && typeof c.header.props.label === 'string') return c.header.props.label
+  return c.key.charAt(0).toUpperCase() + c.key.slice(1).replace(/_/g, ' ')
 }
 
 const hideCls = { sm: 'max-sm:hidden', md: 'max-md:hidden', lg: 'max-lg:hidden', xl: 'max-xl:hidden', '2xl': 'max-2xl:hidden' } as const
@@ -141,6 +153,7 @@ export function DataTable<T>({
   const [size, setSize] = useState<number>(() => readPrefs(prefKey).size ?? pageSize)
   const [view, setView] = useState<View>(() => readPrefs(prefKey).view ?? 'table')
   const hasSticky = columns.some((c) => c.sticky)
+  const sortable = columns.filter((c) => c.sort)
   const [scrollRef, sideways] = useSideOverflow()
 
   const sorted = useMemo(() => {
@@ -190,6 +203,50 @@ export function DataTable<T>({
             {safePage * perPage + 1}–{Math.min(sorted.length, (safePage + 1) * perPage)} of {sorted.length}
           </span>
           <div className="flex flex-wrap items-center gap-2">
+            {/* "Sort by": the same sort as clicking a column header, also usable in Cards view and when the header
+                row is scrolled away. Only when the list has more than one sortable column. */}
+            {sortable.length > 1 ? (
+              <div className="flex items-center gap-1">
+                <label className="flex items-center gap-1.5">
+                  Sort by
+                  <select
+                    aria-label="Sort by"
+                    value={sort?.key ?? ''}
+                    onChange={(e) => {
+                      const key = e.target.value
+                      setPage(0)
+                      if (!key) {
+                        setSort(null)
+                        return
+                      }
+                      setSort({ key, dir: columns.find((c) => c.key === key)?.sortDescFirst ? 'desc' : 'asc' })
+                    }}
+                    className="h-7 max-w-40 rounded-md border border-border bg-surface px-1.5 text-xs text-text"
+                  >
+                    {sort ? null : <option value="">Default order</option>}
+                    {sortable.map((c) => (
+                      <option key={c.key} value={c.key}>
+                        {sortName(c)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {sort ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={sort.dir === 'asc' ? 'Sorted lowest first: switch to highest first' : 'Sorted highest first: switch to lowest first'}
+                    title={sort.dir === 'asc' ? 'Lowest / A first' : 'Highest / Z first'}
+                    onClick={() => {
+                      setPage(0)
+                      setSort((s) => (s ? { ...s, dir: s.dir === 'asc' ? 'desc' : 'asc' } : s))
+                    }}
+                  >
+                    {sort.dir === 'asc' ? <ArrowUp className="size-3.5" /> : <ArrowDown className="size-3.5" />}
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
             <label className="flex items-center gap-1.5">
               Rows
               <select

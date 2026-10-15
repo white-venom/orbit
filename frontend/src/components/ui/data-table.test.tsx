@@ -96,3 +96,28 @@ describe('DataTable toolbar', () => {
     expect(screen.getByText('1–25 of 60')).toBeInTheDocument()
   })
 })
+
+describe('DataTable "Sort by"', () => {
+  afterEach(() => cleanup())
+  const sortCols: Column<Row>[] = [
+    { key: 'name', header: 'Name', cell: (r) => r.name, sort: (r) => r.name },
+    { key: 'id', header: <span>Number</span>, sortLabel: 'Number', cell: (r) => String(r.id), sort: (r) => r.id, sortDescFirst: true },
+    { key: 'ip', header: 'IP', cell: (r) => r.ip },
+  ]
+
+  it('lists the sortable columns, sorts by the chosen one and flips the direction', () => {
+    render(<DataTable rows={rows.slice(0, 5)} columns={sortCols} rowKey={rowKey} storageKey="s1" />)
+    const select = screen.getByLabelText('Sort by') as HTMLSelectElement
+    expect(Array.from(select.options).map((o) => o.text)).toEqual(['Default order', 'Name', 'Number'])
+    fireEvent.change(select, { target: { value: 'id' } })
+    // "Number" sorts biggest first (sortDescFirst), like a first header click.
+    expect(screen.getAllByRole('row')[1]).toHaveTextContent('PC-4')
+    fireEvent.click(screen.getByLabelText(/switch to lowest first/))
+    expect(screen.getAllByRole('row')[1]).toHaveTextContent('PC-0')
+  })
+
+  it('is not shown when the list has at most one sortable column', () => {
+    render(<DataTable rows={rows.slice(0, 5)} columns={columns} rowKey={rowKey} storageKey="s2" />)
+    expect(screen.queryByLabelText('Sort by')).toBeNull()
+  })
+})
