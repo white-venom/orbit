@@ -1160,6 +1160,9 @@ SetupInfo = { orbit: {version},                                 // the Orbit bac
               package: {version, sha256, size_bytes, filename}|null,     // null: no installer zip on the server yet
               package_linux: {version, sha256, size_bytes, filename}|null,   // the newest Linux agent tarball, for
                                                                  // Orbit Linux Setup (checks size + SHA-256); null: none
+              mesh_id: string|null,   // MeshCentral device group id ("mesh//..."): Orbit Linux Setup passes it to
+                                      // install-orbit-linux.sh --mesh-id (Linux tarball has no Mesh agent). Same code gate
+                                      // as the rest of /setup/info; null: no device group or MeshCentral down (Setup warns)
               limits: {alias: 64, assigned_user: 120, department: 80, asset_tag: 64, notes: 2000, consent_name: 120} }
 EnrollIn  = { code, device_key (1–128), hostname (1–128), alias (1–64), branch_id, room_id,
               assigned_user?, department?, asset_tag?, notes?,   // optional; empty = not given

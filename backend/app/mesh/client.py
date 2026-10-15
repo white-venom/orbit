@@ -480,6 +480,14 @@ class MeshClient:
         nodes, _ = self._orbit_nodes()
         return nodes
 
+    def group_id(self) -> str | None:
+        with self._session() as s:
+            meshes = s.request({"action": "meshes"}, self.call_timeout).get("meshes")
+        for m in meshes if isinstance(meshes, list) else []:
+            if isinstance(m, dict) and isinstance(m.get("_id"), str) and self._wanted(m):
+                return m["_id"]
+        return None
+
     def share_link(
         self,
         node_id: str,

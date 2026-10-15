@@ -87,6 +87,31 @@ def downloads(c: TestClient) -> list[AuditLog]:
         return [r for r in rows if r.detail.get("via") == "setup"]
 
 
+def test_info_gives_the_mesh_group_id_after_the_code_gate(c: TestClient) -> None:
+    from app.mesh.fake import FakeMesh
+
+    fake = FakeMesh()
+    c.app.state.mesh = fake  # type: ignore[attr-defined]
+    anon = new_client(c)
+    code = make_code(c)["code"]
+    assert anon.get("/api/setup/info", params={"code": code}).json()["mesh_id"] == fake.group
+    # The code switch is on by default: no code, no group id (the same 403 as the rest of /setup/info).
+    refused = anon.get("/api/setup/info")
+    assert refused.status_code == 403 and "mesh_id" not in refused.text
+    # No device group in MeshCentral: null, Setup warns.
+    fake.group = None
+    assert anon.get("/api/setup/info", params={"code": code}).json()["mesh_id"] is None
+
+    # MeshCentral down: still null, never an error for the (Windows) Setup.
+    class Down:
+        def group_id(self) -> str:
+            raise RuntimeError("down")
+
+    c.app.state.mesh = Down()  # type: ignore[attr-defined]
+    ok = anon.get("/api/setup/info", params={"code": code})
+    assert ok.status_code == 200 and ok.json()["mesh_id"] is None
+
+
 def test_info_names_the_linux_package(c: TestClient) -> None:
     anon = new_client(c)
     code = make_code(c)["code"]

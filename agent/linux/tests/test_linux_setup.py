@@ -43,6 +43,7 @@ def load_setup():
 S = load_setup()
 
 CODE = 'K7P4QXM2'
+MESH_ID = 'mesh//Ab1$Cd2@Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx2Yz3'
 IDENTITY = 'ab' * 32
 PSK = 'cd' * 32
 
@@ -112,6 +113,7 @@ def setup_info(package):
                     'sections': [{'title': 'What IT can do on this PC', 'items': ['Connect to this PC to help you.']}],
                     'text': ['Connect to this PC to help you.'], 'agree': 'I have read this, and I agree.'},
         'package': None,
+        'mesh_id': MESH_ID,
         'package_linux': {'version': '0.1.0', 'sha256': hashlib.sha256(package).hexdigest(),
                           'size_bytes': len(package), 'filename': 'Orbit-Agent-Linux-0.1.0.tar.gz'},
         'limits': {'alias': 64, 'assigned_user': 120, 'department': 80, 'asset_tag': 64, 'notes': 2000,
@@ -613,9 +615,10 @@ class PinnedHttpsTests(unittest.TestCase):
         os.mkdir(work)
         seen = {}
 
-        def fake_installer(script, server, con, log):
+        def fake_installer(script, server, con, log, mesh_id=None):
             top = os.path.dirname(script)
             seen['server'] = server.ip
+            seen['mesh_id'] = mesh_id
             seen['psk_in_package'] = os.path.isfile(os.path.join(top, 'bin', 'orbit-zabbix.psk'))
             seen['work_folders'] = os.listdir(work)
             with open(S.STATE_FILE, 'w') as f:
@@ -652,6 +655,8 @@ class PinnedHttpsTests(unittest.TestCase):
             self.assertEqual(orbit.calls[2][2].get('os'), 'linux')
             self.assertTrue(seen['psk_in_package'])
             self.assertEqual(seen['server'], '127.0.0.1')
+            self.assertEqual(seen['mesh_id'], MESH_ID)  # install-orbit-linux.sh --mesh-id <the server's group>
+            self.assertNotIn('no MeshCentral device group', out)
             self.assertEqual(seen['work_left'], [])  # the folder with the key is gone
             body, auth = orbit.enrolls[0]
             self.assertEqual(auth, 'Orbit-Agent ' + IDENTITY)
@@ -744,11 +749,30 @@ class PinnedHttpsTests(unittest.TestCase):
             code, out, seen = self.run_setup(orbit, ['--dry-run'] + self.QUIET)
             self.assertEqual(code, S.EXIT_OK, out)
             self.assertIn('Dry run: nothing was downloaded, installed or sent.', out)
+            self.assertIn('--mesh-id ' + MESH_ID, out)
             self.assertEqual(orbit.paths(), ['/api/health', '/api/setup/info'])
             self.assertIsNone(seen['log'])
             self.assertEqual(seen['work_left'], [])
         finally:
             orbit.close()
+
+    def test_no_mesh_group_warns_and_passes_no_id(self):
+        orbit = FakeOrbit()
+        orbit.info['mesh_id'] = None
+        try:
+            code, out, seen = self.run_setup(orbit, self.QUIET)
+            self.assertEqual(code, S.EXIT_OK, out)
+            self.assertIn('no MeshCentral device group', out)
+            self.assertIsNone(seen['mesh_id'])
+            code, out, _ = self.run_setup(orbit, ['--dry-run'] + self.QUIET)
+            self.assertIn('no --mesh-id', out)
+        finally:
+            orbit.close()
+
+    def test_odd_mesh_id_is_not_passed_to_the_installer(self):
+        for bad in ('--evil', 'a b', 'x;rm -rf /', 5, ''):
+            self.assertIsNone(S.mesh_id_of({'mesh_id': bad}), bad)
+        self.assertEqual(S.mesh_id_of({'mesh_id': MESH_ID}), MESH_ID)
 
     def test_wrong_branch_in_quiet_mode(self):
         orbit = FakeOrbit()
