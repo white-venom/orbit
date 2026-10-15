@@ -133,7 +133,8 @@ Rules:
                   exchange: { total, up, degraded, down },   // trading lines
                   internet: { total, up, degraded, down } }, // internet leased + broadband
   firewalls:    { total, ok, warning, critical, unknown },
-  pending_devices: int,
+  pending_devices: int,       // PCs that asked to join themselves (agent / Orbit Setup / PC Helper): not discovered_by "rdp", not unknown
+  rdp_pending_devices: int,   // pending PCs Orbit only saw through Remote Desktop sessions (discovered_by "rdp")
   unknown_devices: int,
   branches: [ { id, name, code, online, total } ],
   recent_events: Event[]   // latest 20
@@ -1445,7 +1446,7 @@ Retention = { kinds: [{ key, label, help, days, default_days, min_days, max_days
     - `not_pending`
     - 404 `room_not_found`
   - Validation: 422 `validation_error`, with an `errors` list.
-- **Pending and unknown devices:** `/devices/pending` also lists scan-found `unknown` devices. Overview `pending_devices` counts only agent devices; `unknown_devices` counts the rest.
+- **Pending and unknown devices:** `/devices/pending` also lists scan-found `unknown` devices. Overview `pending_devices` counts only PCs that asked to join (agent, Orbit Setup, PC Helper); `rdp_pending_devices` counts RDP-only records (`discovered_by: "rdp"`); `unknown_devices` counts the scan finds. The Pending page lists them in three sections: "Asked to join", "Seen only through Remote Desktop", "Unknown devices".
 - **Bulk approve:**
   - The naming rule is tried first, then `room_id`.
   - Skip reasons are `not_found`, `not_pending`, `naming_rule_no_match` and `no_room`.

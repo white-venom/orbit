@@ -147,7 +147,9 @@ def overview(request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep
             critical=fstates.get("critical", 0),
             unknown=fstates.get("unknown", 0),
         ),
-        pending_devices=sum(1 for d in pending if d.type != "unknown"),
+        # "Asked to join": PCs that asked themselves (agent, Orbit Setup, PC Helper). RDP-only records are counted apart.
+        pending_devices=sum(1 for d in pending if d.type != "unknown" and d.discovered_by != "rdp"),
+        rdp_pending_devices=sum(1 for d in pending if d.type != "unknown" and d.discovered_by == "rdp"),
         unknown_devices=sum(1 for d in pending if d.type == "unknown"),
         branches=branches,
         recent_events=events_out(db, scope, visible_events(db, scope)),

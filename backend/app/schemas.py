@@ -287,6 +287,7 @@ class OverviewOut(BaseModel):
     lines: LinesCount
     firewalls: FirewallsCount
     pending_devices: int
+    rdp_pending_devices: int = 0
     unknown_devices: int
     branches: list[BranchCount]
     recent_events: list[EventOut]

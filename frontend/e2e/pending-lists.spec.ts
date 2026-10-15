@@ -1,4 +1,4 @@
-// T5: both lists of the Pending page ("Waiting for approval", "Unknown devices") share one component: a header that
+﻿// T5: both lists of the Pending page ("Waiting for approval", "Unknown devices") share one component: a header that
 // opens and closes the list (count shown, remembered per browser), a search over every visible value, filters in a
 // popover with a chip bar and "Clear", click-to-sort columns, and a per-row actions menu. 1440 and 375 px, light and
 // dark, keyboard. Nothing is changed here (dialogs are cancelled), so the demo data stays as the other specs expect;
@@ -30,8 +30,11 @@ test.describe('Pending lists', () => {
     const all = await waitingRows(page).count()
     expect(all).toBeGreaterThan(1)
 
+    // PCs Orbit only saw through Remote Desktop have their own list below, apart from the ones that asked to join.
+    await expect(page.getByRole('button', { name: /^Seen only through Remote Desktop/ })).toBeVisible()
+
     // The header opens and closes the list; the count is in it; the choice survives a reload.
-    const header = page.getByRole('button', { name: /^Waiting for approval/ })
+    const header = page.getByRole('button', { name: /^Asked to join/ })
     await expect(header).toHaveAttribute('aria-expanded', 'true')
     await expect(header).toContainText(String(all))
     await header.click()
@@ -39,8 +42,8 @@ test.describe('Pending lists', () => {
     await expect(page.getByRole('table', { name: 'Pending devices' })).toHaveCount(0)
     await page.reload()
     await settle(page)
-    await expect(page.getByRole('button', { name: /^Waiting for approval/ })).toHaveAttribute('aria-expanded', 'false')
-    await page.getByRole('button', { name: /^Waiting for approval/ }).click()
+    await expect(page.getByRole('button', { name: /^Asked to join/ })).toHaveAttribute('aria-expanded', 'false')
+    await page.getByRole('button', { name: /^Asked to join/ }).click()
     await expect(waitingRows(page)).toHaveCount(all)
 
     // Search over visible values (the alias, the code's name ...), with a chip and Clear.
@@ -48,27 +51,27 @@ test.describe('Pending lists', () => {
     await search.fill('sales desk 26')
     await expect(waitingRows(page)).toHaveCount(1)
     await expect(waitingRows(page).first()).toContainText('DESKTOP-7GH2K1Q')
-    await expect(page.getByRole('button', { name: /^Waiting for approval/ })).toContainText(`1 of ${all}`)
-    await expect(page.getByRole('group', { name: 'Active filters: Waiting for approval' })).toContainText('Search: “sales desk 26”')
-    await page.getByRole('group', { name: 'Active filters: Waiting for approval' }).getByRole('button', { name: 'Clear' }).click()
+    await expect(page.getByRole('button', { name: /^Asked to join/ })).toContainText(`1 of ${all}`)
+    await expect(page.getByRole('group', { name: 'Active filters: Asked to join' })).toContainText('Search: “sales desk 26”')
+    await page.getByRole('group', { name: 'Active filters: Asked to join' }).getByRole('button', { name: 'Clear' }).click()
     await expect(waitingRows(page)).toHaveCount(all)
     await expect(search).toHaveValue('')
 
     // A filter from the popover: the install code's name.
     await page.getByRole('button', { name: 'Filters' }).first().click()
-    const filters = page.getByRole('dialog', { name: 'Filter: Waiting for approval' })
+    const filters = page.getByRole('dialog', { name: 'Filter: Asked to join' })
     await expect(filters).toBeVisible()
     await filters.getByLabel('Install code').selectOption({ label: 'New PCs in Head Office (1)' })
     await page.keyboard.press('Escape')
     await expect(waitingRows(page)).toHaveCount(1)
-    const chips = page.getByRole('group', { name: 'Active filters: Waiting for approval' })
+    const chips = page.getByRole('group', { name: 'Active filters: Asked to join' })
     await expect(chips).toContainText('Install code: New PCs in Head Office')
     await chips.getByRole('button', { name: 'Remove Install code: New PCs in Head Office' }).click()
     await expect(waitingRows(page)).toHaveCount(all)
 
     // A date range that leaves nothing: the "no match" state offers Clear.
     await page.getByRole('button', { name: 'Filters' }).first().click()
-    await page.getByRole('dialog', { name: 'Filter: Waiting for approval' }).getByLabel('Requested from').fill('2099-01-01')
+    await page.getByRole('dialog', { name: 'Filter: Asked to join' }).getByLabel('Requested from').fill('2099-01-01')
     await page.keyboard.press('Escape')
     await expect(page.getByText('No pending device matches the search or filters')).toBeVisible()
     await page.getByRole('button', { name: 'Clear the search and filters' }).click()
@@ -92,7 +95,7 @@ test.describe('Pending lists', () => {
     // The several-branches checkbox is one of the filters: a chip, and "Clear" turns it off.
     const several = page.getByRole('checkbox', { name: /Only PCs that use RDP servers of several branches/ })
     await several.click()
-    const waitingChips = page.getByRole('group', { name: 'Active filters: Waiting for approval' })
+    const waitingChips = page.getByRole('group', { name: 'Active filters: Asked to join' })
     await expect(waitingChips).toContainText('Uses RDP servers of several branches')
     await waitingChips.getByRole('button', { name: 'Clear' }).click()
     await expect(several).not.toBeChecked()
@@ -181,7 +184,7 @@ test.describe('Pending lists', () => {
     await expect(page.getByRole('searchbox', { name: 'Search devices waiting for approval' })).toBeVisible()
     await expectNoOverflow(page, 'pending lists at 375 px')
     await page.getByRole('button', { name: 'Filters' }).first().click()
-    await expect(page.getByRole('dialog', { name: 'Filter: Waiting for approval' })).toBeVisible()
+    await expect(page.getByRole('dialog', { name: 'Filter: Asked to join' })).toBeVisible()
     await expectNoOverflow(page, 'pending filters at 375 px')
     await page.keyboard.press('Escape')
     await themes(page, 'pending lists at 375 px')

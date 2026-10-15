@@ -134,7 +134,10 @@ export interface Overview {
     internet?: LineCounts
   }
   firewalls: { total: number; ok: number; warning: number; critical: number; unknown: number }
+  /** PCs that asked to join themselves (agent, Orbit Setup, PC Helper). */
   pending_devices: number
+  /** Pending PCs Orbit only saw through Remote Desktop sessions (no agent, nobody asked). */
+  rdp_pending_devices?: number
   unknown_devices: number
   branches: { id: number; name: string; code: string; online: number; total: number }[]
   recent_events: OrbitEvent[]

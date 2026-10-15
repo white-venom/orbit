@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+﻿import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Ban, Check, ExternalLink, EyeOff, FileText, Inbox, MapPinned, MonitorDown, Radar, Wand2 } from 'lucide-react'
@@ -194,7 +194,9 @@ export function PendingPage() {
   const [approveTo, setApproveTo] = useState<DeviceSummary | null>(null)
   const [rejecting, setRejecting] = useState<DeviceSummary | null>(null)
   // The waiting rows the search and the filters leave (null = all): "Select all" and the bulk actions use only these.
-  const [shown, setShown] = useState<Set<number> | null>(null)
+  // Kept per list ("Asked to join" and "Seen only through Remote Desktop"), each with its own search and filters.
+  const [shownAsked, setShownAsked] = useState<Set<number> | null>(null)
+  const [shownRdp, setShownRdp] = useState<Set<number> | null>(null)
   const { can } = useAuth()
   const canManage = can('devices.manage')
   const categories = useCategories(canManage)
@@ -211,10 +213,15 @@ export function PendingPage() {
   const nets = networks.data?.items ?? []
 
   const items = pending.data?.items
-  const allAgentDevices = useMemo(() => items?.filter((d) => d.type !== 'unknown') ?? [], [items])
+  // "Asked to join": PCs that sent their own request (PC Helper, Orbit Setup, the agent). "Seen only through Remote
+  // Desktop": records Orbit made from RDP sessions (discovered_by "rdp"); nobody asked for those.
+  const allAskedDevices = useMemo(() => items?.filter((d) => d.type !== 'unknown' && d.discovered_by !== 'rdp') ?? [], [items])
+  const allRdpDevices = useMemo(() => items?.filter((d) => d.type !== 'unknown' && d.discovered_by === 'rdp') ?? [], [items])
+  const allAgentDevices = useMemo(() => [...allAskedDevices, ...allRdpDevices], [allAskedDevices, allRdpDevices])
   const multiCount = allAgentDevices.filter((d) => d.rdp_multi_branch).length
   // The rows the search, the filters and the several-branches checkbox leave (all of them until the list reports).
-  const agentDevices = shown ? allAgentDevices.filter((d) => shown.has(d.id)) : allAgentDevices
+  const askedShown = shownAsked ? allAskedDevices.filter((d) => shownAsked.has(d.id)) : allAskedDevices
+  const rdpShown = shownRdp ? allRdpDevices.filter((d) => shownRdp.has(d.id)) : allRdpDevices
   const allUnknown = useMemo(() => items?.filter((d) => d.type === 'unknown') ?? [], [items])
   const roomCount = tree.data ? tree.data.reduce((s, b) => s + b.rooms.length, 0) : null
   // PCs whose agent replaced an RDP-connected PC record keep that record's room as a suggestion: when every
@@ -310,13 +317,13 @@ export function PendingPage() {
       else n.add(id)
       return n
     })
-  const allSelected = agentDevices.length > 0 && agentDevices.every((d) => selected.has(d.id))
-  // Bulk approve acts only on rows you can see: a search or filter drops ticked rows it hides.
-  const onShownChange = (keys: (string | number)[]) => {
+  // Bulk approve acts only on rows you can see: a search or filter drops ticked rows it hides (in that list).
+  const onShownChange = (list: 'asked' | 'rdp') => (keys: (string | number)[]) => {
     const keep = new Set(keys.map(Number))
-    setShown(keep)
+    const mine = new Set((list === 'asked' ? allAskedDevices : allRdpDevices).map((d) => d.id))
+    ;(list === 'asked' ? setShownAsked : setShownRdp)(keep)
     setSelected((s) => {
-      const n = new Set([...s].filter((id) => keep.has(id)))
+      const n = new Set([...s].filter((id) => !mine.has(id) || keep.has(id)))
       return n.size === s.size ? s : n
     })
   }
@@ -410,7 +417,8 @@ export function PendingPage() {
     return out
   }
 
-  const cols: Column<DeviceSummary>[] = [
+  // The columns of one waiting list; "Select all" selects the rows that list shows.
+  const colsFor = (listRows: DeviceSummary[]): Column<DeviceSummary>[] => [
     {
       key: 'sel',
       header: (
@@ -418,8 +426,18 @@ export function PendingPage() {
           type="checkbox"
           aria-label="Select all"
           className="size-4 accent-[var(--primary)]"
-          checked={allSelected}
-          onChange={() => setSelected(allSelected ? new Set() : new Set(agentDevices.map((d) => d.id)))}
+          checked={listRows.length > 0 && listRows.every((d) => selected.has(d.id))}
+          onChange={() => {
+            const all = listRows.length > 0 && listRows.every((d) => selected.has(d.id))
+            setSelected((s) => {
+              const n = new Set(s)
+              for (const d of listRows) {
+                if (all) n.delete(d.id)
+                else n.add(d.id)
+              }
+              return n
+            })
+          }}
         />
       ),
       cell: (d) => (
@@ -788,40 +806,23 @@ export function PendingPage() {
     },
   ]
 
-  return (
-    <div className="mx-auto max-w-[1600px]">
-      <PageHeader
-        title="Pending devices"
-        description="New PCs appear here after Orbit is installed, or when they first connect to an RDP server. Approve them and assign a room."
-        actions={
-          <>
-            <Freshness asOf={pending.data?.as_of} onRefresh={() => void pending.refetch()} refreshing={pending.isFetching} />
-            <ExportButton page="pending" params={{ q: waitingQ, multi: multiOnly ? '1' : '' }} />
-            <InstallAgentButton label="Install agent on a PC" />
-          </>
-        }
-      />
-      {pending.isError && !pending.data ? (
-        <Card>
-          <ErrorState error={pending.error} onRetry={() => void pending.refetch()} />
-        </Card>
-      ) : (
-        <div className="flex flex-col gap-5">
+  const renderWaiting = (o: { id: string; title: string; description?: string; rows: DeviceSummary[]; shownRows: DeviceSummary[]; caption: string; searchLabel: string; list: 'asked' | 'rdp'; bar: boolean; empty: ReactNode }) => (
           <PendingListSection
-            id="waiting"
-            title="Waiting for approval"
-            rows={pending.data ? allAgentDevices : undefined}
+            id={o.id}
+            title={o.title}
+            description={o.description}
+            rows={pending.data ? o.rows : undefined}
             loading={pending.isLoading}
-            caption="Pending devices"
-            searchLabel="Search devices waiting for approval"
+            caption={o.caption}
+            searchLabel={o.searchLabel}
             searchText={waitingText}
             filters={waitingFilters}
             date={waitingDate}
-            columns={cols}
+            columns={colsFor(o.shownRows)}
             rowKey={(d) => d.id}
             onRowClick={(d) => toggle(d.id)}
-            onVisibleChange={onShownChange}
-            onSearchChange={setWaitingQ}
+            onVisibleChange={onShownChange(o.list)}
+            onSearchChange={o.list === 'asked' ? setWaitingQ : undefined}
             // The several-branches checkbox is one of the list's filters: a chip, and "Clear" turns it off.
             pageFilter={
               multiOnly
@@ -838,7 +839,7 @@ export function PendingPage() {
             noMatchTitle={
               multiOnly ? 'No pending PC uses servers of several branches' : 'No pending device matches the search or filters'
             }
-            toolbarExtra={
+            toolbarExtra={o.list !== 'asked' ? undefined :
               <Checkbox
                 checked={multiOnly}
                 onCheckedChange={(v) => {
@@ -849,7 +850,7 @@ export function PendingPage() {
               />
             }
             headerActions={
-              selected.size > 0 ? (
+              o.bar && selected.size > 0 ? (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm text-muted">{selected.size} selected</span>
                   <Button size="sm" icon={<Wand2 />} loading={bulk.isPending && bulk.variables === 'naming'} onClick={() => bulk.mutate('naming')}>
@@ -907,14 +908,58 @@ export function PendingPage() {
                 </div>
               ) : null
             }
-            empty={
+            empty={o.empty}
+          />
+  )
+
+  return (
+    <div className="mx-auto max-w-[1600px]">
+      <PageHeader
+        title="Pending devices"
+        description="New PCs appear here after Orbit is installed (Asked to join), or when they first connect to an RDP server. Approve them and assign a room."
+        actions={
+          <>
+            <Freshness asOf={pending.data?.as_of} onRefresh={() => void pending.refetch()} refreshing={pending.isFetching} />
+            <ExportButton page="pending" params={{ q: waitingQ, multi: multiOnly ? '1' : '' }} />
+            <InstallAgentButton label="Install agent on a PC" />
+          </>
+        }
+      />
+      {pending.isError && !pending.data ? (
+        <Card>
+          <ErrorState error={pending.error} onRetry={() => void pending.refetch()} />
+        </Card>
+      ) : (
+        <div className="flex flex-col gap-5">
+          {renderWaiting({
+            id: 'waiting',
+            title: 'Asked to join',
+            description: 'PCs that asked to join Orbit themselves (Orbit Setup, PC Helper or the agent). Approve them and assign a room.',
+            rows: allAskedDevices,
+            shownRows: askedShown,
+            caption: 'Pending devices',
+            searchLabel: 'Search devices waiting for approval',
+            list: 'asked',
+            bar: allAskedDevices.some((d) => selected.has(d.id)) || !allRdpDevices.some((d) => selected.has(d.id)),
+            empty: (
               <EmptyState icon={<Inbox />} title="No pending devices">
                 Install Orbit on a new PC with Orbit Setup and it appears here within 1–2 minutes, with the details it
                 was given.
               </EmptyState>
-            }
-          />
-
+            ),
+          })}
+          {renderWaiting({
+            id: 'waiting-rdp',
+            title: 'Seen only through Remote Desktop',
+            description: 'Orbit saw these PCs connect to an RDP server. They did not ask to join and have no agent. Approve the ones you want to keep.',
+            rows: allRdpDevices,
+            shownRows: rdpShown,
+            caption: 'PCs seen through Remote Desktop',
+            searchLabel: 'Search PCs seen through Remote Desktop',
+            list: 'rdp',
+            bar: !allAskedDevices.some((d) => selected.has(d.id)) && allRdpDevices.some((d) => selected.has(d.id)),
+            empty: <EmptyState title="No PCs seen only through Remote Desktop" />,
+          })}
           <PendingListSection
             id="unknown"
             title="Unknown devices"

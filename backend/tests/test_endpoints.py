@@ -22,6 +22,7 @@ def test_overview_shape(admin: TestClient) -> None:
         "lines",
         "firewalls",
         "pending_devices",
+        "rdp_pending_devices",
         "unknown_devices",
         "branches",
         "recent_events",
@@ -63,7 +64,12 @@ def test_overview_shape(admin: TestClient) -> None:
         "internet": {"total": 5, "up": 4, "degraded": 1, "down": 0},
     }
     assert ov["firewalls"]["total"] == 4 and ov["firewalls"]["warning"] == 1
-    assert ov["pending_devices"] == 7 and ov["unknown_devices"] == 3
+    # The banner counts split like the Pending page: asked to join / seen only through Remote Desktop / scan finds.
+    pend = admin.get("/api/devices/pending").json()["items"]
+    asked = [d for d in pend if d["type"] != "unknown" and d["discovered_by"] != "rdp"]
+    rdp_only = [d for d in pend if d["type"] != "unknown" and d["discovered_by"] == "rdp"]
+    assert ov["pending_devices"] == len(asked) and ov["rdp_pending_devices"] == len(rdp_only)
+    assert ov["pending_devices"] + ov["rdp_pending_devices"] == 7 and ov["unknown_devices"] == 3
     # The trading-LAN PC reports LAN only, which is normal there: counted apart, not as a warning.
     assert ov["internet"]["lan_only_expected"] >= 1
     assert [b["code"] for b in ov["branches"]] == ["HO", "BR1", "BR2", "BR3"]

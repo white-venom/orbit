@@ -93,7 +93,7 @@ export function OverviewPage() {
         </Card>
       ) : (
         <>
-          {d && (d.pending_devices > 0 || d.unknown_devices > 0) && can('devices.manage') ? (
+          {d && (d.pending_devices > 0 || (d.rdp_pending_devices ?? 0) > 0 || d.unknown_devices > 0) && can('devices.manage') ? (
             <Link
               to="/pending"
               className="mb-4 flex items-center gap-3 rounded-lg bg-warn-soft px-4 py-2.5 text-base text-warn transition-colors duration-[120ms] hover:bg-warn-soft/70 max-sm:min-h-11"
@@ -105,6 +105,11 @@ export function OverviewPage() {
                     <span key="p">
                       <strong className="font-semibold">{d.pending_devices}</strong>{' '}
                       {d.pending_devices === 1 ? 'new device is' : 'new devices are'} waiting for approval
+                    </span>
+                  ) : null,
+                  (d.rdp_pending_devices ?? 0) > 0 ? (
+                    <span key="r">
+                      <strong className="font-semibold">{d.rdp_pending_devices}</strong> seen through Remote Desktop
                     </span>
                   ) : null,
                   d.unknown_devices > 0 ? (
