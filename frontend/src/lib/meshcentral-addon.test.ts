@@ -183,3 +183,59 @@ describe('MeshCentral guest page add-on: checking the running desktop when it op
     expect(seen).toHaveLength(2)
   })
 })
+
+describe('MeshCentral guest page add-on: Ctrl+Alt+Del button', () => {
+  type CadWindow = { desktop?: { State: number } | null; sendCAD?: () => void; updateDesktopButtons?: () => void }
+  const cw = window as unknown as CadWindow
+
+  /** A guest page toolbar like 1.2.6's: Disconnect, then the key list (hidden on view-only links). */
+  function toolbar(path: string, opts: { state: number; viewOnly?: boolean }) {
+    window.history.replaceState(null, '', path)
+    document.body.innerHTML =
+      '<div><span id="connectbutton1span"></span><span id="disconnectbutton1span"><input type="button" value="Disconnect"></span></div>' +
+      `<select id="deskkeys" style="${opts.viewOnly ? 'display:none' : ''}"><option value="10">Ctrl+Alt+Del</option></select>`
+    const sent: string[] = []
+    cw.desktop = { State: opts.state }
+    cw.sendCAD = () => sent.push('cad')
+    cw.updateDesktopButtons = () => undefined
+    new Function(addon)()
+    const button = document.getElementById('orbitCadButton') as HTMLInputElement | null
+    return { sent, button, span: document.getElementById('orbitCadButtonSpan') }
+  }
+
+  afterEach(() => {
+    document.body.innerHTML = ''
+    delete cw.desktop
+    delete cw.sendCAD
+    delete cw.updateDesktopButtons
+  })
+
+  it('sits right after Disconnect on every remote link and sends Ctrl+Alt+Del while connected', () => {
+    const { sent, button, span } = toolbar('/sharing?c=abc', { state: 3 })
+    expect(button?.value).toBe('Ctrl+Alt+Del')
+    expect(span?.previousElementSibling?.id).toBe('disconnectbutton1span')
+    expect(span?.style.display).toBe('')
+    button!.click()
+    expect(sent).toEqual(['cad'])
+  })
+
+  it('stays hidden and sends nothing when not connected, and appears once MeshCentral connects', () => {
+    const { sent, button, span } = toolbar('/sharing?c=abc', { state: 0 })
+    expect(span?.style.display).toBe('none')
+    button!.click()
+    expect(sent).toEqual([])
+    cw.desktop = { State: 3 }
+    cw.updateDesktopButtons!()
+    expect(span?.style.display).toBe('')
+  })
+
+  it('is not shown on a view-only link', () => {
+    const { span } = toolbar('/sharing?c=abc', { state: 3, viewOnly: true })
+    expect(span?.style.display).toBe('none')
+  })
+
+  it('does nothing outside the guest page', () => {
+    const { button } = toolbar('/other', { state: 3 })
+    expect(button).toBeNull()
+  })
+})

@@ -24,6 +24,71 @@
  * It does nothing on other pages, without tsid / orbit=console, or for Intel AMT (hardware) desktops. Plain ES5.
  * Tests: frontend/src/lib/meshcentral-addon.test.ts.
  */
+
+/* Ctrl+Alt+Del button (user, 15 Oct 2026). On a remote desktop the viewer's own Windows keeps Ctrl+Alt+Del for itself,
+ * so a locked remote screen can't be opened from the keyboard. MeshCentral 1.2.6's guest page can send it (sendCAD() ->
+ * desktop.m.sendcad()), but only from a small key list on the second toolbar line. This puts a "Ctrl+Alt+Del" button
+ * right after Disconnect, on every remote link. It shows only while the desktop is connected with control: a view-only
+ * link (MeshCentral hides its key list there) gets none. */
+(function () {
+  'use strict';
+  if (!/\/sharing$/.test(window.location.pathname)) { return; }
+  var ID = 'orbitCadButton';
+
+  function sendCad() {
+    var d = window.desktop;
+    if (!d || d.State !== 3) { return; }
+    if (typeof window.sendCAD === 'function') { window.sendCAD(); return; }
+    if (d.m && typeof d.m.sendcad === 'function') { d.m.sendcad(); }
+  }
+
+  function sync() {
+    var b = document.getElementById(ID);
+    if (!b) { return; }
+    var keys = document.getElementById('deskkeys');
+    var viewOnly = !!(keys && keys.style.display === 'none');
+    var d = window.desktop;
+    var connected = !!(d && d.State === 3);
+    b.parentNode.style.display = connected && !viewOnly ? '' : 'none';
+    b.disabled = !connected;
+  }
+
+  function add() {
+    if (document.getElementById(ID)) { return true; }
+    var anchor = document.getElementById('disconnectbutton1span');
+    if (!anchor || !anchor.parentNode) { return false; }
+    var span = document.createElement('span');
+    span.id = ID + 'Span';
+    span.appendChild(document.createTextNode(' '));
+    var b = document.createElement('input');
+    b.type = 'button';
+    b.id = ID;
+    b.value = 'Ctrl+Alt+Del';
+    b.title = 'Send Ctrl+Alt+Del to the remote computer (your own keyboard can\'t: your Windows keeps it)';
+    b.onclick = sendCad;
+    b.onkeypress = function () { return false; };
+    b.onkeydown = function () { return false; };
+    span.appendChild(b);
+    anchor.parentNode.insertBefore(span, anchor.nextSibling);
+    // MeshCentral redraws its buttons in updateDesktopButtons(); follow it, and check once a second as a fallback.
+    var original = window.updateDesktopButtons;
+    if (typeof original === 'function' && original.orbitCad !== true) {
+      var wrapped = function () { var r = original.apply(this, arguments); sync(); return r; };
+      wrapped.orbitCad = true;
+      window.updateDesktopButtons = wrapped;
+    }
+    sync();
+    window.setInterval(sync, 1000);
+    return true;
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', add);
+  } else {
+    add();
+  }
+})();
+
 (function () {
   'use strict';
   if (!/\/sharing$/.test(window.location.pathname)) { return; }
