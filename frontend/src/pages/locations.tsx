@@ -192,8 +192,10 @@ export function LocationsPage() {
         <span className="flex items-center gap-2">
           <DeviceTypeIcon type={d.type} />
           <span className="flex min-w-0 flex-col leading-tight">
-            <Mono className="font-medium text-text">{d.hostname}</Mono>
-            <PcUserLine user={d.user_name ?? d.logged_in_user} />
+            <span className="block max-w-40 truncate font-mono text-[12.5px] font-medium text-text sm:max-w-40" title={d.hostname}>
+              {d.hostname}
+            </span>
+            <PcUserLine user={d.user_name ?? d.logged_in_user} className="sm:max-w-40" />
           </span>
         </span>
       ),
