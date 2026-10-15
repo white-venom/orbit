@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last: main `4342d81` deployed by the 0.6.1 lead (device page Back fix); the lead's live-fix script was refused by the permission check, so the user runs it (Documents\Orbit-Ops\Run-OrbitFixes.ps1) | 2026-10-15 15:22 |
+| — (free) | Last: main `4342d81` (Back fix). The lead's live-fix script is refused by auto mode; the user runs Documents\Orbit-Ops\Run-OrbitFixes.ps1 | 2026-10-15 15:42 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
