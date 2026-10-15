@@ -26,9 +26,19 @@ export const onlineStatus: Record<OnlineState, StatusView> = {
 /** A retired device reports nothing any more: its status says so (neutral), never "Unknown". */
 export const retiredStatus: StatusView = { kind: 'unknown', label: 'Retired' }
 
+/**
+ * Online only through MeshCentral: its monitoring agent (Zabbix) is silent, so Orbit has no fresh data, but the PC is
+ * on and remote control works (request 117). Never "Offline".
+ */
+export const monitoringMissingStatus: StatusView = { kind: 'warn', label: 'Online, monitoring agent missing' }
+export const MONITORING_MISSING_HINT =
+  'The PC is on and remote control works, but its monitoring agent (Zabbix) sends nothing, so CPU, users, internet and software are not current. Run Orbit Setup again on the PC, or start the "Zabbix Agent 2" service.'
+
 /** The status to show for a device: "Retired" for a retired one, else Online / Offline / Unknown. */
-export function deviceStatus(d: { online: OnlineState; state?: DeviceState }): StatusView {
-  return d.state === 'retired' ? retiredStatus : onlineStatus[d.online]
+export function deviceStatus(d: { online: OnlineState; state?: DeviceState; monitoring_missing?: boolean }): StatusView {
+  if (d.state === 'retired') return retiredStatus
+  if (d.online === 'online' && d.monitoring_missing) return monitoringMissingStatus
+  return onlineStatus[d.online]
 }
 
 export const internetStatus: Record<InternetState, StatusView> = {

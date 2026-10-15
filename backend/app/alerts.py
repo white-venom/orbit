@@ -49,7 +49,6 @@ RULES: list[Rule] = [
     Rule("pc.av_orbit", "Antivirus acted on an Orbit file", "warning", "PC"),  # T11, app/orbit_av.py
     Rule("pc.risky_software", "Risky software installed", "warning", "PC"),
     Rule("pc.disk_health", "Disk health warning", "warning", "PC"),
-    Rule("pc.remote_link", "Remote control broken", "warning", "PC"),
     Rule("hardware.change", "Hardware changed (RAM or a disk removed...)", "warning", "PC"),
     Rule("server.offline", "Server or RDP server offline", "critical", "Network"),
     Rule("line.down", "Exchange line down or losing packets", "critical", "Network"),
@@ -58,13 +57,21 @@ RULES: list[Rule] = [
     Rule("placement.moved", "PC moved to another room", "warning", "Placement"),
     Rule("placement.possible_move", "PC may have moved", "info", "Placement"),
     Rule("placement.role_misuse", "PC used in the wrong role", "critical", "Placement"),
+    # "Orbit health" (request 117): is Orbit itself working on each PC? The Overview card counts this group
+    # (routers/alerts.py /alerts/health); the health.* rules are app/orbit_health.py.
+    Rule("health.monitoring_missing", "Online, monitoring agent missing", "warning", "Orbit health"),
+    Rule("pc.remote_link", "Online but remote control broken", "warning", "Orbit health"),
+    Rule("health.updater_silent", "PC Helper updater silent for over an hour", "warning", "Orbit health"),
+    Rule("health.update_failed", "PC Helper update failed, refused or rolled back", "warning", "Orbit health"),
     # T1b: the automatic agent update paused itself (failures, or a PC refused the package); app/agent_auto.py.
-    Rule("agent.update_paused", "Automatic agent update paused itself", "warning", "Orbit agent"),
+    Rule("agent.update_paused", "Automatic agent update paused itself", "warning", "Orbit health"),
     # T12: the PC's watchdog reports (routers/agent_watchdog.py): an Orbit service stopped, ended or disabled on a PC;
     # the PC Helper (tray) or the session helper ended again and again in one user's session.
-    Rule("agent.service_stopped", "Orbit service stopped or disabled on a PC", "warning", "Orbit agent"),
-    Rule("agent.helper_ended", "PC Helper ended again and again", "warning", "Orbit agent"),
+    Rule("agent.service_stopped", "Orbit service stopped or disabled on a PC", "warning", "Orbit health"),
+    Rule("agent.helper_ended", "PC Helper ended again and again", "warning", "Orbit health"),
 ]
+HEALTH_GROUP = "Orbit health"
+HEALTH_RULES = [r.id for r in RULES if r.group == HEALTH_GROUP]
 RULE_BY_ID = {r.id: r for r in RULES}
 SETTING_KEY = "alert_rules"  # AppSetting row: {rule id: {"enabled": bool, "severity": str}}
 OPEN = ("open", "acked")
@@ -583,6 +590,10 @@ def sync_status(db: Session, now: datetime, provider: Any = None) -> None:
 
     orbit_av.sync_alerts(db, [d for d in agent if not is_linux(d)], now)
     _remote_link_alerts(db, agent, now)
+    # Request 117: monitoring agent missing, PC Helper updater silent, update failed / refused / stuck.
+    from . import orbit_health
+
+    orbit_health.sync_alerts(db, agent, now, provider)
 
     # Phase 3: an agent that went silent after a restriction change (RestrictionDeviceStatus.silent_at).
     from .models import RestrictionDeviceStatus

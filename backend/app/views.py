@@ -141,6 +141,7 @@ def device_summary(
         type=d.type,  # type: ignore[arg-type]
         state=d.state,  # type: ignore[arg-type]
         online=lv.online,  # type: ignore[arg-type]
+        monitoring_missing=lv.monitoring_missing,
         internet=lv.internet,  # type: ignore[arg-type]
         internet_expected=internet_expected,
         health=health,  # type: ignore[arg-type]

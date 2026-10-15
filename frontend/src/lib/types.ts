@@ -172,6 +172,8 @@ export interface DeviceSummary {
   type: DeviceType
   state: DeviceState
   online: OnlineState
+  /** Online only through MeshCentral: the monitoring agent (Zabbix) is silent (request 117). */
+  monitoring_missing?: boolean
   internet: InternetState
   health: Health
   branch_id: number | null

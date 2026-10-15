@@ -551,6 +551,9 @@ class DeviceSummary(BaseModel):
     type: DeviceType
     state: DeviceState
     online: OnlineState
+    # Request 117: online only through MeshCentral (its monitoring agent, Zabbix, is silent): "Online, monitoring
+    # agent missing" in the dashboard (app/orbit_health.py).
+    monitoring_missing: bool = False
     internet: InternetState
     health: Health
     branch_id: int | None

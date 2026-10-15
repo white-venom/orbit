@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { BellOff, CheckCheck, CheckCircle2, ListFilter, Search, SlidersHorizontal } from 'lucide-react'
+import { BellOff, CheckCheck, CheckCircle2, ListFilter, Search, SlidersHorizontal, X } from 'lucide-react'
 import { absoluteTime, relativeTime } from '@/lib/format'
 import {
   alertsApi,
@@ -281,9 +281,12 @@ export function AlertsPage() {
   const [selected, setSelected] = useState<number[]>([])
   const [openId, setOpenId] = useState<number | null>(null)
   const [rulesOpen, setRulesOpen] = useState(false)
+  // A Rules group from the link that opened the page, e.g. the Overview's "Orbit health" card (?group=Orbit+health).
+  const [params, setParams] = useSearchParams()
+  const group = params.get('group') || undefined
 
   const summary = useAlertSummary()
-  const q = useAlerts({ status, severity, q: search.trim() || undefined, limit: PAGE_SIZE, offset: page * PAGE_SIZE })
+  const q = useAlerts({ status, severity, group, q: search.trim() || undefined, limit: PAGE_SIZE, offset: page * PAGE_SIZE })
   const items = q.data?.items ?? []
   const open = items.find((a) => a.id === openId) ?? null
   const s = summary.data
@@ -365,6 +368,21 @@ export function AlertsPage() {
         {severity ? (
           <Button size="sm" icon={<ListFilter />} onClick={() => pick(severity)}>
             {severityLabel[severity]} only
+          </Button>
+        ) : null}
+        {group ? (
+          <Button
+            size="sm"
+            icon={<X />}
+            title="Show all alerts again"
+            onClick={() => {
+              const next = new URLSearchParams(params)
+              next.delete('group')
+              setParams(next, { replace: true })
+              reset()
+            }}
+          >
+            {group} only
           </Button>
         ) : null}
         {selectable && selected.length > 0 ? (
