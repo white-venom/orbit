@@ -165,7 +165,7 @@ zabbix_export:
           type: ZABBIX_ACTIVE
           key: orbit.idle
           delay: 60s
-          timeout: 20s
+          timeout: 30s
           history: 7d
           value_type: TEXT
           description: 'Seconds since the last keyboard/mouse input per graphical session (req 13).'
