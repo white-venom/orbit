@@ -367,6 +367,7 @@ class RdpSessionOut(BaseModel):
     client_ip: str | None
     client_ip_reported: str | None = None
     client_device_id: int | None
+    client_user_name: str | None = None  # the person at the client PC (request 103)
     client_branch_name: str | None
     client_room_name: str | None
     logon_at: Ts

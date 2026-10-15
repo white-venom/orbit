@@ -484,7 +484,7 @@ RdpSession = {
   client_ip|null,                    // where the server's logons of this user came from when that is safe to tell,
                                      // else what the client reported (see "Agentless RDP-connected PCs")
   client_ip_reported|null,           // the client's own report, only when it differs from client_ip
-  client_device_id|null, client_branch_name|null, client_room_name|null,
+  client_device_id|null, client_user_name|null, client_branch_name|null, client_room_name|null,   // client_user_name: the person at the client PC (request 103); /rdp/sessions?q= finds it
   logon_at, connect_at|null, disconnect_at|null, last_input_at|null,   // PC Helper times (null: older agent)
   idle_seconds|null, ended_at|null,
   processes: [{ name, title|null, cpu_pct|null, mem_mb|null }]

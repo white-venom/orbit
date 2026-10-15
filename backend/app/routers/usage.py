@@ -16,6 +16,7 @@ from ..data_usage import DailyRow, NetLookup, day_range, first_day, ist_today, l
 from ..deps import DbDep, ProviderDep, ScopeDep, require_permission
 from ..errors import not_found
 from ..models import Device, User
+from ..pc_user import pc_user_name
 from ..schemas import DataTotalsOut
 from ..scope import Scope
 from ..site_usage import SiteRow, has_firewall_data, last_log_at, site_rows, top_sites
@@ -186,6 +187,7 @@ def top_data_users(
             TopUserOut(
                 device_id=d.id,
                 hostname=d.hostname,
+                user_name=pc_user_name(d.assigned_user),
                 type=d.type,  # type: ignore[arg-type]
                 branch_name=room.branch.name if room else None,
                 room_name=room.name if room else None,
@@ -327,6 +329,7 @@ def _top_sources(rows: list[SiteRow], devs: dict[int, Device], limit: int = 20) 
             TopSourceOut(
                 device_id=d.id if d else None,
                 hostname=d.hostname if d else None,
+                user_name=pc_user_name(d.assigned_user) if d else None,
                 ip=ip or None,
                 branch_name=room.branch.name if room else None,
                 room_name=room.name if room else None,

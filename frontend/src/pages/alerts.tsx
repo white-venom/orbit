@@ -100,6 +100,7 @@ function AlertRow({
         {a.device_name ? (
           <span className="hidden max-w-[10rem] shrink-0 truncate rounded-sm bg-surface-3 px-1.5 text-xs sm:inline">
             {a.device_name}
+            {a.user_name ? <span className="text-subtle"> · {a.user_name}</span> : null}
           </span>
         ) : null}
         {a.count > 1 ? <span className="shrink-0 text-xs text-subtle">×{a.count}</span> : null}
@@ -184,7 +185,7 @@ function AlertDialog({ a, canManage, onClose }: { a: AlertItem; canManage: boole
         <Row k="First seen" v={absoluteTime(a.first_at)} />
         <Row k="Last seen" v={absoluteTime(a.last_at)} />
         {a.count > 1 ? <Row k="Times" v={String(a.count)} /> : null}
-        {a.device_name ? <Row k="Device" v={a.device_name} /> : null}
+        {a.device_name ? <Row k="Device" v={a.user_name ? `${a.device_name} (${a.user_name})` : a.device_name} /> : null}
         {a.status === 'acked' ? (
           <Row k="Acknowledged" v={`${a.acked_by ?? ''} ${relativeTime(a.acked_at)}${a.ack_note ? `: ${a.ack_note}` : ''}`.trim()} />
         ) : null}

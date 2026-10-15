@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { formatBytes, RANGE_LABEL, type SiteRange, type TopSource, type TopUser } from '@/lib/data-usage'
 import { DASH } from '@/lib/format'
+import { PcName } from '@/components/pc-name'
 import { deviceTypeLabel } from '@/lib/status'
 import { Card, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -17,8 +18,9 @@ import { SITE_RANGES, useFleetSites, useTopDataUsers } from '@/lib/data-usage-qu
 const where = (b: string | null, r: string | null) => (b ? `${b}${r ? ` → ${r}` : ''}` : null)
 
 /** The device's hostname as a real link to its Network tab (open in a new tab, keyboard, screen readers). */
-function DeviceLink({ id, hostname }: { id: number; hostname: string }) {
+function DeviceLink({ id, hostname, user }: { id: number; hostname: string; user?: string | null }) {
   return (
+    <PcName name={hostname} user={user}>
     <Link
       to={`/devices/${id}?tab=network`}
       // The row opens the same page on click: don't navigate twice.
@@ -27,6 +29,7 @@ function DeviceLink({ id, hostname }: { id: number; hostname: string }) {
     >
       {hostname}
     </Link>
+    </PcName>
   )
 }
 
@@ -46,7 +49,7 @@ export function InternetUsagePage() {
       sort: (x) => x.hostname ?? x.ip,
       cell: (x) =>
         x.device_id ? (
-          <DeviceLink id={x.device_id} hostname={x.hostname ?? x.ip ?? `#${x.device_id}`} />
+          <DeviceLink id={x.device_id} hostname={x.hostname ?? x.ip ?? `#${x.device_id}`} user={x.user_name} />
         ) : (
           <span className="flex flex-col">
             <span className="font-mono text-[12.5px] text-muted">{x.ip}</span>
@@ -89,7 +92,7 @@ export function InternetUsagePage() {
       sort: (u) => u.hostname,
       cell: (u) => (
         <span className="flex flex-col items-start">
-          <DeviceLink id={u.device_id} hostname={u.hostname} />
+          <DeviceLink id={u.device_id} hostname={u.hostname} user={u.user_name} />
           <span className="text-xs text-subtle">{deviceTypeLabel[u.type]}</span>
         </span>
       ),

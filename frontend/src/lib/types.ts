@@ -432,6 +432,8 @@ export interface RdpSession {
   /** The address the client reported itself, only when it differs from client_ip. */
   client_ip_reported?: string | null
   client_device_id: number | null
+  /** The person at the client PC (request 103); null when none is known. */
+  client_user_name?: string | null
   client_branch_name: string | null
   client_room_name: string | null
   logon_at: Ts

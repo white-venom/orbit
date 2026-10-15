@@ -100,6 +100,7 @@ class FleetSiteOut(SiteOut):
 class TopSourceOut(BaseModel):
     device_id: int | None = None
     hostname: str | None = None
+    user_name: str | None = None  # the person at the PC (request 103)
     ip: str | None = None
     branch_name: str | None = None
     room_name: str | None = None
@@ -122,6 +123,7 @@ class FleetSitesOut(BaseModel):
 class TopUserOut(BaseModel):
     device_id: int
     hostname: str
+    user_name: str | None = None  # the person at the PC (request 103)
     type: DeviceType
     branch_name: str | None = None
     room_name: str | None = None

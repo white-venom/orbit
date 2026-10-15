@@ -23,6 +23,7 @@ function sessionFields(ended: boolean): ExportField<RdpSession>[] {
     text<RdpSession>('user', 'User', (s) => s.username),
     status<RdpSession>('state', 'State', (s) => sessionStatus[s.state]),
     text<RdpSession>('client', 'Client PC', (s) => s.client_name ?? noClientText(s), { width: 'wide' }),
+    text<RdpSession>('client_user', 'Client user', (s) => s.client_user_name, { optional: true }),
     text<RdpSession>(
       'where',
       'Branch › Room',

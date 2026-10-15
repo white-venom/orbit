@@ -63,6 +63,7 @@ export const spec = defineSpec<AlertsData>({
         text<AlertItem>('title', 'Alert', (a) => a.title, { width: 'wide' }),
         text<AlertItem>('summary', 'What happened', (a) => a.summary, { width: 'wide' }),
         text<AlertItem>('device', 'Device', (a) => a.device_name),
+        text<AlertItem>('user', 'User', (a) => a.user_name, { optional: true }),
         text<AlertItem>('rule', 'Alert type', (a) => a.rule_label, { optional: true }),
         text<AlertItem>('status', 'Status', (a) => STATUS_LABEL[a.status], { width: 'narrow' }),
         num<AlertItem>('count', 'Times', (a) => a.count),

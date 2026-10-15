@@ -41,6 +41,7 @@ import { filterPortGroups, groupOpenPorts, portGroupSummary, reachLabel, riskRan
 import { ACTIVATION_FIX, activationStatus, activationText, isPlaceholderSerial } from '@/lib/device-columns'
 import { ServesBranchCard } from '@/components/serves-branch'
 import { hasUsersView, processItems, sessionTimeText } from '@/lib/users'
+import { PcName } from '@/components/pc-name'
 import { clientPlaceText, noClientText, sharedPcHint, splitSessions } from '@/lib/rdp-hosts'
 import { OverflowList } from '@/components/overflow-list'
 import { DataUsageSection, DeviceSitesCard } from '@/components/data-usage'
@@ -1179,13 +1180,15 @@ export function SessionsTable({
       sort: (s) => s.client_name,
       cell: (s) =>
         s.client_device_id ? (
-          <Link
-            to={`/devices/${s.client_device_id}`}
-            onClick={(e) => e.stopPropagation()}
-            className="text-link hover:underline"
-          >
-            {s.client_name}
-          </Link>
+          <PcName name={s.client_name ?? ''} user={s.client_user_name}>
+            <Link
+              to={`/devices/${s.client_device_id}`}
+              onClick={(e) => e.stopPropagation()}
+              className="text-link hover:underline"
+            >
+              {s.client_name}
+            </Link>
+          </PcName>
         ) : s.client_name ? (
           s.client_name
         ) : (
