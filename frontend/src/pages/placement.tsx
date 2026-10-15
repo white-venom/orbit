@@ -13,6 +13,7 @@ import {
   placementView,
   setupHints,
   usePlacementList,
+  usePlacementSettings,
   usePlacementSummary,
   type PlacementFilter,
   type PlacementRow,
@@ -20,11 +21,11 @@ import {
 import { Card, CardHeader } from '@/components/ui/card'
 import { Banner, EmptyState, ErrorState, Freshness, PageHeader, Skeleton } from '@/components/ui/feedback'
 import { DataTable, type Column } from '@/components/ui/data-table'
-import { Input } from '@/components/ui/form'
+import { Checkbox, Input } from '@/components/ui/form'
 import { StatusText } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { Mono } from '@/components/domain'
-import { PlacementDialog } from '@/components/placement-dialog'
+import { PlacementDialog, PLACED_BY_HAND } from '@/components/placement-dialog'
 import { ExportButton } from '@/components/export/export-button'
 import { cn } from '@/lib/utils'
 import type { StatusKind } from '@/lib/status'
@@ -52,10 +53,14 @@ export function PlacementPage() {
   const [filter, setFilter] = useState<PlacementFilter>('attention')
   const [q, setQ] = useState('')
   const [open, setOpen] = useState<PlacementRow | null>(null)
-  const { can } = useAuth()
+  const { can, isSuperAdmin } = useAuth()
   const qc = useQueryClient()
   const checkAll = useMutation({
     mutationFn: placementApi.evaluateAll,
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['placement'] }),
+  })
+  const keep = useMutation({
+    mutationFn: (r: PlacementRow) => placementApi.keepInRoom(r.device_id, !r.keep_in_room),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['placement'] }),
   })
   const summary = usePlacementSummary()
@@ -86,6 +91,7 @@ export function PlacementPage() {
           </span>
           <PcUserLine user={r.user_name} />
           <StatusText status={placementView(r.status, r.snoozed)} className="text-xs" />
+          {r.keep_in_room ? <span className="text-xs text-info">{PLACED_BY_HAND}</span> : null}
         </span>
       ),
     },
@@ -128,6 +134,29 @@ export function PlacementPage() {
         ),
       hideBelow: 'md',
     },
+    ...(can('placement.manage')
+      ? [
+          {
+            key: 'keep',
+            header: '',
+            align: 'right' as const,
+            cell: (r: PlacementRow) => (
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={keep.isPending && keep.variables?.device_id === r.device_id}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  keep.mutate(r)
+                }}
+              >
+                {r.keep_in_room ? 'Stop keeping here' : 'Keep in this room'}
+              </Button>
+            ),
+            hideBelow: 'sm' as const,
+          },
+        ]
+      : []),
   ]
 
   return (
@@ -153,6 +182,8 @@ export function PlacementPage() {
           {hints.join(' ')}
         </Banner>
       ) : null}
+
+      {isSuperAdmin ? <IpRangeSwitch /> : null}
 
       {/* Chips: counts first; a click filters the list. */}
       <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Filter by placement">
@@ -216,6 +247,32 @@ export function PlacementPage() {
 
       {open ? <PlacementDialog deviceId={open.device_id} title={open.alias || open.hostname} onClose={() => setOpen(null)} /> : null}
     </div>
+  )
+}
+
+function IpRangeSwitch() {
+  const qc = useQueryClient()
+  const settings = usePlacementSettings()
+  const m = useMutation({
+    mutationFn: (on: boolean) => placementApi.updateSettings({ use_ip_ranges: on }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['placement'] }),
+  })
+  if (!settings.data) return null
+  return (
+    <Card className="mb-4 p-3">
+      <Checkbox
+        checked={settings.data.use_ip_ranges}
+        disabled={m.isPending}
+        onCheckedChange={(v) => m.mutate(v)}
+        label="Place PCs by room IP ranges"
+        description="On: a PC whose IP is in another room's range is flagged as in the wrong room. Off: IP ranges raise no alerts and move nothing; the other checks (switch port, monitors, gateway, role) keep working."
+      />
+      {m.isError ? (
+        <p role="alert" className="mt-2 text-sm text-crit">
+          {m.error instanceof Error ? m.error.message : 'Could not save'}
+        </p>
+      ) : null}
+    </Card>
   )
 }
 

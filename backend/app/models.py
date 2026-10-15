@@ -148,6 +148,11 @@ class Device(Base):
     # Phase 2: "never switch off" (e.g. trading PCs, servers). Shutdown / restart / scheduled shutdown skip it
     # unless a super admin forces the action (app/power.py).
     power_protect: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # Request 102 (0037): "Keep in this room". The PC stays in its room whatever its IP; placement never flags it as in
+    # the wrong room (wrong-role checks still run). Who set it and when are kept for the device page.
+    keep_in_room: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    keep_in_room_by: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    keep_in_room_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     # What the PC is used for (0022); null = no category. A category "protected during market hours" makes the device
     # a trading PC for the market-hours rules (`trading_pc` below), even when none of its addresses is on a trading
     # network (e.g. a dealer PC on the office LAN). It replaced Phase 2b's "Trading PC" flag as the only source.

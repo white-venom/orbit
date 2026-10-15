@@ -112,8 +112,16 @@ class Context:
     branches: dict[int, Branch] = field(default_factory=dict)
     by_id: dict[int, Device] = field(default_factory=dict)
     macs: dict[str, Device] = field(default_factory=dict)
+    use_ip_ranges: bool = True  # app setting placement.use_ip_ranges (request 101)
     monitor_anchor: dict[str, tuple[int, int]] = field(default_factory=dict)  # serial -> (device id, room id)
     port_anchor: dict[tuple[int, str], tuple[int, int]] = field(default_factory=dict)  # (switch, port) -> (dev, room)
+
+
+def use_ip_ranges(db: Session) -> bool:
+    """Request 101: is placement by room IP ranges on? (default yes; anything but false counts as on)"""
+    from .app_settings import get_setting
+
+    return get_setting(db, "placement.use_ip_ranges") is not False
 
 
 def _ip_int(value: str) -> int:
@@ -353,6 +361,7 @@ def build_context(db: Session, provider: Provider | None, now: datetime | None =
         has_trading_room=any(r.kind == "trading" for r in rooms.values()),
     )
     ctx.branches = {b.id: b for b in db.scalars(select(Branch)).all()}
+    ctx.use_ip_ranges = use_ip_ranges(db)
     ctx.macs = mac_index(devices)
     ctx.by_id = {d.id: d for d in devices}
     for p in placements.values():
@@ -426,7 +435,7 @@ def assess(ctx: Context, d: Device) -> Assessment:
     # IP ranges and networks.
     for ip in ips:
         n = _ip_int(ip)
-        for first, last, r in ctx.ranges:
+        for first, last, r in ctx.ranges if ctx.use_ip_ranges else []:
             if first <= n <= last:
                 add("range", r.room_id, f"IP {ip} is in {room_text(ctx, r.room_id, assigned)}'s IP range")
                 break
@@ -544,6 +553,8 @@ def assess(ctx: Context, d: Device) -> Assessment:
         observed = best
     else:
         observed = None  # it seems to have moved, but no signal names the room
+    if d.keep_in_room:  # request 102: placed by hand, never "in the wrong room" (the evidence is still shown)
+        confidence, observed = 0, assigned
 
     role, misuse, misuse_text = _assess_role(ctx, d, ips, gws, neigh)
     snapshot = {
@@ -843,6 +854,23 @@ def evaluate_all(db: Session, provider: Provider | None, now: datetime | None = 
         except Exception:  # one PC's odd data must not stop the others
             log.exception("placement check of device %s failed", d.id)
     _close_unchecked(db, {d.id for d in ctx.devices if checked(d)})
+    return n
+
+
+def recheck_flagged(db: Session, provider: Provider | None, only: int | None = None) -> int:
+    """After a rule changed (IP ranges switched off, "Keep in this room"): re-assess the PCs that are flagged now (or
+    just `only`), without needing new data and without counting a second check, so their alerts close at once.
+    Flushes, does not commit."""
+    ctx = build_context(db, provider)
+    n = 0
+    for d in ctx.devices:
+        if only is not None and d.id != only:
+            continue
+        row = ctx.placements.get(d.id)
+        if not checked(d) or row is None or row.status not in ("possible_move", "moved", "role_misuse"):
+            continue
+        apply(db, ctx, d, assess(ctx, d), fresh=False)
+        n += 1
     return n
 
 

@@ -26,6 +26,8 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { cn } from '@/lib/utils'
 
+export const PLACED_BY_HAND = 'Placed by hand'
+
 type Mode = null | 'move-back' | 'change' | 'snooze' | 'accept'
 
 const errText = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback)
@@ -137,7 +139,7 @@ function PlacementBody({ p }: { p: PlacementDetail }) {
     setError(null)
   }
   const m = useMutation({
-    mutationFn: async (action: Exclude<Mode, null> | 'check' | 'unsnooze') => {
+    mutationFn: async (action: Exclude<Mode, null> | 'check' | 'unsnooze' | 'keep' | 'unkeep') => {
       switch (action) {
         case 'check':
           return [await placementApi.evaluate(p.device_id), 'Checked again'] as const
@@ -149,6 +151,10 @@ function PlacementBody({ p }: { p: PlacementDetail }) {
           return [await placementApi.snooze(p.device_id, hours, reason.trim()), 'Allowed for a while'] as const
         case 'unsnooze':
           return [await placementApi.snooze(p.device_id, 0, ''), 'Alerts are back on'] as const
+        case 'keep':
+          return [await placementApi.keepInRoom(p.device_id, true), 'Kept in this room'] as const
+        case 'unkeep':
+          return [await placementApi.keepInRoom(p.device_id, false), 'Placement by IP is back on for this PC'] as const
         case 'accept':
           return [await placementApi.rebaseline(p.device_id, note.trim()), 'New position accepted'] as const
       }
@@ -164,6 +170,7 @@ function PlacementBody({ p }: { p: PlacementDetail }) {
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge status={placementView(p.status, p.snoozed)} />
+          {p.keep_in_room ? <StatusBadge status={{ kind: 'info', label: PLACED_BY_HAND }} /> : null}
           {p.snoozed && p.status !== 'ok' ? <StatusBadge status={placementView(p.status)} /> : null}
           {p.room_status === 'possible_move' && p.status === 'role_misuse' ? (
             <StatusBadge status={placementView('possible_move')} />
@@ -171,6 +178,12 @@ function PlacementBody({ p }: { p: PlacementDetail }) {
           {p.room_status === 'moved' && p.status === 'role_misuse' ? <StatusBadge status={placementView('moved')} /> : null}
         </div>
         <Facts p={p} />
+        {p.keep_in_room ? (
+          <p className="rounded-md bg-info-soft px-3 py-2 text-sm text-text">
+            Kept in {p.assigned_room ?? 'its room'} by hand{p.keep_in_room_by ? ` by ${p.keep_in_room_by}` : ''}. Its IP address
+            never makes it “wrong room”; the wrong-role check still runs.
+          </p>
+        ) : null}
         {p.snoozed && p.snooze_until ? (
           <p className="rounded-md bg-info-soft px-3 py-2 text-sm text-text">
             Allowed until {absoluteTime(p.snooze_until)}
@@ -236,6 +249,15 @@ function PlacementBody({ p }: { p: PlacementDetail }) {
                 Accept new position
               </Button>
             ) : null}
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<MapPinCheck />}
+              loading={m.isPending && (m.variables === 'keep' || m.variables === 'unkeep')}
+              onClick={() => m.mutate(p.keep_in_room ? 'unkeep' : 'keep')}
+            >
+              {p.keep_in_room ? 'Stop keeping in this room' : 'Keep in this room'}
+            </Button>
             <Button size="sm" variant="ghost" icon={<RefreshCw />} loading={m.isPending && m.variables === 'check'} onClick={() => m.mutate('check')}>
               Check now
             </Button>
@@ -386,6 +408,7 @@ export function PlacementChip({ deviceId, className }: { deviceId: number; class
           <StatusBadge status={{ kind: view.kind, label: `Placement: ${view.label}` }} />
         </button>
       </Tooltip>
+      {p.keep_in_room ? <StatusBadge status={{ kind: 'info', label: PLACED_BY_HAND }} /> : null}
       {open ? <PlacementDialog deviceId={deviceId} onClose={() => setOpen(false)} /> : null}
     </>
   )

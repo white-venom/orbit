@@ -7,7 +7,8 @@
 - GET  /devices/{id}/placement/chip  light: status and one line, for the chip on the device page
 - GET  /devices/{id}/placement       state, evidence in plain English, history (when the dialog opens)
 - POST /devices/{id}/placement/move-back {note} | /change-room {room_id, note} | /snooze {hours, reason}
-       | /rebaseline {note} | /evaluate
+       | /rebaseline {note} | /keep-in-room {on, note} | /evaluate
+- GET / PATCH /placement/settings         the IP-range switch (PATCH: super admin + step-up)
 - GET / POST /rooms/{room_id}/ip-ranges, DELETE /rooms/{room_id}/ip-ranges/{range_id}
 
 Reading needs `placement.view`; actions and room IP ranges need `placement.manage`. Staff see the PCs in their scope;
@@ -26,7 +27,8 @@ from sqlalchemy.orm import Session, selectinload
 
 from .. import audit
 from .. import placement as pl
-from ..deps import DbDep, ProviderDep, ScopeDep, require_permission
+from ..app_settings import set_setting
+from ..deps import DbDep, ProviderDep, ScopeDep, SuperAdminStepUpDep, require_permission
 from ..errors import ApiError, not_found
 from ..models import Device, DevicePlacement, PlacementHistory, Room, RoomIpRange, User
 from ..pc_user import pc_user_name
@@ -69,6 +71,7 @@ class PlacementRowOut(BaseModel):
     type: str
     status: str
     snoozed: bool
+    keep_in_room: bool = False  # request 102: placed by hand
     assigned_room_id: int | None
     assigned_room: str | None  # "Head Office → Room 1"
     seen_room_id: int | None
@@ -89,6 +92,7 @@ class PlacementChipOut(BaseModel):
     device_id: int
     status: str
     snoozed: bool
+    keep_in_room: bool = False
     last_checked_at: Ts | None
     headline: str
 
@@ -126,6 +130,8 @@ class PlacementDetailOut(PlacementRowOut):
     move_back_requested_at: Ts | None
     move_back_requested_by: str | None
     history: list[HistoryOut]
+    keep_in_room_by: str | None = None
+    keep_in_room_at: Ts | None = None
     can_manage: bool
 
 
@@ -141,6 +147,19 @@ class ChangeRoomIn(BaseModel):
 class SnoozeIn(BaseModel):
     hours: int = Field(ge=0, le=MAX_SNOOZE_HOURS)  # 0 ends it now
     reason: str = Field(default="", max_length=200)
+
+
+class KeepIn(BaseModel):
+    on: bool
+    note: str | None = Field(default=None, max_length=500)
+
+
+class PlacementSettingsOut(BaseModel):
+    use_ip_ranges: bool  # request 101: placement by room IP ranges is on
+
+
+class PlacementSettingsIn(BaseModel):
+    use_ip_ranges: bool | None = None
 
 
 class IpRangeIn(BaseModel):
@@ -191,6 +210,7 @@ def _row_out(d: Device, row: DevicePlacement | None, names: dict[int, str], head
         type=d.type,
         status=row.status if row is not None else "unknown",
         snoozed=pl.is_snoozed(row, now),
+        keep_in_room=bool(d.keep_in_room),
         assigned_room_id=d.room_id,
         assigned_room=names.get(d.room_id) if d.room_id is not None else None,
         seen_room_id=seen,
@@ -284,6 +304,8 @@ def _detail(db: Session, scope: Scope, user: User, d: Device) -> PlacementDetail
             )
             for h in hist
         ],
+        keep_in_room_by=d.keep_in_room_by if d.keep_in_room else None,
+        keep_in_room_at=d.keep_in_room_at if d.keep_in_room else None,
         can_manage=has_permission(user, "placement.manage") and scope.manages_device(d) and d.state == "approved",
     )
 
@@ -374,6 +396,7 @@ def device_placement_chip(device_id: int, db: DbDep, scope: ScopeDep, _: ViewDep
         device_id=d.id,
         status=row.status if row is not None else "unknown",
         snoozed=pl.is_snoozed(row, utcnow()),
+        keep_in_room=bool(d.keep_in_room),
         last_checked_at=row.last_checked_at if row is not None else None,
         headline=_headline(_light_ctx(db), d, row),
     )
@@ -512,6 +535,70 @@ def snooze(
     audit.record(db, request, user, "placement.snooze", "device", d.id, detail, commit=False)
     db.commit()
     return _detail(db, scope, user, d)
+
+
+@router.post("/devices/{device_id}/placement/keep-in-room", response_model=PlacementDetailOut)
+def keep_in_room(
+    device_id: int, body: KeepIn, request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep, user: ManageDep
+) -> PlacementDetailOut:
+    """ "Keep in this room" (request 102): on, the PC stays in its room whatever its IP and is never flagged as in the
+    wrong room (wrong-role checks stay). Same right as moving PCs between rooms."""
+    d = _managed_checked(db, scope, device_id)
+    note = (body.note or "").strip() or None
+    if bool(d.keep_in_room) != body.on:
+        now = utcnow()
+        d.keep_in_room = body.on
+        d.keep_in_room_by, d.keep_in_room_at = (user.username, now) if body.on else (None, None)
+        text = "Kept in this room by hand" if body.on else "No longer kept in this room by hand"
+        pl.history(
+            db,
+            d.id,
+            "keep_in_room" if body.on else "keep_in_room_off",
+            to_room=d.room_id,
+            by=user.username,
+            note=note or text,
+            at=now,
+        )
+        db.flush()
+        pl.recheck_flagged(db, provider, only=d.id)
+    audit.record(
+        db,
+        request,
+        user,
+        "placement.keep_in_room",
+        "device",
+        d.id,
+        {"on": body.on, "room_id": d.room_id, "note": note},
+        commit=False,
+    )
+    db.commit()
+    return _detail(db, scope, user, d)
+
+
+# ---- the IP-range switch (request 101) -------------------------------------------------------------------------
+
+
+@router.get("/placement/settings", response_model=PlacementSettingsOut)
+def placement_settings(db: DbDep, _: ViewDep) -> PlacementSettingsOut:
+    return PlacementSettingsOut(use_ip_ranges=pl.use_ip_ranges(db))
+
+
+@router.patch("/placement/settings", response_model=PlacementSettingsOut)
+def update_placement_settings(
+    body: PlacementSettingsIn, request: Request, db: DbDep, provider: ProviderDep, user: SuperAdminStepUpDep
+) -> PlacementSettingsOut:
+    """Turn placement by room IP ranges on or off (super admins, after "Confirm it's you"). Off: no wrong-room alert
+    comes from IP ranges, nothing moves by them, and open alerts that only the ranges caused close at once."""
+    before = pl.use_ip_ranges(db)
+    if body.use_ip_ranges is not None and body.use_ip_ranges != before:
+        set_setting(db, "placement.use_ip_ranges", body.use_ip_ranges, user)
+        db.flush()
+        if not body.use_ip_ranges:
+            pl.recheck_flagged(db, provider)
+        detail = {"use_ip_ranges": {"from": before, "to": body.use_ip_ranges}}
+        audit.record(db, request, user, "placement.settings", detail=detail, commit=False)
+    db.commit()
+    return PlacementSettingsOut(use_ip_ranges=pl.use_ip_ranges(db))
 
 
 # ---- room IP ranges -------------------------------------------------------------------------------------------------

@@ -87,6 +87,9 @@ DEFAULTS: dict[str, Any] = {
     # PC placement (app/placement.py): trading apps; one of them used on a PC that is not a trading PC, outside a
     # trading room, makes it "Used as a trading PC". Matched to process and product names, case ignored.
     "placement.trading_apps": ["ODIN", "NEST", "NOW", "Omnesys", "TradeX"],
+    # Request 101: placement by room IP ranges (Placement page, super admins, "confirm it's you"). Off: the IP-range
+    # rule raises no wrong-room alert and moves nothing; the other placement signals keep working.
+    "placement.use_ip_ranges": True,
 }
 
 
