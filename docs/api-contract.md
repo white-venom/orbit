@@ -1109,7 +1109,7 @@ Physical disk health from the agent inventory (`hardware.physical_disks`, agent 
 ```
 Disk      = { model|null, serial|null, size_gb|null, media, health, state: "ok"|"warning"|"critical"|"unknown",
               temperature_c|null, wear_pct|null, power_on_hours|null, reasons: string[] }
-FleetDisk = { device_id, hostname, branch_name|null, room_name|null, state, disks: Disk[], reasons: string[] }
+FleetDisk = { device_id, hostname, user_name|null, branch_name|null, room_name|null, state, disks: Disk[], reasons: string[] }
 ```
 - Per-disk `state`: `critical` for unhealthy / predicted failure / wear ≥ 90 % / temperature ≥ 70 °C; `warning` for a Windows warning / wear ≥ 80 % / temperature ≥ 60 °C / uncorrected read-write errors; `ok` when Windows reports it healthy; else `unknown`. The device `state` is the worst of its disks. Low free space stays a separate Security issue (`disk_low`).
 
@@ -1635,7 +1635,7 @@ Statuses: `ok`, `possible_move`, `moved`, `role_misuse`, `unknown`, `snoozed`.
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
 | GET | `/placement/summary` | - | `{counts: {ok, possible_move, moved, role_misuse, unknown, snoozed}, total, last_checked_at|null, rooms_with_ranges, trading_rooms, server_rooms, as_of}` |
-| GET | `/placement/devices` | `status` = `attention` (default: possible_move, moved, role_misuse) \| `ok` \| `possible_move` \| `moved` \| `role_misuse` \| `unknown` \| `snoozed` \| `all` | `{items: Row[], total, as_of}`; `Row = {device_id, hostname, alias, type, status, snoozed, assigned_room_id|null, assigned_room|null, seen_room_id|null, seen_room|null, confidence, since|null, last_checked_at|null, headline}` |
+| GET | `/placement/devices` | `status` = `attention` (default: possible_move, moved, role_misuse) \| `ok` \| `possible_move` \| `moved` \| `role_misuse` \| `unknown` \| `snoozed` \| `all` | `{items: Row[], total, as_of}`; `Row = {device_id, hostname, user_name|null, alias, type, status, snoozed, assigned_room_id|null, assigned_room|null, seen_room_id|null, seen_room|null, confidence, since|null, last_checked_at|null, headline}` |
 | POST | `/placement/evaluate` | - | the summary; "Check all now" |
 | GET | `/devices/{id}/placement/chip` | - | `{device_id, status, snoozed, last_checked_at|null, headline}` (light, for the chip on the device page) |
 | GET | `/devices/{id}/placement` | - | `Row` plus `{room_status, role_text|null, evidence[], role[], role_check_active, mismatch_streak, baseline_at|null, snooze_until|null, snooze_reason|null, snoozed_by|null, move_back_requested_at|null, move_back_requested_by|null, history[], can_manage}`; `evidence` / `role` items are `{signal, room_id|null, room|null, weight, against, text}`, `history` items `{id, at, kind, from_room|null, to_room|null, by_user, note|null}` |

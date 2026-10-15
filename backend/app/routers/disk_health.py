@@ -18,6 +18,7 @@ from .. import risk
 from ..deps import DbDep, ScopeDep, require_permission
 from ..errors import not_found
 from ..models import Device, User
+from ..pc_user import pc_user_name
 from ..schemas import (
     DeviceDiskHealthOut,
     DiskHealthOut,
@@ -83,6 +84,7 @@ def fleet_disk_health(db: DbDep, scope: ScopeDep, _: ViewDep) -> FleetDiskHealth
             FleetDiskOut(
                 device_id=d.id,
                 hostname=d.hostname,
+                user_name=pc_user_name(d.assigned_user),
                 branch_name=room.branch.name if room else None,
                 room_name=room.name if room else None,
                 state=state,  # type: ignore[arg-type]

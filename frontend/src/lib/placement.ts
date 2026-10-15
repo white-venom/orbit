@@ -31,6 +31,7 @@ export interface PlacementSummary {
 export interface PlacementRow {
   device_id: number
   hostname: string
+  user_name?: string | null
   alias: string | null
   type: string
   status: PlacementStatus

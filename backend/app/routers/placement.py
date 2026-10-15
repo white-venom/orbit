@@ -29,6 +29,7 @@ from .. import placement as pl
 from ..deps import DbDep, ProviderDep, ScopeDep, require_permission
 from ..errors import ApiError, not_found
 from ..models import Device, DevicePlacement, PlacementHistory, Room, RoomIpRange, User
+from ..pc_user import pc_user_name
 from ..scope import Scope, require_branch, require_manage
 from ..timeutil import Ts, utcnow
 
@@ -63,6 +64,7 @@ class PlacementSummaryOut(BaseModel):
 class PlacementRowOut(BaseModel):
     device_id: int
     hostname: str
+    user_name: str | None = None  # the person at the PC (request 103)
     alias: str | None
     type: str
     status: str
@@ -184,6 +186,7 @@ def _row_out(d: Device, row: DevicePlacement | None, names: dict[int, str], head
     return PlacementRowOut(
         device_id=d.id,
         hostname=d.hostname,
+        user_name=pc_user_name(d.assigned_user),
         alias=d.alias,
         type=d.type,
         status=row.status if row is not None else "unknown",

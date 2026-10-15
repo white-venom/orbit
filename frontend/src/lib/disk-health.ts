@@ -29,6 +29,7 @@ export interface DeviceDiskHealth {
 export interface FleetDisk {
   device_id: number
   hostname: string
+  user_name?: string | null
   branch_name: string | null
   room_name: string | null
   state: DiskHealthState

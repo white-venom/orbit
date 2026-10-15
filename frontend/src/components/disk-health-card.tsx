@@ -131,6 +131,7 @@ export function DiskHealthSection() {
                   >
                     <span className="min-w-0">
                       <span className="font-mono text-sm font-medium text-text">{item.hostname}</span>
+                      {item.user_name ? <span className="ml-2 text-xs text-subtle">{item.user_name}</span> : null}
                       {item.branch_name ? (
                         <span className="ml-2 text-xs text-muted">
                           {item.branch_name}

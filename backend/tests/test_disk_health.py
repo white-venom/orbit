@@ -77,6 +77,18 @@ def test_fleet_endpoint_lists_only_attention(admin: TestClient) -> None:
     assert states == sorted(states, key=lambda s: 0 if s == "critical" else 1)
 
 
+def test_fleet_row_carries_the_pc_user(admin: TestClient) -> None:
+    """Request 103: each listed PC shows the person set in its details."""
+    first = admin.get("/api/disk-health").json()['items'][0]
+    with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        d = db.get(Device, first['device_id'])
+        assert d is not None
+        d.assigned_user = 'Zubinaa'
+        db.commit()
+    rows = {i['device_id']: i for i in admin.get('/api/disk-health').json()['items']}
+    assert rows[first['device_id']]['user_name'] == 'Zubinaa'
+
+
 def test_fleet_endpoint_is_scope_filtered(admin: TestClient) -> None:
     br1 = branch_id(admin, "BR1")
     staff = staff_client(admin, "diskstaff", ["devices.view"], {"all": False, "branch_ids": [br1]})

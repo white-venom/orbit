@@ -36,6 +36,7 @@ import {
 import { purposeStatus } from '@/lib/networks'
 import type { DataTotals, DeviceDetail } from '@/lib/types'
 import { PurposeSplit } from '@/components/purpose-split'
+import { PcUserLine } from '@/components/pc-name'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { EmptyState, ErrorState, Skeleton } from '@/components/ui/feedback'
@@ -569,6 +570,7 @@ export function TopDataUsersCard({ className }: { className?: string }) {
                 <span className="text-sm tabular-nums text-subtle">{i + 1}</span>
                 <span className="min-w-0">
                   <span className="block truncate font-mono text-[12.5px] font-medium text-text">{u.hostname}</span>
+                  <PcUserLine user={u.user_name} />
                   <span className="block truncate text-xs text-subtle">
                     {u.branch_name ? (u.room_name ? `${u.branch_name} → ${u.room_name}` : u.branch_name) : null}
                     {u.branch_name && u.purposes.some((p) => p.rx_bytes + p.tx_bytes > 0) ? ' · ' : null}

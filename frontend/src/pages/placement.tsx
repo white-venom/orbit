@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { MapPinCheck, Search } from 'lucide-react'
 import { useAuth } from '@/lib/auth'
 import { Button } from '@/components/ui/button'
+import { PcUserLine } from '@/components/pc-name'
 import { absoluteTime, relativeTime, DASH } from '@/lib/format'
 import {
   PLACEMENT_CHIPS,
@@ -69,7 +70,7 @@ export function PlacementPage() {
     const needle = q.trim().toLowerCase()
     if (!needle) return items
     return items.filter((r) =>
-      [r.hostname, r.alias ?? '', r.assigned_room ?? '', r.seen_room ?? ''].some((v) => v.toLowerCase().includes(needle)),
+      [r.hostname, r.alias ?? '', r.user_name ?? '', r.assigned_room ?? '', r.seen_room ?? ''].some((v) => v.toLowerCase().includes(needle)),
     )
   }, [list.data, q])
 
@@ -83,6 +84,7 @@ export function PlacementPage() {
           <span className="block max-w-36 truncate font-medium sm:max-w-48" title={r.alias || r.hostname}>
             {r.alias || <Mono>{r.hostname}</Mono>}
           </span>
+          <PcUserLine user={r.user_name} />
           <StatusText status={placementView(r.status, r.snoozed)} className="text-xs" />
         </span>
       ),

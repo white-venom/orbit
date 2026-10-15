@@ -29,6 +29,7 @@ from .. import setup as st
 from ..deps import DbDep, ScopeDep, SuperAdminDep, check_step_up, require_permission
 from ..errors import ApiError, not_found
 from ..models import Branch, InstallCode, Room, User
+from ..pc_user import pc_user_name
 from ..scope import outside_scope
 from ..timeutil import Ts, iso, utcnow
 
@@ -71,6 +72,7 @@ class CodePcOut(BaseModel):
     device_id: int | None  # set when the user can open the device page
     alias: str | None
     hostname: str  # the Windows name
+    user_name: str | None = None  # the person at the PC (request 103)
     room: str | None  # "Branch → Room" asked for in Orbit Setup (or later on the PC)
     enrolled_at: Ts
     state: JoinedState  # waiting: Orbit hasn't seen its agent yet
@@ -306,6 +308,7 @@ def code_pcs(code_id: int, db: DbDep, scope: ScopeDep, user: InstallDep) -> Code
             device_id=d.id if d is not None and scope.sees_device(d) else None,
             alias=(d.alias if d is not None else None) or e.alias or None,
             hostname=d.hostname if d is not None else e.hostname,
+            user_name=pc_user_name(d.assigned_user) if d is not None else None,
             room=st.room_label(room),
             enrolled_at=e.created_at,
             state=st.joined_state(d),  # type: ignore[arg-type]

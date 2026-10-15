@@ -1999,6 +1999,7 @@ class DeviceDiskHealthOut(BaseModel):
 class FleetDiskOut(BaseModel):
     device_id: int
     hostname: str
+    user_name: str | None = None  # the person at the PC (request 103)
     branch_name: str | None = None
     room_name: str | None = None
     state: DiskHealthState

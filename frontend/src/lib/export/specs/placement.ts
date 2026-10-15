@@ -67,11 +67,12 @@ export const spec = defineSpec<PlacementData>({
       description: 'One row per PC in the chosen list.',
       rows: (d, f) => {
         const needle = (f.q ?? '').trim()
-        return needle ? d.items.filter((r) => matchesText(needle, r.hostname, r.alias, r.assigned_room, r.seen_room)) : d.items
+        return needle ? d.items.filter((r) => matchesText(needle, r.hostname, r.alias, r.user_name, r.assigned_room, r.seen_room)) : d.items
       },
       fields: [
         text<PlacementRow>('device', 'Device', (r) => r.alias || r.hostname, { width: 'wide' }),
         text<PlacementRow>('hostname', 'Hostname', (r) => r.hostname, { optional: true }),
+        text<PlacementRow>('user', 'User', (r) => r.user_name, { optional: true }),
         status<PlacementRow>('status', 'State', (r) => placementView(r.status, r.snoozed)),
         text<PlacementRow>('belongs', 'Belongs to', (r) => r.assigned_room, { width: 'wide' }),
         custom<PlacementRow>('seen', 'Seen in', (r) =>
