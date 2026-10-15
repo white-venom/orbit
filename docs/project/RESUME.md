@@ -1,5 +1,7 @@
 # Resume here (handoff, 14 Oct 2026, ~15:00)
 
+> **15 Oct: the steps below are done (0.6.0, 0.6.1 and 0.6.2 are live; PC Helper 0.6.0 and Linux 0.1.1 are out; backups run nightly).** Start from `graphify-out/STATUS.md` and PROGRESS "Right now". What follows is kept for its rules and gotchas.
+
 A new session starts with this file instead of the long chat history. Read it, then the rules at the top of
 `COORDINATION.md` (sections 1–3) and the Queue in `REQUESTS.md` **on branch `release/0.6.0`** (the newest copy, in
 `..\Orbit-r6\docs\project\REQUESTS.md`; main gets it with the merge below). **Code map first:**

@@ -1,8 +1,22 @@
 # Orbit — progress
 
-*Last updated: 2026-10-14*
+*Last updated: 2026-10-15*
 
 ## Right now
+- **Live: 0.6.2** (`415e404` = `main`, 15 Oct ~12:40): 0.6.1 (#98 "Confirm it's you" lasts a set time, #103 parts 1–2 user names, #104 RDP fixes, #105 step 1 pages + Cards/Table, #106 RDP host cards, #107 outdated helpers easier to see; deployed 15 Oct by the 0.6.1 lead) + the UI tidy-up of Overview, Devices, device page, Pending, Alerts. All live checks OK; the outside door stays off.
+- **PC Helper 0.6.0** is out (uploaded 14 Oct, "use for new installs"); Orbit Setup 0.6.0 is on `/get` and the public page. **Linux agent 0.1.1** is released (signed, uploaded 15 Oct) and checked on a real Ubuntu PC (ORBIT-LAB-LNX); the landing page's Linux command works. Gap: no MeshCentral agent on Linux yet (fix in 0.6.3).
+- **Found 15 Oct (being fixed by the 0.6.1 lead):** WIN-OBU4J742GQC users/sessions checks time out and its MeshCentral agent is disconnected (a hung WMI call); WIN-4MAVCETH9KR still on the old helper (needs Orbit Setup 0.6.0 after market close); PRIYANSHU-IT retired after its identity move (re-approve on Pending).
+- **Building 0.6.3** (`release/0.6.3` in `..\Orbit-062`, orbit-94): #108 session times, #103 rest, #105 step 2, #101 + #102 placement switch and keep-in-room (migrations 0036, 0037), the policy key in the nightly backup, Linux Setup → MeshCentral agent. The 0.6.1 lead builds #99 and #100.
+- **Backups:** nightly task "Orbit backup to GitHub (SUJEET)" at 02:30 (pull + encrypted copy to `white-venom/orbit-backups`), registered and tested 14 Oct.
+- **Head panel:** `Desktop\Orbit-Progress.html` and `graphify-out/STATUS.md` update by themselves every 2 minutes (start every session from STATUS.md).
+
+## Next steps
+1. Finish 0.6.3, full tests, deploy (dashboard + 2 small migrations), lab check of Linux remote control.
+2. The 0.6.1 lead: the three PC Helper problems above, then #99 and #100.
+3. The user: change the weak signing passphrase (`infra\tools\Set-OrbitSigningPassphrase.ps1`); name 2–3 office PCs for the real-PC check (closes Phase 2); the trader PC's line ping test, then add the trading lines.
+4. Waiting on the firewall team: FG-60F access, and the one port-forward for the outside door.
+
+## Earlier status notes (14 Oct and before; kept for history)
 - **Live now (14 Oct ~16:00): 0.6.0 (`2a406ce` = `main`, includes 0.5.0).** Migrations up to 0035 ran; MeshCentral pinned to 1.2.6 and restarted once. Checks: health 0.6.0 db ok on both host IPs; 6 pages 200; MeshLink OK (14 of 14 approved linked, 6 online); MeshTls OK; MeshCentral custom.js has the session picker. The outside door is **off** as planned (`Test-OrbitDoor.ps1`: only the 4 "door is on" checks fail; port 8444 drops everything without the door guard). The PC part of 0.6.0 waits for PC Helper 0.6.0 (signed 14 Oct 14:29; the user uploads it).
 - **14 Oct: release 0.6.0 (on branch `release/0.6.0`) = 0.5.0 + the next items; deployed 14 Oct ~16:00 (line above).** New in 0.6.0: the MeshCentral link fix with "Repair remote control" (T7, migration 0028), automatic updates, off by default (T1b, 0031), the Orbit names OrbitMonitor / "Orbit Remote" / "Orbit PC Helper" with a watchdog (T12), the live-updates leftovers (Linux push, lock / unlock per session 0034, Linux X11 copy-paste, details at registration), the outside door, built in-house and switched off until the firewall team forwards one port to this PC's 8444 (request 71, 0035), and the users-check fix for big RDP servers (request 96). Every item was audited (Opus) and re-checked or fixed by Sonnet helpers (`AUDIT.md` Batch 6). PC Helper **0.6.0** and Orbit Setup 0.6.0 are built, but **signing is blocked**: the signing passphrase failed twice on 14 Oct (a new signing key may be needed, then the 8 Orbit PCs need Orbit Setup once). Backups: private repo `white-venom/orbit-backups` created and the user saved the backup passphrase; the first upload and the nightly task come next. Open for the door: copy the root CA pin and guard secret in the door-on step; local programs on the host can reach the VM's 127.0.0.1:18444 (VirtualBox NAT). Checks on real PCs: `BEFORE-ROLLOUT.md` rows 36–40. The working rule from 14 Oct (request 97): one helper at a time, the model chosen per task.
 - **14 Oct (earlier): release 0.5.0 is built and tested, deploy pending** (branch `integrate/phase2`; the deploy is planned for 14 Oct after 15:30, market close; the lead edits this line after the deploy). It holds: folder upload / download in Remote → Files (T3), the lifetime access history + agent/Setup version on Pending (T2, T1 part a), the "Request of …" dialog (T6), one shared list on the three Pending lists (T5), remote view on RDP servers with a session picker (T4) and PDF export on 32 pages (T9). Server **0.5.0**, migration `0027`. Tests: backend 1,292 on SQLite and 1,292 on PostgreSQL, vitest 582, Playwright 229 (one test flaky under load passed on rerun), agent and infra suites green. Every item was audited and re-checked (`AUDIT.md`). The deploy recreates MeshCentral (pinned to 1.2.6), so open remote sessions drop once. Checks on real PCs: `BEFORE-ROLLOUT.md` rows 31–34.
@@ -16,7 +30,8 @@
 - **Phase 2 is not closed yet:** the live check on real PCs and the Phase 2 demo wait for the user (away). Meanwhile the ops session builds two Windows lab VMs (`ORBIT-LAB-01/02`, `COORDINATION.md`) to test the control features.
 - The open Phase 2 questions were built with the suggested defaults (DECISIONS 2026-09-30); super admins can change them.
 - Testing shortcuts to undo before the rollout: `BEFORE-ROLLOUT.md` (rows 13–18 Phase 2 / 2b, rows 19–25 from the 6 Oct ship, rows 26–30 from release 0.4.0).
-## Next steps
+
+## Earlier next steps (history)
 Release 0.6.0 (14 Oct; deploys together with 0.5.0, so the steps below for 0.5.0 stay valid):
 1. **Lead:** after 15:30 deploy `release/0.6.0` with `Update-OrbitVM.ps1` (with the UI build). Migrations `0027`, `0028`, `0031`, `0034`, `0035` run by themselves. Then: health 0.6.0; a remote-link chip with a reason; the Automatic updates card is **off**; the Firewalls page shows the outside door as off. The MeshCentral agent rename and re-download go after the market close (`BEFORE-ROLLOUT.md` rows 36–37).
 2. **User:** the signing passphrase: find out why it failed twice (or make a new signing key); then sign and upload PC Helper 0.6.0 + Orbit Setup 0.6.0 (REQUESTS 92). If a new key is made, the 8 Orbit PCs need Orbit Setup once.
@@ -87,7 +102,7 @@ Status key:
 | 4 | Network usage of every PC | ✅ live speed + **data used** per PC (today / 7 / 30 days per network card and network purpose; sortable "Data today" column; top data users) · **per site** from the firewalls' traffic logs (needs the firewall syslog settings of guide 04) |
 | 5 | Hardware and software config | ✅ incl. Windows activation; brand, model, processor, RAM and storage as optional device-list columns ("Columns" chooser) · Phase 2b: monitors, keyboards / mice, printers, cable or Wi-Fi (agent 0.2.4) |
 | 6 | Device type | ✅ incl. Shared PC and a type guess on Pending (OS + chassis + users) |
-| 7 | One-click connect | ✅ "Open RDP" for servers · ✅ "Remote" on PCs (MeshCentral guest link; built, live check next) · 🔨 release 0.5.0: "Remote" on RDP servers with a session picker (deploy pending) |
+| 7 | One-click connect | ✅ "Open RDP" for servers · ✅ "Remote" on PCs (MeshCentral guest link; built, live check next) · ✅ "Remote" on RDP servers with a session picker (live since 0.6.0, 14 Oct) |
 | 8 | All IPs per device | ✅ |
 | 9 | RDP connections, live and history | ✅ |
 | 10 | Firewall stats | ✅ screen + real SNMP mapping (FortiGate official template, Orbit Sophos template), syslog threat count, read-only API test · needs firewall access to go live |
@@ -96,18 +111,18 @@ Status key:
 | 13 | Uptime and last used | ✅ |
 | 14 | Auto-add + manual add/remove | ✅ agent devices, manual add, and agentless devices seen in the PCs' ARP tables (agent 0.2.4+; on live since 2026-10-01; the VM's own scan stays off because its NAT answers every address); RDP-connected PCs appear automatically from session data; unknown devices can be approved as printer/switch/other or ignored; networks are listed from agent IPs and can be added/edited/removed |
 | 15 | 2 super admins + staff rights | ✅ incl. the Phase 2 control rights (remote view / control, screenshot, power, scripts, software install), "Confirm it's you" for sensitive actions, and one right per Phase 2b feature (install codes, power schedules, messages, Windows updates, the three reports) |
-| 16 | Full remote access | ✅ desktop, view-only desktop, terminal, files; consent per device type (built, live check next) · 🔨 release 0.5.0: folder upload / download as a .zip, and remote view on RDP servers (deploy pending) |
+| 16 | Full remote access | ✅ desktop, view-only desktop, terminal, files; consent per device type (built, live check next) · ✅ folder upload / download as a .zip, and remote view on RDP servers (live since 0.6.0, 14 Oct) |
 | 17 | Screenshot button | ✅ one picture per signed-in session, kept 7 days (built, live check next) |
 | 18 | Branch → Room → PC | ✅ Locations page: add/rename/move/delete branches and rooms, bulk move devices, naming rule, CSV import/export |
 | 19 | Which branch PC runs which software on RDP | ✅ |
 | 20 | Switches and broadband | ✅ lines, manual switches, "room switch down?" alert · ⏳ switch port stats |
-| 21 | Restart and shutdown | ✅ restart / shut down / sleep / wake with warnings and guard rules, scheduled shutdown (built, live check next) · 🔨 release 0.5.0: wake fixed (never skipped as "already on", Orbit PCs send the magic packet, "Can be woken", "Fix wake settings"; needs the next agent release for `orbit.power`) (deploy pending) |
-| 22 | Hardware change alert | ✅ data collected · 🔨 release 0.4.0: a critical alert on the Alerts tab (RAM / disk removed, 2 inventories in a row) · ⏳ Telegram / email (phase 5) |
+| 21 | Restart and shutdown | ✅ restart / shut down / sleep / wake with warnings and guard rules, scheduled shutdown (built, live check next) · ✅ wake fixed (never skipped as "already on", Orbit PCs send the magic packet, "Can be woken", "Fix wake settings"; live since 0.6.0, `orbit.power` with PC Helper 0.6.0) · ⏳ real Sleep → Wake test on PRIYANSHU-IT |
+| 22 | Hardware change alert | ✅ data collected · ✅ a critical alert on the Alerts tab (RAM / disk removed, 2 inventories in a row; live since 0.4.0) · ⏳ Telegram / email (phase 5) |
 | 23 | New software alert | ✅ data collected · ⏳ alert (phase 5) |
-| 24 | Login history | ✅ page + per-device tab (the agent part needs a check on a real PC as admin) · 🔨 release 0.5.0: a lifetime access history per device (code, requested, approved, by whom; never deleted) (deploy pending) |
+| 24 | Login history | ✅ page + per-device tab (the agent part needs a check on a real PC as admin) · ✅ a lifetime access history per device (code, requested, approved, by whom; never deleted; live since 0.6.0) |
 | 25 | Windows Update and antivirus status | ✅ per device and on the Security page ("not reported" opens the list of those devices); antivirus and Windows activation also as device-list columns and filters · Phase 2b: install Windows updates as a job; BitLocker, local admins, screen lock, firewall; compliance report (Excel) |
 | 26 | Monthly lease line report | ✅ trading lines: market-hours uptime today / 30 days per line (data for the report) · ⏳ the monthly report (phase 5) |
-| 27 | Block USB, downloads, copy-paste | 🔨 phase 3: server side live (report-only); release 0.4.0 adds website lists and the copy-paste report; the PC side with agent 0.3.2 |
+| 27 | Block USB, downloads, copy-paste | ✅ server side live (report-only; website lists and the copy-paste report since 0.4.0) · ✅ PC side shipped in PC Helper 0.6.0 (15 Oct) · ⏳ lab test on LAB-05, then a pilot (nothing is enforced on any PC yet) |
 | 28 | Alerts, bulk install, scheduled shutdown, disk health | ✅ low-disk warning, script library, bulk software install, scheduled shutdown, disk health (agent 0.2.3) · ⏳ alerts (phase 5) |
 
 ## Log (newest first)
