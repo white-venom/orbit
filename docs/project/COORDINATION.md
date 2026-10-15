@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last: main `4342d81` (Back fix). The lead's live-fix script is refused by auto mode; the user runs Documents\Orbit-Ops\Run-OrbitFixes.ps1 | 2026-10-15 15:42 |
+| — (free) | Last (0.6.1 lead, 15:55): PRIYANSHU-IT approved (UG-103 SISL); SERVER WmiPrvSE stopped + update task rerun; DESKTOP-1K5D4EI PC Helper 0.6.0 reinstalled (-SkipMesh -TrustRootCa, SHA-256 checked; its Orbit root CA was gone). All audited as admin, note "run by the lead at the user's request" | 2026-10-15 15:55 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
