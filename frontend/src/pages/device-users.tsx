@@ -93,9 +93,20 @@ export function UsersTab({ d }: { d: DeviceDetail }) {
         <>
           <Stack
             main={
-              <Tooltip content={u.domain ? `${u.domain}\\${u.username} · session ${u.session_id}` : `Session ${u.session_id}`}>
-                <span className="font-medium">{u.username}</span>
-              </Tooltip>
+              <span className="inline-flex items-center gap-1.5">
+                <Tooltip content={u.domain ? `${u.domain}\\${u.username} · session ${u.session_id}` : `Session ${u.session_id}`}>
+                  <span className="font-medium">{u.username}</span>
+                </Tooltip>
+                {/* Agent 0.3.0: this session's helper is older than the agent (or missing) until the user signs out
+                    once. A small dot with the reason on hover; one summary line sits above the table. */}
+                {u.helper_note ? (
+                  <Tooltip
+                    content={`${u.helper_note} (${u.helper_version ? `session helper ${u.helper_version}` : 'no session helper version reported'})`}
+                  >
+                    <span tabIndex={0} aria-label={u.helper_note} className="inline-block size-2 shrink-0 rounded-full bg-warn" />
+                  </Tooltip>
+                ) : null}
+              </span>
             }
             sub={
               u.logon_at ? (
@@ -105,14 +116,6 @@ export function UsersTab({ d }: { d: DeviceDetail }) {
               ) : null
             }
           />
-          {/* Agent 0.3.0: this session's helper is older than the agent (or missing) until the user signs out once. */}
-          {u.helper_note ? (
-            <Tooltip content={u.helper_version ? `Session helper ${u.helper_version}` : 'No session helper version reported for this session'}>
-              <span tabIndex={0} className="mt-0.5 block max-w-[260px] rounded-sm text-xs leading-tight text-warn">
-                {u.helper_note}
-              </span>
-            </Tooltip>
-          ) : null}
         </>
       ),
     },
@@ -219,8 +222,16 @@ export function UsersTab({ d }: { d: DeviceDetail }) {
       </EmptyState>
     )
   } else {
+    const oldHelpers = users.filter((u) => u.helper_note).length
     body = (
       <>
+        {oldHelpers > 0 ? (
+          <p className="flex items-center gap-2 border-b border-border px-4 py-2 text-xs text-subtle">
+            <span aria-hidden className="inline-block size-2 shrink-0 rounded-full bg-warn" />
+            {oldHelpers === 1 ? '1 user runs' : `${oldHelpers} users run`} an older session helper: work hours may be missing
+            until they sign out once.
+          </p>
+        ) : null}
         <DataTable caption="Logged-in users" rows={users} columns={cols} rowKey={(u) => u.session_id} initialSort={{ key: 'cpu', dir: 'desc' }} />
         <p className="border-t border-border px-4 py-2 text-xs text-subtle">
           CPU and RAM are shares of the whole machine; CPU, disk and GPU are averages over {over}. Connections is a hint
