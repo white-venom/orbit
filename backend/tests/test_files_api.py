@@ -89,7 +89,9 @@ def test_open_refusals_and_mesh_errors(admin: TestClient) -> None:
     mesh.files_offline.add(node)
     r = admin.post(f"/api/devices/{device}/files/sessions")
     assert r.status_code == 409 and r.json()["code"] == "device_offline"
-    assert [x["result"] for x in audit_rows(admin, "files.open")] == ["failed", "failed"]
+    # Denied (or no answer) is the PC saying no: "refused", with the answer (request 99).
+    assert [x["result"] for x in audit_rows(admin, "files.open")] == ["refused", "failed"]
+    assert audit_rows(admin, "files.open")[0]["answer"] == "denied or no answer"
     # MeshCentral lists the PC offline: refused before any session.
     link_devices(admin, [PC], offline={PC})
     r = admin.post(f"/api/devices/{device}/files/sessions")

@@ -136,6 +136,60 @@ def consent_for(db: Session, device: Device | str, *, session: bool = False) -> 
     return mode
 
 
+FILES_ASK = ("nobody", "staff", "everyone")
+FILES_MODES: tuple[Consent, ...] = ("prompt", "notify")
+# MeshCentral's consentMessages.consentTimeout (infra/meshcentral/config.json): an Allow prompt nobody answers is
+# denied after this long. The file explorer waits a little longer (app/mesh/files.py CONSENT_TIMEOUT).
+CONSENT_TIMEOUT_SECONDS = 60
+# Copy notices (msg.exe) only where one person sits at the PC: on a server or shared PC every signed-in Remote Desktop
+# user would get the box. There the notice and the bar of the file session itself tell.
+COPY_NOTICE_TYPES = ("pc", "rdp_client")
+
+
+def files_setting(db: Session) -> dict[str, Any]:
+    """Settings -> Remote "File access" with every key present (broken values fall back to the defaults)."""
+    default: dict[str, Any] = DEFAULTS["remote.files"]
+    stored = get_setting(db, "remote.files")
+    stored = stored if isinstance(stored, dict) else {}
+    ask = stored.get("ask", default["ask"])
+    mode = stored.get("mode", default["mode"])
+    return {
+        "ask": ask if ask in FILES_ASK else default["ask"],
+        "mode": mode if mode in FILES_MODES else default["mode"],
+        "copy_notice": bool(stored.get("copy_notice", default["copy_notice"])),
+    }
+
+
+def must_ask_for_files(setting: dict[str, Any], user: User) -> bool:
+    """True when this user has to ask the person at the PC before opening its files ("staff": everyone but the super
+    admins; "everyone": super admins too)."""
+    if setting["ask"] == "everyone":
+        return True
+    return setting["ask"] == "staff" and user.role != "super_admin"
+
+
+def files_consent(db: Session, d: Device, user: User, base: Consent) -> tuple[Consent, dict[str, Any]]:
+    """The consent for a session that opens the device's files (Orbit's file explorer, or a MeshCentral link with
+    Files): `base` (the device type's mode, as for any session) raised to the File access rule when this user must ask.
+    Never lowered. "Ask" is a real Allow / Deny prompt even on a PC whose user agreed to remote help at install: that
+    agreement was for help, the switch asks for files. Servers and RDP servers get only the notice (nobody sits at
+    their console). Returns (consent, audit detail)."""
+    setting = files_setting(db)
+    detail: dict[str, Any] = {"files_rule": {"ask": setting["ask"], "mode": setting["mode"]}}
+    if not must_ask_for_files(setting, user):
+        detail["files_rule"]["applies"] = False
+        return base, detail
+    wanted: Consent = setting["mode"]
+    if wanted == "prompt" and d.type in NO_PROMPT_TYPES:
+        wanted = "notify"
+        detail["files_rule"]["server_notice_only"] = True
+    consent = wanted if CONSENT_RANK[wanted] > CONSENT_RANK[base] else base
+    detail["files_rule"]["applies"] = True
+    if consent != base:
+        detail["consent_raised_from"] = base
+    return consent, detail
+
+
 def session_minutes(db: Session) -> int:
     value = get_setting(db, "remote.session_minutes")
     try:

@@ -67,7 +67,9 @@ FilesErrorCode = Literal[
 
 CONNECT_TIMEOUT = 20.0  # seconds for MeshCentral to say the agent connected (it gives up itself after 15 s)
 CALL_TIMEOUT = 30.0  # seconds the PC has to answer one command
-CONSENT_TIMEOUT = 75.0  # the Allow prompt waits 30 s by default (consentTimeout); a little more for slow PCs
+# The Allow prompt waits 60 s (infra/meshcentral/config.json consentMessages.consentTimeout, request 99), then
+# MeshCentral denies it; a little more here for slow PCs.
+CONSENT_TIMEOUT = 75.0
 CHUNK = 65536  # upload frame size (MeshCentral's own page sends 64 KiB)
 UPLOAD_WINDOW = 16  # upload frames sent before the first "uploadack" (meshctrl.js uses 16)
 DOWNLOAD_WINDOW = 16  # download blocks asked for ahead (16 x 16 KiB)

@@ -24,6 +24,7 @@ from ..models import AgentUpdateStatus, Device, User
 from ..permissions import has_permission
 from ..providers.base import LiveUser, LiveUsers
 from ..remote import (
+    CONSENT_TIMEOUT_SECONDS,
     CONSENT_TYPES,
     MAX_MINUTES,
     MAX_SESSION_ID,
@@ -37,6 +38,8 @@ from ..remote import (
     consent_for,
     consent_setting,
     desktop_stream,
+    files_consent,
+    files_setting,
     guest_name,
     mesh_link,
     multi_user,
@@ -276,6 +279,10 @@ def start_session(
     if multi and at_least_notify(consent) != consent:
         consent = at_least_notify(consent)
         detail["consent_raised"] = "multi-user machine: a desktop link always tells"
+    if "files" in kinds:
+        # Request 99: a link with Files follows Settings -> Remote "File access" too (one consent per MeshCentral link).
+        consent, rule = files_consent(db, d, user, consent)
+        detail |= rule
     minutes = session_minutes(db)
     detail |= {"consent": consent, "minutes": minutes}
     try:
@@ -530,17 +537,34 @@ def mesh_status(request: Request, db: DbDep, _: SuperAdminDep) -> MeshStatusOut:
 # ---- remote settings (super admin) -------------------------------------------------------------------------------
 
 
+class FilesAccess(BaseModel):
+    """File access with permission (request 99): who must ask the person at the PC before its files open, and how."""
+
+    ask: Literal["nobody", "staff", "everyone"]
+    mode: Literal["prompt", "notify"]  # prompt: Allow / Deny (denied after the timeout); notify: a notice and the bar
+    copy_notice: bool  # a message on the PC when IT copies a file off it (PCs and RDP-connected PCs)
+
+
+class FilesAccessIn(BaseModel):
+    ask: Literal["nobody", "staff", "everyone"] | None = None
+    mode: Literal["prompt", "notify"] | None = None
+    copy_notice: bool | None = None
+
+
 class RemoteSettingsOut(BaseModel):
     # How the person at the device is told, per device type ("default" = every other type).
     consent: dict[str, Consent]
     session_minutes: int
     min_minutes: int = MIN_MINUTES
     max_minutes: int = MAX_MINUTES
+    files: FilesAccess
+    consent_timeout_seconds: int = CONSENT_TIMEOUT_SECONDS  # an Allow prompt nobody answers is denied then
 
 
 class RemoteSettingsIn(BaseModel):
     consent: dict[str, Consent] | None = None  # only the types to change
     session_minutes: int | None = Field(default=None, ge=MIN_MINUTES, le=MAX_MINUTES)
+    files: FilesAccessIn | None = None  # only the fields to change
 
     @model_validator(mode="after")
     def _check(self) -> RemoteSettingsIn:
@@ -553,7 +577,9 @@ class RemoteSettingsIn(BaseModel):
 
 
 def _settings_out(db: Any) -> RemoteSettingsOut:
-    return RemoteSettingsOut(consent=consent_setting(db), session_minutes=session_minutes(db))
+    return RemoteSettingsOut(
+        consent=consent_setting(db), session_minutes=session_minutes(db), files=FilesAccess(**files_setting(db))
+    )
 
 
 @router.get("/remote/settings", response_model=RemoteSettingsOut)
@@ -579,6 +605,12 @@ def update_remote_settings(
     if body.session_minutes is not None and body.session_minutes != before.session_minutes:
         set_setting(db, "remote.session_minutes", body.session_minutes, user)
         changes["session_minutes"] = {"from": before.session_minutes, "to": body.session_minutes}
+    if body.files is not None:
+        old = before.files.model_dump()
+        new = {**old, **body.files.model_dump(exclude_none=True)}
+        if new != old:
+            set_setting(db, "remote.files", new, user)
+            changes["files"] = {k: {"from": old[k], "to": v} for k, v in new.items() if old[k] != v}
     if changes:
         audit.record(db, request, user, "remote.settings", detail=changes, commit=False)
     db.commit()

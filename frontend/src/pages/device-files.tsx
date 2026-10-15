@@ -447,7 +447,7 @@ export function DeviceFilesPage() {
           />
         ) : (
           <ConnectingBody
-            text={`Connecting to ${hostname}… If the person at the PC must allow access, they see a prompt now.`}
+            text={`Connecting to ${hostname}… If the person at the PC must allow access, they see a prompt with your name now. Nobody answering means no after about a minute.`}
           />
         )}
       </Card>
