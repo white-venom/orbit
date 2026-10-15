@@ -1,7 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Download, Info, Pencil, Search, Trash2 } from 'lucide-react'
+import { Download, Info, Pencil, Search, Trash2 } from 'lucide-react'
+import { BackLink } from '@/components/back-link'
 import { useDevice, useDeviceMetrics } from '@/lib/queries'
 import { useAuth } from '@/lib/auth'
 import { api } from '@/lib/api'
@@ -150,9 +151,7 @@ export function DeviceDetailPage() {
 
   return (
     <div className="mx-auto max-w-[1600px]">
-      <Link to="/devices" className="mb-3 inline-flex items-center gap-1 text-sm text-muted hover:text-text">
-        <ArrowLeft className="size-4" /> Devices
-      </Link>
+      <BackLink fallback="/devices" fallbackLabel="Devices" />
       {!d ? (
         <div className="flex flex-col gap-3">
           <Skeleton className="h-7 w-64" />
