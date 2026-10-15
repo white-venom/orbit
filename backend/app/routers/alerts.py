@@ -25,6 +25,7 @@ from ..audit import record
 from ..deps import DbDep, ScopeDep, SuperAdminDep, require_permission
 from ..errors import ApiError, not_found
 from ..models import Alert, Device, User
+from ..pc_user import pc_user_name
 from ..scope import Scope
 from ..timeutil import utcnow
 
@@ -46,6 +47,7 @@ class AlertOut(BaseModel):
     summary: str | None
     device_id: int | None
     device_name: str | None
+    user_name: str | None = None  # the person at the device (request 103)
     room_id: int | None
     branch_id: int | None
     line_id: int | None
@@ -136,7 +138,7 @@ def _visible(db: Session, scope: Scope, alert_id: int) -> Alert:
     return a
 
 
-def _out(a: Alert, names: dict[int, str]) -> AlertOut:
+def _out(a: Alert, names: dict[int, str], users: dict[int, str | None] | None = None) -> AlertOut:
     r = al.RULE_BY_ID.get(a.rule)
     return AlertOut(
         id=a.id,
@@ -149,6 +151,7 @@ def _out(a: Alert, names: dict[int, str]) -> AlertOut:
         summary=a.summary,
         device_id=a.device_id,
         device_name=names.get(a.device_id) if a.device_id is not None else None,
+        user_name=(users or {}).get(a.device_id) if a.device_id is not None else None,
         room_id=a.room_id,
         branch_id=a.branch_id,
         line_id=a.line_id,
@@ -169,8 +172,15 @@ def _out(a: Alert, names: dict[int, str]) -> AlertOut:
 
 def _outs(db: Session, rows: list[Alert]) -> list[AlertOut]:
     ids = {a.device_id for a in rows if a.device_id is not None}
-    names = dict(db.execute(select(Device.id, Device.hostname).where(Device.id.in_(ids))).tuples().all()) if ids else {}
-    return [_out(a, names) for a in rows]
+    names: dict[int, str] = {}
+    users: dict[int, str | None] = {}
+    if ids:
+        for did, host, person in db.execute(
+            select(Device.id, Device.hostname, Device.assigned_user).where(Device.id.in_(ids))
+        ).tuples():
+            names[did] = host
+            users[did] = pc_user_name(person)
+    return [_out(a, names, users) for a in rows]
 
 
 # ---- reading --------------------------------------------------------------------------------------------------------
@@ -202,7 +212,13 @@ def list_alerts(
     if q and q.strip():
         like = f"%{q.strip().lower()}%"
         query = query.where(
-            or_(func.lower(Alert.title).like(like), func.lower(func.coalesce(Alert.summary, "")).like(like))
+            or_(
+                func.lower(Alert.title).like(like),
+                func.lower(func.coalesce(Alert.summary, "")).like(like),
+                Alert.device_id.in_(
+                    select(Device.id).where(func.lower(func.coalesce(Device.assigned_user, "")).like(like))
+                ),
+            )
         )
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
     sev_order = case((Alert.severity == "critical", 0), (Alert.severity == "warning", 1), else_=2)

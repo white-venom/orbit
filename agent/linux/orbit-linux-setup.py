@@ -1061,14 +1061,29 @@ def unpack(tar_path, dest, top):
     return files
 
 
-def run_installer(script, server, con, log):
-    """bash install-orbit-linux.sh --server <the Orbit IP> [--port-set alt], its output shown as it comes.
-    Returns (exit code, finished-OK line seen, the last error line, timed out)."""
+MESH_ID_RE = re.compile(r'^[A-Za-z0-9@$_/-]{16,140}$')
+
+
+def mesh_id_of(info):
+    """The MeshCentral device group id the server sent in /setup/info (mesh_id), or None when it sent none or
+    something odd (it goes to a shell script as an argument: only a plain id is passed on)."""
+    mid = info.get('mesh_id') if isinstance(info, dict) else None
+    if isinstance(mid, str) and MESH_ID_RE.match(mid.strip()):
+        return mid.strip()
+    return None
+
+
+def run_installer(script, server, con, log, mesh_id=None):
+    """bash install-orbit-linux.sh --server <the Orbit IP> [--port-set alt] [--mesh-id <id>], its output shown as it
+    comes. Returns (exit code, finished-OK line seen, the last error line, timed out)."""
     bash = '/bin/bash' if os.path.exists('/bin/bash') else 'bash'
     cmd = [bash, script, '--server', server.ip]
     if server.alt:
         cmd += ['--port-set', 'alt']
-    log.info('Running install-orbit-linux.sh --server %s%s' % (server.ip, ' --port-set alt' if server.alt else ''))
+    if mesh_id:
+        cmd += ['--mesh-id', mesh_id]
+    log.info('Running install-orbit-linux.sh --server %s%s%s' % (server.ip, ' --port-set alt' if server.alt else '',
+                                                                 ' --mesh-id ' + mesh_id if mesh_id else ''))
     p = subprocess.Popen(cmd, cwd=os.path.dirname(script), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT)
     timed_out = []
@@ -1102,7 +1117,7 @@ def run_installer(script, server, con, log):
     return rc, ok, last_error, bool(timed_out)
 
 
-def install(server, ctx, code, pkg, device_key, con, log):
+def install(server, ctx, code, pkg, device_key, con, log, mesh_id=None):
     """Download, check, unpack into a root-only folder, run the installer; the folder is always deleted."""
     work = make_work_dir()
     log.info('Work folder %s (root only)' % work)
@@ -1119,7 +1134,7 @@ def install(server, ctx, code, pkg, device_key, con, log):
         log.info('Unpacked %d files' % files)
         con.say('Installing Orbit (this takes a few minutes)...')
         rc, ok, last_error, timed_out = run_installer(os.path.join(pkg_dir, top, 'install-orbit-linux.sh'), server,
-                                                      con, log)
+                                                      con, log, mesh_id)
         log.info('Installer exit code %s, finished OK line %s' % (rc, 'seen' if ok else 'not seen'))
         if timed_out:
             raise SetupError('The installation took too long and was stopped. Run Orbit Linux Setup again; if it '
@@ -1227,6 +1242,11 @@ def run(opts, con, log):
         log.info('Install code ignored by the Orbit server (switch off)')
         code = None
     pkg = linux_package(info)
+    mesh_id = mesh_id_of(info)
+    if mesh_id is None:
+        con.say('  Warning: this Orbit server has no MeshCentral device group, so remote control will not be set up '
+                'on this PC. Tell IT (they can add it later with install-orbit-linux.sh --mesh-id).')
+        log.warn('Server sent no usable mesh_id: the Mesh agent will be skipped')
     log.info('Code accepted; Orbit %s, Linux package %s' % ((info.get('orbit') or {}).get('version'), pkg['version']))
     limits = dict(DEFAULT_LIMITS)
     for k, v in (info.get('limits') or {}).items():
@@ -1283,14 +1303,15 @@ def run(opts, con, log):
         con.say('Dry run: nothing was downloaded, installed or sent. A real run would:')
         con.say('  - download %s from %s and check its SHA-256 (%s...)' % (pkg['filename'], server.display,
                                                                            pkg['sha256'][:16]))
-        con.say('  - unpack it into a folder only root can open and run: bash install-orbit-linux.sh --server %s%s'
-                % (server.ip, ' --port-set alt' if server.alt else ''))
+        con.say('  - unpack it into a folder only root can open and run: bash install-orbit-linux.sh --server %s%s%s'
+                % (server.ip, ' --port-set alt' if server.alt else '',
+                   ' --mesh-id ' + mesh_id if mesh_id else ' (no --mesh-id: the server has no MeshCentral group)'))
         con.say('  - delete that folder, then send these details to Orbit with this computer\'s Orbit identity')
         return EXIT_OK
 
     # 5. Install
     con.say('')
-    install(server, ctx, code, pkg, read_state().get('device_key'), con, log)
+    install(server, ctx, code, pkg, read_state().get('device_key'), con, log, mesh_id)
     con.say('Orbit is installed.')
 
     # 6. The details and the consent

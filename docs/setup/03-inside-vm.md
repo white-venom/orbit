@@ -196,6 +196,7 @@ On any Windows PC (the Xeon, or a new machine):
    | `orbit-secrets.tar.gz` | `/opt/orbit`: `.env`, `meshcentral/config.json`, `orbit-root-ca.crt` (same keys and root CA, so PCs keep trusting the server) |
    | `caddy-data.tar.gz` | Caddy's `/data` (the Orbit root CA) |
    | `door-ca.tar.gz` | the backend's `/srv/orbit-door-ca` (the outside door's CA; volume `orbit-door-ca`, owner 10001, key mode 600). Without it PCs outside the office get new door certificates by themselves within a day (`docs/setup/outside-door-safety.md`) |
+   | `policy-key.tar.gz` | the backend's `/srv/orbit-policy-key` (the restriction-policy signing key; volume `orbit-policy-key`, owner 10001, key mode 600). Put it back before the stack starts: without it a rebuilt server signs policies with a new key and the PCs keep their last trusted policy until they get the new public key |
    | `meshcentral.tar.gz` | MeshCentral's `/opt/meshcentral` (devices, agent certificates, users) |
    | `globals.sql`, `orbit.dump`, `zabbix.dump` | PostgreSQL: `psql -f globals.sql`, then `pg_restore` into the `orbit` and `zabbix` databases |
    | `agent-packages.tar.gz`, `orbit-releases-packages.tar.gz` | `/opt/orbit/agent-packages` and the backend's `/srv/orbit-releases` (signed agent updates) |

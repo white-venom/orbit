@@ -83,6 +83,7 @@ export interface FleetSite extends SiteUsage {
 export interface TopSource {
   device_id: number | null
   hostname: string | null
+  user_name?: string | null
   ip: string | null
   branch_name: string | null
   room_name: string | null
@@ -103,6 +104,7 @@ export interface FleetSites {
 export interface TopUser {
   device_id: number
   hostname: string
+  user_name?: string | null
   type: DeviceType
   branch_name: string | null
   room_name: string | null

@@ -7,6 +7,7 @@ import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Ban, Check, Copy, Download, ExternalLink, Eye, Globe, KeyRound, Monitor, Pencil, Plus, QrCode as QrIcon, Usb } from 'lucide-react'
 import { useAuth } from '@/lib/auth'
+import { PcUserLine } from '@/components/pc-name'
 import { useTree } from '@/lib/queries'
 import { absoluteTime } from '@/lib/format'
 import { copyText } from '@/lib/install-agent'
@@ -202,6 +203,7 @@ function CodePcsDialog({ code, onClose }: { code: InstallCode; onClose: () => vo
             <span className="font-medium">{p.alias ?? p.hostname}</span>
           )}
           {p.alias ? <span className="font-mono text-xs text-subtle">{p.hostname}</span> : null}
+          <PcUserLine user={p.user_name} />
         </span>
       ),
     },

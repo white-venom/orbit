@@ -645,6 +645,9 @@ def map_sessions(value: Any) -> list[LiveSession]:
                 client_name=str(s.get("client_name"))[:128] if s.get("client_name") else None,
                 client_ip=str(s.get("client_ip"))[:64] if s.get("client_ip") else None,
                 idle_seconds=int(s["idle_seconds"]) if s.get("idle_seconds") is not None else None,
+                connect_at=parse_ts(s.get("connect_at")),
+                disconnect_at=parse_ts(s.get("disconnect_at")),
+                last_input_at=parse_ts(s.get("last_input_at")),
                 processes=[
                     LiveProcess(
                         name=str(p.get("name") or ""),
@@ -707,6 +710,9 @@ def map_users(value: Any) -> LiveUsers | None:
                 username=str(u.get("username") or "")[:128],
                 state=state if state in SESSION_STATES else "active",
                 logon_at=parse_ts(u.get("logon_at")),
+                connect_at=parse_ts(u.get("connect_at")),
+                disconnect_at=parse_ts(u.get("disconnect_at")),
+                last_input_at=parse_ts(u.get("last_input_at")),
                 domain=_str_or_none(u.get("domain")),
                 client_name=str(u.get("client_name"))[:128] if u.get("client_name") else None,
                 client_ip=str(u.get("client_ip"))[:64] if u.get("client_ip") else None,

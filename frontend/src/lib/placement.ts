@@ -1,7 +1,7 @@
 // PC placement: is every PC in its assigned room, and used only for its role (app/placement.py,
 // routers/placement.py). Types, API calls, hooks and the small display rules.
 import { useQuery } from '@tanstack/react-query'
-import { apiDelete, apiGet, apiPost } from './api'
+import { apiDelete, apiGet, apiPatch, apiPost } from './api'
 import type { StatusKind, StatusView } from './status'
 import type { Ts } from './types'
 
@@ -31,10 +31,12 @@ export interface PlacementSummary {
 export interface PlacementRow {
   device_id: number
   hostname: string
+  user_name?: string | null
   alias: string | null
   type: string
   status: PlacementStatus
   snoozed: boolean
+  keep_in_room?: boolean // request 102: placed by hand
   assigned_room_id: number | null
   assigned_room: string | null
   seen_room_id: number | null
@@ -78,6 +80,8 @@ export interface PlacementDetail extends PlacementRow {
   move_back_requested_at: Ts | null
   move_back_requested_by: string | null
   history: PlacementHistoryItem[]
+  keep_in_room_by?: string | null
+  keep_in_room_at?: Ts | null
   can_manage: boolean
 }
 
@@ -86,6 +90,7 @@ export interface PlacementChipData {
   device_id: number
   status: PlacementStatus
   snoozed: boolean
+  keep_in_room?: boolean
   last_checked_at: Ts | null
   headline: string
 }
@@ -101,6 +106,11 @@ export interface RoomIpRange {
   created_at: Ts
 }
 
+/** Request 101: placement by room IP ranges on or off (super admins change it). */
+export interface PlacementSettings {
+  use_ip_ranges: boolean
+}
+
 export const placementApi = {
   summary: () => apiGet<PlacementSummary>('/placement/summary'),
   list: (status: PlacementFilter) => apiGet<{ items: PlacementRow[]; total: number; as_of: Ts }>('/placement/devices', { status }),
@@ -114,6 +124,9 @@ export const placementApi = {
   snooze: (id: number, hours: number, reason: string) =>
     apiPost<PlacementDetail>(`/devices/${id}/placement/snooze`, { hours, reason }),
   rebaseline: (id: number, note?: string) => apiPost<PlacementDetail>(`/devices/${id}/placement/rebaseline`, { note: note || null }),
+  keepInRoom: (id: number, on: boolean) => apiPost<PlacementDetail>(`/devices/${id}/placement/keep-in-room`, { on }),
+  settings: () => apiGet<PlacementSettings>('/placement/settings'),
+  updateSettings: (b: { use_ip_ranges: boolean }) => apiPatch<PlacementSettings>('/placement/settings', b),
   ranges: (roomId: number) => apiGet<{ items: RoomIpRange[] }>(`/rooms/${roomId}/ip-ranges`),
   addRange: (roomId: number, b: { start_ip: string; end_ip?: string | null; label?: string }) =>
     apiPost<RoomIpRange>(`/rooms/${roomId}/ip-ranges`, b),
@@ -132,6 +145,9 @@ export const useDevicePlacement = (id: number, enabled = true) =>
 /** The device-page chip: a light read; the full detail loads only when the dialog opens. */
 export const useDevicePlacementChip = (id: number, enabled = true) =>
   useQuery({ queryKey: ['placement', 'chip', id], queryFn: () => placementApi.chip(id), enabled })
+
+export const usePlacementSettings = (enabled = true) =>
+  useQuery({ queryKey: ['placement', 'settings'], queryFn: placementApi.settings, enabled })
 
 export const useRoomRanges = (roomId: number, enabled = true) =>
   useQuery({ queryKey: ['placement', 'ranges', roomId], queryFn: () => placementApi.ranges(roomId), enabled })
@@ -187,6 +203,8 @@ const HISTORY_LABEL: Record<string, string> = {
   snoozed: 'Allowed for a while',
   rebaselined: 'New position accepted',
   role_misuse: 'Used in the wrong role',
+  keep_in_room: 'Kept in this room by hand',
+  keep_in_room_off: 'No longer kept in this room by hand',
 }
 
 export function historyLabel(kind: string): string {

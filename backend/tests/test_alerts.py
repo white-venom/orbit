@@ -59,6 +59,20 @@ def test_raise_dedupe_and_resolve(admin: TestClient) -> None:
         assert c is not None and c.id != a.id and c.status == "open"
 
 
+def test_alert_shows_and_finds_the_pc_user(admin: TestClient) -> None:
+    """Request 103: the alert carries the person at its PC, and the search finds the alert by that name."""
+    with _db(admin) as db:
+        _clear(db)
+        d = _pc(db)
+        d.assigned_user = "Zubinaa"
+        db.commit()
+        al.raise_alert(db, rule="pc.bsod", key="k-user", severity="info", title="Crash", device_id=d.id)
+        db.commit()
+    items = admin.get("/api/alerts", params={"q": "zubinaa"}).json()["items"]
+    assert [i["user_name"] for i in items] == ["Zubinaa"]
+    assert admin.get("/api/alerts", params={"q": "nobody-here"}).json()["items"] == []
+
+
 def test_disabled_rule_is_a_no_op(admin: TestClient) -> None:
     with _db(admin) as db:
         _clear(db)

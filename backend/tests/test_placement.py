@@ -9,10 +9,12 @@ from typing import Any
 
 import pytest
 from conftest import staff_client
+from control_helpers import step_up
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app import placement as pl
+from app.bootstrap import DEV_ADMIN_PASSWORD
 from app.models import (
     Alert,
     AppUsageDay,
@@ -595,3 +597,106 @@ def test_retired_pc_alert_closes(admin: TestClient, site: dict[str, int]) -> Non
         pl.evaluate_all(db, None)
         assert _open_alert(db, f"placement:{did}") is None
         db.rollback()
+
+
+# ---- request 101: the IP-range switch, request 102: keep in this room -----------------------------------------------
+
+
+def _flagged_pc(db: Any, site: dict[str, int], clock: Clock, name: str = "PT-K-PC01") -> Device:
+    """A PC of Room A whose address is in Room B's range, checked twice: flagged as moved."""
+    d = _pc(db, name, site["A"], "172.30.1.10", "AA:00:00:00:09:01")
+    check(db, d, clock)
+    d.ips = [{"interface": "Ethernet", "ip": "172.30.2.20", "prefix": 16, "mac": "AA:00:00:00:09:01"}]
+    d.primary_ip = "172.30.2.20"
+    check(db, d, clock)
+    row = check(db, d, clock)
+    assert row is not None and row.status == "moved"
+    return d
+
+
+def _ranges(db: Any, site: dict[str, int]) -> None:
+    _range(db, site["A"], "172.30.1.0", "172.30.1.63")
+    _range(db, site["B"], "172.30.2.0", "172.30.2.63")
+
+
+def test_ip_range_switch_off_resolves_and_raises_nothing(admin: TestClient, site: dict[str, int]) -> None:
+    clock = Clock()
+    with _db(admin) as db:
+        _ranges(db, site)
+        d = _flagged_pc(db, site, clock)
+        db.commit()
+        did = d.id
+        assert _open_alert(db, f"placement:{did}") is not None
+    assert admin.get("/api/placement/settings").json() == {"use_ip_ranges": True}
+    step_up(admin, DEV_ADMIN_PASSWORD)
+    r = admin.patch("/api/placement/settings", json={"use_ip_ranges": False})
+    assert r.status_code == 200 and r.json() == {"use_ip_ranges": False}
+    clock = Clock(utcnow() + timedelta(hours=1))  # the API stamps real time: checks after it need a later clock
+    with _db(admin) as db:
+        assert _open_alert(db, f"placement:{did}") is None
+        row = db.get(DevicePlacement, did)
+        assert row is not None and row.status == "ok"
+        d = db.get(Device, did)
+        for _ in range(3):  # later checks stay quiet
+            row = check(db, d, clock)
+        assert row is not None and row.status == "ok" and not any(e["signal"] == "range" for e in row.evidence)
+        assert _open_alert(db, f"placement:{did}") is None
+        entry = db.scalars(select(AuditLog).where(AuditLog.action == "placement.settings")).first()
+        assert entry is not None and entry.detail["use_ip_ranges"] == {"from": True, "to": False}
+    assert admin.patch("/api/placement/settings", json={"use_ip_ranges": True}).json() == {"use_ip_ranges": True}
+    with _db(admin) as db:
+        d = db.get(Device, did)
+        check(db, d, clock)
+        row = check(db, d, clock)
+        assert row is not None and row.status == "moved"
+
+
+def test_ip_range_switch_needs_super_admin(admin: TestClient, site: dict[str, int]) -> None:
+    staff = staff_client(admin, "ph1", ["placement.view", "placement.manage"], {"all": True})
+    assert staff.get("/api/placement/settings").status_code == 200
+    assert staff.patch("/api/placement/settings", json={"use_ip_ranges": False}).status_code == 403
+
+
+def test_keep_in_room_never_wrong_room(admin: TestClient, site: dict[str, int]) -> None:
+    clock = Clock()
+    with _db(admin) as db:
+        _ranges(db, site)
+        d = _flagged_pc(db, site, clock)
+        db.commit()
+        did = d.id
+    r = admin.post(f"/api/devices/{did}/placement/keep-in-room", json={"on": True})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["keep_in_room"] is True and body["status"] == "ok" and body["keep_in_room_by"]
+    chip = admin.get(f"/api/devices/{did}/placement/chip").json()
+    assert chip["keep_in_room"] is True
+    clock = Clock(utcnow() + timedelta(hours=1))
+    with _db(admin) as db:
+        assert _open_alert(db, f"placement:{did}") is None
+        d = db.get(Device, did)
+        for _ in range(3):
+            row = check(db, d, clock)
+        assert row is not None and row.status == "ok" and row.observed_room_id == site["A"]
+        assert db.get(Device, did).room_id == site["A"]
+        assert _open_alert(db, f"placement:{did}") is None
+        entry = db.scalars(select(AuditLog).where(AuditLog.action == "placement.keep_in_room")).first()
+        assert entry is not None and entry.detail["on"] is True
+    rows = admin.get("/api/placement/devices?status=all").json()["items"]
+    assert [i["keep_in_room"] for i in rows if i["device_id"] == did] == [True]
+    r = admin.post(f"/api/devices/{did}/placement/keep-in-room", json={"on": False})
+    clock = Clock(utcnow() + timedelta(hours=2))
+    assert r.json()["keep_in_room"] is False and r.json()["keep_in_room_by"] is None
+    with _db(admin) as db:
+        d = db.get(Device, did)
+        check(db, d, clock)
+        row = check(db, d, clock)
+        assert row is not None and row.status == "moved"
+
+
+def test_keep_in_room_needs_manage_right(admin: TestClient, site: dict[str, int]) -> None:
+    with _db(admin) as db:
+        d = _pc(db, "PT-K-PC02", site["A"], "172.30.1.11", "AA:00:00:00:09:02")
+        db.commit()
+        did = d.id
+    staff = staff_client(admin, "ph2", ["placement.view"], {"all": True})
+    assert staff.post(f"/api/devices/{did}/placement/keep-in-room", json={"on": True}).status_code == 403

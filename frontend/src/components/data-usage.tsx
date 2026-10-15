@@ -36,6 +36,7 @@ import {
 import { purposeStatus } from '@/lib/networks'
 import type { DataTotals, DeviceDetail } from '@/lib/types'
 import { PurposeSplit } from '@/components/purpose-split'
+import { PcUserLine } from '@/components/pc-name'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { EmptyState, ErrorState, Skeleton } from '@/components/ui/feedback'
@@ -223,31 +224,35 @@ export function DailyUsageChart({ days, height = 200 }: { days: DayUsage[]; heig
   )
 }
 
-function DailyTable({ days }: { days: DayUsage[] }) {
+const dailyCols: Column<DayUsage>[] = [
+  { key: 'day', header: 'Day', cell: (d) => dayLabel(d.day, true) },
+  {
+    key: 'rx',
+    header: 'Download',
+    align: 'right',
+    cell: (d) => (d.rx_bytes === null ? <span className="text-subtle">No data</span> : formatBytes(d.rx_bytes)),
+  },
+  {
+    key: 'tx',
+    header: 'Upload',
+    align: 'right',
+    cell: (d) => (d.tx_bytes === null ? <span className="text-subtle">{DASH}</span> : formatBytes(d.tx_bytes)),
+  },
+]
+
+export function DailyTable({ days }: { days: DayUsage[] }) {
   return (
     <details className="mt-3 text-sm">
       <summary className="cursor-pointer select-none text-muted hover:text-text">Daily numbers</summary>
-      {/* Focusable, so the scrolling list can be scrolled with the keyboard too. */}
-      <div tabIndex={0} role="region" aria-label="Daily numbers" className="mt-2 max-h-64 overflow-auto rounded-md border border-border">
-        <table className="w-full border-collapse text-sm">
-          <caption className="sr-only">Data used per day</caption>
-          <thead>
-            <tr className="bg-surface-2 text-xs text-muted">
-              <th scope="col" className="h-8 px-3 text-left font-medium">Day</th>
-              <th scope="col" className="px-3 text-right font-medium">Download</th>
-              <th scope="col" className="px-3 text-right font-medium">Upload</th>
-            </tr>
-          </thead>
-          <tbody>
-            {[...days].reverse().map((d) => (
-              <tr key={d.day} className="border-t border-border">
-                <td className="h-8 px-3">{dayLabel(d.day, true)}</td>
-                <td className="px-3 text-right tabular-nums">{d.rx_bytes === null ? <span className="text-subtle">No data</span> : formatBytes(d.rx_bytes)}</td>
-                <td className="px-3 text-right tabular-nums">{d.tx_bytes === null ? <span className="text-subtle">{DASH}</span> : formatBytes(d.tx_bytes)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <div className="mt-2 rounded-md border border-border">
+        <DataTable
+          caption="Data used per day"
+          listId="daily-numbers"
+          pageSize={100}
+          rows={[...days].reverse()}
+          rowKey={(d) => d.day}
+          columns={dailyCols}
+        />
       </div>
     </details>
   )
@@ -569,6 +574,7 @@ export function TopDataUsersCard({ className }: { className?: string }) {
                 <span className="text-sm tabular-nums text-subtle">{i + 1}</span>
                 <span className="min-w-0">
                   <span className="block truncate font-mono text-[12.5px] font-medium text-text">{u.hostname}</span>
+                  <PcUserLine user={u.user_name} />
                   <span className="block truncate text-xs text-subtle">
                     {u.branch_name ? (u.room_name ? `${u.branch_name} → ${u.room_name}` : u.branch_name) : null}
                     {u.branch_name && u.purposes.some((p) => p.rx_bytes + p.tx_bytes > 0) ? ' · ' : null}

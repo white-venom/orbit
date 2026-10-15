@@ -274,7 +274,9 @@ Switch = {
 ```
 ```
 DeviceUser = {
-  session_id, username, domain|null, state: session_state, logon_at|null, idle_seconds|null,
+  session_id, username, domain|null, state: session_state, logon_at|null,
+  connect_at|null, disconnect_at|null, last_input_at|null,          // PC Helper times (null: older agent); "Connected for" / "Last used"
+  idle_seconds|null,
   locked_at|null,                    // screen locked since (the user's newest lock, no unlock after it, since the logon)
   client_name|null, client_ip|null,                                   // remote sessions (CLIENTNAME + address)
   client_device_id|null, client_branch_name|null, client_room_name|null,   // client PC matched like RDP sessions
@@ -482,8 +484,9 @@ RdpSession = {
   client_ip|null,                    // where the server's logons of this user came from when that is safe to tell,
                                      // else what the client reported (see "Agentless RDP-connected PCs")
   client_ip_reported|null,           // the client's own report, only when it differs from client_ip
-  client_device_id|null, client_branch_name|null, client_room_name|null,
-  logon_at, idle_seconds|null, ended_at|null,
+  client_device_id|null, client_user_name|null, client_branch_name|null, client_room_name|null,   // client_user_name: the person at the client PC (request 103); /rdp/sessions?q= finds it
+  logon_at, connect_at|null, disconnect_at|null, last_input_at|null,   // PC Helper times (null: older agent)
+  idle_seconds|null, ended_at|null,
   processes: [{ name, title|null, cpu_pct|null, mem_mb|null }]
 }
 ```
@@ -1106,7 +1109,7 @@ Physical disk health from the agent inventory (`hardware.physical_disks`, agent 
 ```
 Disk      = { model|null, serial|null, size_gb|null, media, health, state: "ok"|"warning"|"critical"|"unknown",
               temperature_c|null, wear_pct|null, power_on_hours|null, reasons: string[] }
-FleetDisk = { device_id, hostname, branch_name|null, room_name|null, state, disks: Disk[], reasons: string[] }
+FleetDisk = { device_id, hostname, user_name|null, branch_name|null, room_name|null, state, disks: Disk[], reasons: string[] }
 ```
 - Per-disk `state`: `critical` for unhealthy / predicted failure / wear ≥ 90 % / temperature ≥ 70 °C; `warning` for a Windows warning / wear ≥ 80 % / temperature ≥ 60 °C / uncorrected read-write errors; `ok` when Windows reports it healthy; else `unknown`. The device `state` is the worst of its disks. Low free space stays a separate Security issue (`disk_low`).
 
@@ -1157,6 +1160,9 @@ SetupInfo = { orbit: {version},                                 // the Orbit bac
               package: {version, sha256, size_bytes, filename}|null,     // null: no installer zip on the server yet
               package_linux: {version, sha256, size_bytes, filename}|null,   // the newest Linux agent tarball, for
                                                                  // Orbit Linux Setup (checks size + SHA-256); null: none
+              mesh_id: string|null,   // MeshCentral device group id ("mesh//..."): Orbit Linux Setup passes it to
+                                      // install-orbit-linux.sh --mesh-id (Linux tarball has no Mesh agent). Same code gate
+                                      // as the rest of /setup/info; null: no device group or MeshCentral down (Setup warns)
               limits: {alias: 64, assigned_user: 120, department: 80, asset_tag: 64, notes: 2000, consent_name: 120} }
 EnrollIn  = { code, device_key (1–128), hostname (1–128), alias (1–64), branch_id, room_id,
               assigned_user?, department?, asset_tag?, notes?,   // optional; empty = not given
@@ -1632,7 +1638,7 @@ Statuses: `ok`, `possible_move`, `moved`, `role_misuse`, `unknown`, `snoozed`.
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
 | GET | `/placement/summary` | - | `{counts: {ok, possible_move, moved, role_misuse, unknown, snoozed}, total, last_checked_at|null, rooms_with_ranges, trading_rooms, server_rooms, as_of}` |
-| GET | `/placement/devices` | `status` = `attention` (default: possible_move, moved, role_misuse) \| `ok` \| `possible_move` \| `moved` \| `role_misuse` \| `unknown` \| `snoozed` \| `all` | `{items: Row[], total, as_of}`; `Row = {device_id, hostname, alias, type, status, snoozed, assigned_room_id|null, assigned_room|null, seen_room_id|null, seen_room|null, confidence, since|null, last_checked_at|null, headline}` |
+| GET | `/placement/devices` | `status` = `attention` (default: possible_move, moved, role_misuse) \| `ok` \| `possible_move` \| `moved` \| `role_misuse` \| `unknown` \| `snoozed` \| `all` | `{items: Row[], total, as_of}`; `Row = {device_id, hostname, user_name|null, alias, type, status, snoozed, assigned_room_id|null, assigned_room|null, seen_room_id|null, seen_room|null, confidence, since|null, last_checked_at|null, headline}` |
 | POST | `/placement/evaluate` | - | the summary; "Check all now" |
 | GET | `/devices/{id}/placement/chip` | - | `{device_id, status, snoozed, last_checked_at|null, headline}` (light, for the chip on the device page) |
 | GET | `/devices/{id}/placement` | - | `Row` plus `{room_status, role_text|null, evidence[], role[], role_check_active, mismatch_streak, baseline_at|null, snooze_until|null, snooze_reason|null, snoozed_by|null, move_back_requested_at|null, move_back_requested_by|null, history[], can_manage}`; `evidence` / `role` items are `{signal, room_id|null, room|null, weight, against, text}`, `history` items `{id, at, kind, from_room|null, to_room|null, by_user, note|null}` |
@@ -1641,6 +1647,9 @@ Statuses: `ok`, `possible_move`, `moved`, `role_misuse`, `unknown`, `snoozed`.
 | POST | `/devices/{id}/placement/change-room` | `{room_id, note?}` | the detail (accepts the new room) |
 | POST | `/devices/{id}/placement/rebaseline` | `{note?}` | the detail (the current place becomes the normal one) |
 | POST | `/devices/{id}/placement/snooze` | `{hours (0-720; 0 ends it), reason?}` | the detail |
+| POST | `/devices/{id}/placement/keep-in-room` | `{on: bool, note?}` | the detail. Request 102, "Keep in this room": while on, the PC stays in its room whatever its IP and is never flagged as in the wrong room (`confidence` 0, the evidence is still listed; wrong-role checks still run); an open wrong-room alert closes at once. Needs `placement.manage` and the PC in the manage scope (409 `not_checked` for a PC placement does not check). Audit `placement.keep_in_room` `{on, room_id, note}`; history kinds `keep_in_room` / `keep_in_room_off`. `Row` and the chip carry `keep_in_room`; the detail also `keep_in_room_by`, `keep_in_room_at`. Columns `devices.keep_in_room` (default false), `keep_in_room_by`, `keep_in_room_at` (migration `0037`). |
+| GET | `/placement/settings` | - | `{use_ip_ranges: bool}` (default true). Needs `placement.view`. |
+| PATCH | `/placement/settings` | `{use_ip_ranges?: bool}` | `{use_ip_ranges}`. Request 101: super admin only, needs a step-up ("Confirm it's you"). Off: the room IP-range signal is dropped from every check, so it raises no wrong-room alert and moves nothing; the other signals keep working; open flagged alerts resolve at once. App setting `placement.use_ip_ranges`. Audit `placement.settings` `{use_ip_ranges: {from, to}}`. |
 | GET | `/rooms/{id}/ip-ranges` | - | `{items: [{id, room_id, start_ip, end_ip, label, size, created_by, created_at}]}` |
 | POST | `/rooms/{id}/ip-ranges` | `{start_ip, end_ip?, label?}` (`start_ip` may be a CIDR such as `192.168.5.0/26`, or one address) | `201` the range |
 | DELETE | `/rooms/{id}/ip-ranges/{range_id}` | - | `204` |

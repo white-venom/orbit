@@ -60,6 +60,7 @@ def live_sessions(
             for s in items
             if needle in s.username.lower()
             or needle in (s.client_name or "").lower()
+            or needle in (s.client_user_name or "").lower()
             or needle in (s.client_ip or "")
             or needle in (s.client_ip_reported or "")
             or any(needle in p.name.lower() or needle in (p.title or "").lower() for p in s.processes)

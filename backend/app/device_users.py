@@ -116,6 +116,9 @@ def user_out(
         domain=u.domain,
         state=u.state,  # type: ignore[arg-type]
         logon_at=u.logon_at,
+        connect_at=u.connect_at,
+        disconnect_at=u.disconnect_at,
+        last_input_at=u.last_input_at,
         idle_seconds=u.idle_seconds,
         locked_at=locked_at,
         client_name=u.client_name,

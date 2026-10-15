@@ -94,6 +94,11 @@ class MeshApi(Protocol):
         """Every device in the Orbit device group(s), online or not."""
         ...
 
+    def group_id(self) -> str | None:
+        """The id ("mesh//...") of Orbit's device group (the first match), or None when MeshCentral has none.
+        Orbit Linux Setup passes it to install-orbit-linux.sh --mesh-id."""
+        ...
+
     def share_link(
         self,
         node_id: str,

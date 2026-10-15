@@ -18,6 +18,7 @@ export interface AlertItem {
   summary: string | null
   device_id: number | null
   device_name: string | null
+  user_name?: string | null
   room_id: number | null
   branch_id: number | null
   line_id: number | null

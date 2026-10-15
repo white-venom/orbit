@@ -148,7 +148,7 @@ def test_info_lists_what_the_code_offers(c: TestClient) -> None:
     assert r.status_code == 200, r.text
     body = r.json()
     keys = {"orbit", "code", "code_required", "branches", "defaults", "consent", "package", "limits", "categories"}
-    assert set(body) == keys | {"package_linux"}  # package_linux: test_setup_linux.py
+    assert set(body) == keys | {"package_linux", "mesh_id"}  # both: test_setup_linux.py
     assert body["code_required"] is True  # the install code switch is on by default
     assert body["orbit"]["version"]
     assert body["code"]["label"] == "New PCs" and body["code"]["uses_left"] == 10

@@ -203,6 +203,7 @@ export const spec = defineSpec<SecurityData>({
       },
       fields: [
         text<FleetDisk>('host', 'Device', (x) => x.hostname, { width: 'wide' }),
+        text<FleetDisk>('user', 'User', (x) => x.user_name, { optional: true }),
         text<FleetDisk>('where', 'Branch › Room', (x) => where(x.branch_name, x.room_name) ?? 'No room yet', { width: 'wide' }),
         custom<FleetDisk>('state', 'State', (x) => ({ status: diskStatusKind[x.state], text: diskStateLabel[x.state] })),
         text<FleetDisk>('reasons', 'Why', (x) => x.reasons.join('; ') || null, { width: 'wide' }),

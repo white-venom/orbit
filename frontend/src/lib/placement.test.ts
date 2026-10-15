@@ -62,6 +62,7 @@ describe('PC placement', () => {
     expect(roomKindPhrase('server')).toBe('Server room')
     expect(roomKindPhrase('trading')).toBe('Trading room')
     expect(historyLabel('detected')).toBe('Seen in another room')
+    expect(historyLabel('keep_in_room')).toBe('Kept in this room by hand')
     expect(historyLabel('something_new')).toBe('something_new')
   })
 })

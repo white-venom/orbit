@@ -49,6 +49,7 @@ class FakeMesh:
         self.unknown_nodes: set[str] = set()
         self.outputs: dict[str, CommandResult] = {}
         self.public_url = public_url.rstrip("/")
+        self.group: str | None = "mesh//DemoOrbitGroup0123456789abcdefghijklmnopqrstuvwxyz"  # None: no device group
         self._lock = threading.Lock()
         # Orbit's file explorer: one in-memory PC file system per node (kept between sessions), and test switches
         # for a person at the PC who refuses access (`files_denied`) or an agent that never joins (`files_offline`).
@@ -86,6 +87,9 @@ class FakeMesh:
         if self.node_source is not None:
             return list(self.node_source())
         return list(self.nodes.values())
+
+    def group_id(self) -> str | None:
+        return self.group
 
     def share_link(
         self,

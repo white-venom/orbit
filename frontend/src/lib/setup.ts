@@ -45,6 +45,7 @@ export interface CodePc {
   device_id: number | null
   alias: string | null
   hostname: string
+  user_name?: string | null
   /** "Branch → Room" asked for in Orbit Setup. */
   room: string | null
   enrolled_at: Ts

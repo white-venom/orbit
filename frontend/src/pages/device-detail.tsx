@@ -40,7 +40,8 @@ import { SEVERITY_ORDER } from '@/lib/security'
 import { filterPortGroups, groupOpenPorts, portGroupSummary, reachLabel, riskRank, type PortGroup } from '@/lib/open-ports'
 import { ACTIVATION_FIX, activationStatus, activationText, isPlaceholderSerial } from '@/lib/device-columns'
 import { ServesBranchCard } from '@/components/serves-branch'
-import { hasUsersView, processItems } from '@/lib/users'
+import { hasUsersView, processItems, sessionTimeText } from '@/lib/users'
+import { PcName } from '@/components/pc-name'
 import { clientPlaceText, noClientText, sharedPcHint, splitSessions } from '@/lib/rdp-hosts'
 import { OverflowList } from '@/components/overflow-list'
 import { DataUsageSection, DeviceSitesCard } from '@/components/data-usage'
@@ -1155,7 +1156,23 @@ export function SessionsTable({
         ]
       : []),
     { key: 'user', header: 'User', sort: (s) => s.username, cell: (s) => <span className="font-medium">{s.username}</span> },
-    { key: 'state', header: 'State', sort: (s) => s.state, cell: (s) => <StatusText status={sessionStatus[s.state]} /> },
+    {
+      key: 'state',
+      header: 'State',
+      sort: (s) => s.state,
+      cell: (s) => {
+        // Request 108: "Connected for ..." (active / idle, next to the idle time) or "Last used ..." (disconnected).
+        const time = s.ended_at ? null : sessionTimeText(s)
+        const idle = s.state === 'idle' && s.idle_seconds ? `idle ${formatDuration(s.idle_seconds)}` : null
+        const sub = [time, idle].filter(Boolean).join(' · ')
+        return (
+          <div className="leading-tight">
+            <StatusText status={sessionStatus[s.state]} />
+            {sub ? <div className="text-xs text-subtle">{sub}</div> : null}
+          </div>
+        )
+      },
+    },
     {
       key: 'from',
       header: 'Client PC',
@@ -1163,13 +1180,15 @@ export function SessionsTable({
       sort: (s) => s.client_name,
       cell: (s) =>
         s.client_device_id ? (
-          <Link
-            to={`/devices/${s.client_device_id}`}
-            onClick={(e) => e.stopPropagation()}
-            className="text-link hover:underline"
-          >
-            {s.client_name}
-          </Link>
+          <PcName name={s.client_name ?? ''} user={s.client_user_name}>
+            <Link
+              to={`/devices/${s.client_device_id}`}
+              onClick={(e) => e.stopPropagation()}
+              className="text-link hover:underline"
+            >
+              {s.client_name}
+            </Link>
+          </PcName>
         ) : s.client_name ? (
           s.client_name
         ) : (

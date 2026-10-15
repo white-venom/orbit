@@ -141,6 +141,10 @@ class SetupInfoOut(BaseModel):
     consent: ConsentTextOut
     package: SetupPackageOut | None  # null: no installer zip on the server yet
     package_linux: SetupLinuxPackageOut | None = None  # null: no Linux tarball on the server yet
+    # MeshCentral device group id ("mesh//...") for Orbit Linux Setup, which passes it to install-orbit-linux.sh
+    # --mesh-id (the Linux tarball carries no Mesh agent). Same code gate as the rest of /setup/info. Null: the server
+    # has no device group (or MeshCentral did not answer): Setup warns and the PC gets no remote control.
+    mesh_id: str | None = None
     limits: dict[str, int]
     # Device categories to pick from (Admin > Categories), in order; optional on the PC. Older Setups ignore it.
     categories: list[SetupCategoryOut] = Field(default_factory=list)
@@ -396,9 +400,22 @@ def setup_info(request: Request, db: DbDep, settings: SettingsDep, code: CodeQue
             else None
         ),
         package_linux=_linux_package(settings),
+        mesh_id=_mesh_group_id(request),
         limits=dict(st.LIMITS),
         categories=[SetupCategoryOut(**x) for x in dc.setup_list(db)],
     )
+
+
+def _mesh_group_id(request: Request) -> str | None:
+    """Orbit's MeshCentral device group id, or None (no group, no MeshCentral, or it did not answer). Never raises:
+    Setup must still work for Windows PCs."""
+    mesh = getattr(request.app.state, "mesh", None)
+    if mesh is None:
+        return None
+    try:
+        return mesh.group_id()  # type: ignore[no-any-return]
+    except Exception:  # noqa: BLE001 - MeshCentral down: the Linux PC just gets a warning
+        return None
 
 
 def _linux_package(settings: SettingsDep) -> SetupLinuxPackageOut | None:
