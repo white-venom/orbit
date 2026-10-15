@@ -3,16 +3,15 @@
 *Last updated: 2026-10-15*
 
 ## Right now
-- **Live: 0.6.2** (`415e404` = `main`, 15 Oct ~12:40): 0.6.1 (#98 "Confirm it's you" lasts a set time, #103 parts 1–2 user names, #104 RDP fixes, #105 step 1 pages + Cards/Table, #106 RDP host cards, #107 outdated helpers easier to see; deployed 15 Oct by the 0.6.1 lead) + the UI tidy-up of Overview, Devices, device page, Pending, Alerts. All live checks OK; the outside door stays off.
-- **PC Helper 0.6.0** is out (uploaded 14 Oct, "use for new installs"); Orbit Setup 0.6.0 is on `/get` and the public page. **Linux agent 0.1.1** is released (signed, uploaded 15 Oct) and checked on a real Ubuntu PC (ORBIT-LAB-LNX); the landing page's Linux command works. Gap: no MeshCentral agent on Linux yet (fix in 0.6.3).
-- **Found 15 Oct (being fixed by the 0.6.1 lead):** WIN-OBU4J742GQC users/sessions checks time out and its MeshCentral agent is disconnected (a hung WMI call); WIN-4MAVCETH9KR still on the old helper (needs Orbit Setup 0.6.0 after market close); PRIYANSHU-IT retired after its identity move (re-approve on Pending).
-- **Building 0.6.3** (`release/0.6.3` in `..\Orbit-062`, orbit-94): #108 session times, #103 rest, #105 step 2, #101 + #102 placement switch and keep-in-room (migrations 0036, 0037), the policy key in the nightly backup, Linux Setup → MeshCentral agent. The 0.6.1 lead builds #99 and #100.
+- **Live: 0.6.4** (`3aff3e4` = `main`, 15 Oct ~16:35, dashboard + MeshCentral page only, no migration): #124 Ctrl+Alt+Del button next to Disconnect on the remote screen, #125 "Sort by" on tables with several sortable columns (Logged-in users and others), #126 the "old session helper" note is a small dot + one summary line, #127 Pending counts only PCs that asked to join (RDP-seen PCs in their own section and count). Built on 0.6.3 (#108 session times, #103, #105 step 2, #101/#102 placement, Linux Setup → MeshCentral). All live checks OK; the outside door stays off.
+- **PC Helper 0.6.0** is out; Orbit Setup 0.6.0 on `/get` and the public page. SERVER (WIN-4MAVCETH9KR) is on 0.6.0 since 15 Oct (Orbit Setup run by the user); its orbit.usb check still times out (open). **Linux agent 0.1.1** released and checked on ORBIT-LAB-LNX.
+- **Waiting to merge (lanes, orbit-65):** `lane/c` (#117 Orbit health alerts) and `lane/d` (#99 file access with permission; MeshCentral restarts once at its deploy). Next release.
 - **Backups:** nightly task "Orbit backup to GitHub (SUJEET)" at 02:30 (pull + encrypted copy to `white-venom/orbit-backups`), registered and tested 14 Oct.
 - **Head panel:** `Desktop\Orbit-Progress.html` and `graphify-out/STATUS.md` update by themselves every 2 minutes (start every session from STATUS.md).
 
 ## Next steps
-1. Finish 0.6.3, full tests, deploy (dashboard + 2 small migrations), lab check of Linux remote control.
-2. The 0.6.1 lead: the three PC Helper problems above, then #99 and #100.
+1. Next release (0.6.5): merge `lane/c` + `lane/d`, #115 faster test runs (pytest-xdist), full tests, deploy.
+2. SERVER's orbit.usb check times out: find the cause (likely the same hung WMI provider).
 3. The user: change the weak signing passphrase (`infra\tools\Set-OrbitSigningPassphrase.ps1`); name 2–3 office PCs for the real-PC check (closes Phase 2); the trader PC's line ping test, then add the trading lines.
 4. Waiting on the firewall team: FG-60F access, and the one port-forward for the outside door.
 
@@ -128,6 +127,7 @@ Status key:
 ## Log (newest first)
 | Date | Done |
 |---|---|
+| 2026-10-15 | **0.6.4 live** (`3aff3e4`): Ctrl+Alt+Del button on the remote screen (#124), "Sort by" on tables (#125), helper dot + summary line (#126), Pending split (#127). Tests: backend 38 in touched files, tsc, vitest 670/670, Playwright 241/241 after 3 test updates + 1 a11y fix. Live checks OK (health 0.6.4 on both IPs, pages, MeshLink, MeshTls, custom.js has the button). |
 | 2026-10-14 | **0.6.0 live** (with 0.5.0): `release/0.6.0` merged to `main` (`2a406ce`), deployed with `Update-OrbitVM.ps1 -Ref 2a406ce`. Health, pages, MeshLink, MeshTls OK; door off as planned. Next: the user uploads PC Helper 0.6.0. |
 | 2026-10-14 | **Release 0.6.0 built (branch `release/0.6.0`, on top of 0.5.0), deploy pending together with 0.5.0.** T7 MeshCentral link fix + "Repair remote control" (0028), T1b automatic updates (0031, off by default), T12 Orbit names + watchdog, the live-updates leftovers (0034), the outside door (0035, switched off), the users-check fix on big RDP servers (request 96), the demo provider's shared-clock race fixed. PC Helper 0.6.0 and Orbit Setup 0.6.0 built; signing blocked (passphrase failed twice). Backups repo `white-venom/orbit-backups` created, passphrase saved. All items audited (Opus) and fixed / re-checked (`AUDIT.md` Batch 6). Working rule: one helper at a time (REQUESTS 97). |
 | 2026-10-14 | **Release 0.5.0 built and tested, deploy pending** (branch `integrate/phase2`, migration 0027). T3 folder transfers, T2 + T1a lifetime access history and versions on Pending, T6 "Request of …" dialog, T5 shared Pending lists, T4 remote view on RDP servers (MeshCentral pinned to 1.2.6), T9 PDF export on 32 pages. Each item audited and re-checked (`AUDIT.md`). Tests: backend 1,292 + 1,292 (SQLite + PostgreSQL), vitest 582, Playwright 229, agent and infra suites green. The user's 14 Oct answers are REQUESTS 92–95. |
