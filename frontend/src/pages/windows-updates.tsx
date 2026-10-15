@@ -20,6 +20,7 @@ import {
   type UpdateDevice,
   type UpdateScope,
 } from '@/lib/windows-updates'
+import { PcUserLine } from '@/components/pc-name'
 import { Button } from '@/components/ui/button'
 import { Card, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -120,6 +121,7 @@ export function WindowsUpdatesPage() {
       cell: (d) => (
         <span className="flex flex-col">
           <span className="font-mono text-[12.5px] font-medium text-text">{d.hostname}</span>
+          <PcUserLine user={d.user_name} />
           <span className="text-xs text-subtle">
             {d.alias ? `${d.alias} · ` : ''}
             {deviceTypeLabel[d.type] ?? d.type}

@@ -20,6 +20,7 @@ SUMMARY_KEYS = {
     "os_name",
     "os_family",  # windows | linux | null (test_linux_devices.py)
     "logged_in_user",
+    "user_name",  # request 103: assigned_user, else the signed-in user (app/pc_user.py)
     "uptime_seconds",
     "last_seen_at",
     "last_input_at",

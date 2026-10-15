@@ -174,12 +174,21 @@ def read_device_nonce(settings: Settings, token: str | None, username: str) -> s
 # action) need a fresh confirmation: the user's password, or a 2FA code for a super admin who has 2FA on.
 # A success sets a short-lived cookie holding a purpose token bound to the user, their session_version and the
 # exact session cookie it was given for. It dies with logout, a password change, another login in this
-# browser, or after STEP_UP_SECONDS.
+# browser, or after the chosen time (app setting auth.step_up_minutes: 5, 15, 30 or 60; default 30).
 
 STEP_UP_COOKIE = "orbit_stepup"
 STEP_UP_COOKIE_PATH = "/api"
 STEP_UP_PURPOSE = "step-up"
-STEP_UP_SECONDS = 300
+STEP_UP_CHOICES = (5, 15, 30, 60)
+STEP_UP_DEFAULT_MINUTES = 30
+STEP_UP_MAX_MINUTES = 60
+
+
+def step_up_minutes(value: object) -> int:
+    """The minutes a "Confirm it's you" lasts: `value` when it is one of STEP_UP_CHOICES, else the default (30)."""
+    if isinstance(value, int) and not isinstance(value, bool) and value in STEP_UP_CHOICES:
+        return value
+    return STEP_UP_DEFAULT_MINUTES
 
 
 def session_fingerprint(session_token: str, settings: Settings | None = None) -> str:
@@ -194,11 +203,16 @@ def session_fingerprint(session_token: str, settings: Settings | None = None) ->
 
 
 def make_step_up_token(
-    settings: Settings, user_id: int, session_version: int, session_token: str, now: datetime | None = None
+    settings: Settings,
+    user_id: int,
+    session_version: int,
+    session_token: str,
+    now: datetime | None = None,
+    minutes: int = STEP_UP_DEFAULT_MINUTES,
 ) -> tuple[str, datetime]:
     now = now or utcnow()
     claims = {"sub": str(user_id), "sv": session_version, "sid": session_fingerprint(session_token, settings)}
-    ttl = timedelta(seconds=STEP_UP_SECONDS)
+    ttl = timedelta(minutes=min(step_up_minutes(minutes), STEP_UP_MAX_MINUTES))
     return make_purpose_token(settings, STEP_UP_PURPOSE, claims, ttl, now), now + ttl
 
 
@@ -213,6 +227,12 @@ def read_step_up(
     except TokenExpiredError:
         return None
     if not claims or claims.get("sub") != str(user_id) or claims.get("sv") != session_version:
+        return None
+    # A grant never lasts longer than the cap, whatever it says (its time is fixed when it is issued).
+    try:
+        if int(claims["exp"]) - int(claims["iat"]) > STEP_UP_MAX_MINUTES * 60:
+            return None
+    except (KeyError, TypeError, ValueError):
         return None
     if not hmac.compare_digest(str(claims.get("sid", "")), session_fingerprint(session_token, settings)):
         return None

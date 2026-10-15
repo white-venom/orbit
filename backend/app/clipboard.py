@@ -51,6 +51,7 @@ from .db import LIKE_ESCAPE, contains_pattern
 from .errors import ApiError
 from .market_hours import IST
 from .models import ClipboardEvent, Device
+from .pc_user import pc_user_name
 from .providers.base import Provider
 from .reports import (
     Col,
@@ -549,6 +550,7 @@ def row_out(e: ClipboardEvent, d: Device | None) -> dict[str, Any]:
         "device_id": e.device_id,
         "hostname": d.hostname if d is not None else f"#{e.device_id}",
         "alias": d.alias if d is not None else None,
+        "user_name": pc_user_name(d.assigned_user) if d is not None else None,
         "branch_name": branch,
         "room_name": room,
         "username": e.username,

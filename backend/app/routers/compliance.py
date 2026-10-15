@@ -93,6 +93,7 @@ class ComplianceDeviceOut(BaseModel):
     id: int
     hostname: str
     alias: str | None
+    user_name: str | None = None  # the person at the PC (request 103)
     type: str
     branch_name: str | None
     room_name: str | None
@@ -171,6 +172,7 @@ class RestrictionReportDeviceOut(BaseModel):
     id: int
     hostname: str
     alias: str | None
+    user_name: str | None = None  # the person at the PC (request 103)
     type: str
     branch_name: str | None
     room_name: str | None

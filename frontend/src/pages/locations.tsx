@@ -32,6 +32,7 @@ import { DataTable, type Column } from '@/components/ui/data-table'
 import { StatusBadge, StatusText } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { DeviceTypeIcon, Mono } from '@/components/domain'
+import { PcUserLine } from '@/components/pc-name'
 import { HierarchyTree, type TreeSelection } from '@/components/hierarchy-tree'
 import { BranchServersSection } from '@/components/serves-branch'
 import { SplitView } from '@/components/layout/resizable'
@@ -133,7 +134,8 @@ export function LocationsPage() {
       (d) =>
         d.hostname.toLowerCase().includes(needle) ||
         (d.primary_ip ?? '').includes(needle) ||
-        (d.logged_in_user ?? '').toLowerCase().includes(needle),
+        (d.logged_in_user ?? '').toLowerCase().includes(needle) ||
+        (d.user_name ?? '').toLowerCase().includes(needle),
     )
   }, [devices.data, q])
 
@@ -190,13 +192,10 @@ export function LocationsPage() {
         <span className="flex items-center gap-2">
           <DeviceTypeIcon type={d.type} />
           <span className="flex min-w-0 flex-col leading-tight">
-            <Mono className="font-medium text-text">{d.hostname}</Mono>
-            {d.logged_in_user ? (
-              <span className="relative block max-w-36 truncate text-xs text-subtle" title={`Logged in: ${d.logged_in_user}`}>
-                <span className="sr-only">Logged in: </span>
-                {d.logged_in_user}
-              </span>
-            ) : null}
+            <span className="block max-w-40 truncate font-mono text-[12.5px] font-medium text-text sm:max-w-40" title={d.hostname}>
+              {d.hostname}
+            </span>
+            <PcUserLine user={d.user_name ?? d.logged_in_user} className="sm:max-w-40" />
           </span>
         </span>
       ),

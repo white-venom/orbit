@@ -13,6 +13,8 @@ export interface UpdateDevice {
   id: number
   hostname: string
   alias: string | null
+  /** The person at the PC (request 103); older backends: missing. */
+  user_name?: string | null
   type: DeviceType
   branch_id: number | null
   branch_name: string | null
@@ -81,7 +83,7 @@ export function filterUpdateDevices(items: UpdateDevice[], f: UpdateFilter): Upd
       (!f.onlyPending || d.state === 'pending' || d.state === 'overdue') &&
       (f.branchId === null || d.branch_id === f.branchId) &&
       (f.roomId === null || d.room_id === f.roomId) &&
-      (!q || d.hostname.toLowerCase().includes(q) || (d.alias ?? '').toLowerCase().includes(q) || (d.room_name ?? '').toLowerCase().includes(q)),
+      (!q || d.hostname.toLowerCase().includes(q) || (d.alias ?? '').toLowerCase().includes(q) || (d.user_name ?? '').toLowerCase().includes(q) || (d.room_name ?? '').toLowerCase().includes(q)),
   )
 }
 

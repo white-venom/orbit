@@ -39,6 +39,7 @@ from ..control import record_control, require_bulk_control
 from ..deps import DbDep, ScopeDep, UserDep
 from ..errors import ApiError, forbidden, not_found
 from ..models import ControlJob, ControlJobTarget, Device, MeshNode, Room, User
+from ..pc_user import pc_user_name
 from ..permissions import has_permission
 from ..scope import Scope
 from ..timeutil import Ts, utcnow
@@ -119,6 +120,7 @@ class JobTargetOut(BaseModel):
     id: int
     device_id: int
     hostname: str
+    user_name: str | None = None  # the person at the PC (request 103)
     device_type: str
     branch_name: str | None
     room_name: str | None
@@ -163,6 +165,7 @@ class ControlDeviceOut(BaseModel):
     pc_online: bool | None = None
     power_protect: bool
     os_family: Literal["windows", "linux"] | None = None  # scripts: bash for Linux, PowerShell / cmd for Windows
+    user_name: str | None = None  # the person set in the PC's details (app/pc_user.py); null = none set
 
 
 class ControlDeviceList(BaseModel):
@@ -308,6 +311,7 @@ def _target_out(t: ControlJobTarget, full: bool = False) -> JobTargetOut:
         id=t.id,
         device_id=d.id,
         hostname=d.hostname,
+        user_name=pc_user_name(d.assigned_user),
         device_type=d.type,
         branch_name=room.branch.name if room is not None else None,
         room_name=room.name if room is not None else None,
@@ -534,6 +538,7 @@ def control_devices(right: ControlRight, db: DbDep, user: UserDep, scope: ScopeD
             pc_online={"online": True, "offline": False}.get(d.last_online_state or ""),
             power_protect=bool(d.power_protect),
             os_family=linux_os.family_of(d),
+            user_name=pc_user_name(d.assigned_user),
         )
         for d in devices
     ]

@@ -17,6 +17,7 @@ import {
   type UsbRequest,
 } from '@/lib/restriction-requests'
 import { isStepUpCancelled } from '@/lib/step-up'
+import { PcUserLine } from '@/components/pc-name'
 import { Button } from '@/components/ui/button'
 import { Card, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -69,6 +70,7 @@ function deviceCell(r: UsbRequest) {
       <Link to={`/devices/${r.device_id}?tab=restrictions`} className="font-mono text-[12.5px] font-medium text-text hover:underline">
         {r.hostname}
       </Link>
+      <PcUserLine user={r.user_name} />
       <span className="text-xs text-subtle">{placeText(r.branch_name, r.room_name)}</span>
     </span>
   )

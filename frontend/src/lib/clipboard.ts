@@ -13,6 +13,8 @@ export interface ClipRow {
   device_id: number
   hostname: string
   alias: string | null
+  /** The person at the PC (request 103); `username` is who copied. Older backends: missing. */
+  user_name?: string | null
   branch_name: string | null
   room_name: string | null
   username: string

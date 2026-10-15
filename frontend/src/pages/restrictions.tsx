@@ -40,6 +40,7 @@ import {
   type RestrictionsSummary,
   type Unlock,
 } from '@/lib/restrictions'
+import { PcUserLine } from '@/components/pc-name'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -602,6 +603,7 @@ function AssignmentsTab() {
                   <Link to={`/devices/${d.device_id}?tab=restrictions`} className="font-mono text-[12.5px] font-medium text-link hover:underline">
                     {d.hostname}
                   </Link>
+                  <PcUserLine user={d.user_name} />
                   <span className="block text-xs text-subtle">{placeText(d.branch_name, d.room_name)}</span>
                 </span>
                 <ProfilePicker
@@ -709,6 +711,7 @@ function ComplianceTab({ summary }: { summary: RestrictionsSummary | undefined }
           >
             {i.hostname}
           </Link>
+          <PcUserLine user={i.user_name} />
           {i.alias ? <span className="text-xs text-subtle">{i.alias}</span> : null}
         </span>
       ),
@@ -953,6 +956,7 @@ function UnlocksTab() {
           <Link to={`/devices/${u.device_id}?tab=restrictions`} className="font-mono text-[12.5px] font-medium text-text hover:underline">
             {u.hostname}
           </Link>
+          <PcUserLine user={u.user_name} />
           <span className="text-xs text-subtle">{placeText(u.branch_name, u.room_name)}</span>
         </span>
       ),
@@ -1086,6 +1090,7 @@ function BlockedTab() {
           <Link to={`/devices/${b.device_id}?tab=restrictions`} className="font-mono text-[12.5px] font-medium text-text hover:underline">
             {b.hostname}
           </Link>
+          <PcUserLine user={b.user_name} />
           <span className="text-xs text-subtle">{placeText(b.branch_name, b.room_name)}</span>
         </span>
       ),

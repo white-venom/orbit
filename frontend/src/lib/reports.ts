@@ -190,6 +190,8 @@ export interface WorkRow {
   last_active_at: Ts | null
   active_seconds: number
   idle_seconds: number
+  /** The person at the PC (request 103); `username` is who was active. Older backends: missing. */
+  user_name?: string | null
 }
 
 export interface WorkUser {
@@ -287,6 +289,8 @@ export interface ComplianceDevice {
   id: number
   hostname: string
   alias: string | null
+  /** The person at the PC (request 103); older backends: missing. */
+  user_name?: string | null
   type: DeviceType
   branch_name: string | null
   room_name: string | null
@@ -351,6 +355,8 @@ export interface ComplianceRestrictionDevice {
   id: number
   hostname: string
   alias: string | null
+  /** The person at the PC (request 103); older backends: missing. */
+  user_name?: string | null
   type: DeviceType
   branch_name: string | null
   room_name: string | null

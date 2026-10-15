@@ -42,6 +42,7 @@ import { DEVICE_STATE_FILTERS, deviceStateView } from '@/lib/restrictions'
 import { deviceTypeLabel, type StatusKind } from '@/lib/status'
 import { brandLabel } from '@/lib/device-columns'
 import { makerAndModel } from '@/lib/pc-data'
+import { PcUserLine } from '@/components/pc-name'
 import { Button } from '@/components/ui/button'
 import { Card, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -93,9 +94,10 @@ function usePrintInLightTheme() {
 }
 
 const where = (d: { branch_name: string | null; room_name: string | null }) => <span className="text-muted">{placeText(d)}</span>
-const host = (d: { hostname: string; alias: string | null }) => (
+const host = (d: { hostname: string; alias: string | null; user_name?: string | null }) => (
   <span className="flex flex-col">
     <span className="font-mono text-[12.5px] font-medium text-text">{d.hostname}</span>
+    <PcUserLine user={d.user_name} />
     {d.alias ? <span className="text-xs text-subtle">{d.alias}</span> : null}
   </span>
 )

@@ -66,6 +66,7 @@ from ..models import (
     Room,
     User,
 )
+from ..pc_user import pc_user_name
 from ..permissions import has_permission
 from ..restrictions_schemas import (
     AgentPolicyOut,
@@ -594,6 +595,7 @@ def assignments(db: DbDep, scope: ScopeDep, user: ReadDep) -> AssignmentsOut:
             DeviceAssignmentOut(
                 device_id=dev.id,
                 hostname=dev.hostname,
+                user_name=pc_user_name(dev.assigned_user),
                 type=dev.type,
                 branch_name=bname,
                 room_name=rname,
@@ -834,6 +836,7 @@ def compliance(
                 device_id=d.id,
                 hostname=d.hostname,
                 alias=d.alias,
+                user_name=pc_user_name(d.assigned_user),
                 type=d.type,
                 branch_id=bid,
                 branch_name=bname,
@@ -869,6 +872,7 @@ def _unlock_out(u: RestrictionUnlock, d: Device, now: datetime, can_end: bool, j
         id=u.id,
         device_id=d.id,
         hostname=d.hostname,
+        user_name=pc_user_name(d.assigned_user),
         branch_name=bname,
         room_name=rname,
         setting=u.setting,
@@ -916,6 +920,7 @@ def _blocked_out(b: RestrictionBlocked, d: Device) -> BlockedOut:
         id=b.id,
         device_id=d.id,
         hostname=d.hostname,
+        user_name=pc_user_name(d.assigned_user),
         branch_name=bname,
         room_name=rname,
         at=b.at,

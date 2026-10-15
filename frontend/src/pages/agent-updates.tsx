@@ -14,7 +14,10 @@ import {
   allTargetLabel,
   canPauseRollout,
   canRollBackTo,
+  DEVICE_SORT_OPTIONS,
   formatSize,
+  helperVersionSortKey,
+  isOutdatedDevice,
   latestFor,
   linuxAgentNote,
   locationLabel,
@@ -33,11 +36,13 @@ import {
   type AgentRollout,
   type AgentUpdatesPage,
   type AgentVersion,
+  type DeviceSortMode,
   type LinuxAgentDevice,
   type RolloutKind,
   type RolloutTarget,
 } from '@/lib/agent-updates'
 import { Card, CardHeader } from '@/components/ui/card'
+import { PcName } from '@/components/pc-name'
 import { Button } from '@/components/ui/button'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { ConfirmDialog, Dialog } from '@/components/ui/dialog'
@@ -151,7 +156,10 @@ function RolloutDialog({
   const devices = useMemo(() => {
     const q = search.trim().toLowerCase()
     return platformDevices
-      .filter((d) => !q || d.hostname.toLowerCase().includes(q) || (d.room_name ?? '').toLowerCase().includes(q))
+      .filter(
+        (d) =>
+          !q || d.hostname.toLowerCase().includes(q) || (d.user_name ?? '').toLowerCase().includes(q) || (d.room_name ?? '').toLowerCase().includes(q),
+      )
       .slice()
       .sort((a, b) => a.hostname.localeCompare(b.hostname))
   }, [platformDevices, search])
@@ -237,7 +245,11 @@ function RolloutDialog({
                       key={d.device_id}
                       checked={ids.includes(d.device_id)}
                       onCheckedChange={(v) => toggle(d.device_id, v)}
-                      label={<span className="font-mono text-[12.5px]">{d.hostname}</span>}
+                      label={
+                        <PcName name={d.hostname} user={d.user_name}>
+                          <span className="font-mono text-[12.5px]">{d.hostname}</span>
+                        </PcName>
+                      }
                       description={locationLabel(d)}
                     />
                   ))}
@@ -349,9 +361,11 @@ function LinuxDevicesCard({ devices, installer, latestLinux }: { devices: LinuxA
       header: 'Device',
       sort: (d) => d.hostname,
       cell: (d) => (
-        <Link to={`/devices/${d.device_id}`} className="font-mono text-[12.5px] text-link hover:underline">
-          {d.hostname}
-        </Link>
+        <PcName name={d.hostname} user={d.user_name}>
+          <Link to={`/devices/${d.device_id}`} className="font-mono text-[12.5px] text-link hover:underline">
+            {d.hostname}
+          </Link>
+        </PcName>
       ),
     },
     {
@@ -397,6 +411,8 @@ export function AgentUpdatesPage() {
   const [resetFor, setResetFor] = useState<AgentDevice | null>(null)
   const [stateFilter, setStateFilter] = useState<AgentDeviceState | ''>('')
   const [search, setSearch] = useState('')
+  const [onlyOutdated, setOnlyOutdated] = useState(false)
+  const [sortMode, setSortMode] = useState<DeviceSortMode>('status')
   const page = q.data
 
   const pause = useMutation({
@@ -422,9 +438,10 @@ export function AgentUpdatesPage() {
     return (page?.devices ?? []).filter(
       (d) =>
         (!stateFilter || d.state === stateFilter) &&
-        (!s || d.hostname.toLowerCase().includes(s) || [d.branch_name, d.room_name].join(' ').toLowerCase().includes(s)),
+        (!onlyOutdated || isOutdatedDevice(d, page?.latest_version ?? null)) &&
+        (!s || d.hostname.toLowerCase().includes(s) || (d.user_name ?? '').toLowerCase().includes(s) || [d.branch_name, d.room_name].join(' ').toLowerCase().includes(s)),
     )
-  }, [page, stateFilter, search])
+  }, [page, stateFilter, search, onlyOutdated])
 
   const latest = page?.latest_version ?? null
   const latestLinux = page?.latest_linux_version ?? null
@@ -649,9 +666,11 @@ export function AgentUpdatesPage() {
       header: 'Device',
       sort: (d) => d.hostname,
       cell: (d) => (
-        <Link to={`/devices/${d.device_id}`} className="font-mono text-[12.5px] text-link hover:underline">
-          {d.hostname}
-        </Link>
+        <PcName name={d.hostname} user={d.user_name}>
+          <Link to={`/devices/${d.device_id}`} className="font-mono text-[12.5px] text-link hover:underline">
+            {d.hostname}
+          </Link>
+        </PcName>
       ),
     },
     {
@@ -665,8 +684,16 @@ export function AgentUpdatesPage() {
       key: 'current',
       header: 'Installed',
       mono: true,
-      sort: (d) => d.current_version,
-      cell: (d) => d.current_version ?? <span className="font-sans text-subtle">Not reported</span>,
+      sort: (d) => helperVersionSortKey(d.current_version),
+      cell: (d) =>
+        d.current_version ? (
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {d.current_version}
+            {isOutdatedDevice(d, latest) ? <StatusBadge status={{ kind: 'warn', label: 'Outdated' }} /> : null}
+          </span>
+        ) : (
+          <span className="font-sans text-subtle">Not reported</span>
+        ),
     },
     {
       key: 'target',
@@ -795,6 +822,16 @@ export function AgentUpdatesPage() {
               ))}
             </NativeSelect>
           </div>
+          <div className="w-60">
+            <NativeSelect aria-label="Sort devices" value={sortMode} onChange={(e) => setSortMode(e.target.value as DeviceSortMode)}>
+              {DEVICE_SORT_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </NativeSelect>
+          </div>
+          <Checkbox checked={onlyOutdated} onCheckedChange={setOnlyOutdated} label="Only outdated" />
           <span className="ml-auto text-xs text-subtle">{page ? `${devices.length} of ${page.devices.length} devices` : null}</span>
         </div>
         {t?.no_agent_version ? (
@@ -811,8 +848,9 @@ export function AgentUpdatesPage() {
           loading={q.isLoading}
           columns={deviceCols}
           rowKey={(d) => d.device_id}
-          initialSort={{ key: 'state', dir: 'asc' }}
-          empty={<EmptyState title="No devices found">{stateFilter || search ? 'Clear the filter to see every device.' : 'Devices appear once the Orbit agent reports.'}</EmptyState>}
+          key={sortMode}
+          initialSort={DEVICE_SORT_OPTIONS.find((o) => o.value === sortMode)?.sort}
+          empty={<EmptyState title="No devices found">{stateFilter || search || onlyOutdated ? 'Clear the filter to see every device.' : 'Devices appear once the Orbit agent reports.'}</EmptyState>}
         />
       </Card>
 

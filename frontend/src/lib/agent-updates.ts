@@ -67,6 +67,8 @@ export type RolloutState = 'active' | 'paused' | 'finished' | 'superseded'
 export interface AgentDevice {
   device_id: number
   hostname: string
+  /** The person at the PC (request 103); older backends: missing. */
+  user_name?: string | null
   type: string
   branch_id: number | null
   branch_name: string | null
@@ -226,6 +228,8 @@ export interface AgentUpdatesPage {
 export interface LinuxAgentDevice {
   device_id: number
   hostname: string
+  /** The person at the PC (request 103); older backends: missing. */
+  user_name?: string | null
   type: string
   branch_name: string | null
   room_name: string | null
@@ -337,7 +341,26 @@ export function compareVersions(a: string, b: string): number {
   return 0
 }
 
-export const platformLabel: Record<AgentPlatform, string> = { windows: 'Windows', linux: 'Linux' }
+/** Runs an older version than the newest published Windows release (an unknown version or release: not outdated). */
+export function isOutdatedDevice(d: Pick<AgentDevice, 'current_version'>, latest: string | null): boolean {
+  return !!latest && !!d.current_version && /^\d+\.\d+\.\d+$/.test(d.current_version) && compareVersions(d.current_version, latest) < 0
+}
+
+/** Sort choices of the Devices table. "Outdated first" is the oldest version first: every outdated PC is older than the newest. */
+export type DeviceSortMode = 'status' | 'outdated' | 'version_desc' | 'version_asc'
+export const DEVICE_SORT_OPTIONS: { value: DeviceSortMode; label: string; sort: { key: string; dir: 'asc' | 'desc' } }[] = [
+  { value: 'status', label: 'Sort: status', sort: { key: 'state', dir: 'asc' } },
+  { value: 'outdated', label: 'Sort: outdated first', sort: { key: 'current', dir: 'asc' } },
+  { value: 'version_desc', label: 'Sort: newest PC Helper first', sort: { key: 'current', dir: 'desc' } },
+  { value: 'version_asc', label: 'Sort: oldest PC Helper first', sort: { key: 'current', dir: 'asc' } },
+]
+
+/** The PC Helper version as a sort key that orders numerically (0.10.0 after 0.9.0); unknown versions sort as null. */
+export function helperVersionSortKey(v: string | null): string | null {
+  return v && /^\d+\.\d+\.\d+$/.test(v) ? v.split('.').map((n) => n.padStart(6, '0')).join('.') : null
+}
+
+export const platformLabel: Record<AgentPlatform, string> ={ windows: 'Windows', linux: 'Linux' }
 
 /** The platform of a version, rollout or release row (older backends send none: Windows). */
 export function platformOf(x: { platform?: AgentPlatform | null }): AgentPlatform {
@@ -357,6 +380,7 @@ export function allTargetLabel(platform: AgentPlatform | undefined | null): stri
 export interface PickableDevice {
   device_id: number
   hostname: string
+  user_name?: string | null
   branch_name: string | null
   room_name: string | null
 }

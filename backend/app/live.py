@@ -13,7 +13,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from fastapi import Request
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from . import alerts
@@ -198,8 +198,9 @@ def session_hosts(
     """The RDP hosts of this refresh with the sessions to record (None = no fresh data for it).
 
     Rack RDP servers and shared PCs record every session (a console session too). A PC or server records the
-    sessions opened from another machine (they carry a client name) plus the ones it already records (a
-    disconnected session has no client name any more); it is a host only while it has such sessions.
+    sessions opened from another machine (they carry a client name) plus the ones it already records that are
+    disconnected (Windows drops the client name on disconnect). An active or idle session without a client name is
+    someone at the console, not a hosted session; the PC is a host only while it has such sessions.
 
     Linux devices never are: their remote sessions are SSH (orbit.users' client is the SSH source), not Remote
     Desktop, so they must not become RDP sessions or RDP client devices. Their open rows (if any) end."""
@@ -218,9 +219,12 @@ def session_hosts(
         if d.type not in ALWAYS_HOST_TYPES:
             known = {_session_key(r.session_id, r.logon_at) for r in rows}
             sessions = [
-                s for s in sessions if (s.client_name or "").strip() or _session_key(s.session_id, s.logon_at) in known
+                s
+                for s in sessions
+                if (s.client_name or "").strip()
+                or (_session_key(s.session_id, s.logon_at) in known and s.state == "disconnected")
             ]
-            if not sessions and not rows:
+            if not sessions:  # no hosted session left: not a host (its open rows end in sync_sessions)
                 continue
         out.append((d, sessions))
     return out
@@ -233,6 +237,10 @@ def sync_sessions(db: Session, provider: Provider, device_live: dict[int, Device
     (see session_hosts). The sessions of a machine that is no longer a host (type changed, retired) end now."""
     now = utcnow()
     merge_into_agents(db, now)  # an agent installed on an RDP-only PC takes over its record
+    # Older rows that point at their own server (a bug before the guard) lose that link.
+    db.execute(
+        update(RdpSession).where(RdpSession.client_device_id == RdpSession.server_id).values(client_device_id=None)
+    )
     drop_pending_notes(db)  # a placed RDP-only PC no longer shows "Seen as an RDP client" as its notes
     # The same device list as update_devices, so the provider's item cache of this refresh is reused.
     devices = list(db.scalars(select(Device).where(Device.state != "retired")).all())
@@ -300,8 +308,9 @@ def sync_sessions(db: Session, provider: Provider, device_live: dict[int, Device
     resolver = ClientResolver(db, now, shared_ips)
     for (server, s, row), cip in zip(current, ips, strict=True):
         client = resolver.resolve(s.client_name, cip.ip, server)
-        row.client_device_id = client.id if client is not None else None
-        if client is not None:
+        # Never the session's own server (a client name or address equal to the host's own).
+        row.client_device_id = client.id if client is not None and client.id != server.id else None
+        if row.client_device_id is not None and client is not None:
             note_session(client, s.state, cip.ip, server, now)
 
 

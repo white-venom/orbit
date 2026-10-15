@@ -166,6 +166,8 @@ class StepUpStateOut(BaseModel):
     expires_at: Ts | None = None
     # ["password"], or ["totp"] for someone who has 2-step verification on (then the code is required).
     methods: list[Literal["password", "totp"]]
+    # How long a new confirmation lasts (Settings > Sign-in), for "You won't be asked again for N minutes".
+    minutes: int = 30
 
 
 class UserCreateIn(BaseModel):
@@ -607,6 +609,9 @@ class DeviceSummary(BaseModel):
     # Windows name (hostname stays the Windows name: RDP sessions are matched by it).
     alias: str | None = None
     assigned_user: str | None = None  # who normally uses this PC
+    # The person to show next to the PC's name in every table (app/pc_user.py): assigned_user, else the signed-in
+    # Windows user, else null. Computed, never stored; the device search matches it.
+    user_name: str | None = None
     department: str | None = None
     asset_tag: str | None = None
     consent: DeviceConsentOut | None = None  # null = no consent recorded
@@ -959,6 +964,7 @@ class RiskyPortGroupOut(BaseModel):
 class FleetIssueOut(SecurityIssueOut):
     device_id: int
     hostname: str
+    user_name: str | None = None  # the person at the PC (request 103)
     branch_name: str | None
     room_name: str | None
 
@@ -1097,6 +1103,7 @@ class LogonEventOut(BaseModel):
     in_rdp_session: LogonSessionOut | None = None
     device_id: int
     hostname: str
+    user_name: str | None = None  # the person at the PC (request 103); `username` is who logged on
     branch_name: str | None
     room_name: str | None
 

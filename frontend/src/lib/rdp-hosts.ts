@@ -1,7 +1,7 @@
-// RDP hosts: the machines people work on over Remote Desktop. Rack RDP servers and shared PCs (Windows Server
+﻿// RDP hosts: the machines people work on over Remote Desktop. Rack RDP servers and shared PCs (Windows Server
 // desktops several people use) always count; a PC or server counts while someone from another machine is connected.
 // One wording everywhere (Overview, RDP page, device page): "RDP hosts", with the kinds spelled out.
-import type { DeviceDetail, DeviceType, RdpSession } from './types'
+import type { DeviceDetail, DeviceType, RdpServer, RdpSession } from './types'
 
 const HOST_KIND: Partial<Record<DeviceType, [string, string]>> = {
   rdp_server: ['RDP server', 'RDP servers'],
@@ -86,4 +86,37 @@ export function splitSessions(deviceId: number, sessions: RdpSession[]): { hoste
     hosted: sessions.filter((s) => s.server_id === deviceId),
     opened: sessions.filter((s) => s.server_id !== deviceId),
   }
+}
+
+export type HostHealth = 'ok' | 'warn' | 'crit'
+
+/** Card colour from the load: offline or CPU / RAM at 90 % or more = red, 70 % or more = amber, else green. */
+export function hostHealth(s: Pick<RdpServer, 'online' | 'cpu_pct' | 'ram_pct'>): HostHealth {
+  if (s.online === 'offline') return 'crit'
+  return loadLevel(Math.max(s.cpu_pct ?? 0, s.ram_pct ?? 0))
+}
+
+export function loadLevel(pct: number | null): HostHealth {
+  const v = pct ?? 0
+  return v >= 90 ? 'crit' : v >= 70 ? 'warn' : 'ok'
+}
+
+/** Most sessions first; ties by name. */
+export function sortBySessions(list: RdpServer[]): RdpServer[] {
+  const n = (s: RdpServer) => s.sessions_active + s.sessions_idle + s.sessions_disconnected
+  return [...list].sort((a, b) => n(b) - n(a) || a.hostname.localeCompare(b.hostname))
+}
+
+export const NO_BRANCH = 'No branch'
+
+/** Branch groups by name; inside each, the busiest host first. "No branch" last. */
+export function groupByBranch(list: RdpServer[]): [string, RdpServer[]][] {
+  const groups = new Map<string, RdpServer[]>()
+  for (const s of list) {
+    const key = s.branch_name || NO_BRANCH
+    groups.set(key, [...(groups.get(key) ?? []), s])
+  }
+  return [...groups.entries()]
+    .map(([k, v]) => [k, sortBySessions(v)] as [string, RdpServer[]])
+    .sort(([a], [b]) => (a === NO_BRANCH ? 1 : b === NO_BRANCH ? -1 : a.localeCompare(b)))
 }

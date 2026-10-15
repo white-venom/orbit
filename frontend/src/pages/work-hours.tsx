@@ -17,6 +17,7 @@ import {
   type WorkRow,
   type WorkUser,
 } from '@/lib/reports'
+import { PcUserLine } from '@/components/pc-name'
 import { Card, CardHeader } from '@/components/ui/card'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { Banner, EmptyState, ErrorState, Freshness, PageHeader } from '@/components/ui/feedback'
@@ -88,6 +89,7 @@ export function WorkHoursPage() {
       cell: (r) => (
         <span className="flex flex-col">
           <span className="font-mono text-[12.5px] text-text">{r.hostname}</span>
+          <PcUserLine user={r.user_name} />
           {r.alias ? <span className="text-xs text-subtle">{r.alias}</span> : null}
         </span>
       ),

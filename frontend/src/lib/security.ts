@@ -86,7 +86,7 @@ export function filterIssues(issues: FleetIssue[], f: IssueFilter): FleetIssue[]
     if (f.severity === 'actionable' ? i.severity === 'info' : f.severity !== 'all' && i.severity !== f.severity) return false
     if (f.kind === 'antivirus' ? !i.kind.startsWith('antivirus_') : f.kind !== '' && i.kind !== f.kind) return false
     if (f.port !== null && i.port !== f.port) return false
-    if (q && !`${i.hostname} ${i.title}`.toLowerCase().includes(q)) return false
+    if (q && !`${i.hostname} ${i.user_name ?? ''} ${i.title}`.toLowerCase().includes(q)) return false
     return true
   })
 }

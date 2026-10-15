@@ -51,6 +51,7 @@ from ..audit import client_ip
 from ..deps import DbDep, SettingsDep, SuperAdminDep, SuperAdminStepUpDep, check_step_up
 from ..errors import ApiError, not_found
 from ..models import AgentRollout, AgentUpdateStatus, AgentVersion, Branch, Device, Event, Room
+from ..pc_user import pc_user_name
 from ..timeutil import Ts, parse_ts, utcnow
 
 log = logging.getLogger("orbit.agent_updates")
@@ -511,6 +512,7 @@ AgentDeviceState = Literal[
 class AgentDeviceOut(BaseModel):
     device_id: int
     hostname: str
+    user_name: str | None = None  # the person at the PC (request 103)
     type: str
     branch_id: int | None
     branch_name: str | None
@@ -545,6 +547,7 @@ class LinuxAgentDeviceOut(BaseModel):
 
     device_id: int
     hostname: str
+    user_name: str | None = None  # the person at the PC (request 103)
     type: str
     branch_name: str | None
     room_name: str | None
@@ -692,6 +695,7 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
             AgentDeviceOut(
                 device_id=d.id,
                 hostname=d.hostname,
+                user_name=pc_user_name(d.assigned_user),
                 type=d.type,
                 branch_id=d.room.branch_id if d.room else None,
                 branch_name=names["branches"].get(d.room.branch_id) if d.room else None,
@@ -860,6 +864,7 @@ def _linux_rows(
         row = LinuxAgentDeviceOut(
             device_id=d.id,
             hostname=d.hostname,
+            user_name=pc_user_name(d.assigned_user),
             type=d.type,
             branch_name=branches.get(d.room.branch_id) if d.room else None,
             room_name=d.room.name if d.room else None,

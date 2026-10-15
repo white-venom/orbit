@@ -46,6 +46,8 @@ export interface JobTarget {
   id: number
   device_id: number
   hostname: string
+  /** The person at the PC (request 103); older backends: missing. */
+  user_name?: string | null
   device_type: DeviceType
   branch_name: string | null
   room_name: string | null
@@ -93,6 +95,8 @@ export interface ControlDevice {
   power_protect: boolean
   /** windows | linux (null: not known yet). Scripts: bash runs on Linux, PowerShell / cmd on Windows. */
   os_family?: 'windows' | 'linux' | null
+  /** The person set in the PC's details (request 103); shown under the PC name and found by the picker's search. */
+  user_name?: string | null
 }
 
 export interface JobQuery {
@@ -126,7 +130,10 @@ export function filterDevices(
       (f.branchId === null || d.branch_id === f.branchId) &&
       (f.roomId === null || d.room_id === f.roomId) &&
       (f.type === '' || d.type === f.type) &&
-      (!q || d.hostname.toLowerCase().includes(q) || (d.room_name ?? '').toLowerCase().includes(q)),
+      (!q ||
+        d.hostname.toLowerCase().includes(q) ||
+        (d.room_name ?? '').toLowerCase().includes(q) ||
+        (d.user_name ?? '').toLowerCase().includes(q)),
   )
 }
 

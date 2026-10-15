@@ -251,9 +251,10 @@ def list_devices(
         query = query.where(Device.type == type)
     if category_id is not None:
         query = query.where(Device.category_id.is_(None) if category_id == 0 else Device.category_id == category_id)
+    matched_ids: set[int] | None = None
     if q:
         like = contains_pattern(q)
-        query = query.where(
+        found = query.where(
             or_(
                 func.lower(Device.hostname).like(like, escape=LIKE_ESCAPE),
                 func.lower(Device.serial).like(like, escape=LIKE_ESCAPE),
@@ -266,6 +267,9 @@ def list_devices(
                 ),
             )
         )
+        # Request 103: a PC is also found by the Windows user signed in now (the user name shown next to it, which
+        # is live data, not a column). So the stored columns decide here, the user name is matched on the rows below.
+        matched_ids = {d.id for d in db.scalars(found).unique().all()}
     devices = list(db.scalars(query.order_by(Device.hostname)).unique().all())
     if not_reported is not None:
         devices = [d for d in devices if security_not_reported(d, not_reported)]
@@ -285,6 +289,9 @@ def list_devices(
         links = link_states(db, devices)
         devices = [d for d in devices if links[d.id].broken]
     rows = summaries(db, provider, devices)
+    if matched_ids is not None and q:
+        needle = q.strip().lower()
+        rows = [r for r in rows if r[0].id in matched_ids or (needle and needle in (r[2].user_name or "").lower())]
     if online is not None:
         rows = [r for r in rows if r[1].online == online]
     if internet is not None:

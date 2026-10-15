@@ -21,6 +21,7 @@ from .device_identity import copy_notes
 from .logons import logon_query, logons_out, visible_conditions
 from .models import Device, Firewall, Line, LogonEvent, RdpSession, Room
 from .net_purpose import internet_expected, load_index
+from .pc_user import pc_user_name
 from .providers.base import DeviceLive, FirewallLive, LineLive, Provider
 from .rdp_clients import ClientIp, carried_rooms, client_ips, fleet_live, multi_branch, placement_note
 from .remote import mesh_link
@@ -171,6 +172,7 @@ def device_summary(
         # Phase 2b: Orbit Setup's details and the one-time consent (app/setup.py).
         alias=d.alias,
         assigned_user=d.assigned_user,
+        user_name=pc_user_name(d.assigned_user, lv.logged_in_user),
         department=d.department,
         asset_tag=d.asset_tag,
         consent=consent_of(d),
