@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { ADMIN, apiLogin, settle, watchPage } from './helpers'
 
 function rows(page: Page, caption: string) {
-  return page.getByRole('table', { name: caption }).locator('tbody tr')
+  return page.getByRole('table', { name: caption, exact: true }).locator('tbody tr')
 }
 
 test.describe('screens', () => {
@@ -142,9 +142,10 @@ test.describe('screens', () => {
     await expect(pending).toHaveCount(3)
 
     // "Select all" selects every row
-    await page.getByLabel('Select all').check()
+    const selectAll = page.getByRole('table', { name: 'Pending devices', exact: true }).getByLabel('Select all')
+    await selectAll.check()
     await expect(page.getByText('3 selected')).toBeVisible()
-    await page.getByLabel('Select all').uncheck()
+    await selectAll.uncheck()
     await expect(page.getByText('3 selected')).toBeHidden()
 
     // The approved devices are now in the devices list, in the right room

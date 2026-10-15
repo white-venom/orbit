@@ -103,7 +103,7 @@ export function UsersTab({ d }: { d: DeviceDetail }) {
                   <Tooltip
                     content={`${u.helper_note} (${u.helper_version ? `session helper ${u.helper_version}` : 'no session helper version reported'})`}
                   >
-                    <span tabIndex={0} aria-label={u.helper_note} className="inline-block size-2 shrink-0 rounded-full bg-warn" />
+                    <span role="img" tabIndex={0} aria-label={u.helper_note} className="inline-block size-2 shrink-0 rounded-full bg-warn" />
                   </Tooltip>
                 ) : null}
               </span>
