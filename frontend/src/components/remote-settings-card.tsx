@@ -9,22 +9,29 @@ import {
   CONSENT_LABELS,
   CONSENT_TYPE_LABELS,
   CONSENT_TYPES,
+  FILES_ASK_LABELS,
+  FILES_MODE_LABELS,
   NO_PROMPT_TYPES,
   remoteApi,
   type Consent,
   type ConsentType,
+  type FilesAccess,
+  type FilesAsk,
+  type FilesMode,
   type MeshStatus,
   type RemoteSettings,
 } from '@/lib/remote'
 import type { StatusKind } from '@/lib/status'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { Field, Input, NativeSelect } from '@/components/ui/form'
+import { Checkbox, Field, Input, NativeSelect } from '@/components/ui/form'
 import { KeyValue, Skeleton } from '@/components/ui/feedback'
 import { StatusBadge } from '@/components/ui/status'
 import { useToast } from '@/components/ui/toast'
 
 const CONSENTS: Consent[] = ['none', 'notify', 'prompt']
+/** "File access" as it is before anyone switches it on (an older server sends no files block). */
+const FILES_OFF: FilesAccess = { ask: 'nobody', mode: 'prompt', copy_notice: false }
 
 /** A line under the fields that work differently: the console of a server, and one user's session (Remote → Screen). */
 const CONSENT_TYPE_HELP: Partial<Record<ConsentType, string>> = {
@@ -96,13 +103,21 @@ function SettingsForm({ current }: { current: RemoteSettings }) {
   const qc = useQueryClient()
   const [consent, setConsent] = useState<Record<ConsentType, Consent>>(current.consent)
   const [minutes, setMinutes] = useState(String(current.session_minutes))
+  const savedFiles = current.files ?? FILES_OFF
+  const [files, setFiles] = useState<FilesAccess>(savedFiles)
+  const filesDiff: Partial<FilesAccess> = {}
+  for (const k of ['ask', 'mode', 'copy_notice'] as const) {
+    if (files[k] !== savedFiles[k]) Object.assign(filesDiff, { [k]: files[k] })
+  }
   const n = Number(minutes)
   const minutesError =
     !Number.isInteger(n) || n < current.min_minutes || n > current.max_minutes
       ? `A whole number from ${current.min_minutes} to ${current.max_minutes}`
       : null
   const changed =
-    CONSENT_TYPES.some((t) => consent[t] !== current.consent[t]) || (!minutesError && n !== current.session_minutes)
+    CONSENT_TYPES.some((t) => consent[t] !== current.consent[t]) ||
+    (!minutesError && n !== current.session_minutes) ||
+    Object.keys(filesDiff).length > 0
   const save = useMutation({
     mutationFn: () => {
       const diff: Partial<Record<ConsentType, Consent>> = {}
@@ -110,6 +125,7 @@ function SettingsForm({ current }: { current: RemoteSettings }) {
       return remoteApi.updateSettings({
         ...(Object.keys(diff).length ? { consent: diff } : {}),
         ...(n !== current.session_minutes ? { session_minutes: n } : {}),
+        ...(Object.keys(filesDiff).length ? { files: filesDiff } : {}),
       })
     },
     onSuccess: (saved) => {
@@ -157,6 +173,60 @@ function SettingsForm({ current }: { current: RemoteSettings }) {
           ))}
         </div>
       </section>
+      {/* Request 99: file access with permission. Raises the device types' mode above for Files, never lowers it. */}
+      {current.files ? (
+        <section aria-labelledby="remote-files" className="flex flex-col gap-2">
+          <h3 id="remote-files" className="text-base font-medium">
+            File access
+          </h3>
+          <p className="text-xs text-muted">
+            Before Remote → Files opens a PC (Orbit&apos;s file explorer, or a link with Files), the person at the PC is asked
+            with the name of who wants in. Nobody answering means no: it is denied after {current.consent_timeout_seconds ?? 60} seconds.
+            Servers and RDP servers only get the notice and the bar (nobody sits at them). Every request, answer and copy is
+            in the audit log.
+          </p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label="Who must ask first">
+              {(p) => (
+                <NativeSelect {...p} value={files.ask} onChange={(e) => setFiles({ ...files, ask: e.target.value as FilesAsk })}>
+                  {(Object.keys(FILES_ASK_LABELS) as FilesAsk[]).map((a) => (
+                    <option key={a} value={a}>
+                      {FILES_ASK_LABELS[a]}
+                    </option>
+                  ))}
+                </NativeSelect>
+              )}
+            </Field>
+            <Field
+              label="How"
+              help={files.ask === 'nobody' ? 'Applies once someone must ask.' : undefined}
+            >
+              {(p) => (
+                <NativeSelect
+                  {...p}
+                  value={files.mode}
+                  disabled={files.ask === 'nobody'}
+                  onChange={(e) => setFiles({ ...files, mode: e.target.value as FilesMode })}
+                >
+                  {(Object.keys(FILES_MODE_LABELS) as FilesMode[]).map((m) => (
+                    <option key={m} value={m}>
+                      {FILES_MODE_LABELS[m]}
+                    </option>
+                  ))}
+                </NativeSelect>
+              )}
+            </Field>
+          </div>
+          <Checkbox
+            checked={files.copy_notice}
+            onCheckedChange={(v) => setFiles({ ...files, copy_notice: v })}
+            label="Tell the PC when IT copies a file off it"
+            description={
+              'A message on the PC ("Orbit message from <your name>: copied report.pdf from this PC"), at most one every 2 minutes per file session. PCs and RDP-connected PCs with Windows only: on a server or shared PC it would reach every signed-in user.'
+            }
+          />
+        </section>
+      ) : null}
       <Field
         label="Session link works for (minutes)"
         className="max-w-xs"

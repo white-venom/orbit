@@ -32,7 +32,7 @@ import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query, Request, Response
@@ -50,7 +50,15 @@ from ..linux import is_linux
 from ..mesh import Consent, MeshApi, MeshError, MeshUnavailableError, MeshUnknownNodeError
 from ..mesh.files import FilesError, RemoteFileEntry
 from ..models import AuditLog, Device, User
-from ..remote import consent_for, guest_name, mesh_link, session_minutes
+from ..remote import (
+    COPY_NOTICE_TYPES,
+    consent_for,
+    files_consent,
+    files_setting,
+    guest_name,
+    mesh_link,
+    session_minutes,
+)
 from ..remote_files import (
     IDLE_MINUTES,
     MAX_UPLOAD_BYTES,
@@ -346,6 +354,43 @@ def _audit(
     record_control(db, request, user, action, d, result, reason, detail=detail)  # type: ignore[arg-type]
 
 
+COPY_NOTICE_EVERY = 120.0  # seconds: at most one message box per file session in this time (a pick of 20 files)
+COPY_NOTICE_MINUTES = 1  # the box closes by itself after this long
+COPY_NOTICE_EXPIRES = timedelta(minutes=5)  # a notice the PC can't show soon is pointless
+
+
+def _copy_notice(db: Any, request: Request, user: User, d: Device, s: FilesSession, what: str) -> None:
+    """Request 99: when Settings -> Remote "File access" says so, a message on the PC that IT copied a file off it
+    ("Orbit message from <name>: copied q2.pdf from this PC"), as a one-PC message job (app/messages.py, msg.exe).
+    PCs and RDP-connected PCs with Windows only (on a server every signed-in user would get the box); at most one per
+    COPY_NOTICE_EVERY per file session. Audited as files.copy_notice. Never stops the download."""
+    if not files_setting(db)["copy_notice"] or d.type not in COPY_NOTICE_TYPES or s.os_kind != "windows":
+        return
+    now = time.monotonic()
+    if s.copy_notice_at and now - s.copy_notice_at < COPY_NOTICE_EVERY:
+        return
+    s.copy_notice_at = now
+    try:
+        from .. import messages
+        from ..jobs import create_job
+
+        text = messages.shown_text(messages.check_text(f"copied {what[:120]} from this PC"), user)
+        job = create_job(
+            db,
+            kind=messages.KIND,
+            title=f"Copy notice on {d.hostname}",
+            devices=[d],
+            user=user,
+            params=messages.job_params(text, COPY_NOTICE_MINUTES, [], []),
+            expires_in=COPY_NOTICE_EXPIRES,
+            commit=False,
+        )
+        record_control(db, request, user, "files.copy_notice", d, "ok", detail={"what": what, "job_id": job.id})
+    except Exception:  # the copy itself must go on
+        db.rollback()
+        log.warning("copy notice for %s not sent", d.hostname, exc_info=True)
+
+
 # ---- open / close -------------------------------------------------------------------------------------------------
 
 
@@ -368,10 +413,12 @@ def open_session(device_id: int, request: Request, db: DbDep, user: UserDep, sco
             429, "too_many_sessions", "Too many file sessions are open on Orbit right now: try again in a few minutes"
         ) from exc
     os_kind = _os_of(d)
-    consent = consent_for(db, d)
+    # Request 99: Settings -> Remote "File access" may make this user ask the person at the PC first (Allow / Deny,
+    # denied by MeshCentral when nobody answers in 60 s) or show a notice; the answer is the outcome of this entry.
+    consent, rule = files_consent(db, d, user, consent_for(db, d))
     minutes = session_minutes(db)
     users = signed_in_users(db, d)
-    detail: dict[str, Any] = {"consent": consent, "minutes": minutes}
+    detail: dict[str, Any] = {"consent": consent, "minutes": minutes, **rule}
     channel = None
     try:
         channel = _mesh(request).open_files(
@@ -390,7 +437,12 @@ def open_session(device_id: int, request: Request, db: DbDep, user: UserDep, sco
     except FilesError as exc:
         if channel is not None:
             channel.close()
-        record_control(db, request, user, "files.open", d, "failed", exc.code, detail=detail)
+        if exc.code == "consent_denied":
+            # The person at the PC clicked Deny, or nobody answered in time: the PC said no, Orbit refused nothing.
+            detail["answer"] = "denied or no answer"
+            record_control(db, request, user, "files.open", d, "refused", "consent_denied", detail=detail)
+        else:
+            record_control(db, request, user, "files.open", d, "failed", exc.code, detail=detail)
         raise _api_error(exc) from exc
     except MeshUnavailableError as exc:
         if channel is not None:
@@ -420,6 +472,8 @@ def open_session(device_id: int, request: Request, db: DbDep, user: UserDep, sco
     )
     registry.add(session)
     detail |= {"expires_at": iso(expires_at), "share_id": channel.share_id}
+    if consent == "prompt":
+        detail["answer"] = "allowed"
     record_control(db, request, user, "files.open", d, "ok", detail=detail)
     root = root_of(os_kind)
     return FilesSessionOut(
@@ -813,6 +867,7 @@ def download_file(
             _audit(db, request, user, "files.download", d, "failed", exc.code, path=full, size=entry.size)
         raise _api_error(exc) from exc
     _audit(db, request, user, "files.download", d, "ok", path=full, size=entry.size)
+    _copy_notice(db, request, user, d, s, entry.name)
     size = entry.size
     factory = request.app.state.sessionmaker
     s.busy += 1  # at once, so the session's status shows the tunnel taken while the browser starts saving
@@ -1098,6 +1153,8 @@ def download_zip(
     if not job.claim():  # two requests at once: only one streams
         raise ApiError(409, "zip_started", "This .zip was already downloaded or cancelled: start the download again")
     row_id = _start_zip_audit(db, request, user, d, job)
+    count = len(job.plan.files)
+    _copy_notice(db, request, user, d, s, f"{count} file{'' if count == 1 else 's'} ({job.name})")
     registry = _registry(request)
     factory = request.app.state.sessionmaker
     job.on_end = lambda j: _end_zip_audit(factory, row_id, j)

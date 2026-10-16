@@ -47,6 +47,11 @@
       "agentFileInfo": {
         "fileDescription": "Orbit Remote",
         "productName": "Orbit Remote"
+      },
+      "_consentMessagesNote": "Request 99: an Allow / Deny prompt (Settings -> Remote, 'Ask first' or 'File access') that nobody answers is denied after 60 s (MeshCentral's default is 30 s), for the screen, terminal and files alike. autoAcceptOnTimeout stays false: no answer means no. Orbit waits a little longer (backend/app/mesh/files.py CONSENT_TIMEOUT) and shows 'denied or no answer'. backend/app/remote.py CONSENT_TIMEOUT_SECONDS must match. Changing it restarts MeshCentral once at the next deploy.",
+      "consentMessages": {
+        "consentTimeout": 60,
+        "autoAcceptOnTimeout": false
       }
     }
   }

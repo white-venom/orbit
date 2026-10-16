@@ -328,6 +328,8 @@ class FilesSession:
     # Folder work of this session (app/remote_folders.py): .zip downloads (ZipJob) and folder uploads (FolderUpload).
     zips: dict[str, Any] = field(default_factory=dict)
     folder_uploads: dict[str, Any] = field(default_factory=dict)
+    # Request 99: when this session last put a "copied from this PC" message on the PC (monotonic; 0 = never).
+    copy_notice_at: float = 0.0
 
     def touch(self) -> None:
         self.last_used = time.monotonic()

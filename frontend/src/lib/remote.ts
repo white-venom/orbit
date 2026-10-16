@@ -80,11 +80,38 @@ export interface MeshStatus {
   devices_linked: number
 }
 
+/** Who must ask the person at the PC before its files open (request 99). */
+export type FilesAsk = 'nobody' | 'staff' | 'everyone'
+export type FilesMode = 'prompt' | 'notify'
+
+/** Settings → Remote "File access" (request 99). Off by default (ask: nobody). */
+export interface FilesAccess {
+  ask: FilesAsk
+  mode: FilesMode
+  /** A message on the PC when IT copies a file off it (PCs and RDP-connected PCs with Windows). */
+  copy_notice: boolean
+}
+
+export const FILES_ASK_LABELS: Record<FilesAsk, string> = {
+  nobody: 'Nobody (the device types above decide)',
+  staff: "Staff (super admins don't ask)",
+  everyone: 'Everyone, super admins too',
+}
+
+export const FILES_MODE_LABELS: Record<FilesMode, string> = {
+  prompt: 'Ask: the person clicks Allow or Deny',
+  notify: 'Only a notice and the bar',
+}
+
 export interface RemoteSettings {
   consent: Record<ConsentType, Consent>
   session_minutes: number
   min_minutes: number
   max_minutes: number
+  /** Older servers don't send it. */
+  files?: FilesAccess
+  /** An Allow prompt nobody answers is denied after this many seconds (MeshCentral's consentTimeout). */
+  consent_timeout_seconds?: number
 }
 
 export const remoteApi = {
@@ -100,7 +127,11 @@ export const remoteApi = {
   /** Super admins: logs in to MeshCentral now. */
   meshStatus: () => apiGet<MeshStatus>('/mesh/status'),
   settings: () => apiGet<RemoteSettings>('/remote/settings'),
-  updateSettings: (b: { consent?: Partial<Record<ConsentType, Consent>>; session_minutes?: number }) =>
+  updateSettings: (b: {
+    consent?: Partial<Record<ConsentType, Consent>>
+    session_minutes?: number
+    files?: Partial<FilesAccess>
+  }) =>
     apiPatch<RemoteSettings>('/remote/settings', b),
 }
 
