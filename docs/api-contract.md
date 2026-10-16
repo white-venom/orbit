@@ -1619,8 +1619,9 @@ The in-dashboard Alerts tab: one row per thing that needs a person's eye. Readin
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| GET | `/alerts` | `status` (repeatable; default `open` + `acked`), `severity`, `rule`, `device_id`, `q`, `limit` (1-200, default 50), `offset` | `{total, items: Alert[]}`, worst severity first, then newest |
+| GET | `/alerts` | `status` (repeatable; default `open` + `acked`), `severity`, `rule`, `group` (a Rules group, e.g. `Orbit health`), `device_id`, `q`, `limit` (1-200, default 50), `offset` | `{total, items: Alert[]}`, worst severity first, then newest |
 | GET | `/alerts/summary` | - | `{critical, warning, info, resolved_today, badge}` (open counts; `badge` = open critical + warning that are not muted) |
+| GET | `/alerts/health` | - | `{total, rules: [{rule, label, count, severity|null, enabled}]}`: open + acked counts of every "Orbit health" rule in the user's scope, in the Rules order (the Overview card, request 117) |
 | GET | `/alerts/rules` | - | `[{id, label, group, default_severity, severity, enabled}]` |
 | PUT | `/alerts/rules` | `{rules: {<rule id>: {enabled?, severity?}}}` (super admin) | the rules as above; 422 for an unknown rule |
 | GET | `/alerts/{id}` | - | `Alert`; 404 if missing or out of scope |
@@ -1630,6 +1631,11 @@ The in-dashboard Alerts tab: one row per thing that needs a person's eye. Readin
 | POST | `/alerts/bulk` | `{ids: number[] (1-500), action: "ack"|"resolve", note?}` | `{changed}` |
 
 Rule `pc.remote_link` "Remote control broken" (warning, T7): an approved agent device whose `remote_link.broken` has lasted over an hour (when it started is kept in app setting `alerts.remote_link_since`); summary = its reason and fix; resolved by itself ("Remote control works again"; a retired or unapproved device: "The device was retired or is no longer approved"). When at least 20 % of the linked devices (and at least 10) are due at once: one critical alert "MeshCentral link down for N PCs" (key `remote_link:fleet`) instead of one per PC. The rule runs in its own savepoint.
+
+**Orbit health** (request 117, `app/orbit_health.py`): the Rules group "Orbit health" holds `health.monitoring_missing`, `pc.remote_link` (label "Online but remote control broken"), `health.updater_silent`, `health.update_failed` and the agent rules `agent.update_paused`, `agent.service_stopped`, `agent.helper_ended`. All are warnings and resolve by themselves.
+- `health.monitoring_missing` "{host} is online, monitoring agent missing": Zabbix reports the device `offline` while its own MeshCentral node is connected and MeshCentral's list is current (never on `unknown`, i.e. Zabbix unreachable), for 15 minutes in a row (first seen kept in app setting `alerts.monitoring_missing_since`). Skipped (alerts kept) when the sync has no provider. The same check runs in `fleet_live`, so every list returns such a device as `online` with `monitoring_missing: true` (`DeviceSummary.monitoring_missing`, default false), with no Zabbix values (CPU, users, internet unknown) and `last_seen_at` = MeshCentral's last sync. The dashboard shows "Online, monitoring agent missing", never Offline.
+- `health.updater_silent`: an online device whose `agent_update_status.last_check_at` is over 1 hour old, counted from the later of that check-in and the device's last "back online" event (the updater runs every 15 minutes). No row = no updater = no alert.
+- `health.update_failed`: `agent_update_status.status` is `failed` (title says "rolled back" when the error does), `rejected` ("refused") or `started` with no report for over 1 hour ("stuck"); detail `{status, target_version, installed_version, reported_at}`.
 
 ## PC placement (`app/placement.py`, `routers/placement.py`, migration `0021`)
 Finds PCs in the wrong room (their IP is in another room's IP range) and PCs used in the wrong role. Reading needs `placement.view`; actions and room IP ranges need `placement.manage`. Staff see the PCs in their scope; an action needs the PC in their manage scope (for "change room" the new room too); IP ranges need the room's whole branch. Every action is audited.
