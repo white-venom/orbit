@@ -57,7 +57,9 @@ class Settings(BaseSettings):
     # Days a sign-in with "Remember me on this computer" lasts (1-30). Without it the cookie ends when the browser
     # closes, and after session_hours at most.
     remember_days: int = Field(default=7, ge=1, le=30)
-    # Fernet key for firewall secrets. Empty = derived from secret_key (fine for dev only).
+    # The key of every stored secret (2-step secrets, firewall logins, install codes): a Fernet key, or any long random
+    # text (a key is derived from it). Empty = derived from secret_key (dev only). Values from before it was set are
+    # still read with the derived key and locked again with this one at start-up (app/secret_rekey.py).
     encryption_key: str = ""
     bootstrap_admin_user: str | None = None
     bootstrap_admin_password: str | None = None
@@ -155,10 +157,28 @@ class Settings(BaseSettings):
 
     @property
     def fernet_key(self) -> bytes:
-        if self.encryption_key:
-            return self.encryption_key.encode()
-        digest = hashlib.sha256(("orbit-fernet:" + self.secret_key).encode()).digest()
-        return base64.urlsafe_b64encode(digest)
+        """The key new secrets are encrypted with."""
+        return self.fernet_keys[0]
+
+    @property
+    def fernet_keys(self) -> list[bytes]:
+        """Keys secrets are read with, newest first: encryption_key, then the old one derived from secret_key."""
+        derived = _derive_key("orbit-fernet:" + self.secret_key)
+        own = self.encryption_key.strip()
+        if not own:
+            return [derived]
+        return [own.encode() if _is_fernet_key(own) else _derive_key("orbit-encryption-key:" + own), derived]
+
+
+def _derive_key(text: str) -> bytes:
+    return base64.urlsafe_b64encode(hashlib.sha256(text.encode()).digest())
+
+
+def _is_fernet_key(text: str) -> bool:
+    try:
+        return len(base64.urlsafe_b64decode(text.encode())) == 32 and len(text) == 44
+    except (ValueError, TypeError):
+        return False
 
 
 @lru_cache

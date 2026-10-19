@@ -214,6 +214,7 @@ services:
     environment:
       ORBIT_DATABASE_URL: postgresql+psycopg://orbit:${ORBIT_DB_PASSWORD}@postgres:5432/orbit
       ORBIT_SECRET_KEY: ${ORBIT_SECRET_KEY:?set in /opt/orbit/.env}
+      ORBIT_ENCRYPTION_KEY: ${ORBIT_ENCRYPTION_KEY:?set in /opt/orbit/.env (bootstrap.sh adds it)}
       ORBIT_COOKIE_SECURE: "true"
       ORBIT_DATA_SOURCE: ${ORBIT_DATA_SOURCE:-demo}
       ORBIT_ZABBIX_URL: http://zabbix-web:8080/api_jsonrpc.php
