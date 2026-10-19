@@ -2523,7 +2523,7 @@ def sync_hosts(db: Session, client: ZabbixClient, *, commit: bool = True) -> Syn
             device = Device(
                 device_key=device_key,
                 serial=inv.get("serial") or device_key,
-                hostname=host_name,
+                hostname=identity.plain_name(host_name, device_key),  # request 122: without "-<suffix>"
                 type=guess.type,
                 state="pending",
                 discovered_by="agent",
@@ -2546,7 +2546,17 @@ def sync_hosts(db: Session, client: ZabbixClient, *, commit: bool = True) -> Syn
                 history_event = "requested"
         else:
             bound = device.zabbix_host_id
-            if bound and bound != hid and not _may_follow(device, host_seen.get(bound), bound in host_names, now):
+            # Request 122: the PC moved to its unique Zabbix name ("<name>-<suffix>") and its updater vouched for it.
+            unique = (
+                identity.unique_move(db, device, host_name, host_names.get(bound), now)
+                if bound and bound != hid
+                else None
+            )
+            if unique == "skip":
+                continue  # its old plain-named host: nothing to claim, the device lives on its unique host now
+            if unique == "move":
+                identity.record_unique_move(db, device, host_names.get(bound), host_name)
+            elif bound and bound != hid and not _may_follow(device, host_seen.get(bound), bound in host_names, now):
                 # Another host claims this device (a copied key, or a real rename / reinstall): link nothing and
                 # copy nothing. Its facts are kept for the admin, with one event per device and host.
                 ping = host_items.get(KEY_PING)
