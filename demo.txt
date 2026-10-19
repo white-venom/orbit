@@ -151,6 +151,16 @@ NEW with release 0.5.0 (only when the user menu says Orbit 0.5.0; no new agent i
                                  office join safely (a certificate per PC, Revoke, blocks, alerts). It shows OFF
                                  until the firewall team forwards the port; the safety sheet for them is
                                  docs\setup\outside-door-safety.md
+39. Ctrl+Alt+Del (0.6.4)      - a locked PC -> Remote -> the Ctrl+Alt+Del button next to Disconnect opens the
+                                 remote lock screen. Hidden on view-only links
+40. Sort by + Pending (0.6.4) - any list -> Sort by; Pending lists "Asked to join" apart from PCs seen through
+                                 Remote Desktop; the Overview banner counts only PCs that asked to join
+41. Undo retire (0.6.6)       - a device -> Retire (type a reason) -> Undo in the message: back as it was within
+                                 a minute; the reason is in the Audit log
+42. Orbit health (0.6.7)      - Overview -> Orbit health card: PC Helper silent, update failed, remote control
+                                 down, or "Online, monitoring agent missing"
+43. File access (0.6.7)       - Settings -> Remote -> File access (off by default): the PC's user is asked
+                                 (Allow / Deny, auto-deny after 60 s) or just notified; all in the Audit log
 
 
 4. DO NOT (during the demo)

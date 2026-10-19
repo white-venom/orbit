@@ -3,14 +3,14 @@
 *Last updated: 2026-10-15*
 
 ## Right now
-- **Live: 0.6.6** (`d8b4943` = `main`, 19 Oct): #120 Retire reason + Undo for a minute. **0.6.5** (16 Oct): 0.6.4 + #128 the Overview banner shows only PCs that asked to join. **0.6.4** (15 Oct ~16:35, dashboard + MeshCentral page only, no migration): #124 Ctrl+Alt+Del button next to Disconnect on the remote screen, #125 "Sort by" on tables with several sortable columns (Logged-in users and others), #126 the "old session helper" note is a small dot + one summary line, #127 Pending counts only PCs that asked to join (RDP-seen PCs in their own section and count). Built on 0.6.3 (#108 session times, #103, #105 step 2, #101/#102 placement, Linux Setup → MeshCentral). All live checks OK; the outside door stays off.
+- **Live: 0.6.7** (`5a1dcd6` = `main`, 19 Oct ~11:00): #117 "Orbit health" alerts + Overview card, #99 file access with permission (Settings → Remote, off by default). **0.6.6** (19 Oct): #120 Retire reason + Undo for a minute. **0.6.5** (16 Oct): 0.6.4 + #128 the Overview banner shows only PCs that asked to join. **0.6.4** (15 Oct ~16:35, dashboard + MeshCentral page only, no migration): #124 Ctrl+Alt+Del button next to Disconnect on the remote screen, #125 "Sort by" on tables with several sortable columns (Logged-in users and others), #126 the "old session helper" note is a small dot + one summary line, #127 Pending counts only PCs that asked to join (RDP-seen PCs in their own section and count). Built on 0.6.3 (#108 session times, #103, #105 step 2, #101/#102 placement, Linux Setup → MeshCentral). All live checks OK; the outside door stays off.
 - **PC Helper 0.6.0** is out; Orbit Setup 0.6.0 on `/get` and the public page. SERVER (WIN-4MAVCETH9KR) is on 0.6.0 since 15 Oct (Orbit Setup run by the user); its orbit.usb check still times out (open). **Linux agent 0.1.1** released and checked on ORBIT-LAB-LNX.
-- **Waiting to merge (lanes, orbit-65):** `lane/c` (#117 Orbit health alerts) and `lane/d` (#99 file access with permission; MeshCentral restarts once at its deploy). Next release.
+- **Nothing built is waiting to deploy** (19 Oct). Being built: #119 duplicates page (orbit-b3, `lane/e-119`).
 - **Backups:** nightly task "Orbit backup to GitHub (SUJEET)" at 02:30 (pull + encrypted copy to `white-venom/orbit-backups`), registered and tested 14 Oct.
 - **Head panel:** `Desktop\Orbit-Progress.html` and `graphify-out/STATUS.md` update by themselves every 2 minutes (start every session from STATUS.md).
 
 ## Next steps
-1. Next release (0.6.7): lanes C + D (already merged on `lanes/c-d-merged`), #115 faster test runs (pytest-xdist), full tests, deploy. The user asked for small, fast tasks only for now (16 Oct).
+1. Small fixes: the `ui-fixes.spec.ts:106` test ("Mesh Agent" search finds 2 demo rows; fails on main too); #115 faster test runs (pytest-xdist) when the user OKs a medium task. The user asked for small, fast tasks only (16 Oct).
 2. SERVER's orbit.usb check times out: find the cause (likely the same hung WMI provider).
 3. The user: change the weak signing passphrase (`infra\tools\Set-OrbitSigningPassphrase.ps1`); name 2–3 office PCs for the real-PC check (closes Phase 2); the trader PC's line ping test, then add the trading lines.
 4. Waiting on the firewall team: FG-60F access, and the one port-forward for the outside door.
@@ -127,6 +127,7 @@ Status key:
 ## Log (newest first)
 | Date | Done |
 |---|---|
+| 2026-10-19 | **0.6.7 live** (`5a1dcd6`): Lanes C (#117 Orbit health alerts) and D (#99 file access with permission). MeshCentral restarted once; agents back within a minute. Demo files updated (items 39–43). |
 | 2026-10-19 | **0.6.6 live** (`d8b4943`): Retire asks for an optional reason and has Undo for a minute (#120). |
 | 2026-10-16 | **0.6.5 live** (`699c0bb`): the Overview banner shows only PCs that asked to join (#128). Lanes C + D merged on `lanes/c-d-merged`, waiting for a full test run. |
 | 2026-10-15 | **0.6.4 live** (`3aff3e4`): Ctrl+Alt+Del button on the remote screen (#124), "Sort by" on tables (#125), helper dot + summary line (#126), Pending split (#127). Tests: backend 38 in touched files, tsc, vitest 670/670, Playwright 241/241 after 3 test updates + 1 a11y fix. Live checks OK (health 0.6.4 on both IPs, pages, MeshLink, MeshTls, custom.js has the button). |
