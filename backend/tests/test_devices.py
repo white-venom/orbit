@@ -11,6 +11,7 @@ SUMMARY_KEYS = {
     "type",
     "state",
     "online",
+    "monitoring_missing",  # request 117: online only through MeshCentral (app/orbit_health.py)
     "internet",
     "health",
     "branch_id",

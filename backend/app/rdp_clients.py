@@ -422,8 +422,11 @@ def apply_presence(db: Session, devices: list[Device], live: dict[int, DeviceLiv
 
 
 def fleet_live(db: Session, provider: Provider, devices: list[Device]) -> dict[int, DeviceLive]:
-    """provider.device_live plus the RDP presence of agentless RDP clients. Use this everywhere."""
-    return apply_presence(db, devices, provider.device_live(devices))
+    """provider.device_live plus the RDP presence of agentless RDP clients, and MeshCentral's presence of PCs whose
+    monitoring agent is silent (app/orbit_health.py). Use this everywhere."""
+    from .orbit_health import mesh_presence
+
+    return mesh_presence(db, devices, apply_presence(db, devices, provider.device_live(devices)))
 
 
 # ---- Merge with agent devices ------------------------------------------------------------------

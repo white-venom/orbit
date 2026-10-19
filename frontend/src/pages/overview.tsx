@@ -31,6 +31,7 @@ import { ExportButton } from '@/components/export/export-button'
 import { Tooltip } from '@/components/ui/tooltip'
 import { UpBar } from '@/components/domain'
 import { TopDataUsersCard } from '@/components/data-usage'
+import { OrbitHealthCard } from '@/components/orbit-health-card'
 
 const sevIcon = {
   critical: <CircleAlert className="size-4 text-crit" aria-label="Critical" />,
@@ -319,6 +320,8 @@ export function OverviewPage() {
                     )}
                 </div>
               </Card>
+              {/* Is Orbit itself working on every PC (request 117): components/orbit-health-card.tsx */}
+              {can('alerts.view') ? <OrbitHealthCard /> : null}
               {/* PCs that used the most data today (all traffic of their network cards): components/data-usage.tsx */}
               {can('devices.view') ? <TopDataUsersCard /> : null}
             </div>

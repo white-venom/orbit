@@ -45,6 +45,9 @@ class DeviceLive:
     health_lan_ok: str | None = None
     # The most screens any signed-in session reports (orbit.users screens, session helper); None = not reported.
     screens_max: int | None = None
+    # Online only through MeshCentral: Zabbix is silent while the remote-control agent is connected (request 117,
+    # app/orbit_health.py mesh_presence). Shown as "Online, monitoring agent missing", never as Offline.
+    monitoring_missing: bool = False
 
 
 @dataclass

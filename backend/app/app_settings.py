@@ -27,6 +27,12 @@ DEFAULTS: dict[str, Any] = {
     },
     # Minutes a remote-session guest link stays valid.
     "remote.session_minutes": 60,
+    # File access with permission (request 99, app/remote.py files_consent): who must ask the person at the PC before
+    # Remote -> Files opens (nobody | staff | everyone, super admins included), how (prompt = Allow / Deny,
+    # MeshCentral denies it after its consentTimeout of 60 s; notify = only a notice and the bar); servers and RDP
+    # servers always get only the notice. copy_notice: a message on the PC when IT copies a file off it.
+    # Off by default: nothing changes until a super admin switches it on in Settings -> Remote.
+    "remote.files": {"ask": "nobody", "mode": "prompt", "copy_notice": False},
     # Minutes of warning the logged-in user gets before a restart / shutdown (0 = at once).
     "power.warn_minutes": 5,
     # Refuse shutdown / restart of PCs on a trading network during market hours unless a super admin forces it.

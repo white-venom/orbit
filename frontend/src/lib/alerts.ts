@@ -58,9 +58,39 @@ export interface AlertRule {
   enabled: boolean
 }
 
+/** One rule of the "Orbit health" group with its open + acknowledged count (the Overview card, request 117). */
+export interface HealthRule {
+  rule: string
+  label: string
+  count: number
+  severity: AlertSeverity | null
+  enabled: boolean
+}
+
+export interface AlertHealth {
+  total: number
+  rules: HealthRule[]
+}
+
+/** The Rules group the Overview's "Orbit health" card opens on the Alerts tab (`/alerts?group=…`). */
+export const HEALTH_GROUP = 'Orbit health'
+export const HEALTH_LINK = `/alerts?group=${encodeURIComponent(HEALTH_GROUP)}`
+
+/** The four questions the card always answers (request 117); the group's other rules show only when they have alerts. */
+const MAIN_HEALTH_RULES = ['health.monitoring_missing', 'pc.remote_link', 'health.updater_silent', 'health.update_failed']
+
+/** The card's rows: the main rules (when switched on), then any other rule of the group that has alerts. */
+export function healthRows(rules: HealthRule[]): HealthRule[] {
+  const main = MAIN_HEALTH_RULES.map((id) => rules.find((r) => r.rule === id)).filter((r): r is HealthRule => !!r && r.enabled)
+  const others = rules.filter((r) => !MAIN_HEALTH_RULES.includes(r.rule) && r.count > 0)
+  return [...main, ...others]
+}
+
 export interface AlertQuery {
   status: AlertStatus
   severity?: AlertSeverity
+  /** A Rules group, e.g. "Orbit health". */
+  group?: string
   q?: string
   limit?: number
   offset?: number
@@ -136,6 +166,7 @@ export function groupRules(rules: AlertRule[]): [string, AlertRule[]][] {
 export const alertsApi = {
   list: (q: AlertQuery) => apiGet<AlertList>('/alerts', { ...q }),
   summary: () => apiGet<AlertSummary>('/alerts/summary'),
+  health: () => apiGet<AlertHealth>('/alerts/health'),
   rules: () => apiGet<AlertRule[]>('/alerts/rules'),
   saveRules: (rules: Record<string, { enabled?: boolean; severity?: AlertSeverity }>) =>
     apiPut<AlertRule[]>('/alerts/rules', { rules }),
@@ -148,6 +179,10 @@ export const alertsApi = {
 /** The nav badge: open critical + warning. Polled slowly; only asked when the user may see alerts. */
 export const useAlertSummary = (enabled = true) =>
   useQuery({ queryKey: ['alerts-summary'], queryFn: alertsApi.summary, enabled, refetchInterval: 30_000, staleTime: 15_000 })
+
+/** The Overview's "Orbit health" card; only asked when the user may see alerts. */
+export const useAlertHealth = (enabled = true) =>
+  useQuery({ queryKey: ['alerts-health'], queryFn: alertsApi.health, enabled, refetchInterval: 60_000, staleTime: 30_000 })
 
 export const useAlerts = (q: AlertQuery) =>
   useQuery({ queryKey: ['alerts', q], queryFn: () => alertsApi.list(q), refetchInterval: 30_000, staleTime: 15_000 })

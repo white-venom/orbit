@@ -17,6 +17,7 @@ import {
   isRdpOnly,
   LAN_ONLY_EXPECTED_HINT,
   missingReason,
+  MONITORING_MISSING_HINT,
   NO_AGENT_HINT,
   osFamily,
   osFamilyLabel,
@@ -354,7 +355,15 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
             <h1 className="font-mono text-xl font-semibold">{d.hostname}</h1>
           )}
           {/* "Retired" (neutral) instead of the last online state; a retired device has no live internet or health. */}
-          <StatusBadge status={deviceStatus(d)} />
+          {!retired && d.monitoring_missing ? (
+            <Tooltip content={MONITORING_MISSING_HINT}>
+              <span className="inline-flex">
+                <StatusBadge status={deviceStatus(d)} />
+              </span>
+            </Tooltip>
+          ) : (
+            <StatusBadge status={deviceStatus(d)} />
+          )}
           {/* The OS, for Linux devices (Windows is the default here and needs no badge). */}
           {family === 'linux' ? <StatusBadge status={{ kind: 'info', label: osFamilyLabel.linux }} /> : null}
           {isRdpOnly(d) ? (

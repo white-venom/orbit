@@ -1,7 +1,8 @@
 """In-dashboard Alerts tab.
 
-- GET  /alerts                list (status default open + acked; filters severity, rule, device_id, q; paging)
+- GET  /alerts                list (status default open + acked; filters severity, rule, group, device_id, q; paging)
 - GET  /alerts/summary        open counts by severity, for the nav badge (cheap)
+- GET  /alerts/health         open + acked counts of the "Orbit health" rules, for the Overview card (request 117)
 - GET  /alerts/rules          every rule with its on/off and severity;  PUT /alerts/rules  (super admin) changes them
 - GET  /alerts/{id}           one alert
 - POST /alerts/{id}/ack | /resolve | /mute   (alerts.manage; audited)   POST /alerts/bulk  {ids, action}
@@ -76,6 +77,21 @@ class AlertSummaryOut(BaseModel):
     info: int
     resolved_today: int
     badge: int  # open critical + warning that are not muted
+
+
+class HealthRuleOut(BaseModel):
+    rule: str
+    label: str
+    count: int  # open + acknowledged alerts of this rule in the user's scope
+    severity: str | None  # the highest of them; null when count is 0
+    enabled: bool
+
+
+class HealthOut(BaseModel):
+    """The Overview's "Orbit health" card: every rule of the group, in the Rules order."""
+
+    total: int
+    rules: list[HealthRuleOut]
 
 
 class RuleOut(BaseModel):
@@ -194,6 +210,7 @@ def list_alerts(
     status: Annotated[list[Status] | None, Query()] = None,
     severity: Literal["critical", "warning", "info"] | None = None,
     rule: str | None = None,
+    group: str | None = Query(default=None, max_length=40),  # a Rules group, e.g. "Orbit health"
     device_id: int | None = None,
     q: str | None = Query(default=None, max_length=100),
     limit: int = Query(default=50, ge=1, le=200),
@@ -207,6 +224,8 @@ def list_alerts(
         query = query.where(Alert.severity == severity)
     if rule:
         query = query.where(Alert.rule == rule)
+    if group:
+        query = query.where(Alert.rule.in_([r.id for r in al.RULES if r.group == group]))
     if device_id is not None:
         query = query.where(Alert.device_id == device_id)
     if q and q.strip():
@@ -252,6 +271,37 @@ def alerts_summary(db: DbDep, scope: ScopeDep, _: ViewDep) -> AlertSummaryOut:
         resolved_today=db.scalar(res_q) or 0,
         badge=max(0, crit + warn - muted),
     )
+
+
+@router.get("/alerts/health", response_model=HealthOut)
+def alerts_health(db: DbDep, scope: ScopeDep, _: ViewDep) -> HealthOut:
+    q = (
+        select(Alert.rule, Alert.severity, func.count())
+        .where(Alert.status.in_(al.OPEN), Alert.rule.in_(al.HEALTH_RULES))
+        .group_by(Alert.rule, Alert.severity)
+    )
+    cond = _scope_cond(db, scope)
+    if cond is not None:
+        q = q.where(cond)
+    counts: dict[str, int] = {}
+    worst: dict[str, str] = {}
+    rank = {s: i for i, s in enumerate(al.SEVERITIES)}
+    for rule, sev, n in db.execute(q).tuples().all():
+        counts[rule] = counts.get(rule, 0) + n
+        if rank.get(sev, 0) >= rank.get(worst.get(rule, ""), -1):
+            worst[rule] = sev
+    rules = [
+        HealthRuleOut(
+            rule=r["id"],
+            label=r["label"],
+            count=counts.get(r["id"], 0),
+            severity=worst.get(r["id"]),
+            enabled=r["enabled"],
+        )
+        for r in al.rules_state(db)
+        if r["group"] == al.HEALTH_GROUP
+    ]
+    return HealthOut(total=sum(r.count for r in rules), rules=rules)
 
 
 @router.get("/alerts/rules", response_model=list[RuleOut])
