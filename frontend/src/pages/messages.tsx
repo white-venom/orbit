@@ -99,8 +99,8 @@ function Preview({ text, minutes }: { text: string; minutes: number }) {
   const shown = normalizeMessage(text)
   return (
     <div className="flex flex-col gap-1.5">
-      <span className="text-sm font-medium text-text">What the PC shows</span>
-      <div className="max-w-md rounded-md border border-border-strong bg-surface shadow-pop" aria-label="Preview of the message">
+      <span className="text-sm text-muted">What the PC shows</span>
+      <div className="max-w-md rounded-md border border-border bg-surface" aria-label="Preview of the message">
         <div className="flex items-center justify-between border-b border-border px-3 py-1.5 text-xs text-muted">
           <span>Message from SYSTEM</span>
           <X className="size-3.5" aria-hidden />
@@ -172,9 +172,9 @@ function Compose() {
   return (
     <Card>
       <CardHeader title="New message" description="Goes to every signed-in user of the PCs you pick, RDP sessions included." />
-      <div className="flex flex-col gap-5 p-4">
+      <div className="flex flex-col gap-5 px-4 pb-4 pt-4">
         <div className="flex flex-col gap-2">
-          <span className="text-sm font-medium text-text" aria-hidden>
+          <span className="text-sm text-muted" aria-hidden>
             Send to
           </span>
           <div>
@@ -222,7 +222,7 @@ function Compose() {
           <Preview text={text} minutes={minutes} />
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <p className="text-sm text-muted" aria-live="polite">
             {targetText(mode, ids.length)}
           </p>
@@ -297,7 +297,7 @@ export function MessagesPage() {
         description="A pop-up on the screens of the PCs you pick. Each PC's result is on the Jobs page."
         actions={<ExportButton page="messages" />}
       />
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-6">
         <Compose />
         <Card>
           <CardHeader title="Recent messages" description="The last 20 you can see" />
