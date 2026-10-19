@@ -27,9 +27,10 @@ ServerActive={{SERVER_ACTIVE}}
 RefreshActiveChecks=60
 
 ### Identity and auto-registration
-# Host name = the computer name (NetBIOS). Orbit identifies devices by device_key (orbit.inventory),
-# so a duplicate or renamed hostname does not break the device record.
-HostnameItem=system.hostname
+# Host name = "<computer name>-<6 hex of SHA-256(device_key)>" (request 122): two PCs with the same Windows name get
+# their own Zabbix hosts. Orbit identifies devices by device_key (orbit.inventory) and shows the plain computer name.
+# Without a device key the installer writes "HostnameItem=system.hostname" (the computer name) here instead.
+Hostname={{HOSTNAME}}
 # Auto-registration actions on the server match "orbit;pc", "orbit;server" or "orbit;rdp_server".
 HostMetadata={{HOST_METADATA}}
 HostInterface={{HOST_INTERFACE}}

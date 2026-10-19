@@ -1002,20 +1002,24 @@ function Get-DeviceKey {
 
 function ConvertTo-ZabbixAgentConf {
     # zabbix_agent2.conf.template with its placeholders filled in.
-    param([string]$Template, [string]$ServerActive, [string]$HostMetadata, [string]$HostInterface, [string]$InstallDir, [string]$TlsSettings)
+    param([string]$Template, [string]$ServerActive, [string]$HostMetadata, [string]$HostInterface, [string]$InstallDir, [string]$TlsSettings, [string]$HostName)
     $tpl = $Template
+    if (-not $HostName) {
+        # Request 122: no device key, so no unique name: the computer name, as before.
+        $tpl = [regex]::Replace($tpl, '(?m)^Hostname=\{\{HOSTNAME\}\}', 'HostnameItem=system.hostname')
+    }
     if (-not $HostInterface) {
         # Without it Zabbix would register the NAT gateway address; comment the line out rather than leave it empty.
         $tpl = [regex]::Replace($tpl, '(?m)^HostInterface=\{\{HOST_INTERFACE\}\}', '# HostInterface= (not detected by the installer)')
     }
     if (-not $TlsSettings) { $TlsSettings = '# TLS: off' }
-    $conf = $tpl.Replace('{{SERVER_ACTIVE}}', $ServerActive).Replace('{{HOST_METADATA}}', $HostMetadata).Replace('{{HOST_INTERFACE}}', $HostInterface).Replace('{{INSTALL_DIR}}', $InstallDir).Replace('{{DATA_DIR}}', $DataDir).Replace('{{TLS_SETTINGS}}', $TlsSettings)
+    $conf = $tpl.Replace('{{SERVER_ACTIVE}}', $ServerActive).Replace('{{HOST_METADATA}}', $HostMetadata).Replace('{{HOST_INTERFACE}}', $HostInterface).Replace('{{INSTALL_DIR}}', $InstallDir).Replace('{{DATA_DIR}}', $DataDir).Replace('{{TLS_SETTINGS}}', $TlsSettings).Replace('{{HOSTNAME}}', $HostName)
     if ($conf -match '\{\{[A-Z_]+\}\}') { throw "zabbix_agent2.conf.template has an unknown placeholder: $($Matches[0])" }
     return $conf
 }
 
 function Install-ZabbixAgent {
-    param([string]$ServerActive, [string]$HostMetadata, [string]$HostInterface, [string]$TlsSettings)
+    param([string]$ServerActive, [string]$HostMetadata, [string]$HostInterface, [string]$TlsSettings, [string]$HostName)
     $installed = Get-InstalledProduct 'Zabbix Agent 2*'
     $msi = Resolve-ZabbixMsi
     $needMsi = $false
@@ -1050,7 +1054,7 @@ function Install-ZabbixAgent {
 
     $tpl = [IO.File]::ReadAllText((Join-Path $SourceDir 'zabbix\zabbix_agent2.conf.template'))
     $conf = ConvertTo-ZabbixAgentConf -Template $tpl -ServerActive $ServerActive -HostMetadata $HostMetadata `
-        -HostInterface $HostInterface -InstallDir $zdir -TlsSettings $TlsSettings
+        -HostInterface $HostInterface -InstallDir $zdir -TlsSettings $TlsSettings -HostName $HostName
     $confPath = Join-Path $zdir 'zabbix_agent2.conf'
     $orbitConfSrc = Join-Path $SourceDir 'zabbix\zabbix_agent2.d\orbit.conf'
     $orbitConfDst = Join-Path $confDir 'orbit.conf'
@@ -1842,9 +1846,16 @@ try {
     if ($isOutsideChecker) { $hostMetadata += ';outside_checker' }
     if ($deviceKey) { $hostMetadata += ";key=$deviceKey" } else { Write-Log 'device_key not available; HostMetadata without key' 'WARN' }
     $tls = Get-ZabbixTlsSettings -PreviousIdentity $prevPskIdentity
+    # Request 122: "<computer name>-<suffix of the device key>" (CopyGuard.ps1), so two PCs with the same Windows name get
+    # their own Zabbix hosts. The server moves the device to it once the updater vouches (caps zbx_unique).
+    $zbxHostName = ''
+    if ($deviceKey -and (Get-Command Get-OrbitZabbixHostName -ErrorAction SilentlyContinue)) {
+        $zbxHostName = Get-OrbitZabbixHostName -DeviceKey $deviceKey
+        Write-Log "Zabbix host name: $zbxHostName"
+    }
     # T12: the whole Zabbix step (the MSI, the config, the rename) runs while the watchdog is paused (its lock), so it never
     # starts a service this step stopped on purpose.
-    Invoke-OrbitWatchdogPaused { Install-ZabbixAgent -ServerActive $serverActive -HostMetadata $hostMetadata -HostInterface $hostInterface -TlsSettings $tls.Text }
+    Invoke-OrbitWatchdogPaused { Install-ZabbixAgent -ServerActive $serverActive -HostMetadata $hostMetadata -HostInterface $hostInterface -TlsSettings $tls.Text -HostName $zbxHostName }
     $caThumb = $null
     try { $caThumb = Set-UpdateTrust } catch { Write-Log "Auto-update setup: $($_.Exception.Message)" 'WARN' }
     try { Set-PolicyKey -HttpsPort $httpsPort } catch { Write-Log "Policy key: $($_.Exception.Message)" 'WARN' }

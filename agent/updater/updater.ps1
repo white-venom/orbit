@@ -546,6 +546,13 @@ $script:MeshAgentEntryRe = '^agent/installer/bin/meshagent[^/]*\.exe$'
 function Get-OrbitCheckInExtras {
     # "&caps=mesh_repair&mesh_node=<id>" for the update check (the node id only when the registry has one).
     $q = '&caps=mesh_repair'
+    # Request 122: vouch for the unique Zabbix host name only while the config carries this PC's own suffix.
+    try {
+        if ((Get-Command Test-OrbitUniqueHostname -ErrorAction SilentlyContinue) -and
+            (Test-OrbitUniqueHostname -ConfPath (Get-OrbitZabbixConfPath) -DeviceKey $script:DeviceKey)) {
+            $q += ',zbx_unique'
+        }
+    } catch { }
     try {
         if (Get-Command Get-OrbitMeshNodeId -ErrorAction SilentlyContinue) {
             $n = Get-OrbitMeshNodeId
