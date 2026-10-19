@@ -82,6 +82,9 @@ Other way if Setup won't run: the PC's page **Install agent** (zip + 3 PowerShel
 | 49 | **0.6.9:** Install / update PC Helper | Admin → **Install / update PC Helper** | Update every PC with an older helper, those older than a version, or picked ones (more than 10 PCs needs a tick), with live progress per PC; new PCs through Install by IP |
 | 50 | **0.6.9:** Firewall IPs and ports | Firewalls → **IPs and ports** on a FortiGate card | Read-only: interfaces and who can reach the admin page (a warning for HTTPS / SSH / SNMP on a WAN), port-forwards, rules and ports. Needs the firewall's API login |
 | 48 | **0.6.8:** Sidebar | the side menu headings | Network, Control, Reports and Admin open and close; a closed section shows its waiting count |
+| 51 | **0.6.10:** Recovery menu | **Orbit-Recover** on the host's Desktop (double-click, no admin) | 1 Check, 2 Start Orbit, 3 Restart the services in the VM, 4 Go back to the last working version; asks before each step, never restarts the host. One-page guide: `docs/setup/if-orbit-is-down.md` |
+| 52 | **0.6.11:** Tidier pages | **RDP sessions**, **Lines**, **Placement** | RDP host tiles are quieter (a coloured edge only when a host needs a look, CPU / RAM values beside their bars), Lines has no boxes inside boxes, Placement shows its IP-range switch under the list; nothing removed or renamed |
+| 53 | **19 Oct:** Blocks on a pilot room | Restrictions → profile **Pilot blocks** (room UG-103 SISL); a PC page → Restrictions card | USB pen drives, phones as storage, all downloads and Windows copy-paste history blocked on that room's PCs; each block shows ok / restart pending / error per PC |
 
 **Don't, during the demo:** restart / shut down / Windows-update **WIN-OBU4J742GQC** (this PC: 3 people work on it and it runs Orbit itself) · take a **screenshot of this PC** (it shows other people's sessions; screenshot the demo PC only) · restart the trader PC in market hours (Orbit refuses anyway).
 

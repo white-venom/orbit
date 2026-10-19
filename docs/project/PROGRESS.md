@@ -3,18 +3,18 @@
 *Last updated: 2026-10-15*
 
 ## Right now
-- **Live: 0.6.11** (`ccba11b`, 19 Oct ~17:16): UI tidy-up of RDP, Placement and Lines. PC Helper 0.7.0 automatic run is at the 25 % stage (orbit-65 moved it; next step 20 Oct). Phase 3 pilot blocks are on in room UG-103 SISL (DESKTOP-I0ICHHL: the downloads block hit "unauthorized" on a browser policy key; orbit-65 checks it). **0.6.10** (19 Oct ~16:12): #48 S1 the server's own encryption key for stored secrets (9 re-locked), the recovery script (`Desktop\Orbit-Recover.cmd`: check, start, restart services, go back to the last working version), "Office Wi-Fi only" no longer errors with no Wi-Fi names. Next: UI tidy batches → 0.6.11; SERVER's USB timeout fix → PC Helper 0.7.1 (user signs). **0.6.9** (19 Oct ~13:55): #100 Install / update PC Helper page, #53 firewall "IPs and ports" panel (FortiGate, read-only), the server side of #122 (unique Zabbix names, "These are 2 different PCs") and #123 (self-heal), #115 parallel backend tests. Full suites green (backend 1,551, unit 693, browser 244). **PC Helper 0.7.0** is built from main next; the user signs and uploads it. **0.6.8** (19 Oct ~13:00): #119 Duplicates page + Merge, #116 "Update now" + push on rollout + "Restart Orbit services", #118 staged rollouts, #129 Map tab, sidebar drop-downs (#130), Overview columns balanced (#131). Full suites green (backend 1,532, unit 687, browser 242). **0.6.7** (19 Oct ~11:00): #117 "Orbit health" alerts + Overview card, #99 file access with permission (Settings → Remote, off by default). **0.6.6** (19 Oct): #120 Retire reason + Undo for a minute. **0.6.5** (16 Oct): 0.6.4 + #128 the Overview banner shows only PCs that asked to join. **0.6.4** (15 Oct ~16:35, dashboard + MeshCentral page only, no migration): #124 Ctrl+Alt+Del button next to Disconnect on the remote screen, #125 "Sort by" on tables with several sortable columns (Logged-in users and others), #126 the "old session helper" note is a small dot + one summary line, #127 Pending counts only PCs that asked to join (RDP-seen PCs in their own section and count). Built on 0.6.3 (#108 session times, #103, #105 step 2, #101/#102 placement, Linux Setup → MeshCentral). All live checks OK; the outside door stays off.
-- **PC Helper 0.6.0** is out; Orbit Setup 0.6.0 on `/get` and the public page. SERVER (WIN-4MAVCETH9KR) is on 0.6.0 since 15 Oct (Orbit Setup run by the user); its orbit.usb check still times out (open). **Linux agent 0.1.1** released and checked on ORBIT-LAB-LNX.
-- **PC Helper 0.7.0 is released** (signed and uploaded by the user, 19 Oct) and "used for new installs"; Orbit Setup 0.7.0 is on `/get` and https://orbitsetup.vercel.app. **Automatic updates stay on (user's choice):** pilot rollout #8 to ORBIT-LAB-02/03/05/06/07 (pending; LAB-05 not checking in), then 25 %, then all by itself. orbit-65 checks the lab PCs' new Zabbix names and identity alerts once they update.
-- **Backups:** nightly task "Orbit backup to GitHub (SUJEET)" at 02:30 (pull + encrypted copy to `white-venom/orbit-backups`), registered and tested 14 Oct.
-- **Head panel:** `Desktop\Orbit-Progress.html` and `graphify-out/STATUS.md` update by themselves every 2 minutes (start every session from STATUS.md).
+-
+- **PC Helper 0.7.1** (19 Oct, signed by the user) is "used for new installs"; Orbit Setup 0.7.1 on `/get` and https://orbitsetup.vercel.app. 0.7.1 = 0.7.0 (unique Zabbix name per PC #122, self-heal #123) + the USB check fix for busy RDP servers + clear "protected by another program" errors. **Automatic updates are on** (user's choice): the 0.7.0 run is at 25 % (next step 20 Oct); the pilot list still names the lab VMs, which are off: the user sets 2 online non-trading PCs. **Not updating:** SERVER (WIN-4MAVCETH9KR, updater silent since 13 Oct, still 0.2.6) and PRIYANSHU-IT (updater never checked in); DESKTOP-1K5D4EI and ABHISHEK-T are offline. **Linux agent 0.1.1** released.
+- **Phase 3 pilot is on** (user's OK, 19 Oct): profile "Pilot blocks" on room DARIYAGANJ → UG-103 SISL (USB, phones, downloads, clipboard history, RDP clipboard). LAB-05 enforce test passed. DESKTOP-I0ICHHL: USB / phones after a restart, clipboard OK, downloads refused by 360 Total Security.
+- **Building (orbit-65):** UI tidy-up batch 4 onward (P2.17). The lead tests fully and deploys each release.
+- **Recovery:** `Desktop\Orbit-Recover.cmd`; `infra\host\last-good.txt` = `ccba11b` (0.6.11).
+- **Backups:** nightly task "Orbit backup to GitHub (SUJEET)" at 02:30 (pull + encrypted copy to `white-venom/orbit-backups`), running since 14 Oct.
+- **Head panel:** `Desktop\Orbit-Progress.html` and `graphify-out/STATUS.md` update by themselves every 2 minutes (start every session from STATUS.md; the handoff is `RESUME.md`).
 
 ## Next steps
-1. Watch the 0.7.0 automatic rollout (pilot → 25 % → all; LAB-05 is not checking in). When every PC is on 0.7.0, delete the old plain-named Zabbix hosts.
-2. SERVER's orbit.usb check times out: find the cause (likely the same hung WMI provider).
-3. The user: checked the new features on live (19 Oct: OK). The real-PC check and the signing passphrase are not Orbit tasks (user, 19 Oct): off the list. Still the user's: the trader PC's line ping test, then add the trading lines.
-4. Waiting on the firewall team: FG-60F access, and the one port-forward for the outside door.
-
+1. Orbit: deploy the UI tidy batches as they come (full suites first); watch the PC Helper rollout; when every PC is on 0.7.x, delete the old plain-named Zabbix hosts (the user OKs it).
+2. Orbit, after the firewall team's login: firewall control (#54: block, rules staff may switch, backups, reboot steps) and the Sophos panel. Then Phase 5 (alerts, reports), then the final test campaign (#121) and the test-data cleanup.
+3. The user: the items in "Waiting on the user / office" below.
 ## Earlier status notes (14 Oct and before; kept for history)
 - **Live now (14 Oct ~16:00): 0.6.0 (`2a406ce` = `main`, includes 0.5.0).** Migrations up to 0035 ran; MeshCentral pinned to 1.2.6 and restarted once. Checks: health 0.6.0 db ok on both host IPs; 6 pages 200; MeshLink OK (14 of 14 approved linked, 6 online); MeshTls OK; MeshCentral custom.js has the session picker. The outside door is **off** as planned (`Test-OrbitDoor.ps1`: only the 4 "door is on" checks fail; port 8444 drops everything without the door guard). The PC part of 0.6.0 waits for PC Helper 0.6.0 (signed 14 Oct 14:29; the user uploads it).
 - **14 Oct: release 0.6.0 (on branch `release/0.6.0`) = 0.5.0 + the next items; deployed 14 Oct ~16:00 (line above).** New in 0.6.0: the MeshCentral link fix with "Repair remote control" (T7, migration 0028), automatic updates, off by default (T1b, 0031), the Orbit names OrbitMonitor / "Orbit Remote" / "Orbit PC Helper" with a watchdog (T12), the live-updates leftovers (Linux push, lock / unlock per session 0034, Linux X11 copy-paste, details at registration), the outside door, built in-house and switched off until the firewall team forwards one port to this PC's 8444 (request 71, 0035), and the users-check fix for big RDP servers (request 96). Every item was audited (Opus) and re-checked or fixed by Sonnet helpers (`AUDIT.md` Batch 6). PC Helper **0.6.0** and Orbit Setup 0.6.0 are built, but **signing is blocked**: the signing passphrase failed twice on 14 Oct (a new signing key may be needed, then the 8 Orbit PCs need Orbit Setup once). Backups: private repo `white-venom/orbit-backups` created and the user saved the backup passphrase; the first upload and the nightly task come next. Open for the door: copy the root CA pin and guard secret in the door-on step; local programs on the host can reach the VM's 127.0.0.1:18444 (VirtualBox NAT). Checks on real PCs: `BEFORE-ROLLOUT.md` rows 36–40. The working rule from 14 Oct (request 97): one helper at a time, the model chosen per task.
@@ -76,17 +76,21 @@ Phase 1 closing items (waiting on the user / office; they run alongside Phase 2)
 7. Phase 1 demo.
 
 ## Waiting on the user / office
-| Item | Needed for |
-|---|---|
-| Firewall logins; FortiGate vs Sophos count; Sophos model; which line goes to which firewall | Firewall stats, the network list |
-| One branch PC with the agent, plus the list of the 15 office static IPs | The outside line check (after the demo; no cloud server needed) |
-| Is there Active Directory? Are staff local admins? | Agent rollout, and phase 3 |
-| Branch → head-office connection (VPN or RDP over a static IP) | Branch PC agents |
-| Which "other things" to block in phase 3 | Phase 3 |
-| Confirm (or change in Settings) the Phase 2 defaults: a notice + bar for remote sessions on PCs; power rules; scheduled shutdown times and "never switch off" PCs | Phase 2 (built with the suggested defaults) |
-| Which software to install in bulk (upload the installers under Control → Software) | Phase 2 software install |
-| May IT turn on wake-on-LAN in the BIOS / network card of the office PCs (not this host)? | Phase 2 wake-on-LAN |
+*(19 Oct. Done or dropped: the 0.6.0 / 0.7.0 / 0.7.1 uploads, the nightly backups, the live feature check, the Phase 4 answers; the real-PC check and the signing passphrase are not Orbit tasks.)*
 
+| Item | Who | Needed for |
+|---|---|---|
+| Set the Automatic updates pilot list to 2 online non-trading PCs (Admin → Agent updates → Automatic updates) | User | The PC Helper rollout doesn't stall on the lab VMs |
+| SERVER (WIN-4MAVCETH9KR): after 15:30, device page → "Restart Orbit services", then "Update" (or a manual rollout of 0.7.1 to it) | User | SERVER gets PC Helper 0.7.1 (silent since 13 Oct) |
+| PRIYANSHU-IT: run Orbit Setup 0.7.1 on it once | User / IT | Its updates and the Phase 3 pilot policy |
+| DESKTOP-I0ICHHL: add Orbit to 360 Total Security's trusted list, or remove 360 | User / IT | The pilot's downloads block |
+| Optional live settings: Zabbix `psk-only` (once every PC shows PSK), 2-step login for super admins, delete the stale MeshCentral entries | User | Security before rollout |
+| The Phase 2 demo | User | Closing Phase 2 |
+| Firewall facts: FortiGate / Sophos count, Sophos model, HA, admin login, which box is 192.168.5.1 (`PHASE4-PLAN.md` §8 q1) | Firewall team | Firewall control, the Sophos panel |
+| FG-60F access (#72) and an API login on 192.168.5.1 | Firewall team | The "IPs and ports" panel's data; testing firewall control (#54) |
+| The static IP and one port-forward for the outside door (§8 q13–16; request 23) | Firewall team | PCs on other internet lines |
+| Is there Active Directory? Are staff local admins? Branch → head-office link (VPN or RDP over a static IP)? | User / IT | Office-wide rollout, branch PCs |
+| Which other things to block in Phase 3; which software to install in bulk; may IT turn on wake-on-LAN on office PCs? | User / IT | Phase 3 groups, bulk install, wake-on-LAN |
 ## Requirements
 Status key:
 - ✅ **done**: built and tested, live on `orbit-test` (parts that still need real PCs, firewalls or lines say so)
