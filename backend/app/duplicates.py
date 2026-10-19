@@ -8,16 +8,20 @@ entry, a Remote-Desktop-only entry and the PC Helper record. Records are grouped
   agent can get the same address from DHCP over time, which says nothing.
 
 Each group names the record to keep: the PC Helper (agent) record, approved before pending, then the newest. Read-only
-here; Merge is a separate step."""
+here; merge() keeps one record and retires the others into it (POST /duplicates/merge)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
 
-from .models import Device
-from .rdp_clients import _ips_of, _name_keys
+from sqlalchemy import update
+from sqlalchemy.orm import Session
+
+from .models import Device, RdpSession
+from .rdp_clients import MERGED_BY_KEY, _info, _ips_of, _name_keys, _set_info
 from .switches import device_macs
+from .timeutil import utcnow
 
 AGENTLESS = ("scan", "rdp", "manual")
 # An address shared by more records than this is a gateway / NAT / terminal server, not one PC.
@@ -85,6 +89,34 @@ def find_groups(devices: list[Device]) -> list[Group]:
         groups.append(Group(devices=ds, reasons={d.id: why[d.id] for d in ds}, keep_id=ds[0].id))
     groups.sort(key=lambda g: (g.devices[0].hostname or "").upper())
     return groups
+
+
+def merge(db: Session, keep: Device, others: list[Device], actor: str, source_ip: str | None) -> list[dict[str, Any]]:
+    """Merge `others` into `keep` (the caller checked they are one group and in the user's scope): their Remote Desktop
+    session links move to `keep` (never onto the server a session is on), each is retired with `superseded_by` = keep
+    (old links and events lead to it, rdp_clients.replaced_by) and a history row "Merged into ...". `keep` and its own
+    history stay as they are. Returns what was merged, for the audit entry. The caller commits."""
+    from . import access_history
+
+    now = utcnow()
+    out = []
+    for d in others:
+        moved = db.execute(
+            update(RdpSession)
+            .where(RdpSession.client_device_id == d.id, RdpSession.server_id != keep.id)
+            .values(client_device_id=keep.id)
+        ).rowcount
+        info = _info(d)
+        info.update({"superseded_by": keep.id, MERGED_BY_KEY: "admin"})
+        _set_info(d, info)
+        d.state = "retired"
+        d.retired_at = now
+        access_history.record(
+            db, "retired", device=d, actor=actor, source_ip=source_ip, note=f"Merged into {keep.alias or keep.hostname}"
+        )
+        out.append({"id": d.id, "hostname": d.hostname, "discovered_by": d.discovered_by, "sessions_moved": moved or 0})
+    db.flush()
+    return out
 
 
 def group_out(g: Group) -> dict[str, Any]:

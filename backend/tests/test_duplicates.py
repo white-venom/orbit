@@ -5,9 +5,12 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+from conftest import staff_client
+from control_helpers import audit_rows
 from fastapi.testclient import TestClient
 
 from app.duplicates import find_groups
+from app.models import Device
 
 
 def _d(i: int, name: str, by: str = "agent", state: str = "approved", **kw: Any) -> Any:
@@ -46,6 +49,36 @@ def test_mesh_node_and_netbios_name_match_retired_ignored() -> None:
     gone = _d(4, "DESKTOP-ACCOUNTS-01", state="retired")
     (g,) = find_groups([long_name, short, other, gone])
     assert {d.id for d in g.devices} == {1, 2, 3} and g.keep_id == 1
+
+
+def _add(c: TestClient, key: str, name: str, by: str, state: str = "approved") -> int:
+    with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        d = Device(device_key=key, serial=key, hostname=name, type="pc", state=state, discovered_by=by)
+        db.add(d)
+        db.commit()
+        return int(d.id)
+
+
+def test_merge_keeps_the_agent_record(admin: TestClient) -> None:
+    keep = _add(admin, "DUP-AGENT", "DUP-PC-77", "agent")
+    rdp = _add(admin, "DUP-RDP", "DUP-PC-77", "rdp")
+    other = _add(admin, "DUP-OTHER", "UNRELATED-PC-78", "scan")
+    staff = staff_client(admin, "dup.viewer", ["devices.view"], {"all": True})
+    assert staff.post("/api/duplicates/merge", json={"keep_id": keep, "merge_ids": [rdp]}).status_code == 403
+    r = admin.post("/api/duplicates/merge", json={"keep_id": keep, "merge_ids": [other]})
+    assert r.status_code == 409 and r.json()["code"] == "not_duplicates"
+    assert admin.post("/api/duplicates/merge", json={"keep_id": keep, "merge_ids": [keep]}).status_code == 422
+    r = admin.post("/api/duplicates/merge", json={"keep_id": keep, "merge_ids": [rdp]})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"keep_id": keep, "merged": [rdp]}
+    with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        gone = db.get(Device, rdp)
+        assert gone.state == "retired" and gone.hardware["discovery"]["superseded_by"] == keep
+        assert db.get(Device, keep).state == "approved"
+    row = audit_rows(admin, "device.merge")[-1]
+    assert row["merged"][0]["id"] == rdp and row["hostname"] == "DUP-PC-77"
+    # Already merged: retired, so not again.
+    assert admin.post("/api/duplicates/merge", json={"keep_id": keep, "merge_ids": [rdp]}).status_code == 409
 
 
 def test_api_lists_groups(admin: TestClient) -> None:
