@@ -319,6 +319,13 @@ class Provider(ABC):
         self, firewall: Firewall, snmp: dict[str, Any] | None, api: ApiCredentials | None
     ) -> FirewallTest: ...
 
+    def firewall_panel(self, firewall: Firewall, api: ApiCredentials) -> dict[str, Any]:
+        """Request 53: the firewall's IPs, port-forwards and rules through its read-only API login. Raises
+        firewalls.ApiError with a plain message."""
+        from ..firewalls import read_panel
+
+        return read_panel(firewall.brand, firewall.mgmt_ip, api)
+
     def switch_live(self, switches: list[Device], known: list[Device]) -> dict[int, SwitchLive]:
         """Port table per managed switch id. `known` is every live device (the demo builds its
         forwarding tables from their MACs; real providers ignore it). Switches without data are left out."""

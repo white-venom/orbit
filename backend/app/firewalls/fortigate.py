@@ -1,10 +1,12 @@
-"""FortiOS REST API, read-only (GET /api/v2/monitor/... only), with an API token (Authorization: Bearer).
+"""FortiOS REST API, read-only (GET only), with an API token (Authorization: Bearer).
 
-Endpoints (FortiOS 7.x REST API reference, "Monitor API", https://fndn.fortinet.net/):
+Endpoints (FortiOS 7.x REST API reference, "Monitor API" and "CMDB API", https://fndn.fortinet.net/):
 - GET /api/v2/monitor/system/status          model, hostname, serial, version, build
 - GET /api/v2/monitor/system/resource/usage  cpu / mem / session "current" values
 - GET /api/v2/monitor/vpn/ipsec              IPsec tunnels with their phase-2 selectors (proxyid[].status)
 - GET /api/v2/monitor/system/interface       interfaces with link state and byte counters
+- Request 53, the IPs and ports panel (PHASE4-PLAN.md §3.6): GET /api/v2/cmdb/system/interface (IP, role, admin
+  access), /cmdb/firewall/vip (port-forwards), /cmdb/firewall/policy (rules), /cmdb/firewall.service/custom (ports)
 The token belongs to a REST API admin with a read-only profile and trusted host 192.168.5.67
 (docs/setup/04-firewall-prep.md)."""
 
@@ -141,6 +143,32 @@ class FortiGateClient(HttpsApiClient):
             }
         return out
 
+    # ---- Request 53: the read-only panel (IPs, port-forwards, rules and the ports they open) ----
+
+    def _results(self, path: str) -> list[dict[str, Any]]:
+        rows = self._get(path).get("results")
+        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+    def panel(self) -> dict[str, Any]:
+        """The four CMDB tables, mapped (map_panel). A part the read-only profile can't read is left empty with a
+        note; the login itself must work (the interfaces' errors about login, network or TLS are raised)."""
+        parts: dict[str, list[dict[str, Any]]] = {}
+        notes: list[str] = []
+        for key, path, what in (
+            ("interfaces", "/api/v2/cmdb/system/interface", "interfaces"),
+            ("vips", "/api/v2/cmdb/firewall/vip", "port-forwards (virtual IPs)"),
+            ("policies", "/api/v2/cmdb/firewall/policy", "firewall rules"),
+            ("services", "/api/v2/cmdb/firewall.service/custom", "service ports"),
+        ):
+            try:
+                parts[key] = self._results(path)
+            except ApiError as exc:
+                if key == "interfaces" and exc.kind != "forbidden":
+                    raise
+                parts[key] = []
+                notes.append(f"{what} not readable ({exc})")
+        return map_panel(parts["interfaces"], parts["vips"], parts["policies"], parts["services"], notes)
+
     def probe(self) -> ApiProbe:
         try:
             st = self.status()
@@ -179,3 +207,114 @@ class FortiGateClient(HttpsApiClient):
             serial=st["serial"],
             extra=extra,
         )
+
+
+# ---- Request 53: mapping FortiOS CMDB rows to the panel (pure, tested without a firewall) ----
+
+
+def _names(v: Any) -> list[str]:
+    """FortiOS lists of {"name": ...} (srcintf, dstaddr, service...) as plain names."""
+    return [str(x.get("name")) for x in v if isinstance(x, dict) and x.get("name")] if isinstance(v, list) else []
+
+
+def _cidr(ip_mask: Any) -> str | None:
+    """ "192.168.5.1 255.255.255.0" -> "192.168.5.1/24"; "0.0.0.0 0.0.0.0" (no address) -> None."""
+    parts = str(ip_mask or "").split()
+    if len(parts) != 2 or parts[0] == "0.0.0.0":
+        return None
+    try:
+        bits = sum(bin(int(o)).count("1") for o in parts[1].split("."))
+    except ValueError:
+        return parts[0]
+    return f"{parts[0]}/{bits}"
+
+
+def _ports(svc: dict[str, Any]) -> str:
+    """The ports behind a custom service: "TCP 80 443, UDP 53" (FortiOS "dst[-dst2][:src]" ranges, source dropped)."""
+    out = []
+    for proto, key in (("TCP", "tcp-portrange"), ("UDP", "udp-portrange"), ("SCTP", "sctp-portrange")):
+        ranges = [r.split(":")[0] for r in str(svc.get(key) or "").split() if r]
+        if ranges:
+            out.append(f"{proto} {' '.join(ranges)}")
+    if not out and svc.get("protocol"):
+        out.append(str(svc["protocol"]))
+    return ", ".join(out)
+
+
+# Built-in FortiOS service names Orbit can name without reading them (the custom table holds only the custom ones).
+_BUILTIN_PORTS = {
+    "ALL": "all ports",
+    "ALL_TCP": "TCP 1-65535",
+    "ALL_UDP": "UDP 1-65535",
+    "ALL_ICMP": "ICMP",
+    "PING": "ICMP echo",
+    "HTTP": "TCP 80",
+    "HTTPS": "TCP 443",
+    "SSH": "TCP 22",
+    "RDP": "TCP 3389",
+    "DNS": "TCP 53, UDP 53",
+    "SMTP": "TCP 25",
+    "FTP": "TCP 21",
+    "NTP": "UDP 123",
+    "SNMP": "UDP 161-162",
+}
+
+
+def map_panel(
+    interfaces: list[dict[str, Any]],
+    vips: list[dict[str, Any]],
+    policies: list[dict[str, Any]],
+    services: list[dict[str, Any]],
+    notes: list[str] | None = None,
+) -> dict[str, Any]:
+    ports = {str(s.get("name")): _ports(s) for s in services if s.get("name")}
+    return {
+        "interfaces": [
+            {
+                "name": str(i.get("name") or ""),
+                "alias": str(i.get("alias") or "") or None,
+                "role": str(i.get("role") or "") or None,
+                "ip": _cidr(i.get("ip")),
+                "vlan": i.get("vlanid") or None,
+                # The firewall's own admin access on this interface ("ping https ssh"): HTTPS / SSH on a WAN is a risk.
+                "access": [a for a in str(i.get("allowaccess") or "").split() if a],
+                "enabled": str(i.get("status") or "up") != "down",
+            }
+            for i in interfaces
+            if i.get("name")
+        ],
+        "port_forwards": [
+            {
+                "name": str(v.get("name") or ""),
+                "external_ip": str(v.get("extip") or "") or None,
+                "external_interface": str(v.get("extintf") or "") or None,
+                "external_port": str(v.get("extport") or "") or None if v.get("portforward") == "enable" else None,
+                "internal_ip": ", ".join(
+                    str(m.get("range")) for m in v.get("mappedip") or [] if isinstance(m, dict) and m.get("range")
+                )
+                or None,
+                "internal_port": str(v.get("mappedport") or "") or None if v.get("portforward") == "enable" else None,
+                "protocol": str(v.get("protocol") or "") or None if v.get("portforward") == "enable" else "all",
+            }
+            for v in vips
+            if v.get("name")
+        ],
+        "rules": [
+            {
+                "id": p.get("policyid"),
+                "name": str(p.get("name") or "") or None,
+                "from": _names(p.get("srcintf")),
+                "to": _names(p.get("dstintf")),
+                "sources": _names(p.get("srcaddr")),
+                "destinations": _names(p.get("dstaddr")),
+                "services": [
+                    {"name": n, "ports": ports.get(n) or _BUILTIN_PORTS.get(n.upper()) or None}
+                    for n in _names(p.get("service"))
+                ],
+                "action": str(p.get("action") or "") or None,
+                "enabled": str(p.get("status") or "enable") == "enable",
+            }
+            for p in policies
+        ],
+        "notes": list(notes or []),
+    }
