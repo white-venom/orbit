@@ -139,7 +139,9 @@ test.describe('Live-audit fixes', () => {
         risk('tcp', 139, '192.168.72.68', 'NetBIOS file sharing', 'warning', 'System'),
       ]
       body.software = [
-        ...((body.software as unknown[]) ?? []),
+        // The demo PC's own Mesh Agent row has an install date counted back from today, which can land on the date
+        // checked below: drop it so the test doesn't depend on today's date.
+        ...((body.software as { name?: string }[]) ?? []).filter((s) => s.name !== 'Mesh Agent'),
         { name: 'UltraViewer', version: '6.6', publisher: 'DucFabulous', installed_on: null },
         { name: 'Mesh Agent', version: '2026-02-16 06:13:44.000+05:30', publisher: '', installed_on: null },
       ]
