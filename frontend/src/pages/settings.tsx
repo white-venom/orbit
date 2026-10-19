@@ -30,30 +30,33 @@ export function SettingsPage() {
     <div className="mx-auto max-w-[900px]">
       <PageHeader title="Settings" description={description} />
       <div className="flex flex-col gap-4">
-        <Card>
-          <CardHeader title="Account" />
-          <CardBody>
-            <KeyValue
-              items={[
-                ['Name', user.full_name],
-                ['Username', user.username, true],
-                ['Designation', user.designation || '—'],
-                ['Role', user.role === 'super_admin' ? 'Super admin' : 'Staff'],
-              ]}
-            />
-          </CardBody>
-        </Card>
-        <Card>
-          <CardHeader title="Theme" />
-          <CardBody className="flex gap-2">
-            <Button variant={theme === 'light' ? 'primary' : 'secondary'} icon={<Sun />} onClick={() => setTheme('light')} aria-pressed={theme === 'light'}>
-              Light
-            </Button>
-            <Button variant={theme === 'dark' ? 'primary' : 'secondary'} icon={<Moon />} onClick={() => setTheme('dark')} aria-pressed={theme === 'dark'}>
-              Dark
-            </Button>
-          </CardBody>
-        </Card>
+        {/* The two small cards side by side on wide screens: a shorter page, the bigger settings sooner. */}
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+          <Card>
+            <CardHeader title="Account" />
+            <CardBody>
+              <KeyValue
+                items={[
+                  ['Name', user.full_name],
+                  ['Username', user.username, true],
+                  ['Designation', user.designation || '—'],
+                  ['Role', user.role === 'super_admin' ? 'Super admin' : 'Staff'],
+                ]}
+              />
+            </CardBody>
+          </Card>
+          <Card>
+            <CardHeader title="Theme" />
+            <CardBody className="flex flex-wrap gap-2">
+              <Button variant={theme === 'light' ? 'primary' : 'secondary'} icon={<Sun />} onClick={() => setTheme('light')} aria-pressed={theme === 'light'}>
+                Light
+              </Button>
+              <Button variant={theme === 'dark' ? 'primary' : 'secondary'} icon={<Moon />} onClick={() => setTheme('dark')} aria-pressed={theme === 'dark'}>
+                Dark
+              </Button>
+            </CardBody>
+          </Card>
+        </div>
         <PasswordCard />
         {/* Optional 2-step verification is for super admins only. Anyone who still has it on can turn it off. */}
         {superAdmin || user.totp_enabled ? <TotpCard /> : null}
