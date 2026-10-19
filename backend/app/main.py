@@ -89,6 +89,7 @@ from .routers import restart_services as restart_services_routes
 from .routers import restriction_requests as restriction_request_routes
 from .routers import retention as retention_routes
 from .routers import update_now as update_now_routes
+from .secret_rekey import rekey_secrets
 from .security import LoginLimiter, SecretBox, TotpReplayGuard
 from .totp_secrets import encrypt_plain_secrets as encrypt_plain_totp_secrets
 from .windows_updates import restart_followup_loop
@@ -152,6 +153,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except Exception:
                 db.rollback()
                 log.exception("2-step secrets: could not encrypt the plain values")
+            try:
+                rekey_secrets(db, app.state.secret_box)  # secrets from before ORBIT_ENCRYPTION_KEY was set
+            except Exception:
+                db.rollback()
+                log.exception("Stored secrets: could not lock them with the current encryption key")
             # Phase 3: the example restriction profiles on the first start, every setting report only.
             ensure_restriction_profiles(db)
             # Device categories (Trading, Accounts, IT...) on the first start of a database made without migrations;
@@ -254,7 +260,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.provider = build_provider(settings)
     app.state.login_limiter = LoginLimiter()
     app.state.totp_guard = TotpReplayGuard()
-    app.state.secret_box = SecretBox(settings.fernet_key)
+    app.state.secret_box = SecretBox(settings.fernet_keys)
     app.state.live_state = LiveState(settings.refresh_seconds)
     app.state.discovery = build_runner(settings, app.state.sessionmaker, app.state.provider)
     app.state.agent_limiter = RateLimiter()

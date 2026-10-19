@@ -49,8 +49,9 @@ product code (the build/ship session does). A new ops session reads, in order: t
      LAB-04 + LAB-02 for the L10 copied-PC re-test, the file explorer and "Install by IP";
    - then this PC, at the user's OK.
 2. **Key rotation** (REQUESTS 35): waits for the user ("later"). Plan: `C:\Orbit-Lab\research\key-rotation-runbook.md`.
-   S1 (the separate encryption key isn't passed to the server, REQUESTS 48) is still open. The rotation script
-   needs to be written first (build work).
+   S1 (the separate encryption key, REQUESTS 48) is fixed in code (branch `lane/encryption-key`): the deploy adds
+   `ORBIT_ENCRYPTION_KEY` to `/opt/orbit/.env`, compose passes it, and the server re-locks older secrets with it at
+   start-up. The rotation script needs to be written first (build work).
 3. **Lab cleanup** (REQUESTS queue #16, when testing ends):
    - run `infra\host\Clear-OrbitLabData.ps1` (preview, then `-Apply` + "CLEAN LAB");
    - "Delete for good" retired lab PCs (purge; the script could call it, see board queue row 20a);

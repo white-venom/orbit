@@ -16,7 +16,7 @@ import jwt
 import pyotp
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
 from .config import Settings
 from .timeutil import utcnow
@@ -286,8 +286,12 @@ class TotpReplayGuard:
 
 
 class SecretBox:
-    def __init__(self, key: bytes) -> None:
-        self._fernet = Fernet(key)
+    """Encrypts with the first key; reads with any of them (older keys after a key change)."""
+
+    def __init__(self, key: bytes | list[bytes]) -> None:
+        keys = [key] if isinstance(key, bytes) else list(key)
+        self._primary = Fernet(keys[0])
+        self._fernet = MultiFernet([Fernet(k) for k in keys])
 
     def encrypt(self, value: str) -> str:
         return self._fernet.encrypt(value.encode()).decode()
@@ -297,6 +301,18 @@ class SecretBox:
             return self._fernet.decrypt(token.encode()).decode()
         except InvalidToken:
             return None
+
+    def needs_rekey(self, token: str) -> bool:
+        """True when only an older key reads this value."""
+        try:
+            self._primary.decrypt(token.encode())
+            return False
+        except InvalidToken:
+            return self.decrypt(token) is not None
+
+    def rekey(self, token: str) -> str:
+        """The same value, encrypted with the first key."""
+        return self._fernet.rotate(token.encode()).decode()
 
     def encrypt_json(self, value: Any) -> str:
         return self.encrypt(json.dumps(value))
