@@ -161,6 +161,12 @@ NEW with release 0.5.0 (only when the user menu says Orbit 0.5.0; no new agent i
                                  down, or "Online, monitoring agent missing"
 43. File access (0.6.7)       - Settings -> Remote -> File access (off by default): the PC's user is asked
                                  (Allow / Deny, auto-deny after 60 s) or just notified; all in the Audit log
+44. Map (0.6.8)               - Map (under Devices): branch -> room -> device diagram; hover, search, zoom, click
+45. Duplicates (0.6.8)        - Devices -> Duplicates: likely duplicate records; Merge keeps the PC Helper one
+46. Update now / Restart      - a PC page -> Update (old helper) or the Restart Orbit services icon; trading PCs
+    services (0.6.8)             wait for the market close
+47. Staged rollouts (0.6.8)   - Agent updates -> Roll out: 1. two test PCs -> 2. one room -> 3. all
+48. Sidebar (0.6.8)           - the menu headings open and close; a closed one shows its waiting count
 
 
 4. DO NOT (during the demo)
