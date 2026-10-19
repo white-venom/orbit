@@ -390,6 +390,32 @@ export function pickableDevices(page: Pick<AgentUpdatesPage, 'devices' | 'linux_
   return platform === 'linux' ? (page.linux_devices ?? []) : page.devices
 }
 
+// ---- Staged rollouts (request 118): 2 test PCs → one room → all, the admin starts each stage ----
+
+export type RolloutStage = 1 | 2 | 3
+export const STAGE_LABELS: Record<RolloutStage, string> = {
+  1: '1. Two test PCs',
+  2: '2. One room',
+  3: '3. All devices',
+}
+
+/** The stage a version has reached, from its earlier manual rollouts (automatic ones don't count): none → 1, only
+ *  picked devices → 2, a room or branch → 3. */
+export function nextStage(rollouts: Pick<AgentRollout, 'version' | 'kind' | 'target' | 'platform' | 'automatic'>[], version: string, platform: AgentPlatform): RolloutStage {
+  const mine = rollouts.filter((r) => r.version === version && r.kind === 'update' && !r.automatic && (r.platform ?? 'windows') === platform)
+  if (mine.some((r) => r.target === 'rooms' || r.target === 'branches' || r.target === 'all')) return 3
+  return mine.some((r) => r.target === 'devices') ? 2 : 1
+}
+
+const TEST_ROOM = /\b(lab|test)/i
+
+/** Stage 1: two PCs to try a version on first. PCs in a lab or test room, else the first two by name. */
+export function suggestTestPcs(devices: PickableDevice[], n = 2): number[] {
+  const byName = devices.slice().sort((a, b) => a.hostname.localeCompare(b.hostname))
+  const lab = byName.filter((d) => TEST_ROOM.test(d.room_name ?? ''))
+  return [...lab, ...byName.filter((d) => !lab.includes(d))].slice(0, n).map((d) => d.device_id)
+}
+
 export const targetLabel: Record<RolloutTarget, string> = {
   devices: 'Picked devices',
   branches: 'Branches',
