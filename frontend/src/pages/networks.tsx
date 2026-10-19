@@ -31,13 +31,13 @@ const sourceLabel: Record<Network['source'], string> = {
 function PurposeUsageCard({ usage, onPick, active }: { usage: PurposeUsage[]; onPick: (p: NetworkPurpose) => void; active: string }) {
   if (usage.length === 0) return null
   return (
-    <Card className="mb-4">
+    <Card className="mb-6">
       <CardHeader
         title="Where networks are used"
         description="Devices only on trading networks are not expected to reach the internet, so their “LAN only” is normal."
       />
       {/* Tiles sit in a wrapping row: no empty grid cells after the last tile. */}
-      <ul className="flex flex-wrap gap-2 p-3" aria-label="Devices per network purpose">
+      <ul className="flex flex-wrap gap-3 p-4" aria-label="Devices per network purpose">
         {usage.map((u) => (
           <li key={u.purpose} className="min-w-[152px] max-sm:flex-1">
             <button
@@ -45,7 +45,7 @@ function PurposeUsageCard({ usage, onPick, active }: { usage: PurposeUsage[]; on
               onClick={() => onPick(u.purpose)}
               aria-pressed={active === u.purpose}
               title={purposeHint[u.purpose]}
-              className="flex w-full flex-col items-start gap-1 rounded-md border border-border px-4 py-3 text-left hover:bg-surface-2 aria-pressed:border-border-strong aria-pressed:bg-surface-2"
+              className="flex w-full flex-col items-start gap-1 rounded-md border border-transparent bg-surface-2/60 px-4 py-3 text-left hover:bg-surface-2 aria-pressed:border-border-strong aria-pressed:bg-surface-2"
             >
               <StatusBadge status={purposeStatus(u.purpose)} />
               <span className="text-sm">
