@@ -136,8 +136,11 @@ export function UsersTab({ d }: { d: DeviceDetail }) {
           )
         }
         // Request 108: "Connected for ..." (active / idle) or "Last used ..." (disconnected), then the idle time.
-        const sub = [sessionTimeText(u), u.idle_seconds !== null ? `idle ${formatDuration(u.idle_seconds)}` : null].filter(Boolean).join(' · ')
-        return <Stack main={<StatusText status={sessionStatus[u.state]} />} sub={sub || null} />
+        // One per line: "Connected for 10h 28m · idle 13s" on one line made the table scroll sideways at 1440 px
+        // later in the day.
+        const parts = [sessionTimeText(u), u.idle_seconds !== null ? `idle ${formatDuration(u.idle_seconds)}` : null].filter(Boolean)
+        const sub = parts.length ? parts.map((p) => <span key={p} className="block">{p}</span>) : null
+        return <Stack main={<StatusText status={sessionStatus[u.state]} />} sub={sub} />
       },
     },
     { key: 'from', header: 'From', sort: (u) => u.client_name ?? '', cell: (u) => <FromCell u={u} />, hideBelow: 'xl' },
