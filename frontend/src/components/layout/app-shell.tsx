@@ -23,6 +23,7 @@ import {
   LayoutDashboard,
   LogIn,
   LogOut,
+  Map as MapIcon,
   MapPin,
   MapPinCheck,
   Menu,
@@ -80,6 +81,8 @@ const NAV: { section?: string; items: NavItem[] }[] = [
     items: [
       { to: '/', label: 'Overview', icon: LayoutDashboard },
       { to: '/devices', label: 'Devices', icon: MonitorCheck, perm: 'devices.view' },
+      // Request 129: branches, rooms and devices as one diagram (pages/device-map.tsx).
+      { to: '/map', label: 'Map', icon: MapIcon, perm: 'devices.view' },
       { to: '/placement', label: 'Placement', icon: MapPinCheck, perm: 'placement.view' },
       { to: '/pending', label: 'Pending', icon: Inbox, perm: 'devices.manage', badge: 'pending' },
       { to: '/rdp', label: 'RDP sessions', icon: Users, perm: 'rdp.view' },

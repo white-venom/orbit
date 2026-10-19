@@ -21,6 +21,7 @@ const DeviceDetailPage = lazy(() => import('@/pages/device-detail').then((m) => 
 const DeviceFilesPage = lazy(() => import('@/pages/device-files').then((m) => ({ default: m.DeviceFilesPage })))
 const PendingPage = lazy(() => import('@/pages/pending').then((m) => ({ default: m.PendingPage })))
 const DuplicatesPage = lazy(() => import('@/pages/duplicates').then((m) => ({ default: m.DuplicatesPage })))
+const DeviceMapPage = lazy(() => import('@/pages/device-map').then((m) => ({ default: m.DeviceMapPage })))
 const RdpPage = lazy(() => import('@/pages/rdp').then((m) => ({ default: m.RdpPage })))
 const LoginsPage = lazy(() => import('@/pages/logins').then((m) => ({ default: m.LoginsPage })))
 const AlertsPage = lazy(() => import('@/pages/alerts').then((m) => ({ default: m.AlertsPage })))
@@ -162,6 +163,16 @@ function Routed() {
             <Suspense fallback={<PageFallback />}>
               <Gate perm="devices.view">
                 <DuplicatesPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="map"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate perm="devices.view">
+                <DeviceMapPage />
               </Gate>
             </Suspense>
           }
