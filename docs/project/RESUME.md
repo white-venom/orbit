@@ -76,11 +76,11 @@ Many rows still say 🟢 "in the ship" or "release 0.4.0" although they are live
 - Then: firewall panel (waits for the firewall team), recovery script (when the user says), test-data cleanup, Phase 5.
 
 ## Waiting on the user
-- Upload the 0.6.0 release after the deploy; change the signing passphrase.
-- Backups: `infra\host\Push-OrbitBackupToGitHub.ps1 -PullFirst` was running on 14 Oct ~14:55 (the passphrase is saved;
-  repo `white-venom/orbit-backups` private, README added); then `-RegisterTask` (Windows password). Check with
-  `gh release list -R white-venom/orbit-backups`.
-- Real-PC check: 2–3 office PCs and a time outside market hours. The trader PC DESKTOP-1SN61KF needs one admin install.
+(19 Oct: done or dropped: the 0.6.0 and 0.7.0 uploads, the nightly backup task, the live feature check. The real-PC
+check and the signing passphrase are not Orbit tasks, user 19 Oct.)
+- Own live settings: Zabbix `psk-only`, 2-step login for MeshCentral and the dashboard, delete the stale MeshCentral
+  node, decide on "motorola edge 4".
+- The 12 + 4 Phase 4 questions (`PHASE4-PLAN.md` §8).
 - The `orbit-check` view-only staff account + `E:\Orbit-VM\secrets\orbit-check.dpapi` for Playwright checks on live.
 - The firewall team: FG-60F access (request 72) and the one port-forward for the outside door.
 

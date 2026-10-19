@@ -12,7 +12,7 @@
 ## Next steps
 1. Watch the 0.7.0 automatic rollout (pilot → 25 % → all; LAB-05 is not checking in). When every PC is on 0.7.0, delete the old plain-named Zabbix hosts.
 2. SERVER's orbit.usb check times out: find the cause (likely the same hung WMI provider).
-3. The user: change the weak signing passphrase (`infra\tools\Set-OrbitSigningPassphrase.ps1`); name 2–3 office PCs for the real-PC check (closes Phase 2); the trader PC's line ping test, then add the trading lines.
+3. The user: checked the new features on live (19 Oct: OK). The real-PC check and the signing passphrase are not Orbit tasks (user, 19 Oct): off the list. Still the user's: the trader PC's line ping test, then add the trading lines.
 4. Waiting on the firewall team: FG-60F access, and the one port-forward for the outside door.
 
 ## Earlier status notes (14 Oct and before; kept for history)
