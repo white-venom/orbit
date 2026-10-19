@@ -344,6 +344,19 @@ $ok = Invoke-PolExe 'cmd.exe' '/c echo hello'
 Emit 'C21.3 Invoke-PolExe: a normal call returns its exit code and text' ($ok.Code -eq 0 -and $ok.Out -eq 'hello') "$($ok.Code) '$($ok.Out)'"
 $bad = Invoke-PolExe 'cmd.exe' '/c echo oops 1>&2 & exit 3'
 Emit 'C21.3 Invoke-PolExe: a failing call returns its exit code and error text' ($bad.Code -eq 3 -and $bad.Out -match 'oops') "$($bad.Code) '$($bad.Out)'"
+# A key another program guards (360 Total Security on DESKTOP-I0ICHHL, 19 Oct): the error names the value and the likely cause.
+$aclName = 'OrbitPolicyTest-acl' + [guid]::NewGuid().ToString('N').Substring(0, 6)
+$aclCtx = New-OrbitPolicyContext -Root "HKCU\Software\$aclName" -DataDir (Join-Path $env:TEMP $aclName)
+$hk = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Software\$aclName\SOFTWARE\Policies\Microsoft\Edge")
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$deny = New-Object Security.AccessControl.RegistryAccessRule($me, [Security.AccessControl.RegistryRights]::SetValue, [Security.AccessControl.AccessControlType]::Deny)
+$acl = $hk.GetAccessControl(); $acl.AddAccessRule($deny); $hk.SetAccessControl($acl); $hk.Close()
+$msg = ''
+try { Write-OrbitRegValue $aclCtx 'SOFTWARE\Policies\Microsoft\Edge' 'DownloadRestrictions' 'DWord' 3 } catch { $msg = $_.Exception.Message }
+$hk = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Software\$aclName\SOFTWARE\Policies\Microsoft\Edge", [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [Security.AccessControl.RegistryRights]::ChangePermissions)
+$acl = $hk.GetAccessControl(); [void]$acl.RemoveAccessRule($deny); $hk.SetAccessControl($acl); $hk.Close()
+[Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree("Software\$aclName", $false)
+Emit 'a refused write names the value and says another program may guard it' ($msg -like 'SOFTWARE\Policies\Microsoft\Edge\DownloadRestrictions: *' -and $msg -match 'protected by another program') $msg
 '@
     $unitFile = Join-Path $Root 'unit.ps1'
     [IO.File]::WriteAllText($unitFile, $unit, (New-Object Text.UTF8Encoding($true)))

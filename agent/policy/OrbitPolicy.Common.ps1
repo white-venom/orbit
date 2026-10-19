@@ -668,27 +668,35 @@ function Read-OrbitRegValue {
 }
 
 function Write-OrbitRegValue {
-    # Sets one value under the context's root ($Data $null = deletes the value). Throws on failure.
+    # Sets one value under the context's root ($Data $null = deletes the value). Throws on failure, naming the value.
     param($Ctx, [string]$Path, [string]$Name, [string]$Type, $Data)
     if ($null -ne $Ctx.ReadCache) { $Ctx.ReadCache.Clear() }
-    if ($null -eq $Data) {
-        $k = $Ctx.Base.OpenSubKey($Ctx.Prefix + $Path, $true)
-        if ($k) { try { $k.DeleteValue($Name, $false) } finally { $k.Close() } }
-        return
-    }
-    $k = $Ctx.Base.CreateSubKey($Ctx.Prefix + $Path)
-    if (-not $k) { throw "cannot open $Path for writing" }
     try {
-        $kind = [Microsoft.Win32.RegistryValueKind]$Type
-        switch ($Type) {
-            'DWord' { $v = [int]$Data }
-            'QWord' { $v = [long]$Data }
-            'MultiString' { $v = [string[]]@($Data) }
-            'Binary' { $v = [byte[]]$Data }
-            default { $v = [string]$Data }
+        if ($null -eq $Data) {
+            $k = $Ctx.Base.OpenSubKey($Ctx.Prefix + $Path, $true)
+            if ($k) { try { $k.DeleteValue($Name, $false) } finally { $k.Close() } }
+            return
         }
-        $k.SetValue($Name, $v, $kind)
-    } finally { $k.Close() }
+        $k = $Ctx.Base.CreateSubKey($Ctx.Prefix + $Path)
+        if (-not $k) { throw "cannot open $Path for writing" }
+        try {
+            $kind = [Microsoft.Win32.RegistryValueKind]$Type
+            switch ($Type) {
+                'DWord' { $v = [int]$Data }
+                'QWord' { $v = [long]$Data }
+                'MultiString' { $v = [string[]]@($Data) }
+                'Binary' { $v = [byte[]]$Data }
+                default { $v = [string]$Data }
+            }
+            $k.SetValue($Name, $v, $kind)
+        } finally { $k.Close() }
+    } catch {
+        # "Exception calling SetValue ... unauthorized" alone doesn't say which value or why. SYSTEM is refused only when
+        # another program guards the key (seen: 360 Total Security on the browser policy keys, 19 Oct).
+        $ex = $_.Exception; while ($ex.InnerException) { $ex = $ex.InnerException }
+        $why = if ($ex -is [UnauthorizedAccessException] -or $ex -is [Security.SecurityException]) { ' (protected by another program, e.g. an antivirus)' } else { '' }
+        throw ('{0}\{1}: {2}{3}' -f $Path, $Name, $ex.Message.Trim(), $why)
+    }
 }
 
 function Test-OrbitSlotMatch {
