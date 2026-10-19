@@ -227,19 +227,34 @@ def test_branch_staff_see_serving_servers_read_only(admin: TestClient) -> None:
     # Sessions: every session on RDP01..05, whatever branch the client is in. A Branch 1 PC that hosts a demo session
     # at this moment is an RDP host of the staff's own branch: its sessions count too (the demo data depends on the
     # time of day, so the test must not).
+    # Each request may also sync new demo sessions (they follow the clock), and a slow run (pytest -n 8) can cross
+    # that moment between two requests: the staff's answer is compared with the admin's answers just before and just
+    # after it. A session in both admin answers must be in the staff's; the staff's must be in one of them.
     served_ids = {s["id"] for s in servers}
     own_hosts = {s["id"] for s in c.get("/api/rdp/servers").json()["items"]}
-    admin_sessions = admin.get("/api/rdp/sessions").json()["items"]
-    want = {s["id"] for s in admin_sessions if s["server_id"] in own_hosts or s["client_branch_name"] == "Branch 1"}
+
+    def mine(items: list[dict[str, Any]]) -> set[int]:
+        return {s["id"] for s in items if s["server_id"] in own_hosts or s["client_branch_name"] == "Branch 1"}
+
+    before = admin.get("/api/rdp/sessions").json()["items"]
     got = {s["id"] for s in c.get("/api/rdp/sessions").json()["items"]}
-    assert got == want and any(s["server_id"] in served_ids for s in admin_sessions)
-    assert c.get(f"/api/rdp/sessions?server_id={rdp01['id']}").json()["total"] == sum(
-        1 for s in admin_sessions if s["server_id"] == rdp01["id"]
-    )
-    hist = c.get("/api/rdp/history", params={"server_id": rdp01["id"], "limit": 500}).json()
-    assert (
-        hist["total"] == admin.get("/api/rdp/history", params={"server_id": rdp01["id"], "limit": 500}).json()["total"]
-    )
+    after = admin.get("/api/rdp/sessions").json()["items"]
+    assert mine(before) & mine(after) <= got <= mine(before) | mine(after), (got, mine(before), mine(after))
+    assert any(s["server_id"] in served_ids for s in before)
+
+    def on_rdp01(items: list[dict[str, Any]]) -> int:
+        return sum(1 for s in items if s["server_id"] == rdp01["id"])
+
+    before = admin.get("/api/rdp/sessions").json()["items"]
+    total = c.get(f"/api/rdp/sessions?server_id={rdp01['id']}").json()["total"]
+    after = admin.get("/api/rdp/sessions").json()["items"]
+    assert min(on_rdp01(before), on_rdp01(after)) <= total <= max(on_rdp01(before), on_rdp01(after))
+
+    def hist_total(client: TestClient) -> int:
+        return int(client.get("/api/rdp/history", params={"server_id": rdp01["id"], "limit": 500}).json()["total"])
+
+    h1, staff_hist, h2 = hist_total(admin), hist_total(c), hist_total(admin)
+    assert h1 <= staff_hist <= h2  # ended sessions only ever grow
 
     # Branch 2 staff don't see Branch 1's servers.
     br2 = branch_id(admin, "BR2")
