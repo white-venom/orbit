@@ -1189,14 +1189,17 @@ class IdentityClaimOut(BaseModel):
     last_seen_at: Ts | None = None  # the other host's last agent report
     os_family: Literal["windows", "linux"] | None = None  # os_family: the reported family
     current_os_family: Literal["windows", "linux"] | None = None  # os_family: the family Orbit keeps now
+    # Request 122: a second PC reports through this device's own Zabbix host with other hardware: "split" applies.
+    second_pc: bool = False
 
 
 class IdentityResolveIn(BaseModel):
     """keep = ignore the claim for good; move = link the device to the other Zabbix host (a real rename or
     reinstall); accept_mesh = use the claimed MeshCentral node id; accept_os = use the reported OS family (keep pins
-    the current one). claim_id is needed when several claims fit."""
+    the current one); split = "These are 2 different PCs" (request 122: the second PC on the same Zabbix host becomes
+    its own device on Pending). claim_id is needed when several claims fit."""
 
-    action: Literal["keep", "move", "accept_mesh", "accept_os"]
+    action: Literal["keep", "move", "accept_mesh", "accept_os", "split"]
     claim_id: int | None = None
 
 

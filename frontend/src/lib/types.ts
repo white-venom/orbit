@@ -746,9 +746,11 @@ export interface IdentityClaim {
   /** os_family: the OS the device reports, and the one Orbit keeps now. */
   os_family?: 'windows' | 'linux' | null
   current_os_family?: 'windows' | 'linux' | null
+  /** Request 122: a second PC reports through this device's own Zabbix host with other hardware ("split" applies). */
+  second_pc?: boolean
 }
 
-export type IdentityAction = 'keep' | 'move' | 'accept_mesh' | 'accept_os'
+export type IdentityAction = 'keep' | 'move' | 'accept_mesh' | 'accept_os' | 'split'
 
 /** GET /auth/step-up: whether this browser confirmed "it's you" in the last 5 minutes. */
 export interface StepUpState {
