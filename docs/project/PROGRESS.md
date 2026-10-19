@@ -127,6 +127,7 @@ Status key:
 ## Log (newest first)
 | Date | Done |
 |---|---|
+| 2026-10-19 | **PC Helper 0.7.1 on main** (`2dc7404`): the USB check no longer times out on busy RDP servers (SERVER), and a refused registry write names the value and the likely cause (DESKTOP-I0ICHHL: 360 Total Security blocks the browser policy keys; the user / IT adds Orbit to 360's trusted list or removes 360). All 19 agent test files pass. Next: build (orbit-65) → the user signs and uploads; set the Automatic updates pilot list to 2 online non-trading PCs first. |
 | 2026-10-19 | **0.6.11 live** (`ccba11b`): UI tidy batch 3 (RDP, Placement, Lines); full suites green. |
 | 2026-10-19 | **0.6.10 live** (`d17da4c`): separate encryption key (#48 S1), recovery script on the Desktop, empty Wi-Fi fix. Full suites green (1 timing-dependent test passes alone; to fix). |
 | 2026-10-19 | **PC Helper 0.7.0 released** (user signed + uploaded), Orbit Setup 0.7.0 published; Automatic updates left on: pilot to 5 lab PCs, then 25 %, then all. |
