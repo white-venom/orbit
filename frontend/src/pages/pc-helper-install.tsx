@@ -168,11 +168,11 @@ export function PcHelperInstallPage() {
               ) : null}
 
               <div className="rounded-md border border-border">
-                <p className="border-b border-border px-3 py-2 text-sm font-medium">
+                <p className="border-b border-border px-3 py-2 text-sm">
                   {targets.length === 0 ? 'No PC to update with this choice' : `${targets.length} ${targets.length === 1 ? 'PC' : 'PCs'} will get ${latest}`}
                 </p>
                 {targets.length ? (
-                  <ul className="max-h-56 divide-y divide-border overflow-y-auto text-sm">
+                  <ul tabIndex={0} aria-label="PCs that will be updated" className="max-h-56 divide-y divide-border overflow-y-auto text-sm">
                     {targets.map((d) => (
                       <li key={d.device_id} className="flex flex-wrap items-center gap-x-3 px-3 py-1.5">
                         <span className="font-mono text-[12.5px]">{d.hostname}</span>
