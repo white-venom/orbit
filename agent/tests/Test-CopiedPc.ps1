@@ -104,6 +104,21 @@ $noKey = "HostMetadata=orbit;pc`r`nHostInterface=10.0.2.15`r`n"
 Emit 'conf: key= added when the line had none' ((Set-OrbitMetadataKey -Text $noKey -Key 'K-4') -eq "HostMetadata=orbit;pc;key=K-4`r`nHostInterface=10.0.2.15`r`n")
 Emit 'metadata value: key replaced, unsafe characters dropped' ((Set-OrbitMetadataKey -Text "orbit;pc;key=$k02" -Key 'AB C/12;x') -eq 'orbit;pc;key=ABC12x')
 
+# Request 122: a unique Zabbix host name. The expected value comes from the server's own rule (Python:
+# backend/app/device_identity.py unique_host_name('HO-R1-PC05', 'A1B2C3D4-0000-1111-2222-333344445555')).
+$kU = 'A1B2C3D4-0000-1111-2222-333344445555'
+Emit 'unique name: the same as the server computes' ((Get-OrbitZabbixHostName -DeviceKey $kU -ComputerName 'HO-R1-PC05') -eq 'HO-R1-PC05-6c8744') (Get-OrbitZabbixHostName -DeviceKey $kU -ComputerName 'HO-R1-PC05')
+Emit 'unique name: odd characters dropped, at most 128' (((Get-OrbitZabbixHostName -DeviceKey $kU -ComputerName 'PC #1/A') -eq 'PC1A-6c8744') -and ((Get-OrbitZabbixHostName -DeviceKey $kU -ComputerName ('X' * 200)).Length -le 128))
+$uConf = "ServerActive=orbit:10051`r`nHostname=HO-R1-PC05-6c8744`r`nHostMetadata=orbit;pc;key=$kU`r`n"
+$moved = Set-OrbitConfHostname -Text $uConf -DeviceKey 'K-NEW' -ComputerName 'HO-R1-PC05'
+Emit 'unique name: a new key gets a new Hostname line, the rest stays' (($moved -match '(?m)^Hostname=HO-R1-PC05-[0-9a-f]{6}\r?$') -and ($moved -notmatch '6c8744') -and ($moved -match 'HostMetadata=orbit;pc;key='))
+Emit 'unique name: an older conf (HostnameItem) is left as it is' ((Set-OrbitConfHostname -Text $conf -DeviceKey 'K-NEW') -eq $conf)
+$uPath = Join-Path $Root 'unique.conf'
+[IO.File]::WriteAllText($uPath, $uConf)
+Emit 'vouch: the conf carries this PC''s own suffix' ((Test-OrbitUniqueHostname -ConfPath $uPath -DeviceKey $kU) -and -not (Test-OrbitUniqueHostname -ConfPath $uPath -DeviceKey 'K-OTHER'))
+[IO.File]::WriteAllText($uPath, $conf)
+Emit 'vouch: never for an older conf or a missing file' (-not (Test-OrbitUniqueHostname -ConfPath $uPath -DeviceKey $kU) -and -not (Test-OrbitUniqueHostname -ConfPath (Join-Path $Root 'none.conf') -DeviceKey $kU))
+
 $idFile = Join-Path $pd 'update-id.txt'
 [IO.File]::WriteAllText($idFile, ('ab' * 32))
 Reset-OrbitUpdateIdentity -DataDir $pd

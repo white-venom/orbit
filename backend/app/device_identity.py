@@ -40,6 +40,7 @@ Copied PCs (lab bug L10: offices copy disk images, so a PC can carry another PC'
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -68,6 +69,71 @@ OTHER_KEY_MARK = "#key="
 FOLLOW_AFTER_SILENT = timedelta(minutes=30)
 # "Open RDP" targets: a new primary IP on these raises an info event.
 RDP_TARGET_TYPES = ("server", "rdp_server", "shared_pc")
+
+
+# ---- A unique Zabbix host name per PC (request 122) ----------------------------------------------------------------
+# Two PCs with the same Windows name used to share one Zabbix host (HostnameItem=system.hostname). PC Helper (0.7+)
+# names its Zabbix host "<Windows name>-<suffix>", suffix = the first 6 hex characters of SHA-256(device key, UTF-8),
+# lower case (agent/installer/Install-Orbit.ps1 Get-OrbitZabbixHostName computes the same). The dashboard shows the
+# plain Windows name. The PC's updater declares "zbx_unique" at its authenticated check-in (caps): only then does the
+# Zabbix sync move an approved device to its new host by itself, and ignore the old plain-named one. A copied key
+# alone can't: the check-in needs the PC's own update identity.
+UNIQUE_CAP = "zbx_unique"
+SUFFIX_LEN = 6
+
+
+def name_suffix(device_key: str) -> str:
+    return hashlib.sha256(device_key.encode("utf-8")).hexdigest()[:SUFFIX_LEN]
+
+
+def unique_host_name(windows_name: str, device_key: str) -> str:
+    return f"{windows_name.strip()[: 127 - SUFFIX_LEN]}-{name_suffix(device_key)}"
+
+
+def has_suffix(host_name: str, device_key: str) -> bool:
+    return host_name.lower().endswith("-" + name_suffix(device_key))
+
+
+def plain_name(host_name: str, device_key: str) -> str:
+    """The Windows name of a uniquely named Zabbix host ("PC-01-3fa9c1" -> "PC-01"); other names as they are."""
+    if has_suffix(host_name, device_key) and len(host_name) > SUFFIX_LEN + 1:
+        return host_name[: -(SUFFIX_LEN + 1)]
+    return host_name
+
+
+def vouched_unique_name(db: Session, device: Device, now: datetime | None = None) -> bool:
+    """True when the PC's own updater declared the unique Zabbix name (caps "zbx_unique") at a check-in within
+    VOUCH_FOR."""
+    row = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == device.id))
+    if row is None or row.last_check_at is None or UNIQUE_CAP not in {c.strip() for c in (row.caps or "").split(",")}:
+        return False
+    return (now or utcnow()) - as_utc(row.last_check_at) <= VOUCH_FOR
+
+
+def unique_move(db: Session, device: Device, host_name: str, bound_name: str | None, now: datetime) -> str | None:
+    """For the Zabbix sync, when a host other than the device's own reports its key:
+    "move": the new host has the device's unique name and the PC vouched for it: bind the device to it;
+    "skip": the device already sits on its unique host and this is its old plain-named host: ignore it quietly;
+    None: anything else (a claim for an admin, as before)."""
+    if not vouched_unique_name(db, device, now):
+        return None
+    if has_suffix(host_name, device.device_key):
+        return "move"
+    if bound_name and has_suffix(bound_name, device.device_key):
+        return "skip"
+    return None
+
+
+def record_unique_move(db: Session, device: Device, old_name: str | None, new_name: str) -> None:
+    db.add(
+        Event(
+            severity="info",
+            kind="zabbix_host_renamed",
+            title=f"{device.hostname}: monitoring moved from Zabbix host {old_name or '-'} to {new_name}"[:255],
+            device_id=device.id,
+            room_id=device.room_id,
+        )
+    )
 
 
 def _ipv4s(ips: list[dict[str, Any]] | None) -> list[str]:
