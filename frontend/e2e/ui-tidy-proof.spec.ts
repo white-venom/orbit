@@ -21,6 +21,9 @@ const PAGES = [
   { name: 'device-pc', path: 'device:pc' },
   { name: 'pending', path: '/pending' },
   { name: 'alerts', path: '/alerts' },
+  { name: 'rdp', path: '/rdp' },
+  { name: 'placement', path: '/placement' },
+  { name: 'lines', path: '/lines' },
 ]
 // UI_TIDY_ONLY=pending,alerts runs just those pages.
 const ONLY = process.env.UI_TIDY_ONLY?.split(',')
