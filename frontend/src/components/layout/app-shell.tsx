@@ -31,6 +31,7 @@ import {
   Moon,
   Network,
   PackageCheck,
+  PackagePlus,
   Tags,
   ScrollText,
   Settings,
@@ -129,6 +130,8 @@ const NAV: { section?: string; items: NavItem[] }[] = [
       { to: '/admin/install-codes', label: 'Install codes', icon: KeyRound, perm: 'devices.install' },
       { to: '/admin/staff', label: 'Staff', icon: UserCog, superOnly: true },
       { to: '/admin/categories', label: 'Categories', icon: Tags, superOnly: true },
+      // Request 100: many PCs at once (pages/pc-helper-install.tsx).
+      { to: '/admin/pc-helper', label: 'Install / update PC Helper', icon: PackagePlus, superOnly: true },
       { to: '/admin/agent-updates', label: 'Agent updates', icon: PackageCheck, superOnly: true },
       { to: '/admin/audit', label: 'Audit log', icon: ScrollText, perm: 'audit.view' },
       { to: '/settings', label: 'Settings', icon: Settings },
