@@ -901,6 +901,9 @@ def device_policy(ctx: PolicyContext, d: Device) -> dict[str, Any]:
             entry: dict[str, Any] = {"mode": s["mode"], "value": s["value"]}
             if key == "wifi_office_only":
                 entry["ssids"] = list(s.get("ssids") or [])
+                if s["value"] == "on" and not entry["ssids"]:
+                    # Nothing to check against until the office Wi-Fi names are added; the agent refuses an empty list.
+                    continue
             if key == "websites":
                 entry["sites"] = list(s.get("sites") or [])
                 entry["always_allow"] = always_allow_sites(ctx.never_block)

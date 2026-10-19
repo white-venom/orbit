@@ -310,8 +310,9 @@ def test_agent_policy_identity_rules_and_format(admin: TestClient) -> None:
     assert len(p["policy_version"]) == 16 and int(p["policy_version"], 16) >= 0
     assert p["generated_at"].endswith("Z") and p["stricter_allowed"] is True and p["unlocks"] == []
     # Only settings whose mode is not off; Wi-Fi carries its SSIDs, others only mode + value; no RDP-only settings.
+    # "Office Wi-Fi only" with no office Wi-Fi names yet is not sent: the agent refuses an empty list (lab, 19 Oct).
     assert p["settings"]["usb_storage"] == {"mode": "enforce", "value": "read_only"}  # the demo pilot enforces it
-    assert p["settings"]["wifi_office_only"] == {"mode": "report", "value": "on", "ssids": []}
+    assert "wifi_office_only" not in p["settings"]
     assert "rdp_clipboard" not in p["settings"] and all(s["mode"] != "off" for s in p["settings"].values())
     with _db(admin) as db:
         st = db.scalar(
