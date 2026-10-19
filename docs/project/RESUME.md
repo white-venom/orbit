@@ -1,4 +1,4 @@
-# Resume here (handoff, 19 Oct 2026, evening)
+# Resume here (handoff, 19 Oct 2026, ~19:45; both sessions closed after this)
 
 A new session starts with `graphify-out/STATUS.md`, then the rules at the top of `COORDINATION.md` (sections 1–3) and
 the Queue in `REQUESTS.md`. **Code map first:** `& "$env:APPDATA\Python\Python312\Scripts\graphify.exe" query "<question>"`
@@ -18,16 +18,19 @@ the Queue in `REQUESTS.md`. **Code map first:** `& "$env:APPDATA\Python\Python31
 - Commit as `white-venom <kansalsujeetdps@gmail.com>`, plain messages, never mention Claude; push after every commit.
 
 ## Live now
-**Server 0.6.11** (`ccba11b`; main has it plus docs). **PC Helper 0.7.1** released 19 Oct, "used for new installs";
+**Server 0.6.13** (`f227c13`; main has it plus docs). The UI tidy-up of every page is complete. **PC Helper 0.7.1** released 19 Oct, "used for new installs";
 Orbit Setup 0.7.1 on `/get` and https://orbitsetup.vercel.app. Automatic updates are on (user's choice); the 0.7.0 run
 was moved from the pilot to 25 % (next step 20 Oct ~17:13 IST); 0.7.1 starts its own run. **Recovery:**
 `Desktop\Orbit-Recover.cmd` (`infra\host\Orbit-Recover.ps1`); `infra\host\last-good.txt` = the last verified deploy
 (update it after each one; only refs at or after 0.6.10, see HANDOFF-OPS).
 
 ## How to deploy (the lead)
-1. In `..\Orbit-062` (it has a real `frontend\node_modules`): `git checkout -b release/<v> origin/main`, merge the
+1. In `..\Orbit-062` or `..\Orbit-0613` (both have a real `frontend\node_modules`; a junction makes vite refuse files): `git checkout -b release/<v> origin/main`, merge the
    branches, raise `backend/app/__init__.py`, push.
-2. Full suites: `scratchpad\full-suite.ps1` pattern (backend xdist → tsc + vitest → Playwright).
+2. Full suites: backend `.venv\Scripts\python.exe -m pytest -n 8 --dist loadfile -q -p no:cacheprovider` (below-normal
+   priority, ~22 min; skip only when no backend file changed since the last full run), then `npx tsc -b --noEmit`,
+   `npx vitest run`, `npx playwright test` (~25 min). **Two browser runs can go side by side** in two folders with
+   `$env:ORBIT_E2E_API_PORT` / `$env:ORBIT_E2E_WEB_PORT` set to free ports (e.g. 8061 / 5191) in the second one.
 3. Take the live lock (COORDINATION.md), then `& .\infra\host\Update-OrbitVM.ps1 -Ref <commit>` (never wrap it in
    `2>&1` or `*>`: vite's stderr stops the script).
 4. Live checks: health on 192.168.5.67 and 192.168.72.67, the changed pages 200, `Test-OrbitMeshLink.ps1`,
@@ -38,7 +41,7 @@ was moved from the pilot to 25 % (next step 20 Oct ~17:13 IST); 0.7.1 starts its
   (`ConvertTo-SecureString` of `E:\Orbit-VM\secrets\orbit-test-guest-password.dpapi`), never on a command line.
 
 ## In progress
-- orbit-65: UI tidy-up batch 4 and later (P2.17) → the next server release.
+- Nothing is being built (both sessions closed 19 Oct evening); no server branch waits for a deploy.
 - The automatic PC Helper rollout (0.7.0 at 25 %, then 0.7.1).
 - Phase 3 pilot in room UG-103 SISL (profile "Pilot blocks").
 

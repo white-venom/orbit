@@ -24,13 +24,14 @@
 ## Sessions and roles (update when a session starts or stops)
 | Session (name in `ListAgents`) | Role | Owns | Since |
 |---|---|---|---|
+| `orbit-c0` (was `orbit-9c`) | **Lead, closed by the user on 19 Oct (evening).** Tested, merged and deployed every release (0.6.4–0.6.13), kept the docs. Handoff: `RESUME.md` (the whole file). Worktrees it used: `..\Orbit-062` and `..\Orbit-0613` (both have a real `frontend\node_modules`; keep one for deploys). | nothing | 15 Oct |
 | `orbit-b3` (was `orbit-65`) | **Builder, closed by the user on 19 Oct (evening).** Built one branch per item; the lead tested and deployed. Handoff: "Builder state (orbit-65)" at the end of `RESUME.md` | — (owns nothing) | 2026-10-19 |
 | Older sessions (`orbit-f7`, `orbit-1c` ops, `orbit-be`, `orbit-dd`, `orbit-53`) | Closed before 19 Oct; own nothing. The ops handoff is `HANDOFF-OPS.md` | — | — |
 
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-65): PC Helper 0.7.1 uploaded + used for new installs; Orbit Setup 0.7.1 on /get and https://orbitsetup.vercel.app | 2026-10-19 |
+| — (free) | Last (orbit-9c / orbit-c0, ~19:38): 0.6.13 deployed (`f227c13`, merged to main) | 2026-10-19 19:38 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
@@ -81,6 +82,7 @@
 ## Log (newest first; one line per finished item)
 | When | Who | Done |
 |---|---|---|
+| 2026-10-19 | orbit-c0 (lead) | **Live: 0.6.13 deployed** (`f227c13`, merged into main; dashboard only, no migration, MeshCentral not restarted): the whole UI tidy-up (batches 4–12; 0.6.12 = 4–6 was tested and folded in), the Users table's session / idle times on two lines (fit at 1440 px all day), a timing-proof Pending test. Tests: tsc, vitest 693, Playwright 274/274 + the 4 affected specs 53/53 after the last fix (the backend is unchanged since 0.6.11's full run). Two Playwright runs ran side by side on separate ports. Live: health 0.6.13 on both IPs, all 33 dashboard routes 200, the data endpoints answer 401 without a login (no 5xx), MeshLink OK, MeshTls OK. `last-good.txt` = `f227c13`. Lock released; the lead closes. |
 | 2026-10-19 | orbit-65 | **PC Helper 0.7.1 released.** The user signed `Orbit-Release-0.7.1.zip` (key 3ae7a2c9a01a78c3, installer SHA-256 acbaf5e3…); orbit-65 uploaded it at the user's request (HTTP 201, checked, update + installer added) and set "Use for new installs" = 0.7.1 (latest_version 0.7.1). Orbit Setup 0.7.1 (007986404acb…) copied to the VM (/get, old 0.2.6 removed) and published on https://orbitsetup.vercel.app (download SHA checked). Automatic updates will start a 0.7.1 run; its pilot list is still the lab VMs (the user to pick 2 online non-trading PCs). |
 | 2026-10-19 | orbit-65 | **Orbit Setup 0.7.1 built in the main folder (a06bf9d, agent/VERSION 0.7.1)**: `Downloads\Orbit-Setup-0.7.1.exe` (SHA-256 007986404acb…) + tray `Orbit.exe` (cb79139b…) in `agent\installer\bin\tray`; root CA E24E9CBB…, update key 3ae7a2c9a01a78c3. Next, the user: `New-OrbitRelease.ps1` (passphrase), Upload release, Use for new installs; then `-UploadOnly` of this exe and the public page. Automatic updates' pilot list should name 2 online non-trading PCs (0.7.0 stalled on the off lab VMs). |
 | 2026-10-19 | orbit-65 | **Pilot downloads block on DESKTOP-I0ICHHL: cause found (read-only, job 37, script "Check browser policy keys (read-only)" left in the library).** The key ACLs are normal (SYSTEM full control, opens for write); Chrome's key has DownloadRestrictions, Edge's has none; Brave / Firefox keys absent. The PC runs **360 Total Security** next to Defender: its self-protection blocks other programs' writes to browser settings, which gives "unauthorized" at SetValue. Fix on the PC: add Orbit to 360's trusted list or remove 360 (the user / IT). Agent follow-up for 0.7.1: name the failing key and keep applying the other browsers. |

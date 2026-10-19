@@ -168,8 +168,7 @@ NEW with release 0.5.0 (only when the user menu says Orbit 0.5.0; no new agent i
 47. Staged rollouts (0.6.8)   - Agent updates -> Roll out: 1. two test PCs -> 2. one room -> 3. all
 48. Sidebar (0.6.8)           - the menu headings open and close; a closed one shows its waiting count
 49. PC Helper install (0.6.9) - Admin -> Install / update PC Helper: older / picked PCs, live progress per PC
-50. Firewall IPs and ports    - Firewalls -> IPs and ports on a FortiGate card (read-only; needs the API login)
-    (0.6.9)
+$151. Tidy pages (0.6.13)       - every page is lighter (fewer boxes, quieter tiles); nothing removed or renamed
 51. Recovery menu (0.6.10)    - double-click Orbit-Recover on the host's Desktop: 1 Check, 2 Start Orbit,
                                  3 Restart services, 4 Go back to the last working version (asks before each step)
 52. Tidier pages (0.6.11)     - RDP sessions (quiet host tiles, values beside bars), Lines (no boxes in boxes),

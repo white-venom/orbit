@@ -3,7 +3,7 @@
 *Last updated: 2026-10-19 (evening)*
 
 ## Right now
-- **Live: 0.6.11** (`ccba11b`, 19 Oct ~17:16): UI tidy-up of RDP, Placement and Lines. Before it the same day: 0.6.10 (#48 S1 own encryption key, the recovery menu, the Wi-Fi fix), 0.6.9 (Install / update PC Helper page, firewall "IPs and ports", server parts of #122 / #123), 0.6.8 (Duplicates + Merge, Update now / Restart services, staged rollouts, Map tab, sidebar drop-downs), 0.6.7 (Orbit health alerts, file access with permission).
+- **Live: 0.6.13** (`f227c13`, 19 Oct ~19:38): **the UI tidy-up is complete** (#70 / P2.17): 0.6.12 + 0.6.13 tidied Security, Firewalls, Networks, Network devices, Internet usage, Jobs, Scripts, Software, Power schedules, Messages, Windows updates, Restrictions, Work hours, App usage, Copy-paste, Compliance, Install codes, PC Helper install, Agent updates and Settings (Login history, Locations, Staff, Categories, Audit, Map, Duplicates were already clean); the Users table keeps the session and idle times on separate lines (fits 1440 px all day). Full dashboard suites green (unit 693, browser 274/274; the backend is unchanged since 0.6.11's full run). All 33 pages load on live. **0.6.11** (`ccba11b`, 19 Oct ~17:16): UI tidy-up of RDP, Placement and Lines. Before it the same day: 0.6.10 (#48 S1 own encryption key, the recovery menu, the Wi-Fi fix), 0.6.9 (Install / update PC Helper page, firewall "IPs and ports", server parts of #122 / #123), 0.6.8 (Duplicates + Merge, Update now / Restart services, staged rollouts, Map tab, sidebar drop-downs), 0.6.7 (Orbit health alerts, file access with permission).
 - **PC Helper 0.7.1** (19 Oct, signed by the user) is "used for new installs"; Orbit Setup 0.7.1 on `/get` and https://orbitsetup.vercel.app. 0.7.1 = 0.7.0 (unique Zabbix name per PC #122, self-heal #123) + the USB check fix for busy RDP servers + clear "protected by another program" errors. **Automatic updates are on** (user's choice): the 0.7.0 run is at 25 % (next step 20 Oct); the pilot list still names the lab VMs, which are off: the user sets 2 online non-trading PCs. **Not updating:** SERVER (WIN-4MAVCETH9KR, updater silent since 13 Oct, still 0.2.6) and PRIYANSHU-IT (updater never checked in); DESKTOP-1K5D4EI and ABHISHEK-T are offline. **Linux agent 0.1.1** released.
 - **Phase 3 pilot is on** (user's OK, 19 Oct): profile "Pilot blocks" on room DARIYAGANJ → UG-103 SISL (USB, phones, downloads, clipboard history, RDP clipboard). LAB-05 enforce test passed. DESKTOP-I0ICHHL: USB / phones after a restart, clipboard OK, downloads refused by 360 Total Security.
 - **Building (orbit-65):** UI tidy-up batch 4 onward (P2.17). The lead tests fully and deploys each release.
@@ -12,7 +12,7 @@
 - **Head panel:** `Desktop\Orbit-Progress.html` and `graphify-out/STATUS.md` update by themselves every 2 minutes (start every session from STATUS.md; the handoff is `RESUME.md`).
 
 ## Next steps
-1. Orbit: deploy the UI tidy batches as they come (full suites first); watch the PC Helper rollout; when every PC is on 0.7.x, delete the old plain-named Zabbix hosts (the user OKs it).
+1. Orbit: watch the PC Helper rollout (0.7.0 at 25 %, then 0.7.1); when every PC is on 0.7.x, delete the old plain-named Zabbix hosts (the user OKs it).
 2. Orbit, after the firewall team's login: firewall control (#54: block, rules staff may switch, backups, reboot steps) and the Sophos panel. Then Phase 5 (alerts, reports), then the final test campaign (#121) and the test-data cleanup.
 3. The user: the items in "Waiting on the user / office" below.
 ## Earlier status notes (14 Oct and before; kept for history)
@@ -105,7 +105,7 @@ Status key:
 | 4 | Network usage of every PC | ✅ live speed + **data used** per PC (today / 7 / 30 days per network card and network purpose; sortable "Data today" column; top data users) · **per site** from the firewalls' traffic logs (needs the firewall syslog settings of guide 04) |
 | 5 | Hardware and software config | ✅ incl. Windows activation; brand, model, processor, RAM and storage as optional device-list columns ("Columns" chooser) · Phase 2b: monitors, keyboards / mice, printers, cable or Wi-Fi (agent 0.2.4) |
 | 6 | Device type | ✅ incl. Shared PC and a type guess on Pending (OS + chassis + users) |
-| 7 | One-click connect | ✅ "Open RDP" for servers · ✅ "Remote" on PCs (MeshCentral guest link; built, live check next) · ✅ "Remote" on RDP servers with a session picker (live since 0.6.0, 14 Oct) |
+| 7 | One-click connect | ✅ "Open RDP" for servers · ✅ "Remote" on PCs (MeshCentral guest link; checked on live 19 Oct) · ✅ "Remote" on RDP servers with a session picker (live since 0.6.0, 14 Oct) |
 | 8 | All IPs per device | ✅ |
 | 9 | RDP connections, live and history | ✅ |
 | 10 | Firewall stats | ✅ screen + real SNMP mapping (FortiGate official template, Orbit Sophos template), syslog threat count, read-only API test · needs firewall access to go live |
@@ -114,15 +114,15 @@ Status key:
 | 13 | Uptime and last used | ✅ |
 | 14 | Auto-add + manual add/remove | ✅ agent devices, manual add, and agentless devices seen in the PCs' ARP tables (agent 0.2.4+; on live since 2026-10-01; the VM's own scan stays off because its NAT answers every address); RDP-connected PCs appear automatically from session data; unknown devices can be approved as printer/switch/other or ignored; networks are listed from agent IPs and can be added/edited/removed |
 | 15 | 2 super admins + staff rights | ✅ incl. the Phase 2 control rights (remote view / control, screenshot, power, scripts, software install), "Confirm it's you" for sensitive actions, and one right per Phase 2b feature (install codes, power schedules, messages, Windows updates, the three reports) |
-| 16 | Full remote access | ✅ desktop, view-only desktop, terminal, files; consent per device type (built, live check next) · ✅ folder upload / download as a .zip, and remote view on RDP servers (live since 0.6.0, 14 Oct) |
-| 17 | Screenshot button | ✅ one picture per signed-in session, kept 7 days (built, live check next) |
+| 16 | Full remote access | ✅ desktop, view-only desktop, terminal, files; consent per device type (checked on live 19 Oct) · ✅ folder upload / download as a .zip, and remote view on RDP servers (live since 0.6.0, 14 Oct) |
+| 17 | Screenshot button | ✅ one picture per signed-in session, kept 7 days (checked on live 19 Oct) |
 | 18 | Branch → Room → PC | ✅ Locations page: add/rename/move/delete branches and rooms, bulk move devices, naming rule, CSV import/export |
 | 19 | Which branch PC runs which software on RDP | ✅ |
 | 20 | Switches and broadband | ✅ lines, manual switches, "room switch down?" alert · ⏳ switch port stats |
-| 21 | Restart and shutdown | ✅ restart / shut down / sleep / wake with warnings and guard rules, scheduled shutdown (built, live check next) · ✅ wake fixed (never skipped as "already on", Orbit PCs send the magic packet, "Can be woken", "Fix wake settings"; live since 0.6.0, `orbit.power` with PC Helper 0.6.0) · ⏳ real Sleep → Wake test on PRIYANSHU-IT |
+| 21 | Restart and shutdown | ✅ restart / shut down / sleep / wake with warnings and guard rules, scheduled shutdown (checked on live 19 Oct) · ✅ wake fixed (never skipped as "already on", Orbit PCs send the magic packet, "Can be woken", "Fix wake settings"; live since 0.6.0, `orbit.power` with PC Helper 0.6.0) · ⏳ real Sleep → Wake test on PRIYANSHU-IT |
 | 22 | Hardware change alert | ✅ data collected · ✅ a critical alert on the Alerts tab (RAM / disk removed, 2 inventories in a row; live since 0.4.0) · ⏳ Telegram / email (phase 5) |
 | 23 | New software alert | ✅ data collected · ⏳ alert (phase 5) |
-| 24 | Login history | ✅ page + per-device tab (the agent part needs a check on a real PC as admin) · ✅ a lifetime access history per device (code, requested, approved, by whom; never deleted; live since 0.6.0) |
+| 24 | Login history | ✅ page + per-device tab (checked on live 19 Oct; real office PCs: the user, later) · ✅ a lifetime access history per device (code, requested, approved, by whom; never deleted; live since 0.6.0) |
 | 25 | Windows Update and antivirus status | ✅ per device and on the Security page ("not reported" opens the list of those devices); antivirus and Windows activation also as device-list columns and filters · Phase 2b: install Windows updates as a job; BitLocker, local admins, screen lock, firewall; compliance report (Excel) |
 | 26 | Monthly lease line report | ✅ trading lines: market-hours uptime today / 30 days per line (data for the report) · ⏳ the monthly report (phase 5) |
 | 27 | Block USB, downloads, copy-paste | ✅ server side live (website lists and the copy-paste report since 0.4.0) · ✅ PC side in PC Helper 0.6.0+ · ✅ lab test on LAB-05 passed (19 Oct, enforced) · 🔨 pilot on room UG-103 SISL (19 Oct; 360 Total Security blocks downloads on DESKTOP-I0ICHHL) · ⏳ the other rooms after the pilot |
@@ -131,6 +131,7 @@ Status key:
 ## Log (newest first)
 | Date | Done |
 |---|---|
+| 2026-10-19 | **0.6.13 live** (`f227c13`): the whole UI tidy-up (batches 4–12 by orbit-65 and its helpers; 0.6.12 was tested and folded into 0.6.13). Two browser runs ran side by side on separate ports (`ORBIT_E2E_API_PORT` / `ORBIT_E2E_WEB_PORT`). The lead and orbit-65 close their sessions; the handoff is `RESUME.md`. |
 | 2026-10-19 | **Docs current (request 133):** the "Live" line back in "Right now", requirement 27 (lab test passed, pilot on room UG-103 SISL), the real-PC check worded as the user's own (later, not an Orbit task), old "being built" notes in REQUESTS closed, demo items 51–53 (recovery menu, tidier pages, pilot blocks). Earlier the same evening: PC Helper 0.7.1 released (signed by the user, uploaded by orbit-65, used for new installs; Orbit Setup 0.7.1 on `/get` and the public page); Phase 3 pilot on (profile "Pilot blocks", room UG-103 SISL); 360 Total Security found blocking the downloads block on DESKTOP-I0ICHHL (read-only check, job 37). |
 | 2026-10-19 | **PC Helper 0.7.1 on main** (`2dc7404`): the USB check no longer times out on busy RDP servers (SERVER), and a refused registry write names the value and the likely cause (DESKTOP-I0ICHHL: 360 Total Security blocks the browser policy keys; the user / IT adds Orbit to 360's trusted list or removes 360). All 19 agent test files pass. Next: build (orbit-65) → the user signs and uploads; set the Automatic updates pilot list to 2 online non-trading PCs first. |
 | 2026-10-19 | **0.6.11 live** (`ccba11b`): UI tidy batch 3 (RDP, Placement, Lines); full suites green. |
