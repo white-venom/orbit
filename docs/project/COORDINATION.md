@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-9c, ~17:16): 0.6.11 deployed (`ccba11b`, merged to main) | 2026-10-19 17:16 |
+| orbit-65 | Read-only Orbit script on DESKTOP-I0ICHHL (MCX trading PC): ACLs of the browser policy keys, why the downloads block got "unauthorized". Before: 0.6.11 deployed by orbit-9c (`ccba11b`) | 2026-10-19 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
