@@ -314,9 +314,9 @@ Test-Failed 'repair: the zip is not taken when the release names its agent' 'une
 
 # The check-in declares the capability and vouches for the registry's node id.
 function Get-OrbitMeshNodeId { return ('node//' + ('K' * 43)) }
-Emit 'check-in: capability and node id' ((Get-OrbitCheckInExtras) -eq ('&caps=mesh_repair&mesh_node=' + [uri]::EscapeDataString('node//' + ('K' * 43))))
+Emit 'check-in: capabilities (repair, self-heal) and node id' ((Get-OrbitCheckInExtras) -eq ('&caps=mesh_repair,self_heal&mesh_node=' + [uri]::EscapeDataString('node//' + ('K' * 43))))
 function Get-OrbitMeshNodeId { return $null }
-Emit 'check-in: no node id, only the capability' ((Get-OrbitCheckInExtras) -eq '&caps=mesh_repair')
+Emit 'check-in: no node id, only the capabilities' ((Get-OrbitCheckInExtras) -eq '&caps=mesh_repair,self_heal')
 $bad = [pscustomobject]@{ id = 'nope'; version = '0.3.3' }
 Emit 'repair: an instruction that is not valid is ignored' ((Invoke-OrbitMeshRepair -Offer $bad -State $state -Key $key) -eq 'skipped')
 '@

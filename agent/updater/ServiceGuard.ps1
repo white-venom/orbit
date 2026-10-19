@@ -177,7 +177,7 @@ function Test-OrbitAgentBusy {
     # $true while Orbit's updater (also its "Repair remote control" and the installer it runs, the Zabbix MSI included)
     # or the Orbit installer run by hand is at work: they stop and start these services on purpose. Tests replace it.
     try {
-        $p = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe'" -ErrorAction Stop |
+        $p = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe'" -OperationTimeoutSec 15 -ErrorAction Stop |
                 Where-Object { $_.CommandLine -match '(?i)\\updater\.ps1|Install-Orbit\.ps1' })
         return ($p.Count -gt 0)
     } catch { return $false }
