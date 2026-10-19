@@ -133,7 +133,7 @@ export function RestrictionsPage() {
         </Card>
       ) : (
         <>
-          <div className="mb-4 flex flex-col gap-2">
+          <div className="mb-6 flex flex-col gap-2">
             {s?.paused.on ? (
               <Banner kind="warn" icon={<Pause />} title="Emergency pause is on">
                 Every restriction is off on every PC (online PCs at once, the others within 15 minutes)
@@ -142,7 +142,6 @@ export function RestrictionsPage() {
                 {s.paused.reason ? `: ${s.paused.reason}` : ''}.
               </Banner>
             ) : null}
-            {s ? <WindowNote s={s} /> : null}
           </div>
           <Tabs value={tab} onValueChange={setTab}>
             <TabsList>
@@ -174,6 +173,11 @@ export function RestrictionsPage() {
               <BlockedTab />
             </TabsContent>
           </Tabs>
+          {s ? (
+            <div className="mt-6">
+              <WindowNote s={s} />
+            </div>
+          ) : null}
         </>
       )}
       {pausing && s ? <PauseDialog paused={s.paused.on} onClose={() => setPausing(false)} /> : null}
@@ -807,7 +811,7 @@ function ComplianceTab({ summary }: { summary: RestrictionsSummary | undefined }
     <div className="flex flex-col gap-4">
       {t ? (
         <div className="flex flex-wrap gap-2" aria-label="Compliance totals">
-          <span className="text-sm font-medium text-text">{compliantText(t)}</span>
+          <span className="text-sm text-text">{compliantText(t)}</span>
           {DEVICE_STATE_FILTERS.filter((k) => (t[k] ?? 0) > 0).map((k) => (
             <button
               key={k}

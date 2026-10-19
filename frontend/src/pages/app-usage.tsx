@@ -35,7 +35,7 @@ export function AppUsagePage() {
   const hidden = (data?.apps.length ?? 0) - apps.length + (data?.more_apps ?? 0)
 
   const userCols: Column<UserApps>[] = [
-    { key: 'user', header: 'User', sticky: true, sort: (u) => u.username.toLowerCase(), cell: (u) => <span className="font-medium text-text">{u.username}</span> },
+    { key: 'user', header: 'User', sticky: true, sort: (u) => u.username.toLowerCase(), cell: (u) => <span className="text-text">{u.username}</span> },
     {
       key: 'total',
       header: 'Time in apps',
@@ -86,20 +86,16 @@ export function AppUsagePage() {
           </>
         }
       />
-      <Card className="mb-4 p-4">
+      <Card className="mb-6 p-4">
         <ReportFilterBar filters={filters} period={period} error={error} update={update} />
       </Card>
-      <Banner kind="info" icon={<Info />} title="How it is counted" className="mb-4">
-        The time a program was the window in front while the user was active (keyboard or mouse within 5 minutes). Needs
-        agent 0.2.4.
-      </Banner>
 
       {q.isError && !data ? (
         <Card>
           <ErrorState error={q.error} onRetry={() => void q.refetch()} />
         </Card>
       ) : (
-        <div className="grid grid-cols-1 gap-4 2xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+        <div className="grid grid-cols-1 gap-6 2xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
           <Card className="self-start">
             <CardHeader
               title="Top apps"
@@ -118,12 +114,12 @@ export function AppUsagePage() {
             ) : apps.length === 0 ? (
               empty
             ) : (
-              <ol className="flex flex-col gap-3 p-4" aria-label="Top apps">
+              <ol className="flex flex-col gap-4 p-4" aria-label="Top apps">
                 {apps.map((a, i) => (
                   <li key={a.app} className="flex flex-col gap-1">
                     <div className="flex items-baseline justify-between gap-3 text-sm">
                       <span className="min-w-0 truncate">
-                        <span className="font-medium text-text">{appName(a)}</span>
+                        <span className="text-text">{appName(a)}</span>
                         {a.title ? <span className="ml-1.5 font-mono text-xs text-subtle">{a.app}</span> : null}
                       </span>
                       <span className="shrink-0 tabular-nums text-muted">
@@ -131,8 +127,8 @@ export function AppUsagePage() {
                         {a.users === 1 ? 'user' : 'users'} · {a.pcs} {a.pcs === 1 ? 'PC' : 'PCs'}
                       </span>
                     </div>
-                    <div className="h-2 rounded-sm bg-surface-2" aria-hidden>
-                      <div className="h-2 rounded-sm" style={{ width: `${widths[i]}%`, background: 'var(--chart-1)' }} />
+                    <div className="h-1.5 rounded-sm bg-surface-2" aria-hidden>
+                      <div className="h-1.5 rounded-sm" style={{ width: `${widths[i]}%`, background: 'var(--chart-1)' }} />
                     </div>
                   </li>
                 ))}
@@ -159,6 +155,10 @@ export function AppUsagePage() {
           </Card>
         </div>
       )}
+      <Banner kind="info" icon={<Info />} title="How it is counted" className="mt-6">
+        The time a program was the window in front while the user was active (keyboard or mouse within 5 minutes). Needs
+        agent 0.2.4.
+      </Banner>
     </div>
   )
 }

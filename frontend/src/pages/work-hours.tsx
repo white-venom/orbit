@@ -48,7 +48,7 @@ export function WorkHoursPage() {
   const range = periodLabel(filters.from, filters.to)
 
   const userCols: Column<WorkUser>[] = [
-    { key: 'user', header: 'User', sticky: true, sort: (u) => u.username.toLowerCase(), cell: (u) => <span className="font-medium text-text">{u.username}</span> },
+    { key: 'user', header: 'User', sticky: true, sort: (u) => u.username.toLowerCase(), cell: (u) => <span className="text-text">{u.username}</span> },
     { key: 'days', header: 'Days present', align: 'right', sortDescFirst: true, sort: (u) => u.days_present, cell: (u) => u.days_present },
     { key: 'start', header: 'Average start', align: 'right', sort: (u) => u.avg_start, cell: (u) => u.avg_start ?? '—' },
     { key: 'end', header: 'Average end', align: 'right', sort: (u) => u.avg_end, cell: (u) => u.avg_end ?? '—' },
@@ -81,7 +81,7 @@ export function WorkHoursPage() {
 
   const dayCols: Column<WorkRow>[] = [
     { key: 'day', header: 'Day', sticky: true, sort: (r) => r.day, cell: (r) => dayLabel(r.day) },
-    { key: 'user', header: 'User', sort: (r) => r.username.toLowerCase(), cell: (r) => <span className="font-medium text-text">{r.username}</span> },
+    { key: 'user', header: 'User', sort: (r) => r.username.toLowerCase(), cell: (r) => <span className="text-text">{r.username}</span> },
     {
       key: 'pc',
       header: 'PC',
@@ -149,19 +149,16 @@ export function WorkHoursPage() {
           </>
         }
       />
-      <Card className="mb-4 p-4">
+      <Card className="mb-6 p-4">
         <ReportFilterBar filters={filters} period={period} error={error} update={update} />
       </Card>
-      <Banner kind="info" icon={<Info />} title="How it is counted" className="mb-4">
-        {ACTIVE_NOTE} Idle = signed in without using the keyboard or mouse. Times are India time.
-      </Banner>
 
       {q.isError && !data ? (
         <Card>
           <ErrorState error={q.error} onRetry={() => void q.refetch()} />
         </Card>
       ) : (
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-6">
           <Card>
             <CardHeader
               title="Summary per user"
@@ -201,6 +198,9 @@ export function WorkHoursPage() {
           </Card>
         </div>
       )}
+      <Banner kind="info" icon={<Info />} title="How it is counted" className="mt-6">
+        {ACTIVE_NOTE} Idle = signed in without using the keyboard or mouse. Times are India time.
+      </Banner>
     </div>
   )
 }
