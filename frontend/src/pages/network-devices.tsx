@@ -34,7 +34,7 @@ const LIVE = { refetchInterval: 30_000 } as const
 
 function Chip({ label, value, warn }: { label: string; value: string; warn?: boolean }) {
   return (
-    <div className="flex min-w-0 flex-col rounded-md border border-border bg-surface px-3 py-2">
+    <div className="flex min-w-0 flex-col rounded-md bg-surface-2/60 px-4 py-3">
       <span className="truncate text-xs text-muted">{label}</span>
       <span className={warn ? 'text-lg font-semibold text-warn' : 'text-lg font-semibold text-text'}>{value}</span>
     </div>
@@ -48,7 +48,7 @@ function SwitchCard({ s, onOpen }: { s: NetSwitch; onOpen: () => void }) {
     <button
       type="button"
       onClick={onOpen}
-      className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border bg-surface p-3 text-left hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+      className="flex min-w-0 flex-col gap-1.5 rounded-md bg-surface-2/60 p-3 text-left hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
     >
       <span className="flex min-w-0 items-center justify-between gap-2">
         <span className="truncate font-medium text-text">{s.name}</span>
@@ -79,7 +79,7 @@ function RouterCard({ r }: { r: NetRouter }) {
   return (
     <Link
       to="/firewalls"
-      className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border bg-surface p-3 hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+      className="flex min-w-0 flex-col gap-1.5 rounded-md bg-surface-2/60 p-3 hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
     >
       <span className="flex min-w-0 items-center justify-between gap-2">
         <span className="truncate font-medium text-text">{r.name}</span>
@@ -102,7 +102,7 @@ function RouterCard({ r }: { r: NetRouter }) {
 
 function InferredCard({ i }: { i: InferredSwitch }) {
   return (
-    <div className="flex min-w-0 flex-col gap-1 rounded-md border border-dashed border-border-strong bg-surface p-3">
+    <div className="flex min-w-0 flex-col gap-1 rounded-md border border-dashed border-border p-3">
       <span className="flex items-center justify-between gap-2">
         <span className="font-medium text-text">Unmanaged switch</span>
         <StatusBadge status={{ kind: 'info', label: 'Inferred' }} />
@@ -257,7 +257,7 @@ export function NetworkDevicesPage() {
       ) : !d ? (
         <Skeleton className="h-48" />
       ) : (
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-6">
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <Chip label="Switches up / down" value={`${d.summary.switches_up} / ${d.summary.switches_down}`} warn={d.summary.switches_down > 0} />
             <Chip label="Routers up / down" value={`${d.summary.routers_up} / ${d.summary.routers_down}`} warn={d.summary.routers_down > 0} />

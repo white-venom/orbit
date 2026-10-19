@@ -25,7 +25,7 @@ function DeviceLink({ id, hostname, user }: { id: number; hostname: string; user
       to={`/devices/${id}?tab=network`}
       // The row opens the same page on click: don't navigate twice.
       onClick={(e) => e.stopPropagation()}
-      className="font-mono text-[12.5px] font-medium text-link hover:underline"
+      className="font-mono text-[12.5px] text-link hover:underline"
     >
       {hostname}
     </Link>
@@ -142,7 +142,7 @@ export function InternetUsagePage() {
         }
       />
 
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-6">
         <Card>
           <CardHeader
             title="Top sites"
@@ -174,7 +174,7 @@ export function InternetUsagePage() {
           )}
         </Card>
 
-        <div className="grid grid-cols-1 gap-4 2xl:grid-cols-2">
+        <div className="grid grid-cols-1 gap-6 2xl:grid-cols-2">
           <Card className="min-w-0">
             <CardHeader title="Top devices on the internet" description="By the firewall logs: internet traffic only" />
             {s?.source === 'none' ? (
