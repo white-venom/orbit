@@ -72,7 +72,7 @@ export function PowerSchedulesPage() {
       cell: (s) => (
         <div className="flex min-w-0 flex-col">
           <span className="flex min-w-0 items-center gap-2">
-            <span className="truncate font-medium text-text" title={s.name}>
+            <span className="truncate text-text" title={s.name}>
               {s.name}
             </span>
             {s.enabled ? null : (
@@ -97,7 +97,7 @@ export function PowerSchedulesPage() {
       header: 'Devices',
       hideBelow: 'md',
       cell: (s) => (
-        <span className="block max-w-64 truncate" title={targetSummary(s)}>
+        <span className="block max-w-64 truncate text-muted" title={targetSummary(s)}>
           {targetSummary(s)}
         </span>
       ),
@@ -106,7 +106,7 @@ export function PowerSchedulesPage() {
       key: 'next',
       header: 'Next run',
       sort: (s) => (s.enabled ? (s.next_run_at ?? '~') : '~~'),
-      cell: (s) => nextRunLabel(s),
+      cell: (s) => <span className="text-muted">{nextRunLabel(s)}</span>,
       hideBelow: 'md',
     },
     {
