@@ -20,6 +20,7 @@ const DeviceDetailPage = lazy(() => import('@/pages/device-detail').then((m) => 
 // Remote → Files: Orbit's file explorer for one PC.
 const DeviceFilesPage = lazy(() => import('@/pages/device-files').then((m) => ({ default: m.DeviceFilesPage })))
 const PendingPage = lazy(() => import('@/pages/pending').then((m) => ({ default: m.PendingPage })))
+const DuplicatesPage = lazy(() => import('@/pages/duplicates').then((m) => ({ default: m.DuplicatesPage })))
 const RdpPage = lazy(() => import('@/pages/rdp').then((m) => ({ default: m.RdpPage })))
 const LoginsPage = lazy(() => import('@/pages/logins').then((m) => ({ default: m.LoginsPage })))
 const AlertsPage = lazy(() => import('@/pages/alerts').then((m) => ({ default: m.AlertsPage })))
@@ -151,6 +152,16 @@ function Routed() {
             <Suspense fallback={<PageFallback />}>
               <Gate perm="remote.control">
                 <DeviceFilesPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="devices-duplicates"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate perm="devices.view">
+                <DuplicatesPage />
               </Gate>
             </Suspense>
           }
