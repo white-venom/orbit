@@ -30,7 +30,7 @@ import { StatusBadge, StatusText } from '@/components/ui/status'
 import { EmptyState, ErrorState, Freshness, KeyValue, Skeleton } from '@/components/ui/feedback'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { DataTable, type Column } from '@/components/ui/data-table'
-import { Input } from '@/components/ui/form'
+import { Field, Input } from '@/components/ui/form'
 import { Tooltip } from '@/components/ui/tooltip'
 import { ConfirmDialog } from '@/components/ui/dialog'
 import { useToast } from '@/components/ui/toast'
@@ -284,14 +284,37 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
   const [confirm, setConfirm] = useState(false)
   const [purging, setPurging] = useState(false)
   const [editing, setEditing] = useState(false)
+  const [retireReason, setRetireReason] = useState('')
+  const refreshLists = () => {
+    void qc.invalidateQueries({ queryKey: ['devices'] })
+    void qc.invalidateQueries({ queryKey: ['tree'] })
+    void qc.invalidateQueries({ queryKey: ['overview'] })
+    void qc.invalidateQueries({ queryKey: ['security'] })
+  }
   const retire = useMutation({
-    mutationFn: () => api.retireDevice(d.id),
+    mutationFn: () => api.retireDevice(d.id, retireReason),
     onSuccess: () => {
-      toast.success(`${d.hostname} retired`)
-      void qc.invalidateQueries({ queryKey: ['devices'] })
-      void qc.invalidateQueries({ queryKey: ['tree'] })
-      void qc.invalidateQueries({ queryKey: ['overview'] })
-      void qc.invalidateQueries({ queryKey: ['security'] })
+      // Request 120: a misclick can be undone for a minute; the device comes back as it was (room and all).
+      const id = d.id
+      const name = d.hostname
+      toast.success(`${name} retired`, {
+        durationMs: 60_000,
+        action: {
+          label: 'Undo',
+          onClick: () => {
+            api
+              .undoRetire(id)
+              .then(() => {
+                toast.success(`${name} is back`)
+                refreshLists()
+                void qc.invalidateQueries({ queryKey: ['device', id] })
+                navigate(`/devices/${id}`)
+              })
+              .catch((e: unknown) => toast.error(e instanceof Error ? e.message : 'Could not undo the retire'))
+          },
+        },
+      })
+      refreshLists()
       navigate('/devices')
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : 'Could not retire the device'),
@@ -430,9 +453,31 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
       ) : null}
       <ConfirmDialog
         open={confirm}
-        onOpenChange={setConfirm}
+        onOpenChange={(v) => {
+          setConfirm(v)
+          if (!v) setRetireReason('')
+        }}
         title={`Retire ${d.hostname}?`}
-        body="The device is removed from the list and its history is kept. If its agent reports again after being offline (reinstalled, or the PC is switched on again), it comes back under Pending. To remove it for good, uninstall the agent first."
+        body={
+          <div className="flex flex-col gap-3">
+            <p>
+              The device is removed from the list and its history is kept. If its agent reports again after being offline
+              (reinstalled, or the PC is switched on again), it comes back under Pending. To remove it for good, uninstall
+              the agent first. You can undo this for a minute.
+            </p>
+            <Field label="Reason (optional)" help="Saved in the audit log and the device's history.">
+              {(p) => (
+                <Input
+                  {...p}
+                  maxLength={300}
+                  placeholder="e.g. PC replaced, sent for repair"
+                  value={retireReason}
+                  onChange={(e) => setRetireReason(e.target.value)}
+                />
+              )}
+            </Field>
+          </div>
+        }
         confirmLabel="Retire device"
         loading={retire.isPending}
         onConfirm={() => retire.mutate()}

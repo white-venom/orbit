@@ -65,7 +65,7 @@ from ..schemas import (
 )
 from ..scope import SERVING_TYPES, Scope, require_branch, require_manage
 from ..switches import switch_info
-from ..timeutil import iso, parse_ts, utcnow
+from ..timeutil import as_utc, iso, parse_ts, utcnow
 from ..views import (
     activation_detail,
     device_detail,
@@ -980,14 +980,48 @@ def purge_device_route(
     )
 
 
+class RetireIn(BaseModel):
+    reason: str | None = Field(default=None, max_length=300)
+
+
+# Request 120: "Undo" in the dashboard shows for 60 s after Retire; the server allows a little more for a slow click.
+UNDO_RETIRE_SECONDS = 75
+
+
 @router.delete("/{device_id}", status_code=204)
-def retire_device(device_id: int, request: Request, db: DbDep, scope: ScopeDep, user: ManageDep) -> Response:
+def retire_device(
+    device_id: int, request: Request, db: DbDep, scope: ScopeDep, user: ManageDep, body: RetireIn | None = None
+) -> Response:
     d = _get_managed(db, scope, device_id)
     if d.state != "retired":
+        reason = ((body.reason if body else None) or "").strip() or None
         # Retiring a device that still waits for approval turns its request down.
-        _history(db, request, user, "rejected" if d.state == "pending" else "retired", d)
+        _history(db, request, user, "rejected" if d.state == "pending" else "retired", d, note=reason)
         d.state = "retired"
         d.retired_at = utcnow()
-        audit.record(db, request, user, "device.retire", "device", d.id, {"hostname": d.hostname}, commit=False)
+        detail: dict[str, Any] = {"hostname": d.hostname}
+        if reason:
+            detail["reason"] = reason
+        audit.record(db, request, user, "device.retire", "device", d.id, detail, commit=False)
         db.commit()
     return Response(status_code=204)
+
+
+@router.post("/{device_id}/undo-retire", response_model=DeviceSummary)
+def undo_retire(
+    device_id: int, request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep, user: ManageDep
+) -> DeviceSummary:
+    """Undo a Retire within about a minute (request 120): the device goes back to how it was, room and all (an approved
+    device to approved, one that waited for approval back to Pending)."""
+    d = _get_managed(db, scope, device_id)
+    if d.state != "retired" or _is_ignored(d):
+        raise ApiError(409, "not_retired", "This device is not retired, so there is nothing to undo.")
+    if d.retired_at is None or (utcnow() - as_utc(d.retired_at)).total_seconds() > UNDO_RETIRE_SECONDS:
+        raise ApiError(409, "undo_expired", "Undo is only possible for a minute after Retire.")
+    d.state = "approved" if d.approved_at is not None else "pending"
+    d.retired_at = None
+    _history(db, request, user, "restored", d, note="Retire undone")
+    audit.record(db, request, user, "device.retire_undo", "device", d.id, {"hostname": d.hostname}, commit=False)
+    db.commit()
+    db.expire_all()
+    return _summary(db, provider, _get_visible(db, scope, d.id))

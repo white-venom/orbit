@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from conftest import room_id
 from fastapi.testclient import TestClient
 
@@ -275,6 +276,51 @@ def test_manual_add_patch_retire(admin: TestClient) -> None:
     assert all(x["id"] != d["id"] for x in admin.get("/api/devices?limit=500").json()["items"])
     actions = {a["action"] for a in admin.get("/api/audit?action=device").json()["items"]}
     assert {"device.create", "device.update", "device.retire"} <= actions
+
+
+def test_retire_reason_and_undo_within_a_minute(admin: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Request 120: Retire takes a reason (audit + device history); Undo brings the device back as it was (1 minute)."""
+    room = room_id(admin, "BR2", "R2")
+    r = admin.post(
+        "/api/devices", json={"hostname": "BR2-R2-PRN01", "type": "printer", "ip": "10.10.2.31", "room_id": room}
+    )
+    assert r.status_code == 201, r.text
+    d = r.json()
+
+    # Nothing to undo before a retire
+    assert admin.post(f"/api/devices/{d['id']}/undo-retire").json()["code"] == "not_retired"
+
+    r = admin.request("DELETE", f"/api/devices/{d['id']}", json={"reason": "  Clicked by mistake  "})
+    assert r.status_code == 204
+    retire = next(a for a in admin.get("/api/audit?action=device.retire").json()["items"] if a["target_id"] == d["id"])
+    assert retire["detail"]["reason"] == "Clicked by mistake"
+
+    r = admin.post(f"/api/devices/{d['id']}/undo-retire")
+    assert r.status_code == 200, r.text
+    back = admin.get(f"/api/devices/{d['id']}").json()
+    assert back["state"] == "approved" and back["room_id"] == room
+    actions = {a["action"] for a in admin.get("/api/audit?action=device").json()["items"]}
+    assert "device.retire_undo" in actions
+
+    # A pending device goes back to Pending; a retire without a body still works
+    pending = admin.get("/api/devices?state=pending&limit=500").json()["items"]
+    p = next(x for x in pending if x["type"] != "unknown")
+    assert admin.delete(f"/api/devices/{p['id']}").status_code == 204
+    assert admin.post(f"/api/devices/{p['id']}/undo-retire").status_code == 200
+    assert admin.get(f"/api/devices/{p['id']}").json()["state"] == "pending"
+
+    # After the minute, Undo is refused
+    import app.routers.devices as devices_router
+
+    monkeypatch.setattr(devices_router, "UNDO_RETIRE_SECONDS", -1)
+    assert admin.delete(f"/api/devices/{d['id']}").status_code == 204
+    r = admin.post(f"/api/devices/{d['id']}/undo-retire")
+    assert r.status_code == 409 and r.json()["code"] == "undo_expired"
+    assert admin.get(f"/api/devices/{d['id']}").json()["state"] == "retired"
+
+    # The reason is limited to 300 characters
+    r = admin.request("DELETE", f"/api/devices/{p['id']}", json={"reason": "x" * 301})
+    assert r.status_code == 422
 
 
 def test_room_delete_blocked_when_devices(admin: TestClient) -> None:

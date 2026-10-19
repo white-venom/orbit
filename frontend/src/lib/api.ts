@@ -257,7 +257,11 @@ export const api = {
     patch<DeviceDetail>(`/devices/${id}`, b),
   /** Re-apply the placement rules to this server's RDP clients that have no room yet. */
   applyServesRule: (id: number, dryRun: boolean) => post<ServesRuleResult>(`/devices/${id}/serves-rule`, { dry_run: dryRun }),
-  retireDevice: (id: number) => del<void>(`/devices/${id}`),
+  /** Request 120: the optional reason goes to the audit log and the device's history. */
+  retireDevice: (id: number, reason?: string) =>
+    reason?.trim() ? request<void>('DELETE', `/devices/${id}`, { reason: reason.trim() }) : del<void>(`/devices/${id}`),
+  /** Undo a Retire within about a minute: the device comes back as it was (409 undo_expired after that). */
+  undoRetire: (id: number) => post<DeviceSummary>(`/devices/${id}/undo-retire`),
   /** Delete a RETIRED device and all its related rows (super admin + "confirm it's you"; the hostname must match). */
   purgeDevice: (id: number, confirm_hostname: string) =>
     post<PurgeResult>(`/devices/${id}/purge`, { confirm_hostname }),

@@ -76,6 +76,18 @@ test.describe('screens', () => {
     await page.keyboard.press('Escape')
     await expect(confirm).toBeHidden()
 
+    // Request 120: a reason box, and Undo for a minute brings the device back as it was
+    await page.getByRole('button', { name: 'Retire' }).click()
+    await confirm.getByLabel('Reason (optional)').fill('Clicked by mistake')
+    await confirm.getByRole('button', { name: 'Retire device' }).click()
+    await expect(page.getByRole('heading', { level: 1, name: 'Devices' })).toBeVisible()
+    const retired = page.getByRole('status').filter({ hasText: 'HO-SR-RDP01 retired' })
+    await retired.getByRole('button', { name: 'Undo' }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'HO-SR-RDP01 is back' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'HO-SR-RDP01' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Retire' })).toBeVisible()
+    await settle(page)
+
     await page.getByRole('tab', { name: /^Network/ }).click()
     await expect(page.getByRole('tabpanel').locator('tbody tr').first()).toBeVisible()
     await page.getByRole('tab', { name: /^Open ports/ }).click()
