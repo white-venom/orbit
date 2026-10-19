@@ -404,7 +404,7 @@ export function SoftwarePage() {
       cell: (p) => (
         <div className="flex items-center justify-end gap-1">
           {canInstall && p.is_active ? (
-            <Button size="sm" variant="primary" icon={<Download />} onClick={() => setInstalling(p)} aria-label={`Install ${p.name} ${p.version} on devices`}>
+            <Button size="sm" icon={<Download />} onClick={() => setInstalling(p)} aria-label={`Install ${p.name} ${p.version} on devices`}>
               Install on…
             </Button>
           ) : null}
