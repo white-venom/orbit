@@ -367,7 +367,7 @@ export function ScriptsPage() {
       cell: (s) => (
         <div className="flex items-center justify-end gap-1">
           {canRun && s.is_active ? (
-            <Button size="sm" variant="primary" icon={<Play />} onClick={() => setRunning(s)} aria-label={`Run ${s.name} on devices`}>
+            <Button size="sm" icon={<Play />} onClick={() => setRunning(s)} aria-label={`Run ${s.name} on devices`}>
               Run on…
             </Button>
           ) : null}
