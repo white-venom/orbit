@@ -481,8 +481,11 @@ export function CompliancePage() {
   ]
 
   const tiles = s ? (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6" data-print-block>
+    // One quiet card for the key numbers (hairlines between them, not a box each), as on the Overview and Security.
+    <Card className="overflow-hidden" data-print-block>
+    <div className="-mb-px -mr-px grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
       <StatTile
+        flat
         label="PCs and servers"
         icon={<FileCheck />}
         value={s.devices}
@@ -492,6 +495,7 @@ export function CompliancePage() {
         ]}
       />
       <StatTile
+        flat
         label={linux ? 'Updates pending' : 'Windows updates pending'}
         icon={<RefreshCw />}
         value={s.updates.pending + s.updates.overdue}
@@ -503,6 +507,7 @@ export function CompliancePage() {
         ]}
       />
       <StatTile
+        flat
         label="Antivirus off or outdated"
         icon={<ShieldCheck />}
         value={s.antivirus.off + s.antivirus.outdated}
@@ -515,6 +520,7 @@ export function CompliancePage() {
         ]}
       />
       <StatTile
+        flat
         label="Disk not encrypted"
         icon={<HardDrive />}
         value={s.encryption.off}
@@ -525,6 +531,7 @@ export function CompliancePage() {
         ]}
       />
       <StatTile
+        flat
         label={`More than ${data?.max_local_admins ?? 2} local admins`}
         icon={<UserCog />}
         value={s.local_admins.too_many}
@@ -535,6 +542,7 @@ export function CompliancePage() {
         ]}
       />
       <StatTile
+        flat
         label="Screen lock off or too long"
         icon={<Lock />}
         value={s.screen_lock.off + s.screen_lock.long}
@@ -546,6 +554,7 @@ export function CompliancePage() {
         ]}
       />
       <StatTile
+        flat
         label={linux ? 'Firewall off' : 'Windows Firewall off'}
         icon={<BrickWall />}
         value={s.firewall.off}
@@ -556,6 +565,7 @@ export function CompliancePage() {
         ]}
       />
       <StatTile
+        flat
         label="Windows not activated"
         icon={<KeyRound />}
         value={s.activation.not_licensed}
@@ -567,12 +577,14 @@ export function CompliancePage() {
         ]}
       />
       <StatTile
+        flat
         label={`Failed logins, ${data?.login_days ?? 30} days`}
         icon={<LogIn />}
         value={s.failed_logins}
         parts={[{ kind: 'info', label: 'logins', value: s.logins }]}
       />
       <StatTile
+        flat
         label="Risky open ports"
         icon={<Plug />}
         value={s.risky_port_devices}
@@ -580,12 +592,14 @@ export function CompliancePage() {
         parts={[{ kind: 'crit', label: 'with a critical port', value: s.risky_port_critical }]}
       />
       <StatTile
+        flat
         label={linux ? 'Operating systems' : 'Windows versions'}
         icon={<AppWindow />}
         value={s.os.length}
         parts={s.os.slice(0, 3).map((o) => ({ kind: 'info' as const, label: o.name, value: o.count }))}
       />
       <StatTile
+        flat
         label={`Silent over ${data?.not_reporting_hours ?? 24} hours`}
         icon={<Unplug />}
         value={s.not_reporting}
@@ -593,6 +607,7 @@ export function CompliancePage() {
       />
       {rx ? (
         <StatTile
+          flat
           label="Restrictions compliant"
           icon={<ShieldBan />}
           value={rx.summary.compliant}
@@ -608,6 +623,7 @@ export function CompliancePage() {
         />
       ) : null}
     </div>
+    </Card>
   ) : (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
       {Array.from({ length: 6 }).map((_, i) => (
