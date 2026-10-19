@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| orbit-65 | Upload the signed Orbit-Release-0.7.1.zip and "Use for new installs" 0.7.1 (user: "upload tu kar de"); then Orbit Setup 0.7.1 -UploadOnly | 2026-10-19 |
+| — (free) | Last (orbit-65): PC Helper 0.7.1 uploaded + used for new installs; Orbit Setup 0.7.1 on /get and https://orbitsetup.vercel.app | 2026-10-19 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
@@ -90,6 +90,7 @@
 ## Log (newest first; one line per finished item)
 | When | Who | Done |
 |---|---|---|
+| 2026-10-19 | orbit-65 | **PC Helper 0.7.1 released.** The user signed `Orbit-Release-0.7.1.zip` (key 3ae7a2c9a01a78c3, installer SHA-256 acbaf5e3…); orbit-65 uploaded it at the user's request (HTTP 201, checked, update + installer added) and set "Use for new installs" = 0.7.1 (latest_version 0.7.1). Orbit Setup 0.7.1 (007986404acb…) copied to the VM (/get, old 0.2.6 removed) and published on https://orbitsetup.vercel.app (download SHA checked). Automatic updates will start a 0.7.1 run; its pilot list is still the lab VMs (the user to pick 2 online non-trading PCs). |
 | 2026-10-19 | orbit-65 | **Orbit Setup 0.7.1 built in the main folder (a06bf9d, agent/VERSION 0.7.1)**: `Downloads\Orbit-Setup-0.7.1.exe` (SHA-256 007986404acb…) + tray `Orbit.exe` (cb79139b…) in `agent\installer\bin\tray`; root CA E24E9CBB…, update key 3ae7a2c9a01a78c3. Next, the user: `New-OrbitRelease.ps1` (passphrase), Upload release, Use for new installs; then `-UploadOnly` of this exe and the public page. Automatic updates' pilot list should name 2 online non-trading PCs (0.7.0 stalled on the off lab VMs). |
 | 2026-10-19 | orbit-65 | **Pilot downloads block on DESKTOP-I0ICHHL: cause found (read-only, job 37, script "Check browser policy keys (read-only)" left in the library).** The key ACLs are normal (SYSTEM full control, opens for write); Chrome's key has DownloadRestrictions, Edge's has none; Brave / Firefox keys absent. The PC runs **360 Total Security** next to Defender: its self-protection blocks other programs' writes to browser settings, which gives "unauthorized" at SetValue. Fix on the PC: add Orbit to 360's trusted list or remove 360 (the user / IT). Agent follow-up for 0.7.1: name the failing key and keep applying the other browsers. |
 | 2026-10-19 | orbit-9c | **Live: 0.6.11 deployed** (`ccba11b`, merged into main; dashboard + one test, no migration, MeshCentral not restarted): UI tidy batch 3 (RDP, Placement, Lines; nothing removed or renamed), the timing-proof `test_serves_branch` test. Full suites: backend 1,557, vitest 693, Playwright 247/247. Live checks: health 0.6.11 on both IPs, /rdp /placement /lines 200, MeshLink OK, MeshTls OK. `last-good.txt` = `ccba11b`. Lock released. |
