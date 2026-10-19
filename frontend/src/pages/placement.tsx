@@ -183,8 +183,6 @@ export function PlacementPage() {
         </Banner>
       ) : null}
 
-      {isSuperAdmin ? <IpRangeSwitch /> : null}
-
       {/* Chips: counts first; a click filters the list. */}
       <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Filter by placement">
         <ChipButton
@@ -245,6 +243,9 @@ export function PlacementPage() {
         )}
       </Card>
 
+      {/* The setting comes after the list: the page leads with what needs a look. */}
+      {isSuperAdmin ? <IpRangeSwitch /> : null}
+
       {open ? <PlacementDialog deviceId={open.device_id} title={open.alias || open.hostname} onClose={() => setOpen(null)} /> : null}
     </div>
   )
@@ -259,7 +260,7 @@ function IpRangeSwitch() {
   })
   if (!settings.data) return null
   return (
-    <Card className="mb-4 p-3">
+    <div className="mt-6 border-t border-border px-1 pt-4">
       <Checkbox
         checked={settings.data.use_ip_ranges}
         disabled={m.isPending}
@@ -272,7 +273,7 @@ function IpRangeSwitch() {
           {m.error instanceof Error ? m.error.message : 'Could not save'}
         </p>
       ) : null}
-    </Card>
+    </div>
   )
 }
 

@@ -26,9 +26,10 @@ function StackBar({ label, segs, machine }: { label: string; segs: StackSegment[
   const users = stackTotal(segs)
   const rest = machine !== null ? Math.max(0, Math.min(100, machine) - users) : 0
   const summary = `${label} ${formatPct(machine)}: ${segs.map((x) => `${x.label} ${formatShare(x.value)}`).join(', ') || 'no user load'}`
+  // "contents": the label and the bar are two cells of the tile's bar grid (they line up with the CPU / RAM meters).
   return (
-    <div className="flex items-center gap-1.5">
-      <span className="w-7 shrink-0 text-xs text-subtle">{label}</span>
+    <div className="contents">
+      <span className="text-xs text-subtle">{label}</span>
       <div role="img" aria-label={summary} className="flex h-2 min-w-0 flex-1 overflow-hidden rounded-sm bg-surface-3">
         {segs.map((x) => (
           <span
@@ -118,8 +119,10 @@ function ServerTile({ s }: { s: RdpServer }) {
     <Link
       to={`/devices/${s.id}?tab=users`}
       className={cn(
-        'flex min-w-0 flex-col gap-1.5 rounded-lg border border-l-4 border-border bg-surface p-3 transition-colors duration-[120ms] hover:border-border-strong hover:bg-surface-2',
-        HEALTH_BORDER[health],
+        'flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-surface p-3 transition-colors duration-[120ms] hover:border-border-strong hover:bg-surface-2',
+        // Only a host that needs a look gets the coloured edge; healthy ones stay quiet.
+        // (+3 px padding on quiet tiles keeps their text in line with the 4 px edge of the others).
+        health === 'ok' ? 'pl-[15px]' : ['border-l-4', HEALTH_BORDER[health]],
       )}
       data-health={health}
       aria-label={`${s.hostname} ${total} ${total === 1 ? 'session' : 'sessions'}${s.online === 'offline' ? ', offline' : ''}`}
@@ -131,27 +134,27 @@ function ServerTile({ s }: { s: RdpServer }) {
         <div className="min-w-0 flex-1">
           <div className="break-words text-sm font-semibold leading-tight">{alias || s.hostname}</div>
           {alias ? <div className="break-all font-mono text-xs text-muted">{s.hostname}</div> : null}
+          <div className="mt-0.5 text-xs text-subtle">
+            {s.branch_name ? (
+              <>
+                {s.branch_name}
+                {s.room_name ? <span> → </span> : null}
+                {s.room_name}
+              </>
+            ) : (
+              <span>No branch yet</span>
+            )}
+            {s.primary_ip ? <span className="font-mono"> · {s.primary_ip}</span> : null}
+          </div>
+          {/* Not a rack RDP server: say what it is (a shared PC, or a PC / server someone works on over RDP now). */}
+          {s.type !== 'rdp_server' ? <div className="text-xs text-muted">{deviceTypeLabel[s.type]}</div> : null}
         </div>
       </div>
-      <div className="text-xs text-muted">
-        {s.branch_name ? (
-          <>
-            {s.branch_name}
-            {s.room_name ? <span className="text-subtle"> → </span> : null}
-            {s.room_name}
-          </>
-        ) : (
-          <span className="text-subtle">No branch yet</span>
-        )}
-        {s.primary_ip ? <span className="font-mono text-subtle"> · {s.primary_ip}</span> : null}
-      </div>
-      {/* Not a rack RDP server: say what it is (a shared PC, or a PC / server someone works on over RDP now). */}
-      {s.type !== 'rdp_server' ? <div className="text-xs text-muted">{deviceTypeLabel[s.type]}</div> : null}
       {s.online === 'offline' ? (
         <div className="text-sm font-medium text-crit">Offline</div>
       ) : (
         <div className="flex flex-wrap items-baseline gap-x-1.5 text-xs">
-          <span className="text-lg font-semibold">{total}</span>
+          <span className="text-lg font-semibold tabular-nums">{total}</span>
           <span className="text-subtle">{total === 1 ? 'session:' : 'sessions:'}</span>
           <span className={s.sessions_active ? 'text-ok' : 'text-subtle'}>{s.sessions_active} active</span>
           <span className="text-subtle">·</span>
@@ -160,26 +163,27 @@ function ServerTile({ s }: { s: RdpServer }) {
           <span className="text-subtle">{s.sessions_disconnected} disconnected</span>
         </div>
       )}
-      <div className="flex flex-col gap-1">
-        <div className="text-xs text-muted">CPU {formatPct(s.cpu_pct)}</div>
+      {/* Value beside its bar (two rows instead of four), and one grid for every bar on the tile so they line up. */}
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1.5 text-xs text-muted">
+        <span className="tabular-nums">CPU {formatPct(s.cpu_pct)}</span>
         <MeterBar pct={s.cpu_pct} health={loadLevel(s.cpu_pct)} />
-        <div className="text-xs text-muted">{ramText(s)}</div>
+        <span className="tabular-nums">{ramText(s)}</span>
         <MeterBar pct={s.ram_pct} health={loadLevel(s.ram_pct)} />
+        {loads.length > 0 ? (
+          <Tooltip content={<LoadLegend s={s} cpu={cpu} ram={ram} cpuMeasured={cpuMeasured} />}>
+            <div className="col-span-2 grid grid-cols-subgrid items-center gap-y-1">
+              {cpuMeasured ? <StackBar label="CPU" segs={cpu} machine={s.cpu_pct} /> : null}
+              <StackBar label="RAM" segs={ram} machine={s.ram_pct} />
+              {top ? (
+                <div className="col-span-2 break-words text-xs text-subtle">
+                  Top: {top.username} · {cpuMeasured ? formatShare(top.cpu_pct) : `RAM ${formatShare(top.mem_pct)}`}
+                </div>
+              ) : null}
+            </div>
+          </Tooltip>
+        ) : null}
       </div>
-      {loads.length > 0 ? (
-        <Tooltip content={<LoadLegend s={s} cpu={cpu} ram={ram} cpuMeasured={cpuMeasured} />}>
-          <div className="flex flex-col gap-1">
-            {cpuMeasured ? <StackBar label="CPU" segs={cpu} machine={s.cpu_pct} /> : null}
-            <StackBar label="RAM" segs={ram} machine={s.ram_pct} />
-            {top ? (
-              <div className="break-words text-xs text-muted">
-                Top: {top.username} · {cpuMeasured ? formatShare(top.cpu_pct) : `RAM ${formatShare(top.mem_pct)}`}
-              </div>
-            ) : null}
-          </div>
-        </Tooltip>
-      ) : null}
-      {s.serves_branch_name ? <div className="break-words text-xs text-muted">Serves {s.serves_branch_name}</div> : null}
+      {s.serves_branch_name ? <div className="break-words text-xs text-subtle">Serves {s.serves_branch_name}</div> : null}
     </Link>
   )
 }
