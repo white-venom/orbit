@@ -1,6 +1,29 @@
 // Request 118: the rollout dialog's suggested stage and its two test PCs.
 import { describe, expect, it } from 'vitest'
-import { nextStage, suggestTestPcs, type PickableDevice } from './agent-updates'
+import { newestManualIds, nextStage, nextStageOffer, suggestTestPcs, type PickableDevice } from './agent-updates'
+
+describe('nextStageOffer (step B)', () => {
+  const base = { kind: 'update' as const, automatic: false, devices_governed: 2, devices_updated: 2, devices_failed: 0 }
+  it('offers the next stage once every device updated and none failed', () => {
+    expect(nextStageOffer({ ...base, target: 'devices' })).toEqual({ label: 'Next: one room', ready: true, why: 'All 2 updated, none failed' })
+    expect(nextStageOffer({ ...base, target: 'rooms' })?.label).toBe('Next: all devices')
+  })
+  it('waits while devices are still updating or one failed, and offers nothing after all devices', () => {
+    expect(nextStageOffer({ ...base, target: 'devices', devices_updated: 1 })).toMatchObject({ ready: false, why: 'Waiting: 1 of 2 updated' })
+    expect(nextStageOffer({ ...base, target: 'devices', devices_failed: 1 })?.ready).toBe(false)
+    expect(nextStageOffer({ ...base, target: 'all' })).toBeNull()
+    expect(nextStageOffer({ ...base, target: 'devices', automatic: true })).toBeNull()
+  })
+  it('only the newest manual update rollout of a version offers it', () => {
+    const rows = [
+      { id: 1, version: '0.7.0', kind: 'update' as const, automatic: false, platform: 'windows' as const, created_at: '2026-10-19T08:00:00Z' },
+      { id: 2, version: '0.7.0', kind: 'update' as const, automatic: false, platform: 'windows' as const, created_at: '2026-10-19T09:00:00Z' },
+      { id: 3, version: '0.7.0', kind: 'update' as const, automatic: true, platform: 'windows' as const, created_at: '2026-10-19T10:00:00Z' },
+      { id: 4, version: '0.6.9', kind: 'update' as const, automatic: false, platform: 'windows' as const, created_at: '2026-10-18T09:00:00Z' },
+    ]
+    expect([...newestManualIds(rows)].sort()).toEqual([2, 4])
+  })
+})
 
 const r = (target: 'devices' | 'rooms' | 'branches' | 'all', extra: Record<string, unknown> = {}) => ({
   version: '0.7.0',

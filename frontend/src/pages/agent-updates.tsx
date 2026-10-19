@@ -21,7 +21,9 @@ import {
   latestFor,
   linuxAgentNote,
   locationLabel,
+  newestManualIds,
   nextStage,
+  nextStageOffer,
   notCheckingInHint,
   pickableDevices,
   STAGE_LABELS,
@@ -573,6 +575,7 @@ export function AgentUpdatesPage() {
     },
   ]
 
+  const newestManual = newestManualIds(page?.rollouts ?? [])
   const rolloutCols: Column<AgentRollout>[] = [
     {
       key: 'version',
@@ -697,6 +700,27 @@ export function AgentUpdatesPage() {
               {r.paused ? 'Resume' : 'Pause'}
             </Button>
           ) : null}
+          {/* Request 118 step B: the newest manual rollout of a version offers its next stage once it went well. */}
+          {(() => {
+            const offer = newestManual.has(r.id) ? nextStageOffer(r) : null
+            if (!offer) return null
+            return (
+              <Tooltip content={offer.why}>
+                <span className="inline-flex">
+                  <Button
+                    size="sm"
+                    variant={offer.ready ? 'primary' : 'secondary'}
+                    icon={<Rocket />}
+                    disabled={!offer.ready}
+                    onClick={() => setDialog({ version: r.version, platform: r.platform ?? 'windows', kind: 'update' })}
+                    aria-label={`${offer.label} for ${r.version}. ${offer.why}`}
+                  >
+                    {offer.label}
+                  </Button>
+                </span>
+              </Tooltip>
+            )
+          })()}
         </span>
       ),
     },

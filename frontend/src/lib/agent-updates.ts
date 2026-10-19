@@ -407,6 +407,32 @@ export function nextStage(rollouts: Pick<AgentRollout, 'version' | 'kind' | 'tar
   return mine.some((r) => r.target === 'devices') ? 2 : 1
 }
 
+/** Step B: what the "Next stage" button on a manual update rollout offers (null: none, e.g. it went to all devices).
+ *  ready: every device it decides for runs the version and none failed, so the admin can OK the next stage. */
+export function nextStageOffer(
+  r: Pick<AgentRollout, 'kind' | 'target' | 'automatic' | 'devices_governed' | 'devices_updated' | 'devices_failed'>,
+): { label: string; ready: boolean; why: string } | null {
+  if (r.kind !== 'update' || r.automatic || r.target === 'all') return null
+  const label = r.target === 'devices' ? 'Next: one room' : 'Next: all devices'
+  if (r.devices_failed > 0) return { label, ready: false, why: `${r.devices_failed} failed: look at them first` }
+  if (r.devices_governed === 0 || r.devices_updated < r.devices_governed) {
+    return { label, ready: false, why: `Waiting: ${r.devices_updated} of ${r.devices_governed} updated` }
+  }
+  return { label, ready: true, why: `All ${r.devices_updated} updated, none failed` }
+}
+
+/** The newest manual update rollout of each version and platform: only that row offers the next stage. */
+export function newestManualIds(rollouts: Pick<AgentRollout, 'id' | 'version' | 'kind' | 'automatic' | 'platform' | 'created_at'>[]): Set<number> {
+  const best = new Map<string, Pick<AgentRollout, 'id' | 'created_at'>>()
+  for (const r of rollouts) {
+    if (r.kind !== 'update' || r.automatic) continue
+    const key = `${r.platform ?? 'windows'}|${r.version}`
+    const cur = best.get(key)
+    if (!cur || r.created_at > cur.created_at || (r.created_at === cur.created_at && r.id > cur.id)) best.set(key, r)
+  }
+  return new Set([...best.values()].map((r) => r.id))
+}
+
 const TEST_ROOM = /\b(lab|test)/i
 
 /** Stage 1: two PCs to try a version on first. PCs in a lab or test room, else the first two by name. */
