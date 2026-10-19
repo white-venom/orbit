@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-9c, ~16:12): 0.6.10 deployed (`d17da4c` = main) | 2026-10-19 16:12 |
+| orbit-65 | Phase 3 pilot (user approved, 19 Oct): read-only PC Helper 0.7.0 rollout check, then one pilot room gets the USB / phones / downloads / clipboard blocks (profile "Pilot blocks", room assignment only). Before: 0.6.10 deployed by orbit-9c (`d17da4c`) | 2026-10-19 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
