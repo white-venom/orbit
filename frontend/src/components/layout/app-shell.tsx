@@ -1,7 +1,8 @@
 import { useEffect, useState, type ComponentType } from 'react'
-import { NavLink, Outlet } from 'react-router-dom'
+import { matchPath, NavLink, Outlet, useLocation } from 'react-router-dom'
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import {
+  ChevronDown,
   PanelLeftClose,
   PanelLeftOpen,
   AppWindow,
@@ -142,8 +143,32 @@ function OrbitMark({ className }: { className?: string }) {
   )
 }
 
+// The sections the user closed (Network, Control, Reports, Admin), kept in this browser only. Every section starts open.
+const CLOSED_KEY = 'orbit.nav.closed'
+
+function readClosed(): string[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(CLOSED_KEY) ?? '[]')
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
 function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: () => void }) {
   const { can, isSuperAdmin } = useAuth()
+  const { pathname } = useLocation()
+  const [closed, setClosed] = useState<string[]>(readClosed)
+  const toggle = (section: string) =>
+    setClosed((xs) => {
+      const next = xs.includes(section) ? xs.filter((x) => x !== section) : [...xs, section]
+      try {
+        localStorage.setItem(CLOSED_KEY, JSON.stringify(next))
+      } catch {
+        // private window or blocked storage: the choice just isn't remembered
+      }
+      return next
+    })
   // Only ask for the pending count when the user may see it; otherwise every page load is a 403.
   const pending = usePending(can('devices.manage'))
   const pendingCount = can('devices.manage') ? (pending.data?.total ?? 0) : 0
@@ -161,53 +186,77 @@ function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: (
           i.superOnly ? isSuperAdmin : i.anyPerm ? i.anyPerm.some((p) => can(p)) : !i.perm || can(i.perm),
         )
         if (items.length === 0) return null
+        const counts = { pending: pendingCount, alerts: alertCount, usb_requests: usbRequestCount }
+        const section = group.section
+        // A section opens and closes like a drop-down; the one holding the current page always stays open. With the
+        // sidebar folded to icons there are no headings, so every icon shows.
+        const holdsCurrent = items.some((i) => matchPath({ path: i.to, end: i.to === '/' }, pathname))
+        const open = !section || collapsed || holdsCurrent || !closed.includes(section)
+        const hiddenCount = open ? 0 : items.reduce((n, i) => n + (i.badge ? counts[i.badge] : 0), 0)
+        const listId = `nav-section-${gi}`
+        const links = items.map((item) => {
+          const Icon = item.icon
+          const count = item.badge ? counts[item.badge] : 0
+          const link = (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.to === '/'}
+              onClick={onNavigate}
+              className={({ isActive }) =>
+                cn(
+                  'relative flex h-9 items-center gap-2.5 rounded-md px-2.5 text-base text-muted transition-colors duration-[120ms] hover:bg-surface-2 hover:text-text',
+                  isActive && 'bg-surface-2 font-medium text-text before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-primary',
+                  collapsed && 'justify-center px-0',
+                )
+              }
+            >
+              <Icon className="size-[18px] shrink-0" />
+              {!collapsed ? <span className="flex-1 truncate">{item.label}</span> : <span className="sr-only">{item.label}</span>}
+              {count > 0 ? (
+                <span
+                  className={cn(
+                    'rounded-sm bg-warn-soft px-1.5 text-xs font-medium text-warn',
+                    collapsed && 'absolute -right-0.5 -top-0.5 px-1',
+                  )}
+                  aria-label={`${count} ${item.badge ? BADGE_LABEL[item.badge] : 'pending'}`}
+                  data-testid={item.badge ? `nav-badge-${item.badge}` : undefined}
+                >
+                  {count}
+                </span>
+              ) : null}
+            </NavLink>
+          )
+          return collapsed ? (
+            <Tooltip key={item.to} content={item.label} side="right">
+              {link}
+            </Tooltip>
+          ) : (
+            link
+          )
+        })
         return (
           <div key={gi} className="flex flex-col gap-0.5">
-            {group.section && !collapsed ? (
-              <div className="px-2.5 pb-1 text-xs font-medium uppercase tracking-[0.04em] text-subtle">{group.section}</div>
+            {section && !collapsed ? (
+              <button
+                type="button"
+                aria-expanded={open}
+                aria-controls={listId}
+                disabled={holdsCurrent}
+                title={holdsCurrent ? 'The page you are on is in this section' : undefined}
+                onClick={() => toggle(section)}
+                className="flex items-center gap-1 rounded-md px-2.5 pb-1 text-left text-xs font-medium uppercase tracking-[0.04em] text-subtle hover:text-text disabled:cursor-default disabled:hover:text-subtle"
+              >
+                <span className="flex-1">{section}</span>
+                {hiddenCount > 0 ? (
+                  <span className="rounded-sm bg-warn-soft px-1.5 normal-case tracking-normal text-warn">{hiddenCount}</span>
+                ) : null}
+                <ChevronDown className={cn('size-3.5 shrink-0 transition-transform duration-[120ms]', !open && '-rotate-90')} aria-hidden />
+              </button>
             ) : null}
-            {items.map((item) => {
-              const Icon = item.icon
-              const counts = { pending: pendingCount, alerts: alertCount, usb_requests: usbRequestCount }
-              const count = item.badge ? counts[item.badge] : 0
-              const link = (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.to === '/'}
-                  onClick={onNavigate}
-                  className={({ isActive }) =>
-                    cn(
-                      'relative flex h-9 items-center gap-2.5 rounded-md px-2.5 text-base text-muted transition-colors duration-[120ms] hover:bg-surface-2 hover:text-text',
-                      isActive && 'bg-surface-2 font-medium text-text before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-primary',
-                      collapsed && 'justify-center px-0',
-                    )
-                  }
-                >
-                  <Icon className="size-[18px] shrink-0" />
-                  {!collapsed ? <span className="flex-1 truncate">{item.label}</span> : <span className="sr-only">{item.label}</span>}
-                  {count > 0 ? (
-                    <span
-                      className={cn(
-                        'rounded-sm bg-warn-soft px-1.5 text-xs font-medium text-warn',
-                        collapsed && 'absolute -right-0.5 -top-0.5 px-1',
-                      )}
-                      aria-label={`${count} ${item.badge ? BADGE_LABEL[item.badge] : 'pending'}`}
-                      data-testid={item.badge ? `nav-badge-${item.badge}` : undefined}
-                    >
-                      {count}
-                    </span>
-                  ) : null}
-                </NavLink>
-              )
-              return collapsed ? (
-                <Tooltip key={item.to} content={item.label} side="right">
-                  {link}
-                </Tooltip>
-              ) : (
-                link
-              )
-            })}
+            <div id={listId} className={cn('flex flex-col gap-0.5', !open && 'hidden')}>
+              {links}
+            </div>
           </div>
         )
       })}
