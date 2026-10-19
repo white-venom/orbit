@@ -60,12 +60,13 @@ function useNow(ms = 30_000): number {
 }
 
 /** The Security page's tile: "Restrictions compliant: N of M" (devices that get a policy). */
-export function RestrictionsTile({ counts }: { counts: SecurityFleet['restrictions'] | undefined }) {
+export function RestrictionsTile({ counts, flat }: { counts: SecurityFleet['restrictions'] | undefined; flat?: boolean }) {
   const { can } = useAuth()
   const open = can('restrictions.view') || can('restrictions.assign') || can('restrictions.unlock')
   const link = (state: string) => (open ? `/control/restrictions?tab=compliance&state=${state}` : undefined)
   return (
     <StatTile
+      flat={flat}
       label="Restrictions compliant"
       icon={<ShieldBan />}
       loading={!counts}

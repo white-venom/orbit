@@ -213,10 +213,13 @@ export function SecurityPage() {
         </Card>
       ) : (
         <>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
+          {/* One quiet card for the key numbers (hairlines between them, not a box each), as on the Overview. */}
+          <Card className="overflow-hidden">
+          <div className="-mb-px -mr-px grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
             <StatTile
               label="Devices with issues"
               icon={<ShieldAlert />}
+              flat
               loading={!tiles}
               value={tiles?.withIssues}
               of={tiles?.devices}
@@ -233,6 +236,7 @@ export function SecurityPage() {
             <StatTile
               label="Antivirus off or outdated"
               icon={<ShieldCheck />}
+              flat
               loading={!tiles}
               value={tiles?.antivirusBad}
               of={tiles?.windowsDevices}
@@ -250,6 +254,7 @@ export function SecurityPage() {
             <StatTile
               label="Updates pending"
               icon={<RefreshCw />}
+              flat
               loading={!tiles}
               value={tiles?.updatesPending}
               of={tiles?.devices}
@@ -266,6 +271,7 @@ export function SecurityPage() {
             <StatTile
               label="Windows not activated"
               icon={<KeyRound />}
+              flat
               loading={!tiles}
               value={tiles?.activationBad}
               of={tiles?.windowsDevices}
@@ -282,6 +288,7 @@ export function SecurityPage() {
             <StatTile
               label="Devices with risky ports"
               icon={<Plug />}
+              flat
               loading={!tiles}
               value={tiles?.riskyPortDevices}
               to="/security?kind=risky_port"
@@ -300,6 +307,7 @@ export function SecurityPage() {
                 <StatTile
                   label="Disk not encrypted"
                   icon={<HardDrive />}
+                  flat
                   loading={!tiles}
                   value={tiles?.status?.encryption.bad}
                   of={tiles?.devices}
@@ -309,6 +317,7 @@ export function SecurityPage() {
                 <StatTile
                   label="Screen lock off or too long"
                   icon={<Lock />}
+                  flat
                   loading={!tiles}
                   value={tiles?.status?.screenLock.bad}
                   of={tiles?.windowsDevices}
@@ -326,6 +335,7 @@ export function SecurityPage() {
                 <StatTile
                   label={tiles && tiles.linux > 0 ? 'Firewall off' : 'Windows Firewall off'}
                   icon={<BrickWall />}
+                  flat
                   loading={!tiles}
                   value={tiles?.status?.firewall.bad}
                   of={tiles?.devices}
@@ -335,6 +345,7 @@ export function SecurityPage() {
                 <StatTile
                   label={`More than ${tiles?.status?.admins.limit ?? 2} local admins`}
                   icon={<UserCog />}
+                  flat
                   loading={!tiles}
                   value={tiles?.status?.admins.bad}
                   of={tiles?.devices}
@@ -344,8 +355,9 @@ export function SecurityPage() {
               </>
             ) : null}
             {/* Phase 3: "Restrictions: N of M PCs compliant" (an older backend sends no counts: no tile). */}
-            {!data || data.restrictions ? <RestrictionsTile counts={data?.restrictions ?? undefined} /> : null}
+            {!data || data.restrictions ? <RestrictionsTile counts={data?.restrictions ?? undefined} flat /> : null}
           </div>
+          </Card>
 
           <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
             <Card className="self-start">

@@ -245,10 +245,13 @@ function FirewallCard({
             </div>
           </div>
         ) : null}
-        {/* Request 53: read live from the firewall's API (read-only login; without one the panel says what to do). */}
-        <div>
-          <FirewallPanelButton fwId={f.id} name={f.name} />
-        </div>
+        {/* Request 53: read live from the firewall's API (read-only login; without one the panel says what to do).
+            For managers it sits in the one action row below. */}
+        {canManage ? null : (
+          <div>
+            <FirewallPanelButton fwId={f.id} name={f.name} />
+          </div>
+        )}
         {canManage ? (
           <>
             {test.isError ? (
@@ -262,6 +265,7 @@ function FirewallCard({
               </div>
             ) : null}
             <div className="flex flex-wrap gap-2 border-t border-border pt-3">
+              <FirewallPanelButton fwId={f.id} name={f.name} />
               <Button size="sm" icon={<Pencil />} onClick={onEdit} aria-label={`Edit ${f.name}`}>
                 Edit
               </Button>
