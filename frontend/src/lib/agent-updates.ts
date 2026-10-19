@@ -390,6 +390,58 @@ export function pickableDevices(page: Pick<AgentUpdatesPage, 'devices' | 'linux_
   return platform === 'linux' ? (page.linux_devices ?? []) : page.devices
 }
 
+// ---- Staged rollouts (request 118): 2 test PCs → one room → all, the admin starts each stage ----
+
+export type RolloutStage = 1 | 2 | 3
+export const STAGE_LABELS: Record<RolloutStage, string> = {
+  1: '1. Two test PCs',
+  2: '2. One room',
+  3: '3. All devices',
+}
+
+/** The stage a version has reached, from its earlier manual rollouts (automatic ones don't count): none → 1, only
+ *  picked devices → 2, a room or branch → 3. */
+export function nextStage(rollouts: Pick<AgentRollout, 'version' | 'kind' | 'target' | 'platform' | 'automatic'>[], version: string, platform: AgentPlatform): RolloutStage {
+  const mine = rollouts.filter((r) => r.version === version && r.kind === 'update' && !r.automatic && (r.platform ?? 'windows') === platform)
+  if (mine.some((r) => r.target === 'rooms' || r.target === 'branches' || r.target === 'all')) return 3
+  return mine.some((r) => r.target === 'devices') ? 2 : 1
+}
+
+/** Step B: what the "Next stage" button on a manual update rollout offers (null: none, e.g. it went to all devices).
+ *  ready: every device it decides for runs the version and none failed, so the admin can OK the next stage. */
+export function nextStageOffer(
+  r: Pick<AgentRollout, 'kind' | 'target' | 'automatic' | 'devices_governed' | 'devices_updated' | 'devices_failed'>,
+): { label: string; ready: boolean; why: string } | null {
+  if (r.kind !== 'update' || r.automatic || r.target === 'all') return null
+  const label = r.target === 'devices' ? 'Next: one room' : 'Next: all devices'
+  if (r.devices_failed > 0) return { label, ready: false, why: `${r.devices_failed} failed: look at them first` }
+  if (r.devices_governed === 0 || r.devices_updated < r.devices_governed) {
+    return { label, ready: false, why: `Waiting: ${r.devices_updated} of ${r.devices_governed} updated` }
+  }
+  return { label, ready: true, why: `All ${r.devices_updated} updated, none failed` }
+}
+
+/** The newest manual update rollout of each version and platform: only that row offers the next stage. */
+export function newestManualIds(rollouts: Pick<AgentRollout, 'id' | 'version' | 'kind' | 'automatic' | 'platform' | 'created_at'>[]): Set<number> {
+  const best = new Map<string, Pick<AgentRollout, 'id' | 'created_at'>>()
+  for (const r of rollouts) {
+    if (r.kind !== 'update' || r.automatic) continue
+    const key = `${r.platform ?? 'windows'}|${r.version}`
+    const cur = best.get(key)
+    if (!cur || r.created_at > cur.created_at || (r.created_at === cur.created_at && r.id > cur.id)) best.set(key, r)
+  }
+  return new Set([...best.values()].map((r) => r.id))
+}
+
+const TEST_ROOM = /\b(lab|test)/i
+
+/** Stage 1: two PCs to try a version on first. PCs in a lab or test room, else the first two by name. */
+export function suggestTestPcs(devices: PickableDevice[], n = 2): number[] {
+  const byName = devices.slice().sort((a, b) => a.hostname.localeCompare(b.hostname))
+  const lab = byName.filter((d) => TEST_ROOM.test(d.room_name ?? ''))
+  return [...lab, ...byName.filter((d) => !lab.includes(d))].slice(0, n).map((d) => d.device_id)
+}
+
 export const targetLabel: Record<RolloutTarget, string> = {
   devices: 'Picked devices',
   branches: 'Branches',

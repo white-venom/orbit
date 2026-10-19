@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { Info, Plus, Search, SlidersHorizontal, X } from 'lucide-react'
+import { Copy, Info, Plus, Search, SlidersHorizontal, X } from 'lucide-react'
 import { useDevices, useTree } from '@/lib/queries'
 import { NO_CATEGORY_LABEL, readCategoryFilter, useCategories } from '@/lib/categories'
 import { useAuth } from '@/lib/auth'
@@ -217,6 +217,10 @@ export function DevicesPage() {
           <>
             <Freshness asOf={devices.data?.as_of} onRefresh={() => void devices.refetch()} refreshing={devices.isFetching} />
             <ExportButton page="devices" params={Object.fromEntries(params)} />
+            {/* Request 119: one PC known several times (scan, Remote Desktop, PC Helper). */}
+            <Button icon={<Copy />} onClick={() => navigate('/devices-duplicates')}>
+              Duplicates
+            </Button>
             {can('devices.manage') ? (
               <Button variant="primary" icon={<Plus />} onClick={() => setAddOpen(true)}>
                 Add device
