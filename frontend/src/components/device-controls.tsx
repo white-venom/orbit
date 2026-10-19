@@ -6,6 +6,7 @@ import { isLinux } from '@/lib/status'
 import { RemoteButton } from './remote-button'
 import { ScreenshotButton } from './screenshot-button'
 import { PowerMenu } from './power-menu'
+import { OrbitServicesButton } from './orbit-services-button'
 
 export function DeviceControls({ d }: { d: DeviceDetail }) {
   return (
@@ -13,6 +14,8 @@ export function DeviceControls({ d }: { d: DeviceDetail }) {
       <RemoteButton d={d} />
       {isLinux(d) ? null : <ScreenshotButton d={d} />}
       <PowerMenu d={d} />
+      {/* Request 116: Windows PCs, devices.manage + remote.control (the button hides itself otherwise). */}
+      <OrbitServicesButton d={d} />
     </>
   )
 }

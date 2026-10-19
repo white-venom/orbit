@@ -21,8 +21,14 @@ import {
   latestFor,
   linuxAgentNote,
   locationLabel,
+  newestManualIds,
+  nextStage,
+  nextStageOffer,
   notCheckingInHint,
   pickableDevices,
+  STAGE_LABELS,
+  suggestTestPcs,
+  type RolloutStage,
   PERCENT_OPTIONS,
   platformLabel,
   platformOf,
@@ -138,12 +144,18 @@ function RolloutDialog({
   const tree = useTree()
   const qc = useQueryClient()
   const toast = useToast()
-  const [target, setTarget] = useState<RolloutTarget>(kind === 'rollback' ? 'all' : 'devices')
-  const [ids, setIds] = useState<number[]>([])
+  const platformDevices = useMemo(() => pickableDevices(page, platform), [page, platform])
+  // Request 118: suggest the next stage of this version (2 test PCs → one room → all); the admin starts each one.
+  const staged = kind === 'update'
+  const stage = staged ? nextStage(page.rollouts, version, platform) : 3
+  const stageTarget: Record<RolloutStage, RolloutTarget> = { 1: 'devices', 2: 'rooms', 3: 'all' }
+  const [target, setTarget] = useState<RolloutTarget>(kind === 'rollback' ? 'all' : stageTarget[stage])
+  const [ids, setIds] = useState<number[]>(() => (staged && stage === 1 ? suggestTestPcs(platformDevices) : []))
   const [percent, setPercent] = useState(100)
   const [search, setSearch] = useState('')
   const [error, setError] = useState<string | null>(null)
-  const platformDevices = useMemo(() => pickableDevices(page, platform), [page, platform])
+  const [stagesOk, setStagesOk] = useState(false)
+  const needsStagesOk = staged && target === 'all' && stage < 3
   // Branches and rooms with no device of this platform are not offered (matched by name).
   const branches = useMemo(() => {
     const names = new Set(platformDevices.map((d) => d.branch_name ?? ''))
@@ -170,6 +182,10 @@ function RolloutDialog({
     setIds([])
     setError(null)
   }
+  const pickStage = (s: RolloutStage) => {
+    pickTarget(stageTarget[s])
+    if (s === 1) setIds(suggestTestPcs(platformDevices))
+  }
 
   const m = useMutation({
     mutationFn: () => api.createAgentRollout({ version, platform, kind, target, target_ids: target === 'all' ? [] : ids, percent }),
@@ -184,6 +200,10 @@ function RolloutDialog({
   const submit = () => {
     if (target !== 'all' && ids.length === 0) {
       setError(target === 'devices' ? 'Pick at least one device' : `Pick at least one ${target === 'branches' ? 'branch' : 'room'}`)
+      return
+    }
+    if (needsStagesOk && !stagesOk) {
+      setError('Tick "Stages 1 and 2 went well" first, or start with test PCs or one room')
       return
     }
     setError(null)
@@ -212,6 +232,20 @@ function RolloutDialog({
       }
     >
       <div className="flex flex-col gap-4">
+        {staged ? (
+          <div className="flex flex-col gap-2">
+            <p className="text-sm text-muted">
+              Safer in stages: start each one when the one before went well. Suggested now: <strong className="font-medium text-text">{STAGE_LABELS[stage]}</strong>.
+            </p>
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Rollout stages">
+              {([1, 2, 3] as RolloutStage[]).map((s) => (
+                <Button key={s} size="sm" variant={target === stageTarget[s] ? 'primary' : 'secondary'} aria-pressed={target === stageTarget[s]} onClick={() => pickStage(s)}>
+                  {STAGE_LABELS[s]}
+                </Button>
+              ))}
+            </div>
+          </div>
+        ) : null}
         <Field label="Who gets it" help="Start with 2 or 3 test PCs, then one branch or room, then all devices.">
           {(p) => (
             <NativeSelect {...p} value={target} onChange={(e) => pickTarget(e.target.value as RolloutTarget)}>
@@ -296,6 +330,16 @@ function RolloutDialog({
               </NativeSelect>
             )}
           </Field>
+        ) : null}
+
+        {needsStagesOk ? (
+          <div className="flex flex-col gap-2 rounded-md border border-warn-dot bg-warn-soft px-3 py-2 text-sm text-warn">
+            <p className="flex items-center gap-1.5">
+              <AlertTriangle className="size-4 shrink-0" aria-hidden />
+              This sends {version} to every PC at once, and this version hasn&apos;t been tried on {stage === 1 ? 'test PCs or a room' : 'a room'} yet.
+            </p>
+            <Checkbox checked={stagesOk} onCheckedChange={setStagesOk} label="Stages 1 and 2 went well (or I accept the risk)" />
+          </div>
         ) : null}
 
         {error ? (
@@ -531,6 +575,7 @@ export function AgentUpdatesPage() {
     },
   ]
 
+  const newestManual = newestManualIds(page?.rollouts ?? [])
   const rolloutCols: Column<AgentRollout>[] = [
     {
       key: 'version',
@@ -655,6 +700,27 @@ export function AgentUpdatesPage() {
               {r.paused ? 'Resume' : 'Pause'}
             </Button>
           ) : null}
+          {/* Request 118 step B: the newest manual rollout of a version offers its next stage once it went well. */}
+          {(() => {
+            const offer = newestManual.has(r.id) ? nextStageOffer(r) : null
+            if (!offer) return null
+            return (
+              <Tooltip content={offer.why}>
+                <span className="inline-flex">
+                  <Button
+                    size="sm"
+                    variant={offer.ready ? 'primary' : 'secondary'}
+                    icon={<Rocket />}
+                    disabled={!offer.ready}
+                    onClick={() => setDialog({ version: r.version, platform: r.platform ?? 'windows', kind: 'update' })}
+                    aria-label={`${offer.label} for ${r.version}. ${offer.why}`}
+                  >
+                    {offer.label}
+                  </Button>
+                </span>
+              </Tooltip>
+            )
+          })()}
         </span>
       ),
     },

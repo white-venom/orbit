@@ -34,7 +34,7 @@ import secrets
 from collections.abc import Callable
 from typing import Annotated, BinaryIO, Literal
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -972,7 +972,12 @@ def _rollout_detail(r: AgentRollout) -> dict[str, object]:
 
 @router.post("/rollouts", response_model=AgentRolloutOut, status_code=201)
 def create_rollout(
-    body: RolloutIn, request: Request, db: DbDep, settings: SettingsDep, admin: SuperAdminStepUpDep
+    body: RolloutIn,
+    request: Request,
+    background: BackgroundTasks,
+    db: DbDep,
+    settings: SettingsDep,
+    admin: SuperAdminStepUpDep,
 ) -> AgentRolloutOut:
     v = _rollout_version(db, body.version, body.platform)
     if body.kind == "rollback" and not au.rollback_valid(v):
@@ -1023,6 +1028,10 @@ def create_rollout(
     r.version = v
     action = "agent_update.rollback" if body.kind == "rollback" else "agent_update.rollout"
     audit.record(db, request, admin, action, "agent_rollout", r.id, _rollout_detail(r))
+    # Request 116: online PCs it covers check now (through MeshCentral), after the answer is sent.
+    from .update_now import push_rollout, rollout_targets
+
+    background.add_task(push_rollout, request.app, r.id, rollout_targets(db, r), admin.username)
     return _rollout_out(db, settings, r.id)
 
 

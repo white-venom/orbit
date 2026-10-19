@@ -262,7 +262,8 @@ export function OverviewPage() {
           </Card>
 
           {/* Left: branches, then the top data users (the branches card alone left the column mostly empty); right:
-              the recent events, with no inner scroll box that cut the last line in half (QA 2026-10-04). */}
+              the recent events, with no inner scroll box that cut the last line in half (QA 2026-10-04), then the
+              Orbit health card (on the left it made that column much taller and left the right one half empty). */}
           <div className="mt-5 grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] xl:items-start">
             <div className="flex min-w-0 flex-col gap-5">
               <Card>
@@ -320,72 +321,74 @@ export function OverviewPage() {
                     )}
                 </div>
               </Card>
-              {/* Is Orbit itself working on every PC (request 117): components/orbit-health-card.tsx */}
-              {can('alerts.view') ? <OrbitHealthCard /> : null}
               {/* PCs that used the most data today (all traffic of their network cards): components/data-usage.tsx */}
               {can('devices.view') ? <TopDataUsersCard /> : null}
             </div>
 
-            <Card>
-              <CardHeader title="Recent events" description={d && d.recent_events.length > 0 ? `Latest ${d.recent_events.length}` : 'Latest 20'} />
-              {!d ? (
-                <div className="flex flex-col gap-3 p-4">
-                  {Array.from({ length: 6 }).map((_, i) => (
-                    <Skeleton key={i} className="w-full" />
-                  ))}
-                </div>
-              ) : d.recent_events.length === 0 ? (
-                <EmptyState icon={<HelpCircle />} title="All quiet">
-                  No new events.
-                </EmptyState>
-              ) : (
-                <>
-                  <ul>
-                    {(allEvents ? d.recent_events : d.recent_events.slice(0, EVENTS_SHOWN)).map((e) => {
-                      const to = eventLink(e)
-                      const inner = (
-                        <>
-                          <span className="mt-0.5 shrink-0">{sevIcon[e.severity]}</span>
-                          <span className="min-w-0 flex-1 text-base">
-                            {e.title}
-                            {/* The event is history; what happened since is added, not written into it. */}
-                            {e.outcome ? <span className="text-sm text-subtle"> · {e.outcome}</span> : null}
-                          </span>
-                          <Tooltip content={absoluteTime(e.at)}>
-                            <span className="shrink-0 text-xs text-subtle">{relativeTime(e.at)}</span>
-                          </Tooltip>
-                        </>
-                      )
-                      const cls = 'flex items-start gap-2.5 px-4 py-2.5'
-                      return (
-                        <li key={e.id}>
-                          {to ? (
-                            <Link to={to} className={cn(cls, 'transition-colors duration-[120ms] hover:bg-surface-2')}>
-                              {inner}
-                            </Link>
-                          ) : (
-                            <div className={cls}>{inner}</div>
-                          )}
-                        </li>
-                      )
-                    })}
-                  </ul>
-                  {d.recent_events.length > EVENTS_SHOWN ? (
-                    <div className="px-4 pb-2 pt-1">
-                      <button
-                        type="button"
-                        className="inline-flex items-center gap-1 text-sm font-medium text-link hover:underline max-sm:min-h-11"
-                        aria-expanded={allEvents}
-                        onClick={() => setAllEvents((v) => !v)}
-                      >
-                        {allEvents ? 'Show fewer' : `Show all ${d.recent_events.length} events`}
-                        {allEvents ? <ChevronUp className="size-3.5" aria-hidden /> : <ChevronDown className="size-3.5" aria-hidden />}
-                      </button>
-                    </div>
-                  ) : null}
-                </>
-              )}
-            </Card>
+            <div className="flex min-w-0 flex-col gap-5">
+              <Card>
+                <CardHeader title="Recent events" description={d && d.recent_events.length > 0 ? `Latest ${d.recent_events.length}` : 'Latest 20'} />
+                {!d ? (
+                  <div className="flex flex-col gap-3 p-4">
+                    {Array.from({ length: 6 }).map((_, i) => (
+                      <Skeleton key={i} className="w-full" />
+                    ))}
+                  </div>
+                ) : d.recent_events.length === 0 ? (
+                  <EmptyState icon={<HelpCircle />} title="All quiet">
+                    No new events.
+                  </EmptyState>
+                ) : (
+                  <>
+                    <ul>
+                      {(allEvents ? d.recent_events : d.recent_events.slice(0, EVENTS_SHOWN)).map((e) => {
+                        const to = eventLink(e)
+                        const inner = (
+                          <>
+                            <span className="mt-0.5 shrink-0">{sevIcon[e.severity]}</span>
+                            <span className="min-w-0 flex-1 text-base">
+                              {e.title}
+                              {/* The event is history; what happened since is added, not written into it. */}
+                              {e.outcome ? <span className="text-sm text-subtle"> · {e.outcome}</span> : null}
+                            </span>
+                            <Tooltip content={absoluteTime(e.at)}>
+                              <span className="shrink-0 text-xs text-subtle">{relativeTime(e.at)}</span>
+                            </Tooltip>
+                          </>
+                        )
+                        const cls = 'flex items-start gap-2.5 px-4 py-2.5'
+                        return (
+                          <li key={e.id}>
+                            {to ? (
+                              <Link to={to} className={cn(cls, 'transition-colors duration-[120ms] hover:bg-surface-2')}>
+                                {inner}
+                              </Link>
+                            ) : (
+                              <div className={cls}>{inner}</div>
+                            )}
+                          </li>
+                        )
+                      })}
+                    </ul>
+                    {d.recent_events.length > EVENTS_SHOWN ? (
+                      <div className="px-4 pb-2 pt-1">
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 text-sm font-medium text-link hover:underline max-sm:min-h-11"
+                          aria-expanded={allEvents}
+                          onClick={() => setAllEvents((v) => !v)}
+                        >
+                          {allEvents ? 'Show fewer' : `Show all ${d.recent_events.length} events`}
+                          {allEvents ? <ChevronUp className="size-3.5" aria-hidden /> : <ChevronDown className="size-3.5" aria-hidden />}
+                        </button>
+                      </div>
+                    ) : null}
+                  </>
+                )}
+              </Card>
+              {/* Is Orbit itself working on every PC (request 117): components/orbit-health-card.tsx */}
+              {can('alerts.view') ? <OrbitHealthCard /> : null}
+            </div>
           </div>
         </>
       )}
