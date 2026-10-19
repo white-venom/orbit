@@ -823,13 +823,13 @@ export function AgentUpdatesPage() {
       />
 
       {/* One state per tile: "not checking in" and "no update planned" are different things. */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        <StatTile label="Up to date" value={t?.updated} of={t?.devices} loading={q.isLoading} icon={<ShieldCheck />} />
-        <StatTile label="Waiting or installing" value={t?.pending} loading={q.isLoading} />
-        <StatTile label="Failed or refused" value={t?.failed} loading={q.isLoading} />
-        <StatTile label="Not checking in" value={t?.not_checking_in} loading={q.isLoading} />
-        <StatTile label="No update planned" value={t?.no_rollout} loading={q.isLoading} />
-      </div>
+      <Card className="overflow-hidden"><div className="-mb-px -mr-px grid grid-cols-2 xl:grid-cols-5">
+        <StatTile flat label="Up to date" value={t?.updated} of={t?.devices} loading={q.isLoading} icon={<ShieldCheck />} />
+        <StatTile flat label="Waiting or installing" value={t?.pending} loading={q.isLoading} />
+        <StatTile flat label="Failed or refused" value={t?.failed} loading={q.isLoading} />
+        <StatTile flat label="Not checking in" value={t?.not_checking_in} loading={q.isLoading} />
+        <StatTile flat label="No update planned" value={t?.no_rollout} loading={q.isLoading} />
+      </div></Card>
 
       {page ? <AutomaticUpdatesCard page={page} /> : null}
 
