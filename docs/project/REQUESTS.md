@@ -194,18 +194,12 @@ Status key: ✅ done and live · 🟢 done in code (tested; in the ship branch `
 | 113 | (14 Oct) Save tokens: sessions should read a short, current status (kept with the graphify map) instead of re-reading chats and big docs | ✅ | `graphify-out/STATUS.md` (+ a copy in `Documents\Orbit-Progress`), ~10 KB, rewritten every 2 minutes by the head panel task; the code map's freshness shows in the panel (Releases) and the task refreshes a stale map. CLAUDE.md: "Status first". |
 
 ## Waiting on the user or the office
-*(updated 19 Oct 2026, evening)*
-- Automatic updates: pick 2 online, non-trading office PCs as the pilot list (Admin → Agent updates → Automatic updates); with the lab PCs as pilots a run stalls (0.7.0 did).
-- DESKTOP-I0ICHHL (pilot room, MCX trading PC): remove 360 Total Security or add Orbit (`C:\Program Files\Orbit`, `C:\ProgramData\Orbit`) to its trusted list, after market hours; it blocks the downloads block.
-- PRIYANSHU-IT: its PC Helper 0.2.6 has stopped checking in; if the dashboard's "Update now" / "Restart Orbit services" can't reach it, run Orbit Setup on it once.
-- The check on real office PCs (remote, screenshot, restart / shutdown, login history; closes Phase 2): the user does it later.
-- The user's own live settings: Zabbix `psk-only`, 2-step login for MeshCentral and the dashboard, a new signing passphrase, delete the stale MeshCentral node, decide on "motorola edge 4", turn off automatic Windows Update restarts on this PC.
+*(updated 19 Oct 2026, evening. The main list is `RESUME.md` "Waiting on the user" / "Waiting on the firewall team" and `PROGRESS.md`; only the extra items are here. Done or dropped: the real-PC check and the signing passphrase (not Orbit tasks), "motorola edge 4" (removed), the 1-hour installer link (kept), a shared admin password (none), request 23's ipconfig (not needed: the port-forward decides it).)*
 - The `orbit-check` view-only staff account + `E:\Orbit-VM\secrets\orbit-check.dpapi`, so live checks run without the user's login.
-- The firewall team: FG-60F access (request 72), firewall logins (at least 192.168.5.1: allow its HTTPS admin access from 192.168.5.67), the one port-forward for the outside door; switch SNMP access for switch port stats. These unblock Phase 4, firewall stats and PCs on other networks.
-- Open answers: is 115.241.72.138 an office static IP; keep the 1-hour installer link (request 13); do the office PCs share one admin account (request 14); that PC's `ipconfig` + `Test-NetConnection 192.168.5.67 -Port 10051` / `-Port 8443` (request 23).
-
+- Switch SNMP access (for switch port stats, requirement 20) from the network / firewall team.
+- Optional: turn off automatic Windows Update restarts on this PC (it runs Orbit and has RDP users).
 ## What we had missed (now on the list)
-- The nightly VM backup to another machine was never scheduled (`Pull-OrbitBackup` has only been run by hand) → needs a scheduled task and a second machine to copy to (user / ops).
+- The nightly VM backup to another machine was never scheduled → ✅ done 14 Oct: the task "Orbit backup to GitHub (SUJEET)" pulls the backup and keeps an encrypted copy in `white-venom/orbit-backups` every night at 02:30.
 - The landing page was ready but not published → committed `04afd97`, live since 5 Oct.
 - A no-code restore at 15:45 rewrote a few shared files from an older copy and undid the Releases-table fix (bug 11) → re-applied (Playwright 2/2); the other helpers were told to check their edits.
 - The security note was not started → review running.
