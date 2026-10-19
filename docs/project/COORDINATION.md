@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-65): Phase 3 pilot on: profile "Pilot blocks" (id 7) assigned to room UG-103 SISL (room 3, 4 PCs) | 2026-10-19 |
+| orbit-65 | Check the Phase 3 pilot PCs (read-only) and move the automatic PC Helper 0.7.0 rollout (Windows) from the pilot stage to 25 % (user: "do whatever needed"). Before: pilot blocks on room UG-103 | 2026-10-19 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
