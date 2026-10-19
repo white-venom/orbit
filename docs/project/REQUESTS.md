@@ -14,7 +14,7 @@ Status key: ✅ done and live · 🟢 done in code (tested; in the ship branch `
 | P1.2 | **PC Helper 0.5.0 (was 0.3.2; user, 14 Oct: "test with the latest") + Linux 0.1.1** (Phase 3 engine, USB events, website lists, Orbit Live, copy-paste listener, helper update check, Setup no-code + categories, copied-PC fix): Setup EXE on `/get` + the public page, Zabbix templates, the policy-key volume in the nightly backup. **14 Oct: now PC Helper 0.6.0** (adds the users-check fix, request 96); Orbit Setup 0.6.0 is built but **signing is blocked**: the signing passphrase failed twice on 14 Oct (a new signing key may be needed, then the 8 Orbit PCs need Orbit Setup once) | orbit-dd + ops | ✅ PC Helper 0.7.1 released 19 Oct (0.6.0 → 0.7.0 → 0.7.1, signed by the user), used for new installs; rolling out by Automatic updates (0.7.0 at 25 %); Linux 0.1.1 released. Not updating: SERVER (updater silent since 13 Oct), PRIYANSHU-IT (never checked in) |
 | P1.3 | **Lab tests** with 0.3.2: Phase 3 blocks (LAB-05), USB checklist, Linux agent + updater, L10 re-test, file explorer, Install by IP, live updates, copy-paste report | ops | 🔨 19 Oct: Phase 3 enforce test on LAB-05 passed (USB, phones, downloads, clipboard history); the Phase 3 pilot is on in room UG-103 SISL. Linux agent checked 15 Oct. Still ⚪: USB checklist, L10 re-test, file explorer, Install by IP, live updates, copy-paste report |
 | P1.6 | **Phase 3 pilot** (user, 19 Oct: "block for one pilot … I allow you to make changes") | orbit-65 | 🔨 profile "Pilot blocks" on room UG-103 SISL (19 Oct). DESKTOP-I0ICHHL: clipboard history ✅, USB + phones after its next restart, downloads ⏳ blocked by 360 Total Security (the user / IT removes 360 or adds Orbit to its trusted list). PRIYANSHU-IT ⏳ old helper 0.2.6, not checking in (needs a repair). ABHISHEK-T, DESKTOP-1K5D4EI: off, get it when on |
-| P1.4 | **Check on real office PCs** (closes Phase 2): remote, screenshot, restart/shutdown, login history | user | ⏳ the user does it later (19 Oct: "real PC check will be done later"); the new features were checked on live (19 Oct: OK) |
+| P1.4 | **Check on real office PCs** (closes Phase 2): remote, screenshot, restart/shutdown, login history | user | ➖ the user does it themselves, later; not an Orbit task (19 Oct). The new features were checked on live (19 Oct: OK) |
 | P1.5 | **Backups**: the nightly pull task + the encrypted GitHub copy (request 34; scripts built) | ops + user | ✅ 14 Oct: private repo `white-venom/orbit-backups` (15 backups uploaded and verified); the user registered the nightly task "Orbit backup to GitHub (SUJEET)" (02:30: pull from the VM, then the encrypted copy); a test run at 19:12 ended OK |
 | P2.1 | **T7** MeshCentral "Invalid node id" (request 84): cause, effect, fix | orbit-dd | ✅ live since 0.6.0 (14 Oct) (audited: Opus + Sonnet re-check, pass) |
 | P2.2 | **T4** Remote view for servers (request 81) | | ✅ live since 0.6.0 (14 Oct) |
@@ -202,15 +202,13 @@ Status key: ✅ done and live · 🟢 done in code (tested; in the ship branch `
 - The nightly VM backup to another machine was never scheduled → ✅ done 14 Oct: the task "Orbit backup to GitHub (SUJEET)" pulls the backup and keeps an encrypted copy in `white-venom/orbit-backups` every night at 02:30.
 - The landing page was ready but not published → committed `04afd97`, live since 5 Oct.
 - A no-code restore at 15:45 rewrote a few shared files from an older copy and undid the Releases-table fix (bug 11) → re-applied (Playwright 2/2); the other helpers were told to check their edits.
-- The security note was not started → review running.
-- "Install by IP" was only answered, not started → building.
+- The security note was not started → ✅ done (`docs/security-review.md`; its open items are in `BEFORE-ROLLOUT.md`).
+- "Install by IP" was only answered, not started → ✅ built and live (Pending → Install by IP; Admin → Install / update PC Helper since 0.6.9).
 - The dashboard's own `/get` page still has the old look (optional: match the new night-sky page).
 - API contract lines for today's small changes (`requested_at`, the screenshot `skipped` notes) → with the batch commit.
 
 ## Next (the lead)
-1. ~~Full tests, fixes, the batch docs~~ done for release 0.4.0 (branch `release/0.4.0`, 12 Oct).
-2. Merge it to `main`, push, deploy at the user's OK (migrations 0022–0026; see PROGRESS "Next steps").
-3. Then queue #6: agent 0.3.2 + Linux 0.1.1 to the lab PCs first (the ops session's lab list), the Zabbix templates with it.
+*(19 Oct; the release-0.4.0 steps that stood here are long done.)* See `PROGRESS.md` "Next steps": the UI tidy batches (orbit-65 builds, the lead tests fully and deploys), watching the PC Helper 0.7.x rollout, the Phase 3 pilot follow-up, then firewall control once the firewall team gives access, then Phase 5 and the final test campaign (#121).
 
 ## The original 28 requirements: open parts
 | # | Open |

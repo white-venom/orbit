@@ -1,9 +1,9 @@
 # Orbit — progress
 
-*Last updated: 2026-10-15*
+*Last updated: 2026-10-19 (evening)*
 
 ## Right now
--
+- **Live: 0.6.11** (`ccba11b`, 19 Oct ~17:16): UI tidy-up of RDP, Placement and Lines. Before it the same day: 0.6.10 (#48 S1 own encryption key, the recovery menu, the Wi-Fi fix), 0.6.9 (Install / update PC Helper page, firewall "IPs and ports", server parts of #122 / #123), 0.6.8 (Duplicates + Merge, Update now / Restart services, staged rollouts, Map tab, sidebar drop-downs), 0.6.7 (Orbit health alerts, file access with permission).
 - **PC Helper 0.7.1** (19 Oct, signed by the user) is "used for new installs"; Orbit Setup 0.7.1 on `/get` and https://orbitsetup.vercel.app. 0.7.1 = 0.7.0 (unique Zabbix name per PC #122, self-heal #123) + the USB check fix for busy RDP servers + clear "protected by another program" errors. **Automatic updates are on** (user's choice): the 0.7.0 run is at 25 % (next step 20 Oct); the pilot list still names the lab VMs, which are off: the user sets 2 online non-trading PCs. **Not updating:** SERVER (WIN-4MAVCETH9KR, updater silent since 13 Oct, still 0.2.6) and PRIYANSHU-IT (updater never checked in); DESKTOP-1K5D4EI and ABHISHEK-T are offline. **Linux agent 0.1.1** released.
 - **Phase 3 pilot is on** (user's OK, 19 Oct): profile "Pilot blocks" on room DARIYAGANJ → UG-103 SISL (USB, phones, downloads, clipboard history, RDP clipboard). LAB-05 enforce test passed. DESKTOP-I0ICHHL: USB / phones after a restart, clipboard OK, downloads refused by 360 Total Security.
 - **Building (orbit-65):** UI tidy-up batch 4 onward (P2.17). The lead tests fully and deploys each release.
@@ -76,7 +76,7 @@ Phase 1 closing items (waiting on the user / office; they run alongside Phase 2)
 7. Phase 1 demo.
 
 ## Waiting on the user / office
-*(19 Oct. Done or dropped: the 0.6.0 / 0.7.0 / 0.7.1 uploads, the nightly backups, the live feature check, the Phase 4 answers; the real-PC check and the signing passphrase are not Orbit tasks.)*
+*(19 Oct. Done or dropped: the 0.6.0 / 0.7.0 / 0.7.1 uploads, the nightly backups, the live feature check, the Phase 4 answers; the signing passphrase is not an Orbit task. The real-PC check: the user does it themselves, later; not an Orbit task (19 Oct).)*
 
 | Item | Who | Needed for |
 |---|---|---|
@@ -125,12 +125,13 @@ Status key:
 | 24 | Login history | ✅ page + per-device tab (the agent part needs a check on a real PC as admin) · ✅ a lifetime access history per device (code, requested, approved, by whom; never deleted; live since 0.6.0) |
 | 25 | Windows Update and antivirus status | ✅ per device and on the Security page ("not reported" opens the list of those devices); antivirus and Windows activation also as device-list columns and filters · Phase 2b: install Windows updates as a job; BitLocker, local admins, screen lock, firewall; compliance report (Excel) |
 | 26 | Monthly lease line report | ✅ trading lines: market-hours uptime today / 30 days per line (data for the report) · ⏳ the monthly report (phase 5) |
-| 27 | Block USB, downloads, copy-paste | ✅ server side live (report-only; website lists and the copy-paste report since 0.4.0) · ✅ PC side shipped in PC Helper 0.6.0 (15 Oct) · ⏳ lab test on LAB-05, then a pilot (nothing is enforced on any PC yet) |
+| 27 | Block USB, downloads, copy-paste | ✅ server side live (website lists and the copy-paste report since 0.4.0) · ✅ PC side in PC Helper 0.6.0+ · ✅ lab test on LAB-05 passed (19 Oct, enforced) · 🔨 pilot on room UG-103 SISL (19 Oct; 360 Total Security blocks downloads on DESKTOP-I0ICHHL) · ⏳ the other rooms after the pilot |
 | 28 | Alerts, bulk install, scheduled shutdown, disk health | ✅ low-disk warning, script library, bulk software install, scheduled shutdown, disk health (agent 0.2.3) · ⏳ alerts (phase 5) |
 
 ## Log (newest first)
 | Date | Done |
 |---|---|
+| 2026-10-19 | **Docs current (request 133):** the "Live" line back in "Right now", requirement 27 (lab test passed, pilot on room UG-103 SISL), the real-PC check worded as the user's own (later, not an Orbit task), old "being built" notes in REQUESTS closed, demo items 51–53 (recovery menu, tidier pages, pilot blocks). Earlier the same evening: PC Helper 0.7.1 released (signed by the user, uploaded by orbit-65, used for new installs; Orbit Setup 0.7.1 on `/get` and the public page); Phase 3 pilot on (profile "Pilot blocks", room UG-103 SISL); 360 Total Security found blocking the downloads block on DESKTOP-I0ICHHL (read-only check, job 37). |
 | 2026-10-19 | **PC Helper 0.7.1 on main** (`2dc7404`): the USB check no longer times out on busy RDP servers (SERVER), and a refused registry write names the value and the likely cause (DESKTOP-I0ICHHL: 360 Total Security blocks the browser policy keys; the user / IT adds Orbit to 360's trusted list or removes 360). All 19 agent test files pass. Next: build (orbit-65) → the user signs and uploads; set the Automatic updates pilot list to 2 online non-trading PCs first. |
 | 2026-10-19 | **0.6.11 live** (`ccba11b`): UI tidy batch 3 (RDP, Placement, Lines); full suites green. |
 | 2026-10-19 | **0.6.10 live** (`d17da4c`): separate encryption key (#48 S1), recovery script on the Desktop, empty Wi-Fi fix. Full suites green (1 timing-dependent test passes alone; to fix). |
