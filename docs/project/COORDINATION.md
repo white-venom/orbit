@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| orbit-65 | Check the Phase 3 pilot PCs (read-only) and move the automatic PC Helper 0.7.0 rollout (Windows) from the pilot stage to 25 % (user: "do whatever needed"). Before: pilot blocks on room UG-103 | 2026-10-19 |
+| — (free) | Last (orbit-65): automatic PC Helper 0.7.0 run (Windows) moved from the pilot stage to 25 % (Next stage now); pilot PCs checked | 2026-10-19 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
