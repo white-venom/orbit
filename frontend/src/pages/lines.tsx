@@ -93,7 +93,7 @@ function LineCard({ l, selected, onSelect }: { l: Line; selected: boolean; onSel
         <UsageBar label="Download" bps={l.rx_bps} speedMbps={l.speed_mbps} />
         <UsageBar label="Upload" bps={l.tx_bps} speedMbps={l.speed_mbps} />
       </div>
-      <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-border pt-2">
+      <div className="flex flex-wrap gap-x-4 gap-y-1">
         {/* The words say what each check means; the tooltips only add how it is measured. */}
         <Tooltip content="Checked from inside the office: can the office reach the internet over this line?">
           <span>
@@ -127,10 +127,10 @@ function ExchangeLineButton({ l, selected, onSelect }: { l: Line; selected: bool
       type="button"
       onClick={onSelect}
       aria-pressed={selected}
+      // A row inside its member card (no box in a box); the chosen line and a line that is down get an edge mark.
       className={cn(
-        'flex flex-col gap-2.5 rounded-md border bg-surface p-3 text-left transition-colors duration-[120ms] hover:border-border-strong',
-        selected ? 'border-primary shadow-[inset_0_0_0_1px_var(--primary)]' : 'border-border',
-        l.state === 'down' && !selected && 'border-crit-dot',
+        'flex flex-col gap-2.5 border-l-[3px] px-4 py-3 text-left transition-colors duration-[120ms] last:rounded-b-lg hover:bg-surface-2',
+        selected ? 'border-l-primary bg-surface-2' : l.state === 'down' ? 'border-l-crit-dot' : 'border-l-transparent',
       )}
     >
       <div className="flex items-start justify-between gap-2">
@@ -152,7 +152,7 @@ function ExchangeLineButton({ l, selected, onSelect }: { l: Line; selected: bool
         <Metric value={formatPct(l.market_uptime_today_pct, 2)} label="uptime today" />
         <Metric value={formatPct(l.market_uptime_30d_pct, 2)} label="uptime 30d" />
       </div>
-      <div className="border-t border-border pt-2 text-sm text-muted">
+      <div className="text-xs text-subtle">
         {checks.length === 0
           ? 'No gateway IPs to ping yet'
           : checks.every((c) => c.ok === null)
@@ -197,7 +197,7 @@ function PairCard({
           {pair.title}
         </p>
       ) : null}
-      <div className="grid grid-cols-1 gap-2 p-3">
+      <div className="flex flex-col divide-y divide-border">
         {lines.map((l) => (
           <ExchangeLineButton key={l.id} l={l} selected={selectedId === l.id} onSelect={() => onSelect(l.id)} />
         ))}
