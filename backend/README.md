@@ -120,6 +120,17 @@ To start over completely, stop the server and delete `orbit-dev.db`.
 
 Each test uses its own temporary SQLite database. The Zabbix client is tested with mocked HTTP responses (`httpx.MockTransport`).
 
+**The full suite in parallel** (pytest-xdist, request 115): every test has its own database (or its own PostgreSQL schema), so
+the tests run side by side. On the dev PC 8 workers took 22 minutes for 1,532 tests (one at a time: about 40). Keep it at 8:
+the dev PC is also a Remote Desktop server. `--dist loadfile` keeps a file's tests on one worker (some share module-level
+state). Run the browser tests (Playwright) after the backend run, not at the same time: the two slow each other down.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -n 8 --dist loadfile -q -p no:cacheprovider
+```
+
+One file or a few tests: plain `pytest -q <file>` (no `-n`; starting the workers costs more than it saves).
+
 ### Tests on PostgreSQL
 
 Production runs PostgreSQL 16, so run the suite on it before a release. Set `ORBIT_TEST_DATABASE_URL` to an empty database that the user owns. Each test then gets a fresh schema, dropped after the test. Without the variable, the tests use SQLite as before.
