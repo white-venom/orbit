@@ -299,7 +299,7 @@ function ShareCard({ publicUrl, canEdit }: { publicUrl: string | null; canEdit: 
       <CardHeader title="Where staff get Orbit Setup" description="Send one of these with an install code. The code goes after #code= in the link." />
       <CardBody className="grid gap-5 lg:grid-cols-3">
         <section aria-labelledby="share-lan" className="flex flex-col gap-2">
-          <h3 id="share-lan" className="flex items-center gap-1.5 text-sm font-semibold">
+          <h3 id="share-lan" className="flex items-center gap-1.5 text-sm font-medium">
             <KeyRound className="size-4 text-muted" aria-hidden />
             Orbit's own page
           </h3>
@@ -307,7 +307,7 @@ function ShareCard({ publicUrl, canEdit }: { publicUrl: string | null; canEdit: 
           <p className="text-xs text-subtle">Works on the office network, without signing in.</p>
         </section>
         <section aria-labelledby="share-public" className="flex flex-col gap-2">
-          <h3 id="share-public" className="flex items-center gap-1.5 text-sm font-semibold">
+          <h3 id="share-public" className="flex items-center gap-1.5 text-sm font-medium">
             <Globe className="size-4 text-muted" aria-hidden />
             Public page
           </h3>
@@ -332,7 +332,7 @@ function ShareCard({ publicUrl, canEdit }: { publicUrl: string | null; canEdit: 
           )}
         </section>
         <section aria-labelledby="share-usb" className="flex flex-col gap-2">
-          <h3 id="share-usb" className="flex items-center gap-1.5 text-sm font-semibold">
+          <h3 id="share-usb" className="flex items-center gap-1.5 text-sm font-medium">
             <Usb className="size-4 text-muted" aria-hidden />
             Pendrive
           </h3>
@@ -702,8 +702,6 @@ export function InstallCodesPage() {
         }
       />
       <div className="flex flex-col gap-4">
-        <RequireCodeCard canEdit={isSuperAdmin} />
-        {codes.data ? <ShareCard publicUrl={codes.data.public_url} canEdit={codes.data.can_edit_public_url || isSuperAdmin} /> : null}
         <Card>
           <CardHeader title="Codes" description={codes.data ? `${codes.data.total} ${codes.data.total === 1 ? 'code' : 'codes'}` : undefined} />
           {codes.isError && !codes.data ? (
@@ -731,6 +729,8 @@ export function InstallCodesPage() {
             />
           )}
         </Card>
+        <RequireCodeCard canEdit={isSuperAdmin} />
+        {codes.data ? <ShareCard publicUrl={codes.data.public_url} canEdit={codes.data.can_edit_public_url || isSuperAdmin} /> : null}
       </div>
       {creating ? (
         <CreateCodeDialog
