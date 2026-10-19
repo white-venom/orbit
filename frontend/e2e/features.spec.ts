@@ -150,7 +150,8 @@ test.describe('screens', () => {
     const value = await room.locator('option', { hasText: /Head Office → Sales/ }).getAttribute('value')
     await room.selectOption(value!)
     await approveToRoom.click()
-    await expect(page.getByRole('status').filter({ hasText: '2 devices approved' })).toBeVisible()
+    // The first "2 devices approved" message may still be on screen (4 s) on a slow run: look at the newest one.
+    await expect(page.getByRole('status').filter({ hasText: '2 devices approved' }).last()).toBeVisible()
     await expect(pending).toHaveCount(3)
 
     // "Select all" selects every row
