@@ -7,7 +7,24 @@ from __future__ import annotations
 from .base import ApiError, ApiProbe
 from .credentials import ApiCredentials
 
-__all__ = ["ApiCredentials", "ApiError", "ApiProbe", "probe_api"]
+__all__ = ["ApiCredentials", "ApiError", "ApiProbe", "probe_api", "read_panel"]
+
+
+def read_panel(brand: str, host: str, creds: ApiCredentials, **kwargs: object) -> dict[str, object]:
+    """Request 53: the firewall's IPs, port-forwards and rules (read-only login). Raises ApiError (a plain message)."""
+    if brand != "fortigate":
+        raise ApiError(
+            "The IPs and ports panel reads FortiGate firewalls for now; Sophos comes once its XML API is checked on "
+            "the real box.",
+            "unsupported",
+        )
+    from .fortigate import FortiGateClient
+
+    client = FortiGateClient(host, creds, **kwargs)  # type: ignore[arg-type]
+    try:
+        return client.panel()
+    finally:
+        client.close()
 
 
 def probe_api(brand: str, host: str, creds: ApiCredentials, **kwargs: object) -> ApiProbe:

@@ -28,6 +28,7 @@ import { useToast } from '@/components/ui/toast'
 import { Mono } from '@/components/domain'
 import { ExportButton } from '@/components/export/export-button'
 import { DoorPanel } from '@/components/door-panel'
+import { FirewallPanelButton } from '@/components/firewall-panel'
 import { FirewallDialog } from './firewall-dialog'
 
 function Meter({ label, pct }: { label: string; pct: number | null }) {
@@ -244,6 +245,10 @@ function FirewallCard({
             </div>
           </div>
         ) : null}
+        {/* Request 53: read live from the firewall's API (read-only login; without one the panel says what to do). */}
+        <div>
+          <FirewallPanelButton fwId={f.id} name={f.name} />
+        </div>
         {canManage ? (
           <>
             {test.isError ? (

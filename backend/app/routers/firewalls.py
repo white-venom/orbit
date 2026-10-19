@@ -8,6 +8,7 @@ from dataclasses import asdict
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
@@ -34,7 +35,7 @@ from ..schemas import (
 )
 from ..scope import Scope, require_branch
 from ..security import SecretBox
-from ..timeutil import utcnow
+from ..timeutil import Ts, utcnow
 from ..views import firewall_out
 
 log = logging.getLogger(__name__)
@@ -330,3 +331,73 @@ def test_firewall(
         snmp_message=result.snmp_message,
         api_message=result.api_message,
     )
+
+
+# ---- Request 53: the read-only "IPs and ports" panel ------------------------------------------------------------
+
+
+class PanelInterfaceOut(BaseModel):
+    name: str
+    alias: str | None
+    role: str | None  # wan | lan | dmz | undefined
+    ip: str | None  # "192.168.5.1/24"
+    vlan: int | None
+    access: list[str]  # the firewall's own admin access on it: ping, https, ssh, snmp...
+    enabled: bool
+
+
+class PanelForwardOut(BaseModel):
+    name: str
+    external_ip: str | None
+    external_interface: str | None
+    external_port: str | None  # null: the whole address is forwarded (no port-forward)
+    internal_ip: str | None
+    internal_port: str | None
+    protocol: str | None
+
+
+class PanelServiceOut(BaseModel):
+    name: str
+    ports: str | None  # "TCP 80 443, UDP 53"; null when Orbit doesn't know the service
+
+
+class PanelRuleOut(BaseModel):
+    id: int | None
+    name: str | None
+    from_: list[str] = Field(alias="from")
+    to: list[str]
+    sources: list[str]
+    destinations: list[str]
+    services: list[PanelServiceOut]
+    action: str | None
+    enabled: bool
+
+    model_config = {"populate_by_name": True}
+
+
+class FirewallPanelOut(BaseModel):
+    as_of: Ts
+    interfaces: list[PanelInterfaceOut]
+    port_forwards: list[PanelForwardOut]
+    rules: list[PanelRuleOut]
+    notes: list[str]  # parts the read-only login could not read, demo mode
+
+
+@router.get("/{fw_id}/panel", response_model=FirewallPanelOut, response_model_by_alias=True)
+def firewall_panel(
+    fw_id: int, request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep, _: ViewDep
+) -> FirewallPanelOut:
+    """Read live from the firewall's API with its saved read-only login: interfaces and IPs (with the admin access on
+    each), port-forwards, and the rules with the ports they open. Nothing is stored; nothing is changed."""
+    from ..firewalls import ApiError as FwApiError
+    from ..providers.demo import DemoProvider
+
+    fw = _visible(db, scope, fw_id)
+    creds = _saved_api(_box(request), fw)
+    if (creds is None or not creds.secret) and not isinstance(provider, DemoProvider):
+        raise ApiError(409, "no_api_login", "Save this firewall's read-only API login first (Edit → API), then test it")
+    try:
+        data = provider.firewall_panel(fw, creds)  # type: ignore[arg-type]
+    except FwApiError as exc:
+        raise ApiError(502, "firewall_api", str(exc)) from exc
+    return FirewallPanelOut.model_validate({"as_of": utcnow(), **data})

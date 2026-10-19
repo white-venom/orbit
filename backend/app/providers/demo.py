@@ -412,6 +412,121 @@ class DemoProvider(Provider):
     def test_firewall(self, firewall: Firewall, snmp: dict[str, Any] | None, api: Any) -> FirewallTest:
         return FirewallTest(snmp_ok=True, api_ok=True, message="Demo mode: no real connection was made.")
 
+    def firewall_panel(self, firewall: Firewall, api: Any) -> dict[str, Any]:
+        """Request 53, demo mode: a FortiGate-like sample through the real mapping (firewalls/fortigate.map_panel)."""
+        from ..firewalls.fortigate import map_panel
+
+        wan = "203.0.113.10"
+        interfaces = [
+            {
+                "name": "wan1",
+                "alias": "Airtel lease line",
+                "role": "wan",
+                "ip": f"{wan} 255.255.255.248",
+                "allowaccess": "ping",
+            },
+            {
+                "name": "wan2",
+                "alias": "Tata lease line",
+                "role": "wan",
+                "ip": "198.51.100.20 255.255.255.248",
+                "allowaccess": "ping https",
+            },
+            {
+                "name": "lan",
+                "alias": "Office LAN",
+                "role": "lan",
+                "ip": f"{firewall.mgmt_ip} 255.255.255.0",
+                "allowaccess": "ping https ssh snmp",
+            },
+            {
+                "name": "trading",
+                "alias": "Trading LAN",
+                "role": "lan",
+                "ip": "192.168.72.1 255.255.255.0",
+                "allowaccess": "ping",
+            },
+        ]
+        vips = [
+            {
+                "name": "orbit-door",
+                "extip": wan,
+                "extintf": "wan1",
+                "portforward": "enable",
+                "extport": "8444",
+                "mappedip": [{"range": "192.168.5.67"}],
+                "mappedport": "8444",
+                "protocol": "tcp",
+            },
+            {
+                "name": "rdp-gateway",
+                "extip": wan,
+                "extintf": "wan1",
+                "portforward": "enable",
+                "extport": "443",
+                "mappedip": [{"range": "192.168.5.20"}],
+                "mappedport": "443",
+                "protocol": "tcp",
+            },
+            {
+                "name": "mail-relay",
+                "extip": "198.51.100.21",
+                "extintf": "wan2",
+                "portforward": "disable",
+                "mappedip": [{"range": "192.168.5.30"}],
+            },
+        ]
+        policies = [
+            {
+                "policyid": 1,
+                "name": "LAN to internet",
+                "srcintf": [{"name": "lan"}],
+                "dstintf": [{"name": "wan1"}],
+                "srcaddr": [{"name": "all"}],
+                "dstaddr": [{"name": "all"}],
+                "service": [{"name": "ALL"}],
+                "action": "accept",
+                "status": "enable",
+            },
+            {
+                "policyid": 2,
+                "name": "Orbit door",
+                "srcintf": [{"name": "wan1"}],
+                "dstintf": [{"name": "lan"}],
+                "srcaddr": [{"name": "all"}],
+                "dstaddr": [{"name": "orbit-door"}],
+                "service": [{"name": "Orbit-8444"}],
+                "action": "accept",
+                "status": "enable",
+            },
+            {
+                "policyid": 3,
+                "name": "RDP gateway",
+                "srcintf": [{"name": "wan1"}],
+                "dstintf": [{"name": "lan"}],
+                "srcaddr": [{"name": "all"}],
+                "dstaddr": [{"name": "rdp-gateway"}],
+                "service": [{"name": "HTTPS"}],
+                "action": "accept",
+                "status": "enable",
+            },
+            {
+                "policyid": 4,
+                "name": "Old FTP",
+                "srcintf": [{"name": "wan2"}],
+                "dstintf": [{"name": "lan"}],
+                "srcaddr": [{"name": "all"}],
+                "dstaddr": [{"name": "mail-relay"}],
+                "service": [{"name": "FTP"}],
+                "action": "accept",
+                "status": "disable",
+            },
+        ]
+        services = [{"name": "Orbit-8444", "tcp-portrange": "8444"}]
+        return map_panel(
+            interfaces, vips, policies, services, ["Demo mode: sample data, no real firewall was contacted."]
+        )
+
     # ---- managed switches -------------------------------------------------------------------
     def switch_live(self, switches: list[Device], known: list[Device]) -> dict[int, SwitchLive]:
         ts = self._now().timestamp()

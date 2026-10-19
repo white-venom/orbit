@@ -2419,6 +2419,13 @@ class ZabbixProvider(Provider):
             linked_host_id=relink,
         )
 
+    def firewall_panel(self, firewall: Firewall, api: ApiCredentials) -> dict[str, Any]:
+        """Request 53: the panel through the same source address and test hooks as the connection test."""
+        from ..firewalls import read_panel
+
+        kwargs: dict[str, Any] = {"source_ip": self.firewall_source, **self.firewall_api_kwargs}
+        return read_panel(firewall.brand, firewall.mgmt_ip, api, **kwargs)
+
 
 # ---- Host sync ------------------------------------------------------------------------------
 
