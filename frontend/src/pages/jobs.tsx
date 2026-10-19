@@ -125,7 +125,7 @@ export function JobsPage() {
       className: 'min-w-48',
       cell: (j) => (
         <div className="flex min-w-0 flex-col">
-          <Link to={jobPath(j.id)} className="block truncate font-medium text-link hover:underline" title={j.title}>
+          <Link to={jobPath(j.id)} className="block truncate text-link hover:underline" title={j.title}>
             {j.title}
           </Link>
           <span className="block truncate text-xs text-subtle">
@@ -185,7 +185,7 @@ export function JobsPage() {
         </Banner>
       ) : null}
       <Card>
-        <div className="grid grid-cols-1 gap-3 border-b border-border px-4 py-3 sm:grid-cols-[repeat(2,minmax(0,14rem))_1fr] sm:items-end">
+        <div className="grid grid-cols-1 gap-4 px-4 pb-2 pt-4 sm:grid-cols-[repeat(2,minmax(0,14rem))_1fr] sm:items-end">
           <Field label="Kind">
             {(p) => (
               <NativeSelect {...p} value={kind} onChange={(e) => filter(() => setKind(e.target.value))}>
@@ -512,12 +512,12 @@ export function JobDetailPage() {
             ]}
           />
           {body !== null ? (
-            <details className="group rounded-md border border-border">
-              <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium text-text">The script that ran</summary>
+            <details className="group">
+              <summary className="cursor-pointer select-none py-1 text-sm text-muted hover:text-text">The script that ran</summary>
               <pre
                 tabIndex={0}
                 aria-label="The script that ran"
-                className="max-h-80 overflow-auto whitespace-pre-wrap break-words border-t border-border bg-surface-2 p-3 font-mono text-xs text-text"
+                className="max-h-80 overflow-auto whitespace-pre-wrap mt-2 break-words rounded-md bg-surface-2 p-3 font-mono text-xs text-text"
               >
                 {body}
               </pre>
