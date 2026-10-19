@@ -36,6 +36,7 @@ const StaffPage = lazy(() => import('@/pages/staff').then((m) => ({ default: m.S
 const AuditPage = lazy(() => import('@/pages/audit').then((m) => ({ default: m.AuditPage })))
 const CategoriesPage = lazy(() => import('@/pages/categories').then((m) => ({ default: m.CategoriesPage })))
 const AgentUpdatesPage = lazy(() => import('@/pages/agent-updates').then((m) => ({ default: m.AgentUpdatesPage })))
+const PcHelperInstallPage = lazy(() => import('@/pages/pc-helper-install').then((m) => ({ default: m.PcHelperInstallPage })))
 const SettingsPage = lazy(() => import('@/pages/settings').then((m) => ({ default: m.SettingsPage })))
 const JobsPage = lazy(() => import('@/pages/jobs').then((m) => ({ default: m.JobsPage })))
 const JobDetailPage = lazy(() => import('@/pages/jobs').then((m) => ({ default: m.JobDetailPage })))
@@ -281,6 +282,16 @@ function Routed() {
             <Suspense fallback={<PageFallback />}>
               <Gate superOnly>
                 <CategoriesPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="admin/pc-helper"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate superOnly>
+                <PcHelperInstallPage />
               </Gate>
             </Suspense>
           }
