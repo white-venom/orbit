@@ -41,7 +41,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from starlette.requests import ClientDisconnect
 
-from .. import agent_auto, audit, device_identity, entrance, mesh_repair, remote_link
+from .. import agent_auto, audit, device_identity, entrance, mesh_repair, remote_link, self_heal
 from .. import agent_installer as ai
 from .. import agent_releases as ar
 from .. import agent_updates as au
@@ -172,6 +172,10 @@ class UpdateCheckOut(BaseModel):
     # "Repair remote control" (app/mesh_repair.py): reinstall the MeshCentral agent from the signed release at these
     # addresses; only to updaters that declared caps=mesh_repair. Older updaters ignore this field.
     mesh_repair: MeshRepairOfferOut | None = None
+    # Request 123 (app/self_heal.py): services the PC restarts by itself now, e.g. ["remote"] = Orbit Remote (Mesh
+    # Agent) when it has not been connected to MeshCentral for 15+ minutes. Only to updaters that declared
+    # caps=self_heal; at most once an hour. Older updaters ignore this field.
+    heal: list[str] = Field(default_factory=list)
 
 
 Platform = Literal["windows", "linux"]
@@ -226,6 +230,8 @@ def update_check(
     # T7: what the updater can do and the MeshCentral node it vouches for (app/mesh_repair.py check_in).
     caps_set = set() if platform == au.LINUX else remote_link.parse_caps(caps)
     repair = mesh_repair.check_in(db, device, row, caps_set, mesh_node, settings, now)
+    # Request 123: a restart of a stuck service, unless a reinstall ("Repair remote control") is on its way anyway.
+    heal = None if repair else self_heal.heal_for(db, device, caps_set, now)
     db.commit()
     out = UpdateCheckOut(
         update=offer.update,
@@ -234,6 +240,7 @@ def update_check(
         kind=offer.kind,  # type: ignore[arg-type]
         zabbix_stale=stale,
         mesh_repair=MeshRepairOfferOut(**repair) if repair else None,
+        heal=list(heal["parts"]) if heal else [],
     )
     if offer.update and rollout is not None:
         for k, v in au.file_urls(rollout.version, offer.kind == "rollback").items():

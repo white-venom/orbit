@@ -500,6 +500,77 @@ function Invoke-OrbitZabbixWatchdog {
     return 'restarted'
 }
 
+# ---------------------------------------------------------------- Request 123: self-healing
+# 1. The server answers heal=["remote"] when this PC's MeshCentral agent ("Orbit Remote", service key "Mesh Agent") has
+#    not been connected for 15+ minutes while this updater reaches Orbit (WIN-OBU4J742GQC, 15 Oct: "Running" but stuck).
+#    The updater restarts that service, at most once an hour. It doesn't touch the person at the PC.
+# 2. A hung WMI provider (WmiPrvSE) stalls every WMI query, and with it this updater's run (SERVER sent nothing from
+#    13 Oct). Each run first asks WMI one small question with a 15-second limit; when it times out, the WmiPrvSE
+#    processes are stopped (Windows starts a fresh one at the next query), at most once an hour.
+$script:HealMinInterval = 60  # minutes
+$script:WmiTimeoutSec = 15
+$script:HealCaps = ',self_heal'  # added to the check-in's caps (Get-OrbitCheckInExtras)
+
+function Restart-OrbitRemoteService {
+    # Tests dot-source the updater and override this. Returns $true on success.
+    $svc = Get-Service -Name 'Mesh Agent' -ErrorAction SilentlyContinue
+    if (-not $svc) { return $false }
+    Restart-Service -Name 'Mesh Agent' -Force -ErrorAction Stop
+    return $true
+}
+
+function Invoke-OrbitHeal {
+    # Acts on the check-in's "heal" list. Returns 'restarted' | 'throttled' | 'no_service' | 'off'.
+    param([hashtable]$State, [string[]]$Parts, [datetime]$NowUtc)
+    if (-not ($Parts -contains 'remote')) { return 'off' }
+    $last = ConvertTo-OrbitUtc $State['remote_restart_at']
+    if ($last -and ($NowUtc - $last).TotalMinutes -lt $script:HealMinInterval) {
+        Write-UpdLog 'self-heal: Orbit Remote is not connected but was restarted within the hour; skipped'
+        return 'throttled'
+    }
+    $ok = $false
+    try { $ok = Restart-OrbitRemoteService } catch { Write-UpdLog "self-heal: restarting Orbit Remote failed: $($_.Exception.Message)" 'WARN' }
+    $State['remote_restart_at'] = $NowUtc.ToString('o')
+    Save-UpdState $State
+    if (-not $ok) { Write-UpdLog 'self-heal: the Orbit Remote service (Mesh Agent) was not found or did not restart' 'WARN'; return 'no_service' }
+    Write-UpdLog 'self-heal: Orbit Remote was not connected to MeshCentral for 15+ minutes; restarted it'
+    return 'restarted'
+}
+
+function Test-OrbitWmiResponds {
+    # One small WMI question with a time limit. Tests override it. $true when WMI answered in time.
+    try {
+        [void](Get-CimInstance -ClassName Win32_OperatingSystem -Property Caption -OperationTimeoutSec $script:WmiTimeoutSec -ErrorAction Stop)
+        return $true
+    } catch { return $false }
+}
+
+function Stop-OrbitWmiProvider {
+    # Stops every WMI provider host; Windows starts a fresh one at the next query. Returns how many were stopped.
+    $n = 0
+    foreach ($p in @(Get-Process -Name WmiPrvSE -ErrorAction SilentlyContinue)) {
+        try { Stop-Process -Id $p.Id -Force -ErrorAction Stop; $n++ } catch { }
+    }
+    return $n
+}
+
+function Invoke-OrbitWmiCheck {
+    # Returns 'ok' | 'stopped' | 'throttled'. Never throws.
+    param([hashtable]$State, [datetime]$NowUtc)
+    if (Test-OrbitWmiResponds) { return 'ok' }
+    $last = ConvertTo-OrbitUtc $State['wmi_reset_at']
+    if ($last -and ($NowUtc - $last).TotalMinutes -lt $script:HealMinInterval) {
+        Write-UpdLog "self-heal: WMI did not answer within $($script:WmiTimeoutSec) s, but it was reset within the hour; skipped" 'WARN'
+        return 'throttled'
+    }
+    $n = 0
+    try { $n = Stop-OrbitWmiProvider } catch { }
+    $State['wmi_reset_at'] = $NowUtc.ToString('o')
+    Save-UpdState $State
+    Write-UpdLog "self-heal: WMI did not answer within $($script:WmiTimeoutSec) s; stopped $n WMI provider process(es) (Windows starts a fresh one)" 'WARN'
+    return 'stopped'
+}
+
 function Invoke-OrbitUpdaterRelaunch {
     # After an update: session helpers and tray icons that still run the old code in signed-in sessions (RDP users stay
     # signed in for weeks) are restarted with the new files by the INSTALLED updater\SessionRelaunch.ps1, as a separate
@@ -544,8 +615,9 @@ $script:MaxMeshAgentBytes = 50MB
 $script:MeshAgentEntryRe = '^agent/installer/bin/meshagent[^/]*\.exe$'
 
 function Get-OrbitCheckInExtras {
-    # "&caps=mesh_repair&mesh_node=<id>" for the update check (the node id only when the registry has one).
-    $q = '&caps=mesh_repair'
+    # "&caps=mesh_repair,self_heal[,zbx_unique]&mesh_node=<id>" for the update check (the node id only when the
+    # registry has one).
+    $q = '&caps=mesh_repair' + $script:HealCaps
     # Request 122: vouch for the unique Zabbix host name only while the config carries this PC's own suffix.
     try {
         if ((Get-Command Test-OrbitUniqueHostname -ErrorAction SilentlyContinue) -and
@@ -898,6 +970,11 @@ function Invoke-OrbitUpdate {
         if ($retryAt -and $nowUtc -lt $retryAt) { Write-UpdLog "server asked to wait until $($retryAt.ToString('u'))"; return 0 }
 
         if (-not $NoJitter -and -not $IdentityCheck) { Start-Sleep -Seconds (Get-Random -Minimum 0 -Maximum 300) }
+        # Request 123: a hung WMI provider would stall this run (and every Orbit check on the PC); reset it first.
+        # Never in test runs: a test on the dev PC must not stop its real WMI provider.
+        if (-not $IdentityCheck -and -not $VerifyOnly -and -not $script:UpdaterTestFolders) {
+            [void](Invoke-OrbitWmiCheck -State $state -NowUtc ([datetime]::UtcNow))
+        }
 
         $q = ('/api/agent/update-check?device_key={0}&version={1}' -f [uri]::EscapeDataString($script:DeviceKey), $current) + (Get-OrbitCheckInExtras)
         $r = Invoke-OrbitCall -Method GET -Path $q -TimeoutSec 30
@@ -932,6 +1009,8 @@ function Invoke-OrbitUpdate {
         # Agent watchdog: restart the Zabbix agent if the server says its data went stale (runs even when there
         # is no update to install).
         [void](Invoke-OrbitZabbixWatchdog -State $state -Stale ([bool](Get-Prop $offer 'zabbix_stale')) -NowUtc ([datetime]::UtcNow))
+        # Request 123: restart a stuck Orbit Remote when the server says it has not been connected for 15+ minutes.
+        if (-not $VerifyOnly) { [void](Invoke-OrbitHeal -State $state -Parts @(Get-Prop $offer 'heal') -NowUtc ([datetime]::UtcNow)) }
         # "Repair remote control" (T7): an admin asked this PC to reinstall its MeshCentral agent. Before an
         # update, and never in -VerifyOnly; a failure never stops the update check.
         $repair = Get-Prop $offer 'mesh_repair'

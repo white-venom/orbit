@@ -264,6 +264,26 @@ $r3 = Invoke-OrbitZabbixWatchdog -State $st -Stale $true -NowUtc $nowW.AddMinute
 if ($r3 -eq 'throttled' -and $script:WatchdogCalls -eq 1) { 'PASS|watchdog: at most once an hour|' } else { 'FAIL|watchdog: throttle within the hour|' }
 $r4 = Invoke-OrbitZabbixWatchdog -State $st -Stale $true -NowUtc $nowW.AddHours(2)
 if ($r4 -eq 'restarted' -and $script:WatchdogCalls -eq 2) { 'PASS|watchdog: restarts again after an hour|' } else { 'FAIL|watchdog: restart after the hour|' }
+
+# ---- Request 123: self-heal (mocked: no real service or process is touched) ----
+$script:RemoteRestarts = 0
+function Restart-OrbitRemoteService { $script:RemoteRestarts++; return $true }
+$sh = @{}
+$h1 = Invoke-OrbitHeal -State $sh -Parts @() -NowUtc $nowW
+$h2 = Invoke-OrbitHeal -State $sh -Parts @('remote') -NowUtc $nowW
+$h3 = Invoke-OrbitHeal -State $sh -Parts @('remote') -NowUtc $nowW.AddMinutes(20)
+$h4 = Invoke-OrbitHeal -State $sh -Parts @('remote') -NowUtc $nowW.AddHours(2)
+if ($h1 -eq 'off' -and $h2 -eq 'restarted' -and $h3 -eq 'throttled' -and $h4 -eq 'restarted' -and $script:RemoteRestarts -eq 2) { 'PASS|self-heal: restarts Orbit Remote when told, at most once an hour|' } else { "FAIL|self-heal: Orbit Remote restart|$h1 $h2 $h3 $h4 $($script:RemoteRestarts)" }
+$script:WmiOk = $true; $script:WmiStops = 0
+function Test-OrbitWmiResponds { return $script:WmiOk }
+function Stop-OrbitWmiProvider { $script:WmiStops++; return 2 }
+$sw = @{}
+$w1 = Invoke-OrbitWmiCheck -State $sw -NowUtc $nowW
+$script:WmiOk = $false
+$w2 = Invoke-OrbitWmiCheck -State $sw -NowUtc $nowW
+$w3 = Invoke-OrbitWmiCheck -State $sw -NowUtc $nowW.AddMinutes(30)
+$w4 = Invoke-OrbitWmiCheck -State $sw -NowUtc $nowW.AddHours(2)
+if ($w1 -eq 'ok' -and $w2 -eq 'stopped' -and $w3 -eq 'throttled' -and $w4 -eq 'stopped' -and $script:WmiStops -eq 2) { 'PASS|self-heal: a hung WMI provider is stopped, at most once an hour|' } else { "FAIL|self-heal: WMI reset|$w1 $w2 $w3 $w4 $($script:WmiStops)" }
 '@
     $unitFile = Join-Path $Root 'unit.ps1'
     [IO.File]::WriteAllText($unitFile, $unit, (New-Object Text.UTF8Encoding($true)))

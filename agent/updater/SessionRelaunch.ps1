@@ -392,7 +392,7 @@ function Get-OrbitRelaunchProcesses {
     # The candidates by name, from WMI: pid, name, command line, program path, session, start time (UTC).
     $list = New-Object System.Collections.ArrayList
     $filter = "Name='powershell.exe' OR Name='wscript.exe' OR Name='Orbit.exe'"
-    foreach ($p in @(Get-CimInstance -ClassName Win32_Process -Filter $filter -ErrorAction Stop)) {
+    foreach ($p in @(Get-CimInstance -ClassName Win32_Process -Filter $filter -OperationTimeoutSec 15 -ErrorAction Stop)) {
         $started = $null
         if ($p.CreationDate) { $started = ([datetime]$p.CreationDate).ToUniversalTime() }
         [void]$list.Add([pscustomobject]@{
