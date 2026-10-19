@@ -51,6 +51,10 @@ product code (the build/ship session does). A new ops session reads, in order: t
 2. **Key rotation** (REQUESTS 35): waits for the user ("later"). Plan: `C:\Orbit-Lab\research\key-rotation-runbook.md`.
    S1 (the separate encryption key isn't passed to the server, REQUESTS 48) is still open. The rotation script
    needs to be written first (build work).
+   **Recovery script and the key:** `Orbit-Recover.ps1` option 4 deploys `infra\host\last-good.txt`. Once S1 is live,
+   update that file only to commits at or after the S1 release: an older version can't read the re-locked secrets
+   (2-step set up again, firewall logins entered again, install codes can't be shown), and option 4 then asks for
+   "GO BACK ANYWAY".
 3. **Lab cleanup** (REQUESTS queue #16, when testing ends):
    - run `infra\host\Clear-OrbitLabData.ps1` (preview, then `-Apply` + "CLEAN LAB");
    - "Delete for good" retired lab PCs (purge; the script could call it, see board queue row 20a);
