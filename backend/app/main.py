@@ -77,6 +77,7 @@ from .routers import agent_watchdog as agent_watchdog_routes
 from .routers import alerts as alert_routes
 from .routers import clipboard as clipboard_routes
 from .routers import device_categories as device_category_routes
+from .routers import device_map as device_map_routes
 from .routers import discovery as discovery_routes
 from .routers import door as door_routes
 from .routers import duplicates as duplicate_routes
@@ -279,6 +280,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(duplicate_routes.router, prefix="/api")
     app.include_router(update_now_routes.router, prefix="/api")
     app.include_router(restart_services_routes.router, prefix="/api")
+    app.include_router(device_map_routes.router, prefix="/api")
     app.include_router(agent_updates.agent_router, prefix="/api")
     app.include_router(agent_updates.router, prefix="/api")
     # T12: the PCs' watchdog reports (an Orbit service stopped or disabled, the PC Helper ended again and again).
