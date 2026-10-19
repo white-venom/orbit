@@ -836,17 +836,31 @@ function Read-UsbPowerMarks { param($Since, $Bookmark, $Clock, [int]$BudgetMs, [
 }
 
 function Get-UsbCurrentUser {
-    try { $u = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).UserName; if ($u) { return [string]$u } } catch { }
+    # The console user, else the owner of the desktop (explorer.exe) when all desktops are in one session. Desktops in several
+    # sessions (an RDP server) = no single user: $null without asking WMI for each owner, which ran past the item timeout on
+    # a busy RDP server (SERVER, 15 Oct). Every WMI call has a time limit.
+    param([scriptblock]$Explorers = { @(Get-Process -Name explorer -ErrorAction SilentlyContinue | ForEach-Object { @{ id = $_.Id; session = $_.SessionId } }) },
+          [scriptblock]$Console = { (Get-CimInstance -ClassName Win32_ComputerSystem -Property UserName -OperationTimeoutSec 5 -ErrorAction Stop).UserName },
+          [scriptblock]$Owner = { param($procId)
+              $p = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$procId" -OperationTimeoutSec 5 -ErrorAction Stop
+              Invoke-CimMethod -InputObject $p -MethodName GetOwner -OperationTimeoutSec 5 -ErrorAction Stop })
+    try { $u = & $Console; if ($u) { return [string]$u } } catch { }
     try {
-        $owners = @()
-        foreach ($p in @(Get-CimInstance -ClassName Win32_Process -Filter "Name='explorer.exe'" -ErrorAction Stop)) {
-            $o = Invoke-CimMethod -InputObject $p -MethodName GetOwner -ErrorAction Stop
-            if ($o.User) { $owners += ('{0}\{1}' -f $o.Domain, $o.User) }
-        }
-        $u = @($owners | Sort-Object -Unique)
-        if ($u.Count -eq 1) { return $u[0] }
+        $ex = @(& $Explorers | Where-Object { $null -ne $_ })
+        if ($ex.Count -eq 0 -or @($ex | ForEach-Object { $_.session } | Sort-Object -Unique).Count -ne 1) { return $null }
+        $o = & $Owner $ex[0].id
+        if ($o.User) { return ('{0}\{1}' -f $o.Domain, $o.User) }
     } catch { }
     return $null
+}
+
+function Test-UsbHasStorage { param([object[]]$Nodes)
+    # Any USB storage plugged in now: only then are the disks read (Get-Disk has no time limit and is slow on big servers).
+    foreach ($n in @($Nodes)) {
+        if ($null -eq $n -or -not [bool]$n.present) { continue }
+        if (([string]$n.id) -like 'USBSTOR\*' -or @('USBSTOR', 'UASPStor') -contains [string]$n.service) { return $true }
+    }
+    return $false
 }
 
 $script:UsbLogs = @(
@@ -999,7 +1013,8 @@ if (-not $NoRun) {
         if ($presentKnown) {
             $ghostSince = if ($state) { $state.snapshot_at.AddMinutes(-1) } else { $nowUtc.AddDays(-1) }
             $nodes = Read-UsbNodeFacts -PresentIds $ids -GhostSince $ghostSince -Clock $clock -BudgetMs $BudgetMs
-            $entries = @(Join-UsbNodes -Nodes $nodes -Disks (Read-UsbDiskFacts))
+            $disks = if (Test-UsbHasStorage $nodes) { @(Read-UsbDiskFacts) } else { @() }
+            $entries = @(Join-UsbNodes -Nodes $nodes -Disks $disks)
         }
         $user = $null
         if (@($logRes.raws).Count -gt 0 -or $null -eq $state -or $entries.Count -gt 0) { $user = Get-UsbCurrentUser }
