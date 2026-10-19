@@ -85,6 +85,7 @@ from .routers import logons as logons_routes
 from .routers import placement as placement_routes
 from .routers import restriction_requests as restriction_request_routes
 from .routers import retention as retention_routes
+from .routers import update_now as update_now_routes
 from .security import LoginLimiter, SecretBox, TotpReplayGuard
 from .totp_secrets import encrypt_plain_secrets as encrypt_plain_totp_secrets
 from .windows_updates import restart_followup_loop
@@ -273,6 +274,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(fleet_security.router, prefix="/api")
     app.include_router(discovery_routes.router, prefix="/api")
     app.include_router(logons_routes.router, prefix="/api")
+    app.include_router(update_now_routes.router, prefix="/api")
     app.include_router(agent_updates.agent_router, prefix="/api")
     app.include_router(agent_updates.router, prefix="/api")
     # T12: the PCs' watchdog reports (an Orbit service stopped or disabled, the PC Helper ended again and again).

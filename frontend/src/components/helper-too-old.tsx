@@ -20,10 +20,22 @@ export function HelperTooOld({ d, features }: { d: Pick<DeviceDetail, 'id' | 'ag
   const page = useQuery({ queryKey: ['agent-updates'], queryFn: api.agentUpdates, enabled: isSuperAdmin && feature !== null, staleTime: 60_000 })
   const latest = page.data?.latest_version ?? null
   const start = useMutation({
-    mutationFn: () => api.createAgentRollout({ version: latest ?? '', platform: 'windows', kind: 'update', target: 'devices', target_ids: [d.id], percent: 100 }),
-    onSuccess: () => {
+    mutationFn: async () => {
+      await api.createAgentRollout({ version: latest ?? '', platform: 'windows', kind: 'update', target: 'devices', target_ids: [d.id], percent: 100 })
+      // Request 116: tell the PC to check now (through MeshCentral), not at its next 15-minute run. Best effort.
+      try {
+        return (await api.agentCheckNow(d.id)).started
+      } catch {
+        return false
+      }
+    },
+    onSuccess: (now) => {
       void qc.invalidateQueries({ queryKey: ['agent-updates'] })
-      toast.success(`PC Helper ${latest} will install on this PC at its next check (about 15 minutes)`)
+      toast.success(
+        now
+          ? `PC Helper ${latest} is installing on this PC now (a minute or two)`
+          : `PC Helper ${latest} will install on this PC at its next check (about 15 minutes)`,
+      )
     },
     onError: (e) => toast.error(e instanceof ApiError || e instanceof Error ? e.message : 'Something went wrong'),
   })
