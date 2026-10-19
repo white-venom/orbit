@@ -303,6 +303,18 @@ if ($realBoot -and ([datetime]::UtcNow - $realBoot).TotalDays -lt 4) {
     Check 'System log marks: with a bookmark only newer records are read' (@($pc.marks).Count -eq 0 -and $pc.top -ge $pb.top)
 } else { Write-Host 'skip  System log boot mark (last boot more than 4 days ago)' }
 
+# ---------- the signed-in user, cheap on RDP servers (SERVER timed out, 15 Oct) ----------
+$asked = @{ n = 0 }
+$own = { param($procId) $asked.n++; [pscustomobject]@{ Domain = 'OFFICE'; User = 'ravi' } }
+$noConsole = { $null }
+Check 'user: the console user comes first' ((Get-UsbCurrentUser -Console { 'OFFICE\amit' } -Explorers { throw 'not asked' } -Owner $own) -eq 'OFFICE\amit')
+Check 'user: one desktop session -> its owner (two explorer windows in it are fine)' ((Get-UsbCurrentUser -Console $noConsole -Explorers { @(@{ id = 10; session = 2 }, @{ id = 11; session = 2 }) } -Owner $own) -eq 'OFFICE\ravi' -and $asked.n -eq 1)
+$asked.n = 0
+Check 'user: desktops in several sessions (RDP server) -> nobody, and no owner is asked' ($null -eq (Get-UsbCurrentUser -Console $noConsole -Explorers { @(@{ id = 10; session = 2 }, @{ id = 20; session = 3 }) } -Owner $own) -and $asked.n -eq 0)
+Check 'user: no desktop -> nobody' ($null -eq (Get-UsbCurrentUser -Console $noConsole -Explorers { @() } -Owner $own))
+Check 'user: a WMI error -> nobody, never throws' ($null -eq (Get-UsbCurrentUser -Console { throw 'x' } -Explorers { @(@{ id = 1; session = 1 }) } -Owner { throw 'timeout' }))
+Check 'disks are read only with USB storage plugged in' ((Test-UsbHasStorage @(@{ id = 'USBSTOR\Disk&Ven_X\1&0'; service = 'disk'; present = $true })) -and (Test-UsbHasStorage @(@{ id = 'USB\VID_0781&PID_5567\1'; service = 'UASPStor'; present = $true })) -and -not (Test-UsbHasStorage @(@{ id = 'USB\VID_046D&PID_C52B\1'; service = 'HidUsb'; present = $true }, @{ id = 'USBSTOR\Disk&Ven_X\2&0'; service = 'disk'; present = $false })))
+
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 if ($fail -gt 0) { Write-Host "`n$fail FAILED" -ForegroundColor Red; exit 1 }
 Write-Host "`nAll usb tests passed"
