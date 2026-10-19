@@ -194,16 +194,18 @@ export function WindowsUpdatesPage() {
             </Banner>
           ) : null}
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <StatTile label="Updates pending" icon={<Download />} loading={!t} value={t ? t.pending + t.overdue : undefined} of={items.length} />
-            <StatTile label="Overdue (10+ or 30 days)" icon={<Clock />} loading={!t} value={t?.overdue} of={items.length} />
-            <StatTile label="Up to date" icon={<ShieldCheck />} loading={!t} value={t?.up_to_date} of={items.length} />
-            <StatTile label="Not reported" icon={<RefreshCw />} loading={!t} value={t?.unknown} of={items.length} />
-          </div>
+          <Card className="overflow-hidden">
+            <div className="-mb-px -mr-px grid grid-cols-2 xl:grid-cols-4">
+              <StatTile flat label="Updates pending" icon={<Download />} loading={!t} value={t ? t.pending + t.overdue : undefined} of={items.length} />
+              <StatTile flat label="Overdue (10+ or 30 days)" icon={<Clock />} loading={!t} value={t?.overdue} of={items.length} />
+              <StatTile flat label="Up to date" icon={<ShieldCheck />} loading={!t} value={t?.up_to_date} of={items.length} />
+              <StatTile flat label="Not reported" icon={<RefreshCw />} loading={!t} value={t?.unknown} of={items.length} />
+            </div>
+          </Card>
 
           <Card>
             <CardHeader title="PCs and servers" description="From each PC's last Windows Update scan (the agent checks every 5 minutes)." />
-            <div className="grid grid-cols-1 gap-3 border-b border-border p-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="grid grid-cols-1 gap-4 px-4 pb-3 pt-4 sm:grid-cols-2 xl:grid-cols-4">
               <Field label="Branch">
                 {(p) => (
                   <NativeSelect
@@ -247,7 +249,7 @@ export function WindowsUpdatesPage() {
                 <Checkbox checked={onlyPending} onCheckedChange={setOnlyPending} label="Only PCs with pending updates" />
               </div>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 pb-2">
               <p className="text-sm text-muted">
                 {q.isLoading ? 'Loading…' : `${shown.length} of ${items.length} shown · ${chosen.length} picked`}
               </p>
@@ -277,7 +279,7 @@ export function WindowsUpdatesPage() {
 
           <Card>
             <CardHeader title="Install" />
-            <div className="flex flex-col gap-4 p-4">
+            <div className="flex flex-col gap-4 px-4 pb-4 pt-4">
               <Field label="Which updates" className="max-w-md" help="Feature upgrades (a new Windows version) and drivers are never installed from here.">
                 {(p) => (
                   <NativeSelect {...p} value={scope} onChange={(e) => setScope(e.target.value as UpdateScope)}>
@@ -304,7 +306,7 @@ export function WindowsUpdatesPage() {
                   description="Super admins only. Installing can slow a dealer's PC for a while."
                 />
               ) : null}
-              <p className="rounded-md border border-border bg-surface-2 px-3 py-2 text-sm text-text" aria-live="polite">
+              <p className="text-sm text-muted" aria-live="polite">
                 {runSummary({ count: chosen.length, scope, restartAfter, refused, force })}
               </p>
               <div className="flex flex-wrap items-center justify-end gap-3">
