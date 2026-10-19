@@ -185,12 +185,15 @@ export function ClipboardPage() {
         </Card>
       ) : (
         <div className="flex flex-col gap-4">
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <StatTile label={`Copies ${forPeriod}`} value={data?.summary.copies} loading={q.isLoading} />
-            <StatTile label={`Files to USB ${forPeriod}`} value={data?.summary.usb_files} loading={q.isLoading} />
-            <StatTile label={`PCs ${forPeriod}`} value={data?.summary.pcs} loading={q.isLoading} />
-            <StatTile label={`Users ${forPeriod}`} value={data?.summary.users} loading={q.isLoading} />
-          </div>
+          {/* One quiet card for the four numbers (hairlines between them), as on the Overview. */}
+          <Card className="overflow-hidden">
+            <div className="-mb-px -mr-px grid grid-cols-2 lg:grid-cols-4">
+              <StatTile flat label={`Copies ${forPeriod}`} value={data?.summary.copies} loading={q.isLoading} />
+              <StatTile flat label={`Files to USB ${forPeriod}`} value={data?.summary.usb_files} loading={q.isLoading} />
+              <StatTile flat label={`PCs ${forPeriod}`} value={data?.summary.pcs} loading={q.isLoading} />
+              <StatTile flat label={`Users ${forPeriod}`} value={data?.summary.users} loading={q.isLoading} />
+            </div>
+          </Card>
 
           <Card>
             <CardHeader
