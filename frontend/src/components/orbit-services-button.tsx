@@ -10,6 +10,7 @@ import type { DeviceDetail } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/dialog'
 import { useToast } from '@/components/ui/toast'
+import { Tooltip } from '@/components/ui/tooltip'
 
 export function OrbitServicesButton({ d }: { d: DeviceDetail }) {
   const { can } = useAuth()
@@ -27,9 +28,10 @@ export function OrbitServicesButton({ d }: { d: DeviceDetail }) {
   if (isLinux(d) || !can('devices.manage') || !can('remote.control')) return null
   return (
     <>
-      <Button icon={<RefreshCcw />} onClick={() => setOpen(true)}>
-        Restart Orbit services
-      </Button>
+      {/* Icon only (the name on hover), so the header's buttons stay on one line. */}
+      <Tooltip content="Restart Orbit services">
+        <Button icon={<RefreshCcw />} aria-label="Restart Orbit services" onClick={() => setOpen(true)} />
+      </Tooltip>
       <ConfirmDialog
         open={open}
         onOpenChange={setOpen}

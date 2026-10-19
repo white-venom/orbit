@@ -56,7 +56,9 @@ test.describe('agent updates', () => {
     await versions.getByRole('button', { name: 'Roll out 0.2.0' }).click()
     const dlg = page.getByRole('dialog', { name: 'Roll out 0.2.0' })
     await expect(dlg).toBeVisible()
-    // Request 118: stage 1 is suggested with two test PCs picked already. This test picks its own: clear first.
+    // Request 118: the dialog suggests the next stage from this version's earlier rollouts (the demo data has some),
+    // and stage 1 picks two test PCs. This test picks its own: clear first.
+    await dlg.getByRole('button', { name: '1. Two test PCs' }).click()
     await expect(dlg.getByRole('button', { name: '1. Two test PCs' })).toHaveAttribute('aria-pressed', 'true')
     await expect(dlg.getByText('2 picked')).toBeVisible()
     await dlg.getByLabel('Who gets it').selectOption('rooms')
