@@ -413,6 +413,14 @@ Days are working days with parallel helpers, as in Phases 2 and 3. Steps 3–5 c
 ## 8. Questions for the user
 If the user says "start" without answers, the suggested default in brackets is built and can be changed later in the dashboard.
 
+**The user's answers (19 Oct 2026):**
+- **1 (firewall count, Sophos model, HA, admin login, which box is 192.168.5.1):** the firewall team answers these.
+- **2 (who may block):** the super admins, and staff a super admin authorises (the `firewall.block` right).
+- **3 (rules staff may switch):** only the rules a super admin allows for staff (per rule, per staff member or role).
+- **4–10:** the defaults: guided reboot steps; the FortiGate backup token is OK; Sophos backups to an FTP drop box; the change window weeknights 00:15–08:00 and weekends; blocks last 24 h for internal IPs, until removed for outside ones; assumed not centrally managed; no website categories in Phase 4.
+- **11 (2FA for super admins):** recommended but optional.
+- **12–16 (protected IPs, the static IP and port-forward, who manages the firewall):** open; 12 starts empty (added in Settings), 13–16 go to the firewall team.
+
 1. **The firewalls:**
    - How many FortiGates and how many Sophos boxes?
    - The Sophos model and SFOS version.

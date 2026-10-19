@@ -7,6 +7,7 @@
 - **The server goes live before the PC Helper that needs it.** 0.6.9 (server side of #122 and #123) was deployed before 0.7.0 was signed; otherwise every updated PC's new Zabbix host would raise "Two agents claim to be X" on the old server.
 - **A release is deployed only after the full suites pass (user, 19 Oct: "test fully then deploy").** 0.6.7 went out after the touched-area tests only and carried two demo-data faults the full run later found; from 0.6.8 every release runs backend (pytest-xdist, `-n 8 --dist loadfile`), vitest and the full Playwright suite first.
 - **Restart Orbit services follows the market-hours rule of updates.** It stops WmiPrvSE and restarts Orbit's services, the same services an update restarts, so trading PCs wait for the close (409 `market_hours`).
+- **Phase 4 answers (user, 19 Oct; `PHASE4-PLAN.md` §8):** blocking by super admins and staff they authorise; staff switch only the rules a super admin allows; questions 4–10 take the defaults; 2FA optional; firewall facts and the port-forward questions go to the firewall team.
 - **Work split (user, 19 Oct): one session builds (orbit-65, a branch per item from main), the lead tests, merges and deploys.** Items that need a PC Helper release wait for the user's signing.
 
 ### 2026-10-14 · Release 0.6.0: remote-control link repair, automatic updates, Orbit names, live leftovers, the outside door
