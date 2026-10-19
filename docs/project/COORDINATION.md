@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-65): read-only script "Check browser policy keys (read-only)" ran on DESKTOP-I0ICHHL (job 37) | 2026-10-19 |
+| orbit-65 | Upload the signed Orbit-Release-0.7.1.zip and "Use for new installs" 0.7.1 (user: "upload tu kar de"); then Orbit Setup 0.7.1 -UploadOnly | 2026-10-19 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
