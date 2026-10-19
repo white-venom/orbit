@@ -262,6 +262,8 @@ export const api = {
     reason?.trim() ? request<void>('DELETE', `/devices/${id}`, { reason: reason.trim() }) : del<void>(`/devices/${id}`),
   /** Undo a Retire within about a minute: the device comes back as it was (409 undo_expired after that). */
   undoRetire: (id: number) => post<DeviceSummary>(`/devices/${id}/undo-retire`),
+  /** Request 116: the PC's updater checks Orbit now (through MeshCentral) instead of within 15 minutes. */
+  agentCheckNow: (id: number) => post<{ started: boolean; message: string }>(`/devices/${id}/agent/check-now`),
   /** Delete a RETIRED device and all its related rows (super admin + "confirm it's you"; the hostname must match). */
   purgeDevice: (id: number, confirm_hostname: string) =>
     post<PurgeResult>(`/devices/${id}/purge`, { confirm_hostname }),
