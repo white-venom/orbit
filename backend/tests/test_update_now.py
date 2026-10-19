@@ -33,6 +33,25 @@ def test_check_now_runs_the_update_task(admin: TestClient) -> None:
     assert r.status_code == 429
 
 
+def test_a_new_rollout_tells_online_targets_to_check_now(admin: TestClient) -> None:
+    from types import SimpleNamespace
+
+    from app.routers import update_now as un
+
+    mesh = link_devices(admin, [PC])
+    node = next(iter(mesh.nodes))
+    before = len(mesh.calls_of("run_command"))
+    un.push_rollout(admin.app, 999, [(dev_id(admin, PC), node)], "admin")
+    calls = mesh.calls_of("run_command")[before:]
+    assert len(calls) == 1 and r"\Orbit\Orbit Agent Update" in calls[0].args["script"]
+    row = audit_rows(admin, "agent.check_now_rollout")[-1]
+    assert row["pcs"] == 1 and row["started"] == 1 and row["username"] == "admin"
+    # A Linux rollout pushes nothing.
+    linux = SimpleNamespace(version=SimpleNamespace(platform="linux"))
+    with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        assert un.rollout_targets(db, linux) == []
+
+
 def test_check_now_reports_a_failure_and_needs_manage(admin: TestClient) -> None:
     mesh = link_devices(admin, [PC])
     device = dev_id(admin, PC)

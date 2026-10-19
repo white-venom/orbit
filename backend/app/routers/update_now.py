@@ -5,8 +5,13 @@ control only; devices.manage + remote.control; audited as agent.check_now; at mo
 
 from __future__ import annotations
 
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
 from ..control import record_control, require_device_control
 from ..deps import DbDep, ScopeDep, UserDep
@@ -17,6 +22,7 @@ from ..permissions import has_permission
 from ..remote import mesh_link
 
 router = APIRouter(tags=["agent-updates"])
+log = logging.getLogger("orbit.check_now")
 
 ACTION = "agent.check_now"
 TASK = r"\Orbit\Orbit Agent Update"
@@ -26,6 +32,72 @@ SCRIPT = (
     "[Console]::Out.WriteLine(('ORBIT-CHECK|' + $LASTEXITCODE + '|' + ($out -replace '\\s+', ' ').Trim()))\n"
 )
 LIMIT = (2, 60.0)  # per PC: two pushes a minute
+BULK_ACTION = "agent.check_now_rollout"
+BULK_WORKERS = 8  # PCs told at once when a rollout starts
+BULK_MAX = 500  # more online PCs than this: the rest check by themselves within 15 minutes
+BULK_TIMEOUT = 30  # seconds per PC
+
+
+def parse_result(result: Any) -> tuple[bool, str, str]:
+    """(started, exit code, what schtasks said) from the script's ORBIT-CHECK line (demo mode: started)."""
+    marker = next((ln for ln in (result.output or "").splitlines() if ln.startswith("ORBIT-CHECK|")), "")
+    _, code, said = [*marker.split("|", 2), "", "", ""][:3]
+    demo = (result.output or "").startswith("(demo) ")
+    return bool(result.ok and (code == "0" or demo)), code, said
+
+
+def rollout_targets(db: Session, rollout: Any) -> list[tuple[int, str]]:
+    """(device id, MeshCentral node) of the online Windows PCs a new rollout covers (percent included)."""
+    from .. import agent_updates as au
+    from ..remote_link import MeshView
+
+    if (rollout.version.platform or au.WINDOWS) != au.WINDOWS:
+        return []
+    view = MeshView.load(db)
+    if not view.fresh:
+        return []
+    out = [
+        (d.id, d.mesh_node_id)
+        for d in au.platform_devices(db, au.WINDOWS)
+        if d.mesh_node_id and view.online(d.mesh_node_id) and au.rollout_matches(rollout, d, au.WINDOWS)
+    ]
+    return out[:BULK_MAX]
+
+
+def push_rollout(app: Any, rollout_id: int, targets: list[tuple[int, str]], actor: str) -> None:
+    """Background task after a rollout starts (request 116): tell each online target PC to check now, BULK_WORKERS at
+    a time, then one audit entry with the counts. Best effort: a PC that isn't told checks by itself in 15 min."""
+    if not targets:
+        return
+    mesh = app.state.mesh
+
+    def one(node: str) -> bool:
+        try:
+            return parse_result(mesh.run_command(node, SCRIPT, shell="powershell", timeout_seconds=BULK_TIMEOUT))[0]
+        except Exception:
+            log.warning("check-now push to %s failed", node, exc_info=True)
+            return False
+
+    with ThreadPoolExecutor(max_workers=BULK_WORKERS) as pool:
+        results = list(pool.map(one, [node for _, node in targets]))
+    started = sum(results)
+    try:
+        from ..models import AuditLog
+
+        with app.state.sessionmaker() as db:
+            db.add(
+                AuditLog(
+                    username=actor,
+                    action=BULK_ACTION,
+                    target_type="agent_rollout",
+                    target_id=rollout_id,
+                    detail={"pcs": len(targets), "started": started, "not_reached": len(targets) - started},
+                    ip="",
+                )
+            )
+            db.commit()
+    except Exception:
+        log.warning("check-now audit for rollout %s not written", rollout_id, exc_info=True)
 
 
 class CheckNowOut(BaseModel):
@@ -60,10 +132,7 @@ def check_now(device_id: int, request: Request, db: DbDep, user: UserDep, scope:
     except MeshError as exc:
         record_control(db, request, user, ACTION, d, "failed", str(exc)[:200])
         raise ApiError(502, "mesh_error", str(exc)) from exc
-    marker = next((ln for ln in (result.output or "").splitlines() if ln.startswith("ORBIT-CHECK|")), "")
-    _, code, said = [*marker.split("|", 2), "", "", ""][:3]
-    demo = (result.output or "").startswith("(demo) ")
-    ok = result.ok and (code == "0" or demo)
+    ok, code, said = parse_result(result)
     detail = {"exit_code": code or None, "output": said[:300] or None}
     if not ok:
         record_control(

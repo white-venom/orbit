@@ -75,6 +75,11 @@ Other way if Setup won't run: the PC's page **Install agent** (zip + 3 PowerShel
 | 41 | **0.6.6:** Undo retire | a device → **Retire** (type a reason) → **Undo** in the message | The device comes back exactly as it was (room and all) within a minute; the reason is in the Audit log and the device's history |
 | 42 | **0.6.7:** Orbit health | **Overview** → Orbit health card → Alerts | Shows PCs whose PC Helper stopped checking in, whose update failed, whose remote control is down, or whose monitoring agent is missing while the PC is on (shown as "Online, monitoring agent missing", never Offline) |
 | 43 | **0.6.7:** File access with permission | Settings → **Remote** → File access | Off by default. When on, opening a PC's Files asks the user at the PC (Allow / Deny, auto-deny after 60 s) or just shows a notice; servers only get the notice. Every open and every answer is in the Audit log |
+| 44 | **0.6.8:** Map | **Map** (under Devices) | A diagram of every branch → room → device, coloured by status; hover for details, search, zoom, click a device to open it |
+| 45 | **0.6.8:** Duplicates | Devices → **Duplicates** | Records that are likely the same PC (name, MAC, remote-control node, IP); **Merge** keeps the PC Helper record and its history, audited |
+| 46 | **0.6.8:** Update now / Restart services | a PC page → **Update** (when its helper is old) or the **Restart Orbit services** icon | The update starts within a minute or two instead of up to 15; Restart stops a hung WMI helper and restarts Orbit Monitor and Orbit Remote (a remote session drops for ~30 s). Trading PCs wait for the market close |
+| 47 | **0.6.8:** Staged rollouts | Admin → Agent updates → **Roll out** | Stage buttons: 1. two test PCs (picked for you) → 2. one room → 3. all; the rollouts table offers "Next: one room / all devices" once every PC updated and none failed |
+| 48 | **0.6.8:** Sidebar | the side menu headings | Network, Control, Reports and Admin open and close; a closed section shows its waiting count |
 
 **Don't, during the demo:** restart / shut down / Windows-update **WIN-OBU4J742GQC** (this PC: 3 people work on it and it runs Orbit itself) · take a **screenshot of this PC** (it shows other people's sessions; screenshot the demo PC only) · restart the trader PC in market hours (Orbit refuses anyway).
 

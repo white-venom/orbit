@@ -85,11 +85,15 @@ class DisabledMesh:
 
 
 def demo_node_source(factory: sessionmaker[Session]) -> Callable[[], list[MeshNodeInfo]]:
-    """Demo nodes: one per agent device with a MeshCentral node id, online unless the device is known to be offline
-    (in demo mode the live refresh runs only when pages are open, so a fresh demo has no online state yet)."""
+    """Demo nodes: one per agent device with a MeshCentral node id, online exactly when the demo provider says the
+    device is on (providers/demo.py _is_online). Not from last_online_state: a fresh demo has none yet, and every
+    node "connected" would turn each offline demo PC into "Online, monitoring agent missing" (app/orbit_health.py)."""
     from ..models import Device
+    from ..providers.demo import _is_online
+    from ..timeutil import utcnow
 
     def nodes() -> list[MeshNodeInfo]:
+        ts = utcnow().timestamp()
         with factory() as db:
             rows = db.scalars(select(Device).where(Device.mesh_node_id.is_not(None), Device.state != "retired")).all()
             return [
@@ -97,7 +101,7 @@ def demo_node_source(factory: sessionmaker[Session]) -> Callable[[], list[MeshNo
                     node_id=str(d.mesh_node_id),
                     name=d.hostname,
                     mesh_id="mesh//demo",
-                    online=d.last_online_state != "offline",
+                    online=_is_online(d.hostname, d.type, ts),
                     last_connect_at=d.last_seen_at,
                     last_address=d.primary_ip,
                 )
