@@ -71,3 +71,31 @@ was moved from the pilot to 25 % (next step 20 Oct ~17:13 IST); 0.7.1 starts its
 - Don't run `prettier` on the frontend: the repo doesn't use it (it rewrites whole files).
 - The demo provider's MeshCentral nodes follow `providers/demo._is_online` (else every offline demo PC shows online).
 - A `.env` change recreates the Zabbix containers at deploy (~1 min monitoring gap).
+
+## Builder state (orbit-65, 19 Oct 2026 evening; the session was closed by the user)
+orbit-65 was the build session (one branch per item from `origin/main`; the lead tested and deployed). It owns nothing now.
+
+**Branches**
+- The UI tidy-up branches (`lane/ui-tidy-base`, `-3` … `-12`) and the older lanes `lane/c`, `lane/d`, `lane/e` are merged (rebased by the lead) and **deleted** (19 Oct, content checked against main). Every other lane of orbit-65's is an ancestor of main.
+- Left for the lead / the user (not orbit-65's): `release/0.6.12`, `release/0.6.13` (the lead's release branches), `feature/alerts-placement`, `wip/phase2`, and `wip/phase3-linux` (6 Oct backup of the old main folder, 4 commits): keep until the user says they can go.
+
+**Worktrees** (all merged; remove when nobody works in them)
+- `..\Orbit-c`, `..\Orbit-d`, `..\Orbit-f` (detached at main) and `..\Orbit-e` (`release/agent-0.7.0`, merged): lane worktrees (junctions `backend\.venv` → main's venv, `frontend\node_modules` → `..\Orbit-r6\frontend\node_modules`).
+- `..\Orbit-next`, `..\Orbit-ui`: old (14 Oct), merged.
+- `..\Orbit-r6` (detached): its `frontend\node_modules` is the real folder the junctions above point to. Remove the other worktrees first (delete the junctions with `[IO.Directory]::Delete($p, $false)`), then this one.
+- `..\Orbit-062`: the lead's release worktree (real `node_modules`); keep.
+
+**Open, not built** (the user's / IT's steps are in "Waiting on the user")
+- Phase 3 pilot (room UG-103 SISL, profile "Pilot blocks" id 7): re-check the 4 PCs once they are on and DESKTOP-I0ICHHL has restarted; downloads there wait for 360 Total Security to go (or trust Orbit). Then widen to more rooms.
+- Lab check of PC Helper 0.7.x after hours: unique Zabbix names (#122: no "Two agents" alert, `zbx_unique` moves) and self-heal (#123) on the lab VMs; LAB-05 runs best with `--memory 1536 --cpuexecutioncap 50` and a free-RAM watchdog (this host has RDP users).
+- Linux lab PC (ORBIT-LAB-LNX): MeshCentral agent + remote test.
+- Idea, not built: when one browser's policy key is refused, still apply the other browsers (needs the before / restore logic changed; 0.7.1 only names the refused key).
+- Live data left on purpose: lab network 10.0.2.0/24 purpose "office" (lab VMs only); restriction profile "LAB-05 enforce test" (id 6) on device 545; script "Check browser policy keys (read-only)" in the Scripts library (job 37).
+
+**Gotchas for the next builder**
+- Playwright in a junction worktree: the page's console check fails only on font 403s. For a run, add `fs: { allow: ['..', 'C:/Users/SUJEET/Downloads/Orbit-r6/frontend/node_modules'] },` under `server:` in `frontend/vite.config.ts`, then `git checkout -- vite.config.ts` (never commit it). Use spare ports `ORBIT_E2E_API_PORT` / `ORBIT_E2E_WEB_PORT` (8061–8064 / 5191–5194).
+- **Always pass `--output test-results/_pw`** to Playwright: without it Playwright wipes `test-results`, including the UI tidy proofs (`test-results/ui-tidy`).
+- UI tidy proof: `UI_TIDY_PHASE=before|after`, `UI_TIDY_ONLY=<names>` for `e2e/ui-tidy-proof.spec.ts`, then `node e2e/ui-tidy-diff.mjs` (a "lost" line is either fixed or demo data that changes between runs).
+- Live checks with the user's login: a headed Chromium (Playwright) opens the login page and the user signs in; "Confirm it's you" is an on-page form that posts the password straight to `/api/auth/step-up` (the script never reads it). Run such scripts from `..\Orbit-r6\frontend` (it resolves `@playwright/test`).
+- `C:\Orbit-Lab\Invoke-OrbitLab.ps1`: call it in-process (`& $lab -Vm … -Command …`), not through `powershell -File` (argument splitting); copy a script in with `-CopyFrom/-CopyTo` for anything with quotes.
+- Agent tests: run every `agent\tests\Test-*.ps1` before a PC Helper release (19 files, ~6 min). PC Helper releases: the server parts live first; the user signs (`New-OrbitRelease.ps1`); then Upload release → Use for new installs → `New-OrbitSetupExe.ps1 -UploadOnly` → `Publish-OrbitSetupSite.ps1`.
