@@ -624,6 +624,8 @@ def open_claims(db: Session, device: Device) -> list[IdentityClaimOut]:
             last_seen_at=c.last_seen_at,
             os_family=c.claim_key if c.kind == KIND_OS else None,  # type: ignore[arg-type]
             current_os_family=_current_family(device) if c.kind == KIND_OS else None,
+            # Request 122: a second PC on this device's own Zabbix host (another hardware key): "split" applies.
+            second_pc=c.kind == KIND_HOST and (k := claimed_key(c)) is not None and not same_key(k, device.device_key),
         )
         for c in rows
     ]
@@ -635,7 +637,10 @@ def _current_family(device: Device) -> str | None:
     return family_of(device)
 
 
-Action = Literal["keep", "move", "accept_mesh", "accept_os"]
+Action = Literal["keep", "move", "accept_mesh", "accept_os", "split"]
+# Request 122: "These are 2 different PCs" made a separate device for the second PC; until it reports through its own
+# Zabbix host (PC Helper with unique names) the sync never binds it to the host it shares (hardware.discovery key).
+SPLIT_SHARED_HOST = "split_shared_host"
 
 
 def pick_claim(db: Session, device: Device, action: Action, claim_id: int | None) -> DeviceIdentityClaim:
@@ -643,6 +648,7 @@ def pick_claim(db: Session, device: Device, action: Action, claim_id: int | None
     kinds = {
         "keep": (KIND_HOST, KIND_MESH, KIND_OS),
         "move": (KIND_HOST,),
+        "split": (KIND_HOST,),
         "accept_mesh": (KIND_MESH,),
         "accept_os": (KIND_OS,),
     }[action]
@@ -659,6 +665,60 @@ def pick_claim(db: Session, device: Device, action: Action, claim_id: int | None
     if len(rows) > 1:
         raise ApiError(422, "validation_error", "claim_id: several alerts are open; say which one")
     return rows[0]
+
+
+def _split(db: Session, device: Device, claim: DeviceIdentityClaim, user: User) -> int:
+    """Request 122, "These are 2 different PCs": the second PC that reports through this device's Zabbix host with its
+    own hardware key becomes its own device on Pending, from the facts the claim kept (address, agent version, its
+    MeshCentral node when no device has it). This device keeps everything of its own. Returns the new device's id."""
+    other_key = claimed_key(claim)
+    if not other_key or same_key(other_key, device.device_key):
+        raise ApiError(
+            422,
+            "not_a_second_pc",
+            "This alert is not about a second PC on the same Zabbix host; use Keep or Use the new agent",
+        )
+    taken = db.scalar(select(Device).where(Device.device_key == other_key, Device.state != "retired").limit(1))
+    if taken is not None:
+        raise ApiError(409, "device_key_in_use", f"The other PC is already in Orbit as {taken.hostname}")
+    name = (claim.bound_host_name or device.hostname)[:128]
+    other = Device(
+        device_key=other_key,
+        serial=other_key,
+        hostname=name,
+        type=device.type if device.type in ("pc", "shared_pc", "rdp_client") else "pc",
+        state="pending",
+        discovered_by="agent",
+        primary_ip=(claim.ips or [None])[0],
+        agent_version=claim.agent_version,
+        last_seen_at=claim.last_seen_at,
+        hardware={"discovery": {SPLIT_SHARED_HOST: claim.zabbix_host_id, "split_from": device.id}},
+    )
+    db.add(other)
+    db.flush()
+    if claim.mesh_node_id and mesh_owner(db, claim.mesh_node_id, other.id) is None:
+        take_node(db, other, claim.mesh_node_id)
+    db.add(
+        Event(
+            severity="info",
+            kind="new_device",
+            title=(f"New device waiting for approval: {name} (a second PC with the same name as {device.hostname})")[
+                :255
+            ],
+            device_id=other.id,
+        )
+    )
+    from . import access_history
+
+    access_history.record(db, "found", device=other, actor=user.username, note=f"Split from {device.hostname}")
+    return int(other.id)
+
+
+def split_holds(device: Device, host_id: str) -> bool:
+    """True while a split device must not take the Zabbix host it shares with the PC it was split from."""
+    hw = device.hardware if isinstance(device.hardware, dict) else {}
+    info = hw.get("discovery") if isinstance(hw.get("discovery"), dict) else {}
+    return device.zabbix_host_id is None and str((info or {}).get(SPLIT_SHARED_HOST) or "") == str(host_id)
 
 
 def _check_node_free(db: Session, device: Device, node_id: str) -> None:
@@ -702,6 +762,9 @@ def resolve(
         claim.status = "accepted" if action == "accept_os" else "ignored"
     elif action == "keep":
         claim.status = "ignored"
+    elif action == "split":
+        detail["split_device_id"] = _split(db, device, claim, user)
+        claim.status = "ignored"  # this device keeps its own data; the other PC is its own device now
     elif action == "move":
         new_key = claimed_key(claim)
         if new_key is not None and not same_key(new_key, device.device_key):

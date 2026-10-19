@@ -54,6 +54,11 @@ const CONFIRM: Record<IdentityAction, { label: string; title: (d: string, c: Ide
     title: (d, c) => `Link ${d} to ${c.host_name ?? 'the new agent'}?`,
     body: 'Orbit then takes its IPs, agent version and remote control link from the new agent. Choose this only for a real rename or reinstall of this device, never for an agent you don’t know.',
   },
+  split: {
+    label: 'These are 2 different PCs',
+    title: (d) => `Make the other PC named ${d} its own device?`,
+    body: 'Two PCs have the same Windows name. This device keeps all of its data; the other PC appears under Pending as a new device, to approve and place like any new PC. Their monitoring data stays apart once PC Helper gives each PC its own Zabbix name (with the next PC Helper update); until then the new device shows no live data.',
+  },
   accept_mesh: {
     label: 'Accept new link',
     title: (d) => `Use the new remote control link for ${d}?`,
@@ -114,7 +119,13 @@ function ClaimCard({ d, claim }: { d: Pick<DeviceDetail, 'id' | 'hostname' | 'vi
         ? `The agent now says this device runs ${osLabel(claim.os_family)}, and nothing else confirms it. Orbit keeps it as ${osLabel(claim.current_os_family)}, with all its rules and restrictions, until you decide.`
         : 'The MeshCentral agent on this device reported a new id. Remote control keeps using the old link until you accept the new one.'
   const actions: IdentityAction[] =
-    claim.kind === 'zabbix_host' ? ['keep', 'move'] : isOs ? ['keep', 'accept_os'] : ['keep', 'accept_mesh']
+    claim.kind === 'zabbix_host'
+      ? claim.second_pc
+        ? ['keep', 'split', 'move'] // request 122: a second PC with the same Windows name
+        : ['keep', 'move']
+      : isOs
+        ? ['keep', 'accept_os']
+        : ['keep', 'accept_mesh']
 
   return (
     <section
@@ -192,7 +203,7 @@ function ClaimCard({ d, claim }: { d: Pick<DeviceDetail, 'id' | 'hostname' | 'vi
           {actions.map((a) => (
             <Button
               key={a}
-              variant={a === 'keep' ? 'secondary' : 'danger'}
+              variant={a === 'keep' ? 'secondary' : a === 'split' ? 'primary' : 'danger'}
               loading={decide.isPending && decide.variables === a}
               disabled={decide.isPending}
               onClick={() => setAsking(a)}

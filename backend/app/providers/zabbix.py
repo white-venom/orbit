@@ -2545,6 +2545,10 @@ def sync_hosts(db: Session, client: ZabbixClient, *, commit: bool = True) -> Syn
             if inv.get("device_key") and find_setup_enrollment(db, device_key) is None:
                 history_event = "requested"
         else:
+            if identity.split_holds(device, hid):
+                # "These are 2 different PCs": this PC still reports through the host it shares with the other one;
+                # it gets bound once it reports through its own host (PC Helper with unique names, request 122).
+                continue
             bound = device.zabbix_host_id
             # Request 122: the PC moved to its unique Zabbix name ("<name>-<suffix>") and its updater vouched for it.
             unique = (

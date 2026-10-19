@@ -275,6 +275,7 @@ def test_admin_decides_keep_move_and_accept_mesh(app_client: TestClient) -> None
         "last_seen_at": "",
         "os_family": None,
         "current_os_family": None,
+        "second_pc": False,  # another host with this device's own key: not a second PC (request 122)
     }
     url = f"/api/devices/{dev_id}/identity"
 
