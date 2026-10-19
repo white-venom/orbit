@@ -24,11 +24,8 @@
 ## Sessions and roles (update when a session starts or stops)
 | Session (name in `ListAgents`) | Role | Owns | Since |
 |---|---|---|---|
-| `orbit-f7` (was `orbit-4b`, `orbit-ba`, `orbit-b5`, `orbit-81`) | **Old build session, closing (12 Oct).** All its work shipped in 0.3.0 on 6 Oct (`43b88c1`, merged by orbit-d6); PC categories moved to `feature/devices-batch` (RESUME.md #2). Owns nothing now; don't resume its old helper agents | — | 2026-09-30 |
-| `orbit-1c` (was `orbit-b9`, `orbit-8f`, `orbit-b1`) | **Ops** — live checks, the VirtualBox test lab, lab tests, lab-data cleanup, key-rotation prep. **Resume from `docs/project/HANDOFF-OPS.md`** (12 Oct) | The lab VMs (`C:\Orbit-Lab`), lab tests; live steps only with the lock | 2026-09-30 |
-| `orbit-be` (was `orbit-29`, `orbit-45`, `orbit-41`) | **Done 12 Oct, owns nothing now.** `feature/batch2-live` = `ae8a907` ready to merge (see the Log line); `fix/network-public-ip` = `19f1ed0` ready to deploy; fixes for `release/0.3.1` on `feature/alerts-placement` (`4da9b06`, `fa8b65f`) | — | 2026-10-12 |
-| `orbit-dd` | **Handed over 14 Oct ~15:00 (the user: deploy from a new session).** Next session: `RESUME.md` (deploy 0.6.0, then the queue). Owns nothing; its last helper may still finish request 98 in `..\Orbit-next` | — | 2026-10-13 |
-| `orbit-53` (was `orbit-d6`) | **Handed over 12 Oct; owns nothing.** Wrote `RESUME.md`. Earlier: **Done 6 Oct ~17:15: main `f53df4e` live as 0.3.0; main folder reset to main (backup `wip/phase3-linux` b5cbca9); next: merge orbit-45's `feature/alerts-placement` when it's ready.** Before: **Build + ship (6 Oct 14:30, user: "make all live"), queue #1 in REQUESTS.md:** ships the stopped build session's batch (orbit-4b's work in the main folder) merged with `outside-networks` and `ui/scrollbars`. A helper integrates and tests on branch `ship/2026-10-06` (worktree `..\Orbit-ship`); then orbit-d6 merges to `main`, pushes and deploys. orbit-45's Alerts/placement/USB work is left out and stays uncommitted in the main folder | The repo (commits to `main` for this ship); the live lock while deploying | 2026-10-06 |
+| `orbit-b3` (was `orbit-65`) | **Builder, closed by the user on 19 Oct (evening).** Built one branch per item; the lead tested and deployed. Handoff: "Builder state (orbit-65)" at the end of `RESUME.md` | — (owns nothing) | 2026-10-19 |
+| Older sessions (`orbit-f7`, `orbit-1c` ops, `orbit-be`, `orbit-dd`, `orbit-53`) | Closed before 19 Oct; own nothing. The ops handoff is `HANDOFF-OPS.md` | — | — |
 
 ## Live lock (one live action at a time)
 | Held by | What | Since |
@@ -79,13 +76,7 @@
 ## File claims (build session and its helpers; remove your row when committed)
 | Area / files | Owner | Since |
 |---|---|---|
-| **`feature/next`** (`..\Orbit-next`) = 0.6.1 candidate `cff6851`, all four requests built; deploy 15 Oct (see the Log). `..\Orbit-r6` is detached at 9eca87e + the same fixes (test folder) | 0.6.1 lead | 2026-10-14 |
-| **`release/0.6.0`** (`..\Orbit-r6`, pushed): 0.5.0 + 0.6.0, fully tested; **deployed 14 Oct ~16:00 and merged to main**. **`feature/next`** (`..\Orbit-next`): request 98 being built. **`feature/ui-tidy`** (`..\Orbit-ui`): UI pilot + batch 2 committed. All other Phase 2 worktrees were merged and removed on 14 Oct | free for the next session | 2026-10-14 |
-| **Branch `ops/lab-cleanup`** — committed `1145a57`, then the auditor's 4 fixes `14a8eb3` (committed by orbit-d6 on 6 Oct; offline test passed), pushed; waiting for orbit-4b's review + merge | `orbit-b9` | 2026-10-05 |
-| **Branch `ops/get-page-style`** — committed `878ad77`, pushed; waiting for orbit-4b's review + merge (Playwright spec to run in the full suite) | `orbit-b9` | 2026-10-05 |
-| **Branch `ops/key-rotation`** (worktree `..\Orbit-ops-key-rotation`): infra/host/Rotate-OrbitKeys.ps1 + docs/setup section + offline test; never run live until the user says "rotate now" | `orbit-b9` helper (Opus) | 2026-10-05 |
-| Docs only, user's ask of 6 Oct (the build session `orbit-4b` isn't running; small additions, nobody's text rewritten): PHASES.md, PHASE3-PLAN.md (§9a website lists), PHASE4-PLAN.md, PROGRESS.md, DECISIONS.md, REQUESTS.md, REPO-MAP.md, CLAUDE.md (Build phases), docs/setup/04-firewall-prep.md (new "field by field" section). **Done, not committed:** the build session commits them with its batch, then removes this row | `orbit-d6` | 2026-10-06 |
-| **Branch `outside-networks` — committed `9467774`, pushed; waiting for the build session's review + merge** (worktree `..\Orbit-outside-networks`, from `main` a76339f): PCs on other networks, Orbit side: agent-only public entrance in `infra/caddy/Caddyfile` + `infra/docker-compose.yml` (port 8444), VM/host port lists (`infra/host/OrbitVM.Common.ps1`, `Orbit-VMControl.ps1`, `Setup-OrbitHost.ps1`), Orbit Setup's built-in public address (`agent/setup/src/Setup/SetupModel.cs` + `New-OrbitSetupExe.ps1`), `Install-Orbit.ps1` fallback, tests, guide. The build session reviews and merges it (its tree also edits the Setup files) | `orbit-d6` | 2026-10-06 |
+| — none open (19 Oct): every branch claimed here before was merged into main or deleted | — | 2026-10-19 |
 
 ## Log (newest first; one line per finished item)
 | When | Who | Done |
