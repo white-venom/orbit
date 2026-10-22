@@ -108,7 +108,8 @@ SETTINGS: tuple[SettingDef, ...] = (
             "company_only": "Company pendrives only",
             "blocked": "Blocked",
         },
-        "Pendrives and USB disks. Keyboards, mice, printers, scanners, DSC tokens and licence dongles keep working.",
+        "Pendrives and USB disks. Keyboards, mice, printers, scanners, DSC tokens and licence dongles keep working. "
+        "Portable hard disks and USB SSDs are stopped only by Blocked; the other modes cover pendrives.",
     ),
     SettingDef(
         "cd_dvd", "CD and DVD", ("allowed", "blocked"), {"allowed": "Allowed", "blocked": "Blocked"}, "CD/DVD drives."
