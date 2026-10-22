@@ -12,6 +12,7 @@
 - **Head panel:** `Desktop\Orbit-Progress.html` and `graphify-out/STATUS.md` update by themselves every 2 minutes (start every session from STATUS.md; the handoff is `RESUME.md`).
 
 ## Next steps
+*Every open item, with effort and who: `OPEN-ITEMS.md` (22 Oct). The steps below are the 19 Oct summary.*
 1. Orbit: watch the PC Helper rollout (0.7.0 at 25 %, then 0.7.1); when every PC is on 0.7.x, delete the old plain-named Zabbix hosts (the user OKs it).
 2. Orbit, after the firewall team's login: firewall control (#54: block, rules staff may switch, backups, reboot steps) and the Sophos panel. Then Phase 5 (alerts, reports), then the final test campaign (#121) and the test-data cleanup.
 3. The user: the items in "Waiting on the user / office" below.
@@ -131,6 +132,7 @@ Status key:
 ## Log (newest first)
 | Date | Done |
 |---|---|
+| 2026-10-22 | Request 135: one master list of open work, `OPEN-ITEMS.md` (62 open: 26 easy, 24 medium, 12 hard; 8 unsure), built from every doc, the handoffs and the panel notes; `infra\tools\Test-OrbitOpenItems.ps1` checks that every open row in REQUESTS, BEFORE-ROLLOUT, the requirements and the live-step queue is on it (77 of 77), and a pre-commit hook warns when one is missing. Rule in CLAUDE.md and COORDINATION (rule 8). |
 | 2026-10-19 | **0.6.13 live** (`f227c13`): the whole UI tidy-up (batches 4–12 by orbit-65 and its helpers; 0.6.12 was tested and folded into 0.6.13). Two browser runs ran side by side on separate ports (`ORBIT_E2E_API_PORT` / `ORBIT_E2E_WEB_PORT`). The lead and orbit-65 close their sessions; the handoff is `RESUME.md`. |
 | 2026-10-19 | **Docs current (request 133):** the "Live" line back in "Right now", requirement 27 (lab test passed, pilot on room UG-103 SISL), the real-PC check worded as the user's own (later, not an Orbit task), old "being built" notes in REQUESTS closed, demo items 51–53 (recovery menu, tidier pages, pilot blocks). Earlier the same evening: PC Helper 0.7.1 released (signed by the user, uploaded by orbit-65, used for new installs; Orbit Setup 0.7.1 on `/get` and the public page); Phase 3 pilot on (profile "Pilot blocks", room UG-103 SISL); 360 Total Security found blocking the downloads block on DESKTOP-I0ICHHL (read-only check, job 37). |
 | 2026-10-19 | **PC Helper 0.7.1 on main** (`2dc7404`): the USB check no longer times out on busy RDP servers (SERVER), and a refused registry write names the value and the likely cause (DESKTOP-I0ICHHL: 360 Total Security blocks the browser policy keys; the user / IT adds Orbit to 360's trusted list or removes 360). All 19 agent test files pass. Next: build (orbit-65) → the user signs and uploads; set the Automatic updates pilot list to 2 online non-trading PCs first. |

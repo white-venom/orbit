@@ -17,7 +17,8 @@ Orbit/
 │   │                      every session and helper reads first: live lock, file claims, live state, queue, log),
 │   │                      PHASE3-PLAN.md (Phase 3, restrictions), PHASE4-PLAN.md (firewall control, moved up),
 │   │                      PHASE5-RESEARCH.md (alerts research, kept for the last phase), REQUESTS.md (every user
-│   │                      request with its status, and the work queue), AUDIT.md (the auditor's verdicts)
+│   │                      request with its status, and the work queue), AUDIT.md (the auditor's verdicts),
+│   │                      OPEN-ITEMS.md (every open item in one list: effort, who, blocked by, keys)
 │   ├── api-contract.md    The API shared by frontend and backend (change here first)
 │   ├── policy-contract.md Phase 3: the agent ⇄ server contract (policy JSON + signature, orbit.policy report)
 │   ├── usb-events.md      The orbit.usb events: kinds, how each layer works, accuracy and limits
@@ -247,7 +248,8 @@ Orbit/
     │                      New-OrbitSetupExe.ps1 (builds Orbit Setup.exe + the tray, -Upload), Publish-OrbitSetupSite.ps1
     │                      (the public Vercel page from web/setup-site/), New-OrbitLinuxInstaller.ps1 (the Linux
     │                      agent tarball, -Upload); Test-OrbitFirewall.ps1 (read-only: can Orbit reach a firewall's
-    │                      SNMP and API?); zabbix/orbit-linux-template.yaml = the "Orbit Linux" template
+    │                      SNMP and API?); Test-OrbitOpenItems.ps1 (read-only: every open doc row is on
+    │                      OPEN-ITEMS.md?); zabbix/orbit-linux-template.yaml = the "Orbit Linux" template
     ├── docker-compose.yml The stack: Postgres, Zabbix, MeshCentral, backend, Caddy, n8n (later)
     │                      (0.5.0: MeshCentral pinned to 1.2.6 through MESHCENTRAL_IMAGE; vm/bootstrap.sh sets it)
     ├── caddy/ meshcentral/ postgres/ syslog/ zabbix/ backup/   Config for each service; meshcentral/web/public/scripts/

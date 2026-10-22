@@ -1,5 +1,7 @@
 # Resume here (handoff, 19 Oct 2026, ~19:45; both sessions closed after this)
 
+> **22 Oct: every open item is now on `OPEN-ITEMS.md`** (the only to-do list; request 135). The lists below are the 19 Oct state; where they differ, OPEN-ITEMS.md wins.
+
 A new session starts with `graphify-out/STATUS.md`, then the rules at the top of `COORDINATION.md` (sections 1–3) and
 the Queue in `REQUESTS.md`. **Code map first:** `& "$env:APPDATA\Python\Python312\Scripts\graphify.exe" query "<question>"`
 (see CLAUDE.md). This file replaces the 14 Oct handoff; its old release steps are history in PROGRESS and the COORDINATION Log.

@@ -10,6 +10,7 @@
 5. **Real-time pings** go over SendMessage between sessions (`ListAgents` shows them); this file holds the state that must survive restarts. A message says "done/pushed"; this file says what is true now.
 6. **Never** write passwords, tokens or keys here. **Never** ask another session or helper to do something the permission check refused for you: tell the user.
 7. Helpers (sub-agents) never use git; their lead session commits. Only the **build session** commits to `main`; the **ops session** doesn't edit tracked files except this board.
+8. **Open work lives in one list: `docs/project/OPEN-ITEMS.md`** (request 135, 22 Oct). Any to-do list for the user is built from it alone. A newly open item gets its row there in the same commit; a done one moves to "Checked and closed". Run `infra\tools\Test-OrbitOpenItems.ps1` before giving the user a list or writing a handoff (the pre-commit hook runs it as a warning).
 
 ## Helpers: model, effort, audit (the user's rules, 5 Oct 2026)
 - **The lead session picks each helper's model and effort** from the task, and keeps prompts and reports short (token-efficient):
@@ -24,6 +25,7 @@
 ## Sessions and roles (update when a session starts or stops)
 | Session (name in `ListAgents`) | Role | Owns | Since |
 |---|---|---|---|
+| `orbit-e0` | **Lead (22 Oct).** Request 135: one master list of open items (`OPEN-ITEMS.md`) + the check that keeps it complete | REQUESTS 135, OPEN-ITEMS.md, the new check script | 2026-10-22 |
 | `orbit-c0` (was `orbit-9c`) | **Lead, closed by the user on 19 Oct (evening).** Tested, merged and deployed every release (0.6.4–0.6.13), kept the docs. Handoff: `RESUME.md` (the whole file). Worktrees it used: `..\Orbit-062` and `..\Orbit-0613` (both have a real `frontend\node_modules`; keep one for deploys). | nothing | 15 Oct |
 | `orbit-b3` (was `orbit-65`) | **Builder, closed by the user on 19 Oct (evening).** Built one branch per item; the lead tested and deployed. Handoff: "Builder state (orbit-65)" at the end of `RESUME.md` | — (owns nothing) | 2026-10-19 |
 | Older sessions (`orbit-f7`, `orbit-1c` ops, `orbit-be`, `orbit-dd`, `orbit-53`) | Closed before 19 Oct; own nothing. The ops handoff is `HANDOFF-OPS.md` | — | — |
@@ -77,11 +79,12 @@
 ## File claims (build session and its helpers; remove your row when committed)
 | Area / files | Owner | Since |
 |---|---|---|
-| — none open (19 Oct): every branch claimed here before was merged into main or deleted | — | 2026-10-19 |
+| — none open (22 Oct) | — | 2026-10-22 |
 
 ## Log (newest first; one line per finished item)
 | When | Who | Done |
 |---|---|---|
+| 2026-10-22 | orbit-e0 (lead) | Request 135: `OPEN-ITEMS.md` = the one list of open work (62 open + 8 unsure); `Test-OrbitOpenItems.ps1` + a warn-only pre-commit hook; rule 8 above. No live step |
 | 2026-10-19 | orbit-c0 (lead) | **Live: 0.6.13 deployed** (`f227c13`, merged into main; dashboard only, no migration, MeshCentral not restarted): the whole UI tidy-up (batches 4–12; 0.6.12 = 4–6 was tested and folded in), the Users table's session / idle times on two lines (fit at 1440 px all day), a timing-proof Pending test. Tests: tsc, vitest 693, Playwright 274/274 + the 4 affected specs 53/53 after the last fix (the backend is unchanged since 0.6.11's full run). Two Playwright runs ran side by side on separate ports. Live: health 0.6.13 on both IPs, all 33 dashboard routes 200, the data endpoints answer 401 without a login (no 5xx), MeshLink OK, MeshTls OK. `last-good.txt` = `f227c13`. Lock released; the lead closes. |
 | 2026-10-19 | orbit-65 | **PC Helper 0.7.1 released.** The user signed `Orbit-Release-0.7.1.zip` (key 3ae7a2c9a01a78c3, installer SHA-256 acbaf5e3…); orbit-65 uploaded it at the user's request (HTTP 201, checked, update + installer added) and set "Use for new installs" = 0.7.1 (latest_version 0.7.1). Orbit Setup 0.7.1 (007986404acb…) copied to the VM (/get, old 0.2.6 removed) and published on https://orbitsetup.vercel.app (download SHA checked). Automatic updates will start a 0.7.1 run; its pilot list is still the lab VMs (the user to pick 2 online non-trading PCs). |
 | 2026-10-19 | orbit-65 | **Orbit Setup 0.7.1 built in the main folder (a06bf9d, agent/VERSION 0.7.1)**: `Downloads\Orbit-Setup-0.7.1.exe` (SHA-256 007986404acb…) + tray `Orbit.exe` (cb79139b…) in `agent\installer\bin\tray`; root CA E24E9CBB…, update key 3ae7a2c9a01a78c3. Next, the user: `New-OrbitRelease.ps1` (passphrase), Upload release, Use for new installs; then `-UploadOnly` of this exe and the public page. Automatic updates' pilot list should name 2 online non-trading PCs (0.7.0 stalled on the off lab VMs). |
