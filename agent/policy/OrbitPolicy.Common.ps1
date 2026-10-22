@@ -627,6 +627,22 @@ function Get-OrbitPolicyFacts {
     $svc = [ordered]@{}
     foreach ($s in @('USBSTOR', 'UASPStor', 'icssvc', 'SharedAccess')) { $svc[$s] = $(if ($Ctx.Production) { Test-PolLmKey "SYSTEM\CurrentControlSet\Services\$s" } else { $true }) }
     $f.services = $svc
+    # A PC whose Windows starts from a USB disk (Windows To Go, a mini PC on a USB SSD) needs the USB storage drivers
+    # to boot, so Orbit never turns them off there (request 141). Signs: a USB storage driver that starts at boot
+    # (Start = 0), or the boot / system disk on USB. When the disks can't be read, it counts as yes (the safe side).
+    # Internal SATA / NVMe disks never use these drivers.
+    $f.usb_boot_disk = $false
+    $f.usb_boot_unknown = $false
+    if ($Ctx.Production) {
+        foreach ($s in @('USBSTOR', 'UASPStor')) {
+            $st = Get-PolLmValue "SYSTEM\CurrentControlSet\Services\$s" 'Start'
+            if ($null -ne $st -and [int]$st -eq 0) { $f.usb_boot_disk = $true }
+        }
+        if (-not $f.usb_boot_disk) {
+            try { $f.usb_boot_disk = @(Get-Disk -ErrorAction Stop | Where-Object { [string]$_.BusType -eq 'USB' -and ($_.IsBoot -or $_.IsSystem) }).Count -gt 0 }
+            catch { $f.usb_boot_disk = $true; $f.usb_boot_unknown = $true }
+        }
+    }
     if ($FactsFile) {
         $o = Read-PolJsonFile $FactsFile
         if ($null -eq $o) { throw "FactsFile is not readable JSON: $FactsFile" }
@@ -943,12 +959,21 @@ function Get-OrbitDesired {
     $one = { param($on) if ($on) { 1 } else { $null } }
     switch ($Setting) {
         'usb_storage' {
+            # Read safely: facts from an older facts file may not have these (then: no USB boot disk, as before).
+            $usbBoot = $false; $usbUnknown = $false
+            if ($Facts -is [System.Collections.IDictionary]) { $usbBoot = [bool]$Facts['usb_boot_disk']; $usbUnknown = [bool]$Facts['usb_boot_unknown'] }
+            elseif ($null -ne $Facts) {
+                if ($Facts.PSObject.Properties['usb_boot_disk']) { $usbBoot = [bool]$Facts.usb_boot_disk }
+                if ($Facts.PSObject.Properties['usb_boot_unknown']) { $usbUnknown = [bool]$Facts.usb_boot_unknown }
+            }
             $deny = @{ allowed = @(0, 0, 0); no_execute = @(0, 0, 1); read_only = @(0, 1, 1); company_only = @(0, 0, 1); blocked = @(1, 1, 1) }[$Value]
             if ($null -eq $deny) { $deny = @(0, 0, 0) }
             if ($Facts.home) {
                 # Windows Home has no storage access policies: the USB storage drivers are turned off instead (KB823732;
                 # UASPStor for USB 3 disks). Works at the next plug-in, "blocked" only.
-                if ($Value -eq 'blocked') {
+                if ($Value -eq 'blocked' -and $usbBoot) {
+                    $d.Supported = $false; $d.Detail = $(if ($usbUnknown) { 'The disks of this PC could not be read: the USB storage drivers stay on, to be safe' } else { 'Windows starts from a USB disk on this PC: the USB storage drivers stay on (turning them off would stop it from starting)' })
+                } elseif ($Value -eq 'blocked') {
                     foreach ($s in @('USBSTOR', 'UASPStor')) { if ($Facts.services[$s]) { $d.Slots += New-PolSvcSlot $s 4 } }
                     $d.Detail = 'Windows Home: the USB storage drivers are off (applies at the next plug-in)'
                 } elseif ($Value -ne 'allowed') {
@@ -965,7 +990,12 @@ function Get-OrbitDesired {
                 # SSDs, some fast pendrives; lab test 22 Oct 2026). "Blocked" also turns the USB storage drivers off,
                 # as on Windows Home: no USB disk mounts at all from the next plug-in. Unlocks and other values put
                 # the drivers back (the engine restores what Orbit changed).
-                foreach ($s in @('USBSTOR', 'UASPStor')) { if ($Facts.services[$s]) { $d.Slots += New-PolSvcSlot $s 4 } }
+                if ($usbBoot) {
+                    # Never on a PC that starts from a USB disk: the removable-disk rules above still apply.
+                    $d.Detail = $(if ($usbUnknown) { 'The disks of this PC could not be read: removable USB disks are blocked, the USB storage drivers stay on to be safe (USB disks that report as fixed are not blocked)' } else { 'Windows starts from a USB disk on this PC: removable USB disks are blocked, the USB storage drivers stay on (USB disks that report as fixed are not blocked)' })
+                } else {
+                    foreach ($s in @('USBSTOR', 'UASPStor')) { if ($Facts.services[$s]) { $d.Slots += New-PolSvcSlot $s 4 } }
+                }
             }
             if ($Value -eq 'company_only') {
                 # Write only to BitLocker To Go pendrives stamped with the firm's identification field; read-only elsewhere.
