@@ -302,6 +302,15 @@ $p2 = Get-OrbitDesired -Setting 'usb_storage' -Value 'read_only' -Facts $proFact
 $p3 = Get-OrbitDesired -Setting 'usb_storage' -Value 'blocked' -Facts @{ home = $false; services = @{} } -PolicyDir 'C:\x'
 Emit 'Pro: blocked = Removable Disks deny + USB storage drivers off (USB disks that report as fixed)' (@($p1.Slots | Where-Object { $_.Kind -eq 'svc' -and $_.Data -eq 4 }).Count -eq 2 -and @($p1.Slots | Where-Object { $_.Name -eq 'Deny_Write' -and $_.Data -eq 1 }).Count -eq 1)
 Emit 'Pro: read_only keeps the drivers on; no driver slot for a service the PC lacks' (@($p2.Slots | Where-Object { $_.Kind -eq 'svc' }).Count -eq 0 -and @($p3.Slots | Where-Object { $_.Kind -eq 'svc' }).Count -eq 0)
+# Request 141: a PC whose Windows starts from a USB disk never gets the USB storage drivers turned off.
+$ub1 = Get-OrbitDesired -Setting 'usb_storage' -Value 'blocked' -Facts @{ home = $false; usb_boot_disk = $true; services = @{ USBSTOR = $true; UASPStor = $true } } -PolicyDir 'C:\x'
+Emit 'USB boot disk, Pro: blocked keeps the Removable Disks deny, never turns the USB drivers off, says why' (@($ub1.Slots | Where-Object { $_.Kind -eq 'svc' }).Count -eq 0 -and @($ub1.Slots | Where-Object { $_.Name -eq 'Deny_Write' -and $_.Data -eq 1 }).Count -eq 1 -and $ub1.Supported -and $ub1.Detail -like '*starts from a USB disk*') "$($ub1.Detail)"
+$ub2 = Get-OrbitDesired -Setting 'usb_storage' -Value 'blocked' -Facts @{ home = $true; usb_boot_disk = $true; services = @{ USBSTOR = $true; UASPStor = $true } } -PolicyDir 'C:\x'
+Emit 'USB boot disk, Home: blocked can''t be done, the drivers stay on' (-not $ub2.Supported -and @($ub2.Slots | Where-Object { $_.Kind -eq 'svc' }).Count -eq 0 -and $ub2.Detail -like '*stay on*')
+$ub3 = Get-OrbitDesired -Setting 'usb_storage' -Value 'blocked' -Facts @{ home = $false; usb_boot_disk = $true; usb_boot_unknown = $true; services = @{ USBSTOR = $true; UASPStor = $true } } -PolicyDir 'C:\x'
+Emit 'disks not readable: the drivers stay on to be safe, with that reason' (@($ub3.Slots | Where-Object { $_.Kind -eq 'svc' }).Count -eq 0 -and $ub3.Detail -like '*could not be read*')
+$realFacts = Get-OrbitPolicyFacts -Ctx @{ Production = $true }
+Emit 'this PC: the USB boot-disk fact is read (internal disk, so no)' ($realFacts.Contains('usb_boot_disk') -and $realFacts.usb_boot_disk -eq $false -and $realFacts.usb_boot_unknown -eq $false) "usb_boot_disk=$($realFacts.usb_boot_disk) unknown=$($realFacts.usb_boot_unknown)"
 $all = 0; foreach ($n in $script:PolicyPrograms.Keys) { $all += $script:PolicyPrograms[$n].Count }
 Emit 'program list: no Orbit, MeshCentral, PowerShell or Windows process on it' (@($(foreach ($n in $script:PolicyPrograms.Keys) { $script:PolicyPrograms[$n].Keys }) | Where-Object { $_ -match 'orbit|mesh|powershell|explorer|svchost|zabbix' }).Count -eq 0 -and $all -gt 20)
 $b = Base; $b['request_token'] = ('0f' * 32); $r = ConvertFrom-OrbitPolicyText (J $b)
