@@ -296,6 +296,12 @@ $homeFacts = @{ home = $true; services = @{ USBSTOR = $true; UASPStor = $true } 
 $h1 = Get-OrbitDesired -Setting 'usb_storage' -Value 'read_only' -Facts $homeFacts -PolicyDir 'C:\x'
 $h2 = Get-OrbitDesired -Setting 'usb_storage' -Value 'blocked' -Facts $homeFacts -PolicyDir 'C:\x'
 Emit 'Home: read_only not supported; blocked = USBSTOR + UASPStor start 4' (-not $h1.Supported -and $h2.Supported -and @($h2.Slots | Where-Object { $_.Kind -eq 'svc' -and $_.Data -eq 4 }).Count -eq 2)
+$proFacts = @{ home = $false; services = @{ USBSTOR = $true; UASPStor = $true } }
+$p1 = Get-OrbitDesired -Setting 'usb_storage' -Value 'blocked' -Facts $proFacts -PolicyDir 'C:\x'
+$p2 = Get-OrbitDesired -Setting 'usb_storage' -Value 'read_only' -Facts $proFacts -PolicyDir 'C:\x'
+$p3 = Get-OrbitDesired -Setting 'usb_storage' -Value 'blocked' -Facts @{ home = $false; services = @{} } -PolicyDir 'C:\x'
+Emit 'Pro: blocked = Removable Disks deny + USB storage drivers off (USB disks that report as fixed)' (@($p1.Slots | Where-Object { $_.Kind -eq 'svc' -and $_.Data -eq 4 }).Count -eq 2 -and @($p1.Slots | Where-Object { $_.Name -eq 'Deny_Write' -and $_.Data -eq 1 }).Count -eq 1)
+Emit 'Pro: read_only keeps the drivers on; no driver slot for a service the PC lacks' (@($p2.Slots | Where-Object { $_.Kind -eq 'svc' }).Count -eq 0 -and @($p3.Slots | Where-Object { $_.Kind -eq 'svc' }).Count -eq 0)
 $all = 0; foreach ($n in $script:PolicyPrograms.Keys) { $all += $script:PolicyPrograms[$n].Count }
 Emit 'program list: no Orbit, MeshCentral, PowerShell or Windows process on it' (@($(foreach ($n in $script:PolicyPrograms.Keys) { $script:PolicyPrograms[$n].Keys }) | Where-Object { $_ -match 'orbit|mesh|powershell|explorer|svchost|zabbix' }).Count -eq 0 -and $all -gt 20)
 $b = Base; $b['request_token'] = ('0f' * 32); $r = ConvertFrom-OrbitPolicyText (J $b)
@@ -509,6 +515,25 @@ Emit 'a refused write names the value and says another program may guard it' ($m
     Add-Result 'conflict: 3 re-applies in 24 h' ($rep.Json.settings.screen_lock.state -eq 'conflict' -and "$($rep.Json.settings.screen_lock.detail)" -match 're-applied 3 times') "$($rep.Json.settings.screen_lock.state) $($rep.Json.settings.screen_lock.detail)"
     $rep = Invoke-Report '2026-10-05T11:30:00Z'
     Add-Result 'conflict: clears when the re-applies are older than 24 h' ($rep.Json.settings.screen_lock.state -eq 'ok') $rep.Json.settings.screen_lock.state
+
+    # A PC Helper update that adds a value to a setting (22 Oct: "blocked" USB also turns the USB storage drivers off):
+    # its first write under the same profile is not drift; a later change on the PC is.
+    Reset-Test
+    $pol = New-PolicyText @{ usb_storage = @{ mode = 'enforce'; value = 'blocked' } }
+    $r = Invoke-Engine $pol
+    $bfu = Join-Path $Pd 'policy\before.json'
+    $old = [IO.File]::ReadAllText($bfu) | ConvertFrom-Json
+    foreach ($id in @('svc:USBSTOR', 'svc:UASPStor')) { $old.usb_storage.PSObject.Properties.Remove($id) }   # as an older PC Helper left it
+    [IO.File]::WriteAllText($bfu, ($old | ConvertTo-Json -Depth 6 -Compress))
+    foreach ($s in @('USBSTOR', 'UASPStor')) { Set-TestValue "$($P.svc)\$s" 'Start' 3 }
+    $r = Invoke-Engine $pol
+    $st = Get-State
+    Add-Result 'update adds a value: first write is not drift (drivers off, no re-apply counted)' ((Get-TestValue "$($P.svc)\USBSTOR" 'Start') -eq 4 -and (Get-TestValue "$($P.svc)\UASPStor" 'Start') -eq 4 -and
+        @($st.settings.usb_storage.reapplies).Count -eq 0 -and (Get-St $r 'usb_storage') -eq 'ok') "$(Get-St $r 'usb_storage') reapplies=$(@($st.settings.usb_storage.reapplies).Count)"
+    Set-TestValue "$($P.svc)\USBSTOR" 'Start' 3
+    $r = Invoke-Engine $pol
+    $st = Get-State
+    Add-Result 'USB drivers turned back on by hand: put back and counted as drift' ((Get-TestValue "$($P.svc)\USBSTOR" 'Start') -eq 4 -and @($st.settings.usb_storage.reapplies).Count -eq 1) "reapplies=$(@($st.settings.usb_storage.reapplies).Count)"
 
     # ============================================================ 9. invalid entry keeps the last applied state
     Reset-Test

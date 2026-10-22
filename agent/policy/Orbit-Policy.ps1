@@ -348,20 +348,23 @@ function Set-OrbitSetting {
     # Applies one setting's desired map. The value a slot had before Orbit first managed it is recorded once (also when
     # it already matched), so an undo brings back exactly that. The most permissive value (Desired.Permissive) writes
     # nothing: only what Orbit changed earlier is put back, and a value the PC had before Orbit is never removed.
-    # Returns @{ Writes; Restart; Kept (the PC's own value stays); Waiting (a reason text when the change was held back) }.
+    # Returns @{ Writes; Rewrites (writes to a value Orbit had already managed: only these can be drift); Restart;
+    # Kept (the PC's own value stays); Waiting (a reason text when the change was held back) }.
     param($Ctx, [string]$Setting, $Desired, $Before)
     if (-not $Before.Contains($Setting)) { $Before[$Setting] = [ordered]@{} }
     $rec = $Before[$Setting]
-    $writes = 0; $restart = $false; $waiting = $null
+    $writes = 0; $rewrites = 0; $restart = $false; $waiting = $null
     $ids = @{}
     if (-not $Desired.Permissive) {
         foreach ($slot in $Desired.Slots) {
             $ids[$slot.Id] = $true
-            if (-not $rec.Contains($slot.Id)) { $rec[$slot.Id] = New-PolBeforeRecord $Ctx $slot }
+            $known = $rec.Contains($slot.Id)
+            if (-not $known) { $rec[$slot.Id] = New-PolBeforeRecord $Ctx $slot }
             if (Test-OrbitSlotMatch $slot (Read-OrbitRegValue $Ctx $slot.Path $slot.Name)) { continue }
             Save-PolBefore $Before $Ctx   # write-ahead: the PC's own value is on disk before Orbit changes it
             Set-OrbitSlot $Ctx $Setting $slot $slot.Data $slot.Type
             $writes++
+            if ($known) { $rewrites++ }   # a value new to this setting (e.g. after a PC Helper update) is not drift
             if ($Desired.Restart) { $restart = $true }
         }
     }
@@ -382,16 +385,18 @@ function Set-OrbitSetting {
     if ($null -ne $Desired.Wlan -and -not $waiting) {
         foreach ($s in @($Desired.Wlan)) {
             $id = "wlan:allow:$s"; $ids[$id] = $true
-            if (-not $rec.Contains($id)) { $rec[$id] = [ordered]@{ kind = 'wlan'; filter = 'allow'; ssid = $s; existed = ($w.Allow -ccontains $s) } }
+            $known = $rec.Contains($id)
+            if (-not $known) { $rec[$id] = [ordered]@{ kind = 'wlan'; filter = 'allow'; ssid = $s; existed = ($w.Allow -ccontains $s) } }
             if ($w.Allow -cnotcontains $s) {
                 Save-PolBefore $Before $Ctx
                 Invoke-OrbitNetsh $Ctx $Setting ('wlan add filter permission=allow ssid="{0}" networktype=infrastructure' -f $s) 'allow' $s $true
-                $writes++; $w = Get-OrbitWlanState $Ctx
+                $writes++; if ($known) { $rewrites++ }; $w = Get-OrbitWlanState $Ctx
             }
         }
         $id = 'wlan:denyall'; $ids[$id] = $true
-        if (-not $rec.Contains($id)) { $rec[$id] = [ordered]@{ kind = 'wlan'; filter = 'denyall'; ssid = $null; existed = [bool]$w.DenyAll } }
-        if (-not $w.DenyAll) { Save-PolBefore $Before $Ctx; Invoke-OrbitNetsh $Ctx $Setting 'wlan add filter permission=denyall networktype=infrastructure' 'denyall' $null $true; $writes++ }
+        $known = $rec.Contains($id)
+        if (-not $known) { $rec[$id] = [ordered]@{ kind = 'wlan'; filter = 'denyall'; ssid = $null; existed = [bool]$w.DenyAll } }
+        if (-not $w.DenyAll) { Save-PolBefore $Before $Ctx; Invoke-OrbitNetsh $Ctx $Setting 'wlan add filter permission=denyall networktype=infrastructure' 'denyall' $null $true; $writes++; if ($known) { $rewrites++ } }
     }
     # Orbit's earlier changes this value no longer needs go back to what the PC had ("deny all" first).
     foreach ($id in @(@($rec.Keys) | Where-Object { -not $ids.ContainsKey($_) } | Sort-Object { if ($_ -eq 'wlan:denyall') { 0 } else { 1 } })) {
@@ -409,7 +414,7 @@ function Set-OrbitSetting {
             if ($cur.Exists -and -not (Test-OrbitSlotMatch $slot $cur)) { $kept = $true; break }
         }
     }
-    return @{ Writes = $writes; Restart = $restart; Kept = $kept; Waiting = $waiting }
+    return @{ Writes = $writes; Rewrites = $rewrites; Restart = $restart; Kept = $kept; Waiting = $waiting }
 }
 
 function Restore-OrbitSetting {
@@ -760,7 +765,7 @@ function Invoke-OrbitPolicyApply {
         $unlock = @($active | Where-Object { (Get-PolProp $_ 'setting') -ceq $name } | Sort-Object { ConvertFrom-PolIso (Get-PolProp $_ 'until') } -Descending) | Select-Object -First 1
         $eff = $(if ($unlock) { New-PolTarget 'off' } else { $acc })
 
-        $st = 'off'; $detail = $null; $writes = 0; $restart = $false; $desired = $null
+        $st = 'off'; $detail = $null; $writes = 0; $rewrites = 0; $restart = $false; $desired = $null
         try {
             if ($eff.mode -eq 'enforce') {
                 $desired = Get-OrbitDesired -Setting $name -Value $eff.value -Ssids @($eff.ssids) -Allow @($eff.allow) -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir
@@ -769,7 +774,7 @@ function Invoke-OrbitPolicyApply {
                     $st = 'not_supported'; $detail = $desired.Detail; $restart = $r.Restart
                 } else {
                     $r = Set-OrbitSetting $Ctx $name $desired $Before
-                    $writes = $r.Writes; $restart = $r.Restart
+                    $writes = $r.Writes; $rewrites = $r.Rewrites; $restart = $r.Restart
                     $st = 'ok'; $detail = $desired.Detail
                     if ($r.Kept) { $detail = $(if ($detail) { "$detail; " } else { '' }) + 'kept the PC''s own setting' }
                     if ($r.Waiting) { $st = 'waiting_window'; $detail = $r.Waiting }
@@ -801,9 +806,10 @@ function Invoke-OrbitPolicyApply {
         if ($paused -and $st -ne 'error') { $st = 'off'; $detail = 'emergency pause: Orbit''s restrictions are off' }
         if ($script:Stopped -and $st -ne 'error') { $st = 'off'; $detail = 'stopped: this PC is no longer known to Orbit; the restrictions are removed' }
 
-        # Drift: the same target as last run, applied OK then, and still a value had to be written again.
+        # Drift: the same target as last run, applied OK then, and still a value Orbit had already set had to be
+        # written again (a value new to the setting, e.g. after a PC Helper update, is a first write, not drift).
         $reapplies = @(@(Get-PolProp $prev 'reapplies') | Where-Object { $c = ConvertFrom-PolIso $_; $c -and ($now - $c).TotalHours -lt 24 })
-        if ($st -eq 'ok' -and $writes -gt 0 -and $prevTarget -and (Test-PolSameTarget $prevTarget $eff) -and [bool](Get-PolProp $prev 'applied_ok')) {
+        if ($st -eq 'ok' -and $rewrites -gt 0 -and $prevTarget -and (Test-PolSameTarget $prevTarget $eff) -and [bool](Get-PolProp $prev 'applied_ok')) {
             $reapplies += ConvertTo-PolIso $now
             Write-PolLog ("{0}: changed on this PC; put back ({1} time(s) in 24 h)" -f $name, $reapplies.Count) 'WARN'
         }

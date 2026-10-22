@@ -960,6 +960,13 @@ function Get-OrbitDesired {
                 (New-PolRegSlot $script:PolDisk 'Deny_Read' (& $one $deny[0])),
                 (New-PolRegSlot $script:PolDisk 'Deny_Write' (& $one $deny[1])),
                 (New-PolRegSlot $script:PolDisk 'Deny_Execute' (& $one $deny[2])))
+            if ($Value -eq 'blocked') {
+                # The "Removable Disks" rules miss USB disks that report themselves as fixed (external hard disks, USB
+                # SSDs, some fast pendrives; lab test 22 Oct 2026). "Blocked" also turns the USB storage drivers off,
+                # as on Windows Home: no USB disk mounts at all from the next plug-in. Unlocks and other values put
+                # the drivers back (the engine restores what Orbit changed).
+                foreach ($s in @('USBSTOR', 'UASPStor')) { if ($Facts.services[$s]) { $d.Slots += New-PolSvcSlot $s 4 } }
+            }
             if ($Value -eq 'company_only') {
                 # Write only to BitLocker To Go pendrives stamped with the firm's identification field; read-only elsewhere.
                 $d.Slots += New-PolRegSlot $script:PolFveSys 'RDVDenyWriteAccess' 1

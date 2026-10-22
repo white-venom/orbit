@@ -6,7 +6,7 @@
 
 | Key | Values (`value`) | Windows mechanism (agent-owned, PHASE3-PLAN §4–6, §9) |
 |---|---|---|
-| `usb_storage` | `allowed` · `no_execute` · `read_only` · `company_only` · `blocked` | RemovableStorageDevices Removable Disks class Deny_*; `company_only` = read only + BitLocker To Go write rule; Home edition: USBSTOR/UASPStor Start=4 for `blocked` only, else `not_supported` |
+| `usb_storage` | `allowed` · `no_execute` · `read_only` · `company_only` · `blocked` | RemovableStorageDevices Removable Disks class Deny_*; `blocked` also sets USBSTOR/UASPStor Start=4 on every edition (PC Helper 0.7.2: the Deny_* rules miss USB disks that report as fixed, e.g. external hard disks and USB SSDs; lab test 22 Oct 2026); `company_only` = read only + BitLocker To Go write rule; Home edition: USBSTOR/UASPStor Start=4 for `blocked` only, else `not_supported`. Limit: `read_only` / `no_execute` / `company_only` still cover only drives that report as removable |
 | `cd_dvd` | `allowed` · `blocked` | CD/DVD class Deny_Read/Deny_Write |
 | `phones_storage` | `allowed` · `blocked` | WPD class Deny_Read/Deny_Write (charging keeps working) |
 | `autorun` | `allowed` · `off` | NoDriveTypeAutoRun=255, NoAutorun=1 |
