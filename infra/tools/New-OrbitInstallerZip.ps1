@@ -213,7 +213,8 @@ $stageAgent = Join-Path $stage 'agent'
 [void](New-OrbitPrivateFolder -Path $stage)
 New-Item -ItemType Directory -Path $stageAgent -Force | Out-Null
 try {
-    foreach ($d in 'collectors', 'helper', 'installer', 'updater', 'policy', 'zabbix') {
+    foreach ($d in 'collectors', 'helper', 'installer', 'updater', 'policy', 'zabbix', 'doctor') {
+        if ($d -eq 'doctor' -and -not (Test-Path -LiteralPath (Join-Path $Agent $d))) { continue }   # Orbit Doctor (agent 0.7.3)
         Copy-Item -LiteralPath (Join-Path $Agent $d) -Destination $stageAgent -Recurse
     }
     Copy-Item -LiteralPath (Join-Path $Agent 'VERSION') -Destination $stageAgent

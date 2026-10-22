@@ -193,6 +193,44 @@ function Get-OrbitMeshDefenderHit {
     return $out
 }
 
+function Save-OrbitMeshAgentCache {
+    # Agent 0.7.3: the MeshCentral agent program kept in C:\ProgramData\Orbit\cache\remote (SYSTEM and Administrators
+    # only) for Orbit Doctor, which puts a removed agent back from it: orbit-meshagent.exe + meshagent.json {source,
+    # sha256, size, version, saved_at}; a signed "Repair remote control" release (-Source release) also keeps its
+    # release.json + release.sig, checked again before use. -Source installer: bin\meshagent*.exe of the installer
+    # package. Not called by the collectors. Returns saved | same. Throws when the file is not a Windows program.
+    param([Parameter(Mandatory = $true)][string]$DataDir, [Parameter(Mandatory = $true)][string]$Exe,
+        [ValidateSet('installer', 'release')][string]$Source = 'installer', [string]$Version, [byte[]]$ReleaseBytes, [byte[]]$SigBytes)
+    $bytes = [IO.File]::ReadAllBytes($Exe)
+    if ($bytes.Length -lt 2 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "$Exe is not a Windows program" }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $hash = -join ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) } finally { $sha.Dispose() }
+    $dir = Join-Path $DataDir 'cache\remote'
+    $exeDst = Join-Path $dir 'orbit-meshagent.exe'
+    $metaPath = Join-Path $dir 'meshagent.json'
+    try {
+        if ((Test-Path -LiteralPath $exeDst) -and (Test-Path -LiteralPath $metaPath)) {
+            $old = [IO.File]::ReadAllText($metaPath) | ConvertFrom-Json
+            if ([string]$old.sha256 -eq $hash -and [string]$old.source -eq $Source) { return 'same' }
+        }
+    } catch { }
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $tmp = "$exeDst.new"
+    [IO.File]::WriteAllBytes($tmp, $bytes)
+    if (Test-Path -LiteralPath $exeDst) { Remove-Item -LiteralPath $exeDst -Force }
+    [IO.File]::Move($tmp, $exeDst)
+    foreach ($f in @('release.json', 'release.sig')) { Remove-Item -LiteralPath (Join-Path $dir $f) -Force -ErrorAction SilentlyContinue }
+    if ($Source -eq 'release') {
+        if (-not $ReleaseBytes -or -not $SigBytes) { throw 'a release copy needs its release.json and release.sig' }
+        [IO.File]::WriteAllBytes((Join-Path $dir 'release.json'), $ReleaseBytes)
+        [IO.File]::WriteAllBytes((Join-Path $dir 'release.sig'), $SigBytes)
+    }
+    $meta = [ordered]@{ source = $Source; sha256 = $hash; size = $bytes.Length; version = $Version
+        saved_at = [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture) }
+    [IO.File]::WriteAllText($metaPath, (ConvertTo-Json -InputObject $meta -Compress), (New-Object Text.UTF8Encoding($false)))
+    return 'saved'
+}
+
 function Get-OrbitMeshExpected {
     # Orbit's own MeshCentral as this PC's installer set it up: mesh.orbit and the dashboard's HTTPS port
     # (installed.json "dashboard" = https://orbit:<port>), else 8443.

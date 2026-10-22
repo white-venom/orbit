@@ -4,6 +4,40 @@ zabbix_export:
     - uuid: c8cc10bdc7924314bbfe54b691bd2a1b
       name: Templates/Orbit
   templates:
+    - uuid: 7d1c4e9a2b6f4a3c8e5d0f9b1a2c3e4d
+      template: 'Orbit Doctor'
+      name: 'Orbit Doctor'
+      description: |
+        Orbit: what Orbit Doctor (PC Helper 0.7.3+, the task "Orbit Doctor") checked and repaired on a Windows PC.
+        Linked by "Orbit Windows", so every Windows host gets it. A PC with an older PC Helper reports the item as
+        not supported until it updates. See docs/orbit-doctor.md.
+      vendor:
+        name: Orbit
+        version: 7.0-1
+      groups:
+        - name: Templates/Orbit
+      items:
+        - uuid: 3f8b2d6e9c1a4b7d8e2f5a0c6b9d1e47
+          name: 'Orbit: Orbit Doctor (JSON)'
+          type: ZABBIX_ACTIVE
+          key: orbit.doctor
+          delay: 5m
+          timeout: 30s
+          history: 7d
+          value_type: TEXT
+          description: 'Agent 0.7.3: Orbit Doctor''s last run (when, result), its repairs (data files, program files from the verified local copy, the hosts line, scheduled tasks, the monitoring service, Orbit Remote, a cut-off install, the clock, WMI), the checks waiting after a repair that did not work (back-off 15 min, 1 h, 4 h, 24 h) and what it only reported (a service a person disabled). Read from C:\ProgramData\Orbit\doctor\state.json, so it arrives even when the HTTPS channel is down. An unchanged value is not stored (heartbeat 1h).'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - '1h'
+          tags:
+            - tag: component
+              value: agent
+      tags:
+        - tag: class
+          value: os
+        - tag: target
+          value: windows
     - uuid: 51308b25f0fd4d8193b56efaf7c7f931
       template: 'Orbit Windows'
       name: 'Orbit Windows'
@@ -11,9 +45,12 @@ zabbix_export:
         Orbit: every Windows PC and server with Zabbix Agent 2 (active checks only; agents connect out to Orbit).
         The orbit.* keys are UserParameters shipped by the Orbit installer; each returns one JSON document.
         JSON items are stored as text; the Orbit backend parses them. See infra/zabbix/README.md.
+        Links "Orbit Doctor" (orbit.doctor, PC Helper 0.7.3+).
       vendor:
         name: Orbit
         version: 7.0-1
+      templates:
+        - name: 'Orbit Doctor'
       groups:
         - name: Templates/Orbit
       items:

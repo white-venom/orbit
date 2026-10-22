@@ -96,7 +96,7 @@ function Push-ViaTask {
         # The UNC path (not the PS drive) so the one-call ACL create talks to the target directly.
         $remoteDir = Join-Path $root "Temp\$folder"
         New-LockedStagingDir -Path $remoteDir
-        foreach ($sub in @('collectors', 'helper', 'updater', 'policy', 'zabbix', 'installer', 'VERSION')) {
+        foreach ($sub in @('collectors', 'helper', 'updater', 'policy', 'doctor', 'zabbix', 'installer', 'VERSION')) {
             if (-not (Test-Path -LiteralPath (Join-Path $PackagePath $sub))) { continue }
             Copy-Item -LiteralPath (Join-Path $PackagePath $sub) -Destination $remoteDir -Recurse -Force
         }
@@ -137,7 +137,7 @@ function Push-ViaWinRM {
         # A fresh, random folder name (never a fixed path a user could pre-create as a junction).
         $remoteDir = 'C:\Windows\Temp\OrbitSetup-' + [guid]::NewGuid().ToString('N')
         Invoke-Command -Session $s -ScriptBlock ${function:New-LockedStagingDir} -ArgumentList $remoteDir
-        foreach ($sub in @('collectors', 'helper', 'updater', 'policy', 'zabbix', 'installer', 'VERSION')) {
+        foreach ($sub in @('collectors', 'helper', 'updater', 'policy', 'doctor', 'zabbix', 'installer', 'VERSION')) {
             if (-not (Test-Path -LiteralPath (Join-Path $PackagePath $sub))) { continue }
             Copy-Item -LiteralPath (Join-Path $PackagePath $sub) -Destination $remoteDir -ToSession $s -Recurse -Force
         }

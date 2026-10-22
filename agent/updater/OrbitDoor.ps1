@@ -72,6 +72,9 @@ if (-not $HostsFile) { $HostsFile = Join-Path $env:SystemRoot 'System32\drivers\
 
 $common = Join-Path (Split-Path -Parent $PSScriptRoot) 'collectors\OrbitCommon.ps1'
 if (Test-Path -LiteralPath $common) { . $common }
+# The hosts line: one shared copy with the installer and Orbit Doctor (agent 0.7.3).
+$hostsCode = Join-Path $PSScriptRoot 'OrbitHosts.ps1'
+if (Test-Path -LiteralPath $hostsCode) { . $hostsCode }
 
 $script:DoorDir = Join-Path $DataDir 'door'
 $script:StateFile = Join-Path $script:DoorDir 'door.json'
@@ -741,48 +744,17 @@ function ConvertTo-DoorHashtable {
 
 # ---------------------------------------------------------------- the hosts file (the installer's line, same tag)
 function Get-DoorHostsIp {
-    # The address the Orbit names point at now (the installer's tagged line), or $null.
-    if (-not (Test-Path -LiteralPath $HostsFile)) { return $null }
-    foreach ($l in [IO.File]::ReadAllLines($HostsFile)) {
-        if ($l -match [regex]::Escape($script:HostsTag)) {
-            $tok = @(($l -replace '#.*$', '').Trim() -split '\s+')
-            if ($tok.Count -ge 2 -and $tok -contains 'orbit') { return $tok[0] }
-        }
-    }
-    return $null
+    # The address the Orbit names point at now (the installer's tagged line), or $null. Shared copy: OrbitHosts.ps1.
+    if (-not (Get-Command Get-OrbitHostsIp -ErrorAction SilentlyContinue)) { Write-DoorLogOnce 'hosts-code' 'no updater\OrbitHosts.ps1: the hosts line is not read' 'ERROR'; return $null }
+    return (Get-OrbitHostsIp -HostsFile $HostsFile -Tag $script:HostsTag)
 }
 
 function Set-DoorHostsIp {
-    # One line "<ip>  orbit mesh.orbit zabbix.orbit n8n.orbit  # orbit-agent (...)", like the installer's; other lines
-    # stay. Written only when it changes. Returns $true when it changed.
+    # One line "<ip>  orbit mesh.orbit zabbix.orbit n8n.orbit  # orbit-agent (...)", like the installer's (the shared
+    # updater\OrbitHosts.ps1); other lines stay. Written only when it changes. Returns $true when it changed.
     param([Parameter(Mandatory = $true)][string]$Ip, [string]$Why = 'Orbit door')
-    $lines = @()
-    if (Test-Path -LiteralPath $HostsFile) { $lines = @([IO.File]::ReadAllLines($HostsFile)) }
-    $keep = @()
-    foreach ($l in $lines) {
-        if ($l -match [regex]::Escape($script:HostsTag)) { continue }
-        $body = ($l -replace '#.*$', '').Trim()
-        if ($body) {
-            $tok = @($body -split '\s+')
-            if ($tok.Count -ge 2) {
-                $names = @($tok[1..($tok.Count - 1)])
-                if (@($names | Where-Object { $script:HostNames -notcontains $_.ToLowerInvariant() }).Count -eq 0) { continue }
-            }
-        }
-        $keep += $l
-    }
-    while ($keep.Count -gt 0 -and -not $keep[$keep.Count - 1].Trim()) { $keep = @($keep | Select-Object -First ($keep.Count - 1)) }
-    $keep += ("{0}`t{1}`t{2} ({3})" -f $Ip, ($script:HostNames -join ' '), $script:HostsTag, $Why)
-    $new = ($keep -join "`r`n") + "`r`n"
-    $old = ''
-    if (Test-Path -LiteralPath $HostsFile) { $old = [IO.File]::ReadAllText($HostsFile) }
-    if ($new -eq $old) { return $false }
-    if (Test-Path -LiteralPath $HostsFile) {
-        $attr = (Get-Item -LiteralPath $HostsFile -Force).Attributes
-        if ($attr -band [IO.FileAttributes]::ReadOnly) { Set-ItemProperty -LiteralPath $HostsFile -Name Attributes -Value ($attr -bxor [IO.FileAttributes]::ReadOnly) }
-    }
-    [IO.File]::WriteAllText($HostsFile, $new, [Text.Encoding]::ASCII)
-    try { Clear-DnsClientCache -ErrorAction Stop } catch { }
+    if (-not (Get-Command Set-OrbitHostsLine -ErrorAction SilentlyContinue)) { Write-DoorLogOnce 'hosts-code' 'no updater\OrbitHosts.ps1: the hosts line is not changed' 'ERROR'; return $false }
+    if (-not (Set-OrbitHostsLine -HostsFile $HostsFile -Ip $Ip -Why $Why -Names $script:HostNames -Tag $script:HostsTag)) { return $false }
     Write-DoorLog "hosts: $($script:HostNames -join ' ') -> $Ip ($Why)"
     return $true
 }

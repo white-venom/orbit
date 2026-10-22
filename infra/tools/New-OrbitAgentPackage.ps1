@@ -6,6 +6,7 @@
 .DESCRIPTION
     The package holds what a PC needs for Install-Orbit.ps1 -Upgrade:
         VERSION (written from -Version), collectors\*.ps1, helper\*.ps1, updater\*.ps1, policy\*.ps1 (agent 0.3.0),
+        doctor\*.ps1 (Orbit Doctor, agent 0.7.3),
         zabbix\zabbix_agent2.conf.template, zabbix\zabbix_agent2.d\*.conf,
         installer\Install-Orbit.ps1, installer\Install-Orbit.cmd, installer\update-pubkey.txt,
         installer\orbit-public-address.txt (when present: PCs on other networks),
@@ -87,6 +88,7 @@ Add-PkgFolder 'collectors' @('*.ps1')
 Add-PkgFolder 'helper' @('*.ps1')   # no .vbs since T11: the tray app (Orbit.exe /start-helper) starts the helper
 Add-PkgFolder 'updater' @('*.ps1')
 if (Test-Path -LiteralPath (Join-Path $AgentDir 'policy')) { Add-PkgFolder 'policy' @('*.ps1') }   # restrictions engine (agent 0.3.0)
+if (Test-Path -LiteralPath (Join-Path $AgentDir 'doctor')) { Add-PkgFolder 'doctor' @('*.ps1') }   # Orbit Doctor (agent 0.7.3)
 Add-PkgFile 'zabbix/zabbix_agent2.conf.template' (Join-Path $AgentDir 'zabbix\zabbix_agent2.conf.template')
 Add-PkgFolder 'zabbix\zabbix_agent2.d' @('*.conf')
 Add-PkgFile 'installer/Install-Orbit.ps1' (Join-Path $AgentDir 'installer\Install-Orbit.ps1')
