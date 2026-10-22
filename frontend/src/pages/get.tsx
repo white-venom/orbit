@@ -168,10 +168,11 @@ function Step({
   return (
     <li className="get-glass flex flex-col gap-3 rounded-lg border border-border bg-surface p-4">
       <div className="flex items-center gap-2.5">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-info-soft text-info">
-          <Icon className="size-4" aria-hidden />
+        <span className="get-step-num" aria-hidden>
+          {n}
         </span>
         <span className="text-xs font-medium uppercase tracking-[0.04em] text-subtle">Step {n}</span>
+        <Icon className="ml-auto size-5 text-[#a5b4fc]" aria-hidden />
       </div>
       <h3 className="text-md font-semibold leading-snug text-text">{title}</h3>
       <div className="flex flex-col gap-2 text-sm text-muted">{children}</div>
@@ -299,7 +300,10 @@ export function GetAgentPage() {
         <section aria-labelledby="get-title" className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between md:gap-10">
           <div className="flex max-w-[60ch] flex-col gap-5">
             <div className="flex flex-col gap-2">
-              <p className="text-sm font-medium text-link">Orbit Setup</p>
+              <p className="get-eyebrow">
+                <span className="get-eyebrow-dot" aria-hidden />
+                Orbit Setup
+              </p>
               <h1 id="get-title" className="get-title text-2xl font-semibold tracking-[-0.01em]">
                 Install Orbit on this PC
               </h1>
