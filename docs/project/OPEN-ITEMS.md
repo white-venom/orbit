@@ -12,14 +12,14 @@
 
 | ID | Item | Who | Blocked by | Keys |
 |---|---|---|---|---|
-| O1 | A strong passphrase on the agent update signing key (`Set-OrbitSigningPassphrase.ps1`; same key, no reinstall) | user | — | BR-41, BR-1 |
-| O2 | Back up the signing key and its passphrase offline (encrypted USB) | user | O1 | BR-2 |
-| O3 | Strong dashboard `admin` password + 2-step login for both super admins | user | — | BR-3, LIVE-8 |
-| O4 | 2-step login on every MeshCentral account; delete the stale MeshCentral entries (old WIN-OBU4J742GQC node, second ORBIT-LAB-02) | user | — | BR-11, LIVE-8 |
+| O1 | **Skipped by the user (22 Oct): no reminders.** A strong passphrase on the agent update signing key (`Set-OrbitSigningPassphrase.ps1`; same key, no reinstall) | user | — | BR-41, BR-1 |
+| O2 | **Skipped by the user (22 Oct): no reminders.** Back up the signing key and its passphrase offline (encrypted USB) | user | O1 | BR-2 |
+| O3 | **Skipped by the user (22 Oct): no reminders.** Strong dashboard `admin` password + 2-step login for both super admins | user | — | BR-3, LIVE-8 |
+| O4 | **Skipped by the user (22 Oct): no reminders.** 2-step login on every MeshCentral account; delete the stale MeshCentral entries (old WIN-OBU4J742GQC node, second ORBIT-LAB-02) | user | — | BR-11, LIVE-8 |
 | O12 | Set the Automatic updates pilot list (user's choice, 22 Oct): DESKTOP-1SN61KF + the test VMs ORBIT-LAB-02, ORBIT-LAB-05, ORBIT-LAB-07, orbit-lab-lnx; no other real PC. On the dashboard (needs "Confirm it's you"); it applies from the next run (0.7.2) | user | — | BR-38 |
 | O15 | SERVER (WIN-4MAVCETH9KR): after 15:30 "Restart Orbit services", then "Update"; if it doesn't move, a manual 0.7.1 rollout | user (lead can guide) | market close | BR-40 |
 | O14 | PRIYANSHU-IT: run Orbit Setup 0.7.1 once (its updater never checked in) | user / IT | — | BR-35 |
-| O13 | DESKTOP-I0ICHHL: add Orbit to 360 Total Security's trusted list, or remove 360 (the pilot's downloads block) | user / IT | — | Q-P1.6 |
+| O13 | **Skipped by the user (22 Oct): no reminders.** DESKTOP-I0ICHHL: add Orbit to 360 Total Security's trusted list, or remove 360 (the pilot's downloads block) | user / IT | — | Q-P1.6 |
 | O5 | Zabbix `psk-only`: confirm every PC shows PSK (reinstall the old ones), then `Set-OrbitZabbixPsk.ps1 -Mode psk-only` | user | every PC on PSK | BR-7, LIVE-6, LIVE-7 |
 | O6 | Accept syslog (UDP 514) and SNMP traps (UDP 162) only from the firewall and switch management IPs | user (admin) | those IPs known | BR-10 |
 | O7 | Remove the Orbit root CA from the test PCs installed before 28 Sep | user (admin) | — | BR-9 |
@@ -38,7 +38,6 @@
 | O58 | Delete the old plain-named Zabbix hosts once every PC is on PC Helper 0.7.x | lead (user OKs) | O21 | PROGRESS "Next steps" |
 | O19 | Remove the merged worktrees (`..\Orbit-c/-d/-e/-f/-next/-ui`, then `-r6`; junctions first) and old branches (`release/0.6.12`, `release/0.6.13`, `feature/alerts-placement`, `wip/phase2`, `wip/phase3-linux`) | lead | user's OK | RESUME "Builder state" |
 | O65 | (22 Oct: orbit-dd's USB boot guard is on main, `4cac823`: a PC that boots Windows from a USB disk never gets the USB storage drivers turned off; Test-Policy 234/234.) **Sign and publish PC Helper 0.7.2** (on main since 22 Oct: USB "Blocked" also turns the USB storage drivers off). `New-OrbitRelease.ps1` (you sign) → Admin → Agent updates → Upload release → "Use for new installs" → `New-OrbitSetupExe.ps1 -UploadOnly` → `Publish-OrbitSetupSite.ps1`. The rollout carries it once O12 is done | user (lead guides) | — | BR-19, REQ-136 |
-| O67 | Decide: switch RDP copy-paste from "report" to "enforce" on the RDP servers' profile ("RDP servers / shared PCs"; today report-only, so nothing is blocked). It is the only place it works: it applies to the computer people connect into. Then the lead tests it on one server after hours. WIN-OPH23S8CQ93's Windows can't do per-direction blocking | user | — | REQ-136, REQT-27 |
 | O20 | Phase 2 close: the user's own real-PC check (the demos were given: Phase 1 on 12 Oct, Phase 2 on 5 Oct) | user | user's time | Q-P1.4, BR-13, REQT-21 |
 
 ## Medium
@@ -70,10 +69,10 @@
 | O72 | Request 138: a **Signing** tab in Admin → Agent updates (passphrase box with an eye button, "Sign and publish"); the key stays on this PC behind a small host "Orbit Signer"; it also uploads, sets "new installs", builds Orbit Setup and republishes the public page. Medium–hard (~1 day + full tests + security review). Once live, O65 becomes one click | lead | built (`feature/signing`, in release 0.6.14), full tests running; then deploy, the user pairs the signer | REQ-138, Q-P2.27, BR-42 |
 | O73 | Request 139: name each PC's antivirus, say whether it blocks (or may block) PC Helper, and show per-product whitelist / fix steps with screenshots and short videos (dashboard parts recorded with Playwright, antivirus windows on a lab VM). Includes O37 | lead | O72 first (queue) | REQ-139, Q-P2.28 |
 | O74 | Request 140, autofix for "monitoring agent missing" after an interrupted update: (1) ✅ server part live in hotfix 0.6.14 (22 Oct): "Restart Orbit services" by itself (2 tries an hour apart, never during an update, trading PCs after the close, audited); (2) ⚪ PC Helper 0.7.3: an interrupted install finishes its rollback and rebuilds a missing / disabled monitoring service. WIN-LPVG9A2P1IB went offline at 13:56 (the autofix acts once it is back online) | lead | 0.7.2 signed first | REQ-140 |
-| O77 | The automatic 0.7.1 run **paused itself** at 13:04 (2 failures = the limit): DESKTOP-I0ICHHL (360 Total Security denied a file write; it rolled back to 0.6.0, see O13) and WIN-LPVG9A2P1IB (interrupted). Admin > Agent updates > Automatic updates > **Resume** (accepts these 2; "Confirm it's you"), so the other PCs get 0.7.1 | user | — | REQ-140 |
 | O75 | Rollout audit (22 Oct) follow-ups, not in the hotfix: (#3) a PC renamed in Windows then upgraded bounces between two suffixed hosts: move only to the fresher host; (#4) the vouch should name the exact Zabbix host (the updater sends its conf Hostname); (#5b) the updater checks in right after a successful install (shorter gap); (#6 PC part = O74); (#7) a retired PC reinstalled with 0.7.x should come back to Pending; (#8) a changed device key makes a silent duplicate; (#9) mesh-node claims close when the device already uses that node; (#10) the automatic move overrides an admin's "Keep current". Live leftover: the pending duplicate device 707 "ORBIT-LAB-05" (from LAB-05's old host): retire / delete it | lead (+ user for 707) | after the hotfix | REQ-140 |
 | O78 | Right after a server restart (deploy), "Remote control unavailable: MeshCentral agent isn't connected" shows for a minute or two until the backend's MeshCentral list is fresh (seen on SERVER, 22 Oct 14:00; it cleared by itself): show "checking remote control…" while the list is not fresh yet | lead | — | REQ-140 |
 | O79 | USB alert noise: SERVER has 25+ open "USB device plugged in" alerts for internal hubs ("Generic USB Hub", "Intel Generic USB Hub", "USB Composite Device"), re-raised at every reboot: skip hubs / composite parents in the usb.peripheral rule, and close the open ones | lead | — | REQ-140 |
+| O80 | Request 142, auto-heal everywhere: (1) audit of link breakage (running); (2) PC Helper 0.7.3 "Orbit Doctor" self-repair; (3) server heal ladder; (4) Upload → "Upload only" / "Roll out to all PCs" with a warning | lead | phases | REQ-142 |
 | O44 | Idea: when one browser's policy key is refused, still apply the other browsers | lead | user wants it | RESUME "Open, not built" |
 | O45 | Optional: the dashboard's own `/get` page in the new night-sky look | lead | user wants it | REQUESTS "What we had missed" |
 | O42 | At the department rollout: VM `orbit-live` (6 vCPU, 10 GB, 150 GB) and move the data | lead + user | rollout decision | BR-4 |
@@ -107,6 +106,8 @@
 - PHASES.md Phase 5 item (a) "file access with consent": live in 0.6.7 (#99).
 - REQ-135 (this list and its check): done 22 Oct. REQ-136 (the 5 easy lead items + the USB / copy-paste test): done 22 Oct; its follow-ups are O65–O69.
 - O35 PDF export in Chrome and Edge: done 22 Oct (BR-33).
+- O67 RDP copy-paste: the user decided on 22 Oct to leave it as it is (the RDP servers' profile stays "text in only" in report mode; nothing is blocked; the copy-paste report keeps logging).
+- O77 the paused 0.7.1 run: resumed by the user on 22 Oct (~14:11 IST); stage "All devices".
 - O66 DESKTOP-1K5D4EI (update failed 16 Oct, offline since): dropped by the user on 22 Oct ("leave it").
 - The 8 "unsure" items, checked in the code 22 Oct: AUDIT batches 1, 2, 4, 5–6 "needs work" are all fixed (Pending date + visible-only bulk approve, screenshot skip notes, contract lines, false "silent" alerts, prune + labels, lab-cleanup filter, `/latest` bucket, IPv4/IPv6 sort, REPO-MAP, consent text, download before the first byte, shadow follow-ups); REQ-74 hardening built (T11); REQ-118 step B: the dashboard's "Next stage" is live, a server-kept plan is optional; demos given (Phase 1 12 Oct, Phase 2 5 Oct); room IP ranges / kinds are editable on Locations since 0.4.0 (no answer needed); "firewalls added" is part of O49; the Xeon move is O70.
 - Q-P2.12 (UI tidy, relay, leftovers, recovery script, read-only panel: done; its open parts are O47, O49, O56, O48).

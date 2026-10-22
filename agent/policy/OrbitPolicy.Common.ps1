@@ -82,8 +82,51 @@ $script:PolicyPrograms = [ordered]@{
         'rustdesk' = 'RustDesk'; 'utorrent' = 'uTorrent'; 'utorrentie' = 'uTorrent'; 'bittorrent' = 'BitTorrent'; 'bittorrentie' = 'BitTorrent'
         'qbittorrent' = 'qBittorrent'; 'vuze' = 'Vuze'; 'azureus' = 'Vuze'; 'deluge' = 'Deluge'; 'deluged' = 'Deluge'
         'transmission-qt' = 'Transmission'; 'transmission-daemon' = 'Transmission'; 'tixati' = 'Tixati'; 'bitcomet' = 'BitComet'; 'frostwire' = 'FrostWire'
+        # More remote-control tools (request 141): Chrome Remote Desktop, ToDesk, Splashtop, ScreenConnect, Radmin, VNC,
+        # Supremo, Ammyy, AeroAdmin, NoMachine, Parsec, DWService, LogMeIn, Zoho Assist. Windows' own Quick Assist and
+        # Remote Desktop (mstsc) are not on the list, nor is MeshCentral (Orbit's own remote control).
+        'remoting_host' = 'Chrome Remote Desktop'; 'remote_assistance_host' = 'Chrome Remote Desktop'; 'todesk' = 'ToDesk'
+        'todesk_service' = 'ToDesk'; 'srstreamer' = 'Splashtop'; 'srserver' = 'Splashtop'; 'strwinclt' = 'Splashtop'
+        'screenconnect.windowsclient' = 'ScreenConnect'; 'screenconnect.clientservice' = 'ScreenConnect'; 'radmin' = 'Radmin'
+        'rserver3' = 'Radmin'; 'vncviewer' = 'VNC'; 'vncserver' = 'VNC'; 'winvnc' = 'VNC'; 'tvnserver' = 'VNC'; 'tvnviewer' = 'VNC'
+        'supremo' = 'Supremo'; 'supremoservice' = 'Supremo'; 'aa_v3' = 'Ammyy Admin'; 'aeroadmin' = 'AeroAdmin'
+        'nxplayer' = 'NoMachine'; 'nxservice64' = 'NoMachine'; 'parsecd' = 'Parsec'; 'dwagent' = 'DWService'
+        'logmein' = 'LogMeIn'; 'lmiguardiansvc' = 'LogMeIn'; 'zaservice' = 'Zoho Assist'
     }
     cloud_drives = [ordered]@{ 'googledrivefs' = 'Google Drive'; 'googledrivesync' = 'Google Drive'; 'dropbox' = 'Dropbox' }
+}
+# A renamed or portable copy (e.g. AnyDesk saved as ad.exe) still carries its product name inside the file: the program
+# guard also matches that (request 141). Product name (lower case, start of the name) -> the program on the list above.
+$script:PolicyProducts = [ordered]@{
+    'anydesk' = 'anydesk'; 'teamviewer' = 'teamviewer'; 'ultraviewer' = 'ultraviewer'; 'rustdesk' = 'rustdesk'
+    'chrome remote desktop' = 'remoting_host'; 'todesk' = 'todesk'; 'splashtop' = 'srstreamer'; 'screenconnect' = 'screenconnect.windowsclient'
+    'connectwise control' = 'screenconnect.windowsclient'; 'radmin' = 'radmin'; 'realvnc' = 'vncviewer'; 'vnc viewer' = 'vncviewer'
+    'vnc server' = 'vncserver'; 'tightvnc' = 'tvnserver'; 'ultravnc' = 'winvnc'; 'tigervnc' = 'vncviewer'; 'supremo' = 'supremo'
+    'ammyy' = 'aa_v3'; 'aeroadmin' = 'aeroadmin'; 'nomachine' = 'nxplayer'; 'parsec' = 'parsecd'; 'dwagent' = 'dwagent'
+    'dwservice' = 'dwagent'; 'logmein' = 'logmein'; 'zoho assist' = 'zaservice'
+    'utorrent' = 'utorrent'; 'bittorrent' = 'bittorrent'; 'qbittorrent' = 'qbittorrent'; 'vuze' = 'vuze'; 'deluge' = 'deluge'
+    'tixati' = 'tixati'; 'bitcomet' = 'bitcomet'; 'frostwire' = 'frostwire'
+    'google drive' = 'googledrivefs'; 'dropbox' = 'dropbox'
+}
+
+function Resolve-PolProgramName {
+    # The list name of a running program: its process name, else the file's own original name, else its product name
+    # (a renamed or portable copy). $null when it is not on $Names.
+    param([string]$ProcessName, [string]$OriginalFilename, [string]$ProductName, [string[]]$Names)
+    $n = ([string]$ProcessName).ToLowerInvariant()
+    if ($Names -contains $n) { return $n }
+    $o = ([string]$OriginalFilename).Trim()
+    if ($o) {
+        $o = $o.ToLowerInvariant(); if ($o.EndsWith('.exe')) { $o = $o.Substring(0, $o.Length - 4) }
+        if ($Names -contains $o) { return $o }
+    }
+    $p = ([string]$ProductName).Trim().ToLowerInvariant()
+    if ($p) {
+        foreach ($k in $script:PolicyProducts.Keys) {
+            if ($p.StartsWith($k) -and ($Names -contains $script:PolicyProducts[$k])) { return $script:PolicyProducts[$k] }
+        }
+    }
+    return $null
 }
 # Website lists (setting websites): at most this many sites and always-allowed sites per policy (the server's limits are
 # lower: 900 and 52), so a browser's list never passes its 1000 entries.
@@ -643,6 +686,29 @@ function Get-OrbitPolicyFacts {
             catch { $f.usb_boot_disk = $true; $f.usb_boot_unknown = $true }
         }
     }
+    # Tethering (request 141): phone network adapters that are already installed are stopped too ("retroactive"),
+    # unless the adapter this PC uses to reach Orbit is of that kind (some USB-C network adapters work like a phone's):
+    # then only new ones are stopped, so the PC never loses its network. When it can't be told: the safe side.
+    $f.tether_office_link = $false
+    if ($Ctx.Production) {
+        $f.tether_office_link = $true
+        try {
+            $ip = @([Net.Dns]::GetHostAddresses('orbit') | Where-Object { [string]$_.AddressFamily -eq 'InterNetwork' })
+            if ($ip.Count -gt 0 -and -not $ip[0].ToString().StartsWith('127.')) {
+                $r = @(Find-NetRoute -RemoteIPAddress $ip[0].ToString() -ErrorAction Stop)[0]
+                $ad = Get-NetAdapter -InterfaceIndex ([int]$r.InterfaceIndex) -ErrorAction Stop
+                $ids = @()
+                if ($ad.PnPDeviceID) {
+                    foreach ($key in @('DEVPKEY_Device_CompatibleIds', 'DEVPKEY_Device_HardwareIds')) {
+                        $ids += @((Get-PnpDeviceProperty -InstanceId $ad.PnPDeviceID -KeyName $key -ErrorAction Stop).Data)
+                    }
+                }
+                $match = $false
+                foreach ($t in $script:TetherIds.Values) { foreach ($i in $ids) { if ([string]$i -like "$t*") { $match = $true } } }
+                $f.tether_office_link = $match
+            }
+        } catch { $f.tether_office_link = $true }
+    }
     if ($FactsFile) {
         $o = Read-PolJsonFile $FactsFile
         if ($null -eq $o) { throw "FactsFile is not readable JSON: $FactsFile" }
@@ -1003,6 +1069,11 @@ function Get-OrbitDesired {
                 $d.Slots += New-PolRegSlot $script:PolFveSys 'RDVDenyCrossOrg' 1
                 $d.Slots += New-PolRegSlot $script:PolFveSw 'IdentificationField' 1
                 $d.Slots += New-PolRegSlot $script:PolFveSw 'IdentificationFieldString' $script:CompanyDriveId 'String'
+                # Staff may not turn BitLocker on for a pendrive here ("Control use of BitLocker on removable drives":
+                # on, "allow users to apply BitLocker" off): otherwise they could make their own "company" pendrive on
+                # this PC. IT stamps company pendrives on a PC without this setting (request 141).
+                $d.Slots += New-PolRegSlot $script:PolFveSw 'RDVConfigureBDE' 1
+                $d.Slots += New-PolRegSlot $script:PolFveSw 'RDVAllowBDE' 0
                 if (-not $Facts.bitlocker) { $d.Supported = $false; $d.Detail = 'BitLocker is not available on this PC (company pendrives need it)' }
             }
             $d.Restart = $true
@@ -1096,6 +1167,15 @@ function Get-OrbitDesired {
                 foreach ($s in @('icssvc', 'SharedAccess')) { if ($Facts.services[$s]) { $d.Slots += New-PolSvcSlot $s 4 -Stop } }
                 $d.Slots += New-PolRegSlot $script:PolDevInst 'DenyDeviceIDs' 1
                 foreach ($k in $script:TetherIds.Keys) { $d.Slots += New-PolRegSlot ($script:PolDevInst + '\DenyDeviceIDs') $k $script:TetherIds[$k] 'String' }
+                # Also phones that were set up before (request 141), unless this PC reaches Orbit over such an adapter.
+                $officeLink = $true
+                if ($Facts -is [System.Collections.IDictionary]) { if ($Facts.Contains('tether_office_link')) { $officeLink = [bool]$Facts['tether_office_link'] } }
+                elseif ($null -ne $Facts -and $Facts.PSObject.Properties['tether_office_link']) { $officeLink = [bool]$Facts.tether_office_link }
+                if ($officeLink) {
+                    $d.Detail = 'phones set up on this PC before keep working: it reaches Orbit over a network adapter of the same kind (or that could not be checked); new phones are blocked'
+                } else {
+                    $d.Slots += New-PolRegSlot $script:PolDevInst 'DenyDeviceIDsRetroactive' 1
+                }
             }
         }
         'cloud_drives' {

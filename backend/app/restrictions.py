@@ -108,7 +108,8 @@ SETTINGS: tuple[SettingDef, ...] = (
             "company_only": "Company pendrives only",
             "blocked": "Blocked",
         },
-        "Pendrives and USB disks. Keyboards, mice, printers, scanners, DSC tokens and licence dongles keep working.",
+        "Pendrives and USB disks. Keyboards, mice, printers, scanners, DSC tokens and licence dongles keep working. "
+        "Portable hard disks and USB SSDs are stopped only by Blocked; the other modes cover pendrives.",
     ),
     SettingDef(
         "cd_dvd", "CD and DVD", ("allowed", "blocked"), {"allowed": "Allowed", "blocked": "Blocked"}, "CD/DVD drives."
@@ -191,7 +192,7 @@ SETTINGS: tuple[SettingDef, ...] = (
         "Remote tools",
         ("allowed", "blocked"),
         {"allowed": "Allowed", "blocked": "Blocked"},
-        "AnyDesk, TeamViewer, UltraViewer, RustDesk and torrent programs. IT uses Orbit remote access.",
+        "AnyDesk, TeamViewer, UltraViewer, RustDesk, Chrome Remote Desktop, ToDesk, Splashtop, VNC and other remote-control tools, and torrent programs, renamed copies too. IT uses Orbit remote access.",
     ),
     SettingDef(
         "wifi_office_only",
