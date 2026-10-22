@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-e0, 22 Oct ~14:00): hotfix 0.6.14 deployed (`e922af0`, merged to main) | 2026-10-22 |
+| — (free) | Last (orbit-e0, 22 Oct ~17:00): 0.6.15 deployed (`f7d9489`, merged to main `c996d7b`) | 2026-10-22 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
