@@ -51,6 +51,9 @@
     var connected = !!(d && d.State === 3);
     b.parentNode.style.display = connected && !viewOnly ? '' : 'none';
     b.disabled = !connected;
+    // A view-only link says so, so nobody looks for the missing key buttons (user, 22 Oct 2026).
+    var note = document.getElementById(ID + 'Note');
+    if (note) { note.style.display = connected && viewOnly ? '' : 'none'; }
   }
 
   function add() {
@@ -70,6 +73,12 @@
     b.onkeydown = function () { return false; };
     span.appendChild(b);
     anchor.parentNode.insertBefore(span, anchor.nextSibling);
+    var note = document.createElement('span');
+    note.id = ID + 'Note';
+    note.textContent = ' View only: keyboard and key buttons (Ctrl+Alt+Del) are off. For control, open Remote > Desktop.';
+    note.style.cssText = 'margin-left:8px;font-size:12px;color:#555';
+    note.style.display = 'none';
+    anchor.parentNode.insertBefore(note, span.nextSibling);
     // MeshCentral redraws its buttons in updateDesktopButtons(); follow it, and check once a second as a fallback.
     var original = window.updateDesktopButtons;
     if (typeof original === 'function' && original.orbitCad !== true) {

@@ -229,9 +229,20 @@ describe('MeshCentral guest page add-on: Ctrl+Alt+Del button', () => {
     expect(span?.style.display).toBe('')
   })
 
-  it('is not shown on a view-only link', () => {
+  it('is not shown on a view-only link, which says why instead', () => {
     const { span } = toolbar('/sharing?c=abc', { state: 3, viewOnly: true })
     expect(span?.style.display).toBe('none')
+    const note = document.getElementById('orbitCadButtonNote')
+    expect(note?.style.display).toBe('')
+    expect(note?.textContent).toContain('View only')
+  })
+
+  it('shows no view-only note on a control link or before it connects', () => {
+    toolbar('/sharing?c=abc', { state: 3 })
+    expect(document.getElementById('orbitCadButtonNote')?.style.display).toBe('none')
+    document.body.innerHTML = ''
+    toolbar('/sharing?c=abc', { state: 0, viewOnly: true })
+    expect(document.getElementById('orbitCadButtonNote')?.style.display).toBe('none')
   })
 
   it('does nothing outside the guest page', () => {
