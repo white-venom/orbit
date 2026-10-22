@@ -517,17 +517,34 @@ function Sync-OrbitAppLocker {
         if ($Ctx.PlanOnly) { return @{ Active = $false; Sets = @(); Detail = 'planned only' } }
         Save-PolBefore $Before $Ctx
         if ($Ctx.Production) {
+            $changed = $false
             if ($present.Count -gt 0 -or $wantIds.Count -gt 0) {
                 Update-PolAppLockerXml -Doc $doc -Want $want -Universe $universe -Enforcement $newEnf
                 $file = Join-Path $Ctx.PolicyDir 'applocker.xml'
                 $doc.Save($file)
                 try { Set-AppLockerPolicy -XmlPolicy $file -ErrorAction Stop } finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+                $changed = $true
             }
-            if ($null -ne $startWant) {
+            if ($null -ne $startWant -and ($null -eq $startNow -or [int]$startNow -ne $startWant)) {
                 $r = Invoke-PolExe 'sc.exe' ('config AppIDSvc start= {0}' -f (Get-PolStartWord $startWant $false))
-                if ($r.Code -ne 0) { throw ('sc.exe config AppIDSvc failed: ' + (Get-PolClip $r.Out 120)) }
+                if ($r.Code -ne 0) {
+                    # Newer Windows builds protect the Application Identity service once it has run ("access denied",
+                    # lab 22 Oct, request 141). Its start type then stays as it is, which is harmless: without Orbit's
+                    # rules AppLocker blocks nothing, and with them the service only has to run.
+                    $svcAuto = ([int](Get-PolLmValue 'SYSTEM\CurrentControlSet\Services\AppIDSvc' 'Start') -eq 2)
+                    if ($wantIds.Count -gt 0 -and -not ($svcRunning -or $svcAuto)) { throw ('sc.exe config AppIDSvc failed: ' + (Get-PolClip $r.Out 120)) }
+                    Write-PolLog ('AppIDSvc start type left as it is (Windows refused the change: ' + (Get-PolClip $r.Out 80) + ')') 'WARN'
+                }
             }
             if ($wantIds.Count -gt 0) { Start-Service -Name 'AppIDSvc' -ErrorAction Stop }
+            if ($changed) {
+                # Windows uses a changed local AppLocker policy only from the next policy refresh: in the lab a removed
+                # rule kept blocking until then (22 Oct, request 141). Refresh the computer policy now.
+                try {
+                    $g = Invoke-PolExe 'gpupdate.exe' '/target:computer /force' 120000
+                    if ($g.Code -ne 0) { Write-PolLog ('policy refresh after the AppLocker change failed: ' + (Get-PolClip $g.Out 120)) 'WARN' }
+                } catch { Write-PolLog ('policy refresh after the AppLocker change failed: ' + $_.Exception.Message) 'WARN' }
+            }
         } else {
             $Ctx.Sim.applocker['rules'] = $wantIds
             $Ctx.Sim.applocker['enforcement'] = $newEnf
