@@ -90,8 +90,19 @@ test.describe('agent releases', () => {
     await dlg.getByRole('button', { name: 'Upload' }).click()
     await expect(dlg.getByRole('status')).toContainText('Release 0.0.7 uploaded and checked.')
     await expect(dlg.getByRole('status')).toContainText('installer SHA-256')
-    await dlg.getByRole('button', { name: 'Done' }).click()
+    // Request 142: the upload alone changes nothing (new installs stay on 0.0.5); the admin chooses what comes next.
+    await expect(dlg.getByRole('status')).toContainText('Nothing changes on the PCs yet')
+    await dlg.getByRole('button', { name: 'Roll out to all PCs' }).click()
+    const roll = page.getByRole('dialog', { name: 'Roll out 0.0.7 to all PCs?' })
+    await expect(roll).toContainText('PC Helper 0.0.7')
+    await expect(roll).toContainText('It pauses by itself')
+    await roll.getByRole('button', { name: 'Back' }).click()
+    await dlg.getByRole('button', { name: 'Upload only' }).click()
     await expect(dlg).toHaveCount(0)
+    expect((await installerInUse(page)).version).toBe('0.0.5')
+    // "Always use the newest" again, so the rest of this test sees 0.0.7 as the version for new installs.
+    await card.getByRole('button', { name: 'Always use the newest' }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'New installs now get the newest installer' })).toBeVisible()
 
     const r7 = row(table, '0.0.7')
     await expect(r7).toContainText('Signed')

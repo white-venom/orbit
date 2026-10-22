@@ -37,6 +37,7 @@ from .schemas import (
     LinePairOut,
     LogonEventOut,
     MarketHoursModel,
+    OrbitDoctorOut,
     OsOut,
     PortOut,
     ProbeCheckOut,
@@ -431,6 +432,11 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
         os_ = OsOut.model_validate(d.os or {})
     except ValidationError:
         os_ = OsOut()
+    doc = (d.hardware or {}).get("doctor") if isinstance(d.hardware, dict) else None
+    try:
+        doctor = OrbitDoctorOut.model_validate(doc) if isinstance(doc, dict) else None
+    except ValidationError:
+        doctor = None
     try:
         security = SecurityOut.model_validate(d.security or {})
     except ValidationError:
@@ -487,6 +493,7 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
         agent_version=au.agent_version_for(db, d),  # the newest of Zabbix inventory and the updater's report
         notes=d.notes,
         enrollment=enrollment_info(db, d),
+        orbit_doctor=doctor,
     )
 
 

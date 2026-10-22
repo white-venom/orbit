@@ -435,6 +435,47 @@ def test_failures_block_then_pause_and_resume_accepts_them(app_client: TestClien
     assert run_of(c).stage == "quarter"
 
 
+def test_failures_the_pc_caused_never_pause_the_run(app_client: TestClient) -> None:
+    """Request 142, fair pausing: an interrupted install, an antivirus that denied a file write (DESKTOP-I0ICHHL) and
+    a full disk are listed as "needs a look on the PC" and never count toward max_failures."""
+    c = app_client
+    register(c, "0.3.0")
+    p1, p2, p3 = (pick_device(c, i) for i in range(3))
+    configure(c, pilot_device_ids=[p1.id, p2.id, p3.id], max_failures=1, min_successes=1)
+    t0 = au.utcnow()
+    step(c, t0)
+    report(c, [p1.id, p2.id, p3.id], "0.3.0", status="failed", at=t0)
+    errors = {
+        p1.id: "install of 0.3.0 was interrupted",
+        p2.id: "Access to the path 'C:\\Program Files\\Orbit\\collectors\\ips.ps1' is denied.",
+        p3.id: "There is not enough space on the disk.",
+    }
+    with sm(c)() as db:
+        for dev_id, err in errors.items():
+            row = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == dev_id))
+            assert row is not None
+            row.error = err
+        d2 = db.get(Device, p2.id)
+        assert d2 is not None
+        d2.security = {"antivirus": {"name": "360 Total Security", "enabled": True, "up_to_date": True}}
+        db.commit()
+    step(c, t0 + timedelta(minutes=5))
+    assert run_of(c).status == "running"  # three failures, none of them the package's: no pause
+    run = next(p for p in auto_page(c)["platforms"] if p["platform"] == "windows")["run"]
+    looks = {x["hostname"]: x["reason"] for x in run["needs_look"]}
+    assert set(looks) == {p1.hostname, p2.hostname, p3.hostname} and run["failed"] == []
+    assert "cut off" in looks[p1.hostname] and "disk is full" in looks[p3.hostname]
+    assert "360 Total Security" in looks[p2.hostname]
+    # A real failure still counts.
+    with sm(c)() as db:
+        row = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == p1.id))
+        assert row is not None
+        row.error = "Install-Orbit.ps1 -Upgrade exited with 1: Zabbix Agent 2 did not start"
+        db.commit()
+    step(c, t0 + timedelta(minutes=10))
+    assert run_of(c).status == "paused"
+
+
 def test_a_refused_package_pauses_at_once(app_client: TestClient) -> None:
     c = app_client
     register(c, "0.3.0")

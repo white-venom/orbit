@@ -64,6 +64,50 @@ export interface ReleaseUploadResult {
   installer: 'added' | 'same'
   key_id: string
   installer_sha256: string
+  /** Request 142: new installs (and automatic updates) were kept on this version; the upload changed nothing. */
+  kept_version?: string | null
+  /** What new installs get now. */
+  new_installs_version?: string | null
+  /** Offer "Roll out to all PCs" for this upload. */
+  can_roll_out?: boolean
+}
+
+/** What "Roll out to all PCs" would do (GET /agent-updates/releases/{version}/roll-out). */
+export interface RollOutPreview {
+  version: string
+  pcs: number
+  trading_pcs: number
+  pilots: number
+  pilot_source: 'picked' | 'lab' | 'auto' | 'none'
+  automatic_on: boolean
+  max_failures: number
+  soak_hours: number
+  new_installs_version: string | null
+  ready: boolean
+  why_not: string | null
+}
+
+export const rollOutPreview = (version: string) =>
+  apiGet<RollOutPreview>(`/agent-updates/releases/${encodeURIComponent(version)}/roll-out`)
+/** Super admins, "confirm it's you": new installs get `version` and automatic updates roll it out. */
+export const rollOut = (version: string) =>
+  apiPost<{ version: string; message: string }>(`/agent-updates/releases/${encodeURIComponent(version)}/roll-out`)
+
+/** The confirm dialog's lines for "Roll out to all PCs", in plain words. */
+export function rollOutLines(p: RollOutPreview): string[] {
+  const lines = [`${p.pcs} ${p.pcs === 1 ? 'PC gets' : 'PCs get'} PC Helper ${p.version}.`]
+  if (p.trading_pcs > 0)
+    lines.push(`${p.trading_pcs} of them ${p.trading_pcs === 1 ? 'is a trading PC' : 'are trading PCs'}: they update only after the market closes.`)
+  lines.push(
+    p.pilots > 0
+      ? `It goes to ${p.pilots} pilot ${p.pilots === 1 ? 'device' : 'devices'} first, then 25 % of the PCs, then all, ${p.soak_hours} h apart.`
+      : `It goes to 25 % of the PCs first, then all, ${p.soak_hours} h apart (no pilot devices).`,
+  )
+  lines.push(
+    `It pauses by itself when a PC refuses the package or ${p.max_failures} PCs fail on it. A failure the PC caused itself (an antivirus, a full disk, a cut-off install) doesn't count: it shows as "needs a look on the PC".`,
+  )
+  if (!p.automatic_on) lines.push('Automatic updates are off now: this turns them on.')
+  return lines
 }
 
 export const RELEASES_QUERY_KEY = ['agent-releases']

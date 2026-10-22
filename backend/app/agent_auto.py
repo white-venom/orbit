@@ -16,8 +16,11 @@ A stage moves on when its soak time (soak_hours) has passed since it started, at
 (all of them when there are fewer) run the version, and none of the run's devices failed on it. A failed PC tries
 again by itself; when it then succeeds it no longer counts.
 The run pauses itself when max_failures of its devices failed, or at once when a PC refused the package (a signature or
-file check failed: every PC would refuse it). It raises an Alerts-tab entry (rule agent.update_paused) that resolves
-itself when the run goes on. Resume (super admin, "confirm it's you") accepts the failures seen so far.
+file check failed: every PC would refuse it). Fair pausing (request 142): a failure the PC itself caused (an install cut
+off, an antivirus or a permission that blocked a file, a full disk: pc_side_reason) never counts; the run's page lists
+it under "needs a look on the PC" with the reason (and the antivirus's name when the PC reported one). A pause raises
+an Alerts-tab entry (rule agent.update_paused) that resolves itself when the run goes on. Resume (super admin, "confirm
+it's you") accepts the failures seen so far.
 "Next stage now" skips the wait (also accepting the failures seen so far). Turning automatic updates off stops a
 running run: its rollouts are paused (PCs keep what they have); turning it on again goes on from there. A paused run
 stays paused either way.
@@ -381,8 +384,50 @@ class RunStats:
     run_updated: int = 0
     failed: list[tuple[int, str]] = field(default_factory=list)  # (device id, hostname), not accepted
     rejected: list[tuple[int, str]] = field(default_factory=list)  # a subset of failed: refused the package
+    # Request 142, fair pausing: failures the PC itself caused (an interrupted install, an antivirus or a permission
+    # that blocked a file, a full disk) are not counted in `failed`; (device id, hostname, reason in words).
+    needs_look: list[tuple[int, str, str]] = field(default_factory=list)
     pilot_total: int = 0
     has_pilot: bool = False  # the run began with a pilot stage (else it started at 25 %)
+
+
+# What the PC reported (AgentUpdateStatus.error) when the failure was the PC's own, not the package's.
+_INTERRUPTED = re.compile(r"(?i)\binterrupted\b")
+_BLOCKED = re.compile(
+    r"(?i)access to the path .{0,260}? is denied|access is denied|unauthorizedaccess|virus|unwanted software|"
+    r"quarantin|being used by another process"
+)
+_DISK_FULL = re.compile(r"(?i)not enough space|disk is full|0x80070070")
+
+
+def antivirus_name(d: Device) -> str | None:
+    """The antivirus the PC's own report names: another antivirus that is on (orbit.antivirus), else Windows
+    Security Center's active one (orbit.security)."""
+    sec = d.security if isinstance(d.security, dict) else {}
+    av = sec.get("orbit_av") if isinstance(sec.get("orbit_av"), dict) else {}
+    for p in av.get("other_av") or []:
+        if isinstance(p, dict) and p.get("enabled") and p.get("name"):
+            return str(p["name"])[:60]
+    main = sec.get("antivirus")
+    if isinstance(main, dict) and main.get("name"):
+        return str(main["name"])[:60]
+    return None
+
+
+def pc_side_reason(error: str | None, d: Device) -> str | None:
+    """The plain reason when a failed update was caused by the PC itself (then it never pauses the run), else None."""
+    text = (error or "").strip()
+    if not text:
+        return None
+    if _DISK_FULL.search(text):
+        return "the PC's disk is full: free some space on it"
+    if _BLOCKED.search(text):
+        name = antivirus_name(d)
+        by = f"the antivirus ({name}) or a permission" if name else "an antivirus or a permission"
+        return f"{by} blocked a file of the update: allow PC Helper in it, then the PC tries again by itself"
+    if _INTERRUPTED.search(text):
+        return "the install was cut off on the PC (switched off or restarted during it); it tries again by itself"
+    return None
 
 
 def run_stats(db: Session, run: AgentAutoRun, now: datetime) -> RunStats:
@@ -414,7 +459,11 @@ def run_stats(db: Session, run: AgentAutoRun, now: datetime) -> RunStats:
             st.pilot_total += 1
         failed = s is not None and not on and s.target_version == target and s.status in ("failed", "rejected")
         if s is not None and failed and d.id not in accepted:
-            st.failed.append((d.id, d.hostname))
+            own = pc_side_reason(s.error, d) if s.status == "failed" else None
+            if own is not None:
+                st.needs_look.append((d.id, d.hostname, own))
+            else:
+                st.failed.append((d.id, d.hostname))
             if s.status == "rejected":
                 st.rejected.append((d.id, d.hostname))
         in_stage = run.stage == "all" or (stage is not None and g.id == stage.id)
@@ -726,6 +775,90 @@ def settings_changed(db: Session, settings: Settings, before: AutoConfig, after:
         step(db, settings, now)
 
 
+# ---------------------------------------------------------------------------------------------- roll out an upload
+# Request 142: an upload never changes what PCs get by itself (routers/agent_updates.py keeps new installs on the
+# version they had). The super admin then picks "Upload only" (nothing more happens) or "Roll out to all PCs": this
+# sets the version new installs get, so the automatic run takes it (pilot -> 25 % -> all, pausing by itself).
+
+
+@dataclass(frozen=True)
+class RollOutPreview:
+    version: str
+    pcs: int  # Windows agent devices that don't run this version (or newer) yet
+    trading_pcs: int  # ... of them trading PCs: they wait for the market close
+    pilots: int  # the pilot devices the run starts with (0 = it starts at 25 %)
+    pilot_source: str  # picked | lab | auto | none
+    automatic_on: bool  # automatic updates are on now (else "Roll out" turns them on)
+    max_failures: int
+    soak_hours: int
+    new_installs_version: str | None  # what new installs get now
+    ready: bool  # the version has its installer zip and its update package on the server
+    why_not: str | None
+
+
+def rollout_preview(db: Session, settings: Settings, version: str) -> RollOutPreview:
+    """What "Roll out to all PCs" would do for this Windows version, in numbers for the confirm dialog."""
+    cfg = load_config(db)
+    devices = au.platform_devices(db, au.WINDOWS)
+    reported = au.reported_versions(db, [d.id for d in devices])
+    is_trading = trading_check(db)
+    behind = [
+        d
+        for d in devices
+        if (cur := au.agent_version_of(d, reported.get(d.id))) is None
+        or au.parse_version(cur) is None
+        or au.compare_versions(cur, version) < 0
+    ]
+    pilots, source = pilot_devices(cfg, devices, is_trading)
+    try:
+        choice = ai.chosen(db, settings)
+        installer = ai.by_version(ai.installer_dirs(settings), version)
+    except OSError:
+        choice, installer = None, None
+    v = au.find_version(db, version, au.WINDOWS)
+    why: str | None = None
+    if installer is None:
+        why = f"There is no installer zip {version} on the Orbit server."
+    elif not _usable(settings, v):
+        why = f"The update package of {version} is not on the Orbit server: upload its release bundle again."
+    return RollOutPreview(
+        version=version,
+        pcs=len(behind),
+        trading_pcs=sum(1 for d in behind if is_trading(d)),
+        pilots=len(pilots),
+        pilot_source=source,
+        automatic_on=cfg.enabled,
+        max_failures=cfg.max_failures,
+        soak_hours=cfg.soak_hours,
+        new_installs_version=choice.file.version if choice is not None and choice.file is not None else None,
+        ready=why is None,
+        why_not=why,
+    )
+
+
+def roll_out(db: Session, settings: Settings, version: str, user: User) -> RollOutPreview:
+    """ "Roll out to all PCs": new installs get `version`, automatic updates are on (turned on when off), and the run
+    starts now. The caller has checked super admin + "confirm it's you" and audits. Raises AutoError when the version
+    can't be rolled out."""
+    pv = rollout_preview(db, settings, version)
+    if not pv.ready:
+        raise AutoError("not_ready", pv.why_not or f"{version} can't be rolled out", 409)
+    set_setting(db, ai.INSTALLER_VERSION_KEY, version, user)
+    before = load_config(db)
+    if not before.enabled:
+        after = AutoConfig(
+            enabled=True,
+            pilot_device_ids=before.pilot_device_ids,
+            soak_hours=before.soak_hours,
+            min_successes=before.min_successes,
+            max_failures=before.max_failures,
+        )
+        save_config(db, after, user)
+    db.commit()
+    step(db, settings)
+    return pv
+
+
 # ---------------------------------------------------------------------------------------------- the page
 
 
@@ -758,6 +891,7 @@ class RunView:
     failed: list[str]
     accepted_failures: int
     history: list[dict[str, Any]]
+    needs_look: list[dict[str, str]] = field(default_factory=list)  # {hostname, reason}: the PC's own trouble
 
 
 @dataclass
@@ -823,6 +957,7 @@ def view(db: Session, settings: Settings, now: datetime | None = None) -> tuple[
                 failed=[h for _, h in st.failed],
                 accepted_failures=len(run.accepted_failures or []),
                 history=list(reversed((run.history or [])[-10:])),
+                needs_look=[{"hostname": h, "reason": why} for _, h, why in st.needs_look],
             )
         # A platform with no device and no run says nothing (no Linux agents yet).
         if not devices and run is None and platform == au.LINUX:

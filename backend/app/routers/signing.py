@@ -32,12 +32,13 @@ from .. import agent_installer as ai
 from .. import agent_releases as ar
 from .. import audit, entrance
 from .. import release_signing as rs
+from ..agent_updates import compare_versions
 from ..app_settings import set_setting
 from ..deps import DbDep, SettingsDep, SuperAdminDep, SuperAdminStepUpDep
 from ..errors import ApiError
 from ..models import ReleaseSigner, ReleaseSignJob, User
 from ..timeutil import Ts, utcnow
-from .agent_updates import _limiter, receive_bundle, upload_audit, upload_message
+from .agent_updates import _limiter, keep_new_installs, receive_bundle, undo_keep, upload_audit, upload_message
 
 log = logging.getLogger("orbit.signing")
 
@@ -493,12 +494,19 @@ async def upload(
     username = job.created_by or "signer"
     root = ar.ensure_dirs(settings)
     tmp = root / f".upload-{secrets.token_hex(12)}.part"
+    kept: str | None = None
     try:
         size = await receive_bundle(request, settings, tmp)
+        # Request 142: without "use for new installs", the upload changes nothing on the PCs by itself (see
+        # routers/agent_updates.py keep_new_installs); "Roll out to all PCs" on the Releases card does it.
+        if not job.use_for_new_installs:
+            kept = keep_new_installs(db, settings, user)
         try:
             result = await run_in_threadpool(ar.import_release, db, settings, tmp, username, job.version)
         except ar.ReleaseError as exc:
             db.rollback()
+            if kept:
+                undo_keep(db, user)
             audit.record(
                 db,
                 request,
@@ -513,6 +521,11 @@ async def upload(
     finally:
         tmp.unlink(missing_ok=True)
     detail = upload_audit(result, size) | {"via": "signer", "job": job.id}
+    if kept and not ((result.row.platform or "windows") == "windows" and compare_versions(result.version, kept) > 0):
+        undo_keep(db, user)
+        kept = None
+    if kept:
+        detail["new_installs_kept"] = kept
     audit.record(
         db, request, user, "agent_update.release_upload", "agent_version", result.row.id, detail, username="signer"
     )

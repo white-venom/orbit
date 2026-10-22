@@ -171,6 +171,57 @@ def test_recent_check_in_or_no_updater_raises_nothing(pc: Any) -> None:
     assert _open(db, "health.updater_silent") == []
 
 
+def test_never_checked_in_after_an_hour_online_with_remote_control(pc: Any) -> None:
+    """Request 142 (PRIYANSHU-IT): online, remote control connected, no updater row at all for an hour."""
+    db, d, node = pc
+    now = utcnow()
+    d.created_at = d.approved_at = now - timedelta(minutes=30)
+    db.commit()
+    oh.sync_alerts(db, [d], now)
+    db.commit()
+    assert _open(db, "health.updater_never") == []  # approved half an hour ago: not yet
+    d.created_at = d.approved_at = now - timedelta(hours=3)
+    db.commit()
+    oh.sync_alerts(db, [d], now)
+    db.commit()
+    [a] = _open(db, "health.updater_never")
+    assert a.device_id == d.id and "never checked in" in a.title and "Repair PC Helper" in (a.summary or "")
+    # Remote control not connected: Orbit can't repair it that way, so no alert (pc.remote_link covers it).
+    node.online = False
+    db.commit()
+    oh.sync_alerts(db, [d], now)
+    db.commit()
+    assert _open(db, "health.updater_never") == []
+    node.online = True
+    db.add(AgentUpdateStatus(device_id=d.id, last_check_at=now))
+    db.commit()
+    oh.sync_alerts(db, [d], now)
+    db.commit()
+    assert _open(db, "health.updater_never") == []  # it checked in
+
+
+def test_orbit_doctor_backoff_at_the_day_step(pc: Any) -> None:
+    db, d, _ = pc
+    now = utcnow()
+    doc = {"doctor": True, "backoff": [{"check": "hosts", "fails": 3, "detail": "no address answers"}]}
+    d.hardware = {"doctor": doc}
+    db.commit()
+    oh.sync_alerts(db, [d], now)
+    db.commit()
+    assert _open(db, "health.doctor_backoff") == []  # 4 h step: Orbit Doctor still tries by itself
+    d.hardware = {"doctor": {**doc, "backoff": [{"check": "hosts", "fails": 4, "detail": "no address answers"}]}}
+    db.commit()
+    oh.sync_alerts(db, [d], now)
+    db.commit()
+    [a] = _open(db, "health.doctor_backoff")
+    assert "the hosts line" in a.title and "no address answers" in (a.summary or "")
+    d.hardware = {"doctor": {"doctor": True, "backoff": []}}
+    db.commit()
+    oh.sync_alerts(db, [d], now)
+    db.commit()
+    assert _open(db, "health.doctor_backoff") == []
+
+
 # ---- Update failed / refused / rolled back / stuck -------------------------------------------------------------------
 
 

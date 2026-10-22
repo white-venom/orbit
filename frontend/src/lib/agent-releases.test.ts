@@ -1,5 +1,43 @@
 import { describe, expect, it } from 'vitest'
-import { installerStatus, shortHash, sourceLabel, updateStatus, validateReleaseFile, versionFromFileName, versionSortKey } from './agent-releases'
+import {
+  installerStatus,
+  rollOutLines,
+  shortHash,
+  sourceLabel,
+  updateStatus,
+  validateReleaseFile,
+  versionFromFileName,
+  versionSortKey,
+  type RollOutPreview,
+} from './agent-releases'
+
+describe('roll out to all PCs (request 142)', () => {
+  const p: RollOutPreview = {
+    version: '0.7.3',
+    pcs: 40,
+    trading_pcs: 6,
+    pilots: 3,
+    pilot_source: 'picked',
+    automatic_on: false,
+    max_failures: 2,
+    soak_hours: 24,
+    new_installs_version: '0.7.2',
+    ready: true,
+    why_not: null,
+  }
+  it('says how many PCs, the trading PCs, the stages, the pauses and that automatic updates turn on', () => {
+    const lines = rollOutLines(p)
+    expect(lines[0]).toBe('40 PCs get PC Helper 0.7.3.')
+    expect(lines[1]).toContain('6 of them are trading PCs')
+    expect(lines[2]).toContain('3 pilot devices first, then 25 %')
+    expect(lines[3]).toContain('2 PCs fail')
+    expect(lines.at(-1)).toBe('Automatic updates are off now: this turns them on.')
+    const quiet = rollOutLines({ ...p, trading_pcs: 0, pilots: 0, automatic_on: true, pcs: 1 })
+    expect(quiet[0]).toBe('1 PC gets PC Helper 0.7.3.')
+    expect(quiet.some((l) => l.includes('trading'))).toBe(false)
+    expect(quiet[1]).toContain('25 % of the PCs first')
+  })
+})
 
 describe('agent releases', () => {
   it('checks the file before an upload', () => {

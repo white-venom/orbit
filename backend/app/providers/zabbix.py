@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, object_session
 
 from .. import device_identity as identity
 from .. import exchange_lines as exl
-from .. import hw_change, orbit_av, pc_inventory, wake
+from .. import hw_change, orbit_av, orbit_doctor, pc_inventory, wake
 from .. import linux as linux_os
 from .. import market_hours as mhours
 from ..agent_networks import ensure_agent_networks
@@ -78,6 +78,7 @@ KEY_USERS = "orbit.users"
 KEY_USERS_COUNT = "orbit.users.count"
 KEY_SECURITY = "orbit.security"
 KEY_ANTIVIRUS = "orbit.antivirus"  # T11: antivirus versus PC Helper (app/orbit_av.py), kept in security["orbit_av"]
+KEY_DOCTOR = "orbit.doctor"  # PC Helper 0.7.3: Orbit Doctor's report (app/orbit_doctor.py), kept in hardware["doctor"]
 KEY_LOGONS = "orbit.logons"
 # orbit.activity and orbit.events (agent 0.2.4) are read by app/pc_data.py.
 # Outside view of the static IPs from the branch-PC outside checker (template "Orbit Outside Checker").
@@ -134,6 +135,7 @@ ORBIT_ITEM_PREFIXES = [
     KEY_USERS,  # also orbit.users.count
     KEY_SECURITY,
     KEY_ANTIVIRUS,
+    KEY_DOCTOR,
     KEY_LOGONS,
     KEY_OUTSIDE,
     KEY_POWER,
@@ -535,6 +537,12 @@ def map_inventory(items: dict[str, dict[str, Any]]) -> dict[str, Any]:
             clock = _clock(items[KEY_POWER])
             wake_value["as_of"] = clock.strftime("%Y-%m-%dT%H:%M:%SZ") if clock else None
             out["hardware"]["wake"] = wake_value
+        # Request 142, PC Helper 0.7.3: what Orbit Doctor checked and repaired on the PC (app/orbit_doctor.py).
+        doctor = (
+            orbit_doctor.clean(parse_json_value(items[KEY_DOCTOR].get("lastvalue"))) if KEY_DOCTOR in items else None
+        )
+        if doctor is not None:
+            out["hardware"]["doctor"] = doctor
 
     ips = parse_json_value(items[KEY_IPS].get("lastvalue")) if KEY_IPS in items else None
     if isinstance(ips, list):

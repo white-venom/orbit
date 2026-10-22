@@ -37,6 +37,7 @@ from .monitoring_autofix import autofix_loop
 from .pc_data import pc_data_loop
 from .power import schedule_loop
 from .providers import build_provider
+from .remote import mark_started as remote_mark_started
 from .restrictions import ensure_defaults as ensure_restriction_profiles
 from .restrictions import policy_loop
 from .retention import retention_loop
@@ -83,6 +84,7 @@ from .routers import discovery as discovery_routes
 from .routers import door as door_routes
 from .routers import duplicates as duplicate_routes
 from .routers import exports as export_routes
+from .routers import helper_repair as helper_repair_routes
 from .routers import live as live_routes
 from .routers import logons as logons_routes
 from .routers import placement as placement_routes
@@ -196,6 +198,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         control_tasks: list[asyncio.Task[None]] = []
         if settings.control_loops:
             factory = app.state.sessionmaker
+            remote_mark_started()  # O78: "checking remote control…" until MeshCentral's list is read again
             control_tasks = [
                 asyncio.create_task(mesh_sync_loop(factory, app.state.mesh, settings.mesh_sync_seconds, control_stop)),
                 asyncio.create_task(jobs_loop(app.state.jobs, settings.jobs_seconds, control_stop)),
@@ -209,7 +212,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # Automatic agent updates: stages, soak times, pauses (app/agent_auto.py), every minute.
                 asyncio.create_task(auto_update_loop(factory, settings, control_stop)),
                 # Request 140: "Online, monitoring agent missing" gets "Restart Orbit services" by itself.
-                asyncio.create_task(autofix_loop(factory, app.state.mesh, control_stop)),
+                asyncio.create_task(autofix_loop(factory, app.state.mesh, control_stop, settings=settings)),
             ]
             if settings.data_source == "zabbix":
                 # Work hours, app usage and PC events from agent 0.2.4 (demo mode seeds them instead).
@@ -290,6 +293,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(duplicate_routes.router, prefix="/api")
     app.include_router(update_now_routes.router, prefix="/api")
     app.include_router(restart_services_routes.router, prefix="/api")
+    # Repair PC Helper (request 142; importing it registers the job handler).
+    app.include_router(helper_repair_routes.router, prefix="/api")
+    app.include_router(helper_repair_routes.agent_router, prefix="/api")
     app.include_router(device_map_routes.router, prefix="/api")
     app.include_router(agent_updates.agent_router, prefix="/api")
     app.include_router(agent_updates.router, prefix="/api")

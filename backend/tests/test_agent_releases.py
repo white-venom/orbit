@@ -410,13 +410,20 @@ def test_upload_rate_limit(c: TestClient, monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_use_for_new_installs_decides_install_agent_links_and_setup(c: TestClient) -> None:
     old, new = files("9.1.0"), files("9.2.0")
-    assert upload(c, rf.bundle(old)).status_code == 201
-    assert upload(c, rf.bundle(new)).status_code == 201
+    first = upload(c, rf.bundle(old))
+    assert first.status_code == 201 and first.json()["kept_version"] is None  # nothing to keep before the first zip
+    second = upload(c, rf.bundle(new))
+    assert second.status_code == 201
+    # Request 142: the upload alone changes nothing: new installs stay on 9.1.0 until "Roll out to all PCs".
+    assert second.json()["kept_version"] == "9.1.0" and second.json()["new_installs_version"] == "9.1.0"
+    assert second.json()["can_roll_out"] is True and "Nothing changes on the PCs yet" in second.json()["message"]
+    assert c.get("/api/agent-installer").json()["version"] == "9.1.0"
+    assert c.post("/api/agent-updates/installer-version", json={"version": None}).status_code == 200
     old_zip = old["installer/Orbit-Agent-Installer-9.1.0.zip"]
     code = make_code(c)
     anon = new_client(c)
 
-    # Default: the newest.
+    # "Always use the newest": the newest.
     assert c.get("/api/agent-installer").json()["version"] == "9.2.0"
     page = c.get("/api/agent-updates/releases").json()
     assert page["installer_version"] is None and page["installer_in_use"] == "9.2.0" and page["warning"] is None
@@ -433,7 +440,7 @@ def test_use_for_new_installs_decides_install_agent_links_and_setup(c: TestClien
     setup = anon.get("/api/setup/info", params={"code": code}).json()["package"]
     assert setup["version"] == "9.1.0" and base64.b64decode(setup["release"]["json_b64"]) == old["release.json"]
     assert anon.get("/api/setup/package", params={"code": code}).content == old_zip
-    [changed] = audit_rows(c, "agent_update.installer_version")
+    changed = audit_rows(c, "agent_update.installer_version")[-1]
     assert changed.detail == {"from": None, "to": "9.1.0"}
 
     # Unknown versions are refused; null goes back to the newest.
@@ -442,6 +449,37 @@ def test_use_for_new_installs_decides_install_agent_links_and_setup(c: TestClien
     r = c.post("/api/agent-updates/installer-version", json={"version": None})
     assert r.json()["installer_version"] is None and r.json()["installer_in_use"] == "9.2.0"
     assert anon.get("/api/setup/info", params={"code": code}).json()["package"]["version"] == "9.2.0"
+
+
+def test_upload_only_then_roll_out_to_all_pcs(c: TestClient) -> None:
+    """Request 142: "Upload only" keeps everything as it was; "Roll out to all PCs" sets the version for new installs
+    and turns automatic updates on (super admins only, audited)."""
+    from app import agent_auto
+
+    assert upload(c, rf.bundle(files("9.1.0"))).status_code == 201
+    assert upload(c, rf.bundle(files("9.2.0"))).status_code == 201
+    with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        assert agent_auto.target_for(db, c.app.state.settings, au.WINDOWS).version.version == "9.1.0"  # type: ignore
+        assert agent_auto.load_config(db).enabled is False
+    pv = c.get("/api/agent-updates/releases/9.2.0/roll-out").json()
+    assert pv["ready"] is True and pv["automatic_on"] is False and pv["new_installs_version"] == "9.1.0"
+    assert pv["pcs"] >= 1 and pv["trading_pcs"] <= pv["pcs"]
+    missing = c.get("/api/agent-updates/releases/9.9.9/roll-out").json()
+    assert missing["ready"] is False and "no installer zip" in missing["why_not"]
+    assert c.post("/api/agent-updates/releases/9.9.9/roll-out").status_code == 409
+    staff = staff_client(c, "installer", ["devices.view", "devices.install"], ALL_SCOPE)
+    assert staff.post("/api/agent-updates/releases/9.2.0/roll-out").status_code == 403
+    r = c.post("/api/agent-updates/releases/9.2.0/roll-out")
+    assert r.status_code == 200, r.text
+    assert "rolling out" in r.json()["message"] and "Automatic updates were turned on" in r.json()["message"]
+    page = c.get("/api/agent-updates/releases").json()
+    assert page["installer_version"] == "9.2.0"
+    with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        assert agent_auto.load_config(db).enabled is True
+        run = agent_auto.current_run(db, au.WINDOWS)
+        assert run is not None and run.version.version == "9.2.0" and run.status == "running"
+    [row] = audit_rows(c, "agent_update.roll_out")
+    assert row.detail["version"] == "9.2.0" and row.detail["automatic_turned_on"] is True
 
 
 def test_fallback_to_the_newest_when_the_chosen_zip_is_gone(c: TestClient, tmp_path: Path) -> None:

@@ -556,6 +556,14 @@ class MeshClient:
         if error and not error.startswith("Invalid device share"):
             raise _refusal(error)
 
+    def remove_node(self, node_id: str) -> None:
+        """Deletes one device (node) from MeshCentral (action "removedevices"). Already gone is not an error."""
+        with self._session() as s:
+            reply = s.request({"action": "removedevices", "nodeids": [node_id]}, self.call_timeout)
+        error = _answer_error(reply)
+        if error and "not found" not in error.lower() and "invalid" not in error.lower():
+            raise _refusal(error)
+
     def run_command(
         self,
         node_id: str,

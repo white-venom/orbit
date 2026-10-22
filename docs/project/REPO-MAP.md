@@ -85,6 +85,9 @@ Orbit/
 │       │                  0.6.0: remote-link.ts (link states and reasons), door.ts (outside door); components
 │       │                  0.6.0: remote-link-chip.tsx (+ Repair remote control), door-card.tsx, door-panel.tsx;
 │       │                  pages/agent-auto.tsx (the Automatic updates card);
+│       │                  request 142: helper-repair.ts + components/helper-repair-button.tsx (Repair PC Helper),
+│       │                  orbit-doctor.ts + components/orbit-doctor-card.tsx (Orbit Doctor card); the Releases upload's
+│       │                  "Upload only / Roll out to all PCs" (pages/agent-releases.tsx, lib/agent-releases.ts);
 │       │                  0.5.0: access-history.ts, pending-request.ts, list-filters.ts (the shared search / sort /
 │       │                  filter chips), export/ (PDF export: registry.ts, model.ts, fields.ts, page-filters.ts,
 │       │                  pdf-definition.ts, pdf-render.ts, pdf.worker.ts, pdf-client.ts, pdf-fonts.ts, and
@@ -170,6 +173,11 @@ Orbit/
 │   │   ├── release_signing.py + routers/signing.py   Request 138: Agent updates → Signing (pairing codes, the Orbit
 │   │   │                  Signer's token auth, sign jobs; the passphrase only as RSA-OAEP ciphertext, deleted at pickup;
 │   │   │                  alembic 0038) · tests/test_release_signing.py
+│   │   ├── helper_repair.py + routers/helper_repair.py   Request 142: "Repair PC Helper" (reinstall through MeshCentral
+│   │   │                  as SYSTEM, one-time download token) · monitoring_autofix.py (the autofix ladder: restart, then
+│   │   │                  repair) · orbit_doctor.py (PC Helper 0.7.3's orbit.doctor report + its alert) · mesh_cleanup.py
+│   │   │                  (old MeshCentral nodes replaced > 7 days ago: planned, then removed) · self_heal.py (also
+│   │   │                  "Repair remote control" by itself after 2 heals without a reconnect)
 │   ├── alembic/           Database migrations (0.6.0 adds 0028 link vouched, 0031 automatic update runs, 0034 logon
 │   │                      session id, 0035 outside door; no 0029–0030 or 0032–0033 on this branch; 0027 = access history;
 │   │                      older head `0026`: 0017 restrictions, 0018 install codes kept encrypted,

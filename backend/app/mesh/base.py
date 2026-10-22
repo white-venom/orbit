@@ -114,6 +114,10 @@ class MeshApi(Protocol):
 
     def remove_share(self, node_id: str, share_id: str) -> None: ...
 
+    def remove_node(self, node_id: str) -> None:
+        """Deletes a device (node) from MeshCentral (app/mesh_cleanup.py: old nodes replaced by a newer one)."""
+        ...
+
     def run_command(
         self,
         node_id: str,

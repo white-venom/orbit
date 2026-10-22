@@ -4,7 +4,7 @@
 // checks signatures; it never signs anything.
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Check, Download, Link2, PackagePlus, Upload } from 'lucide-react'
+import { AlertTriangle, Check, Download, Link2, PackagePlus, Rocket, Upload } from 'lucide-react'
 import { absoluteTime, clockTime, relativeTime } from '@/lib/format'
 import { formatSize } from '@/lib/agent-updates'
 import { copyText, linkUrl } from '@/lib/install-agent'
@@ -17,6 +17,9 @@ import {
   RELEASES_QUERY_KEY,
   releaseInstallerDownloadUrl,
   releaseInstallerLink,
+  rollOut,
+  rollOutLines,
+  rollOutPreview,
   setInstallerVersion,
   shortHash,
   sourceLabel,
@@ -95,6 +98,7 @@ function UploadDialog({ onClose, maxBytes }: { onClose: () => void; maxBytes: nu
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<ReleaseUploadResult | null>(null)
   const [progress, setProgress] = useState<{ loaded: number; total: number } | null>(null)
+  const [rolling, setRolling] = useState(false)
   const abort = useRef<AbortController | null>(null)
 
   const upload = useMutation({
@@ -136,6 +140,10 @@ function UploadDialog({ onClose, maxBytes }: { onClose: () => void; maxBytes: nu
   const pct = progress && progress.total ? Math.round((progress.loaded / progress.total) * 100) : 0
   const named = file ? versionFromFileName(file.name) : null
 
+  if (result && rolling) {
+    return <RollOutDialog version={result.version} onClose={onClose} onBack={() => setRolling(false)} />
+  }
+
   return (
     <Dialog
       open
@@ -145,9 +153,19 @@ function UploadDialog({ onClose, maxBytes }: { onClose: () => void; maxBytes: nu
       description={RELEASE_HELP}
       footer={
         result ? (
-          <Button variant="primary" onClick={onClose}>
-            Done
-          </Button>
+          result.can_roll_out ? (
+            // Request 142: an upload alone changes nothing on the PCs; the admin chooses what happens next.
+            <>
+              <Button onClick={onClose}>Upload only</Button>
+              <Button variant="primary" icon={<Rocket />} onClick={() => setRolling(true)}>
+                Roll out to all PCs
+              </Button>
+            </>
+          ) : (
+            <Button variant="primary" onClick={onClose}>
+              Done
+            </Button>
+          )
         ) : (
           <>
             <Button onClick={close}>{upload.isPending ? 'Stop upload' : 'Cancel'}</Button>
@@ -215,8 +233,79 @@ function UploadDialog({ onClose, maxBytes }: { onClose: () => void; maxBytes: nu
             </p>
           </div>
         ) : null}
+        {result?.can_roll_out ? (
+          <p className="text-sm text-muted">
+            <span className="font-medium text-text">Upload only</span> keeps everything as it is: new installs and automatic
+            updates stay on <span className="font-mono">{result.new_installs_version ?? 'the version they have'}</span>.{' '}
+            <span className="font-medium text-text">Roll out to all PCs</span> makes {result.version} the version for new
+            installs and lets automatic updates take it to every PC, pilot devices first.
+          </p>
+        ) : null}
         {error ? (
           <p role="alert" className="flex items-start gap-1.5 text-sm text-crit">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
+            {error}
+          </p>
+        ) : null}
+      </div>
+    </Dialog>
+  )
+}
+
+// ---------------------------------------------------------------------------------------------- roll out
+
+/** "Roll out to all PCs" (request 142): how many PCs, trading PCs after the close, the pauses, pilot → all. */
+function RollOutDialog({ version, onClose, onBack }: { version: string; onClose: () => void; onBack: () => void }) {
+  const qc = useQueryClient()
+  const toast = useToast()
+  const [error, setError] = useState<string | null>(null)
+  const preview = useQuery({ queryKey: ['agent-roll-out', version], queryFn: () => rollOutPreview(version), staleTime: 0 })
+  const go = useMutation({
+    mutationFn: () => rollOut(version),
+    onSuccess: (r) => {
+      toast.success(r.message)
+      void qc.invalidateQueries({ queryKey: RELEASES_QUERY_KEY })
+      void qc.invalidateQueries({ queryKey: ['agent-updates'] })
+      void qc.invalidateQueries({ queryKey: ['agent-installer'] })
+      onClose()
+    },
+    onError: (e) => {
+      if (!isStepUpCancelled(e)) setError(errorText(e))
+    },
+  })
+  const p = preview.data
+  return (
+    <Dialog
+      open
+      onOpenChange={(v) => (!v ? onClose() : undefined)}
+      title={`Roll out ${version} to all PCs?`}
+      footer={
+        <>
+          <Button onClick={onBack}>Back</Button>
+          <Button variant="primary" icon={<Rocket />} onClick={() => go.mutate()} loading={go.isPending} disabled={!p?.ready}>
+            Roll out to all PCs
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3 text-sm">
+        {preview.isLoading ? <p className="text-muted">Counting the PCs…</p> : null}
+        {preview.isError ? <p role="alert" className="text-crit">{errorText(preview.error)}</p> : null}
+        {p && !p.ready ? (
+          <Banner kind="warn" icon={<AlertTriangle />} title="It can't be rolled out">
+            {p.why_not}
+          </Banner>
+        ) : null}
+        {p?.ready ? (
+          <ul className="flex list-disc flex-col gap-1.5 pl-5 text-text" aria-label="What happens">
+            {rollOutLines(p).map((l) => (
+              <li key={l}>{l}</li>
+            ))}
+          </ul>
+        ) : null}
+        <p className="text-xs text-subtle">Orbit asks “Confirm it’s you” first. Nothing restarts a PC.</p>
+        {error ? (
+          <p role="alert" className="flex items-start gap-1.5 text-crit">
             <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
             {error}
           </p>

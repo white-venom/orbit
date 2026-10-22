@@ -69,7 +69,7 @@ export function RemoteLinkChip({ d, className }: { d: DeviceDetail; className?: 
         <P.Portal>
           <P.Content side="bottom" align="start" sideOffset={6} collisionPadding={16} aria-label="Remote control" className={panel}>
             <div className="flex items-center justify-between gap-2 border-b border-border py-1.5 pl-3 pr-1.5">
-              <p className="min-w-0 truncate text-sm font-medium">Why remote control doesn't work</p>
+              <p className="min-w-0 truncate text-sm font-medium">{link.checking ? 'Checking remote control' : "Why remote control doesn't work"}</p>
               <P.Close
                 aria-label="Close"
                 className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted transition-colors duration-[120ms] hover:bg-surface-2 hover:text-text [&_svg]:size-4"

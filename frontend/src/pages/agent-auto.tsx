@@ -120,6 +120,19 @@ function PlatformBlock({ p, enabled, onChanged }: { p: AutoPlatform; enabled: bo
               Failed: <span className="font-mono">{run.failed.join(', ')}</span>
             </p>
           ) : null}
+          {run.needs_look?.length ? (
+            // Request 142: the PC's own trouble; it never pauses the run.
+            <div className="text-xs text-warn">
+              <p className="font-medium">Needs a look on the PC (does not pause the update):</p>
+              <ul className="mt-0.5 flex flex-col gap-0.5" aria-label="Needs a look on the PC">
+                {run.needs_look.map((n) => (
+                  <li key={n.hostname} className="break-words">
+                    <span className="font-mono">{n.hostname}</span>: <span className="text-muted">{n.reason}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {act.pause || act.resume || act.advance ? (
             <div className="flex flex-wrap gap-2">
               {act.pause ? (

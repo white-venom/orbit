@@ -63,6 +63,10 @@ RULES: list[Rule] = [
     Rule("pc.remote_link", "Online but remote control broken", "warning", "Orbit health"),
     Rule("health.updater_silent", "PC Helper updater silent for over an hour", "warning", "Orbit health"),
     Rule("health.update_failed", "PC Helper update failed, refused or rolled back", "warning", "Orbit health"),
+    # Request 142: online with remote control, but its updater never checked in (PRIYANSHU-IT); Repair PC Helper fixes
+    # it (also by itself, app/monitoring_autofix.py). And an Orbit Doctor check that reached its 24-hour back-off.
+    Rule("health.updater_never", "PC Helper never checked in", "warning", "Orbit health"),
+    Rule("health.doctor_backoff", "Orbit Doctor could not repair something for a day", "warning", "Orbit health"),
     # T1b: the automatic agent update paused itself (failures, or a PC refused the package); app/agent_auto.py.
     Rule("agent.update_paused", "Automatic agent update paused itself", "warning", "Orbit health"),
     # 22 Oct 2026: a run whose pilot PCs have all been off for 6 hours (it would wait forever without a word).
@@ -294,8 +298,12 @@ def _event_alert(db: Session, ev: Any, d: Any) -> bool:
     where = {"device_id": ev.device_id, "room_id": d.room_id if d is not None else None}
     kind = ev.kind
     if kind in ("usb_connected", "usb_at_boot", "usb_unseen"):
+        from .usb_events import is_hub
+
         name = _usb_name(detail, ev.title)
         cls = str(detail.get("class") or "storage")  # an old 0.2.4 row has no class: it was a drive
+        if detail.get("class") and is_hub(detail, ev.title):
+            return False  # O79: a hub or composite parent is part of the PC (Events tab only)
         ident = detail.get("serial") or (
             f"{detail['vid']}:{detail['pid']}" if detail.get("vid") and detail.get("pid") else None
         )
@@ -725,9 +733,36 @@ def _remote_link_alerts_inner(db: Session, devices: list[Any], now: datetime) ->
     _reconcile(db, "pc.remote_link", want, reason="Remote control works again")
 
 
+def close_usb_hub_alerts(db: Session, now: datetime) -> int:
+    """O79, once: close the open "USB device plugged in" alerts of hubs and composite parents raised before the rule
+    skipped them. Returns how many were closed (0 after the first run)."""
+    from .usb_events import HUB_CLEANUP_REASON, HUB_CLEANUP_SETTING, is_hub
+
+    if db.get(AppSetting, HUB_CLEANUP_SETTING) is not None:
+        return 0
+    n = 0
+    rules = ("usb.peripheral", "usb.offline_plug")
+    for a in db.scalars(select(Alert).where(Alert.rule.in_(rules), Alert.status.in_(OPEN))):
+        detail = a.detail if isinstance(a.detail, dict) else {}
+        if detail.get("class") and is_hub(detail, a.title):
+            a.status, a.resolved_at, a.resolved_by = "resolved", now, "auto"
+            a.resolve_reason = HUB_CLEANUP_REASON
+            n += 1
+    db.add(AppSetting(key=HUB_CLEANUP_SETTING, value={"at": now.isoformat(), "closed": n}, updated_by="alerts"))
+    db.flush()
+    if n:
+        log.info("closed %d open USB hub alerts (O79)", n)
+    return n
+
+
 def alerts_sync(db: Session, provider: Any = None, now: datetime | None = None) -> None:
     """Run every source once. Idempotent: events go by a watermark, status alerts by their open/closed state."""
     now = now or utcnow()
+    try:
+        with db.begin_nested():
+            close_usb_hub_alerts(db, now)
+    except Exception:
+        log.exception("USB hub clean-up failed")
     for step in (sync_device_events, sync_blocked):
         try:
             step(db, now)

@@ -46,7 +46,7 @@ from sqlalchemy.orm import Session
 from .agent_updates import agent_version_of, parse_version, reported_versions
 from .linux import is_linux
 from .models import AgentUpdateStatus, Device, DeviceIdentityClaim, MeshNode
-from .remote import MESH_ID_AGENT, NO_REMOTE_TYPES
+from .remote import CHECKING, MESH_ID_AGENT, NO_REMOTE_TYPES
 from .schemas import AntivirusCause, MeshAgentReportOut, RemoteLinkOut, RemoteLinkState
 from .timeutil import as_utc, utcnow
 
@@ -278,6 +278,24 @@ def _out(
     )
 
 
+def settling_node(view: MeshView, node_id: str) -> bool:
+    """O78: Orbit started a few minutes ago (remote.STARTED_AT) and this node, connected within a day, isn't
+    listed as connected yet: say "checking" for SETTLE_FOR, or until a MeshCentral sync finished since start-up."""
+    from . import remote
+
+    started = remote.STARTED_AT
+    row = view.nodes.get(node_id)
+    if started is None or row is None or view.online(node_id):
+        return False
+    since = view.now - started
+    if since >= remote.NO_SYNC_FOR:
+        return False
+    if since >= remote.SETTLE_FOR and view.last_sync is not None and view.last_sync >= started:
+        return False
+    last = row.last_connect_at
+    return last is not None and view.now - as_utc(last) <= remote.RECENT_CONNECT
+
+
 def _judge(d: Device, rep: dict[str, Any] | None, facts: LinkFacts) -> RemoteLinkOut:
     noun = _noun(d)
     view = facts.view
@@ -300,6 +318,10 @@ def _judge(d: Device, rep: dict[str, Any] | None, facts: LinkFacts) -> RemoteLin
     known = view.known(node) if node else None
     if node and known and view.online(node):
         return _out("ok", None, antivirus="no" if rep is not None else "unknown", broken=False)
+    if node and settling_node(view, node):
+        out = _out("offline", CHECKING, broken=False)
+        out.checking = True
+        return out
     pc_on = d.last_online_state == "online"
     if node and known and not pc_on:
         # A known node of a PC that is off: nothing to judge until it is on again (its last report may be old).

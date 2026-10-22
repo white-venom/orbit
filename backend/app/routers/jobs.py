@@ -55,6 +55,7 @@ KIND_RIGHTS = {
     updates_core.KIND: "updates.install",
     "policy.apply": "restrictions.assign",  # Phase 3 "Apply now" (app/restrictions.py)
     "agent.push_install": "devices.install",  # "Install Orbit by IP" (app/push_install.py)
+    "agent.repair_helper": "devices.manage",  # "Repair PC Helper" (app/helper_repair.py, request 142)
 }
 JOB_RIGHTS = (
     "power.control",

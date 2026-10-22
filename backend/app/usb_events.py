@@ -16,6 +16,7 @@ Times are India time (IST), like the rest of the dashboard.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any
 
@@ -43,6 +44,26 @@ OFF_WORDS = ("off", "at boot")
 
 def _text(v: Any) -> str:
     return str(v).strip() if v is not None else ""
+
+
+# O79 (22 Oct 2026): SERVER had 25+ open "USB device plugged in" alerts for its own hubs, raised again at every reboot.
+# Hubs and composite parents are part of the PC, not something a person plugged in: no alert for them (the device's
+# Events tab still lists them). Storage and phones are never treated as hubs.
+_HUB_NAME = re.compile(r"(?i)\b(root hub|usb hub|generic (usb )?hub|usb composite device|host controller)\b|\bhub\b")
+HUB_CLEANUP_SETTING = "alerts.usb_hub_cleanup"
+HUB_CLEANUP_REASON = "USB hubs are not reported any more"
+
+
+def is_hub(detail: dict[str, Any], title: str | None = None) -> bool:
+    """A USB hub or a composite parent device ("USB Root Hub", "Generic USB Hub", "Intel(R) USB 3.0 eXtensible Host
+    Controller", "USB Composite Device", class hub). Never true for storage or a phone."""
+    cls = _text(detail.get("class")).lower()
+    if cls in ("storage", "phone"):
+        return False
+    if cls == "hub":
+        return True
+    name = " ".join(_text(detail.get(k)) for k in ("name", "product", "model")) or _text(title)
+    return bool(_HUB_NAME.search(name))
 
 
 def class_label(detail: dict[str, Any]) -> str:

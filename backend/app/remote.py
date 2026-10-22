@@ -209,6 +209,41 @@ def _noun(d: Device) -> str:
     return "server" if d.type in ("server", "rdp_server") else "PC"
 
 
+# O78 (request 142): right after Orbit starts (a deploy), every PC showed "MeshCentral agent isn't connected" for a
+# minute or two, until the backend had read MeshCentral's list again. For SETTLE_FOR after start-up, and while no
+# MeshCentral sync has finished since then, a PC whose remote control was connected within RECENT_CONNECT shows
+# "checking remote control…" instead (still not usable: online stays False). main.py calls mark_started() when the
+# control loops start; None = not started (tests).
+STARTED_AT: datetime | None = None
+SETTLE_FOR = timedelta(minutes=10)
+NO_SYNC_FOR = timedelta(hours=1)  # after this long without any sync since start-up, "not connected" is said plainly
+RECENT_CONNECT = timedelta(days=1)
+CHECKING = "Checking remote control… Orbit started a few minutes ago and is still reading MeshCentral's list"
+
+
+def mark_started(now: datetime | None = None) -> None:
+    global STARTED_AT
+    STARTED_AT = now or utcnow()
+
+
+def settling(db: Session, node: MeshNode | None, now: datetime | None = None) -> bool:
+    """True while an offline-looking node may only not be read again yet since Orbit started (O78)."""
+    if STARTED_AT is None or node is None or node.online:
+        return False
+    now = now or utcnow()
+    since = now - STARTED_AT
+    if since >= NO_SYNC_FOR:
+        return False
+    if since >= SETTLE_FOR:
+        from sqlalchemy import func
+
+        last_sync = db.scalar(select(func.max(MeshNode.updated_at)))
+        if last_sync is not None and as_utc(last_sync) >= STARTED_AT:
+            return False
+    last = node.last_connect_at
+    return last is not None and now - as_utc(last) <= RECENT_CONNECT
+
+
 def mesh_link(db: Session, d: Device) -> MeshLinkOut:
     """Can a remote session to this device start now, and if not, why (device page, remote button)."""
     noun = _noun(d)
@@ -232,11 +267,13 @@ def mesh_link(db: Session, d: Device) -> MeshLinkOut:
     if node is None:
         return MeshLinkOut(linked=True, node_seen=False, online=None, reason=f"MeshCentral hasn't seen this {noun} yet")
     if not node.online:
+        checking = settling(db, node)
         return MeshLinkOut(
             linked=True,
             node_seen=True,
             online=False,
-            reason=f"The {noun} is off, or its MeshCentral agent isn't connected",
+            checking=checking,
+            reason=CHECKING if checking else f"The {noun} is off, or its MeshCentral agent isn't connected",
         )
     return MeshLinkOut(linked=True, node_seen=True, online=True, reason=None)
 
