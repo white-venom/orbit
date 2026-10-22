@@ -68,13 +68,13 @@ test.describe('agent releases', () => {
     await expect(row(table, '0.2.0')).toContainText('No installer zip')
 
     // ---- a tampered release: asks "confirm it's you" once, then refused with a plain reason
-    await page.getByRole('button', { name: 'Upload release' }).click()
+    await card.getByRole('button', { name: 'Upload release' }).click() // scoped: the Agent versions section has one too
     const dlg = page.getByRole('dialog', { name: 'Upload release' })
     await expect(dlg).toBeVisible()
     await dlg.getByRole('radio', { name: /Upload a signed release file/ }).check()
     await dlg.getByRole('button', { name: 'Upload' }).click()
     await expect(dlg.getByText('Choose the release file (Orbit-Release-<version>.zip)')).toBeVisible()
-    await dlg.getByLabel('Release file').setInputFiles(TAMPERED)
+    await dlg.getByLabel('Release file', { exact: true }).setInputFiles(TAMPERED)
     await bothThemes(page, 'upload release dialog')
     watch.allow(/^\/api\/agent-updates\/releases\/preflight$/, 403)
     watch.allow(/^\/api\/agent-updates\/releases$/, 422)
@@ -88,7 +88,7 @@ test.describe('agent releases', () => {
 
     // ---- the signed release (the 5-minute confirmation still holds: no second password)
     await dlg.getByRole('button', { name: 'Back' }).click()
-    await dlg.getByLabel('Release file').setInputFiles(GOOD)
+    await dlg.getByLabel('Release file', { exact: true }).setInputFiles(GOOD)
     await expect(dlg).toContainText('agent 0.0.7')
     await dlg.getByRole('button', { name: 'Upload' }).click()
     await expect(dlg.getByRole('status')).toContainText('Release 0.0.7 uploaded and checked.')
@@ -107,6 +107,7 @@ test.describe('agent releases', () => {
     await card.getByRole('button', { name: 'Always use the newest' }).click()
     await expect(page.getByRole('status').filter({ hasText: 'New installs now get the newest installer' })).toBeVisible()
 
+    await openAllSections(page) // Releases was open only because of the warning; it closes by itself once that is gone
     const r7 = row(table, '0.0.7')
     await expect(r7).toContainText('Signed')
     await expect(r7).toContainText('Uploaded here')
@@ -116,9 +117,9 @@ test.describe('agent releases', () => {
     expect((await installerInUse(page)).version).toBe('0.0.7')
 
     // ---- the same file again: idempotent
-    await page.getByRole('button', { name: 'Upload release' }).click()
+    await card.getByRole('button', { name: 'Upload release' }).click()
     await dlg.getByRole('radio', { name: /Upload a signed release file/ }).check()
-    await dlg.getByLabel('Release file').setInputFiles(GOOD)
+    await dlg.getByLabel('Release file', { exact: true }).setInputFiles(GOOD)
     await dlg.getByRole('button', { name: 'Upload' }).click()
     await expect(dlg.getByRole('status')).toContainText('Release 0.0.7 was already uploaded. Nothing changed.')
     await dlg.getByRole('button', { name: 'Done' }).click()

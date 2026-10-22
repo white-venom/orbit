@@ -108,7 +108,7 @@ export async function moreFilter(page: Page, name: string) {
 
 /** Opens every closed drop-down section on the page (Agent updates, request 145); returns when all are open. */
 export async function openAllSections(page: Page) {
-  const closed = page.locator('[data-section] button[aria-expanded="false"]')
+  const closed = page.locator('[data-section] h2 > button[aria-expanded="false"]')
   for (let i = 0; i < 20 && (await closed.count()) > 0; i++) await closed.first().click()
 }
 

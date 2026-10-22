@@ -121,7 +121,8 @@ test.describe('agent signing', () => {
     const { signer, n, e } = await FakeSigner.create()
     try {
       await page.goto('/admin/agent-updates?tab=signing') // an older link: opens the dialog; there is no Signing tab any more
-      await expect(page.getByRole('heading', { level: 1, name: 'Agent updates' })).toBeVisible()
+      // the open dialog is modal, so the page behind it is hidden from the accessibility tree: look with includeHidden
+      await expect(page.getByRole('heading', { level: 1, name: 'Agent updates', includeHidden: true })).toHaveCount(1)
       await expect(page.getByRole('tab', { name: 'Signing' })).toHaveCount(0)
       const dlg = page.getByRole('dialog', { name: 'Upload release' })
       await expect(dlg).toBeVisible()
@@ -216,7 +217,7 @@ test.describe('agent signing', () => {
       expect(r6.published_by).toBe('admin')
 
       // ---- opened again: the version is already uploaded, so step 1 says so
-      await page.getByRole('button', { name: 'Upload release' }).click()
+      await page.getByRole('button', { name: 'Upload release', exact: true }).click()
       const again = page.getByRole('dialog', { name: 'Upload release' })
       await expect(again.getByRole('alert')).toContainText('already uploaded', { timeout: 15_000 })
       await expect(again.getByRole('button', { name: 'Next' })).toBeDisabled()

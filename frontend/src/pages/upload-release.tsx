@@ -411,15 +411,15 @@ export function UploadReleaseDialog({ onClose, maxBytes = MAX_RELEASE_BYTES }: {
             {shown ? <ErrorLine failure={shown} /> : null}
             {confirmUnpair ? (
               <Banner kind="warn" icon={<Unlink />} title="Unpair the Orbit PC?">
-                <p className="mb-2">It can no longer sign until it is paired again.</p>
-                <div className="flex gap-2">
+                <span className="mb-2 block">It can no longer sign until it is paired again.</span>
+                <span className="flex gap-2">
                   <Button size="sm" onClick={() => setConfirmUnpair(false)}>
                     Keep it
                   </Button>
                   <Button size="sm" variant="danger-solid" loading={unpair.isPending} onClick={() => unpair.mutate()}>
                     Unpair
                   </Button>
-                </div>
+                </span>
               </Banner>
             ) : null}
           </>
