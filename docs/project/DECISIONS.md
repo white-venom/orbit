@@ -2,6 +2,11 @@
 
 *Newest first. Each entry records what was decided, why, and what else was considered.*
 
+### 2026-10-22 · Office networks reach Orbit by cable, not by a port-forward (request 137)
+- **The firewall team refused the port-forward (no internet exposure) and offered one cable from each office network into the Orbit PC; the user agreed.** PCs on those networks then reach Orbit on the same network, the way 192.168.72.x does today. Considered: a site-to-site VPN or a port-forward limited to known IPs (needed later for the branches, which are set aside, not dropped); plugging the internet lines into the Orbit PC (rejected: it bypasses the firewall and exposes an RDP server).
+- **One gateway, forever, by a tool rather than by hand.** Orbit Host Guard (SYSTEM task at startup + on network change) keeps the default gateway only on `Ethernet` (192.168.5.x), drops it on every other card, and keeps IP routing between the cards off, so the firewall team's separation stays. Its exe opens a small status page.
+- **No fixed address list.** The Orbit PC's live IPv4 list goes to the Orbit server; PC Helper and Setup take their server addresses from it (own network first). The extra network ports are the firewall team's part; the network list is read once the cables are in.
+
 ### 2026-10-19 · Releases 0.6.4–0.6.9 and PC Helper 0.7.0
 - **PC Helper 0.7.0 rolls out through Automatic updates, left on (user, 19 Oct).** 0.7.0 is "used for new installs"; Automatic updates made pilot rollout #8 (ORBIT-LAB-02/03/05/06/07) and widens to 25 %, then all, by itself after the pilot (trading PCs only after the market close; a run pauses on failures). Considered: the manual staged rollout (2 test PCs → one room → all, request 118); the user chose the automatic one. After every PC is on 0.7.0, the old plain-named Zabbix hosts can be deleted (#122: each PC now registers "<NAME>-<6 hex>").
 - **The server goes live before the PC Helper that needs it.** 0.6.9 (server side of #122 and #123) was deployed before 0.7.0 was signed; otherwise every updated PC's new Zabbix host would raise "Two agents claim to be X" on the old server.

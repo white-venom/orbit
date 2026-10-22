@@ -56,7 +56,7 @@ was moved from the pilot to 25 % (next step 20 Oct ~17:13 IST); 0.7.1 starts its
 - **DESKTOP-I0ICHHL:** 360 Total Security blocks the downloads policy: add Orbit to 360's trusted list or remove 360.
 - Own live settings (optional): Zabbix `psk-only` (once every PC shows PSK), 2-step login for the dashboard's super
   admins, delete the stale MeshCentral entries (old WIN-OBU4J742GQC node, the second ORBIT-LAB-02).
-- The Phase 2 demo, when the user wants it.
+- (The Phase 2 demo was given on 5 Oct; nothing left here.)
 
 ## Waiting on the firewall team
 - Question 1 of `PHASE4-PLAN.md` §8 (how many FortiGate / Sophos, Sophos model, HA, who holds the login, which box is

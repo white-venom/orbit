@@ -33,17 +33,21 @@
 | O60 | The software list for bulk install; may IT turn on wake-on-LAN on office PCs? | user / IT | — | PROGRESS "Waiting" |
 | O61 | Host: turn Windows Firewall back on (found off 4 Oct; the Orbit rules stay, Public profile too) and delete `C:\Orbit-Agent`. Admin, after hours | IT / admin | after hours | HANDOFF-OPS §4 |
 | O18 | Optional: stop automatic Windows Update restarts on this PC (it runs Orbit and has RDP users) | user / IT | — | REQUESTS "Waiting on the user" |
-| O62 | Lab Windows evaluation licences end ~30 Dec 2026 (one `slmgr /rearm` left): rearm or finish lab tests first; keep C: ≥ 30 GB free | lead | — | HANDOFF-OPS, LIVE-13 |
+| O62 | Lab Windows licences: checked 22 Oct on LAB-05: 69 days left (~30 Dec), 1 rearm left. Decided: no rearm now; rearm (`slmgr /rearm` + restart) only if lab tests still run in mid-December; keep C: ≥ 30 GB free | lead | mid-December | HANDOFF-OPS, LIVE-13 |
 | O58 | Delete the old plain-named Zabbix hosts once every PC is on PC Helper 0.7.x | lead (user OKs) | O21 | PROGRESS "Next steps" |
 | O19 | Remove the merged worktrees (`..\Orbit-c/-d/-e/-f/-next/-ui`, then `-r6`; junctions first) and old branches (`release/0.6.12`, `release/0.6.13`, `feature/alerts-placement`, `wip/phase2`, `wip/phase3-linux`) | lead | user's OK | RESUME "Builder state" |
-| O35 | Open a PDF export in the office's Chrome and Edge (Hindi name, > 5,000 rows, long script) | user or lead | — | BR-33 |
-| O20 | Phase 2 close: the user's own real-PC check and the Phase 2 demo, when they want | user | user's time | Q-P1.4, BR-13, REQT-21 |
+| O65 | **Sign and publish PC Helper 0.7.2** (on main since 22 Oct: USB "Blocked" also turns the USB storage drivers off). `New-OrbitRelease.ps1` (you sign) → Admin → Agent updates → Upload release → "Use for new installs" → `New-OrbitSetupExe.ps1 -UploadOnly` → `Publish-OrbitSetupSite.ps1`. The rollout carries it once O12 is done | user (lead guides) | — | BR-19, REQ-136 |
+| O67 | Decide: switch RDP copy-paste from "report" to "enforce" on the RDP servers' profile ("RDP servers / shared PCs"; today report-only, so nothing is blocked). It is the only place it works: it applies to the computer people connect into. Then the lead tests it on one server after hours. WIN-OPH23S8CQ93's Windows can't do per-direction blocking | user | — | REQ-136, REQT-27 |
+| O20 | Phase 2 close: the user's own real-PC check (the demos were given: Phase 1 on 12 Oct, Phase 2 on 5 Oct) | user | user's time | Q-P1.4, BR-13, REQT-21 |
 
 ## Medium
 
 | ID | Item | Who | Blocked by | Keys |
 |---|---|---|---|---|
-| O21 | Watch the PC Helper 0.7.x rollout until every office PC has it (this carries #122 unique Zabbix names and #123 self-healing to every PC); trading PCs only after the close | lead + user | O12, O14, O15 | REQ-122, REQ-123, Q-P1.2 |
+| O21 | Watch the PC Helper 0.7.x rollout until every office PC has it (this carries #122 unique Zabbix names and #123 self-healing to every PC); trading PCs only after the close. **22 Oct check:** the automatic 0.7.1 run is stuck at its pilot stage since 19 Oct (its 5 pilot PCs are lab VMs, all off; LAB-05 took 0.7.1 when started on 22 Oct). Office PCs: 1 on 0.7.0 (this PC), 7 on 0.6.0, SERVER and PRIYANSHU-IT on 0.2.6; none on 0.7.1 | lead + user | O12, O14, O15 | REQ-122, REQ-123, Q-P1.2 |
+| O66 | DESKTOP-1K5D4EI: its update failed on 16 Oct ("Install-Orbit.ps1 -Upgrade exited with 1, installed now 0.2.6") and it has been offline since; when it's on, check it and reinstall with Orbit Setup if needed | lead + user | the PC on | REQ-136 |
+| O68 | Automatic updates: when no pilot PC is online the run waits forever without a word (seen 19–22 Oct); make it pause with the reason "no pilot PC online: set the pilot list" (an Orbit health alert) | lead | — | REQ-136 |
+| O69 | USB "read only", "no execute" and "company drives" still cover only drives that report as removable (a USB disk that reports as fixed is not limited by them); decide whether that matters (only "Blocked" stops every USB disk) | user + lead | — | REQ-136 |
 | O34 | SERVER after O15: the users check (Users tab keeps every user, ends inside 20 s) and remote view on its RDP sessions (notice, second viewer, Shadow) | lead + user | O15 | BR-40, BR-32 |
 | O24 | Phase 3 pilot, room UG-103 SISL ("Pilot blocks"): re-check the 4 PCs once on and restarted, then widen room by room | lead + user | O13, PCs on | Q-P1.6, BR-19, REQT-27 |
 | O33 | Sleep → Wake on PRIYANSHU-IT; "Fix wake settings" first on a lab PC | lead + user | O14, after hours | BR-35, REQT-21 |
@@ -77,31 +81,24 @@
 | O39 | After O49: watch the "Log intake" line a few market days; raise the syslog / trap limits if needed | lead | O49 | BR-28 |
 | O47 | Firewall control (#54, Phase 4): block / unblock IP, rule on/off, reboot, config backup, "Publish a server" | lead | O49 | REQ-54, Q-P2.12 |
 | O63 | The Sophos panel (read-only "IPs and ports" for Sophos) | lead | O49 | PROGRESS "Next steps" |
-| O51 | Outside door: the firewall team's port-forward (8443 → 192.168.5.67:8444), then the door-on steps (CA pin, guard secret), an outside scan, the 127.0.0.1:18444 question | firewall team + lead | them | BR-39, REQ-23, REQ-50, REQ-63, REQ-65, REQ-68 |
+| O71 | Request 137 (orbit-a4's plan): office networks by cable into the Orbit PC instead of the refused port-forward: "Orbit Host Guard" on this PC (one gateway, routing off, live IP list, small status page) + PC Helper finds the Orbit PC's addresses by itself; branches set aside | orbit-a4 + firewall team (cables) | the user's "start", the cables | REQ-137, Q-P2.26 |
+| O51 | Outside door (**22 Oct: port-forward refused by the firewall team; the office LANs go by cable instead, O71 / REQ-137; branches set aside**): the firewall team's port-forward (8443 → 192.168.5.67:8444), then the door-on steps (CA pin, guard secret), an outside scan, the 127.0.0.1:18444 question | firewall team + lead | them | BR-39, REQ-23, REQ-50, REQ-63, REQ-65, REQ-68 |
 | O52 | Switch port stats (requirement 20): switch SNMP access, then the Network devices page with live data | network team + lead | them | REQT-20 |
 | O48 | Phase 5 (n8n, last): Telegram / WhatsApp / email alerts with escalation (hardware change, new software, disk, RDP from outside #68), ISP auto-email, daily reports, nightly firewall config backups, Google Sheets sync | lead | last phase | REQT-22, REQT-23, REQT-28, REQ-68 |
 | O50 | The monthly lease line uptime report (requirement 26; the data is collected) | lead | Phase 5 | REQT-26 |
 | O55 | Biometric machine by IP (ZKTeco / eSSL) | lead | last phase | REQ-45i |
 | O56 | Request 121: the full end-to-end test campaign (every button, feature, edge case; load and break-in attempts) | user + lead | everything else (very last) | REQ-121, Q-LAST |
+| O70 | Move Orbit to the Xeon server, only if this PC gets slow (CPU or RAM above ~80% for long, or RDP users complain): export the VM as OVA, import, push the new address to the agents | lead + user | this PC slow | CLAUDE.md "Hosting" |
 | O57 | After O56: remove all test data and lab VMs (`Clear-OrbitLabData.ps1`, lab devices, networks, VMs, `orbit-lab-net`, LAB-07 / LNX2; profile "LAB-05 enforce test", script "Check browser policy keys"); ask about "Show free disk space" | lead | O56 | REQ-44, LIVE-19, HANDOFF-OPS |
 
 ## Unsure (to settle; not dropped)
-
-| Item | Why | Keys |
-|---|---|---|
-| AUDIT "needs work" items of batches 1, 2 and 4 (Pending date + hidden ticks, screenshot reasons, false "restrictions silent" alerts, prune tables, audit labels, lab-cleanup tweaks, contract lines, `/latest` rate bucket, IPv4/IPv6 sort 500, consent re-prompt) | no fix recorded; a short re-audit settles them | AUDIT.md |
-| AUDIT batches 5–6 follow-ups (download dropped before the first byte, shadow session follow-ups) | marked PASS with follow-ups, tracked nowhere else | AUDIT.md |
-| Request 74 hardening (Smart App Control, VBScript) | "queued (#14)", but T11 in 0.5.0 covered antivirus | REQ-74 |
-| Request 118 step B ("the server keeps the plan, Next stage") | the row says both "live (A + B)" and "B not started" | REQ-118 |
-| Phase 1 / Phase 2 demo state | the 5 Oct demo vs "Phase 2 demo when the user wants" | PHASES, RESUME |
-| Room IP ranges and room kinds from the user | asked 6 Oct; no answer recorded | PROGRESS log |
-| Move to the Xeon server | "later, if this PC gets slow"; no trigger yet | CLAUDE.md |
-| Firewalls added on the Firewalls page | the panel is live, unclear if a firewall is added | PHASES Phase 4 |
-
+- None (22 Oct: all 8 settled; see below).
 ## Checked and closed (doc rows that still look open; checked 22 Oct)
 - REQ-70 UI tidy-up: every page live (0.6.13). REQ-116, REQ-118 (step A), REQ-119, REQ-120, REQ-99, REQ-100, REQ-117: live 0.6.4–0.6.9 (HANDOFF-TASKS lanes A–E all live).
 - LIVE-12 alerts research: deferred into Phase 5 (O48). LIVE-14 next batch: shipped in 0.3.0+. LIVE-15 backups to GitHub: done 14 Oct (BR-24). LIVE-18 install-code page: live since 0.3.0. LIVE-9, LIVE-11, LIVE-13: carried as O26 / O25.
 - HANDOFF-0.6.1 (0.6.1 live 15 Oct), HANDOFF-TASKS (all lanes live), AUDIT batch 3 (#13–#17, fixed) and batch 4 #26 / #27 / #30 (fixed 12 Oct).
 - PHASES.md Phase 5 item (a) "file access with consent": live in 0.6.7 (#99).
-- REQ-135 (this list and its check): done 22 Oct.
+- REQ-135 (this list and its check): done 22 Oct. REQ-136 (the 5 easy lead items + the USB / copy-paste test): done 22 Oct; its follow-ups are O65–O69.
+- O35 PDF export in Chrome and Edge: done 22 Oct (BR-33).
+- The 8 "unsure" items, checked in the code 22 Oct: AUDIT batches 1, 2, 4, 5–6 "needs work" are all fixed (Pending date + visible-only bulk approve, screenshot skip notes, contract lines, false "silent" alerts, prune + labels, lab-cleanup filter, `/latest` bucket, IPv4/IPv6 sort, REPO-MAP, consent text, download before the first byte, shadow follow-ups); REQ-74 hardening built (T11); REQ-118 step B: the dashboard's "Next stage" is live, a server-kept plan is optional; demos given (Phase 1 12 Oct, Phase 2 5 Oct); room IP ranges / kinds are editable on Locations since 0.4.0 (no answer needed); "firewalls added" is part of O49; the Xeon move is O70.
 - Q-P2.12 (UI tidy, relay, leftovers, recovery script, read-only panel: done; its open parts are O47, O49, O56, O48).
