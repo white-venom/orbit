@@ -2519,6 +2519,9 @@ def sync_hosts(db: Session, client: ZabbixClient, *, commit: bool = True) -> Syn
                     result.conflicts += 1
                     continue
         if device is None:
+            if identity.left_behind_host(db, hid):
+                # A host a device moved away from (request 122) or an admin set aside: no new device from it.
+                continue
             if not inv.get("device_key"):
                 from ..agent_details import pushed_twin
 
@@ -2566,7 +2569,7 @@ def sync_hosts(db: Session, client: ZabbixClient, *, commit: bool = True) -> Syn
             if unique == "skip":
                 continue  # its old plain-named host: nothing to claim, the device lives on its unique host now
             if unique == "move":
-                identity.record_unique_move(db, device, host_names.get(bound), host_name)
+                identity.record_unique_move(db, device, host_names.get(bound), host_name, old_host_id=bound)
             elif bound and bound != hid and not _may_follow(device, host_seen.get(bound), bound in host_names, now):
                 # Another host claims this device (a copied key, or a real rename / reinstall): link nothing and
                 # copy nothing. Its facts are kept for the admin, with one event per device and host.

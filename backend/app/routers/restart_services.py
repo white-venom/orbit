@@ -40,6 +40,13 @@ $wmi = @(Get-Process -Name WmiPrvSE -ErrorAction SilentlyContinue)
 foreach ($p in $wmi) { try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch {} }
 $done += ('WMI helper stopped (' + $wmi.Count + ')')
 $mon = if (Get-Service -Name 'OrbitMonitor' -ErrorAction SilentlyContinue) { 'OrbitMonitor' } else { 'Zabbix Agent 2' }
+# An interrupted update can leave the service disabled (request 140): it starts automatically again.
+try {
+    if ((Get-Service -Name $mon -ErrorAction Stop).StartType -eq 'Disabled') {
+        Set-Service -Name $mon -StartupType Automatic -ErrorAction Stop
+        $done += ('Orbit Monitor set to start automatically again (' + $mon + ')')
+    }
+} catch {}
 try { Restart-Service -Name $mon -Force -ErrorAction Stop; $done += ('Orbit Monitor restarted (' + $mon + ')') }
 catch { $done += ('Orbit Monitor not restarted: ' + $_.Exception.Message) }
 try {
