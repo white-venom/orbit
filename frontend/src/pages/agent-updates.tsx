@@ -5,7 +5,7 @@
 import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Pause, PenLine, Play, RotateCcw, Rocket, Search, ShieldCheck, SlidersHorizontal, UserRoundX } from 'lucide-react'
+import { AlertTriangle, Pause, Play, RotateCcw, Rocket, Search, ShieldCheck, SlidersHorizontal, UserRoundX } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { useTree } from '@/lib/queries'
 import { absoluteTime, DASH, relativeTime } from '@/lib/format'
@@ -47,7 +47,7 @@ import {
   type RolloutKind,
   type RolloutTarget,
 } from '@/lib/agent-updates'
-import { Card, CardHeader } from '@/components/ui/card'
+import { Card } from '@/components/ui/card'
 import { PcName } from '@/components/pc-name'
 import { Button } from '@/components/ui/button'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -62,10 +62,9 @@ import { useToast } from '@/components/ui/toast'
 import { OverflowList } from '@/components/overflow-list'
 import { PlatformBadge } from '@/components/platform-badge'
 import { ExportButton } from '@/components/export/export-button'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { CollapsibleSection } from '@/components/ui/collapsible-section'
 import { ReleasesCard } from './agent-releases'
 import { AutomaticUpdatesCard } from './agent-auto'
-import { SigningTab } from './agent-signing'
 
 const QUERY_KEY = ['agent-updates']
 
@@ -436,13 +435,14 @@ function LinuxDevicesCard({ devices, installer, latestLinux }: { devices: LinuxA
     },
   ]
   return (
-    <Card>
-      <CardHeader
-        title="Linux devices"
-        description={hasRelease ? `The Linux agent has its own versions (newest published: ${latestLinux}). Roll one out from Published versions above; it only reaches Linux devices.` : `The Linux agent has its own versions${installer ? ` (newest Linux installer on the server: ${installer})` : ''}. The Windows versions and rollouts above don't apply to it.`}
-      />
+    <CollapsibleSection
+      id="devices-linux"
+      title="Linux devices"
+      count={devices.length}
+      description={hasRelease ? `The Linux agent has its own versions (newest published: ${latestLinux}). Roll one out from Linux agent versions above; it only reaches Linux devices.` : `The Linux agent has its own versions${installer ? ` (newest Linux installer on the server: ${installer})` : ''}. The Windows versions and rollouts above don't apply to it.`}
+    >
       <DataTable caption="Linux agent per device" rows={devices} columns={cols} rowKey={(d) => d.device_id} initialSort={{ key: 'host', dir: 'asc' }} />
-    </Card>
+    </CollapsibleSection>
   )
 }
 
@@ -459,13 +459,11 @@ export function AgentUpdatesPage() {
   const [search, setSearch] = useState('')
   const [onlyOutdated, setOnlyOutdated] = useState(false)
   const [sortMode, setSortMode] = useState<DeviceSortMode>('status')
-  // Updates (versions, rollouts, devices) | Signing (sign and publish a release, request 138); ?tab=signing links to it.
+  // The old Signing tab is gone: ?tab=signing (older links) opens the Upload release dialog (requests 138, 145).
   const [params, setParams] = useSearchParams()
-  const tab = params.get('tab') === 'signing' ? 'signing' : 'updates'
-  const setTab = (t: string) => {
+  const clearTabParam = () => {
     const p = new URLSearchParams(window.location.search)
-    if (t === 'updates') p.delete('tab')
-    else p.set('tab', t)
+    p.delete('tab')
     setParams(p, { replace: true })
   }
   const page = q.data
@@ -833,119 +831,132 @@ export function AgentUpdatesPage() {
         }
       />
 
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList>
-          <TabsTrigger value="updates">Updates</TabsTrigger>
-          <TabsTrigger value="signing">
-            <PenLine aria-hidden />
-            Signing
-          </TabsTrigger>
-        </TabsList>
-        <TabsContent value="signing" className="mt-5">
-          <SigningTab />
-        </TabsContent>
-        <TabsContent value="updates" className="mt-5 flex flex-col gap-5 data-[state=inactive]:hidden">
-          {/* One state per tile: "not checking in" and "no update planned" are different things. */}
-          <Card className="overflow-hidden"><div className="-mb-px -mr-px grid grid-cols-2 xl:grid-cols-5">
-            <StatTile flat label="Up to date" value={t?.updated} of={t?.devices} loading={q.isLoading} icon={<ShieldCheck />} />
-            <StatTile flat label="Waiting or installing" value={t?.pending} loading={q.isLoading} />
-            <StatTile flat label="Failed or refused" value={t?.failed} loading={q.isLoading} />
-            <StatTile flat label="Not checking in" value={t?.not_checking_in} loading={q.isLoading} />
-            <StatTile flat label="No update planned" value={t?.no_rollout} loading={q.isLoading} />
-          </div></Card>
+      <div className="flex flex-col gap-5">
+        {/* One state per tile: "not checking in" and "no update planned" are different things. */}
+        <Card className="overflow-hidden"><div className="-mb-px -mr-px grid grid-cols-2 xl:grid-cols-5">
+          <StatTile flat label="Up to date" value={t?.updated} of={t?.devices} loading={q.isLoading} icon={<ShieldCheck />} />
+          <StatTile flat label="Waiting or installing" value={t?.pending} loading={q.isLoading} />
+          <StatTile flat label="Failed or refused" value={t?.failed} loading={q.isLoading} />
+          <StatTile flat label="Not checking in" value={t?.not_checking_in} loading={q.isLoading} />
+          <StatTile flat label="No update planned" value={t?.no_rollout} loading={q.isLoading} />
+        </div></Card>
 
-          {page ? <AutomaticUpdatesCard page={page} /> : null}
+        {page ? <AutomaticUpdatesCard page={page} /> : null}
 
-          <ReleasesCard />
+        <ReleasesCard openUpload={params.get('tab') === 'signing'} onUploadClosed={clearTabParam} />
 
-          <Card>
-            <CardHeader
-              title="Published versions"
-              description="Built and signed on the host PC (an uploaded release, or Publish-OrbitAgentUpdate.ps1). A version never changes after it is published."
-            />
-            <DataTable
-              caption="Published agent versions"
-              rows={page?.versions}
-              loading={q.isLoading}
-              columns={versionCols}
-              rowKey={(v) => v.id}
-              initialSort={{ key: 'version', dir: 'desc' }}
-              empty={
-                <EmptyState title="No versions published yet">
-                  Upload a release built with New-OrbitRelease.ps1 on the host PC (setup guide 07, agent updates).
-                </EmptyState>
+        {(['windows', 'linux'] as const).map((pf) => {
+          const rows = (page?.versions ?? []).filter((v) => platformOf(v) === pf)
+          return (
+            <CollapsibleSection
+              key={`versions-${pf}`}
+              id={`versions-${pf}`}
+              title={pf === 'windows' ? 'Windows PC Helper versions' : 'Linux agent versions'}
+              description={
+                pf === 'windows'
+                  ? 'Built and signed on the Orbit PC (Upload release, or Publish-OrbitAgentUpdate.ps1). A version never changes after it is published.'
+                  : 'The Linux agent has its own versions. A rollout of one reaches only Linux devices.'
               }
-            />
-          </Card>
+              count={rows.length}
+            >
+              <DataTable
+                caption={pf === 'windows' ? 'Published agent versions' : 'Published Linux agent versions'}
+                rows={page ? rows : undefined}
+                loading={q.isLoading}
+                columns={versionCols}
+                rowKey={(v) => v.id}
+                initialSort={{ key: 'version', dir: 'desc' }}
+                empty={
+                  <EmptyState title={pf === 'windows' ? 'No versions published yet' : 'No Linux agent versions published yet'}>
+                    {pf === 'windows' ? 'Use Upload release above, then roll the version out.' : 'Upload a Linux release with Upload release above.'}
+                  </EmptyState>
+                }
+              />
+            </CollapsibleSection>
+          )
+        })}
 
-          <Card>
-            <CardHeader
-              title="Rollouts"
+        {(['windows', 'linux'] as const).map((pf) => {
+          const rows = (page?.rollouts ?? []).filter((r) => (r.platform ?? 'windows') === pf)
+          return (
+            <CollapsibleSection
+              key={`rollouts-${pf}`}
+              id={`rollouts-${pf}`}
+              title={pf === 'windows' ? 'Windows rollouts' : 'Linux rollouts'}
               description="The newest rollout that includes a device decides its version (an automatic one counts from when it started). Pause stops new installs; PCs keep what they have."
-            />
-            <DataTable
-              caption="Agent rollouts"
-              rows={page?.rollouts}
-              loading={q.isLoading}
-              columns={rolloutCols}
-              rowKey={(r) => r.id}
-              initialSort={{ key: 'version', dir: 'desc' }}
-              empty={<EmptyState title="No rollouts yet">Pick a version above and roll it out to 2 or 3 test PCs first.</EmptyState>}
-            />
-          </Card>
+              count={rows.length}
+              defaultOpen={pf === 'windows' || rows.length > 0}
+              attention={rows.some((r) => r.devices_failed > 0)}
+            >
+              <DataTable
+                caption={pf === 'windows' ? 'Agent rollouts' : 'Linux agent rollouts'}
+                rows={page ? rows : undefined}
+                loading={q.isLoading}
+                columns={rolloutCols}
+                rowKey={(r) => r.id}
+                initialSort={{ key: 'version', dir: 'desc' }}
+                empty={<EmptyState title="No rollouts yet">{pf === 'windows' ? 'Pick a version above and roll it out to 2 or 3 test PCs first.' : 'Roll out a Linux agent version above.'}</EmptyState>}
+              />
+            </CollapsibleSection>
+          )
+        })}
 
-          <Card>
-            <CardHeader title="Devices" description="Every PC and server with the Orbit agent. PCs check every 15 minutes." />
-            <div className="flex flex-wrap items-center gap-2 border-b border-border p-3">
-              <div className="relative min-w-[200px] max-w-sm flex-1">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
-                <Input aria-label="Find a device" placeholder="Device, branch or room…" className="pl-8" value={search} onChange={(e) => setSearch(e.target.value)} />
-              </div>
-              <div className="w-52">
-                <NativeSelect aria-label="Filter by status" value={stateFilter} onChange={(e) => setStateFilter(e.target.value as AgentDeviceState | '')}>
-                  <option value="">All statuses</option>
-                  {STATE_ORDER.map((s) => (
-                    <option key={s} value={s}>
-                      {agentStateStatus[s].label}
-                    </option>
-                  ))}
-                </NativeSelect>
-              </div>
-              <div className="w-60">
-                <NativeSelect aria-label="Sort devices" value={sortMode} onChange={(e) => setSortMode(e.target.value as DeviceSortMode)}>
-                  {DEVICE_SORT_OPTIONS.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </NativeSelect>
-              </div>
-              <Checkbox checked={onlyOutdated} onCheckedChange={setOnlyOutdated} label="Only outdated" />
-              <span className="ml-auto text-xs text-subtle">{page ? `${devices.length} of ${page.devices.length} devices` : null}</span>
+        <CollapsibleSection
+          id="devices-windows"
+          title="Windows devices"
+          description="Every PC and server with the Orbit agent. PCs check every 15 minutes."
+          count={page?.devices.length}
+          attention={(t?.failed ?? 0) > 0}
+        >
+          <div className="flex flex-wrap items-center gap-2 border-b border-border p-3">
+            <div className="relative min-w-[200px] max-w-sm flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-subtle" aria-hidden />
+              <Input aria-label="Find a device" placeholder="Device, branch or room…" className="pl-8" value={search} onChange={(e) => setSearch(e.target.value)} />
             </div>
-            {t?.no_agent_version ? (
-              <p className="flex items-start gap-2 border-b border-border px-3 py-2 text-sm text-muted">
-                <AlertTriangle className="mt-0.5 size-4 shrink-0 text-subtle" aria-hidden />
-                {t.no_agent_version === 1
-                  ? '1 approved device has never reported an Orbit agent, so it is not listed here. If it is not a PC or server with the agent (for example the Orbit server itself), retire it on its device page.'
-                  : `${t.no_agent_version} approved devices have never reported an Orbit agent, so they are not listed here. Retire any that are not PCs or servers with the agent.`}
-              </p>
-            ) : null}
-            <DataTable
-              caption="Agent update status per device"
-              rows={page ? devices : undefined}
-              loading={q.isLoading}
-              columns={deviceCols}
-              rowKey={(d) => d.device_id}
-              key={sortMode}
-              initialSort={DEVICE_SORT_OPTIONS.find((o) => o.value === sortMode)?.sort}
-              empty={<EmptyState title="No devices found">{stateFilter || search || onlyOutdated ? 'Clear the filter to see every device.' : 'Devices appear once the Orbit agent reports.'}</EmptyState>}
-            />
-          </Card>
+            <div className="w-52">
+              <NativeSelect aria-label="Filter by status" value={stateFilter} onChange={(e) => setStateFilter(e.target.value as AgentDeviceState | '')}>
+                <option value="">All statuses</option>
+                {STATE_ORDER.map((s) => (
+                  <option key={s} value={s}>
+                    {agentStateStatus[s].label}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="w-60">
+              <NativeSelect aria-label="Sort devices" value={sortMode} onChange={(e) => setSortMode(e.target.value as DeviceSortMode)}>
+                {DEVICE_SORT_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+            <Checkbox checked={onlyOutdated} onCheckedChange={setOnlyOutdated} label="Only outdated" />
+            <span className="ml-auto text-xs text-subtle">{page ? `${devices.length} of ${page.devices.length} devices` : null}</span>
+          </div>
+          {t?.no_agent_version ? (
+            <p className="flex items-start gap-2 border-b border-border px-3 py-2 text-sm text-muted">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-subtle" aria-hidden />
+              {t.no_agent_version === 1
+                ? '1 approved device has never reported an Orbit agent, so it is not listed here. If it is not a PC or server with the agent (for example the Orbit server itself), retire it on its device page.'
+                : `${t.no_agent_version} approved devices have never reported an Orbit agent, so they are not listed here. Retire any that are not PCs or servers with the agent.`}
+            </p>
+          ) : null}
+          <DataTable
+            caption="Agent update status per device"
+            rows={page ? devices : undefined}
+            loading={q.isLoading}
+            columns={deviceCols}
+            rowKey={(d) => d.device_id}
+            key={sortMode}
+            initialSort={DEVICE_SORT_OPTIONS.find((o) => o.value === sortMode)?.sort}
+            empty={<EmptyState title="No devices found">{stateFilter || search || onlyOutdated ? 'Clear the filter to see every device.' : 'Devices appear once the Orbit agent reports.'}</EmptyState>}
+          />
+        </CollapsibleSection>
 
-          {page?.linux_devices?.length ? <LinuxDevicesCard devices={page.linux_devices} installer={page.linux_installer_version ?? null} latestLinux={latestLinux} /> : null}
-        </TabsContent>
-      </Tabs>
+        {page?.linux_devices?.length ? <LinuxDevicesCard devices={page.linux_devices} installer={page.linux_installer_version ?? null} latestLinux={latestLinux} /> : null}
+      </div>
 
       {dialog && page ? (
         <RolloutDialog

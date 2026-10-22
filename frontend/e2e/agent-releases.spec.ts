@@ -6,7 +6,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ADMIN, apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage } from './helpers'
+import { ADMIN, apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, openAllSections, screenshot, settle, watchPage } from './helpers'
 
 const API_PORT = process.env.ORBIT_E2E_API_PORT ?? '8050'
 const E2E_DIR = join(tmpdir(), 'orbit-e2e')
@@ -59,6 +59,7 @@ test.describe('agent releases', () => {
     await page.goto('/admin/agent-updates')
     await expect(page.getByRole('heading', { level: 1, name: 'Agent updates' })).toBeVisible()
     await settle(page)
+    await openAllSections(page) // the sections are drop-downs (request 145)
     const card = page.getByRole('region', { name: 'Releases' })
     await expect(page.getByText('Orbit checks the signature with the key the PCs trust; it never signs anything itself.').first()).toBeVisible()
     const table = page.getByRole('table', { name: 'Agent releases' })
@@ -68,8 +69,9 @@ test.describe('agent releases', () => {
 
     // ---- a tampered release: asks "confirm it's you" once, then refused with a plain reason
     await page.getByRole('button', { name: 'Upload release' }).click()
-    const dlg = page.getByRole('dialog', { name: 'Upload a release' })
+    const dlg = page.getByRole('dialog', { name: 'Upload release' })
     await expect(dlg).toBeVisible()
+    await dlg.getByRole('radio', { name: /Upload a signed release file/ }).check()
     await dlg.getByRole('button', { name: 'Upload' }).click()
     await expect(dlg.getByText('Choose the release file (Orbit-Release-<version>.zip)')).toBeVisible()
     await dlg.getByLabel('Release file').setInputFiles(TAMPERED)
@@ -85,6 +87,7 @@ test.describe('agent releases', () => {
     await expect(table.getByText('0.0.8', { exact: true })).toHaveCount(0)
 
     // ---- the signed release (the 5-minute confirmation still holds: no second password)
+    await dlg.getByRole('button', { name: 'Back' }).click()
     await dlg.getByLabel('Release file').setInputFiles(GOOD)
     await expect(dlg).toContainText('agent 0.0.7')
     await dlg.getByRole('button', { name: 'Upload' }).click()
@@ -114,6 +117,7 @@ test.describe('agent releases', () => {
 
     // ---- the same file again: idempotent
     await page.getByRole('button', { name: 'Upload release' }).click()
+    await dlg.getByRole('radio', { name: /Upload a signed release file/ }).check()
     await dlg.getByLabel('Release file').setInputFiles(GOOD)
     await dlg.getByRole('button', { name: 'Upload' }).click()
     await expect(dlg.getByRole('status')).toContainText('Release 0.0.7 was already uploaded. Nothing changed.')
@@ -160,6 +164,7 @@ test.describe('agent releases', () => {
     rmSync(join(UPLOADED, 'Orbit-Agent-Installer-0.0.7.zip'), { force: true })
     await page.reload()
     await settle(page)
+    await openAllSections(page)
     await expect(card.getByText('Check the installer for new installs')).toBeVisible()
     await expect(card).toContainText('The installer 0.0.7 chosen for new installs is no longer on the Orbit server.')
     await expect(row(table, '0.0.7')).toContainText('No installer zip')

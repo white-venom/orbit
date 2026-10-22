@@ -47,7 +47,7 @@ signer_router = APIRouter(prefix="/signer", tags=["signer"])
 
 PAIR_LIMIT = (10, 900.0)  # pairing attempts per 15 minutes (all together: one host PC)
 SIGNER_LIMIT = (120, 60.0)  # signer calls per minute (heartbeat 2/min + polling 20/min + progress)
-DEFAULT_SERVER = "https://192.168.5.67:8443"
+DEFAULT_SERVER = "https://orbit:8443"
 
 
 def _office_only(request: Request) -> None:
@@ -153,11 +153,12 @@ def _job_out(job: ReleaseSignJob) -> JobOut:
 
 
 def _server_url(request: Request) -> str:
-    """The address the signer on the host PC uses: the IP the dashboard was opened with, else 192.168.5.67:8443."""
+    """The address the signer on the host PC uses: always the name "orbit" (the dashboard certificate is issued for
+    it; an IP fails with a TLS name mismatch) with the port the dashboard was opened on, else 8443."""
     host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").strip()
-    if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}:\d{1,5}", host) and not host.startswith("127."):
-        return f"https://{host}"
-    return DEFAULT_SERVER
+    m = re.fullmatch(r"[A-Za-z0-9.\-]+:(\d{1,5})", host)
+    port = m.group(1) if m else "8443"
+    return f"https://orbit:{port}"
 
 
 def build_status(db: DbDep, settings: SettingsDep, request: Request) -> SigningOut:

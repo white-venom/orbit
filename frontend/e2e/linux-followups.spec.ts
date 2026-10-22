@@ -4,7 +4,7 @@
 // "Old session helper" note. The demo data has no Linux device and no agent 0.3.0, so the API answers are adjusted
 // with page.route. axe light + dark, English only, 375 px.
 import { expect, test, type Page, type Route } from '@playwright/test'
-import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, settle, watchPage } from './helpers'
+import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, settle, watchPage, openAllSections } from './helpers'
 
 const HELPER_NOTE = 'Old session helper: work hours for this user may be missing until they sign out once'
 
@@ -98,6 +98,7 @@ test.describe('Linux follow-ups', () => {
     })
     await page.goto('/admin/agent-updates')
     await settle(page)
+    await openAllSections(page)
     const table = page.getByRole('table', { name: 'Linux agent per device' })
     await expect(table).toBeVisible()
     await expect(table).toContainText('ops-ubuntu-01')

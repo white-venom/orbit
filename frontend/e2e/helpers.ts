@@ -106,6 +106,12 @@ export async function moreFilter(page: Page, name: string) {
   return page.getByRole('combobox', { name, exact: true })
 }
 
+/** Opens every closed drop-down section on the page (Agent updates, request 145); returns when all are open. */
+export async function openAllSections(page: Page) {
+  const closed = page.locator('[data-section] button[aria-expanded="false"]')
+  for (let i = 0; i < 20 && (await closed.count()) > 0; i++) await closed.first().click()
+}
+
 /** Waits until data is loaded: no skeletons and no requests in flight. */
 export async function settle(page: Page) {
   await page.waitForLoadState('networkidle')

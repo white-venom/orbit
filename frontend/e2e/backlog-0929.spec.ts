@@ -4,7 +4,7 @@
 // Build row on a Linux device, and both Orbit addresses in the Install agent dialog when the PC's network is unknown.
 // Checks axe in light and dark, overflow at 1440 and 375 px, English only.
 import { expect, test, type Page } from '@playwright/test'
-import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage } from './helpers'
+import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage, openAllSections } from './helpers'
 
 // 1440 px as Playwright's headless browser draws it (no scrollbars), and 1440 px in a normal browser, where the
 // page's scrollbar takes 15 px (the live audit used one; that is where Devices was 9 px too wide).
@@ -234,6 +234,7 @@ test.describe('Audit backlog 2026-09-29', () => {
     })
     await page.goto('/admin/agent-updates')
     await settle(page)
+    await openAllSections(page)
     await expectTableFits(page, 'Published agent versions')
     const versions = page.getByRole('table', { name: 'Published agent versions' })
     const trigger = versions.getByRole('button', { name: notes }).first()

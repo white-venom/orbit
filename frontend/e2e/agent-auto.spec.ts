@@ -2,7 +2,7 @@
 // why), the settings dialog (on/off with "confirm it's you", pilot devices, soak time, thresholds, market hours), and the
 // Devices list's "Orbit agent" column and filter. axe in light and dark, 375 px, English only.
 import { expect, test, type Page } from '@playwright/test'
-import { ADMIN, apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, moreFilter, screenshot, settle, watchPage } from './helpers'
+import { ADMIN, apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, moreFilter, screenshot, settle, watchPage, openAllSections } from './helpers'
 
 async function bothThemes(page: Page, label: string) {
   for (const theme of ['light', 'dark'] as const) {
@@ -33,6 +33,7 @@ test.describe('automatic agent updates', () => {
     const watch = watchPage(page)
     await page.goto('/admin/agent-updates')
     await settle(page)
+    await openAllSections(page)
     const card = page.locator('div.rounded-lg', { has: page.getByRole('heading', { name: /^Automatic updates/ }) }).first()
     await expect(card).toContainText('Off')
     // Demo versions have no package files: nothing would roll out, and the card says why.

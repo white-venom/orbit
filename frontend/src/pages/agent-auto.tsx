@@ -24,7 +24,7 @@ import {
   type AutoStage,
   type AutoUpdates,
 } from '@/lib/agent-updates'
-import { Card, CardHeader } from '@/components/ui/card'
+import { CollapsibleSection } from '@/components/ui/collapsible-section'
 import { PcName } from '@/components/pc-name'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -362,28 +362,28 @@ export function AutomaticUpdatesCard({ page }: { page: AgentUpdatesPage }) {
   }
   const s = auto.settings
   return (
-    <Card>
-      <CardHeader
-        title={
-          <span className="flex items-center gap-2">
-            Automatic updates
-            <StatusBadge status={on ? { kind: 'ok', label: 'On' } : { kind: 'unknown', label: 'Off' }} />
-          </span>
-        }
+    <>
+    <CollapsibleSection
+      id="automatic"
+      title="Automatic updates"
+      badge={<StatusBadge status={on ? { kind: 'ok', label: 'On' } : { kind: 'unknown', label: 'Off' }} />}
+      defaultOpen
+      attention={auto.platforms.some((p) => p.run?.status === 'paused' || (p.run?.failed.length ?? 0) > 0)}
         description={`Pilot devices, then 25 %, then all: each stage after ${hoursLabel(s.soak_hours)} with at least ${s.min_successes} updated and none failed. Pauses itself after ${s.max_failures} failed. ${s.market_hours_guard ? 'Trading PCs update after the market closes.' : 'Trading PCs may update during market hours.'}`}
         actions={
           <Button size="sm" icon={<Settings2 />} onClick={() => setOpen(true)}>
             Automatic updates settings
           </Button>
         }
-      />
+    >
       {auto.platforms.map((p) => (
         <PlatformBlock key={p.platform} p={p} enabled={on} onChanged={changed} />
       ))}
       <p className="px-4 pb-3 pt-1 text-xs text-subtle">
         Manual rollouts below win over the automatic one for their devices. Updated {relativeTime(auto.as_of)}.
       </p>
-      {open ? <SettingsDialog auto={auto} page={page} onOpenChange={setOpen} /> : null}
-    </Card>
+    </CollapsibleSection>
+    {open ? <SettingsDialog auto={auto} page={page} onOpenChange={setOpen} /> : null}
+    </>
   )
 }
