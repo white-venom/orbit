@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-e0, 22 Oct ~17:00): 0.6.15 deployed (`f7d9489`, merged to main `c996d7b`) | 2026-10-22 |
+| — (free) | Last (orbit-e0, 22 Oct ~19:20): 0.6.16 deployed (`95dc019`, merged to main `0b2828e`) | 2026-10-22 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
