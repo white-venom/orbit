@@ -74,6 +74,7 @@ def test_mesh_link_reasons(admin: TestClient) -> None:
         "node_seen": False,
         "online": None,
         "reason": "MeshCentral hasn't seen this PC yet",
+        "checking": False,
     }
 
     use_mesh(admin, {"HO-R1-PC01": False})
@@ -83,6 +84,7 @@ def test_mesh_link_reasons(admin: TestClient) -> None:
         "node_seen": True,
         "online": False,
         "reason": "The PC is off, or its MeshCentral agent isn't connected",
+        "checking": False,
     }
     rdp = dev(admin, "HO-SR-RDP01")
     assert admin.get(f"/api/devices/{rdp.id}").json()["remote"]["mesh"] == {
@@ -90,6 +92,7 @@ def test_mesh_link_reasons(admin: TestClient) -> None:
         "node_seen": True,
         "online": True,
         "reason": None,
+        "checking": False,
     }
 
     switch = dev(admin, "HO-SR-SW01")

@@ -499,6 +499,8 @@ export interface MeshLink {
   node_seen: boolean
   online: boolean | null
   reason: string | null
+  /** O78: Orbit started a few minutes ago and is still reading MeshCentral's list (online stays false). */
+  checking?: boolean
 }
 
 /** Antivirus versus PC Helper (T11, the agent's orbit.antivirus item; backend app/orbit_av.py). */
@@ -584,6 +586,8 @@ export interface RemoteLink {
   /** No readable .msh: Orbit can't tell whose MeshCentral agent it is; only "Replace anyway" remains. */
   can_replace_unknown?: boolean
   repair: MeshRepair | null
+  /** O78: Orbit started a few minutes ago and is still reading MeshCentral's list ("checking remote control…"). */
+  checking?: boolean
 }
 
 export interface DeviceDetail extends DeviceSummary {
@@ -674,6 +678,28 @@ export interface DeviceDetail extends DeviceSummary {
   enrollment?: DeviceEnrollment | null
   /** Can Orbit wake it again after a Sleep (lib/wake.ts); null / missing = not a PC or server with the agent. */
   wake?: WakeReadiness | null
+  /** Request 142: Orbit Doctor's last report (PC Helper 0.7.3+); null / missing = not reported. */
+  orbit_doctor?: OrbitDoctor | null
+}
+
+/** What Orbit Doctor (PC Helper 0.7.3+, item orbit.doctor; backend app/orbit_doctor.py) checked and repaired. */
+export interface OrbitDoctor {
+  /** false = Orbit Doctor has not run yet on the PC. */
+  doctor: boolean
+  version: string | null
+  last_run_at: Ts | null
+  last_result: string | null
+  /** check name → its last status (ok | repaired | failed | reported | skipped ...). */
+  checks: Record<string, string>
+  /** Checks waiting after a repair that did not work: 15 min, 1 h, 4 h, then 24 h. */
+  backoff: { check: string; fails: number; next_at: Ts | null; detail: string | null }[]
+  /** Newest first. */
+  repairs: { at: Ts | null; check: string; ok: boolean; detail: string | null }[]
+  /** What it only reported (e.g. a service a person disabled), newest first. */
+  reported: { at: Ts | null; check: string; detail: string | null }[]
+  remote_stuck: boolean
+  checked_at: Ts | null
+  error: string | null
 }
 
 // ---- Agent 0.2.4 hardware and security fields (docs/api-contract.md "New agent data") ----

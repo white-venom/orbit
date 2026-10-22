@@ -706,6 +706,43 @@ class HardwareOut(BaseModel):
     network_link: NetworkLinkOut | None = None
 
 
+class DoctorBackoffOut(BaseModel):
+    check: str
+    fails: int = 0
+    next_at: str | None = None
+    detail: str | None = None
+
+
+class DoctorRepairOut(BaseModel):
+    at: str | None = None
+    check: str
+    ok: bool = True
+    detail: str | None = None
+
+
+class DoctorReportedOut(BaseModel):
+    at: str | None = None
+    check: str
+    detail: str | None = None
+
+
+class OrbitDoctorOut(BaseModel):
+    """What Orbit Doctor (PC Helper 0.7.3+, item orbit.doctor, app/orbit_doctor.py) checked and repaired on the PC.
+    null on DeviceDetail = not reported (an older PC Helper)."""
+
+    doctor: bool = False  # false = Orbit Doctor has not run yet
+    version: str | None = None
+    last_run_at: str | None = None
+    last_result: str | None = None
+    checks: dict[str, str] = Field(default_factory=dict)
+    backoff: list[DoctorBackoffOut] = Field(default_factory=list)
+    repairs: list[DoctorRepairOut] = Field(default_factory=list)  # newest first
+    reported: list[DoctorReportedOut] = Field(default_factory=list)  # newest first
+    remote_stuck: bool = False
+    checked_at: str | None = None
+    error: str | None = None
+
+
 class OsOut(BaseModel):
     name: str = ""
     version: str = ""
@@ -1000,6 +1037,9 @@ class MeshLinkOut(BaseModel):
     node_seen: bool = False
     online: bool | None = None
     reason: str | None = None
+    # O78: Orbit started a few minutes ago and hasn't read MeshCentral's list again: "checking remote control…"
+    # instead of "not connected" (online stays False: nothing can start yet).
+    checking: bool = False
 
 
 class RemoteOut(BaseModel):
@@ -1077,6 +1117,9 @@ class RemoteLinkOut(BaseModel):
     # No readable .msh: Orbit can't tell whose MeshCentral agent it is; only "Replace anyway" (with a warning) remains.
     can_replace_unknown: bool = False
     repair: MeshRepairOut | None = None
+    # O78: Orbit started a few minutes ago and is still reading MeshCentral's list: "checking remote control…" (not
+    # broken, no alert) instead of "not connected".
+    checking: bool = False
 
 
 LogonEventKind = Literal["logon", "logoff", "failed", "lock", "unlock"]
@@ -1244,6 +1287,8 @@ class DeviceDetail(DeviceSummary):
     # Can Orbit wake it again after a Sleep (app/wake.py, agent item orbit.power); null = not a PC or server with the
     # agent.
     wake: WakeReadinessOut | None = None
+    # Request 142: Orbit Doctor's last report (PC Helper 0.7.3+); null = not reported.
+    orbit_doctor: OrbitDoctorOut | None = None
 
 
 class DeviceList(BaseModel):

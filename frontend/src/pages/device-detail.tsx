@@ -65,6 +65,7 @@ import { DeviceAssignmentCard } from '@/components/device-assignment-card'
 import { AccessHistoryCard } from '@/components/access-history-card'
 import { DiskHealthCard } from '@/components/disk-health-card'
 import { WakeCard } from '@/components/wake-card'
+import { OrbitDoctorCard } from '@/components/orbit-doctor-card'
 import { DoorCard } from '@/components/door-card'
 import { RestrictionsCard } from '@/components/restrictions-card'
 import { hasRestrictionsTab } from '@/lib/restrictions'
@@ -750,6 +751,8 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
         <p className="-mb-2 mt-1 px-1 text-sm text-muted">More about this device</p>
         {/* Can Orbit wake it again after a Sleep (T10): the reason, the checks and "Fix wake settings". */}
         <WakeCard d={d} />
+        {/* Request 142: what PC Helper's own repair task (Orbit Doctor, 0.7.3+) checked and repaired. */}
+        <OrbitDoctorCard d={d} />
         <DoorCard d={d} />
         {/* Every request to join and every decision on it (install code name, versions, who, when), kept for good.
             In this column, so the pinned Usage card stays in view down to the end of the page. */}

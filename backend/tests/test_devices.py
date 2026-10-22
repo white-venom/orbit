@@ -74,6 +74,7 @@ SUMMARY_KEYS = {
     "agent_version",  # T1b: the Devices list's "Orbit agent" column and filter (test_agent_auto.py)
 }
 DETAIL_KEYS = SUMMARY_KEYS | {
+    "orbit_doctor",  # request 142: PC Helper 0.7.3's Orbit Doctor report (None before 0.7.3)
     "hardware",
     "os",
     "ips",

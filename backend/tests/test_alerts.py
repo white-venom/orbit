@@ -147,6 +147,52 @@ def test_device_event_mapping(admin: TestClient) -> None:
         assert al.sync_device_events(db, utcnow()) == 0
 
 
+def test_usb_hubs_raise_no_alert_and_old_ones_close_once(admin: TestClient) -> None:
+    """O79: hubs and composite parents are part of the PC (SERVER had 25+ such alerts)."""
+    from app.models import AppSetting
+    from app.usb_events import HUB_CLEANUP_REASON, HUB_CLEANUP_SETTING, is_hub
+
+    assert is_hub({"class": "hub", "name": "Generic USB Hub"})
+    assert is_hub({"class": "other", "name": "USB Composite Device"})
+    assert is_hub({"class": "other", "name": "Intel(R) USB 3.10 eXtensible Host Controller"})
+    assert is_hub({"class": "other", "name": "USB Root Hub (USB 3.0)"})
+    assert not is_hub({"class": "storage", "name": "Hub drive"}) and not is_hub({"class": "keyboard", "name": "K120"})
+    with _db(admin) as db:
+        _clear(db, events=True)
+        d = _pc(db)
+        al._set_mark(db, al.WATERMARK_EVENTS, db.scalar(select(func.max(DeviceEvent.id))) or 0)
+        db.add_all(
+            [
+                _event(d, "usb_connected", {"class": "hub", "name": "Generic USB Hub"}, "t:h1"),
+                _event(d, "usb_at_boot", {"class": "other", "name": "USB Composite Device"}, "t:h2"),
+                _event(d, "usb_connected", {"class": "mouse", "name": "Dell mouse"}, "t:h3"),
+            ]
+        )
+        db.commit()
+        al.sync_device_events(db, utcnow())
+        db.commit()
+        assert [a.rule for a in db.scalars(select(Alert))] == ["usb.peripheral"]
+        # Alerts raised for hubs before the rule skipped them are closed once, with the reason.
+        row = db.get(AppSetting, HUB_CLEANUP_SETTING)
+        if row is not None:
+            db.delete(row)
+        old = al.raise_alert(
+            db,
+            rule="usb.peripheral",
+            key="usb:old-hub",
+            severity="info",
+            title="USB device plugged in: Intel USB Hub",
+            detail={"class": "hub", "name": "Intel USB Hub"},
+        )
+        db.commit()
+        assert old is not None
+        assert al.close_usb_hub_alerts(db, utcnow()) == 1
+        db.commit()
+        assert db.get(Alert, old.id).resolve_reason == HUB_CLEANUP_REASON
+        assert db.scalar(select(func.count()).select_from(Alert).where(Alert.status == "open")) == 1  # the mouse
+        assert al.close_usb_hub_alerts(db, utcnow()) == 0  # only once
+
+
 def test_usb_repeats_group_by_day(admin: TestClient) -> None:
     with _db(admin) as db:
         _clear(db, events=True)

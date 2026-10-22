@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
@@ -89,6 +90,8 @@ def pair_code(c: TestClient) -> str:
     assert r.status_code == 201, r.text
     body = r.json()
     assert "Install-OrbitSigner.ps1 -PairCode " + body["code"] in body["command"]
+    # The dashboard certificate is issued for the name "orbit", never an IP.
+    assert "-Server https://orbit:" in body["command"] and not re.search(r"-Server https://\d", body["command"])
     return str(body["code"])
 
 

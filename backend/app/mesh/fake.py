@@ -121,6 +121,12 @@ class FakeMesh:
     def remove_share(self, node_id: str, share_id: str) -> None:
         self._record("remove_share", [node_id], share_id=share_id)
 
+    def remove_node(self, node_id: str) -> None:
+        self._check([node_id])
+        self._record("remove_node", [node_id])
+        with self._lock:
+            self.nodes.pop(node_id, None)
+
     def run_command(
         self,
         node_id: str,

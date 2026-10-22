@@ -51,6 +51,11 @@ describe('remote-control link', () => {
     expect(remoteLinkChip(link({ state: 'no_mesh_agent' }))?.label).toBe('Remote control: no MeshCentral agent')
   })
 
+  it('says "checking" right after Orbit starts, not "not connected" (O78)', () => {
+    expect(remoteLinkChip(link({ state: 'offline', broken: false, checking: true }))).toEqual({ kind: 'unknown', label: 'Checking remote control…' })
+    expect(remoteLinkChip(link({ state: 'offline', broken: false, checking: true, applies: false }))).toBeNull()
+  })
+
   it("lists the PC's own report in plain words", () => {
     expect(reportRows(null)).toEqual([])
     expect(reportRows(report)).toEqual([

@@ -1,8 +1,8 @@
-// Admin → Agent updates → Signing (request 138) with a fake Orbit Signer played by this test: pair with the code
-// the tab shows ("confirm it's you" first), the signer's heartbeat makes it ready, "Sign and publish" sends the
-// passphrase encrypted in the browser (this test decrypts it with the signer's private key: WebCrypto in the browser
-// and here must agree), the steps show live, the signer uploads a signed bundle and the tab says published; then
-// unpair. axe in light and dark, 375 px, English only.
+// Admin → Agent updates → Upload release (requests 138 + 145) with a fake Orbit Signer played by this test: the dialog pairs
+// the Orbit PC (the one-time code and command, "confirm it's you" first), continues by itself when the signer's heartbeat
+// makes it ready, sends the signing password encrypted in the browser (this test decrypts it with the signer's private
+// key: WebCrypto in the browser and here must agree), shows the steps live, the signer uploads a signed bundle and the
+// dialog says uploaded; then unpair. axe in light and dark, 375 px, English only.
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 import { request as pwRequest } from '@playwright/test'
 import { readFileSync, rmSync } from 'node:fs'
@@ -116,66 +116,75 @@ test.describe('agent signing', () => {
       rmSync(join(UPLOADED, f), { force: true })
   })
 
-  test('pair, sign and publish with the passphrase, live steps, unpair', async ({ page }) => {
+  test('Upload release: pair inside the dialog, sign with the password, live steps, unpair', async ({ page }) => {
     const watch = watchPage(page)
     const { signer, n, e } = await FakeSigner.create()
     try {
-      await page.goto('/admin/agent-updates')
-      await expect(page.getByRole('heading', { level: 1, name: 'Agent updates' })).toBeVisible()
-      await page.getByRole('tab', { name: 'Signing' }).click()
-      await expect(page).toHaveURL(/tab=signing/)
-      await expect(page.getByText('Not paired', { exact: true })).toBeVisible()
+      await page.goto('/admin/agent-updates?tab=signing') // an older link: opens the dialog; there is no Signing tab any more
+      // the open dialog is modal, so the page behind it is hidden from the accessibility tree: look with includeHidden
+      await expect(page.getByRole('heading', { level: 1, name: 'Agent updates', includeHidden: true })).toHaveCount(1)
+      await expect(page.getByRole('tab', { name: 'Signing' })).toHaveCount(0)
+      const dlg = page.getByRole('dialog', { name: 'Upload release' })
+      await expect(dlg).toBeVisible()
+      await expect(dlg.getByText(/Step 1 of 3/)).toBeVisible()
+      await expect(dlg.getByText(/not paired yet/)).toBeVisible()
       await settle(page)
-      await bothThemes(page, 'signing not paired')
+      await bothThemes(page, 'upload release step 1')
 
-      // ---- pair: "confirm it's you", then the one-time code and the command
+      // ---- pair: Next shows the one-time pairing; "confirm it's you", then the code and the command
+      await dlg.getByRole('button', { name: 'Next' }).click()
+      await expect(dlg.getByText('This is needed only once.')).toBeVisible()
       watch.allow(/^\/api\/agent-updates\/signing\/pair-code$/, 403)
-      await page.getByRole('button', { name: 'Pair the signer' }).click()
+      await dlg.getByRole('button', { name: 'Pair the Orbit PC' }).click()
       const confirm = page.getByRole('dialog', { name: "Confirm it's you" })
       await confirm.getByLabel('Your password').fill(ADMIN.password)
       await confirm.getByRole('button', { name: 'Confirm' }).click()
       await expect(confirm).toBeHidden()
-      const command = await page.getByLabel('Command for the Orbit PC').inputValue()
-      expect(command).toMatch(/^\.\\infra\\host\\signer\\Install-OrbitSigner\.ps1 -PairCode [A-Z2-9]{4}(-[A-Z2-9]{4}){3} -Server https:\/\//)
+      const command = await dlg.getByLabel('Command for the Orbit PC').inputValue()
+      expect(command).toMatch(/^\.\\infra\\host\\signer\\Install-OrbitSigner\.ps1 -PairCode [A-Z2-9]{4}(-[A-Z2-9]{4}){3} -Server https:\/\/orbit:\d+$/)
+      await expect(dlg.getByText(/Run it once on the Orbit PC, signed in as the operator/)).toBeVisible()
+      await bothThemes(page, 'upload release pairing')
       const code = /-PairCode (\S+)/.exec(command)![1]
       await signer.pair(code, n, e)
       await signer.beat()
 
-      // ---- ready: version from main, notes prefilled, passphrase with the eye
-      await expect(page.getByText('Signer ready', { exact: true })).toBeVisible({ timeout: 15_000 })
-      await expect(page.getByText('0.0.6', { exact: true })).toBeVisible()
-      await expect(page.getByLabel('Notes')).toHaveValue('PC Helper 0.0.6: e2e notes')
-      const pass = page.getByLabel('Signing key passphrase')
+      // ---- the dialog continues by itself: step 2, the signing password with the eye; options folded away
+      const pass = dlg.getByLabel('Signing password')
+      await expect(pass).toBeVisible({ timeout: 15_000 })
+      await expect(dlg.getByText(/Step 2 of 3/)).toBeVisible()
       await pass.fill(PASSPHRASE)
-      await page.getByRole('button', { name: 'Show password' }).click()
+      await dlg.getByRole('button', { name: 'Show password' }).click()
       await expect(pass).toHaveAttribute('type', 'text')
-      await page.getByRole('checkbox', { name: /Use for new installs/ }).click() // keep the other specs' "newest" choice
+      await expect(dlg.getByRole('checkbox', { name: /Use for new installs/ })).toHaveCount(0)
+      await dlg.getByRole('button', { name: 'More options' }).click()
+      await expect(dlg.getByLabel('Notes')).toHaveValue('PC Helper 0.0.6: e2e notes')
+      await dlg.getByRole('checkbox', { name: /Use for new installs/ }).click() // keep the other specs' "newest" choice
       await settle(page)
-      await bothThemes(page, 'signing ready')
+      await bothThemes(page, 'upload release step 2')
       await screenshot(page, 'agent-signing-ready-1440-light')
 
-      // ---- sign and publish (the confirmation still holds): the browser sends only ciphertext
+      // ---- Build and sign (the confirmation still holds): the browser sends only ciphertext
       const posted = page.waitForRequest((r) => r.url().endsWith('/api/agent-updates/signing/jobs') && r.method() === 'POST')
-      await page.getByRole('button', { name: 'Sign and publish' }).click()
+      await dlg.getByRole('button', { name: 'Build and sign' }).click()
       const body = (await posted).postDataJSON() as Record<string, unknown>
       expect(JSON.stringify(body)).not.toContain('battery')
       expect(body).toMatchObject({ version: '0.0.6', use_for_new_installs: false, publish_setup: true })
-      await expect(page.getByText('Waiting for the signer on the Orbit PC to pick it up…')).toBeVisible()
+      await expect(dlg.getByText('Waiting for the signer on the Orbit PC to pick it up…')).toBeVisible()
 
       const job = await signer.next()
       expect(job).not.toBeNull()
       expect(await signer.decrypt(job!.enc_passphrase)).toBe(PASSPHRASE)
       expect(await signer.next()).toBeNull() // handed out once; the server no longer has the ciphertext
 
-      const steps = page.getByRole('list', { name: 'Steps of PC Helper 0.0.6' })
+      const steps = dlg.getByRole('list', { name: 'Steps of PC Helper 0.0.6' })
       await signer.step(job!.id, 'prepare', 'running')
       await expect(steps).toContainText('Get the code from main: Running')
       await signer.step(job!.id, 'prepare', 'done', 'origin/main at abc1234, PC Helper 0.0.6')
       await signer.step(job!.id, 'build', 'running')
       await expect(steps).toContainText('origin/main at abc1234, PC Helper 0.0.6')
       await expect(steps).toContainText('Build Orbit Setup: Running')
-      await expect(page.getByRole('button', { name: 'Stop after this step' })).toBeVisible()
-      await bothThemes(page, 'signing running')
+      await expect(dlg.getByRole('button', { name: 'Stop after this step' })).toBeVisible()
+      await bothThemes(page, 'upload release running')
       for (const s of ['build', 'sign']) {
         if (s !== 'build') await signer.step(job!.id, s, 'running')
         await signer.step(job!.id, s, 'done')
@@ -189,38 +198,44 @@ test.describe('agent signing', () => {
       }
       await signer.finish(job!.id)
 
-      // ---- done: published, and the release is on the Updates tab
-      await expect(page.getByText('PC Helper 0.0.6 is signed and published.')).toBeVisible({ timeout: 15_000 })
+      // ---- done: uploaded, then the choice (request 142); the release is in the lists
+      await expect(dlg.getByText('PC Helper 0.0.6 is signed and uploaded.')).toBeVisible({ timeout: 15_000 })
       await expect(steps).toContainText('Publish the Orbit Setup download page: Done')
-      await bothThemes(page, 'signing done')
+      await expect(dlg.getByRole('button', { name: 'Roll out to all PCs' })).toBeVisible()
+      await bothThemes(page, 'upload release done')
       await page.setViewportSize({ width: 375, height: 812 })
       await settle(page)
-      await expectNoOverflow(page, 'signing 375px')
+      await expectNoOverflow(page, 'upload release 375px')
       await page.setViewportSize({ width: 1440, height: 900 })
-      await page.getByRole('button', { name: 'Done' }).click()
+      await dlg.getByRole('button', { name: 'Upload only' }).click()
+      await expect(dlg).toBeHidden()
+      await expect(page).not.toHaveURL(/tab=signing/)
       await signer.beat()
-      await expect(page.getByText('Already released', { exact: true })).toBeVisible({ timeout: 15_000 })
-      await expect(page.getByRole('button', { name: 'Sign and publish' })).toBeDisabled()
       const releases = await page.request.get('/api/agent-updates/releases')
       const r6 = (await releases.json()).releases.find((r: { version: string }) => r.version === '0.0.6')
       expect(r6.installer.signed).toBe(true)
       expect(r6.published_by).toBe('admin')
 
-      // ---- the audit log has the job, never the passphrase
+      // ---- opened again: the version is already uploaded, so step 1 says so
+      await page.getByRole('button', { name: 'Upload release', exact: true }).click()
+      const again = page.getByRole('dialog', { name: 'Upload release' })
+      await expect(again.getByRole('alert')).toContainText('already uploaded', { timeout: 15_000 })
+      await expect(again.getByRole('button', { name: 'Next' })).toBeDisabled()
+
+      // ---- the audit log has the job, never the password
       const audit = await page.request.get('/api/audit', { params: { action: 'agent_update.sign_job' } })
       const auditText = await audit.text()
       expect(auditText).toContain('0.0.6')
       expect(auditText).not.toContain('battery')
       expect(auditText).not.toContain(job!.enc_passphrase.slice(0, 40))
 
-      // ---- unpair
-      await page.getByRole('button', { name: 'Unpair' }).click()
-      const dlg = page.getByRole('dialog', { name: 'Unpair the signer?' })
-      await dlg.getByRole('button', { name: 'Unpair' }).click()
-      await expect(page.getByText('Not paired', { exact: true })).toBeVisible()
+      // ---- unpair (inside the dialog)
+      await again.getByRole('button', { name: 'Unpair the Orbit PC' }).click()
+      await again.getByRole('button', { name: 'Unpair', exact: true }).click()
+      await expect(again.getByText(/not paired yet/)).toBeVisible()
       expect(await signer.beatStatus()).toBe(401)
 
-      await expectEnglishOnly(page, 'agent signing')
+      await expectEnglishOnly(page, 'upload release')
       watch.expectClean()
     } finally {
       await signer.dispose()

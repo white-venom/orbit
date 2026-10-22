@@ -2,9 +2,9 @@
 // (New-OrbitRelease.ps1), the history of every agent version with its update package and installer zip, which
 // installer new installs get ("Use for new installs"), and per-version downloads and 1-hour links. The server only
 // checks signatures; it never signs anything.
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Check, Download, Link2, PackagePlus, Upload } from 'lucide-react'
+import { AlertTriangle, Download, Link2, PackagePlus, Upload } from 'lucide-react'
 import { absoluteTime, clockTime, relativeTime } from '@/lib/format'
 import { formatSize } from '@/lib/agent-updates'
 import { copyText, linkUrl } from '@/lib/install-agent'
@@ -21,19 +21,16 @@ import {
   shortHash,
   sourceLabel,
   updateStatus,
-  uploadRelease,
-  validateReleaseFile,
-  versionFromFileName,
   versionSortKey,
   type AgentRelease,
-  type ReleaseUploadResult,
 } from '@/lib/agent-releases'
-import { Card, CardHeader } from '@/components/ui/card'
+import { CollapsibleSection } from '@/components/ui/collapsible-section'
 import { Button } from '@/components/ui/button'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { Dialog } from '@/components/ui/dialog'
 import { Banner, EmptyState, ErrorState } from '@/components/ui/feedback'
-import { Field, Input } from '@/components/ui/form'
+import { Input } from '@/components/ui/form'
+import { UploadReleaseDialog } from './upload-release'
 import { Popover } from '@/components/ui/popover'
 import { PlatformBadge } from '@/components/platform-badge'
 import { StatusBadge } from '@/components/ui/status'
@@ -85,147 +82,6 @@ function Notes({ version, notes }: { version: string; notes: string }) {
   )
 }
 
-// ---------------------------------------------------------------------------------------------- upload
-
-function UploadDialog({ onClose, maxBytes }: { onClose: () => void; maxBytes: number }) {
-  const qc = useQueryClient()
-  const toast = useToast()
-  const [file, setFile] = useState<File | null>(null)
-  const [fileError, setFileError] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [result, setResult] = useState<ReleaseUploadResult | null>(null)
-  const [progress, setProgress] = useState<{ loaded: number; total: number } | null>(null)
-  const abort = useRef<AbortController | null>(null)
-
-  const upload = useMutation({
-    mutationFn: () => {
-      abort.current = new AbortController()
-      return uploadRelease(file as File, (loaded, total) => setProgress({ loaded, total }), abort.current.signal)
-    },
-    onSuccess: (r) => {
-      setProgress(null)
-      setResult(r)
-      void qc.invalidateQueries({ queryKey: RELEASES_QUERY_KEY })
-      void qc.invalidateQueries({ queryKey: ['agent-updates'] })
-      void qc.invalidateQueries({ queryKey: ['agent-installer'] })
-      toast.success(r.message)
-    },
-    onError: (e) => {
-      setProgress(null)
-      if (!isStepUpCancelled(e)) setError(errorText(e))
-    },
-  })
-
-  const pick = (f: File | null) => {
-    setFile(f)
-    setResult(null)
-    setError(null)
-    setFileError(f ? validateReleaseFile(f, maxBytes) : null)
-  }
-  const submit = () => {
-    const problem = validateReleaseFile(file, maxBytes)
-    setFileError(problem)
-    setError(null)
-    setResult(null)
-    if (!problem) upload.mutate()
-  }
-  const close = () => {
-    abort.current?.abort()
-    onClose()
-  }
-  const pct = progress && progress.total ? Math.round((progress.loaded / progress.total) * 100) : 0
-  const named = file ? versionFromFileName(file.name) : null
-
-  return (
-    <Dialog
-      open
-      onOpenChange={(v) => (!v ? close() : undefined)}
-      size="detail"
-      title="Upload a release"
-      description={RELEASE_HELP}
-      footer={
-        result ? (
-          <Button variant="primary" onClick={onClose}>
-            Done
-          </Button>
-        ) : (
-          <>
-            <Button onClick={close}>{upload.isPending ? 'Stop upload' : 'Cancel'}</Button>
-            <Button variant="primary" icon={<Upload />} onClick={submit} loading={upload.isPending}>
-              Upload
-            </Button>
-          </>
-        )
-      }
-    >
-      <div className="flex flex-col gap-4">
-        <Field
-          label="Release file"
-          error={fileError ?? undefined}
-          help={
-            file
-              ? `${file.name} · ${formatSize(file.size)}${named ? ` · agent ${named}` : ''}`
-              : `Orbit-Release-<version>.zip from New-OrbitRelease.ps1, at most ${Math.round(maxBytes / 1024 / 1024)} MB`
-          }
-        >
-          {(p) => (
-            <input
-              {...p}
-              type="file"
-              accept=".zip,application/zip"
-              disabled={upload.isPending}
-              onChange={(e) => pick(e.target.files?.[0] ?? null)}
-              className="block w-full text-sm text-muted file:mr-3 file:h-8 file:cursor-pointer file:rounded-md file:border file:border-border-strong file:bg-surface file:px-3 file:text-base file:font-medium file:text-text hover:file:bg-surface-2"
-            />
-          )}
-        </Field>
-        <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm text-muted">
-          <li>
-            On the host PC, in the Orbit folder: <code className="font-mono text-[12.5px] text-text">.\infra\tools\New-OrbitRelease.ps1 -Notes "…"</code>
-          </li>
-          <li>Pick the Orbit-Release-&lt;version&gt;.zip it made (in the Orbit-releases folder of your user profile).</li>
-          <li>Orbit checks every signature and hash. Nothing is installed on PCs until you roll the version out.</li>
-        </ol>
-        {progress ? (
-          <div className="flex flex-col gap-1.5">
-            <div
-              role="progressbar"
-              aria-label="Upload progress"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={pct}
-              className="h-2 w-full overflow-hidden rounded-sm bg-surface-3"
-            >
-              <div className="h-full bg-primary transition-[width] duration-[120ms]" style={{ width: `${pct}%` }} />
-            </div>
-            <p className="text-xs text-muted">
-              {pct < 100 ? `${formatSize(progress.loaded)} of ${formatSize(progress.total)} (${pct}%)` : 'Checking the signatures on the server…'}
-            </p>
-          </div>
-        ) : null}
-        {result ? (
-          <div role="status" className="flex flex-col gap-1 rounded-md border border-border bg-ok-soft px-3 py-2.5 text-sm text-text">
-            <p className="flex items-center gap-1.5 font-medium">
-              <Check className="size-4 shrink-0 text-ok" aria-hidden />
-              {result.message}
-            </p>
-            <p className="text-xs text-muted">
-              Signed with key <span className="font-mono">{result.key_id}</span> · installer SHA-256{' '}
-              <span className="font-mono">{shortHash(result.installer_sha256)}</span>
-            </p>
-          </div>
-        ) : null}
-        {error ? (
-          <p role="alert" className="flex items-start gap-1.5 text-sm text-crit">
-            <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
-            {error}
-          </p>
-        ) : null}
-      </div>
-    </Dialog>
-  )
-}
-
 // ---------------------------------------------------------------------------------------------- 1-hour link
 
 function LinkDialog({ version, url, expires, copied, onClose }: { version: string; url: string; expires: string; copied: boolean; onClose: () => void }) {
@@ -257,11 +113,11 @@ function LinkDialog({ version, url, expires, copied, onClose }: { version: strin
 
 // ---------------------------------------------------------------------------------------------- the card
 
-export function ReleasesCard() {
+export function ReleasesCard({ openUpload = false, onUploadClosed }: { openUpload?: boolean; onUploadClosed?: () => void }) {
   const q = useQuery({ queryKey: RELEASES_QUERY_KEY, queryFn: agentReleases, refetchInterval: 60_000, staleTime: 15_000 })
   const qc = useQueryClient()
   const toast = useToast()
-  const [uploading, setUploading] = useState(false)
+  const [uploading, setUploading] = useState(openUpload)
   const [link, setLink] = useState<{ version: string; url: string; expires: string; copied: boolean } | null>(null)
   const page = q.data
 
@@ -387,16 +243,19 @@ export function ReleasesCard() {
   ]
 
   return (
-    <Card role="region" aria-label="Releases">
-      <CardHeader
-        title="Releases"
-        description={RELEASE_HELP}
-        actions={
-          <Button variant="primary" icon={<Upload />} onClick={() => setUploading(true)}>
-            Upload release
-          </Button>
-        }
-      />
+    <>
+    <CollapsibleSection
+      id="releases"
+      title="Releases"
+      description={RELEASE_HELP}
+      count={page?.releases.length}
+      attention={!!page?.warning}
+      actions={
+        <Button variant="primary" icon={<Upload />} onClick={() => setUploading(true)}>
+          Upload release
+        </Button>
+      }
+    >
       {q.isError && !page ? (
         <ErrorState error={q.error} onRetry={() => void q.refetch()} />
       ) : (
@@ -442,8 +301,17 @@ export function ReleasesCard() {
           />
         </>
       )}
-      {uploading ? <UploadDialog onClose={() => setUploading(false)} maxBytes={page?.max_upload_bytes ?? MAX_RELEASE_BYTES} /> : null}
-      {link ? <LinkDialog {...link} onClose={() => setLink(null)} /> : null}
-    </Card>
+    </CollapsibleSection>
+    {uploading ? (
+      <UploadReleaseDialog
+        onClose={() => {
+          setUploading(false)
+          onUploadClosed?.()
+        }}
+        maxBytes={page?.max_upload_bytes ?? MAX_RELEASE_BYTES}
+      />
+    ) : null}
+    {link ? <LinkDialog {...link} onClose={() => setLink(null)} /> : null}
+    </>
   )
 }

@@ -71,6 +71,9 @@ class DisabledMesh:
     def remove_share(self, node_id: str, share_id: str) -> None:
         raise MeshUnavailableError(self.message)
 
+    def remove_node(self, node_id: str) -> None:
+        raise MeshUnavailableError(self.message)
+
     def run_command(self, node_id: str, script: str, **_: object) -> CommandResult:
         raise MeshUnavailableError(self.message)
 

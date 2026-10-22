@@ -130,6 +130,9 @@ export interface AutoRun {
   failed: string[]
   accepted_failures: number
   history: { at: string; text: string }[]
+  /** Request 142: failures the PC itself caused (antivirus, full disk, cut-off install); they never pause the run.
+   *  Missing from older backends. */
+  needs_look?: { hostname: string; reason: string }[]
 }
 
 export interface AutoPlatform {

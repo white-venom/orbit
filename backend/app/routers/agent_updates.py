@@ -12,7 +12,11 @@ verify the signature themselves.
 Releases (super admins, app/agent_releases.py):
 - GET  /agent-updates/releases            every known version: update package, installer zip, signed or not
 - POST /agent-updates/releases/preflight  {size_bytes} "confirm it's you" and size / disk checks before an upload
-- POST /agent-updates/releases            the bundle as application/octet-stream (streamed to disk, at most 300 MB)
+- POST /agent-updates/releases            the bundle as application/octet-stream (streamed to disk, at most 300 MB);
+                                          with "Always use the newest", new installs are first kept on the version
+                                          they get now, so an upload alone never changes the PCs (request 142)
+- GET  /agent-updates/releases/{v}/roll-out   what "Roll out to all PCs" would do (PCs, trading PCs, pilots)
+- POST /agent-updates/releases/{v}/roll-out   new installs get v, automatic updates on ("confirm it's you")
 - POST /agent-updates/installer-version   {version | null}: the installer new installs get (null = the newest)
 
 Automatic updates (super admins, app/agent_auto.py; also in GET /agent-updates as "automatic"):
@@ -50,7 +54,7 @@ from ..app_settings import get_setting, set_setting
 from ..audit import client_ip
 from ..deps import DbDep, SettingsDep, SuperAdminDep, SuperAdminStepUpDep, check_step_up
 from ..errors import ApiError, not_found
-from ..models import AgentRollout, AgentUpdateStatus, AgentVersion, Branch, Device, Event, Room
+from ..models import AgentRollout, AgentUpdateStatus, AgentVersion, Branch, Device, Event, Room, User
 from ..pc_user import pc_user_name
 from ..timeutil import Ts, parse_ts, utcnow
 
@@ -231,7 +235,7 @@ def update_check(
     caps_set = set() if platform == au.LINUX else remote_link.parse_caps(caps)
     repair = mesh_repair.check_in(db, device, row, caps_set, mesh_node, settings, now)
     # Request 123: a restart of a stuck service, unless a reinstall ("Repair remote control") is on its way anyway.
-    heal = None if repair else self_heal.heal_for(db, device, caps_set, now)
+    heal = None if repair else self_heal.heal_for(db, device, caps_set, now, settings)
     db.commit()
     out = UpdateCheckOut(
         update=offer.update,
@@ -598,6 +602,11 @@ class AutoHistoryOut(BaseModel):
     text: str
 
 
+class AutoNeedsLookOut(BaseModel):
+    hostname: str
+    reason: str
+
+
 class AutoRunOut(BaseModel):
     id: int
     version: str
@@ -617,6 +626,9 @@ class AutoRunOut(BaseModel):
     failed: list[str]  # hostnames that failed on it (not accepted)
     accepted_failures: int
     history: list[AutoHistoryOut]  # newest first, at most 10
+    # Request 142: failures the PC itself caused (cut-off install, antivirus / permission, full disk); they never
+    # pause the run.
+    needs_look: list[AutoNeedsLookOut] = Field(default_factory=list)
 
 
 class AutoPlatformOut(BaseModel):
@@ -822,6 +834,7 @@ def build_auto(db: DbDep, settings: SettingsDep) -> AutoUpdatesOut:
                 updated=r.updated,
                 failed=r.failed,
                 accepted_failures=r.accepted_failures,
+                needs_look=[AutoNeedsLookOut(**x) for x in r.needs_look],
                 history=[
                     AutoHistoryOut(at=at, text=str(h.get("text") or ""))
                     for h in r.history
@@ -1266,6 +1279,31 @@ class ReleaseUploadOut(BaseModel):
     installer: Literal["added", "same"]
     key_id: str
     installer_sha256: str
+    # Request 142: an upload changes nothing on the PCs by itself. kept_version: new installs (and so automatic
+    # updates) were kept on this version, which they got before the upload ("Always use the newest" would otherwise
+    # have switched them to the upload at once). can_roll_out: offer "Roll out to all PCs" for this upload.
+    kept_version: str | None = None
+    new_installs_version: str | None = None
+    can_roll_out: bool = False
+
+
+class RollOutPreviewOut(BaseModel):
+    version: str
+    pcs: int  # Windows PCs with Orbit that don't run this version yet
+    trading_pcs: int  # ... of them trading PCs (they update after the market close)
+    pilots: int  # pilot devices the run starts with (0 = it starts at 25 %)
+    pilot_source: Literal["picked", "lab", "auto", "none"]
+    automatic_on: bool  # automatic updates are on (else Roll out turns them on)
+    max_failures: int
+    soak_hours: int
+    new_installs_version: str | None
+    ready: bool
+    why_not: str | None
+
+
+class RollOutOut(BaseModel):
+    version: str
+    message: str
 
 
 class ReleasePreflightIn(BaseModel):
@@ -1472,12 +1510,19 @@ async def upload_release(
         raise ApiError(429, "too_many_requests", "Too many release uploads; try later", {"Retry-After": str(wait)})
     root = ar.ensure_dirs(settings)
     tmp = root / f".upload-{secrets.token_hex(12)}.part"
+    kept: str | None = None
     try:
         size = await receive_bundle(request, settings, tmp)
+        # Request 142: with "Always use the newest", the upload itself would become the version new installs get
+        # and the automatic update target the moment its files land. Keep new installs on the version they get now
+        # (committed first, so the minute loop never sees the upload as the newest); the admin then chooses.
+        kept = keep_new_installs(db, settings, admin)
         try:
             result = await run_in_threadpool(ar.import_release, db, settings, tmp, admin.username)
         except ar.ReleaseError as exc:
             db.rollback()
+            if kept:
+                undo_keep(db, admin)
             audit.record(
                 db,
                 request,
@@ -1492,20 +1537,108 @@ async def upload_release(
         tmp.unlink(missing_ok=True)
 
     created = result.created
-    audit.record(
-        db, request, admin, "agent_update.release_upload", "agent_version", result.row.id, upload_audit(result, size)
-    )
+    windows = (result.row.platform or au.WINDOWS) == au.WINDOWS
+    if kept and not (windows and au.compare_versions(result.version, kept) > 0):
+        undo_keep(db, admin)  # a Linux or an older (or the same) release would not have changed new installs
+        kept = None
+    detail = upload_audit(result, size)
+    if kept:
+        detail["new_installs_kept"] = kept
+    audit.record(db, request, admin, "agent_update.release_upload", "agent_version", result.row.id, detail)
     if not created:
         response.status_code = 200
+    in_use = ai.chosen(db, settings).file
+    can = False
+    if windows:
+        pv = agent_auto.rollout_preview(db, settings, result.version)
+        can = pv.ready and (in_use is None or in_use.version != result.version)
+    message = upload_message(result)
+    if kept:
+        message = (
+            f"Release {result.version} uploaded and checked. Nothing changes on the PCs yet: new installs and "
+            f"automatic updates stay on {kept} until you choose Roll out to all PCs."
+        )
     return ReleaseUploadOut(
         version=result.version,
         result="uploaded" if created else "already_uploaded",
-        message=upload_message(result),
+        message=message,
         registered=result.registered,
         update=result.update,  # type: ignore[arg-type]
         installer=result.installer,  # type: ignore[arg-type]
         key_id=result.key_id,
         installer_sha256=result.doc.installer_sha256,
+        kept_version=kept,
+        new_installs_version=in_use.version if in_use else None,
+        can_roll_out=can,
+    )
+
+
+def keep_new_installs(db: DbDep, settings: SettingsDep, admin: User | None) -> str | None:
+    """With "Always use the newest" set, pin new installs to the version they get now (committed at once). Returns that
+    version, or None when nothing was pinned (a version is chosen already, or no installer zip exists yet)."""
+    if ai.installer_setting(db):
+        return None
+    try:
+        current = ai.latest(ai.installer_dirs(settings))
+    except OSError:
+        current = None
+    if current is None:
+        return None
+    set_setting(db, ai.INSTALLER_VERSION_KEY, current.version, admin)
+    db.commit()
+    return current.version
+
+
+def undo_keep(db: DbDep, admin: User | None) -> None:
+    set_setting(db, ai.INSTALLER_VERSION_KEY, "", admin)
+    db.commit()
+
+
+@router.get("/releases/{version}/roll-out", response_model=RollOutPreviewOut)
+def roll_out_preview(version: str, db: DbDep, settings: SettingsDep, _: SuperAdminDep) -> RollOutPreviewOut:
+    """What "Roll out to all PCs" would do for this Windows release (the confirm dialog's numbers)."""
+    if au.parse_version(version) is None:
+        raise ApiError(422, "validation_error", "version must look like 1.2.3")
+    pv = agent_auto.rollout_preview(db, settings, version)
+    return RollOutPreviewOut(**pv.__dict__)
+
+
+@router.post("/releases/{version}/roll-out", response_model=RollOutOut)
+def roll_out_release(
+    version: str, request: Request, db: DbDep, settings: SettingsDep, admin: SuperAdminStepUpDep
+) -> RollOutOut:
+    """ "Roll out to all PCs" after an upload (request 142): new installs get this version and automatic updates
+    (turned on when off) take it pilot -> 25 % -> all; trading PCs wait for the market close; the run pauses itself on
+    a refused package or too many failures. Super admin + "confirm it's you"; audited."""
+    if au.parse_version(version) is None:
+        raise ApiError(422, "validation_error", "version must look like 1.2.3")
+    before_version = ai.installer_setting(db) or None
+    before_auto = agent_auto.load_config(db).enabled
+    try:
+        pv = agent_auto.roll_out(db, settings, version, admin)
+    except agent_auto.AutoError as exc:
+        raise _auto_error(exc) from exc
+    audit.record(
+        db,
+        request,
+        admin,
+        "agent_update.roll_out",
+        None,
+        None,
+        {
+            "version": version,
+            "new_installs_from": before_version,
+            "automatic_turned_on": not before_auto,
+            "pcs": pv.pcs,
+            "trading_pcs": pv.trading_pcs,
+            "pilots": pv.pilots,
+        },
+    )
+    first = f"{pv.pilots} pilot device(s) first" if pv.pilots else "25 % of the PCs first"
+    on = "" if before_auto else " Automatic updates were turned on."
+    return RollOutOut(
+        version=version,
+        message=f"{version} is rolling out to {pv.pcs} PC(s): {first}, then the rest.{on}",
     )
 
 

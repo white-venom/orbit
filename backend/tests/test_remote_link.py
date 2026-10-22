@@ -138,6 +138,25 @@ def _with(db: Session, d: Device, rep: dict[str, Any]) -> Device:
 # ---- the state and its reasons ---------------------------------------------------------------------------------------
 
 
+def test_checking_remote_control_right_after_start_up(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """O78: just after Orbit starts, a PC connected within a day shows "checking remote control…" (not broken), not
+    "not connected"; after 10 minutes with a MeshCentral sync since start-up, the plain state again."""
+    import app.remote as remote
+
+    now = utcnow()
+    d = pc(db)
+    node(db, NODE, online=False, last_connect_at=now - timedelta(hours=1))
+    monkeypatch.setattr(remote, "STARTED_AT", now - timedelta(minutes=2))
+    link = link_state(db, d)
+    assert link.checking is True and link.broken is False and "Checking remote control" in (link.reason or "")
+    ml = remote.mesh_link(db, d)
+    assert ml.checking is True and ml.online is False and "Checking" in (ml.reason or "")
+    monkeypatch.setattr(remote, "STARTED_AT", now - timedelta(minutes=20))  # synced since (the node row is new)
+    assert link_state(db, d).checking is False and remote.mesh_link(db, d).checking is False
+    monkeypatch.setattr(remote, "STARTED_AT", None)  # tests and old callers: never "checking"
+    assert link_state(db, d).broken is True
+
+
 def test_mesh_id_hash_matches_the_agent() -> None:
     assert mesh_id_hash(SAMPLE_MESH) == SAMPLE_HASH
     assert mesh_id_hash(None) is None and mesh_id_hash("mesh//!!") is None and mesh_id_hash("mesh//") is None

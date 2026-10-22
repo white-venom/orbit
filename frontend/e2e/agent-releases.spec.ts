@@ -6,7 +6,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ADMIN, apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage } from './helpers'
+import { ADMIN, apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, openAllSections, screenshot, settle, watchPage } from './helpers'
 
 const API_PORT = process.env.ORBIT_E2E_API_PORT ?? '8050'
 const E2E_DIR = join(tmpdir(), 'orbit-e2e')
@@ -59,6 +59,7 @@ test.describe('agent releases', () => {
     await page.goto('/admin/agent-updates')
     await expect(page.getByRole('heading', { level: 1, name: 'Agent updates' })).toBeVisible()
     await settle(page)
+    await openAllSections(page) // the sections are drop-downs (request 145)
     const card = page.getByRole('region', { name: 'Releases' })
     await expect(page.getByText('Orbit checks the signature with the key the PCs trust; it never signs anything itself.').first()).toBeVisible()
     const table = page.getByRole('table', { name: 'Agent releases' })
@@ -67,12 +68,13 @@ test.describe('agent releases', () => {
     await expect(row(table, '0.2.0')).toContainText('No installer zip')
 
     // ---- a tampered release: asks "confirm it's you" once, then refused with a plain reason
-    await page.getByRole('button', { name: 'Upload release' }).click()
-    const dlg = page.getByRole('dialog', { name: 'Upload a release' })
+    await card.getByRole('button', { name: 'Upload release' }).click() // scoped: the Agent versions section has one too
+    const dlg = page.getByRole('dialog', { name: 'Upload release' })
     await expect(dlg).toBeVisible()
+    await dlg.getByRole('radio', { name: /Upload a signed release file/ }).check()
     await dlg.getByRole('button', { name: 'Upload' }).click()
     await expect(dlg.getByText('Choose the release file (Orbit-Release-<version>.zip)')).toBeVisible()
-    await dlg.getByLabel('Release file').setInputFiles(TAMPERED)
+    await dlg.getByLabel('Release file', { exact: true }).setInputFiles(TAMPERED)
     await bothThemes(page, 'upload release dialog')
     watch.allow(/^\/api\/agent-updates\/releases\/preflight$/, 403)
     watch.allow(/^\/api\/agent-updates\/releases$/, 422)
@@ -85,14 +87,27 @@ test.describe('agent releases', () => {
     await expect(table.getByText('0.0.8', { exact: true })).toHaveCount(0)
 
     // ---- the signed release (the 5-minute confirmation still holds: no second password)
-    await dlg.getByLabel('Release file').setInputFiles(GOOD)
+    await dlg.getByRole('button', { name: 'Back' }).click()
+    await dlg.getByLabel('Release file', { exact: true }).setInputFiles(GOOD)
     await expect(dlg).toContainText('agent 0.0.7')
     await dlg.getByRole('button', { name: 'Upload' }).click()
     await expect(dlg.getByRole('status')).toContainText('Release 0.0.7 uploaded and checked.')
     await expect(dlg.getByRole('status')).toContainText('installer SHA-256')
-    await dlg.getByRole('button', { name: 'Done' }).click()
+    // Request 142: the upload alone changes nothing (new installs stay on 0.0.5); the admin chooses what comes next.
+    await expect(dlg.getByRole('status')).toContainText('Nothing changes on the PCs yet')
+    await dlg.getByRole('button', { name: 'Roll out to all PCs' }).click()
+    const roll = page.getByRole('dialog', { name: 'Roll out 0.0.7 to all PCs?' })
+    await expect(roll).toContainText('PC Helper 0.0.7')
+    await expect(roll).toContainText('It pauses by itself')
+    await roll.getByRole('button', { name: 'Back' }).click()
+    await dlg.getByRole('button', { name: 'Upload only' }).click()
     await expect(dlg).toHaveCount(0)
+    expect((await installerInUse(page)).version).toBe('0.0.5')
+    // "Always use the newest" again, so the rest of this test sees 0.0.7 as the version for new installs.
+    await card.getByRole('button', { name: 'Always use the newest' }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'New installs now get the newest installer' })).toBeVisible()
 
+    await openAllSections(page) // Releases was open only because of the warning; it closes by itself once that is gone
     const r7 = row(table, '0.0.7')
     await expect(r7).toContainText('Signed')
     await expect(r7).toContainText('Uploaded here')
@@ -102,8 +117,9 @@ test.describe('agent releases', () => {
     expect((await installerInUse(page)).version).toBe('0.0.7')
 
     // ---- the same file again: idempotent
-    await page.getByRole('button', { name: 'Upload release' }).click()
-    await dlg.getByLabel('Release file').setInputFiles(GOOD)
+    await card.getByRole('button', { name: 'Upload release' }).click()
+    await dlg.getByRole('radio', { name: /Upload a signed release file/ }).check()
+    await dlg.getByLabel('Release file', { exact: true }).setInputFiles(GOOD)
     await dlg.getByRole('button', { name: 'Upload' }).click()
     await expect(dlg.getByRole('status')).toContainText('Release 0.0.7 was already uploaded. Nothing changed.')
     await dlg.getByRole('button', { name: 'Done' }).click()
@@ -149,6 +165,7 @@ test.describe('agent releases', () => {
     rmSync(join(UPLOADED, 'Orbit-Agent-Installer-0.0.7.zip'), { force: true })
     await page.reload()
     await settle(page)
+    await openAllSections(page)
     await expect(card.getByText('Check the installer for new installs')).toBeVisible()
     await expect(card).toContainText('The installer 0.0.7 chosen for new installs is no longer on the Orbit server.')
     await expect(row(table, '0.0.7')).toContainText('No installer zip')

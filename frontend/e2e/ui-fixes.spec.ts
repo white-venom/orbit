@@ -3,7 +3,7 @@
 // tables that fit their cards at 1440 px, Agent updates wording and the Firewalls empty state.
 // axe in light and dark, English only, 375 px.
 import { expect, test, type Page } from '@playwright/test'
-import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage } from './helpers'
+import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage, openAllSections } from './helpers'
 
 async function a11yBothThemes(page: Page, label: string) {
   await page.mouse.move(0, 0)
@@ -227,6 +227,7 @@ test.describe('Live-audit fixes', () => {
     const watch = watchPage(page)
     await page.goto('/admin/agent-updates')
     await settle(page)
+    await openAllSections(page)
     await expect(page.getByText('Not checking in', { exact: true }).first()).toBeVisible()
     await expect(page.getByText('No update planned', { exact: true }).first()).toBeVisible()
     await page.getByRole('combobox', { name: 'Filter by status' }).selectOption('not_checking_in')

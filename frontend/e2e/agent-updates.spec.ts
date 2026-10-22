@@ -2,7 +2,7 @@
 // resume, a signed rollback with a smaller share that is then widened, device states with their reasons, the
 // agent API contract, audit entries, and staff access (hidden + 403). axe in light and dark, 375 px, English only.
 import { expect, test, type Page } from '@playwright/test'
-import { ADMIN, apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage } from './helpers'
+import { ADMIN, apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, screenshot, settle, watchPage, openAllSections } from './helpers'
 
 async function bothThemes(page: Page, label: string) {
   for (const theme of ['light', 'dark'] as const) {
@@ -37,6 +37,7 @@ test.describe('agent updates', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Agent updates' })).toBeVisible()
     await settle(page)
 
+    await openAllSections(page)
     const versions = page.getByRole('table', { name: 'Published agent versions' })
     await expect(versions.getByRole('row', { name: /0\.2\.0/ })).toContainText('Latest')
     await expect(versions.getByRole('button', { name: 'Roll back to 0.1.0' })).toBeVisible()

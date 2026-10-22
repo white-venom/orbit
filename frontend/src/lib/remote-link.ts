@@ -25,6 +25,8 @@ const SHORT: Record<RemoteLinkState, string> = {
 
 /** The header chip, or null when there is nothing to say (it works, the PC is off, or remote control never applies). */
 export function remoteLinkChip(link: RemoteLink | null | undefined): StatusView | null {
+  // O78: right after Orbit starts, it is still reading MeshCentral's list: "checking", not "not connected".
+  if (link?.checking && link.applies) return { kind: 'unknown', label: 'Checking remote control…' }
   if (!link || !link.applies || !link.broken) return null
   if (link.state === 'blocked' && (link.antivirus === 'yes' || link.antivirus === 'likely')) {
     return { kind: 'crit', label: 'Remote control: blocked by antivirus' }

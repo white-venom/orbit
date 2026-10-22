@@ -6,7 +6,11 @@ Overview card (routers/alerts.py /alerts/health).
   monitoring_missing set, everywhere fleet_live() is used, so it is never counted or shown as Offline.
 - PC Helper updater silent: the updater checks in every 15 minutes; online for over an hour without a check-in.
 - PC Helper update failed, refused (bad signature or hash) or stuck at "started".
+- PC Helper never checked in (request 142): online, remote control connected, no updater check-in at all for an hour.
+- Orbit Doctor repair waiting a day (request 142, app/orbit_doctor.py): an Orbit Doctor check reached its 24 h wait.
 - Online but remote control down: the existing rule pc.remote_link (app/alerts.py), shown in the same group.
+The monitoring-missing, updater-silent and never-checked-in alerts get the autofix ladder (app/monitoring_autofix.py)
+and say in their text what it already tried.
 """
 
 from __future__ import annotations
@@ -33,6 +37,9 @@ MISSING_SINCE = "alerts.monitoring_missing_since"  # AppSetting row: {device id:
 # updater's next check-in (request 122): no "monitoring missing" alert, and no autofix, while an install runs or within
 # this long after its last report (audit 22 Oct 2026, finding 5).
 UPDATE_QUIET = timedelta(minutes=30)
+# Request 142: an online Windows PC with remote control whose updater never checked in for this long (PRIYANSHU-IT).
+UPDATER_NEVER_FOR = timedelta(hours=1)
+RULE_MM = "health.monitoring_missing"
 
 
 def updating_ids(db: Session, ids: list[int], now: datetime) -> set[int]:
@@ -104,10 +111,79 @@ def _online_since(db: Session, ids: list[int]) -> dict[int, datetime]:
     return {dev_id: as_utc(at) for dev_id, kind, at in rows if kind == "device_online" and dev_id is not None}
 
 
+AUTOFIX_WORDS = (
+    " Orbit restarts its services and then repairs PC Helper by itself (trading PCs after the market close); you can "
+    "also use Repair PC Helper on its page now."
+)
+
+
+def _tried(db: Session, key: str, rule: str) -> str:
+    """What the autofix ladder already did for this alert (app/monitoring_autofix.py), as a sentence to append."""
+    try:
+        from .monitoring_autofix import tried_text
+
+        text = tried_text(db, key, rule)
+    except Exception:  # the alert text must never break the sync
+        log.warning("autofix note skipped", exc_info=True)
+        return ""
+    return f" {text}" if text else ""
+
+
+def _never_alerts(db: Session, devices: list[Device], have_row: set[int], now: datetime) -> dict[str, Any]:
+    """ "PC Helper never checked in" (request 142, PRIYANSHU-IT): an approved, online Windows PC with the Orbit agent
+    and connected remote control, without any updater check-in, for UPDATER_NEVER_FOR since it came online (or was
+    approved). Its updater is missing or broken (an install from before the updater, or one cut off half-way)."""
+    from .linux import is_linux
+    from .rdp_clients import is_rdp_only
+    from .remote import NO_REMOTE_TYPES
+    from .remote_link import MeshView
+
+    cands = [
+        d
+        for d in devices
+        if d.id not in have_row
+        and d.state == "approved"
+        and d.discovered_by == "agent"
+        and d.type not in NO_REMOTE_TYPES
+        and d.mesh_node_id
+        and d.last_online_state == "online"
+        and not is_linux(d)
+        and not is_rdp_only(d)
+    ]
+    if not cands:
+        return {}
+    view = MeshView.load(db, now)
+    if not view.fresh:
+        return {}
+    cands = [d for d in cands if view.online(d.mesh_node_id)]
+    came_online = _online_since(db, [d.id for d in cands])
+    want: dict[str, Any] = {}
+    for d in cands:
+        starts = [t for t in (came_online.get(d.id), d.approved_at, d.created_at) if t is not None]
+        since = max(as_utc(t) for t in starts) if starts else now
+        if now - since <= UPDATER_NEVER_FOR:
+            continue
+        key = f"updater_never:{d.id}"
+        want[key] = dict(
+            severity="warning",
+            title=f"PC Helper never checked in on {d.hostname}",
+            summary=(
+                "The PC is on and remote control works, but its PC Helper updater has never checked in with Orbit, "
+                "so updates and repairs can't reach it (an old PC Helper without the updater, or an install cut off "
+                "half-way). Use Repair PC Helper on its page; Orbit also does it by itself (trading PCs after the "
+                "market close)." + _tried(db, key, "health.updater_never")
+            )[:1000],
+            detail={"version": d.agent_version, "online_since": iso(since)},
+            device_id=d.id,
+            room_id=d.room_id,
+        )
+    return want
+
+
 def _updater_alerts(db: Session, devices: list[Device], now: datetime) -> tuple[dict[str, Any], dict[str, Any]]:
     """(silent, failed) wanted alerts. Silent: online now, and no check-in for an hour counted from the later of
     the last check-in and the time the PC came online (a PC just switched on gets its first 5 minutes). Devices
-    whose updater never checked in have no row and no alert (an older install without the updater)."""
+    whose updater never checked in have no row: "PC Helper never checked in" (_never_alerts) covers them."""
     by_id = {d.id: d for d in devices}
     rows = (
         list(db.scalars(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id.in_(list(by_id))))) if by_id else []
@@ -123,12 +199,16 @@ def _updater_alerts(db: Session, devices: list[Device], now: datetime) -> tuple[
             last = as_utc(r.last_check_at)
             since = max(last, came_online.get(d.id, last))
             if now - since > UPDATER_SILENT_FOR:
-                silent[f"updater_silent:{d.id}"] = dict(
+                key = f"updater_silent:{d.id}"
+                silent[key] = dict(
                     severity="warning",
                     title=f"PC Helper updater silent on {d.hostname}",
-                    summary="The PC is on, but its updater has not checked in with Orbit for over an hour (it "
-                    "should every 15 minutes). Updates and repairs can't reach it. Restart Orbit services on the PC, "
-                    "or run Orbit Setup again.",
+                    summary=(
+                        "The PC is on, but its updater has not checked in with Orbit for over an hour (it should "
+                        "every 15 minutes). Updates and repairs can't reach it."
+                        + AUTOFIX_WORDS
+                        + _tried(db, key, "health.updater_silent")
+                    )[:1000],
                     detail={"last_check_at": iso(last), "version": r.reported_version or d.agent_version},
                     **base,
                 )
@@ -180,12 +260,14 @@ def _missing_alerts(db: Session, devices: list[Device], provider: Any, now: date
         if now - as_utc(first) < MONITORING_MISSING_FOR or dev_id in busy:
             continue
         d = by_id[dev_id]
-        want[f"monitoring_missing:{dev_id}"] = dict(
+        key = f"monitoring_missing:{dev_id}"
+        want[key] = dict(
             severity="warning",
             title=f"{d.hostname} is online, monitoring agent missing",
-            summary="Remote control (MeshCentral) is connected, but the monitoring agent (Zabbix) sends nothing, so "
-            "Orbit has no CPU, users, internet or software data for it. Run Orbit Setup again on the PC, or start the "
-            '"Zabbix Agent 2" service.',
+            summary=(
+                "Remote control (MeshCentral) is connected, but the monitoring agent (Zabbix) sends nothing, so "
+                "Orbit has no CPU, users, internet or software data for it." + AUTOFIX_WORDS + _tried(db, key, RULE_MM)
+            )[:1000],
             device_id=d.id,
             room_id=d.room_id,
             at=first,
@@ -212,6 +294,32 @@ def sync_alerts(db: Session, devices: list[Device], now: datetime, provider: Any
             _reconcile(db, "health.update_failed", failed, reason="The PC reported a new update result")
     except Exception:
         log.exception("PC Helper updater alerts skipped")
+    try:
+        with db.begin_nested():
+            ids = [d.id for d in devices]
+            have = (
+                {
+                    int(i)
+                    for i in db.scalars(select(AgentUpdateStatus.device_id).where(AgentUpdateStatus.device_id.in_(ids)))
+                }
+                if ids
+                else set()
+            )
+            never = _never_alerts(db, devices, have, now)
+            _reconcile(
+                db, "health.updater_never", never, reason="The updater checked in (or the PC is off, or remote is off)"
+            )
+    except Exception:
+        log.exception("PC Helper never-checked-in alerts skipped")
+    try:
+        with db.begin_nested():
+            from .orbit_doctor import backoff_alerts
+
+            _reconcile(
+                db, "health.doctor_backoff", backoff_alerts(devices, now), reason="Orbit Doctor's check works again"
+            )
+    except Exception:
+        log.exception("Orbit Doctor alerts skipped")
     if provider is None:
         return
     try:
