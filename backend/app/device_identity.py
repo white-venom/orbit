@@ -124,7 +124,22 @@ def unique_move(db: Session, device: Device, host_name: str, bound_name: str | N
     return None
 
 
-def record_unique_move(db: Session, device: Device, old_name: str | None, new_name: str) -> None:
+def record_unique_move(
+    db: Session, device: Device, old_name: str | None, new_name: str, old_host_id: str | None = None
+) -> None:
+    """The move event, and the old plain-named host written down as "ignored" (like an admin's "Use the new agent"):
+    once the PC's vouch runs out (off overnight), that host's stale data must not open a new "Two agents" claim, and a
+    keyless placeholder from it must not become a second, pending device (audit 22 Oct 2026, findings 1 and 2)."""
+    if old_host_id:
+        now = utcnow()
+        old = _claim(db, device, KIND_HOST, old_host_id)
+        if old is None:
+            old = DeviceIdentityClaim(device_id=device.id, kind=KIND_HOST, claim_key=old_host_id, first_seen_at=now)
+            old.zabbix_host_id = old_host_id
+            old.host_name = (old_name or "")[:128] or None
+            old.ips = []
+            db.add(old)
+        old.status, old.resolved_at, old.resolved_by, old.updated_at = "ignored", now, "Orbit", now
     db.add(
         Event(
             severity="info",
@@ -134,6 +149,56 @@ def record_unique_move(db: Session, device: Device, old_name: str | None, new_na
             room_id=device.room_id,
         )
     )
+
+
+def left_behind_host(db: Session, host_id: str) -> bool:
+    """A Zabbix host a device left behind (its claim was ignored or accepted) and doesn't use now: its data never
+    makes a new device (audit 22 Oct 2026, finding 2: the old plain-named host turned into a pending "ORBIT-LAB-05"
+    once Zabbix stopped returning its inventory)."""
+    rows = db.execute(
+        select(Device.zabbix_host_id)
+        .join(DeviceIdentityClaim, DeviceIdentityClaim.device_id == Device.id)
+        .where(
+            DeviceIdentityClaim.kind == KIND_HOST,
+            DeviceIdentityClaim.claim_key == host_id,
+            DeviceIdentityClaim.status.in_(("ignored", "accepted")),
+        )
+    ).all()
+    return any(bound != host_id for (bound,) in rows)
+
+
+def settle_own_host_claims(db: Session, now: datetime | None = None) -> int:
+    """Closes open "Two agents claim to be ..." claims about the Zabbix host the device already uses. They are left
+    over when the new unique-named host (request 122) was seen a few minutes before the PC's updater vouched for it:
+    the sync then raised a claim, and a minute later moved the device to that same host (22 Oct 2026, the 0.7.1
+    rollout). A claim about a device's own host means nothing. Returns how many were closed."""
+    now = now or utcnow()
+    rows = list(
+        db.scalars(
+            select(DeviceIdentityClaim)
+            .join(Device, Device.id == DeviceIdentityClaim.device_id)
+            .where(
+                DeviceIdentityClaim.kind == KIND_HOST,
+                DeviceIdentityClaim.status == "open",
+                DeviceIdentityClaim.claim_key == Device.zabbix_host_id,
+            )
+        )
+    )
+    for claim in rows:
+        claim.status, claim.resolved_at, claim.resolved_by, claim.updated_at = "accepted", now, "Orbit", now
+        device = db.get(Device, claim.device_id)
+        if device is not None:
+            db.add(
+                Event(
+                    severity="info",
+                    kind="identity_settled",
+                    title=f"{device.hostname}: the second agent was this PC under its new Zabbix name "
+                    f"{claim.host_name or claim.claim_key}; closed by itself"[:255],
+                    device_id=device.id,
+                    room_id=device.room_id,
+                )
+            )
+    return len(rows)
 
 
 def _ipv4s(ips: list[dict[str, Any]] | None) -> list[str]:

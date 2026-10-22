@@ -61,6 +61,58 @@ def test_without_the_vouch_it_stays_a_claim(db: Session) -> None:  # noqa: F811
     assert the_device(db).zabbix_host_id == "A"
 
 
+def test_a_claim_raised_before_the_vouch_closes_after_the_move(db: Session) -> None:  # noqa: F811
+    """22 Oct 2026 (0.7.1 rollout): the unique host showed up a few minutes before the updater's check-in vouched for
+    it, so a "Two agents" claim opened; the move a minute later left it open, naming the host now in use."""
+    from app.models import DeviceIdentityClaim
+
+    w = World()
+    w.add("A", "HO-R1-PC05")
+    w.sync(db)
+    d = the_device(db)
+    approve(db, d)
+    w.add("B", f"HO-R1-PC05-{SUFFIX}")
+    assert w.sync(db).conflicts == 1  # not vouched yet: a claim, the device stays on A
+    assert identity.open_claims(db, the_device(db))
+    _vouch(db, d.id)  # the updater checks in with zbx_unique
+    w.sync(db)
+    d = the_device(db)
+    assert d.zabbix_host_id == "B"
+    assert identity.open_claims(db, d) == []  # the claim about B (its own host now) closed by itself
+    claim = db.query(DeviceIdentityClaim).filter_by(device_id=d.id, claim_key="B").one()
+    assert claim.status == "accepted" and claim.resolved_by == "Orbit"
+    assert len(events(db, "identity_settled")) == 1
+    w.sync(db)  # later syncs: nothing reopens, no second event
+    assert identity.open_claims(db, the_device(db)) == [] and len(events(db, "identity_settled")) == 1
+
+
+def test_the_old_host_stays_quiet_after_the_vouch_runs_out_and_makes_no_new_device(db: Session) -> None:  # noqa: F811
+    """Audit 22 Oct 2026, findings 1 and 2: after the move the PC is off overnight (no vouch), its old plain-named
+    host still holds the key: no new "Two agents" claim; once Zabbix drops that inventory, no pending duplicate."""
+    from sqlalchemy import func, select
+
+    from app.models import Device
+
+    w = World()
+    w.add("A", "HO-R1-PC05")
+    w.sync(db)
+    d = the_device(db)
+    approve(db, d)
+    _vouch(db, d.id)
+    w.add("B", f"HO-R1-PC05-{SUFFIX}")
+    w.sync(db)
+    assert the_device(db).zabbix_host_id == "B"
+    row = db.query(AgentUpdateStatus).filter_by(device_id=d.id).one()
+    row.last_check_at = utcnow() - timedelta(hours=12)  # the vouch ran out
+    db.commit()
+    w.sync(db)
+    assert identity.open_claims(db, the_device(db)) == []
+    assert events(db, "duplicate_device") == [] and the_device(db).zabbix_host_id == "B"
+    w.add("A", "HO-R1-PC05", key="")  # Zabbix no longer returns the old host's inventory
+    w.sync(db)
+    assert db.scalar(select(func.count()).select_from(Device)) == 1
+
+
 def test_an_old_vouch_does_not_count(db: Session) -> None:  # noqa: F811
     w = World()
     w.add("A", "HO-R1-PC05")
