@@ -399,12 +399,15 @@ def _profiles_out(db: Session, scope: Scope, profiles: list[RestrictionProfile])
         raw = p.settings if isinstance(p.settings, dict) else {}
         settings = {}
         for key in rx.SETTING_KEYS:
-            e = rx.stored_entry(key, raw[key]) if key in raw else {"mode": "off", "value": rx.BY_KEY[key].values[0]}
+            given = rx.profile_entry(raw, key)
+            e = rx.stored_entry(key, given) if given is not None else {"mode": "off", "value": rx.BY_KEY[key].values[0]}
             settings[key] = {
                 "mode": e["mode"],
                 "value": e["value"],
                 "ssids": e.get("ssids", []),
                 "sites": e.get("sites", []),
+                "items": e.get("items"),
+                "custom": e.get("custom", []),
             }
         out.append(
             ProfileOut(
@@ -890,6 +893,14 @@ def _unlock_out(u: RestrictionUnlock, d: Device, now: datetime, can_end: bool, j
     )
 
 
+def _program_fields(key: str, raw: dict[str, Any]) -> dict[str, Any]:
+    """items / custom of a remote_tools / cloud_drives entry for the API (checked like a stored entry)."""
+    if key not in rx.PROGRAM_SETTINGS:
+        return {}
+    e = rx.stored_entry(key, raw)
+    return {"items": e.get("items"), "custom": e.get("custom", [])}
+
+
 def _exception_out(e: RestrictionException, d: Device, can_change: bool) -> ExceptionOut:
     _, bname, _, rname = _where(d)
     return ExceptionOut(
@@ -905,6 +916,7 @@ def _exception_out(e: RestrictionException, d: Device, can_change: bool) -> Exce
         value_label=rx.value_label(e.setting, e.value),
         ssids=list(e.ssids or []),
         sites=list(e.sites or []),
+        **_program_fields(e.setting, rx.exception_entry(e)),
         note=e.note,
         created_by=e.created_by,
         created_at=e.created_at,
@@ -964,6 +976,8 @@ def device_restrictions(device_id: int, db: DbDep, scope: ScopeDep, user: ReadDe
                 value=s["value"],
                 ssids=list(s.get("ssids") or []),
                 sites=list(s.get("sites") or []),
+                items=s.get("items"),
+                custom=list(s.get("custom") or []),
                 source=s["source"],
                 source_label=rx.SOURCE_LABELS.get(s["source"], s["source"]),
                 note=s.get("note"),
@@ -1115,6 +1129,7 @@ def set_exception(
         db.add(e)
     e.mode, e.value, e.ssids, e.note = entry["mode"], entry["value"], entry.get("ssids", []), note
     e.sites = entry.get("sites", [])
+    e.programs = rx.exception_programs(entry) if body.setting in rx.PROGRAM_SETTINGS else None
     e.until = until
     e.created_by = target.user.username
     e.created_at = now

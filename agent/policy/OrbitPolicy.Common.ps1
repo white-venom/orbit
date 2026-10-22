@@ -30,9 +30,10 @@ $script:PolicySettings = [ordered]@{
     clipboard_log     = @('off', 'metadata', 'preview')   # record-only: what the tray's copy report keeps (see below)
     remote_tools      = @('allowed', 'blocked')
     wifi_office_only  = @('off', 'on')
-    tethering         = @('allowed', 'blocked')
+    tethering         = @('allowed', 'blocked')   # internet from a phone over USB (request 143: the PC's hotspot is its own setting)
+    hotspot           = @('allowed', 'blocked')   # this PC's own mobile hotspot and Internet Connection Sharing
     cloud_drives      = @('allowed', 'blocked')
-    websites          = @('block', 'allow')   # + lists: sites (block these / allow only these) and always_allow
+    websites         = @('block', 'allow')   # + lists: sites (block these / allow only these) and always_allow
     screen_lock       = @('off')    # or the minutes '1'..'120' as a string; a smaller number is stricter
 }
 # The most permissive value of each setting. Enforcing it never writes or deletes anything of its own: Orbit only puts
@@ -40,7 +41,7 @@ $script:PolicySettings = [ordered]@{
 $script:PolPermissive = @{
     usb_storage = 'allowed'; cd_dvd = 'allowed'; phones_storage = 'allowed'; autorun = 'allowed'; downloads = 'allowed'; uploads = 'allowed'
     rdp_clipboard = 'allowed'; rdp_drives = 'allowed'; rdp_devices = 'allowed'; clipboard_history = 'allowed'; remote_tools = 'allowed'
-    wifi_office_only = 'off'; tethering = 'allowed'; cloud_drives = 'allowed'; screen_lock = 'off'; clipboard_log = 'metadata'
+    wifi_office_only = 'off'; tethering = 'allowed'; hotspot = 'allowed'; cloud_drives = 'allowed'; screen_lock = 'off'; clipboard_log = 'metadata'
     websites = 'none'   # no value of its own: an empty block list is handled in Get-OrbitDesired
 }
 # Record-only settings block nothing: they only tell the tray app what its copy report keeps (docs/clipboard-report.md).
@@ -74,40 +75,84 @@ $script:TetherIds    = [ordered]@{ '9001' = 'USB\Class_E0&SubClass_01&Prot_03'; 
 # this field (manage-bde -SetIdentifier), every PC writes only to drives that carry it.
 $script:CompanyDriveId = 'ORBIT'
 $script:DownloadValues = @{ allowed = 0; block_malware = 4; block_programs = 1; block_all = 3 }   # Chromium DownloadRestrictions
-# Programs blocked by name (process name = file name without .exe, lower case) -> what the report shows.
-$script:PolicyPrograms = [ordered]@{
+# The built-in program lists of remote_tools and cloud_drives (request 143): one entry per program the dashboard can tick.
+# Key = the stable name the server sends in a setting's "items" (none sent = every program here). The server keeps the
+# same keys and names (backend app/restriction_programs.py; a backend test reads this block and fails when they differ).
+#   name    what the dashboard and the reports show
+#   group   remote | torrent | cloud (the dashboard's sub-heading)
+#   exe     process / file names, lower case, no .exe (AppLocker deny rule + program guard; a renamed copy is matched
+#           by the file's own OriginalFilename too)
+#   product start of the file's product name, lower case (a renamed or portable copy, e.g. AnyDesk saved as ad.exe)
+# OneDrive has no program here: Windows' own OneDrive policy (DisableFileSyncNGSC) stops its sync. Windows' own Quick
+# Assist and Remote Desktop (mstsc) are not on the list, nor is MeshCentral (Orbit's own remote control).
+# catalog:begin
+$script:PolicyCatalog = [ordered]@{
     remote_tools = [ordered]@{
-        'anydesk' = 'AnyDesk'; 'teamviewer' = 'TeamViewer'; 'teamviewer_service' = 'TeamViewer'; 'tv_w32' = 'TeamViewer'; 'tv_x64' = 'TeamViewer'
-        'teamviewer_desktop' = 'TeamViewer'; 'ultraviewer' = 'UltraViewer'; 'ultraviewer_desktop' = 'UltraViewer'; 'ultraviewer_service' = 'UltraViewer'
-        'rustdesk' = 'RustDesk'; 'utorrent' = 'uTorrent'; 'utorrentie' = 'uTorrent'; 'bittorrent' = 'BitTorrent'; 'bittorrentie' = 'BitTorrent'
-        'qbittorrent' = 'qBittorrent'; 'vuze' = 'Vuze'; 'azureus' = 'Vuze'; 'deluge' = 'Deluge'; 'deluged' = 'Deluge'
-        'transmission-qt' = 'Transmission'; 'transmission-daemon' = 'Transmission'; 'tixati' = 'Tixati'; 'bitcomet' = 'BitComet'; 'frostwire' = 'FrostWire'
-        # More remote-control tools (request 141): Chrome Remote Desktop, ToDesk, Splashtop, ScreenConnect, Radmin, VNC,
-        # Supremo, Ammyy, AeroAdmin, NoMachine, Parsec, DWService, LogMeIn, Zoho Assist. Windows' own Quick Assist and
-        # Remote Desktop (mstsc) are not on the list, nor is MeshCentral (Orbit's own remote control).
-        'remoting_host' = 'Chrome Remote Desktop'; 'remote_assistance_host' = 'Chrome Remote Desktop'; 'todesk' = 'ToDesk'
-        'todesk_service' = 'ToDesk'; 'srstreamer' = 'Splashtop'; 'srserver' = 'Splashtop'; 'strwinclt' = 'Splashtop'
-        'screenconnect.windowsclient' = 'ScreenConnect'; 'screenconnect.clientservice' = 'ScreenConnect'; 'radmin' = 'Radmin'
-        'rserver3' = 'Radmin'; 'vncviewer' = 'VNC'; 'vncserver' = 'VNC'; 'winvnc' = 'VNC'; 'tvnserver' = 'VNC'; 'tvnviewer' = 'VNC'
-        'supremo' = 'Supremo'; 'supremoservice' = 'Supremo'; 'aa_v3' = 'Ammyy Admin'; 'aeroadmin' = 'AeroAdmin'
-        'nxplayer' = 'NoMachine'; 'nxservice64' = 'NoMachine'; 'parsecd' = 'Parsec'; 'dwagent' = 'DWService'
-        'logmein' = 'LogMeIn'; 'lmiguardiansvc' = 'LogMeIn'; 'zaservice' = 'Zoho Assist'
+        'anydesk'               = @{ name = 'AnyDesk'; group = 'remote'; exe = @('anydesk'); product = @('anydesk') }
+        'teamviewer'            = @{ name = 'TeamViewer'; group = 'remote'; exe = @('teamviewer', 'teamviewer_service', 'tv_w32', 'tv_x64', 'teamviewer_desktop'); product = @('teamviewer') }
+        'ultraviewer'           = @{ name = 'UltraViewer'; group = 'remote'; exe = @('ultraviewer', 'ultraviewer_desktop', 'ultraviewer_service'); product = @('ultraviewer') }
+        'rustdesk'              = @{ name = 'RustDesk'; group = 'remote'; exe = @('rustdesk'); product = @('rustdesk') }
+        'chrome_remote_desktop' = @{ name = 'Chrome Remote Desktop'; group = 'remote'; exe = @('remoting_host', 'remote_assistance_host'); product = @('chrome remote desktop') }
+        'todesk'                = @{ name = 'ToDesk'; group = 'remote'; exe = @('todesk', 'todesk_service'); product = @('todesk') }
+        'splashtop'             = @{ name = 'Splashtop'; group = 'remote'; exe = @('srstreamer', 'srserver', 'strwinclt'); product = @('splashtop') }
+        'screenconnect'         = @{ name = 'ScreenConnect'; group = 'remote'; exe = @('screenconnect.windowsclient', 'screenconnect.clientservice'); product = @('screenconnect', 'connectwise control') }
+        'radmin'                = @{ name = 'Radmin'; group = 'remote'; exe = @('radmin', 'rserver3'); product = @('radmin') }
+        'vnc'                   = @{ name = 'VNC'; group = 'remote'; exe = @('vncviewer', 'vncserver', 'winvnc', 'tvnserver', 'tvnviewer'); product = @('realvnc', 'vnc viewer', 'vnc server', 'tightvnc', 'ultravnc', 'tigervnc') }
+        'supremo'               = @{ name = 'Supremo'; group = 'remote'; exe = @('supremo', 'supremoservice'); product = @('supremo') }
+        'ammyy'                 = @{ name = 'Ammyy Admin'; group = 'remote'; exe = @('aa_v3'); product = @('ammyy') }
+        'aeroadmin'             = @{ name = 'AeroAdmin'; group = 'remote'; exe = @('aeroadmin'); product = @('aeroadmin') }
+        'nomachine'             = @{ name = 'NoMachine'; group = 'remote'; exe = @('nxplayer', 'nxservice64'); product = @('nomachine') }
+        'parsec'                = @{ name = 'Parsec'; group = 'remote'; exe = @('parsecd'); product = @('parsec') }
+        'dwservice'             = @{ name = 'DWService'; group = 'remote'; exe = @('dwagent'); product = @('dwagent', 'dwservice') }
+        'logmein'               = @{ name = 'LogMeIn'; group = 'remote'; exe = @('logmein', 'lmiguardiansvc'); product = @('logmein') }
+        'zoho_assist'           = @{ name = 'Zoho Assist'; group = 'remote'; exe = @('zaservice'); product = @('zoho assist') }
+        'utorrent'              = @{ name = 'uTorrent'; group = 'torrent'; exe = @('utorrent', 'utorrentie'); product = @('utorrent') }
+        'bittorrent'            = @{ name = 'BitTorrent'; group = 'torrent'; exe = @('bittorrent', 'bittorrentie'); product = @('bittorrent') }
+        'qbittorrent'           = @{ name = 'qBittorrent'; group = 'torrent'; exe = @('qbittorrent'); product = @('qbittorrent') }
+        'vuze'                  = @{ name = 'Vuze'; group = 'torrent'; exe = @('vuze', 'azureus'); product = @('vuze') }
+        'deluge'                = @{ name = 'Deluge'; group = 'torrent'; exe = @('deluge', 'deluged'); product = @('deluge') }
+        'transmission'          = @{ name = 'Transmission'; group = 'torrent'; exe = @('transmission-qt', 'transmission-daemon'); product = @() }
+        'tixati'                = @{ name = 'Tixati'; group = 'torrent'; exe = @('tixati'); product = @('tixati') }
+        'bitcomet'              = @{ name = 'BitComet'; group = 'torrent'; exe = @('bitcomet'); product = @('bitcomet') }
+        'frostwire'             = @{ name = 'FrostWire'; group = 'torrent'; exe = @('frostwire'); product = @('frostwire') }
     }
-    cloud_drives = [ordered]@{ 'googledrivefs' = 'Google Drive'; 'googledrivesync' = 'Google Drive'; 'dropbox' = 'Dropbox' }
+    cloud_drives = [ordered]@{
+        'onedrive'              = @{ name = 'OneDrive'; group = 'cloud'; exe = @(); product = @(); onedrive = $true }
+        'google_drive'          = @{ name = 'Google Drive'; group = 'cloud'; exe = @('googledrivefs', 'googledrivesync'); product = @('google drive') }
+        'dropbox'               = @{ name = 'Dropbox'; group = 'cloud'; exe = @('dropbox'); product = @('dropbox') }
+        'mega'                  = @{ name = 'MEGA'; group = 'cloud'; exe = @('megasync'); product = @('megasync') }
+        'box'                   = @{ name = 'Box Drive'; group = 'cloud'; exe = @('box'); product = @() }
+        'pcloud'                = @{ name = 'pCloud'; group = 'cloud'; exe = @('pcloud'); product = @('pcloud') }
+        'icloud'                = @{ name = 'iCloud Drive'; group = 'cloud'; exe = @('iclouddrive'); product = @() }
+    }
 }
-# A renamed or portable copy (e.g. AnyDesk saved as ad.exe) still carries its product name inside the file: the program
-# guard also matches that (request 141). Product name (lower case, start of the name) -> the program on the list above.
-$script:PolicyProducts = [ordered]@{
-    'anydesk' = 'anydesk'; 'teamviewer' = 'teamviewer'; 'ultraviewer' = 'ultraviewer'; 'rustdesk' = 'rustdesk'
-    'chrome remote desktop' = 'remoting_host'; 'todesk' = 'todesk'; 'splashtop' = 'srstreamer'; 'screenconnect' = 'screenconnect.windowsclient'
-    'connectwise control' = 'screenconnect.windowsclient'; 'radmin' = 'radmin'; 'realvnc' = 'vncviewer'; 'vnc viewer' = 'vncviewer'
-    'vnc server' = 'vncserver'; 'tightvnc' = 'tvnserver'; 'ultravnc' = 'winvnc'; 'tigervnc' = 'vncviewer'; 'supremo' = 'supremo'
-    'ammyy' = 'aa_v3'; 'aeroadmin' = 'aeroadmin'; 'nomachine' = 'nxplayer'; 'parsec' = 'parsecd'; 'dwagent' = 'dwagent'
-    'dwservice' = 'dwagent'; 'logmein' = 'logmein'; 'zoho assist' = 'zaservice'
-    'utorrent' = 'utorrent'; 'bittorrent' = 'bittorrent'; 'qbittorrent' = 'qbittorrent'; 'vuze' = 'vuze'; 'deluge' = 'deluge'
-    'tixati' = 'tixati'; 'bitcomet' = 'bitcomet'; 'frostwire' = 'frostwire'
-    'google drive' = 'googledrivefs'; 'dropbox' = 'dropbox'
+# catalog:end
+# Derived from the catalog: setting -> program name -> what the report shows; product name start -> program name;
+# program name -> catalog key.
+$script:PolicyPrograms = [ordered]@{}
+$script:PolicyProducts = [ordered]@{}
+$script:PolicyProgramKey = @{}
+foreach ($pset in $script:PolicyCatalog.Keys) {
+    $script:PolicyPrograms[$pset] = [ordered]@{}
+    foreach ($pkey in $script:PolicyCatalog[$pset].Keys) {
+        $pe = $script:PolicyCatalog[$pset][$pkey]
+        foreach ($px in $pe.exe) { $script:PolicyPrograms[$pset][$px] = $pe.name; $script:PolicyProgramKey[$px] = $pkey }
+        foreach ($pp in $pe.product) { if (-not $script:PolicyProducts.Contains($pp) -and @($pe.exe).Count -gt 0) { $script:PolicyProducts[$pp] = $pe.exe[0] } }
+    }
 }
+Remove-Variable -Name pset, pkey, pe, px, pp -ErrorAction SilentlyContinue
+# The dashboard's own programs per setting (custom: a name and an .exe file name, request 143): at most this many, and
+# never a Windows or Orbit program (ending one would break the PC or Orbit itself). The server refuses the same names
+# (app/restriction_programs.py PROTECTED_EXE); this PC also refuses any program that exists in its Windows folders.
+$script:PolMaxCustom = 50
+$script:PolProtectedExe = @(
+    'explorer', 'svchost', 'lsass', 'lsaiso', 'csrss', 'winlogon', 'wininit', 'services', 'smss', 'dwm', 'conhost', 'taskhostw',
+    'sihost', 'ctfmon', 'fontdrvhost', 'logonui', 'userinit', 'rundll32', 'dllhost', 'spoolsv', 'audiodg', 'runtimebroker',
+    'searchhost', 'searchindexer', 'startmenuexperiencehost', 'shellexperiencehost', 'wmiprvse', 'taskmgr', 'mmc', 'msiexec',
+    'regedit', 'reg', 'sc', 'schtasks', 'netsh', 'gpupdate', 'cmd', 'powershell', 'powershell_ise', 'pwsh', 'wscript', 'cscript',
+    'mstsc', 'rdpclip', 'msmpeng', 'mpcmdrun', 'securityhealthservice', 'securityhealthsystray', 'smartscreen',
+    'orbit', 'orbit-setup', 'orbitsetup', 'zabbix_agent2', 'zabbix_agentd', 'meshagent', 'meshcentral'
+)
 
 function Resolve-PolProgramName {
     # The list name of a running program: its process name, else the file's own original name, else its product name
@@ -251,10 +296,16 @@ function Save-PolJsonFile {
 
 function New-PolTarget {
     # What Orbit applies for one setting: mode, value, and its list: Wi-Fi names (wifi_office_only) or sites (websites;
-    # Allow = the always-allowed sites).
-    param([string]$Mode = 'off', $Value = $null, $Ssids = @(), $Allow = @())
-    if ($Mode -eq 'off') { $Value = $null; $Ssids = @(); $Allow = @() }
-    return [ordered]@{ mode = $Mode; value = $Value; ssids = @($Ssids | Where-Object { $null -ne $_ }); allow = @($Allow | Where-Object { $null -ne $_ }) }
+    # Allow = the always-allowed sites). remote_tools / cloud_drives (request 143) also carry Items (the ticked built-in
+    # programs as one space-separated text: $null = all of them, '' = none) and Custom (the dashboard's own programs:
+    # @{ name; exe }). Text, not a list, so "none ticked" never turns into "not sent" on its way through PowerShell.
+    param([string]$Mode = 'off', $Value = $null, $Ssids = @(), $Allow = @(), $Items = $null, $Custom = @())
+    if ($Mode -eq 'off') { $Value = $null; $Ssids = @(); $Allow = @(); $Items = $null; $Custom = @() }
+    $t = [ordered]@{ mode = $Mode; value = $Value; ssids = @($Ssids | Where-Object { $null -ne $_ }); allow = @($Allow | Where-Object { $null -ne $_ }) }
+    if ($null -ne $Items) { $t['items'] = [string]$Items }
+    $c = @(@($Custom) | Where-Object { $null -ne $_ } | ForEach-Object { [ordered]@{ name = [string](Get-PolProp $_ 'name'); exe = [string](Get-PolProp $_ 'exe') } })
+    if ($c.Count -gt 0) { $t['custom'] = $c }
+    return $t
 }
 
 function ConvertTo-PolTarget {
@@ -262,7 +313,13 @@ function ConvertTo-PolTarget {
     param($Object)
     $m = [string](Get-PolProp $Object 'mode')
     if ($script:PolicyModes -cnotcontains $m) { return (New-PolTarget 'off') }
-    return (New-PolTarget $m (Get-PolProp $Object 'value') @(Get-PolProp $Object 'ssids') @(Get-PolProp $Object 'allow'))
+    return (New-PolTarget $m (Get-PolProp $Object 'value') @(Get-PolProp $Object 'ssids') @(Get-PolProp $Object 'allow') (Get-PolProp $Object 'items') @(Get-PolProp $Object 'custom'))
+}
+
+function Get-PolCustomKeys {
+    # The dashboard's own programs of a target as sorted program names (lower case, no .exe).
+    param($Target)
+    return @(@(Get-PolProp $Target 'custom') | Where-Object { $null -ne $_ } | ForEach-Object { ConvertTo-PolExeName (Get-PolProp $_ 'exe') } | Where-Object { $_ } | Sort-Object -Unique)
 }
 
 function Test-PolSameTarget {
@@ -274,6 +331,9 @@ function Test-PolSameTarget {
         if ($sa.Count -ne $sb.Count) { return $false }
         for ($i = 0; $i -lt $sa.Count; $i++) { if ([string]$sa[$i] -cne [string]$sb[$i]) { return $false } }
     }
+    $ia = Get-PolProp $A 'items'; $ib = Get-PolProp $B 'items'
+    if (($null -eq $ia) -ne ($null -eq $ib) -or [string]$ia -cne [string]$ib) { return $false }
+    if (((Get-PolCustomKeys $A) -join '|') -cne ((Get-PolCustomKeys $B) -join '|')) { return $false }
     return $true
 }
 
@@ -283,6 +343,76 @@ function Format-PolTarget {
     $t = '{0} {1}' -f $Target.mode, $Target.value
     if (@($Target.ssids).Count -gt 0) { $t += ' (' + ((@($Target.ssids) | ForEach-Object { Get-PolClip $_ 32 }) -join ', ') + ')' }
     return $t
+}
+
+# ---------------------------------------------------------------- the program lists (request 143)
+function ConvertTo-PolExeName {
+    # "AnyDesk.exe" -> "anydesk" (the program name the guard and AppLocker use); '' for anything else.
+    param($Exe)
+    $x = ([string]$Exe).Trim().ToLowerInvariant()
+    if ($x.EndsWith('.exe')) { $x = $x.Substring(0, $x.Length - 4) }
+    return $x
+}
+
+function Test-PolCustomShape {
+    # The dashboard's own program, by its form only: a name (1-64 letters, digits, space . _ -) and a plain file name
+    # ending in .exe (no folder, at most 64 characters, starts with a letter or digit). The server's rule is the same
+    # (app/restriction_programs.py custom_problem).
+    param($Name, $Exe)
+    if ($Name -isnot [string] -or $Name.Length -lt 1 -or $Name.Length -gt 64 -or $Name -cnotmatch '^[A-Za-z0-9 ._-]+$' -or -not $Name.Trim()) { return $false }
+    if ($Exe -isnot [string] -or $Exe.Length -gt 64 -or $Exe -notmatch '^[A-Za-z0-9][A-Za-z0-9 ._-]*\.exe$') { return $false }
+    return $true
+}
+
+function Test-PolProtectedProgram {
+    # True for a program Orbit must never end or block: on the fixed list (Windows and Orbit's own), or a file of that
+    # name in this PC's Windows folders. Checked again on every PC, whatever the server sent (defence in depth).
+    param([string]$Name)
+    if (-not $Name -or $script:PolProtectedExe -ccontains $Name) { return $true }
+    if ($script:PolProtectedSeen.ContainsKey($Name)) { return $script:PolProtectedSeen[$Name] }
+    $hit = $false
+    foreach ($dir in @((Join-Path $env:SystemRoot 'System32'), (Join-Path $env:SystemRoot 'SysWOW64'), $env:SystemRoot)) {
+        try { if (Test-Path -LiteralPath (Join-Path $dir ($Name + '.exe')) -PathType Leaf) { $hit = $true; break } } catch { $hit = $true; break }
+    }
+    if ($script:PolProtectedSeen.Count -lt 500) { $script:PolProtectedSeen[$Name] = $hit }
+    return $hit
+}
+$script:PolProtectedSeen = @{}
+
+function Get-PolProgramPlan {
+    # What a remote_tools / cloud_drives target blocks: the ticked built-in programs (Items; $null = every program on the
+    # list, as before request 143) and the dashboard's own programs (Custom). A $null target = the full built-in list.
+    # Returns @{ Keys (ticked catalog keys); Names (program names); Labels (program name -> "AnyDesk (anydesk.exe)");
+    # Custom (program names that came from the dashboard's own list); OneDrive (Windows' OneDrive policy too) }.
+    param([string]$Setting, $Target = $null)
+    $cat = $script:PolicyCatalog[$Setting]
+    $out = @{ Keys = @(); Names = @(); Labels = [ordered]@{}; Custom = @(); OneDrive = $false }
+    if ($null -eq $cat) { return $out }
+    $keys = @($cat.Keys)
+    $raw = Get-PolProp $Target 'items'
+    if ($null -ne $raw) { $want = @(([string]$raw) -split ' ' | Where-Object { $_ }); $keys = @($keys | Where-Object { $want -ccontains $_ }) }
+    $names = New-Object System.Collections.Generic.List[string]
+    foreach ($k in $keys) {
+        $e = $cat[$k]
+        if ($e.ContainsKey('onedrive') -and $e['onedrive']) { $out.OneDrive = $true }
+        foreach ($x in $e.exe) { if (-not $out.Labels.Contains($x)) { $names.Add($x); $out.Labels[$x] = ('{0} ({1}.exe)' -f $e.name, $x) } }
+    }
+    $custom = New-Object System.Collections.Generic.List[string]
+    foreach ($c in @(Get-PolProp $Target 'custom')) {
+        if ($null -eq $c) { continue }
+        $x = ConvertTo-PolExeName (Get-PolProp $c 'exe')
+        if (-not $x -or $out.Labels.Contains($x) -or (Test-PolProtectedProgram $x)) { continue }
+        $names.Add($x); $custom.Add($x); $out.Labels[$x] = ('{0} ({1}.exe)' -f (Get-PolClip (Get-PolProp $c 'name') 64), $x)
+    }
+    $out.Keys = $keys; $out.Names = $names.ToArray(); $out.Custom = $custom.ToArray()
+    return $out
+}
+
+function Get-PolProgramSet {
+    # A program setting's target as a comparable list: the ticked catalog keys plus "custom:<name>".
+    param([string]$Setting, $Target)
+    $p = Get-PolProgramPlan $Setting $Target
+    return @(@($p.Keys) + @($p.Custom | ForEach-Object { "custom:$_" }))
 }
 
 # ---------------------------------------------------------------- strict check of the server's answer (contract 2)
@@ -322,6 +452,44 @@ function Get-PolSiteList {
     if ($items.Count -gt $Max) { return @{ Items = @(); Why = "$Name lists more than $Max sites" } }
     if ($NeedOne -and $items.Count -eq 0) { return @{ Items = @(); Why = "$Name must list at least one site" } }
     return @{ Items = $items; Why = $null }
+}
+
+function Get-PolProgramLists {
+    # remote_tools / cloud_drives: items (a list of catalog keys; left out = every built-in program) and custom (at most
+    # 50 @{ name; exe }), checked: @{ Items (space-separated text or $null); Custom; Why }. A list of the wrong form makes
+    # the whole entry invalid (the last applied state is kept); a key this PC Helper doesn't know is ignored and reported;
+    # a Windows or Orbit program on the custom list is left out and reported (Orbit never ends those).
+    param([string]$Setting, $RawItems, $RawCustom, $Errs)
+    $out = @{ Items = $null; Custom = @(); Why = $null }
+    if ($null -ne $RawItems) {
+        if ($RawItems -isnot [array]) { $out.Why = 'items must be a list of program names'; return $out }
+        if ($RawItems.Count -gt 200) { $out.Why = 'items lists more than 200 programs'; return $out }
+        $keys = @()
+        foreach ($k in $RawItems) {
+            if ($k -isnot [string] -or $k -cnotmatch '^[a-z0-9_]{1,40}$') { $out.Why = "program '$(Get-PolClip $k 40)' in items is not a program name"; return $out }
+            if (-not $script:PolicyCatalog[$Setting].Contains($k)) { $Errs.Add("setting '$Setting': program '$k' is not known to this PC Helper; ignored"); continue }
+            if ($keys -cnotcontains $k) { $keys += $k }
+        }
+        $out.Items = ($keys -join ' ')
+    }
+    if ($null -ne $RawCustom) {
+        if ($RawCustom -isnot [array]) { $out.Why = 'custom must be a list of programs'; return $out }
+        if ($RawCustom.Count -gt $script:PolMaxCustom) { $out.Why = "custom lists more than $($script:PolMaxCustom) programs"; return $out }
+        $seen = @(); $list = @()
+        foreach ($c in $RawCustom) {
+            if (-not (Test-PolObject $c)) { $out.Why = 'a custom program is not an object'; return $out }
+            foreach ($p in $c.PSObject.Properties) { if (@('name', 'exe') -cnotcontains $p.Name) { $Errs.Add("setting '$Setting': custom program: unknown key '$(Get-PolClip $p.Name 40)' ignored") } }
+            $n = Get-PolProp $c 'name'; $x = Get-PolProp $c 'exe'
+            if (-not (Test-PolCustomShape $n $x)) { $out.Why = "custom program '$(Get-PolClip $x 64)' is not a plain .exe file name with a name (letters, digits, space . _ -; at most 64 characters)"; return $out }
+            $key = ConvertTo-PolExeName $x
+            if ($seen -ccontains $key) { continue }
+            $seen += $key
+            if (Test-PolProtectedProgram $key) { $Errs.Add("setting '$Setting': custom program '$(Get-PolClip $x 64)' is a Windows or Orbit program; Orbit never blocks it"); continue }
+            $list += [ordered]@{ name = $n; exe = $x }
+        }
+        $out.Custom = $list
+    }
+    return $out
 }
 
 function Test-PolValue {
@@ -433,10 +601,11 @@ function ConvertFrom-OrbitPolicyText {
         if (-not (Test-PolObject $e)) { $why = 'not an object' }
         else {
             $allowedKeys = @('mode', 'value'); if ($name -eq 'wifi_office_only') { $allowedKeys += 'ssids' }; if ($name -eq 'websites') { $allowedKeys += @('sites', 'always_allow') }
+            if ($script:PolicyCatalog.Contains($name)) { $allowedKeys += @('items', 'custom') }
             foreach ($k in $e.PSObject.Properties) { if ($allowedKeys -cnotcontains $k.Name) { $errs.Add("setting '$name': unknown key '$(Get-PolClip $k.Name 40)' ignored") } }
             $mode = Get-PolProp $e 'mode'
             $value = Get-PolProp $e 'value'
-            $ssids = @(); $allow = @()
+            $ssids = @(); $allow = @(); $items = $null; $custom = @()
             if ($script:PolicyModes -cnotcontains $mode) { $why = "unknown mode '$(Get-PolClip $mode 30)'" }
             elseif ($mode -ne 'off' -and -not (Test-PolValue $name $value)) { $why = "unknown value '$(Get-PolClip $value 30)'" }
             elseif ($name -eq 'wifi_office_only' -and $mode -ne 'off' -and $value -eq 'on') {
@@ -461,9 +630,23 @@ function ConvertFrom-OrbitPolicyText {
                     if ($la.Why) { $why = $la.Why } else { $ssids = @($ls.Items); $allow = @($la.Items) }
                 }
             }
+            if (-not $why -and $mode -ne 'off' -and $script:PolicyCatalog.Contains($name)) {
+                # Which programs (request 143): the ticked built-in ones (items; left out = all of them) and the
+                # dashboard's own ones (custom), checked again here whatever the server sent.
+                $pl = Get-PolProgramLists $name (Get-PolPropRaw $e 'items') (Get-PolPropRaw $e 'custom') $errs
+                if ($pl.Why) { $why = $pl.Why } else { $items = $pl.Items; $custom = @($pl.Custom) }
+            }
         }
         if ($why) { $errs.Add("setting '$name': $why; the last applied state is kept"); $settings[$name] = [ordered]@{ invalid = $true; why = $why }; continue }
-        $settings[$name] = New-PolTarget $mode $value $ssids $allow
+        $settings[$name] = New-PolTarget $mode $value $ssids $allow $items $custom
+    }
+    # An older server (before request 143) has one switch for phone tethering and the PC's own hotspot: the hotspot
+    # then follows tethering, as it did before, its unlocks included.
+    $hotspotInherited = $false
+    if (-not $settings.Contains('hotspot') -and $settings.Contains('tethering')) {
+        $t = $settings['tethering']
+        $settings['hotspot'] = $(if ($t.Contains('invalid')) { [ordered]@{ invalid = $true; why = $t['why'] } } else { New-PolTarget $t.mode $t.value })
+        $hotspotInherited = $true
     }
 
     $unlocks = @()
@@ -480,6 +663,7 @@ function ConvertFrom-OrbitPolicyText {
                 if ($names -cnotcontains $set) { $errs.Add("unlock $id names an unknown setting '$(Get-PolClip $set 40)'; ignored"); continue }
                 if ($null -eq $until) { $errs.Add("unlock $id has no valid UTC end time; ignored"); continue }
                 $unlocks += [ordered]@{ id = [long]$id; setting = [string]$set; until = (ConvertTo-PolIso $until) }
+                if ($hotspotInherited -and $set -ceq 'tethering') { $unlocks += [ordered]@{ id = [long]$id; setting = 'hotspot'; until = (ConvertTo-PolIso $until) } }
             }
         }
     }
@@ -518,6 +702,11 @@ function Test-PolStricter {
     if ($nv -ne $ov) { return ($nv -gt $ov) }
     if ($Setting -eq 'wifi_office_only' -and $New.value -eq 'on') {
         foreach ($s in @($Old.ssids)) { if (@($New.ssids) -cnotcontains $s) { return $true } }
+    }
+    if ($script:PolicyCatalog.Contains($Setting) -and $New.value -eq 'blocked') {
+        # A program ticked or added (request 143) blocks more; one unticked or removed blocks less.
+        $old = @(Get-PolProgramSet $Setting $Old)
+        foreach ($k in @(Get-PolProgramSet $Setting $New)) { if ($old -cnotcontains $k) { return $true } }
     }
     return $false
 }
@@ -1015,12 +1204,14 @@ function Test-OrbitNetworkSafeForWifiLimit {
 function Get-OrbitDesired {
     # The fixed "how" for one setting and value on this PC:
     #   Slots    registry values / service start types (Data $null = the value must be absent)
-    #   Wlan     office SSIDs (Wi-Fi filters), Programs: process names to block (AppLocker + program guard)
+    #   Wlan     office SSIDs (Wi-Fi filters), Programs: process names to block (AppLocker + program guard), with
+    #            ProgramLabels (name -> what the report shows)
     #   Restart  Windows applies the change fully only after a restart (storage access rights, per-direction clipboard)
     #   Supported = $false + Detail when this PC can't do it (edition, Windows version, not an RDP host, no Wi-Fi).
-    # Slots are filled even when not supported, so the actual state can still be read.
-    param([string]$Setting, [string]$Value, [string[]]$Ssids = @(), $Facts, [string]$PolicyDir, [string[]]$Allow = @())
-    $d = @{ Supported = $true; Detail = $null; Slots = @(); Wlan = $null; Programs = @(); AppLockerSet = $null; Restart = $false; ClipLog = $null
+    # Slots are filled even when not supported, so the actual state can still be read. $Target (remote_tools /
+    # cloud_drives): which programs (items / custom, request 143); none = the full built-in list.
+    param([string]$Setting, [string]$Value, [string[]]$Ssids = @(), $Facts, [string]$PolicyDir, [string[]]$Allow = @(), $Target = $null)
+    $d = @{ Supported = $true; Detail = $null; Slots = @(); Wlan = $null; Programs = @(); ProgramLabels = [ordered]@{}; AppLockerSet = $null; Restart = $false; ClipLog = $null
             Permissive = ($script:PolPermissive[$Setting] -ceq $Value) }   # Permissive: Slots describe the value, but Orbit writes none of them
     $one = { param($on) if ($on) { 1 } else { $null } }
     switch ($Setting) {
@@ -1134,7 +1325,10 @@ function Get-OrbitDesired {
             $d.Slots = @((New-PolRegSlot $script:PolWinSystem 'AllowClipboardHistory' $(if ($on) { 0 } else { $null })), (New-PolRegSlot $script:PolWinSystem 'AllowCrossDeviceClipboard' $(if ($on) { 0 } else { $null })))
         }
         'remote_tools' {
-            if ($Value -eq 'blocked') { $d.Programs = @($script:PolicyPrograms.remote_tools.Keys); $d.AppLockerSet = 'remote_tools' }
+            if ($Value -eq 'blocked') {
+                $plan = Get-PolProgramPlan 'remote_tools' $Target
+                $d.Programs = @($plan.Names); $d.ProgramLabels = $plan.Labels; $d.AppLockerSet = 'remote_tools'
+            }
         }
         'wifi_office_only' {
             if ($Value -eq 'on') { $d.Wlan = @($Ssids) }
@@ -1160,11 +1354,16 @@ function Get-OrbitDesired {
                 $d.Slots = $slots.ToArray()
             }
         }
+        'hotspot' {
+            if ($Value -eq 'blocked') {
+                # This PC's own mobile hotspot (icssvc) and Internet Connection Sharing (SharedAccess) off (until request
+                # 143 a part of tethering). Note: SharedAccess off also stops Hyper-V's Default Switch NAT.
+                foreach ($s in @('icssvc', 'SharedAccess')) { if ($Facts.services[$s]) { $d.Slots += New-PolSvcSlot $s 4 -Stop } }
+            }
+        }
         'tethering' {
             if ($Value -eq 'blocked') {
-                # Mobile hotspot (icssvc) and Internet Connection Sharing (SharedAccess) off; phone USB network adapters
-                # (RNDIS / NCM) may not install. Note: SharedAccess off also stops Hyper-V's Default Switch NAT.
-                foreach ($s in @('icssvc', 'SharedAccess')) { if ($Facts.services[$s]) { $d.Slots += New-PolSvcSlot $s 4 -Stop } }
+                # Internet from a phone over USB: phone USB network adapters (RNDIS / NCM) may not install.
                 $d.Slots += New-PolRegSlot $script:PolDevInst 'DenyDeviceIDs' 1
                 foreach ($k in $script:TetherIds.Keys) { $d.Slots += New-PolRegSlot ($script:PolDevInst + '\DenyDeviceIDs') $k $script:TetherIds[$k] 'String' }
                 # Also phones that were set up before (request 141), unless this PC reaches Orbit over such an adapter.
@@ -1180,8 +1379,11 @@ function Get-OrbitDesired {
         }
         'cloud_drives' {
             $on = ($Value -eq 'blocked')
-            $d.Slots = @(New-PolRegSlot $script:PolOneDrive 'DisableFileSyncNGSC' (& $one $on))
-            if ($on) { $d.Programs = @($script:PolicyPrograms.cloud_drives.Keys); $d.AppLockerSet = 'cloud_drives' }
+            $plan = $(if ($on) { Get-PolProgramPlan 'cloud_drives' $Target } else { $null })
+            # OneDrive: Windows' own policy, only while OneDrive is ticked (request 143); unticked, Orbit leaves the value
+            # alone (what it set before goes back to what the PC had).
+            if (-not $on -or $plan.OneDrive) { $d.Slots = @(New-PolRegSlot $script:PolOneDrive 'DisableFileSyncNGSC' (& $one $on)) }
+            if ($on) { $d.Programs = @($plan.Names); $d.ProgramLabels = $plan.Labels; $d.AppLockerSet = 'cloud_drives' }
         }
         'screen_lock' {
             if ($Value -and $Value -ne 'off') { $d.Slots = @(New-PolRegSlot $script:PolSystem 'InactivityTimeoutSecs' ([int]$Value * 60)) }
@@ -1238,21 +1440,22 @@ function Get-PolRuleId {
 }
 
 function Get-PolAppLockerRules {
-    # Orbit's AppLocker rules for the given settings: one deny path rule per program name, plus "allow everything
-    # else" (an AppLocker collection with any rule blocks what it doesn't allow). Returns id -> @{ Name; Action; Path }.
-    param([string[]]$Sets)
+    # Orbit's AppLocker rules for the given programs (program name -> label, e.g. 'anydesk' -> 'AnyDesk (anydesk.exe)'):
+    # one deny path rule per program name, plus "allow everything else" (an AppLocker collection with any rule blocks what
+    # it doesn't allow). No programs, no rules. Returns id -> @{ Name; Action; Path }.
+    param($Programs)
     $rules = [ordered]@{}
-    if (@($Sets).Count -eq 0) { return $rules }
+    if ($null -eq $Programs -or $Programs.Count -eq 0) { return $rules }
     $rules[(Get-PolRuleId 'allow-all')] = @{ Name = 'Orbit: allow all other programs'; Action = 'Allow'; Path = '*' }
-    foreach ($set in $Sets) {
-        foreach ($n in $script:PolicyPrograms[$set].Keys) {
-            $rules[(Get-PolRuleId "deny:$n")] = @{ Name = ('Orbit: block {0} ({1}.exe)' -f $script:PolicyPrograms[$set][$n], $n); Action = 'Deny'; Path = ('*\{0}.exe' -f $n) }
-        }
+    foreach ($n in @($Programs.Keys)) {
+        $rules[(Get-PolRuleId "deny:$n")] = @{ Name = ('Orbit: block {0}' -f $Programs[$n]); Action = 'Deny'; Path = ('*\{0}.exe' -f $n) }
     }
     return $rules
 }
 
 function Get-PolAllAppLockerIds {
+    # The ids of every rule Orbit can make from its built-in lists (the dashboard's own programs are found by the rules'
+    # description in Sync-OrbitAppLocker).
     $all = @((Get-PolRuleId 'allow-all'))
     foreach ($set in $script:PolicyPrograms.Keys) { foreach ($n in $script:PolicyPrograms[$set].Keys) { $all += Get-PolRuleId "deny:$n" } }
     return $all
@@ -1269,14 +1472,26 @@ function Read-PolGuardHeartbeat {
 
 function Test-OrbitProgramsBlocked {
     # True when this setting's programs are blocked now: by Orbit's AppLocker rules (engine state) or by the running
-    # program guard (heartbeat). -AssumeGuard: the engine is about to start the guard.
-    param($Ctx, [string]$Setting, $State, [datetime]$NowUtc, [switch]$AssumeGuard)
+    # program guard (heartbeat). -AssumeGuard: the engine is about to start the guard. $Names: the programs that should be
+    # blocked; none given = the programs of the setting's target in the engine's state (all built-in ones when it has
+    # none). Nothing to block counts as blocked.
+    param($Ctx, [string]$Setting, $State, [datetime]$NowUtc, [switch]$AssumeGuard, $Names = $null)
     if ($AssumeGuard) { return $true }
+    if ($null -eq $Names) { $Names = @((Get-PolProgramPlan $Setting (Get-PolStateTarget $State $Setting)).Names) }
+    $want = @($Names | Where-Object { $_ })
+    if ($want.Count -eq 0) { return $true }
     $al = Get-PolProp $State 'applocker'
     if ([bool](Get-PolProp $al 'active') -and @(Get-PolProp $al 'sets') -contains $Setting) { return $true }
     $names = @(Read-PolGuardHeartbeat $Ctx $NowUtc)
-    $want = @($script:PolicyPrograms[$Setting].Keys)
-    return ($want.Count -gt 0 -and @($want | Where-Object { $names -notcontains $_ }).Count -eq 0)
+    return (@($want | Where-Object { $names -notcontains $_ }).Count -eq 0)
+}
+
+function Get-PolStateTarget {
+    # The target the engine applied last for one setting ($null when it has none or it was off).
+    param($State, [string]$Setting)
+    $t = ConvertTo-PolTarget (Get-PolProp (Get-PolProp (Get-PolProp $State 'settings') $Setting) 'target')
+    if ($t.mode -eq 'off') { return $null }
+    return $t
 }
 
 # ---------------------------------------------------------------- compliance and actual values (read-only)
@@ -1299,7 +1514,7 @@ function Test-OrbitDesiredState {
         foreach ($s in @($Desired.Wlan)) { if ($w.Allow -cnotcontains $s) { return @{ Ok = $false; Detail = "Wi-Fi allow filter for '$(Get-PolClip $s 32)' is missing" } } }
         if (-not $w.DenyAll) { return @{ Ok = $false; Detail = 'Wi-Fi filter "deny all other networks" is missing' } }
     }
-    if (@($Desired.Programs).Count -gt 0 -and -not (Test-OrbitProgramsBlocked $Ctx $Setting $State $NowUtc -AssumeGuard:$AssumeGuard)) {
+    if (@($Desired.Programs).Count -gt 0 -and -not (Test-OrbitProgramsBlocked $Ctx $Setting $State $NowUtc -AssumeGuard:$AssumeGuard -Names @($Desired.Programs))) {
         return @{ Ok = $false; Detail = 'programs are not blocked (no Orbit AppLocker rule and the Orbit program guard is not running)' }
     }
     return @{ Ok = $true; Detail = $null }
@@ -1341,10 +1556,15 @@ function Get-OrbitActualValue {
         'remote_tools' { if (Test-OrbitProgramsBlocked $Ctx $Setting $State $NowUtc) { return 'blocked' }; return 'allowed' }
         'clipboard_log' { return (Read-OrbitClipboardLevel $Ctx) }
         'cloud_drives' {
+            # Only what the applied target asks for counts (request 143): OneDrive's policy while OneDrive is ticked,
+            # the ticked programs. Nothing ticked at all: blocked (there is nothing to block).
+            $plan = Get-PolProgramPlan $Setting (Get-PolStateTarget $State $Setting)
             $od = Read-OrbitRegValue $Ctx $script:PolOneDrive 'DisableFileSyncNGSC'
             $odOn = ($od.Exists -and $od.Type -eq 'DWord' -and [int64]$od.Data -eq 1)
-            $pOn = Test-OrbitProgramsBlocked $Ctx $Setting $State $NowUtc
-            if ($odOn -and $pOn) { return 'blocked' }; if (-not $odOn -and -not $pOn) { return 'allowed' }; return 'other'
+            $pOn = (@($plan.Names).Count -gt 0) -and (Test-OrbitProgramsBlocked $Ctx $Setting $State $NowUtc -Names @($plan.Names))
+            $odOk = ($odOn -or -not $plan.OneDrive); $pOk = ($pOn -or @($plan.Names).Count -eq 0)
+            if ($odOk -and $pOk -and ($odOn -or $pOn -or -not $plan.OneDrive)) { return 'blocked' }
+            if (-not $odOn -and -not $pOn) { return 'allowed' }; return 'other'
         }
     }
     $values = @($script:PolicySettings[$Setting]); [array]::Reverse($values)   # the strictest match wins
@@ -1379,7 +1599,9 @@ function Get-OrbitWouldChange {
         $w = Get-OrbitWlanState $Ctx
         if ($w.Ok -and -not $w.DenyAll) { $diff += 'Wi-Fi limited to ' + ((@($Desired.Wlan) | ForEach-Object { Get-PolClip $_ 32 }) -join ', ') }
     }
-    if (@($Desired.Programs).Count -gt 0 -and -not (Test-OrbitProgramsBlocked $Ctx $Setting $State $NowUtc)) { $diff += 'named programs blocked' }
+    if (@($Desired.Programs).Count -gt 0 -and -not (Test-OrbitProgramsBlocked $Ctx $Setting $State $NowUtc -Names @($Desired.Programs))) {
+        $diff += ('{0} listed program(s) blocked' -f @($Desired.Programs).Count)
+    }
     if ($diff.Count -eq 0) { return 'nothing would change' }
     $t = 'would change: ' + (($diff | Select-Object -First 4) -join '; ')
     if ($diff.Count -gt 4) { $t += "; and $($diff.Count - 4) more" }
@@ -1404,7 +1626,7 @@ function Get-OrbitPolicySettingsReport {
         $st = 'off'
         if (@('not_supported', 'waiting_window', 'unlocked', 'error') -contains $engine) { $st = $engine }
         elseif ($target.mode -eq 'enforce') {
-            $d = Get-OrbitDesired -Setting $name -Value $target.value -Ssids @($target.ssids) -Allow @($target.allow) -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir
+            $d = Get-OrbitDesired -Setting $name -Value $target.value -Ssids @($target.ssids) -Allow @($target.allow) -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir -Target $target
             $re = @(Get-PolProp $s 'reapplies' | Where-Object { $c = ConvertFrom-PolIso $_; $c -and ($NowUtc - $c).TotalHours -lt 24 })
             $chk = Test-OrbitDesiredState $Ctx $name $d $State $NowUtc
             if ($re.Count -ge 3) { $st = 'conflict'; $detail = "re-applied $($re.Count) times in 24 h; something on the PC keeps changing it back" + $(if (-not $chk.Ok) { ' (' + $chk.Detail + ')' } else { '' }) }

@@ -75,7 +75,7 @@ $Values = [ordered]@{
     autorun = @('allowed', 'off'); downloads = @('allowed', 'block_malware', 'block_programs', 'block_all'); uploads = @('allowed', 'blocked')
     rdp_clipboard = @('allowed', 'text_in', 'blocked'); rdp_drives = @('allowed', 'blocked'); rdp_devices = @('allowed', 'blocked')
     clipboard_history = @('allowed', 'off'); remote_tools = @('allowed', 'blocked'); wifi_office_only = @('off', 'on'); tethering = @('allowed', 'blocked')
-    cloud_drives = @('allowed', 'blocked'); screen_lock = @('off', '120', '30', '10', '1'); clipboard_log = @('off', 'metadata', 'preview')
+    hotspot = @('allowed', 'blocked'); cloud_drives = @('allowed', 'blocked'); screen_lock = @('off', '120', '30', '10', '1'); clipboard_log = @('off', 'metadata', 'preview')
 }
 
 function Get-Expected([string]$Setting, [string]$Value) {
@@ -111,9 +111,14 @@ function Get-Expected([string]$Setting, [string]$Value) {
         'clipboard_history' { $v = $(if ($Value -eq 'off') { 0 }); $o = @(@($P.winsys, 'AllowClipboardHistory', $v), @($P.winsys, 'AllowCrossDeviceClipboard', $v)) }
         'remote_tools' { $o = @() }
         'wifi_office_only' { $o = @() }
+        'hotspot' {
+            # Request 143: the PC's own hotspot (icssvc) and Internet Connection Sharing (SharedAccess), apart from tethering.
+            $on = ($Value -eq 'blocked')
+            $o = @(@("$($P.svc)\icssvc", 'Start', $(if ($on) { 4 } else { 3 })), @("$($P.svc)\SharedAccess", 'Start', $(if ($on) { 4 } else { 3 })))
+        }
         'tethering' {
             $on = ($Value -eq 'blocked')
-            $o = @(@("$($P.svc)\icssvc", 'Start', $(if ($on) { 4 } else { 3 })), @("$($P.svc)\SharedAccess", 'Start', $(if ($on) { 4 } else { 3 })), @($P.devinst, 'DenyDeviceIDs', $(if ($on) { 1 })))
+            $o = @(, @($P.devinst, 'DenyDeviceIDs', $(if ($on) { 1 })))
             $ids = [ordered]@{ '9001' = 'USB\Class_E0&SubClass_01&Prot_03'; '9002' = 'USB\Class_EF&SubClass_04&Prot_01'; '9003' = 'USB\MS_COMP_RNDIS'; '9004' = 'USB\Class_02&SubClass_0D' }
             foreach ($k in $ids.Keys) { $o += @(, @("$($P.devinst)\DenyDeviceIDs", $k, $(if ($on) { $ids[$k] }))) }
         }
@@ -318,6 +323,53 @@ Emit 'programs: a cloud drive is matched only when cloud drives are blocked' ($n
 $allProg = @(foreach ($s in $script:PolicyPrograms.Keys) { $script:PolicyPrograms[$s].Keys })
 Emit 'programs: every product name points at a program on the list' (@($script:PolicyProducts.Values | Where-Object { $allProg -notcontains $_ }).Count -eq 0)
 Emit 'programs: more remote tools on the list (Chrome Remote Desktop, ToDesk, Splashtop, ScreenConnect, VNC)' (@(@('remoting_host', 'todesk', 'srstreamer', 'screenconnect.windowsclient', 'vncviewer') | Where-Object { $rt -notcontains $_ }).Count -eq 0)
+# Request 143: which programs is picked in the dashboard (items = ticked built-in programs, custom = its own ones).
+Emit 'catalog: every program has a key, a name, a group and lower-case exe names; keys are unique' (@(foreach ($s in $script:PolicyCatalog.Keys) { foreach ($k in $script:PolicyCatalog[$s].Keys) { $e = $script:PolicyCatalog[$s][$k]
+    if ($k -cnotmatch '^[a-z0-9_]{1,40}$' -or -not $e.name -or @('remote', 'torrent', 'cloud') -notcontains $e.group -or @($e.exe | Where-Object { $_ -cne $_.ToLowerInvariant() -or $_ -like '*.exe' }).Count) { $k } } }).Count -eq 0 -and
+    @($script:PolicyCatalog.remote_tools.Keys).Count -ge 25 -and $script:PolicyCatalog.cloud_drives.Contains('onedrive'))
+$prog = { param($set, $items, $custom) $b = Base; $e = [ordered]@{ mode = 'enforce'; value = 'blocked' }; if ($null -ne $items) { $e['items'] = $items }; if ($null -ne $custom) { $e['custom'] = $custom }
+    $b.settings = [ordered]@{ $set = $e }; ConvertFrom-OrbitPolicyText (J $b) }
+$pr = & $prog 'remote_tools' @('anydesk', 'teamviewer') $null
+$plan = Get-PolProgramPlan 'remote_tools' $pr.Policy.settings.remote_tools
+Emit 'items: only the ticked programs are blocked (AnyDesk + all of TeamViewer''s names)' ($pr.Errors.Count -eq 0 -and $plan.Names.Count -eq 6 -and ($plan.Names -contains 'anydesk') -and ($plan.Names -contains 'tv_w32') -and ($plan.Names -notcontains 'rustdesk')) (($plan.Names -join ',') + ' ' + ($pr.Errors -join '; '))
+$pr = & $prog 'remote_tools' $null $null
+Emit 'items left out (an older server, or every program ticked): the full built-in list, as before' ((Get-PolProgramPlan 'remote_tools' $pr.Policy.settings.remote_tools).Names.Count -eq $rt.Count -and (Get-PolProgramPlan 'remote_tools' $null).Names.Count -eq $rt.Count)
+$pr = & $prog 'remote_tools' @() $null
+$tn = $pr.Policy.settings.remote_tools
+$tn2 = ConvertTo-PolTarget (ConvertTo-PolPlain ((J $tn) | ConvertFrom-Json))
+Emit 'items empty (nothing ticked): no built-in program is blocked, also after state.json (never "all")' ((Get-PolProgramPlan 'remote_tools' $tn).Names.Count -eq 0 -and (Get-PolProgramPlan 'remote_tools' $tn2).Names.Count -eq 0 -and (Test-PolSameTarget $tn $tn2))
+$pr = & $prog 'remote_tools' @('anydesk', 'future_tool') $null
+Emit 'items: a program this PC Helper does not know is ignored and reported, the rest applies' (-not $pr.Policy.settings.remote_tools.Contains('invalid') -and ($pr.Errors -join ';') -match "program 'future_tool' is not known" -and (Get-PolProgramPlan 'remote_tools' $pr.Policy.settings.remote_tools).Names.Count -eq 1)
+Emit 'items: not a list, or a name with odd characters: the entry is invalid (last applied kept)' ((& $prog 'remote_tools' 'anydesk' $null).Policy.settings.remote_tools.Contains('invalid') -and (& $prog 'remote_tools' @('Any Desk') $null).Policy.settings.remote_tools.Contains('invalid'))
+$pr = & $prog 'remote_tools' @() @([ordered]@{ name = 'Office VPN tool'; exe = 'VPNTool.exe' }, [ordered]@{ name = 'Notepad'; exe = 'notepad.exe' }, [ordered]@{ name = 'Orbit'; exe = 'zabbix_agent2.exe' })
+$plan = Get-PolProgramPlan 'remote_tools' $pr.Policy.settings.remote_tools
+Emit 'custom: the dashboard''s own program is blocked by its file name; Windows and Orbit programs are left out and reported' ($plan.Names.Count -eq 1 -and $plan.Names[0] -eq 'vpntool' -and $plan.Labels['vpntool'] -eq 'Office VPN tool (vpntool.exe)' -and ($pr.Errors -join ';') -match "'notepad.exe' is a Windows or Orbit program" -and ($pr.Errors -join ';') -match "'zabbix_agent2.exe' is a Windows or Orbit program") (($plan.Names -join ',') + ' ' + ($pr.Errors -join '; '))
+Emit 'custom: a renamed copy is found by the file''s original name' ((Resolve-PolProgramName 'renamed' 'VPNTool.exe' '' @('vpntool')) -eq 'vpntool')
+$badCustom = @(@{ name = 'X'; exe = '..\evil.exe' }, @{ name = 'X'; exe = 'C:\Tools\a.exe' }, @{ name = 'X'; exe = 'run.bat' }, @{ name = 'X'; exe = ('a' * 61) + '.exe' }, @{ name = 'Bad"name'; exe = 'a.exe' }, @{ name = ''; exe = 'a.exe' }, @{ name = 'X'; exe = '.exe' })
+Emit 'custom: a path, another file type, over 64 characters or an odd name makes the entry invalid' (@($badCustom | Where-Object { -not (& $prog 'remote_tools' @() @([ordered]@{ name = $_.name; exe = $_.exe })).Policy.settings.remote_tools.Contains('invalid') }).Count -eq 0)
+Emit 'custom: more than 50 programs make the entry invalid' ((& $prog 'cloud_drives' $null @(1..51 | ForEach-Object { [ordered]@{ name = "P$_"; exe = "p$_.exe" } })).Policy.settings.cloud_drives.Contains('invalid'))
+$c1 = (& $prog 'cloud_drives' @('dropbox') $null).Policy.settings.cloud_drives
+$cd1 = Get-OrbitDesired -Setting 'cloud_drives' -Value 'blocked' -Facts @{ services = @{} } -PolicyDir 'C:\x' -Target $c1
+$cd2 = Get-OrbitDesired -Setting 'cloud_drives' -Value 'blocked' -Facts @{ services = @{} } -PolicyDir 'C:\x'
+Emit 'cloud drives: OneDrive unticked leaves Windows'' OneDrive policy alone; ticked (or the full list) sets it' (@($cd1.Slots).Count -eq 0 -and @($cd1.Programs).Count -eq 1 -and @($cd2.Slots | Where-Object { $_.Name -eq 'DisableFileSyncNGSC' -and $_.Data -eq 1 }).Count -eq 1 -and @($cd2.Programs).Count -ge 3)
+$PT = { param($items, $custom) New-PolTarget 'enforce' 'blocked' @() @() $items $custom }
+Emit 'stricter: a program ticked or added is stricter; one unticked or removed is not' ((Test-PolStricter 'remote_tools' (& $PT 'anydesk teamviewer' @()) (& $PT 'anydesk' @())) -and -not (Test-PolStricter 'remote_tools' (& $PT 'anydesk' @()) (& $PT 'anydesk teamviewer' @())) -and
+    (Test-PolStricter 'remote_tools' (& $PT 'anydesk' @(@{ name = 'T'; exe = 't.exe' })) (& $PT 'anydesk' @())) -and -not (Test-PolStricter 'remote_tools' (& $PT '' @()) (& $PT $null @())) -and (Test-PolStricter 'remote_tools' (& $PT $null @()) (& $PT 'anydesk' @())))
+$alr = Get-PolAppLockerRules ([ordered]@{ anydesk = 'AnyDesk (anydesk.exe)'; vpntool = 'Office VPN tool (vpntool.exe)' })
+Emit 'AppLocker: one deny rule per blocked program (built-in or own) plus allow-all; none for no programs' ($alr.Count -eq 3 -and @($alr.Values | Where-Object { $_.Path -eq '*\vpntool.exe' -and $_.Action -eq 'Deny' }).Count -eq 1 -and (Get-PolAppLockerRules ([ordered]@{})).Count -eq 0)
+# Request 143: tethering = a phone's internet over USB; hotspot = this PC's own hotspot. An older server sends no hotspot.
+$tf = @{ home = $false; tether_office_link = $false; services = @{ icssvc = $true; SharedAccess = $true } }
+$dt = Get-OrbitDesired -Setting 'tethering' -Value 'blocked' -Facts $tf -PolicyDir 'C:\x'
+$dh = Get-OrbitDesired -Setting 'hotspot' -Value 'blocked' -Facts $tf -PolicyDir 'C:\x'
+Emit 'tethering blocks phone USB adapters only; hotspot turns off icssvc and SharedAccess' (@($dt.Slots | Where-Object { $_.Kind -eq 'svc' }).Count -eq 0 -and @($dt.Slots | Where-Object { $_.Name -eq 'DenyDeviceIDs' }).Count -eq 1 -and @($dh.Slots | Where-Object { $_.Kind -eq 'svc' -and $_.Data -eq 4 }).Count -eq 2 -and @($dh.Slots).Count -eq 2)
+$b = Base; $b.settings = [ordered]@{ tethering = [ordered]@{ mode = 'enforce'; value = 'blocked' } }; $b.unlocks = @([ordered]@{ id = 7; setting = 'tethering'; until = '2026-10-04T12:00:00Z' })
+$r = ConvertFrom-OrbitPolicyText (J $b)
+Emit 'an older server (no hotspot): the hotspot follows tethering, its unlocks too' ($r.Policy.settings.hotspot.mode -eq 'enforce' -and $r.Policy.settings.hotspot.value -eq 'blocked' -and @($r.Policy.unlocks | Where-Object { $_.setting -eq 'hotspot' -and $_.id -eq 7 }).Count -eq 1 -and $r.Errors.Count -eq 0) ($r.Errors -join '; ')
+$b = Base; $b.settings = [ordered]@{ tethering = [ordered]@{ mode = 'enforce'; value = 'blocked' }; hotspot = [ordered]@{ mode = 'enforce'; value = 'allowed' } }; $b.unlocks = @([ordered]@{ id = 8; setting = 'tethering'; until = '2026-10-04T12:00:00Z' })
+$r = ConvertFrom-OrbitPolicyText (J $b)
+Emit 'a new server: hotspot is its own setting (tethering''s unlock stays with tethering)' ($r.Policy.settings.hotspot.value -eq 'allowed' -and @($r.Policy.unlocks).Count -eq 1)
+$b = Base; $b.settings = [ordered]@{ tethering = [ordered]@{ mode = 'enforce'; value = 'blocked' } }
+Emit 'no tethering and no hotspot sent: hotspot off' (-not (ConvertFrom-OrbitPolicyText (J (Base))).Policy.settings.Contains('hotspot'))
 # Request 141: company pendrives can't be made by staff on a company_only PC.
 $co = Get-OrbitDesired -Setting 'usb_storage' -Value 'company_only' -Facts @{ home = $false; bitlocker = $true; services = @{} } -PolicyDir 'C:\x'
 Emit 'company_only: staff may not turn BitLocker on for a pendrive here' (@($co.Slots | Where-Object { $_.Name -eq 'RDVConfigureBDE' -and $_.Data -eq 1 }).Count -eq 1 -and @($co.Slots | Where-Object { $_.Name -eq 'RDVAllowBDE' -and $_.Data -eq 0 }).Count -eq 1)
@@ -671,6 +723,50 @@ Emit 'a refused write names the value and says another program may guard it' ($m
     $rep = Invoke-Report '2026-10-04T10:10:00Z'
     Add-Result 'program guard not running (no heartbeat): orbit.policy shows drift' ($rep.Json.settings.remote_tools.state -eq 'drift') $rep.Json.settings.remote_tools.state
 
+    # ============================================================ 11b. program lists and the hotspot (request 143)
+    Reset-Test
+    New-Item -ItemType Directory -Path (Join-Path $Pd 'policy') -Force | Out-Null
+    [IO.File]::WriteAllText($simFile, '{"wlan":{"denyall":false,"allow":[]},"applocker":{"rules":[],"enforcement":"NotConfigured","foreign":false},"appidsvc_start":3,"processes":["AnyDesk","TeamViewer","notepad"],"process_files":[{"name":"helper2","original":"VPNTool.exe","product":"Office VPN"}]}')
+    $own = @(@{ name = 'Office VPN tool'; exe = 'VPNTool.exe' }, @{ name = 'Notepad'; exe = 'notepad.exe' })
+    $r = Invoke-Engine (New-PolicyText @{ remote_tools = @{ mode = 'enforce'; value = 'blocked'; items = @('anydesk'); custom = $own } })
+    $sim = Get-Sim; $st = Get-State
+    $ended = @($r.Json.actions | Where-Object { $_.kind -eq 'program' } | ForEach-Object { $_.text })
+    Add-Result 'items: only the ticked AnyDesk is ended, TeamViewer (unticked) and notepad keep running' ((Get-St $r 'remote_tools') -eq 'ok' -and @($ended | Where-Object { $_ -match 'AnyDesk' }).Count -eq 1 -and @($ended | Where-Object { $_ -match 'TeamViewer|notepad' }).Count -eq 0) ($ended -join ' | ')
+    Add-Result 'custom: the dashboard''s own program is ended, a renamed copy found by its original file name' (@($ended | Where-Object { $_ -match 'Office VPN tool \(vpntool\.exe\)' }).Count -eq 1) ($ended -join ' | ')
+    Add-Result 'custom: AppLocker rules for the ticked and own programs only (allow-all + AnyDesk + own tool), Windows program refused' (@($sim.applocker.rules).Count -eq 3 -and (@($st.programs) -join ',') -eq 'anydesk,vpntool' -and (@($r.Json.errors) -join ';') -match "'notepad.exe' is a Windows or Orbit program") "rules $(@($sim.applocker.rules).Count), programs $(@($st.programs) -join ',')"
+    $rep = Invoke-Report
+    Add-Result 'items: orbit.policy says blocked / ok for the narrowed list' ($rep.Json.settings.remote_tools.state -eq 'ok' -and $rep.Json.settings.remote_tools.actual -eq 'blocked' -and @($rep.Json.blocked | Where-Object { $_.what -match 'Office VPN tool' -and $_.setting -eq 'remote_tools' }).Count -eq 1)
+    $r = Invoke-Engine (New-PolicyText @{ remote_tools = @{ mode = 'enforce'; value = 'blocked' } })
+    $sim = Get-Sim
+    Add-Result 'items left out again: the full built-in list, the own tool''s AppLocker rule removed' (@($sim.applocker.rules).Count -eq 52 -and @($r.Json.actions | Where-Object { $_.kind -eq 'program' -and $_.text -match 'TeamViewer' }).Count -eq 1) "rules $(@($sim.applocker.rules).Count)"
+    [IO.File]::WriteAllText($simFile, '{"wlan":{"denyall":false,"allow":[]},"applocker":{"rules":[],"enforcement":"NotConfigured","foreign":false},"appidsvc_start":3,"processes":["dropbox","megasync"]}')
+    $r = Invoke-Engine (New-PolicyText @{ cloud_drives = @{ mode = 'report'; value = 'blocked'; items = @('dropbox') } })
+    $rep = Invoke-Report
+    Add-Result 'report mode: only the ticked Dropbox is "would be blocked", named in the setting''s line; MEGA (unticked) is not' (@($rep.Json.blocked | Where-Object { $_.what -match 'Dropbox.*would be blocked' }).Count -eq 1 -and @($rep.Json.blocked | Where-Object { $_.what -match 'MEGA' }).Count -eq 0 -and "$($r.Json.states.cloud_drives.detail)" -match 'seen running: Dropbox') "$($r.Json.states.cloud_drives.detail)"
+    # The hotspot apart from tethering; an older server sends tethering only.
+    Reset-Test
+    $r = Invoke-Engine (New-PolicyText @{ tethering = @{ mode = 'enforce'; value = 'blocked' } })
+    Add-Result 'an older server (tethering only): the hotspot is turned off as before (icssvc + SharedAccess disabled)' ((Get-St $r 'hotspot') -eq 'ok' -and (Get-TestValue "$($P.svc)\icssvc" 'Start') -eq 4 -and (Get-TestValue "$($P.svc)\SharedAccess" 'Start') -eq 4 -and (Get-TestValue $P.devinst 'DenyDeviceIDs') -eq 1) "hotspot=$(Get-St $r 'hotspot')"
+    $r = Invoke-Engine (New-PolicyText @{ tethering = @{ mode = 'enforce'; value = 'blocked' }; hotspot = @{ mode = 'enforce'; value = 'allowed' } })
+    Add-Result 'hotspot allowed, tethering blocked: the PC''s hotspot comes back, phone USB adapters stay blocked' ((Get-St $r 'hotspot') -eq 'ok' -and (Get-TestValue "$($P.svc)\icssvc" 'Start') -eq 3 -and (Get-TestValue $P.devinst 'DenyDeviceIDs') -eq 1)
+    # The update from PC Helper 0.7.1: its state knows no hotspot and kept the services' before-values under tethering.
+    Reset-Test
+    $r = Invoke-Engine (New-PolicyText @{ tethering = @{ mode = 'enforce'; value = 'blocked' } })
+    $bf = Join-Path $Pd 'policy\before.json'; $sf = Join-Path $Pd 'policy\state.json'
+    $bj = [IO.File]::ReadAllText($bf) | ConvertFrom-Json
+    # (Not $p as the loop variable: PowerShell names ignore case, and $P is the path table.)
+    $teth = [ordered]@{}; foreach ($prop in @($bj.tethering.PSObject.Properties) + @($bj.hotspot.PSObject.Properties)) { $teth[$prop.Name] = $prop.Value }
+    $oldBefore = [ordered]@{}; foreach ($prop in $bj.PSObject.Properties) { if ($prop.Name -ne 'hotspot') { $oldBefore[$prop.Name] = $prop.Value } }; $oldBefore['tethering'] = $teth
+    [IO.File]::WriteAllText($bf, (ConvertTo-Json -InputObject $oldBefore -Depth 10 -Compress))
+    $sj = [IO.File]::ReadAllText($sf) | ConvertFrom-Json
+    $sj.settings.PSObject.Properties.Remove('hotspot'); $sj.accepted.PSObject.Properties.Remove('hotspot')
+    [IO.File]::WriteAllText($sf, (ConvertTo-Json -InputObject $sj -Depth 12 -Compress))
+    $r = Invoke-Engine (New-PolicyText @{ tethering = @{ mode = 'enforce'; value = 'blocked' }; hotspot = @{ mode = 'enforce'; value = 'blocked' } } @() $false $false)
+    $bj = [IO.File]::ReadAllText($bf) | ConvertFrom-Json
+    Add-Result 'update from 0.7.1 in market hours: the hotspot stays off (not held back as "stricter"), its before-values moved over' ((Get-St $r 'hotspot') -eq 'ok' -and (Get-TestValue "$($P.svc)\icssvc" 'Start') -eq 4 -and $null -ne $bj.hotspot.'svc:icssvc' -and $null -eq $bj.tethering.'svc:icssvc') "hotspot=$(Get-St $r 'hotspot')"
+    $r = Invoke-Engine (New-PolicyText @{})
+    Add-Result 'update from 0.7.1, then all off: the services'' own start types come back' ((Get-TestValue "$($P.svc)\icssvc" 'Start') -eq 3 -and (Get-TestValue "$($P.svc)\SharedAccess" 'Start') -eq 3 -and $null -eq (Get-TestValue $P.devinst 'DenyDeviceIDs'))
+
     # ============================================================ 12. -PlanOnly and -RestoreAll
     Reset-Test
     $initial = Get-Snapshot
@@ -945,7 +1041,7 @@ try { [void](Set-OrbitSetting $ctx 'screen_lock' $d $b) } catch { $msg = $_.Exce
     $env:ORBIT_DATA_DIR = Join-Path $Root 'empty'
     New-Item -ItemType Directory -Path $env:ORBIT_DATA_DIR -Force | Out-Null
     $rep = Invoke-Child $Collector @()
-    Add-Result 'orbit.policy on this PC without a policy (HKLM read-only): JSON, every setting off, no error' ($rep.Code -eq 0 -and $rep.Json.policy_version -eq '' -and @($rep.Json.settings.PSObject.Properties).Count -eq 17 -and -not $rep.Err) "$($rep.Out.Length) bytes $($rep.Err)"
+    Add-Result 'orbit.policy on this PC without a policy (HKLM read-only): JSON, every setting off, no error' ($rep.Code -eq 0 -and $rep.Json.policy_version -eq '' -and @($rep.Json.settings.PSObject.Properties).Count -eq 18 -and -not $rep.Err) "$($rep.Out.Length) bytes $($rep.Err)"
 
     # ============================================================ 14b. the tray's files ("Ask IT for USB access", contract section 5)
     Reset-Test

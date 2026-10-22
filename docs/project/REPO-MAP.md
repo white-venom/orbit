@@ -68,7 +68,8 @@ Orbit/
 │       │                  ui/password-input (the eye on every password field), updating-overlay ("Orbit is being
 │       │                  updated" while the backend restarts); 0.4.0: placement-dialog + room-ip-ranges (PC
 │       │                  placement), category-pill + device-category (PC categories), site-list-editor (website
-│       │                  lists), platform-badge (Windows / Linux on Agent updates)
+│       │                  lists), platform-badge (Windows / Linux on Agent updates), program-list-editor (which
+│       │                  remote tools / cloud drives a restriction blocks, request 143)
 │       ├── lib/           API client (+ step-up.ts: one shared confirm dialog, then the request is sent again),
 │       │                  types (mirror the contract), auth, formatting, status mapping, staff.ts (Staff page edits);
 │       │                  device-columns.ts (saved column choice, inventory/activation labels; the Devices
@@ -142,7 +143,9 @@ Orbit/
 │   │   ├── restrictions.py (+ restrictions_schemas.py, routers/restrictions.py)  Phase 3: profiles, assignments,
 │   │   │                  exceptions, unlocks, the agent's policy (GET /api/agent/policy) and its reports, the
 │   │   │                  "silent after a drift" check · policy_signing.py (the policy's RSA signing key, made on
-│   │   │                  first start) · restriction_requests.py ("Ask IT for USB access") · text_rules.py
+│   │   │                  first start) · restriction_requests.py ("Ask IT for USB access") · text_rules.py ·
+│   │   │                  restriction_programs.py (the program catalog of remote tools / cloud drives, the same keys
+│   │   │                  as the agent's list; own programs; migration 0039, request 143)
 │   │   ├── linux.py · os_family.py · linux_setup_script.py · linux_installer_ca.py   Linux agent devices
 │   │   ├── remote_files.py + mesh/files.py (+ mesh/fake_files.py) + routers/files.py   Remote → Files explorer
 │   │   ├── remote_folders.py   Folder download as a server-built .zip and folder upload (limits, conflicts, audit)

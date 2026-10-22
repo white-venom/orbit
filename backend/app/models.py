@@ -983,6 +983,9 @@ class RestrictionException(Base):
     value: Mapped[str] = mapped_column(String(32))
     ssids: Mapped[list[str]] = mapped_column(JSON, default=list)
     sites: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # websites setting
+    # Remote tools / cloud drives (request 143): {"items": [...ticked keys], "custom": [{name, exe}]}; None = every
+    # built-in program and none of its own (restrictions.exception_entry).
+    programs: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True, default=None)
     note: Mapped[str] = mapped_column(String(255), default="")
     until: Mapped[datetime] = mapped_column(UTCDateTime)  # always ends (at most 30 days); then the profile applies
     created_by: Mapped[str] = mapped_column(String(64), default="")

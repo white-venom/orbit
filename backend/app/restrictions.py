@@ -52,6 +52,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from . import market_hours as mhours
+from . import restriction_programs as rp
 from .app_settings import DEFAULTS, get_setting
 from .config import Settings
 from .jobs import Handler, JobContext, TargetOutcome, register
@@ -192,7 +193,8 @@ SETTINGS: tuple[SettingDef, ...] = (
         "Remote tools",
         ("allowed", "blocked"),
         {"allowed": "Allowed", "blocked": "Blocked"},
-        "AnyDesk, TeamViewer, UltraViewer, RustDesk, Chrome Remote Desktop, ToDesk, Splashtop, VNC and other remote-control tools, and torrent programs, renamed copies too. IT uses Orbit remote access.",
+        "Remote-control tools (AnyDesk, TeamViewer, UltraViewer, RustDesk and more) and torrent programs: tick which "
+        "ones, or add your own .exe. Renamed copies are found too. IT uses Orbit remote access.",
     ),
     SettingDef(
         "wifi_office_only",
@@ -203,17 +205,24 @@ SETTINGS: tuple[SettingDef, ...] = (
     ),
     SettingDef(
         "tethering",
-        "Phone tethering and hotspot",
+        "Phone tethering (USB)",
         ("allowed", "blocked"),
         {"allowed": "Allowed", "blocked": "Blocked"},
-        "Internet from a phone over USB, and the PC's own hotspot.",
+        "Internet from a phone plugged in by USB. Charging keeps working.",
+    ),
+    SettingDef(
+        "hotspot",
+        "This PC's own hotspot",
+        ("allowed", "blocked"),
+        {"allowed": "Allowed", "blocked": "Blocked"},
+        "The PC's mobile hotspot and Internet Connection Sharing: other devices can't use this PC's connection.",
     ),
     SettingDef(
         "cloud_drives",
         "Cloud drives",
         ("allowed", "blocked"),
         {"allowed": "Allowed", "blocked": "Blocked"},
-        "OneDrive sync, Google Drive and Dropbox apps.",
+        "OneDrive sync and cloud drive apps (Google Drive, Dropbox and more): tick which ones, or add your own .exe.",
     ),
     SettingDef(
         "websites",
@@ -245,6 +254,13 @@ STORAGE_SETTINGS = frozenset({"usb_storage", "cd_dvd", "phones_storage"})  # blo
 CLIPBOARD_LOG = "clipboard_log"
 RECORD_ONLY = frozenset({CLIPBOARD_LOG})
 CLIPBOARD_DEFAULT = "metadata"  # what the tray records without an enforced clipboard_log (docs/clipboard-report.md)
+# The PC's own hotspot, apart from phone tethering (request 143, PC Helper 0.7.2). Sent only to agents that report it:
+# an older one keeps the hotspot under tethering. A profile saved before the split has no hotspot entry: it takes
+# tethering's (profile_entry; migration 0039 also writes it into every profile and copies tethering exceptions).
+HOTSPOT = "hotspot"
+# Settings only newer engines know; sent to a device only once its agent has reported them (PolicyContext.capable).
+REPORTED_FIRST = RECORD_ONLY | {HOTSPOT}
+PROGRAM_SETTINGS = rp.PROGRAM_SETTINGS  # remote_tools, cloud_drives: which programs (items / custom, request 143)
 
 # Reported states (contract §3) plus "not_reported" (agent older than 0.3.0 / no report yet).
 STATES = (
@@ -374,6 +390,9 @@ def is_looser(key: str, before: dict[str, Any], after: dict[str, Any]) -> bool:
         return True
     if key == "wifi_office_only" and strictness(key, after) > 0 and strictness(key, before) > 0:
         return not set(after.get("ssids") or []) <= set(before.get("ssids") or [])
+    if key in PROGRAM_SETTINGS and strictness(key, after) > 0 and strictness(key, before) > 0:
+        # A program unticked or an own program removed: it may run again.
+        return not rp.program_set(key, before) <= rp.program_set(key, after)
     return False
 
 
@@ -442,9 +461,15 @@ def clean_sites(raw: Any, label: str = "Websites") -> list[str]:
 
 
 def clean_entry(key: str, raw: Any) -> dict[str, Any]:
-    """One setting {mode, value, ssids?, sites?} checked. Enforcing "office Wi-Fi only" needs at least one network:
-    an empty list would cut every PC off its Wi-Fi. Enforcing "allow only these sites" needs at least one site (the
-    never-block sites stay open, but an empty list would otherwise look like "no limit")."""
+    """One setting {mode, value, ssids?, sites?, items?, custom?} checked. Enforcing "office Wi-Fi only" needs at least
+    one network: an empty list would cut every PC off its Wi-Fi. Enforcing "allow only these sites" needs at least one
+    site (the never-block sites stay open, but an empty list would otherwise look like "no limit"). Remote tools and
+    cloud drives: `items` (the ticked programs) only when not every program is ticked, `custom` only when there are
+    own programs (restriction_programs.py), so an entry saved before request 143 reads back unchanged."""
+    return _clean_entry(key, raw, stored=False)
+
+
+def _clean_entry(key: str, raw: Any, stored: bool) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ValueError(f"{key}: expected {{mode, value}}")
     mode = str(raw.get("mode") or "off")
@@ -464,11 +489,30 @@ def clean_entry(key: str, raw: Any) -> dict[str, Any]:
             raise ValueError(f"Websites: the list is too long ({MAX_SITES_CHARS // 1000}k characters at most)")
         if mode == "enforce" and value == "allow" and not entry["sites"]:
             raise ValueError("Websites: add at least one site before enforcing allow only")
+    if key in PROGRAM_SETTINGS:
+        label = BY_KEY[key].label
+        items = rp.clean_items(key, raw.get("items"), stored)
+        custom = rp.clean_custom(raw.get("custom"), label, stored)
+        if items is not None:
+            entry["items"] = items
+        if custom:
+            entry["custom"] = custom
     return entry
 
 
+def profile_entry(raw: dict[str, Any], key: str) -> Any:
+    """The stored entry of one setting in a profile's settings, or None when the profile has none (then the setting is
+    off). A profile saved before request 143 has no hotspot: the PC's hotspot then follows tethering, as it did."""
+    if key in raw:
+        return raw[key]
+    if key == HOTSPOT and isinstance(raw.get("tethering"), dict):
+        return {"mode": raw["tethering"].get("mode"), "value": raw["tethering"].get("value")}
+    return None
+
+
 def clean_settings(raw: Any) -> dict[str, dict[str, Any]]:
-    """A profile's settings, complete: every setting of SETTINGS (a missing one is mode "off")."""
+    """A profile's settings, complete: every setting of SETTINGS (a missing one is mode "off"; a missing hotspot takes
+    tethering's, see profile_entry)."""
     if not isinstance(raw, dict):
         raise ValueError("settings: expected an object")
     unknown = [k for k in raw if k not in BY_KEY]
@@ -476,8 +520,9 @@ def clean_settings(raw: Any) -> dict[str, dict[str, Any]]:
         raise ValueError(f"Unknown settings: {', '.join(sorted(map(str, unknown))[:10])}")
     out: dict[str, dict[str, Any]] = {}
     for d in SETTINGS:
-        if d.key in raw:
-            out[d.key] = clean_entry(d.key, raw[d.key])
+        given = profile_entry(raw, d.key)
+        if given is not None:
+            out[d.key] = clean_entry(d.key, given)
         else:
             out[d.key] = {"mode": "off", "value": d.values[0]}
             if d.key == "wifi_office_only":
@@ -488,9 +533,10 @@ def clean_settings(raw: Any) -> dict[str, dict[str, Any]]:
 
 
 def stored_entry(key: str, raw: Any) -> dict[str, Any]:
-    """A stored setting read back (never raises: an odd stored value counts as off)."""
+    """A stored setting read back (never raises: an odd stored value counts as off; an odd program list of remote
+    tools / cloud drives counts as every program, never as fewer)."""
     try:
-        return clean_entry(key, raw)
+        return _clean_entry(key, raw, stored=True)
     except ValueError:
         return {"mode": "off", "value": BY_KEY[key].values[0]}
 
@@ -517,7 +563,17 @@ def catalog() -> list[dict[str, Any]]:
             if d.key == "screen_lock"
             else [{"value": v, "label": d.value_labels[v]} for v in d.values]
         )
-        out.append({"key": d.key, "label": d.label, "help": d.help, "rdp_only": d.rdp_only, "values": values})
+        item: dict[str, Any] = {
+            "key": d.key,
+            "label": d.label,
+            "help": d.help,
+            "rdp_only": d.rdp_only,
+            "values": values,
+        }
+        if d.key in PROGRAM_SETTINGS:
+            item["programs"] = rp.catalog_programs(d.key)
+            item["max_custom"] = rp.MAX_CUSTOM
+        out.append(item)
     return out
 
 
@@ -543,6 +599,7 @@ def _profile_values(**values: str) -> dict[str, dict[str, Any]]:
         "remote_tools": "blocked",
         "wifi_office_only": "on",
         "tethering": "blocked",
+        "hotspot": "blocked",
         "cloud_drives": "blocked",
         "screen_lock": "10",
     }
@@ -567,6 +624,7 @@ DEFAULT_PROFILES: tuple[tuple[str, str, dict[str, dict[str, Any]]], ...] = (
             remote_tools="blocked",
             wifi_office_only="off",
             tethering="allowed",
+            hotspot="allowed",
             cloud_drives="allowed",
             clipboard_history="allowed",
             screen_lock="15",
@@ -597,6 +655,7 @@ DEFAULT_PROFILES: tuple[tuple[str, str, dict[str, dict[str, Any]]], ...] = (
             rdp_devices="blocked",
             wifi_office_only="off",
             tethering="allowed",
+            hotspot="allowed",
             screen_lock="off",
         ),
     ),
@@ -762,6 +821,28 @@ def setting_applies(key: str, d: Device) -> bool:
     return key not in RDP_ONLY or d.type in RDP_HOST_TYPES
 
 
+def exception_entry(e: RestrictionException) -> dict[str, Any]:
+    """An exception's setting as a raw entry (checked by stored_entry). Remote tools / cloud drives keep their program
+    lists in `programs` ({items?, custom?}; request 143)."""
+    raw: dict[str, Any] = {"mode": e.mode, "value": e.value, "ssids": e.ssids or [], "sites": e.sites or []}
+    progs = e.programs if isinstance(e.programs, dict) else {}
+    if "items" in progs:
+        raw["items"] = progs["items"]
+    if progs.get("custom"):
+        raw["custom"] = progs["custom"]
+    return raw
+
+
+def exception_programs(entry: dict[str, Any]) -> dict[str, Any] | None:
+    """What an exception stores in `programs` for a checked entry (None: every built-in program, none of its own)."""
+    out: dict[str, Any] = {}
+    if entry.get("items") is not None:
+        out["items"] = list(entry["items"])
+    if entry.get("custom"):
+        out["custom"] = list(entry["custom"])
+    return out or None
+
+
 @dataclass
 class Effective:
     profile_id: int | None
@@ -795,11 +876,11 @@ class PolicyContext:
         exq = select(RestrictionException)
         unq = select(RestrictionUnlock).where(RestrictionUnlock.ended_at.is_(None), RestrictionUnlock.until > now)
         capq = select(RestrictionState.device_id, RestrictionState.setting).where(
-            RestrictionState.setting.in_(tuple(RECORD_ONLY))
+            RestrictionState.setting.in_(tuple(REPORTED_FIRST))
         )
         exceptions: dict[int, list[RestrictionException]] = {}
         unlocks: dict[int, list[RestrictionUnlock]] = {}
-        capable: dict[str, set[int]] = {k: set() for k in RECORD_ONLY}
+        capable: dict[str, set[int]] = {k: set() for k in REPORTED_FIRST}
         chunks = [ids[i : i + 500] for i in range(0, len(ids), 500)] if ids is not None else [None]
         for chunk in chunks:
             eq = exq.where(RestrictionException.device_id.in_(chunk)) if chunk is not None else exq
@@ -826,9 +907,14 @@ class PolicyContext:
         )
 
     def sends(self, key: str, d: Device) -> bool:
-        """The setting goes into this device's policy: every one, except a record-only setting the device's agent
-        has never reported (an older engine would log it as unknown)."""
-        return key not in RECORD_ONLY or d.id in self.capable.get(key, frozenset())
+        """The setting goes into this device's policy: every one, except a record-only setting or the hotspot the
+        device's agent has never reported (an older engine would log it as unknown)."""
+        return key not in REPORTED_FIRST or d.id in self.capable.get(key, frozenset())
+
+    def sends_programs(self, d: Device) -> bool:
+        """The program lists (items / custom) go to engines that know them: those that report the hotspot (PC Helper
+        0.7.2, request 143). An older engine blocks its whole built-in list, as before."""
+        return d.id in self.capable.get(HOTSPOT, frozenset())
 
     def clipboard_level(self, d: Device) -> str:
         """What the tray on this device records: the enforced clipboard_log value, else the default (metadata). An
@@ -852,14 +938,13 @@ class PolicyContext:
         for sd in SETTINGS:
             if not setting_applies(sd.key, d):
                 continue
-            entry = stored_entry(sd.key, raw.get(sd.key)) if sd.key in raw else {"mode": "off", "value": sd.values[0]}
+            given = profile_entry(raw, sd.key)
+            entry = stored_entry(sd.key, given) if given is not None else {"mode": "off", "value": sd.values[0]}
             settings[sd.key] = {**entry, "source": source if profile is not None else "none"}
         for e in self.exceptions.get(d.id, []):
             if e.setting not in settings or e.setting == skip_exception or as_utc(e.until) <= self.now:
                 continue
-            entry = stored_entry(
-                e.setting, {"mode": e.mode, "value": e.value, "ssids": e.ssids or [], "sites": e.sites or []}
-            )
+            entry = stored_entry(e.setting, exception_entry(e))
             settings[e.setting] = {
                 **entry,
                 "source": "exception",
@@ -908,6 +993,12 @@ def device_policy(ctx: PolicyContext, d: Device) -> dict[str, Any]:
             if key == "websites":
                 entry["sites"] = list(s.get("sites") or [])
                 entry["always_allow"] = always_allow_sites(ctx.never_block)
+            if key in PROGRAM_SETTINGS and ctx.sends_programs(d):
+                # Left out: every built-in program (an entry saved before request 143 gives the same policy as before).
+                if s.get("items") is not None:
+                    entry["items"] = list(s["items"])
+                if s.get("custom"):
+                    entry["custom"] = [{"name": c["name"], "exe": c["exe"]} for c in s["custom"]]
             settings[key] = entry
     unlocks = [
         {"id": u.id, "setting": u.setting, "until": iso(u.until)}
@@ -2020,8 +2111,9 @@ def seed_demo(db: Session, now: datetime | None = None) -> None:
         db.add(st)
         unlocked = {u.setting for u in ctx.unlocks.get(d.id, [])}
         for key, s in eff.settings.items():
-            # The demo's agents are 0.3.0: they don't know the record-only settings (their policy leaves them out).
-            if s["mode"] == "off" or key in RECORD_ONLY:
+            # The demo's agents are 0.3.0: they don't know the record-only settings or the hotspot (their policy leaves
+            # them out; their tethering covers the hotspot).
+            if s["mode"] == "off" or key in REPORTED_FIRST:
                 continue
             value = s["value"]
             actual = BY_KEY[key].values[0] if key != "screen_lock" else "15"

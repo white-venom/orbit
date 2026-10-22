@@ -20,6 +20,7 @@ import {
   parseSiteText,
   placeText,
   profileError,
+  programListText,
   restrictionsApi,
   SETTING_STATE_FILTERS,
   settingLabel,
@@ -54,6 +55,7 @@ import { useToast } from '@/components/ui/toast'
 import { RangeSwitch } from '@/components/data-usage'
 import { RequestsTab, RequestsTabLabel } from '@/components/restriction-requests'
 import { SiteListEditor } from '@/components/site-list-editor'
+import { ProgramListEditor } from '@/components/program-list-editor'
 import { ExportButton } from '@/components/export/export-button'
 import { useExportFilters } from '@/lib/export/page-filters'
 
@@ -285,6 +287,7 @@ function ProfilesTab({ summary }: { summary: RestrictionsSummary | undefined }) 
                         className={
                           st?.mode === 'enforce' ? 'text-right font-medium text-text' : st?.mode === 'report' ? 'text-right text-info' : 'text-right text-subtle'
                         }
+                        title={c.programs?.length && st && st.mode !== 'off' && st.value === 'blocked' ? programListText(c.programs, st.items, st.custom) : undefined}
                       >
                         {settingSummary(catalog, c.key, st)}
                       </dd>
@@ -443,6 +446,16 @@ function ProfileDialog({ catalog, profile, onClose }: { catalog: CatalogSetting[
                         max={900}
                         help={st.value === 'allow' ? 'Every other site is blocked.' : 'Everything else opens.'}
                         className="basis-full"
+                      />
+                    ) : null}
+                    {c.programs?.length && st.value === 'blocked' ? (
+                      <ProgramListEditor
+                        label={st.mode === 'report' ? 'Programs to report' : 'Programs to block'}
+                        programs={c.programs}
+                        items={st.items}
+                        custom={st.custom}
+                        maxCustom={c.max_custom ?? undefined}
+                        onChange={(items, custom) => change(c.key, { items, custom })}
                       />
                     ) : null}
                   </div>
