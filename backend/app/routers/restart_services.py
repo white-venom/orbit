@@ -39,16 +39,31 @@ $done = @()
 $wmi = @(Get-Process -Name WmiPrvSE -ErrorAction SilentlyContinue)
 foreach ($p in $wmi) { try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch {} }
 $done += ('WMI helper stopped (' + $wmi.Count + ')')
-$mon = if (Get-Service -Name 'OrbitMonitor' -ErrorAction SilentlyContinue) { 'OrbitMonitor' } else { 'Zabbix Agent 2' }
-# An interrupted update can leave the service disabled (request 140): it starts automatically again.
-try {
-    if ((Get-Service -Name $mon -ErrorAction Stop).StartType -eq 'Disabled') {
-        Set-Service -Name $mon -StartupType Automatic -ErrorAction Stop
-        $done += ('Orbit Monitor set to start automatically again (' + $mon + ')')
-    }
-} catch {}
-try { Restart-Service -Name $mon -Force -ErrorAction Stop; $done += ('Orbit Monitor restarted (' + $mon + ')') }
-catch { $done += ('Orbit Monitor not restarted: ' + $_.Exception.Message) }
+# Which service runs Orbit's monitoring agent, as PC Helper picks it (ServiceGuard Get-OrbitMonitorService):
+# OrbitMonitor, except a disabled OrbitMonitor next to a "Zabbix Agent 2" that isn't disabled (a rolled-back rename).
+$om = Get-Service -Name 'OrbitMonitor' -ErrorAction SilentlyContinue
+$zl = Get-Service -Name 'Zabbix Agent 2' -ErrorAction SilentlyContinue
+$mon = $null
+if ($om) {
+    $mon = 'OrbitMonitor'
+    if ($om.StartType -eq 'Disabled' -and $zl -and $zl.StartType -ne 'Disabled') { $mon = 'Zabbix Agent 2' }
+} elseif ($zl) { $mon = 'Zabbix Agent 2' }
+if ($null -eq $mon) {
+    $done += 'Orbit Monitor not restarted: no monitoring service on this PC (run Orbit Setup again)'
+} else {
+    # An interrupted update can leave it disabled (request 140): it starts automatically again, but only when the
+    # other monitoring service isn't running (never two agents sending at once).
+    $other = if ($mon -eq 'OrbitMonitor') { $zl } else { $om }
+    try {
+        $otherRuns = [bool]($other -and $other.Status -eq 'Running')
+        if ((Get-Service -Name $mon -ErrorAction Stop).StartType -eq 'Disabled' -and -not $otherRuns) {
+            Set-Service -Name $mon -StartupType Automatic -ErrorAction Stop
+            $done += ('Orbit Monitor set to start automatically again (' + $mon + ')')
+        }
+    } catch {}
+    try { Restart-Service -Name $mon -Force -ErrorAction Stop; $done += ('Orbit Monitor restarted (' + $mon + ')') }
+    catch { $done += ('Orbit Monitor not restarted: ' + $_.Exception.Message) }
+}
 try {
     $arg = '-NoProfile -NonInteractive -Command "Restart-Service -Name ''Mesh Agent'' -Force"'
     $a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg
