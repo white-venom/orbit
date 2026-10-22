@@ -100,6 +100,7 @@ $script:NewBlocked = New-Object System.Collections.Generic.List[object]
 $script:Now = [datetime]::UtcNow
 $script:TestRun = ($RegistryRoot -ne 'HKLM')
 $script:FreshPolicy = $false   # this run got a fresh answer from the server (not the cache)
+$script:PolFileInfo = @{}      # process id/name -> the file's original name and product name (the program guard)
 $script:FreshToken = $null     # its request_token (the tray's "Ask IT for USB access"; never logged, never in state.json)
 $script:ClockSkewSec = 0       # server time minus this PC's clock (from the last fresh answer's generated_at; C21.5)
 $script:Stopped = $false       # 7 days of 404 / 403: this PC is not known to Orbit any more; the originals were put back (C21.4)
@@ -516,17 +517,34 @@ function Sync-OrbitAppLocker {
         if ($Ctx.PlanOnly) { return @{ Active = $false; Sets = @(); Detail = 'planned only' } }
         Save-PolBefore $Before $Ctx
         if ($Ctx.Production) {
+            $changed = $false
             if ($present.Count -gt 0 -or $wantIds.Count -gt 0) {
                 Update-PolAppLockerXml -Doc $doc -Want $want -Universe $universe -Enforcement $newEnf
                 $file = Join-Path $Ctx.PolicyDir 'applocker.xml'
                 $doc.Save($file)
                 try { Set-AppLockerPolicy -XmlPolicy $file -ErrorAction Stop } finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+                $changed = $true
             }
-            if ($null -ne $startWant) {
+            if ($null -ne $startWant -and ($null -eq $startNow -or [int]$startNow -ne $startWant)) {
                 $r = Invoke-PolExe 'sc.exe' ('config AppIDSvc start= {0}' -f (Get-PolStartWord $startWant $false))
-                if ($r.Code -ne 0) { throw ('sc.exe config AppIDSvc failed: ' + (Get-PolClip $r.Out 120)) }
+                if ($r.Code -ne 0) {
+                    # Newer Windows builds protect the Application Identity service once it has run ("access denied",
+                    # lab 22 Oct, request 141). Its start type then stays as it is, which is harmless: without Orbit's
+                    # rules AppLocker blocks nothing, and with them the service only has to run.
+                    $svcAuto = ([int](Get-PolLmValue 'SYSTEM\CurrentControlSet\Services\AppIDSvc' 'Start') -eq 2)
+                    if ($wantIds.Count -gt 0 -and -not ($svcRunning -or $svcAuto)) { throw ('sc.exe config AppIDSvc failed: ' + (Get-PolClip $r.Out 120)) }
+                    Write-PolLog ('AppIDSvc start type left as it is (Windows refused the change: ' + (Get-PolClip $r.Out 80) + ')') 'WARN'
+                }
             }
             if ($wantIds.Count -gt 0) { Start-Service -Name 'AppIDSvc' -ErrorAction Stop }
+            if ($changed) {
+                # Windows uses a changed local AppLocker policy only from the next policy refresh: in the lab a removed
+                # rule kept blocking until then (22 Oct, request 141). Refresh the computer policy now.
+                try {
+                    $g = Invoke-PolExe 'gpupdate.exe' '/target:computer /force' 120000
+                    if ($g.Code -ne 0) { Write-PolLog ('policy refresh after the AppLocker change failed: ' + (Get-PolClip $g.Out 120)) 'WARN' }
+                } catch { Write-PolLog ('policy refresh after the AppLocker change failed: ' + $_.Exception.Message) 'WARN' }
+            }
         } else {
             $Ctx.Sim.applocker['rules'] = $wantIds
             $Ctx.Sim.applocker['enforcement'] = $newEnf
@@ -549,11 +567,31 @@ function Get-PolRunningPrograms {
     if (@($Names).Count -eq 0) { return $out }
     if (-not $Ctx.Production) {
         foreach ($n in @($Ctx.Sim['processes'])) { $l = ([string]$n).ToLowerInvariant(); if ($Names -contains $l) { $out += @{ Name = $l; Pid = 0; Process = $null } } }
+        # Renamed copies in the simulation: @{ name; original; product } (the file's version information).
+        foreach ($f in @($Ctx.Sim['process_files'])) {
+            if ($null -eq $f) { continue }
+            $k = Resolve-PolProgramName ([string](Get-PolProp $f 'name')) ([string](Get-PolProp $f 'original')) ([string](Get-PolProp $f 'product')) $Names
+            if ($k) { $out += @{ Name = $k; Pid = 0; Process = $null } }
+        }
         return $out
     }
+    if ($script:PolFileInfo.Count -gt 4000) { $script:PolFileInfo.Clear() }
     foreach ($p in [Diagnostics.Process]::GetProcesses()) {
         $n = $p.ProcessName.ToLowerInvariant()
-        if ($Names -contains $n) { $out += @{ Name = $n; Pid = $p.Id; Process = $p } } else { $p.Dispose() }
+        $k = $null
+        if ($Names -contains $n) { $k = $n }
+        else {
+            # The file's own name and product name, read once per process (a renamed or portable copy, request 141).
+            $id = '{0}/{1}' -f $p.Id, $n
+            if (-not $script:PolFileInfo.ContainsKey($id)) {
+                $info = @('', '')
+                try { $vi = $p.MainModule.FileVersionInfo; $info = @([string]$vi.OriginalFilename, [string]$vi.ProductName) } catch { }
+                $script:PolFileInfo[$id] = $info
+            }
+            $info = $script:PolFileInfo[$id]
+            if ($info[0] -or $info[1]) { $k = Resolve-PolProgramName $n $info[0] $info[1] $Names }
+        }
+        if ($k) { $out += @{ Name = $k; Pid = $p.Id; Process = $p } } else { $p.Dispose() }
     }
     return $out
 }
@@ -831,7 +869,7 @@ function Invoke-OrbitPolicyApply {
     foreach ($set in @($programSets | Select-Object -Unique)) {
         $s = $newSettings[$set]
         if ($s.state -eq 'ok' -and -not $s.detail) {
-            if ($al.Active -and @($al.Sets) -contains $set) { $s.detail = 'AppLocker rules and the Orbit program guard' }
+            if ($al.Active -and @($al.Sets) -contains $set) { $s.detail = 'Orbit program guard, plus AppLocker rules where this Windows edition enforces them' }
             elseif ($al.Detail) { $s.detail = Get-PolClip $al.Detail 250 }
         }
     }

@@ -6,7 +6,7 @@
 
 | Key | Values (`value`) | Windows mechanism (agent-owned, PHASE3-PLAN §4–6, §9) |
 |---|---|---|
-| `usb_storage` | `allowed` · `no_execute` · `read_only` · `company_only` · `blocked` | RemovableStorageDevices Removable Disks class Deny_*; `blocked` also sets USBSTOR/UASPStor Start=4 on every edition (PC Helper 0.7.2: the Deny_* rules miss USB disks that report as fixed, e.g. external hard disks and USB SSDs; lab test 22 Oct 2026); `company_only` = read only + BitLocker To Go write rule; Home edition: USBSTOR/UASPStor Start=4 for `blocked` only, else `not_supported`. Limit: `read_only` / `no_execute` / `company_only` still cover only drives that report as removable |
+| `usb_storage` | `allowed` · `no_execute` · `read_only` · `company_only` · `blocked` | RemovableStorageDevices Removable Disks class Deny_*; `blocked` also sets USBSTOR/UASPStor Start=4 on every edition (PC Helper 0.7.2: the Deny_* rules miss USB disks that report as fixed, e.g. external hard disks and USB SSDs; lab test 22 Oct 2026); `company_only` = read only + BitLocker To Go write rule; Home edition: USBSTOR/UASPStor Start=4 for `blocked` only, else `not_supported`. Limit: `read_only` / `no_execute` / `company_only` still cover only drives that report as removable; `company_only` also sets `RDVConfigureBDE`=1 + `RDVAllowBDE`=0 (staff can't make their own company pendrive there); `blocked` never turns the USB drivers off when Windows starts from a USB disk (request 141) |
 | `cd_dvd` | `allowed` · `blocked` | CD/DVD class Deny_Read/Deny_Write |
 | `phones_storage` | `allowed` · `blocked` | WPD class Deny_Read/Deny_Write (charging keeps working) |
 | `autorun` | `allowed` · `off` | NoDriveTypeAutoRun=255, NoAutorun=1 |
@@ -16,9 +16,9 @@
 | `rdp_drives` | `allowed` · `blocked` | `fDisableCdm`=1 — RDP hosts only |
 | `rdp_devices` | `allowed` · `blocked` | `fDisablePNPRedir`=1 — RDP hosts only (smart cards always kept) |
 | `clipboard_history` | `allowed` · `off` | `AllowClipboardHistory`=0, `AllowCrossDeviceClipboard`=0 |
-| `remote_tools` | `allowed` · `blocked` | AppLocker deny by publisher/name for AnyDesk, TeamViewer, UltraViewer, RustDesk, torrent clients (fixed list in the agent); no AppLocker: the agent ends the process and reports it |
+| `remote_tools` | `allowed` · `blocked` | AppLocker deny by file name for AnyDesk, TeamViewer, UltraViewer, RustDesk, Chrome Remote Desktop, ToDesk, Splashtop, ScreenConnect, Radmin, VNC, Supremo, Ammyy, AeroAdmin, NoMachine, Parsec, DWService, LogMeIn, Zoho Assist and torrent clients (fixed list in the agent), where the Windows edition enforces AppLocker; the program guard ends them within seconds everywhere, renamed or portable copies too (matched by the file's original name and product name, request 141) |
 | `wifi_office_only` | `off` · `on` (+ `ssids: [string]`) | `netsh wlan add filter permission=allow ssid=… networktype=infrastructure` + `denyall`; only on PCs with Wi-Fi |
-| `tethering` | `allowed` · `blocked` | services `icssvc`, `SharedAccess` disabled; device-installation rule for RNDIS/NCM phone adapters |
+| `tethering` | `allowed` · `blocked` | services `icssvc`, `SharedAccess` disabled; device-installation rule for RNDIS/NCM phone adapters; phone adapters set up before are stopped too (`DenyDeviceIDsRetroactive`=1), unless the PC reaches Orbit over an adapter of that kind or it can't be checked (request 141) |
 | `cloud_drives` | `allowed` · `blocked` | OneDrive `DisableFileSyncNGSC`=1; Google Drive / Dropbox by name like `remote_tools` |
 | `websites` | `block` · `allow` (+ `sites: [string]`, and in the answer `always_allow: [string]`) | Chrome / Edge / Brave `URLBlocklist` + `URLAllowlist` (registry values `1..n`; `allow` = `URLBlocklist\1` = `*` + `URLAllowlist` = sites + always_allow); Firefox `WebsiteFilter\Block` / `Exceptions` (match patterns; `allow` = `<all_urls>`). See "Websites" below |
 | `screen_lock` | `off` · minutes `1`–`120` (integer as string, e.g. `"10"`) | `InactivityTimeoutSecs` = minutes × 60 |

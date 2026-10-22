@@ -191,7 +191,7 @@ SETTINGS: tuple[SettingDef, ...] = (
         "Remote tools",
         ("allowed", "blocked"),
         {"allowed": "Allowed", "blocked": "Blocked"},
-        "AnyDesk, TeamViewer, UltraViewer, RustDesk and torrent programs. IT uses Orbit remote access.",
+        "AnyDesk, TeamViewer, UltraViewer, RustDesk, Chrome Remote Desktop, ToDesk, Splashtop, VNC and other remote-control tools, and torrent programs, renamed copies too. IT uses Orbit remote access.",
     ),
     SettingDef(
         "wifi_office_only",
