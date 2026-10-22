@@ -1,5 +1,5 @@
-e922af0
-# The last version checked working on live (0.6.14 hotfix, 22 Oct 2026: the deployed e922af0; health on both IPs, MeshLink and MeshTls OK, the 4 stale identity claims closed by the sync). At or after 0.6.10, the first with ORBIT_ENCRYPTION_KEY. Orbit-Recover.ps1 option 4 puts this commit back.
+f7d9489
+# The last version checked working on live (0.6.15, 22 Oct 2026 ~17:00: the deployed f7d9489; migrations 0038 + 0039; health on both IPs, MeshLink and MeshTls OK, pages 200). At or after 0.6.10, the first with ORBIT_ENCRYPTION_KEY. Orbit-Recover.ps1 option 4 puts this commit back.
 # The lead writes the new commit on the first line after each deploy is checked, then commits and pushes.
 # Once the secrets key change (request 48, ORBIT_ENCRYPTION_KEY) is live, only a commit at or after that release goes
 # here: an older one can't read the re-locked secrets (Orbit-Recover.ps1 then asks for a clear confirm).
