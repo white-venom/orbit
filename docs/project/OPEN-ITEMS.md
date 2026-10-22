@@ -67,6 +67,7 @@
 | O43 | Key rotation after the 30 Sep–5 Oct backup-folder exposure (MeshCentral key, secret + encryption keys, admin + MeshCentral passwords, Zabbix PSK, root CA); script not written; plan in `C:\Orbit-Lab\research\key-rotation-runbook.md` | lead + user | user says "rotate now" | REQ-35, REQ-48, LIVE-16, LIVE-20 |
 | O53 | The 5 real trading lines: a checker PC on the trading network (trader PC DESKTOP-1SN61KF with a current PC Helper) | user + lead | trader PC reinstall | HANDOFF-PHASE2 §4 |
 | O54 | Outside check of the 15 head-office static IPs from a branch PC | user + lead | a branch PC, the IP list | PHASES Phase 1 checklist |
+| O72 | Request 138: a **Signing** tab in Admin → Agent updates (passphrase box with an eye button, "Sign and publish"); the key stays on this PC behind a small host "Orbit Signer"; it also uploads, sets "new installs", builds Orbit Setup and republishes the public page. Medium–hard (~1 day + full tests + security review). Once live, O65 becomes one click | lead | the user's "start" | REQ-138 |
 | O44 | Idea: when one browser's policy key is refused, still apply the other browsers | lead | user wants it | RESUME "Open, not built" |
 | O45 | Optional: the dashboard's own `/get` page in the new night-sky look | lead | user wants it | REQUESTS "What we had missed" |
 | O42 | At the department rollout: VM `orbit-live` (6 vCPU, 10 GB, 150 GB) and move the data | lead + user | rollout decision | BR-4 |
