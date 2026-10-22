@@ -32,12 +32,29 @@ export type DeviceState =
   | 'compliant'
   | 'off'
 
+/** A program one can tick under Remote tools / Cloud drives (request 143). */
+export interface CatalogProgram {
+  key: string
+  label: string
+  group: string // remote | torrent | cloud
+  group_label: string
+}
+
+/** An admin's own program: a name and a plain .exe file name. */
+export interface CustomProgram {
+  name: string
+  exe: string
+}
+
 export interface CatalogSetting {
   key: string
   label: string
   help: string
   rdp_only: boolean
   values: { value: string; label: string }[]
+  /** Remote tools / cloud drives: the programs one can tick (older backends: missing). */
+  programs?: CatalogProgram[] | null
+  max_custom?: number | null
 }
 
 export interface Pause {
@@ -70,6 +87,10 @@ export interface ProfileSetting {
   value: string
   ssids: string[]
   sites?: string[] // the websites setting: the block list, or the only sites allowed
+  /** Remote tools / cloud drives: the ticked programs; null or missing = every program on the list. */
+  items?: string[] | null
+  /** Remote tools / cloud drives: the admin's own programs. */
+  custom?: CustomProgram[]
 }
 
 export interface Profile {
@@ -209,6 +230,8 @@ export interface RestrictionException {
   value_label: string
   ssids: string[]
   sites?: string[]
+  items?: string[] | null
+  custom?: CustomProgram[]
   note: string
   created_by: string // who set it
   created_at: Ts
@@ -239,6 +262,8 @@ export interface DeviceSetting {
   value: string
   ssids: string[]
   sites?: string[]
+  items?: string[] | null
+  custom?: CustomProgram[]
   source: string
   source_label: string
   note: string | null
@@ -332,7 +357,20 @@ export const restrictionsApi = {
   unlock: (deviceId: number, b: { setting: string; minutes: number; reason: string }) =>
     apiPost<Unlock>(`${BASE}/devices/${deviceId}/unlocks`, b),
   endUnlock: (deviceId: number, unlockId: number) => apiPost<Unlock>(`${BASE}/devices/${deviceId}/unlocks/${unlockId}/end`),
-  setException: (deviceId: number, b: { setting: string; mode: Mode; value: string; ssids?: string[]; sites?: string[]; note: string; until: string }) =>
+  setException: (
+    deviceId: number,
+    b: {
+      setting: string
+      mode: Mode
+      value: string
+      ssids?: string[]
+      sites?: string[]
+      items?: string[] | null
+      custom?: CustomProgram[]
+      note: string
+      until: string
+    },
+  ) =>
     apiPost<RestrictionException>(`${BASE}/devices/${deviceId}/exceptions`, b),
   deleteException: (deviceId: number, setting: string) => apiDelete<void>(`${BASE}/devices/${deviceId}/exceptions/${setting}`),
   exceptions: () => apiGet<RestrictionException[]>(`${BASE}/exceptions`),
@@ -489,7 +527,79 @@ export function settingSummary(catalog: CatalogSetting[] | undefined, key: strin
   const ssids = key === 'wifi_office_only' && s.value === 'on' && s.ssids.length ? ` (${s.ssids.join(', ')})` : ''
   const n = s.sites?.length ?? 0
   const sites = key === 'websites' ? ` (${n} ${n === 1 ? 'site' : 'sites'})` : ''
-  return `${MODE_LABEL[s.mode]}: ${v}${ssids}${sites}`
+  const def = catalog?.find((c) => c.key === key)
+  const progs = def?.programs?.length && s.value === 'blocked' ? ` (${programShortText(def.programs, s.items, s.custom)})` : ''
+  return `${MODE_LABEL[s.mode]}: ${v}${ssids}${sites}${progs}`
+}
+
+/** "26 of 27 programs", "27 of 27 programs + 2 own" (the profile cards and the device page). */
+export function programShortText(programs: CatalogProgram[], items: string[] | null | undefined, custom: CustomProgram[] | undefined): string {
+  const own = custom?.length ?? 0
+  return `${tickedPrograms(programs, items).length} of ${programs.length} programs${own ? ` + ${own} own` : ''}`
+}
+
+/** Which programs in words, for a tooltip: "Blocked: AnyDesk, TeamViewer. Not blocked: VNC. Own: Office VPN (vpn.exe)." */
+export function programListText(programs: CatalogProgram[], items: string[] | null | undefined, custom: CustomProgram[] | undefined): string {
+  const on = tickedPrograms(programs, items)
+  const names = (keys: string[]) => programs.filter((p) => keys.includes(p.key)).map((p) => p.label).join(', ')
+  const off = programs.map((p) => p.key).filter((k) => !on.includes(k))
+  const parts = [`Blocked: ${on.length ? names(on) : 'none of the listed programs'}.`]
+  if (off.length) parts.push(`Not blocked: ${names(off)}.`)
+  if (custom?.length) parts.push(`Own: ${custom.map((c) => `${c.name} (${c.exe})`).join(', ')}.`)
+  return parts.join(' ')
+}
+
+// ---- program lists of Remote tools / Cloud drives (request 143). The rule for own programs is the server's
+// restriction_programs.custom_problem and the agent's Test-PolCustomShape.
+
+export const CUSTOM_MAX = 50
+const CUSTOM_NAME_RE = /^[A-Za-z0-9 ._-]+$/
+const CUSTOM_EXE_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]*\.exe$/i
+/** Windows and Orbit programs no own entry may name (the server's PROTECTED_EXE; the PC also checks its Windows folders). */
+const PROTECTED_EXE = new Set([
+  'explorer', 'svchost', 'lsass', 'lsaiso', 'csrss', 'winlogon', 'wininit', 'services', 'smss', 'dwm', 'conhost',
+  'taskhostw', 'sihost', 'ctfmon', 'fontdrvhost', 'logonui', 'userinit', 'rundll32', 'dllhost', 'spoolsv', 'audiodg',
+  'runtimebroker', 'searchhost', 'searchindexer', 'startmenuexperiencehost', 'shellexperiencehost', 'wmiprvse',
+  'taskmgr', 'mmc', 'msiexec', 'regedit', 'reg', 'sc', 'schtasks', 'netsh', 'gpupdate', 'cmd', 'powershell',
+  'powershell_ise', 'pwsh', 'wscript', 'cscript', 'mstsc', 'rdpclip', 'msmpeng', 'mpcmdrun', 'securityhealthservice',
+  'securityhealthsystray', 'smartscreen', 'orbit', 'orbit-setup', 'orbitsetup', 'zabbix_agent2', 'zabbix_agentd',
+  'meshagent', 'meshcentral',
+])
+
+/** The ticked programs: `items` null / missing = every program on the list. */
+export function tickedPrograms(programs: CatalogProgram[], items: string[] | null | undefined): string[] {
+  if (items == null) return programs.map((p) => p.key)
+  return programs.filter((p) => items.includes(p.key)).map((p) => p.key)
+}
+
+/** What the server stores for a checklist: null when every program is ticked (also ones added later), else the keys. */
+export function itemsFor(programs: CatalogProgram[], ticked: string[]): string[] | null {
+  const keys = programs.filter((p) => ticked.includes(p.key)).map((p) => p.key)
+  return keys.length === programs.length ? null : keys
+}
+
+/** "26 of 27 blocked", "All 27 blocked, plus 2 of your own". */
+export function programCountText(programs: CatalogProgram[], items: string[] | null | undefined, custom: CustomProgram[] | undefined): string {
+  const n = tickedPrograms(programs, items).length
+  const own = custom?.length ?? 0
+  const base = n === programs.length ? `all ${programs.length} blocked` : `${n} of ${programs.length} blocked`
+  return own ? `${base}, plus ${own} of your own` : base
+}
+
+/** Why an own program is refused, or null. `others`: the own programs already on the list. */
+export function customProgramProblem(name: string, exe: string, others: CustomProgram[] = []): string | null {
+  const n = name.trim()
+  const x = exe.trim()
+  if (!n) return 'Give the program a name'
+  if (n.length > 64 || !CUSTOM_NAME_RE.test(n)) return 'The name may have letters, digits, spaces and . _ - (at most 64 characters)'
+  if (!x) return 'Give its .exe file name, e.g. tool.exe'
+  if (/[\\/:]/.test(x)) return 'Only the file name, without a folder (e.g. tool.exe)'
+  if (x.length > 64 || !CUSTOM_EXE_RE.test(x)) return 'A plain file name ending in .exe (letters, digits, spaces and . _ -; at most 64 characters)'
+  const key = x.toLowerCase().replace(/\.exe$/, '')
+  if (PROTECTED_EXE.has(key)) return 'This is a Windows or Orbit program; Orbit never blocks it'
+  if (others.some((c) => c.exe.toLowerCase() === x.toLowerCase())) return 'This program is already on the list'
+  if (others.length >= CUSTOM_MAX) return `At most ${CUSTOM_MAX} programs of your own`
+  return null
 }
 
 // ---- website lists (the `websites` setting). The rule is the server's text_rules.site_problem and the agent's Test-PolSite.
@@ -556,6 +666,14 @@ export function profileError(name: string, settings: Record<string, ProfileSetti
     if ((web.sites ?? []).length > SITE_MAX) return `Websites: at most ${SITE_MAX} sites in one list`
     if (web.mode === 'enforce' && web.value === 'allow' && (web.sites ?? []).length === 0)
       return 'Websites: add at least one site before enforcing allow only'
+  }
+  for (const [key, label] of [['remote_tools', 'Remote tools'], ['cloud_drives', 'Cloud drives']] as const) {
+    const custom = settings[key]?.custom ?? []
+    if (custom.length > CUSTOM_MAX) return `${label}: at most ${CUSTOM_MAX} programs of your own`
+    for (let i = 0; i < custom.length; i++) {
+      const bad = customProgramProblem(custom[i].name, custom[i].exe, custom.slice(0, i))
+      if (bad) return `${label}: "${custom[i].exe || custom[i].name}": ${bad}`
+    }
   }
   return null
 }

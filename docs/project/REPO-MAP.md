@@ -48,7 +48,8 @@ Orbit/
 │       │                  (/control/jobs + job detail), scripts, software, power-schedules, messages, windows-updates;
 │       │                  Phase 2b: get (public /get install page, no sign-in; get-sky.tsx + get-page.css = its
 │       │                  night-sky look), install-codes, work-hours, app-usage, compliance; agent-releases (the
-│       │                  Releases card on Agent updates); Phase 3: restrictions (/control/restrictions: profiles,
+│       │                  Releases card on Agent updates); agent-signing (the Signing tab on Agent updates, request 138;
+│       │                  lib/signing.ts encrypts the passphrase in the browser); Phase 3: restrictions (/control/restrictions: profiles,
 │       │                  assignments, exceptions, unlocks, USB requests); device-files (/devices/:id/files: Orbit's
 │       │                  file explorer); push-install-dialog (Install by IP); device-purge-dialog (delete for good);
 │       │                  0.4.0: categories (Admin › Categories), network-devices (switches and routers per
@@ -67,7 +68,8 @@ Orbit/
 │       │                  ui/password-input (the eye on every password field), updating-overlay ("Orbit is being
 │       │                  updated" while the backend restarts); 0.4.0: placement-dialog + room-ip-ranges (PC
 │       │                  placement), category-pill + device-category (PC categories), site-list-editor (website
-│       │                  lists), platform-badge (Windows / Linux on Agent updates)
+│       │                  lists), platform-badge (Windows / Linux on Agent updates), program-list-editor (which
+│       │                  remote tools / cloud drives a restriction blocks, request 143)
 │       ├── lib/           API client (+ step-up.ts: one shared confirm dialog, then the request is sent again),
 │       │                  types (mirror the contract), auth, formatting, status mapping, staff.ts (Staff page edits);
 │       │                  device-columns.ts (saved column choice, inventory/activation labels; the Devices
@@ -141,7 +143,9 @@ Orbit/
 │   │   ├── restrictions.py (+ restrictions_schemas.py, routers/restrictions.py)  Phase 3: profiles, assignments,
 │   │   │                  exceptions, unlocks, the agent's policy (GET /api/agent/policy) and its reports, the
 │   │   │                  "silent after a drift" check · policy_signing.py (the policy's RSA signing key, made on
-│   │   │                  first start) · restriction_requests.py ("Ask IT for USB access") · text_rules.py
+│   │   │                  first start) · restriction_requests.py ("Ask IT for USB access") · text_rules.py ·
+│   │   │                  restriction_programs.py (the program catalog of remote tools / cloud drives, the same keys
+│   │   │                  as the agent's list; own programs; migration 0039, request 143)
 │   │   ├── linux.py · os_family.py · linux_setup_script.py · linux_installer_ca.py   Linux agent devices
 │   │   ├── remote_files.py + mesh/files.py (+ mesh/fake_files.py) + routers/files.py   Remote → Files explorer
 │   │   ├── remote_folders.py   Folder download as a server-built .zip and folder upload (limits, conflicts, audit)
@@ -163,6 +167,9 @@ Orbit/
 │   │   │                  exact-key rules; lock / unlock per session, alembic 0034)
 │   │   ├── door.py + door_ca.py + door_models.py + door_tunnel.py + routers/door.py   0.6.0: the outside door (mutual
 │   │   │                  TLS per PC, tunnel, Revoke, block ladder, alerts; alembic 0035; off until the firewall forward)
+│   │   ├── release_signing.py + routers/signing.py   Request 138: Agent updates → Signing (pairing codes, the Orbit
+│   │   │                  Signer's token auth, sign jobs; the passphrase only as RSA-OAEP ciphertext, deleted at pickup;
+│   │   │                  alembic 0038) · tests/test_release_signing.py
 │   ├── alembic/           Database migrations (0.6.0 adds 0028 link vouched, 0031 automatic update runs, 0034 logon
 │   │                      session id, 0035 outside door; no 0029–0030 or 0032–0033 on this branch; 0027 = access history;
 │   │                      older head `0026`: 0017 restrictions, 0018 install codes kept encrypted,
@@ -236,7 +243,11 @@ Orbit/
     │                      (secret folders made and kept private; tools/Test-HostSecretAcl.ps1); tests in host/tests and
     │                      infra/tests; 0.6.0: Orbit-DoorGuard.ps1 (the host guard that drops blocked addresses before TLS
     │                      on the door's port), Test-OrbitDoor.ps1, tools/Test-OrbitDoorFromOutside.ps1 (the outside scan),
-    │                      tests/Test-OutsideDoorEndToEnd.ps1, host/tests/Test-OrbitDoorGuard.ps1
+    │                      tests/Test-OutsideDoorEndToEnd.ps1, host/tests/Test-OrbitDoorGuard.ps1;
+    │                      signer/ (request 138): Install-OrbitSigner.ps1 (pair with the dashboard's one-time code, or
+    │                      -Uninstall), Orbit-Signer.ps1 (the operator's at-logon task "Orbit Signer": builds, signs and
+    │                      publishes a release when the Signing tab asks; only connects out), OrbitSigner.Common.ps1;
+    │                      host/tests/Test-OrbitSigner.ps1 (+ fake_signer_server.py, a fake API on 127.0.0.1)
     ├── vm/                bootstrap.sh (once inside the VM) and the helper scripts the host tools run there;
     │                      orbit-mesh-cert.sh (fixed mesh.orbit certificate), orbit-mesh-hashcheck.sh (on/off
     │                      rollback switch, installed as `orbit-mesh-hashcheck`), orbit-meshtls-check.sh,
@@ -265,6 +276,8 @@ Orbit/
 | `C:\Users\SUJEET\Downloads\Orbit-installers\` | VirtualBox + VC++ installers and the admin run script |
 | `E:\Orbit-VM\` | VM files, backups and control folder (created by the admin script); `secrets\orbit-agent-signing.*` = the update signing key (back it up offline), `agent-packages\` = built update packages |
 | `%USERPROFILE%\Orbit-releases\` | Signed release bundles `Orbit-Release-<v>.zip` made by `New-OrbitRelease.ps1` (on C:, not E:), uploaded in Agent updates → Releases. They hold the Zabbix key: keep them on this PC |
+| `C:\Users\SUJEET\Downloads\Orbit-release\` | The Orbit Signer's clean git worktree (detached at origin/main, reset on every job; request 138). Don't work in it |
+| `%LOCALAPPDATA%\Orbit\Signer\` | The installed Orbit Signer (copied by `Install-OrbitSigner.ps1`) and its `logs\` (signer.log, job-<id>.log; never the passphrase). Its key, token (DPAPI) and `orbit-signer.json` are in `E:\Orbit-VM\secrets\` |
 | `%USERPROFILE%\Downloads\` | Build output: `Orbit-Agent-Installer-<v>.zip`, `Orbit-Setup-<v>.exe` / `Orbit-Setup.exe` |
 | `C:\Orbit-Backups\backups\` | The VM's nightly backups pulled to the host (`Pull-OrbitBackup.ps1 -Destination …`; on C: because E: is filling up) |
 | `C:\Orbit-Lab\` | Disks of the ops session's Windows lab VMs `ORBIT-LAB-01/02` (tests only; never on E:) |

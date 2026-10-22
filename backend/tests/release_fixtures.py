@@ -5,7 +5,8 @@ Used by tests/test_agent_releases.py, and as a command by the e2e backend (front
     python tests/release_fixtures.py --packages <dir> --out <dir>
 
 writes <packages>/update-pubkey.txt (a throw-away test key; the private key is never saved) and, in <out>,
-Orbit-Release-0.0.7.zip (signed) and Orbit-Release-0.0.8-tampered.zip (its installer changed after signing). The
+Orbit-Release-0.0.7.zip (signed), Orbit-Release-0.0.6.zip (signed, for the Signing tab's fake signer) and
+Orbit-Release-0.0.8-tampered.zip (its installer changed after signing). The
 versions stay below the demo data's (0.1.0, 0.2.0), so the other e2e specs on the same backend see the same "Latest".
 
     python tests/release_fixtures.py --check <Orbit-Release-x.y.z.zip> --pubkey <update-pubkey.txt>
@@ -206,6 +207,8 @@ def main(argv: list[str] | None = None) -> int:
     priv = new_key()
     (packages / "update-pubkey.txt").write_text(pubkey_text(priv), encoding="utf-8")
     (out / "Orbit-Release-0.0.7.zip").write_bytes(bundle(bundle_files("0.0.7", priv, notes="e2e release")))
+    # The fake Orbit Signer's upload in agent-signing.spec.ts (request 138).
+    (out / "Orbit-Release-0.0.6.zip").write_bytes(bundle(bundle_files("0.0.6", priv, notes="e2e signed release")))
     tampered = bundle_files("0.0.8", priv, notes="e2e tampered")
     tampered["installer/Orbit-Agent-Installer-0.0.8.zip"] = installer_zip("0.0.8", pubkey_text(priv), pad=4100)
     (out / "Orbit-Release-0.0.8-tampered.zip").write_bytes(bundle(tampered))

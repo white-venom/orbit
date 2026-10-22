@@ -149,17 +149,32 @@ function Save-PolBlocked {
 }
 
 function Get-PolSettingOf {
-    # Which setting a blocked program name belongs to.
+    # Which setting a blocked program name belongs to (the dashboard's own programs: from this run's list).
     param([string]$Name)
+    if ($script:PolProgramInfo.Contains($Name)) { return [string]$script:PolProgramInfo[$Name]['setting'] }
     foreach ($set in $script:PolicyPrograms.Keys) { if ($script:PolicyPrograms[$set].Contains($Name)) { return $set } }
     return 'remote_tools'
 }
 
 function Get-PolProgramLabel {
     param([string]$Name)
+    if ($script:PolProgramInfo.Contains($Name)) { return [string]$script:PolProgramInfo[$Name]['label'] }
     $set = Get-PolSettingOf $Name
-    return ('{0} ({1}.exe)' -f $script:PolicyPrograms[$set][$Name], $Name)
+    if ($script:PolicyPrograms[$set].Contains($Name)) { return ('{0} ({1}.exe)' -f $script:PolicyPrograms[$set][$Name], $Name) }
+    return ('{0}.exe' -f $Name)
 }
+
+function Set-PolProgramInfo {
+    # program name -> @{ setting; label } of this run's blocked programs (also kept in state.json for the program guard).
+    param($Info)
+    $script:PolProgramInfo = [ordered]@{}
+    if ($null -eq $Info) { return }
+    foreach ($k in @($Info.Keys)) {
+        $v = $Info[$k]
+        $script:PolProgramInfo[[string]$k] = [ordered]@{ setting = [string](Get-PolProp $v 'setting'); label = (Get-PolClip (Get-PolProp $v 'label') 120) }
+    }
+}
+$script:PolProgramInfo = [ordered]@{}
 
 # ---------------------------------------------------------------- before.json (C21.2, C21.10)
 function Test-PolBeforeDamaged {
@@ -439,6 +454,7 @@ function Restore-OrbitSetting {
 }
 
 # ---------------------------------------------------------------- AppLocker
+$script:PolAppLockerDescription = 'Set by the Orbit agent (restrictions)'
 function Update-PolAppLockerXml {
     # Orbit's rules in the Exe collection of a local AppLocker policy: its old ones out, the wanted ones in.
     param([xml]$Doc, $Want, [string[]]$Universe, [string]$Enforcement)
@@ -450,7 +466,7 @@ function Update-PolAppLockerXml {
     foreach ($id in $Want.Keys) {
         $w = $Want[$id]
         $e = $Doc.CreateElement('FilePathRule')
-        $e.SetAttribute('Id', $id); $e.SetAttribute('Name', $w.Name); $e.SetAttribute('Description', 'Set by the Orbit agent (restrictions)')
+        $e.SetAttribute('Id', $id); $e.SetAttribute('Name', $w.Name); $e.SetAttribute('Description', $script:PolAppLockerDescription)
         $e.SetAttribute('UserOrGroupSid', 'S-1-1-0'); $e.SetAttribute('Action', $w.Action)
         $cond = $Doc.CreateElement('Conditions'); $p = $Doc.CreateElement('FilePathCondition'); $p.SetAttribute('Path', $w.Path)
         [void]$cond.AppendChild($p); [void]$e.AppendChild($cond); [void]$coll.AppendChild($e)
@@ -462,16 +478,21 @@ function Sync-OrbitAppLocker {
     # AppLocker deny rules for the programs of the enforced settings (remote_tools / cloud_drives) plus one "allow all
     # other programs" rule (a collection with any rule blocks everything it doesn't allow). Used only when the PC's
     # local AppLocker policy has no rules of its own: an existing allow-list is never widened. The program guard runs
-    # in any case. Returns @{ Active; Sets; Detail }.
-    param($Ctx, [string[]]$Sets, $Before)
+    # in any case. $Programs: program name -> label (the blocked programs of those settings, request 143: only the
+    # ticked ones and the dashboard's own). Returns @{ Active; Sets; Detail }.
+    param($Ctx, [string[]]$Sets, $Before, $Programs = $null)
     $Sets = @($Sets | Where-Object { $_ } | Select-Object -Unique)
+    if ($null -eq $Programs -or $Sets.Count -eq 0) { $Programs = [ordered]@{} }
+    if ($Programs.Count -eq 0) { $Sets = @() }
     $hadOrbit = $Before.Contains('_applocker')
     if ($Sets.Count -eq 0 -and -not $hadOrbit) { return @{ Active = $false; Sets = @(); Detail = $null } }
     if (-not $Ctx.Facts.applocker) {
         return @{ Active = $false; Sets = @(); Detail = 'AppLocker is not available on this PC: the Orbit program guard ends these programs' }
     }
-    $want = Get-PolAppLockerRules $Sets
-    $universe = Get-PolAllAppLockerIds
+    $want = Get-PolAppLockerRules $Programs
+    # Orbit's own rules: every id its built-in lists can make, the ones wanted now (the dashboard's own programs), and
+    # (on a real PC) any rule with Orbit's description, so a program taken off the dashboard's list loses its rule too.
+    $universe = @(Get-PolAllAppLockerIds) + @($want.Keys)
     $label = $(if ($Sets.Count) { $Sets -join '+' } else { 'remote_tools' })
     try {
         $doc = $null
@@ -483,12 +504,18 @@ function Sync-OrbitAppLocker {
             foreach ($c in @($doc.DocumentElement.ChildNodes)) {
                 if ($c.NodeType -ne 'Element' -or $c.GetAttribute('Type') -ne 'Exe') { continue }
                 if ($c.GetAttribute('EnforcementMode')) { $enforcement = $c.GetAttribute('EnforcementMode') }
-                foreach ($r in @($c.ChildNodes)) { if ($r.NodeType -eq 'Element') { if ($universe -contains $r.GetAttribute('Id')) { $present += $r.GetAttribute('Id') } else { $foreign++ } } }
+                foreach ($r in @($c.ChildNodes)) {
+                    if ($r.NodeType -ne 'Element') { continue }
+                    if ($r.GetAttribute('Description') -ceq $script:PolAppLockerDescription -and $universe -notcontains $r.GetAttribute('Id')) { $universe += $r.GetAttribute('Id') }
+                    if ($universe -contains $r.GetAttribute('Id')) { $present += $r.GetAttribute('Id') } else { $foreign++ }
+                }
             }
             $svc = Get-Service -Name 'AppIDSvc' -ErrorAction SilentlyContinue
             $svcRunning = ($svc -and $svc.Status -eq 'Running')
             $startNow = Get-PolLmValue 'SYSTEM\CurrentControlSet\Services\AppIDSvc' 'Start'
         } else {
+            # Simulated: the rules in sim.json are Orbit's own (another admin's rules are the "foreign" flag).
+            foreach ($id in @($Ctx.Sim.applocker['rules'])) { if ($id -and $universe -notcontains $id) { $universe += $id } }
             $present = @($Ctx.Sim.applocker['rules'] | Where-Object { $universe -contains $_ })
             $foreign = $(if ([bool]$Ctx.Sim.applocker['foreign']) { 1 } else { 0 })
             $enforcement = [string]$Ctx.Sim.applocker['enforcement']
@@ -634,7 +661,9 @@ function Invoke-OrbitProgramGuard {
         Write-PolLog "program guard started for $Seconds s"
         while ((Get-Date) -lt $end) {
             if (((Get-Date) - $loaded).TotalSeconds -ge 30) {
-                $names = @(Get-PolProp (Read-PolJsonFile (Join-Path $script:PolicyDir 'state.json')) 'programs')
+                $st = Read-PolJsonFile (Join-Path $script:PolicyDir 'state.json')
+                $names = @(Get-PolProp $st 'programs')
+                Set-PolProgramInfo (Get-PolProp $st 'program_info')
                 $loaded = Get-Date
                 if ($names.Count -eq 0) { break }
             }
@@ -780,20 +809,34 @@ function Invoke-OrbitPolicyApply {
     $active = @($unlocks | Where-Object { $u = ConvertFrom-PolIso (Get-PolProp $_ 'until'); $u -and $u -gt $unlockNow })
 
     $newSettings = [ordered]@{}; $newAccepted = [ordered]@{}
-    $programSets = @(); $programNames = @(); $wouldNames = @()
+    $programSets = @(); $programNames = @(); $wouldNames = @(); $programInfo = [ordered]@{}; $wouldInfo = [ordered]@{}
+    # PC Helper before 0.7.2 ran the PC's own hotspot under tethering (request 143): its before-values move to hotspot
+    # once, so the PC's own service start types still come back on an undo, and nothing is switched back and forth.
+    if ($Before.Contains('tethering') -and -not $Before.Contains('hotspot')) {
+        $moved = [ordered]@{}
+        foreach ($id in @($Before['tethering'].Keys)) { if ($id -like 'svc:*') { $moved[$id] = $Before['tethering'][$id]; $Before['tethering'].Remove($id) } }
+        if ($moved.Count -gt 0) { $Before['hotspot'] = $moved; if ($Before['tethering'].Count -eq 0) { $Before.Remove('tethering') } }
+    }
     foreach ($name in $script:PolicySettings.Keys) {
         $prev = Get-PolProp $oldSettings $name
-        $prevAcc = ConvertTo-PolTarget (Get-PolProp $oldAccepted $name)
+        $accRec = Get-PolProp $oldAccepted $name
+        $prevAsk = $prev
+        if ($name -eq 'hotspot' -and $null -eq $prev -and $null -eq $accRec) {
+            # The first run after the update: the hotspot starts from what tethering had in force (never weaker).
+            $accRec = Get-PolProp $oldAccepted 'tethering'; $prevAsk = Get-PolProp $oldSettings 'tethering'
+        }
+        $prevAcc = ConvertTo-PolTarget $accRec
         $prevTarget = $(if ($prev) { ConvertTo-PolTarget (Get-PolProp $prev 'target') } else { $null })
+        $lastAsked = $(if ($prevAsk) { New-PolTarget ([string](Get-PolProp $prevAsk 'mode')) (Get-PolProp $prevAsk 'required') @(Get-PolProp $prevAsk 'ssids') @(Get-PolProp $prevAsk 'allow') (Get-PolProp $prevAsk 'items') @(Get-PolProp $prevAsk 'custom') } else { $null })
         $invalid = $null
         if ($policy) {
             $e = $policy.settings[$name]
             if ($null -eq $e) { $asked = New-PolTarget 'off' }
-            elseif ($e.Contains('invalid')) { $invalid = [string]$e['why']; $asked = $(if ($prev) { New-PolTarget ([string](Get-PolProp $prev 'mode')) (Get-PolProp $prev 'required') @(Get-PolProp $prev 'ssids') @(Get-PolProp $prev 'allow') } else { $prevAcc }) }
+            elseif ($e.Contains('invalid')) { $invalid = [string]$e['why']; $asked = $(if ($lastAsked) { $lastAsked } else { $prevAcc }) }
             else { $asked = $e }
         } else {
             # No policy known at all (never fetched, no cache): keep what is applied, report what was asked before.
-            $asked = $(if ($prev) { New-PolTarget ([string](Get-PolProp $prev 'mode')) (Get-PolProp $prev 'required') @(Get-PolProp $prev 'ssids') @(Get-PolProp $prev 'allow') } else { New-PolTarget 'off' })
+            $asked = $(if ($lastAsked) { $lastAsked } else { New-PolTarget 'off' })
         }
         if ($script:PolicyModes -cnotcontains $asked.mode) { $asked = New-PolTarget 'off' }
         $req = $(if ($invalid -or -not $policy) { $prevAcc } else { $asked })
@@ -806,7 +849,7 @@ function Invoke-OrbitPolicyApply {
         $st = 'off'; $detail = $null; $writes = 0; $rewrites = 0; $restart = $false; $desired = $null
         try {
             if ($eff.mode -eq 'enforce') {
-                $desired = Get-OrbitDesired -Setting $name -Value $eff.value -Ssids @($eff.ssids) -Allow @($eff.allow) -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir
+                $desired = Get-OrbitDesired -Setting $name -Value $eff.value -Ssids @($eff.ssids) -Allow @($eff.allow) -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir -Target $eff
                 if (-not $desired.Supported) {
                     $r = Restore-OrbitSetting $Ctx $name $Before
                     $st = 'not_supported'; $detail = $desired.Detail; $restart = $r.Restart
@@ -816,17 +859,23 @@ function Invoke-OrbitPolicyApply {
                     $st = 'ok'; $detail = $desired.Detail
                     if ($r.Kept) { $detail = $(if ($detail) { "$detail; " } else { '' }) + 'kept the PC''s own setting' }
                     if ($r.Waiting) { $st = 'waiting_window'; $detail = $r.Waiting }
-                    if (@($desired.Programs).Count -gt 0) { $programSets += $desired.AppLockerSet; $programNames += $desired.Programs }
+                    if (@($desired.Programs).Count -gt 0) {
+                        $programSets += $desired.AppLockerSet; $programNames += $desired.Programs
+                        foreach ($n in @($desired.ProgramLabels.Keys)) { if (-not $programInfo.Contains($n)) { $programInfo[$n] = [ordered]@{ setting = $name; label = $desired.ProgramLabels[$n] } } }
+                    }
                 }
             } else {
                 $r = Restore-OrbitSetting $Ctx $name $Before
                 $restart = $r.Restart
                 $st = $(if ($eff.mode -eq 'report') { 'report_only' } else { 'off' })
                 if ($st -eq 'report_only') {
-                    $dd = Get-OrbitDesired -Setting $name -Value $eff.value -Ssids @($eff.ssids) -Allow @($eff.allow) -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir
+                    $dd = Get-OrbitDesired -Setting $name -Value $eff.value -Ssids @($eff.ssids) -Allow @($eff.allow) -Facts $Ctx.Facts -PolicyDir $Ctx.PolicyDir -Target $eff
                     if (-not $dd.Supported) { $detail = 'not supported here: ' + $dd.Detail }
                     else { $detail = Get-OrbitWouldChange $Ctx $dd $name $State $now }
-                    if (@($dd.Programs).Count -gt 0) { $wouldNames += $dd.Programs }
+                    if (@($dd.Programs).Count -gt 0) {
+                        $wouldNames += $dd.Programs
+                        foreach ($n in @($dd.ProgramLabels.Keys)) { if (-not $wouldInfo.Contains($n)) { $wouldInfo[$n] = [ordered]@{ setting = $name; label = $dd.ProgramLabels[$n] } } }
+                    }
                 }
             }
         } catch {
@@ -860,12 +909,22 @@ function Invoke-OrbitPolicyApply {
             target = $eff; state = $st; detail = $(if ($detail) { Get-PolClip $detail 250 } else { $null })
             applied_ok = ($st -eq 'ok'); restart_boot = $restartBoot; reapplies = $reapplies; changed_at = $changedAt
         }
+        if ($null -ne (Get-PolProp $asked 'items')) { $newSettings[$name]['items'] = [string](Get-PolProp $asked 'items') }
+        $askedCustom = @(Get-PolProp $asked 'custom' | Where-Object { $null -ne $_ })
+        if ($askedCustom.Count -gt 0) { $newSettings[$name]['custom'] = $askedCustom }
         $newAccepted[$name] = $acc
     }
 
-    # Programs: AppLocker where possible, and the program guard; anything running now is ended.
-    $al = Sync-OrbitAppLocker $Ctx $programSets $Before
+    # Programs: AppLocker where possible, and the program guard; anything running now is ended. Labels of this run's
+    # programs (the dashboard's own ones included) for the reports and the guard.
     $programNames = @($programNames | Select-Object -Unique)
+    $applockerPrograms = [ordered]@{}
+    foreach ($n in $programNames) { $applockerPrograms[$n] = $(if ($programInfo.Contains($n)) { $programInfo[$n]['label'] } else { "$n.exe" }) }
+    $allInfo = [ordered]@{}
+    foreach ($n in @($wouldInfo.Keys)) { $allInfo[$n] = $wouldInfo[$n] }
+    foreach ($n in @($programInfo.Keys)) { $allInfo[$n] = $programInfo[$n] }
+    Set-PolProgramInfo $allInfo
+    $al = Sync-OrbitAppLocker $Ctx $programSets $Before $applockerPrograms
     foreach ($set in @($programSets | Select-Object -Unique)) {
         $s = $newSettings[$set]
         if ($s.state -eq 'ok' -and -not $s.detail) {
@@ -878,10 +937,20 @@ function Invoke-OrbitPolicyApply {
     $seen = Get-PolProp $State 'would_seen'; if ($null -eq $seen) { $seen = [ordered]@{} }
     $seenNew = [ordered]@{}
     foreach ($k in @($seen.Keys)) { $t = ConvertFrom-PolIso $seen[$k]; if ($t -and ($now - $t).TotalHours -lt 24) { $seenNew[$k] = $seen[$k] } }
+    $running = [ordered]@{}
     foreach ($r in @(Get-PolRunningPrograms $Ctx @($wouldNames | Select-Object -Unique))) {
+        $set = Get-PolSettingOf $r.Name
+        if (-not $running.Contains($set)) { $running[$set] = @() }
+        $label = Get-PolProgramLabel $r.Name
+        if ($running[$set] -notcontains $label) { $running[$set] += $label }
         if ($seenNew.Contains($r.Name)) { continue }
-        Add-PolBlocked (Get-PolSettingOf $r.Name) ((Get-PolProgramLabel $r.Name) + ' (would be blocked)')
+        Add-PolBlocked $set ($label + ' (would be blocked)')
         $seenNew[$r.Name] = ConvertTo-PolIso $now
+    }
+    # Which listed program is running now goes into the setting's line too (the Compliance tab shows it).
+    foreach ($set in @($running.Keys)) {
+        $s = $newSettings[$set]
+        if ($s -and $s.state -eq 'report_only') { $s.detail = Get-PolClip ((@($s.detail, ('seen running: ' + ($running[$set] -join ', '))) | Where-Object { $_ }) -join '; ') 250 }
     }
 
     $State['v'] = 1
@@ -899,6 +968,7 @@ function Invoke-OrbitPolicyApply {
     $State['unlocks'] = @($active | ForEach-Object { [ordered]@{ id = (Get-PolProp $_ 'id'); setting = (Get-PolProp $_ 'setting'); until = (Get-PolProp $_ 'until') } })
     $State['applocker'] = [ordered]@{ active = [bool]$al.Active; sets = @($al.Sets); detail = $al.Detail }
     $State['programs'] = $programNames
+    $State['program_info'] = $programInfo
     $State['would_seen'] = $seenNew
     $f = $Ctx.Facts
     $State['facts'] = [ordered]@{ edition = $f.edition; home = $f.home; build = $f.build; ubr = $f.ubr; role = $f.role; rdp_host = $f.rdp_host
@@ -930,6 +1000,7 @@ function Invoke-OrbitRestoreAllRun {
     $State['settings'] = $off
     $State['accepted'] = [ordered]@{}
     $State['programs'] = @()
+    $State['program_info'] = [ordered]@{}
     $State['applocker'] = [ordered]@{ active = [bool]$al.Active; sets = @($al.Sets); detail = $al.Detail }
     $State['applied_at'] = ConvertTo-PolIso $script:Now
     if ($failed.Count -gt 0) {

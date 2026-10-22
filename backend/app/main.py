@@ -89,6 +89,7 @@ from .routers import placement as placement_routes
 from .routers import restart_services as restart_services_routes
 from .routers import restriction_requests as restriction_request_routes
 from .routers import retention as retention_routes
+from .routers import signing as signing_routes
 from .routers import update_now as update_now_routes
 from .secret_rekey import rekey_secrets
 from .security import LoginLimiter, SecretBox, TotpReplayGuard
@@ -326,6 +327,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(live_routes.agent_router, prefix="/api")
     # The outside door (request 71): PCs' certificates and tunnels, the door guard, the Firewalls page panel, Revoke.
     app.include_router(door_routes.router, prefix="/api")
+    # Request 138: Agent updates > Signing, and the Orbit Signer on the host PC (never through the outside door).
+    app.include_router(signing_routes.router, prefix="/api")
+    app.include_router(signing_routes.signer_router, prefix="/api")
     return app
 
 

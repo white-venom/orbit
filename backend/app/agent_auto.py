@@ -451,6 +451,49 @@ def needed_successes(stage: str, st: RunStats, cfg: AutoConfig) -> int:
     return needed
 
 
+PILOT_OFF_RULE = "agent.update_pilot_off"
+PILOT_OFF_AFTER = timedelta(hours=6)  # PCs switched off for the night, or not checked in yet, don't count
+
+
+def pilots_stuck(run: AgentAutoRun, st: RunStats, cfg: AutoConfig, now: datetime) -> bool:
+    """The pilot stage can't move: too few pilots run the version, and every other pilot device has been off (or its
+    updater silent) for PILOT_OFF_AFTER since the stage began. Seen 19-22 Oct 2026, when the pilot list named lab
+    VMs that were switched off and the run waited for days without a word."""
+    return (
+        run.stage == "pilot"
+        and st.stage_total > 0
+        and st.stage_updated < needed_successes(run.stage, st, cfg)
+        and st.stage_waiting == 0
+        and st.stage_not_checking > 0
+        and now - as_utc(run.stage_started_at) >= PILOT_OFF_AFTER
+    )
+
+
+def _stuck_text(run: AgentAutoRun, st: RunStats) -> str:
+    ver = run.version.version
+    return (
+        f"{st.stage_not_checking} of {st.stage_total} pilot device(s) are off or not checking in "
+        f"({st.stage_updated} run {ver}), so the pilot stage can't finish: pick online PCs that are not trading PCs "
+        "as pilot devices under Automatic updates, or 'Next stage now' goes on anyway."
+    )
+
+
+def _pilot_off_wanted(run: AgentAutoRun, st: RunStats, cfg: AutoConfig, now: datetime) -> dict[str, dict[str, Any]]:
+    """The Orbit health alert for a run stuck on pilot PCs that are off ({} when not stuck)."""
+    if not pilots_stuck(run, st, cfg, now):
+        return {}
+    ver = run.version.version
+    return {
+        f"auto_pilot_off:{run.id}": dict(
+            severity="warning",
+            title=f"Automatic update to {ver} waits on pilot PCs that are off ({_platform_word(run.platform)})"[:255],
+            summary=f"Since {ist_text(run.stage_started_at)}: {_stuck_text(run, st)} (Admin > Agent updates.)",
+            detail={"platform": run.platform, "version": ver, "pilot_devices": st.stage_total},
+            at=now,
+        )
+    }
+
+
 @dataclass(frozen=True)
 class NextStep:
     ready: bool
@@ -486,6 +529,8 @@ def next_step(run: AgentAutoRun, st: RunStats, cfg: AutoConfig, now: datetime) -
             at,
         )
     needed = needed_successes(run.stage, st, cfg)
+    if pilots_stuck(run, st, cfg, now):
+        return NextStep(False, _stuck_text(run, st), at)
     if st.stage_updated < needed:
         return NextStep(
             False, f"Waiting for {needed} {label} to run {ver} ({st.stage_updated} of {st.stage_total} so far)", at
@@ -505,16 +550,28 @@ def step(db: Session, settings: Settings, now: datetime | None = None) -> None:
     now = now or utcnow()
     with _lock:
         cfg = load_config(db)
+        wanted: dict[str, dict[str, Any]] = {}
+        all_ok = True
         for platform in au.PLATFORMS:
             try:
                 with db.begin_nested():
-                    _step_platform(db, settings, cfg, platform, now)
+                    wanted.update(_step_platform(db, settings, cfg, platform, now) or {})
             except Exception:  # one platform's trouble never stops the other
+                all_ok = False
                 log.exception("automatic update step failed for %s", platform)
+        if all_ok:  # after a failed platform its alert is left as it is (never closed by mistake)
+            try:
+                with db.begin_nested():
+                    alerts._reconcile(db, PILOT_OFF_RULE, wanted, reason="A pilot PC checks in, or the run moved on")
+            except Exception:
+                log.exception("pilot-off alert skipped")
         db.commit()
 
 
-def _step_platform(db: Session, settings: Settings, cfg: AutoConfig, platform: str, now: datetime) -> None:
+def _step_platform(
+    db: Session, settings: Settings, cfg: AutoConfig, platform: str, now: datetime
+) -> dict[str, dict[str, Any]] | None:
+    """One platform's step; returns the pilot-off alert this run wants (None or {} when none)."""
     run = current_run(db, platform)
     if not cfg.enabled:
         # A paused run stays paused (its rollouts are paused already): turning automatic updates off and on again
@@ -572,6 +629,8 @@ def _step_platform(db: Session, settings: Settings, cfg: AutoConfig, platform: s
     ns = next_step(run, st, cfg, now)
     if ns.ready:
         _advance(db, run, now, ns.why)
+        return None
+    return _pilot_off_wanted(run, st, cfg, now)
 
 
 def _stop(db: Session, run: AgentAutoRun, now: datetime, user: User | None = None) -> None:

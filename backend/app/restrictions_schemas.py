@@ -41,12 +41,21 @@ SettingState = Literal[
 # ---- the agent's policy (contract §2) ----------------------------------------------------------------------------
 
 
+class CustomProgram(BaseModel):
+    """An admin's own program for Remote tools / Cloud drives (request 143): checked by restriction_programs."""
+
+    name: str = Field(max_length=200)
+    exe: str = Field(max_length=200)
+
+
 class AgentSettingOut(BaseModel):
     mode: Mode
     value: str
     ssids: list[str] | None = None  # Wi-Fi only
     sites: list[str] | None = None  # websites only
     always_allow: list[str] | None = None  # websites only: Orbit itself and the never-block sites
+    items: list[str] | None = None  # remote_tools / cloud_drives: the ticked programs (left out = all of them)
+    custom: list[CustomProgram] | None = None  # remote_tools / cloud_drives: the admin's own programs
 
 
 class AgentUnlockOut(BaseModel):
@@ -84,12 +93,21 @@ class CatalogValue(BaseModel):
     label: str
 
 
+class CatalogProgram(BaseModel):
+    key: str
+    label: str
+    group: str  # remote | torrent | cloud
+    group_label: str
+
+
 class CatalogSetting(BaseModel):
     key: str
     label: str
     help: str
     rdp_only: bool
     values: list[CatalogValue]
+    programs: list[CatalogProgram] | None = None  # remote_tools / cloud_drives: the programs one can tick
+    max_custom: int | None = None  # remote_tools / cloud_drives: at most this many own programs
 
 
 class WindowModel(BaseModel):
@@ -155,6 +173,8 @@ class SettingIn(BaseModel):
     value: str = Field(max_length=32)
     ssids: list[str] = Field(default_factory=list, max_length=50)
     sites: list[str] = Field(default_factory=list, max_length=1100)
+    items: list[str] | None = Field(default=None, max_length=200)  # remote_tools / cloud_drives; None = every program
+    custom: list[CustomProgram] = Field(default_factory=list, max_length=60)  # checked: at most 50
 
 
 class SettingOut(BaseModel):
@@ -162,6 +182,8 @@ class SettingOut(BaseModel):
     value: str
     ssids: list[str] = Field(default_factory=list)
     sites: list[str] = Field(default_factory=list)
+    items: list[str] | None = None  # remote_tools / cloud_drives: the ticked programs; None = all of them
+    custom: list[CustomProgram] = Field(default_factory=list)
 
 
 class ProfileIn(BaseModel):
@@ -260,6 +282,8 @@ class ExceptionIn(BaseModel):
     value: str = Field(max_length=32)
     ssids: list[str] = Field(default_factory=list, max_length=50)
     sites: list[str] = Field(default_factory=list, max_length=1100)
+    items: list[str] | None = Field(default=None, max_length=200)  # remote_tools / cloud_drives; None = every program
+    custom: list[CustomProgram] = Field(default_factory=list, max_length=60)
     note: str = Field(min_length=1, max_length=255)
     until: Ts  # required: when the exception ends (at most 30 days from now); then the profile applies again
 
@@ -277,6 +301,8 @@ class ExceptionOut(BaseModel):
     value_label: str
     ssids: list[str]
     sites: list[str]
+    items: list[str] | None = None  # remote_tools / cloud_drives: the ticked programs; None = all of them
+    custom: list[CustomProgram] = Field(default_factory=list)
     note: str
     created_by: str  # who set it
     created_at: Ts
@@ -366,6 +392,8 @@ class DeviceSettingOut(BaseModel):
     value: str
     ssids: list[str]
     sites: list[str]
+    items: list[str] | None = None  # remote_tools / cloud_drives: the ticked programs; None = all of them
+    custom: list[CustomProgram] = Field(default_factory=list)
     source: str
     source_label: str
     note: str | None

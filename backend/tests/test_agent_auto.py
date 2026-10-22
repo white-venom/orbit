@@ -233,6 +233,47 @@ def test_stages_soak_successes_and_done(app_client: TestClient) -> None:
     assert "agent_update.auto_done" in actions
 
 
+def test_pilot_pcs_that_are_off_are_named_and_raise_an_alert_after_6_hours(app_client: TestClient) -> None:
+    """19-22 Oct 2026: the pilot list named lab VMs that were off and the run waited for days without a word."""
+    c = app_client
+    register(c, "0.3.0")
+    p1, p2 = pick_device(c, 0), pick_device(c, 1)
+    configure(c, pilot_device_ids=[p1.id, p2.id], soak_hours=1, min_successes=2)
+    t0 = au.utcnow()
+    step(c, t0)
+    report(c, [p1.id], "0.3.0", at=t0)  # one pilot updated
+    report(c, [p2.id], "0.2.0", at=t0 - timedelta(days=2))  # the other was last seen 2 days ago (switched off)
+
+    def open_alerts() -> list[Alert]:
+        with sm(c)() as db:
+            return list(
+                db.scalars(select(Alert).where(Alert.rule == agent_auto.PILOT_OFF_RULE, Alert.status == "open"))
+            )
+
+    # Within 6 hours (a PC switched off for the night, or not checked in yet): the usual wait, no alert.
+    step(c, t0 + timedelta(hours=2))
+    assert open_alerts() == []
+    win = next(p for p in auto_page(c)["platforms"] if p["platform"] == "windows")
+    assert "Waiting for 2 pilot devices" in win["run"]["why"]
+    # After 6 hours: the page names the cause and an Orbit health alert says what to do.
+    step(c, t0 + timedelta(hours=7))
+    assert run_of(c).stage == "pilot"
+    with sm(c)() as db:
+        r = agent_auto.current_run(db, "windows")
+        assert r is not None
+        t7 = t0 + timedelta(hours=7)
+        ns = agent_auto.next_step(r, agent_auto.run_stats(db, r, t7), agent_auto.load_config(db), t7)
+        assert not ns.ready and "1 of 2 pilot device(s) are off or not checking in" in ns.why
+    alerts_now = open_alerts()
+    assert len(alerts_now) == 1 and "0.3.0" in alerts_now[0].title and "pilot devices" in alerts_now[0].summary
+    step(c, t0 + timedelta(hours=8))
+    assert len(open_alerts()) == 1  # one alert, not one per minute
+    # The second pilot checks in again (still on the old version): no longer stuck, the alert closes itself.
+    report(c, [p2.id], "0.2.0", at=t0 + timedelta(hours=8))
+    step(c, t0 + timedelta(hours=8, minutes=1))
+    assert open_alerts() == []
+
+
 def test_pilots_auto_lab_and_a_replaced_run_stops_offering(app_client: TestClient) -> None:
     c = app_client
     register(c, "0.3.0")

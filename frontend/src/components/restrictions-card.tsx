@@ -14,6 +14,8 @@ import {
   hasRestrictionsTab,
   MODE_LABEL,
   parseSiteText,
+  programListText,
+  programShortText,
   restrictionsApi,
   settingStateView,
   siteListError,
@@ -22,6 +24,7 @@ import {
   useRestrictionsSummary,
   valueLabel,
   type CatalogSetting,
+  type CustomProgram,
   type DeviceRestrictions,
   type DeviceSetting,
   type Mode,
@@ -38,6 +41,7 @@ import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { SiteListEditor } from '@/components/site-list-editor'
+import { ProgramListEditor } from '@/components/program-list-editor'
 
 const textareaCls =
   'min-h-20 w-full resize-y rounded-md border border-border-strong bg-surface px-2.5 py-2 text-base text-text placeholder:text-subtle transition-colors duration-[120ms] hover:border-muted focus-visible:border-ring dark:bg-surface-2 aria-[invalid=true]:border-crit-dot'
@@ -150,6 +154,7 @@ function RestrictionsBody({ r, catalog }: { r: DeviceRestrictions; catalog: Cata
   })
 
   const state = deviceStateView[r.state]
+  const programsOf = (key: string) => catalog?.find((c) => c.key === key)?.programs ?? null
   const cols: Column<DeviceSetting>[] = [
     {
       key: 'setting',
@@ -186,6 +191,11 @@ function RestrictionsBody({ r, catalog }: { r: DeviceRestrictions; catalog: Cata
               <span className="text-xs text-subtle" title={s.sites.join('\n')}>
                 {s.sites.slice(0, 5).join(', ')}
                 {s.sites.length > 5 ? `, and ${s.sites.length - 5} more` : ''}
+              </span>
+            ) : null}
+            {programsOf(s.key)?.length && s.value === 'blocked' ? (
+              <span className="text-xs text-subtle" title={programListText(programsOf(s.key) ?? [], s.items, s.custom)}>
+                {programShortText(programsOf(s.key) ?? [], s.items, s.custom)}
               </span>
             ) : null}
           </span>
@@ -602,6 +612,9 @@ function ExceptionDialog({
   const [value, setValue] = useState(current?.value ?? def?.values[0]?.value ?? '')
   const [ssids, setSsids] = useState((current?.ssids ?? []).join(', '))
   const [siteText, setSiteText] = useState((current?.sites ?? []).join('\n'))
+  // Remote tools / cloud drives (request 143): starts from the lists in force now.
+  const [items, setItems] = useState<string[] | null>(current?.items ?? null)
+  const [custom, setCustom] = useState<CustomProgram[]>(current?.custom ?? [])
   const [note, setNote] = useState('')
   const [openedAt] = useState(() => Date.now())
   const [until, setUntil] = useState(() => localInput(openedAt + 7 * DAY_MS))
@@ -621,6 +634,7 @@ function ExceptionDialog({
         value,
         ssids: setting === 'wifi_office_only' ? ssids.split(',').map((s) => s.trim()).filter(Boolean) : [],
         sites: setting === 'websites' ? parseSiteText(siteText) : [],
+        ...(def?.programs?.length ? { items, custom } : {}),
         note: note.trim(),
         until: new Date(until).toISOString(),
       }),
@@ -670,6 +684,8 @@ function ExceptionDialog({
                 const cur = r.settings.find((s) => s.key === key)
                 setValue(cur?.value ?? options.find((c) => c.key === key)?.values[0]?.value ?? '')
                 setSiteText((cur?.sites ?? []).join('\n'))
+                setItems(cur?.items ?? null)
+                setCustom(cur?.custom ?? [])
               }}
             >
               {options.map((c) => (
@@ -716,6 +732,19 @@ function ExceptionDialog({
             onChange={setSiteText}
             max={900}
             help="Replaces the group's list for this PC only (it starts from the list in force now)."
+          />
+        ) : null}
+        {def?.programs?.length && mode !== 'off' && value === 'blocked' ? (
+          <ProgramListEditor
+            label="Programs on this PC"
+            programs={def.programs}
+            items={items}
+            custom={custom}
+            maxCustom={def.max_custom ?? undefined}
+            onChange={(i, c) => {
+              setItems(i)
+              setCustom(c)
+            }}
           />
         ) : null}
         <Field

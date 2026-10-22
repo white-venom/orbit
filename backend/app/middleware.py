@@ -37,12 +37,14 @@ BINARY_UPLOADS: dict[str, set[str]] = {
 }
 # The file explorer's upload (Remote -> Files): a file to a PC, the path carries the device and the file session.
 FILES_UPLOAD = re.compile(r"^/api/devices/\d+/files/sessions/[A-Za-z0-9_-]{8,64}/upload$")
+# The Orbit Signer on the host PC uploading the release it just signed (request 138, routers/signing.py).
+SIGNER_UPLOAD = re.compile(r"^/api/signer/jobs/\d+/release$")
 
 
 def binary_types(path: str) -> set[str] | None:
     """The non-JSON body types this POST path may send (None: JSON only)."""
     clean = path.rstrip("/")
-    if FILES_UPLOAD.match(clean):
+    if FILES_UPLOAD.match(clean) or SIGNER_UPLOAD.match(clean):
         return {"application/octet-stream"}
     return BINARY_UPLOADS.get(clean)
 

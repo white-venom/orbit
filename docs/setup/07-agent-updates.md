@@ -61,6 +61,8 @@ Agents older than 0.2.0 have no updater, so every PC gets the current agent once
 ## Releases: upload in the dashboard
 A **release** is one file, `Orbit-Release-<version>.zip`, built and signed on the host PC. It holds the signed update package (for PCs that have Orbit) and the installer zip for new PCs (the one "Install agent", 1-hour links and Orbit Setup hand out), tied together by a signed `release.json`. Nothing is copied over SSH, and no admin rights are needed.
 
+**Shorter way (request 138):** the **Signing** tab on Agent updates does all of the steps below (build Orbit Setup, sign, upload, use for new installs, publish Orbit Setup) from the dashboard, with only the passphrase typed: see `signing-from-the-dashboard.md`. The manual steps here stay the fallback.
+
 **Before the first release:** the Orbit server must know the update public key. It reads it from `/opt/orbit/agent-packages/update-pubkey.txt`, which `Publish-OrbitAgentUpdate.ps1` puts there (the live server has it since 0.2.1). During a key rotation it also trusts `update-pubkey.previous.txt` next to it.
 
 1. On the host PC, raise `agent\VERSION`, build the tray app (`.\infra\tools\New-OrbitSetupExe.ps1`), make sure `agent\installer\bin\orbit-zabbix.psk` is there, and commit.
