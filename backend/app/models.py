@@ -1214,3 +1214,78 @@ class PlacementHistory(Base):
     to_room_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     by_user: Mapped[str] = mapped_column(String(64), default="")
     note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+
+# ---- Request 138: signing PC Helper releases from the dashboard (app/release_signing.py) ----------------------------
+
+
+class ReleaseSigner(Base):
+    """The Orbit Signer on the host PC (infra/host/signer/Orbit-Signer.ps1). One is active at a time; pairing again
+    replaces it (the old row stays, inactive, for the record). The signer's RSA-OAEP public key (n, e base64) is what
+    the browser encrypts the signing passphrase with; the server never sees the passphrase in clear text. Only the
+    SHA-256 of the signer's token is kept."""
+
+    __tablename__ = "release_signers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64))
+    key_id: Mapped[str] = mapped_column(String(16))
+    key_n: Mapped[str] = mapped_column(Text)
+    key_e: Mapped[str] = mapped_column(String(16))
+    host_name: Mapped[str] = mapped_column(String(64), default="")
+    user_name: Mapped[str] = mapped_column(String(64), default="")
+    paired_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    paired_by: Mapped[str] = mapped_column(String(64), default="")  # who made the pairing code
+    unpaired_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    # From the heartbeat: the signer's version, agent/VERSION on origin/main, the subject of the newest commit that
+    # touched agent/, whether the update signing key has a passphrase, and a plain problem text (git fetch failed...).
+    signer_version: Mapped[str] = mapped_column(String(32), default="")
+    main_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    suggested_notes: Mapped[str] = mapped_column(String(500), default="")
+    key_has_passphrase: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    problem: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+
+class ReleaseSignerCode(Base):
+    """A one-time pairing code (10 minutes, single use). Only its SHA-256 is kept."""
+
+    __tablename__ = "release_signer_codes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    used_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+
+class ReleaseSignJob(Base):
+    """One "Sign and publish" request. state: waiting (for the signer to pick it up) | running | done | failed |
+    expired (not picked up in 10 minutes) | cancelled. enc_passphrase (RSA-OAEP ciphertext for the signer's key) is
+    deleted the moment the signer picks the job up, and when the job ends any other way. steps: [{"step", "state",
+    "text"}] in order; state waiting | running | done | failed | skipped."""
+
+    __tablename__ = "release_sign_jobs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    signer_id: Mapped[int] = mapped_column(ForeignKey("release_signers.id"), index=True)
+    version: Mapped[str] = mapped_column(String(32))
+    notes: Mapped[str] = mapped_column(String(2000), default="")
+    use_for_new_installs: Mapped[bool] = mapped_column(Boolean, default=True)
+    publish_setup: Mapped[bool] = mapped_column(Boolean, default=True)
+    enc_passphrase: Mapped[str | None] = mapped_column(Text, nullable=True)
+    state: Mapped[str] = mapped_column(String(16), default="waiting", index=True)
+    steps: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    error_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    error: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_by_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    picked_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True, index=True)
+    # The upload's answer (version, key id, installer SHA-256, used for new installs) once the release is stored.
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)

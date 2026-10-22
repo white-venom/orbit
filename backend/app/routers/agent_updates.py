@@ -1404,6 +1404,62 @@ def _write(f: BinaryIO, data: bytes) -> None:
     f.write(data)
 
 
+async def receive_bundle(request: Request, settings: SettingsDep, tmp: os.PathLike[str] | str) -> int:
+    """Streams a release bundle (application/octet-stream, at most MAX_BUNDLE_BYTES) into the new file `tmp`; returns
+    its size. Also used by the Orbit Signer's upload (routers/signing.py). The caller deletes `tmp`."""
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit():
+        if int(declared) > ar.MAX_BUNDLE_BYTES:
+            raise _too_large()
+        if not ar.free_space_ok(settings, int(declared)):
+            raise _no_space()
+    size = 0
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    with os.fdopen(fd, "wb") as f:
+        buf = bytearray()
+        try:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                size += len(chunk)
+                if size > ar.MAX_BUNDLE_BYTES:
+                    raise _too_large()
+                buf += chunk
+                if len(buf) >= WRITE_CHUNK:
+                    await run_in_threadpool(_write, f, bytes(buf))
+                    buf.clear()
+        except ClientDisconnect as exc:
+            raise ApiError(400, "upload_cancelled", "The upload was cancelled") from exc
+        if buf:
+            await run_in_threadpool(_write, f, bytes(buf))
+    if size == 0:
+        raise ApiError(422, "validation_error", "The file is empty")
+    return size
+
+
+def upload_message(result: ar.ImportResult) -> str:
+    if result.created:
+        return f"Release {result.version} uploaded and checked." + (
+            " Roll it out under Published versions (test PCs first)." if result.registered else ""
+        )
+    return f"Release {result.version} was already uploaded. Nothing changed."
+
+
+def upload_audit(result: ar.ImportResult, size: int) -> dict[str, object]:
+    return {
+        "version": result.version,
+        "result": "uploaded" if result.created else "already_uploaded",
+        "registered": result.registered,
+        "update": result.update,
+        "installer": result.installer,
+        "installer_sha256": result.doc.installer_sha256,
+        "manifest_sha256": result.doc.manifest_sha256,
+        "key_id": result.key_id,
+        "built_by": result.doc.created_by,
+        "size_bytes": size,
+    }
+
+
 @router.post("/releases", response_model=ReleaseUploadOut, status_code=201)
 async def upload_release(
     request: Request, response: Response, db: DbDep, settings: SettingsDep, admin: SuperAdminStepUpDep
@@ -1414,36 +1470,10 @@ async def upload_release(
     wait = _limiter(request).hit(f"release-upload:{admin.id}", *ar.UPLOADS_PER_USER)
     if wait:
         raise ApiError(429, "too_many_requests", "Too many release uploads; try later", {"Retry-After": str(wait)})
-    declared = request.headers.get("content-length")
-    if declared is not None and declared.isdigit():
-        if int(declared) > ar.MAX_BUNDLE_BYTES:
-            raise _too_large()
-        if not ar.free_space_ok(settings, int(declared)):
-            raise _no_space()
     root = ar.ensure_dirs(settings)
     tmp = root / f".upload-{secrets.token_hex(12)}.part"
-    size = 0
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-        with os.fdopen(fd, "wb") as f:
-            buf = bytearray()
-            try:
-                async for chunk in request.stream():
-                    if not chunk:
-                        continue
-                    size += len(chunk)
-                    if size > ar.MAX_BUNDLE_BYTES:
-                        raise _too_large()
-                    buf += chunk
-                    if len(buf) >= WRITE_CHUNK:
-                        await run_in_threadpool(_write, f, bytes(buf))
-                        buf.clear()
-            except ClientDisconnect as exc:
-                raise ApiError(400, "upload_cancelled", "The upload was cancelled") from exc
-            if buf:
-                await run_in_threadpool(_write, f, bytes(buf))
-        if size == 0:
-            raise ApiError(422, "validation_error", "The file is empty")
+        size = await receive_bundle(request, settings, tmp)
         try:
             result = await run_in_threadpool(ar.import_release, db, settings, tmp, admin.username)
         except ar.ReleaseError as exc:
@@ -1463,37 +1493,14 @@ async def upload_release(
 
     created = result.created
     audit.record(
-        db,
-        request,
-        admin,
-        "agent_update.release_upload",
-        "agent_version",
-        result.row.id,
-        {
-            "version": result.version,
-            "result": "uploaded" if created else "already_uploaded",
-            "registered": result.registered,
-            "update": result.update,
-            "installer": result.installer,
-            "installer_sha256": result.doc.installer_sha256,
-            "manifest_sha256": result.doc.manifest_sha256,
-            "key_id": result.key_id,
-            "built_by": result.doc.created_by,
-            "size_bytes": size,
-        },
+        db, request, admin, "agent_update.release_upload", "agent_version", result.row.id, upload_audit(result, size)
     )
     if not created:
         response.status_code = 200
-    if created:
-        message = f"Release {result.version} uploaded and checked." + (
-            " Roll it out under Published versions (test PCs first)." if result.registered else ""
-        )
-    else:
-        message = f"Release {result.version} was already uploaded. Nothing changed."
     return ReleaseUploadOut(
         version=result.version,
         result="uploaded" if created else "already_uploaded",
-        message=message,
+        message=upload_message(result),
         registered=result.registered,
         update=result.update,  # type: ignore[arg-type]
         installer=result.installer,  # type: ignore[arg-type]

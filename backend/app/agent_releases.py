@@ -474,8 +474,11 @@ def _same_package(a: Path, b: Path, package_file: str) -> bool:
     ) == au.sha256_file(b / package_file)
 
 
-def import_release(db: Session, settings: Settings, bundle: Path, username: str) -> ImportResult:
-    """Checks an uploaded bundle completely, then stores it and registers its version. Raises ReleaseError."""
+def import_release(
+    db: Session, settings: Settings, bundle: Path, username: str, expect_version: str | None = None
+) -> ImportResult:
+    """Checks an uploaded bundle completely, then stores it and registers its version. Raises ReleaseError.
+    expect_version (the Orbit Signer's job, request 138): only a Windows release of exactly that version is stored."""
     keys = trusted_keys(settings)
     if not keys:
         raise ReleaseError(
@@ -506,6 +509,10 @@ def import_release(db: Session, settings: Settings, bundle: Path, username: str)
                     "Orbit stored nothing. " + REBUILD,
                 )
             doc = parse_release(raw)
+            if expect_version is not None and (doc.version != expect_version or doc.platform != au.WINDOWS):
+                raise ReleaseError(
+                    409, "wrong_version", f"This is release {doc.version}, not {expect_version}. Orbit stored nothing."
+                )
             package_file = au.package_name(doc.platform, doc.version)
             expected = {
                 "release.json",
