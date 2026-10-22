@@ -100,6 +100,7 @@ $script:NewBlocked = New-Object System.Collections.Generic.List[object]
 $script:Now = [datetime]::UtcNow
 $script:TestRun = ($RegistryRoot -ne 'HKLM')
 $script:FreshPolicy = $false   # this run got a fresh answer from the server (not the cache)
+$script:PolFileInfo = @{}      # process id/name -> the file's original name and product name (the program guard)
 $script:FreshToken = $null     # its request_token (the tray's "Ask IT for USB access"; never logged, never in state.json)
 $script:ClockSkewSec = 0       # server time minus this PC's clock (from the last fresh answer's generated_at; C21.5)
 $script:Stopped = $false       # 7 days of 404 / 403: this PC is not known to Orbit any more; the originals were put back (C21.4)
@@ -549,11 +550,31 @@ function Get-PolRunningPrograms {
     if (@($Names).Count -eq 0) { return $out }
     if (-not $Ctx.Production) {
         foreach ($n in @($Ctx.Sim['processes'])) { $l = ([string]$n).ToLowerInvariant(); if ($Names -contains $l) { $out += @{ Name = $l; Pid = 0; Process = $null } } }
+        # Renamed copies in the simulation: @{ name; original; product } (the file's version information).
+        foreach ($f in @($Ctx.Sim['process_files'])) {
+            if ($null -eq $f) { continue }
+            $k = Resolve-PolProgramName ([string](Get-PolProp $f 'name')) ([string](Get-PolProp $f 'original')) ([string](Get-PolProp $f 'product')) $Names
+            if ($k) { $out += @{ Name = $k; Pid = 0; Process = $null } }
+        }
         return $out
     }
+    if ($script:PolFileInfo.Count -gt 4000) { $script:PolFileInfo.Clear() }
     foreach ($p in [Diagnostics.Process]::GetProcesses()) {
         $n = $p.ProcessName.ToLowerInvariant()
-        if ($Names -contains $n) { $out += @{ Name = $n; Pid = $p.Id; Process = $p } } else { $p.Dispose() }
+        $k = $null
+        if ($Names -contains $n) { $k = $n }
+        else {
+            # The file's own name and product name, read once per process (a renamed or portable copy, request 141).
+            $id = '{0}/{1}' -f $p.Id, $n
+            if (-not $script:PolFileInfo.ContainsKey($id)) {
+                $info = @('', '')
+                try { $vi = $p.MainModule.FileVersionInfo; $info = @([string]$vi.OriginalFilename, [string]$vi.ProductName) } catch { }
+                $script:PolFileInfo[$id] = $info
+            }
+            $info = $script:PolFileInfo[$id]
+            if ($info[0] -or $info[1]) { $k = Resolve-PolProgramName $n $info[0] $info[1] $Names }
+        }
+        if ($k) { $out += @{ Name = $k; Pid = $p.Id; Process = $p } } else { $p.Dispose() }
     }
     return $out
 }
@@ -831,7 +852,7 @@ function Invoke-OrbitPolicyApply {
     foreach ($set in @($programSets | Select-Object -Unique)) {
         $s = $newSettings[$set]
         if ($s.state -eq 'ok' -and -not $s.detail) {
-            if ($al.Active -and @($al.Sets) -contains $set) { $s.detail = 'AppLocker rules and the Orbit program guard' }
+            if ($al.Active -and @($al.Sets) -contains $set) { $s.detail = 'Orbit program guard, plus AppLocker rules where this Windows edition enforces them' }
             elseif ($al.Detail) { $s.detail = Get-PolClip $al.Detail 250 }
         }
     }
