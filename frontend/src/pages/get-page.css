@@ -60,6 +60,72 @@
   -webkit-text-fill-color: transparent;
 }
 
+/* Bigger headline on wide screens, as on the public download page. */
+.get-page .get-title {
+  font-size: 36px;
+  line-height: 1.1;
+}
+@media (min-width: 768px) {
+  .get-page .get-title {
+    font-size: 52px;
+    line-height: 1.08;
+    letter-spacing: -0.025em;
+  }
+}
+
+/* The small pill above the headline. */
+.get-page .get-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #c7d2fe;
+  background: rgb(99 102 241 / 0.12);
+  border: 1px solid rgb(165 180 252 / 0.22);
+  border-radius: 999px;
+  padding: 4px 12px;
+}
+.get-page .get-eyebrow-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #93c5fd;
+  box-shadow: 0 0 10px 2px rgb(147 197 253 / 0.7);
+}
+
+/* Glowing round step number and a soft highlight line along the top of each step card. */
+.get-page .get-step-num {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #bfdbfe 0%, #3b82f6 45%, #1e3a8a 100%);
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 15px;
+  box-shadow:
+    0 0 0 4px rgb(59 130 246 / 0.12),
+    0 0 22px rgb(59 130 246 / 0.45);
+}
+.get-page li.get-glass {
+  position: relative;
+  overflow: hidden;
+  background-image: linear-gradient(180deg, rgb(30 41 59 / 0.55), rgb(15 23 42 / 0.62));
+}
+.get-page li.get-glass::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgb(165 180 252 / 0.45), transparent);
+}
+
 /* The download button glows. */
 .get-page .get-cta {
   background-image: linear-gradient(180deg, #3b82f6, #2563eb);

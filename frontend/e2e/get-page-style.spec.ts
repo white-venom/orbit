@@ -27,6 +27,15 @@ for (const theme of ['light', 'dark'] as const) {
       // Dark night sky even in the light theme.
       const bg = await page.locator('.get-page').evaluate((el) => getComputedStyle(el).backgroundImage)
       expect(bg).toContain('radial-gradient')
+      // The site's pill above the headline, glowing step numbers and big headline.
+      await expect(page.locator('.get-eyebrow')).toBeVisible()
+      await expect(page.locator('.get-step-num')).toHaveCount(4)
+      const h1Size = await page.locator('h1.get-title').evaluate((el) => parseFloat(getComputedStyle(el).fontSize))
+      expect(h1Size).toBe(width >= 768 ? 52 : 36)
+      // Optional: save a screenshot when ORBIT_GET_SHOTS names a folder (for before/after checks).
+      if (process.env.ORBIT_GET_SHOTS && theme === 'dark') {
+        await page.screenshot({ path: `${process.env.ORBIT_GET_SHOTS}/${process.env.ORBIT_GET_TAG ?? 'shot'}-${width}.png`, fullPage: true })
+      }
       await expectNoOverflow(page, `download page ${theme} ${width}px`)
       await expectA11y(page, `download page ${theme} ${width}px`)
       await context.close()
