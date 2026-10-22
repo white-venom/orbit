@@ -53,6 +53,11 @@ try {
     Add-Result 'sc.exe arguments: the binPath with its inner quotes reaches the program exactly (PS 5.1 alone would break it)' ((@($got) -join '|') -eq (@($want) -join '|')) ($got -join ' | ')
     $q = Invoke-OrbitSc @('qc', 'Schedule')
     Add-Result 'sc.exe runs (read-only query of the Task Scheduler service)' ($q.Code -eq 0 -and $q.Out -match 'SERVICE_NAME: Schedule') $q.Out
+    # A hung monitoring service (22 Oct 2026): its PID comes from sc.exe queryex, and only the Zabbix agent's own process
+    # is ever ended. Task Scheduler runs in svchost: Stop-OrbitHungService must refuse it and end nothing.
+    Add-Result 'sc queryex: the PID is read; no PID line = 0' ((Get-OrbitServicePid -QueryText "SERVICE_NAME: x`r`n        PID                : 4321`r`n") -eq 4321 -and (Get-OrbitServicePid -QueryText 'STATE : 1 STOPPED') -eq 0)
+    $sched = Get-OrbitServicePid -QueryText (Invoke-OrbitSc @('queryex', 'Schedule')).Out
+    Add-Result 'hung-service stop refuses a process that is not the Zabbix agent (svchost of Task Scheduler stays running)' ((-not (Stop-OrbitHungService -Name 'Schedule')) -and $sched -gt 0 -and $null -ne (Get-Process -Id $sched -ErrorAction SilentlyContinue)) "pid $sched"
 
     # ------------------------------------------------------------ 2. the fake service manager
     $script:Svc = @{}

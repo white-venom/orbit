@@ -77,19 +77,21 @@ Phase 1 closing items (waiting on the user / office; they run alongside Phase 2)
 7. Phase 1 demo.
 
 ## Waiting on the user / office
-*(19 Oct. Done or dropped: the 0.6.0 / 0.7.0 / 0.7.1 uploads, the nightly backups, the live feature check, the Phase 4 answers; the signing passphrase is not an Orbit task. The real-PC check: the user does it themselves, later; not an Orbit task (19 Oct).)*
+*(Updated 22 Oct; the full list is `OPEN-ITEMS.md`. 19 Oct: done or dropped: the 0.6.0 / 0.7.0 / 0.7.1 uploads, the nightly backups, the live feature check, the Phase 4 answers; the signing passphrase is not an Orbit task. The real-PC check: the user does it themselves, later; not an Orbit task (19 Oct).)*
 
 | Item | Who | Needed for |
 |---|---|---|
-| Set the Automatic updates pilot list to 2 online non-trading PCs (Admin → Agent updates → Automatic updates) | User | The PC Helper rollout doesn't stall on the lab VMs |
+| **Sign and publish PC Helper 0.7.2** (O65) | User | The USB safety fix and the fixed blocks (request 141) reach the PCs |
+| **Orbit Host Guard** on this PC (O71): after the merge of `feature/host-guard`, an admin runs `infra\host\hostguard\Install-OrbitHostGuard.ps1 -DesktopUser sujeet` once | User (admin) | The office networks by cable (request 137) |
+| Real-PC checks of the blocks the lab VM can't prove: screen lock, RDP settings, Wi-Fi, CD/DVD, upload dialog (O82) | User | Phase 3 sign-off |
+| Automatic updates pilot list: DESKTOP-1SN61KF + ORBIT-LAB-02 / -05 / -07 + orbit-lab-lnx (the user's choice, 22 Oct; O12) | User | The PC Helper rollout |
 | SERVER (WIN-4MAVCETH9KR): after 15:30, device page → "Restart Orbit services", then "Update" (or a manual rollout of 0.7.1 to it) | User | SERVER gets PC Helper 0.7.1 (silent since 13 Oct) |
 | PRIYANSHU-IT: run Orbit Setup 0.7.1 on it once | User / IT | Its updates and the Phase 3 pilot policy |
 | DESKTOP-I0ICHHL: add Orbit to 360 Total Security's trusted list, or remove 360 | User / IT | The pilot's downloads block |
 | Optional live settings: Zabbix `psk-only` (once every PC shows PSK), 2-step login for super admins, delete the stale MeshCentral entries | User | Security before rollout |
-| (The Phase 2 demo was given on 5 Oct) | — | — |
-| Firewall facts: FortiGate / Sophos count, Sophos model, HA, admin login, which box is 192.168.5.1 (`PHASE4-PLAN.md` §8 q1) | Firewall team | Firewall control, the Sophos panel |
-| FG-60F access (#72) and an API login on 192.168.5.1 | Firewall team | The "IPs and ports" panel's data; testing firewall control (#54) |
-| The static IP and one port-forward for the outside door (§8 q13–16; request 23) | Firewall team | PCs on other internet lines |
+| Firewall facts: FortiGate / Sophos count, Sophos model, HA, admin login, which box is 192.168.5.1 (`PHASE4-PLAN.md` §8 q1; O49) | Firewall team | Firewall control, the Sophos panel |
+| FG-60F access (#72) and a read-only API login on 192.168.5.1, used from 192.168.5.67 inside only (O49) | Firewall team | The "IPs and ports" panel's data; testing firewall control (#54) |
+| One cable per office network into the Orbit PC, a fixed address without a gateway on each (O71). 22 Oct: the outside-door port-forward was refused; branches set aside (O51) | Firewall team | Office PCs on the other networks reach Orbit |
 | Is there Active Directory? Are staff local admins? Branch → head-office link (VPN or RDP over a static IP)? | User / IT | Office-wide rollout, branch PCs |
 | Which other things to block in Phase 3; which software to install in bulk; may IT turn on wake-on-LAN on office PCs? | User / IT | Phase 3 groups, bulk install, wake-on-LAN |
 ## Requirements

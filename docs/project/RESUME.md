@@ -48,22 +48,29 @@ was moved from the pilot to 25 % (next step 20 Oct ~17:13 IST); 0.7.1 starts its
 - Phase 3 pilot in room UG-103 SISL (profile "Pilot blocks").
 
 ## Waiting on the user
-- Automatic updates: set the **pilot list to 2 online non-trading PCs** (Admin → Agent updates → Automatic updates);
-  the lab VMs in the pilot are off, so a run stalls there.
+*(Updated 22 Oct. The full list is `OPEN-ITEMS.md`; these are the user's main steps, with their O-numbers.)*
+- **Sign and publish PC Helper 0.7.2** (O65): the USB safety fix and the fixed blocks of request 141 are in it.
+- **Orbit Host Guard** on this PC (O71, request 137): after the lead merges `feature/host-guard`, an admin runs
+  `infra\host\hostguard\Install-OrbitHostGuard.ps1 -DesktopUser sujeet` once (~2 min, no restart, no network drop).
+- **Real-PC checks of the blocks** the lab VM can't prove (O82): screen lock, RDP settings on an RDP server, office
+  Wi-Fi only, a real CD/DVD, the upload dialog; after 0.7.2 is on those PCs.
+- Automatic updates pilot list (O12): DESKTOP-1SN61KF + ORBIT-LAB-02 / -05 / -07 + orbit-lab-lnx (the user's choice,
+  22 Oct); set on the dashboard (Admin → Agent updates → Automatic updates).
 - **SERVER (WIN-4MAVCETH9KR):** its updater has been silent since 13 Oct (still PC Helper 0.2.6). After 15:30:
   device page → "Restart Orbit services", then "Update"; if it still doesn't move, a manual rollout of 0.7.1 to SERVER.
 - **PRIYANSHU-IT:** its updater never checked in (no policy, no updates): run Orbit Setup 0.7.1 on it once.
 - **DESKTOP-I0ICHHL:** 360 Total Security blocks the downloads policy: add Orbit to 360's trusted list or remove 360.
 - Own live settings (optional): Zabbix `psk-only` (once every PC shows PSK), 2-step login for the dashboard's super
   admins, delete the stale MeshCentral entries (old WIN-OBU4J742GQC node, the second ORBIT-LAB-02).
-- (The Phase 2 demo was given on 5 Oct; nothing left here.)
 
 ## Waiting on the firewall team
 - Question 1 of `PHASE4-PLAN.md` §8 (how many FortiGate / Sophos, Sophos model, HA, who holds the login, which box is
-  192.168.5.1) and 13–16 (the static IP and the port-forward for the outside door, who manages the firewall).
-- FG-60F access (request 72) and an API login on 192.168.5.1: the "IPs and ports" panel shows data only then, and
-  firewall control (#54) can be tested only then.
-- The one port-forward for the outside door (request 23: a PC on another internet line, 192.168.0.247).
+  192.168.5.1) and who manages the firewall (O49).
+- FG-60F access (request 72) and a read-only API login on 192.168.5.1, used from 192.168.5.67 inside only: the "IPs
+  and ports" panel shows data only then, and firewall control (#54) can be tested only then (O49).
+- **The office networks by cable into the Orbit PC** (O71, request 137): one cable per office network, a fixed
+  address without a gateway on each new card. (22 Oct: the outside-door port-forward was refused, "no internet
+  exposure"; the office networks come by cable instead, and the branches are set aside, not dropped: O51.)
 
 ## Gotchas
 - Playwright needs a real `frontend\node_modules` (vite refuses a junction: font 403s); build in `..\Orbit-062`.
