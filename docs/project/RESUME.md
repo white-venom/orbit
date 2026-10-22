@@ -4,6 +4,7 @@
 > - Live: **0.6.15** (`f7d9489`). PC Helper **0.7.2** signed and rolling out (stage all).
 > - **0.6.16 is live** (`95dc019`, ~19:20, merged to main `0b2828e`; last-good = `95dc019`): all suites green (the 6 browser failures fixed / flaky and rerun 31/31).
 > - **PC Helper 0.7.3** (`feature/doctor`, worktree `..\Orbit-f`): all agent tests green; lab check on LAB-05 done (monitor re-enabled, tasks re-created, hosts line restored; the file check needs the 0.7.3 cache); **merge feature/doctor into main, then the user signs it** with the new Upload release dialog (the signer starts at the user's logon).
+> - **0.7.3 is on main** (`bf690f1`, all 20 agent test files green): the user signs it with Upload release → "Build and sign". After it rolls out: import the Zabbix templates (the new "Orbit Doctor" template carries `orbit.doctor`: `infra\host\Import-OrbitZabbixTemplates.ps1`), and the admin runs `infra\host\hostguard\Install-OrbitHostGuard.ps1 -DesktopUser sujeet` once (request 137).
 > - Then: every PC's version check, and tell the user "yayyy done" (their wording) when 0.6.15, 0.7.2, 0.6.16 and 0.7.3 are all done.
 >
 > **22 Oct: every open item is now on `OPEN-ITEMS.md`** (the only to-do list; request 135). The lists below are the 19 Oct state; where they differ, OPEN-ITEMS.md wins.
