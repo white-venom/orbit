@@ -62,7 +62,27 @@ if ($null -eq $mon) {
         }
     } catch {}
     try { Restart-Service -Name $mon -Force -ErrorAction Stop; $done += ('Orbit Monitor restarted (' + $mon + ')') }
-    catch { $done += ('Orbit Monitor not restarted: ' + $_.Exception.Message) }
+    catch {
+        # A hung service that won't stop (WIN-LPVG9A2P1IB, 22 Oct 2026): end its own process, but only when that
+        # process is the Zabbix agent itself (zabbix_agent2 / OrbitMonitor), then start the service again.
+        $why = $_.Exception.Message
+        $fixed = $false
+        try {
+            $q = (& sc.exe queryex $mon) -join ' '
+            $m = [regex]::Match($q, '\bPID\s*:\s*(\d+)')
+            if ($m.Success -and [int]$m.Groups[1].Value -gt 0) {
+                $proc = Get-Process -Id ([int]$m.Groups[1].Value) -ErrorAction Stop
+                if (@('zabbix_agent2', 'OrbitMonitor') -contains [string]$proc.ProcessName) {
+                    Stop-Process -Id $proc.Id -Force -ErrorAction Stop
+                    Start-Sleep -Seconds 3
+                    Start-Service -Name $mon -ErrorAction Stop
+                    $fixed = $true
+                    $done += ('Orbit Monitor was hung: its process was ended and it started again (' + $mon + ')')
+                }
+            }
+        } catch { $why = $why + ' / ' + $_.Exception.Message }
+        if (-not $fixed) { $done += ('Orbit Monitor not restarted: ' + $why) }
+    }
 }
 try {
     $arg = '-NoProfile -NonInteractive -Command "Restart-Service -Name ''Mesh Agent'' -Force"'
