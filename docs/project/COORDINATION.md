@@ -79,7 +79,8 @@
 ## File claims (build session and its helpers; remove your row when committed)
 | Area / files | Owner | Since |
 |---|---|---|
-| — none open (22 Oct) | — | 2026-10-22 |
+| Request 138 (Signing tab) on branch `feature/signing` (worktree `..\Orbit-0613`): new `backend/app/signing*.py` + its router, `backend/app/agent_releases.py` (ingest reuse only), a new migration, `frontend` Agent updates page + new signing components, new `infra/host/signer/*`, `docs/setup/` signing guide, `docs/api-contract.md` signing section. No live step until the user says "go" | orbit-e0 | 2026-10-22 |
+| Request 137 on branch `feature/host-guard` (worktree `..\Orbit-hg`): new `infra/host/hostguard/*`, `infra/host/tests/Test-OrbitHostGuard.ps1`; then `agent/updater/OrbitDoor.ps1` (office address pickup), `Install-Orbit.ps1` `Select-OrbitServer`, Setup `SetupEngine.cs` candidates. No live step | orbit-a4 | 2026-10-22 |
 
 ## Log (newest first; one line per finished item)
 | When | Who | Done |
