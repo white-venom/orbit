@@ -291,6 +291,66 @@ namespace Orbit.Setup
             return false;
         }
 
+        // Request 137: office networks are cabled straight into the Orbit PC, so Orbit has one address per office
+        // network. The other addresses of this PC's own networks to search for it: private networks of /22 to /30
+        // only (at most 1022 addresses each, 2048 in all), never this PC itself. Like OrbitDoor.ps1 Get-DoorScanHosts.
+        public static List<IPAddress> SearchHosts(List<KeyValuePair<IPAddress, IPAddress>> local)
+        {
+            var hosts = new List<IPAddress>();
+            var own = new HashSet<uint>(local.Select(l => ToUInt(l.Key)));
+            foreach (var l in local)
+            {
+                uint ip = ToUInt(l.Key), m = ToUInt(l.Value);
+                int prefix = 0;
+                for (uint b = m; b != 0; b <<= 1) { if ((b & 0x80000000u) == 0) break; prefix++; }
+                if (prefix < 22 || prefix > 30) continue;
+                byte[] a = l.Key.GetAddressBytes();
+                bool isPrivate = a[0] == 10 || (a[0] == 192 && a[1] == 168) || (a[0] == 172 && a[1] >= 16 && a[1] <= 31);
+                if (!isPrivate) continue;
+                uint net = ip & m, last = net | ~m;
+                for (uint h = net + 1; h < last && hosts.Count < 2048; h++)
+                {
+                    if (own.Contains(h)) continue;
+                    var addr = new IPAddress(new[] { (byte)(h >> 24), (byte)(h >> 16), (byte)(h >> 8), (byte)h });
+                    if (!hosts.Contains(addr)) hosts.Add(addr);
+                }
+            }
+            return hosts;
+        }
+
+        // The hosts that accept a TCP connection on port within timeoutMs (tried together, 256 at a time). Only a
+        // first filter: each one is then checked as Orbit (pinned certificate, /api/health).
+        public static List<IPAddress> OpenOn(List<IPAddress> hosts, int port, int timeoutMs)
+        {
+            var open = new List<IPAddress>();
+            for (int i = 0; i < hosts.Count; i += 256)
+            {
+                int n = Math.Min(256, hosts.Count - i);
+                var clients = new TcpClient[n];
+                var waits = new IAsyncResult[n];
+                for (int k = 0; k < n; k++)
+                {
+                    clients[k] = new TcpClient(AddressFamily.InterNetwork);
+                    try { waits[k] = clients[k].BeginConnect(hosts[i + k], port, null, null); } catch (Exception) { waits[k] = null; }
+                }
+                DateTime end = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+                for (int k = 0; k < n; k++)
+                {
+                    try
+                    {
+                        if (waits[k] != null)
+                        {
+                            int left = (int)Math.Max(0, (end - DateTime.UtcNow).TotalMilliseconds);
+                            if (waits[k].AsyncWaitHandle.WaitOne(left)) { clients[k].EndConnect(waits[k]); open.Add(hosts[i + k]); }
+                        }
+                    }
+                    catch (Exception) { }
+                    try { clients[k].Close(); } catch (Exception) { }
+                }
+            }
+            return open;
+        }
+
         // The default candidates, the ones on this PC's own subnet first (like Install-Orbit.ps1), then the office's
         // public address for PCs on other networks when one is built in (always last: a PC in the office never uses it).
         public static List<OrbitServer> DefaultOrder(List<KeyValuePair<IPAddress, IPAddress>> local)

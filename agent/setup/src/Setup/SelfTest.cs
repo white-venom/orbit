@@ -158,6 +158,20 @@ namespace Orbit.Setup
             var order = ServerAddress.DefaultOrder(local, null);
             Check("address: own subnet first", order.Count == 2 && order[0].Ip.ToString() == "192.168.72.67" && order[1].Ip.ToString() == "192.168.5.67", string.Join(",", order.Select(s => s.Display).ToArray()));
             Check("address: default order without a match", ServerAddress.DefaultOrder(new List<KeyValuePair<System.Net.IPAddress, System.Net.IPAddress>>(), null)[0].Ip.ToString() == "192.168.5.67", null);
+            // Request 137: the search of the own network (private /22 to /30 only, never this PC).
+            Func<string, string, List<KeyValuePair<System.Net.IPAddress, System.Net.IPAddress>>> net = (ip, mask) =>
+                new List<KeyValuePair<System.Net.IPAddress, System.Net.IPAddress>> { new KeyValuePair<System.Net.IPAddress, System.Net.IPAddress>(System.Net.IPAddress.Parse(ip), System.Net.IPAddress.Parse(mask)) };
+            var s24 = ServerAddress.SearchHosts(net("192.168.2.40", "255.255.255.0"));
+            Check("search: own /24 = 253 addresses, not this PC", s24.Count == 253 && s24[0].ToString() == "192.168.2.1" && s24[252].ToString() == "192.168.2.254" && !s24.Any(a => a.ToString() == "192.168.2.40"), s24.Count.ToString());
+            Check("search: /16 and public networks are not searched", ServerAddress.SearchHosts(net("10.1.2.3", "255.255.0.0")).Count == 0 && ServerAddress.SearchHosts(net("8.8.8.40", "255.255.255.0")).Count == 0, null);
+            var s30 = ServerAddress.SearchHosts(net("172.16.0.1", "255.255.255.252"));
+            Check("search: /30 = the one other address", s30.Count == 1 && s30[0].ToString() == "172.16.0.2", null);
+            var lst = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Parse("127.0.0.3"), 0);
+            lst.Start();
+            int lp = ((System.Net.IPEndPoint)lst.LocalEndpoint).Port;
+            var openNow = ServerAddress.OpenOn(new List<System.Net.IPAddress> { System.Net.IPAddress.Parse("127.0.0.3"), System.Net.IPAddress.Parse("127.0.0.4") }, lp, 600);
+            lst.Stop();
+            Check("search: the quick TCP check finds the one that listens", openNow.Count == 1 && openNow[0].ToString() == "127.0.0.3", string.Join(",", openNow.Select(a => a.ToString()).ToArray()));
             // PCs on other networks: the built-in public address comes last, after both office addresses.
             var outside = ServerAddress.DefaultOrder(local, "203.0.113.10");
             Check("address: public address last (other networks)", outside.Count == 3 && outside[2].Ip.ToString() == "203.0.113.10" && outside[2].Port == 8443 && outside[0].Ip.ToString() == "192.168.72.67",

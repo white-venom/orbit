@@ -128,6 +128,35 @@ namespace Orbit.Setup
             return res;
         }
 
+        // Find, then (request 137: office networks cabled straight into the Orbit PC) when nothing answered, the
+        // search wasn't limited to a typed address, and no office candidate is on this PC's own network: search the
+        // own network for Orbit. A machine there that answers with another certificate is just not Orbit (a printer,
+        // a router), so it never gives the "not this Setup's Orbit server" message.
+        public FindResult FindOrSearch(IList<OrbitServer> candidates, bool typedOnly, Action<string> progress)
+        {
+            var res = Find(candidates, progress);
+            if (res.Server != null || typedOnly) return res;
+            var local = ServerAddress.LocalIPv4();
+            if (candidates.Any(c => !c.IsPublic && ServerAddress.OnLocalSubnet(c.Ip, local))) return res;
+            var hosts = ServerAddress.SearchHosts(local);
+            if (hosts.Count == 0) return res;
+            string line = "Searching this PC's own network for Orbit (" + hosts.Count + " addresses)";
+            Log.Info(line);
+            res.Tries.Add(line);
+            if (progress != null) progress(line);
+            var open = ServerAddress.OpenOn(hosts, ServerAddress.MainPort, 800).Take(16)
+                .Select(ip => new OrbitServer(ip, ServerAddress.MainPort, ip.ToString())).ToList();
+            if (open.Count == 0)
+            {
+                res.Tries.Add("  nothing on this network answers on port " + ServerAddress.MainPort);
+                return res;
+            }
+            var more = Find(open, progress);
+            res.Tries.AddRange(more.Tries);
+            if (more.Server != null) { res.Server = more.Server; res.Version = more.Version; }
+            return res;
+        }
+
         HttpResult Probe(OrbitServer c)
         {
             return OrbitHttp.Send(c, Ca, "GET", "/api/health", null, null, null, 64 * 1024, 2000, 5000, null, null);

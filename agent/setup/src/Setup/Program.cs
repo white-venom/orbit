@@ -149,7 +149,7 @@ namespace Orbit.Setup
                 string err;
                 var candidates = engine.Candidates(o.Server, !string.IsNullOrEmpty(o.Server), out err);
                 if (err != null) throw new SetupError(err, null, ExitCodes.BadArguments);
-                var found = engine.Find(candidates, null);
+                var found = engine.FindOrSearch(candidates, !string.IsNullOrEmpty(o.Server), null);
                 if (found.Server == null)
                 {
                     if (found.TlsRejectedAt != null)
