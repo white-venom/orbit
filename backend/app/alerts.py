@@ -65,6 +65,8 @@ RULES: list[Rule] = [
     Rule("health.update_failed", "PC Helper update failed, refused or rolled back", "warning", "Orbit health"),
     # T1b: the automatic agent update paused itself (failures, or a PC refused the package); app/agent_auto.py.
     Rule("agent.update_paused", "Automatic agent update paused itself", "warning", "Orbit health"),
+    # 22 Oct 2026: a run whose pilot PCs have all been off for 6 hours (it would wait forever without a word).
+    Rule("agent.update_pilot_off", "Automatic agent update waits on pilot PCs that are off", "warning", "Orbit health"),
     # T12: the PC's watchdog reports (routers/agent_watchdog.py): an Orbit service stopped, ended or disabled on a PC;
     # the PC Helper (tray) or the session helper ended again and again in one user's session.
     Rule("agent.service_stopped", "Orbit service stopped or disabled on a PC", "warning", "Orbit health"),
