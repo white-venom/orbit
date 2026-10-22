@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-9c / orbit-c0, ~19:38): 0.6.13 deployed (`f227c13`, merged to main) | 2026-10-19 19:38 |
+| — (free) | Last (orbit-e0, 22 Oct): pilot-list DB change refused by the permission check (3 tries); nothing changed; the user sets it on the dashboard | 2026-10-22 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
@@ -80,11 +80,11 @@
 | Area / files | Owner | Since |
 |---|---|---|
 | Request 138 (Signing tab) on branch `feature/signing` (worktree `..\Orbit-0613`): new `backend/app/signing*.py` + its router, `backend/app/agent_releases.py` (ingest reuse only), a new migration, `frontend` Agent updates page + new signing components, new `infra/host/signer/*`, `docs/setup/` signing guide, `docs/api-contract.md` signing section. No live step until the user says "go" | orbit-e0 | 2026-10-22 |
-| Request 137 on branch `feature/host-guard` (worktree `..\Orbit-hg`): new `infra/host/hostguard/*`, `infra/host/tests/Test-OrbitHostGuard.ps1`; then `agent/updater/OrbitDoor.ps1` (office address pickup), `Install-Orbit.ps1` `Select-OrbitServer`, Setup `SetupEngine.cs` candidates. No live step | orbit-a4 | 2026-10-22 |
 
 ## Log (newest first; one line per finished item)
 | When | Who | Done |
 |---|---|---|
+| 2026-10-22 | orbit-a4 | **Request 137 built on branch `feature/host-guard` (`1236276`, pushed, from main 989812c; not merged, nothing live).** (1) Orbit Host Guard, `infra/host/hostguard/`: a SYSTEM task on the Orbit PC (every minute, at start-up, on network connect) keeps the default gateway only on the 192.168.5.67 card (IPv4 + IPv6), metric 5000 on cards that can get one, routing off; the "Orbit Host" status window; `Install-OrbitHostGuard.ps1` (admin, once, no restart). Test 31/31; watch-only run on this PC: all good, nothing to change. (2) PC Helper `OrbitDoor.ps1` + Orbit Setup: when the Orbit address stops answering, the known ones (own network first), then a gentle search of the own private network; pinned-TLS check before the `orbit` name moves. Door test 51/51, Setup selftest 148/148, hardening 41/41. Opus audit done; its High and Medium findings fixed. Next: the lead merges; the user's admin runs the installer; the PC side ships in the PC Helper release after 0.7.2 |
 | 2026-10-22 | orbit-e0 (lead) | Request 136: the 8 unsure items settled (no bugs; docs fixed); PDF export passes in Chrome + Edge; lab licences 69 days, no rearm yet; rollout found stuck at its pilot. **USB test on LAB-05 with a virtual USB disk: a fixed-type USB disk passed "Blocked" → PC Helper 0.7.2 on main (`e03914b`) turns the USB storage drivers off; checked blocked / undone / re-applied on LAB-05.** RDP copy-paste is report-only on the RDP servers (user decides, O67). orbit-a4's request 137 docs committed with mine. No live step (read-only DB queries only) |
 | 2026-10-22 | orbit-e0 (lead) | Request 135: `OPEN-ITEMS.md` = the one list of open work (62 open + 8 unsure); `Test-OrbitOpenItems.ps1` + a warn-only pre-commit hook; rule 8 above. No live step |
 | 2026-10-19 | orbit-c0 (lead) | **Live: 0.6.13 deployed** (`f227c13`, merged into main; dashboard only, no migration, MeshCentral not restarted): the whole UI tidy-up (batches 4–12; 0.6.12 = 4–6 was tested and folded in), the Users table's session / idle times on two lines (fit at 1440 px all day), a timing-proof Pending test. Tests: tsc, vitest 693, Playwright 274/274 + the 4 affected specs 53/53 after the last fix (the backend is unchanged since 0.6.11's full run). Two Playwright runs ran side by side on separate ports. Live: health 0.6.13 on both IPs, all 33 dashboard routes 200, the data endpoints answer 401 without a login (no 5xx), MeshLink OK, MeshTls OK. `last-good.txt` = `f227c13`. Lock released; the lead closes. |

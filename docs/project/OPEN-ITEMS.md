@@ -16,7 +16,7 @@
 | O2 | Back up the signing key and its passphrase offline (encrypted USB) | user | O1 | BR-2 |
 | O3 | Strong dashboard `admin` password + 2-step login for both super admins | user | — | BR-3, LIVE-8 |
 | O4 | 2-step login on every MeshCentral account; delete the stale MeshCentral entries (old WIN-OBU4J742GQC node, second ORBIT-LAB-02) | user | — | BR-11, LIVE-8 |
-| O12 | Set the Automatic updates pilot list to 2 online non-trading PCs (the lab VMs in it are off, so a run stalls) | user | — | BR-38 |
+| O12 | Set the Automatic updates pilot list (user's choice, 22 Oct): DESKTOP-1SN61KF + the test VMs ORBIT-LAB-02, ORBIT-LAB-05, ORBIT-LAB-07, orbit-lab-lnx; no other real PC. On the dashboard (needs "Confirm it's you"); it applies from the next run (0.7.2) | user | — | BR-38 |
 | O15 | SERVER (WIN-4MAVCETH9KR): after 15:30 "Restart Orbit services", then "Update"; if it doesn't move, a manual 0.7.1 rollout | user (lead can guide) | market close | BR-40 |
 | O14 | PRIYANSHU-IT: run Orbit Setup 0.7.1 once (its updater never checked in) | user / IT | — | BR-35 |
 | O13 | DESKTOP-I0ICHHL: add Orbit to 360 Total Security's trusted list, or remove 360 (the pilot's downloads block) | user / IT | — | Q-P1.6 |
@@ -45,7 +45,6 @@
 | ID | Item | Who | Blocked by | Keys |
 |---|---|---|---|---|
 | O21 | Watch the PC Helper 0.7.x rollout until every office PC has it (this carries #122 unique Zabbix names and #123 self-healing to every PC); trading PCs only after the close. **22 Oct check:** the automatic 0.7.1 run is stuck at its pilot stage since 19 Oct (its 5 pilot PCs are lab VMs, all off; LAB-05 took 0.7.1 when started on 22 Oct). Office PCs: 1 on 0.7.0 (this PC), 7 on 0.6.0, SERVER and PRIYANSHU-IT on 0.2.6; none on 0.7.1 | lead + user | O12, O14, O15 | REQ-122, REQ-123, Q-P1.2 |
-| O66 | DESKTOP-1K5D4EI: its update failed on 16 Oct ("Install-Orbit.ps1 -Upgrade exited with 1, installed now 0.2.6") and it has been offline since; when it's on, check it and reinstall with Orbit Setup if needed | lead + user | the PC on | REQ-136 |
 | O68 | Automatic updates: when no pilot PC is online the run waits forever without a word (seen 19–22 Oct); make it pause with the reason "no pilot PC online: set the pilot list" (an Orbit health alert) | lead | — | REQ-136 |
 | O69 | USB "read only", "no execute" and "company drives" still cover only drives that report as removable (a USB disk that reports as fixed is not limited by them); decide whether that matters (only "Blocked" stops every USB disk) | user + lead | — | REQ-136 |
 | O34 | SERVER after O15: the users check (Users tab keeps every user, ends inside 20 s) and remote view on its RDP sessions (notice, second viewer, Shadow) | lead + user | O15 | BR-40, BR-32 |
@@ -62,7 +61,7 @@
 | O31 | Orbit names on one lab PC upgraded from 0.2.6 (Services, Task Manager, Zabbix data, rollback, watchdog) | lead | lab PC on 0.2.6 | BR-36 |
 | O32 | "Repair remote control" on a lab PC with a broken link, after the close ("Replace anyway" asks step-up) | lead | after 15:30 | BR-37 |
 | O36 | Real-PC checks of Phase 2: message to PCs, Windows Update install, Orbit Setup click-through + tray, one sign-out after old helpers (moot since 0.3.0 relaunch) | user (later) | user's time | BR-16, BR-17, BR-18 |
-| O37 | Real antivirus screenshots for the setup guide (T11), on a lab PC | lead | lab PC | BR-34 |
+| O37 | Real antivirus screenshots for the setup guide (T11). 22 Oct: not possible on the lab VMs (Windows 11 IoT LTSC has no Windows Security app; Defender runs without its window). Needs a lab VM with normal Windows 11 (evaluation ISO, ~6 GB on C:), so it is done with request 139 (O73) | lead | a normal Windows 11 lab VM | BR-34 |
 | O41 | A dedicated MeshCentral account for Orbit (rights on the "Orbit" group only), `ORBIT_MESH_USER`, redeploy | lead + user | O4 | BR-14 |
 | O43 | Key rotation after the 30 Sep–5 Oct backup-folder exposure (MeshCentral key, secret + encryption keys, admin + MeshCentral passwords, Zabbix PSK, root CA); script not written; plan in `C:\Orbit-Lab\research\key-rotation-runbook.md` | lead + user | user says "rotate now" | REQ-35, REQ-48, LIVE-16, LIVE-20 |
 | O53 | The 5 real trading lines: a checker PC on the trading network (trader PC DESKTOP-1SN61KF with a current PC Helper) | user + lead | trader PC reinstall | HANDOFF-PHASE2 §4 |
@@ -83,7 +82,7 @@
 | O39 | After O49: watch the "Log intake" line a few market days; raise the syslog / trap limits if needed | lead | O49 | BR-28 |
 | O47 | Firewall control (#54, Phase 4): block / unblock IP, rule on/off, reboot, config backup, "Publish a server" | lead | O49 | REQ-54, Q-P2.12 |
 | O63 | The Sophos panel (read-only "IPs and ports" for Sophos) | lead | O49 | PROGRESS "Next steps" |
-| O71 | Request 137 (orbit-a4's plan): office networks by cable into the Orbit PC instead of the refused port-forward: "Orbit Host Guard" on this PC (one gateway, routing off, live IP list, small status page) + PC Helper finds the Orbit PC's addresses by itself; branches set aside | orbit-a4 + firewall team (cables) | the user's "start", the cables | REQ-137, Q-P2.26 |
+| O71 | Request 137 (orbit-a4's plan): office networks by cable into the Orbit PC instead of the refused port-forward: "Orbit Host Guard" on this PC (one gateway, routing off, live IP list, small status page) + PC Helper finds the Orbit PC's addresses by itself; branches set aside | lead (merge) + user (admin runs `infra\host\hostguard\Install-OrbitHostGuard.ps1 -DesktopUser sujeet`, ~2 min, no restart) + firewall team (cables) | built on `feature/host-guard` (1236276); merge after 0.7.2 is signed, PC part in 0.7.3 | REQ-137, Q-P2.26 |
 | O51 | Outside door (**22 Oct: port-forward refused by the firewall team; the office LANs go by cable instead, O71 / REQ-137; branches set aside**): the firewall team's port-forward (8443 → 192.168.5.67:8444), then the door-on steps (CA pin, guard secret), an outside scan, the 127.0.0.1:18444 question | firewall team + lead | them | BR-39, REQ-23, REQ-50, REQ-63, REQ-65, REQ-68 |
 | O52 | Switch port stats (requirement 20): switch SNMP access, then the Network devices page with live data | network team + lead | them | REQT-20 |
 | O48 | Phase 5 (n8n, last): Telegram / WhatsApp / email alerts with escalation (hardware change, new software, disk, RDP from outside #68), ISP auto-email, daily reports, nightly firewall config backups, Google Sheets sync | lead | last phase | REQT-22, REQT-23, REQT-28, REQ-68 |
@@ -102,5 +101,6 @@
 - PHASES.md Phase 5 item (a) "file access with consent": live in 0.6.7 (#99).
 - REQ-135 (this list and its check): done 22 Oct. REQ-136 (the 5 easy lead items + the USB / copy-paste test): done 22 Oct; its follow-ups are O65–O69.
 - O35 PDF export in Chrome and Edge: done 22 Oct (BR-33).
+- O66 DESKTOP-1K5D4EI (update failed 16 Oct, offline since): dropped by the user on 22 Oct ("leave it").
 - The 8 "unsure" items, checked in the code 22 Oct: AUDIT batches 1, 2, 4, 5–6 "needs work" are all fixed (Pending date + visible-only bulk approve, screenshot skip notes, contract lines, false "silent" alerts, prune + labels, lab-cleanup filter, `/latest` bucket, IPv4/IPv6 sort, REPO-MAP, consent text, download before the first byte, shadow follow-ups); REQ-74 hardening built (T11); REQ-118 step B: the dashboard's "Next stage" is live, a server-kept plan is optional; demos given (Phase 1 12 Oct, Phase 2 5 Oct); room IP ranges / kinds are editable on Locations since 0.4.0 (no answer needed); "firewalls added" is part of O49; the Xeon move is O70.
 - Q-P2.12 (UI tidy, relay, leftovers, recovery script, read-only panel: done; its open parts are O47, O49, O56, O48).
