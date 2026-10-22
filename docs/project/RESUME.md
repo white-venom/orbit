@@ -20,11 +20,7 @@ the Queue in `REQUESTS.md`. **Code map first:** `& "$env:APPDATA\Python\Python31
 - Commit as `white-venom <kansalsujeetdps@gmail.com>`, plain messages, never mention Claude; push after every commit.
 
 ## Live now
-**Server 0.6.13** (`f227c13`; main has it plus docs). The UI tidy-up of every page is complete. **PC Helper 0.7.1** released 19 Oct, "used for new installs";
-Orbit Setup 0.7.1 on `/get` and https://orbitsetup.vercel.app. Automatic updates are on (user's choice); the 0.7.0 run
-was moved from the pilot to 25 % (next step 20 Oct ~17:13 IST); 0.7.1 starts its own run. **Recovery:**
-`Desktop\Orbit-Recover.cmd` (`infra\host\Orbit-Recover.ps1`); `infra\host\last-good.txt` = the last verified deploy
-(update it after each one; only refs at or after 0.6.10, see HANDOFF-OPS).
+**Server 0.6.15** (`f7d9489`, 22 Oct ~17:00; main has it plus docs). **PC Helper 0.7.2** signed 22 Oct from the dashboard's Signing tab (the Orbit Signer on this PC is paired once; the pairing command uses `https://orbit:8443`); used for new installs; the automatic run is at "All devices". **Recovery:** `Desktop\Orbit-Recover.cmd` (`infra\host\Orbit-Recover.ps1`); `infra\host\last-good.txt` = `f7d9489`. **Every open item: `OPEN-ITEMS.md`** (the only to-do list; `infra\tools\Test-OrbitOpenItems.ps1` checks it).
 
 ## How to deploy (the lead)
 1. In `..\Orbit-062` or `..\Orbit-0613` (both have a real `frontend\node_modules`; a junction makes vite refuse files): `git checkout -b release/<v> origin/main`, merge the
@@ -43,9 +39,9 @@ was moved from the pilot to 25 % (next step 20 Oct ~17:13 IST); 0.7.1 starts its
   (`ConvertTo-SecureString` of `E:\Orbit-VM\secrets\orbit-test-guest-password.dpapi`), never on a command line.
 
 ## In progress
-- Nothing is being built (both sessions closed 19 Oct evening); no server branch waits for a deploy.
-- The automatic PC Helper rollout (0.7.0 at 25 %, then 0.7.1).
-- Phase 3 pilot in room UG-103 SISL (profile "Pilot blocks").
+- Server **0.6.16** on `feature/0.6.16` (worktree `..\Orbit-062`): full suites, then deploy.
+- PC Helper **0.7.3** on `feature/doctor` (worktree `..\Orbit-f`): lab check, then the user signs.
+- The 0.7.2 rollout (stage all). WIN-LPVG9A2P1IB: OrbitMonitor won't start (follow up after 0.6.16).
 
 ## Waiting on the user
 *(Updated 22 Oct. The full list is `OPEN-ITEMS.md`; these are the user's main steps, with their O-numbers.)*
