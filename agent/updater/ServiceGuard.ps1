@@ -122,13 +122,47 @@ function Start-OrbitService {
 
 function Stop-OrbitService {
     # Stops a service and waits up to -Seconds for Stopped; $true when it is stopped. Tests replace it.
+    # A monitoring service that hangs and won't stop (WIN-LPVG9A2P1IB, 22 Oct 2026: every upgrade then failed) gets
+    # its own process ended after the wait, only when that process is the Zabbix agent (Stop-OrbitHungService).
     param([string]$Name, [int]$Seconds = 30)
     try {
         $svc = Get-Service -Name $Name -ErrorAction Stop
         if ([string]$svc.Status -eq 'Stopped') { return $true }
-        if ([string]$svc.Status -ne 'StopPending') { Stop-Service -Name $Name -Force -ErrorAction Stop }
+        if ([string]$svc.Status -ne 'StopPending') { Stop-Service -Name $Name -Force -ErrorAction SilentlyContinue }
         $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds($Seconds))
         return $true
+    } catch {
+        if ($Name -in @($script:OrbitMonitorName, $script:ZabbixLegacyName)) { return (Stop-OrbitHungService -Name $Name) }
+        return $false
+    }
+}
+
+function Get-OrbitServicePid {
+    # The process id in `sc.exe queryex` output ("PID : 1234"); 0 when there is none. (sc.exe, not CIM: CIM can hang
+    # together with a hung WMI.)
+    param([string]$QueryText)
+    $m = [regex]::Match([string]$QueryText, '\bPID\s*:\s*(\d+)')  # Invoke-OrbitSc puts sc's output on one line
+    if ($m.Success) { return [int]$m.Groups[1].Value }
+    return 0
+}
+
+function Stop-OrbitHungService {
+    # Ends the process of a hung monitoring service, but only when that process is the Zabbix agent itself
+    # (zabbix_agent2 / OrbitMonitor); $true when the service is stopped afterwards. Never anything else.
+    param([string]$Name)
+    try {
+        $q = Invoke-OrbitSc @('queryex', $Name)
+        $procId = Get-OrbitServicePid -QueryText $q.Out
+        if ($procId -le 0) { return $false }
+        $p = Get-Process -Id $procId -ErrorAction Stop
+        if (@('zabbix_agent2', 'OrbitMonitor') -notcontains [string]$p.ProcessName) { return $false }
+        Stop-Process -Id $procId -Force -ErrorAction Stop
+        $until = (Get-Date).AddSeconds(15)
+        do {
+            Start-Sleep -Seconds 1
+            if ([string](Get-Service -Name $Name -ErrorAction Stop).Status -eq 'Stopped') { return $true }
+        } while ((Get-Date) -lt $until)
+        return $false
     } catch { return $false }
 }
 

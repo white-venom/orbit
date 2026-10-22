@@ -1198,7 +1198,17 @@ function Install-ZabbixAgent {
         # rolled_back / kept_old (the old service would not stop) / failed: the MSI's own service runs it, as before.
     }
     $svc = Get-Service -Name $ZabbixService -ErrorAction SilentlyContinue
-    if (-not $svc) { throw "Service '$ZabbixService' not found after install" }
+    if (-not $svc) {
+        # 22 Oct 2026 (WIN-LPVG9A2P1IB): the old service is already gone because an earlier install renamed it, and this
+        # run's switch-over failed (e.g. the running OrbitMonitor would not stop). OrbitMonitor still runs the agent: keep
+        # it running instead of failing the whole update; the next install tries the switch-over again.
+        $om = Get-Service -Name 'OrbitMonitor' -ErrorAction SilentlyContinue
+        if (-not $om) { throw "Service '$ZabbixService' not found after install" }
+        Write-Log "Orbit Monitor: '$ZabbixService' is gone (renamed earlier) and the switch-over did not finish; OrbitMonitor keeps running the agent" 'WARN'
+        Set-Service -Name 'OrbitMonitor' -StartupType Automatic
+        if ($om.Status -ne 'Running') { Start-Service -Name 'OrbitMonitor' -ErrorAction Stop }
+        return
+    }
     Set-Service -Name $ZabbixService -StartupType Automatic
     if ($restart -or $svc.Status -ne 'Running') {
         Restart-ZabbixService

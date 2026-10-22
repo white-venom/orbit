@@ -309,7 +309,27 @@ $ub2 = Get-OrbitDesired -Setting 'usb_storage' -Value 'blocked' -Facts @{ home =
 Emit 'USB boot disk, Home: blocked can''t be done, the drivers stay on' (-not $ub2.Supported -and @($ub2.Slots | Where-Object { $_.Kind -eq 'svc' }).Count -eq 0 -and $ub2.Detail -like '*stay on*')
 $ub3 = Get-OrbitDesired -Setting 'usb_storage' -Value 'blocked' -Facts @{ home = $false; usb_boot_disk = $true; usb_boot_unknown = $true; services = @{ USBSTOR = $true; UASPStor = $true } } -PolicyDir 'C:\x'
 Emit 'disks not readable: the drivers stay on to be safe, with that reason' (@($ub3.Slots | Where-Object { $_.Kind -eq 'svc' }).Count -eq 0 -and $ub3.Detail -like '*could not be read*')
+# Request 141: renamed / portable copies are matched by the file's own names; nothing else is.
+$rt = @($script:PolicyPrograms.remote_tools.Keys); $cl = @($script:PolicyPrograms.cloud_drives.Keys)
+Emit 'programs: a renamed AnyDesk (ad.exe, product "AnyDesk") is found' ((Resolve-PolProgramName 'ad' '' 'AnyDesk' $rt) -eq 'anydesk')
+Emit 'programs: a renamed TeamViewer is found by its original file name' ((Resolve-PolProgramName 'tool' 'TeamViewer.exe' 'Remote support' $rt) -eq 'teamviewer')
+Emit 'programs: Chrome, Orbit''s MeshCentral agent and Windows tools are not matched' ($null -eq (Resolve-PolProgramName 'chrome' 'chrome.exe' 'Google Chrome' ($rt + $cl)) -and $null -eq (Resolve-PolProgramName 'meshagent' 'MeshAgent.exe' 'MeshCentral Agent' $rt) -and $null -eq (Resolve-PolProgramName 'mstsc' 'mstsc.exe' 'MicrosoftÂ® WindowsÂ® Operating System' $rt) -and $null -eq (Resolve-PolProgramName 'quickassist' 'QuickAssist.exe' 'Microsoft Quick Assist' $rt))
+Emit 'programs: a cloud drive is matched only when cloud drives are blocked' ($null -eq (Resolve-PolProgramName 'db' '' 'Dropbox' $rt) -and (Resolve-PolProgramName 'db' '' 'Dropbox' $cl) -eq 'dropbox')
+$allProg = @(foreach ($s in $script:PolicyPrograms.Keys) { $script:PolicyPrograms[$s].Keys })
+Emit 'programs: every product name points at a program on the list' (@($script:PolicyProducts.Values | Where-Object { $allProg -notcontains $_ }).Count -eq 0)
+Emit 'programs: more remote tools on the list (Chrome Remote Desktop, ToDesk, Splashtop, ScreenConnect, VNC)' (@(@('remoting_host', 'todesk', 'srstreamer', 'screenconnect.windowsclient', 'vncviewer') | Where-Object { $rt -notcontains $_ }).Count -eq 0)
+# Request 141: company pendrives can't be made by staff on a company_only PC.
+$co = Get-OrbitDesired -Setting 'usb_storage' -Value 'company_only' -Facts @{ home = $false; bitlocker = $true; services = @{} } -PolicyDir 'C:\x'
+Emit 'company_only: staff may not turn BitLocker on for a pendrive here' (@($co.Slots | Where-Object { $_.Name -eq 'RDVConfigureBDE' -and $_.Data -eq 1 }).Count -eq 1 -and @($co.Slots | Where-Object { $_.Name -eq 'RDVAllowBDE' -and $_.Data -eq 0 }).Count -eq 1)
+# Request 141: tethering also stops phones set up before, unless the PC reaches Orbit over such an adapter.
+$te1 = Get-OrbitDesired -Setting 'tethering' -Value 'blocked' -Facts @{ home = $false; tether_office_link = $false; services = @{ icssvc = $true; SharedAccess = $true } } -PolicyDir 'C:\x'
+$te2 = Get-OrbitDesired -Setting 'tethering' -Value 'blocked' -Facts @{ home = $false; tether_office_link = $true; services = @{ icssvc = $true; SharedAccess = $true } } -PolicyDir 'C:\x'
+$te3 = Get-OrbitDesired -Setting 'tethering' -Value 'blocked' -Facts @{ home = $false; services = @{ icssvc = $true; SharedAccess = $true } } -PolicyDir 'C:\x'
+$retro = { param($d) @($d.Slots | Where-Object { $_.Name -eq 'DenyDeviceIDsRetroactive' -and $_.Data -eq 1 }).Count }
+Emit 'tethering: phones set up before are stopped too' ((& $retro $te1) -eq 1)
+Emit 'tethering: not when the PC reaches Orbit over such an adapter, or when that is unknown (says why)' ((& $retro $te2) -eq 0 -and (& $retro $te3) -eq 0 -and $te2.Detail -like '*new phones are blocked*')
 $realFacts = Get-OrbitPolicyFacts -Ctx @{ Production = $true }
+Emit 'this PC: the tethering check runs (its Orbit link is a normal network card)' ($realFacts.Contains('tether_office_link') -and $realFacts.tether_office_link -eq $false) "tether_office_link=$($realFacts.tether_office_link)"
 Emit 'this PC: the USB boot-disk fact is read (internal disk, so no)' ($realFacts.Contains('usb_boot_disk') -and $realFacts.usb_boot_disk -eq $false -and $realFacts.usb_boot_unknown -eq $false) "usb_boot_disk=$($realFacts.usb_boot_disk) unknown=$($realFacts.usb_boot_unknown)"
 $all = 0; foreach ($n in $script:PolicyPrograms.Keys) { $all += $script:PolicyPrograms[$n].Count }
 Emit 'program list: no Orbit, MeshCentral, PowerShell or Windows process on it' (@($(foreach ($n in $script:PolicyPrograms.Keys) { $script:PolicyPrograms[$n].Keys }) | Where-Object { $_ -match 'orbit|mesh|powershell|explorer|svchost|zabbix' }).Count -eq 0 -and $all -gt 20)
@@ -627,7 +647,7 @@ Emit 'a refused write names the value and says another program may guard it' ($m
     Add-Result 'Wi-Fi: a network dropped from the list loses only Orbit''s filter' ([bool]$sim.wlan.denyall -and (@($sim.wlan.allow) -contains 'GUEST-OWN') -and (@($sim.wlan.allow) -contains 'OFFICE-HO') -and (@($sim.wlan.allow) -notcontains 'OFFICE-BR1'))
     $blk = @($r.Json.actions | Where-Object { $_.kind -eq 'program' })
     Add-Result 'remote tools: a running AnyDesk is ended (simulated), notepad and Dropbox (cloud drives off) untouched' ($blk.Count -eq 1 -and $blk[0].text -match 'AnyDesk \(anydesk\.exe\)' -and $blk[0].done -eq $false)
-    Add-Result 'remote tools: AppLocker deny rules + allow-all (simulated), state ok' ((Get-St $r 'remote_tools') -eq 'ok' -and $r.Json.applocker.active -eq $true -and @($sim.applocker.rules).Count -eq 25)
+    Add-Result 'remote tools: AppLocker deny rules + allow-all (simulated), state ok' ((Get-St $r 'remote_tools') -eq 'ok' -and $r.Json.applocker.active -eq $true -and @($sim.applocker.rules).Count -eq 52) "rules $(@($sim.applocker.rules).Count) (51 remote tools + allow-all)"
     $rep = Invoke-Report
     $b1 = @($rep.Json.blocked)
     $rep2 = Invoke-Report
