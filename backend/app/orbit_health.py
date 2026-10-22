@@ -29,6 +29,28 @@ UPDATER_SILENT_FOR = timedelta(hours=1)  # the updater runs every 15 minutes (an
 UPDATE_STUCK_FOR = timedelta(hours=1)  # an install that reported "started" and nothing after it
 MONITORING_MISSING_FOR = timedelta(minutes=15)  # a Zabbix agent restart or a short blip never raises the alert
 MISSING_SINCE = "alerts.monitoring_missing_since"  # AppSetting row: {device id: first seen Zabbix-silent, Mesh-on}
+# A PC Helper update stops the monitoring agent, and after it the PC reports under its unique Zabbix name only from its
+# updater's next check-in (request 122): no "monitoring missing" alert, and no autofix, while an install runs or within
+# this long after its last report (audit 22 Oct 2026, finding 5).
+UPDATE_QUIET = timedelta(minutes=30)
+
+
+def updating_ids(db: Session, ids: list[int], now: datetime) -> set[int]:
+    """Devices whose PC Helper install runs now ("started") or reported within UPDATE_QUIET."""
+    if not ids:
+        return set()
+    rows = db.execute(
+        select(AgentUpdateStatus.device_id, AgentUpdateStatus.status, AgentUpdateStatus.last_report_at).where(
+            AgentUpdateStatus.device_id.in_(ids)
+        )
+    ).all()
+    return {
+        dev_id
+        for dev_id, status, at in rows
+        if status == "started" or (at is not None and now - as_utc(at) < UPDATE_QUIET)
+    }
+
+
 STATE_EVENT_KINDS = ("device_offline", "device_online")  # = live.STATE_EVENT_KINDS (no import: live imports us)
 
 
@@ -151,10 +173,11 @@ def _missing_alerts(db: Session, devices: list[Device], provider: Any, now: date
     since: dict[str, str] = {}
     want: dict[str, Any] = {}
     by_id = {d.id: d for d in devices}
+    busy = updating_ids(db, list(found), now)
     for dev_id in found:
         first = parse_ts(str(old.get(str(dev_id)) or "")) or now
         since[str(dev_id)] = iso(first)
-        if now - as_utc(first) < MONITORING_MISSING_FOR:
+        if now - as_utc(first) < MONITORING_MISSING_FOR or dev_id in busy:
             continue
         d = by_id[dev_id]
         want[f"monitoring_missing:{dev_id}"] = dict(

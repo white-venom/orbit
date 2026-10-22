@@ -33,6 +33,7 @@ from .live_events import install as install_live_events
 from .mesh import build_mesh
 from .mesh.sync import mesh_sync_loop
 from .middleware import ApiHardeningMiddleware
+from .monitoring_autofix import autofix_loop
 from .pc_data import pc_data_loop
 from .power import schedule_loop
 from .providers import build_provider
@@ -207,6 +208,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 asyncio.create_task(retention_loop(factory, control_stop)),
                 # Automatic agent updates: stages, soak times, pauses (app/agent_auto.py), every minute.
                 asyncio.create_task(auto_update_loop(factory, settings, control_stop)),
+                # Request 140: "Online, monitoring agent missing" gets "Restart Orbit services" by itself.
+                asyncio.create_task(autofix_loop(factory, app.state.mesh, control_stop)),
             ]
             if settings.data_source == "zabbix":
                 # Work hours, app usage and PC events from agent 0.2.4 (demo mode seeds them instead).
