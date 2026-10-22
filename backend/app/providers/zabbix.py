@@ -2684,6 +2684,9 @@ def sync_hosts(db: Session, client: ZabbixClient, *, commit: bool = True) -> Syn
         if seen and (device.last_seen_at is None or seen > device.last_seen_at):
             device.last_seen_at = seen
     db.flush()
+    # Request 122 follow-up: a "two agents" claim about the host the device now uses (raised just before its
+    # unique-name move) closes by itself.
+    identity.settle_own_host_claims(db, now)
     # Every subnet the agents report gets a row on the Networks page (never overwrites admin edits).
     result.networks_created = ensure_agent_networks(db)
     if commit:  # commit=False: a pushed PC's details (app/agent_details.py), committed by the caller

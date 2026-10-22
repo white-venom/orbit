@@ -61,6 +61,31 @@ def test_without_the_vouch_it_stays_a_claim(db: Session) -> None:  # noqa: F811
     assert the_device(db).zabbix_host_id == "A"
 
 
+def test_a_claim_raised_before_the_vouch_closes_after_the_move(db: Session) -> None:  # noqa: F811
+    """22 Oct 2026 (0.7.1 rollout): the unique host showed up a few minutes before the updater's check-in vouched for
+    it, so a "Two agents" claim opened; the move a minute later left it open, naming the host now in use."""
+    from app.models import DeviceIdentityClaim
+
+    w = World()
+    w.add("A", "HO-R1-PC05")
+    w.sync(db)
+    d = the_device(db)
+    approve(db, d)
+    w.add("B", f"HO-R1-PC05-{SUFFIX}")
+    assert w.sync(db).conflicts == 1  # not vouched yet: a claim, the device stays on A
+    assert identity.open_claims(db, the_device(db))
+    _vouch(db, d.id)  # the updater checks in with zbx_unique
+    w.sync(db)
+    d = the_device(db)
+    assert d.zabbix_host_id == "B"
+    assert identity.open_claims(db, d) == []  # the claim about B (its own host now) closed by itself
+    claim = db.query(DeviceIdentityClaim).filter_by(device_id=d.id, claim_key="B").one()
+    assert claim.status == "accepted" and claim.resolved_by == "Orbit"
+    assert len(events(db, "identity_settled")) == 1
+    w.sync(db)  # later syncs: nothing reopens, no second event
+    assert identity.open_claims(db, the_device(db)) == [] and len(events(db, "identity_settled")) == 1
+
+
 def test_an_old_vouch_does_not_count(db: Session) -> None:  # noqa: F811
     w = World()
     w.add("A", "HO-R1-PC05")

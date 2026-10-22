@@ -136,6 +136,40 @@ def record_unique_move(db: Session, device: Device, old_name: str | None, new_na
     )
 
 
+def settle_own_host_claims(db: Session, now: datetime | None = None) -> int:
+    """Closes open "Two agents claim to be ..." claims about the Zabbix host the device already uses. They are left
+    over when the new unique-named host (request 122) was seen a few minutes before the PC's updater vouched for it:
+    the sync then raised a claim, and a minute later moved the device to that same host (22 Oct 2026, the 0.7.1
+    rollout). A claim about a device's own host means nothing. Returns how many were closed."""
+    now = now or utcnow()
+    rows = list(
+        db.scalars(
+            select(DeviceIdentityClaim)
+            .join(Device, Device.id == DeviceIdentityClaim.device_id)
+            .where(
+                DeviceIdentityClaim.kind == KIND_HOST,
+                DeviceIdentityClaim.status == "open",
+                DeviceIdentityClaim.claim_key == Device.zabbix_host_id,
+            )
+        )
+    )
+    for claim in rows:
+        claim.status, claim.resolved_at, claim.resolved_by, claim.updated_at = "accepted", now, "Orbit", now
+        device = db.get(Device, claim.device_id)
+        if device is not None:
+            db.add(
+                Event(
+                    severity="info",
+                    kind="identity_settled",
+                    title=f"{device.hostname}: the second agent was this PC under its new Zabbix name "
+                    f"{claim.host_name or claim.claim_key}; closed by itself"[:255],
+                    device_id=device.id,
+                    room_id=device.room_id,
+                )
+            )
+    return len(rows)
+
+
 def _ipv4s(ips: list[dict[str, Any]] | None) -> list[str]:
     return [str(i["ip"])[:64] for i in ips or [] if isinstance(i, dict) and i.get("ip") and ":" not in str(i["ip"])][
         :16
