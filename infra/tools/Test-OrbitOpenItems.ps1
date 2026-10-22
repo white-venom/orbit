@@ -21,10 +21,15 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
+    [string]$Repo = '',
     [switch]$Quiet
 )
 $ErrorActionPreference = 'Stop'
+if (-not $Repo) {
+    $here = $PSScriptRoot
+    if (-not $here) { $here = Split-Path -Parent $MyInvocation.MyCommand.Path }
+    $Repo = (Resolve-Path (Join-Path $here '..\..')).Path
+}
 $docs = Join-Path $Repo 'docs\project'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 function U([int]$cp) { [char]::ConvertFromUtf32($cp) }
