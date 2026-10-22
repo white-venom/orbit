@@ -65,7 +65,13 @@ if ($Uninstall) {
         Write-Host "Task $TaskPath$TaskName removed"
     }
     foreach ($l in @($Shortcut, $desktopLink)) { if ($l -and (Test-Path -LiteralPath $l)) { Remove-Item -LiteralPath $l -Force; Write-Host "Removed $l" } }
-    if (Test-Path -LiteralPath $InstallDir) { Remove-Item -LiteralPath $InstallDir -Recurse -Force; Write-Host "Removed $InstallDir" }
+    # Open "Orbit Host" windows (any RDP user) would keep the program file in use.
+    Get-Process -Name 'Orbit Host' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
+    if (Test-Path -LiteralPath $InstallDir) {
+        try { Remove-Item -LiteralPath $InstallDir -Recurse -Force -ErrorAction Stop; Write-Host "Removed $InstallDir" }
+        catch { Write-Host "Could not remove $InstallDir now ($($_.Exception.Message)); delete it later. The task is already gone." -ForegroundColor Yellow }
+    }
     Write-Host "Kept $StateDir (status and log). Network settings were not changed." -ForegroundColor Green
     exit 0
 }
@@ -89,7 +95,23 @@ Write-Host "Built $Exe"
 
 # ---- 2. state folder: SYSTEM + Administrators write, Users read
 Write-Step "Status folder $StateDir"
+# Any user may create folders in C:\ProgramData. A folder made by someone else (or a link) is replaced, so that only
+# SYSTEM and Administrators own and change the folder SYSTEM writes into every minute.
+if (Test-Path -LiteralPath $StateDir) {
+    $item = Get-Item -LiteralPath $StateDir -Force
+    $owner = [string](Get-Acl -LiteralPath $StateDir).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    $isLink = [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    if ($isLink -or -not $item.PSIsContainer -or @('S-1-5-18', 'S-1-5-32-544') -notcontains $owner) {
+        Write-Host "  $StateDir was made by another account ($owner) or is a link: replaced" -ForegroundColor Yellow
+        if ($isLink) { [IO.Directory]::Delete($StateDir, $false) }   # removes the link only, never its target
+        elseif ($item.PSIsContainer) { & cmd.exe /c rmdir /s /q "`"$StateDir`"" | Out-Null }   # rmdir /s does not follow links inside
+        else { Remove-Item -LiteralPath $StateDir -Force }
+        if (Test-Path -LiteralPath $StateDir) { throw "Could not replace $StateDir; remove it by hand and run this again." }
+    }
+}
 if (-not (Test-Path -LiteralPath $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
+& icacls.exe $StateDir /setowner '*S-1-5-32-544' /T /C | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Setting the owner of $StateDir failed (icacls $LASTEXITCODE)." }
 & icacls.exe $StateDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Setting the rights on $StateDir failed (icacls $LASTEXITCODE)." }
 

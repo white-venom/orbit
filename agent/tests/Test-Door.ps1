@@ -105,6 +105,11 @@ try {
     $inst.server_ip = '192.168.5.67'; $inst.public_ip = ''
     [IO.File]::WriteAllText((Join-Path $DataDir 'installed.json'), (ConvertTo-Json $inst))
     Add-Result 'installed.json: installed in the office without a public address: nothing to do' (-not (Get-DoorConfig).PublicIp)
+    $inst.server_ip = '192.168.30.200'; $inst.public_ip = ''
+    [IO.File]::WriteAllText((Join-Path $DataDir 'installed.json'), (ConvertTo-Json $inst))
+    $c137 = Get-DoorConfig
+    Add-Result 'installed.json: a private server_ip found by Setup on a cabled network is an office address, not the public one (request 137)' ($c137.Ok -and -not $c137.PublicIp -and @(Get-DoorKnownServers) -contains '192.168.30.200') "$($c137.PublicIp)"
+    $inst.server_ip = '192.168.5.67'
     $inst.public_ip = '127.0.0.2'
     [IO.File]::WriteAllText((Join-Path $DataDir 'installed.json'), (ConvertTo-Json $inst))
     Add-Result 'installed.json: public_ip is used' ((Get-DoorConfig).PublicIp -eq '127.0.0.2')
@@ -251,23 +256,37 @@ try {
     Add-Result 'office address: the quick TCP search finds the one that listens' ($open.Count -eq 1 -and $open[0] -eq '127.0.0.3') ($open -join ',')
 
     $offCfg = $cfg.Clone(); $offCfg.PublicIp = $null
+    $script:InstalledServerIp = $null   # keep the live Orbit (192.168.5.67) out of these tests
     Remove-Item -LiteralPath $script:ServersFile -Force -ErrorAction SilentlyContinue
     $OfficeServers = @('127.0.0.9', '127.0.0.2')
     [void](Set-DoorHostsIp -Ip '127.0.0.9' -Why 'test: old address')
     $f1 = Invoke-DoorOfficeAddress -Config $offCfg -Current '127.0.0.9' -Local @()
     Add-Result 'office address: the old one is gone, another known one answers -> the names point at it' ($f1 -eq '127.0.0.2' -and (Get-DoorHostsIp) -eq '127.0.0.2') "$f1 / $(Get-DoorHostsIp)"
     $OfficeServers = @('127.0.0.9')
+    $script:ScanJitterSeconds = 0
     Remove-Item -LiteralPath $script:ServersFile -Force -ErrorAction SilentlyContinue
     [void](Set-DoorHostsIp -Ip '127.0.0.9' -Why 'test: old address')
     $loc = @([pscustomobject]@{ ip = '127.0.0.1'; prefix = 29 })
+    $fa = Invoke-DoorOfficeAddress -Config $offCfg -Current '127.0.0.9' -Local $loc -AnyRange
+    $fb = Invoke-DoorOfficeAddress -Config $offCfg -Current '127.0.0.9' -Local $loc -AnyRange
+    $sv = Read-DoorServers
+    Add-Result 'office address: no search before 3 runs in a row without Orbit' ($null -eq $fa -and $null -eq $fb -and [int]$sv.fails -eq 2 -and -not $sv.scanned_at -and (Get-DoorHostsIp) -eq '127.0.0.9') "fails $($sv.fails)"
     $f2 = Invoke-DoorOfficeAddress -Config $offCfg -Current '127.0.0.9' -Local $loc -AnyRange
-    Add-Result 'office address: no known one answers -> found by searching the own network, the names point at it' ($f2 -eq '127.0.0.2' -and (Get-DoorHostsIp) -eq '127.0.0.2' -and (Read-DoorServers).scanned_at) "$f2 / $(Get-DoorHostsIp)"
+    $sv = Read-DoorServers
+    Add-Result 'office address: the 3rd run searches the own network, finds Orbit, the names point at it' ($f2 -eq '127.0.0.2' -and (Get-DoorHostsIp) -eq '127.0.0.2' -and $sv.scanned_at -and [int]$sv.fails -eq 0) "$f2 / $(Get-DoorHostsIp) / fails $($sv.fails)"
     [void](Set-DoorHostsIp -Ip '127.0.0.9' -Why 'test: old address')
+    $script:ScanAfterFails = 1
     $f3 = Invoke-DoorOfficeAddress -Config $offCfg -Current '127.0.0.9' -Local $loc -AnyRange
     Add-Result 'office address: the next search waits 30 minutes; the names are not changed meanwhile' ($null -eq $f3 -and (Get-DoorHostsIp) -eq '127.0.0.9')
     Remove-Item -LiteralPath $script:ServersFile -Force -ErrorAction SilentlyContinue
     $f4 = Invoke-DoorOfficeAddress -Config $offCfg -Current '127.0.0.9' -Local @([pscustomobject]@{ ip = '127.0.0.10'; prefix = 29 }) -AnyRange
-    Add-Result 'office address: no search while a known address is on the own network (Orbit is only down)' ($null -eq $f4 -and -not (Test-Path -LiteralPath $script:ServersFile) -and (Get-DoorHostsIp) -eq '127.0.0.9')
+    Add-Result 'office address: no search while a given address is on the own network (Orbit is only down)' ($null -eq $f4 -and -not (Read-DoorServers).scanned_at -and (Get-DoorHostsIp) -eq '127.0.0.9')
+    # A learned address on the own network that stopped answering (Orbit's card there changed) does not block a search.
+    Remove-Item -LiteralPath $script:ServersFile -Force -ErrorAction SilentlyContinue
+    Save-DoorServers -Learned @([pscustomobject]@{ ip = '192.168.77.5'; found_at = '2026-10-01T00:00:00Z' }) -Fails 0
+    $f5 = Find-OfficeServer -Config $offCfg -Scan -Local @([pscustomobject]@{ ip = '192.168.77.1'; prefix = 30 }) -TimeoutMs 800
+    Add-Result 'office address: a stale learned address on the own network still lets the search run' ($null -eq $f5 -and (Read-DoorServers).scanned_at) "$f5"
+    $script:ScanAfterFails = 3; $script:ScanJitterSeconds = 120
     $OfficeServers = @('192.168.5.67', '192.168.72.67')
     Remove-Item -LiteralPath $script:ServersFile -Force -ErrorAction SilentlyContinue
 

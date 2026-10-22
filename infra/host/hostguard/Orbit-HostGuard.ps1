@@ -44,11 +44,50 @@ if (-not $StateDir) { $StateDir = Join-Path $env:ProgramData 'Orbit Host' }
 $script:GuardVersion = '1.0.0'
 $script:OrbitPorts = @(8443, 10051)
 
+$script:HighMetric = 5000
+$script:StateDirOk = $null
+
+# ---------------------------------------------------------------- the status folder
+function Test-HostGuardStateDir {
+    # As SYSTEM the guard writes only into a real folder (no link) that is owned by SYSTEM or Administrators and that
+    # nobody else may change (the installer makes it so). Otherwise a user could steer SYSTEM's writes and moves to
+    # another file. As another account (tests, a manual check) the folder is made when missing.
+    if ($null -ne $script:StateDirOk) { return $script:StateDirOk }
+    $isSystem = [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem
+    if (-not $isSystem) {
+        if (-not (Test-Path -LiteralPath $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
+        $script:StateDirOk = $true
+        return $true
+    }
+    $script:StateDirOk = Test-HostGuardDirSafe -Path $StateDir
+    return $script:StateDirOk
+}
+
+function Test-HostGuardDirSafe {
+    param([string]$Path)
+    try {
+        if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $false }
+        $item = Get-Item -LiteralPath $Path -Force
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+        $acl = Get-Acl -LiteralPath $Path
+        $trusted = @('S-1-5-18', 'S-1-5-32-544')
+        $owner = [string]$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if ($trusted -notcontains $owner) { return $false }
+        $change = [Security.AccessControl.FileSystemRights]'Write, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+        foreach ($r in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            if ($r.AccessControlType -ne 'Allow') { continue }
+            if ($trusted -contains [string]$r.IdentityReference.Value) { continue }
+            if (([int]$r.FileSystemRights -band [int]$change) -ne 0) { return $false }
+        }
+        return $true
+    } catch { return $false }
+}
+
 # ---------------------------------------------------------------- log
 function Write-HostGuardLog {
     param([string]$Message, [string]$Level = 'INFO')
     try {
-        if (-not (Test-Path -LiteralPath $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
+        if (-not (Test-HostGuardStateDir)) { return }
         $log = Join-Path $StateDir 'hostguard.log'
         if ((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).Length -gt 1MB) {
             Move-Item -LiteralPath $log -Destination ($log + '.1') -Force
@@ -69,6 +108,28 @@ function Test-HostGuardTcp {
     } catch { return $false } finally { $c.Close() }
 }
 
+function Test-HostGuardOrbitHealth {
+    # Orbit itself answers on Ip:Port (HTTPS GET /api/health = 200), not only VirtualBox's port forward (which accepts
+    # connections even while the VM's services are down). For the status window only, so the certificate isn't checked.
+    param([string]$Ip, [int]$Port = 8443, [int]$TimeoutMs = 3000)
+    $c = New-Object Net.Sockets.TcpClient
+    try {
+        $ar = $c.BeginConnect($Ip, $Port, $null, $null)
+        if (-not $ar.AsyncWaitHandle.WaitOne($TimeoutMs)) { return $false }
+        $c.EndConnect($ar)
+        $c.ReceiveTimeout = $TimeoutMs; $c.SendTimeout = $TimeoutMs
+        $ssl = New-Object Net.Security.SslStream($c.GetStream(), $false, ([Net.Security.RemoteCertificateValidationCallback] { $true }))
+        try {
+            $ssl.AuthenticateAsClient('orbit')
+            $req = [Text.Encoding]::ASCII.GetBytes("GET /api/health HTTP/1.1`r`nHost: orbit:$Port`r`nUser-Agent: OrbitHostGuard`r`nConnection: close`r`n`r`n")
+            $ssl.Write($req, 0, $req.Length); $ssl.Flush()
+            $buf = New-Object byte[] 64
+            $n = $ssl.Read($buf, 0, $buf.Length)
+            return ([Text.Encoding]::ASCII.GetString($buf, 0, [math]::Max(0, $n)) -match '^HTTP/1\.[01] 200 ')
+        } finally { $ssl.Dispose() }
+    } catch { return $false } finally { $c.Close() }
+}
+
 function Get-HostGuardFacts {
     # What Windows says now. Read-only; works without admin too (the tests use that).
     $ipIf = @{}
@@ -77,8 +138,10 @@ function Get-HostGuardFacts {
     foreach ($p in @(Get-NetConnectionProfile -ErrorAction SilentlyContinue)) { $profiles[[int]$p.InterfaceIndex] = [string]$p.NetworkCategory }
     $routes = @()
     foreach ($store in 'ActiveStore', 'PersistentStore') {
-        foreach ($r in @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -PolicyStore $store -ErrorAction SilentlyContinue)) {
-            $routes += [pscustomobject]@{ index = [int]$r.ifIndex; next_hop = [string]$r.NextHop; store = $store }
+        foreach ($prefix in '0.0.0.0/0', '::/0') {
+            foreach ($r in @(Get-NetRoute -DestinationPrefix $prefix -PolicyStore $store -ErrorAction SilentlyContinue)) {
+                $routes += [pscustomobject]@{ index = [int]$r.ifIndex; next_hop = [string]$r.NextHop; store = $store; prefix = $prefix }
+            }
         }
     }
     $cards = @()
@@ -100,9 +163,10 @@ function Get-HostGuardFacts {
             mac         = [string]$a.MacAddress
             dhcp        = [bool]($if -and [string]$if.Dhcp -eq 'Enabled')
             forwarding  = [bool]($if -and [string]$if.Forwarding -eq 'Enabled')
+            metric      = $(if ($if) { [int]$if.InterfaceMetric } else { 0 })
             category    = [string]$profiles[$idx]
             ipv4        = @($ips)
-            gateways    = @($routes | Where-Object { $_.index -eq $idx } | ForEach-Object { [pscustomobject]@{ next_hop = $_.next_hop; store = $_.store } })
+            gateways    = @($routes | Where-Object { $_.index -eq $idx } | ForEach-Object { [pscustomobject]@{ next_hop = $_.next_hop; store = $_.store; prefix = $_.prefix } })
         }
     }
     $otherFwd = @()
@@ -124,7 +188,9 @@ function Get-HostGuardFacts {
         foreach ($ip in $c.ipv4) {
             if ($ip.ip -like '169.254.*') { continue }
             $p = [ordered]@{}
-            foreach ($port in $script:OrbitPorts) { $p[[string]$port] = Test-HostGuardTcp -Ip $ip.ip -Port $port }
+            foreach ($port in $script:OrbitPorts) {
+                $p[[string]$port] = if ($port -eq 8443) { Test-HostGuardOrbitHealth -Ip $ip.ip -Port $port } else { Test-HostGuardTcp -Ip $ip.ip -Port $port }
+            }
             $ports[$ip.ip] = $p
         }
     }
@@ -161,7 +227,7 @@ function Get-HostGuardPlan {
         foreach ($ip in @($c.ipv4)) { if ([string]$ip.ip -eq $MainIp) { $main = $c } }
     }
     $mainHasGateway = $false
-    if ($main) { $mainHasGateway = @($main.gateways).Count -gt 0 }
+    if ($main) { $mainHasGateway = @($main.gateways | Where-Object { [string](Get-HostGuardValue $_ 'prefix' '0.0.0.0/0') -eq '0.0.0.0/0' }).Count -gt 0 }
     if (-not $main) {
         $warnings.Add("The main card ($MainIp) was not found: no gateway was changed.")
     } elseif (-not $mainHasGateway) {
@@ -177,7 +243,8 @@ function Get-HostGuardPlan {
         if (-not $isMain -and $gws.Count -gt 0) {
             if ($main -and $mainHasGateway) {
                 foreach ($g in $gws) {
-                    $actions.Add([pscustomobject]@{ kind = 'remove-gateway'; index = [int]$c.index; card = [string]$c.name; next_hop = [string]$g.next_hop; store = [string]$g.store })
+                    $actions.Add([pscustomobject]@{ kind = 'remove-gateway'; index = [int]$c.index; card = [string]$c.name; next_hop = [string]$g.next_hop
+                        store = [string]$g.store; prefix = [string](Get-HostGuardValue $g 'prefix' '0.0.0.0/0') })
                 }
                 $notes += 'gateway removed (only the main card keeps one)'
                 if ([bool]$c.dhcp) {
@@ -186,6 +253,13 @@ function Get-HostGuardPlan {
             } else {
                 $notes += 'has a gateway (left alone: see the warning about the main card)'
             }
+        }
+        # A card that can get a gateway (DHCP, or it has one now) gets a high metric, so even in the minute before the
+        # guard removes a returning gateway, the main card's gateway wins.
+        $metric = [int](Get-HostGuardValue $c 'metric' 0)
+        if (-not $isMain -and $main -and $mainHasGateway -and ([bool]$c.dhcp -or $gws.Count -gt 0) -and $metric -gt 0 -and $metric -lt $script:HighMetric) {
+            $actions.Add([pscustomobject]@{ kind = 'metric-high'; index = [int]$c.index; card = [string]$c.name; from = $metric })
+            $notes += "set to the lowest priority (metric $($script:HighMetric))"
         }
         if ([bool]$c.forwarding) {
             $actions.Add([pscustomobject]@{ kind = 'routing-off'; index = [int]$c.index; card = [string]$c.name })
@@ -231,9 +305,13 @@ function Invoke-HostGuardAction {
     param([Parameter(Mandatory = $true)]$Action)
     switch ($Action.kind) {
         'remove-gateway' {
-            Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -InterfaceIndex $Action.index -PolicyStore $Action.store -ErrorAction SilentlyContinue |
+            $prefix = if ($Action.prefix) { [string]$Action.prefix } else { '0.0.0.0/0' }
+            Get-NetRoute -DestinationPrefix $prefix -InterfaceIndex $Action.index -PolicyStore $Action.store -ErrorAction SilentlyContinue |
                 Where-Object { [string]$_.NextHop -eq $Action.next_hop } |
                 Remove-NetRoute -Confirm:$false -ErrorAction Stop
+        }
+        'metric-high' {
+            Set-NetIPInterface -InterfaceIndex $Action.index -AddressFamily IPv4 -InterfaceMetric $script:HighMetric -ErrorAction Stop
         }
         'routing-off' {
             Set-NetIPInterface -InterfaceIndex $Action.index -AddressFamily IPv4 -Forwarding Disabled -ErrorAction Stop
@@ -245,7 +323,11 @@ function Invoke-HostGuardAction {
 function Get-HostGuardActionText {
     param($Action)
     switch ($Action.kind) {
-        'remove-gateway' { return "removed the gateway $($Action.next_hop) from '$($Action.card)' ($($Action.store))" }
+        'remove-gateway' {
+            $v6 = if ([string]$Action.prefix -eq '::/0') { 'IPv6 ' } else { '' }
+            return "removed the ${v6}gateway $($Action.next_hop) from '$($Action.card)' ($($Action.store))"
+        }
+        'metric-high' { return "set '$($Action.card)' to the lowest priority (metric $($Action.from) -> $($script:HighMetric))" }
         'routing-off' { return "turned routing off on '$($Action.card)'" }
     }
     return [string]$Action.kind
@@ -253,11 +335,12 @@ function Get-HostGuardActionText {
 
 function Save-HostGuardStatus {
     param([Parameter(Mandatory = $true)]$Status)
-    if (-not (Test-Path -LiteralPath $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
+    if (-not (Test-HostGuardStateDir)) { return $false }
     $file = Join-Path $StateDir 'hostguard.json'
     $tmp = $file + '.tmp'
     [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $Status -Depth 6), (New-Object Text.UTF8Encoding($false)))
     Move-Item -LiteralPath $tmp -Destination $file -Force
+    return $true
 }
 
 function Read-HostGuardStatus {
@@ -312,7 +395,8 @@ function Invoke-HostGuard {
         firewall_on      = $fwOn
         orbit_rules      = [int](Get-HostGuardValue $facts 'orbit_rules' 0)
     }
-    Save-HostGuardStatus -Status $status
+    # The network rules above apply even when the status folder is not safe; only the status and log are not written.
+    $status['saved'] = [bool](Save-HostGuardStatus -Status $status)
     return $status
 }
 

@@ -40,12 +40,12 @@ function New-Card {
     param([string]$Name, [int]$Index, [string[]]$Ips = @(), [object[]]$Gateways = @(), [switch]$Dhcp, [switch]$Forwarding, [string]$Status = 'Up')
     [pscustomobject]@{
         name = $Name; index = $Index; status = $Status; speed = '1 Gbps'; description = 'test'; mac = '00-00-00-00-00-0' + $Index
-        dhcp = [bool]$Dhcp; forwarding = [bool]$Forwarding; category = 'Public'
+        dhcp = [bool]$Dhcp; forwarding = [bool]$Forwarding; category = 'Public'; metric = 25
         ipv4 = @($Ips | ForEach-Object { [pscustomobject]@{ ip = $_; prefix = 24; origin = $(if ($Dhcp) { 'Dhcp' } else { 'Manual' }) } })
         gateways = @($Gateways)
     }
 }
-function New-Gw([string]$Hop, [string]$Store = 'ActiveStore') { [pscustomobject]@{ next_hop = $Hop; store = $Store } }
+function New-Gw([string]$Hop, [string]$Store = 'ActiveStore', [string]$Prefix = '0.0.0.0/0') { [pscustomobject]@{ next_hop = $Hop; store = $Store; prefix = $Prefix } }
 function New-Facts {
     param([object[]]$Cards, [object[]]$Other = @(), [int]$Router = 0, [string]$Ras = 'Stopped', [hashtable]$Ports = @{})
     [pscustomobject]@{ cards = @($Cards); other_forwarding = @($Other); ip_enable_router = $Router; remote_access = $Ras
@@ -73,7 +73,21 @@ Add-Result 'plan: a gateway in both stores = two removals' (@($p.Actions | Where
 
 $dhcp = New-Card 'USB LAN' 30 @('192.168.4.50') @(New-Gw '192.168.4.1') -Dhcp
 $p = Get-HostGuardPlan -Facts (New-Facts -Cards @($mainCard, $dhcp))
-Add-Result 'plan: DHCP gateway removed + warning' (@($p.Actions | Where-Object { $_.index -eq 30 }).Count -eq 1 -and @($p.Warnings | Where-Object { $_ -like '*DHCP*' }).Count -eq 1)
+Add-Result 'plan: DHCP gateway removed + warning' (@($p.Actions | Where-Object { $_.index -eq 30 -and $_.kind -eq 'remove-gateway' }).Count -eq 1 -and @($p.Warnings | Where-Object { $_ -like '*DHCP*' }).Count -eq 1)
+Add-Result 'plan: a card that can get a gateway gets the lowest priority (metric 5000)' (@($p.Actions | Where-Object { $_.index -eq 30 -and $_.kind -eq 'metric-high' -and $_.from -eq 25 }).Count -eq 1)
+$dhcpNoGw = New-Card 'USB LAN' 30 @('192.168.4.50') -Dhcp
+$dhcpNoGw.metric = 5000
+$p = Get-HostGuardPlan -Facts (New-Facts -Cards @($mainCard, $dhcpNoGw))
+Add-Result 'plan: metric already high = nothing to do' (@($p.Actions).Count -eq 0)
+$p = Get-HostGuardPlan -Facts (New-Facts -Cards @($mainCard, $trading))
+Add-Result 'plan: a fixed card without a gateway keeps its metric' (@($p.Actions | Where-Object { $_.kind -eq 'metric-high' }).Count -eq 0)
+$v6 = New-Card 'Ethernet 3' 21 @('192.168.2.67') @(New-Gw 'fe80::1' 'ActiveStore' '::/0')
+$mainV6 = New-Card 'Ethernet' 4 @($MainAddress) @((New-Gw '192.168.5.1'), (New-Gw 'fe80::5' 'ActiveStore' '::/0'))
+$p = Get-HostGuardPlan -Facts (New-Facts -Cards @($mainV6, $v6))
+$r6 = @($p.Actions | Where-Object { $_.kind -eq 'remove-gateway' })
+Add-Result 'plan: an IPv6 gateway on another card is removed too; the main card''s stays' ($r6.Count -eq 1 -and $r6[0].prefix -eq '::/0' -and $r6[0].index -eq 21)
+$p = Get-HostGuardPlan -Facts (New-Facts -Cards @((New-Card 'Ethernet' 4 @($MainAddress) @(New-Gw 'fe80::5' 'ActiveStore' '::/0')), $new))
+Add-Result 'plan: a main card with only an IPv6 gateway counts as no gateway' (@($p.Actions | Where-Object { $_.kind -eq 'remove-gateway' }).Count -eq 0)
 
 $p = Get-HostGuardPlan -Facts (New-Facts -Cards @($trading, $new))
 Add-Result 'plan: main card missing = no gateway touched' (@($p.Actions | Where-Object { $_.kind -eq 'remove-gateway' }).Count -eq 0 -and @($p.Warnings | Where-Object { $_ -like '*was not found*' }).Count -eq 1 -and $null -eq $p.Main)
@@ -102,6 +116,16 @@ Add-Result 'plan: Orbit not answering is shown' ($t.orbit_answers -eq $false -an
 $p = Get-HostGuardPlan -Facts (New-Facts -Cards @($mainCard) -Router 1 -Ras 'Running')
 Add-Result 'plan: registry routing + Remote Access = warnings, no restart' (@($p.Warnings).Count -eq 2 -and @($p.Actions).Count -eq 0)
 
+# ---- the status folder and the health check
+$mine = Join-Path $Tmp 'mine'
+New-Item -ItemType Directory -Path $mine -Force | Out-Null
+Add-Result 'status folder: one this user owns is not safe for SYSTEM' (-not (Test-HostGuardDirSafe -Path $mine))
+Add-Result 'status folder: a missing one is not safe for SYSTEM' (-not (Test-HostGuardDirSafe -Path (Join-Path $Tmp 'nope')))
+$plain = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
+$plain.Start(); $pp = $plain.LocalEndpoint.Port
+Add-Result 'health: an open port that is not Orbit is not "Orbit answers"' (-not (Test-HostGuardOrbitHealth -Ip '127.0.0.1' -Port $pp -TimeoutMs 1500))
+$plain.Stop()
+
 # ---- 3. a full run from a facts file
 $factsFile = Join-Path $Tmp 'facts.json'
 [IO.File]::WriteAllText($factsFile, (ConvertTo-Json -InputObject (New-Facts -Cards @($mainCard, $trading, $new) -Ports $okPorts) -Depth 6))
@@ -112,7 +136,7 @@ $statusFile = Join-Path $Tmp 'hostguard.json'
 $st = $null
 try { $st = [IO.File]::ReadAllText($statusFile) | ConvertFrom-Json } catch { }
 Add-Result 'run: status written from a facts file' ($code -eq 0 -and $null -ne $st -and $st.mode -eq 'test' -and @($st.cards).Count -eq 3) "exit $code"
-Add-Result 'run: report mode lists the change, does not do it' ($null -ne $st -and @($st.pending_changes).Count -eq 1 -and $st.pending_changes[0] -like '*192.168.2.1*' -and $null -eq $st.last_change -and $st.ok -eq $false)
+Add-Result 'run: report mode lists the change, does not do it' ($null -ne $st -and @($st.pending_changes).Count -eq 2 -and @($st.pending_changes | Where-Object { $_ -like '*gateway 192.168.2.1*' }).Count -eq 1 -and @($st.pending_changes | Where-Object { $_ -like '*metric 25 -> 5000*' }).Count -eq 1 -and $null -eq $st.last_change -and $st.ok -eq $false)
 Add-Result 'run: dashboard address from the main address' ($null -ne $st -and $st.dashboard_url -eq "https://${MainAddress}:8443")
 
 # ---- 4. the status window builds and reads the file
