@@ -12,14 +12,14 @@
 
 | ID | Item | Who | Blocked by | Keys |
 |---|---|---|---|---|
-| O1 | A strong passphrase on the agent update signing key (`Set-OrbitSigningPassphrase.ps1`; same key, no reinstall) | user | — | BR-41, BR-1 |
-| O2 | Back up the signing key and its passphrase offline (encrypted USB) | user | O1 | BR-2 |
-| O3 | Strong dashboard `admin` password + 2-step login for both super admins | user | — | BR-3, LIVE-8 |
-| O4 | 2-step login on every MeshCentral account; delete the stale MeshCentral entries (old WIN-OBU4J742GQC node, second ORBIT-LAB-02) | user | — | BR-11, LIVE-8 |
+| O1 | **Skipped by the user (22 Oct): no reminders.** A strong passphrase on the agent update signing key (`Set-OrbitSigningPassphrase.ps1`; same key, no reinstall) | user | — | BR-41, BR-1 |
+| O2 | **Skipped by the user (22 Oct): no reminders.** Back up the signing key and its passphrase offline (encrypted USB) | user | O1 | BR-2 |
+| O3 | **Skipped by the user (22 Oct): no reminders.** Strong dashboard `admin` password + 2-step login for both super admins | user | — | BR-3, LIVE-8 |
+| O4 | **Skipped by the user (22 Oct): no reminders.** 2-step login on every MeshCentral account; delete the stale MeshCentral entries (old WIN-OBU4J742GQC node, second ORBIT-LAB-02) | user | — | BR-11, LIVE-8 |
 | O12 | Set the Automatic updates pilot list (user's choice, 22 Oct): DESKTOP-1SN61KF + the test VMs ORBIT-LAB-02, ORBIT-LAB-05, ORBIT-LAB-07, orbit-lab-lnx; no other real PC. On the dashboard (needs "Confirm it's you"); it applies from the next run (0.7.2) | user | — | BR-38 |
 | O15 | SERVER (WIN-4MAVCETH9KR): after 15:30 "Restart Orbit services", then "Update"; if it doesn't move, a manual 0.7.1 rollout | user (lead can guide) | market close | BR-40 |
 | O14 | PRIYANSHU-IT: run Orbit Setup 0.7.1 once (its updater never checked in) | user / IT | — | BR-35 |
-| O13 | DESKTOP-I0ICHHL: add Orbit to 360 Total Security's trusted list, or remove 360 (the pilot's downloads block) | user / IT | — | Q-P1.6 |
+| O13 | **Skipped by the user (22 Oct): no reminders.** DESKTOP-I0ICHHL: add Orbit to 360 Total Security's trusted list, or remove 360 (the pilot's downloads block) | user / IT | — | Q-P1.6 |
 | O5 | Zabbix `psk-only`: confirm every PC shows PSK (reinstall the old ones), then `Set-OrbitZabbixPsk.ps1 -Mode psk-only` | user | every PC on PSK | BR-7, LIVE-6, LIVE-7 |
 | O6 | Accept syslog (UDP 514) and SNMP traps (UDP 162) only from the firewall and switch management IPs | user (admin) | those IPs known | BR-10 |
 | O7 | Remove the Orbit root CA from the test PCs installed before 28 Sep | user (admin) | — | BR-9 |
@@ -74,6 +74,7 @@
 | O75 | Rollout audit (22 Oct) follow-ups, not in the hotfix: (#3) a PC renamed in Windows then upgraded bounces between two suffixed hosts: move only to the fresher host; (#4) the vouch should name the exact Zabbix host (the updater sends its conf Hostname); (#5b) the updater checks in right after a successful install (shorter gap); (#6 PC part = O74); (#7) a retired PC reinstalled with 0.7.x should come back to Pending; (#8) a changed device key makes a silent duplicate; (#9) mesh-node claims close when the device already uses that node; (#10) the automatic move overrides an admin's "Keep current". Live leftover: the pending duplicate device 707 "ORBIT-LAB-05" (from LAB-05's old host): retire / delete it | lead (+ user for 707) | after the hotfix | REQ-140 |
 | O78 | Right after a server restart (deploy), "Remote control unavailable: MeshCentral agent isn't connected" shows for a minute or two until the backend's MeshCentral list is fresh (seen on SERVER, 22 Oct 14:00; it cleared by itself): show "checking remote control…" while the list is not fresh yet | lead | — | REQ-140 |
 | O79 | USB alert noise: SERVER has 25+ open "USB device plugged in" alerts for internal hubs ("Generic USB Hub", "Intel Generic USB Hub", "USB Composite Device"), re-raised at every reboot: skip hubs / composite parents in the usb.peripheral rule, and close the open ones | lead | — | REQ-140 |
+| O80 | Request 142, auto-heal everywhere: (1) audit of link breakage (running); (2) PC Helper 0.7.3 "Orbit Doctor" self-repair; (3) server heal ladder; (4) Upload → "Upload only" / "Roll out to all PCs" with a warning | lead | phases | REQ-142 |
 | O44 | Idea: when one browser's policy key is refused, still apply the other browsers | lead | user wants it | RESUME "Open, not built" |
 | O45 | Optional: the dashboard's own `/get` page in the new night-sky look | lead | user wants it | REQUESTS "What we had missed" |
 | O42 | At the department rollout: VM `orbit-live` (6 vCPU, 10 GB, 150 GB) and move the data | lead + user | rollout decision | BR-4 |
