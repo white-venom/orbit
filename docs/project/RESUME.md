@@ -1,5 +1,11 @@
 # Resume here (handoff, 19 Oct 2026, ~19:45; both sessions closed after this)
 
+> **22 Oct ~19:00, handoff for the morning (the user shuts this PC down tonight; Orbit's VM starts by itself at boot):**
+> - Live: **0.6.15** (`f7d9489`). PC Helper **0.7.2** signed and rolling out (stage all).
+> - **0.6.16** (`feature/0.6.16`, worktree `..\Orbit-062`): backend 1,602 green (3 field-list tests fixed), tsc + vitest 737 green; the full Playwright run had 4 spec failures in the new Upload release dialog / drop-down sections (agent-releases, agent-signing, backlog-0929, linux-followups) being fixed at shutdown time. **Morning: check `git -C ..\Orbit-062 status`, commit any spec fixes, rerun the full Playwright (ports 8062 / 5192), then deploy 0.6.16** (`Update-OrbitVM.ps1 -Ref <commit>`, never with output redirected), live checks, merge to main, last-good.
+> - **PC Helper 0.7.3** (`feature/doctor`, worktree `..\Orbit-f`): all agent tests green; next the lab check on LAB-05 (break each part, watch the Doctor heal it), then the user signs it with the new Upload release dialog (the signer starts at the user's logon).
+> - Then: every PC's version check, and tell the user "yayyy done" (their wording) when 0.6.15, 0.7.2, 0.6.16 and 0.7.3 are all done.
+>
 > **22 Oct: every open item is now on `OPEN-ITEMS.md`** (the only to-do list; request 135). The lists below are the 19 Oct state; where they differ, OPEN-ITEMS.md wins.
 
 A new session starts with `graphify-out/STATUS.md`, then the rules at the top of `COORDINATION.md` (sections 1–3) and
