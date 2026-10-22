@@ -576,7 +576,7 @@ namespace Orbit.Setup
                 addressBox.Focus();
                 return;
             }
-            FindResult res = await Task.Run(() => engine.Find(candidates, delegate(string l) { }));
+            FindResult res = await Task.Run(() => engine.FindOrSearch(candidates, false, delegate(string l) { }));
             found = res;
             SetBusy(false);
             ShowFindResult();

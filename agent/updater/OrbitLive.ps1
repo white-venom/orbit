@@ -287,6 +287,27 @@ function Invoke-LiveServiceGuard {
 }
 # ---- end T12 ----
 
+# ---------------------------------------------------------------- agent 0.7.3: Orbit Doctor's task (OrbitTasks.ps1)
+$script:TasksFile = Join-Path $PSScriptRoot 'OrbitTasks.ps1'
+if (Test-Path -LiteralPath $script:TasksFile) { . $script:TasksFile }
+$script:DoctorTaskEveryMinutes = 30
+$script:NextDoctorTaskCheck = [datetime]::MinValue
+$script:DoctorTaskRepair = $null   # tests: { param($ProgramDir) -> ok | created | ... }
+
+function Invoke-LiveDoctorTaskCheck {
+    # Every 30 minutes: Orbit Doctor's task is put back when it is gone or disabled. Returns the result or $null.
+    param([datetime]$NowUtc = [datetime]::UtcNow)
+    if ($NowUtc -lt $script:NextDoctorTaskCheck) { return $null }
+    $script:NextDoctorTaskCheck = $NowUtc.AddMinutes($script:DoctorTaskEveryMinutes)
+    $r = $null
+    if ($script:DoctorTaskRepair) { $r = [string](& $script:DoctorTaskRepair $ProgramDir) }
+    elseif ($ProgramDir -ne (Join-Path $env:ProgramFiles 'Orbit')) { return $null }   # test folders: no real task
+    elseif (Get-Command Repair-OrbitDoctorTask -ErrorAction SilentlyContinue) { $r = Repair-OrbitDoctorTask -ProgramDir $ProgramDir }
+    else { return $null }
+    if ($r -notin @('ok', 'no_doctor')) { Write-LiveLog "Orbit Doctor task: $r" $(if ($r -eq 'failed') { 'WARN' } else { 'INFO' }) }
+    return $r
+}
+
 function Invoke-LivePush {
     # One push. Never throws, never retries. Returns sent | blocked | no_channel | throttled | refused | failed.
     param([string[]]$Kinds, [object[]]$UsbEvents = @(), [datetime]$NowUtc = [datetime]::UtcNow, [object[]]$Logons = @())
@@ -780,6 +801,7 @@ function Invoke-OrbitLive {
                 if (($now - $started).TotalMinutes -ge $MaxMinutes) { Write-LiveLog 'restarting (every 12 hours)'; break }
                 try { [void](Invoke-LiveSessionGuard -NowUtc $now) } catch { Write-LiveLogOnce 'guard' "session guard failed: $($_.Exception.Message)" 'ERROR' }
                 try { [void](Invoke-LiveServiceGuard -NowUtc $now) } catch { Write-LiveLogOnce 'svcguard' "service watchdog failed: $($_.Exception.Message)" 'ERROR' }
+                try { [void](Invoke-LiveDoctorTaskCheck -NowUtc $now) } catch { Write-LiveLogOnce 'doctortask' "Orbit Doctor task check failed: $($_.Exception.Message)" 'ERROR' }
             }
             $wait = $TickSeconds
             if ($st.WaitSeconds -gt 0) { $wait = [math]::Max(1, [math]::Min($wait, $st.WaitSeconds)) }

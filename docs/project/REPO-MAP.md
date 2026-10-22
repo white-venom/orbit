@@ -204,7 +204,15 @@ Orbit/
 │   │                      USB, sign-in and away changes to the dashboard at once); 0.6.0: ServiceGuard.ps1 (the Orbit names,
 │   │                      restart actions and the watchdog: two-look rule, boot grace), SessionGuard.ps1, OrbitDoor.ps1
 │   │                      (the PC side of the outside door); tests: Test-ServiceGuard, Test-SessionsBudget,
-│   │                      Test-MeshAgentStatus, Test-LiveLeftovers, Test-Door (+ door_test_server.py)
+│   │                      Test-MeshAgentStatus, Test-LiveLeftovers, Test-Door (+ door_test_server.py);
+│   │                      0.7.3: OrbitHosts.ps1 (the one hosts-line copy: installer, door, Doctor), OrbitTasks.ps1
+│   │                      (tasks through the Task Scheduler's COM object: the Doctor task, the one-time "Orbit Install"
+│   │                      task, task XML backups); updater.ps1 keeps the last 2 verified releases in
+│   │                      ProgramData\Orbit\cache\<version> and installs through "Orbit Install" (60 min)
+│   ├── doctor/            0.7.3 (request 142): Orbit-Doctor.ps1 + OrbitDoctor.Common.ps1, task "\Orbit\Orbit Doctor"
+│   │                      (SYSTEM, every 5 min): data files, program files from the verified cache, hosts line, tasks,
+│   │                      monitoring service, Orbit Remote, cut-off installs, clock, WMI; collectors/doctor.ps1 =
+│   │                      orbit.doctor (template "Orbit Doctor"); docs/orbit-doctor.md; test: Test-Doctor
 │   ├── policy/            Phase 3 engine (agent 0.3.0, not released yet): Orbit-Policy.ps1 + OrbitPolicy.Common.ps1
 │   │                      apply the signed policy (task "\Orbit\Orbit Policy"); collectors/policy.ps1 = orbit.policy
 │   ├── linux/             The Linux agent: collectors/orbit_collect.py, install-orbit-linux.sh, orbit-linux-setup.py

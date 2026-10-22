@@ -1,0 +1,47 @@
+# doctor.ps1 - orbit.doctor (agent 0.7.3): what Orbit Doctor did on this PC, from its state file. Read-only, fast.
+# Orbit Doctor (doctor\Orbit-Doctor.ps1, task "\Orbit\Orbit Doctor", every 5 minutes) checks the PC Helper and repairs
+# what broke. This item carries its result through Zabbix, so it arrives even when Orbit's HTTPS channel is down.
+# JSON: {doctor, version, last_run_at, last_result, engine, checks {name: last status}, backoff [{check, fails, next_at,
+# detail}], repairs [{at, check, ok, detail}] (the newest 10), reported [{at, check, detail}] (the newest 5),
+# remote_stuck, install_run}. doctor=false when Orbit Doctor has not run yet.
+param([string]$StateFile)
+
+. (Join-Path $PSScriptRoot 'OrbitCommon.ps1')
+
+if (-not $StateFile) { $StateFile = Join-Path (Get-OrbitDataDir) 'doctor\state.json' }
+
+function Get-DoctorItemProp {
+    param($Object, [string]$Name)
+    if ($null -eq $Object) { return $null }
+    $p = $Object.PSObject.Properties[$Name]
+    if ($p) { return $p.Value }
+    return $null
+}
+
+$out = [ordered]@{ doctor = $false; version = $script:OrbitVersion; last_run_at = $null; last_result = $null; engine = $null
+    checks = [ordered]@{}; backoff = @(); repairs = @(); reported = @(); remote_stuck = $false; install_run = $null; checked_at = (Get-OrbitNowIso) }
+try {
+    if (Test-Path -LiteralPath $StateFile) {
+        $s = [IO.File]::ReadAllText($StateFile) | ConvertFrom-Json
+        $out.doctor = $true
+        foreach ($n in @('last_run_at', 'last_result', 'engine')) { $out[$n] = Get-DoctorItemProp $s $n }
+        $v = Get-DoctorItemProp $s 'version'; if ($v) { $out.version = [string]$v }
+        $now = [datetime]::UtcNow
+        $checks = Get-DoctorItemProp $s 'checks'
+        if ($checks) {
+            foreach ($p in $checks.PSObject.Properties) {
+                $out.checks[$p.Name] = [string](Get-DoctorItemProp $p.Value 'last')
+                $next = Get-DoctorItemProp $p.Value 'next_at'
+                $t = [datetime]::MinValue
+                if ($next -and [datetime]::TryParse([string]$next, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AdjustToUniversal,AssumeUniversal', [ref]$t) -and $t -gt $now) {
+                    $out.backoff += [ordered]@{ check = $p.Name; fails = [int](Get-DoctorItemProp $p.Value 'fails'); next_at = (ConvertTo-OrbitIso $t); detail = [string](Get-DoctorItemProp $p.Value 'detail') }
+                }
+            }
+        }
+        $out.repairs = @(@(Get-DoctorItemProp $s 'repairs') | Where-Object { $null -ne $_ } | Select-Object -Last 10)
+        $out.reported = @(@(Get-DoctorItemProp $s 'reported') | Where-Object { $null -ne $_ } | Select-Object -Last 5)
+        $out.remote_stuck = [bool](Get-DoctorItemProp (Get-DoctorItemProp $s 'mesh') 'stuck')
+        $out.install_run = Get-DoctorItemProp $s 'install_run'
+    }
+} catch { $out.error = "state.json could not be read: $($_.Exception.Message)" }
+ConvertTo-Json -InputObject $out -Depth 5 -Compress

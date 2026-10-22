@@ -54,7 +54,7 @@ try {
     # ------------------------------------------------------------ 1. agent copy + keys
     $agentCopy = Join-Path $Root 'agent'
     New-Item -ItemType Directory -Path $agentCopy | Out-Null
-    foreach ($sub in @('collectors', 'helper', 'updater', 'policy', 'zabbix')) { Copy-Item -LiteralPath (Join-Path $Agent $sub) -Destination $agentCopy -Recurse }
+    foreach ($sub in @('collectors', 'helper', 'updater', 'policy', 'zabbix', 'doctor')) { Copy-Item -LiteralPath (Join-Path $Agent $sub) -Destination $agentCopy -Recurse }
     New-Item -ItemType Directory -Path (Join-Path $agentCopy 'installer\bin') -Force | Out-Null
     foreach ($f in @('Install-Orbit.ps1', 'Install-Orbit.cmd')) { Copy-Item -LiteralPath (Join-Path $Agent "installer\$f") -Destination (Join-Path $agentCopy 'installer') }
     $realCa = Join-Path $Agent 'installer\bin\orbit-root-ca.crt'
@@ -93,6 +93,9 @@ try {
         ($paths -contains 'updater/SessionRelaunch.ps1') -and ($paths -contains 'helper/OrbitSessionHelper.ps1'))
     Add-Result 'package: no VBScript (the tray app starts the helper), the Windows Security functions and orbit.antivirus' (
         -not ($paths | Where-Object { $_ -match '\.vbs$' }) -and ($paths -contains 'collectors/OrbitDefender.ps1') -and ($paths -contains 'collectors/antivirus.ps1'))
+    Add-Result 'package (0.7.3): Orbit Doctor, its collector, the shared hosts and task code' (
+        ($paths -contains 'doctor/Orbit-Doctor.ps1') -and ($paths -contains 'doctor/OrbitDoctor.Common.ps1') -and ($paths -contains 'collectors/doctor.ps1') -and
+        ($paths -contains 'updater/OrbitHosts.ps1') -and ($paths -contains 'updater/OrbitTasks.ps1'))
 
     # ------------------------------------------------------------ 3. HTTPS backend
     $work = Join-Path $Root 'server'
@@ -146,6 +149,10 @@ try {
     $okHash = (Get-FileHash (Join-Path $staged 'updater\updater.ps1') -Algorithm SHA256).Hash.ToLower() -eq $mf.sha256
     Add-Result 'staged files match the signed manifest' ($okFiles -and $okHash)
     Add-Result 'nothing installed with -VerifyOnly' (-not (Test-Path (Join-Path $a.Pf 'collectors')) -and ((Get-Content -Raw (Join-Path $a.Pf 'version.txt')).Trim() -eq '0.2.0'))
+    $cached = Join-Path $a.Pd 'cache\9.9.9'
+    Add-Result 'local cache (0.7.3): the verified package, manifest and signature stay in cache\<version> for Orbit Doctor' (
+        (Test-Path (Join-Path $cached 'manifest.sig')) -and (Test-Path (Join-Path $cached 'manifest.json')) -and
+        (Get-FileHash (Join-Path $cached 'orbit-agent-9.9.9.zip') -Algorithm SHA256).Hash -eq (Get-FileHash (Join-Path $pkgRoot '9.9.9\orbit-agent-9.9.9.zip') -Algorithm SHA256).Hash)
 
     $g = New-FakeInstall 'g' $info.device_key '9.9.9' $info.ca $pubPath
     $r = Invoke-Updater $g
@@ -154,7 +161,7 @@ try {
     $b = New-FakeInstall 'b' $info.device_key '0.2.0' $info.ca $attackerPub
     $r = Invoke-Updater $b
     Add-Result 'package signed with another key: REJECTED' ($r.Code -eq 1 -and $r.Log -match 'REJECTED 9\.9\.9: manifest signature') ($r.Log.Trim() -split "`n" | Select-Object -Last 1)
-    Add-Result 'rejected package not kept on disk' (-not (Test-Path (Join-Path $b.Pd 'update\9.9.9')))
+    Add-Result 'rejected package not kept on disk (not in the stage, not in the local cache)' (-not (Test-Path (Join-Path $b.Pd 'update\9.9.9')) -and -not (Test-Path (Join-Path $b.Pd 'cache\9.9.9')))
 
     $c = New-FakeInstall 'c' $info.device_key '0.2.0' $info.other_ca $pubPath
     $r = Invoke-Updater $c
@@ -284,6 +291,62 @@ $w2 = Invoke-OrbitWmiCheck -State $sw -NowUtc $nowW
 $w3 = Invoke-OrbitWmiCheck -State $sw -NowUtc $nowW.AddMinutes(30)
 $w4 = Invoke-OrbitWmiCheck -State $sw -NowUtc $nowW.AddHours(2)
 if ($w1 -eq 'ok' -and $w2 -eq 'stopped' -and $w3 -eq 'throttled' -and $w4 -eq 'stopped' -and $script:WmiStops -eq 2) { 'PASS|self-heal: a hung WMI provider is stopped, at most once an hour|' } else { "FAIL|self-heal: WMI reset|$w1 $w2 $w3 $w4 $($script:WmiStops)" }
+
+# ---- agent 0.7.3: the local cache (the last 2 versions, verified again on every use) ----
+$cache = Join-Path $Root 'unit\cache'
+$rd = { param($v, $n) [IO.File]::ReadAllBytes((Join-Path $PkgRoot "$v\$n")) }
+foreach ($old in @('1.0.0', '1.0.1')) { New-Item -ItemType Directory -Path (Join-Path $cache $old) -Force | Out-Null; (Get-Item (Join-Path $cache $old)).LastWriteTimeUtc = [datetime]::UtcNow.AddDays(-3) }
+Save-OrbitReleaseCache -Version '0.1.9' -ManifestBytes (& $rd '0.1.9' 'manifest.json') -SigBytes (& $rd '0.1.9' 'manifest.sig') -ZipBytes (& $rd '0.1.9' 'orbit-agent-0.1.9.zip') -Keep @('1.0.0')
+Save-OrbitReleaseCache -Version '9.9.9' -ManifestBytes (& $rd '9.9.9' 'manifest.json') -SigBytes (& $rd '9.9.9' 'manifest.sig') -ZipBytes (& $rd '9.9.9' 'orbit-agent-9.9.9.zip') -Keep @('0.1.9')
+$left = @(Get-OrbitCachedVersions | Sort-Object)
+$rel = Get-OrbitCachedRelease -Version '9.9.9' -Key $key
+if (($left -join ',') -eq '0.1.9,9.9.9' -and $rel.FileMap.ContainsKey('updater/updater.ps1') -and -not (Test-Path (Join-Path $cache '1.0.0')) -and @(Get-ChildItem $cache -Directory | Where-Object { $_.Name -like '*.new-*' }).Count -eq 0) { 'PASS|cache: the last 2 versions are kept (the installed one and the new one), the rest removed; a kept one verifies|' } else { "FAIL|cache keep 2|$($left -join ',')" }
+$z = Join-Path $cache '9.9.9\orbit-agent-9.9.9.zip'
+$zb = [IO.File]::ReadAllBytes($z); $zb2 = [byte[]]$zb.Clone(); $zb2[50] = $zb2[50] -bxor 1; [IO.File]::WriteAllBytes($z, $zb2)
+T 'cache: a cached package changed on disk is refused (signed SHA-256)' { [void](Get-OrbitCachedRelease -Version '9.9.9' -Key $key) } 'does not match the signed SHA-256'
+[IO.File]::WriteAllBytes($z, $zb)
+$m = Join-Path $cache '9.9.9\manifest.json'; $mb = [IO.File]::ReadAllBytes($m); $mb2 = [byte[]]$mb.Clone(); $mb2[20] = $mb2[20] -bxor 1; [IO.File]::WriteAllBytes($m, $mb2)
+T 'cache: a cached manifest changed on disk is refused (signature)' { [void](Get-OrbitCachedRelease -Version '9.9.9' -Key $key) } 'not signed with the Orbit update key'
+[IO.File]::WriteAllBytes($m, $mb)
+T 'cache: a version that is not cached says so' { [void](Get-OrbitCachedRelease -Version '5.5.5' -Key $key) } 'no local copy'
+# The installed version's copy is fetched once when missing (stand-in download from the signed test packages).
+function Get-OrbitFile { param([string]$Path, [long]$MaxBytes, [int]$TimeoutSec = 60) return , ([byte[]][IO.File]::ReadAllBytes((Join-Path $PkgRoot (($Path -replace '^/api/agent/files/', '') -replace '/', '\')))) }
+Remove-Item -LiteralPath (Join-Path $cache '9.9.9') -Recurse -Force
+$stc = @{}
+$c1 = Update-OrbitInstalledCache -State $stc -Version '9.9.9' -Key $key
+$c2 = Update-OrbitInstalledCache -State $stc -Version '9.9.9' -Key $key
+Remove-Item -LiteralPath (Join-Path $cache '9.9.9') -Recurse -Force
+$c3 = Update-OrbitInstalledCache -State $stc -Version '9.9.9' -Key $key
+if ($c1 -eq 'cached' -and $c2 -eq 'present' -and $c3 -eq 'throttled' -and $stc['cache_fill_at']) { 'PASS|cache: the installed version''s verified copy is fetched when missing, at most once a day|' } else { "FAIL|cache fill|$c1 $c2 $c3" }
+
+# ---- agent 0.7.3: an install that goes on in its own task, or was cut off ----
+$script:Reports = New-Object System.Collections.Generic.List[string]
+function Send-OrbitReport { param([string]$Version, [string]$Target, [string]$Status, [string]$ErrorText) $script:Reports.Add("$Status $Target") }
+$script:TaskRunning = $false
+function Test-OrbitInstallTaskRunning { return $script:TaskRunning }
+$ago = { param($m) [datetime]::UtcNow.AddMinutes(-$m).ToString('yyyy-MM-ddTHH:mm:ssZ') }
+$st = @{ pending = [pscustomobject]@{ version = '1.2.3'; from = '1.2.2'; started_at = (& $ago 40) } }
+$script:TaskRunning = $true
+$p1 = Invoke-OrbitPendingSettle -State $st -Current '1.2.2'
+$script:TaskRunning = $false
+$p2 = Invoke-OrbitPendingSettle -State $st -Current '1.2.3'
+if ($p1 -eq 'running' -and $p2 -eq 'settled' -and -not $st['pending'] -and ($script:Reports -join ';') -eq 'updated 1.2.3') { 'PASS|install task: while it runs the run is skipped; finished later -> reported as updated by the next run|' } else { "FAIL|pending finished|$p1 $p2 $($script:Reports -join ';')" }
+$script:Reports.Clear()
+New-Item -ItemType Directory -Path (Join-Path $Root 'unit\doctor') -Force | Out-Null
+[IO.File]::WriteAllText((Join-Path $Root 'unit\doctor\Orbit-Doctor.ps1'), '#')
+$st = @{ pending = [pscustomobject]@{ version = '1.2.3'; from = '1.2.2'; started_at = (& $ago 40) } }
+$q1 = Invoke-OrbitPendingSettle -State $st -Current '1.2.2'
+$q2 = Invoke-OrbitPendingSettle -State $st -Current '1.2.2'
+if ($q1 -eq 'waiting_doctor' -and $q2 -eq 'waiting_doctor' -and $st['pending'] -and ($script:Reports -join ';') -eq 'failed 1.2.3' -and [string](ConvertTo-OrbitStateTable $st['pending'])['version'] -eq '1.2.3') { 'PASS|cut-off install: reported failed once, the marker stays for Orbit Doctor (no new install meanwhile)|' } else { "FAIL|pending doctor|$q1 $q2 $($script:Reports -join ';')" }
+$st = @{ pending = [pscustomobject]@{ version = '1.2.3'; from = '1.2.2'; started_at = (& $ago 420); reported = $true } }
+$q3 = Invoke-OrbitPendingSettle -State $st -Current '1.2.2'
+Remove-Item -LiteralPath (Join-Path $Root 'unit\doctor') -Recurse -Force
+$st2 = @{ pending = [pscustomobject]@{ version = '1.2.3'; from = '1.2.2'; started_at = (& $ago 40) } }
+$q4 = Invoke-OrbitPendingSettle -State $st2 -Current '1.2.2'
+if ($q3 -eq 'settled' -and -not $st['pending'] -and $q4 -eq 'settled' -and -not $st2['pending']) { 'PASS|cut-off install: dropped after 6 hours, or at once on a PC without Orbit Doctor|' } else { "FAIL|pending drop|$q3 $q4" }
+$il = [IO.File]::Open((Join-Path $Root 'unit\install.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+try { $h1 = Test-OrbitInstallLockHeld } finally { $il.Dispose() }
+if ($h1 -and -not (Test-OrbitInstallLockHeld)) { 'PASS|install.lock: seen while the installer holds it (no WMI needed)|' } else { 'FAIL|install.lock|' }
 '@
     $unitFile = Join-Path $Root 'unit.ps1'
     [IO.File]::WriteAllText($unitFile, $unit, (New-Object Text.UTF8Encoding($true)))

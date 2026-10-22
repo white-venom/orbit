@@ -392,6 +392,81 @@ if ($script:Restarted -eq 'OrbitMonitor') { 'PASS|updater: the stale-data restar
     $liveText = [IO.File]::ReadAllText($Live)
     Add-Result 'Orbit Live: the service watchdog every minute; PC Helper restarts queued as app_restarted; reports to /api/agent/watchdog' (
         $liveText -match 'Invoke-LiveServiceGuard -NowUtc \$now' -and $liveText -match "New-OrbitWatchdogEvent -Kind 'app_restarted'" -and $liveText -match "\`$script:WatchdogPath = '/api/agent/watchdog'")
+
+    # ------------------------------------------------------------ 8. agent 0.7.3: the installer's file swap (.new / .old)
+    $swap = @'
+param($Installer, $Root)
+$ErrorActionPreference = 'Stop'
+. $Installer
+$base = Join-Path $Root 'swap'
+$SourceDir = Join-Path $base 'pkg'; $ProgramDir = Join-Path $base 'pf'; $LogFile = Join-Path $base 'install.log'; $script:LogReady = $true
+function Write-Text([string]$Path, [string]$Text) { New-Item -ItemType Directory -Path (Split-Path -Parent $Path) -Force | Out-Null; [IO.File]::WriteAllText($Path, $Text) }
+function Reset-Swap {
+    if (Test-Path $base) { Remove-Item -LiteralPath $base -Recurse -Force }
+    foreach ($s in @('collectors', 'helper', 'updater', 'policy', 'doctor')) { Write-Text (Join-Path $SourceDir "$s\$s.ps1") "new $s" }
+    Write-Text (Join-Path $SourceDir 'VERSION') '9.9.9'
+    foreach ($s in @('collectors', 'helper', 'updater', 'policy')) { Write-Text (Join-Path $ProgramDir "$s\$s.ps1") "old $s"; Write-Text (Join-Path $ProgramDir "$s\gone.ps1") 'old only' }
+}
+function Read-T([string]$Rel) { $p = Join-Path $ProgramDir $Rel; if (Test-Path $p) { return [IO.File]::ReadAllText($p) } return $null }
+Reset-Swap
+Copy-OrbitFilesInner
+$ok = (Read-T 'collectors\collectors.ps1') -eq 'new collectors' -and (Read-T 'doctor\doctor.ps1') -eq 'new doctor' -and -not (Test-Path (Join-Path $ProgramDir 'helper\gone.ps1')) -and
+      (Test-Path (Join-Path $ProgramDir 'helper.old\helper.ps1')) -and -not (Test-Path (Join-Path $ProgramDir 'helper.new')) -and (@($script:SwappedDirs) -join ',') -eq 'collectors,helper,updater,policy'
+if ($ok) { 'PASS|swap: each folder is copied to <name>.new, checked, then swapped in; the version before stays as <name>.old until the end|' } else { "FAIL|swap|$(@($script:SwappedDirs) -join ',')" }
+Undo-OrbitFolderSwap
+$ok = (Read-T 'collectors\collectors.ps1') -eq 'old collectors' -and (Read-T 'helper\gone.ps1') -eq 'old only' -and -not (Test-Path (Join-Path $ProgramDir 'policy.old')) -and (Read-T 'doctor\doctor.ps1') -eq 'new doctor'
+if ($ok) { 'PASS|swap: a failure later in the install puts the version before back (a folder new in this version stays)|' } else { 'FAIL|swap undo|' }
+Reset-Swap
+Copy-OrbitFilesInner
+Complete-OrbitFolderSwap
+$ok = -not (Test-Path (Join-Path $ProgramDir 'collectors.old')) -and -not (Test-Path (Join-Path $ProgramDir 'policy.old')) -and (Read-T 'policy\policy.ps1') -eq 'new policy' -and @($script:SwappedDirs).Count -eq 0
+if ($ok) { 'PASS|swap: a finished install removes the .old folders|' } else { 'FAIL|swap complete|' }
+# An antivirus blocks one write: nothing installed is touched.
+Reset-Swap
+function Get-OrbitTreeHashes { param([string]$Path)
+    $root = [IO.Path]::GetFullPath($Path).TrimEnd('\') + '\'; $h = @{}
+    foreach ($f in @(Get-ChildItem -LiteralPath $Path -File -Recurse -Force)) { $h[$f.FullName.Substring($root.Length).ToLowerInvariant()] = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash }
+    if ($Path -like '*\helper.new') { $h['helper.ps1'] = 'BLOCKED' }
+    return $h
+}
+$err = $null
+try { Copy-OrbitFilesInner } catch { $err = $_.Exception.Message }
+$ok = $err -match 'could not be copied' -and $err -match 'antivirus' -and (Read-T 'helper\helper.ps1') -eq 'old helper' -and (Read-T 'collectors\collectors.ps1') -eq 'old collectors' -and
+      -not (Test-Path (Join-Path $ProgramDir 'helper.new')) -and @($script:SwappedDirs).Count -eq 0
+if ($ok) { 'PASS|swap: a write an antivirus blocked or changed stops the install before any installed file is touched|' } else { "FAIL|swap blocked|$err" }
+Remove-Item Function:\Get-OrbitTreeHashes
+. ([scriptblock]::Create(([regex]::Match([IO.File]::ReadAllText($Installer), '(?s)function Get-OrbitTreeHashes \{.*?\n\}').Value)))
+# A folder Windows won't rename (a file in it is open): updated in place from the checked copy.
+Reset-Swap
+Write-Text (Join-Path $SourceDir 'updater\held.ps1') 'same'
+Write-Text (Join-Path $ProgramDir 'updater\held.ps1') 'same'
+$fs = [IO.File]::Open((Join-Path $ProgramDir 'updater\held.ps1'), 'Open', 'Read', 'ReadWrite')
+try { Copy-OrbitFilesInner } finally { $fs.Dispose() }
+$log = [IO.File]::ReadAllText($LogFile)
+$ok = (Read-T 'updater\updater.ps1') -eq 'new updater' -and -not (Test-Path (Join-Path $ProgramDir 'updater\gone.ps1')) -and -not (Test-Path (Join-Path $ProgramDir 'updater.old')) -and
+      -not (Test-Path (Join-Path $ProgramDir 'updater.new')) -and $log -match 'Program folder updater is in use' -and @($script:SwappedDirs) -notcontains 'updater' -and (Read-T 'helper\helper.ps1') -eq 'new helper'
+if ($ok) { 'PASS|swap: a folder in use is updated in place from the checked copy; the others are swapped|' } else { "FAIL|swap in use|$(@($script:SwappedDirs) -join ',')" }
+# Cut off in the middle of the swap: the folder that is gone gets its .old back, a .new copy is dropped.
+Reset-Swap
+Move-Item -LiteralPath (Join-Path $ProgramDir 'collectors') -Destination (Join-Path $ProgramDir 'collectors.old')
+Write-Text (Join-Path $ProgramDir 'helper.new\half.ps1') 'half'
+Repair-OrbitFolderSwapLeftovers
+$ok = (Read-T 'collectors\collectors.ps1') -eq 'old collectors' -and -not (Test-Path (Join-Path $ProgramDir 'collectors.old')) -and -not (Test-Path (Join-Path $ProgramDir 'helper.new'))
+if ($ok) { 'PASS|swap: an install cut off mid-swap is put right by the next one (.old back, .new dropped)|' } else { 'FAIL|swap leftovers|' }
+'@
+    $swapFile = Join-Path $Root 'swap.ps1'
+    [IO.File]::WriteAllText($swapFile, $swap, (New-Object Text.UTF8Encoding($true)))
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { $out = & $ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $swapFile $Installer $Root 2>&1 } finally { $ErrorActionPreference = $old }
+    $n = 0
+    foreach ($l in @($out | ForEach-Object { "$_" })) {
+        $p = $l.Trim() -split '\|', 3
+        if ($p.Count -eq 3 -and ($p[0] -eq 'PASS' -or $p[0] -eq 'FAIL')) { Add-Result $p[1] ($p[0] -eq 'PASS') $p[2]; $n++ }
+    }
+    if ($n -lt 6) { Add-Result 'file swap checks ran to the end' $false (@($out) -join ' / ') }
+    $fnMain = $inst.Substring($inst.IndexOf('# ---------------------------------------------------------------- main'))
+    Add-Result 'installer: holds install.lock while it runs, puts the files back on a failure, removes .old once finished' (
+        $fnMain -match "\[IO\.File\]::Open\(\`$InstallLockFile" -and $fnMain -match '(?s)FAILED: .*?Undo-OrbitFolderSwap' -and $fnMain -match "(?s)version\.txt'\) -Text \`$OrbitVersion\s*\r?\n\s*Complete-OrbitFolderSwap")
 } catch {
     Add-Result 'test run' $false ("{0} (line {1})" -f $_.Exception.Message, $_.InvocationInfo.ScriptLineNumber)
 } finally {

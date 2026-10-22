@@ -28,6 +28,11 @@
       8. T12: the service watchdog (ServiceGuard.ps1, a backup of Orbit Live's every-minute check): stopped Orbit
          services start again, the MeshCentral agent keeps its "Orbit Remote" name, and queued watchdog events go to
          <dashboard>/api/agent/watchdog.
+      9. Agent 0.7.3 (request 142): the verified package, manifest and signature of the last 2 versions stay in
+         C:\ProgramData\Orbit\cache\<version> (the installed version's is fetched once when it is missing), for Orbit
+         Doctor. The installer runs as its own one-time SYSTEM task "\Orbit\Orbit Install" (60 minutes at most), so it is
+         never ended with this run; an install that is cut off is finished or rolled back by Orbit Doctor from the
+         cache. Every run puts Orbit Doctor's task back when it is gone.
     Copied PCs (lab bug L10, agent 0.3.0): before every check the PC's own device key is compared with the one in
     installed.json. When that key is none of this PC's identity values, the PC was made from a disk image of another
     PC: CopyGuard.ps1 gives it its own identity (new update-id.txt, HostMetadata key, MeshCentral node id,
@@ -94,6 +99,9 @@ if (Test-Path -LiteralPath $script:CopyGuardFile) { . $script:CopyGuardFile }
 $script:ServiceGuardFile = Join-Path $PSScriptRoot 'ServiceGuard.ps1'
 if (Test-Path -LiteralPath $script:ServiceGuardFile) { . $script:ServiceGuardFile }
 # ---- end T12 ----
+# Agent 0.7.3: Orbit's tasks through the Task Scheduler's COM object (the one-time install task, Orbit Doctor's task).
+$script:TasksFile = Join-Path $PSScriptRoot 'OrbitTasks.ps1'
+if (Test-Path -LiteralPath $script:TasksFile) { . $script:TasksFile }
 # Tests run the updater with their own -ProgramDir / -DataDir and fake device keys: then the copy repair never runs, so
 # it can't touch this PC's real Zabbix config, MeshCentral agent or services (Test-CopiedPc.ps1 replaces those functions
 # and sets $script:CopyHealInTests).
@@ -386,6 +394,149 @@ function Expand-OrbitPackage {
 function Test-OrbitFileUrl {
     param([string]$Url, [string]$Version)
     return ($Url -match ('^/api/agent/files/' + [regex]::Escape($Version) + '/[A-Za-z0-9_-][A-Za-z0-9._-]*$'))
+}
+
+# ---------------------------------------------------------------- the local cache (agent 0.7.3, request 142)
+# The verified package, manifest and signature of the last 2 versions stay in C:\ProgramData\Orbit\cache\<version>
+# (SYSTEM and Administrators only, on Windows Security's allowed list). Orbit Doctor restores a damaged program file,
+# finishes an interrupted install or rolls it back from there. Nothing is trusted because it is in the cache: every use
+# verifies the signature, the package SHA-256 and each file's hash again (Get-OrbitCachedRelease, Expand-OrbitPackage).
+$script:CacheKeep = 2
+$script:CacheFillEveryHours = 24
+
+function Get-OrbitReleaseCacheRoot { return (Join-Path $DataDir 'cache') }
+
+function Get-OrbitCachedVersions {
+    # The version folders in the cache, newest first by when they were saved.
+    $root = Get-OrbitReleaseCacheRoot
+    if (-not (Test-Path -LiteralPath $root)) { return @() }
+    return @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $script:VersionRe } |
+        Sort-Object LastWriteTimeUtc -Descending | ForEach-Object { $_.Name })
+}
+
+function Limit-OrbitReleaseCache {
+    # Keeps the versions in -Keep (when cached) and the newest others, $script:CacheKeep in all; removes the rest.
+    param([string[]]$Keep = @())
+    $root = Get-OrbitReleaseCacheRoot
+    $all = @(Get-OrbitCachedVersions)
+    $stay = @($all | Where-Object { $Keep -contains $_ })
+    foreach ($v in $all) { if ($stay.Count -ge $script:CacheKeep) { break }; if ($stay -notcontains $v) { $stay += $v } }
+    foreach ($v in $all) {
+        if ($stay -contains $v) { continue }
+        try { Remove-Item -LiteralPath (Join-Path $root $v) -Recurse -Force -ErrorAction Stop } catch { }
+    }
+}
+
+function Save-OrbitReleaseCache {
+    # Writes one verified release (manifest.json, manifest.sig, orbit-agent-<version>.zip) to cache\<version>: into a
+    # new folder first, then swapped in, so a cut-off write never leaves half a copy. Then trims the cache.
+    param([Parameter(Mandatory = $true)][string]$Version, [Parameter(Mandatory = $true)][byte[]]$ManifestBytes,
+        [Parameter(Mandatory = $true)][byte[]]$SigBytes, [Parameter(Mandatory = $true)][byte[]]$ZipBytes, [string[]]$Keep = @())
+    if (-not (Test-OrbitVersionText $Version)) { throw "bad version '$Version'" }
+    $root = Get-OrbitReleaseCacheRoot
+    if (-not (Test-Path -LiteralPath $root)) { New-Item -ItemType Directory -Path $root -Force | Out-Null }
+    $dir = Join-Path $root $Version
+    $tmp = Join-Path $root ('{0}.new-{1}' -f $Version, [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+    try {
+        [IO.File]::WriteAllBytes((Join-Path $tmp 'manifest.json'), $ManifestBytes)
+        [IO.File]::WriteAllBytes((Join-Path $tmp 'manifest.sig'), $SigBytes)
+        [IO.File]::WriteAllBytes((Join-Path $tmp "orbit-agent-$Version.zip"), $ZipBytes)
+        if ((Get-FileSha256Hex (Join-Path $tmp "orbit-agent-$Version.zip")) -ne (Get-Sha256Hex $ZipBytes)) { throw 'the cached package was changed while it was written (antivirus?)' }
+        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+        [IO.Directory]::Move($tmp, $dir)
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    Limit-OrbitReleaseCache -Keep (@($Version) + @($Keep))
+}
+
+function Get-OrbitCachedRelease {
+    # One cached version, verified again: the manifest signature with this PC's update key, the manifest itself and the
+    # package's size and SHA-256. @{ Version; Dir; ZipPath; Manifest; FileMap }. Throws with the reason when it fails.
+    param([Parameter(Mandatory = $true)][string]$Version, [Parameter(Mandatory = $true)]$Key)
+    if (-not (Test-OrbitVersionText $Version)) { throw "bad version '$Version'" }
+    $dir = Join-Path (Get-OrbitReleaseCacheRoot) $Version
+    $zip = Join-Path $dir "orbit-agent-$Version.zip"
+    foreach ($f in @('manifest.json', 'manifest.sig', "orbit-agent-$Version.zip")) {
+        if (-not (Test-Path -LiteralPath (Join-Path $dir $f) -PathType Leaf)) { throw "no local copy of $Version ($f is missing)" }
+    }
+    $mb = [IO.File]::ReadAllBytes((Join-Path $dir 'manifest.json'))
+    $sb = [IO.File]::ReadAllBytes((Join-Path $dir 'manifest.sig'))
+    if ($mb.Length -gt $script:MaxManifestBytes -or $sb.Length -gt $script:MaxSigBytes) { throw "the local copy of $Version is too large" }
+    if (-not (Test-OrbitSignature -Data $mb -SigBytes $sb -Key $Key)) { throw "the local copy of $Version is not signed with the Orbit update key" }
+    $manifest = ConvertFrom-OrbitJsonBytes $mb
+    $map = Test-OrbitManifest -Manifest $manifest -Version $Version -CurrentVersion $Version
+    $len = (Get-Item -LiteralPath $zip).Length
+    if ($len -ne [long](Get-Prop $manifest 'package_size')) { throw "the local package of $Version does not have the signed size" }
+    if ((Get-FileSha256Hex $zip) -ne [string](Get-Prop $manifest 'package_sha256')) { throw "the local package of $Version does not match the signed SHA-256" }
+    return [pscustomobject]@{ Version = $Version; Dir = $dir; ZipPath = $zip; Manifest = $manifest; FileMap = $map }
+}
+
+function Update-OrbitInstalledCache {
+    # The installed version's verified copy, fetched once when the cache has none (a PC installed with the installer zip
+    # never downloaded its own package). At most once a day. Returns cached | present | throttled | failed. Never throws.
+    param([hashtable]$State, [string]$Version, $Key, [datetime]$NowUtc = [datetime]::UtcNow)
+    try {
+        try { [void](Get-OrbitCachedRelease -Version $Version -Key $Key); return 'present' } catch { }
+        $last = ConvertTo-OrbitUtc $State['cache_fill_at']
+        if ($last -and ($NowUtc - $last).TotalHours -lt $script:CacheFillEveryHours -and $last -le $NowUtc) { return 'throttled' }
+        $State['cache_fill_at'] = $NowUtc.ToString('o')
+        $base = "/api/agent/files/$Version"
+        $mb = Get-OrbitFile "$base/manifest.json" $script:MaxManifestBytes
+        $sb = Get-OrbitFile "$base/manifest.sig" $script:MaxSigBytes
+        if (-not (Test-OrbitSignature -Data $mb -SigBytes $sb -Key $Key)) { throw 'manifest signature is not valid for the Orbit update key' }
+        $manifest = ConvertFrom-OrbitJsonBytes $mb
+        [void](Test-OrbitManifest -Manifest $manifest -Version $Version -CurrentVersion $Version)
+        $zb = Get-OrbitFile "$base/orbit-agent-$Version.zip" $script:MaxPackageBytes -TimeoutSec 300
+        if ($zb.Length -ne [long](Get-Prop $manifest 'package_size') -or (Get-Sha256Hex $zb) -ne [string](Get-Prop $manifest 'package_sha256')) { throw 'the package does not match the signed manifest' }
+        Save-OrbitReleaseCache -Version $Version -ManifestBytes $mb -SigBytes $sb -ZipBytes $zb -Keep @($Version)
+        Write-UpdLog "local copy of the installed version $Version kept for Orbit Doctor"
+        return 'cached'
+    } catch {
+        Write-UpdLog "local copy of $($Version): $($_.Exception.Message) (tried again in a day)" 'WARN'
+        return 'failed'
+    }
+}
+
+function ConvertTo-OrbitStateTable {
+    # A JSON object (or hashtable) as a hashtable, for changing a nested state entry.
+    param($Object)
+    $h = @{}
+    if ($null -eq $Object) { return $h }
+    if ($Object -is [hashtable]) { foreach ($k in $Object.Keys) { $h[$k] = $Object[$k] }; return $h }
+    foreach ($p in $Object.PSObject.Properties) { $h[$p.Name] = $p.Value }
+    return $h
+}
+
+function Invoke-OrbitInstallRun {
+    # Install-Orbit.ps1 -Upgrade of the staged package as its own one-time SYSTEM task ("\Orbit\Orbit Install", 60
+    # minutes at most: it goes on when this run ends). Waits until this run's own deadline. When the Task Scheduler can't
+    # take the task, the installer runs as a child process, as before. @{ Done; Code; Via }.
+    param([Parameter(Mandatory = $true)][string]$Stage, [Parameter(Mandatory = $true)][datetime]$StartedUtc)
+    $inst = Join-Path $Stage 'installer\Install-Orbit.ps1'
+    $until = $script:Deadline.AddSeconds(-30)
+    if (Get-Command Start-OrbitInstallTask -ErrorAction SilentlyContinue) {
+        $started = $null
+        try { $started = Start-OrbitInstallTask -Script $inst -Arguments '-Upgrade' -WorkingDir $Stage }
+        catch { Write-UpdLog "the install task could not be used ($($_.Exception.Message)); the installer runs inside this run" 'WARN' }
+        if ($started -eq 'busy') { throw 'another Orbit install runs now (task "Orbit Install")' }
+        if ($started -eq 'started') {
+            $w = Wait-OrbitInstallTask -StartedUtc $StartedUtc -Until $until.ToUniversalTime()
+            return @{ Done = [bool]$w.Done; Code = $w.Code; Via = 'task' }
+        }
+    }
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $ps
+    $psi.Arguments = ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Upgrade' -f $inst)
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.WorkingDirectory = $Stage
+    $proc = [Diagnostics.Process]::Start($psi)
+    $waitMs = [int][Math]::Max(60000, ($script:Deadline - (Get-Date)).TotalMilliseconds)
+    if (-not $proc.WaitForExit($waitMs)) { try { $proc.Kill() } catch { }; throw 'Install-Orbit.ps1 -Upgrade did not finish in time' }
+    return @{ Done = $true; Code = $proc.ExitCode; Via = 'process' }
 }
 
 # ---------------------------------------------------------------- state
@@ -799,6 +950,12 @@ function Invoke-OrbitMeshRepair {
         }
         $status = 'done'
         $detail = "MeshCentral agent reinstalled from installer $version (exit $code); its service runs"
+        # Agent 0.7.3: the signed release's MeshCentral agent stays in the local cache, so Orbit Doctor can put a removed
+        # agent back without the server (verified again against release.sig before it is used).
+        if ($ma -and (Get-Command Save-OrbitMeshAgentCache -ErrorAction SilentlyContinue)) {
+            try { Save-OrbitMeshAgentCache -DataDir $DataDir -Exe $exe -Source 'release' -Version $version -ReleaseBytes $relBytes -SigBytes $sigBytes }
+            catch { Write-UpdLog "remote-control repair: the MeshCentral agent was not kept in the local cache: $($_.Exception.Message)" 'WARN' }
+        }
     } catch {
         $detail = [string]$_.Exception.Message
         if ($status -ne 'refused') { $status = 'failed' }
@@ -910,6 +1067,54 @@ function Update-OrbitHelperFiles {
     } catch { Write-UpdLog "helper-trigger.txt: $($_.Exception.Message)" 'WARN' }
 }
 
+# ---------------------------------------------------------------- an install that went on or was cut off (agent 0.7.3)
+$script:PendingDoctorHours = 6   # how long an interrupted install waits for Orbit Doctor before it is dropped
+
+function Test-OrbitInstallLockHeld {
+    # $true while Install-Orbit.ps1 (agent 0.7.3+) runs: it holds C:\ProgramData\Orbit\install.lock. No WMI.
+    $p = Join-Path $DataDir 'install.lock'
+    if (-not (Test-Path -LiteralPath $p)) { return $false }
+    try { $fs = [IO.File]::Open($p, 'Open', 'ReadWrite', 'None'); $fs.Dispose(); return $false } catch { return $true }
+}
+
+function Invoke-OrbitPendingSettle {
+    # The "pending" marker of update-state.json {version, from, started_at, ...}: written before an install, removed once
+    # its result is known. Returns running (the install still runs: skip this run) | waiting_doctor (it was cut off: Orbit
+    # Doctor finishes it or rolls it back from the local copy; no new install meanwhile) | settled.
+    param([Parameter(Mandatory = $true)][hashtable]$State, [Parameter(Mandatory = $true)][string]$Current, [datetime]$NowUtc = [datetime]::UtcNow)
+    $p = ConvertTo-OrbitStateTable $State['pending']   # a JSON object from the file, or a table this run wrote
+    $pv = [string]$p['version']
+    $pStart = ConvertTo-OrbitUtc $p['started_at']
+    $taskKnown = [bool](Get-Command Test-OrbitInstallTaskRunning -ErrorAction SilentlyContinue)
+    if (($taskKnown -and (Test-OrbitInstallTaskRunning)) -or (Test-OrbitInstallLockHeld)) { Write-UpdLog "install of $pv still runs in its own task; skipped"; return 'running' }
+    if (-not $taskKnown -and $pStart -and ($NowUtc - $pStart).TotalMinutes -lt 30) { Write-UpdLog "install of $pv started at $pStart is still recent; skipped"; return 'running' }
+    if ($pv -eq $Current) {
+        Write-UpdLog "install of $pv finished: updated"
+        Send-OrbitReport -Version $Current -Target $pv -Status 'updated'
+        foreach ($k in @('failed_version', 'failures', 'next_try_at')) { $State.Remove($k) }
+        $State['last_update_at'] = Get-NowIso
+        $State.Remove('pending')
+        Save-UpdState $State
+        if ($pStart -and -not $script:UpdaterTestFolders) { Invoke-OrbitUpdaterRelaunch -SinceUtc $pStart }
+        return 'settled'
+    }
+    if (-not $p['reported']) {
+        Send-OrbitReport -Version $Current -Target $pv -Status 'failed' -ErrorText "install of $pv was interrupted"
+        $p['reported'] = $true
+    }
+    $doctor = Test-Path -LiteralPath (Join-Path $ProgramDir 'doctor\Orbit-Doctor.ps1')
+    $age = if ($pStart) { ($NowUtc - $pStart).TotalHours } else { 99 }
+    if ($doctor -and $age -ge 0 -and $age -lt $script:PendingDoctorHours) {
+        $State['pending'] = $p
+        Save-UpdState $State
+        Write-UpdLog "install of $pv was cut off (installed now $Current); Orbit Doctor finishes it or rolls it back from the local copy" 'WARN'
+        return 'waiting_doctor'
+    }
+    $State.Remove('pending')
+    Save-UpdState $State
+    return 'settled'
+}
+
 # ---------------------------------------------------------------- main
 function Invoke-OrbitUpdate {
     if (-not (Test-Path -LiteralPath $DataDir)) { Write-Host "No Orbit data folder ($DataDir); nothing to do."; return 0 }
@@ -935,6 +1140,11 @@ function Invoke-OrbitUpdate {
         try { [void](Invoke-OrbitUpdaterCopyCheck) } catch { Write-UpdLog "copy check failed: $($_.Exception.Message)" 'WARN' }
         # The session helpers' update check needs the dashboard and this PC's key (agent 0.3.1).
         if (-not $IdentityCheck) { Update-OrbitHelperFiles -Dashboard $script:BaseUrl -DeviceKey $script:DeviceKey }
+        # Agent 0.7.3: Orbit Doctor's task is put back when it is gone or disabled (also when Orbit can't be reached).
+        if (-not $IdentityCheck -and -not $VerifyOnly -and -not $script:UpdaterTestFolders -and (Get-Command Repair-OrbitDoctorTask -ErrorAction SilentlyContinue)) {
+            $dt = Repair-OrbitDoctorTask -ProgramDir $ProgramDir
+            if ($dt -notin @('ok', 'no_doctor')) { Write-UpdLog "Orbit Doctor task: $dt" $(if ($dt -eq 'failed') { 'WARN' } else { 'INFO' }) }
+        }
 
         $caPath = Join-Path $ProgramDir 'orbit-root-ca.crt'
         if (-not (Test-Path -LiteralPath $caPath)) { Write-UpdLog "no pinned Orbit root CA ($caPath); auto-update is off" 'WARN'; return 0 }
@@ -955,16 +1165,13 @@ function Invoke-OrbitUpdate {
         $nowUtc = [datetime]::UtcNow
         $current = Get-InstalledVersion
 
-        # An install that was cut off (reboot, killed task): settle it first.
-        $pending = $state['pending']
-        if ($pending) {
-            $pv = [string](Get-Prop $pending 'version')
-            $pStart = ConvertTo-OrbitUtc (Get-Prop $pending 'started_at')
-            if ($pStart -and ($nowUtc - $pStart).TotalMinutes -lt 30) { Write-UpdLog "install of $pv started at $pStart is still recent; skipped"; return 0 }
-            if ($pv -eq $current) { Send-OrbitReport -Version $current -Target $pv -Status 'updated' }
-            else { Send-OrbitReport -Version $current -Target $pv -Status 'failed' -ErrorText "install of $pv was interrupted" }
-            $state.Remove('pending')
-            Save-UpdState $state
+        # An install that went on after the last run (its own task, agent 0.7.3) or was cut off (reboot, killed task):
+        # settle it first (Get-OrbitPendingAction).
+        $installHold = $null
+        if ($state['pending']) {
+            $act = Invoke-OrbitPendingSettle -State $state -Current $current -NowUtc $nowUtc
+            if ($act -eq 'running') { return 0 }
+            if ($act -eq 'waiting_doctor') { $installHold = [string](ConvertTo-OrbitStateTable $state['pending'])['version'] }
         }
         $retryAt = ConvertTo-OrbitUtc $state['server_retry_at']
         if ($retryAt -and $nowUtc -lt $retryAt) { Write-UpdLog "server asked to wait until $($retryAt.ToString('u'))"; return 0 }
@@ -1022,6 +1229,8 @@ function Invoke-OrbitUpdate {
         # ---- end T12 ----
         if (-not (Get-Prop $offer 'update')) {
             Write-UpdLog ("no update (installed {0}, {1})" -f $current, (Get-Prop $offer 'reason'))
+            # Agent 0.7.3: the installed version's verified copy for Orbit Doctor, when the cache has none.
+            if (-not $VerifyOnly) { [void](Update-OrbitInstalledCache -State $state -Version $current -Key $key) }
             Save-UpdState $state
             return 0
         }
@@ -1029,6 +1238,7 @@ function Invoke-OrbitUpdate {
         $target = [string](Get-Prop $offer 'version')
         $kind = [string](Get-Prop $offer 'kind')
         if (-not (Test-OrbitVersionText $target)) { throw "server offered a bad version '$target'" }
+        if ($installHold) { Write-UpdLog "update to $target offered, but the cut-off install of $installHold waits for Orbit Doctor; no new install now"; Save-UpdState $state; return 0 }
         $cmp = Compare-OrbitVersion $target $current
         if ($cmp -eq 0) { Write-UpdLog "server offered the installed version $target; nothing to do"; Save-UpdState $state; return 0 }
         if ($cmp -lt 0 -and $kind -ne 'rollback') { Write-UpdLog "refused: $target is older than $current and the offer is not a rollback" 'WARN'; Save-UpdState $state; return 0 }
@@ -1049,6 +1259,7 @@ function Invoke-OrbitUpdate {
 
         $stage = Join-Path $script:StageRoot $target
         $status = 'failed'
+        $keepStage = $false
         try {
             Write-UpdLog "update offered: $current -> $target ($kind)"
             # ---- verify: signature, manifest, rollback, package hash, every file
@@ -1079,25 +1290,25 @@ function Invoke-OrbitUpdate {
             if ($vText -ne $target) { throw "VERSION in the package says '$vText', not $target" }
             Write-UpdLog "verified $target (signature key $($key.KeyId), $($fileMap.Count) files)"
             $status = 'failed'
+            # Agent 0.7.3: the verified release stays in the local cache (with the installed version's) for Orbit Doctor.
+            try { Save-OrbitReleaseCache -Version $target -ManifestBytes $manifestBytes -SigBytes $sigBytes -ZipBytes $zipBytes -Keep @($current) }
+            catch { Write-UpdLog "local copy of $target not kept: $($_.Exception.Message)" 'WARN' }
 
             if ($VerifyOnly) { Write-UpdLog "-VerifyOnly: $target verified and staged in $stage; not installed"; Save-UpdState $state; return 0 }
 
-            # ---- install with the package's own installer
+            # ---- install with the package's own installer, in its own one-time task (agent 0.7.3)
             $state['pending'] = @{ version = $target; from = $current; started_at = (Get-NowIso) }
             Save-UpdState $state
             Send-OrbitReport -Version $current -Target $target -Status 'started'
             $installStartedUtc = [datetime]::UtcNow   # helpers / tray icons started before this run the old files
-            $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-            $psi = New-Object Diagnostics.ProcessStartInfo
-            $psi.FileName = $ps
-            $psi.Arguments = ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Upgrade' -f (Join-Path $stage 'installer\Install-Orbit.ps1'))
-            $psi.UseShellExecute = $false
-            $psi.CreateNoWindow = $true
-            $psi.WorkingDirectory = $stage
-            $proc = [Diagnostics.Process]::Start($psi)
-            $waitMs = [int][Math]::Max(60000, ($script:Deadline - (Get-Date)).TotalMilliseconds)
-            if (-not $proc.WaitForExit($waitMs)) { try { $proc.Kill() } catch { }; throw 'Install-Orbit.ps1 -Upgrade did not finish in time' }
-            $code = $proc.ExitCode
+            $run = Invoke-OrbitInstallRun -Stage $stage -StartedUtc $installStartedUtc
+            if (-not $run.Done) {
+                # It goes on in "\Orbit\Orbit Install" (60 minutes at most); the next run reports it (Invoke-OrbitPendingSettle).
+                $keepStage = $true
+                Write-UpdLog "Install-Orbit.ps1 -Upgrade of $target still runs in its own task (60 minutes at most); the next check reports the result"
+                return 0
+            }
+            $code = $run.Code
             $now = Get-InstalledVersion
             $state.Remove('pending')
             if ($code -ne 0 -or $now -ne $target) { throw ("Install-Orbit.ps1 -Upgrade exited with {0} (installed now {1}): {2}" -f $code, $now, (Get-InstallError)) }
@@ -1121,10 +1332,11 @@ function Invoke-OrbitUpdate {
             Send-OrbitReport -Version (Get-InstalledVersion) -Target $target -Status $status -ErrorText $msg
             return 1
         } finally {
-            # Keep nothing that did not pass, and nothing once installed.
+            # Keep nothing that did not pass, and nothing once installed (an install still running in its task keeps its
+            # staged files; the local cache keeps the verified release itself).
             if (Test-Path -LiteralPath $script:StageRoot) {
                 Get-ChildItem -LiteralPath $script:StageRoot -Force -ErrorAction SilentlyContinue |
-                    Where-Object { -not ($VerifyOnly -and $status -ne 'rejected' -and $_.FullName -eq $stage) } |
+                    Where-Object { -not ($VerifyOnly -and $status -ne 'rejected' -and $_.FullName -eq $stage) -and -not ($keepStage -and $_.FullName -eq $stage) } |
                     ForEach-Object { try { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop } catch { } }
             }
         }

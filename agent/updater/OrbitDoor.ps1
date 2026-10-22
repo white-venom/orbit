@@ -12,6 +12,12 @@
       - office: one of Orbit's office addresses (192.168.5.67, 192.168.72.67) answers as Orbit (TLS pinned to the
         Orbit root CA, /api/health). If the Orbit names point at 127.0.0.1 (the PC was outside), they point at that
         office address again. Then it ends: nothing runs in the office.
+      - office address that stopped answering (request 137: office networks are cabled straight into the Orbit PC, so
+        Orbit has one address per office network and they can change): it looks for the address that answers as
+        Orbit: the known ones first (built in + the ones this PC found before, in orbit-servers.json), those on this
+        PC's own network first. When none answers and none is on this PC's own network, it searches its own network
+        (private /22 to /30 only, at most every 30 minutes) for a machine that answers on Orbit's port, and checks each
+        as Orbit (pinned TLS). The Orbit names then point at the address found; it is kept for next time.
       - no public address (installed.json has no public_ip and the PC was installed in the office): it ends.
       - outside: everything below, until the office answers again (checked every 2 minutes) or this file changes
         (an update; the task starts the new copy).
@@ -66,10 +72,19 @@ if (-not $HostsFile) { $HostsFile = Join-Path $env:SystemRoot 'System32\drivers\
 
 $common = Join-Path (Split-Path -Parent $PSScriptRoot) 'collectors\OrbitCommon.ps1'
 if (Test-Path -LiteralPath $common) { . $common }
+# The hosts line: one shared copy with the installer and Orbit Doctor (agent 0.7.3).
+$hostsCode = Join-Path $PSScriptRoot 'OrbitHosts.ps1'
+if (Test-Path -LiteralPath $hostsCode) { . $hostsCode }
 
 $script:DoorDir = Join-Path $DataDir 'door'
 $script:StateFile = Join-Path $script:DoorDir 'door.json'
 $script:LogFile = Join-Path $DataDir 'door.log'
+$script:ServersFile = Join-Path $DataDir 'orbit-servers.json'   # the Orbit addresses this PC found by itself (request 137)
+$script:ScanEveryMinutes = 30
+$script:ScanAfterFails = 3        # a search only after 3 runs in a row (about 15 minutes) found no Orbit
+$script:ScanJitterSeconds = 120   # and after a random wait, so the PCs of one network don't all search at once
+$script:KeepLearned = 8
+$script:InstalledServerIp = $null
 $script:HostNames = @('orbit', 'mesh.orbit', 'zabbix.orbit', 'n8n.orbit')
 $script:HostsTag = '# orbit-agent'
 $script:Sni = 'orbit'
@@ -264,6 +279,32 @@ namespace OrbitDoorClient {
         public static bool IsOrbit(string host, int port, int timeoutMs) {
             HttpAnswer a = Request(host, port, "orbit", "GET", "/api/health", null, null, null, timeoutMs);
             return a.Error == null && a.Status == 200;
+        }
+
+        // The hosts that accept a TCP connection on port within timeoutMs (tried together, 64 at a time). Only a
+        // first filter: each one found is then checked as Orbit with IsOrbit.
+        public static string[] OpenOn(string[] hosts, int port, int timeoutMs) {
+            var open = new List<string>();
+            for (int i = 0; i < hosts.Length; i += 64) {
+                int n = Math.Min(64, hosts.Length - i);
+                var clients = new TcpClient[n];
+                var waits = new IAsyncResult[n];
+                for (int k = 0; k < n; k++) {
+                    clients[k] = new TcpClient(AddressFamily.InterNetwork);
+                    try { waits[k] = clients[k].BeginConnect(hosts[i + k], port, null, null); } catch (Exception) { waits[k] = null; }
+                }
+                DateTime end = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+                for (int k = 0; k < n; k++) {
+                    try {
+                        if (waits[k] != null) {
+                            int left = (int)Math.Max(0, (end - DateTime.UtcNow).TotalMilliseconds);
+                            if (waits[k].AsyncWaitHandle.WaitOne(left)) { clients[k].EndConnect(waits[k]); open.Add(hosts[i + k]); }
+                        }
+                    } catch (Exception) { }
+                    try { clients[k].Close(); } catch (Exception) { }
+                }
+            }
+            return open.ToArray();
         }
     }
 
@@ -660,7 +701,11 @@ function Get-DoorConfig {
     if ((& $get 'server_active') -match ':(\d{2,5})$') { $zbx = [int]$Matches[1] }
     $server = & $get 'server_ip'
     $public = & $get 'public_ip'
-    if (-not $public -and $server -and ($OfficeServers -notcontains $server)) { $public = $server }
+    # A private server_ip (e.g. Orbit's address on a cabled office network, found by Setup; request 137) is an office
+    # address, never the public one, and counts as a known Orbit address.
+    $script:InstalledServerIp = $null
+    if ($server -and (Test-DoorPrivateIp $server)) { $script:InstalledServerIp = $server }
+    if (-not $public -and $server -and ($OfficeServers -notcontains $server) -and -not (Test-DoorPrivateIp $server)) { $public = $server }
     $caPath = Join-Path $ProgramDir 'orbit-root-ca.crt'
     if (-not (Test-Path -LiteralPath $caPath)) { return (& $fail "no pinned Orbit root CA ($caPath)") }
     $ca = New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $caPath
@@ -699,48 +744,17 @@ function ConvertTo-DoorHashtable {
 
 # ---------------------------------------------------------------- the hosts file (the installer's line, same tag)
 function Get-DoorHostsIp {
-    # The address the Orbit names point at now (the installer's tagged line), or $null.
-    if (-not (Test-Path -LiteralPath $HostsFile)) { return $null }
-    foreach ($l in [IO.File]::ReadAllLines($HostsFile)) {
-        if ($l -match [regex]::Escape($script:HostsTag)) {
-            $tok = @(($l -replace '#.*$', '').Trim() -split '\s+')
-            if ($tok.Count -ge 2 -and $tok -contains 'orbit') { return $tok[0] }
-        }
-    }
-    return $null
+    # The address the Orbit names point at now (the installer's tagged line), or $null. Shared copy: OrbitHosts.ps1.
+    if (-not (Get-Command Get-OrbitHostsIp -ErrorAction SilentlyContinue)) { Write-DoorLogOnce 'hosts-code' 'no updater\OrbitHosts.ps1: the hosts line is not read' 'ERROR'; return $null }
+    return (Get-OrbitHostsIp -HostsFile $HostsFile -Tag $script:HostsTag)
 }
 
 function Set-DoorHostsIp {
-    # One line "<ip>  orbit mesh.orbit zabbix.orbit n8n.orbit  # orbit-agent (...)", like the installer's; other lines
-    # stay. Written only when it changes. Returns $true when it changed.
+    # One line "<ip>  orbit mesh.orbit zabbix.orbit n8n.orbit  # orbit-agent (...)", like the installer's (the shared
+    # updater\OrbitHosts.ps1); other lines stay. Written only when it changes. Returns $true when it changed.
     param([Parameter(Mandatory = $true)][string]$Ip, [string]$Why = 'Orbit door')
-    $lines = @()
-    if (Test-Path -LiteralPath $HostsFile) { $lines = @([IO.File]::ReadAllLines($HostsFile)) }
-    $keep = @()
-    foreach ($l in $lines) {
-        if ($l -match [regex]::Escape($script:HostsTag)) { continue }
-        $body = ($l -replace '#.*$', '').Trim()
-        if ($body) {
-            $tok = @($body -split '\s+')
-            if ($tok.Count -ge 2) {
-                $names = @($tok[1..($tok.Count - 1)])
-                if (@($names | Where-Object { $script:HostNames -notcontains $_.ToLowerInvariant() }).Count -eq 0) { continue }
-            }
-        }
-        $keep += $l
-    }
-    while ($keep.Count -gt 0 -and -not $keep[$keep.Count - 1].Trim()) { $keep = @($keep | Select-Object -First ($keep.Count - 1)) }
-    $keep += ("{0}`t{1}`t{2} ({3})" -f $Ip, ($script:HostNames -join ' '), $script:HostsTag, $Why)
-    $new = ($keep -join "`r`n") + "`r`n"
-    $old = ''
-    if (Test-Path -LiteralPath $HostsFile) { $old = [IO.File]::ReadAllText($HostsFile) }
-    if ($new -eq $old) { return $false }
-    if (Test-Path -LiteralPath $HostsFile) {
-        $attr = (Get-Item -LiteralPath $HostsFile -Force).Attributes
-        if ($attr -band [IO.FileAttributes]::ReadOnly) { Set-ItemProperty -LiteralPath $HostsFile -Name Attributes -Value ($attr -bxor [IO.FileAttributes]::ReadOnly) }
-    }
-    [IO.File]::WriteAllText($HostsFile, $new, [Text.Encoding]::ASCII)
-    try { Clear-DnsClientCache -ErrorAction Stop } catch { }
+    if (-not (Get-Command Set-OrbitHostsLine -ErrorAction SilentlyContinue)) { Write-DoorLogOnce 'hosts-code' 'no updater\OrbitHosts.ps1: the hosts line is not changed' 'ERROR'; return $false }
+    if (-not (Set-OrbitHostsLine -HostsFile $HostsFile -Ip $Ip -Why $Why -Names $script:HostNames -Tag $script:HostsTag)) { return $false }
     Write-DoorLog "hosts: $($script:HostNames -join ' ') -> $Ip ($Why)"
     return $true
 }
@@ -758,13 +772,246 @@ function Test-DoorTcp {
     } catch { return $false } finally { $c.Close() }
 }
 
-function Find-OfficeServer {
-    # The first office address that answers as Orbit (pinned TLS, /api/health), or $null.
-    param([hashtable]$Config, [int]$TimeoutMs = 2500)
-    foreach ($ip in $OfficeServers) {
-        if ([OrbitDoorClient.Door]::IsOrbit($ip, $Config.HttpsPort, $TimeoutMs)) { return $ip }
+# ---------------------------------------------------------------- Orbit's office addresses (request 137)
+function Test-DoorIp {
+    param([string]$Text)
+    $ip = $null
+    return ($Text -match '^\d{1,3}(\.\d{1,3}){3}$' -and [Net.IPAddress]::TryParse($Text, [ref]$ip))
+}
+
+function Test-DoorPrivateIp {
+    param([string]$Ip)
+    return ((Test-DoorIp $Ip) -and ($Ip -match '^10\.' -or $Ip -match '^192\.168\.' -or $Ip -match '^172\.(1[6-9]|2[0-9]|3[01])\.'))
+}
+
+function ConvertTo-DoorUInt32 {
+    param([string]$Ip)
+    $b = ([Net.IPAddress]::Parse($Ip)).GetAddressBytes()
+    return ([uint32]$b[0] * 16777216) + ([uint32]$b[1] * 65536) + ([uint32]$b[2] * 256) + [uint32]$b[3]
+}
+
+function ConvertFrom-DoorUInt32 {
+    param([uint32]$Value)
+    return '{0}.{1}.{2}.{3}' -f [math]::Floor($Value / 16777216), ([math]::Floor($Value / 65536) % 256), ([math]::Floor($Value / 256) % 256), ($Value % 256)
+}
+
+function Get-DoorLocalNetworks {
+    # This PC's IPv4 addresses with their prefix length (connected cards only; no 127.x, no 169.254.x).
+    $out = @()
+    try {
+        foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ([string]$n.OperationalStatus -ne 'Up' -or [string]$n.NetworkInterfaceType -eq 'Loopback') { continue }
+            foreach ($u in $n.GetIPProperties().UnicastAddresses) {
+                if ([string]$u.Address.AddressFamily -ne 'InterNetwork' -or $null -eq $u.IPv4Mask) { continue }
+                $s = $u.Address.ToString()
+                if ($s -like '127.*' -or $s -like '169.254.*') { continue }
+                $bits = 0
+                foreach ($b in $u.IPv4Mask.GetAddressBytes()) { for ($i = 7; $i -ge 0; $i--) { if ($b -band (1 -shl $i)) { $bits++ } } }
+                if ($bits -eq 0) { continue }
+                $out += [pscustomobject]@{ ip = $s; prefix = $bits }
+            }
+        }
+    } catch { }
+    return $out
+}
+
+function Get-DoorPrefixMask {
+    param([int]$Prefix)
+    if ($Prefix -le 0) { return [uint32]0 }
+    return [uint32]([math]::Pow(2, 32) - [math]::Pow(2, 32 - $Prefix))
+}
+
+function Test-DoorSameNetwork {
+    # $Ip is on one of the networks in $Local (Get-DoorLocalNetworks).
+    param([string]$Ip, [object[]]$Local)
+    if (-not (Test-DoorIp $Ip)) { return $false }
+    $v = ConvertTo-DoorUInt32 $Ip
+    foreach ($l in @($Local)) {
+        $m = Get-DoorPrefixMask ([int]$l.prefix)
+        if (((ConvertTo-DoorUInt32 ([string]$l.ip)) -band $m) -eq ($v -band $m)) { return $true }
     }
+    return $false
+}
+
+function Get-DoorScanHosts {
+    # The other addresses of this PC's own networks to search for Orbit: private networks of /22 to /30 only (at most
+    # 1022 addresses each, 2048 in all). -AnyRange: tests (127.x).
+    param([object[]]$Local, [switch]$AnyRange)
+    $hosts = New-Object System.Collections.Generic.List[string]
+    $own = @($Local | ForEach-Object { [string]$_.ip })
+    foreach ($l in @($Local)) {
+        $p = [int]$l.prefix
+        if ($p -lt 22 -or $p -gt 30) { continue }
+        $ip = [string]$l.ip
+        if (-not (Test-DoorPrivateIp $ip) -and -not $AnyRange) { continue }
+        $m = Get-DoorPrefixMask $p
+        $net = (ConvertTo-DoorUInt32 $ip) -band $m
+        $count = [uint32][math]::Pow(2, 32 - $p)
+        for ($k = [uint32]1; $k -lt ($count - 1) -and $hosts.Count -lt 2048; $k++) {
+            $h = ConvertFrom-DoorUInt32 ([uint32]($net + $k))
+            if ($own -notcontains $h -and -not $hosts.Contains($h)) { $hosts.Add($h) }
+        }
+    }
+    return $hosts.ToArray()
+}
+
+function Read-DoorServers {
+    try { if (Test-Path -LiteralPath $script:ServersFile) { return ([IO.File]::ReadAllText($script:ServersFile) | ConvertFrom-Json) } } catch { }
     return $null
+}
+
+function Get-DoorServersField {
+    param($Json, [string]$Name, $Default = $null)
+    if ($Json -and $Json.PSObject.Properties[$Name]) { return $Json.$Name }
+    return $Default
+}
+
+function Save-DoorServers {
+    # orbit-servers.json: learned (newest first), scanned_at, fails (runs in a row without Orbit). A field not given
+    # keeps its value.
+    param([object[]]$Learned, [string]$ScannedAt, [int]$Fails = -1, [switch]$KeepLearned, [switch]$KeepScanned)
+    $j = Read-DoorServers
+    if ($KeepLearned) { $Learned = @(Get-DoorServersField $j 'learned' @()) }
+    if ($KeepScanned) { $ScannedAt = [string](Get-DoorServersField $j 'scanned_at' '') }
+    if ($Fails -lt 0) { $Fails = [int](Get-DoorServersField $j 'fails' 0) }
+    $enc = New-Object Text.UTF8Encoding($false)
+    $tmp = $script:ServersFile + '.tmp'
+    $body = [ordered]@{ learned = @($Learned); scanned_at = $(if ($ScannedAt) { $ScannedAt } else { $null }); fails = $Fails }
+    [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $body -Depth 4), $enc)
+    Move-Item -LiteralPath $tmp -Destination $script:ServersFile -Force
+}
+
+function Get-DoorBuiltInServers {
+    # The office addresses this PC was given: the built-in ones and the private server_ip of installed.json.
+    $list = @($OfficeServers)
+    if ($script:InstalledServerIp -and ($list -notcontains $script:InstalledServerIp)) { $list += $script:InstalledServerIp }
+    return $list
+}
+
+function Get-DoorKnownServers {
+    # The built-in office addresses, then the ones this PC found by itself (newest first).
+    $list = New-Object System.Collections.Generic.List[string]
+    foreach ($ip in @(Get-DoorBuiltInServers)) { if (-not $list.Contains($ip)) { $list.Add($ip) } }
+    $j = Read-DoorServers
+    if ($j -and $j.PSObject.Properties['learned']) {
+        foreach ($s in @($j.learned)) {
+            $ip = [string]$s.ip
+            if ((Test-DoorIp $ip) -and $ip -notlike '127.*' -and -not $list.Contains($ip)) { $list.Add($ip) }
+        }
+    }
+    return $list.ToArray()
+}
+
+function Save-DoorKnownServer {
+    # Keeps an address that answered as Orbit for next time (the built-in ones are not stored) and ends the count of
+    # runs without Orbit. Writes only on a change.
+    param([string]$Ip)
+    if (-not (Test-DoorIp $Ip)) { return }
+    $j = Read-DoorServers
+    $old = @(Get-DoorServersField $j 'learned' @())
+    $fails = [int](Get-DoorServersField $j 'fails' 0)
+    if ($Ip -like '127.*' -or (@(Get-DoorBuiltInServers) -contains $Ip) -or ($old.Count -gt 0 -and [string]$old[0].ip -eq $Ip)) {
+        if ($fails -ne 0) { try { Save-DoorServers -KeepLearned -KeepScanned -Fails 0 } catch { } }
+        return
+    }
+    $new = @([pscustomobject]@{ ip = $Ip; found_at = [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') })
+    $new += @($old | Where-Object { [string]$_.ip -ne $Ip } | Select-Object -First ($script:KeepLearned - 1))
+    try { Save-DoorServers -Learned $new -KeepScanned -Fails 0; Write-DoorLog "Orbit address kept for next time: $Ip" } catch { }
+}
+
+function Add-DoorFail {
+    # One more run in a row without Orbit; returns the new count.
+    $n = [int](Get-DoorServersField (Read-DoorServers) 'fails' 0) + 1
+    try { Save-DoorServers -KeepLearned -KeepScanned -Fails $n } catch { }
+    return $n
+}
+
+function Test-DoorScanDue {
+    # At most one search of the own network every 30 minutes; the time is noted at once.
+    param([datetime]$NowUtc = [datetime]::UtcNow)
+    $at = [string](Get-DoorServersField (Read-DoorServers) 'scanned_at' '')
+    if ($at) {
+        try {
+            $t = [datetime]::Parse($at, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AdjustToUniversal,AssumeUniversal')
+            if (($NowUtc - $t).TotalMinutes -lt $script:ScanEveryMinutes -and $t -le $NowUtc) { return $false }
+        } catch { }
+    }
+    try { Save-DoorServers -KeepLearned -ScannedAt $NowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ') } catch { return $false }
+    return $true
+}
+
+function Get-DoorNeighbours {
+    # Addresses this PC talked to lately (its neighbour cache), to try before searching the whole network.
+    try {
+        return @(Get-NetNeighbor -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { [string]$_.State -in @('Reachable', 'Stale', 'Delay', 'Probe', 'Permanent') } |
+            ForEach-Object { [string]$_.IPAddress })
+    } catch { return @() }
+}
+
+function Find-OfficeServer {
+    # The first known office address that answers as Orbit (pinned TLS, /api/health), those on this PC's own network
+    # first, or $null. With -Scan (request 137), when none answers and none of the addresses this PC was given is on its
+    # own network (a learned one may be stale: Orbit's card on that network can change), the own network is searched:
+    # only after 3 runs in a row without Orbit, at most every 30 minutes, after a random wait; the neighbour cache first,
+    # then the whole network, 64 addresses at a time. An address that answers is kept (Save-DoorKnownServer).
+    param([hashtable]$Config, [int]$TimeoutMs = 2500, [switch]$Scan, [object[]]$Local, [switch]$AnyRange)
+    if ($null -eq $Local) { $Local = @(Get-DoorLocalNetworks) }
+    $known = @(Get-DoorKnownServers)
+    $near = @($known | Where-Object { Test-DoorSameNetwork -Ip $_ -Local $Local })
+    $ordered = @($near) + @($known | Where-Object { $near -notcontains $_ })
+    foreach ($ip in $ordered) {
+        if ([OrbitDoorClient.Door]::IsOrbit($ip, $Config.HttpsPort, $TimeoutMs)) { Save-DoorKnownServer $ip; return $ip }
+    }
+    if (-not $Scan) { return $null }
+    $fails = Add-DoorFail
+    $given = @(Get-DoorBuiltInServers | Where-Object { Test-DoorSameNetwork -Ip $_ -Local $Local })
+    if ($given.Count -gt 0) { return $null }   # Orbit is only down: its address on this network was given, not guessed
+    if ($fails -lt $script:ScanAfterFails) { return $null }
+    $hosts = @(Get-DoorScanHosts -Local $Local -AnyRange:$AnyRange)
+    if ($hosts.Count -eq 0 -or -not (Test-DoorScanDue)) { return $null }
+    if ($script:ScanJitterSeconds -gt 0) { Start-Sleep -Seconds (Get-Random -Minimum 0 -Maximum $script:ScanJitterSeconds) }
+    $first = @(Get-DoorNeighbours | Where-Object { $hosts -contains $_ })
+    $rest = @($hosts | Where-Object { $first -notcontains $_ })
+    Write-DoorLog "no Orbit at the known addresses: looking on this PC's network ($($first.Count) recent neighbours, then $($rest.Count) addresses, TCP $($Config.HttpsPort))"
+    $answered = 0
+    foreach ($group in @(, $first) + @(, $rest)) {
+        if (@($group).Count -eq 0) { continue }
+        $open = @([OrbitDoorClient.Door]::OpenOn([string[]]@($group), [int]$Config.HttpsPort, 800))
+        $answered += $open.Count
+        foreach ($ip in @($open | Select-Object -First 16)) {
+            if ([OrbitDoorClient.Door]::IsOrbit($ip, $Config.HttpsPort, $TimeoutMs)) {
+                Write-DoorLog "Orbit found on this PC's network: $ip"
+                Save-DoorKnownServer $ip
+                return $ip
+            }
+        }
+    }
+    Write-DoorLog "no Orbit on this PC's network ($answered answered on TCP $($Config.HttpsPort), none as Orbit)" 'WARN'
+    return $null
+}
+
+function Invoke-DoorOfficeAddress {
+    # A PC installed in the office whose Orbit address stopped answering (request 137): find the address that answers
+    # and point the Orbit names at it. Nothing changes while no address answers (e.g. Orbit is being updated).
+    param([hashtable]$Config, [string]$Current, [object[]]$Local, [switch]$AnyRange)
+    try { $lock = [IO.File]::Open((Join-Path $DataDir 'door.lock'), 'OpenOrCreate', 'ReadWrite', 'None') } catch { return $null }
+    try {
+        Import-DoorType
+        [OrbitDoorClient.Door]::PinnedCa = $Config.Ca
+        [OrbitDoorClient.Door]::UserAgent = "OrbitDoor/$script:DoorVersion"
+        if ($Current -and $Current -notlike '127.*' -and [OrbitDoorClient.Door]::IsOrbit($Current, $Config.HttpsPort, 2500)) {
+            Save-DoorKnownServer $Current
+            return $Current
+        }
+        $found = Find-OfficeServer -Config $Config -Scan -Local $Local -AnyRange:$AnyRange
+        if ($found) {
+            if ($found -ne $Current) { [void](Set-DoorHostsIp -Ip $found -Why 'Orbit address on this network') }
+            return $found
+        }
+        Write-DoorLogOnce 'office-none' "Orbit does not answer at $Current or at any known address; trying again in 5 minutes"
+        return $null
+    } finally { $lock.Dispose() }
 }
 
 # ---------------------------------------------------------------- the door certificate
@@ -929,11 +1176,15 @@ function Invoke-OrbitDoor {
     if (-not (Test-Path -LiteralPath $DataDir)) { return 0 }
     $cfg = Get-DoorConfig
     if (-not $cfg.Ok) { Write-DoorLogOnce 'config' "not started: $($cfg.Error)"; return 0 }
-    if (-not $cfg.PublicIp) { return 0 }   # installed in the office, no public address: nothing to do here
-    # The usual case in the office, made cheap (this task starts every 5 minutes): the Orbit names point at an office
-    # address and it answers on Orbit's port. Nothing to compile, no TLS.
+    # The usual case in the office, made cheap (this task starts every 5 minutes): the Orbit names point at a known
+    # office address and it answers on Orbit's port. Nothing to compile, no TLS.
     $now = Get-DoorHostsIp
-    if ($now -and ($OfficeServers -contains $now) -and (Test-DoorTcp -HostName $now -Port $cfg.HttpsPort)) { return 0 }
+    if ($now -and (@(Get-DoorKnownServers) -contains $now) -and (Test-DoorTcp -HostName $now -Port $cfg.HttpsPort)) { return 0 }
+    if (-not $cfg.PublicIp) {
+        # Installed in the office, no public address: only the office address is looked after (request 137).
+        [void](Invoke-DoorOfficeAddress -Config $cfg -Current $now)
+        return 0
+    }
     # One copy at a time. A lock file in the admin-only data folder (a named mutex could be squatted by any user).
     try { $lock = [IO.File]::Open((Join-Path $DataDir 'door.lock'), 'OpenOrCreate', 'ReadWrite', 'None') } catch { return 0 }
     $relays = @()
@@ -941,11 +1192,13 @@ function Invoke-OrbitDoor {
         Import-DoorType
         [OrbitDoorClient.Door]::PinnedCa = $cfg.Ca
         [OrbitDoorClient.Door]::UserAgent = "OrbitDoor/$script:DoorVersion"
-        $office = Find-OfficeServer -Config $cfg
+        # The office first, the own network searched too (a laptop on a cabled office network, request 137).
+        $office = Find-OfficeServer -Config $cfg -Scan
         if ($office) {
             # In the office: the Orbit names point at the office address, not at the relay or the public address (going
-            # out and back in through the office firewall does not work everywhere).
-            if ((Get-DoorHostsIp) -in @('127.0.0.1', $cfg.PublicIp)) { [void](Set-DoorHostsIp -Ip $office -Why 'in the office') }
+            # out and back in through the office firewall does not work everywhere), nor at an office address that no
+            # longer answers.
+            if ((Get-DoorHostsIp) -ne $office) { [void](Set-DoorHostsIp -Ip $office -Why 'in the office') }
             return 0
         }
         $self = Get-Item -LiteralPath $PSCommandPath

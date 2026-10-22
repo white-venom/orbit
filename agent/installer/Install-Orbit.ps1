@@ -174,7 +174,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $BoundParams = $PSBoundParameters
 
-$OrbitVersion   = '0.7.2'   # replaced by ..\VERSION below
+$OrbitVersion   = '0.7.3'   # replaced by ..\VERSION below
 $DefaultServers = @('192.168.5.67', '192.168.72.67')
 # Host ports of the VirtualBox NAT forwards (infra/host/OrbitVM.Common.ps1, $OrbitPortSets).
 $PortSets       = @{
@@ -244,6 +244,19 @@ if (Test-Path -LiteralPath $ServiceGuardFile) { . $ServiceGuardFile }
 $MeshStatusFile = Join-Path $SourceDir 'collectors\MeshAgentStatus.ps1'
 if (Test-Path -LiteralPath $MeshStatusFile) { . $MeshStatusFile }
 # ---- end T12 ----
+# Agent 0.7.3: the hosts line (one copy shared with the outside door and Orbit Doctor) and Orbit's tasks through the Task
+# Scheduler's COM object (Orbit Doctor's task, the task backups Orbit Doctor re-creates tasks from). Functions only.
+foreach ($sf in @('updater\OrbitHosts.ps1', 'updater\OrbitTasks.ps1')) {
+    $sfp = Join-Path $SourceDir $sf
+    if (Test-Path -LiteralPath $sfp) { . $sfp }
+}
+$DoctorTaskName = 'Orbit Doctor'     # doctor\Orbit-Doctor.ps1: checks the PC Helper and repairs what broke (request 142)
+$InstallTaskName = 'Orbit Install'   # the one-time install task the updater and Orbit Doctor start
+$InstallLockFile = Join-Path $DataDir 'install.lock'   # held while this script runs (Orbit Doctor never acts meanwhile)
+$MonitorCacheDir = Join-Path $CacheDir 'monitor'      # the signed Zabbix MSI, kept for Orbit Doctor
+# The program folders, copied next to the installed ones (<name>.new), checked, then swapped in (agent 0.7.3).
+$ProgramSubdirs = @('collectors', 'helper', 'updater', 'policy', 'doctor')
+$script:SwappedDirs = @()
 # install.log lines wait in memory until the data folder is known to be ours (New-OrbitDataDir): this script, running
 # as admin, never creates or writes into a C:\ProgramData\Orbit that a normal user made (security review B7).
 $script:LogReady = $false
@@ -427,43 +440,13 @@ function Get-SourceIPv4 {
 }
 
 function Set-HostsEntry {
-    # Writes ONE line "<ip>  orbit mesh.orbit zabbix.orbit n8n.orbit  # orbit-agent ..." and removes
-    # older Orbit lines: lines with our tag, and untagged lines that map only Orbit names (e.g. added
-    # by hand from the setup guide). Idempotent: the file is rewritten only when it would change.
+    # ONE line "<ip>  orbit mesh.orbit zabbix.orbit n8n.orbit  # orbit-agent ..." (older Orbit lines removed), written
+    # only when it would change. The shared copy is updater\OrbitHosts.ps1 (the outside door and Orbit Doctor use it too).
     param([string]$Ip)  # $null = remove our entry
-    $lines = @()
-    if (Test-Path -LiteralPath $HostsFile) { $lines = @([IO.File]::ReadAllLines($HostsFile)) }
-    $keep = @()
-    foreach ($l in $lines) {
-        if ($l -match [regex]::Escape($HostsTag)) { continue }
-        $body = ($l -replace '#.*$', '').Trim()
-        if ($body) {
-            $tok = @($body -split '\s+')
-            if ($tok.Count -ge 2) {
-                $names = @($tok[1..($tok.Count - 1)])
-                if (@($names | Where-Object { $OrbitHostNames -notcontains $_.ToLowerInvariant() }).Count -eq 0) {
-                    Write-Log "hosts: replacing old untagged line '$l'"
-                    continue
-                }
-            }
-        }
-        $keep += $l
-    }
-    while ($keep.Count -gt 0 -and -not $keep[$keep.Count - 1].Trim()) { $keep = @($keep | Select-Object -First ($keep.Count - 1)) }
-    if ($Ip) { $keep += ("{0}`t{1}`t{2} (added by the Orbit installer)" -f $Ip, ($OrbitHostNames -join ' '), $HostsTag) }
-    $new = ($keep -join "`r`n") + "`r`n"
-    $old = ''; if (Test-Path -LiteralPath $HostsFile) { $old = [IO.File]::ReadAllText($HostsFile) }
-    if ($new -ne $old) {
-        if (Test-Path -LiteralPath $HostsFile) {
-            $attr = (Get-Item -LiteralPath $HostsFile -Force).Attributes
-            if ($attr -band [IO.FileAttributes]::ReadOnly) { Set-ItemProperty -LiteralPath $HostsFile -Name Attributes -Value ($attr -bxor [IO.FileAttributes]::ReadOnly) }
-        }
-        [IO.File]::WriteAllText($HostsFile, $new, [Text.Encoding]::ASCII)
-        try { Clear-DnsClientCache -ErrorAction Stop } catch { }
-        Write-Log $(if ($Ip) { "hosts: $($OrbitHostNames -join ' ') -> $Ip" } else { 'hosts: Orbit entry removed' })
-    } else {
-        Write-Log $(if ($Ip) { "hosts: already $($OrbitHostNames -join ' ') -> $Ip" } else { 'hosts: no Orbit entry' })
-    }
+    if (-not (Get-Command Set-OrbitHostsLine -ErrorAction SilentlyContinue)) { throw 'the package has no updater\OrbitHosts.ps1' }
+    $changed = Set-OrbitHostsLine -HostsFile $HostsFile -Ip $Ip -Why 'added by the Orbit installer' -Names $OrbitHostNames -Tag $HostsTag -Log { param($m) Write-Log $m }
+    if ($changed) { Write-Log $(if ($Ip) { "hosts: $($OrbitHostNames -join ' ') -> $Ip" } else { 'hosts: Orbit entry removed' }) }
+    else { Write-Log $(if ($Ip) { "hosts: already $($OrbitHostNames -join ' ') -> $Ip" } else { 'hosts: no Orbit entry' }) }
 }
 
 # ---------------------------------------------------------------- root CA
@@ -742,22 +725,140 @@ function Copy-OrbitFiles {
 }
 
 function Copy-OrbitFilesInner {
-    foreach ($sub in @('collectors', 'helper', 'updater', 'policy')) {
+    # Agent 0.7.3 (request 142, DESKTOP-I0ICHHL: an antivirus denied one write and left old and new files mixed):
+    #   1. each program folder is copied next to the installed one (<name>.new) and every file is checked against the
+    #      package (SHA-256): a write that was blocked or changed stops the install here, before anything installed is
+    #      touched;
+    #   2. then swapped: <name> -> <name>.old, <name>.new -> <name>. The .old folders stay until the install has finished
+    #      (Complete-OrbitFolderSwap); a failure later in the run puts them back (Undo-OrbitFolderSwap, main's catch).
+    # A folder Windows won't rename (a program has it open) is updated in place from the checked copy instead.
+    if (-not (Test-Path -LiteralPath $ProgramDir)) { New-Item -ItemType Directory -Path $ProgramDir -Force | Out-Null }
+    Repair-OrbitFolderSwapLeftovers
+    $plan = @()
+    foreach ($sub in $ProgramSubdirs) {
         $src = Join-Path $SourceDir $sub
-        $dst = Join-Path $ProgramDir $sub
         if ($sub -eq 'updater' -and -not (Test-Path -LiteralPath $src)) { Write-Log 'Package has no updater folder: auto-update not installed' 'WARN'; continue }
         if ($sub -eq 'policy' -and -not (Test-Path -LiteralPath $src)) { Write-Log 'Package has no policy folder: restrictions are not applied on this PC' 'WARN'; continue }
+        if ($sub -eq 'doctor' -and -not (Test-Path -LiteralPath $src)) { Write-Log 'Package has no doctor folder: Orbit Doctor is not installed' 'WARN'; continue }
         if (-not (Test-Path -LiteralPath $src)) { throw "Missing package folder: $src" }
-        if (-not (Test-Path -LiteralPath $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }
-        # Remove files that no longer exist in the package, then copy the new set.
-        $want = @(Get-ChildItem -LiteralPath $src -File | ForEach-Object { $_.Name })
-        Get-ChildItem -LiteralPath $dst -File | Where-Object { $want -notcontains $_.Name } | Remove-Item -Force
-        Copy-Item -Path (Join-Path $src '*') -Destination $dst -Force
+        $plan += $sub
     }
+    foreach ($sub in $plan) { Copy-OrbitFolderChecked -Source (Join-Path $SourceDir $sub) -Target (Join-Path $ProgramDir "$sub.new") }
+    $script:SwappedDirs = @(Switch-OrbitFolders -Names $plan)
     # version.txt is written at the very end of a successful run (see main).
     Copy-Item -LiteralPath (Join-Path $SourceDir 'VERSION') -Destination (Join-Path $ProgramDir 'VERSION') -Force -ErrorAction SilentlyContinue
     # Program Files already gives Users read+execute and only admins write: no change needed.
     Write-Log "Orbit files copied to $ProgramDir (version $OrbitVersion)"
+}
+
+function Get-OrbitTreeHashes {
+    # Relative path (lower case) -> SHA-256 of every file under -Path.
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $root = [IO.Path]::GetFullPath($Path).TrimEnd('\') + '\'
+    $h = @{}
+    foreach ($f in @(Get-ChildItem -LiteralPath $Path -File -Recurse -Force -ErrorAction Stop)) {
+        $h[$f.FullName.Substring($root.Length).ToLowerInvariant()] = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
+    }
+    return $h
+}
+
+function Copy-OrbitFolderChecked {
+    # A fresh copy of -Source at -Target, checked file by file. Throws (and removes the copy) when a file is missing or
+    # differs: an antivirus blocked or changed a write.
+    param([Parameter(Mandatory = $true)][string]$Source, [Parameter(Mandatory = $true)][string]$Target)
+    if (Test-Path -LiteralPath $Target) { Remove-OrbitItemNoFollow (Get-Item -LiteralPath $Target -Force) }
+    New-Item -ItemType Directory -Path $Target -Force | Out-Null
+    try {
+        Copy-Item -Path (Join-Path $Source '*') -Destination $Target -Recurse -Force
+        $want = Get-OrbitTreeHashes -Path $Source
+        $got = Get-OrbitTreeHashes -Path $Target
+        foreach ($k in $want.Keys) {
+            if (-not $got.ContainsKey($k)) { throw "the copy of $k is missing (an antivirus may have blocked it)" }
+            if ($got[$k] -ne $want[$k]) { throw "the copy of $k differs from the package (an antivirus may have changed it)" }
+        }
+    } catch {
+        try { Remove-OrbitItemNoFollow (Get-Item -LiteralPath $Target -Force) } catch { }
+        throw "Orbit files could not be copied to $Target ($($_.Exception.Message)); the installed files are unchanged"
+    }
+}
+
+function Switch-OrbitFolders {
+    # <name> -> <name>.old, <name>.new -> <name> for every -Names. Returns the names swapped (they have a .old to put back)
+    # and the ones updated in place. A failure puts back what was swapped and throws.
+    param([string[]]$Names)
+    $done = New-Object System.Collections.Generic.List[string]
+    try {
+        foreach ($n in $Names) {
+            $cur = Join-Path $ProgramDir $n; $new = "$cur.new"; $old = "$cur.old"
+            if (Test-Path -LiteralPath $old) { Remove-OrbitItemNoFollow (Get-Item -LiteralPath $old -Force) }
+            $moved = $false
+            if (Test-Path -LiteralPath $cur) {
+                try { [IO.Directory]::Move($cur, $old); $moved = $true }
+                catch {
+                    # Windows won't rename a folder a program has open: update it in place from the checked copy.
+                    Write-Log "Program folder $n is in use ($($_.Exception.Message)); its files are replaced in place" 'WARN'
+                    Update-OrbitFolderInPlace -Source $new -Target $cur
+                    Remove-OrbitItemNoFollow (Get-Item -LiteralPath $new -Force)
+                    continue
+                }
+            }
+            try { [IO.Directory]::Move($new, $cur) }
+            catch { if ($moved -and -not (Test-Path -LiteralPath $cur)) { [IO.Directory]::Move($old, $cur) }; throw }
+            if ($moved) { $done.Add($n) }
+        }
+    } catch {
+        $msg = $_.Exception.Message
+        Undo-OrbitFolderSwap -Names $done.ToArray()
+        throw "Orbit files could not be swapped in ($msg); the installed files are back as they were"
+    }
+    return $done.ToArray()
+}
+
+function Update-OrbitFolderInPlace {
+    # The old way, for a folder that can't be renamed: files no longer in -Source go, the checked copy's files are copied
+    # over, then checked again.
+    param([Parameter(Mandatory = $true)][string]$Source, [Parameter(Mandatory = $true)][string]$Target)
+    $want = @(Get-ChildItem -LiteralPath $Source -File | ForEach-Object { $_.Name })
+    Get-ChildItem -LiteralPath $Target -File | Where-Object { $want -notcontains $_.Name } | Remove-Item -Force
+    Copy-Item -Path (Join-Path $Source '*') -Destination $Target -Recurse -Force
+    $a = Get-OrbitTreeHashes -Path $Source; $b = Get-OrbitTreeHashes -Path $Target
+    foreach ($k in $a.Keys) { if (-not $b.ContainsKey($k) -or $b[$k] -ne $a[$k]) { throw "$Target\$k could not be replaced (an antivirus may have blocked it)" } }
+}
+
+function Undo-OrbitFolderSwap {
+    # Puts the <name>.old folders back (a failed install). A folder that is new in this version (no .old) stays.
+    param([string[]]$Names = $script:SwappedDirs)
+    foreach ($n in @($Names | Select-Object -Last 100)) {
+        $cur = Join-Path $ProgramDir $n; $old = "$cur.old"
+        if (-not (Test-Path -LiteralPath $old)) { continue }
+        try {
+            if (Test-Path -LiteralPath $cur) { Remove-OrbitItemNoFollow (Get-Item -LiteralPath $cur -Force) }
+            [IO.Directory]::Move($old, $cur)
+            Write-Log "Program folder ${n}: the files of the version before are back"
+        } catch { Write-Log "Program folder $n could not be put back ($($_.Exception.Message)); Orbit Doctor restores it from the local copy" 'ERROR' }
+    }
+    $script:SwappedDirs = @()
+}
+
+function Complete-OrbitFolderSwap {
+    # The install finished: the .old folders go.
+    foreach ($n in $ProgramSubdirs) {
+        $old = Join-Path $ProgramDir "$n.old"
+        if (Test-Path -LiteralPath $old) { try { Remove-OrbitItemNoFollow (Get-Item -LiteralPath $old -Force) } catch { Write-Log "Could not remove $old ($($_.Exception.Message)); the next install does" 'WARN' } }
+    }
+    $script:SwappedDirs = @()
+}
+
+function Repair-OrbitFolderSwapLeftovers {
+    # An install cut off in the middle of the swap: a folder that is gone gets its .old back; .new copies are dropped.
+    foreach ($n in $ProgramSubdirs) {
+        $cur = Join-Path $ProgramDir $n
+        $old = "$cur.old"; $new = "$cur.new"
+        if (-not (Test-Path -LiteralPath $cur) -and (Test-Path -LiteralPath $old)) {
+            try { [IO.Directory]::Move($old, $cur); Write-Log "Program folder $n was missing after a cut-off install; the copy before it is back" 'WARN' } catch { }
+        }
+        if (Test-Path -LiteralPath $new) { try { Remove-OrbitItemNoFollow (Get-Item -LiteralPath $new -Force) } catch { } }
+    }
 }
 
 # ---------------------------------------------------------------- auto-update trust
@@ -1023,12 +1124,19 @@ function Install-ZabbixAgent {
     $installed = Get-InstalledProduct 'Zabbix Agent 2*'
     $msi = Resolve-ZabbixMsi
     $needMsi = $false
+    $msiRepair = $false
     if (-not $installed) {
         if (-not $msi -or -not (Test-Path -LiteralPath $msi)) { throw "Zabbix Agent 2 is not installed and no MSI was found (bin\zabbix_agent2-*-windows-amd64-openssl.msi or -ZabbixMsiPath): $msi" }
         $needMsi = $true
     } elseif ($msi -and (Test-Path -LiteralPath $msi)) {
         $newV = Get-MsiVersion $msi
         if ($newV -and $installed.Version -and ([version]$newV -gt [version]$installed.Version)) { $needMsi = $true; Write-Log "Upgrading Zabbix Agent 2 $($installed.Version) -> $newV" }
+        elseif (Test-ZabbixAgentGone) {
+            # Agent 0.7.3: Windows still lists the MSI, but its program and both services are gone (Orbit Doctor's
+            # reinstall from the local MSI): the MSI repairs itself.
+            $needMsi = $true; $msiRepair = $true
+            Write-Log "Zabbix Agent 2 $($installed.Version) is registered, but its program and service are gone: repairing it from the MSI" 'WARN'
+        }
     }
 
     if ($needMsi) {
@@ -1040,6 +1148,7 @@ function Install-ZabbixAgent {
         # SKIP=fw: do not open an inbound firewall rule (active checks only). Our config replaces the MSI one.
         $msiArgs = @('/i', "`"$msi`"", '/qn', '/norestart', "/l*v `"$msiLog`"",
                      'SERVER=127.0.0.1', "SERVERACTIVE=`"$ServerActive`"", 'SKIP=fw', 'ENABLEPATH=0')
+        if ($msiRepair) { $msiArgs += @('REINSTALL=ALL', 'REINSTALLMODE=amus') }
         Write-Log "Running msiexec for $msi"
         $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait -PassThru
         if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw "Zabbix MSI failed with exit code $($p.ExitCode) (see $msiLog)" }
@@ -1105,6 +1214,32 @@ function Install-ZabbixAgent {
         Restart-ZabbixService
         Write-Log "Zabbix Agent 2 restarted with new config (ServerActive=$ServerActive, HostMetadata=$HostMetadata, HostInterface=$HostInterface)"
     }
+}
+
+function Test-ZabbixAgentGone {
+    # Neither monitoring service (OrbitMonitor, "Zabbix Agent 2") exists and the Zabbix program is gone too.
+    foreach ($n in @('OrbitMonitor', $ZabbixService)) {
+        if (Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$n") { return $false }
+    }
+    return -not (Test-Path -LiteralPath (Join-Path (Get-ZabbixDir) 'zabbix_agent2.exe'))
+}
+
+function Save-OrbitMonitorMsiCache {
+    # Agent 0.7.3: the signed Zabbix MSI of this install stays in C:\ProgramData\Orbit\cache\monitor (SYSTEM and
+    # Administrators only) for Orbit Doctor, which reinstalls the monitoring part from it when both monitoring services
+    # are gone (this installer checks its signature again then). Only the newest one is kept. Never fails the install.
+    param([string]$Msi)
+    try {
+        if (-not $Msi -or -not (Test-Path -LiteralPath $Msi -PathType Leaf)) { return }
+        $dst = Join-Path $MonitorCacheDir (Split-Path -Leaf $Msi)
+        if ((Test-Path -LiteralPath $dst) -and (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $Msi -Algorithm SHA256).Hash) { return }
+        Assert-ZabbixMsiSignature -Path $Msi
+        if (-not (Test-Path -LiteralPath $MonitorCacheDir)) { New-Item -ItemType Directory -Path $MonitorCacheDir -Force | Out-Null }
+        Copy-Item -LiteralPath $Msi -Destination "$dst.new" -Force
+        Move-Item -LiteralPath "$dst.new" -Destination $dst -Force
+        Get-ChildItem -LiteralPath $MonitorCacheDir -Filter '*.msi' -File | Where-Object { $_.FullName -ne $dst } | ForEach-Object { try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop } catch { } }
+        Write-Log "Zabbix MSI kept for Orbit Doctor: $dst"
+    } catch { Write-Log "Zabbix MSI not kept for Orbit Doctor: $($_.Exception.Message)" 'WARN' }
 }
 
 function Invoke-OrbitWatchdogPaused {
@@ -1218,6 +1353,7 @@ function Register-OrbitTasks {
     Register-OrbitPolicyTask
     Register-OrbitLiveTask
     Register-OrbitDoorTask
+    Register-OrbitDoctorTaskStep
 
     # Signed auto-update as SYSTEM: every 15 min (the script adds a random 0-5 min wait) and 5 min after boot.
     $upd = Join-Path $ProgramDir 'updater\updater.ps1'
@@ -1395,6 +1531,19 @@ function Register-OrbitDoorTask {
         Write-Log "Scheduled task registered: $TaskPath$DoorTaskName"
         try { Start-ScheduledTask -TaskPath $TaskPath -TaskName $DoorTaskName } catch { }
     } catch { Write-Log "Task $TaskPath$DoorTaskName not registered: $($_.Exception.Message) (only PCs outside the office need it)" 'WARN' }
+}
+
+function Register-OrbitDoctorTaskStep {
+    # Orbit Doctor (agent 0.7.3, request 142) as SYSTEM: 3 minutes after start-up and every 5 minutes, 10 minutes at most,
+    # registered through the Task Scheduler's COM object (updater\OrbitTasks.ps1: the ScheduledTasks cmdlets hang when
+    # WMI hangs). Re-registered on -Upgrade too (it is never the caller). Never fails the install: the updater and Orbit
+    # Live put the task back when it is missing.
+    $ps1 = Join-Path $ProgramDir 'doctor\Orbit-Doctor.ps1'
+    if (-not (Test-Path -LiteralPath $ps1) -or -not (Get-Command Register-OrbitDoctorTask -ErrorAction SilentlyContinue)) { return }
+    try {
+        Register-OrbitDoctorTask -ProgramDir $ProgramDir
+        Write-Log "Scheduled task registered: $TaskPath$DoctorTaskName"
+    } catch { Write-Log "Task $TaskPath$DoctorTaskName not registered: $($_.Exception.Message) (the updater tries again)" 'WARN' }
 }
 
 function Invoke-OrbitDoorUninstall {
@@ -1724,11 +1873,12 @@ function Invoke-Uninstall {
     }
     try { Stop-ScheduledTask -TaskPath $TaskPath -TaskName $LiveTaskName -ErrorAction Stop } catch { }
     try { Stop-ScheduledTask -TaskPath $TaskPath -TaskName $DoorTaskName -ErrorAction Stop } catch { }
-    foreach ($t in @($HelperTaskName, $WuTaskName, $UpdateTaskName, $TrayTaskName, $PolicyTaskName, $PolicySignInTaskName, $LiveTaskName, $DoorTaskName)) {
+    # Orbit Doctor first, so it never puts back what this uninstall removes.
+    foreach ($t in @($DoctorTaskName, $InstallTaskName, $HelperTaskName, $WuTaskName, $UpdateTaskName, $TrayTaskName, $PolicyTaskName, $PolicySignInTaskName, $LiveTaskName, $DoorTaskName)) {
         try { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $t -Confirm:$false -ErrorAction Stop; Write-Log "Task removed: $t" } catch { }
     }
     Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -like '*OrbitSessionHelper.ps1*' -or $_.CommandLine -like '*OrbitLive.ps1*' -or $_.CommandLine -like '*OrbitDoor.ps1*' } |
+        Where-Object { $_.CommandLine -like '*OrbitSessionHelper.ps1*' -or $_.CommandLine -like '*OrbitLive.ps1*' -or $_.CommandLine -like '*OrbitDoor.ps1*' -or $_.CommandLine -like '*Orbit-Doctor.ps1*' } |
         ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch { } }
     Invoke-OrbitDoorUninstall
     Stop-OrbitTray -IncludeSetup   # the files in Program Files\Orbit\tray can't be removed while they run
@@ -1767,8 +1917,12 @@ if (-not (Test-IsAdmin)) { Write-Error 'Run Install-Orbit.ps1 as Administrator (
 
 try {
     if ($Uninstall) {
-        if (Test-OrbitDataDirOurs) { Open-OrbitLog }   # never write into a data folder a normal user made
+        if (Test-OrbitDataDirOurs) {
+            Open-OrbitLog   # never write into a data folder a normal user made
+            try { $script:InstallLock = [IO.File]::Open($InstallLockFile, 'OpenOrCreate', 'ReadWrite', 'None') } catch { }   # Orbit Doctor stays away
+        }
         Invoke-Uninstall
+        if ($script:InstallLock) { try { $script:InstallLock.Dispose() } catch { } }
         if ($script:UninstallStopped) { exit 3 }
         exit 0
     }
@@ -1778,6 +1932,9 @@ try {
     if ($TrustRootCa -and $UntrustRootCa) { throw 'Use -TrustRootCa or -UntrustRootCa, not both' }
     # First the data folder (made or checked, locked): installed.json is read from it only once it is ours.
     New-OrbitDataDir
+    # Agent 0.7.3: one install at a time; Orbit Doctor and the updater see the lock and never act meanwhile.
+    try { $script:InstallLock = [IO.File]::Open($InstallLockFile, 'OpenOrCreate', 'ReadWrite', 'None') }
+    catch { throw 'another Orbit install runs on this PC now (install.lock); try again when it has finished' }
     $prevPskIdentity = $null
     $prevCopy = [ordered]@{}
     if (Test-Path -LiteralPath $InstalledFile) {
@@ -1866,6 +2023,7 @@ try {
     # T12: the whole Zabbix step (the MSI, the config, the rename) runs while the watchdog is paused (its lock), so it never
     # starts a service this step stopped on purpose.
     Invoke-OrbitWatchdogPaused { Install-ZabbixAgent -ServerActive $serverActive -HostMetadata $hostMetadata -HostInterface $hostInterface -TlsSettings $tls.Text -HostName $zbxHostName }
+    Save-OrbitMonitorMsiCache -Msi (Resolve-ZabbixMsi)   # agent 0.7.3: for Orbit Doctor
     $caThumb = $null
     try { $caThumb = Set-UpdateTrust } catch { Write-Log "Auto-update setup: $($_.Exception.Message)" 'WARN' }
     try { Set-PolicyKey -HttpsPort $httpsPort } catch { Write-Log "Policy key: $($_.Exception.Message)" 'WARN' }
@@ -1873,6 +2031,15 @@ try {
     try { [void](Install-OrbitTray) } catch { Write-Log "Tray app: $($_.Exception.Message)" 'WARN' }   # the icon is optional
     Update-OrbitHelperLauncher   # T11: the helper's logon task uses Orbit.exe only when it really starts
     try { Install-MeshAgent -ServerIp $picked -HttpsPort $httpsPort } catch { Write-Log "MeshCentral agent: $($_.Exception.Message)" 'ERROR' }
+    # Agent 0.7.3: the package's MeshCentral agent stays in the local cache, so Orbit Doctor can put a removed one back.
+    if (-not $SkipMesh -and (Get-Command Save-OrbitMeshAgentCache -ErrorAction SilentlyContinue)) {
+        try {
+            $mx = Resolve-MeshAgent
+            if ($mx -and (Test-Path -LiteralPath $mx)) {
+                if ((Save-OrbitMeshAgentCache -DataDir $DataDir -Exe $mx -Source 'installer' -Version $OrbitVersion) -eq 'saved') { Write-Log 'MeshCentral agent kept for Orbit Doctor (cache\remote)' }
+            }
+        } catch { Write-Log "MeshCentral agent not kept for Orbit Doctor: $($_.Exception.Message)" 'WARN' }
+    }
     # T11: the MeshCentral agent's folder too, once its .msh shows it is Orbit's (on a first install it exists only now).
     if (Get-Command Invoke-OrbitDefenderStep -ErrorAction SilentlyContinue) {
         Invoke-OrbitDefenderStep -Mode Install -AfterMesh -Skip:$NoDefenderExclusion -Upgrade:$Upgrade -ProgramDir $ProgramDir -DataDir $DataDir -MeshService $MeshService -OrbitHosts (@($OrbitServer) + $DefaultServers)
@@ -1882,8 +2049,15 @@ try {
         try { [void](Set-OrbitMeshNames -Log { param($m, $l) Write-Log $m $(if ($l) { $l } else { 'INFO' }) }) } catch { Write-Log "MeshCentral agent names: $($_.Exception.Message)" 'WARN' }
     }
 
+    # Agent 0.7.3: Orbit Doctor re-creates a task that is gone from these copies (doctor\tasks, admin-only).
+    if (Get-Command Save-OrbitTaskBackups -ErrorAction SilentlyContinue) {
+        $nb = Save-OrbitTaskBackups -DataDir $DataDir
+        Write-Log "Task definitions saved for Orbit Doctor: $nb"
+    }
+
     # version.txt last: the updater treats it as "this version is fully installed".
     Write-TextNoBom -Path (Join-Path $ProgramDir 'version.txt') -Text $OrbitVersion
+    Complete-OrbitFolderSwap   # the files of the version before (<name>.old) are no longer needed
     $state = [ordered]@{
         version = $OrbitVersion; role = $deviceRole; port_set = $PortSet; server_ip = $picked
         # The office's public address (orbit-public-address.txt): the outside door's client (updater\OrbitDoor.ps1)
@@ -1917,5 +2091,7 @@ try {
     $failed = $_
     if (-not $script:LogReady) { try { if (Test-OrbitDataDirOurs) { Open-OrbitLog } } catch { } }   # Orbit Setup reads the reason there
     Write-Log ("FAILED: {0} (line {1})" -f $failed.Exception.Message, $failed.InvocationInfo.ScriptLineNumber) 'ERROR'
+    # Agent 0.7.3: the program files of the version before come back (version.txt still names it).
+    if (@($script:SwappedDirs).Count) { try { Undo-OrbitFolderSwap } catch { Write-Log "Putting the files back failed: $($_.Exception.Message)" 'ERROR' } }
     exit 1
 }
