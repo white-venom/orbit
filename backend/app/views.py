@@ -19,7 +19,8 @@ from .data_usage import attach_totals as attach_data_totals
 from .device_categories import ref as category_ref
 from .device_identity import copy_notes
 from .logons import logon_query, logons_out, visible_conditions
-from .models import Device, Firewall, Line, LogonEvent, RdpSession, Room
+from .antivirus_guides import assess as av_assess
+from .models import AgentUpdateStatus, Device, Firewall, Line, LogonEvent, RdpSession, Room
 from .net_purpose import internet_expected, load_index
 from .pc_user import pc_user_name
 from .providers.base import DeviceLive, FirewallLive, LineLive, Provider
@@ -27,6 +28,7 @@ from .rdp_clients import ClientIp, carried_rooms, client_ips, fleet_live, multi_
 from .remote import mesh_link
 from .schemas import (
     AntivirusBriefOut,
+    AvRiskOut,
     DeviceDetail,
     DeviceSummary,
     DeviceType,
@@ -507,7 +509,14 @@ def line_out(ln: Line, lv: LineLive | None, now: datetime | None = None) -> Line
         extra = {
             "member": ln.member,
             "segments": exl.segments(ln),
+    ups = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == d.id))
+    try:
+        raw_av = av_assess(d, ups.status if ups else None, ups.error if ups else None)
+        av_risk = AvRiskOut.model_validate(raw_av) if raw_av else None
+    except ValidationError:
+        av_risk = None
             "check_method": exl.check_method(ln),
+        av_risk=av_risk,
             "check_device_id": ln.check_device_id,
             "check_device_name": ln.check_device.hostname if ln.check_device is not None else None,
             "probe_ips": list(ln.probe_ips or []),

@@ -78,6 +78,7 @@ import { HelperTooOld } from '@/components/helper-too-old'
 import { UpdateToLatest } from '@/components/update-to-latest'
 import { UpdateHold } from '@/components/update-hold'
 import { orbitAvRows } from '@/components/orbit-av-rows'
+import { AntivirusNotice } from '@/components/antivirus-notice'
 import { linuxHardwareRows, linuxSecurityRows } from '@/components/linux-security'
 import { hasPcDataTabs, monitorsCountText } from '@/lib/pc-data'
 import { needsAgent } from '@/lib/install-agent'
@@ -576,6 +577,8 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
     // The Usage card stays in view under the pinned tabs while the right-hand cards scroll.
     <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-3">
       <SharedPcHint d={d} />
+      {/* Request 139: another antivirus on this PC may block PC Helper. */}
+      <AntivirusNotice d={d} />
       <Card className="xl:sticky xl:top-[var(--detail-top,40px)] xl:col-span-2">
         <CardHeader title="Usage" actions={<RangePicker value={range} onChange={setRange} />} />
         <CardBody className="grid grid-cols-1 gap-6 lg:grid-cols-2">

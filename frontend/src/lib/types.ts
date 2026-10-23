@@ -679,6 +679,8 @@ export interface DeviceDetail extends DeviceSummary {
   /** Can Orbit wake it again after a Sleep (lib/wake.ts); null / missing = not a PC or server with the agent. */
   wake?: WakeReadiness | null
   /** Request 142: Orbit Doctor's last report (PC Helper 0.7.3+); null / missing = not reported. */
+  /** Request 139: the antivirus on this PC and what it may do to PC Helper; null = none reported. */
+  av_risk?: import('./antivirus').AvRisk | null
   orbit_doctor?: OrbitDoctor | null
 }
 

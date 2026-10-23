@@ -1251,7 +1251,19 @@ class DeviceDetail(DeviceSummary):
     hardware: HardwareOut
     os: OsOut
     ips: list[IpOut]
+class AvRiskOut(BaseModel):
+    """Request 139: the antivirus on this PC and what it may do to PC Helper."""
+
+    name: str
+    known_product_id: str | None = None
+    third_party: bool = True
+    risk: Literal["none", "may_block", "blocked"] = "may_block"
+    seen_at: Ts | None = None
+    last_error: str | None = None
+
+
     open_ports: list[PortOut]
+    av_risk: AvRiskOut | None = None  # null = no antivirus reported
     software: list[SoftwareOut]
     security: SecurityOut
     risky_ports: list[RiskyPortOut] = Field(default_factory=list)

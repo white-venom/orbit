@@ -81,6 +81,7 @@ from .routers import clipboard as clipboard_routes
 from .routers import dashboard_ready as dashboard_ready_routes
 from .routers import device_categories as device_category_routes
 from .routers import device_map as device_map_routes
+from .routers import antivirus as antivirus_routes
 from .routers import discovery as discovery_routes
 from .routers import door as door_routes
 from .routers import duplicates as duplicate_routes
@@ -296,6 +297,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for r in (health, auth, users, overview, tree, layout, devices, rdp, lines, firewalls, networks, audit):
         app.include_router(r.router, prefix="/api")
     app.include_router(fleet_security.router, prefix="/api")
+    app.include_router(antivirus_routes.router, prefix="/api")
     app.include_router(discovery_routes.router, prefix="/api")
     app.include_router(logons_routes.router, prefix="/api")
     app.include_router(duplicate_routes.router, prefix="/api")
