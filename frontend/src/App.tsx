@@ -37,6 +37,7 @@ const LocationsPage = lazy(() => import('@/pages/locations').then((m) => ({ defa
 const StaffPage = lazy(() => import('@/pages/staff').then((m) => ({ default: m.StaffPage })))
 const AuditPage = lazy(() => import('@/pages/audit').then((m) => ({ default: m.AuditPage })))
 // Request 149: Orbit's own errors, grouped (super admins).
+const DashboardPcsPage = lazy(() => import('@/pages/dashboard-pcs').then((m) => ({ default: m.DashboardPcsPage })))
 const ServerErrorsPage = lazy(() => import('@/pages/server-errors').then((m) => ({ default: m.ServerErrorsPage })))
 const CategoriesPage = lazy(() => import('@/pages/categories').then((m) => ({ default: m.CategoriesPage })))
 const AgentUpdatesPage = lazy(() => import('@/pages/agent-updates').then((m) => ({ default: m.AgentUpdatesPage })))
@@ -326,6 +327,16 @@ function Routed() {
             <Suspense fallback={<PageFallback />}>
               <Gate superOnly>
                 <AgentUpdatesPage />
+              </Gate>
+            </Suspense>
+          }
+        />
+        <Route
+          path="admin/dashboard-pcs"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Gate superOnly>
+                <DashboardPcsPage />
               </Gate>
             </Suspense>
           }

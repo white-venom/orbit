@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, LockKeyhole, Plus, ShieldCheck, UserCog } from 'lucide-react'
 import { usePermissionCatalog, useTree, useUsers } from '@/lib/queries'
 import { api, ApiError } from '@/lib/api'
 import { SETUP_SCRIPT_URL } from '@/lib/setup-this-pc'
+import { dashboardPcApi } from '@/lib/dashboard-pcs'
 import { useAuth } from '@/lib/auth'
 import { relativeTime, absoluteTime } from '@/lib/format'
 import { hidePasswords } from '@/lib/hide-passwords'
@@ -21,6 +22,7 @@ import { StatusBadge } from '@/components/ui/status'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { OverflowList } from '@/components/overflow-list'
+import { PcPicker } from '@/components/pc-picker'
 import { ExportButton } from '@/components/export/export-button'
 
 const MAX_SUPER_ADMINS = 2
@@ -243,6 +245,25 @@ function UserDialog({
   const [active, setActive] = useState(user?.is_active ?? true)
   const [touched, setTouched] = useState(false)
   const [serverError, setServerError] = useState<string | null>(null)
+  // Request 152: "Their PC(s)": Dashboard PCs set for this person (super admins; the same setting as Admin > Dashboard PCs).
+  const mayPickPcs = me?.role === 'super_admin'
+  const theirPcs = useQuery({
+    queryKey: ['dashboard-pc-candidates', user?.id ?? 0],
+    queryFn: () => dashboardPcApi.candidates('', user?.id),
+    enabled: mayPickPcs,
+  })
+  const initialPcs = useMemo(
+    () => new Set(isNew ? [] : (theirPcs.data ?? []).filter((c) => c.on).map((c) => c.id)),
+    [isNew, theirPcs.data],
+  )
+  const [pcs, setPcs] = useState<Set<number> | null>(null)
+  const pickedPcs = pcs ?? initialPcs
+  const [pcSearch, setPcSearch] = useState('')
+  const pcRows = useMemo(() => {
+    const n = pcSearch.trim().toLowerCase()
+    const rows = (theirPcs.data ?? []).filter((c) => !n || c.hostname.toLowerCase().includes(n) || (c.primary_ip ?? '').includes(n))
+    return [...rows.filter((c) => pickedPcs.has(c.id)), ...rows.filter((c) => !pickedPcs.has(c.id))]
+  }, [theirPcs.data, pcSearch, pickedPcs])
 
   const superLimitHit = role === 'super_admin' && user?.role !== 'super_admin' && superCount >= MAX_SUPER_ADMINS
   const errors = {
@@ -257,7 +278,7 @@ function UserDialog({
   const confirmFirst = needsConfirmation(user, me?.id, role)
 
   const m = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       const body = {
         full_name: fullName.trim(),
         designation: designation.trim(),
@@ -265,10 +286,21 @@ function UserDialog({
         permissions: [...perms],
         scope: role === 'super_admin' ? { all: true, branch_ids: [], room_ids: [] } : scope,
       }
-      return isNew
+      const u = await (isNew
         ? api.createUser({ ...body, username: username.trim(), password })
         : // Only what really changed: saving a super admin's name never sends rights or access.
-          api.updateUser(user.id, staffChanges(user, { ...body, is_active: active }))
+          api.updateUser(user.id, staffChanges(user, { ...body, is_active: active })))
+      // Their PC(s): one "Confirm it's you" for the save (lib/api.ts). The account is saved even if this fails.
+      const add = [...pickedPcs].filter((id) => !initialPcs.has(id))
+      const drop = [...initialPcs].filter((id) => !pickedPcs.has(id))
+      try {
+        if (add.length) await dashboardPcApi.bulk(add, true, u.id)
+        if (drop.length) await dashboardPcApi.bulk(drop, false)
+        if (add.length || drop.length) void qc.invalidateQueries({ queryKey: ['dashboard-pcs'] })
+      } catch (e) {
+        if (!isStepUpCancelled(e)) toast.error(`Their PC(s) not saved: ${e instanceof Error ? e.message : 'error'}`)
+      }
+      return u
     },
     onSuccess: (u) => {
       if (isNew) {
@@ -380,6 +412,24 @@ function UserDialog({
           <p className="rounded-md bg-warn-soft px-3 py-2 text-sm text-warn">
             There are already {MAX_SUPER_ADMINS} super admins. Change one of them to staff first.
           </p>
+        ) : null}
+
+        {mayPickPcs ? (
+          <fieldset>
+            <legend className="mb-1 text-sm font-medium">Their PC(s)</legend>
+            <p className="mb-2 text-xs text-muted">
+              Optional. Orbit makes these PCs ready for the dashboard: the Orbit names and the Orbit certificate. A PC can be shared by
+              several people.
+            </p>
+            <Input
+              className="mb-2"
+              placeholder="Search PC name or IP"
+              aria-label="Search their PCs"
+              value={pcSearch}
+              onChange={(e) => setPcSearch(e.target.value)}
+            />
+            <PcPicker rows={pcRows} picked={pickedPcs} onChange={setPcs} loading={theirPcs.isLoading} />
+          </fieldset>
         ) : null}
 
         {role === 'super_admin' ? (

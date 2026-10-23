@@ -61,6 +61,7 @@ import { DeviceControls } from '@/components/device-controls'
 import { DeviceCategoryChip } from '@/components/device-category'
 import { PlacementChip } from '@/components/placement-dialog'
 import { RemoteLinkChip } from '@/components/remote-link-chip'
+import { DashboardPcChip } from '@/components/dashboard-pc'
 import { DeviceAssignmentCard } from '@/components/device-assignment-card'
 import { AccessHistoryCard } from '@/components/access-history-card'
 import { DiskHealthCard } from '@/components/disk-health-card'
@@ -386,6 +387,8 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
               {d.state === 'approved' ? <PlacementChip deviceId={d.id} /> : null}
               {/* Remote control should work here but doesn't: why, and "Repair remote control" (T7). */}
               {d.state === 'approved' ? <RemoteLinkChip d={d} /> : null}
+              {/* Request 152: Dashboard PC (Ready / Waiting / Failed), only while it is on. */}
+              <DashboardPcChip d={d} />
             </>
           )}
           {/* What the PC is used for (Admin › Categories); a click changes it (devices.manage). */}
