@@ -82,7 +82,7 @@
 | O93 | Request 149d: Admin > Server errors page: grouped errors with a count, kept always, search, admin delete (audit-logged) | lead | after 148 | REQ-149 |
 | O94 | Request 149e: Orbit health alert when server errors pile up; Telegram alert in Phase 5 | lead | O93; Phase 5 for Telegram | REQ-149 |
 | O95 | Request 149f: tests and scans on GitHub for release branches and nightly | lead | after O90, O91 | REQ-149 |
-| O96 | Request 149g: security test from the office LAN (ZAP + port scan) with a report; an outside firm before rollout | lead, then the user for the firm | after O93 | REQ-149 |
+| O96 | Request 149g: security test from the office LAN (ZAP + port scan) with a report; an outside firm before rollout | lead, then the user for the firm | after the final end-to-end test (request 121; user, 23 Oct) | REQ-149 |
 | O44 | Idea: when one browser's policy key is refused, still apply the other browsers | lead | user wants it | RESUME "Open, not built" |
 | O45 | Optional: the dashboard's own `/get` page in the new night-sky look | lead | user wants it | REQUESTS "What we had missed" |
 | O42 | At the department rollout: VM `orbit-live` (6 vCPU, 10 GB, 150 GB) and move the data | lead + user | rollout decision | BR-4 |
