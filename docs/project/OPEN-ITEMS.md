@@ -84,12 +84,13 @@
 | O102 | Request 151d: events on Linux (USB plugged in, hardware change: orbit.events) | lead | O99 | REQ-151 |
 | O103 | Request 151e: trading-line and outside-line checker on Linux (orbit.linecheck, orbit.outside) | lead | O99 | REQ-151 |
 | O104 | Request 151f: uninstall protection on Linux (reason / one-time code, as request 147) | lead | O99 (last part of Phase 5) | REQ-151 |
-| O90 | Request 149a: secret check before every commit (blocks passwords and keys) | lead | after 0.6.17 | REQ-149 |
-| O91 | Request 149b: library security scan before every release (Python, dashboard, Docker images) | lead | after 0.6.17 | REQ-149 |
-| O92 | Request 149c: remove old Docker images and build cache after each deploy, keep last-good (frees about 7 GB) | lead | after 0.6.17 | REQ-149 |
+| O90 | Request 149a: secret check before every commit (blocks passwords and keys). **✅ 23 Oct on main (e50221a): gitleaks hook, no real secret in the repo or its history** | lead | done; close after a week of use | REQ-149 |
+| O91 | Request 149b: library security scan before every release (Python, dashboard, Docker images). **✅ 23 Oct on main: Test-OrbitDependencies.ps1; Python 0 and dashboard 0 findings; images: see O105** | lead | done | REQ-149 |
+| O92 | Request 149c: remove old Docker images and build cache after each deploy (frees about 7 GB). **✅ 23 Oct on main: step 6 of Update-OrbitVM.ps1; first real run with the 0.6.18 deploy** | lead | 0.6.18 deploy | REQ-149 |
 | O93 | Request 149d: Admin > Server errors page: grouped errors with a count, kept always, search, admin delete (audit-logged) | lead | after 148 | REQ-149 |
 | O94 | Request 149e: Orbit health alert when server errors pile up; Telegram alert in Phase 5 | lead | O93; Phase 5 for Telegram | REQ-149 |
 | O95 | Request 149f: tests and scans on GitHub for release branches and nightly | lead | after O90, O91 | REQ-149 |
+| O105 | Request 149b found fixable HIGH / CRITICAL holes in the stack's images (23 Oct): MeshCentral 1.2.6 (3 critical: proxy-addr, handlebars), postgres:16-alpine (1 critical, Go), syslog-ng (2 critical, certifi), zabbix-web, zabbix-agent2, caddy (high). Fix: pin newer image versions, test, deploy; n8n not scanned (Docker Hub limit) | lead | after 0.6.18; MeshCentral upgrade after hours | REQ-149 |
 | O96 | Request 149g: security test from the office LAN (ZAP + port scan) with a report; an outside firm before rollout; scope and rules in SECURITY-TEST-PLAN.md | lead, then the user for the firm | after the final end-to-end test (request 121; user, 23 Oct) | REQ-149 |
 | O44 | Idea: when one browser's policy key is refused, still apply the other browsers | lead | user wants it | RESUME "Open, not built" |
 | O45 | Optional: the dashboard's own `/get` page in the new night-sky look | lead | user wants it | REQUESTS "What we had missed" |

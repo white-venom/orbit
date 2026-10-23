@@ -277,7 +277,9 @@ Orbit/
     │                      (the public Vercel page from web/setup-site/), New-OrbitLinuxInstaller.ps1 (the Linux
     │                      agent tarball, -Upload); Test-OrbitFirewall.ps1 (read-only: can Orbit reach a firewall's
     │                      SNMP and API?); Test-OrbitOpenItems.ps1 (read-only: every open doc row is on
-    │                      OPEN-ITEMS.md?); zabbix/orbit-linux-template.yaml = the "Orbit Linux" template
+    │                      OPEN-ITEMS.md?); Test-OrbitSecrets.ps1 + Install-OrbitGitHooks.ps1 (gitleaks secret check,
+    │                      blocks a commit; config .gitleaks.toml), Test-OrbitDependencies.ps1 (pip-audit, npm audit,
+    │                      Trivy image scan before a release); zabbix/orbit-linux-template.yaml = the "Orbit Linux" template
     ├── docker-compose.yml The stack: Postgres, Zabbix, MeshCentral, backend, Caddy, n8n (later)
     │                      (0.5.0: MeshCentral pinned to 1.2.6 through MESHCENTRAL_IMAGE; vm/bootstrap.sh sets it)
     ├── caddy/ meshcentral/ postgres/ syslog/ zabbix/ backup/   Config for each service; meshcentral/web/public/scripts/
