@@ -101,8 +101,8 @@
 | O113 | Remove the two leftover Pending rows WIN-OPH23S8CQ93 (733) and DESKTOP-3M2L8UG (732) (or let 0.6.18 retire them) | the user | — | REQ-156 |
 | O114 | Request 157 (0.6.18): antivirus notice on the device page (what it may affect, what happened, full guide) + an Antivirus guides page for 14 products; Setup's warning with PC Helper 0.7.4 | lead | building | REQ-157 |
 | O115 | An OV code-signing certificate (~$220/yr; Microsoft Artifact Signing isn't open to Indian companies): before the office-wide rollout, the user buys it | user | rollout decision | REQ-157 |
-| O116 | Request 158: switch "Pilot blocks" downloads to Report only (10 office PCs had all downloads blocked) | the user (4 clicks) | — | REQ-158 |
-| O117 | Request 158: restriction changes (the user will list them; suggested: warn when approving into a room with enforced blocks, downloads default Report only, pilot enforcement per picked PC) | lead | the user's list | REQ-158 |
+| O116 | Request 158: move room UG-103 SISL from "Pilot blocks" to "Standard office" (10 office PCs had downloads, USB, phones blocked) | the user (Control > Restrictions) | — | REQ-158 |
+| O117 | Request 158: every restriction Report only by default; enforce only on PCs switched on one by one; notice at approval (feature/report-default) | lead | building | REQ-158 |
 | O96 | Request 149g: security test from the office LAN (ZAP + port scan) with a report; an outside firm before rollout; scope and rules in SECURITY-TEST-PLAN.md | lead, then the user for the firm | after the final end-to-end test (request 121; user, 23 Oct) | REQ-149 |
 | O44 | Idea: when one browser's policy key is refused, still apply the other browsers | lead | user wants it | RESUME "Open, not built" |
 | O45 | Optional: the dashboard's own `/get` page in the new night-sky look | lead | user wants it | REQUESTS "What we had missed" |

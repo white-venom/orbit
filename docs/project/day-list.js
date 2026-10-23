@@ -53,7 +53,8 @@ window.ORBIT_DAY_LIST = {
     { n: 44, ask: 'GitHub permission for the tests', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Done with your code' },
     { n: 45, ask: 'Sign PC Helper 0.7.3 and import the Zabbix templates', done: 'Yes', testing: 'Yes', live: 'In progress', where: 'Rolling out; 2 PCs failed (the 360 PC; WIN-LPVG9A2P1IB, held)' },
     { n: 46, ask: 'Host Guard on the Orbit PC (what it is, how to run it)', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Installed 14:54, all good' },
-    { n: 48, ask: 'Downloads blocked on 10 PCs: turn on asap, report only by default', done: 'In progress', testing: 'Not started', live: 'Not started', where: 'You switch Pilot blocks > Downloads to Report only (4 clicks); then the restriction changes (request 158)' },
+    { n: 48, ask: 'Downloads blocked on 10 PCs: turn on asap, report only by default', done: 'In progress', testing: 'Not started', live: 'Not started', where: 'You move room UG-103 SISL to Standard office (Control > Restrictions)' },
+    { n: 49, ask: 'Every restriction Report only by default on every PC; enforce only per PC', done: 'In progress', testing: 'Not started', live: 'Not started', where: 'Next server release (request 158)' },
     { n: 47, ask: 'VINAY and PANKAJ approved; the 2 leftover rows removed', done: 'Yes', testing: 'Not needed', live: 'Yes', where: 'Done by you' }
   ],
   waiting_on_you: [
