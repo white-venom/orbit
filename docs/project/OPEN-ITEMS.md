@@ -76,6 +76,8 @@
 | O87 | Request 146 (server 0.6.17): "Update to latest" on the PC page (type `update`, runs now even on a trading PC, audited; the PC's users get a message first) + the 0.6.17 fixes: one PC's failure never pauses the rollout, the Repair script's schtasks bug, https://<IP> without a name warning | lead | building | REQ-146 |
 | O88 | Request 147 (PC Helper 0.7.4): one "Orbit" uninstall entry (Zabbix + Mesh entries hidden; removes everything; admin only); the uninstaller reports "Orbit removed by <user>" (critical alert); removed by hand → "Orbit agent missing on a PC on the network"; a required reason; the setting "Allow PC Helper uninstall without approval" (off → a one-time uninstall code from the PC page) | lead | after 0.7.3 | REQ-147 |
 | O89 | Request 148 (server 0.6.18): an "Orbit server" card on the Overview: VM CPU / RAM / disk, database sizes, the host's C: / E: free space, RAM per part; amber / red levels and an Orbit health alert before disk or RAM runs out | lead | after 0.6.17 | REQ-148 |
+| O97 | Request 150 (server 0.6.18): the rollout count names the PCs still in Pending ("8 of 21 updated (4 waiting in Pending)") with a link | lead | after 0.6.17 | REQ-150 |
+| O98 | Approve or remove the 4 new PCs in Pending (DESKTOP-17G7GBH, -6NE5KVG, -FK0LGJE, -LCBBNCH) | the user | none | REQ-150 |
 | O90 | Request 149a: secret check before every commit (blocks passwords and keys) | lead | after 0.6.17 | REQ-149 |
 | O91 | Request 149b: library security scan before every release (Python, dashboard, Docker images) | lead | after 0.6.17 | REQ-149 |
 | O92 | Request 149c: remove old Docker images and build cache after each deploy, keep last-good (frees about 7 GB) | lead | after 0.6.17 | REQ-149 |
