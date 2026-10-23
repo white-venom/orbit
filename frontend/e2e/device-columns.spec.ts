@@ -10,6 +10,7 @@ import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, moreFilter, 
 // "User (from PC helper)" in Columns), shows from 1536 px: with real names it doesn't fit the 1440 px card.
 const DEFAULT_HEADERS = ['Hostname', 'Status', 'Branch → Room', 'IP', 'Internet', 'Last used']
 const WIDE_DEFAULT_HEADERS = [...DEFAULT_HEADERS, 'User']
+const FULL_HD_DEFAULT_HEADERS = [...WIDE_DEFAULT_HEADERS, 'PC specs', 'Antivirus'] // from 1920 px (request 161)
 
 function table(page: Page) {
   return page.getByRole('table', { name: 'Devices' })
@@ -65,7 +66,7 @@ test.describe('Device list columns', () => {
     expect(fit.scroll, `table ${fit.scroll}px in a ${fit.client}px card (${fit.widths})`).toBeLessThanOrEqual(fit.client + 1)
     await expectNoOverflow(page, 'devices 1440')
 
-    const button = page.getByRole('button', { name: /^Columns: 7 of \d+ shown$/ })
+    const button = page.getByRole('button', { name: /^Columns: 9 of \d+ shown$/ })
     // The total comes from the column registry (other columns may be added later).
     const total = Number((await button.getAttribute('aria-label'))?.match(/of (\d+)/)?.[1])
     expect(total).toBeGreaterThanOrEqual(20)
@@ -80,7 +81,8 @@ test.describe('Device list columns', () => {
     await expectEnglishOnly(page, 'columns menu')
 
     // Several picks in one go: the menu stays open.
-    for (const name of ['Brand', 'Processor', 'RAM', 'Storage', 'Antivirus', 'Windows activation'])
+    // PC specs and Antivirus are in the default set (request 161): they stay ticked.
+    for (const name of ['Brand', 'Processor', 'RAM', 'Storage', 'Windows activation'])
       await menu.getByRole('menuitemcheckbox', { name, exact: true }).click()
     await menu.getByRole('menuitemcheckbox', { name: 'Internet', exact: true }).click()
     await expect(menu.getByRole('menuitemcheckbox', { name: 'Internet', exact: true })).toHaveAttribute('aria-checked', 'false')
@@ -93,7 +95,7 @@ test.describe('Device list columns', () => {
     await expect(page.getByRole('button', { name: /^Columns: \d+ of \d+ shown$/ })).toBeFocused() // focus goes back
 
     // A picked set shows every chosen column at every width, so the helper's User shows too.
-    const picked = [...DEFAULT_HEADERS.filter((h) => h !== 'Internet'), 'User', 'Brand', 'Model', 'Processor', 'RAM', 'Storage', 'Antivirus', 'Windows activation']
+    const picked = [...DEFAULT_HEADERS.filter((h) => h !== 'Internet'), 'User', 'PC specs', 'Brand', 'Model', 'Processor', 'RAM', 'Storage', 'Antivirus', 'Windows activation']
     expect(await headers(page)).toEqual(picked)
     await expect(page.getByRole('button', { name: `Columns: ${picked.length} of ${total} shown` })).toBeVisible()
 
@@ -123,10 +125,20 @@ test.describe('Device list columns', () => {
     await expect(page).toHaveURL(/antivirus=off/)
     await settle(page)
     // Retrying check: the previous rows stay on screen until the filtered list arrives (a one-time read saw them).
-    // The Antivirus cell itself says "Antivirus off" (request 107; not "Offline" in the status column).
+    // The Antivirus cell names the product and says "Off" (not "Offline" as in the status column).
     await expect(rows).not.toHaveCount(0)
-    await expect(rows.filter({ hasNot: page.getByRole('cell', { name: 'Antivirus off', exact: true }) })).toHaveCount(0)
+    await expect(rows.filter({ hasNot: page.getByRole('cell', { name: /\sOff$/ }) })).toHaveCount(0)
     await (await moreFilter(page, 'Antivirus')).selectOption('')
+    await settle(page)
+
+    // Request 161: PC specs line and the "May block Orbit" filter (the demo has 360 and Quick Heal PCs).
+    await expect(table(page).locator('tbody tr').first().getByRole('cell', { name: /GB RAM/ })).toBeVisible()
+    await (await moreFilter(page, 'May block Orbit')).selectOption('may_block')
+    await expect(page).toHaveURL(/av_risk=may_block/)
+    await settle(page)
+    await expect(rows.filter({ hasText: 'BR1-R2-PC08' })).toContainText('360 Total Security')
+    await expect(rows.filter({ hasText: 'HO-R2-PC15' })).toContainText('Quick Heal')
+    await (await moreFilter(page, 'May block Orbit')).selectOption('')
     await settle(page)
 
     // Remembered per browser.
@@ -240,6 +252,16 @@ test.describe('Device list columns', () => {
       expect(await headers(page)).toEqual(WIDE_DEFAULT_HEADERS)
       const fit = await tableFit(page)
       expect(fit.scroll, `table ${fit.scroll}px in a ${fit.client}px card (${fit.widths})`).toBeLessThanOrEqual(fit.client + 1)
+      // Full HD (1920 px): PC specs and Antivirus join the default set, and it still fits.
+      await page.setViewportSize({ width: 1920, height: 1000 })
+      await page.reload()
+      await settle(page)
+      expect(await headers(page)).toEqual(FULL_HD_DEFAULT_HEADERS)
+      const fit2 = await tableFit(page)
+      expect(fit2.scroll, `table ${fit2.scroll}px in a ${fit2.client}px card (${fit2.widths})`).toBeLessThanOrEqual(fit2.client + 1)
+      await page.setViewportSize({ width: 1600, height: 900 })
+      await page.reload()
+      await settle(page)
       // Search by what was typed in the helper: the user, the name, the department.
       for (const q of ['ramaswamy', 'dealer desk seven', 'back office']) {
         await page.getByRole('textbox', { name: 'Search devices' }).fill(q)
@@ -253,14 +275,16 @@ test.describe('Device list columns', () => {
       await menu.getByRole('menuitemcheckbox', { name: 'Name (from PC helper)', exact: true }).click()
       await menu.getByRole('menuitemcheckbox', { name: 'Department', exact: true }).click()
       await page.keyboard.press('Escape')
-      expect(await headers(page)).toEqual([...WIDE_DEFAULT_HEADERS, 'Name (PC helper)', 'Department'])
+      // (PC specs and Antivirus are default columns too, so a picked set keeps them at every width.)
+      const pickedHelper = [...WIDE_DEFAULT_HEADERS, 'Name (PC helper)', 'Department', 'PC specs', 'Antivirus']
+      expect(await headers(page)).toEqual(pickedHelper)
       await expect(row).toContainText('Dealer desk seven')
       await expect(row).toContainText('Back office')
 
       // A picked set shows its columns at 1440 px too (the table scrolls inside its card, never the page).
       await page.setViewportSize({ width: 1440, height: 900 })
       await page.waitForTimeout(300)
-      expect(await headers(page)).toEqual([...WIDE_DEFAULT_HEADERS, 'Name (PC helper)', 'Department'])
+      expect(await headers(page)).toEqual(pickedHelper)
 
       // Empty values show a dash; the column sorts.
       await page.getByRole('textbox', { name: 'Search devices' }).fill('HO-R1-PC01')

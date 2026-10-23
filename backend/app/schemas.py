@@ -481,6 +481,16 @@ class AntivirusBriefOut(BaseModel):
     # ok / outdated / off; none = the agent reported no antivirus product; not_reported = no security report yet.
     state: AntivirusState
     name: str | None = None
+    # none = Windows Defender only (or no product); may_block = another product is on and may block PC Helper.
+    # (The device page also has "blocked", which needs the PC's last update result: not loaded for the list.)
+    risk: Literal["none", "may_block"] = "none"
+
+
+class SpecsOut(BaseModel):
+    """The list's "PC specs" column: one short line, and the full details for the hover."""
+
+    line: str
+    details: list[str] = []
 
 
 class WindowsActivationOut(BaseModel):
@@ -610,6 +620,7 @@ class DeviceSummary(BaseModel):
     ram_gb: float | None = None
     storage_total_gb: float | None = None  # sum of the fixed disks
     storage_free_gb: float | None = None
+    specs: SpecsOut | None = None  # request 161: "Core i5-10400 · 8 GB RAM · 256 GB SSD · Windows 10 Pro"
     antivirus: AntivirusBriefOut | None = None
     windows_activation: WindowsActivationOut | None = None
     # Connected monitors: the EDID count from orbit.inventory, else the most screens any signed-in session reports

@@ -17,6 +17,7 @@ from .. import access_history, audit, device_identity, rdp_clients, risk, wake
 from .. import agent_updates as au
 from .. import device_categories as dc
 from .. import setup as orbit_setup
+from ..antivirus_guides import list_brief as av_list_brief
 from ..data_usage import DATA_SORTS, DeviceSort
 from ..data_usage import sort_value as data_sort_value
 from ..db import LIKE_ESCAPE, contains_pattern
@@ -227,6 +228,8 @@ def list_devices(
     not_reported: NotReported | None = None,
     activation: ActivationFilter | None = None,
     antivirus: AntivirusState | None = None,
+    # may_block = another antivirus than Windows Defender is on (request 139/161); no database query per row.
+    av_risk: Literal["may_block"] | None = None,
     network: str | None = None,
     sort: DeviceSort | None = None,
     category_id: Annotated[int | None, Query(ge=0)] = None,  # 0 = devices without a category
@@ -276,6 +279,8 @@ def list_devices(
     # Only Windows devices with the Orbit agent report these (switches, printers, agentless PCs never match).
     if antivirus is not None:
         devices = [d for d in devices if reports_windows_state(d) and risk.antivirus_state(d.security) == antivirus]
+    if av_risk is not None:
+        devices = [d for d in devices if reports_windows_state(d) and av_list_brief(d)[1] == av_risk]
     if activation is not None:
         devices = [d for d in devices if reports_windows_state(d) and _activation_group(d) == activation]
     if net is not None:

@@ -233,6 +233,7 @@ export interface DeviceSummary {
   /** Sum of the fixed disks. */
   storage_total_gb?: number | null
   storage_free_gb?: number | null
+  specs?: PcSpecs | null
   antivirus?: AntivirusBrief | null
   windows_activation?: WindowsActivation | null
   /** Connected monitors: the EDID count, else the most screens any session reports; null = not known (older backends: missing). */
@@ -342,6 +343,14 @@ export type AntivirusState = 'ok' | 'outdated' | 'off' | 'none' | 'not_reported'
 export interface AntivirusBrief {
   state: AntivirusState
   name: string | null
+  /** may_block = another product than Windows Defender is on (older backends: missing). */
+  risk?: 'none' | 'may_block'
+}
+
+/** The Devices list's "PC specs" column: a short line, and the full details for the hover. */
+export interface PcSpecs {
+  line: string
+  details: string[]
 }
 
 export type ActivationStatus = 'licensed' | 'unlicensed' | 'grace' | 'notification' | 'unknown'

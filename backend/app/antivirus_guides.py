@@ -255,6 +255,18 @@ def match(name: str | None) -> dict[str, Any] | None:
     return None
 
 
+def list_brief(d: Any) -> tuple[str | None, str]:
+    """(product name, "none" | "may_block") for the Devices list: no database query, so "blocked" (it needs the PC's
+    last update result) is left to the device page. Windows Defender alone is "none"."""
+    from .agent_auto import antivirus_name
+
+    name = antivirus_name(d)
+    if not name:
+        return None, "none"
+    g = match(name)
+    return name, "none" if g is not None and g["id"] == "defender" else "may_block"
+
+
 def assess(d: Any, update_status: str | None, update_error: str | None) -> dict[str, Any] | None:
     """The antivirus risk of one PC for the device page; None when the PC reports no antivirus at all.
 

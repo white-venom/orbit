@@ -19,7 +19,9 @@ from .data_usage import attach_totals as attach_data_totals
 from .device_categories import ref as category_ref
 from .device_identity import copy_notes
 from .logons import logon_query, logons_out, visible_conditions
+from . import pc_specs
 from .antivirus_guides import assess as av_assess
+from .antivirus_guides import list_brief as av_list_brief
 from .models import AgentUpdateStatus, Device, Firewall, Line, LogonEvent, RdpSession, Room
 from .net_purpose import internet_expected, load_index
 from .pc_user import pc_user_name
@@ -327,11 +329,15 @@ def _inventory_fields(d: Device) -> dict[str, Any]:
         "storage_total_gb": round(sum(float(x["size_gb"]) for x in disks), 1) if disks else None,
         "storage_free_gb": round(sum(_num_or_none(x.get("free_gb")) or 0.0 for x in disks), 1) if disks else None,
     }
+    machine = " ".join(t for t in (_hw_text(hw.get("manufacturer")), _hw_text(hw.get("model"))) if t)
+    out["specs"] = pc_specs.build(hw, d.os, machine or None)
     if reports_windows_state(d):
         av = d.security.get("antivirus") if isinstance(d.security, dict) else None
+        av_name, av_risk = av_list_brief(d)
         out["antivirus"] = AntivirusBriefOut(
             state=risk.antivirus_state(d.security),
-            name=_clean_text(av.get("name")) if isinstance(av, dict) else None,
+            name=_clean_text(av_name or (av.get("name") if isinstance(av, dict) else None)),
+            risk=av_risk,  # type: ignore[arg-type]
         )
         wa = activation_detail(d)
         out["windows_activation"] = WindowsActivationOut(status=wa.status, channel=wa.channel) if wa else None
