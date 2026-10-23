@@ -93,6 +93,7 @@ from .routers import restriction_requests as restriction_request_routes
 from .routers import retention as retention_routes
 from .routers import signing as signing_routes
 from .routers import update_now as update_now_routes
+from .routers import update_to_latest as update_to_latest_routes
 from .secret_rekey import rekey_secrets
 from .security import LoginLimiter, SecretBox, TotpReplayGuard
 from .totp_secrets import encrypt_plain_secrets as encrypt_plain_totp_secrets
@@ -292,6 +293,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(logons_routes.router, prefix="/api")
     app.include_router(duplicate_routes.router, prefix="/api")
     app.include_router(update_now_routes.router, prefix="/api")
+    app.include_router(update_to_latest_routes.router, prefix="/api")
     app.include_router(restart_services_routes.router, prefix="/api")
     # Repair PC Helper (request 142; importing it registers the job handler).
     app.include_router(helper_repair_routes.router, prefix="/api")

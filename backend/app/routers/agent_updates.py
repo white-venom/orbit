@@ -197,7 +197,8 @@ def _offer_for(
     rollout = au.governing_rollout(au.load_rollouts(db), device, plat)
     offer = au.decide_offer(rollout, version, now, au.package_dirs(settings))
     # ---- T1b: trading PCs update only outside market hours (every rollout, manual or automatic) ----
-    if offer.update and au.market_hold(db, device, now):
+    # Request 146: not for a PC an admin chose "Update to latest" for (au.hold_overridden): that one runs now.
+    if offer.update and au.market_hold(db, device, now) and not au.hold_overridden(db, device, now):
         offer = au.Offer(False, "market_hours", offer.version)
     # ---- end T1b ----
     return rollout, offer

@@ -73,6 +73,7 @@ import { ActivityTab } from '@/components/pc-activity'
 import { EventsTab } from '@/components/pc-events'
 import { pcHardwareRows, pcSecurityRows } from '@/components/pc-hardware'
 import { HelperTooOld } from '@/components/helper-too-old'
+import { UpdateToLatest } from '@/components/update-to-latest'
 import { orbitAvRows } from '@/components/orbit-av-rows'
 import { linuxHardwareRows, linuxSecurityRows } from '@/components/linux-security'
 import { hasPcDataTabs, monitorsCountText } from '@/lib/pc-data'
@@ -630,7 +631,18 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
                   ),
                 ],
                 ['Logged in', <LoggedInValue key="li" d={d} onShowUsers={onShowUsers} missing={nobody ? <Missing>No one</Missing> : miss} />],
-                ['Agent', d.agent_version ?? <Missing>{d.discovered_by && d.discovered_by !== 'agent' ? 'No Orbit agent' : 'Version not reported yet'}</Missing>, !!d.agent_version],
+                [
+                  'Agent',
+                  d.agent_version ? (
+                    // Request 146: "Update to latest" when this PC runs an older PC Helper than new installs get.
+                    <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="font-mono">{d.agent_version}</span>
+                      <UpdateToLatest d={d} />
+                    </span>
+                  ) : (
+                    <Missing>{d.discovered_by && d.discovered_by !== 'agent' ? 'No Orbit agent' : 'Version not reported yet'}</Missing>
+                  ),
+                ],
               ]}
             />
           </CardBody>

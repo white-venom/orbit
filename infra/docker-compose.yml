@@ -322,6 +322,9 @@ services:
       ORBIT_SITE_NAME: ${ORBIT_SITE_NAME:-orbit}
       # Host LAN IPs the dashboard also answers on (comma-separated), e.g. https://192.168.5.67:8443
       ORBIT_HOST_IPS: ${ORBIT_HOST_IPS:-192.168.5.67, 192.168.72.67}
+      # The certificate for a browser that opens the dashboard by IP (it sends no host name): the main LAN IP,
+      # so https://192.168.5.67:8443 shows no name warning (user, 23 Oct 2026). Names (orbit, mesh.orbit) unchanged.
+      ORBIT_DEFAULT_SNI: ${ORBIT_DEFAULT_SNI:-192.168.5.67}
       MESH_SITE_NAME: ${MESH_SITE_NAME:-mesh.orbit}
       # internal = Caddy's own short-lived certificate for mesh.orbit; file = the fixed certificate in
       # /opt/orbit/mesh-cert (bootstrap.sh switches to file once it exists; docs/security-review.md, N1)

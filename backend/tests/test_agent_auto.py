@@ -394,26 +394,31 @@ def test_no_rollback_offer_below_the_service_rename(app_client: TestClient) -> N
 def test_failures_block_then_pause_and_resume_accepts_them(app_client: TestClient) -> None:
     c = app_client
     register(c, "0.3.0")
-    p1, p2, p3 = (pick_device(c, i) for i in range(3))
-    configure(c, pilot_device_ids=[p1.id, p2.id, p3.id], max_failures=2, min_successes=1)
+    p1, p2, p3, p4 = (pick_device(c, i) for i in range(4))
+    configure(c, pilot_device_ids=[p1.id, p2.id, p3.id, p4.id], max_failures=2, min_successes=1)
     t0 = au.utcnow()
     step(c, t0)
     report(c, [p1.id], "0.3.0", at=t0)
     report(c, [p2.id], "0.3.0", status="failed", at=t0)
-    # One failure: below the limit, so no pause, but the stage doesn't move on.
+    # One PC failing: its own trouble, logged under "needs a look"; no pause and the stage isn't held.
+    page = next(p for p in auto_page(c)["platforms"] if p["platform"] == "windows")["run"]
+    assert [x["hostname"] for x in page["needs_look"]] == [p2.hostname] and page["failed"] == []
+    # The same error on two PCs: a likely bad release, so the stage waits (no pause yet).
+    report(c, [p3.id], "0.3.0", status="failed", at=t0)
     step(c, t0 + timedelta(hours=30))
     run = run_of(c)
     assert run.status == "running" and run.stage == "pilot"
     why = next(p for p in auto_page(c)["platforms"] if p["platform"] == "windows")["run"]["why"]
     assert "failed" in why and p2.hostname in why
-    # Two failures: it pauses itself, its rollouts pause, and an alert says why.
-    report(c, [p3.id], "0.3.0", status="failed", at=t0)
+    # The same error on three PCs: it pauses itself, its rollouts pause, and an alert says why.
+    report(c, [p4.id], "0.3.0", status="failed", at=t0)
     step(c, t0 + timedelta(hours=31))
     run = run_of(c)
     assert (
         run.status == "paused"
         and run.paused_by == "Automatic updates"
-        and "2 devices failed" in (run.pause_reason or "")
+        and "3 devices failed" in (run.pause_reason or "")
+        and "the same way" in (run.pause_reason or "")
     )
     assert all(r.paused for r in rows_of(c, run.id))
     reset_limits(c)
@@ -425,7 +430,7 @@ def test_failures_block_then_pause_and_resume_accepts_them(app_client: TestClien
     r = c.post("/api/agent-updates/auto/windows/resume")
     assert r.status_code == 200, r.text
     run = run_of(c)
-    assert run.status == "running" and sorted(run.accepted_failures) == sorted([p2.id, p3.id])
+    assert run.status == "running" and sorted(run.accepted_failures) == sorted([p2.id, p3.id, p4.id])
     assert not any(r.paused for r in rows_of(c, run.id))
     with sm(c)() as db:
         assert db.scalar(select(Alert).where(Alert.rule == "agent.update_paused")).status == "resolved"  # type: ignore[union-attr]
@@ -466,14 +471,17 @@ def test_failures_the_pc_caused_never_pause_the_run(app_client: TestClient) -> N
     assert set(looks) == {p1.hostname, p2.hostname, p3.hostname} and run["failed"] == []
     assert "cut off" in looks[p1.hostname] and "disk is full" in looks[p3.hostname]
     assert "360 Total Security" in looks[p2.hostname]
-    # A real failure still counts.
+    # Another failure on one PC only: logged as that PC's trouble too, the run goes on (the user, 23 Oct 2026).
     with sm(c)() as db:
         row = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == p1.id))
         assert row is not None
         row.error = "Install-Orbit.ps1 -Upgrade exited with 1: Zabbix Agent 2 did not start"
         db.commit()
     step(c, t0 + timedelta(minutes=10))
-    assert run_of(c).status == "paused"
+    assert run_of(c).status == "running"
+    run = next(p for p in auto_page(c)["platforms"] if p["platform"] == "windows")["run"]
+    looks = {x["hostname"]: x["reason"] for x in run["needs_look"]}
+    assert "failed on this PC only" in looks[p1.hostname] and run["failed"] == []
 
 
 def test_a_refused_package_pauses_at_once(app_client: TestClient) -> None:
@@ -535,8 +543,7 @@ def test_a_paused_run_stays_paused_when_turned_off_and_on(app_client: TestClient
     configure(c, pilot_device_ids=[p1.id], max_failures=1)
     t0 = au.utcnow()
     step(c, t0)
-    report(c, [p1.id], "0.3.0", status="failed", at=t0)
-    step(c, t0)
+    c.post("/api/agent-updates/auto/windows/pause")  # paused by hand (one PC failing never pauses it any more)
     assert run_of(c).status == "paused"
     configure(c, enabled=False, pilot_device_ids=[p1.id])
     step(c, t0)

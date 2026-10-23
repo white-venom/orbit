@@ -75,6 +75,9 @@ DEFAULTS: dict[str, Any] = {
     # Trading PCs (a category "protected during market hours", or an address on a trading network) get agent updates
     # only outside market hours, manual rollouts included (app/agent_updates.py market_hold).
     "agent.market_hours_guard": True,
+    # Request 146: PCs an admin chose "Update to latest" for skip that hold for an hour (device id -> end time, ISO;
+    # app/agent_updates.py hold_overridden). Written only by app/update_to_latest.py.
+    "agent.hold_override": {},
     # Days each kind of history is kept before the nightly clean-up deletes it (app/retention.py; Settings > Data
     # kept, super admins). A kind missing from a stored value keeps its default.
     "retention.days": {

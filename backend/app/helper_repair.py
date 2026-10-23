@@ -131,11 +131,22 @@ function Say([string]$Status, [string]$Detail) {
     [Console]::Out.WriteLine('ORBIT-REPAIR|' + $Status + '|' + $d)
 }
 function Test-Blocked([string]$Text) { return ($Text -match '(?i)denied|virus|unwanted software|blocked|quarantin|not have permission') }
+# schtasks.exe writes "ERROR: ..." to stderr (e.g. a task that doesn't exist on an older PC Helper). Under
+# $ErrorActionPreference = 'Stop', Windows PowerShell 5.1 turns that stderr line into a terminating error, which
+# stopped every repair on 22 Oct 2026. Native calls run with 'Continue' and are judged by their exit code.
+function Invoke-Sch([string[]]$ArgList) {
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $o = & schtasks.exe @ArgList 2>&1 | ForEach-Object { [string]$_ }
+        return [pscustomobject]@{ Code = $LASTEXITCODE; Out = (@($o) -join ' ') }
+    } finally { $ErrorActionPreference = $old }
+}
 $data = Join-Path $env:ProgramData 'Orbit'
 try {
     $lock = Join-Path $data 'install.lock'
     if ((Test-Path -LiteralPath $lock) -and (((Get-Date) - (Get-Item -LiteralPath $lock).LastWriteTime).TotalMinutes -lt 60)) { Say 'busy' 'an Orbit install runs on this PC now (install.lock)'; return }
-    $q = (& schtasks.exe /Query /TN '\Orbit\Orbit Install' /FO LIST 2>$null) -join ' '
+    $q = (Invoke-Sch @('/Query', '/TN', '\Orbit\Orbit Install', '/FO', 'LIST')).Out
     if ($q -match '(?i)Status:\s+Running') { Say 'busy' 'the task Orbit Install runs on this PC now'; return }
     $drive = New-Object IO.DriveInfo ($env:SystemDrive)
     $free = [math]::Floor($drive.AvailableFreeSpace / 1MB)
@@ -200,9 +211,10 @@ try {
     $cmd = "@echo off`r`n`"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$inst`" $args1 > `"$work\run.log`" 2>&1`r`necho %ERRORLEVEL% > `"$work\result.txt`"`r`n"
     [IO.File]::WriteAllText((Join-Path $work 'run.cmd'), $cmd, [Text.Encoding]::ASCII)
     $task = '\Orbit\Orbit Repair'
-    $out = & schtasks.exe /Create /TN $task /TR "`"$work\run.cmd`"" /SC ONCE /ST 23:59 /RU SYSTEM /RL HIGHEST /F 2>&1
-    if ($LASTEXITCODE -ne 0) { Say 'failed' ("could not create the repair task: " + ($out -join ' ')); return }
-    & schtasks.exe /Run /TN $task 2>&1 | Out-Null
+    $mk = Invoke-Sch @('/Create', '/TN', $task, '/TR', "`"$work\run.cmd`"", '/SC', 'ONCE', '/ST', '23:59', '/RU', 'SYSTEM', '/RL', 'HIGHEST', '/F')
+    if ($mk.Code -ne 0) { Say 'failed' ("could not create the repair task: " + $mk.Out); return }
+    $run = Invoke-Sch @('/Run', '/TN', $task)
+    if ($run.Code -ne 0) { Say 'failed' ("could not start the repair task: " + $run.Out); return }
     $resultFile = Join-Path $work 'result.txt'
     $deadline = (Get-Date).AddSeconds($Wait)
     while (-not (Test-Path -LiteralPath $resultFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 5 }
@@ -211,7 +223,7 @@ try {
     if (-not (Test-Path -LiteralPath $resultFile)) { Say 'started' ("{0} still running after {1} s; the PC reports its version when it finishes. {2}" -f $mode, $Wait, $tail); return }
     Start-Sleep -Seconds 1
     $code = ([IO.File]::ReadAllText($resultFile)).Trim()
-    & schtasks.exe /Delete /TN $task /F 2>&1 | Out-Null
+    [void](Invoke-Sch @('/Delete', '/TN', $task, '/F'))
     if ($code -eq '0') {
         Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
         Say 'ok' ("{0} finished OK" -f $mode)
