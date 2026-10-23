@@ -86,6 +86,13 @@ Other way if Setup won't run: the PC's page **Install agent** (zip + 3 PowerShel
 | 51 | **0.6.10:** Recovery menu | **Orbit-Recover** on the host's Desktop (double-click, no admin) | 1 Check, 2 Start Orbit, 3 Restart the services in the VM, 4 Go back to the last working version; asks before each step, never restarts the host. One-page guide: `docs/setup/if-orbit-is-down.md` |
 | 52 | **0.6.11:** Tidier pages | **RDP sessions**, **Lines**, **Placement** | RDP host tiles are quieter (a coloured edge only when a host needs a look, CPU / RAM values beside their bars), Lines has no boxes inside boxes, Placement shows its IP-range switch under the list; nothing removed or renamed |
 | 53 | **19 Oct:** Blocks on a pilot room | Restrictions → profile **Pilot blocks** (room UG-103 SISL); a PC page → Restrictions card | USB pen drives, phones as storage, all downloads and Windows copy-paste history blocked on that room's PCs; each block shows ok / restart pending / error per PC |
+| 54 | **0.6.16:** Upload release | Admin → Agent updates → **Upload release** | Pick the file, type the signing password (and your admin password if asked), then "Upload only" or "Roll out to all PCs" |
+| 55 | **0.6.17:** Update to latest | a PC page → **Update to latest** by the PC Helper version | Type `update`: it runs now, even on a trading PC (audited); the PC's users get a message first |
+| 56 | **0.6.17:** Fair rollouts | Admin → Agent updates → Automatic updates | One PC failing never stops the rollout: it is skipped and listed; only the same error on 3 PCs pauses it ("a problem with this version") |
+| 57 | **PC Helper 0.7.3:** Orbit Doctor | **Overview** → Orbit health | PCs repair Orbit by themselves every 5 minutes (files, tasks, services, remote link); a repair that keeps failing shows here |
+| 58 | **0.6.18:** Orbit server | **Overview** → Orbit server card | Orbit's own CPU, RAM, disk and database sizes, and the host's C: / E: free space; amber / red, and an alert before space runs out |
+| 59 | **0.6.18:** Server errors | Admin → **Server errors** | Orbit's own errors grouped with a count; search, full details, Mark resolved / Delete ("Confirm it's you"); an alert when errors pile up |
+| 60 | **0.6.18:** Pending in rollouts | Admin → Agent updates | "8 of 21 updated (4 waiting in Pending)": new PCs that still wait for approval are updated too; the link opens Pending |
 
 **Don't, during the demo:** restart / shut down / Windows-update **WIN-OBU4J742GQC** (this PC: 3 people work on it and it runs Orbit itself) · take a **screenshot of this PC** (it shows other people's sessions; screenshot the demo PC only) · restart the trader PC in market hours (Orbit refuses anyway).
 

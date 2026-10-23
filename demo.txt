@@ -168,13 +168,28 @@ NEW with release 0.5.0 (only when the user menu says Orbit 0.5.0; no new agent i
 47. Staged rollouts (0.6.8)   - Agent updates -> Roll out: 1. two test PCs -> 2. one room -> 3. all
 48. Sidebar (0.6.8)           - the menu headings open and close; a closed one shows its waiting count
 49. PC Helper install (0.6.9) - Admin -> Install / update PC Helper: older / picked PCs, live progress per PC
-$151. Tidy pages (0.6.13)       - every page is lighter (fewer boxes, quieter tiles); nothing removed or renamed
+51. Tidy pages (0.6.13)       - every page is lighter (fewer boxes, quieter tiles); nothing removed or renamed
 51. Recovery menu (0.6.10)    - double-click Orbit-Recover on the host's Desktop: 1 Check, 2 Start Orbit,
                                  3 Restart services, 4 Go back to the last working version (asks before each step)
 52. Tidier pages (0.6.11)     - RDP sessions (quiet host tiles, values beside bars), Lines (no boxes in boxes),
                                  Placement (the IP-range switch under the list); nothing removed or renamed
 53. Blocks on a pilot room    - Restrictions: profile "Pilot blocks" on room UG-103 SISL (USB, phones, downloads,
     (19 Oct)                     copy-paste history); a device's Restrictions card shows each block's state
+54. Upload release (0.6.16)   - Admin -> Agent updates -> Upload release: pick the file, type the signing password
+                                 (and your admin password if asked), "Upload only" or "Roll out to all PCs"
+55. Update to latest (0.6.17) - a PC page -> "Update to latest" by the PC Helper version; type "update": it runs
+                                 now, even on a trading PC (audited); the PC's users get a message first
+56. Fair rollouts (0.6.17)    - one PC failing never stops an automatic rollout: it is skipped and listed;
+                                 only the same error on 3 PCs pauses it ("a problem with this version")
+57. Orbit Doctor (PC Helper   - Overview -> Orbit health: PCs repair Orbit by themselves every 5 minutes
+    0.7.3)                       (files, tasks, services, remote link); a repair that keeps failing shows here
+58. Orbit server (0.6.18)     - Overview -> Orbit server card: Orbit's own CPU, RAM, disk, database sizes, and
+                                 the host's C: / E: free space; amber / red, and an alert before space runs out
+59. Server errors (0.6.18)    - Admin -> Server errors: Orbit's own errors grouped with a count, search, the
+                                 full details, Mark resolved / Delete (asks "Confirm it's you"); an alert if
+                                 errors pile up
+60. Pending in rollouts       - Admin -> Agent updates: "8 of 21 updated (4 waiting in Pending)": new PCs that
+    (0.6.18)                     still wait for approval are updated too; the link opens Pending
 
 
 4. DO NOT (during the demo)

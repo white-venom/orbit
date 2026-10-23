@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     Offline test for the Orbit Signer (infra/host/signer, request 138), against a fake Orbit API on 127.0.0.1
@@ -150,7 +150,7 @@ switch ($a[0]) {
 }
 '@)
     $stubHead = "`$calls = '$calls'`n`$ver = ([IO.File]::ReadAllText((Join-Path (Split-Path -Parent (Split-Path -Parent `$PSScriptRoot)) 'agent\VERSION'))).Trim()`n"
-    [IO.File]::WriteAllText((Join-Path $tools 'New-OrbitSetupExe.ps1'), 'param([string]$OutDir, [string]$UploadOnly, [string]$Name, [string]$VmRoot)' + "`n" + $stubHead + @'
+    [IO.File]::WriteAllText((Join-Path $tools 'New-OrbitSetupExe.ps1'), 'param([string]$OutDir, [string]$UploadOnly, [string]$Name, [string]$VmRoot, [switch]$NoPublicPage)' + "`n" + $stubHead + @'
 if ($UploadOnly) { Add-Content $calls "setup_server $(Split-Path -Leaf $UploadOnly) $Name"; return }
 Write-Host 'stub: building Orbit Setup'
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
@@ -171,7 +171,7 @@ $zip = Join-Path $OutDir "Orbit-Release-$ver.zip"
 [IO.File]::WriteAllBytes($zip, [byte[]](1..200))
 Write-Output $zip
 '@)
-    [IO.File]::WriteAllText((Join-Path $tools 'Publish-OrbitSetupSite.ps1'), 'param([string]$SetupExe)' + "`n" + $stubHead + 'Add-Content $calls "setup_site $(Split-Path -Leaf $SetupExe)"' + "`n")
+    [IO.File]::WriteAllText((Join-Path $tools 'Publish-OrbitSetupSite.ps1'), 'param([string]$SetupExe)' + "`n" + $stubHead + 'Add-Content $calls "setup_site $(Split-Path -Leaf $SetupExe)"' + "`n" + 'if (Test-Path (Join-Path (Split-Path -Parent $calls) ''publish-fail.flag'')) { throw ''Vercel is not logged in (stub)'' }' + "`n")
     # The source repo's vendor files (the installer zip needs them) and the Zabbix key.
     $bin = Join-Path $source 'agent\installer\bin'
     New-Item -ItemType Directory -Path $bin -Force | Out-Null
@@ -223,6 +223,29 @@ Write-Output $zip
     Run-Signer
     $fin = @(Requests | Where-Object { $_.path -eq '/api/signer/jobs/9/finish' })[0]
     Check 'version mismatch stops at prepare' ($fin.body.error_code -eq 'step_failed' -and $fin.body.error -match "^Get the code from main: Main holds PC Helper '9.8.7', not 1.0.0") ($fin.body.error)
+
+    # The public page is best effort: a failing publish never fails the release, it becomes a warning note.
+    [IO.File]::WriteAllText((Join-Path (Split-Path -Parent $calls) 'publish-fail.flag'), 'x')
+    [void](Job 10 '9.8.7' $PASS)
+    Run-Signer
+    $req = Requests
+    $fin = @($req | Where-Object { $_.path -eq '/api/signer/jobs/10/finish' })[0]
+    Check 'a failed public page publish does not fail the release' ($fin.body.ok -eq $true) ($fin | ConvertTo-Json -Compress)
+    $siteNote = @($req | Where-Object { $_.path -eq '/api/signer/jobs/10/progress' -and $_.body.step -eq 'setup_site' -and $_.body.state -eq 'done' })[0].body.text
+    Check 'the warning says why and what to run' ($siteNote -match '^Warning: the public setup page was not updated: .*Vercel is not logged in.*Publish-OrbitSetupSite\.ps1 by hand') $siteNote
+    Remove-Item -LiteralPath (Join-Path (Split-Path -Parent $calls) 'publish-fail.flag') -Force
+
+    # no_public_page in the settings: the page is not published at all.
+    $cfg = [IO.File]::ReadAllText($cfgFile) | ConvertFrom-Json
+    $cfg | Add-Member no_public_page $true
+    [IO.File]::WriteAllText($cfgFile, (ConvertTo-Json $cfg))
+    $before = @(Get-Content $calls | Where-Object { $_ -like 'setup_site*' }).Count
+    [void](Job 11 '9.8.7' $PASS)
+    Run-Signer
+    $req = Requests
+    $fin = @($req | Where-Object { $_.path -eq '/api/signer/jobs/11/finish' })[0]
+    $after = @(Get-Content $calls | Where-Object { $_ -like 'setup_site*' }).Count
+    Check 'no_public_page: release ok and the page script is not called' ($fin.body.ok -eq $true -and $after -eq $before) "before=$before after=$after"
 
     # Nothing secret in any log.
     Write-Host 'Logs'
