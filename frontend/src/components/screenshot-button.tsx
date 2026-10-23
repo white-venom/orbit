@@ -29,7 +29,20 @@ export function ScreenshotButton({ d }: { d: DeviceDetail }) {
   // The picture is taken through the MeshCentral link, like Remote: the same state and reason (QA 2026-10-04: Remote
   // said "unavailable" while Screenshot looked ready).
   const blocker = remoteBlocker(d)
-  if (blocker) return <UnavailableButton icon={<Camera />} label="Screenshot" title="Screenshot unavailable" reason={blocker} />
+  if (blocker) {
+    // O78: right after the server restarted Orbit is still reading MeshCentral's list: "checking", not an error.
+    const checking = Boolean(d.remote.mesh?.checking || (d.remote_link?.applies && d.remote_link.checking))
+    return checking ? (
+      <UnavailableButton
+        icon={<Camera />}
+        label="Screenshot"
+        title="Checking remote control…"
+        reason="Orbit just restarted and is reading the remote-control list. Try again in a minute."
+      />
+    ) : (
+      <UnavailableButton icon={<Camera />} label="Screenshot" title="Screenshot unavailable" reason={blocker} />
+    )
+  }
   return (
     <>
       <Button icon={<Camera />} onClick={() => setOpen(true)}>

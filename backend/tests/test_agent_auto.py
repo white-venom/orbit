@@ -274,6 +274,39 @@ def test_pilot_pcs_that_are_off_are_named_and_raise_an_alert_after_6_hours(app_c
     assert open_alerts() == []
 
 
+def test_no_pilot_pc_online_says_so_on_the_page_and_in_an_alert(app_client: TestClient) -> None:
+    """O68: not one pilot PC checks in -> the plain sentence on the Agent updates page and in the Orbit health alert."""
+    c = app_client
+    register(c, "0.3.0")
+    p1, p2 = pick_device(c, 0), pick_device(c, 1)
+    configure(c, pilot_device_ids=[p1.id, p2.id], soak_hours=1, min_successes=2)
+    t0 = au.utcnow()
+    step(c, t0)
+    report(c, [p1.id, p2.id], "0.2.0", at=t0 - timedelta(days=2))  # both switched off for two days
+
+    def open_alerts() -> list[Alert]:
+        with sm(c)() as db:
+            return list(
+                db.scalars(select(Alert).where(Alert.rule == agent_auto.PILOT_OFF_RULE, Alert.status == "open"))
+            )
+
+    step(c, t0 + timedelta(hours=2))
+    assert open_alerts() == []  # a night's wait is normal
+    step(c, t0 + timedelta(hours=7))
+    with sm(c)() as db:  # the page words come from next_step (the page itself uses the real clock)
+        r = agent_auto.current_run(db, "windows")
+        assert r is not None
+        t7 = t0 + timedelta(hours=7)
+        ns = agent_auto.next_step(r, agent_auto.run_stats(db, r, t7), agent_auto.load_config(db), t7)
+        assert not ns.ready and ns.why.startswith(agent_auto.NO_PILOT_ONLINE)
+    found = open_alerts()
+    assert len(found) == 1 and found[0].title.startswith(agent_auto.NO_PILOT_ONLINE)
+    # One pilot turns on and checks in: the alert closes and the page goes back to the usual wait.
+    report(c, [p1.id], "0.2.0", at=t0 + timedelta(hours=8))
+    step(c, t0 + timedelta(hours=8, minutes=1))
+    assert open_alerts() == []
+
+
 def test_pilots_auto_lab_and_a_replaced_run_stops_offering(app_client: TestClient) -> None:
     c = app_client
     register(c, "0.3.0")
