@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbit Today</title>
+<!-- The user's asks of the day. The data is in the Orbit repo: docs/project/day-list.js (kept current by the lead).
+     This page reloads that file every minute, so it stays up to date by itself. A copy sits on the Desktop. -->
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #16181d; --muted: #5b6270; --line: #e3e6eb;
+    --yes-bg: #e3f5ea; --yes: #14632f; --prog-bg: #fff3d6; --prog: #7a4d00;
+    --not-bg: #eef0f3; --not: #4a5160; --na-bg: transparent; --na: #8a909c; --accent: #2457d6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115; --card: #171a21; --text: #e8eaee; --muted: #a2a9b6; --line: #2a2f3a;
+      --yes-bg: #133222; --yes: #7fe0a3; --prog-bg: #3a2c0c; --prog: #ffd27a;
+      --not-bg: #232833; --not: #c3c9d4; --na-bg: transparent; --na: #7c8391; --accent: #7aa2ff;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 14px; }
+  .goal { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 8px; padding: 10px 14px; margin: 0 0 14px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0 0 14px; }
+  .tile { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .tile b { display: block; font-size: 22px; }
+  .tile span { color: var(--muted); font-size: 12px; }
+  .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 10px; }
+  .tools input { flex: 1 1 240px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font: inherit; }
+  .tools select { padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font: inherit; }
+  .table { background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; min-width: 760px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); background: var(--card); position: sticky; top: 0; }
+  tr:last-child td { border-bottom: 0; }
+  td.n { color: var(--muted); width: 36px; }
+  td.where { color: var(--muted); }
+  .st { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .st.yes { background: var(--yes-bg); color: var(--yes); }
+  .st.prog { background: var(--prog-bg); color: var(--prog); }
+  .st.not { background: var(--not-bg); color: var(--not); }
+  .st.na { background: var(--na-bg); color: var(--na); font-weight: 400; }
+  .waiting { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin-top: 14px; }
+  .waiting h2 { font-size: 15px; margin: 0 0 6px; }
+  .waiting ul { margin: 0; padding-left: 18px; }
+  .err { background: var(--prog-bg); color: var(--prog); border-radius: 8px; padding: 10px 14px; }
+  .foot { color: var(--muted); font-size: 12px; margin-top: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 id="title">Orbit Today</h1>
+  <p class="sub" id="sub">Loading…</p>
+  <div class="goal" id="goal" hidden></div>
+  <div class="tiles" id="tiles"></div>
+  <div class="tools">
+    <input id="q" type="search" placeholder="Search a task…" aria-label="Search a task">
+    <select id="f" aria-label="Show">
+      <option value="all">Show: all</option>
+      <option value="open">Show: not live yet</option>
+      <option value="live">Show: live</option>
+    </select>
+  </div>
+  <div class="table"><table>
+    <thead><tr><th>#</th><th>What you asked</th><th>Task done</th><th>Testing</th><th>Live</th><th>Where / note</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table></div>
+  <div class="waiting" id="waiting" hidden><h2>Waiting on you</h2><ul id="wlist"></ul></div>
+  <p class="foot" id="foot"></p>
+</div>
+<script>
+  var DATA_FILE = 'file:///C:/Users/SUJEET/Downloads/Orbit/docs/project/day-list.js';
+  var state = { q: '', f: 'all' };
+  try { state.f = localStorage.getItem('orbitTodayFilter') || 'all'; } catch (e) {}
+  document.getElementById('f').value = state.f;
+
+  function cls(v) {
+    if (v === 'Yes') return 'yes';
+    if (v === 'In progress') return 'prog';
+    if (v === 'Not needed') return 'na';
+    return 'not';
+  }
+  function badge(v) { return '<span class="st ' + cls(v) + '">' + esc(v) + '</span>'; }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function isLive(i) { return i.live === 'Yes' || (i.live === 'Not needed' && i.done === 'Yes'); }
+
+  function render() {
+    var d = window.ORBIT_DAY_LIST;
+    if (!d) {
+      document.getElementById('sub').innerHTML = '<span class="err">Could not read ' + esc(DATA_FILE) + '. Is the Orbit folder still at C:\\Users\\SUJEET\\Downloads\\Orbit?</span>';
+      return;
+    }
+    document.title = 'Orbit Today (' + d.date + ')';
+    document.getElementById('title').textContent = d.title;
+    document.getElementById('sub').textContent = 'List updated ' + d.updated + ' · page checked ' + new Date().toLocaleTimeString() + ' (reloads every minute)';
+    var g = document.getElementById('goal');
+    if (d.goal) { g.hidden = false; g.textContent = 'Goal: ' + d.goal; }
+    var items = d.items || [];
+    var built = items.filter(function (i) { return i.done === 'Yes'; }).length;
+    var live = items.filter(isLive).length;
+    var testing = items.filter(function (i) { return i.testing === 'In progress'; }).length;
+    var notStarted = items.filter(function (i) { return i.done === 'Not started'; }).length;
+    document.getElementById('tiles').innerHTML =
+      '<div class="tile"><b>' + items.length + '</b><span>asks today</span></div>' +
+      '<div class="tile"><b>' + live + '</b><span>live or answered</span></div>' +
+      '<div class="tile"><b>' + built + '</b><span>task done</span></div>' +
+      '<div class="tile"><b>' + testing + '</b><span>in testing</span></div>' +
+      '<div class="tile"><b>' + notStarted + '</b><span>not started yet</span></div>';
+    var q = state.q.toLowerCase();
+    var rows = items.filter(function (i) {
+      if (q && (i.ask + ' ' + i.where).toLowerCase().indexOf(q) < 0) return false;
+      if (state.f === 'open') return !isLive(i);
+      if (state.f === 'live') return isLive(i);
+      return true;
+    }).map(function (i) {
+      return '<tr><td class="n">' + i.n + '</td><td>' + esc(i.ask) + '</td><td>' + badge(i.done) + '</td><td>' + badge(i.testing) +
+        '</td><td>' + badge(i.live) + '</td><td class="where">' + esc(i.where) + '</td></tr>';
+    });
+    document.getElementById('rows').innerHTML = rows.join('') || '<tr><td colspan="6">Nothing matches.</td></tr>';
+    var w = d.waiting_on_you || [];
+    document.getElementById('waiting').hidden = w.length === 0;
+    document.getElementById('wlist').innerHTML = w.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('');
+    document.getElementById('foot').textContent = 'Data: ' + DATA_FILE.replace('file:///', '');
+  }
+
+  function load() {
+    var old = document.getElementById('data');
+    if (old) old.remove();
+    var s = document.createElement('script');
+    s.id = 'data';
+    s.src = DATA_FILE + '?t=' + Date.now();
+    s.onload = render;
+    s.onerror = function () { window.ORBIT_DAY_LIST = null; render(); };
+    document.body.appendChild(s);
+  }
+  document.getElementById('q').addEventListener('input', function (e) { state.q = e.target.value; render(); });
+  document.getElementById('f').addEventListener('change', function (e) {
+    state.f = e.target.value;
+    try { localStorage.setItem('orbitTodayFilter', state.f); } catch (err) {}
+    render();
+  });
+  load();
+  setInterval(load, 60000);
+</script>
+</body>
+</html>
