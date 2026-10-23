@@ -303,6 +303,15 @@ async def autofix_loop(
             except Exception:
                 db.rollback()
                 log.exception("old MeshCentral node clean-up failed")
+        if settings is not None:
+            with factory() as db:  # request 152: Dashboard PCs still waiting (or failed): one try per PC per 30 minutes
+                try:
+                    from . import dashboard_pcs
+
+                    dashboard_pcs.run_once(db, mesh, settings)
+                except Exception:
+                    db.rollback()
+                    log.exception("Dashboard PCs: the retry round failed")
 
     while not stop.is_set():
         with contextlib.suppress(TimeoutError):  # first pass a few minutes after start-up (Zabbix data settles)

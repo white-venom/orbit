@@ -78,6 +78,7 @@ from .routers import (
 from .routers import agent_watchdog as agent_watchdog_routes
 from .routers import alerts as alert_routes
 from .routers import clipboard as clipboard_routes
+from .routers import dashboard_ready as dashboard_ready_routes
 from .routers import device_categories as device_category_routes
 from .routers import device_map as device_map_routes
 from .routers import discovery as discovery_routes
@@ -300,6 +301,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(update_now_routes.router, prefix="/api")
     app.include_router(update_to_latest_routes.router, prefix="/api")
     app.include_router(restart_services_routes.router, prefix="/api")
+    app.include_router(dashboard_ready_routes.router, prefix="/api")
     # Repair PC Helper (request 142; importing it registers the job handler).
     app.include_router(helper_repair_routes.router, prefix="/api")
     app.include_router(helper_repair_routes.agent_router, prefix="/api")

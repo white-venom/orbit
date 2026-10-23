@@ -1320,3 +1320,23 @@ class ServerError(Base):
     resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     resolved_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     recent: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class DashboardPc(Base):
+    """Request 152 (0041): a "Dashboard PC": Orbit keeps the hosts line and the Orbit root CA on it (on) or takes the
+    root CA off again (off), through MeshCentral as SYSTEM (app/dashboard_pcs.py). One row per device that was ever set.
+    state: waiting (not done yet: offline, or retried after a failure) | ready | failed | off (the CA taken off
+    again)."""
+
+    __tablename__ = "dashboard_pcs"
+
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id", ondelete="CASCADE"), primary_key=True)
+    on: Mapped[bool] = mapped_column(Boolean, default=True)
+    state: Mapped[str] = mapped_column(String(16), default="waiting", index=True)
+    detail: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    for_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # the staff member it was set for
+    for_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    set_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    set_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    tried_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    done_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
