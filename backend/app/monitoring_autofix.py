@@ -122,8 +122,8 @@ def due(tries: list[str], now: datetime) -> bool:
 
 # Stop on repeated identical failures (0.6.18, after WIN-LPVG9A2P1IB retried 11 times, 22-23 Oct): a step that fails
 # twice in a row with the same error stops for that PC, and ONE clear health alert (health.autofix_stuck) says what to
-# do. The record lives in STUCK_SETTING {"<device id>:<step>": {...}} and outlives the alert it was for (alerts close and
-# reopen while the PC stays broken). It ends when the PC changed (restarted, new PC Helper version, someone pressed
+# do. The record lives in STUCK_SETTING {"<device id>:<step>": {...}} and outlives the alert it was for (alerts
+# close and reopen while the PC stays broken). It ends when the PC changed (restarted, new PC Helper version, someone pressed
 # the same button by hand) or after STUCK_FOR.
 STUCK_SETTING = "alerts.autofix_stuck"
 STUCK_RULE = "health.autofix_stuck"
