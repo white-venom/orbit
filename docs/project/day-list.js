@@ -5,7 +5,7 @@ window.ORBIT_DAY_LIST = {
   date: '2026-10-23',
   title: 'Everything asked on 23 Oct 2026',
   goal: 'Finish all of it on 23 and 24 Oct, except the items you placed at the end (Linux same as Windows, the security test) and Telegram (Phase 5).',
-  updated: '2026-10-23 15:20',
+  updated: '2026-10-23 15:15',
   items: [
     { n: 1, ask: 'No certificate warning when opening Orbit by IP', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
     { n: 2, ask: 'Rollout: if one PC fails, skip it, log it, keep going', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
@@ -55,6 +55,7 @@ window.ORBIT_DAY_LIST = {
     { n: 46, ask: 'Host Guard on the Orbit PC (what it is, how to run it)', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Installed 14:54, all good' },
     { n: 48, ask: 'Downloads blocked on 10 PCs: turn on asap, report only by default', done: 'In progress', testing: 'Not started', live: 'Not started', where: 'You move room UG-103 SISL to Standard office (Control > Restrictions)' },
     { n: 49, ask: 'Every restriction Report only by default on every PC; enforce only per PC', done: 'In progress', testing: 'Not started', live: 'Not started', where: 'Next server release (request 158)' },
+    { n: 50, ask: 'Emergency pause / unlock look like they did nothing (Sunny PC)', done: 'In progress', testing: 'Not started', live: 'Not started', where: 'The PC did apply both (15:03, 15:06); reopen the browser. Fix: status reported at once + clear note on the page (0.7.4 + next server release)' },
     { n: 47, ask: 'VINAY and PANKAJ approved; the 2 leftover rows removed', done: 'Yes', testing: 'Not needed', live: 'Yes', where: 'Done by you' }
   ],
   waiting_on_you: [
