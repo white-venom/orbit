@@ -31,7 +31,7 @@ test.describe('data kept', () => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await apiLogin(page)
     await page.context().clearCookies({ name: 'orbit_stepup' })
-    await page.goto('/settings')
+    await page.goto('/settings?open=retention')
     await settle(page)
 
     const card = page.locator('div.rounded-lg', { has: page.getByRole('heading', { name: 'Data kept' }) })

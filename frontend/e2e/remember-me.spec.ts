@@ -173,7 +173,7 @@ test.describe('remember me and show password', () => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await apiLogin(page) // not remembered: turning the option off keeps this browser signed in
     await page.context().clearCookies({ name: 'orbit_stepup' })
-    await page.goto('/settings')
+    await page.goto('/settings?open=signin')
     await settle(page)
 
     const card = page.locator('div.rounded-lg', { has: page.getByRole('heading', { name: 'Sign-in', exact: true }) })

@@ -310,10 +310,37 @@ test.describe('screens', () => {
     watch.expectClean()
   })
 
+  test('settings: headings only, open by click, by link and by search', async ({ page }) => {
+    const watch = watchPage(page)
+    await page.goto('/settings?open=')
+    await settle(page)
+    const head = (name: string) => page.locator('[data-section] h2 > button', { hasText: name })
+    // Collapsed: every heading shows its state, no control is on screen.
+    await expect(head('Outside door')).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.getByText('Outside door: ', { exact: false }).first()).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Dark', exact: true })).toHaveCount(0)
+    // A click opens it and puts it in the URL.
+    await head('Theme').click()
+    await expect(head('Theme')).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.getByRole('button', { name: 'Dark', exact: true })).toBeVisible()
+    await expect(page).toHaveURL(/open=theme/)
+    // A link opens the right one.
+    await page.goto('/settings?open=uninstall')
+    await expect(head('PC Helper uninstall')).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.getByLabel('Allow PC Helper uninstall without approval')).toBeVisible()
+    // Search filters the headings and opens the match.
+    await page.getByRole('searchbox', { name: 'Search settings' }).fill('remember')
+    await expect(page.locator('[data-section]')).toHaveCount(1)
+    await expect(head('Sign-in')).toHaveAttribute('aria-expanded', 'true')
+    await page.getByRole('searchbox', { name: 'Search settings' }).fill('zzzz')
+    await expect(page.getByText('No setting matches')).toBeVisible()
+    watch.expectClean()
+  })
+
   test('settings: theme switch and change password', async ({ page }) => {
     const watch = watchPage(page)
     watch.allow(/\/api\/auth\/change-password$/, 400)
-    await page.goto('/settings')
+    await page.goto('/settings?open=theme,password')
     await settle(page)
 
     await page.getByRole('button', { name: 'Dark', exact: true }).click()

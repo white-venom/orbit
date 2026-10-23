@@ -194,7 +194,7 @@ test.describe("remote on an RDP server: one user's session", () => {
     const watch = watchPage(page)
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await apiLogin(page)
-    await page.goto('/settings')
+    await page.goto('/settings?open=remote')
     await settle(page)
     const card = page.locator('div.rounded-lg', { has: page.getByRole('heading', { name: 'Remote control' }) })
     for (const label of ['Servers', 'RDP servers']) {

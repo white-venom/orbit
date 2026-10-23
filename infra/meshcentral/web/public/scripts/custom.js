@@ -17,7 +17,7 @@
  * viewer's tag isn't what this link asked for (someone else's stream shows another screen, or this link's tsid was
  * edited), the add-on disconnects at once and says why.
  *
- * Tested with MeshCentral 1.2.6, whose guest page has connectDesktop(e, contype, tsid, consent) and sets
+ * Tested with MeshCentral 1.2.6 and 1.3.0 (the same guest page), whose guest page has connectDesktop(e, contype, tsid, consent) and sets
  * desktop.options.tsid. When the page doesn't look like that (another version), nothing is changed and a badge says
  * the console is shown. Orbit's backend also checks MeshCentral's version before it offers a session.
  *
@@ -26,7 +26,7 @@
  */
 
 /* Ctrl+Alt+Del button (user, 15 Oct 2026). On a remote desktop the viewer's own Windows keeps Ctrl+Alt+Del for itself,
- * so a locked remote screen can't be opened from the keyboard. MeshCentral 1.2.6's guest page can send it (sendCAD() ->
+ * so a locked remote screen can't be opened from the keyboard. MeshCentral's guest page (1.2.6, 1.3.0) can send it (sendCAD() ->
  * desktop.m.sendcad()), but only from a small key list on the second toolbar line. This puts a "Ctrl+Alt+Del" button
  * right after Disconnect, on every remote link. It shows only while the desktop is connected with control: a view-only
  * link (MeshCentral hides its key list there) gets none. */
@@ -131,7 +131,7 @@
     return m[1] === 'console' ? 'console' : parseInt(m[2], 10);
   }
 
-  /** MeshCentral 1.2.6's guest page: connectDesktop(e, contype, tsid, consent) that passes tsid on as options.tsid
+  /** MeshCentral 1.2.6's guest page (unchanged in 1.3.0): connectDesktop(e, contype, tsid, consent) that passes tsid on as options.tsid
    *  (property names survive the page's minifier). */
   function looksTested(fn) {
     if (typeof fn !== 'function' || fn.length < 3) { return false; }

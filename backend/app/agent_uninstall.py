@@ -210,6 +210,13 @@ def report(body: ReportIn, request: Request, db: DbDep) -> ReportOut:
         "with_code": with_code,
     }
     _save(db, REPORTS_KEY, reports, f"PC {device.hostname}")
+    # A reported uninstall frees the PC's update identity, so the next install claims a fresh one by itself instead of
+    # "agent_identity_mismatch" until a super admin resets it (23 Oct 2026, LAB-05). If the removal then fails, the same
+    # PC simply claims its old identity again at its next check-in.
+    status = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == device.id))
+    if status is not None:
+        status.secret_hash = None
+        status.identity_mismatch_at = None
     alerts.raise_alert(
         db,
         rule=RULE_REMOVED,

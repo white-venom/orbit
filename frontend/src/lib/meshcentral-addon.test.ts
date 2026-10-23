@@ -1,6 +1,6 @@
 // Orbit's add-on for MeshCentral's guest page (infra/meshcentral/web/public/scripts/custom.js, queue item T4): it asks
 // for the Windows session in "tsid" only on /sharing, only for a sane id, only when the page looks like MeshCentral
-// 1.2.6's (connectDesktop(e, contype, tsid, consent) passing options.tsid), never for Intel AMT, and keeps a session
+// 1.2.6's (connectDesktop(e, contype, tsid, consent) passing options.tsid; 1.3.0 ships the same page), never for Intel AMT, and keeps a session
 // MeshCentral's own code passes. When the desktop opens it reads MeshCentral's viewer list once: if the running desktop
 // was started for another screen than this link asked for, it disconnects and says why. Run in jsdom like the real
 // page: the script is evaluated as it is shipped.
