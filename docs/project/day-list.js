@@ -5,7 +5,7 @@ window.ORBIT_DAY_LIST = {
   date: '2026-10-23',
   title: 'Everything asked on 23 Oct 2026',
   goal: 'Finish all of it on 23 and 24 Oct, except the items you placed later: the Restrictions rebuild (before Phase 5), Linux same as Windows and Telegram (Phase 5), the security test (the very end).',
-  updated: '2026-10-23 20:00',
+  updated: '2026-10-23 20:05',
   items: [
     { n: 1, ask: 'No certificate warning when opening Orbit by IP', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
     { n: 2, ask: 'Rollout: if one PC fails, skip it, log it, keep going', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
@@ -65,7 +65,9 @@ window.ORBIT_DAY_LIST = {
     { n: 47, ask: 'VINAY and PANKAJ approved; the 2 leftover rows removed', done: 'Yes', testing: 'Not needed', live: 'Yes', where: 'Done by you' }
   ],
   waiting_on_you: [
-    'Retry the 22.x PC install with the latest PC Helper (after 0.6.18 and 0.7.4), 360 paused',
-    'Sign PC Helper 0.7.6 (Upload release > Build and sign > Upload only): it fixes the uninstall bugs found on LAB-05; then Agent updates > ORBIT-LAB-05 > Reset identity'
+    'Agent updates > ORBIT-LAB-05 > Reset identity (one click), so I can finish the uninstall > reinstall test with 0.7.6',
+    'Try Remote on one PC (screen, terminal, files, Ctrl+Alt+Del): MeshCentral is on 1.3.0 since 19:56',
+    'Read Desktop\\Orbit-Restrictions-Sketches.html and answer its 4 questions',
+    'Retry the 22.x PC install with Orbit Setup 0.7.6 (pause 360 first)'
   ]
 }
