@@ -5,7 +5,7 @@ window.ORBIT_DAY_LIST = {
   date: '2026-10-23',
   title: 'Everything asked on 23 Oct 2026',
   goal: 'Finish all of it on 23 and 24 Oct, except the items you placed later: the Restrictions rebuild (before Phase 5), Linux same as Windows and Telegram (Phase 5), the security test (the very end).',
-  updated: '2026-10-23 18:40',
+  updated: '2026-10-23 18:50',
   items: [
     { n: 1, ask: 'No certificate warning when opening Orbit by IP', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
     { n: 2, ask: 'Rollout: if one PC fails, skip it, log it, keep going', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
@@ -63,6 +63,6 @@ window.ORBIT_DAY_LIST = {
   ],
   waiting_on_you: [
     'Retry the 22.x PC install with the latest PC Helper (after 0.6.18 and 0.7.4), 360 paused',
-    'Sign PC Helper 0.7.4 now: Admin > Agent updates > Upload release > Build and sign, choose Upload only (the lead checks it on the lab PCs, then rolls out)'
+    'Sign PC Helper 0.7.5 (Upload release > Build and sign > Upload only): 0.7.4 is signed and fine on LAB-05 and DESKTOP-1SN61KF, but its uninstaller could not reach Orbit; 0.7.5 fixes that (checked on LAB-05)'
   ]
 }
