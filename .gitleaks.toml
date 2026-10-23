@@ -1,0 +1,30 @@
+# Orbit secret scanner settings (gitleaks 8.x). Used by infra/tools/Test-OrbitSecrets.ps1 and the pre-commit hook.
+# Starts from gitleaks' own rules and only lists the known safe values below.
+
+title = "Orbit"
+
+[extend]
+useDefault = true
+
+# Test files hold fake keys on purpose (they are made up, not real). Only the loose "generic-api-key" rule is
+# silenced there; the strict rules (private keys, cloud and GitHub tokens, ...) still run on these files.
+[[allowlists]]
+description = "Fake keys in test code and fixtures"
+targetRules = ["generic-api-key"]
+paths = [
+  '''^backend/tests/''',
+  '''^agent/linux/tests/''',
+  '''^infra/tests/''',
+  '''^agent/tests/''',
+]
+
+# Lines in product code that look like a key but are not secrets.
+[[allowlists]]
+description = "Public key fingerprints, character sets and field names"
+targetRules = ["generic-api-key"]
+regexTarget = "line"
+regexes = [
+  '''ZBX_KEY_(FPR|SUBKEYS|FILE)\s*=''',      # public Zabbix signing key fingerprints in the Linux installer
+  '''_PARTIAL_KEY_CHARS''',                  # a character set in the demo-data seed
+  '''device_key\s*[:=]''',                   # the device id field, not a secret
+]
