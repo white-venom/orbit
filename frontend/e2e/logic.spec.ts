@@ -306,6 +306,8 @@ async function emptyOffice(page: Page) {
           last_ip: null, tunnels_open: 0, certificates: [], can_revoke: false, can_allow: false,
         },
       })
+    // Request 147's uninstall card: nothing removed, no code waiting, approval needed (the default).
+    if (path === `/devices/${FRESH_PC.id}/uninstall`) return route.fulfill({ json: { open: false, code: null, removed: null } })
     // Phase 2 panels of the device page, as the server answers for a PC that has reported nothing yet.
     // Access history of a PC that has only just asked to join (nothing recorded yet in this made-up office).
     if (path === `/devices/${FRESH_PC.id}/access-history`) return route.fulfill({ json: { items: [], total: 0 } })
