@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import __version__, policy_signing
+from . import __version__, policy_signing, server_errors
 from .agent_auto import auto_update_loop
 from .agent_updates import RateLimiter
 from .agent_updates import seed_demo as seed_demo_agent_updates
@@ -91,6 +91,7 @@ from .routers import placement as placement_routes
 from .routers import restart_services as restart_services_routes
 from .routers import restriction_requests as restriction_request_routes
 from .routers import retention as retention_routes
+from .routers import server_errors as server_error_routes
 from .routers import signing as signing_routes
 from .routers import update_now as update_now_routes
 from .routers import update_to_latest as update_to_latest_routes
@@ -175,6 +176,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     log.info("Empty database: seeding demo data")
                     seed_demo(db)
                     seed_demo_categories(db)
+                    server_errors.seed_demo(db)  # Admin > Server errors (request 149)
                 seed_demo_agent_updates(db)
         task = usage_task = live_task = None
         live_stop = asyncio.Event()
@@ -275,6 +277,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.mesh = build_mesh(settings, app.state.sessionmaker)
     app.state.jobs = JobRunner(app.state.sessionmaker, app.state.mesh, settings)
     app.state.door = DoorRuntime(settings)  # the outside door's CA, open tunnels, failure windows (app/door.py)
+    # Request 149: API and background errors kept in the database (Admin > Server errors); written by a background
+    # thread when the loops run, else when the page lists them.
+    server_errors.install(app.state.sessionmaker, background=settings.control_loops)
 
     if settings.cors_origin_list:
         app.add_middleware(
@@ -322,6 +327,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(restriction_request_routes.router, prefix="/api")
     # Settings > Data kept (how long history is kept)
     app.include_router(retention_routes.router, prefix="/api")
+    app.include_router(server_error_routes.router, prefix="/api")  # Admin > Server errors (request 149)
     app.include_router(clipboard_routes.router, prefix="/api")  # Reports > Copy-paste
     app.include_router(alert_routes.router, prefix="/api")  # the Alerts tab
     app.include_router(placement_routes.router, prefix="/api")  # PCs in the wrong room / role, room IP ranges

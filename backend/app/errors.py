@@ -60,8 +60,12 @@ def install_error_handlers(app: FastAPI) -> None:
         return JSONResponse(_body(detail, code), status_code=exc.status_code, headers=getattr(exc, "headers", None))
 
     @app.exception_handler(Exception)
-    async def _unhandled(_: Request, exc: Exception) -> JSONResponse:
+    async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
         # The client gets a generic message; Starlette re-raises exc so the traceback reaches the server log.
+        # Request 149: kept for Admin > Server errors too (method and path only; it never raises).
+        from .server_errors import record_exception
+
+        record_exception(exc, method=request.method, path=request.url.path)
         return JSONResponse(_body("Something went wrong on the server", "server_error"), status_code=500)
 
     @app.exception_handler(RequestValidationError)

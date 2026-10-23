@@ -9,6 +9,7 @@ Overview card (routers/alerts.py /alerts/health).
 - PC Helper never checked in (request 142): online, remote control connected, no updater check-in at all for an hour.
 - Orbit Doctor repair waiting a day (request 142, app/orbit_doctor.py): an Orbit Doctor check reached its 24 h wait.
 - Online but remote control down: the existing rule pc.remote_link (app/alerts.py), shown in the same group.
+- Orbit server errors pile up (request 149, app/server_errors.py): many in 15 minutes, or a new kind again and again.
 The monitoring-missing, updater-silent and never-checked-in alerts get the autofix ladder (app/monitoring_autofix.py)
 and say in their text what it already tried.
 """
@@ -327,6 +328,13 @@ def sync_alerts(db: Session, devices: list[Device], now: datetime, provider: Any
             orbit_server.sync_alerts(db)
     except Exception:
         log.exception("Orbit server resource alerts skipped")
+    try:
+        with db.begin_nested():
+            from .server_errors import sync_alerts as server_error_alerts
+
+            server_error_alerts(db, now)  # request 149: Orbit's own server errors pile up
+    except Exception:
+        log.exception("server error alerts skipped")
     if provider is None:
         return
     try:
