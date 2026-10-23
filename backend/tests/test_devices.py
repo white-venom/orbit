@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 SUMMARY_KEYS = {
     "id",
+    "specs",  # request 161: the PC specs line and its details for the Devices list
     "hostname",
     "serial",
     "type",
