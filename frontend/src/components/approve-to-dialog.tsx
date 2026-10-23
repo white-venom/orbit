@@ -104,6 +104,11 @@ export function ApproveToDialog({
             </NativeSelect>
           )}
         </Field>
+        {AGENT_DEVICE_TYPES.includes(type) ? (
+          <p className="text-xs text-subtle" role="note">
+            This PC will report only. Enforce the blocks on it from its page if needed.
+          </p>
+        ) : null}
         <Field label="Type">
           {(p) => (
             <NativeSelect {...p} value={type} onChange={(e) => setType(e.target.value as DeviceType)}>

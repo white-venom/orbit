@@ -12,6 +12,7 @@ import {
   countdown,
   deviceStateView,
   hasRestrictionsTab,
+  isAlways,
   MODE_LABEL,
   parseSiteText,
   programListText,
@@ -42,6 +43,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/toast'
 import { SiteListEditor } from '@/components/site-list-editor'
 import { ProgramListEditor } from '@/components/program-list-editor'
+import { EnforceSwitch } from '@/components/enforce-switch'
 
 const textareaCls =
   'min-h-20 w-full resize-y rounded-md border border-border-strong bg-surface px-2.5 py-2 text-base text-text placeholder:text-subtle transition-colors duration-[120ms] hover:border-muted focus-visible:border-ring dark:bg-surface-2 aria-[invalid=true]:border-crit-dot'
@@ -64,6 +66,9 @@ function useNow(ms = 30_000): number {
 }
 
 /** The Security page's tile: "Restrictions compliant: N of M" (devices that get a policy). */
+/** The unlock dialog's "Always (until I end it)" choice (request 159). */
+const ALWAYS_MINUTES = -1
+
 export function RestrictionsTile({ counts, flat }: { counts: SecurityFleet['restrictions'] | undefined; flat?: boolean }) {
   const { can } = useAuth()
   const open = can('restrictions.view') || can('restrictions.assign') || can('restrictions.unlock')
@@ -166,7 +171,7 @@ function RestrictionsBody({ r, catalog }: { r: DeviceRestrictions; catalog: Cata
           <span className="font-medium text-text">{s.label}</span>
           <span className="text-xs text-subtle">
             {s.source === 'exception'
-              ? `Exception${s.exception_until ? ` until ${absoluteTime(s.exception_until)}` : ''}${s.exception_by ? ` (set by ${s.exception_by})` : ''}${s.note ? `: ${s.note}` : ''}`
+              ? `Exception${s.exception_until ? (isAlways(s.exception_until) ? ', always' : ` until ${absoluteTime(s.exception_until)}`) : ''}${s.exception_by ? ` (set by ${s.exception_by})` : ''}${s.note ? `: ${s.note}` : ''}`
               : s.source_label}
           </span>
         </span>
@@ -185,6 +190,7 @@ function RestrictionsBody({ r, catalog }: { r: DeviceRestrictions; catalog: Cata
             <span className="text-text">{valueLabel(catalog, s.key, s.value)}</span>
             <span className="text-xs text-subtle">
               {MODE_LABEL[s.mode]}
+              {s.held ? ' (the profile enforces it; this PC is not switched to enforce)' : ''}
               {s.key === 'wifi_office_only' && s.ssids.length ? ` · ${s.ssids.join(', ')}` : ''}
             </span>
             {s.key === 'websites' && s.sites?.length ? (
@@ -214,7 +220,10 @@ function RestrictionsBody({ r, catalog }: { r: DeviceRestrictions; catalog: Cata
       className: 'whitespace-normal',
       cell: (s) => {
         const v = settingStateView[s.state]
-        const label = s.state === 'unlocked' && s.unlocked_until ? `Unlocked · ${countdown(s.unlocked_until, now)}` : v.label
+        const label =
+          s.state === 'unlocked' && s.unlocked_until
+            ? `Unlocked · ${isAlways(s.unlocked_until) ? 'always' : countdown(s.unlocked_until, now)}`
+            : v.label
         return (
           <Tooltip content={s.detail ?? v.help}>
             <span className="inline-flex flex-col items-start gap-0.5">
@@ -300,6 +309,7 @@ function RestrictionsBody({ r, catalog }: { r: DeviceRestrictions; catalog: Cata
             once.
           </Banner>
         ) : null}
+        {r.enforce ? <EnforceSwitch r={r} e={r.enforce} catalog={catalog} onDone={refresh} /> : null}
         <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-subtle">
           <span>
             Last checked{' '}
@@ -332,7 +342,9 @@ function RestrictionsBody({ r, catalog }: { r: DeviceRestrictions; catalog: Cata
                 <li key={u.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
                   <span className="min-w-0">
                     <span className="font-medium text-text">{u.setting_label}</span>{' '}
-                    <span className="text-muted">until {absoluteTime(u.until)} · {countdown(u.until, now)}</span>
+                    <span className="text-muted">
+                      {isAlways(u.until) ? 'Always (until ended)' : `until ${absoluteTime(u.until)} · ${countdown(u.until, now)}`}
+                    </span>
                     <span className="block text-xs text-subtle">
                       {u.created_by}: {u.reason}
                     </span>
@@ -500,7 +512,7 @@ function HistoryList({ r, catalog }: { r: DeviceRestrictions; catalog: CatalogSe
   )
 }
 
-function UnlockDialog({
+export function UnlockDialog({
   r,
   setting,
   onClose,
@@ -519,12 +531,17 @@ function UnlockDialog({
   const [error, setError] = useState<string | null>(null)
   const reasonError = touched && reason.trim().length < 3 ? 'Say why (at least 3 characters)' : null
   const go = useMutation({
-    mutationFn: () => restrictionsApi.unlock(r.device_id, { setting: setting.key, minutes, reason: reason.trim() }),
+    mutationFn: () =>
+      restrictionsApi.unlock(r.device_id, {
+        setting: setting.key,
+        ...(minutes === ALWAYS_MINUTES ? { always: true } : { minutes }),
+        reason: reason.trim(),
+      }),
     onSuccess: (u) => {
       onDone()
       onClose()
       toast.success(
-        `${u.setting_label} unlocked on ${r.hostname} until ${absoluteTime(u.until).split(', ')[1]}${
+        `${u.setting_label} unlocked on ${r.hostname} ${isAlways(u.until) ? 'until you end it' : `until ${absoluteTime(u.until).split(', ')[1]}`}${
           u.job_id ? '' : ' (the PC picks it up at its next check, within 15 minutes)'
         }`,
       )
@@ -557,7 +574,10 @@ function UnlockDialog({
       }
     >
       <div className="flex flex-col gap-4">
-        <Field label="For how long" help={`At most ${choices[choices.length - 1].label}.`}>
+        <Field
+          label="For how long"
+          help={minutes === ALWAYS_MINUTES ? 'No end: it stays unlocked until someone ends it.' : `At most ${choices[choices.length - 1].label}, or Always.`}
+        >
           {(p) => (
             <NativeSelect {...p} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}>
               {choices.map((c) => (
@@ -565,6 +585,7 @@ function UnlockDialog({
                   {c.label}
                 </option>
               ))}
+              <option value={ALWAYS_MINUTES}>Always (until I end it)</option>
             </NativeSelect>
           )}
         </Field>
@@ -591,7 +612,7 @@ function UnlockDialog({
   )
 }
 
-function ExceptionDialog({
+export function ExceptionDialog({
   r,
   catalog,
   onClose,
@@ -618,11 +639,12 @@ function ExceptionDialog({
   const [note, setNote] = useState('')
   const [openedAt] = useState(() => Date.now())
   const [until, setUntil] = useState(() => localInput(openedAt + 7 * DAY_MS))
+  const [always, setAlways] = useState(false)
   const [touched, setTouched] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const untilMs = new Date(until).getTime()
   const untilError =
-    Number.isNaN(untilMs) || untilMs < openedAt + 5 * 60_000 || untilMs > openedAt + 30 * DAY_MS
+    !always && (Number.isNaN(untilMs) || untilMs < openedAt + 5 * 60_000 || untilMs > openedAt + 30 * DAY_MS)
       ? 'Pick an end time from 5 minutes to 30 days from now'
       : null
   const noteError = touched && note.trim().length < 3 ? 'Say why this PC is different (at least 3 characters)' : null
@@ -636,7 +658,7 @@ function ExceptionDialog({
         sites: setting === 'websites' ? parseSiteText(siteText) : [],
         ...(def?.programs?.length ? { items, custom } : {}),
         note: note.trim(),
-        until: new Date(until).toISOString(),
+        ...(always ? { always: true } : { until: new Date(until).toISOString() }),
       }),
     onSuccess: (e) => {
       onDone()
@@ -750,11 +772,12 @@ function ExceptionDialog({
         <Field
           label="Ends on"
           error={untilError}
-          help="An exception always ends (at most 30 days). Then the profile applies again."
+          help={always ? 'No end: it stays until someone removes it.' : 'At most 30 days, or Always. Then the profile applies again.'}
         >
           {(p) => (
             <Input
               {...p}
+              disabled={always}
               type="datetime-local"
               value={until}
               min={localInput(openedAt)}
@@ -763,6 +786,10 @@ function ExceptionDialog({
             />
           )}
         </Field>
+        <label className="flex items-center gap-2 text-sm text-text">
+          <input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} />
+          Always (until I remove it)
+        </label>
         <Field label="Note" error={noteError} help="Why this PC is different. Kept with the exception and in the audit log.">
           {(p) => (
             <textarea
