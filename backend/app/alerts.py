@@ -67,6 +67,7 @@ RULES: list[Rule] = [
     # it (also by itself, app/monitoring_autofix.py). And an Orbit Doctor check that reached its 24-hour back-off.
     Rule("health.updater_never", "PC Helper never checked in", "warning", "Orbit health"),
     Rule("health.doctor_backoff", "Orbit Doctor could not repair something for a day", "warning", "Orbit health"),
+    Rule("health.autofix_stuck", "Self-repair can't fix this PC", "warning", "Orbit health"),
     # Request 148: the Orbit server's CPU, RAM or disk, or a drive of the PC that runs it, is at a red level
     # (app/orbit_server.py; the Overview's "Orbit server" card).
     Rule("health.orbit_server", "Orbit server short of CPU, RAM or disk space", "critical", "Orbit health"),

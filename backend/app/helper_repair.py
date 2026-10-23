@@ -331,6 +331,11 @@ def check(db: Any, settings: Settings, device: Any, now: datetime) -> Any:
     hold = market_hold(db, device, now)
     if hold:
         raise RepairRefusedError(409, "market_hours", hold.replace("it updates after", "repair PC Helper after"))
+    from . import update_hold
+
+    held = update_hold.hold_text(db, device, now)
+    if held:
+        raise RepairRefusedError(409, "update_held", f"PC Helper updates are on hold for this PC ({held}). Clear the hold on its page first.")
     current = agent_version_of(device, reported_versions(db, [device.id]).get(device.id))
     f = pick_installer(db, settings, current)
     if f is None:

@@ -76,6 +76,7 @@ import { EventsTab } from '@/components/pc-events'
 import { pcHardwareRows, pcSecurityRows } from '@/components/pc-hardware'
 import { HelperTooOld } from '@/components/helper-too-old'
 import { UpdateToLatest } from '@/components/update-to-latest'
+import { UpdateHold } from '@/components/update-hold'
 import { orbitAvRows } from '@/components/orbit-av-rows'
 import { linuxHardwareRows, linuxSecurityRows } from '@/components/linux-security'
 import { hasPcDataTabs, monitorsCountText } from '@/lib/pc-data'
@@ -642,6 +643,7 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
                     <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
                       <span className="font-mono">{d.agent_version}</span>
                       <UpdateToLatest d={d} />
+                      <UpdateHold d={d} />
                     </span>
                   ) : (
                     <Missing>{d.discovered_by && d.discovered_by !== 'agent' ? 'No Orbit agent' : 'Version not reported yet'}</Missing>

@@ -323,6 +323,15 @@ def sync_alerts(db: Session, devices: list[Device], now: datetime, provider: Any
         log.exception("Orbit Doctor alerts skipped")
     try:
         with db.begin_nested():
+            from .monitoring_autofix import STUCK_RULE, stuck_alerts
+
+            _reconcile(
+                db, STUCK_RULE, stuck_alerts(db, devices, now), reason="The PC changed, or the 24 hours are over"
+            )
+    except Exception:
+        log.exception("Orbit self-repair stuck alerts skipped")
+    try:
+        with db.begin_nested():
             from . import orbit_server
 
             orbit_server.sync_alerts(db)

@@ -150,4 +150,19 @@ describe('Update to latest', () => {
     await new Promise((r) => setTimeout(r, 50))
     expect(screen.queryByRole('button', { name: /Update to latest/ })).not.toBeInTheDocument()
   })
+
+  it('warns about a held PC and needs the extra tick before it updates', async () => {
+    const posts: unknown[] = []
+    setup(user(RIGHTS), { ...plan, held: 'held: Orbit Monitor was stuck and side-stepped (until the PC restarts)' }, posts)
+    fireEvent.click(await screen.findByRole('button', { name: /Update to latest/ }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('Updates are on hold for this PC')
+    fireEvent.change(screen.getByLabelText('Type update to confirm'), { target: { value: 'update' } })
+    const go = screen.getByRole('button', { name: 'Update now' })
+    expect(go).toBeDisabled()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Update it anyway' }))
+    await waitFor(() => expect(go).toBeEnabled())
+    fireEvent.click(go)
+    await waitFor(() => expect(posts).toEqual([{ confirm: 'update', confirm_hold: true }]))
+  })
 })

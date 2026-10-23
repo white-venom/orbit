@@ -60,6 +60,7 @@ class Plan:
     installer: Any  # the installer zip the repair path uses (also the source of `target`)
     signed: AgentVersion | None  # the signed release for the update_now path
     hold: str | None  # why a trading PC would wait for the market close (this action ignores it)
+    update_hold: str | None = None  # "held: ..." when updates are on hold for this PC (the admin must confirm)
 
 
 def current_version(db: Session, d: Device) -> str | None:
@@ -99,7 +100,10 @@ def plan(db: Session, settings: Any, d: Device, now: Any) -> Plan:
     fresh = row is not None and row.last_check_at is not None and now - as_utc(row.last_check_at) <= FRESH_CHECK
     signed = au.find_version(db, installer.version, au.WINDOWS)
     path = "update_now" if fresh and signed is not None else "repair"
-    return Plan(current, installer.version, path, installer, signed, au.market_hold(db, d, now))
+    from . import update_hold
+
+    held = update_hold.hold_text(db, d, now)
+    return Plan(current, installer.version, path, installer, signed, au.market_hold(db, d, now), held)
 
 
 def check_repair(db: Session, d: Device, now: Any) -> None:

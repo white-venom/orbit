@@ -49,6 +49,7 @@ from .. import agent_auto, audit, device_identity, entrance, mesh_repair, remote
 from .. import agent_installer as ai
 from .. import agent_releases as ar
 from .. import agent_updates as au
+from .. import update_hold as uhold
 from .. import setup as orbit_setup
 from ..app_settings import get_setting, set_setting
 from ..audit import client_ip
@@ -200,6 +201,9 @@ def _offer_for(
     # Request 146: not for a PC an admin chose "Update to latest" for (au.hold_overridden): that one runs now.
     if offer.update and au.market_hold(db, device, now) and not au.hold_overridden(db, device, now):
         offer = au.Offer(False, "market_hours", offer.version)
+    # An admin (or the restart script's side-step) holds this PC's updates until a date or its next restart.
+    if offer.update and uhold.get(db, device, now) is not None:
+        offer = au.Offer(False, "held", offer.version)
     # ---- end T1b ----
     return rollout, offer
 
@@ -689,7 +693,11 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
     matched: dict[int, int] = {}  # rollout id -> listed devices it covers (newer rollouts may decide for them)
     on_version: dict[tuple[str, str], int] = {}  # (platform, version) -> devices running it
     no_agent_version = 0
-    holds = au.market_holds(db, now)  # trading PCs wait for the market to close
+    market_holds = au.market_holds(db, now)  # trading PCs wait for the market to close
+    update_holds = uhold.holds(db, now)  # PCs an admin (or the side-step) holds
+
+    def holds(d: Device) -> str | None:
+        return market_holds(d) or update_holds(d)
 
     def place(
         d: Device, s: AgentUpdateStatus | None, current: str | None
