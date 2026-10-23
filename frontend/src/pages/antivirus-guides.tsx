@@ -38,7 +38,7 @@ export function AntivirusGuidesPage() {
         />
       </div>
       {q.isLoading ? <Skeleton className="h-40 w-full" /> : null}
-      {q.isError ? <ErrorState title="Could not load the guides" /> : null}
+      {q.isError ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : null}
       {q.data && list.length === 0 ? <EmptyState title="No guide matches" /> : null}
       <div className="flex flex-col gap-2">
         {list.map((g) => {

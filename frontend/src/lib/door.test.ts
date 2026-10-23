@@ -61,6 +61,7 @@ describe('words', () => {
   })
   it('the device card line per state', () => {
     const d = (state: DeviceDoor['state']): DeviceDoor => ({
+      enabled: true,
       state,
       blocked: state === 'revoked',
       blocked_at: null,
