@@ -105,6 +105,7 @@
 | O117 | Request 158: every restriction Report only by default; enforce only on PCs switched on one by one; notice at approval (feature/report-default) | lead | building | REQ-158 |
 | O118 | Request 158 follow-ups (23 Oct, Sunny / DESKTOP-DKDPA24): the PC applied the unlock (15:03) and the emergency pause (15:06) at once (policy.log) but its status upload lagged (dashboard still showed Block all / OK from 14:47): PC Helper 0.7.4 reports the status right after applying; the dashboard shows "Sent: applies within a minute; reopen the browser for downloads" after unlock / pause / profile change; the browser keeps the old download rule until reopened (chrome://policy > Reload policies) | lead | 0.7.4 + next server release | REQ-158 |
 | O119 | Request 159: "Always" option in Unlock and Add exception (with request 158) | lead | building | REQ-159 |
+| O121 | Request 161 (server 0.6.19): Devices list columns "PC specs" and "Antivirus" (name + status, filter) | lead | building | REQ-161 |
 | O96 | Request 149g: security test from the office LAN (ZAP + port scan) with a report; an outside firm before rollout; scope and rules in SECURITY-TEST-PLAN.md | lead, then the user for the firm | after the final end-to-end test (request 121; user, 23 Oct) | REQ-149 |
 | O44 | Idea: when one browser's policy key is refused, still apply the other browsers | lead | user wants it | RESUME "Open, not built" |
 | O45 | Optional: the dashboard's own `/get` page in the new night-sky look | lead | user wants it | REQUESTS "What we had missed" |
