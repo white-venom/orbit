@@ -76,6 +76,13 @@
 | O87 | Request 146 (server 0.6.17): "Update to latest" on the PC page (type `update`, runs now even on a trading PC, audited; the PC's users get a message first) + the 0.6.17 fixes: one PC's failure never pauses the rollout, the Repair script's schtasks bug, https://<IP> without a name warning | lead | building | REQ-146 |
 | O88 | Request 147 (PC Helper 0.7.4): one "Orbit" uninstall entry (Zabbix + Mesh entries hidden; removes everything; admin only); the uninstaller reports "Orbit removed by <user>" (critical alert); removed by hand → "Orbit agent missing on a PC on the network"; a required reason; the setting "Allow PC Helper uninstall without approval" (off → a one-time uninstall code from the PC page) | lead | after 0.7.3 | REQ-147 |
 | O89 | Request 148 (server 0.6.18): an "Orbit server" card on the Overview: VM CPU / RAM / disk, database sizes, the host's C: / E: free space, RAM per part; amber / red levels and an Orbit health alert before disk or RAM runs out | lead | after 0.6.17 | REQ-148 |
+| O90 | Request 149a: secret check before every commit (blocks passwords and keys) | lead | after 0.6.17 | REQ-149 |
+| O91 | Request 149b: library security scan before every release (Python, dashboard, Docker images) | lead | after 0.6.17 | REQ-149 |
+| O92 | Request 149c: remove old Docker images and build cache after each deploy, keep last-good (frees about 7 GB) | lead | after 0.6.17 | REQ-149 |
+| O93 | Request 149d: Admin > Server errors page: grouped errors with a count, kept always, search, admin delete (audit-logged) | lead | after 148 | REQ-149 |
+| O94 | Request 149e: Orbit health alert when server errors pile up; Telegram alert in Phase 5 | lead | O93; Phase 5 for Telegram | REQ-149 |
+| O95 | Request 149f: tests and scans on GitHub for release branches and nightly | lead | after O90, O91 | REQ-149 |
+| O96 | Request 149g: security test from the office LAN (ZAP + port scan) with a report; an outside firm before rollout | lead, then the user for the firm | after O93 | REQ-149 |
 | O44 | Idea: when one browser's policy key is refused, still apply the other browsers | lead | user wants it | RESUME "Open, not built" |
 | O45 | Optional: the dashboard's own `/get` page in the new night-sky look | lead | user wants it | REQUESTS "What we had missed" |
 | O42 | At the department rollout: VM `orbit-live` (6 vCPU, 10 GB, 150 GB) and move the data | lead + user | rollout decision | BR-4 |
