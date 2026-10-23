@@ -393,6 +393,61 @@ if ($script:Restarted -eq 'OrbitMonitor') { 'PASS|updater: the stale-data restar
     Add-Result 'Orbit Live: the service watchdog every minute; PC Helper restarts queued as app_restarted; reports to /api/agent/watchdog' (
         $liveText -match 'Invoke-LiveServiceGuard -NowUtc \$now' -and $liveText -match "New-OrbitWatchdogEvent -Kind 'app_restarted'" -and $liveText -match "\`$script:WatchdogPath = '/api/agent/watchdog'")
 
+    # ------------------------------------------------------------ 7b. agent 0.7.4: the monitor side-step (23 Oct 2026)
+    $sdDir = Join-Path $Root 'sidestep'; New-Item -ItemType Directory -Path $sdDir -Force | Out-Null
+    $sdData = Join-Path $sdDir 'data'; New-Item -ItemType Directory -Path $sdData -Force | Out-Null
+    $sdZ = Join-Path $sdDir 'Zabbix Agent 2'; New-Item -ItemType Directory -Path $sdZ -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $sdZ 'zabbix_agent2.exe'), 'agent'); [IO.File]::WriteAllText((Join-Path $sdZ 'OrbitMonitor.exe'), 'agent')
+    $sdConf = Join-Path $sdZ 'zabbix_agent2.conf'
+    $sdOrig = "Hostname=x`r`nPersistentBufferFile=C:\ProgramData\Orbit\zabbix_agent2.buffer.db`r`nLogFile=$sdZ\zabbix_agent2.log`r`n"
+    function Reset-SideStep { $script:Svc = @{}; $script:Calls.Clear(); $script:StartWorks = @{}; $script:WontStop = @{}
+        Remove-Item -Path (Join-Path $sdData '*') -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath ($sdConf + '.before-sidestep') -Force -ErrorAction SilentlyContinue
+        [IO.File]::WriteAllText($sdConf, $sdOrig)
+        New-Svc 'OrbitMonitor' 'StopPending' 'auto' 'Orbit Monitor' ('"{0}\OrbitMonitor.exe" -c "{1}" -f=false' -f $sdZ, $sdConf) }
+    $script:FakeProcs = @([pscustomobject]@{ Id = 3524; ProcessName = 'OrbitMonitor' })
+    function Get-OrbitMonitorProcesses { return @($script:FakeProcs) }
+    $script:Boot = [datetime]::UtcNow.AddHours(-30)
+    function Get-OrbitBootUtc { return $script:Boot }
+    Reset-SideStep
+    Add-Result 'side-step: STOP_PENDING with the process still there counts as stuck; running or no process does not' (
+        (Test-OrbitMonitorStuck -State $script:Svc['OrbitMonitor']) -and -not (Test-OrbitMonitorStuck -State @{ Status = 'Running' }) -and (Test-OrbitMonitorStuck -State $null -StartError 'cannot prepare result cache: being used by another process')) 
+    $r1 = Invoke-OrbitMonitorSidestep -ZabbixDir $sdZ -ConfPath $sdConf -DataDir $sdData -Reason 'unkillable process 3524' -Log $log
+    $cx = [IO.File]::ReadAllText($sdConf); $mk = Read-OrbitSidestep -DataDir $sdData
+    Add-Result 'side-step: a stuck OrbitMonitor gets a fresh "Zabbix Agent 2" with its own buffer, socket and log; OrbitMonitor disabled; marker written' (
+        $r1 -eq 'done' -and $cx -match 'zabbix_agent2\.buffer2\.db' -and $cx -match 'orbit-agent2\.sock' -and $cx -match 'zabbix_agent2b\.log' -and (Test-Path ($sdConf + '.before-sidestep')) -and
+        $script:Svc['OrbitMonitor'].StartType -eq 'disabled' -and $script:Svc['Zabbix Agent 2'].Status -eq 'Running' -and $script:Svc['Zabbix Agent 2'].StartType -eq 'auto' -and
+        $mk -and $mk.reason -match '3524' -and $mk.legacy_created -eq $true) ($r1 + ' ' + ($script:Calls -join ' / '))
+    $before = $script:Calls.Count
+    $r2 = Invoke-OrbitMonitorSidestep -ZabbixDir $sdZ -ConfPath $sdConf -DataDir $sdData -Reason 'again' -Log $log
+    Add-Result 'side-step: done once, never twice (the marker answers "already" and nothing is touched)' ($r2 -eq 'already' -and $script:Calls.Count -eq $before)
+    Reset-SideStep
+    $r1 = Invoke-OrbitMonitorSidestep -ZabbixDir $sdZ -ConfPath $sdConf -DataDir $sdData -Reason 'x' -Log $log
+    $script:Boot = [datetime]::UtcNow.AddHours(-30)   # same boot as the marker
+    $same = Test-OrbitSidestepOver -DataDir $sdData
+    $script:Boot = [datetime]::UtcNow.AddMinutes(-10)  # Windows restarted since
+    $over = Test-OrbitSidestepOver -DataDir $sdData
+    $script:FakeProcs = @()
+    $rr = Restore-OrbitMonitorSidestep -DataDir $sdData -Log $log
+    Add-Result 'side-step: after a restart of Windows the normal setup comes back (OrbitMonitor runs, extra service and marker gone, config restored)' (
+        $r1 -eq 'done' -and -not $same -and $over -and $rr -eq 'restored' -and $script:Svc['OrbitMonitor'].Status -eq 'Running' -and $script:Svc['OrbitMonitor'].StartType -eq 'auto' -and
+        -not $script:Svc.ContainsKey('Zabbix Agent 2') -and -not (Test-Path (Get-OrbitSidestepFile $sdData)) -and ([IO.File]::ReadAllText($sdConf) -eq $sdOrig)) ("$rr same=$same over=$over st=$($script:Svc['OrbitMonitor'].Status)/$($script:Svc['OrbitMonitor'].StartType) leg=$($script:Svc.ContainsKey('Zabbix Agent 2')) mk=$(Test-Path (Get-OrbitSidestepFile $sdData)) conf=$([IO.File]::ReadAllText($sdConf) -eq $sdOrig)")
+    # the way back fails: the side-step stays on and is not tried again in the same boot
+    $script:FakeProcs = @([pscustomobject]@{ Id = 3524; ProcessName = 'OrbitMonitor' }); $script:Boot = [datetime]::UtcNow.AddHours(-30)
+    Reset-SideStep
+    [void](Invoke-OrbitMonitorSidestep -ZabbixDir $sdZ -ConfPath $sdConf -DataDir $sdData -Reason 'x' -Log $log)
+    $script:Boot = [datetime]::UtcNow.AddMinutes(-10); $script:StartWorks['OrbitMonitor'] = $false
+    $rf = Restore-OrbitMonitorSidestep -DataDir $sdData -Log $log
+    Add-Result 'side-step: if OrbitMonitor will not start after the restart, the side-step stays on and is not retried in that boot' (
+        $rf -eq 'failed' -and (Test-Path (Get-OrbitSidestepFile $sdData)) -and -not (Test-OrbitSidestepOver -DataDir $sdData) -and $script:Svc['Zabbix Agent 2'].Status -eq 'Running')
+    # the fresh monitor does not start: everything back as it was, no marker
+    $script:Boot = [datetime]::UtcNow.AddHours(-30); $script:FakeProcs = @([pscustomobject]@{ Id = 3524; ProcessName = 'OrbitMonitor' })
+    Reset-SideStep; $script:StartWorks['Zabbix Agent 2'] = $false
+    $r3 = Invoke-OrbitMonitorSidestep -ZabbixDir $sdZ -ConfPath $sdConf -DataDir $sdData -Reason 'x' -Log $log
+    Add-Result 'side-step: when the fresh monitor does not start either, the config, OrbitMonitor and the service list are back as before, no marker' (
+        $r3 -eq 'failed' -and ([IO.File]::ReadAllText($sdConf) -eq $sdOrig) -and $script:Svc['OrbitMonitor'].StartType -eq 'auto' -and -not $script:Svc.ContainsKey('Zabbix Agent 2') -and -not (Test-Path (Get-OrbitSidestepFile $sdData))) "$r3 conf=$([IO.File]::ReadAllText($sdConf) -eq $sdOrig) st=$($script:Svc['OrbitMonitor'].StartType) leg=$($script:Svc.ContainsKey('Zabbix Agent 2')) mk=$(Test-Path (Get-OrbitSidestepFile $sdData))"
+    $inst74 = [IO.File]::ReadAllText($Installer)
+    Add-Result 'installer: the monitoring fallback ends a STOP_PENDING process, side-steps when the start fails, and a side-step keeps the update going and is undone after a restart' (
+        $inst74 -match 'Invoke-OrbitMonitorSidestepStep -Why' -and $inst74 -match 'Restore-OrbitMonitorSidestep -DataDir' -and $inst74 -match 'not \$sidestepOn' -and $inst74 -match "StopPending'\) \{ \[void\]\(Stop-OrbitService")
     # ------------------------------------------------------------ 8. agent 0.7.3: the installer's file swap (.new / .old)
     $swap = @'
 param($Installer, $Root)
@@ -453,6 +508,40 @@ Write-Text (Join-Path $ProgramDir 'helper.new\half.ps1') 'half'
 Repair-OrbitFolderSwapLeftovers
 $ok = (Read-T 'collectors\collectors.ps1') -eq 'old collectors' -and -not (Test-Path (Join-Path $ProgramDir 'collectors.old')) -and -not (Test-Path (Join-Path $ProgramDir 'helper.new'))
 if ($ok) { 'PASS|swap: an install cut off mid-swap is put right by the next one (.old back, .new dropped)|' } else { 'FAIL|swap leftovers|' }
+# agent 0.7.4: a locked .new folder (an antivirus scanning it) is tried again; the end message names the antivirus.
+Reset-Swap
+$script:SwapRetrySeconds = 0
+$script:Sleeps = 0
+Write-Text (Join-Path $ProgramDir 'policy.new\policy.ps1') 'new policy'
+$fs = [IO.File]::Open((Join-Path $ProgramDir 'policy.new\policy.ps1'), 'Open', 'Read', 'None')
+$script:ReleaseAt = 2
+function Start-Sleep { param([int]$Seconds) $script:Sleeps++; if ($script:Sleeps -eq $script:ReleaseAt -and $fs) { $fs.Dispose(); $script:fs = $null } }
+$err = $null
+try { [void](Switch-OrbitFolders -Names @('policy')) } catch { $err = $_.Exception.Message }
+if ($fs) { $fs.Dispose() }
+$ok = -not $err -and $script:Sleeps -eq 2 -and (Read-T 'policy\policy.ps1') -eq 'new policy' -and (Read-T 'policy.old\policy.ps1') -eq 'old policy'
+if ($ok) { 'PASS|swap: a locked .new folder is moved on the 3rd try|' } else { "FAIL|swap retry|$err sleeps=$($script:Sleeps)" }
+Reset-Swap
+Write-Text (Join-Path $ProgramDir 'policy.new\policy.ps1') 'new policy'
+$fs = [IO.File]::Open((Join-Path $ProgramDir 'policy.new\policy.ps1'), 'Open', 'Read', 'None')
+$script:Sleeps = 0
+$script:ReleaseAt = 0
+function Get-OrbitSwapAvName { return '360 Total Security' }
+$err = $null
+try { [void](Switch-OrbitFolders -Names @('policy')) } catch { $err = $_.Exception.Message }
+$ok = $err -match "360 Total Security blocked Orbit's files: add Orbit to its trusted list \(C:\\Program Files\\Orbit, C:\\ProgramData\\Orbit, C:\\Program Files\\Zabbix Agent 2, C:\\Program Files\\Mesh Agent\), then try again" -and
+      $script:Sleeps -eq 4 -and (Read-T 'policy\policy.ps1') -eq 'old policy' -and -not (Test-Path (Join-Path $ProgramDir 'policy.old'))
+if ($ok) { 'PASS|swap: still locked after 5 tries with an antivirus on the PC -> the files are back and the error names the antivirus and the folders to trust|' } else { "FAIL|swap av message|$err sleeps=$($script:Sleeps)" }
+$fs.Dispose()
+function Get-OrbitSwapAvName { return $null }
+Reset-Swap
+Write-Text (Join-Path $ProgramDir 'policy.new\policy.ps1') 'new policy'
+$fs = [IO.File]::Open((Join-Path $ProgramDir 'policy.new\policy.ps1'), 'Open', 'Read', 'None')
+$err = $null
+try { [void](Switch-OrbitFolders -Names @('policy')) } catch { $err = $_.Exception.Message }
+$fs.Dispose()
+if ($err -match 'could not be swapped in' -and $err -notmatch 'trusted list') { 'PASS|swap: without an antivirus the old plain message stays|' } else { "FAIL|swap plain message|$err" }
+Remove-Item Function:\Start-Sleep
 '@
     $swapFile = Join-Path $Root 'swap.ps1'
     [IO.File]::WriteAllText($swapFile, $swap, (New-Object Text.UTF8Encoding($true)))

@@ -260,6 +260,7 @@ if ($script:DoctorTestFolders) {
     function Test-DoctorOrbitAt { param([string]$Ip, [int]$Port) return @{ Ok = $false; Date = $null; Error = 'test folders' } }
     function Test-DoctorMeshConnected { param($Msh) return $true }
     function Get-OrbitUptimeSeconds { return 3600 }
+    function Get-OrbitMonitorProcesses { return @() }
 }
 
 # ---------------------------------------------------------------- main

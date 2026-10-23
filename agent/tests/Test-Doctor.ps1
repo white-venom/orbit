@@ -297,6 +297,54 @@ if ($Inner) {
     Write-T 'monitor: disabled by a person -> only reported (who did it), never turned on' ($r.Status -eq 'reported' -and $r.Detail -match 'OFFICE\\amit' -and
         $script:Svc['OrbitMonitor'].StartType -eq 'disabled' -and @($script:Calls | Where-Object { $_ -like 'sc *' -or $_ -like 'start *' }).Count -eq 0) "$($r.Status) $($r.Detail)"
     $script:Changes = @{}
+    # ---------------------------------------------------------------- e2. agent 0.7.4: a stuck monitor process -> the side-step, once
+    $origSc = ${function:Invoke-OrbitSc}; $origGuard = ${function:Start-OrbitServiceGuarded}
+    function Invoke-OrbitSc { param([string[]]$ArgList)
+        $script:Calls.Add('sc ' + ($ArgList -join ' '))
+        $n = $ArgList[1]
+        if ($ArgList[0] -eq 'create') { New-Svc $n 'Stopped' 'auto' $n ('"{0}"' -f $ArgList[3]) }
+        if ($ArgList[0] -eq 'delete') { [void]$script:Svc.Remove($n) }
+        if ($ArgList[0] -eq 'config' -and $script:Svc.ContainsKey($n)) { for ($i = 2; $i + 1 -lt $ArgList.Count; $i += 2) { if ($ArgList[$i] -eq 'start=') { $script:Svc[$n].StartType = $ArgList[$i + 1] } } }
+        return @{ Code = 0; Out = '[SC] SUCCESS' }
+    }
+    function Start-OrbitServiceGuarded { param([string]$Name, [int]$Seconds = 30) $script:Calls.Add("guardstart $Name"); return 'failed' }
+    $zconf = Join-Path $zdir 'zabbix_agent2.conf'
+    [IO.File]::WriteAllText($zconf, "Hostname=x`r`nPersistentBufferFile=C:\ProgramData\Orbit\zabbix_agent2.buffer.db`r`n")
+    $script:ProcsNow = @([pscustomobject]@{ Id = 3524; ProcessName = 'OrbitMonitor' })
+    function Get-OrbitMonitorProcesses { return @($script:ProcsNow) }
+    $script:BootNow = [datetime]::UtcNow.AddHours(-30)
+    function Get-OrbitBootUtc { return $script:BootNow }
+    Remove-Item -LiteralPath (Get-OrbitSidestepFile $pd) -Force -ErrorAction SilentlyContinue
+    $script:Svc = @{}; New-Svc 'OrbitMonitor' 'StopPending' 'auto' 'Orbit Monitor' $monImage
+    $script:Calls.Clear(); Clear-Queue; Reset-Doc
+    $r1 = Invoke-DoctorCheckMonitor     # first look: waits
+    $r2 = Invoke-DoctorCheckMonitor     # still stopped at the second look: start fails, process stuck -> side-step
+    [void](Invoke-DoctorChecks -Only @('tasks'))
+    $q = @(Get-Queue)
+    $mk = Read-OrbitSidestep -DataDir $pd
+    Write-T 'monitor: STOP_PENDING with an unkillable process -> side-step (fresh Zabbix Agent 2 with its own buffer), reported once, marker written' (
+        $r1.Status -eq 'waiting' -and $r2.Status -eq 'repaired' -and $r2.Detail -match 'side-step' -and $mk -and $script:Svc['OrbitMonitor'].StartType -eq 'disabled' -and
+        $script:Svc['Zabbix Agent 2'].Status -eq 'Running' -and ([IO.File]::ReadAllText($zconf) -match 'buffer2\.db') -and
+        $q.Count -ge 1 -and [string]$q[-1].kind -eq 'service_restarted' -and [string]$q[-1].detail -match 'side-step') "$($r1.Status) $($r2.Status) $($r2.Detail)"
+    $creates = @($script:Calls | Where-Object { $_ -like 'sc create*' }).Count
+    $script:Svc['Zabbix Agent 2'].Status = 'Stopped'; $script:Svc['Zabbix Agent 2'].StartType = 'disabled'
+    $script:Svc['OrbitMonitor'].StartType = 'auto'; $script:Svc['OrbitMonitor'].Status = 'StopPending'
+    Reset-Doc; $script:DoctorState.monitor.stopped_at = (Get-Date).AddMinutes(-6).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $r3 = Invoke-DoctorCheckMonitor
+    Write-T 'monitor: the side-step is never done twice (marker present -> reported as failed, nothing created again)' (
+        $r3.Status -eq 'failed' -and @($script:Calls | Where-Object { $_ -like 'sc create*' }).Count -eq 0) "$($r3.Status) $($r3.Detail)"
+    # Windows restarted: the process is gone, the normal setup comes back
+    $script:Svc['Zabbix Agent 2'].StartType = 'auto'; $script:Svc['Zabbix Agent 2'].Status = 'Running'
+    $script:Svc['OrbitMonitor'].StartType = 'disabled'; $script:Svc['OrbitMonitor'].Status = 'Stopped'
+    $script:ProcsNow = @(); $script:BootNow = [datetime]::UtcNow.AddMinutes(-10)
+    Clear-Queue; Reset-Doc
+    $r4 = Invoke-DoctorCheckMonitor
+    Write-T 'monitor: after a restart of Windows the side-step is undone (OrbitMonitor runs under its name, the extra service and the marker are gone, config back)' (
+        $r4.Status -eq 'repaired' -and $script:Svc['OrbitMonitor'].Status -eq 'Running' -and $script:Svc['OrbitMonitor'].StartType -eq 'auto' -and -not $script:Svc.ContainsKey('Zabbix Agent 2') -and
+        -not (Read-OrbitSidestep -DataDir $pd) -and ([IO.File]::ReadAllText($zconf) -notmatch 'buffer2')) "$($r4.Status) $($r4.Detail)"
+    Set-Item Function:\Invoke-OrbitSc $origSc; Set-Item Function:\Start-OrbitServiceGuarded $origGuard
+    function Get-OrbitMonitorProcesses { return @() }
+    $script:Svc = @{}; New-Svc 'OrbitMonitor' 'Stopped' 'disabled' 'Orbit Monitor' $monImage   # as before this block
     Clear-Queue; Reset-Doc   # (watchdog.json holds Orbit's own-change list too)
     $r = Invoke-DoctorCheckMonitor
     Write-T 'monitor: disabled and nobody can tell who did it -> only reported' ($r.Status -eq 'reported' -and $r.Detail -match "can't tell" -and $script:Svc['OrbitMonitor'].StartType -eq 'disabled') "$($r.Status) $($r.Detail)"
