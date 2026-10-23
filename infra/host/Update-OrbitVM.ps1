@@ -174,4 +174,43 @@ else { Write-Host "   Dashboard page NOT served on the IP" -ForegroundColor Red;
 # MeshCentral behind its fixed certificate (security review N1). Full check: .\Test-OrbitMeshTls.ps1
 $mesh = & curl.exe -sk -o NUL -w '%{http_code}' --max-time 5 --resolve "mesh.orbit:${HttpsPort}:${HostIp}" "https://mesh.orbit:${HttpsPort}/" 2>$null
 Write-Host "   https://mesh.orbit:${HttpsPort}/ -> HTTP $mesh (agent certificate check: run .\Test-OrbitMeshTls.ps1 in a few minutes)"
+
+# 6. Free disk in the VM (request 149c): only after the checks above passed, and it can never fail the deploy.
+# Removes images nothing uses any more (untagged leftovers of earlier builds) and old build cache (the newest ~1 GB of
+# cache is kept so the next build stays quick). Running containers, tagged images and all data are not touched.
+# Going back with Orbit-Recover.ps1 option 4 runs this script again with the last good commit: it rebuilds from that
+# commit's source, so it does not need the old images.
+if ($health) {
+    Step "6. Clean old Docker images and build cache in the VM"
+    try {
+        $cleanup = @(
+            '#!/bin/bash',
+            'IFS= read -r LINE',
+            'PW="$(printf %s "$LINE" | tr -cd ''A-Za-z0-9+/='' | base64 -d)"',
+            'unset LINE',
+            'S() { printf "%s\n" "$PW" | sudo -S -p "" "$@"; }',
+            'echo "   before: $(S docker system df --format ''{{.Type}} {{.Reclaimable}}'' | tr ''\n'' '';'')"',
+            'S docker image prune -f >/dev/null || echo "   warning: image prune failed"',
+            # Newer Docker names the flag --reserved-space, older ones --keep-storage; last resort: age filter.
+            'S docker builder prune -f --reserved-space 1GB >/dev/null 2>&1 || S docker builder prune -f --keep-storage 1GB >/dev/null 2>&1 || S docker builder prune -f --filter until=168h >/dev/null || echo "   warning: build cache prune failed"',
+            'echo "   after:  $(S docker system df --format ''{{.Type}} {{.Reclaimable}}'' | tr ''\n'' '';'')"',
+            'unset PW',
+            'rm -f ~/orbit-cleanup.sh',
+            'exit 0'
+        ) -join "`n"
+        $cleanupFile = Join-Path $Work 'orbit-cleanup.sh'
+        [IO.File]::WriteAllText($cleanupFile, $cleanup + "`n", (New-Object Text.UTF8Encoding $false))
+        # A failing ssh/scp here must not stop the script: PowerShell 5.1 turns native stderr into an error, so relax it.
+        $ErrorActionPreference = 'Continue'
+        & scp @ScpArgs $cleanupFile 'orbit@127.0.0.1:~/orbit-cleanup.sh' 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "could not copy the cleanup script (exit $LASTEXITCODE)" }
+        $pw = Read-GuestPassword
+        try {
+            [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pw)) | & ssh @SshArgs orbit@127.0.0.1 'bash ~/orbit-cleanup.sh' 2>&1 | ForEach-Object { Write-Host "$_" }
+            if ($LASTEXITCODE -ne 0) { throw "cleanup exited with $LASTEXITCODE" }
+        } finally { $pw = $null; [GC]::Collect() }
+    } catch {
+        Write-Host "   Warning: the cleanup did not run ($($_.Exception.Message)). The deploy itself is fine." -ForegroundColor Yellow
+    } finally { $ErrorActionPreference = 'Stop' }
+}
 Write-Host "Deployed: $head" -ForegroundColor Green

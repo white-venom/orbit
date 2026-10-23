@@ -12,6 +12,8 @@ powershell -ExecutionPolicy Bypass -File .\Update-OrbitVM.ps1
 - It checks `/api/health` and that the dashboard page loads on `https://192.168.5.67:8443` at the end.
 - `-SkipUiBuild` deploys the backend only (when the dashboard did not change). `-Name orbit-live` for the live VM later.
 - Migrations run by themselves when the backend starts.
+- **Before a release:** run `infra\tools\Test-OrbitDependencies.ps1` (pip-audit, npm audit and Trivy on the libraries and images; exit 1 = a HIGH/CRITICAL finding with a fix; `-Install` sets up the tools once, `-SkipImages` is the quick version). Once per clone, run `infra\tools\Install-OrbitGitHooks.ps1`: it adds the secret check (gitleaks) that stops a commit with a password, key or token in it.
+- **After a successful deploy** the script frees disk in the VM by itself: `docker image prune -f` and `docker builder prune` (keeps about 1 GB of cache). If this fails it only warns; the deploy stays good. Going back (`Orbit-Recover.ps1` option 4) rebuilds from the last good commit's source, so it does not need the removed images.
 - A new `orbit.*` item in the Zabbix template: `powershell -ExecutionPolicy Bypass -File .\Import-OrbitZabbixTemplates.ps1`, **after** the PCs run the agent version that has it (`07-agent-updates.md`).
 - The manual steps below are the same thing, done by hand.
 
