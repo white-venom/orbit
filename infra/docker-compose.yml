@@ -173,9 +173,10 @@ services:
     logging: *logging
 
   meshcentral:
-    # Pinned (1.2.6 = sha256:09c5abfcf0758f2a7ab9b43fa8acb838b92bba1498c1447fc8c09bb1d296b73e on 13 Oct 2026): Orbit's
+    # Pinned (1.3.0 = sha256:1f678b70c676ce744e37e0fe91674d2649756579da8eea28a2d41404f235d68f on 23 Oct 2026; the way back,
+    # 1.2.6 = sha256:09c5abfcf0758f2a7ab9b43fa8acb838b92bba1498c1447fc8c09bb1d296b73e): Orbit's
     # add-on below relies on its guest page; the backend checks the running version (backend/app/remote.py).
-    image: ${MESHCENTRAL_IMAGE:-ghcr.io/ylianst/meshcentral:1.2.6}
+    image: ${MESHCENTRAL_IMAGE:-ghcr.io/ylianst/meshcentral:1.3.0}
     restart: unless-stopped
     environment:
       DYNAMIC_CONFIG: "false"

@@ -16,9 +16,16 @@
     "cookieIpCheck": false,
     "_desktopMultiplexNote": "true = MeshCentral relays one desktop stream to every viewer and drops keyboard and mouse input of view-only viewers on the server (meshdesktopmultiplex.js). Orbit's view-only remote sessions (staff with only the remote.view right) rely on it: without it, view only is just a setting of MeshCentral's guest page. Changing it restarts MeshCentral once at the next deploy; agents reconnect by themselves.",
     "desktopMultiplex": true,
+    "_agentDownloadsNote": "MeshCentral 1.3.0 no longer ships the agent programs: at start it takes them from meshcentral-data/agentbuilds/<tag>/ (checked against the SHA384 list it ships) or downloads the missing ones from MeshAgent's GitHub release (the same files 1.2.6 shipped). checkIntervalHours 0 and fetchReleases false: no daily GitHub checks and no copies of newer agent releases. 1.2.6 ignores this key. See docs/setup/meshcentral-upgrade-1.3.0.md.",
+    "agentDownloads": {
+      "checkIntervalHours": 0,
+      "fetchReleases": false
+    },
     "autoBackup": {
       "backupIntervalHours": 24,
       "keepLastDaysBackup": 7,
+      "_backupIgnoreNote": "MeshCentral's own daily zip leaves out the agent programs of 1.3.0 (about 115 MB, the same files every day). Orbit's nightly backup (infra/backup/orbit-backup.sh) still has them, and MeshCentral can download them again.",
+      "backupIgnoreFilesGlob": ["meshcentral-data/agentbuilds/**"],
       "backupPath": "/opt/meshcentral/meshcentral-backups"
     }
   },
@@ -35,7 +42,7 @@
       "passwordRequirements": {
         "force2factor": true
       },
-      "_redirectsNote": "GET /orbit-version answers 'MeshCentral v<version>' (webserver.js handleDomainRedirect, ~showversion). Orbit's backend reads it before it offers a Remote Desktop user's session (backend/app/remote.py session_view_status): its add-on for the guest page (infra/meshcentral/web) is tested with MeshCentral 1.2.6 only.",
+      "_redirectsNote": "GET /orbit-version answers 'MeshCentral v<version>' (webserver.js handleDomainRedirect, ~showversion). Orbit's backend reads it before it offers a Remote Desktop user's session (backend/app/remote.py session_view_status): its add-on for the guest page (infra/meshcentral/web) is tested with MeshCentral 1.2.6 and 1.3.0 (the same guest page).",
       "redirects": {
         "orbit-version": "~showversion"
       },

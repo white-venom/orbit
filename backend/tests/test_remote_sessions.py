@@ -194,6 +194,10 @@ def test_session_view_status_needs_the_addon_and_the_tested_version(monkeypatch:
     assert session_view_status(DisabledMesh(), "http://mc:4430") == SessionViewStatus(True, "1.2.6", None)
     clock[0] += 300  # a hit holds for 10 minutes
     assert session_view_status(DisabledMesh(), "http://mc:4430").ready and addon.call_count == 2
+    # 1.3.0 (same guest page) is tested too; 1.2.6 stays for the way back.
+    monkeypatch.setattr(remote_mod, "_VIEW_CACHE", {})
+    version.mock(return_value=httpx.Response(200, text="MeshCentral v1.3.0"))
+    assert session_view_status(DisabledMesh(), "http://mc:4430") == SessionViewStatus(True, "1.3.0", None)
     # Another MeshCentral version: console only, and why.
     monkeypatch.setattr(remote_mod, "_VIEW_CACHE", {})
     version.mock(return_value=httpx.Response(200, text="MeshCentral v1.2.7"))
@@ -243,9 +247,9 @@ def test_the_addon_ships_with_a_pinned_meshcentral() -> None:
     assert SESSION_PICKER_MARK in addon and "tsid" in addon and "connectDesktop" in addon
     compose = (REPO / "infra" / "docker-compose.yml").read_text(encoding="utf-8")
     assert "./meshcentral/web:/opt/meshcentral/meshcentral-web:ro" in compose
-    assert "${MESHCENTRAL_IMAGE:-ghcr.io/ylianst/meshcentral:1.2.6}" in compose
+    assert "${MESHCENTRAL_IMAGE:-ghcr.io/ylianst/meshcentral:1.3.0}" in compose
     env = (REPO / "infra" / ".env.example").read_text(encoding="utf-8")
-    assert "MESHCENTRAL_IMAGE=ghcr.io/ylianst/meshcentral:1.2.6" in env
+    assert "MESHCENTRAL_IMAGE=ghcr.io/ylianst/meshcentral:1.3.0" in env
     config = (REPO / "infra" / "meshcentral" / "config.json").read_text(encoding="utf-8")
     assert '"orbit-version": "~showversion"' in config
     # The deploy moves an older VM .env (":latest" / no tag / no value) to the pin; other pins stay.
@@ -474,7 +478,7 @@ def test_rights_for_a_users_session(admin: TestClient, monkeypatch: pytest.Monke
 def test_session_view_endpoint(admin: TestClient) -> None:
     got = admin.get("/api/remote/session-view")
     assert got.status_code == 200
-    assert got.json() == {"ready": True, "version": None, "tested_versions": ["1.2.6"], "reason": None}
+    assert got.json() == {"ready": True, "version": None, "tested_versions": ["1.2.6", "1.3.0"], "reason": None}
     nobody = staff_client(admin, "viewnobody", ["devices.view"], EVERYWHERE)
     r = nobody.get("/api/remote/session-view")
     assert r.status_code == 403 and r.json()["detail"] == "Missing permission: remote.view"

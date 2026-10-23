@@ -6,7 +6,7 @@ account and valid remote.session_minutes: staff never get a MeshCentral account.
 the link expires or is removed ("End now"). The link is returned only to the person who asked; Orbit neither stores
 nor logs it (the audit entry has the share id, never the link).
 
-View only: MeshCentral 1.2.6 enforces it on the server only when its desktop multiplexer is on (settings
+View only: MeshCentral (1.2.6, 1.3.0) enforces it on the server only when its desktop multiplexer is on (settings
 desktopMultiplex, infra/meshcentral/config.json); without it only the guest page hides the input.
 
 One user's session (servers and shared PCs with Remote Desktop users): MeshCentral's desktop shows the console unless
@@ -70,7 +70,9 @@ SESSION_PICKER_PATH = "/scripts/custom.js"
 # MeshCentral's version (infra/meshcentral/config.json redirects: orbit-version = ~showversion).
 MESH_VERSION_PATH = "/orbit-version"
 # MeshCentral versions the add-on was checked against (its guest page's connectDesktop(e, contype, tsid, consent)).
-TESTED_MESH_VERSIONS = ("1.2.6",)
+# 1.3.0 serves the same guest page, scripts, websocket API and database code as 1.2.6 (only the agent binaries moved
+# to download-on-first-start, docs/setup/meshcentral-upgrade-1.3.0.md); 1.2.6 stays listed for the way back.
+TESTED_MESH_VERSIONS = ("1.2.6", "1.3.0")
 MAX_SESSION_ID = 65535
 # A chosen session must be in live data at most this old (orbit.users comes every minute).
 LIVE_SESSION_MAX_AGE = timedelta(minutes=2)
