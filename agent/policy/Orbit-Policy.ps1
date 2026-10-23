@@ -56,6 +56,8 @@
     (before.json and the engine stay; run it again as SYSTEM, e.g. through MeshCentral).
 .PARAMETER SimulateStatus
     Tests: pretend the server answered with this HTTP status (e.g. 404).
+.PARAMETER StatusOutFile
+    Tests: write the immediate status report here instead of sending it to the server.
 .PARAMETER Json
     Print a JSON summary (states, changes, errors) at the end.
 .PARAMETER DataDir
@@ -80,7 +82,8 @@ param(
     [switch]$RestoreAll,
     [switch]$OnSignIn,
     [ValidateRange(0, 599)][int]$SimulateStatus = 0,
-    [switch]$Json
+    [switch]$Json,
+    [string]$StatusOutFile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -107,6 +110,7 @@ $script:Stopped = $false       # 7 days of 404 / 403: this PC is not known to Or
 $script:BeforeFile = $null     # policy\before.json (saved before each first write, C21.2)
 $script:BeforeLast = $null
 $script:UnknownDays = 7
+$script:ReportReason = $null   # O118: this run changed something (a new policy, a pause, an unlock, a write): send the status at once
 
 # ---------------------------------------------------------------- small helpers
 function Write-PolLog {
@@ -1049,10 +1053,22 @@ function Invoke-OrbitPolicyPass {
         $beforeReady = $true
         if (-not $PlanOnly) { $script:BeforeFile = $beforeFile }
         $failed = @()
+        $oldVer = [string](Get-PolProp $state 'policy_version'); $oldPaused = [bool](Get-PolProp $state 'paused')
+        $oldUnlocks = (@(Get-PolProp $state 'unlocks') | Where-Object { $_ } | ForEach-Object { ($_ | ConvertTo-Json -Compress -Depth 4) }) -join '|'
         if ($RestoreAll) { $failed = @(Invoke-OrbitRestoreAllRun $ctx $state $before) }
         else { Invoke-OrbitPolicyApply $ctx $state $before | Out-Null }
         if ($failed.Count -gt 0) { $exit = 1 }
         $programs = @($state['programs'] | Where-Object { $_ })
+        if (-not $PlanOnly) {
+            $why = @()
+            if ([string](Get-PolProp $state 'policy_version') -ne $oldVer) { $why += 'policy version changed' }
+            if ([bool](Get-PolProp $state 'paused') -ne $oldPaused) { $why += $(if ([bool](Get-PolProp $state 'paused')) { 'emergency pause on' } else { 'emergency pause off' }) }
+            $newUnlocks = (@(Get-PolProp $state 'unlocks') | Where-Object { $_ } | ForEach-Object { ($_ | ConvertTo-Json -Compress -Depth 4) }) -join '|'
+            if ($newUnlocks -ne $oldUnlocks) { $why += 'unlock changed' }
+            if (@($ctx.Actions | Where-Object { $_.done }).Count -gt 0) { $why += 'settings written' }
+            if ($RestoreAll) { $why += 'restore-all' }
+            if ($why.Count -gt 0) { $script:ReportReason = ($why -join ', '); Write-PolLog ('this run changed something (' + $script:ReportReason + ')') }
+        }
         # The tray's "Ask IT for USB access" files (before errors are stored, so a failure shows in orbit.policy).
         if (-not $PlanOnly -and -not ($RestoreAll -and $failed.Count -gt 0)) { Save-OrbitTrayFiles $ctx $state -Remove:$RestoreAll }
         $state['errors'] = $script:Errors.ToArray()
@@ -1068,6 +1084,8 @@ function Invoke-OrbitPolicyPass {
         }
         $summary = @($state['settings'].Keys | ForEach-Object { '{0}={1}' -f $_, $state['settings'][$_].state }) -join ' '
         Write-PolLog ("{0} done{1}: {2}" -f $(if ($RestoreAll) { 'restore-all' } else { 'policy run' }), $(if ($PlanOnly) { ' (plan only)' } else { '' }), $summary)
+        if (-not $PlanOnly -and @($ctx.Actions | Where-Object { $_.done -and $_.setting -eq 'downloads' }).Count -gt 0) {
+            Write-PolLog 'downloads: the rule changed; browsers pick up the download rule when reopened' }
         if ($Json) {
             $states = [ordered]@{}
             foreach ($k in $state['settings'].Keys) { $s = $state['settings'][$k]; $states[$k] = [ordered]@{ state = $s.state; mode = $s.mode; required = $s.required; target = (Format-PolTarget $s.target); detail = $s.detail } }
@@ -1086,6 +1104,50 @@ function Invoke-OrbitPolicyPass {
         if ($beforeReady -and -not $PlanOnly) { try { Save-PolBefore $before } catch { Write-PolLog ('before.json could not be saved: ' + $_.Exception.Message) 'ERROR' } }
     }
     return @{ Exit = $exit; Programs = $programs; Ctx = $ctx; Json = $jsonOut }
+}
+
+function Send-OrbitPolicyStatus {
+    # O118: right after a run that changed something, the PC sends the same report the orbit.policy item makes
+    # (collectors\policy.ps1) to POST /api/agent/policy-status, so the dashboard does not wait for the next Zabbix
+    # round (5 min item + 5 min server loop). Never throws; the regular report still comes and carries the same data.
+    $reason = $script:ReportReason
+    try {
+        $col = Join-Path (Split-Path -Parent $PSScriptRoot) 'collectors\policy.ps1'
+        if (-not (Test-Path -LiteralPath $col)) { Write-PolLog 'status report: no collectors\policy.ps1 next to the policy folder' 'WARN'; return }
+        $cargs = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $col)
+        if ($script:TestRun) {
+            $cargs += @('-RegistryRoot', $RegistryRoot)
+            if ($FactsFile) { $cargs += @('-FactsFile', $FactsFile) }
+            if ($NowUtc) { $cargs += @('-NowUtc', $NowUtc) }
+        }
+        $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $text = ((& $psExe @cargs) | Out-String).Trim()
+        if (-not $text.StartsWith('{')) { Write-PolLog ('status report: the collector gave no report (' + (Get-PolClip $text 80) + ')') 'WARN'; return }
+        if ($StatusOutFile) { [IO.File]::WriteAllText($StatusOutFile, $text, (New-Object Text.UTF8Encoding($false))); Write-PolLog ("status report written to the test file ($reason)"); return }
+        if ($Offline -or $SimulateStatus -gt 0 -or $PolicyFile) { return }
+        $inst = Read-PolJsonFile (Join-Path $DataDir 'installed.json')
+        if ($null -eq $inst) { return }
+        $deviceKey = [string](Get-PolProp $inst 'device_key')
+        if (-not $deviceKey) { $meta = [string](Get-PolProp $inst 'host_metadata'); if ($meta -match '(^|;)key=([^;]+)') { $deviceKey = $Matches[2] } }
+        $base = [string](Get-PolProp $inst 'dashboard')
+        $caPath = Join-Path $ProgramDir 'orbit-root-ca.crt'
+        $idFile = Join-Path $DataDir 'update-id.txt'
+        if ($base -notmatch '^https://[A-Za-z0-9.-]+(:\d{1,5})?$' -or -not $deviceKey -or -not (Test-Path -LiteralPath $caPath) -or -not (Test-Path -LiteralPath $idFile)) {
+            Write-PolLog 'status report: not sent (Orbit is not fully set up on this PC); the regular report carries it' 'WARN'; return
+        }
+        $ca = New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $caPath
+        $identity = ([IO.File]::ReadAllText($idFile)).Trim()
+        if ($identity -notmatch '^[0-9a-f]{64}$') { return }
+        Import-OrbitType -Name 'OrbitAgent.UpdateHttp' -Source (Get-OrbitHttpHelperSource)
+        [OrbitAgent.UpdateHttp]::PinnedCa = $ca
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $url = '{0}/api/agent/policy-status?device_key={1}' -f $base, [uri]::EscapeDataString($deviceKey)
+        $body = (New-Object Text.UTF8Encoding($false)).GetBytes($text)
+        $r = [OrbitAgent.UpdateHttp]::Send('POST', $url, "Orbit-Agent $identity", $body, 64KB, 20000)
+        if ($r.Error) { Write-PolLog ("status report: not sent ($($r.Error)); the regular report carries it") 'WARN' }
+        elseif ($r.Status -eq 200) { Write-PolLog ("status report sent right away ($reason)") }
+        else { Write-PolLog ("status report: the server answered HTTP $($r.Status); the regular report carries it") 'WARN' }
+    } catch { Write-PolLog ('status report: ' + (Get-PolClip $_.Exception.Message 150)) 'WARN' }
 }
 
 function Invoke-OrbitPolicy {
@@ -1140,6 +1202,7 @@ function Invoke-OrbitPolicy {
     } finally {
         if ($lock) { $lock.Dispose() }
     }
+    if ($script:ReportReason -and -not $PlanOnly -and ($StatusOutFile -or -not $script:TestRun)) { Send-OrbitPolicyStatus }
     if ($Json -and $res.Json) { Write-OrbitJson $res.Json -Depth 8 }
     if ($res.Exit -eq 0 -and $res.Programs.Count -gt 0 -and $res.Ctx.Production -and -not $PlanOnly -and -not $RestoreAll -and $GuardSeconds -gt 0) {
         Invoke-OrbitProgramGuard -Seconds $GuardSeconds

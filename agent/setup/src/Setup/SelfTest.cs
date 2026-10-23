@@ -376,12 +376,13 @@ namespace Orbit.Setup
                 System.Windows.Forms.Application.EnableVisualStyles();
                 System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
                 int pages = SetupForm.RenderPages(new SetupEngine(new SetupLog(), ca), info, opts.RenderDir, outw);
-                Check("window: every page drawn", pages == 11, pages + " pictures");
+                Check("window: every page drawn", pages == 12, pages + " pictures");
                 // T11: "Allow PC Helper in your antivirus", once per antivirus (antivirus\ subfolder).
                 Check("antivirus: the page drawn for every antivirus", SetupForm.AntivirusPagesDrawn == AntivirusStep.Products.Count, SetupForm.AntivirusPagesDrawn + " pictures");
             }
             // T11: the antivirus page's rules (no window): defender.json, when it is shown, products, steps, pictures.
             foreach (var c in AntivirusStep.SelfChecks()) Check(c.Item1, c.Item2, c.Item3);
+            foreach (var c in PreInstallAv.SelfChecks()) Check(c.Item1, c.Item2, c.Item3);
         }
 
         // PC categories (server contract: "categories" in GET /api/setup/info and GET /api/agent/details, "category_id"

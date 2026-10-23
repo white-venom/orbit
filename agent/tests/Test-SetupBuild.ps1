@@ -333,6 +333,9 @@ try {
     # pictures, the installer switch; and the page drawn once per antivirus into pages\antivirus.
     $n = & $count 'antivirus:'
     Add-Result 'Orbit-Setup.exe /selftest: the "Allow PC Helper in your antivirus" page (shown only when needed, product steps and pictures, -NoDefenderExclusion)' ($n -eq 15) "$n of 15"
+    # Requests 155/157/152: the antivirus page BEFORE the install (PreInstallAv.cs): product steps, the test write (temp folder), the tick box -> -TrustRootCa.
+    $n = & $count 'pre-install antivirus:'
+    Add-Result 'Orbit-Setup.exe /selftest: the pre-install antivirus page (product steps, the four folders, test write passes / is denied, This PC opens the Orbit dashboard -> -TrustRootCa)' ($n -eq 13) "$n of 13"
     $avPng = @(Get-ChildItem -LiteralPath (Join-Path $pages 'antivirus') -Filter '7-antivirus-*.png' -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 5000 })
     Add-Result 'windows: the antivirus page draws for each of the 8 antivirus choices (pages\antivirus)' ($avPng.Count -eq 8) "$($avPng.Count) pictures"
     Add-Result 'Orbit-Setup.exe has the antivirus page, the tick box and the installer switch' ((Test-BytesContain $setupBytes $u16.GetBytes('Allow PC Helper in your antivirus')) -and
@@ -365,7 +368,7 @@ try {
     $lines = @($r.Out -split "`r?`n" | Where-Object { $_ })
     Add-Result 'Orbit.exe /selftest' ($r.Code -eq 0 -and ($lines -match '^SELFTEST OK').Count -eq 1) ("exit $($r.Code); " + ($lines | Select-Object -Last 1) + ' ' + (@($lines | Where-Object { $_ -like 'FAIL *' }) -join ' | ') + $r.Err)
     $png = @(Get-ChildItem -LiteralPath $pages -Filter '*.png' -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 5000 })
-    Add-Result 'windows: every Setup page and both tray windows draw (13 pictures, no screen capture)' ($png.Count -eq 13) "$($png.Count) pictures"
+    Add-Result 'windows: every Setup page and both tray windows draw (14 pictures, no screen capture)' ($png.Count -eq 14) "$($png.Count) pictures"
     # "Ask IT for USB access" (Tray\UsbAccess.cs): the menu item only while USB is blocked, the request body and header,
     # the answers; its window is drawn into pages\usb.
     $usb = @($lines | Where-Object { $_ -like 'PASS usb:*' })
