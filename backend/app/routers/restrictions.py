@@ -23,6 +23,9 @@ Dashboard. Reading needs one of restrictions.view / .assign / .unlock and shows 
 - POST   /restrictions/devices/{id}/unlocks                restrictions.unlock + control guard rails + step-up + reason
 - POST   /restrictions/devices/{id}/unlocks/{unlock_id}/end
 - GET    /restrictions/blocked?device_id&setting&days
+- GET    /restrictions/enforce?profile_id=                   PCs switched to enforce (or every PC of one profile)
+- PUT    /restrictions/devices/{id}/enforce                 "Enforce the blocks on this PC" on (super admin + step-up)
+- DELETE /restrictions/devices/{id}/enforce                 off: report only again (super admin + step-up)
 - POST   /restrictions/apply                               "Apply now": job policy.apply (restrictions.assign)
 - POST   /restrictions/pause                               emergency pause on / off (super admin + step-up)
 - PATCH  /restrictions/settings                            change window, unlock limit (super admin + step-up)
@@ -59,6 +62,7 @@ from ..models import (
     RestrictionAssignment,
     RestrictionBlocked,
     RestrictionDeviceStatus,
+    RestrictionEnforce,
     RestrictionException,
     RestrictionProfile,
     RestrictionStateChange,
@@ -84,6 +88,9 @@ from ..restrictions_schemas import (
     DeviceRestrictionsOut,
     DeviceSettingOut,
     EffectiveOut,
+    EnforceIn,
+    EnforceList,
+    EnforceOut,
     ExceptionIn,
     ExceptionOut,
     HistoryOut,
@@ -1013,7 +1020,11 @@ def device_restrictions(device_id: int, db: DbDep, scope: ScopeDep, user: ReadDe
     ).all()
     exceptions = db.scalars(select(RestrictionException).where(RestrictionException.device_id == d.id)).all()
     reported = bool(c and c.reported)
+    for out, s in zip(settings, eff.settings.values(), strict=True):
+        out.held = bool(s.get("held"))
     return DeviceRestrictionsOut(
+        enforce=_enforce_out(ctx, d, ctx.enforce.get(d.id)) if rx.applies_to(d) else None,
+        can_enforce=user.role == "super_admin" and rx.applies_to(d),
         device_id=d.id,
         hostname=d.hostname,
         applies=rx.applies_to(d),
@@ -1066,6 +1077,107 @@ def device_restrictions(device_id: int, db: DbDep, scope: ScopeDep, user: ReadDe
     )
 
 
+# ---------------------------------------------------------------------------------------------- enforce per PC
+# Report only by default (user, 23 Oct 2026): a profile's Enforce settings enforce only on the PCs switched on here.
+
+
+def _enforce_out(ctx: rx.PolicyContext, d: Device, row: RestrictionEnforce | None) -> EnforceOut:
+    eff = ctx.effective(d)
+    return EnforceOut(
+        device_id=d.id,
+        hostname=d.hostname,
+        on=rx.enforce_active(row, ctx.now),
+        profile_id=eff.profile_id,
+        profile=eff.profile_name or None,
+        held=[k for k, s in eff.settings.items() if s.get("held") or s["mode"] == "enforce"],
+        reason=row.reason if row is not None else None,
+        until=row.until if row is not None else None,
+        set_by=row.set_by if row is not None else None,
+        set_at=row.set_at if row is not None else None,
+    )
+
+
+@router.get("/restrictions/enforce", response_model=EnforceList)
+def list_enforce(db: DbDep, scope: ScopeDep, user: ReadDep, profile_id: int | None = None) -> EnforceList:
+    """With profile_id: every PC that gets this profile, switched on or not. Without: the PCs switched on."""
+    devices = [d for d in db.scalars(_agent_devices(scope)).unique() if rx.applies_to(d)]
+    ctx = rx.PolicyContext.load(db, utcnow(), [d.id for d in devices])
+    items = []
+    for d in devices:
+        row = ctx.enforce.get(d.id)
+        if profile_id is not None:
+            if ctx.assignments.for_device(d)[0] != profile_id:
+                continue
+        elif row is None:
+            continue
+        items.append(_enforce_out(ctx, d, row))
+    items.sort(key=lambda e: (not e.on, e.hostname.lower()))
+    return EnforceList(items=items)
+
+
+def _enforce_device(db: Session, device_id: int) -> Device:
+    d = db.get(Device, device_id)
+    if d is None:
+        raise not_found("Device")
+    if not rx.applies_to(d):
+        raise ApiError(409, "not_applicable", "Restrictions apply only to PCs and servers with the Orbit agent")
+    return d
+
+
+def _enforce_detail(row: RestrictionEnforce | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    return {"reason": row.reason, "until": row.until.isoformat() if row.until else None, "by": row.set_by}
+
+
+@router.put("/restrictions/devices/{device_id}/enforce", response_model=EnforceOut)
+def set_enforce(device_id: int, body: EnforceIn, request: Request, db: DbDep, admin: SuperAdminStepUpDep) -> EnforceOut:
+    """Switch on "Enforce the blocks on this PC" (super admin + step-up, audited): its Enforce settings enforce."""
+    d = _enforce_device(db, device_id)
+    reason = _clean_text(body.reason, "reason")
+    now = utcnow()
+    until = as_utc(body.until).replace(microsecond=0) if body.until is not None else None
+    if until is not None and (until < now + timedelta(minutes=5) or until > now + timedelta(days=366)):
+        raise ApiError(422, "validation_error", "until: a date from 5 minutes to one year ahead, or none")
+    row = db.scalar(select(RestrictionEnforce).where(RestrictionEnforce.device_id == d.id))
+    before = _enforce_detail(row)
+    if row is None:
+        row = RestrictionEnforce(device_id=d.id)
+        db.add(row)
+    row.reason, row.until, row.set_by, row.set_at = reason, until, admin.username, now
+    db.flush()
+    ctx = rx.PolicyContext.load(db, now, [d.id])
+    out = _enforce_out(ctx, d, row)
+    record_control(
+        db,
+        request,
+        admin,
+        "restrictions.enforce_on",
+        d,
+        "ok",
+        detail={"from": before, "to": _enforce_detail(row), "settings": out.held},
+        commit=False,
+    )
+    db.commit()
+    return out
+
+
+@router.delete("/restrictions/devices/{device_id}/enforce", response_model=EnforceOut)
+def end_enforce(device_id: int, request: Request, db: DbDep, admin: SuperAdminStepUpDep) -> EnforceOut:
+    """Switch it off: the PC reports only again (super admin + step-up, audited)."""
+    d = _enforce_device(db, device_id)
+    row = db.scalar(select(RestrictionEnforce).where(RestrictionEnforce.device_id == d.id))
+    before = _enforce_detail(row)
+    if row is not None:
+        db.delete(row)
+        db.flush()
+    ctx = rx.PolicyContext.load(db, utcnow(), [d.id])
+    out = _enforce_out(ctx, d, None)
+    record_control(db, request, admin, "restrictions.enforce_off", d, "ok", detail={"from": before}, commit=False)
+    db.commit()
+    return out
+
+
 # ---------------------------------------------------------------------------------------------- exceptions
 
 
@@ -1099,9 +1211,15 @@ def set_exception(
         raise ApiError(422, "validation_error", str(exc)) from exc
     note = _clean_text(body.note, "note")
     now = utcnow()
-    until = as_utc(body.until).replace(microsecond=0)
-    if until < now + timedelta(minutes=rx.EXCEPTION_MIN_MINUTES) or until > now + timedelta(
-        days=rx.EXCEPTION_MAX_DAYS, minutes=1
+    if body.always:
+        until = rx.ALWAYS
+    elif body.until is None:
+        raise ApiError(422, "validation_error", "until: say when the exception ends, or choose Always")
+    else:
+        until = as_utc(body.until).replace(microsecond=0)
+    if not body.always and (
+        until < now + timedelta(minutes=rx.EXCEPTION_MIN_MINUTES)
+        or until > now + timedelta(days=rx.EXCEPTION_MAX_DAYS, minutes=1)
     ):
         raise ApiError(
             422,
@@ -1123,7 +1241,9 @@ def set_exception(
             RestrictionException.device_id == d.id, RestrictionException.setting == body.setting
         )
     )
-    before = {"mode": e.mode, "value": e.value, "note": e.note, "until": e.until.isoformat()} if e is not None else None
+    before = (
+        {"mode": e.mode, "value": e.value, "note": e.note, "until": rx.until_text(e.until)} if e is not None else None
+    )
     if e is None:
         e = RestrictionException(device_id=d.id, setting=body.setting, created_at=now)
         db.add(e)
@@ -1142,7 +1262,7 @@ def set_exception(
         "restrictions.exception",
         d,
         "ok",
-        detail={"setting": body.setting, "from": before, "to": {**entry, "note": note, "until": until.isoformat()}},
+        detail={"setting": body.setting, "from": before, "to": {**entry, "note": note, "until": rx.until_text(until)}},
         commit=False,
     )
     db.commit()
@@ -1169,7 +1289,7 @@ def delete_exception(device_id: int, setting: str, request: Request, db: DbDep, 
         if rx.loosened(eff, without):
             record_control(db, request, user, "restrictions.exception_delete", d, "refused", f"needs:{UNLOCK}")
             raise forbidden(_loosen_message([setting]))
-    before = {"mode": e.mode, "value": e.value, "note": e.note, "until": e.until.isoformat()}
+    before = {"mode": e.mode, "value": e.value, "note": e.note, "until": rx.until_text(e.until)}
     db.delete(e)
     record_control(
         db,
@@ -1254,20 +1374,22 @@ def create_unlock(device_id: int, body: UnlockIn, request: Request, db: DbDep, t
         what = "reported only (nothing is blocked)" if s is not None and s["mode"] == "report" else "not restricted"
         raise ApiError(409, "nothing_to_unlock", f"{label} is {what} on this PC, so there is nothing to unlock")
     reason = _clean_text(body.reason, "reason")
-    if body.until is not None:
+    if body.always:
+        minutes = 0
+    elif body.until is not None:
         minutes = int((as_utc(body.until) - now).total_seconds() // 60)
     elif body.minutes is not None:
         minutes = body.minutes
     else:
         raise ApiError(422, "validation_error", "minutes: say for how long")
     limit = rx.unlock_max_minutes(db)
-    if minutes < rx.UNLOCK_MIN_MINUTES or minutes > limit:
+    if not body.always and (minutes < rx.UNLOCK_MIN_MINUTES or minutes > limit):
         raise ApiError(
             422,
             "validation_error",
             f"An unlock lasts {rx.UNLOCK_MIN_MINUTES} minutes to {limit // 60}h{limit % 60:02d}",
         )
-    until = now + timedelta(minutes=minutes)
+    until = rx.ALWAYS if body.always else now + timedelta(minutes=minutes)
     replaced = None
     for old in ctx.unlocks.get(d.id, []):
         if old.setting == body.setting:
@@ -1285,13 +1407,13 @@ def create_unlock(device_id: int, body: UnlockIn, request: Request, db: DbDep, t
     db.add(u)
     db.flush()
     job_id = _apply_job(db, user, d, f"Unlock {label}")
-    until_ist = until.astimezone(rx.mhours.IST).strftime("%H:%M")
+    until_ist = "always (until ended)" if body.always else "until " + until.astimezone(rx.mhours.IST).strftime("%H:%M")
     db.add(
         Event(
             at=now,
             severity="info",
             kind="restriction_unlocked",
-            title=f"{label} unlocked on {rx.device_label(d)} until {until_ist} by {user.username}: {reason}"[:255],
+            title=f"{label} unlocked on {rx.device_label(d)} {until_ist} by {user.username}: {reason}"[:255],
             device_id=d.id,
         )
     )
@@ -1304,8 +1426,8 @@ def create_unlock(device_id: int, body: UnlockIn, request: Request, db: DbDep, t
         "ok",
         detail={
             "setting": body.setting,
-            "minutes": minutes,
-            "until": until.isoformat(),
+            "minutes": None if body.always else minutes,
+            "until": rx.until_text(until),
             "reason": reason,
             "unlock_id": u.id,
             "replaced": replaced,

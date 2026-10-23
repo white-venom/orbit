@@ -993,6 +993,21 @@ class RestrictionException(Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
+class RestrictionEnforce(Base):
+    """The switch "Enforce the blocks on this PC" (user, 23 Oct 2026): a profile's Enforce settings take effect only
+    on the PCs listed here. Every other PC gets each Enforce setting as Report only (PolicyContext.effective).
+    `until` is optional: after it the PC reports only again."""
+
+    __tablename__ = "restriction_enforce"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id", ondelete="CASCADE"), unique=True)
+    reason: Mapped[str] = mapped_column(String(500), default="")
+    until: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    set_by: Mapped[str] = mapped_column(String(64), default="")
+    set_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
 class RestrictionUnlock(Base):
     """One setting switched off on one device for a time, with a reason. The PC ends it on its own clock at `until`;
     `ended_at` is set when someone ends it early."""
