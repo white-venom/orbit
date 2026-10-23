@@ -250,6 +250,11 @@ foreach ($sf in @('updater\OrbitHosts.ps1', 'updater\OrbitTasks.ps1')) {
     $sfp = Join-Path $SourceDir $sf
     if (Test-Path -LiteralPath $sfp) { . $sfp }
 }
+# Request 147 (agent 0.7.4): the single "Orbit PC Helper" entry in Programs and Features, the hidden Zabbix / MeshCentral
+# entries (recorded in arp-hidden.json) and Orbit's uninstaller in <ProgramDir>\installer. Functions only.
+$ArpFile = Join-Path $PSScriptRoot 'OrbitArp.ps1'
+if (Test-Path -LiteralPath $ArpFile) { . $ArpFile }
+$ArpStateFile = Join-Path $DataDir 'arp-hidden.json'
 $DoctorTaskName = 'Orbit Doctor'     # doctor\Orbit-Doctor.ps1: checks the PC Helper and repairs what broke (request 142)
 $InstallTaskName = 'Orbit Install'   # the one-time install task the updater and Orbit Doctor start
 $InstallLockFile = Join-Path $DataDir 'install.lock'   # held while this script runs (Orbit Doctor never acts meanwhile)
@@ -1924,6 +1929,28 @@ function Set-OutsideChecker {
     return $true
 }
 
+# ---------------------------------------------------------------- Programs and Features (request 147)
+function Invoke-OrbitArpStep {
+    # Orbit's uninstaller into <ProgramDir>\installer, the "Orbit PC Helper" entry, the Zabbix / MeshCentral entries
+    # hidden. A failure is logged only: Orbit works without the entry.
+    if (-not (Get-Command Register-OrbitArpEntry -ErrorAction SilentlyContinue)) { Write-Log 'Programs and Features: the package has no installer\OrbitArp.ps1; entry not changed' 'WARN'; return }
+    try {
+        $n = Copy-OrbitUninstaller -FromDir $PSScriptRoot -ProgramDir $ProgramDir
+        if ($n) { Write-Log "Orbit's uninstaller copied to $(Join-Path $ProgramDir 'installer') ($n files)" }
+        [void](Register-OrbitArpEntry -ProgramDir $ProgramDir -Version $OrbitVersion -PowerShellExe $PowerShellExe)
+        Write-Log "Programs and Features: one entry '$script:OrbitArpDisplayName' ($OrbitVersion)"
+        [void](Hide-OrbitComponentEntries -StateFile $ArpStateFile -Log { param($m) Write-Log $m })
+    } catch { Write-Log "Programs and Features: $($_.Exception.Message)" 'WARN' }
+}
+
+function Invoke-OrbitArpUninstall {
+    # The hidden Zabbix / MeshCentral entries are shown again first (if their own removal fails, they stay visible);
+    # the Orbit entry goes at the very end (Remove-OrbitArpEntry, from Invoke-Uninstall).
+    if (-not (Get-Command Restore-OrbitComponentEntries -ErrorAction SilentlyContinue)) { return }
+    try { [void](Restore-OrbitComponentEntries -StateFile $ArpStateFile -Log { param($m) Write-Log $m }) }
+    catch { Write-Log "Programs and Features: $($_.Exception.Message)" 'WARN' }
+}
+
 # ---------------------------------------------------------------- uninstall
 function Invoke-Uninstall {
     Write-Log '=== Orbit uninstall started ==='
@@ -1953,6 +1980,7 @@ function Invoke-Uninstall {
     Invoke-OrbitDoorUninstall
     Stop-OrbitTray -IncludeSetup   # the files in Program Files\Orbit\tray can't be removed while they run
 
+    Invoke-OrbitArpUninstall   # request 147: the Zabbix / MeshCentral entries are shown again before they are removed
     Uninstall-MeshAgent
 
     # T12: Orbit's own service for the Zabbix agent (OrbitMonitor + OrbitMonitor.exe) goes first; the MSI removes the rest.
@@ -1977,6 +2005,9 @@ function Invoke-Uninstall {
     if ($script:OrbitAvKeepState) { $keepNames += 'defender.json'; Write-Log 'Windows Security: defender.json is kept in the data folder because some exclusions are still on the allowed list' 'WARN' }
     Get-ChildItem -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue | Where-Object { $keepNames -notcontains $_.Name } |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    if (Get-Command Remove-OrbitArpEntry -ErrorAction SilentlyContinue) {
+        try { if (Remove-OrbitArpEntry) { Write-Log "Programs and Features: '$script:OrbitArpDisplayName' entry removed" } } catch { Write-Log "Programs and Features: $($_.Exception.Message)" 'WARN' }
+    }
     Write-Log '=== Orbit uninstall finished ==='
 }
 
@@ -2155,6 +2186,7 @@ try {
     # L10, last step (restarting the MeshCentral agent ends a remote session that may have started this installer):
     # the copy's MeshCentral agent makes a new node id, so remote control of the original never reaches this PC.
     if ($script:CopiedFrom) { Invoke-OrbitCopyMeshStep }
+    Invoke-OrbitArpStep   # request 147: one "Orbit PC Helper" entry in Programs and Features (never fails the run)
     Write-Log '=== Orbit install finished OK ==='
     exit 0
 } catch {
