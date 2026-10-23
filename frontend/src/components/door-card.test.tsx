@@ -10,6 +10,7 @@ import { DoorCard } from './door-card'
 const pc = { id: 5, hostname: 'LAPTOP-7', type: 'pc', discovered_by: 'agent' } as unknown as DeviceDetail
 
 const active: DeviceDoor = {
+  enabled: true,
   state: 'active',
   blocked: false,
   blocked_at: null,
@@ -108,6 +109,15 @@ describe('Outside door card', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Allow again' }))
     await waitFor(() => expect(posts).toEqual([expect.stringMatching(/\/api\/devices\/5\/door\/allow$/)]))
     expect(await screen.findByText('Not used')).toBeInTheDocument()
+  })
+
+  it('shows no card when the door is switched off', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ ...active, enabled: false })))
+    mount()
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByText('Outside door')).toBeNull()
+    expect(screen.queryByText('Certificate active')).toBeNull()
   })
 
   it('no buttons without the rights; nothing at all for a device without the agent', async () => {

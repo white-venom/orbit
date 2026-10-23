@@ -78,6 +78,9 @@ DEFAULTS: dict[str, Any] = {
     # Request 146: PCs an admin chose "Update to latest" for skip that hold for an hour (device id -> end time, ISO;
     # app/agent_updates.py hold_overridden). Written only by app/update_to_latest.py.
     "agent.hold_override": {},
+    # Request 147: "Allow PC Helper uninstall without approval" (Settings > PC Helper, super admins, "confirm it's
+    # you"). Off: Orbit's uninstaller on the PC needs a one-time code from the PC's page (app/agent_uninstall.py).
+    "agent.uninstall_open": False,
     # Days each kind of history is kept before the nightly clean-up deletes it (app/retention.py; Settings > Data
     # kept, super admins). A kind missing from a stored value keeps its default.
     "retention.days": {
@@ -99,6 +102,10 @@ DEFAULTS: dict[str, Any] = {
     # Request 101: placement by room IP ranges (Placement page, super admins, "confirm it's you"). Off: the IP-range
     # rule raises no wrong-room alert and moves nothing; the other placement signals keep working.
     "placement.use_ip_ranges": True,
+    # The outside door (request 71, app/door.py). Off since 23 Oct 2026: the firewall team refused the port-forward and
+    # the office networks reach Orbit by LAN cable (request 137). Off: no door certificates or tunnels, no log reading,
+    # no new attempt counts, blocks or alerts, and the panels are hidden. Settings > Outside door (super admins).
+    "door.enabled": False,
 }
 
 

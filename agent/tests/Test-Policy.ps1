@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Tests the Orbit policy engine (agent 0.3.0, policy\Orbit-Policy.ps1) and the orbit.policy collector. No admin needed.
@@ -572,6 +572,28 @@ Emit 'a refused write names the value and says another program may guard it' ($m
     $r = Invoke-Engine (New-PolicyText $s -Stricter $false)
     Add-Result 'after a pause on a Trading PC in market hours: re-enforcing waits for the window' ((Get-St $r 'usb_storage') -eq 'waiting_window' -and $null -eq (Get-TestValue $P.disk 'Deny_Read'))
 
+    # ============================================================ 7b. O118: the status goes out right after a run that changed something
+    Reset-Test
+    $sf = Join-Path $Root 'status-out.json'
+    $s = @{ downloads = @{ mode = 'enforce'; value = 'block_programs' }; usb_storage = @{ mode = 'enforce'; value = 'blocked' } }
+    $polS = New-PolicyText $s; $polP = New-PolicyText @{} -Paused $true -Stricter $false
+    $r = Invoke-Engine $polS -Extra @('-StatusOutFile', $sf)
+    $sent = (Test-Path -LiteralPath $sf) -and ([IO.File]::ReadAllText($sf) | ConvertFrom-Json).policy_version -eq $r.Json.policy_version
+    Add-Result 'status report: sent right after the run that applied a new policy (the collector''s report, same policy version)' $sent
+    $logTxt = [IO.File]::ReadAllText((Join-Path $Pd 'policy\policy.log'))
+    Add-Result 'status report: the log says it, and that browsers pick up the download rule when reopened' ($logTxt -match 'status report written' -and $logTxt -match 'browsers pick up the download rule when reopened')
+    Remove-Item -LiteralPath $sf -Force -ErrorAction SilentlyContinue
+    $r = Invoke-Engine $polS -Extra @('-StatusOutFile', $sf)
+    Add-Result 'status report: a run that changed nothing sends nothing' (-not (Test-Path -LiteralPath $sf))
+    $r = Invoke-Engine $polP -Extra @('-StatusOutFile', $sf)
+    $pausedSent = (Test-Path -LiteralPath $sf) -and ([IO.File]::ReadAllText($sf) | ConvertFrom-Json).paused -eq $true
+    Add-Result 'status report: an emergency pause is sent at once, with paused = true' $pausedSent
+    Remove-Item -LiteralPath $sf -Force -ErrorAction SilentlyContinue
+    $r = Invoke-Engine $polP -Extra @('-StatusOutFile', $sf)
+    Add-Result 'status report: the same pause again sends nothing' (-not (Test-Path -LiteralPath $sf))
+    Remove-Item -LiteralPath $sf -Force -ErrorAction SilentlyContinue
+    $r = Invoke-Engine (New-PolicyText $s) -Extra @('-PlanOnly', '-StatusOutFile', $sf)
+    Add-Result 'status report: -PlanOnly never sends' (-not (Test-Path -LiteralPath $sf))
     # ============================================================ 8. drift, re-apply, conflict, restart pending
     Reset-Test
     $pol = New-PolicyText @{ screen_lock = @{ mode = 'enforce'; value = '10' }; usb_storage = @{ mode = 'enforce'; value = 'blocked' } }

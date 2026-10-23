@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import __version__, policy_signing
+from . import __version__, policy_signing, server_errors
 from .agent_auto import auto_update_loop
 from .agent_updates import RateLimiter
 from .agent_updates import seed_demo as seed_demo_agent_updates
@@ -75,11 +75,14 @@ from .routers import (
     usage,
     users,
 )
+from . import agent_uninstall
 from .routers import agent_watchdog as agent_watchdog_routes
 from .routers import alerts as alert_routes
 from .routers import clipboard as clipboard_routes
+from .routers import dashboard_ready as dashboard_ready_routes
 from .routers import device_categories as device_category_routes
 from .routers import device_map as device_map_routes
+from .routers import antivirus as antivirus_routes
 from .routers import discovery as discovery_routes
 from .routers import door as door_routes
 from .routers import duplicates as duplicate_routes
@@ -91,8 +94,10 @@ from .routers import placement as placement_routes
 from .routers import restart_services as restart_services_routes
 from .routers import restriction_requests as restriction_request_routes
 from .routers import retention as retention_routes
+from .routers import server_errors as server_error_routes
 from .routers import signing as signing_routes
 from .routers import update_now as update_now_routes
+from .routers import update_hold as update_hold_routes
 from .routers import update_to_latest as update_to_latest_routes
 from .secret_rekey import rekey_secrets
 from .security import LoginLimiter, SecretBox, TotpReplayGuard
@@ -175,6 +180,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     log.info("Empty database: seeding demo data")
                     seed_demo(db)
                     seed_demo_categories(db)
+                    server_errors.seed_demo(db)  # Admin > Server errors (request 149)
                 seed_demo_agent_updates(db)
         task = usage_task = live_task = None
         live_stop = asyncio.Event()
@@ -275,6 +281,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.mesh = build_mesh(settings, app.state.sessionmaker)
     app.state.jobs = JobRunner(app.state.sessionmaker, app.state.mesh, settings)
     app.state.door = DoorRuntime(settings)  # the outside door's CA, open tunnels, failure windows (app/door.py)
+    # Request 149: API and background errors kept in the database (Admin > Server errors); written by a background
+    # thread when the loops run, else when the page lists them.
+    server_errors.install(app.state.sessionmaker, background=settings.control_loops)
 
     if settings.cors_origin_list:
         app.add_middleware(
@@ -289,12 +298,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for r in (health, auth, users, overview, tree, layout, devices, rdp, lines, firewalls, networks, audit):
         app.include_router(r.router, prefix="/api")
     app.include_router(fleet_security.router, prefix="/api")
+    app.include_router(antivirus_routes.router, prefix="/api")
     app.include_router(discovery_routes.router, prefix="/api")
     app.include_router(logons_routes.router, prefix="/api")
     app.include_router(duplicate_routes.router, prefix="/api")
     app.include_router(update_now_routes.router, prefix="/api")
     app.include_router(update_to_latest_routes.router, prefix="/api")
+    app.include_router(update_hold_routes.router, prefix="/api")
     app.include_router(restart_services_routes.router, prefix="/api")
+    app.include_router(dashboard_ready_routes.router, prefix="/api")
     # Repair PC Helper (request 142; importing it registers the job handler).
     app.include_router(helper_repair_routes.router, prefix="/api")
     app.include_router(helper_repair_routes.agent_router, prefix="/api")
@@ -303,6 +315,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(agent_updates.router, prefix="/api")
     # T12: the PCs' watchdog reports (an Orbit service stopped or disabled, the PC Helper ended again and again).
     app.include_router(agent_watchdog_routes.agent_router, prefix="/api")
+    # Request 147: Orbit's uninstaller on the PC (check / report) and the uninstall code and setting.
+    app.include_router(agent_uninstall.agent_router, prefix="/api")
+    app.include_router(agent_uninstall.router, prefix="/api")
     app.include_router(agent_installer.router, prefix="/api")
     # Install Orbit on a PC by its IP, through a relay PC (importing agent_push registers the job handler).
     app.include_router(agent_push.router, prefix="/api")
@@ -322,6 +337,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(restriction_request_routes.router, prefix="/api")
     # Settings > Data kept (how long history is kept)
     app.include_router(retention_routes.router, prefix="/api")
+    app.include_router(server_error_routes.router, prefix="/api")  # Admin > Server errors (request 149)
     app.include_router(clipboard_routes.router, prefix="/api")  # Reports > Copy-paste
     app.include_router(alert_routes.router, prefix="/api")  # the Alerts tab
     app.include_router(placement_routes.router, prefix="/api")  # PCs in the wrong room / role, room IP ranges

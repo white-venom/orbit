@@ -8,7 +8,9 @@ PC side (no user session; Caddy's door site on port 8444 passes only these):
 - GET  /api/door/guard            the door guard on the host (only from 127.0.0.1 through the door): the block list.
 
 Dashboard:
-- GET    /api/door/status                    the Firewalls page's "Outside door" panel (firewalls.view)
+- GET    /api/door/status                    the Firewalls page's "Outside door" panel (firewalls.view); "enabled" false
+                                              (the default since 23 Oct 2026) hides the panel
+- GET/PATCH /api/door/settings                switch the door on / off (super admin; PATCH + confirm it's you)
 - GET    /api/door/certificates?state=        certificates (firewalls.view)
 - DELETE /api/door/blocks/{ip}               end a block early (firewall.control + confirm it's you)
 - PUT    /api/door/never-block               addresses never blocked (super admin + confirm it's you)
@@ -34,7 +36,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from .. import audit, door, door_tunnel, entrance
 from ..audit import client_ip
-from ..deps import DbDep, ScopeDep, SuperAdminStepUpDep, UserDep, check_step_up, require_permission
+from ..deps import DbDep, ScopeDep, SuperAdminDep, SuperAdminStepUpDep, UserDep, check_step_up, require_permission
 from ..errors import ApiError, forbidden, not_found
 from ..models import Device, User
 from ..permissions import has_permission
@@ -96,6 +98,8 @@ class CertificateOut(BaseModel):
 
 @router.post("/door/certificate", response_model=CertificateOut)
 def request_certificate(body: CertificateIn, request: Request, db: DbDep) -> CertificateOut:
+    if not door.enabled(db):  # switched off (Settings > Outside door); office PCs never call this
+        raise ApiError(403, "door_off", door.OFF_DETAIL)
     rt = _rt(request)
     ip = client_ip(request)
     secret = _agent_secret(request)
@@ -163,6 +167,13 @@ async def tunnel(ws: WebSocket, to: str = "web") -> None:
     if not outside or not fp or fp == EMPTY_SHA256:
         # Only Caddy's door site sets these headers (the office site removes them): nobody inside can open a tunnel.
         await deny(403, "door_certificate_required", "The tunnel is only for PCs with a door certificate.")
+        return
+    def on() -> bool:
+        with factory() as db:
+            return door.enabled(db)
+
+    if not await asyncio.to_thread(on):
+        await deny(403, "door_off", door.OFF_DETAIL)
         return
     lim = ws.app.state.agent_limiter
     wait = lim.hit(f"outside|door:tunnel:{fp}", *door.TUNNEL_LIMIT)
@@ -284,6 +295,7 @@ class RulesOut(BaseModel):
 
 
 class DoorStatusOut(BaseModel):
+    enabled: bool  # the door is switched on (Settings > Outside door); false: the dashboard hides its panels
     ready: bool
     ca: CaOut | None
     ca_error: str | None
@@ -309,6 +321,32 @@ def door_status(request: Request, db: DbDep, user: ViewDep) -> DoorStatusOut:
         can_unblock=has_permission(user, "firewall.control"),
         can_edit_never_block=user.role == "super_admin",
     )
+
+
+class DoorSettingsOut(BaseModel):
+    enabled: bool
+
+
+class DoorSettingsIn(BaseModel):
+    enabled: bool
+
+
+@router.get("/door/settings", response_model=DoorSettingsOut)
+def door_settings(db: DbDep, user: SuperAdminDep) -> DoorSettingsOut:
+    return DoorSettingsOut(enabled=door.enabled(db))
+
+
+@router.patch("/door/settings", response_model=DoorSettingsOut)
+def update_door_settings(body: DoorSettingsIn, request: Request, db: DbDep, user: SuperAdminStepUpDep) -> DoorSettingsOut:
+    """Switch the outside door on or off (super admins, after "Confirm it's you"). Off: PCs get no certificate or
+    tunnel, open tunnels end, nothing new is counted, blocked or alerted, and open door alerts close."""
+    before = door.set_enabled(db, _rt(request), body.enabled, user)
+    if before != body.enabled:
+        audit.record(
+            db, request, user, "door.settings", detail={"enabled": {"from": before, "to": body.enabled}}, commit=False
+        )
+    db.commit()
+    return DoorSettingsOut(enabled=door.enabled(db))
 
 
 class CertOut(BaseModel):
@@ -389,6 +427,7 @@ def _device(db: Session, scope: Scope, device_id: int, *, manage: bool) -> Devic
 
 
 class DeviceDoorOut(BaseModel):
+    enabled: bool = True  # false: the device page hides the outside door card
     state: Literal["none", "active", "expired", "revoked", "revoked_auto"]
     blocked: bool
     blocked_at: Ts | None
@@ -408,6 +447,7 @@ def _device_out(db: Session, request: Request, user: User, scope: Scope, d: Devi
     ids = {c["id"] for c in data["certificates"]}
     data["tunnels_open"] = sum(1 for t in rt.open_tunnels() if t.cert_id in ids)
     return DeviceDoorOut(
+        enabled=door.enabled(db),
         **data,
         can_revoke=has_permission(user, "devices.manage") and scope.manages_device(d),
         can_allow=user.role == "super_admin",

@@ -369,6 +369,25 @@ def test_update_check_offer_download_and_report(app_client: TestClient) -> None:
     assert c.post("/api/agent/report", json={**rep, "version": "latest"}, headers=AUTH).status_code == 422
 
 
+def test_rollout_names_pcs_waiting_in_pending(app_client: TestClient) -> None:
+    """Request 150: a rollout also covers PCs still in Pending; the count says how many of its devices those are."""
+    c = app_client
+    register(c, "0.3.0")
+    r = c.post("/api/agent-updates/rollouts", json={"version": "0.3.0", "target": "all", "percent": 100})
+    assert r.status_code == 201
+    page = c.get("/api/agent-updates").json()
+    ro = next(x for x in page["rollouts"] if x["id"] == r.json()["id"])
+    before = ro["devices_pending"]  # the demo data has a few PCs in Pending already
+    assert 0 <= before <= ro["devices_governed"]
+    dev = pick_device(c)
+    with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        db.get(Device, dev.id).state = "pending"  # type: ignore[union-attr]
+        db.commit()
+    page = c.get("/api/agent-updates").json()
+    ro = next(x for x in page["rollouts"] if x["id"] == r.json()["id"])
+    assert ro["devices_pending"] == before + 1
+
+
 def test_pause_resume_percent_and_audit(app_client: TestClient) -> None:
     c = app_client
     register(c, "0.3.0")

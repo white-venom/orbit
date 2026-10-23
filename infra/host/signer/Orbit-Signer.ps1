@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
     Orbit Signer: builds, signs and publishes a PC Helper release when a super admin asks for it on the dashboard
@@ -108,6 +108,7 @@ function Initialize-Signer {
         SigningSecrets = [string](Get-OrbitSignerProp $cfg 'signing_secrets_dir' $SecretsDir)
         VmRoot         = [string](Get-OrbitSignerProp $cfg 'vm_root' 'E:\Orbit-VM')
         VmName         = [string](Get-OrbitSignerProp $cfg 'vm_name' 'orbit-test')
+        NoPublicPage   = [bool](Get-OrbitSignerProp $cfg 'no_public_page' $false)
         Git            = $git
         Token          = $null
         MainVersion    = ''
@@ -320,14 +321,28 @@ function Invoke-StepUpload($Job, [string]$Log) {
 function Invoke-StepSetupServer($Job, [string]$Log) {
     $tool = Join-Path $script:S.ReleaseDir 'infra\tools\New-OrbitSetupExe.ps1'
     $exe = Get-SignerSetupExe $Job.version
-    [void](Invoke-SignerScript -Path $tool -Params @{ UploadOnly = $exe; Name = $script:S.VmName; VmRoot = $script:S.VmRoot } -Log $Log)
+    # NoPublicPage: the signer's own setup_site step publishes the page (and only warns on failure).
+    [void](Invoke-SignerScript -Path $tool -Params @{ UploadOnly = $exe; Name = $script:S.VmName; VmRoot = $script:S.VmRoot; NoPublicPage = $true } -Log $Log)
     return "Orbit-Setup-$($Job.version).exe is on the Orbit server"
 }
 
 function Invoke-StepSetupSite($Job, [string]$Log) {
-    $tool = Join-Path $script:S.ReleaseDir 'infra\tools\Publish-OrbitSetupSite.ps1'
-    [void](Invoke-SignerScript -Path $tool -Params @{ SetupExe = (Get-SignerSetupExe $Job.version) } -Log $Log)
-    return 'The Orbit Setup download page shows the new version'
+    # Never fails the release: the Setup is already on the Orbit server. A problem is a warning and a note on the dashboard.
+    if ($script:S.NoPublicPage) {
+        Write-SignerLog '   the public setup page is turned off in the signer settings (no_public_page)' $Log
+        return 'Skipped: the public setup page is turned off in the signer settings'
+    }
+    try {
+        $tool = Join-Path $script:S.ReleaseDir 'infra\tools\Publish-OrbitSetupSite.ps1'
+        [void](Invoke-SignerScript -Path $tool -Params @{ SetupExe = (Get-SignerSetupExe $Job.version) } -Log $Log)
+        return 'The Orbit Setup download page shows the new version'
+    } catch {
+        $why = Get-SignerShortError $_.Exception.Message
+        $warn = "the public setup page was not updated: $why; run infra\tools\Publish-OrbitSetupSite.ps1 by hand"
+        Write-SignerLog "   WARNING: $warn" $Log
+        Write-SignerLog "WARNING: $warn"
+        return "Warning: $warn"
+    }
 }
 
 function Get-SignerSignError([string]$Message) {

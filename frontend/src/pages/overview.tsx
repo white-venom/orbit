@@ -32,6 +32,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { UpBar } from '@/components/domain'
 import { TopDataUsersCard } from '@/components/data-usage'
 import { OrbitHealthCard } from '@/components/orbit-health-card'
+import { OrbitServerCard } from '@/components/orbit-server-card'
 
 const sevIcon = {
   critical: <CircleAlert className="size-4 text-crit" aria-label="Critical" />,
@@ -388,6 +389,8 @@ export function OverviewPage() {
               </Card>
               {/* Is Orbit itself working on every PC (request 117): components/orbit-health-card.tsx */}
               {can('alerts.view') ? <OrbitHealthCard /> : null}
+              {/* How full the Orbit VM and its PC are (request 148, super admins): components/orbit-server-card.tsx */}
+              {user?.role === 'super_admin' ? <OrbitServerCard /> : null}
             </div>
           </div>
         </>

@@ -903,6 +903,9 @@ def apply_finds(db: Session, finds: Iterable[HostFind], now: datetime, stats: Ru
     first_seen = load_first_seen(db, now)
     first_budget = _Budget(FIRST_SEEN_PER_AGENT, FIRST_SEEN_PER_RUN)
     new_budget = _Budget(MAX_NEW_PER_AGENT, MAX_NEW_PER_RUN)
+    # Request 147: when the network still shows an agent PC (any source, confirmed), for "PC Helper missing on a PC
+    # that is on the network" (app/agent_uninstall.py). Only a hint for an alert; it never keeps a PC looking online.
+    net_seen: dict[int, datetime] = {}
     for f in sorted(finds, key=lambda f: (-f.reporters, not f.confirmed)):
         stats.found += 1
         seen = f.seen_at or now
@@ -920,6 +923,8 @@ def apply_finds(db: Session, finds: Iterable[HostFind], now: datetime, stats: Ru
                 and _older(kd.last_seen_at, seen)
             ):
                 kd.last_seen_at = seen
+            if kd is not None and kd.discovered_by == "agent" and f.confirmed:
+                net_seen[kd.id] = max(net_seen.get(kd.id, seen), seen)
             continue
         hidden = (ignored_mac.get(f.mac) if f.mac else None) or next(
             (ignored_ip[i] for i in ips if i in ignored_ip), None
@@ -988,6 +993,10 @@ def apply_finds(db: Session, finds: Iterable[HostFind], now: datetime, stats: Ru
             by_mac.setdefault(f.mac, d)
 
     save_first_seen(db, first_seen)
+    if net_seen:
+        from .agent_uninstall import note_network_seen
+
+        note_network_seen(db, net_seen, now)
     if stats.waiting:
         stats.errors.append(
             f"New devices seen once, listed when a PC reports them again or a second PC sees them: {stats.waiting}"

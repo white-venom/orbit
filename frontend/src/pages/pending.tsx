@@ -34,6 +34,7 @@ import { ApproveUnknownDialog, IgnoreButton, IgnoredDevicesCard } from './unknow
 import { InstallAgentButton } from './install-agent-dialog'
 import { PushInstallDialog } from './push-install-dialog'
 import { PendingRequestDialog } from '@/components/pending-request-dialog'
+import { LateFirstReport } from '@/components/late-first-report'
 
 // Plain-English text for the bulk-approve skip codes (docs/api-contract.md).
 const SKIP_REASON: Record<string, string> = {
@@ -504,7 +505,9 @@ export function PendingPage() {
         return (
           <span className="flex min-w-32 flex-col items-start gap-0.5">
             <NamingRuleText hostname={d.hostname} />
-            {d.placement_note ? (
+            {d.first_report_wait_minutes != null ? (
+              <LateFirstReport device={d} onRemove={canManage ? () => setRejecting(d) : undefined} />
+            ) : d.placement_note ? (
               <span className="flex flex-wrap items-center gap-1.5">
                 {d.rdp_multi_branch ? <StatusBadge status={{ kind: 'warn', label: 'Several branches' }} /> : null}
                 <span className="text-xs text-muted">{d.placement_note}</span>

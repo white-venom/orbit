@@ -76,7 +76,8 @@ param(
     [int]$SshPort = 0,
     [string]$SshKey,
     [ValidateRange(1, 10)][int]$Keep = 3,
-    [string]$PublicAddress
+    [string]$PublicAddress,
+    [switch]$NoPublicPage
 )
 
 $ErrorActionPreference = 'Stop'
@@ -203,6 +204,17 @@ function Send-SetupToVm([string]$Path) {
     Write-Host "Uploaded $file to $Name (SHA-256 $localHash). PCs download it from https://orbit:8443/get" -ForegroundColor Green
 }
 
+# After a successful upload to the Orbit server, put the same Setup on the public page too. A failure here only warns:
+# the release itself is done. -NoPublicPage turns it off.
+function Publish-PublicPageAfterUpload([string]$ExePath) {
+    if ($NoPublicPage) { Write-Host 'Public setup page: not updated (-NoPublicPage).'; return }
+    try {
+        $tool = Join-Path $PSScriptRoot 'Publish-OrbitSetupSite.ps1'
+        & $tool -SetupExe $ExePath
+    } catch {
+        Write-Warning ("the public setup page was not updated: " + $_.Exception.Message + "; run infra\tools\Publish-OrbitSetupSite.ps1 by hand")
+    }
+}
 # -UploadOnly: send an existing build as it is, nothing is compiled.
 if ($UploadOnly) {
     if (-not (Test-Path -LiteralPath $UploadOnly -PathType Leaf)) { throw "File not found: $UploadOnly" }
@@ -220,6 +232,7 @@ if ($UploadOnly) {
     # The file still matches its build record and has this repo's root CA and update keys (security review B11).
     $null = Assert-OrbitSetupExe $exePath $Agent
     Send-SetupToVm $exePath
+    Publish-PublicPageAfterUpload $exePath
     return
 }
 
@@ -301,7 +314,7 @@ using System.Reflection;
     # T11: the pictures of "Allow PC Helper in your antivirus" (agent\setup\resources\antivirus\<id>.png, see its README).
     $avRes = @(Get-ChildItem -LiteralPath (Join-Path $Src 'resources\antivirus') -Filter '*.png' -File -ErrorAction SilentlyContinue |
         Sort-Object Name | ForEach-Object { "/resource:$($_.FullName),Orbit.Antivirus.$($_.Name)" })
-    $setupArgs = $common + $refs + @('/r:System.IO.Compression.dll', '/target:winexe', "/out:$setupExe",
+    $setupArgs = $common + $refs + @('/r:System.IO.Compression.dll', '/r:System.Management.dll', '/target:winexe', "/out:$setupExe",
         "/win32manifest:$(Join-Path $Src 'Setup.manifest')", "/win32icon:$ico",
         "/resource:$RootCaPath,Orbit.RootCa.crt", "/resource:$keysFile,Orbit.UpdateKeys.txt", "/resource:$ico,Orbit.Icon.ico") +
         $publicRes + $avRes + @('/main:Orbit.Setup.Program') + $shared + $setupSrc + @($setupInfo)
@@ -346,4 +359,8 @@ using System.Reflection;
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-if ($Upload) { Send-SetupToVm (Join-Path $OutDir "Orbit-Setup-$Version.exe") }
+if ($Upload) {
+    $upExe = Join-Path $OutDir "Orbit-Setup-$Version.exe"
+    Send-SetupToVm $upExe
+    Publish-PublicPageAfterUpload $upExe
+}

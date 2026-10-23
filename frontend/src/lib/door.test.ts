@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { addressError, blockRuleText, deviceDoorText, doorView, minutesInWords, parseAddressList, type DeviceDoor, type DoorStatus } from './door'
 
 const base: DoorStatus = {
+  enabled: true,
   ready: true,
   ca: { fingerprint: 'ab'.repeat(32), not_after: '2046-10-14T00:00:00Z', subject: 'CN=Orbit outside door CA' },
   ca_error: null,
@@ -60,6 +61,7 @@ describe('words', () => {
   })
   it('the device card line per state', () => {
     const d = (state: DeviceDoor['state']): DeviceDoor => ({
+      enabled: true,
       state,
       blocked: state === 'revoked',
       blocked_at: null,

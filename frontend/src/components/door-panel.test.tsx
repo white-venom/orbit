@@ -8,6 +8,7 @@ import { ToastProvider } from '@/components/ui/toast'
 import { DoorPanel } from './door-panel'
 
 const status: DoorStatus = {
+  enabled: true,
   ready: true,
   ca: { fingerprint: 'ab'.repeat(32), not_after: '2046-10-14T00:00:00Z', subject: 'CN=Orbit outside door CA' },
   ca_error: null,
@@ -107,6 +108,16 @@ describe('Outside door panel', () => {
     expect(save).toBeEnabled()
     fireEvent.click(save)
     await waitFor(() => expect(puts).toEqual([{ addresses: ['203.0.113.10', '198.51.100.0/28'] }]))
+  })
+
+  it('shows nothing when the door is switched off (the default), not even while it loads', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ ...status, enabled: false })))
+    mount()
+    expect(screen.queryByRole('region', { name: 'Outside door' })).toBeNull()
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByRole('region', { name: 'Outside door' })).toBeNull()
+    expect(screen.queryByText(/Outside door/)).toBeNull()
   })
 
   it('says the door is closed when the guard never reported, and hides the actions without the rights', async () => {

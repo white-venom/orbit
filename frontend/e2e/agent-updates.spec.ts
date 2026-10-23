@@ -13,7 +13,7 @@ async function bothThemes(page: Page, label: string) {
 }
 
 interface PageData {
-  rollouts: { id: number; version: string; kind: string; target: string; percent: number; paused: boolean; target_ids: number[] }[]
+  rollouts: { id: number; version: string; kind: string; target: string; percent: number; paused: boolean; target_ids: number[]; devices_pending?: number }[]
   devices: { device_id: number; hostname: string; state: string }[]
 }
 
@@ -117,6 +117,13 @@ test.describe('agent updates', () => {
     await expect(rollouts.getByRole('row').nth(1)).toContainText('100%')
     data = await pageData(page)
     expect(data.rollouts[0]).toMatchObject({ version: '0.1.0', kind: 'rollback', target: 'all', percent: 100 })
+
+    // ---- request 150: a rollout that also covers PCs still in Pending says how many, with a link to that list
+    const waiting = data.rollouts[0].devices_pending ?? 0
+    expect(waiting, 'the demo data has PCs in Pending').toBeGreaterThan(0)
+    const progress = rollouts.getByRole('row').nth(1)
+    await expect(progress).toContainText(`(${waiting} waiting in Pending)`)
+    await expect(progress.getByRole('link', { name: 'waiting in Pending' })).toHaveAttribute('href', '/pending')
 
     // ---- 375 px
     await page.setViewportSize({ width: 375, height: 812 })

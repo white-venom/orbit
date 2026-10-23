@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 SUMMARY_KEYS = {
     "id",
+    "specs",  # request 161: the PC specs line and its details for the Devices list
     "hostname",
     "serial",
     "type",
@@ -38,6 +39,9 @@ SUMMARY_KEYS = {
     "serves_room_name",
     "rdp_multi_branch",
     "placement_note",
+    "first_report_wait_minutes",  # a late first report on Pending (test_leftover_host.py)
+    "leftover_of_id",
+    "leftover_of_name",
     "suggested_room_id",  # room carried over from an RDP-connected PC record (test_rdp_clients_carryover.py)
     "internet_expected",
     "type_guess",
@@ -75,6 +79,7 @@ SUMMARY_KEYS = {
 }
 DETAIL_KEYS = SUMMARY_KEYS | {
     "orbit_doctor",  # request 142: PC Helper 0.7.3's Orbit Doctor report (None before 0.7.3)
+    "av_risk",  # request 157: the antivirus on the PC and what it may do to PC Helper
     "hardware",
     "os",
     "ips",

@@ -118,6 +118,7 @@ _EXTRA_SOFTWARE: dict[str, tuple[str, str, str]] = {
     "HO-R3-PC09": ("UltraVNC", "1.4.3.6", "uvnc bvba"),
 }
 _DEFENDER_OFF = {"BR1-R2-PC08", "HO-R2-PC15"}
+_OTHER_AV = {"BR1-R2-PC08": "360 Total Security", "HO-R2-PC15": "Quick Heal Total Security"}
 _DISK_FREE_OVERRIDE = {"BR2-R1-PC09": 0.03, "HO-R1-PC11": 0.11}
 _MANY_UPDATES = {"BR3-R1-PC12": 14}
 # Demo disk health (agent 0.2.3): a few PCs get a failing/worn/hot disk so the Disks card, the fleet
@@ -381,6 +382,8 @@ def _security_variety(
         software.append({"name": n, "version": v, "publisher": p, "installed_on": installed})
     if hostname in _DEFENDER_OFF:
         security["antivirus"]["enabled"] = False
+    if hostname in _OTHER_AV:  # request 139: a PC with another antivirus (the device page notice)
+        security["antivirus"]["name"] = _OTHER_AV[hostname]
     wu = security["windows_update"]
     if hostname in _MANY_UPDATES:
         wu["pending_count"] = _MANY_UPDATES[hostname]
@@ -984,6 +987,7 @@ def wipe_inventory(db: Session) -> None:
         RestrictionAssignment,
         RestrictionBlocked,
         RestrictionDeviceStatus,
+        RestrictionEnforce,
         RestrictionException,
         RestrictionProfile,
         RestrictionRequest,
@@ -1003,6 +1007,7 @@ def wipe_inventory(db: Session) -> None:
         RestrictionBlocked,
         RestrictionDeviceStatus,
         RestrictionUnlock,
+        RestrictionEnforce,
         RestrictionException,
         RestrictionAssignment,
         RestrictionProfile,

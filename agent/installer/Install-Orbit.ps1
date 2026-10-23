@@ -174,7 +174,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $BoundParams = $PSBoundParameters
 
-$OrbitVersion   = '0.7.3'   # replaced by ..\VERSION below
+$OrbitVersion   = '0.7.6'   # replaced by ..\VERSION below
 $DefaultServers = @('192.168.5.67', '192.168.72.67')
 # Host ports of the VirtualBox NAT forwards (infra/host/OrbitVM.Common.ps1, $OrbitPortSets).
 $PortSets       = @{
@@ -250,6 +250,11 @@ foreach ($sf in @('updater\OrbitHosts.ps1', 'updater\OrbitTasks.ps1')) {
     $sfp = Join-Path $SourceDir $sf
     if (Test-Path -LiteralPath $sfp) { . $sfp }
 }
+# Request 147 (agent 0.7.4): the single "Orbit PC Helper" entry in Programs and Features, the hidden Zabbix / MeshCentral
+# entries (recorded in arp-hidden.json) and Orbit's uninstaller in <ProgramDir>\installer. Functions only.
+$ArpFile = Join-Path $PSScriptRoot 'OrbitArp.ps1'
+if (Test-Path -LiteralPath $ArpFile) { . $ArpFile }
+$ArpStateFile = Join-Path $DataDir 'arp-hidden.json'
 $DoctorTaskName = 'Orbit Doctor'     # doctor\Orbit-Doctor.ps1: checks the PC Helper and repairs what broke (request 142)
 $InstallTaskName = 'Orbit Install'   # the one-time install task the updater and Orbit Doctor start
 $InstallLockFile = Join-Path $DataDir 'install.lock'   # held while this script runs (Orbit Doctor never acts meanwhile)
@@ -782,6 +787,33 @@ function Copy-OrbitFolderChecked {
     }
 }
 
+$script:SwapRetryTries = 5
+$script:SwapRetrySeconds = 5
+
+function Move-OrbitDirRetry {
+    # 23 Oct 2026 (360 Total Security: "Access to the path ...\policy.new is denied"): an antivirus scanning the new
+    # folder holds it for a few seconds. Try a few times (5 tries over about 20 s) before the swap is rolled back.
+    param([string]$From, [string]$To)
+    for ($i = 1; $i -le $script:SwapRetryTries; $i++) {
+        try { [IO.Directory]::Move($From, $To); return } catch {
+            $m = $_.Exception.Message
+            if ($i -ge $script:SwapRetryTries -or $m -notmatch '(?i)denied|in use|another process|sharing violation') { throw }
+            Write-Log "Program folder $(Split-Path -Leaf $From) is locked ($m); try $i of $($script:SwapRetryTries), waiting" 'WARN'
+            Start-Sleep -Seconds $script:SwapRetrySeconds
+        }
+    }
+}
+
+function Get-OrbitSwapAvName {
+    # The name of another antivirus on this PC (Windows Security Center), or $null. Tests replace it.
+    try {
+        if (-not (Get-Command Get-OrbitAvOtherProducts -ErrorAction SilentlyContinue)) { return $null }
+        $n = @(Get-OrbitAvOtherProducts | Where-Object { $_.enabled } | ForEach-Object { [string]$_.name } | Where-Object { $_ })
+        if ($n.Count) { return ($n -join ', ') }
+    } catch { }
+    return $null
+}
+
 function Switch-OrbitFolders {
     # <name> -> <name>.old, <name>.new -> <name> for every -Names. Returns the names swapped (they have a .old to put back)
     # and the ones updated in place. A failure puts back what was swapped and throws.
@@ -802,13 +834,17 @@ function Switch-OrbitFolders {
                     continue
                 }
             }
-            try { [IO.Directory]::Move($new, $cur) }
+            try { Move-OrbitDirRetry -From $new -To $cur }
             catch { if ($moved -and -not (Test-Path -LiteralPath $cur)) { [IO.Directory]::Move($old, $cur) }; throw }
             if ($moved) { $done.Add($n) }
         }
     } catch {
         $msg = $_.Exception.Message
         Undo-OrbitFolderSwap -Names $done.ToArray()
+        $av = Get-OrbitSwapAvName
+        if ($av -and $msg -match '(?i)denied|in use|another process') {
+            throw "Orbit files could not be swapped in ($msg); $av blocked Orbit's files: add Orbit to its trusted list (C:\Program Files\Orbit, C:\ProgramData\Orbit, C:\Program Files\Zabbix Agent 2, C:\Program Files\Mesh Agent), then try again; the installed files are back as they were"
+        }
         throw "Orbit files could not be swapped in ($msg); the installed files are back as they were"
     }
     return $done.ToArray()
@@ -1141,6 +1177,7 @@ function Install-ZabbixAgent {
 
     if ($needMsi) {
         Assert-ZabbixMsiSignature -Path $msi
+        Remove-ZabbixEventLogLeftover
         # T12: an MSI upgrade puts its own "Zabbix Agent 2" service back; stop OrbitMonitor first so the two never send
         # at the same time (the rename below switches over again).
         if (Get-Command Stop-OrbitService -ErrorAction SilentlyContinue) { [void](Stop-OrbitService -Name 'OrbitMonitor') }
@@ -1169,6 +1206,16 @@ function Install-ZabbixAgent {
     $orbitConfDst = Join-Path $confDir 'orbit.conf'
 
     $changed = $needMsi
+    # 23 Oct 2026: a side-step is on (the old monitor process was stuck): after a restart of Windows the normal setup
+    # comes back here; before that, the config keeps the side-step's own buffer file, control socket and log file.
+    $sidestepOn = $false
+    if ((Get-Command Read-OrbitSidestep -ErrorAction SilentlyContinue) -and (Read-OrbitSidestep -DataDir $DataDir)) {
+        if (Test-OrbitSidestepOver -DataDir $DataDir) {
+            if ((Restore-OrbitMonitorSidestep -DataDir $DataDir -Log { param($m, $l) Write-Log $m $(if ($l) { $l } else { 'INFO' }) }) -eq 'restored') { $changed = $true }
+        }
+        $sidestepOn = [bool](Read-OrbitSidestep -DataDir $DataDir)
+    }
+    if ($sidestepOn) { $conf = Set-OrbitConfKeys -Text $conf -Values (Get-OrbitSidestepValues -Dir $zdir -DataDir $DataDir) }
     $oldConf = if (Test-Path -LiteralPath $confPath) { [IO.File]::ReadAllText($confPath) } else { '' }
     if ($oldConf -ne $conf) {
         if ($oldConf -and -not (Test-Path -LiteralPath "$confPath.orig")) { Copy-Item -LiteralPath $confPath -Destination "$confPath.orig" }
@@ -1181,7 +1228,7 @@ function Install-ZabbixAgent {
     # A normal (non -Upgrade) install always restarts it: after a failed first run the config file is already ours
     # but the running agent may still use the MSI's defaults (no PSK, no metadata), and nobody would notice.
     $restart = [bool]($changed -or -not $Upgrade)
-    if (Get-Command Install-OrbitMonitorService -ErrorAction SilentlyContinue) {
+    if ((Get-Command Install-OrbitMonitorService -ErrorAction SilentlyContinue) -and -not $sidestepOn) {
         # ---- T12: the service "OrbitMonitor" ("Orbit Monitor"), from the old "Zabbix Agent 2" with the way back ----
         $how = $null
         try {
@@ -1206,7 +1253,17 @@ function Install-ZabbixAgent {
         if (-not $om) { throw "Service '$ZabbixService' not found after install" }
         Write-Log "Orbit Monitor: '$ZabbixService' is gone (renamed earlier) and the switch-over did not finish; OrbitMonitor keeps running the agent" 'WARN'
         Set-Service -Name 'OrbitMonitor' -StartupType Automatic
-        if ($om.Status -ne 'Running') { Start-Service -Name 'OrbitMonitor' -ErrorAction Stop }
+        if ($om.Status -ne 'Running') {
+            $startError = $null
+            try {
+                # STOP_PENDING: end the stuck process first (only the Zabbix agent's own, as ServiceGuard does).
+                if ([string]$om.Status -eq 'StopPending') { [void](Stop-OrbitService -Name 'OrbitMonitor' -Seconds 20) }
+                Start-Service -Name 'OrbitMonitor' -ErrorAction Stop
+            } catch { $startError = $_.Exception.Message }
+            if ($startError) {
+                Invoke-OrbitMonitorSidestepStep -Why $startError -ConfPath $confPath -ZabbixDir $zdir
+            }
+        }
         return
     }
     Set-Service -Name $ZabbixService -StartupType Automatic
@@ -1214,6 +1271,25 @@ function Install-ZabbixAgent {
         Restart-ZabbixService
         Write-Log "Zabbix Agent 2 restarted with new config (ServerActive=$ServerActive, HostMetadata=$HostMetadata, HostInterface=$HostInterface)"
     }
+}
+
+function Invoke-OrbitMonitorSidestepStep {
+    # 23 Oct 2026 (WIN-LPVG9A2P1IB): OrbitMonitor's old process is stuck (it can't be ended and keeps the buffer file
+    # open), so it can't start. Side-step (ServiceGuard.ps1): a fresh agent as "Zabbix Agent 2" with its own buffer file,
+    # logged, a watchdog event for Orbit, and the update goes on instead of failing. Throws only when that did not work.
+    param([string]$Why, [string]$ConfPath, [string]$ZabbixDir)
+    $stuck = (Test-OrbitMonitorStuck -State (Get-OrbitServiceState -Name 'OrbitMonitor') -StartError $Why)
+    $r = 'failed'
+    if ($stuck -and (Get-Command Invoke-OrbitMonitorSidestep -ErrorAction SilentlyContinue)) {
+        $r = Invoke-OrbitMonitorSidestep -ZabbixDir $ZabbixDir -ConfPath $ConfPath -DataDir $DataDir -Reason $Why -Log { param($m, $l) Write-Log $m $(if ($l) { $l } else { 'INFO' }) }
+    }
+    if ($r -in @('done', 'already')) {
+        if ($r -eq 'done' -and (Get-Command Add-OrbitWatchdogEvents -ErrorAction SilentlyContinue)) {
+            try { Add-OrbitWatchdogEvents -DataDir $DataDir -Events @(New-OrbitWatchdogEvent -Kind 'service_restarted' -What 'monitor' -AtUtc ([datetime]::UtcNow) -Detail 'Orbit install: the monitor was stuck; a fresh one runs beside it (side-step, no restart needed)') } catch { }
+        }
+        return
+    }
+    throw "Failed to start service OrbitMonitor: $Why"
 }
 
 function Test-ZabbixAgentGone {
@@ -1854,7 +1930,43 @@ function Set-OutsideChecker {
     return $true
 }
 
+# ---------------------------------------------------------------- Programs and Features (request 147)
+function Invoke-OrbitArpStep {
+    # Orbit's uninstaller into <ProgramDir>\installer, the "Orbit PC Helper" entry, the Zabbix / MeshCentral entries
+    # hidden. A failure is logged only: Orbit works without the entry.
+    if (-not (Get-Command Register-OrbitArpEntry -ErrorAction SilentlyContinue)) { Write-Log 'Programs and Features: the package has no installer\OrbitArp.ps1; entry not changed' 'WARN'; return }
+    try {
+        $n = Copy-OrbitUninstaller -FromDir $PSScriptRoot -ProgramDir $ProgramDir
+        if ($n) { Write-Log "Orbit's uninstaller copied to $(Join-Path $ProgramDir 'installer') ($n files)" }
+        [void](Register-OrbitArpEntry -ProgramDir $ProgramDir -Version $OrbitVersion -PowerShellExe $PowerShellExe)
+        Write-Log "Programs and Features: one entry '$script:OrbitArpDisplayName' ($OrbitVersion)"
+        [void](Hide-OrbitComponentEntries -StateFile $ArpStateFile -Log { param($m) Write-Log $m })
+    } catch { Write-Log "Programs and Features: $($_.Exception.Message)" 'WARN' }
+}
+
+function Invoke-OrbitArpUninstall {
+    # The hidden Zabbix / MeshCentral entries are shown again first (if their own removal fails, they stay visible);
+    # the Orbit entry goes at the very end (Remove-OrbitArpEntry, from Invoke-Uninstall).
+    if (-not (Get-Command Restore-OrbitComponentEntries -ErrorAction SilentlyContinue)) { return }
+    try { [void](Restore-OrbitComponentEntries -StateFile $ArpStateFile -Log { param($m) Write-Log $m }) }
+    catch { Write-Log "Programs and Features: $($_.Exception.Message)" 'WARN' }
+}
+
 # ---------------------------------------------------------------- uninstall
+function Remove-ZabbixEventLogLeftover {
+    # The Zabbix MSI registers the event-log source "Zabbix Agent 2" when it installs its service, and fails (1603:
+    # "...EventLog\Application\Zabbix Agent 2 registry key already exists") when an earlier removal left that key
+    # behind (23 Oct 2026, LAB-05 and WIN-LPVG9A2P1IB). Only when no "Zabbix Agent 2" service exists: then the key
+    # belongs to nothing. Never fails the install or the removal.
+    $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\Zabbix Agent 2'
+    try {
+        if ((Test-Path -LiteralPath $key) -and -not (Get-Service -Name 'Zabbix Agent 2' -ErrorAction SilentlyContinue)) {
+            Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction Stop
+            Write-Log 'Zabbix Agent 2: a leftover event-log entry was removed (it blocks the Zabbix installer)'
+        }
+    } catch { Write-Log "Zabbix Agent 2: the leftover event-log entry could not be removed: $($_.Exception.Message)" 'WARN' }
+}
+
 function Invoke-Uninstall {
     Write-Log '=== Orbit uninstall started ==='
     # Restrictions first, while the engine and its before-values are still there; then the tasks go.
@@ -1883,6 +1995,7 @@ function Invoke-Uninstall {
     Invoke-OrbitDoorUninstall
     Stop-OrbitTray -IncludeSetup   # the files in Program Files\Orbit\tray can't be removed while they run
 
+    Invoke-OrbitArpUninstall   # request 147: the Zabbix / MeshCentral entries are shown again before they are removed
     Uninstall-MeshAgent
 
     # T12: Orbit's own service for the Zabbix agent (OrbitMonitor + OrbitMonitor.exe) goes first; the MSI removes the rest.
@@ -1894,6 +2007,7 @@ function Invoke-Uninstall {
         $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/x', $z.ProductCode, '/qn', '/norestart') -Wait -PassThru
         Write-Log "Zabbix Agent 2 removed (exit $($p.ExitCode))"
     }
+    Remove-ZabbixEventLogLeftover
 
     # T11: exactly the Windows Security exclusions Orbit added (defender.json), before the data folder goes.
     if (Get-Command Invoke-OrbitDefenderStep -ErrorAction SilentlyContinue) { Invoke-OrbitDefenderStep -Mode Uninstall -ProgramDir $ProgramDir -DataDir $DataDir }
@@ -1907,6 +2021,9 @@ function Invoke-Uninstall {
     if ($script:OrbitAvKeepState) { $keepNames += 'defender.json'; Write-Log 'Windows Security: defender.json is kept in the data folder because some exclusions are still on the allowed list' 'WARN' }
     Get-ChildItem -LiteralPath $DataDir -Force -ErrorAction SilentlyContinue | Where-Object { $keepNames -notcontains $_.Name } |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    if (Get-Command Remove-OrbitArpEntry -ErrorAction SilentlyContinue) {
+        try { if (Remove-OrbitArpEntry) { Write-Log "Programs and Features: '$script:OrbitArpDisplayName' entry removed" } } catch { Write-Log "Programs and Features: $($_.Exception.Message)" 'WARN' }
+    }
     Write-Log '=== Orbit uninstall finished ==='
 }
 
@@ -1916,6 +2033,10 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 if (-not (Test-IsAdmin)) { Write-Error 'Run Install-Orbit.ps1 as Administrator (or SYSTEM).'; exit 5 }
 
 try {
+    # Set before use: StrictMode stops on a variable that was never set (23 Oct 2026, LAB-05: a finished uninstall
+    # ended with "FAILED: The variable '$script:UninstallStopped' cannot be retrieved").
+    $script:UninstallStopped = $false
+    if (-not (Test-Path -LiteralPath 'variable:script:InstallLock')) { $script:InstallLock = $null }
     if ($Uninstall) {
         if (Test-OrbitDataDirOurs) {
             Open-OrbitLog   # never write into a data folder a normal user made
@@ -2085,6 +2206,7 @@ try {
     # L10, last step (restarting the MeshCentral agent ends a remote session that may have started this installer):
     # the copy's MeshCentral agent makes a new node id, so remote control of the original never reaches this PC.
     if ($script:CopiedFrom) { Invoke-OrbitCopyMeshStep }
+    Invoke-OrbitArpStep   # request 147: one "Orbit PC Helper" entry in Programs and Features (never fails the run)
     Write-Log '=== Orbit install finished OK ==='
     exit 0
 } catch {

@@ -1,4 +1,4 @@
-// Orbit Setup: the window. Welcome -> Find Orbit -> Install code -> PC details -> Permissions -> Install -> Done.
+﻿// Orbit Setup: the window. Welcome -> Find Orbit -> Install code -> PC details -> Permissions -> Install -> Done.
 // The install code page is skipped when IT switched install codes off (Admin > Install codes); then 5 steps.
 // With /details only the PC details page (load and save through the PC's Orbit identity).
 // Large clear text, keyboard friendly (Enter = Next, Esc = Cancel, Alt+letter on labels), plain English.
@@ -19,7 +19,7 @@ namespace Orbit.Setup
     public sealed class SetupForm : Form
     {
         // Antivirus (T11, AntivirusPage.cs): only after an install that needs it; no step number, like Done.
-        enum Page { Welcome, Find, Code, Details, Consent, Install, Antivirus, Done }
+        enum Page { Welcome, Find, Code, Details, Consent, Install, Antivirus, Done, PreAv }
 
         readonly SetupEngine engine;
         readonly SetupOptions opts;
@@ -63,6 +63,10 @@ namespace Orbit.Setup
         bool categoriesShown, categoryRefused;   // categoryRefused: enroll said "invalid_category" (Back lets the person choose again)
         CheckBox agreeBox;
         CheckBox allowListBox;                // T11: "Add Orbit's folder to Windows Security's allowed list"
+        PreAvPanel preAvPanel;                // requests 155/157: the antivirus page BEFORE the install
+        CheckBox trustBox;                    // request 152: This PC opens the Orbit dashboard
+        Label consentSummary;
+        bool preAvDone, preAvTestOk;
         AntivirusPanel avPanel;               // T11: "Allow PC Helper in your antivirus"
         ProgressBar progress;
         Button retryFindButton;
@@ -113,6 +117,7 @@ namespace Orbit.Setup
             BuildConsent();
             BuildInstall();
             BuildAntivirus();
+            BuildPreAv();
             BuildDone();
         }
 
@@ -306,6 +311,13 @@ namespace Orbit.Setup
             AddRow(grid, "A&sset tag", assetBox);
             AddRow(grid, "N&otes", notesBox);
             p.Controls.Add(grid);
+            if (!detailsMode)
+            {
+                trustBox = new CheckBox { Text = PreInstallAv.TrustText, Checked = PreInstallAv.TrustRootCa, AutoSize = true, Font = fBody, Margin = new Padding(0, S(2), 0, 0) };
+                trustBox.CheckedChanged += delegate { PreInstallAv.TrustRootCa = trustBox.Checked; };
+                p.Controls.Add(trustBox);
+                AddText(p, PreInstallAv.TrustHelp, fSmall, cMuted, 6).Margin = new Padding(S(18), 0, 0, S(6));
+            }
             detailsError = AddText(p, "", fBody, cCrit, 0);
         }
 
@@ -343,6 +355,7 @@ namespace Orbit.Setup
             allowListBox.CheckedChanged += delegate { AntivirusStep.AllowList = allowListBox.Checked; };
             p.Controls.Add(allowListBox);
             AddText(p, AntivirusStep.OptionHelp, fSmall, cMuted, 6).Margin = new Padding(S(18), 0, 0, S(6));
+            consentSummary = AddText(p, "", fSmall, cMuted, 4);
             consentError = AddText(p, "", fBody, cCrit, 0);
         }
 
@@ -351,6 +364,31 @@ namespace Orbit.Setup
             var p = NewPage(Page.Antivirus);
             avPanel = new AntivirusPanel(S, contentWidth, fTitle, fBody, fSmall, fMono, cText, cMuted, cSoft);
             p.Controls.Add(avPanel);
+        }
+
+        void BuildPreAv()
+        {
+            var p = NewPage(Page.PreAv);
+            preAvPanel = new PreAvPanel(S, contentWidth, fTitle, fBody, fSmall, fMono, cText, cMuted, cSoft, cCrit);
+            preAvPanel.CheckButton.Click += async delegate { await RunPreAvTestAsync(); };
+            p.Controls.Add(preAvPanel);
+        }
+
+        // Requests 155/157: runs the test write and sets the page buttons (Continue, or Install anyway + Check again).
+        async Task RunPreAvTestAsync()
+        {
+            if (busy) return;
+            preAvPanel.CheckButton.Enabled = false;
+            nextButton.Enabled = false;
+            preAvPanel.SetStatus("Testing a write in " + OrbitPaths.ProgramDir + "\u2026", false);
+            string err = null;
+            bool ok = await Task.Run(() => PreInstallAv.TestWrite(OrbitPaths.ProgramDir, out err));
+            preAvTestOk = ok;
+            engine.Log.Info(PreInstallAv.TestLine(preAvPanel.AvName, ok, err));
+            preAvPanel.SetStatus(ok ? "\u2714  The test passed: " + preAvPanel.AvName + " lets Orbit write there now." : preAvPanel.AvName + " is blocking Orbit right now (" + err + ").", !ok);
+            preAvPanel.CheckButton.Enabled = true;
+            preAvPanel.CheckButton.Visible = !ok;
+            UpdateButtons();
         }
 
         // T11: after the install, the antivirus page when a person must allow PC Helper (AntivirusStep.Needed), else Done.
@@ -403,11 +441,12 @@ namespace Orbit.Setup
             copyButton.Visible = false;
             int n = (int)p + 1, total = 6;
             if (noCode) { total = 5; if (p > Page.Code) n--; }   // no install code page
-            stepLabel.Text = detailsMode || p == Page.Done || p == Page.Antivirus ? "" : "Step " + n + " of " + total;
+            stepLabel.Text = detailsMode || p == Page.Done || p == Page.Antivirus || p == Page.PreAv ? "" : "Step " + n + " of " + total;
             UpdateButtons();
             switch (p)
             {
                 case Page.Antivirus: nextButton.Focus(); break;
+                case Page.PreAv: nextButton.Focus(); break;
                 case Page.Code: codeBox.Focus(); codeBox.SelectAll(); break;
                 case Page.Details: if (!detailsMode) PrepareDetails(); aliasBox.Focus(); break;
                 case Page.Consent: PrepareConsent(); consentBox.Focus(); consentBox.Select(0, 0); break;
@@ -434,6 +473,7 @@ namespace Orbit.Setup
                 case Page.Consent: nextButton.Text = installedOk ? "&Send" : "&Install"; nextButton.Enabled = !busy && agreeBox.Checked && nameBox.Text.Trim().Length > 0; break;
                 case Page.Install: nextButton.Text = installedOk ? "&Send again" : "&Try again"; nextButton.Visible = !busy; backButton.Visible = categoryRefused && !busy; break;
                 case Page.Antivirus: nextButton.Text = "&I did it"; nextButton.Enabled = true; break;
+            case Page.PreAv: nextButton.Text = preAvTestOk ? "&Continue" : "&Install anyway"; nextButton.Enabled = !busy && preAvPanel.CheckButton.Enabled; break;
                 case Page.Done: nextButton.Text = "&Close"; nextButton.Enabled = true; break;
             }
         }
@@ -449,6 +489,7 @@ namespace Orbit.Setup
                 case Page.Code: ShowPage(Page.Find); break;
                 case Page.Details: ShowPage(noCode ? Page.Find : Page.Code); break;
                 case Page.Consent: ShowPage(Page.Details); break;
+                case Page.PreAv: ShowPage(Page.Consent); break;
                 case Page.Install: if (categoryRefused) ShowPage(Page.Details); break;   // choose another category, then send again
             }
         }
@@ -472,7 +513,26 @@ namespace Orbit.Setup
                     else if (ValidateDetails()) ShowPage(Page.Consent);
                     break;
                 case Page.Consent:
-                    if (ValidateConsent()) { ShowPage(Page.Install); await RunInstallAsync(); }
+                    if (ValidateConsent())
+                    {
+                        engine.Log.Info(PreInstallAv.TrustSummary());
+                        var others = preAvDone ? new List<string>() : PreInstallAv.DetectOthers(engine.Log);
+                        if (others.Count > 0)
+                        {
+                            engine.Log.Info("Antivirus on this PC: " + string.Join(", ", others.ToArray()));
+                            preAvPanel.Fill(others);
+                            preAvTestOk = false;
+                            ShowPage(Page.PreAv);
+                            await RunPreAvTestAsync();
+                        }
+                        else { ShowPage(Page.Install); await RunInstallAsync(); }
+                    }
+                    break;
+                case Page.PreAv:
+                    preAvDone = true;
+                    engine.Log.Info("Antivirus page (before install): " + (preAvTestOk ? "Continue (test passed)" : "Install anyway (test denied)") + " for " + preAvPanel.AvName);
+                    ShowPage(Page.Install);
+                    await RunInstallAsync();
                     break;
                 case Page.Install: await RunInstallAsync(); break;
                 case Page.Antivirus:
@@ -807,6 +867,7 @@ namespace Orbit.Setup
             agreeBox.Text = at >= 0 ? agree.Insert(at, "&") : agree;
             if (nameBox.Text.Length == 0) nameBox.Text = opts.AgreeName ?? SignedInUser.FullName() ?? Environment.UserName;
             consentError.Text = "";
+            consentSummary.Text = PreInstallAv.TrustSummary();
             UpdateButtons();
         }
 
@@ -1022,6 +1083,7 @@ namespace Orbit.Setup
                         if (p == Page.Antivirus) continue;   // T11: drawn once per antivirus below (antivirus\ subfolder)
                         f.ShowPage(p);
                         if (p == Page.Find) f.ShowFindResult();
+                        if (p == Page.PreAv) { f.preAvPanel.Fill(new List<string> { "360 Total Security" }); f.preAvPanel.SetStatus("360 Total Security is blocking Orbit right now (Access to the path is denied).", true); }
                         if (p == Page.Code) { f.codeResult.Text = "\u2714  " + sample.CodeSummary; f.codeResult.ForeColor = f.cOk; }
                         if (p == Page.Consent) { f.nameBox.Text = "Pankaj Kumar"; f.agreeBox.Checked = true; }
                         if (p == Page.Install)

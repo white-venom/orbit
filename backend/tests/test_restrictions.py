@@ -493,6 +493,38 @@ def _report(**settings: tuple[str, str, str, str]) -> dict[str, Any]:
     }
 
 
+def test_policy_status_is_stored_at_once(admin: TestClient) -> None:
+    """POST /api/agent/policy-status: the PC reports its status right after a run that changed something, with the
+    same identity as the policy fetch; a wrong identity, a bad body and an unknown key are refused."""
+    json_type = {"Content-Type": "application/json"}
+    json_auth = {**AUTH, **json_type}
+    c = TestClient(admin.app)
+    key = _device(admin, "HO-R2-PC07").device_key
+    _set_identity(admin, "HO-R2-PC07")
+    report = _report(usb_storage=("enforce", "blocked", "blocked", "ok"))
+    report["paused"] = True
+    r = c.post("/api/agent/policy-status", params={"device_key": key}, headers=json_auth, content=json.dumps(report))
+    assert r.status_code == 200 and r.json()["ok"] is True, r.text
+    with _db(admin) as db:
+        d = db.scalar(select(Device).where(Device.device_key == key))
+        st = db.scalar(select(RestrictionDeviceStatus).where(RestrictionDeviceStatus.device_id == d.id))
+        assert st is not None and st.paused is True and st.policy_version == "3f1c0a9e7b2d4c11"
+    bad = c.post("/api/agent/policy-status", params={"device_key": key}, headers=json_auth, content="not json")
+    assert bad.status_code == 422
+    other = {"Authorization": "Orbit-Agent " + "cd" * 32}
+    refused = c.post(
+        "/api/agent/policy-status",
+        params={"device_key": key},
+        headers={**other, **json_type},
+        content=json.dumps(report),
+    )
+    assert refused.status_code in (401, 403)
+    unknown = c.post(
+        "/api/agent/policy-status", params={"device_key": "no-such-key"}, headers=json_auth, content=json.dumps(report)
+    )
+    assert unknown.status_code == 404
+
+
 def test_loop_states_events_without_spam(admin: TestClient) -> None:
     with _db(admin) as db:
         d = db.scalar(select(Device).where(Device.hostname == "BR3-R1-PC02"))

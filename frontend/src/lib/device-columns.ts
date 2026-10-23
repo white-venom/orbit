@@ -159,6 +159,22 @@ export const antivirusStatus: Record<AntivirusState, StatusView> = {
   none: { kind: 'unknown', label: 'No antivirus found' },
   not_reported: { kind: 'unknown', label: 'Antivirus not reported' },
 }
+/** The list's antivirus status: the state in plain words; a third-party product that is on says it may block Orbit. */
+export function antivirusListStatus(av: { state: AntivirusState; risk?: 'none' | 'may_block' }): StatusView {
+  if (av.state === 'off') return { kind: 'crit', label: 'Off' }
+  if (av.state === 'outdated') return { kind: 'warn', label: 'Out of date' }
+  if (av.state === 'ok') return av.risk === 'may_block' ? { kind: 'warn', label: 'May block Orbit' } : { kind: 'ok', label: 'On' }
+  return antivirusStatus[av.state]
+}
+/** "Quick Heal Total Security: May block Orbit" (PDF and tooltips). */
+export function antivirusListText(av: { state: AntivirusState; name: string | null; risk?: 'none' | 'may_block' }): string {
+  const s = antivirusListStatus(av).label
+  return av.name && (av.state === 'ok' || av.state === 'off' || av.state === 'outdated') ? `${av.name}: ${s}` : s
+}
+/** Sort key for the PC specs column: RAM first, then the processor. */
+export function specsSortKey(d: { ram_gb?: number | null; cpu?: string | null }): string | null {
+  return d.ram_gb == null ? null : `${String(Math.round(d.ram_gb * 10)).padStart(6, '0')} ${cpuLabel(d.cpu) ?? ''}`
+}
 /** Problems first when sorted ascending. */
 export const ANTIVIRUS_RANK: Record<AntivirusState, number> = { off: 0, outdated: 1, none: 2, not_reported: 3, ok: 4 }
 
@@ -218,6 +234,12 @@ export function readMonitorsFilter(v: string | null): 'multi' | '' {
 }
 export function hasMultipleMonitors(d: { monitors_count?: number | null }): boolean {
   return (d.monitors_count ?? 0) >= 2
+}
+
+/** "May block Orbit" filter (URL param `av_risk`, same value as the API). */
+export const AV_RISK_FILTERS: { value: 'may_block'; label: string }[] = [{ value: 'may_block', label: 'May block Orbit' }]
+export function readAvRiskFilter(v: string | null): 'may_block' | '' {
+  return v === 'may_block' ? 'may_block' : ''
 }
 
 export function readAntivirusFilter(v: string | null): AntivirusState | '' {

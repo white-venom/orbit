@@ -46,7 +46,7 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import Request
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from . import audit
@@ -165,6 +165,80 @@ def left_behind_host(db: Session, host_id: str) -> bool:
         )
     ).all()
     return any(bound != host_id for (bound,) in rows)
+
+
+# ---- The old plain-named host a PC left behind (live 23 Oct 2026) --------------------------------------------------
+# After two PCs updated to PC Helper 0.7.3 their old plain-named Zabbix hosts (no data any more, so a placeholder key
+# "ZABBIX-<name>") turned into new Pending devices that waited for a "first report" for hours: no ignored claim had
+# been written for those hosts (left_behind_host saw nothing). Now the host is recognised by its name as well.
+LEFTOVER_BY = "Orbit (automatic)"
+# A left-behind host is switched off in Zabbix (never deleted) once it has sent nothing this long.
+LEFTOVER_DISABLE_AFTER = timedelta(hours=1)
+
+
+def leftover_owner(db: Session, host_id: str, host_name: str, host_names: dict[str, str]) -> Device | None:
+    """The device (not retired) that left this Zabbix host behind when its monitoring moved to its unique host
+    "<this name>-<its suffix>" (request 122): its hostname is this host's name and the host it uses now carries its own
+    suffix. None for anything else (a new PC, or another PC that only shares the Windows name)."""
+    name = host_name.strip().lower()
+    if not name:
+        return None
+    rows = db.scalars(
+        select(Device)
+        .where(
+            func.lower(Device.hostname) == name,
+            Device.state != "retired",
+            Device.zabbix_host_id.is_not(None),
+            Device.zabbix_host_id != host_id,
+        )
+        .order_by(Device.id)
+    ).all()
+    for d in rows:
+        if d.device_key.startswith("ZABBIX-"):
+            continue
+        bound = host_names.get(str(d.zabbix_host_id))
+        if bound and has_suffix(bound, d.device_key) and plain_name(bound, d.device_key).lower() == name:
+            return d
+    return None
+
+
+def mark_left_behind(db: Session, owner: Device, host_id: str, host_name: str, now: datetime) -> DeviceIdentityClaim:
+    """The left-behind host written down on its device as "ignored" (as record_unique_move does), so later syncs and
+    left_behind_host know it. Returns the claim; its first_seen_at is when Orbit first set the host aside."""
+    claim = _claim(db, owner, KIND_HOST, host_id)
+    if claim is None:
+        claim = DeviceIdentityClaim(device_id=owner.id, kind=KIND_HOST, claim_key=host_id, first_seen_at=now)
+        claim.zabbix_host_id = host_id
+        claim.host_name = host_name[:128] or None
+        claim.ips = []
+        db.add(claim)
+    if claim.status not in ("ignored", "accepted"):
+        claim.status, claim.resolved_at, claim.resolved_by, claim.updated_at = "ignored", now, LEFTOVER_BY, now
+    return claim
+
+
+def leftover_reason(owner: Device, new_host_name: str | None) -> str:
+    return f"leftover of {owner.hostname} after its Zabbix name moved to {new_host_name or 'its new host'}"[:255]
+
+
+def retire_leftover(db: Session, device: Device, owner: Device, new_host_name: str | None, now: datetime) -> None:
+    """A Pending device made from a left-behind host (like 732 / 733 on 23 Oct 2026) is retired by itself, with the
+    reason in its access history and the audit log, so it leaves Pending."""
+    from . import access_history
+
+    reason = leftover_reason(owner, new_host_name)
+    device.state, device.retired_at = "retired", now
+    access_history.record_auto(db, "retired", device, note=f"Retired: {reason}"[:255])
+    db.add(
+        AuditLog(
+            user_id=None,
+            username=LEFTOVER_BY,
+            action="device.retire",
+            target_type="device",
+            target_id=device.id,
+            detail={"hostname": device.hostname, "reason": reason, "leftover_of": owner.id},
+        )
+    )
 
 
 def settle_own_host_claims(db: Session, now: datetime | None = None) -> int:

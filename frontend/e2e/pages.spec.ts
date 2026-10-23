@@ -94,6 +94,30 @@ test.describe('every screen', () => {
     })
   }
 
+  test('overview: the Orbit server card (request 148)', async ({ page }) => {
+    const watch = watchPage(page)
+    await page.goto('/')
+    const card = page.locator('main')
+    await expect(page.getByRole('heading', { name: 'Orbit server' })).toBeVisible()
+    // The demo server shows sensible numbers: the VM (CPU, RAM, disk), the two databases and the host's drives.
+    await expect(card.getByRole('meter', { name: /^CPU: \d+ %/ })).toBeVisible()
+    await expect(card.getByRole('meter', { name: 'RAM: 1.9 GB of 5.9 GB' })).toBeVisible()
+    await expect(card.getByRole('meter', { name: 'Disk: 21 GB of 96 GB' })).toBeVisible()
+    await expect(card.getByText('Orbit', { exact: true }).first()).toBeVisible()
+    await expect(card.getByText('Zabbix', { exact: true })).toBeVisible()
+    await expect(card.getByRole('meter', { name: /^Drive C:: .* GB free/ })).toBeVisible()
+    await expect(card).not.toContainText('No data')
+    await expectA11y(page, 'overview with the Orbit server card (light)')
+    await setTheme(page, 'dark')
+    await expectA11y(page, 'overview with the Orbit server card (dark)')
+    await setTheme(page, 'light')
+    await page.setViewportSize({ width: 375, height: 812 })
+    await settle(page)
+    await expectNoOverflow(page, 'overview 375px with the Orbit server card')
+    await expectEnglishOnly(page, 'orbit server card')
+    watch.expectClean()
+  })
+
   test('device detail: every tab, both themes', async ({ page }) => {
     const watch = watchPage(page)
     await page.goto(`/devices/${await firstDeviceId(page, 'rdp_server', 'HO-SR-RDP01')}`)

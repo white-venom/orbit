@@ -49,6 +49,7 @@ from .. import agent_auto, audit, device_identity, entrance, mesh_repair, remote
 from .. import agent_installer as ai
 from .. import agent_releases as ar
 from .. import agent_updates as au
+from .. import update_hold as uhold
 from .. import setup as orbit_setup
 from ..app_settings import get_setting, set_setting
 from ..audit import client_ip
@@ -200,6 +201,9 @@ def _offer_for(
     # Request 146: not for a PC an admin chose "Update to latest" for (au.hold_overridden): that one runs now.
     if offer.update and au.market_hold(db, device, now) and not au.hold_overridden(db, device, now):
         offer = au.Offer(False, "market_hours", offer.version)
+    # An admin (or the restart script's side-step) holds this PC's updates until a date or its next restart.
+    if offer.update and uhold.get(db, device, now) is not None:
+        offer = au.Offer(False, "held", offer.version)
     # ---- end T1b ----
     return rollout, offer
 
@@ -501,6 +505,7 @@ class AgentRolloutOut(BaseModel):
     devices_governed: int  # devices this rollout decides for now (newer rollouts win)
     devices_updated: int
     devices_failed: int
+    devices_pending: int = 0  # of devices_governed: PCs still waiting in Pending (they are updated too)
     # active | paused | finished (every device it decides for runs its version) | superseded (newer rollouts decide
     # for all the devices it covers). Finished and superseded rollouts have nothing to pause.
     state: Literal["active", "paused", "finished", "superseded"] = "active"
@@ -624,6 +629,7 @@ class AutoRunOut(BaseModel):
     stages: list[AutoStageOut]
     devices: int  # every device the run decides for
     updated: int  # ... that run its version
+    pending: int = 0  # ... of `devices`, PCs still waiting in Pending (they get the update too)
     failed: list[str]  # hostnames that failed on it (not accepted)
     accepted_failures: int
     history: list[AutoHistoryOut]  # newest first, at most 10
@@ -683,10 +689,15 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
 
     rows: list[AgentDeviceOut] = []
     per_rollout: dict[int, list[str]] = {}
+    pending_per_rollout: dict[int, int] = {}  # rollout id -> governed PCs still in Pending (not in the device list)
     matched: dict[int, int] = {}  # rollout id -> listed devices it covers (newer rollouts may decide for them)
     on_version: dict[tuple[str, str], int] = {}  # (platform, version) -> devices running it
     no_agent_version = 0
-    holds = au.market_holds(db, now)  # trading PCs wait for the market to close
+    market_holds = au.market_holds(db, now)  # trading PCs wait for the market to close
+    update_holds = uhold.holds(db, now)  # PCs an admin (or the side-step) holds
+
+    def holds(d: Device) -> str | None:
+        return market_holds(d) or update_holds(d)
 
     def place(
         d: Device, s: AgentUpdateStatus | None, current: str | None
@@ -702,6 +713,8 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
             on_version[key] = on_version.get(key, 0) + 1
         if r is not None:
             per_rollout.setdefault(r.id, []).append(state)
+            if d.state == "pending":
+                pending_per_rollout[r.id] = pending_per_rollout.get(r.id, 0) + 1
         return r, state, target
 
     for d in au.agent_devices(db):
@@ -782,6 +795,7 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
                 updated_at=r.updated_at,
                 devices_governed=len(per_rollout.get(r.id, [])),
                 devices_updated=sum(1 for s in per_rollout.get(r.id, []) if s == "updated"),
+                devices_pending=pending_per_rollout.get(r.id, 0),
                 devices_failed=sum(1 for s in per_rollout.get(r.id, []) if s in ("failed", "rejected")),
                 state=au.rollout_state(  # type: ignore[arg-type]
                     r.paused,
@@ -833,6 +847,7 @@ def build_auto(db: DbDep, settings: SettingsDep) -> AutoUpdatesOut:
                 stages=[AutoStageOut(**vars(s)) for s in r.stages],
                 devices=r.devices,
                 updated=r.updated,
+                pending=r.pending,
                 failed=r.failed,
                 accepted_failures=r.accepted_failures,
                 needs_look=[AutoNeedsLookOut(**x) for x in r.needs_look],

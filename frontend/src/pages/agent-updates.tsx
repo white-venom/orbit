@@ -651,6 +651,16 @@ export function AgentUpdatesPage() {
           <span className="flex flex-col leading-tight">
             <span className="tabular-nums">
               {r.devices_updated} of {r.devices_governed} updated
+              {r.devices_pending ? (
+                <>
+                  {' ('}
+                  {r.devices_pending}{' '}
+                  <Link to="/pending" className="font-medium text-link hover:underline">
+                    waiting in Pending
+                  </Link>
+                  {')'}
+                </>
+              ) : null}
             </span>
             {r.devices_failed > 0 ? <span className="text-xs text-crit">{r.devices_failed} failed</span> : null}
           </span>

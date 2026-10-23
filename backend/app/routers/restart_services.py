@@ -6,6 +6,10 @@
 2. restart Orbit Monitor (service OrbitMonitor, or "Zabbix Agent 2" on older installs);
 3. restart Orbit Remote (service key "Mesh Agent") 15 seconds later from a one-time SYSTEM task, so this command's
    own answer gets back through MeshCentral first. Its remote-control connection drops for about half a minute.
+4. a monitor that is stuck for good (its process can't be ended and holds its buffer file, WIN-LPVG9A2P1IB 22 Oct):
+   the side-step. The config gets its own buffer, control socket and log file (the old config is kept as
+   *.before-sidestep), OrbitMonitor is disabled and a fresh monitor starts as the service "Zabbix Agent 2". The PC
+   isn't restarted. Orbit then holds PC Helper updates on that PC until its next restart (app/update_hold.py).
 
 Windows PCs with remote control online only; devices.manage + remote.control + "Confirm it's you"; audited as
 agent.restart_services with what the PC said; at most once every 2 minutes per PC. Trading PCs wait for the market
@@ -18,6 +22,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
+from .. import update_hold
 from ..agent_updates import market_hold
 from ..control import record_control, require_device_control
 from ..deps import DbDep, ScopeDep, UserDep
@@ -75,12 +80,79 @@ if ($null -eq $mon) {
                 if (@('zabbix_agent2', 'OrbitMonitor') -contains [string]$proc.ProcessName) {
                     Stop-Process -Id $proc.Id -Force -ErrorAction Stop
                     Start-Sleep -Seconds 3
+                    # A zombie (22 Oct, WIN-LPVG9A2P1IB) survives Stop-Process and keeps its buffer file locked.
+                    if (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) {
+                        throw 'the process is still there after it was ended'
+                    }
                     Start-Service -Name $mon -ErrorAction Stop
                     $fixed = $true
                     $done += ('Orbit Monitor was hung: its process was ended and it started again (' + $mon + ')')
                 }
             }
         } catch { $why = $why + ' / ' + $_.Exception.Message }
+        # The side-step (23 Oct): the old monitor is stuck for good (it cannot be ended and holds its buffer file), so a
+        # fresh monitor starts under the service "Zabbix Agent 2" with its own buffer, control socket and log file, as
+        # the lead did by hand. Only this; the PC is never restarted, the stuck process goes at the next restart.
+        if (-not $fixed) {
+            $left = @(Get-Process -Name 'OrbitMonitor', 'zabbix_agent2' -ErrorAction SilentlyContinue)
+            $monNow = Get-Service -Name $mon -ErrorAction SilentlyContinue
+            $dead = $left.Count -gt 0 -and $monNow -and $monNow.Status -ne 'Running'
+            $stuck = $dead -or ($why -match 'another process')
+            if ($stuck) {
+                $stepped = $false
+                $disabledOld = $false
+                try {
+                    $svc = Get-CimInstance -ClassName Win32_Service -Filter ("Name='" + $mon + "'") -ErrorAction Stop
+                    $path = [string]$svc.PathName
+                    $em = [regex]::Match($path, '^\s*"([^"]+\.exe)"')
+                    if (-not $em.Success) { $em = [regex]::Match($path, '^\s*(\S+\.exe)') }
+                    $cm = [regex]::Match($path, '-c\s+"?([^"]+?\.conf)"?')
+                    if (-not $em.Success -or -not $cm.Success) { throw 'the monitor service path is not readable' }
+                    $dir = Split-Path -Parent $em.Groups[1].Value
+                    $agent = Join-Path $dir 'zabbix_agent2.exe'
+                    $conf = $cm.Groups[1].Value
+                    if (-not (Test-Path -LiteralPath $agent)) { throw 'zabbix_agent2.exe is missing here' }
+                    if (-not (Test-Path -LiteralPath $conf)) { throw 'the monitor config file is missing' }
+                    $text = [IO.File]::ReadAllText($conf)
+                    if ($text -match 'zabbix_agent2\.buffer2\.db') { throw 'the side-step was already done on this PC' }
+                    Copy-Item -LiteralPath $conf -Destination ($conf + '.before-sidestep') -Force
+                    $names = @{
+                        'PersistentBufferFile' = 'C:\ProgramData\Orbit\zabbix_agent2.buffer2.db'
+                        'ControlSocket' = '\\.\pipe\orbit-agent2.sock'
+                        'LogFile' = (Join-Path $dir 'zabbix_agent2b.log')
+                    }
+                    foreach ($k in $names.Keys) {
+                        $line = $k + '=' + $names[$k]
+                        $re = '(?m)^[ \t]*' + $k + '[ \t]*=.*$'
+                        $rep = $line.Replace('$', '$$')
+                        if ([regex]::IsMatch($text, $re)) { $text = [regex]::Replace($text, $re, $rep) }
+                        else { $text = $text.TrimEnd() + "`r`n" + $line + "`r`n" }
+                    }
+                    [IO.File]::WriteAllText($conf, $text, (New-Object System.Text.UTF8Encoding($false)))
+                    if ($mon -eq 'OrbitMonitor') {
+                        & sc.exe config OrbitMonitor start= disabled | Out-Null
+                        $disabledOld = $true
+                    }
+                    if (-not (Get-Service -Name 'Zabbix Agent 2' -ErrorAction SilentlyContinue)) {
+                        $bin = '\"' + $agent + '\" -c \"' + $conf + '\" -f=false'
+                        & sc.exe create 'Zabbix Agent 2' binPath= $bin start= auto DisplayName= 'Zabbix Agent 2' |
+                            Out-Null
+                    } else {
+                        & sc.exe config 'Zabbix Agent 2' start= auto | Out-Null
+                    }
+                    Start-Service -Name 'Zabbix Agent 2' -ErrorAction Stop
+                    $stepped = $true
+                } catch { $why = $why + ' / side-step: ' + $_.Exception.Message }
+                if ($stepped) {
+                    $fixed = $true
+                    $done += ('Orbit Monitor was stuck and couldn''t be ended: ' +
+                        'started a fresh monitor under ''Zabbix Agent 2'' (no restart needed); ' +
+                        'the stuck one goes away at the next restart')
+                } elseif ($disabledOld) {
+                    & sc.exe config OrbitMonitor start= auto | Out-Null
+                }
+            }
+        }
         if (-not $fixed) { $done += ('Orbit Monitor not restarted: ' + $why) }
     }
 }
@@ -142,6 +214,9 @@ def restart_services(device_id: int, request: Request, db: DbDep, user: UserDep,
         raise ApiError(502, "mesh_error", str(exc)) from exc
     ok, said = parse(result)
     detail = {"output": said[:500] or None}
+    if update_hold.note_sidestep(db, d, said, user.username, utcnow()):  # PC Helper updates wait for its next restart
+        db.commit()
+        detail["updates_held_until_restart"] = True
     if not said and not ok:
         said = result.error or "The PC gave no answer"
     record_control(db, request, user, ACTION, d, "ok" if ok else "failed", None if ok else said[:200], detail=detail)

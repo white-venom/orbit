@@ -118,6 +118,17 @@ class Env:
 
 @pytest.fixture
 def env(tmp_path: Path) -> Iterator[Env]:
+    """The door switched ON (it is off by default since 23 Oct 2026; the tests at the end cover the off state)."""
+    yield from _env(tmp_path, door_on=True)
+
+
+@pytest.fixture
+def off_env(tmp_path: Path) -> Iterator[Env]:
+    """The door as it comes by default: switched off."""
+    yield from _env(tmp_path, door_on=False)
+
+
+def _env(tmp_path: Path, *, door_on: bool) -> Iterator[Env]:
     web, zab = Target(), Target()
     settings = make_settings(
         tmp_path,
@@ -130,6 +141,10 @@ def env(tmp_path: Path) -> Iterator[Env]:
     app = create_app(settings)
     with TestClient(app, base_url="http://testserver") as admin:
         assert login(admin).status_code == 200
+        if door_on:
+            with app.state.sessionmaker() as db:
+                door.set_enabled(db, None, True, None)
+                db.commit()
         pc = TestClient(app, base_url="http://testserver", client=(PC_IP, 40000))
         yield Env(app, admin, pc, web, zab, tmp_path)
     web.close()
@@ -1130,3 +1145,86 @@ def test_the_app_starts_with_the_door_loop(tmp_path: Path) -> None:
             time.sleep(0.1)
         assert rt.ca() is not None
         assert c.get("/api/health").status_code == 200
+
+
+# ---------------------------------------------------------------------------------------------- switched off (23 Oct 2026)
+
+
+def test_the_door_is_off_by_default_and_a_super_admin_can_switch_it(off_env: Env) -> None:
+    e = off_env
+    assert e.admin.get("/api/door/settings").json() == {"enabled": False}
+    assert e.admin.get("/api/door/status").json()["enabled"] is False
+    assert e.admin.patch("/api/door/settings", json={"enabled": True}).status_code == 403  # confirm it's you
+    step_up(e.admin, DEV_ADMIN_PASSWORD)
+    assert e.admin.patch("/api/door/settings", json={"enabled": True}).json() == {"enabled": True}
+    assert e.admin.get("/api/door/status").json()["enabled"] is True
+    assert e.admin.patch("/api/door/settings", json={"enabled": False}).json() == {"enabled": False}
+    with e.db() as db:
+        rows = list(db.scalars(select(AuditLog).where(AuditLog.action == "door.settings")))
+        assert len(rows) == 2
+    staff = staff_client(e.admin, "doorstaff", ["firewalls.view"], {"all": True})
+    assert staff.get("/api/door/settings").status_code == 403
+    assert staff.get("/api/door/status").json()["enabled"] is False  # the panel hides itself
+
+
+def test_when_the_door_is_off_pcs_get_no_certificate_and_no_tunnel(off_env: Env) -> None:
+    e = off_env
+    add_device(e, "KEY-OFF-1")
+    r = ask_cert(e, "KEY-OFF-1")
+    assert r.status_code == 403 and r.json()["code"] == "door_off"
+    assert "switched off" in r.json()["detail"]
+    with (
+        pytest.raises(WebSocketDenialResponse) as ex,
+        e.pc.websocket_connect("/api/door/tunnel?to=zabbix", headers=tunnel_headers("ab" * 32)),
+    ):
+        pass
+    assert ex.value.json()["code"] == "door_off"
+    with e.db() as db:
+        assert db.scalar(select(DoorCertificate)) is None
+
+
+def test_when_the_door_is_off_nothing_new_is_counted_blocked_or_alerted(off_env: Env) -> None:
+    e = off_env
+    rt = door.runtime(e.app.state)
+    logs = e.tmp / "door-logs"
+    logs.mkdir(exist_ok=True)
+    (logs / "tls.log").write_text(
+        json.dumps({"ts": time.time(), "msg": "http: TLS handshake error from 198.51.100.60:1: tls: bad certificate"})
+        + "\n",
+        encoding="utf-8",
+    )
+    with e.db() as db:
+        for _ in range(door.FAIL_LIMIT + 5):
+            assert door.record_attempt(db, rt, PC_IP, "refused") is None
+        door.note_revoked_use(db, "KEY-X", "PC-X", None, PC_IP, utcnow())
+        assert door.run_once(db, rt) == {"counted": 0, "revoked": 0}
+        db.commit()
+        assert db.scalar(select(DoorAttempt)) is None
+        assert db.scalar(select(DoorBlock)) is None
+        assert db.scalar(select(Alert).where(Alert.rule.like("door.%"))) is None
+    assert attempts(e) == {}
+
+
+def test_switching_the_door_off_closes_its_open_alerts_once(env: Env) -> None:
+    rt = door.runtime(env.app.state)
+    with env.db() as db:
+        for _ in range(door.FAIL_LIMIT):
+            door.record_attempt(db, rt, PC_IP, "refused")
+        door.summary_alert(db)
+        db.commit()
+        assert db.scalar(select(Alert).where(Alert.rule == "door.blocked", Alert.status == "open")) is not None
+        assert db.scalar(select(Alert).where(Alert.rule == "door.refused", Alert.status == "open")) is not None
+    step_up(env.admin, DEV_ADMIN_PASSWORD)
+    assert env.admin.patch("/api/door/settings", json={"enabled": False}).json() == {"enabled": False}
+    with env.db() as db:
+        rows = list(db.scalars(select(Alert).where(Alert.rule.like("door.%"))))
+        assert rows and all(a.status == "resolved" and a.resolve_reason == door.OFF_ALERT_REASON for a in rows)
+    # Switched on again: the old behaviour is back.
+    assert env.admin.patch("/api/door/settings", json={"enabled": True}).json() == {"enabled": True}
+    add_device(env, "KEY-BACK-1")
+    assert ask_cert(env, "KEY-BACK-1").json()["code"] == "door_blocked"  # the block made before is still in force
+
+
+def test_the_device_card_says_when_the_door_is_off(off_env: Env) -> None:
+    dev = add_device(off_env, "KEY-CARD-OFF")
+    assert off_env.admin.get(f"/api/devices/{dev}/door").json()["enabled"] is False

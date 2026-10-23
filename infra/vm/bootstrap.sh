@@ -26,9 +26,12 @@
 #   --timezone TZ      default Asia/Kolkata
 #   --skip-ui-build    do not build the frontend
 #   --no-start         prepare everything but do not start the stack
+#   --host-ips LIST    the Orbit PC's own addresses the dashboard answers on by IP (ORBIT_HOST_IPS in .env), e.g.
+#                      "192.168.5.67, 192.168.22.67"; Update-OrbitVM.ps1 reads them from the PC at each deploy
 set -Eeuo pipefail
 
 ORBIT_HOME=/opt/orbit
+HOST_IPS=""
 SRC_DIR=""
 GIT_URL=""
 PORT_SET=main
@@ -55,6 +58,7 @@ while [[ $# -gt 0 ]]; do
         --docker-pool)   DOCKER_POOL="${2:?}"; shift 2 ;;
         --docker-bip)    DOCKER_BIP="${2:?}"; shift 2 ;;
         --timezone)      TZ_NAME="${2:?}"; shift 2 ;;
+        --host-ips)      HOST_IPS="${2:?}"; shift 2 ;;
         --skip-ui-build) BUILD_UI=no; shift ;;
         --no-start)      START_STACK=no; shift ;;
         -h|--help)       usage; exit 0 ;;
@@ -228,6 +232,10 @@ if [[ -n "$mesh_pin" && ( -z "$mesh_image" || "$mesh_image" == *:latest || "${me
     info "MESHCENTRAL_IMAGE ${mesh_image:-(not set)} -> $mesh_pin (the MeshCentral version Orbit is tested with)"
 fi
 env_set TZ "$TZ_NAME"
+# The Orbit PC's own addresses (only digits, dots, commas and spaces are accepted; anything else keeps the old value).
+if [[ -n "$HOST_IPS" ]]; then
+    if [[ "$HOST_IPS" =~ ^[0-9.,\ ]+$ ]]; then env_set ORBIT_HOST_IPS "$HOST_IPS"; else warn "--host-ips ignored (unexpected characters)"; fi
+fi
 if [[ "$PORT_SET" == "alt" ]]; then env_set ORBIT_PUBLIC_HTTPS_PORT 9443; else env_set ORBIT_PUBLIC_HTTPS_PORT 8443; fi
 chown root:root "$ENV_FILE"; chmod 0600 "$ENV_FILE"
 
@@ -300,6 +308,15 @@ else
     orbit-compose up -d --no-deps postgres zabbix-server zabbix-web zabbix-agent meshcentral syslog
     orbit-compose up -d --no-deps caddy
 fi
+
+# Request 148: the Orbit server card shows the Zabbix database size too. pg_database_size() on another database needs
+# CONNECT on it or the read-only pg_read_all_stats role; the role reads statistics only, never table data. Idempotent.
+for _ in $(seq 1 15); do
+    if orbit-compose exec -T postgres psql -U postgres -d postgres -qtAc "GRANT pg_read_all_stats TO orbit" >/dev/null 2>&1; then
+        break
+    fi
+    sleep 2
+done
 
 info "waiting for Caddy's local CA root certificate..."
 for _ in $(seq 1 30); do

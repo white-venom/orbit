@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, get_args
 
 from pydantic import ValidationError
@@ -19,7 +19,10 @@ from .data_usage import attach_totals as attach_data_totals
 from .device_categories import ref as category_ref
 from .device_identity import copy_notes
 from .logons import logon_query, logons_out, visible_conditions
-from .models import Device, Firewall, Line, LogonEvent, RdpSession, Room
+from . import pc_specs
+from .antivirus_guides import assess as av_assess
+from .antivirus_guides import list_brief as av_list_brief
+from .models import AgentUpdateStatus, Device, Firewall, Line, LogonEvent, RdpSession, Room
 from .net_purpose import internet_expected, load_index
 from .pc_user import pc_user_name
 from .providers.base import DeviceLive, FirewallLive, LineLive, Provider
@@ -27,6 +30,7 @@ from .rdp_clients import ClientIp, carried_rooms, client_ips, fleet_live, multi_
 from .remote import mesh_link
 from .schemas import (
     AntivirusBriefOut,
+    AvRiskOut,
     DeviceDetail,
     DeviceSummary,
     DeviceType,
@@ -57,7 +61,7 @@ from .schemas import (
 )
 from .scope import Scope
 from .setup import consent_of, enrollment_info, requested_rooms
-from .timeutil import parse_ts, utcnow
+from .timeutil import as_utc, parse_ts, utcnow
 from .type_guess import is_server_os
 
 DISCOVERED_BY = ("agent", "scan", "manual", "rdp")
@@ -66,6 +70,36 @@ SESSION_HISTORY_LIMIT = 20
 # The Zabbix sync's device key for an agent whose first inventory hasn't arrived yet (providers/zabbix.py sync_hosts).
 PLACEHOLDER_KEY = "ZABBIX-"
 FIRST_REPORT_NOTE = "Waiting for the PC's first report (usually 1 to 5 minutes): approve it once its details show"
+# After this long without a first report the Pending row says so, with the likely reason (live 23 Oct 2026).
+FIRST_REPORT_LATE = timedelta(minutes=15)
+
+
+def wait_words(minutes: int) -> str:
+    """ "20 minutes", "1 hour", "3 hours", "2 days"."""
+    if minutes < 60:
+        return f"{minutes} minute{'s' if minutes != 1 else ''}"
+    hours = minutes // 60
+    if hours < 48:
+        return f"{hours} hour{'s' if hours != 1 else ''}"
+    return f"{hours // 24} days"
+
+
+def late_first_report_note(minutes: int) -> str:
+    return f"No report from this PC in {wait_words(minutes)}."
+
+
+def _approved_namesakes(db: Session, devices: list[Device]) -> dict[str, Device]:
+    """Lower-case hostname -> the approved device with that name (the oldest), for the given pending devices."""
+    names = {d.hostname.lower() for d in devices if d.hostname}
+    if not names:
+        return {}
+    out: dict[str, Device] = {}
+    rows = db.scalars(
+        select(Device).where(func.lower(Device.hostname).in_(names), Device.state == "approved").order_by(Device.id)
+    ).all()
+    for d in rows:
+        out.setdefault(d.hostname.lower(), d)
+    return out
 
 
 def device_query() -> Any:
@@ -295,11 +329,15 @@ def _inventory_fields(d: Device) -> dict[str, Any]:
         "storage_total_gb": round(sum(float(x["size_gb"]) for x in disks), 1) if disks else None,
         "storage_free_gb": round(sum(_num_or_none(x.get("free_gb")) or 0.0 for x in disks), 1) if disks else None,
     }
+    machine = " ".join(t for t in (_hw_text(hw.get("manufacturer")), _hw_text(hw.get("model"))) if t)
+    out["specs"] = pc_specs.build(hw, d.os, machine or None)
     if reports_windows_state(d):
         av = d.security.get("antivirus") if isinstance(d.security, dict) else None
+        av_name, av_risk = av_list_brief(d)
         out["antivirus"] = AntivirusBriefOut(
             state=risk.antivirus_state(d.security),
-            name=_clean_text(av.get("name")) if isinstance(av, dict) else None,
+            name=_clean_text(av_name or (av.get("name") if isinstance(av, dict) else None)),
+            risk=av_risk,  # type: ignore[arg-type]
         )
         wa = activation_detail(d)
         out["windows_activation"] = WindowsActivationOut(status=wa.status, channel=wa.channel) if wa else None
@@ -314,6 +352,15 @@ def summaries(db: Session, provider: Provider, devices: list[Device]) -> list[tu
     requested = requested_rooms(db, devices)  # pending PCs that asked for a room in Orbit Setup (wins over carried)
     copies = copy_notes(db, devices)  # pending PCs whose agent says they are a copy of another PC (wins over all)
     reported = au.reported_versions(db, [d.id for d in devices])  # the updaters' versions (one query)
+    now = utcnow()
+    waiting = [
+        d
+        for d in devices
+        if d.state == "pending" and d.discovered_by == "agent" and d.device_key.startswith(PLACEHOLDER_KEY)
+    ]
+    late = [d for d in waiting if d.created_at is not None and now - as_utc(d.created_at) >= FIRST_REPORT_LATE]
+    namesakes = _approved_namesakes(db, late)
+    waiting_ids, late_ids = {d.id for d in waiting}, {d.id for d in late}
     out = []
     for d in devices:
         lv = live.get(d.id, DeviceLive())
@@ -328,7 +375,16 @@ def summaries(db: Session, provider: Provider, devices: list[Device]) -> list[tu
             s.suggested_room_id, s.placement_note = requested[d.id]
         elif d.id in carried:
             s.suggested_room_id, s.placement_note = carried[d.id]
-        elif d.state == "pending" and d.discovered_by == "agent" and d.device_key.startswith(PLACEHOLDER_KEY):
+        elif d.id in late_ids:
+            # 15+ minutes and still no first report: say so; an approved device with the same name means this is
+            # most likely the old Zabbix host it left behind (live 23 Oct 2026). The page shows the likely reason.
+            minutes = int((now - as_utc(d.created_at)).total_seconds() // 60)
+            s.placement_note = late_first_report_note(minutes)
+            s.first_report_wait_minutes = minutes
+            twin = namesakes.get(d.hostname.lower())
+            if twin is not None and twin.id != d.id:
+                s.leftover_of_id, s.leftover_of_name = twin.id, twin.alias or twin.hostname
+        elif d.id in waiting_ids:
             # Its agent registered but its first inventory hasn't come yet (lab: 1-5 minutes): details from Orbit
             # Setup, the hardware and the OS follow it.
             s.placement_note = FIRST_REPORT_NOTE
@@ -459,7 +515,14 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
     activation = activation_detail(d)
     software = _safe_list(SoftwareOut, d.software)
     software_dicts = [s.model_dump() for s in software]
+    ups = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == d.id))
+    try:
+        raw_av = av_assess(d, ups.status if ups else None, ups.error if ups else None)
+        av_risk = AvRiskOut.model_validate(raw_av) if raw_av else None
+    except ValidationError:
+        av_risk = None
     return DeviceDetail(
+        av_risk=av_risk,
         **summary.model_dump(exclude={"windows_activation", "agent_version"}),
         windows_activation=activation,
         hardware=hardware,
