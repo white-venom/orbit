@@ -126,11 +126,15 @@ class RenderTests(unittest.TestCase):
         """The Linux template keeps the Windows hardening (Server empty, allow-list, persistent buffer, Timeout)."""
         win = read(REPO, 'agent', 'zabbix', 'zabbix_agent2.conf.template')
         lin = read(LINUX, 'zabbix', 'zabbix_agent2.conf.template')
-        for setting in ('Server=', 'RefreshActiveChecks=60', 'Timeout=10', 'BufferSend=5', 'BufferSize=1000',
+        for setting in ('Server=', 'RefreshActiveChecks=60', 'BufferSend=5', 'BufferSize=1000',
                         'EnablePersistentBuffer=1', 'PersistentBufferPeriod=24h', 'DenyKey=system.run[*]',
                         'AllowKey=orbit.*', 'AllowKey=orbit.*[*]', 'DenyKey=*'):
             self.assertRegex(win, r'(?m)^' + re.escape(setting) + '$', setting)
             self.assertRegex(lin, r'(?m)^' + re.escape(setting) + '$', setting)
+        # Timeout: Windows uses 30 s (the highest Agent 2 accepts) since 14 Oct, for orbit.users on big RDP servers;
+        # the Linux collectors finish in seconds (watchdog 18 s), so 10 s is enough there.
+        self.assertRegex(win, r'(?m)^Timeout=30$')
+        self.assertRegex(lin, r'(?m)^Timeout=10$')
         win_allowed = set(re.findall(r'(?m)^AllowKey=(.+)$', win))
         lin_allowed = set(re.findall(r'(?m)^AllowKey=(.+)$', lin))
         self.assertEqual(win_allowed - lin_allowed, set())   # every Windows built-in key works on Linux too

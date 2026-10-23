@@ -35,9 +35,16 @@ env:
 
 jobs:
   backend:
-    name: Backend tests (SQLite)
+    # The full backend suite takes about an hour of runner time, so it runs in 4 parallel parts, and only on pull
+    # requests, release branches, the Monday run and by hand (the lead also runs it on this PC before every deploy).
+    name: Backend tests (SQLite) ${{ matrix.shard }}/4
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) || (github.event_name == 'schedule' && github.event.schedule == '30 21 * * 0') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -52,9 +59,11 @@ jobs:
         working-directory: backend
         run: python -m ruff check .
         continue-on-error: true   # report only until the lint list is clean on main
-      - name: pytest (xdist)
+      - name: pytest (xdist), part ${{ matrix.shard }} of 4
         working-directory: backend
-        run: python -m pytest -n auto -q -p no:cacheprovider
+        run: |
+          FILES=$(python -c "import glob,sys; f=sorted(glob.glob('tests/test_*.py')); n=int(sys.argv[1]); print(' '.join(f[n-1::4]))" ${{ matrix.shard }})
+          python -m pytest -n auto -q -p no:cacheprovider $FILES
 
   frontend:
     name: Frontend (tsc + vitest)
