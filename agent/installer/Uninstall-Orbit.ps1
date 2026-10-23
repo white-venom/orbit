@@ -67,6 +67,9 @@ namespace OrbitUninstall {
             own.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
             own.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
             own.ChainPolicy.ExtraStore.Add(PinnedCa);
+            // The server sends its intermediate certificate in the handshake: add what it sent, or the chain can't
+            // reach the pinned root (23 Oct 2026, LAB-05: every call failed with "could not establish trust").
+            if (chain != null) { foreach (X509ChainElement el in chain.ChainElements) { own.ChainPolicy.ExtraStore.Add(el.Certificate); } }
             own.Build(new X509Certificate2(c));
             int n = own.ChainElements.Count;
             if (n < 2) { return false; }

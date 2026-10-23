@@ -737,7 +737,7 @@ try {
     Add-Result 'the update package and the installer zip carry the doctor folder' ($pkg -match "Add-PkgFolder 'doctor'" -and $zipTool -match "'zabbix', 'doctor'")
     $ver = ([IO.File]::ReadAllText((Join-Path $Agent 'VERSION'))).Trim()
     $common = [IO.File]::ReadAllText((Join-Path $Agent 'collectors\OrbitCommon.ps1'))
-    Add-Result "version $ver in VERSION, OrbitCommon.ps1 and Install-Orbit.ps1" ($ver -eq '0.7.4' -and $common -match "OrbitVersion = '0\.7\.4'" -and $instText -match "OrbitVersion   = '0\.7\.4'") $ver
+    Add-Result "version $ver in VERSION, OrbitCommon.ps1 and Install-Orbit.ps1" ($ver -eq '0.7.5' -and $common -match "OrbitVersion = '0\.7\.5'" -and $instText -match "OrbitVersion   = '0\.7\.5'") $ver
 } catch {
     Add-Result 'test run' $false ("{0} (line {1})" -f $_.Exception.Message, $_.InvocationInfo.ScriptLineNumber)
 } finally {
