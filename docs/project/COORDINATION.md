@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-e0, 22 Oct ~19:20): 0.6.16 deployed (`95dc019`, merged to main `0b2828e`) | 2026-10-22 |
+| orbit-e0 (lead) | Deploying server 0.6.17 (`b9e89da`, release/0.6.17): backend 1615, vitest 741, tsc, Playwright 276/276 green | 2026-10-23 ~12:50 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
