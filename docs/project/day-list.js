@@ -5,7 +5,7 @@ window.ORBIT_DAY_LIST = {
   date: '2026-10-23',
   title: 'Everything asked on 23 Oct 2026',
   goal: 'Finish all of it on 23 and 24 Oct, except the items you placed later: the Restrictions rebuild (before Phase 5), Linux same as Windows and Telegram (Phase 5), the security test (the very end).',
-  updated: '2026-10-23 19:20',
+  updated: '2026-10-23 20:00',
   items: [
     { n: 1, ask: 'No certificate warning when opening Orbit by IP', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
     { n: 2, ask: 'Rollout: if one PC fails, skip it, log it, keep going', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
@@ -16,7 +16,7 @@ window.ORBIT_DAY_LIST = {
     { n: 7, ask: 'Uninstall asks for a reason', done: 'Yes', testing: 'In progress', live: 'Not started', where: 'PC Helper 0.7.4 (request 147)' },
     { n: 8, ask: 'Admin setting: allow uninstall without approval, else a one-time code', done: 'Yes', testing: 'In progress', live: 'Not started', where: 'PC Helper 0.7.4 (request 147)' },
     { n: 9, ask: 'How much RAM and CPU Orbit alone uses; specs for a lifelong PC', done: 'Yes', testing: 'Not needed', live: 'Not needed', where: 'Answered' },
-    { n: 10, ask: "Orbit's own resource usage card on the main page", done: 'Yes', testing: 'In progress', live: 'Not started', where: 'Server 0.6.18 (request 148)' },
+    { n: 10, ask: "Orbit's own resource usage card on the main page", done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.18 (request 148)' },
     { n: 11, ask: 'Server error logs in the dashboard, kept always, with delete', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.18 (request 149)' },
     { n: 12, ask: 'Alert when server errors pile up', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.18; the Telegram part comes in Phase 5' },
     { n: 13, ask: 'Library security scan', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Tool in use; updating the programs it flagged is not started (O105)' },
@@ -59,7 +59,7 @@ window.ORBIT_DAY_LIST = {
     { n: 51, ask: '"Always" option when allowing something for a PC (Unlock and Add exception)', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'In 0.6.18 tonight (request 159)' },
     { n: 52, ask: 'Rebuild the Restrictions module simply (it is too confusing)', done: 'Not started', testing: 'Not started', live: 'Not started', where: 'After PC Helper 0.7.4, before Phase 5; screen sketches for you first (request 160)' },
     { n: 53, ask: 'Devices list: a proper PC specs column, and the antivirus name and status', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Moved into 0.6.18 tonight (your ask) (request 161)' },
-    { n: 54, ask: 'Settings page: only headings, click one to open it (too cluttered)', done: 'Yes', testing: 'In progress', live: 'Not started', where: 'Server 0.6.20 tonight (request 162)' },
+    { n: 54, ask: 'Settings page: only headings, click one to open it (too cluttered)', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Live in 0.6.20 (request 162)' },
     { n: 55, ask: 'Turn on uninstall without approval while IT is testing', done: 'Yes', testing: 'Not needed', live: 'Yes', where: 'Switched on by you; must go off before the office rollout (BR-46)' },
     { n: 56, ask: 'Close the security holes in the programs Orbit runs', done: 'In progress', testing: 'In progress', live: 'Not started', where: 'MeshCentral 1.3.0 tonight after hours (removes all 3 critical); the rest when the vendors ship fixes' },
     { n: 47, ask: 'VINAY and PANKAJ approved; the 2 leftover rows removed', done: 'Yes', testing: 'Not needed', live: 'Yes', where: 'Done by you' }

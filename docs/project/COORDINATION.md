@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| orbit-e0 (lead) | Deploying server 0.6.20 (`fd44bc1`; backend 1722, vitest 787, Playwright 283) | 2026-10-23 ~19:55 |
+| — (free) | Last (orbit-e0, 23 Oct ~19:55): 0.6.20 deployed (`fd44bc1`, merged to main) | 2026-10-23 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
@@ -84,6 +84,7 @@
 ## Log (newest first; one line per finished item)
 | When | Who | Done |
 |---|---|---|
+| 2026-10-23 ~19:55 | orbit-e0 (lead) | **Live: 0.6.20** (`fd44bc1`; backend 1,722, vitest 787, Playwright 283): Settings page as headings (#162), a reported uninstall frees the update identity, MeshCentral 1.3.0 prepared (pin in the repo; the live VM keeps 1.2.6 until the switch), MeshCentral agentDownloads / autoBackup config (restarted it once; 16 agents back in a minute). last-good = fd44bc1. Live lock released. |
 | 2026-10-23 ~18:35 | orbit-e0 (lead) | **Live: 0.6.19** (`3755077`, no new migration; backend 1,721, vitest 777, Playwright 282, PC Helper tests 19/19): the server half of PC Helper 0.7.4 (uninstall check/report + one-time code + setting + removed / agent-missing alerts, `/api/agent/policy-status` for instant block status). PC Helper **0.7.4** (agent/VERSION) is on main for the user's signing (Upload only first, then the lab PCs via the pilot). last-good = 3755077. Live lock released. |
 | 2026-10-23 ~17:12 | orbit-e0 (lead) | **Live: 0.6.18** (`dd13e64`, migrations 0040 server errors, 0041 dashboard PCs, 0042 restriction enforce; backend 1,711, vitest 869, Playwright 282 + 57): Orbit server card, Server errors + alert, rollout count with Pending, USB hub noise, no-pilot wording, Checking remote control, Set up this PC + Dashboard PCs + staff link, outside door off, self-repair stop-after-2 + zombie side-step + hold updates, host IPs at deploy (all 5 IPs answer by IP), public page with releases, leftover Zabbix names, Pending late-report text, antivirus notice + guides, PC specs + Antivirus columns, restrictions Report only by default (only ORBIT-LAB-05 enforced) + Always. Image clean-up freed 5.7 GB. last-good = dd13e64. Live lock released. |
 | 2026-10-23 ~13:05 | orbit-e0 (lead) | **Live: 0.6.17** (`b9e89da`, merged to main; no migration; backend 1,615, vitest 741, tsc, Playwright 276/276): Update to latest (#146), fair rollouts, Repair script fix, the IP's own certificate. Health on both IPs, pages 200, MeshLink OK (26 / 14 online), MeshTls OK. last-good = b9e89da. Live lock released. Next: release/0.6.18 full suites. |
