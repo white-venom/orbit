@@ -314,7 +314,7 @@ using System.Reflection;
     # T11: the pictures of "Allow PC Helper in your antivirus" (agent\setup\resources\antivirus\<id>.png, see its README).
     $avRes = @(Get-ChildItem -LiteralPath (Join-Path $Src 'resources\antivirus') -Filter '*.png' -File -ErrorAction SilentlyContinue |
         Sort-Object Name | ForEach-Object { "/resource:$($_.FullName),Orbit.Antivirus.$($_.Name)" })
-    $setupArgs = $common + $refs + @('/r:System.IO.Compression.dll', '/target:winexe', "/out:$setupExe",
+    $setupArgs = $common + $refs + @('/r:System.IO.Compression.dll', '/r:System.Management.dll', '/target:winexe', "/out:$setupExe",
         "/win32manifest:$(Join-Path $Src 'Setup.manifest')", "/win32icon:$ico",
         "/resource:$RootCaPath,Orbit.RootCa.crt", "/resource:$keysFile,Orbit.UpdateKeys.txt", "/resource:$ico,Orbit.Icon.ico") +
         $publicRes + $avRes + @('/main:Orbit.Setup.Program') + $shared + $setupSrc + @($setupInfo)

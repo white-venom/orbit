@@ -47,6 +47,9 @@ namespace Orbit.Setup
                 case "defender-exclusion":   // T11: yes (default) / no = don't add Orbit's folders to Windows Security's allowed list
                     { string err; if (!AntivirusStep.ApplyOption(v, out err)) Errors.Add(source + ": " + err); }
                     break;
+                case "trust-root-ca":   // request 152: yes = this PC opens the Orbit dashboard (adds the Orbit certificate)
+                    { string err2; if (!PreInstallAv.ApplyTrustOption(v, out err2)) Errors.Add(source + ": " + err2); }
+                    break;
                 case "certs": CertsDir = v; break;
                 case "render": RenderDir = v; break;
                 case "tlstest": TlsTest = v; break;

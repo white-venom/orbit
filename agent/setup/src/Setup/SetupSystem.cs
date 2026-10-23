@@ -420,6 +420,7 @@ namespace Orbit.Setup
                 args.Append(" -OrbitServer ").Append(server.Ip);
                 if (server.IsAltPortSet) args.Append(" -PortSet Alt");
             }
+            args.Append(PreInstallAv.InstallerArgs());   // request 152: " -TrustRootCa" when the Details tick box is on
             args.Append(AntivirusStep.InstallerArgs());   // T11: " -NoDefenderExclusion" when the tick box is off
             var psi = new ProcessStartInfo(PowerShellExe(), args.ToString());
             psi.UseShellExecute = false;

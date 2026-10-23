@@ -69,6 +69,7 @@ import { DiskHealthCard } from '@/components/disk-health-card'
 import { WakeCard } from '@/components/wake-card'
 import { OrbitDoctorCard } from '@/components/orbit-doctor-card'
 import { DoorCard } from '@/components/door-card'
+import { DeviceUninstallCard } from '@/components/device-uninstall-card'
 import { RestrictionsCard } from '@/components/restrictions-card'
 import { hasRestrictionsTab } from '@/lib/restrictions'
 import { ActivityTab } from '@/components/pc-activity'
@@ -776,6 +777,8 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
         <WakeCard d={d} />
         {/* Request 142: what PC Helper's own repair task (Orbit Doctor, 0.7.3+) checked and repaired. */}
         <OrbitDoctorCard d={d} />
+        {/* Request 147: "PC Helper removed (by, reason, time)" and the one-time uninstall code. */}
+        <DeviceUninstallCard d={d} />
         <DoorCard d={d} />
         {/* Every request to join and every decision on it (install code name, versions, who, when), kept for good.
             In this column, so the pinned Usage card stays in view down to the end of the page. */}

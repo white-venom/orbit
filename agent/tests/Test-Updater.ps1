@@ -56,7 +56,7 @@ try {
     New-Item -ItemType Directory -Path $agentCopy | Out-Null
     foreach ($sub in @('collectors', 'helper', 'updater', 'policy', 'zabbix', 'doctor')) { Copy-Item -LiteralPath (Join-Path $Agent $sub) -Destination $agentCopy -Recurse }
     New-Item -ItemType Directory -Path (Join-Path $agentCopy 'installer\bin') -Force | Out-Null
-    foreach ($f in @('Install-Orbit.ps1', 'Install-Orbit.cmd')) { Copy-Item -LiteralPath (Join-Path $Agent "installer\$f") -Destination (Join-Path $agentCopy 'installer') }
+    foreach ($f in @('Install-Orbit.ps1', 'Install-Orbit.cmd', 'OrbitArp.ps1', 'Uninstall-Orbit.ps1')) { Copy-Item -LiteralPath (Join-Path $Agent "installer\$f") -Destination (Join-Path $agentCopy 'installer') }
     $realCa = Join-Path $Agent 'installer\bin\orbit-root-ca.crt'
     if (Test-Path -LiteralPath $realCa) { Copy-Item -LiteralPath $realCa -Destination (Join-Path $agentCopy 'installer\bin') }
     Copy-Item -LiteralPath (Join-Path $Agent 'VERSION') -Destination $agentCopy

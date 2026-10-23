@@ -615,3 +615,179 @@ function Send-OrbitWatchdogQueue {
         return 'failed'
     } finally { $lock.Dispose() }
 }
+
+# ---------------------------------------------------------------- the monitor side-step (23 Oct 2026)
+# WIN-LPVG9A2P1IB: the old OrbitMonitor process became a zombie (taskkill said "no running instance" but it stayed listed),
+# kept zabbix_agent2.buffer.db open and the service stayed STOP_PENDING, so every update failed. Nothing but a restart
+# ends such a process, and a restart is not allowed in office hours. The side-step: the config gets its own buffer file,
+# control socket and log file, OrbitMonitor is disabled and a fresh agent runs as the service "Zabbix Agent 2". A marker
+# (C:\ProgramData\Orbit\monitor-sidestep.json) records it; after the next restart the normal setup comes back
+# (Restore-OrbitMonitorSidestep). Same logic as the server's "Restart Orbit services" script (restart_services.py).
+$script:SidestepFileName = 'monitor-sidestep.json'
+$script:SidestepBufferName = 'zabbix_agent2.buffer2.db'
+
+function Get-OrbitSidestepFile { param([string]$DataDir) return (Join-Path $DataDir $script:SidestepFileName) }
+
+function Get-OrbitBootUtc {
+    # When Windows started. Tests replace it.
+    return [datetime]::UtcNow.AddSeconds(-(Get-OrbitUptimeSeconds))
+}
+
+function Get-OrbitMonitorProcesses {
+    # The Zabbix agent processes (OrbitMonitor / zabbix_agent2) that exist now. Tests replace it.
+    return @(Get-Process -Name 'OrbitMonitor', 'zabbix_agent2' -ErrorAction SilentlyContinue)
+}
+
+function Get-OrbitSidestepValues {
+    param([string]$Dir, [string]$DataDir)
+    return [ordered]@{
+        'PersistentBufferFile' = (Join-Path $DataDir $script:SidestepBufferName)
+        'ControlSocket' = '\\.\pipe\orbit-agent2.sock'
+        'LogFile' = (Join-Path $Dir 'zabbix_agent2b.log')
+    }
+}
+
+function Set-OrbitConfKeys {
+    # Sets "Key=value" lines in config text (replaced when there, else added).
+    param([string]$Text, $Values)
+    foreach ($k in $Values.Keys) {
+        $line = $k + '=' + $Values[$k]
+        $re = '(?m)^[ \t]*' + [regex]::Escape($k) + '[ \t]*=.*$'
+        if ([regex]::IsMatch($Text, $re)) { $Text = [regex]::Replace($Text, $re, $line.Replace('$', '$$')) }
+        else { $Text = $Text.TrimEnd() + "`r`n" + $line + "`r`n" }
+    }
+    return $Text
+}
+
+function Read-OrbitSidestep {
+    # The marker as an object, or $null.
+    param([string]$DataDir)
+    try { return ([IO.File]::ReadAllText((Get-OrbitSidestepFile $DataDir)) | ConvertFrom-Json) } catch { return $null }
+}
+
+function Test-OrbitMonitorStuck {
+    # $true when the monitor can't be made to run in the normal way: its service is STOP_PENDING / START_PENDING or not
+    # running while an agent process is still there, or starting it failed because the buffer file is in use.
+    param($State, [string]$StartError)
+    if ($StartError -match '(?i)another process|being used|buffer\.db') { return $true }
+    if (-not $State) { return $false }
+    $procs = @(Get-OrbitMonitorProcesses)
+    if ($procs.Count -eq 0) { return $false }
+    return ([string]$State.Status -ne 'Running')
+}
+
+function Invoke-OrbitMonitorSidestep {
+    # Returns done | already | no_agent | no_alternative | failed. Never throws. The PC is never restarted.
+    param([string]$ZabbixDir, [string]$ConfPath, [string]$DataDir, [string]$Reason, [string]$StuckName = 'OrbitMonitor', [scriptblock]$Log = { param($m, $l) })
+    try {
+        if (Test-Path -LiteralPath (Get-OrbitSidestepFile $DataDir)) { return 'already' }
+        if ($StuckName -eq $script:ZabbixLegacyName) { & $Log 'Orbit Monitor side-step: the stuck service is "Zabbix Agent 2" itself; no second service to use' 'WARN'; return 'no_alternative' }
+        $agent = Join-Path $ZabbixDir $script:ZabbixExeName
+        if (-not (Test-Path -LiteralPath $agent -PathType Leaf)) { & $Log "Orbit Monitor side-step: $agent is missing" 'WARN'; return 'no_agent' }
+        if (-not (Test-Path -LiteralPath $ConfPath -PathType Leaf)) { & $Log "Orbit Monitor side-step: $ConfPath is missing" 'WARN'; return 'no_agent' }
+        $mon = Get-OrbitServiceState -Name $script:OrbitMonitorName
+        $legacy = Get-OrbitServiceState -Name $script:ZabbixLegacyName
+        $createdLegacy = -not $legacy.Exists
+        $text = [IO.File]::ReadAllText($ConfPath)
+        $backup = $ConfPath + '.before-sidestep'
+        if (-not (Test-Path -LiteralPath $backup)) { Copy-Item -LiteralPath $ConfPath -Destination $backup -Force }
+        [IO.File]::WriteAllText($ConfPath, (Set-OrbitConfKeys -Text $text -Values (Get-OrbitSidestepValues -Dir $ZabbixDir -DataDir $DataDir)), (New-Object Text.UTF8Encoding($false)))
+        $disabledMon = $false
+        if ($mon.Exists) {
+            [void](Invoke-OrbitSc @('config', $script:OrbitMonitorName, 'start=', 'disabled'))
+            Add-OrbitOwnChange -DataDir $DataDir -Display $mon.Display
+            $disabledMon = $true
+        }
+        $cmd = Get-OrbitServiceCommand -Exe $agent -Conf $ConfPath
+        if ($createdLegacy) {
+            $r = Invoke-OrbitSc @('create', $script:ZabbixLegacyName, 'binPath=', $cmd, 'start=', 'auto', 'DisplayName=', $script:ZabbixLegacyName)
+        } else {
+            $r = Invoke-OrbitSc @('config', $script:ZabbixLegacyName, 'binPath=', $cmd, 'start=', 'auto')
+        }
+        $ok = ($r.Code -eq 0)
+        if ($ok) { [void](Set-OrbitServiceRecovery -Name $script:ZabbixLegacyName); $ok = Start-OrbitService -Name $script:ZabbixLegacyName }
+        if (-not $ok) {
+            # Back as it was: the fresh service goes, the old one is enabled again, the config is the old one.
+            [void](Stop-OrbitService -Name $script:ZabbixLegacyName)
+            if ($createdLegacy) { [void](Invoke-OrbitSc @('delete', $script:ZabbixLegacyName)) } else { [void](Invoke-OrbitSc @('config', $script:ZabbixLegacyName, 'start=', 'disabled')) }
+            if ($disabledMon) { [void](Invoke-OrbitSc @('config', $script:OrbitMonitorName, 'start=', 'auto')); Add-OrbitOwnChange -DataDir $DataDir -Display $mon.Display }
+            [IO.File]::WriteAllText($ConfPath, $text, (New-Object Text.UTF8Encoding($false)))
+            & $Log "Orbit Monitor side-step: the fresh monitor did not start ($($r.Out)); everything is back as it was" 'WARN'
+            return 'failed'
+        }
+        $marker = [ordered]@{
+            at = [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+            boot_utc = (Get-OrbitBootUtc).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+            reason = $(if ($Reason) { $Reason.Substring(0, [Math]::Min(300, $Reason.Length)) } else { '' })
+            dir = $ZabbixDir; conf = $ConfPath; stuck = $StuckName; legacy_created = $createdLegacy; monitor_disabled = $disabledMon
+            restore_failed_boot = $null
+        }
+        [IO.File]::WriteAllText((Get-OrbitSidestepFile $DataDir), ($marker | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+        & $Log "Orbit Monitor side-step: the monitor was stuck ($Reason); a fresh one runs as 'Zabbix Agent 2' with its own buffer file (no restart needed; the normal setup comes back after the next restart)" 'WARN'
+        return 'done'
+    } catch {
+        & $Log "Orbit Monitor side-step failed: $($_.Exception.Message)" 'WARN'
+        return 'failed'
+    }
+}
+
+function Test-OrbitSidestepOver {
+    # $true when a side-step is on and Windows has started again since (the stuck process is gone then), and the last
+    # try to go back did not already fail in this same boot.
+    param([string]$DataDir)
+    $m = Read-OrbitSidestep -DataDir $DataDir
+    if (-not $m) { return $false }
+    $boot = Get-OrbitBootUtc
+    $was = ConvertTo-OrbitGuardUtc $m.boot_utc
+    if (($boot - $was).TotalSeconds -lt 120) { return $false }
+    if ($m.restore_failed_boot) {
+        $f = ConvertTo-OrbitGuardUtc $m.restore_failed_boot
+        if ([math]::Abs(($boot - $f).TotalSeconds) -lt 120) { return $false }
+    }
+    return $true
+}
+
+function Restore-OrbitMonitorSidestep {
+    # Undoes the side-step: the fresh service goes, OrbitMonitor runs again with the normal file names, the marker goes.
+    # -KeepConf: the caller (the installer) writes a fresh config itself. Returns restored | none | failed. Never throws.
+    param([string]$DataDir, [switch]$KeepConf, [scriptblock]$Log = { param($m, $l) })
+    try {
+        $m = Read-OrbitSidestep -DataDir $DataDir
+        if (-not $m) { return 'none' }
+        $legacyName = $script:ZabbixLegacyName
+        [void](Stop-OrbitService -Name $legacyName)
+        [void](Invoke-OrbitSc @('config', $legacyName, 'start=', 'disabled'))
+        $mon = Get-OrbitServiceState -Name $script:OrbitMonitorName
+        $conf = [string]$m.conf
+        if (-not $KeepConf -and $conf -and (Test-Path -LiteralPath $conf)) {
+            $bk = $conf + '.before-sidestep'
+            if (Test-Path -LiteralPath $bk) { Copy-Item -LiteralPath $bk -Destination $conf -Force }
+        }
+        if ($mon.Exists) {
+            [void](Invoke-OrbitSc @('config', $script:OrbitMonitorName, 'start=', 'auto'))
+            Add-OrbitOwnChange -DataDir $DataDir -Display $mon.Display
+            if (-not (Start-OrbitService -Name $script:OrbitMonitorName)) {
+                # The way back did not work: the side-step stays on, and is not tried again in this boot.
+                [void](Invoke-OrbitSc @('config', $script:OrbitMonitorName, 'start=', 'disabled'))
+                [void](Invoke-OrbitSc @('config', $legacyName, 'start=', 'auto'))
+                [void](Start-OrbitService -Name $legacyName)
+                $m.restore_failed_boot = (Get-OrbitBootUtc).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+                [IO.File]::WriteAllText((Get-OrbitSidestepFile $DataDir), ($m | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+                & $Log 'Orbit Monitor side-step: OrbitMonitor did not start after the restart; the side-step stays on' 'WARN'
+                return 'failed'
+            }
+            if ($m.legacy_created) { [void](Invoke-OrbitSc @('delete', $legacyName)) }
+        } else {
+            # No OrbitMonitor service to go back to: "Zabbix Agent 2" keeps running, with the normal config.
+            [void](Invoke-OrbitSc @('config', $legacyName, 'start=', 'auto'))
+            [void](Start-OrbitService -Name $legacyName)
+        }
+        try { Remove-Item -LiteralPath (Join-Path $DataDir $script:SidestepBufferName) -Force -ErrorAction Stop } catch { }
+        Remove-Item -LiteralPath (Get-OrbitSidestepFile $DataDir) -Force -ErrorAction SilentlyContinue
+        & $Log 'Orbit Monitor side-step undone: OrbitMonitor runs again with the normal file names' 'INFO'
+        return 'restored'
+    } catch {
+        & $Log "Orbit Monitor side-step could not be undone: $($_.Exception.Message)" 'WARN'
+        return 'failed'
+    }
+}

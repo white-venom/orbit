@@ -207,6 +207,8 @@ namespace Orbit.Setup
                 if (problems.Count > 0) throw new SetupError(string.Join(" ", problems.ToArray()), null, ExitCodes.BadArguments);
                 log.Info("Consent for this PC given by '" + agree.Trim() + "' (quiet install), version " + (info.ConsentVersion ?? BuiltInConsent.Version));
 
+                log.Info(PreInstallAv.TrustSummary());
+                PreInstallAv.LogQuiet(log);
                 int lastTen = -1;
                 engine.Install(found.Server, code, info,
                     delegate(string text, int pct) { if (pct / 10 != lastTen) { lastTen = pct / 10; log.Info("Progress " + pct + " %: " + text); } },

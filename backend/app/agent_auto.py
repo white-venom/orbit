@@ -400,7 +400,7 @@ class RunStats:
 _INTERRUPTED = re.compile(r"(?i)\binterrupted\b")
 _BLOCKED = re.compile(
     r"(?i)access to the path .{0,260}? is denied|access is denied|unauthorizedaccess|virus|unwanted software|"
-    r"quarantin|being used by another process"
+    r"quarantin|being used by another process|blocked orbit.s files"
 )
 _DISK_FULL = re.compile(r"(?i)not enough space|disk is full|0x80070070")
 

@@ -78,6 +78,9 @@ DEFAULTS: dict[str, Any] = {
     # Request 146: PCs an admin chose "Update to latest" for skip that hold for an hour (device id -> end time, ISO;
     # app/agent_updates.py hold_overridden). Written only by app/update_to_latest.py.
     "agent.hold_override": {},
+    # Request 147: "Allow PC Helper uninstall without approval" (Settings > PC Helper, super admins, "confirm it's
+    # you"). Off: Orbit's uninstaller on the PC needs a one-time code from the PC's page (app/agent_uninstall.py).
+    "agent.uninstall_open": False,
     # Days each kind of history is kept before the nightly clean-up deletes it (app/retention.py; Settings > Data
     # kept, super admins). A kind missing from a stored value keeps its default.
     "retention.days": {

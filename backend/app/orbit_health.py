@@ -344,6 +344,18 @@ def sync_alerts(db: Session, devices: list[Device], now: datetime, provider: Any
             server_error_alerts(db, now)  # request 149: Orbit's own server errors pile up
     except Exception:
         log.exception("server error alerts skipped")
+    try:
+        with db.begin_nested():
+            from .agent_uninstall import RULE_MISSING, missing_alerts
+
+            _reconcile(
+                db,
+                RULE_MISSING,
+                missing_alerts(db, devices, now),
+                reason="PC Helper reports again, or the network no longer shows the PC",
+            )
+    except Exception:
+        log.exception("PC Helper missing alerts skipped")
     if provider is None:
         return
     try:

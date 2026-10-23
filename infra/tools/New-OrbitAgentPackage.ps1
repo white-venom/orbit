@@ -8,7 +8,8 @@
         VERSION (written from -Version), collectors\*.ps1, helper\*.ps1, updater\*.ps1, policy\*.ps1 (agent 0.3.0),
         doctor\*.ps1 (Orbit Doctor, agent 0.7.3),
         zabbix\zabbix_agent2.conf.template, zabbix\zabbix_agent2.d\*.conf,
-        installer\Install-Orbit.ps1, installer\Install-Orbit.cmd, installer\update-pubkey.txt,
+        installer\Install-Orbit.ps1, installer\Install-Orbit.cmd, installer\OrbitArp.ps1, installer\Uninstall-Orbit.ps1,
+    installer\update-pubkey.txt,
         installer\orbit-public-address.txt (when present: PCs on other networks),
         installer\bin\orbit-root-ca.crt (when present), installer\bin\tray\Orbit.exe + Orbit-Setup.exe (when built)
     Optional, large: -IncludeZabbixMsi (newest bin\zabbix_agent2-*.msi, signer must be Zabbix SIA) and
@@ -93,6 +94,9 @@ Add-PkgFile 'zabbix/zabbix_agent2.conf.template' (Join-Path $AgentDir 'zabbix\za
 Add-PkgFolder 'zabbix\zabbix_agent2.d' @('*.conf')
 Add-PkgFile 'installer/Install-Orbit.ps1' (Join-Path $AgentDir 'installer\Install-Orbit.ps1')
 Add-PkgFile 'installer/Install-Orbit.cmd' (Join-Path $AgentDir 'installer\Install-Orbit.cmd')
+# Request 147 (PC Helper 0.7.4): the single "Orbit PC Helper" entry in Programs and Features and Orbit's uninstaller.
+Add-PkgFile 'installer/OrbitArp.ps1' (Join-Path $AgentDir 'installer\OrbitArp.ps1')
+Add-PkgFile 'installer/Uninstall-Orbit.ps1' (Join-Path $AgentDir 'installer\Uninstall-Orbit.ps1')
 $pubkey = Join-Path $AgentDir 'installer\update-pubkey.txt'
 if (-not (Test-Path -LiteralPath $pubkey)) { throw "No installer\update-pubkey.txt. Create the signing key first (New-OrbitAgentSigningKey.ps1)." }
 Add-PkgFile 'installer/update-pubkey.txt' $pubkey
