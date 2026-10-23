@@ -3,12 +3,12 @@
 *Last updated: 2026-10-22 (evening)*
 
 ## Right now
-- **Live: 0.6.18** (`dd13e64`, 23 Oct ~17:12; migrations 0040-0042): everything on Desktop\Orbit-Today.html marked 0.6.18, incl. restrictions Report only by default. Before: **0.6.17** (`b9e89da`, 23 Oct ~11:55; no migration): "Update to latest" on the PC page (#146), fair automatic rollouts (one PC's failure is skipped and listed; the same error on 2 PCs holds, on 3 pauses), the Repair script's schtasks fix, https://<IP> served with the IP's own certificate (no warning). Before: 0.6.16 (22 Oct), 0.6.15, 0.6.14.
+- **Live: 0.6.19** (`3755077`, 23 Oct ~18:35): the server half of PC Helper 0.7.4. **PC Helper 0.7.4 is on main for the user's signing.** Before: **0.6.18** (`dd13e64`, 23 Oct ~17:12; migrations 0040-0042): everything on Desktop\Orbit-Today.html marked 0.6.18, incl. restrictions Report only by default. Before: **0.6.17** (`b9e89da`, 23 Oct ~11:55; no migration): "Update to latest" on the PC page (#146), fair automatic rollouts (one PC's failure is skipped and listed; the same error on 2 PCs holds, on 3 pauses), the Repair script's schtasks fix, https://<IP> served with the IP's own certificate (no warning). Before: 0.6.16 (22 Oct), 0.6.15, 0.6.14.
 - **PC Helper 0.7.3** (Orbit Doctor) signed by the user on 23 Oct and sent to 18 PCs (Admin > Install / update PC Helper); Zabbix templates imported. 0.7.2 is the version before.
 - **Built, testing:** server **0.6.19 + PC Helper 0.7.4** (`release/0.7.4`: uninstall protection #147, monitor side-step, swap retry, Setup antivirus page + dashboard tick box, instant policy status; + PC specs columns). Was: server **0.6.18** (`release/0.6.18`: Orbit server card #148, rollout count with Pending #150, Server errors page + alert #149 d/e with migration 0040, USB hub alert fix O79, "no pilot online" wording O68, "Checking remote control…" O78, old images cleaned after a deploy #149c).
 - **On main (tools):** secret check before every commit (gitleaks hook), library and image scan `Test-OrbitDependencies.ps1` (#149 a/b). The scan found fixable holes in the stack's images (O105).
 - **Phase 3:** pilot room UG-103 SISL; real-PC checks left (O82).
-- **Recovery:** `Desktop\Orbit-Recover.cmd`; `infra\host\last-good.txt` = `dd13e64` (0.6.18).
+- **Recovery:** `Desktop\Orbit-Recover.cmd`; `infra\host\last-good.txt` = `3755077` (0.6.19).
 - **Backups:** nightly task "Orbit backup to GitHub (SUJEET)" at 02:30.
 - **RAM:** the user's cap is 12 GB for our session (23 Oct), up to 3 helpers.
 - **Head panel:** `Desktop\Orbit-Progress.html` and `graphify-out/STATUS.md` update by themselves every 2 minutes. **Every open item: `OPEN-ITEMS.md`.**
@@ -137,6 +137,7 @@ Status key:
 ## Log (newest first)
 | Date | Done |
 |---|---|
+| 2026-10-23 | **0.6.19 live** (`3755077`, ~18:35); PC Helper 0.7.4 on main for signing (uninstall protection, Setup antivirus page + dashboard tick box, monitor side-step, swap retry, instant block status). |
 | 2026-10-23 | **0.6.18 live** (`dd13e64`, ~17:12): see COORDINATION log; restrictions Report only by default; PC specs + Antivirus columns; all 5 Orbit IPs answer by IP; 5.7 GB freed. 0.6.19 + PC Helper 0.7.4 built on release/0.7.4 for tests and the user's signing. |
 | 2026-10-23 | **0.6.17 live** (`b9e89da`, ~13:05; backend 1,615, vitest 741, Playwright 276/276): Update to latest (#146), fair rollouts, the Repair script fix, no certificate warning by IP. Also today: 0.7.3 signed and sent to 18 PCs, templates imported; requests 148–151 logged (Linux parity moved to the end of Phase 5); #149 a–c on main; 0.6.18 built by 4 helpers. |
 | 2026-10-22 | **0.6.16 live** (`95dc019`, ~19:20): server half of auto-heal (#142) + the simple Upload release dialog (#145), drop-down sections, separate Windows / Linux lists; full suites green; PC Helper 0.7.3 lab check passed 3 of 3 checks it could run; the user signs 0.7.3 next. |
