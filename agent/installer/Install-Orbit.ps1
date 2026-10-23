@@ -174,7 +174,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $BoundParams = $PSBoundParameters
 
-$OrbitVersion   = '0.7.5'   # replaced by ..\VERSION below
+$OrbitVersion   = '0.7.6'   # replaced by ..\VERSION below
 $DefaultServers = @('192.168.5.67', '192.168.72.67')
 # Host ports of the VirtualBox NAT forwards (infra/host/OrbitVM.Common.ps1, $OrbitPortSets).
 $PortSets       = @{
@@ -1177,6 +1177,7 @@ function Install-ZabbixAgent {
 
     if ($needMsi) {
         Assert-ZabbixMsiSignature -Path $msi
+        Remove-ZabbixEventLogLeftover
         # T12: an MSI upgrade puts its own "Zabbix Agent 2" service back; stop OrbitMonitor first so the two never send
         # at the same time (the rename below switches over again).
         if (Get-Command Stop-OrbitService -ErrorAction SilentlyContinue) { [void](Stop-OrbitService -Name 'OrbitMonitor') }
@@ -1952,6 +1953,20 @@ function Invoke-OrbitArpUninstall {
 }
 
 # ---------------------------------------------------------------- uninstall
+function Remove-ZabbixEventLogLeftover {
+    # The Zabbix MSI registers the event-log source "Zabbix Agent 2" when it installs its service, and fails (1603:
+    # "...EventLog\Application\Zabbix Agent 2 registry key already exists") when an earlier removal left that key
+    # behind (23 Oct 2026, LAB-05 and WIN-LPVG9A2P1IB). Only when no "Zabbix Agent 2" service exists: then the key
+    # belongs to nothing. Never fails the install or the removal.
+    $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\Zabbix Agent 2'
+    try {
+        if ((Test-Path -LiteralPath $key) -and -not (Get-Service -Name 'Zabbix Agent 2' -ErrorAction SilentlyContinue)) {
+            Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction Stop
+            Write-Log 'Zabbix Agent 2: a leftover event-log entry was removed (it blocks the Zabbix installer)'
+        }
+    } catch { Write-Log "Zabbix Agent 2: the leftover event-log entry could not be removed: $($_.Exception.Message)" 'WARN' }
+}
+
 function Invoke-Uninstall {
     Write-Log '=== Orbit uninstall started ==='
     # Restrictions first, while the engine and its before-values are still there; then the tasks go.
@@ -1992,6 +2007,7 @@ function Invoke-Uninstall {
         $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/x', $z.ProductCode, '/qn', '/norestart') -Wait -PassThru
         Write-Log "Zabbix Agent 2 removed (exit $($p.ExitCode))"
     }
+    Remove-ZabbixEventLogLeftover
 
     # T11: exactly the Windows Security exclusions Orbit added (defender.json), before the data folder goes.
     if (Get-Command Invoke-OrbitDefenderStep -ErrorAction SilentlyContinue) { Invoke-OrbitDefenderStep -Mode Uninstall -ProgramDir $ProgramDir -DataDir $DataDir }
@@ -2017,6 +2033,10 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 if (-not (Test-IsAdmin)) { Write-Error 'Run Install-Orbit.ps1 as Administrator (or SYSTEM).'; exit 5 }
 
 try {
+    # Set before use: StrictMode stops on a variable that was never set (23 Oct 2026, LAB-05: a finished uninstall
+    # ended with "FAILED: The variable '$script:UninstallStopped' cannot be retrieved").
+    $script:UninstallStopped = $false
+    if (-not (Test-Path -LiteralPath 'variable:script:InstallLock')) { $script:InstallLock = $null }
     if ($Uninstall) {
         if (Test-OrbitDataDirOurs) {
             Open-OrbitLog   # never write into a data folder a normal user made
