@@ -193,7 +193,7 @@ def test_older_agent_is_unknown_and_not_reported(admin: TestClient) -> None:
         session.close()
     row = _devices(admin)["HO-R1-PC02"]
     assert row["windows_activation"] is None
-    assert row["antivirus"] == {"state": "not_reported", "name": None}
+    assert row["antivirus"] == {"state": "not_reported", "name": None, "risk": "none"}
     assert set(_devices(admin, "&activation=unknown")) == {"HO-R1-PC02"}
     assert set(_devices(admin, "&antivirus=not_reported")) == {"HO-R1-PC02"}
     assert "HO-R1-PC02" in _devices(admin, "&not_reported=antivirus")  # same rule as the Security page
