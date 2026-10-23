@@ -95,7 +95,7 @@
 | O107 | Request 153 (0.6.18): outside door switched off and hidden (setting door.enabled, Settings switch to turn it on again; no door alerts; public address commented out for new installs) | lead | building | REQ-153 |
 | O108 | Request 154a: publish the public Orbit Setup page with every PC Helper release (it stayed on 0.7.2 until 23 Oct) | lead | — | REQ-154 |
 | O109 | Request 154b+c: autofix spots an unkillable Orbit Monitor (zombie holding its buffer file) and side-steps it (old service name + new file names), else "needs a restart after hours"; a per-PC "hold updates until its next restart" switch | lead | — | REQ-154 |
-| O110 | WIN-LPVG9A2P1IB: the side-step by hand in its terminal (23 Oct), then keep it out of updates until its next restart | user (terminal) + lead | — | REQ-154 |
+| O110 | WIN-LPVG9A2P1IB: **✅ 23 Oct 14:25: monitoring back without a restart** (service "Zabbix Agent 2" with zabbix_agent2.exe and new buffer / control socket / log names; OrbitMonitor disabled; the zombie PID 3524 stays until the next restart). Left: keep it out of updates until its next restart (O109's hold switch) | user (terminal) + lead | — | REQ-154 |
 | O96 | Request 149g: security test from the office LAN (ZAP + port scan) with a report; an outside firm before rollout; scope and rules in SECURITY-TEST-PLAN.md | lead, then the user for the firm | after the final end-to-end test (request 121; user, 23 Oct) | REQ-149 |
 | O44 | Idea: when one browser's policy key is refused, still apply the other browsers | lead | user wants it | RESUME "Open, not built" |
 | O45 | Optional: the dashboard's own `/get` page in the new night-sky look | lead | user wants it | REQUESTS "What we had missed" |
