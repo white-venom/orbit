@@ -212,6 +212,11 @@ export interface DeviceSummary {
   rdp_multi_branch?: boolean
   /** Why the placement rule left an RDP client where it is (e.g. "Connects to S1 (serves Branch 1) — choose a room"). */
   placement_note?: string | null
+  /** Pending agent PCs whose first report is 15+ minutes late: how long they have waited, in minutes. */
+  first_report_wait_minutes?: number | null
+  /** ...and the approved device with the same name when the row looks like its leftover (an old Zabbix host). */
+  leftover_of_id?: number | null
+  leftover_of_name?: string | null
   /** Pending agent PCs that replaced an RDP-connected PC record: that record's room (Pending pre-selects it). */
   suggested_room_id?: number | null
   /** False when all the device's IPs are in trading networks: "LAN only" is then normal (neutral). */

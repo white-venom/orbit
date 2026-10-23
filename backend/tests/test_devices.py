@@ -38,6 +38,9 @@ SUMMARY_KEYS = {
     "serves_room_name",
     "rdp_multi_branch",
     "placement_note",
+    "first_report_wait_minutes",  # a late first report on Pending (test_leftover_host.py)
+    "leftover_of_id",
+    "leftover_of_name",
     "suggested_room_id",  # room carried over from an RDP-connected PC record (test_rdp_clients_carryover.py)
     "internet_expected",
     "type_guess",

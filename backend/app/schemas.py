@@ -589,6 +589,11 @@ class DeviceSummary(BaseModel):
     # RDP clients: uses servers of two or more branches (flag), and why the placement rule left it where it is.
     rdp_multi_branch: bool = False
     placement_note: str | None = None
+    # Pending agent devices whose first report is 15+ minutes late: how long they have waited (minutes), and the
+    # approved device with the same name when this looks like its leftover (views.summaries, live 23 Oct 2026).
+    first_report_wait_minutes: int | None = None
+    leftover_of_id: int | None = None
+    leftover_of_name: str | None = None
     # Pending agent devices that replaced an RDP-connected PC record: the room that record had (the Pending
     # page pre-selects it; approval stays manual). See rdp_clients.carried_rooms.
     suggested_room_id: int | None = None
