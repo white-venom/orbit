@@ -406,3 +406,9 @@
 
 ### 2026-09-24 · n8n only for automations (phase 5)
 - **Why:** alerts, reports and backups are easy to change there. Core control stays in Orbit, so Orbit keeps working if n8n is down.
+
+## 2026-10-23: Restrictions are Report only by default; Enforce only per PC
+- **Why:** a room's enforcing profile silently blocked every PC approved into it (10 office PCs had downloads, USB and phones blocked; request 158). The user: "every restriction is Report only on every PC by default".
+- **Decision:** profiles may hold Enforce settings, but they enforce only on PCs switched on one by one ("Enforce the blocks on this PC": super admin, Confirm it's you, reason, optional end, audited). Every other PC gets the same settings as Report only. Applied in one place, `PolicyContext.effective()` (backend/app/restrictions.py), so the signed policy, the device page, compliance and exports agree. Migration 0042: only PCs with their own assignment to an enforcing profile are switched on (the lab PC ORBIT-LAB-05).
+- **Also:** unlocks and exceptions can be "Always" (stored as an end of 2100-01-01, so the PC Helper still gets a real time; request 159).
+- **Later:** the whole Restrictions module is rebuilt simply before Phase 5 (request 160).

@@ -5,7 +5,7 @@ window.ORBIT_DAY_LIST = {
   date: '2026-10-23',
   title: 'Everything asked on 23 Oct 2026',
   goal: 'Finish all of it on 23 and 24 Oct, except the items you placed later: the Restrictions rebuild (before Phase 5), Linux same as Windows and Telegram (Phase 5), the security test (the very end).',
-  updated: '2026-10-23 15:40',
+  updated: '2026-10-23 15:50',
   items: [
     { n: 1, ask: 'No certificate warning when opening Orbit by IP', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
     { n: 2, ask: 'Rollout: if one PC fails, skip it, log it, keep going', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
@@ -54,9 +54,9 @@ window.ORBIT_DAY_LIST = {
     { n: 45, ask: 'Sign PC Helper 0.7.3 and import the Zabbix templates', done: 'Yes', testing: 'Yes', live: 'In progress', where: 'Rolling out; 2 PCs failed (the 360 PC; WIN-LPVG9A2P1IB, held)' },
     { n: 46, ask: 'Host Guard on the Orbit PC (what it is, how to run it)', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Installed 14:54, all good' },
     { n: 48, ask: 'Downloads blocked on 10 PCs: turn on asap, report only by default', done: 'In progress', testing: 'Not started', live: 'Not started', where: 'You move room UG-103 SISL to Standard office (Control > Restrictions)' },
-    { n: 49, ask: 'Every restriction Report only by default on every PC; enforce only per PC', done: 'In progress', testing: 'Not started', live: 'Not started', where: 'Next server release (request 158)' },
+    { n: 49, ask: 'Every restriction Report only by default on every PC; enforce only per PC', done: 'Yes', testing: 'In progress', live: 'Not started', where: 'In 0.6.18 tonight: after it, the pilot room only reports; End pause is then safe (request 158)' },
     { n: 50, ask: 'Emergency pause / unlock look like they did nothing (Sunny PC)', done: 'In progress', testing: 'Not started', live: 'Not started', where: 'The PC did apply both (15:03, 15:06); reopen the browser. Fix: status reported at once + clear note on the page (0.7.4 + next server release)' },
-    { n: 51, ask: '"Always" option when allowing something for a PC (Unlock and Add exception)', done: 'In progress', testing: 'Not started', live: 'Not started', where: 'Next server release (request 159)' },
+    { n: 51, ask: '"Always" option when allowing something for a PC (Unlock and Add exception)', done: 'Yes', testing: 'In progress', live: 'Not started', where: 'In 0.6.18 tonight (request 159)' },
     { n: 52, ask: 'Rebuild the Restrictions module simply (it is too confusing)', done: 'Not started', testing: 'Not started', live: 'Not started', where: 'After PC Helper 0.7.4, before Phase 5; screen sketches for you first (request 160)' },
     { n: 47, ask: 'VINAY and PANKAJ approved; the 2 leftover rows removed', done: 'Yes', testing: 'Not needed', live: 'Yes', where: 'Done by you' }
   ],
