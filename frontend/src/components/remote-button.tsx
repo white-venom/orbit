@@ -25,6 +25,8 @@ import {
   type RemoteSession,
   type ShadowInfo,
 } from '@/lib/remote'
+import { SetupThisPc } from '@/components/setup-this-pc'
+import { openedByIp } from '@/lib/setup-this-pc'
 import type { DeviceDetail } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -329,7 +331,16 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
                 </div>
               )
             })}
-            <p className="text-xs text-subtle">{CERTIFICATE_HINT}</p>
+            {openedByIp() ? (
+              <div className="rounded-md border border-warn-dot bg-warn-soft p-2.5">
+                <SetupThisPc lead="This PC opened Orbit by its IP address, so the remote tab may say “mesh.orbit could not be found”. Set up this PC once:" />
+              </div>
+            ) : (
+              <>
+                <p className="text-xs text-subtle">{CERTIFICATE_HINT}</p>
+                <SetupThisPc lead="The remote tab says “mesh.orbit could not be found” or warns about the certificate? This PC isn't set up for Orbit yet." />
+              </>
+            )}
           </div>
         </P.Content>
       </P.Portal>
