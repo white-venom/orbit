@@ -5,7 +5,7 @@ window.ORBIT_DAY_LIST = {
   date: '2026-10-23',
   title: 'Everything asked on 23 Oct 2026',
   goal: 'Finish all of it on 23 and 24 Oct, except the items you placed later: the Restrictions rebuild (before Phase 5), Linux same as Windows and Telegram (Phase 5), the security test (the very end).',
-  updated: '2026-10-23 18:50',
+  updated: '2026-10-23 19:20',
   items: [
     { n: 1, ask: 'No certificate warning when opening Orbit by IP', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
     { n: 2, ask: 'Rollout: if one PC fails, skip it, log it, keep going', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
@@ -59,10 +59,13 @@ window.ORBIT_DAY_LIST = {
     { n: 51, ask: '"Always" option when allowing something for a PC (Unlock and Add exception)', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'In 0.6.18 tonight (request 159)' },
     { n: 52, ask: 'Rebuild the Restrictions module simply (it is too confusing)', done: 'Not started', testing: 'Not started', live: 'Not started', where: 'After PC Helper 0.7.4, before Phase 5; screen sketches for you first (request 160)' },
     { n: 53, ask: 'Devices list: a proper PC specs column, and the antivirus name and status', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Moved into 0.6.18 tonight (your ask) (request 161)' },
+    { n: 54, ask: 'Settings page: only headings, click one to open it (too cluttered)', done: 'Yes', testing: 'In progress', live: 'Not started', where: 'Server 0.6.20 tonight (request 162)' },
+    { n: 55, ask: 'Turn on uninstall without approval while IT is testing', done: 'Yes', testing: 'Not needed', live: 'Yes', where: 'Switched on by you; must go off before the office rollout (BR-46)' },
+    { n: 56, ask: 'Close the security holes in the programs Orbit runs', done: 'In progress', testing: 'In progress', live: 'Not started', where: 'MeshCentral 1.3.0 tonight after hours (removes all 3 critical); the rest when the vendors ship fixes' },
     { n: 47, ask: 'VINAY and PANKAJ approved; the 2 leftover rows removed', done: 'Yes', testing: 'Not needed', live: 'Yes', where: 'Done by you' }
   ],
   waiting_on_you: [
     'Retry the 22.x PC install with the latest PC Helper (after 0.6.18 and 0.7.4), 360 paused',
-    'Sign PC Helper 0.7.5 (Upload release > Build and sign > Upload only): 0.7.4 is signed and fine on LAB-05 and DESKTOP-1SN61KF, but its uninstaller could not reach Orbit; 0.7.5 fixes that (checked on LAB-05)'
+    'Sign PC Helper 0.7.6 (Upload release > Build and sign > Upload only): it fixes the uninstall bugs found on LAB-05; then Agent updates > ORBIT-LAB-05 > Reset identity'
   ]
 }
