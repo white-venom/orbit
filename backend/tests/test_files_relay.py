@@ -178,6 +178,8 @@ def test_download_blocks(tmp_path: Path, mc: FakeMeshCentral, size: int) -> None
     ch = open_pc1(client(tmp_path, mc))
     try:
         data = os.urandom(size)
+        # The fake PC's file system is made when the relay socket joins, which can be just after open_files returns.
+        assert wait_for(lambda: PC1 in mc.file_systems)
         fs = mc.file_systems[PC1]
         node = fs.open_write("C:/Users/orbit.user/Downloads", "d.bin")
         assert node is not None
@@ -196,6 +198,7 @@ def test_download_refusal_stop_and_busy(tmp_path: Path, mc: FakeMeshCentral) -> 
         with pytest.raises(FilesError) as missing:
             ch.download("C:/Users/orbit.user/Downloads/none.bin")
         assert missing.value.code == "access_denied"
+        assert wait_for(lambda: PC1 in mc.file_systems)  # made when the relay socket joins
         node = mc.file_systems[PC1].open_write("C:/Users/orbit.user/Downloads", "long.bin")
         assert node is not None
         node.data = bytearray(os.urandom(500_000))
