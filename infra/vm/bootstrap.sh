@@ -301,6 +301,15 @@ else
     orbit-compose up -d --no-deps caddy
 fi
 
+# Request 148: the Orbit server card shows the Zabbix database size too. pg_database_size() on another database needs
+# CONNECT on it or the read-only pg_read_all_stats role; the role reads statistics only, never table data. Idempotent.
+for _ in $(seq 1 15); do
+    if orbit-compose exec -T postgres psql -U postgres -d postgres -qtAc "GRANT pg_read_all_stats TO orbit" >/dev/null 2>&1; then
+        break
+    fi
+    sleep 2
+done
+
 info "waiting for Caddy's local CA root certificate..."
 for _ in $(seq 1 30); do
     if orbit-compose exec -T caddy test -f /data/caddy/pki/authorities/local/root.crt 2>/dev/null; then

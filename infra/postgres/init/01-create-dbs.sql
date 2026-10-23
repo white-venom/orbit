@@ -14,3 +14,5 @@ REVOKE ALL ON DATABASE zabbix FROM PUBLIC;
 REVOKE ALL ON DATABASE orbit  FROM PUBLIC;
 GRANT CONNECT ON DATABASE zabbix TO zabbix;
 GRANT CONNECT ON DATABASE orbit  TO orbit;
+-- Request 148: database sizes on the Orbit server card (statistics only, no table data).
+GRANT pg_read_all_stats TO orbit;
