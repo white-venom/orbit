@@ -19,6 +19,7 @@ Orbit/
 │   │                      PHASE5-RESEARCH.md (alerts research, kept for the last phase), REQUESTS.md (every user
 │   │                      request with its status, and the work queue), AUDIT.md (the auditor's verdicts),
 │   │                      OPEN-ITEMS.md (every open item in one list: effort, who, blocked by, keys)
+│   │                      SECURITY-TEST-PLAN.md (scope, rules and checks for the security test, request 149g)
 │   ├── api-contract.md    The API shared by frontend and backend (change here first)
 │   ├── policy-contract.md Phase 3: the agent ⇄ server contract (policy JSON + signature, orbit.policy report)
 │   ├── usb-events.md      The orbit.usb events: kinds, how each layer works, accuracy and limits
