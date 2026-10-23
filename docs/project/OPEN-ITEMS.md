@@ -99,6 +99,8 @@
 | O111 | Request 155 (PC Helper 0.7.4 + Orbit Setup): 360 handling: detect and test-write before installing, on-screen 360 steps with pictures, wait and re-check, retry short locks, dashboard note on blocked PCs (with request 139) | lead | after 0.6.18 | REQ-155 |
 | O112 | Request 156 (0.6.18): leftover plain-named Zabbix hosts after the unique-name move no longer show as new Pending PCs (disabled after 1 h, leftovers retired); the Pending row's "1 to 5 minutes" turns into "No report in N" with the reason | lead | building | REQ-156 |
 | O113 | Remove the two leftover Pending rows WIN-OPH23S8CQ93 (733) and DESKTOP-3M2L8UG (732) (or let 0.6.18 retire them) | the user | — | REQ-156 |
+| O114 | Request 157 (0.6.18): antivirus notice on the device page (what it may affect, what happened, full guide) + an Antivirus guides page for 14 products; Setup's warning with PC Helper 0.7.4 | lead | building | REQ-157 |
+| O115 | An OV code-signing certificate (~$220/yr; Microsoft Artifact Signing isn't open to Indian companies): before the office-wide rollout, the user buys it | user | rollout decision | REQ-157 |
 | O96 | Request 149g: security test from the office LAN (ZAP + port scan) with a report; an outside firm before rollout; scope and rules in SECURITY-TEST-PLAN.md | lead, then the user for the firm | after the final end-to-end test (request 121; user, 23 Oct) | REQ-149 |
 | O44 | Idea: when one browser's policy key is refused, still apply the other browsers | lead | user wants it | RESUME "Open, not built" |
 | O45 | Optional: the dashboard's own `/get` page in the new night-sky look | lead | user wants it | REQUESTS "What we had missed" |
