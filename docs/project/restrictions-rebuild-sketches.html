@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orbit Restrictions - Sketches</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--ink:#1c2230;--mut:#5d6677;--line:#d9dde5;--acc:#2456d6;--ok:#17803d;--okb:#e2f4e8;--warn:#a15c00;--warnb:#fff1d6;--bad:#b3261e;--badb:#fde4e2;--info:#1d5fa8;--infob:#e1eefb;--cap:#fff9e0}
+@media (prefers-color-scheme:dark){:root{--bg:#12151c;--card:#1b2029;--ink:#e6e9f0;--mut:#9aa3b5;--line:#2e3542;--acc:#7fa3ff;--ok:#5fd18a;--okb:#16301f;--warn:#f0b04a;--warnb:#3a2c10;--bad:#ff8a80;--badb:#3d1c1a;--info:#7db8f5;--infob:#142b44;--cap:#2a2712}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,Segoe UI,Arial,sans-serif;padding:16px}
+main{max-width:980px;margin:0 auto}h1{font-size:24px;margin:0 0 4px}h2{font-size:18px;margin:34px 0 6px}
+.sub{color:var(--mut);margin:0 0 16px}
+.cap{background:var(--cap);border-left:4px solid var(--warn);padding:8px 12px;border-radius:6px;margin:0 0 10px;font-size:14px}
+.card,.mock{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}
+.mock{box-shadow:0 2px 8px rgba(0,0,0,.08)}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:-4px 0 12px}
+.tabs span{padding:6px 10px;font-size:14px;color:var(--mut)}.tabs .on{color:var(--acc);border-bottom:2px solid var(--acc);font-weight:600}
+.banner{padding:10px 12px;border-radius:8px;background:var(--okb);color:var(--ok);display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.banner.stop{background:var(--badb);color:var(--bad)}
+.btn{display:inline-block;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:6px 12px;border-radius:7px;font-size:14px}
+.btn.p{background:var(--acc);color:#fff;border-color:var(--acc)}.btn.d{background:var(--bad);color:#fff;border-color:var(--bad);font-weight:700}
+@media (prefers-color-scheme:dark){.btn.p{color:#0b1020}.btn.d{color:#1b0a09}}
+.row{display:grid;grid-template-columns:1.3fr auto 1.1fr;gap:10px;align-items:center;padding:9px 0;border-top:1px solid var(--line)}
+.row small{display:block;color:var(--mut)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg span{padding:5px 10px;font-size:13px;border-left:1px solid var(--line)}.seg span:first-child{border:0}
+.seg .a{background:var(--okb);color:var(--ok);font-weight:700}.seg .r{background:var(--infob);color:var(--info);font-weight:700}.seg .b{background:var(--badb);color:var(--bad);font-weight:700}
+.cnt{font-size:13px;color:var(--mut);text-align:right}
+.tag{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;background:var(--infob);color:var(--info)}
+.tag.ok{background:var(--okb);color:var(--ok)}.tag.w{background:var(--warnb);color:var(--warn)}.tag.b{background:var(--badb);color:var(--bad)}
+.note{background:var(--infob);color:var(--info);padding:8px 12px;border-radius:8px;margin:10px 0;font-size:14px}
+.note.w{background:var(--warnb);color:var(--warn)}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:7px 8px;border-top:1px solid var(--line);vertical-align:top}th{color:var(--mut);font-weight:600;border-top:0}
+.tw{overflow-x:auto}
+.dlg{max-width:440px;margin:0 auto;border:2px solid var(--acc);border-radius:12px;padding:14px;background:var(--card)}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px}.chips span{border:1px solid var(--line);border-radius:99px;padding:4px 12px;font-size:14px}.chips .on{background:var(--acc);color:#fff;border-color:var(--acc)}
+@media (prefers-color-scheme:dark){.chips .on{color:#0b1020}}
+.field{border:1px solid var(--line);border-radius:7px;padding:7px 10px;color:var(--mut);margin:4px 0 10px;font-size:14px}
+ul.ch li{margin:4px 0}.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media (max-width:640px){.row{grid-template-columns:1fr}.cnt{text-align:left}.two{grid-template-columns:1fr}}
+</style></head><body><main>
+<h1>Restrictions: simple rebuild (sketches)</h1>
+<p class="sub">Request 160. Drawings only, with sample data. Nothing is built yet. Review and tell us what to change.</p>
+
+<div class="card"><b>What changes for you</b>
+<ul class="ch">
+<li><b>One place per question.</b> "What is blocked?" is the Overview. "What applies to this PC?" is the PC page.</li>
+<li><b>Three choices everywhere:</b> Allowed, Report only, Block. No more Off / Report / Enforce and no profile maze.</li>
+<li><b>You always see the result before it happens.</b> Every change shows "These PCs will change" and waits for your OK.</li>
+<li><b>New PCs only report</b> until you turn blocking on for them. Nothing is blocked by surprise.</li>
+<li><b>One "Allow on this PC" button</b> replaces Unlocks and Exceptions. Status on screen always matches what the PC really does.</li>
+</ul></div>
+
+<h2>1. Overview</h2>
+<p class="cap">One line per block, three choices, and a live count. The big pause button and its state are always on top. Replaces: Profiles, Assignments, Compliance tabs.</p>
+<div class="mock">
+<div class="tabs"><span class="on">Overview</span><span>Rooms and branches</span><span>Requests <span class="tag w">2</span></span><span>What was blocked</span><span>Templates</span></div>
+<div class="banner"><div><b>Everything is running normally.</b> Blocking is on for 34 PCs.</div><span class="btn d">Emergency pause: stop all blocking</span></div>
+<div class="note" style="margin-top:0">Market is open until 15:30. Changes reach the PCs after market hours, unless you pick "Apply now".</div>
+<div class="row"><div><b>USB storage (pendrives)</b><small>For all PCs unless a room says otherwise</small></div><div class="seg"><span>Allowed</span><span>Report only</span><span class="b">Block</span></div><div class="cnt">Blocking on 34 PCs · Reporting on 112</div></div>
+<div class="row"><div><b>Phones as storage</b></div><div class="seg"><span>Allowed</span><span class="r">Report only</span><span>Block</span></div><div class="cnt">Blocking on 0 PCs · Reporting on 146</div></div>
+<div class="row"><div><b>CD / DVD</b></div><div class="seg"><span>Allowed</span><span class="r">Report only</span><span>Block</span></div><div class="cnt">Blocking on 0 · Reporting on 146</div></div>
+<div class="row"><div><b>Downloads</b><small>Programs and risky files</small></div><div class="seg"><span>Allowed</span><span>Report only</span><span class="b">Block</span></div><div class="cnt">Blocking on 34 · Reporting on 112</div></div>
+<div class="row"><div><b>Uploads</b></div><div class="seg"><span>Allowed</span><span class="r">Report only</span><span>Block</span></div><div class="cnt">Blocking on 0 · Reporting on 146</div></div>
+<div class="row"><div><b>Copy-paste</b></div><div class="seg"><span>Allowed</span><span class="r">Report only</span><span>Block</span></div><div class="cnt">Blocking on 0 · Reporting on 146</div></div>
+<div class="row"><div><b>Remote tools</b><small>AnyDesk, TeamViewer ... (list: Choose)</small></div><div class="seg"><span>Allowed</span><span class="r">Report only</span><span>Block</span></div><div class="cnt">Blocking on 0 · Reporting on 146</div></div>
+<div class="row"><div><b>Cloud drives</b></div><div class="seg"><span>Allowed</span><span class="r">Report only</span><span>Block</span></div><div class="cnt">Blocking on 0 · Reporting on 146</div></div>
+<div class="row"><div><b>Tethering (phone hotspot)</b></div><div class="seg"><span>Allowed</span><span class="r">Report only</span><span>Block</span></div><div class="cnt">Blocking on 0 · Reporting on 146</div></div>
+<div class="row"><div><b>Websites</b><small>Broker and exchange sites are never blocked</small></div><div class="seg"><span>Allowed</span><span class="r">Report only</span><span>Block list</span></div><div class="cnt">Blocking on 0 · Reporting on 146</div></div>
+<div class="row"><div><b>Screen lock</b><small>After 10 minutes idle</small></div><div class="seg"><span>Allowed</span><span class="r">Report only</span><span>Force</span></div><div class="cnt">Forcing on 0 · Reporting on 146</div></div>
+<div class="row"><div><b>RDP clipboard and drives</b><small>RDP servers only</small></div><div class="seg"><span>Allowed</span><span class="r">Report only</span><span>Block</span></div><div class="cnt">Blocking on 0 · Reporting on 12</div></div>
+<p style="margin-bottom:0"><span class="btn p">Review changes</span> <small style="color:var(--mut)">Nothing changes until you confirm the preview (screen 2).</small></p>
+</div>
+
+<h2>2. A room (or branch)</h2>
+<p class="cap">Same three choices, just for this room. Clicking Apply always shows a preview first. This is what would have stopped the 23 Oct surprise.</p>
+<div class="mock">
+<div class="bar"><b style="font-size:17px">Head Office / Room UG-103 SISL</b><span class="tag">9 PCs</span></div>
+<div class="row" style="border-top:0"><div><b>USB storage</b></div><div class="seg"><span>Allowed</span><span>Report only</span><span class="b">Block</span></div><div class="cnt">Was: Report only</div></div>
+<div class="row"><div><b>Downloads</b></div><div class="seg"><span>Allowed</span><span>Report only</span><span class="b">Block</span></div><div class="cnt">Was: Report only</div></div>
+<div class="row"><div><b>Copy-paste</b></div><div class="seg"><span>Allowed</span><span class="r">Report only</span><span>Block</span></div><div class="cnt">No change</div></div>
+<div class="note w"><b>New PCs added to this room later:</b> they will only report. Blocking starts for them when you press "Block new PCs too" on this page.
+<br><small>Choose per room: "New PCs only report" (default) or "New PCs get the same blocks".</small></div>
+<div class="bar"><span class="btn p">Apply...</span></div>
+<div class="dlg"><b>Preview: 7 PCs will change</b>
+<p style="margin:6px 0">USB storage and Downloads: Report only → Block</p>
+<div class="tw"><table><tr><th>PC</th><th>Change</th></tr>
+<tr><td>UG103-PC01 ... PC05</td><td>Block USB, Block downloads</td></tr>
+<tr><td>UG103-PC07, PC08</td><td>Block USB, Block downloads</td></tr>
+<tr><td>UG103-PC06</td><td><span class="tag ok">No change</span> allowed on this PC "Always" (IT)</td></tr>
+<tr><td>UG103-PC09</td><td><span class="tag w">Offline</span> will apply when it is back</td></tr></table></div>
+<p style="margin:10px 0 0"><span class="btn p">Confirm and apply</span> <span class="btn">Cancel</span> <span class="btn">Apply now (market open)</span></p></div>
+</div>
+
+<h2>3. One PC</h2>
+<p class="cap">Answers "why is this blocked here?": every block shows where it comes from and what the PC is really doing right now. No stale states.</p>
+<div class="mock">
+<div class="bar"><b style="font-size:17px">UG103-PC03</b><span class="tag ok">Online</span><span class="tag">Room UG-103 SISL</span><span style="flex:1"></span><span class="btn p">Allow on this PC...</span></div>
+<div class="tw"><table>
+<tr><th>Block</th><th>Applies</th><th>Comes from</th><th>On the PC now</th></tr>
+<tr><td>USB storage</td><td><span class="tag b">Block</span></td><td>Room UG-103 SISL</td><td><span class="tag ok">Applied 15:06</span></td></tr>
+<tr><td>Phones as storage</td><td><span class="tag">Report only</span></td><td>Everyone (default)</td><td><span class="tag ok">Applied 15:06</span></td></tr>
+<tr><td>Downloads</td><td><span class="tag b">Block</span></td><td>Room UG-103 SISL</td><td><span class="tag w">Reopen the browser for downloads</span></td></tr>
+<tr><td>Copy-paste</td><td><span class="tag">Report only</span></td><td>Everyone (default)</td><td><span class="tag w">Waiting for the PC (offline since 13:10)</span></td></tr>
+<tr><td>Remote tools</td><td><span class="tag ok">Allowed until 17:30</span></td><td>This PC (Rahul, "vendor support")</td><td><span class="tag ok">Applied 15:41</span></td></tr>
+</table></div>
+<div class="note">Last blocked here: USB drive "Kingston 16GB" at 14:52 (see What was blocked).</div>
+</div>
+
+<h2>4. Allow on this PC</h2>
+<p class="cap">One dialog replaces both Unlocks and Exceptions. Short time or "Always". The reason is saved in the history.</p>
+<div class="mock"><div class="dlg">
+<b>Allow on UG103-PC03</b>
+<p style="margin:8px 0 2px">What to allow</p>
+<div class="chips"><span class="on">USB storage</span><span>Downloads</span><span>Copy-paste</span><span>Remote tools</span><span>All blocks</span></div>
+<p style="margin:0">For how long</p>
+<div class="chips"><span>1 hour</span><span class="on">4 hours</span><span>Today</span><span>Always</span></div>
+<p style="margin:0">Reason (required)</p>
+<div class="field">Accounts needs to copy year-end files</div>
+<div class="note" style="margin:0 0 10px">Ends at 19:45 today. The block comes back by itself. "Always" can be removed any time from the PC page.</div>
+<span class="btn p">Allow</span> <span class="btn">Cancel</span></div></div>
+
+<h2>5. Requests from users</h2>
+<p class="cap">When a user asks for USB access, it lands here. Approve with the same durations, or say no. One list, no separate tab logic.</p>
+<div class="mock"><div class="tw"><table>
+<tr><th>Who / PC</th><th>Asked for</th><th>Reason</th><th>When</th><th>Decide</th></tr>
+<tr><td>Rahul · UG103-PC03</td><td>USB storage</td><td>Copy client files</td><td>14:52</td><td><span class="chips"><span>1 hour</span><span>4 hours</span><span>Today</span><span>Always</span></span><span class="btn">Decline</span></td></tr>
+<tr><td>Meena · BR2-PC11</td><td>USB storage</td><td>Print from pendrive</td><td>13:20</td><td><span class="chips"><span>1 hour</span><span>4 hours</span><span>Today</span><span>Always</span></span><span class="btn">Decline</span></td></tr>
+</table></div>
+<div class="note" style="margin-bottom:0">Done requests move to a "Decided" list below with who decided and for how long.</div></div>
+
+<h2>6. What was blocked</h2>
+<p class="cap">A plain list. Filter by PC, room, block type, day. "Would be blocked" lines show what Report only found, so you can decide before blocking.</p>
+<div class="mock">
+<div class="bar"><span class="field" style="margin:0">Room: All</span><span class="field" style="margin:0">Block: All</span><span class="field" style="margin:0">Day: Today</span><span class="field" style="margin:0">Search PC or user</span></div>
+<div class="tw"><table>
+<tr><th>Time</th><th>PC</th><th>What</th><th>Result</th></tr>
+<tr><td>14:52</td><td>UG103-PC03</td><td>USB drive "Kingston 16GB"</td><td><span class="tag b">Blocked</span></td></tr>
+<tr><td>14:31</td><td>BR2-PC11</td><td>Download setup.exe</td><td><span class="tag w">Would be blocked</span></td></tr>
+<tr><td>13:58</td><td>HO-PC22</td><td>AnyDesk started</td><td><span class="tag w">Would be blocked</span></td></tr>
+<tr><td>12:10</td><td>UG103-PC07</td><td>Copy-paste of 3 MB text</td><td><span class="tag">Reported</span></td></tr>
+</table></div>
+<p style="margin-bottom:0"><small style="color:var(--mut)">Button: "Export" for the day.</small></p>
+</div>
+
+<h2>7. Templates (what "profiles" become)</h2>
+<p class="cap">Option A (recommended): a template is a saved set of choices. You copy it onto a room; after that the room has its own choices. Editing a template later changes nothing by itself.</p>
+<div class="mock">
+<div class="bar"><span class="tag ok">Option A: copies</span></div>
+<div class="tw"><table>
+<tr><th>Template</th><th>Summary</th><th></th></tr>
+<tr><td><b>Trading desk</b></td><td>USB block · Downloads block · Copy-paste report · Remote tools block</td><td><span class="btn">Copy onto a room...</span></td></tr>
+<tr><td><b>Back office</b></td><td>USB report · Downloads block · rest report</td><td><span class="btn">Copy onto a room...</span></td></tr>
+<tr><td><b>IT (open)</b></td><td>All allowed</td><td><span class="btn">Copy onto a room...</span></td></tr>
+</table></div>
+<div class="note">Copying always shows the preview from screen 2. The room page says "Started from: Trading desk (copied 20 Oct)". </div>
+<hr style="border:0;border-top:1px solid var(--line)">
+<div class="bar"><span class="tag w">Option B: live links</span></div>
+<p style="margin:0">Rooms stay linked to a profile. Change the profile and every linked room changes. Faster for big changes, but riskier. To make it safe: editing a profile first shows "These 41 PCs in 6 rooms will change" and needs a confirm.</p>
+</div>
+
+<h2>8. Before → After</h2>
+<p class="cap">Where each of today's tabs and ideas goes.</p>
+<div class="mock"><div class="tw"><table>
+<tr><th>Today</th><th>After</th></tr>
+<tr><td>Profiles</td><td>Templates (copies) - or live profiles with preview (your choice)</td></tr>
+<tr><td>Assignments (default / branch / room / device / RDP hosts)</td><td>Overview (everyone), Rooms and branches pages, PC page. RDP servers get their own line in Overview.</td></tr>
+<tr><td>Off / Report only / Enforce</td><td>Allowed / Report only / Block</td></tr>
+<tr><td>Unlocks + Exceptions</td><td>"Allow on this PC" (1 hour, 4 hours, Today, Always)</td></tr>
+<tr><td>USB requests</td><td>Requests</td></tr>
+<tr><td>Compliance</td><td>Counts on Overview + "On the PC now" column on the PC page</td></tr>
+<tr><td>Blocked activity</td><td>What was blocked</td></tr>
+<tr><td>Emergency pause</td><td>Same big button, always on top, with a clear banner</td></tr>
+<tr><td>Change window / market hours</td><td>Shown as one line on Overview; "Apply now" is a deliberate choice in the preview</td></tr>
+</table></div></div>
+
+<h2>Questions for you</h2>
+<div class="card"><ol class="ch">
+<li><b>Templates:</b> copies (safe, Option A) or live links with a preview (Option B)?</li>
+<li><b>Who may press "Allow on this PC"?</b> Only the 2 super admins, or also staff with the right (e.g. IT head)? And is "Always" for super admins only?</li>
+<li><b>New PCs in a room:</b> only report until you act (suggested), or get the room's blocks at once?</li>
+<li><b>During market hours:</b> may changes ever apply at once ("Apply now"), or always wait until after the market?</li>
+</ol></div>
+</main></body></html>
