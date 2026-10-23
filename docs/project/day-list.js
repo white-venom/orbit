@@ -61,7 +61,7 @@ window.ORBIT_DAY_LIST = {
     { n: 53, ask: 'Devices list: a proper PC specs column, and the antivirus name and status', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Moved into 0.6.18 tonight (your ask) (request 161)' },
     { n: 54, ask: 'Settings page: only headings, click one to open it (too cluttered)', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Live in 0.6.20 (request 162)' },
     { n: 55, ask: 'Turn on uninstall without approval while IT is testing', done: 'Yes', testing: 'Not needed', live: 'Yes', where: 'Switched on by you; must go off before the office rollout (BR-46)' },
-    { n: 56, ask: 'Close the security holes in the programs Orbit runs', done: 'In progress', testing: 'In progress', live: 'Not started', where: 'MeshCentral 1.3.0 tonight after hours (removes all 3 critical); the rest when the vendors ship fixes' },
+    { n: 56, ask: 'Close the security holes in the programs Orbit runs', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'MeshCentral 1.3.0 live 19:56 (all 3 critical gone, 16 PCs reconnected); the remaining high ones close as the vendors ship fixes' },
     { n: 47, ask: 'VINAY and PANKAJ approved; the 2 leftover rows removed', done: 'Yes', testing: 'Not needed', live: 'Yes', where: 'Done by you' }
   ],
   waiting_on_you: [
