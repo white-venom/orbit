@@ -387,6 +387,9 @@ class RunStats:
     # Request 142, fair pausing: failures the PC itself caused (an interrupted install, an antivirus or a permission
     # that blocked a file, a full disk) are not counted in `failed`; (device id, hostname, reason in words).
     needs_look: list[tuple[int, str, str]] = field(default_factory=list)
+    # Failures with no known PC-side cause: (device id, hostname, error key, error text). _group_failures sorts them:
+    # alone -> needs_look (logged, skipped); the same error on SAME_ERROR_HOLD+ PCs -> failed (a bad release).
+    unexplained: list[tuple[int, str, str, str]] = field(default_factory=list)
     pilot_total: int = 0
     has_pilot: bool = False  # the run began with a pilot stage (else it started at 25 %)
 
@@ -462,10 +465,13 @@ def run_stats(db: Session, run: AgentAutoRun, now: datetime) -> RunStats:
             own = pc_side_reason(s.error, d) if s.status == "failed" else None
             if own is not None:
                 st.needs_look.append((d.id, d.hostname, own))
-            else:
+            elif s.status == "rejected":
                 st.failed.append((d.id, d.hostname))
-            if s.status == "rejected":
                 st.rejected.append((d.id, d.hostname))
+            else:
+                # The user (23 Oct 2026): "if one PC has an issue, skip it, log it and go on; why stop?". A failure
+                # counts toward a pause only when other PCs fail the same way (a bad release); see _group_failures.
+                st.unexplained.append((d.id, d.hostname, error_key(s.error), (s.error or "").strip()))
         in_stage = run.stage == "all" or (stage is not None and g.id == stage.id)
         if not in_stage:
             continue
@@ -477,7 +483,44 @@ def run_stats(db: Session, run: AgentAutoRun, now: datetime) -> RunStats:
             st.stage_waiting += 1
         else:
             st.stage_not_checking += 1
+    _group_failures(st)
     return st
+
+
+SAME_ERROR_HOLD = 2  # this many PCs failing the same way hold a stage back (a likely bad release)
+SAME_ERROR_PAUSE = 3  # ... and this many pause the run
+
+
+def error_key(error: str | None) -> str:
+    """The error without what differs per PC (versions, line numbers, paths, numbers), so the same failure on several
+    PCs groups together."""
+    t = (error or "").lower()
+    t = re.sub(r"\(installed now [^)]*\)", "", t)
+    t = re.sub(r"\(line \d+\)", "", t)
+    t = re.sub(r"[a-z]:\\[^\s'\"]*", "<path>", t)
+    t = re.sub(r"\d+", "#", t)
+    return re.sub(r"\s+", " ", t).strip()[:160] or "(no error text)"
+
+
+def _group_failures(st: RunStats) -> None:
+    """A failure seen on one PC is that PC's own trouble: logged under "needs a look", never holding or pausing the run.
+    The same error on SAME_ERROR_HOLD or more PCs counts as failed (it holds the stage; SAME_ERROR_PAUSE pauses)."""
+    groups: dict[str, list[tuple[int, str, str, str]]] = {}
+    for row in st.unexplained:
+        groups.setdefault(row[2], []).append(row)
+    for rows in groups.values():
+        if len(rows) >= SAME_ERROR_HOLD:
+            st.failed.extend((i, h) for i, h, _k, _e in rows)
+        else:
+            for i, h, _k, e in rows:
+                st.needs_look.append((i, h, f"the update failed on this PC only: {e[:200] or 'no error text'}"))
+
+
+def same_error_count(st: RunStats) -> int:
+    counts: dict[str, int] = {}
+    for _i, _h, k, _e in st.unexplained:
+        counts[k] = counts.get(k, 0) + 1
+    return max(counts.values(), default=0)
 
 
 def _names(pairs: list[tuple[int, str]], limit: int = 3) -> str:
@@ -659,13 +702,13 @@ def _step_platform(
             "nothing was installed there.",
         )
         return
-    if len(st.failed) >= cfg.max_failures:
+    if same_error_count(st) >= max(SAME_ERROR_PAUSE, cfg.max_failures):
         _pause(
             db,
             run,
             now,
-            f"{len(st.failed)} devices failed to install {run.version.version} ({_names(st.failed)}); the limit is "
-            f"{cfg.max_failures}.",
+            f"{len(st.failed)} devices failed to install {run.version.version} the same way ({_names(st.failed)}): "
+            "that looks like a problem with this version, not with one PC.",
         )
         return
     if run.stage == "all":

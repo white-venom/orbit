@@ -21,13 +21,14 @@
 #
 # The dashboard also answers on the host's LAN IPs ({$ORBIT_HOST_IPS}), so https://192.168.5.67:8443
 # works on PCs that don't have the "orbit" hosts entry yet. Without this, Caddy answered those
-# requests with an empty 200 page. Browsers send no host name (SNI) for https://<IP>, so
-# default_sni picks the "orbit" certificate; the browser shows a name warning until the root CA is
-# installed and the name is used. Preferred: https://orbit:8443 (hosts entry written by the installer).
+# requests with an empty 200 page. Browsers send no host name (SNI) for https://<IP>, so default_sni
+# ({$ORBIT_DEFAULT_SNI}, the main LAN IP since 23 Oct 2026) picks the certificate Caddy makes for that IP
+# (the IPs are site addresses below): https://192.168.5.67:8443 shows no name warning once the root CA is
+# trusted. Requests by name (orbit, mesh.orbit, …) send SNI and get their own certificate as before.
 
 {
 	skip_install_trust
-	default_sni {$ORBIT_SITE_NAME}
+	default_sni {$ORBIT_DEFAULT_SNI}
 	servers {
 		protocols h1 h2
 	}
