@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, LockKeyhole, Plus, ShieldCheck, UserCog } from 'lucide-react'
 import { usePermissionCatalog, useTree, useUsers } from '@/lib/queries'
 import { api, ApiError } from '@/lib/api'
+import { SETUP_SCRIPT_URL } from '@/lib/setup-this-pc'
 import { useAuth } from '@/lib/auth'
 import { relativeTime, absoluteTime } from '@/lib/format'
 import { hidePasswords } from '@/lib/hide-passwords'
@@ -270,7 +271,21 @@ function UserDialog({
           api.updateUser(user.id, staffChanges(user, { ...body, is_active: active }))
     },
     onSuccess: (u) => {
-      toast.success(isNew ? `Account created for ${u.full_name}` : `${u.full_name} updated`)
+      if (isNew) {
+        // Request 152: a PC opening Orbit for the first time needs the Orbit names and certificate once.
+        toast.success(
+          `Account created for ${u.full_name}. Their PC needs Orbit set up once: PC Helper with "Make this PC ready for the dashboard", or the "Set up this PC" script.`,
+          {
+            durationMs: 20_000,
+            action: {
+              label: 'Copy setup link',
+              onClick: () => void navigator.clipboard?.writeText(`${window.location.origin}${SETUP_SCRIPT_URL}`).catch(() => undefined),
+            },
+          },
+        )
+      } else {
+        toast.success(`${u.full_name} updated`)
+      }
       void qc.invalidateQueries({ queryKey: ['users'] })
       if (isSelf) void qc.invalidateQueries({ queryKey: ['me'] })
       onClose()
