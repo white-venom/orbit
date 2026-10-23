@@ -7,7 +7,7 @@ import { DASHBOARD_PC_TEXT, type DashboardPc } from '@/lib/dashboard-pcs'
 import type { DeviceDetail, Permission, User } from '@/lib/types'
 import { ToastProvider } from '@/components/ui/toast'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { DashboardPcButton, DashboardPcChip } from './dashboard-pc'
+import { DashboardPcChip } from './dashboard-pc'
 
 const user = (permissions: Permission[]): User => ({
   id: 2,
@@ -62,7 +62,7 @@ function show(permissions: Permission[], now: DashboardPc = off, os = 'Windows 1
         <AuthProvider>
           <TooltipProvider>
             <DashboardPcChip d={d} />
-            <DashboardPcButton d={d} />
+            <DashboardPcChip d={d} always />
           </TooltipProvider>
         </AuthProvider>
       </ToastProvider>
@@ -79,7 +79,7 @@ afterEach(() => {
 describe('Dashboard PC on the device page', () => {
   it('says what it does and turns it on', async () => {
     const puts = show(['devices.view', 'devices.manage', 'remote.control'])
-    fireEvent.click(await screen.findByRole('button', { name: 'Dashboard PC' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Dashboard PC: Off. Change or show details' }))
     const dialog = await screen.findByRole('dialog', { name: 'Dashboard PC: PRINCE-PC' })
     expect(dialog).toHaveTextContent(DASHBOARD_PC_TEXT)
     fireEvent.click(await screen.findByRole('button', { name: 'Turn on' }))
@@ -96,12 +96,14 @@ describe('Dashboard PC on the device page', () => {
     expect(await screen.findByRole('button', { name: 'Turn off' })).toBeInTheDocument()
   })
 
-  it('has no button without both rights, and nothing for a Linux PC', async () => {
+  it('only shows the state without both rights, and nothing for a Linux PC', async () => {
     show(['devices.view', 'remote.control'])
     await act(async () => {
       await new Promise((r) => setTimeout(r, 30))
     })
-    expect(screen.queryByRole('button', { name: 'Dashboard PC' })).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Dashboard PC: Off. Change or show details' }))
+    await screen.findByRole('dialog', { name: 'Dashboard PC: PRINCE-PC' })
+    expect(screen.queryByRole('button', { name: 'Turn on' })).toBeNull()
     cleanup()
     vi.unstubAllGlobals()
     show(['devices.view', 'devices.manage', 'remote.control'], { ...off, on: true, state: 'ready' }, 'Ubuntu 24.04.1 LTS')

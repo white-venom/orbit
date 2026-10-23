@@ -8,7 +8,6 @@ import { ScreenshotButton } from './screenshot-button'
 import { PowerMenu } from './power-menu'
 import { OrbitServicesButton } from './orbit-services-button'
 import { HelperRepairButton } from './helper-repair-button'
-import { DashboardPcButton } from './dashboard-pc'
 
 export function DeviceControls({ d }: { d: DeviceDetail }) {
   return (
@@ -20,8 +19,6 @@ export function DeviceControls({ d }: { d: DeviceDetail }) {
       <OrbitServicesButton d={d} />
       {/* Request 142: reinstall PC Helper through remote control (same rights; hides itself otherwise). */}
       <HelperRepairButton d={d} />
-      {/* Request 152: Dashboard PC on / off (same rights; hides itself otherwise). */}
-      <DashboardPcButton d={d} />
     </>
   )
 }

@@ -1,7 +1,7 @@
 // "Dashboard PC" on a Windows PC's page (request 152): a small chip next to the remote-control chip while it is on (or
-// turning off), and an icon button among the header controls (devices.manage + remote.control). Both open one dialog
-// that says what it does and turns the setting on or off ("Confirm it's you" comes from lib/api.ts). The same setting
-// as Admin > Dashboard PCs and the staff dialog's "Their PC(s)".
+// turning off), and a row in the overview's details (always). A click opens one dialog that says what it does and,
+// with devices.manage + remote.control, turns the setting on or off ("Confirm it's you" comes from lib/api.ts). The
+// same setting as Admin > Dashboard PCs and the staff dialog's "Their PC(s)".
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { MonitorCheck } from 'lucide-react'
@@ -20,7 +20,6 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { StatusBadge } from '@/components/ui/status'
 import { useToast } from '@/components/ui/toast'
-import { Tooltip } from '@/components/ui/tooltip'
 
 const key = (id: number) => ['dashboard-pc', id]
 
@@ -34,39 +33,24 @@ function useDashboardPc(d: DeviceDetail) {
   })
 }
 
-export function DashboardPcChip({ d }: { d: DeviceDetail }) {
+/** The state chip. In the page header only while on (or turning off); with always (the overview's details) also Off. */
+export function DashboardPcChip({ d, always = false }: { d: DeviceDetail; always?: boolean }) {
   const q = useDashboardPc(d)
   const [open, setOpen] = useState(false)
   const p = q.data
-  if (!showsDashboardPc(d) || !p || (!p.on && p.state === 'off')) return null
+  if (!showsDashboardPc(d) || !p || (!always && !p.on && p.state === 'off')) return null
   const st = dashboardPcStatus(p)
   return (
     <>
       <button
         type="button"
         className="inline-flex rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
-        aria-label={`Dashboard PC: ${st.label}. Show details`}
+        aria-label={`Dashboard PC: ${st.label}. ${always ? 'Change or show details' : 'Show details'}`}
         onClick={() => setOpen(true)}
       >
-        <StatusBadge status={{ kind: st.kind, label: `Dashboard PC: ${st.label}` }} />
+        <StatusBadge status={always ? st : { kind: st.kind, label: `Dashboard PC: ${st.label}` }} />
       </button>
       {open ? <DashboardPcDialog d={d} p={p} onClose={() => setOpen(false)} /> : null}
-    </>
-  )
-}
-
-export function DashboardPcButton({ d }: { d: DeviceDetail }) {
-  const { can } = useAuth()
-  const q = useDashboardPc(d)
-  const [open, setOpen] = useState(false)
-  if (!canSetDashboardPc(d, can)) return null
-  return (
-    <>
-      {/* Icon only (the name on hover), so the header's buttons stay on one line. */}
-      <Tooltip content="Dashboard PC">
-        <Button icon={<MonitorCheck />} aria-label="Dashboard PC" onClick={() => setOpen(true)} />
-      </Tooltip>
-      {open ? <DashboardPcDialog d={d} p={q.data} onClose={() => setOpen(false)} /> : null}
     </>
   )
 }

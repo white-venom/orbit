@@ -62,6 +62,7 @@ import { DeviceCategoryChip } from '@/components/device-category'
 import { PlacementChip } from '@/components/placement-dialog'
 import { RemoteLinkChip } from '@/components/remote-link-chip'
 import { DashboardPcChip } from '@/components/dashboard-pc'
+import { showsDashboardPc } from '@/lib/dashboard-pcs'
 import { DeviceAssignmentCard } from '@/components/device-assignment-card'
 import { AccessHistoryCard } from '@/components/access-history-card'
 import { DiskHealthCard } from '@/components/disk-health-card'
@@ -757,6 +758,8 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
                 // T11: Orbit on Windows Security's allowed list, other antivirus, antivirus actions on Orbit files.
                 ...orbitAvRows(d),
                 ] as [string, React.ReactNode, boolean?][])),
+                // Request 152: Dashboard PC (the Orbit names + the Orbit certificate); a click turns it on or off.
+                ...(showsDashboardPc(d) ? ([['Dashboard PC', <DashboardPcChip key="dpc" d={d} always />]] as [string, React.ReactNode][]) : []),
                 ['Notes', d.notes ?? <Missing>None</Missing>],
               ]}
             />
