@@ -559,6 +559,37 @@ def market_hold(db: Session, device: Device, now: datetime) -> str | None:
     return market_holds(db, now)(device)
 
 
+# Request 146 ("Update to latest" on the device page): the admin typed "update" for ONE PC, so that PC skips the
+# market-hours hold until the entry ends (a device id -> the ISO time it ends, in the setting agent.hold_override). Only
+# app/update_to_latest.py writes it; _offer_for (routers/agent_updates.py) reads it.
+HOLD_OVERRIDE_SETTING = "agent.hold_override"
+
+
+def _overrides(db: Session) -> dict[str, str]:
+    from .app_settings import get_setting
+
+    value = get_setting(db, HOLD_OVERRIDE_SETTING)
+    return {str(k): str(v) for k, v in value.items()} if isinstance(value, dict) else {}
+
+
+def hold_overridden(db: Session, device: Device, now: datetime) -> bool:
+    ends = parse_ts(_overrides(db).get(str(device.id)))
+    return ends is not None and as_utc(ends) > now
+
+
+def set_hold_override(db: Session, device_id: int, until: datetime | None, now: datetime) -> None:
+    """Starts (until) or removes (None) the override for one device; entries that ended are dropped. Not committed."""
+    from .app_settings import set_setting
+    from .timeutil import iso
+
+    live = {k: v for k, v in _overrides(db).items() if (e := parse_ts(v)) is not None and as_utc(e) > now}
+    if until is None:
+        live.pop(str(device_id), None)
+    else:
+        live[str(device_id)] = iso(until)
+    set_setting(db, HOLD_OVERRIDE_SETTING, live, None)
+
+
 def decide_offer(rollout: AgentRollout | None, current: str, now: datetime, packages_dir: PackageDirs) -> Offer:
     if rollout is None:
         return Offer(False, "no_rollout")
