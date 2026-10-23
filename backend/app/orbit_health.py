@@ -320,6 +320,13 @@ def sync_alerts(db: Session, devices: list[Device], now: datetime, provider: Any
             )
     except Exception:
         log.exception("Orbit Doctor alerts skipped")
+    try:
+        with db.begin_nested():
+            from . import orbit_server
+
+            orbit_server.sync_alerts(db)
+    except Exception:
+        log.exception("Orbit server resource alerts skipped")
     if provider is None:
         return
     try:

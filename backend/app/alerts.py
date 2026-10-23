@@ -67,6 +67,9 @@ RULES: list[Rule] = [
     # it (also by itself, app/monitoring_autofix.py). And an Orbit Doctor check that reached its 24-hour back-off.
     Rule("health.updater_never", "PC Helper never checked in", "warning", "Orbit health"),
     Rule("health.doctor_backoff", "Orbit Doctor could not repair something for a day", "warning", "Orbit health"),
+    # Request 148: the Orbit server's CPU, RAM or disk, or a drive of the PC that runs it, is at a red level
+    # (app/orbit_server.py; the Overview's "Orbit server" card).
+    Rule("health.orbit_server", "Orbit server short of CPU, RAM or disk space", "critical", "Orbit health"),
     # T1b: the automatic agent update paused itself (failures, or a PC refused the package); app/agent_auto.py.
     Rule("agent.update_paused", "Automatic agent update paused itself", "warning", "Orbit health"),
     # 22 Oct 2026: a run whose pilot PCs have all been off for 6 hours (it would wait forever without a word).

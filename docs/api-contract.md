@@ -143,6 +143,17 @@ Event = { id, at, severity: "info"|"warning"|"critical", kind, title, device_id|
           outcome|null }   // what happened since, e.g. "approved" / "retired" on a "… waiting for approval" new_device event
                            // (the stored event is history and is not changed)
 ```
+`GET /overview/orbit-server` (super admin; cached 60 s; request 148, the Overview's "Orbit server" card) →
+```
+{ as_of, level: "ok"|"amber"|"red"|"unknown",   // the worst of the levels below
+  vm: { cpu_percent|null, cpus|null, ram_used_gb, ram_total_gb, ram_percent, disk_used_gb, disk_total_gb, disk_free_percent,
+        cpu_level, ram_level, disk_level },       // amber/red: CPU > 85/95 %, RAM > 80/90 %, disk free < 20/10 %
+  databases: [ { name: "Orbit"|"Zabbix", size_mb } ],   // Zabbix only when the orbit DB role may read its size
+  host: { device_id|null, hostname|null,                // the PC with settings.firewall_source_ip, from its PC Helper inventory
+          drives: [ { name: "C:", free_gb, total_gb, level } ] } }   // amber/red: free < 30/15 GB
+```
+A red level raises a critical alert in the "Orbit health" group (rule `health.orbit_server`) and closes it when the level recovers. `RunView`/automatic-update runs (`/agent-updates` → `auto`) carry `pending` (PCs of `devices` still in Pending).
+
 `device_id` of an event about an RDP-connected PC record that was merged into its agent device (`hardware.discovery.superseded_by`) is that agent device's id, when the user can see it (the stored event keeps the old id).
 The live refresh (online/offline, RDP sessions, logons, lines) runs lazily from requests at most every `ORBIT_REFRESH_SECONDS` (30), and in zabbix mode also in the background at that interval, so events are recorded when nobody has the dashboard open. A `device_offline` event's `at` is when the device's data stopped (its last agent ping, else its last `last_seen_at`), not when Orbit noticed; it is never before the device's previous online/offline event. `device_online` is dated when Orbit sees the data again.
 Event kinds: `device_offline`, `device_online`, `line_down`, `line_up`, `room_switch_suspect`, `new_device`, `firewall_health`, `duplicate_device` (critical: "Two agents claim to be <name>: <host A> and <host B>"), `mesh_link_changed` (warning: a new MeshCentral node id waits for an admin), `ip_changed` (info: a server / RDP server / shared PC got a new primary IP), `admin_account_changed` (warning, no device), `admin_added` (warning: a new local admin account on a PC, Phase 2b), `device_moved` (info: moved on the PC by a local admin through the tray's "Change details"; before 0.2.6 only), `room_change_requested` (info, 0.2.6: an approved PC's room change from the PC waits for IT), `setup_identity_mismatch` (warning, 0.2.6: an Orbit Setup enrollment with another update identity than the PC's), `setup_code_guessing` (warning, 0.2.6: the wrong-install-code budget ran out; at most hourly), `power_rule_cleared` (warning: "never switch off" or "Trading PC" cleared), and for trading lines `exchange_on_backup` (warning), `exchange_lost` (critical), `exchange_restored` (info). Trading-line events are critical/warning only inside the market hours of the segments carried, `info` outside them; a single-line group raises `line_down` / `line_up` with the same rule.
@@ -750,6 +761,7 @@ AgentVersion = { id, version, platform: "windows"|"linux", built_at|null, publis
                  files_present: bool, rollback_available: bool, rollback_expires_at|null, devices_on: int }
 AgentRollout = { id, version, platform: "windows"|"linux", kind, target, target_ids, target_labels: string[], percent, paused, created_at, created_by,
                  updated_at, devices_governed, devices_updated, devices_failed,
+                 devices_pending,   // of devices_governed: PCs still in Pending (updated too; the page says "N waiting in Pending")
                  state: "active"|"paused"|"finished"|"superseded" }  // superseded: newer rollouts decide for all the
                  // devices it covers; finished: every device it decides for runs its version (no Pause on either)
 AgentDevice  = { device_id, hostname, type, branch_id|null, branch_name|null, room_id|null, room_name|null,

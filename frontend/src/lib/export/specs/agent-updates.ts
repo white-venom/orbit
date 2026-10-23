@@ -91,7 +91,9 @@ export const spec = defineSpec<UpdatesData>({
         text('labels', 'Target names', (r) => list(r.target_labels), { width: 'wide', optional: true }),
         text('share', 'Share', (r) => (r.target === 'devices' ? 'All picked' : `${r.percent}%`), { width: 'narrow' }),
         text('progress', 'Progress', (r) =>
-          r.state === 'superseded' ? 'A newer rollout decides' : `${r.devices_updated} of ${r.devices_governed} updated`,
+          r.state === 'superseded'
+            ? 'A newer rollout decides'
+            : `${r.devices_updated} of ${r.devices_governed} updated${r.devices_pending ? ` (${r.devices_pending} waiting in Pending)` : ''}`,
         ),
         num('failed', 'Failed', (r) => r.devices_failed, { optional: true }),
         status('status', 'Status', (r) => rolloutStatus(r)),

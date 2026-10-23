@@ -501,6 +501,7 @@ class AgentRolloutOut(BaseModel):
     devices_governed: int  # devices this rollout decides for now (newer rollouts win)
     devices_updated: int
     devices_failed: int
+    devices_pending: int = 0  # of devices_governed: PCs still waiting in Pending (they are updated too)
     # active | paused | finished (every device it decides for runs its version) | superseded (newer rollouts decide
     # for all the devices it covers). Finished and superseded rollouts have nothing to pause.
     state: Literal["active", "paused", "finished", "superseded"] = "active"
@@ -624,6 +625,7 @@ class AutoRunOut(BaseModel):
     stages: list[AutoStageOut]
     devices: int  # every device the run decides for
     updated: int  # ... that run its version
+    pending: int = 0  # ... of `devices`, PCs still waiting in Pending (they get the update too)
     failed: list[str]  # hostnames that failed on it (not accepted)
     accepted_failures: int
     history: list[AutoHistoryOut]  # newest first, at most 10
@@ -683,6 +685,7 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
 
     rows: list[AgentDeviceOut] = []
     per_rollout: dict[int, list[str]] = {}
+    pending_per_rollout: dict[int, int] = {}  # rollout id -> governed PCs still in Pending (not in the device list)
     matched: dict[int, int] = {}  # rollout id -> listed devices it covers (newer rollouts may decide for them)
     on_version: dict[tuple[str, str], int] = {}  # (platform, version) -> devices running it
     no_agent_version = 0
@@ -702,6 +705,8 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
             on_version[key] = on_version.get(key, 0) + 1
         if r is not None:
             per_rollout.setdefault(r.id, []).append(state)
+            if d.state == "pending":
+                pending_per_rollout[r.id] = pending_per_rollout.get(r.id, 0) + 1
         return r, state, target
 
     for d in au.agent_devices(db):
@@ -782,6 +787,7 @@ def build_page(db: DbDep, settings: SettingsDep) -> AgentUpdatesOut:
                 updated_at=r.updated_at,
                 devices_governed=len(per_rollout.get(r.id, [])),
                 devices_updated=sum(1 for s in per_rollout.get(r.id, []) if s == "updated"),
+                devices_pending=pending_per_rollout.get(r.id, 0),
                 devices_failed=sum(1 for s in per_rollout.get(r.id, []) if s in ("failed", "rejected")),
                 state=au.rollout_state(  # type: ignore[arg-type]
                     r.paused,
@@ -833,6 +839,7 @@ def build_auto(db: DbDep, settings: SettingsDep) -> AutoUpdatesOut:
                 stages=[AutoStageOut(**vars(s)) for s in r.stages],
                 devices=r.devices,
                 updated=r.updated,
+                pending=r.pending,
                 failed=r.failed,
                 accepted_failures=r.accepted_failures,
                 needs_look=[AutoNeedsLookOut(**x) for x in r.needs_look],

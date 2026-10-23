@@ -53,6 +53,8 @@ export interface AgentRollout {
   devices_governed: number
   devices_updated: number
   devices_failed: number
+  /** Of devices_governed: PCs still waiting in Pending (updated too, but not in the device list). Older backends: missing. */
+  devices_pending?: number
   /** The platform of the rollout's version; it only reaches devices of that platform. Older backends: missing = Windows. */
   platform?: AgentPlatform
   /** finished: every device it decides for runs its version; superseded: newer rollouts decide for all its devices.
@@ -127,6 +129,8 @@ export interface AutoRun {
   stages: AutoStage[]
   devices: number
   updated: number
+  /** Of `devices`: PCs still waiting in Pending. Missing from older backends. */
+  pending?: number
   failed: string[]
   accepted_failures: number
   history: { at: string; text: string }[]

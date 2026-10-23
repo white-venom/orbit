@@ -382,6 +382,7 @@ class RunStats:
     stage_not_checking: int = 0  # ... with no check-in within RECENT
     run_total: int = 0  # every device a rollout of this run decides for
     run_updated: int = 0
+    run_pending: int = 0  # ... of run_total, PCs still in Pending (updated too, but not in the sidebar's device list)
     failed: list[tuple[int, str]] = field(default_factory=list)  # (device id, hostname), not accepted
     rejected: list[tuple[int, str]] = field(default_factory=list)  # a subset of failed: refused the package
     # Request 142, fair pausing: failures the PC itself caused (an interrupted install, an antivirus or a permission
@@ -458,6 +459,7 @@ def run_stats(db: Session, run: AgentAutoRun, now: datetime) -> RunStats:
         s = status.get(d.id)
         st.run_total += 1
         st.run_updated += on
+        st.run_pending += d.state == "pending"
         if pilot is not None and g.id == pilot.id:
             st.pilot_total += 1
         failed = s is not None and not on and s.target_version == target and s.status in ("failed", "rejected")
@@ -935,6 +937,7 @@ class RunView:
     accepted_failures: int
     history: list[dict[str, Any]]
     needs_look: list[dict[str, str]] = field(default_factory=list)  # {hostname, reason}: the PC's own trouble
+    pending: int = 0  # of `devices`: PCs still waiting in Pending
 
 
 @dataclass
@@ -997,6 +1000,7 @@ def view(db: Session, settings: Settings, now: datetime | None = None) -> tuple[
                 stages=_stages(run, st),
                 devices=st.run_total,
                 updated=st.run_updated,
+                pending=st.run_pending,
                 failed=[h for _, h in st.failed],
                 accepted_failures=len(run.accepted_failures or []),
                 history=list(reversed((run.history or [])[-10:])),

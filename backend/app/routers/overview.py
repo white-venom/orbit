@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from collections import Counter
+from typing import Literal
 
 from fastapi import APIRouter, Request
+from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from ..deps import DbDep, ProviderDep, ScopeDep, UserDep
+from .. import orbit_server
+from ..deps import DbDep, ProviderDep, ScopeDep, SettingsDep, SuperAdminDep, UserDep
 from ..live import ensure_fresh
 from ..models import Branch, Device, Event, Firewall, Line, RdpSession, Room
 from ..net_purpose import effective_internet, expected_map
@@ -31,7 +34,8 @@ from ..views import device_list_query, hosting_server_ids, is_session_host, sess
 
 router = APIRouter(tags=["overview"])
 
-SYSTEM_TYPES = ("pc", "server", "rdp_server", "shared_pc", "rdp_client")
+Level = Literal["ok", "amber", "red", "unknown"]
+SYSTEM_TYPES =("pc", "server", "rdp_server", "shared_pc", "rdp_client")
 
 
 def visible_events(db: Session, scope: Scope, limit: int = 20) -> list[Event]:
@@ -154,6 +158,52 @@ def overview(request: Request, db: DbDep, provider: ProviderDep, scope: ScopeDep
         branches=branches,
         recent_events=events_out(db, scope, visible_events(db, scope)),
     )
+
+
+class VmOut(BaseModel):
+    cpu_percent: float | None
+    cpus: int | None
+    ram_used_gb: float | None
+    ram_total_gb: float | None
+    ram_percent: float | None
+    disk_used_gb: float | None
+    disk_total_gb: float | None
+    disk_free_percent: float | None
+    cpu_level: Level
+    ram_level: Level
+    disk_level: Level
+
+
+class DatabaseOut(BaseModel):
+    name: str
+    size_mb: float
+
+
+class DriveOut(BaseModel):
+    name: str
+    free_gb: float
+    total_gb: float
+    level: Level
+
+
+class HostOut(BaseModel):
+    device_id: int | None
+    hostname: str | None
+    drives: list[DriveOut]
+
+
+class OrbitServerOut(BaseModel):
+    as_of: str
+    level: Level
+    vm: VmOut
+    databases: list[DatabaseOut]
+    host: HostOut
+
+
+@router.get("/overview/orbit-server", response_model=OrbitServerOut)
+def orbit_server_card(db: DbDep, settings: SettingsDep, _: SuperAdminDep) -> OrbitServerOut:
+    """The Orbit server's own CPU, RAM, disk, database sizes and the host PC's drives (request 148); cached 60 s."""
+    return OrbitServerOut(**orbit_server.snapshot(db, settings))
 
 
 def events_out(db: Session, scope: Scope, events: list[Event]) -> list[EventOut]:
