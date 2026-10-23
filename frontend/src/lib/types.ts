@@ -679,13 +679,13 @@ export interface DeviceDetail extends DeviceSummary {
   replaced_by?: { id: number; hostname: string; discovered_by: DiscoveredBy } | null
   /** Open identity alerts: another agent says it is this device (security review D1). Empty = nothing to decide. */
   identity_claims?: IdentityClaim[]
+  /** Request 139: the antivirus on this PC and what it may do to PC Helper; null = none reported. */
+  av_risk?: import('./antivirus').AvRisk | null
   /** Phase 2b: what Orbit Setup (or the PC's "Change details") last sent; null = none. */
   enrollment?: DeviceEnrollment | null
   /** Can Orbit wake it again after a Sleep (lib/wake.ts); null / missing = not a PC or server with the agent. */
   wake?: WakeReadiness | null
   /** Request 142: Orbit Doctor's last report (PC Helper 0.7.3+); null / missing = not reported. */
-  /** Request 139: the antivirus on this PC and what it may do to PC Helper; null = none reported. */
-  av_risk?: import('./antivirus').AvRisk | null
   orbit_doctor?: OrbitDoctor | null
 }
 

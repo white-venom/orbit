@@ -1251,11 +1251,6 @@ class IdentityResolveIn(BaseModel):
     claim_id: int | None = None
 
 
-class DeviceDetail(DeviceSummary):
-    windows_activation: WindowsActivationDetailOut | None = None  # the list's {status, channel} plus the details
-    hardware: HardwareOut
-    os: OsOut
-    ips: list[IpOut]
 class AvRiskOut(BaseModel):
     """Request 139: the antivirus on this PC and what it may do to PC Helper."""
 
@@ -1267,8 +1262,13 @@ class AvRiskOut(BaseModel):
     last_error: str | None = None
 
 
-    open_ports: list[PortOut]
+class DeviceDetail(DeviceSummary):
     av_risk: AvRiskOut | None = None  # null = no antivirus reported
+    windows_activation: WindowsActivationDetailOut | None = None  # the list's {status, channel} plus the details
+    hardware: HardwareOut
+    os: OsOut
+    ips: list[IpOut]
+    open_ports: list[PortOut]
     software: list[SoftwareOut]
     security: SecurityOut
     risky_ports: list[RiskyPortOut] = Field(default_factory=list)

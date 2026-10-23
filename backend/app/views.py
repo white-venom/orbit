@@ -509,7 +509,14 @@ def device_detail(db: Session, d: Device, summary: DeviceSummary) -> DeviceDetai
     activation = activation_detail(d)
     software = _safe_list(SoftwareOut, d.software)
     software_dicts = [s.model_dump() for s in software]
+    ups = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == d.id))
+    try:
+        raw_av = av_assess(d, ups.status if ups else None, ups.error if ups else None)
+        av_risk = AvRiskOut.model_validate(raw_av) if raw_av else None
+    except ValidationError:
+        av_risk = None
     return DeviceDetail(
+        av_risk=av_risk,
         **summary.model_dump(exclude={"windows_activation", "agent_version"}),
         windows_activation=activation,
         hardware=hardware,
@@ -557,14 +564,7 @@ def line_out(ln: Line, lv: LineLive | None, now: datetime | None = None) -> Line
         extra = {
             "member": ln.member,
             "segments": exl.segments(ln),
-    ups = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == d.id))
-    try:
-        raw_av = av_assess(d, ups.status if ups else None, ups.error if ups else None)
-        av_risk = AvRiskOut.model_validate(raw_av) if raw_av else None
-    except ValidationError:
-        av_risk = None
             "check_method": exl.check_method(ln),
-        av_risk=av_risk,
             "check_device_id": ln.check_device_id,
             "check_device_name": ln.check_device.hostname if ln.check_device is not None else None,
             "probe_ips": list(ln.probe_ips or []),
