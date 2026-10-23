@@ -234,6 +234,38 @@ def agent_policy(
     return _signed(settings, policy)
 
 
+STATUS_LIMIT = (12, 600.0)  # per device key: 12 immediate status reports in 10 minutes
+STATUS_MAX_BYTES = 128 * 1024
+
+
+@agent_router.post("/policy-status")
+async def agent_policy_status(
+    request: Request,
+    db: DbDep,
+    device_key: Annotated[str, Query(min_length=1, max_length=128)],
+) -> dict[str, Any]:
+    """The PC's restriction status right after its policy run changed something (an unlock, a pause, a new policy):
+    the same JSON the orbit.policy item reports (contract §3), so the dashboard does not wait for the next Zabbix
+    round. Same identity as GET /api/agent/policy. The regular report keeps coming; this one only comes first."""
+    secret = _agent_secret(request)
+    with count_failures(request, f"policy-status:{device_key}"):
+        d = find_device(db, device_key) or db.scalar(select(Device).where(Device.device_key == device_key))
+        if d is None or d.discovered_by != "agent":
+            raise ApiError(404, "unknown_device", "Orbit has no device with this key")
+        _status_row(db, request, d, secret, claim=False)
+    _limit(request, f"policy-status:{device_key}", STATUS_LIMIT)
+    raw = await request.body()
+    if len(raw) > STATUS_MAX_BYTES:
+        raise ApiError(413, "too_large", "The status report is too large")
+    report = rx.parse_report(raw.decode("utf-8", "replace"))
+    if report is None:
+        raise ApiError(422, "validation_error", "Not an orbit.policy report")
+    now = utcnow()
+    res = rx.apply_report(db, d, report, now, now)
+    db.commit()
+    return {"ok": True, "changes": res.changes}
+
+
 # ---------------------------------------------------------------------------------------------- summary + settings
 
 
