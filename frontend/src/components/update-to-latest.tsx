@@ -37,18 +37,20 @@ export function UpdateToLatest({ d }: { d: DeviceDetail }) {
   })
   if (!allowed || !plan.data?.outdated) return null
   const p = plan.data
+  // Can't run now (PC off, no remote link): one quiet line instead of a greyed-out button with a note under it.
+  if (!p.can_update) {
+    return (
+      <span className="block text-xs text-subtle" data-testid="update-to-latest-later">
+        {p.target_version ? `${p.target_version} available` : 'A newer version is available'}
+        {p.blocker ? ` · ${p.blocker}` : ''}
+      </span>
+    )
+  }
   return (
     <>
-      <Button
-        size="sm"
-        icon={<Rocket />}
-        onClick={() => setOpen(true)}
-        disabled={!p.can_update}
-        title={p.can_update ? undefined : (p.blocker ?? undefined)}
-      >
+      <Button size="sm" icon={<Rocket />} onClick={() => setOpen(true)}>
         Update to latest{p.target_version ? ` (${p.target_version})` : ''}
       </Button>
-      {!p.can_update && p.blocker ? <span className="ml-2 text-xs text-subtle">{p.blocker}</span> : null}
       {open ? <UpdateToLatestDialog d={d} plan={p} onClose={() => setOpen(false)} /> : null}
     </>
   )

@@ -134,11 +134,11 @@ describe('Update to latest', () => {
     expect(screen.getByRole('link', { name: 'Open the job' })).toHaveAttribute('href', '/control/jobs/41')
   })
 
-  it('is switched off with the reason when the PC cannot be updated now', async () => {
+  it('shows one quiet line with the reason, not a button, when the PC cannot be updated now', async () => {
     setup(user(RIGHTS), { ...plan, can_update: false, blocker: 'The PC is off or its remote control isn’t connected' })
-    const button = await screen.findByRole('button', { name: /Update to latest/ })
-    expect(button).toBeDisabled()
-    expect(screen.getByText('The PC is off or its remote control isn’t connected')).toBeInTheDocument()
+    const line = await screen.findByTestId('update-to-latest-later')
+    expect(line).toHaveTextContent(/available · The PC is off or its remote control isn’t connected/)
+    expect(screen.queryByRole('button', { name: /Update to latest/ })).not.toBeInTheDocument()
   })
 
   it('shows nothing when the PC runs the latest, or without the rights', async () => {
