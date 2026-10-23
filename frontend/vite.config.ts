@@ -11,6 +11,9 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // Extra worktrees link node_modules to another folder; the dev server then refuses those files (fonts, pdfmake).
+    // ORBIT_FS_LOOSE=1 lets a local test run read them. Never set for builds; it only affects the dev server.
+    ...(process.env.ORBIT_FS_LOOSE ? { fs: { strict: false } } : {}),
     proxy: {
       '/api': { target: process.env.ORBIT_API ?? 'http://127.0.0.1:8000', changeOrigin: false },
     },

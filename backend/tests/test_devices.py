@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 SUMMARY_KEYS = {
     "id",
+    "specs",  # request 161: the PC specs line and its details for the Devices list
     "hostname",
     "serial",
     "type",
@@ -78,6 +79,7 @@ SUMMARY_KEYS = {
 }
 DETAIL_KEYS = SUMMARY_KEYS | {
     "orbit_doctor",  # request 142: PC Helper 0.7.3's Orbit Doctor report (None before 0.7.3)
+    "av_risk",  # request 157: the antivirus on the PC and what it may do to PC Helper
     "hardware",
     "os",
     "ips",
