@@ -174,7 +174,15 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
   // No right, a device remote control never applies to, or a server seen only because it serves the user's branch.
   if (options.length === 0 || !remoteApplies(d) || d.view_only) return null
   const blocker = remoteBlocker(d)
-  if (blocker && active.length === 0) return <UnavailableButton reason={blocker} />
+  if (blocker && active.length === 0) {
+    // O78: right after the server restarted Orbit is still reading MeshCentral's list: "checking", not an error.
+    const checking = Boolean(d.remote.mesh?.checking || (d.remote_link?.applies && d.remote_link.checking))
+    return checking ? (
+      <UnavailableButton reason="Orbit just restarted and is reading the remote-control list. Try again in a minute." title="Checking remote control…" />
+    ) : (
+      <UnavailableButton reason={blocker} />
+    )
+  }
 
   const copy = async (s: RemoteSession) => {
     const ok = await copyText(s.url)
