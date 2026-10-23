@@ -5,7 +5,7 @@ window.ORBIT_DAY_LIST = {
   date: '2026-10-23',
   title: 'Everything asked on 23 Oct 2026',
   goal: 'Finish all of it on 23 and 24 Oct, except the items you placed at the end (Linux same as Windows, the security test) and Telegram (Phase 5).',
-  updated: '2026-10-23 15:05',
+  updated: '2026-10-23 15:20',
   items: [
     { n: 1, ask: 'No certificate warning when opening Orbit by IP', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
     { n: 2, ask: 'Rollout: if one PC fails, skip it, log it, keep going', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
@@ -53,6 +53,7 @@ window.ORBIT_DAY_LIST = {
     { n: 44, ask: 'GitHub permission for the tests', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Done with your code' },
     { n: 45, ask: 'Sign PC Helper 0.7.3 and import the Zabbix templates', done: 'Yes', testing: 'Yes', live: 'In progress', where: 'Rolling out; 2 PCs failed (the 360 PC; WIN-LPVG9A2P1IB, held)' },
     { n: 46, ask: 'Host Guard on the Orbit PC (what it is, how to run it)', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Installed 14:54, all good' },
+    { n: 48, ask: 'Downloads blocked on 10 PCs: turn on asap, report only by default', done: 'In progress', testing: 'Not started', live: 'Not started', where: 'You switch Pilot blocks > Downloads to Report only (4 clicks); then the restriction changes (request 158)' },
     { n: 47, ask: 'VINAY and PANKAJ approved; the 2 leftover rows removed', done: 'Yes', testing: 'Not needed', live: 'Yes', where: 'Done by you' }
   ],
   waiting_on_you: [
