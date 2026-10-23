@@ -115,7 +115,8 @@ def test_report_needs_code_uses_it_once_and_raises_alert(admin: TestClient) -> N
     r = _report(admin, d.device_key, code=code)
     assert r.status_code == 200, r.text
     again = _report(admin, d.device_key, code=code)
-    assert again.status_code == 403 and again.json()["code"] == "code_invalid"  # one use
+    # Refused: the code is used up, and the report also freed the PC's update identity (a reinstall claims a new one).
+    assert again.status_code == 403 and again.json()["code"] in {"code_invalid", "agent_identity_unknown"}
     with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
         a = db.scalars(select(Alert).where(Alert.rule == "agent.removed")).one()
         assert a.severity == "critical" and a.device_id == d.id
@@ -156,6 +157,19 @@ def test_open_setting_lets_report_through_without_code(admin: TestClient) -> Non
     assert _report(admin, d.device_key).status_code == 200
     rows = _audit(admin, "agent.uninstall")
     assert rows and rows[0].detail["with_code"] is False
+
+
+def test_report_frees_the_update_identity_for_a_reinstall(admin: TestClient) -> None:
+    d = _device(admin)
+    _step_up(admin)
+    assert admin.patch("/api/settings/uninstall", json={"open": True}).status_code == 200
+    with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        row = db.scalars(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == d.id)).first()
+        assert row is not None and row.secret_hash is not None  # the identity the check used
+    assert _report(admin, d.device_key).status_code == 200
+    with admin.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        row = db.scalars(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == d.id)).first()
+        assert row is not None and row.secret_hash is None
 
 
 class _View:
