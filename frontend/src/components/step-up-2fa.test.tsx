@@ -8,6 +8,7 @@ import { AuthProvider } from '@/lib/auth'
 import type { User } from '@/lib/types'
 import { ToastProvider } from '@/components/ui/toast'
 import { StepUpDialog } from '@/components/step-up-dialog'
+import { MemoryRouter } from 'react-router-dom'
 import { SettingsPage } from '@/pages/settings'
 
 // Staff (not a super admin), so the Settings page shows no super-admin cards that would call other endpoints.
@@ -101,7 +102,9 @@ describe('turning 2-step verification off', () => {
       <QueryClientProvider client={qc}>
         <ToastProvider>
           <AuthProvider>
-            <SettingsPage />
+            <MemoryRouter initialEntries={['/settings?open=2fa']}>
+              <SettingsPage />
+            </MemoryRouter>
           </AuthProvider>
         </ToastProvider>
       </QueryClientProvider>,

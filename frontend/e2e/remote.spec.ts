@@ -183,7 +183,7 @@ test.describe('remote sessions', () => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await apiLogin(page)
     await page.context().clearCookies({ name: 'orbit_stepup' })
-    await page.goto('/settings')
+    await page.goto('/settings?open=remote')
     await settle(page)
 
     const card = page.locator('div.rounded-lg', { has: page.getByRole('heading', { name: 'Remote control' }) })

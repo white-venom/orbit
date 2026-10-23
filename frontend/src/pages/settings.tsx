@@ -1,10 +1,35 @@
-import { useState } from 'react'
-import { useMutation } from '@tanstack/react-query'
-import { Moon, ShieldCheck, Sun } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { Database, DoorOpen, KeyRound, LogIn, Moon, MonitorSmartphone, Palette, Search, ShieldCheck, Sun, Trash2, User } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
+import { signInApi } from '@/lib/sign-in'
+import { remoteApi } from '@/lib/remote'
+import { retentionApi } from '@/lib/retention'
+import { useUninstallSettings } from '@/lib/agent-uninstall'
+import { useDoorSettings } from '@/lib/door'
+import {
+  accountSummary,
+  doorSummary,
+  formatOpen,
+  matchSections,
+  passwordSummary,
+  readStoredOpen,
+  remoteSummary,
+  resolveOpen,
+  retentionSummary,
+  signInSummary,
+  themeSummary,
+  totpSummary,
+  uninstallSummary,
+  visibleSections,
+  writeStoredOpen,
+  type SettingsSectionId,
+} from '@/lib/settings-sections'
+import { CollapsibleSection } from '@/components/ui/collapsible-section'
 import { useAuth } from '@/lib/auth'
 import { useTheme } from '@/lib/theme'
-import { Card, CardBody, CardHeader } from '@/components/ui/card'
+import { Card, CardBody, CardHeader, CardModeContext } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/form'
 import { PasswordInput } from '@/components/ui/password-input'
@@ -17,61 +42,148 @@ import { SignInCard } from '@/components/sign-in-settings-card'
 import { OutsideDoorCard } from '@/components/door-settings-card'
 import { UninstallSettingsCard } from '@/components/uninstall-settings-card'
 
+const ICONS: Record<SettingsSectionId, ReactNode> = {
+  account: <User />,
+  theme: <Palette />,
+  password: <KeyRound />,
+  '2fa': <ShieldCheck />,
+  signin: <LogIn />,
+  remote: <MonitorSmartphone />,
+  retention: <Database />,
+  door: <DoorOpen />,
+  uninstall: <Trash2 />,
+}
+
 export function SettingsPage() {
   const { user } = useAuth()
   const { theme, setTheme } = useTheme()
+  const [params, setParams] = useSearchParams()
+  const [stored, setStored] = useState<SettingsSectionId[]>(readStoredOpen)
+  const [query, setQuery] = useState('')
+  // Sections the person closed while a search had opened them.
+  const [dismissed, setDismissed] = useState<SettingsSectionId[]>([])
+  const superAdmin = user?.role === 'super_admin'
+  // The one-line states come from the same queries the cards use (shared cache); only super admins read them.
+  const uninstall = useUninstallSettings(!!superAdmin)
+  const door = useDoorSettings(!!superAdmin)
+  const signIn = useQuery({ queryKey: ['auth-options'], queryFn: signInApi.options, enabled: !!superAdmin })
+  const remote = useQuery({ queryKey: ['remote-settings'], queryFn: remoteApi.settings, enabled: !!superAdmin })
+  const retention = useQuery({ queryKey: ['retention-settings'], queryFn: retentionApi.get, enabled: !!superAdmin })
   if (!user) return null
-  const superAdmin = user.role === 'super_admin'
-  // The subtitle names the cards this user really gets (2-step verification, Sign-in, Remote control and Data kept
-  // are for super admins).
-  const sections = ['Your account', 'theme', 'password']
-  if (superAdmin || user.totp_enabled) sections.push('2-step verification')
-  if (superAdmin) sections.push('sign-in', 'remote control', 'how long data is kept', 'the outside door', 'PC Helper uninstall')
-  const description = `${sections.slice(0, -1).join(', ')} and ${sections[sections.length - 1]}.`
+
+  const visible = visibleSections(!!superAdmin, user.totp_enabled)
+  const summaries: Record<SettingsSectionId, string> = {
+    account: accountSummary(user.full_name, user.role),
+    theme: themeSummary(theme),
+    password: passwordSummary(),
+    '2fa': totpSummary(user.totp_enabled),
+    signin: signInSummary(signIn.data?.allow_remember),
+    remote: remoteSummary(remote.data),
+    retention: retentionSummary(retention.data),
+    door: doorSummary(door.data?.enabled),
+    uninstall: uninstallSummary(uninstall.data?.open),
+  }
+  const searching = query.trim().length > 0
+  const shown = matchSections(query, visible, summaries)
+  const openIds = resolveOpen(params.get('open'), stored, visible)
+  const isOpen = (id: SettingsSectionId) => (searching ? !dismissed.includes(id) : openIds.includes(id))
+  const toggle = (id: SettingsSectionId, open: boolean) => {
+    if (searching) {
+      setDismissed((d) => (open ? d.filter((x) => x !== id) : [...d, id]))
+      return
+    }
+    const next = open ? [...openIds, id] : openIds.filter((x) => x !== id)
+    writeStoredOpen(next)
+    setStored(next)
+    setParams(
+      (p) => {
+        const n = new URLSearchParams(p)
+        n.set('open', formatOpen(next))
+        return n
+      },
+      { replace: true },
+    )
+  }
+  const body = (id: SettingsSectionId): ReactNode => {
+    switch (id) {
+      case 'account':
+        return (
+          <CardBody>
+            <KeyValue
+              items={[
+                ['Name', user.full_name],
+                ['Username', user.username, true],
+                ['Designation', user.designation || '—'],
+                ['Role', user.role === 'super_admin' ? 'Super admin' : 'Staff'],
+              ]}
+            />
+          </CardBody>
+        )
+      case 'theme':
+        return (
+          <CardBody className="flex flex-wrap gap-2">
+            <Button variant={theme === 'light' ? 'primary' : 'secondary'} icon={<Sun />} onClick={() => setTheme('light')} aria-pressed={theme === 'light'}>
+              Light
+            </Button>
+            <Button variant={theme === 'dark' ? 'primary' : 'secondary'} icon={<Moon />} onClick={() => setTheme('dark')} aria-pressed={theme === 'dark'}>
+              Dark
+            </Button>
+          </CardBody>
+        )
+      case 'password':
+        return <PasswordCard />
+      case '2fa':
+        // Optional 2-step verification is for super admins only. Anyone who still has it on can turn it off.
+        return <TotpCard />
+      case 'signin':
+        // "Remember me on this computer" on the sign-in page: offered or not.
+        return <SignInCard />
+      case 'remote':
+        // Remote sessions for everyone: MeshCentral connection, consent per device type, link minutes.
+        return <RemoteControlCard />
+      case 'retention':
+        // How long each kind of history is kept before the nightly clean-up deletes it.
+        return <RetentionCard />
+      case 'door':
+        // The outside door for PCs on other networks: off by default (office networks come by LAN cable).
+        return <OutsideDoorCard />
+      case 'uninstall':
+        // Request 147: removing PC Helper from a PC needs a one-time code unless this allows it.
+        return <UninstallSettingsCard />
+    }
+  }
   return (
     <div className="mx-auto max-w-[900px]">
-      <PageHeader title="Settings" description={description} />
-      <div className="flex flex-col gap-4">
-        {/* The two small cards side by side on wide screens: a shorter page, the bigger settings sooner. */}
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-          <Card>
-            <CardHeader title="Account" />
-            <CardBody>
-              <KeyValue
-                items={[
-                  ['Name', user.full_name],
-                  ['Username', user.username, true],
-                  ['Designation', user.designation || '—'],
-                  ['Role', user.role === 'super_admin' ? 'Super admin' : 'Staff'],
-                ]}
-              />
-            </CardBody>
-          </Card>
-          <Card>
-            <CardHeader title="Theme" />
-            <CardBody className="flex flex-wrap gap-2">
-              <Button variant={theme === 'light' ? 'primary' : 'secondary'} icon={<Sun />} onClick={() => setTheme('light')} aria-pressed={theme === 'light'}>
-                Light
-              </Button>
-              <Button variant={theme === 'dark' ? 'primary' : 'secondary'} icon={<Moon />} onClick={() => setTheme('dark')} aria-pressed={theme === 'dark'}>
-                Dark
-              </Button>
-            </CardBody>
-          </Card>
+      <PageHeader title="Settings" description="Click a heading to open it." />
+      <div className="flex flex-col gap-3">
+        <div className="relative max-w-sm">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted" aria-hidden />
+          <Input
+            type="search"
+            aria-label="Search settings"
+            placeholder="Search settings"
+            className="pl-8"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value)
+              setDismissed([])
+            }}
+          />
         </div>
-        <PasswordCard />
-        {/* Optional 2-step verification is for super admins only. Anyone who still has it on can turn it off. */}
-        {superAdmin || user.totp_enabled ? <TotpCard /> : null}
-        {/* "Remember me on this computer" on the sign-in page: offered or not. */}
-        {superAdmin ? <SignInCard /> : null}
-        {/* Remote sessions for everyone: MeshCentral connection, consent per device type, link minutes. */}
-        {superAdmin ? <RemoteControlCard /> : null}
-        {/* How long each kind of history is kept before the nightly clean-up deletes it. */}
-        {superAdmin ? <RetentionCard /> : null}
-        {/* The outside door for PCs on other networks: off by default (office networks come by LAN cable). */}
-        {superAdmin ? <OutsideDoorCard /> : null}
-        {/* Request 147: removing PC Helper from a PC needs a one-time code unless this allows it. */}
-        {superAdmin ? <UninstallSettingsCard /> : null}
+        {shown.length === 0 ? <p className="text-sm text-muted">No setting matches "{query.trim()}".</p> : null}
+        {shown.map((s) => (
+          <CollapsibleSection
+            key={s.id}
+            id={`settings-${s.id}`}
+            title={s.title}
+            icon={ICONS[s.id]}
+            summary={summaries[s.id]}
+            open={isOpen(s.id)}
+            onOpenChange={(o) => toggle(s.id, o)}
+          >
+            <CardModeContext.Provider value="bare">{body(s.id)}</CardModeContext.Provider>
+          </CollapsibleSection>
+        ))}
       </div>
     </div>
   )

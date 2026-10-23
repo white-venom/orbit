@@ -18,6 +18,10 @@ export function CollapsibleSection({
   actions,
   defaultOpen = false,
   attention = false,
+  open: controlledOpen,
+  onOpenChange,
+  icon,
+  summary,
   children,
 }: {
   id: string
@@ -30,14 +34,26 @@ export function CollapsibleSection({
   actions?: ReactNode
   defaultOpen?: boolean
   attention?: boolean
+  /** Controlled: the parent decides (Settings keeps the open sections in the URL). Nothing is stored here then. */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  /** An icon before the title. */
+  icon?: ReactNode
+  /** A one-line state shown beside the title (outside the heading, so the heading name stays the title). */
+  summary?: ReactNode
   children: ReactNode
 }) {
   // The person's choice (remembered) wins; until then the section is open when it is open by default or needs a look
   // (the data may arrive after the first render, so this is worked out each time).
   const [choice, setChoice] = useState<boolean | null>(() => readSectionChoice(id))
-  const open = choice ?? (defaultOpen || attention)
+  const controlled = controlledOpen !== undefined
+  const open = controlled ? controlledOpen : (choice ?? (defaultOpen || attention))
   const bodyId = useId()
   const toggle = () => {
+    if (controlled) {
+      onOpenChange?.(!open)
+      return
+    }
     writeSectionOpen(id, !open)
     setChoice(!open)
   }
@@ -53,6 +69,7 @@ export function CollapsibleSection({
           className="flex w-full min-w-0 items-start gap-2 rounded-sm text-left"
         >
           <ChevronRight className={cn('mt-1 size-4 shrink-0 text-muted transition-transform motion-reduce:transition-none', open && 'rotate-90')} aria-hidden />
+          {icon ? <span className="mt-0.5 shrink-0 text-muted [&_svg]:size-4" aria-hidden>{icon}</span> : null}
           <span className="min-w-0">
             <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="text-md font-medium">{title}</span>
@@ -68,6 +85,11 @@ export function CollapsibleSection({
           </span>
         </button>
         </h2>
+        {summary ? (
+          <span className="min-w-0 text-sm text-muted" data-summary>
+            {summary}
+          </span>
+        ) : null}
         {actions ? <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
       </div>
       <div id={bodyId} hidden={!open}>

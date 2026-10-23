@@ -126,7 +126,7 @@ test.describe('every password field has an eye button', () => {
   test('Settings: change password', async ({ page }) => {
     const watch = watchPage(page)
     await apiLogin(page)
-    await page.goto('/settings')
+    await page.goto('/settings?open=password')
     await settle(page)
     await expectEveryFieldHasEye(page, 'settings', {
       'Current password': 'password',
@@ -138,7 +138,7 @@ test.describe('every password field has an eye button', () => {
     await expectToggle(current, 'password')
     await current.fill('anything-1')
     await show(current, 'password')
-    await card.getByRole('button', { name: 'Change password' }).click() // the new one is empty: refused here
+    await card.locator('form').getByRole('button', { name: 'Change password' }).click() // the new one is empty: refused here
     await expect(card.getByText('At least 10 characters')).toBeVisible()
     await expect(current).toHaveAttribute('type', 'password')
     watch.expectClean()
@@ -199,7 +199,7 @@ test.describe('every password field has an eye button', () => {
     const watch = watchPage(page)
     watch.allow(/^\/api\/auth\/options$/, 403) // each save answers step_up_required (cancelled, nothing changes)
     await apiLogin(page)
-    await page.goto('/settings')
+    await page.goto('/settings?open=signin,password')
     await settle(page)
     const card = page.locator('div.rounded-lg', { has: page.getByRole('heading', { name: 'Sign-in', exact: true }) })
     await card.getByRole('checkbox', { name: /Offer "Remember me on this computer"/ }).click()

@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import { AuthProvider } from '@/lib/auth'
 import type { User } from '@/lib/types'
 import { ToastProvider } from '@/components/ui/toast'
@@ -62,7 +63,9 @@ describe('password fields have an eye button', () => {
       <QueryClientProvider client={qc}>
         <ToastProvider>
           <AuthProvider>
-            <SettingsPage />
+            <MemoryRouter initialEntries={['/settings?open=password,2fa']}>
+              <SettingsPage />
+            </MemoryRouter>
           </AuthProvider>
         </ToastProvider>
       </QueryClientProvider>,
