@@ -75,6 +75,7 @@ from .routers import (
     usage,
     users,
 )
+from . import agent_uninstall
 from .routers import agent_watchdog as agent_watchdog_routes
 from .routers import alerts as alert_routes
 from .routers import clipboard as clipboard_routes
@@ -314,6 +315,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(agent_updates.router, prefix="/api")
     # T12: the PCs' watchdog reports (an Orbit service stopped or disabled, the PC Helper ended again and again).
     app.include_router(agent_watchdog_routes.agent_router, prefix="/api")
+    # Request 147: Orbit's uninstaller on the PC (check / report) and the uninstall code and setting.
+    app.include_router(agent_uninstall.agent_router, prefix="/api")
+    app.include_router(agent_uninstall.router, prefix="/api")
     app.include_router(agent_installer.router, prefix="/api")
     # Install Orbit on a PC by its IP, through a relay PC (importing agent_push registers the job handler).
     app.include_router(agent_push.router, prefix="/api")

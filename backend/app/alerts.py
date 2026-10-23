@@ -81,6 +81,10 @@ RULES: list[Rule] = [
     Rule("agent.helper_ended", "PC Helper ended again and again", "warning", "Orbit health"),
     # Request 149: Orbit's own server errors pile up (app/server_errors.py; Admin > Server errors).
     Rule("health.server_errors", "Orbit server errors pile up", "warning", "Orbit health"),
+    # Request 147 (app/agent_uninstall.py): PC Helper removed with Orbit's uninstaller (who and why), and an agent PC
+    # the network still shows while its monitoring, remote control and updater are all silent (removed by hand?).
+    Rule("agent.removed", "PC Helper removed from a PC", "critical", "Orbit health"),
+    Rule("health.agent_missing", "PC Helper missing on a PC that is on the network", "warning", "Orbit health"),
 ]
 HEALTH_GROUP = "Orbit health"
 HEALTH_RULES = [r.id for r in RULES if r.group == HEALTH_GROUP]

@@ -15,6 +15,7 @@ import { RemoteControlCard } from '@/components/remote-settings-card'
 import { RetentionCard } from '@/components/retention-settings-card'
 import { SignInCard } from '@/components/sign-in-settings-card'
 import { OutsideDoorCard } from '@/components/door-settings-card'
+import { UninstallSettingsCard } from '@/components/uninstall-settings-card'
 
 export function SettingsPage() {
   const { user } = useAuth()
@@ -25,7 +26,7 @@ export function SettingsPage() {
   // are for super admins).
   const sections = ['Your account', 'theme', 'password']
   if (superAdmin || user.totp_enabled) sections.push('2-step verification')
-  if (superAdmin) sections.push('sign-in', 'remote control', 'how long data is kept', 'the outside door')
+  if (superAdmin) sections.push('sign-in', 'remote control', 'how long data is kept', 'the outside door', 'PC Helper uninstall')
   const description = `${sections.slice(0, -1).join(', ')} and ${sections[sections.length - 1]}.`
   return (
     <div className="mx-auto max-w-[900px]">
@@ -69,6 +70,8 @@ export function SettingsPage() {
         {superAdmin ? <RetentionCard /> : null}
         {/* The outside door for PCs on other networks: off by default (office networks come by LAN cable). */}
         {superAdmin ? <OutsideDoorCard /> : null}
+        {/* Request 147: removing PC Helper from a PC needs a one-time code unless this allows it. */}
+        {superAdmin ? <UninstallSettingsCard /> : null}
       </div>
     </div>
   )
