@@ -782,6 +782,33 @@ function Copy-OrbitFolderChecked {
     }
 }
 
+$script:SwapRetryTries = 5
+$script:SwapRetrySeconds = 5
+
+function Move-OrbitDirRetry {
+    # 23 Oct 2026 (360 Total Security: "Access to the path ...\policy.new is denied"): an antivirus scanning the new
+    # folder holds it for a few seconds. Try a few times (5 tries over about 20 s) before the swap is rolled back.
+    param([string]$From, [string]$To)
+    for ($i = 1; $i -le $script:SwapRetryTries; $i++) {
+        try { [IO.Directory]::Move($From, $To); return } catch {
+            $m = $_.Exception.Message
+            if ($i -ge $script:SwapRetryTries -or $m -notmatch '(?i)denied|in use|another process|sharing violation') { throw }
+            Write-Log "Program folder $(Split-Path -Leaf $From) is locked ($m); try $i of $($script:SwapRetryTries), waiting" 'WARN'
+            Start-Sleep -Seconds $script:SwapRetrySeconds
+        }
+    }
+}
+
+function Get-OrbitSwapAvName {
+    # The name of another antivirus on this PC (Windows Security Center), or $null. Tests replace it.
+    try {
+        if (-not (Get-Command Get-OrbitAvOtherProducts -ErrorAction SilentlyContinue)) { return $null }
+        $n = @(Get-OrbitAvOtherProducts | Where-Object { $_.enabled } | ForEach-Object { [string]$_.name } | Where-Object { $_ })
+        if ($n.Count) { return ($n -join ', ') }
+    } catch { }
+    return $null
+}
+
 function Switch-OrbitFolders {
     # <name> -> <name>.old, <name>.new -> <name> for every -Names. Returns the names swapped (they have a .old to put back)
     # and the ones updated in place. A failure puts back what was swapped and throws.
@@ -802,13 +829,17 @@ function Switch-OrbitFolders {
                     continue
                 }
             }
-            try { [IO.Directory]::Move($new, $cur) }
+            try { Move-OrbitDirRetry -From $new -To $cur }
             catch { if ($moved -and -not (Test-Path -LiteralPath $cur)) { [IO.Directory]::Move($old, $cur) }; throw }
             if ($moved) { $done.Add($n) }
         }
     } catch {
         $msg = $_.Exception.Message
         Undo-OrbitFolderSwap -Names $done.ToArray()
+        $av = Get-OrbitSwapAvName
+        if ($av -and $msg -match '(?i)denied|in use|another process') {
+            throw "Orbit files could not be swapped in ($msg); $av blocked Orbit's files: add Orbit to its trusted list (C:\Program Files\Orbit, C:\ProgramData\Orbit, C:\Program Files\Zabbix Agent 2, C:\Program Files\Mesh Agent), then try again; the installed files are back as they were"
+        }
         throw "Orbit files could not be swapped in ($msg); the installed files are back as they were"
     }
     return $done.ToArray()
@@ -1169,6 +1200,16 @@ function Install-ZabbixAgent {
     $orbitConfDst = Join-Path $confDir 'orbit.conf'
 
     $changed = $needMsi
+    # 23 Oct 2026: a side-step is on (the old monitor process was stuck): after a restart of Windows the normal setup
+    # comes back here; before that, the config keeps the side-step's own buffer file, control socket and log file.
+    $sidestepOn = $false
+    if ((Get-Command Read-OrbitSidestep -ErrorAction SilentlyContinue) -and (Read-OrbitSidestep -DataDir $DataDir)) {
+        if (Test-OrbitSidestepOver -DataDir $DataDir) {
+            if ((Restore-OrbitMonitorSidestep -DataDir $DataDir -Log { param($m, $l) Write-Log $m $(if ($l) { $l } else { 'INFO' }) }) -eq 'restored') { $changed = $true }
+        }
+        $sidestepOn = [bool](Read-OrbitSidestep -DataDir $DataDir)
+    }
+    if ($sidestepOn) { $conf = Set-OrbitConfKeys -Text $conf -Values (Get-OrbitSidestepValues -Dir $zdir -DataDir $DataDir) }
     $oldConf = if (Test-Path -LiteralPath $confPath) { [IO.File]::ReadAllText($confPath) } else { '' }
     if ($oldConf -ne $conf) {
         if ($oldConf -and -not (Test-Path -LiteralPath "$confPath.orig")) { Copy-Item -LiteralPath $confPath -Destination "$confPath.orig" }
@@ -1181,7 +1222,7 @@ function Install-ZabbixAgent {
     # A normal (non -Upgrade) install always restarts it: after a failed first run the config file is already ours
     # but the running agent may still use the MSI's defaults (no PSK, no metadata), and nobody would notice.
     $restart = [bool]($changed -or -not $Upgrade)
-    if (Get-Command Install-OrbitMonitorService -ErrorAction SilentlyContinue) {
+    if ((Get-Command Install-OrbitMonitorService -ErrorAction SilentlyContinue) -and -not $sidestepOn) {
         # ---- T12: the service "OrbitMonitor" ("Orbit Monitor"), from the old "Zabbix Agent 2" with the way back ----
         $how = $null
         try {
@@ -1206,7 +1247,17 @@ function Install-ZabbixAgent {
         if (-not $om) { throw "Service '$ZabbixService' not found after install" }
         Write-Log "Orbit Monitor: '$ZabbixService' is gone (renamed earlier) and the switch-over did not finish; OrbitMonitor keeps running the agent" 'WARN'
         Set-Service -Name 'OrbitMonitor' -StartupType Automatic
-        if ($om.Status -ne 'Running') { Start-Service -Name 'OrbitMonitor' -ErrorAction Stop }
+        if ($om.Status -ne 'Running') {
+            $startError = $null
+            try {
+                # STOP_PENDING: end the stuck process first (only the Zabbix agent's own, as ServiceGuard does).
+                if ([string]$om.Status -eq 'StopPending') { [void](Stop-OrbitService -Name 'OrbitMonitor' -Seconds 20) }
+                Start-Service -Name 'OrbitMonitor' -ErrorAction Stop
+            } catch { $startError = $_.Exception.Message }
+            if ($startError) {
+                Invoke-OrbitMonitorSidestepStep -Why $startError -ConfPath $confPath -ZabbixDir $zdir
+            }
+        }
         return
     }
     Set-Service -Name $ZabbixService -StartupType Automatic
@@ -1214,6 +1265,25 @@ function Install-ZabbixAgent {
         Restart-ZabbixService
         Write-Log "Zabbix Agent 2 restarted with new config (ServerActive=$ServerActive, HostMetadata=$HostMetadata, HostInterface=$HostInterface)"
     }
+}
+
+function Invoke-OrbitMonitorSidestepStep {
+    # 23 Oct 2026 (WIN-LPVG9A2P1IB): OrbitMonitor's old process is stuck (it can't be ended and keeps the buffer file
+    # open), so it can't start. Side-step (ServiceGuard.ps1): a fresh agent as "Zabbix Agent 2" with its own buffer file,
+    # logged, a watchdog event for Orbit, and the update goes on instead of failing. Throws only when that did not work.
+    param([string]$Why, [string]$ConfPath, [string]$ZabbixDir)
+    $stuck = (Test-OrbitMonitorStuck -State (Get-OrbitServiceState -Name 'OrbitMonitor') -StartError $Why)
+    $r = 'failed'
+    if ($stuck -and (Get-Command Invoke-OrbitMonitorSidestep -ErrorAction SilentlyContinue)) {
+        $r = Invoke-OrbitMonitorSidestep -ZabbixDir $ZabbixDir -ConfPath $ConfPath -DataDir $DataDir -Reason $Why -Log { param($m, $l) Write-Log $m $(if ($l) { $l } else { 'INFO' }) }
+    }
+    if ($r -in @('done', 'already')) {
+        if ($r -eq 'done' -and (Get-Command Add-OrbitWatchdogEvents -ErrorAction SilentlyContinue)) {
+            try { Add-OrbitWatchdogEvents -DataDir $DataDir -Events @(New-OrbitWatchdogEvent -Kind 'service_restarted' -What 'monitor' -AtUtc ([datetime]::UtcNow) -Detail 'Orbit install: the monitor was stuck; a fresh one runs beside it (side-step, no restart needed)') } catch { }
+        }
+        return
+    }
+    throw "Failed to start service OrbitMonitor: $Why"
 }
 
 function Test-ZabbixAgentGone {

@@ -616,7 +616,39 @@ function Invoke-DoctorMonitorReinstall {
     return (New-DoctorResult 'repaired' "both monitoring services were gone: reinstall of $ver started from the local copy$(if ($msi) { ' with the local Zabbix MSI' })")
 }
 
+function Get-DoctorMonitorConf {
+    # The config file the monitor service reads (-c "..."), from its service command line; $null when not readable.
+    param($State)
+    if ([string]$State.Image -match '-c\s+"?([^"]+?\.conf)"?') { return $Matches[1] }
+    return $null
+}
+
+function Invoke-DoctorMonitorSidestep {
+    # 23 Oct 2026: the monitor can't start because its old process is stuck (WIN-LPVG9A2P1IB). Once: a fresh agent under
+    # "Zabbix Agent 2" with its own buffer file (ServiceGuard.ps1). A marker file makes sure it is never done twice.
+    param($State, [string]$Why)
+    if (Read-OrbitSidestep -DataDir $DataDir) { return (New-DoctorResult 'failed' "$($State.Display) is stuck and the side-step is already on; waiting for the next restart of Windows") }
+    $exe = Get-DoctorServiceExe $State
+    $conf = Get-DoctorMonitorConf $State
+    if (-not $exe -or -not $conf) { return $null }
+    $r = Invoke-OrbitMonitorSidestep -ZabbixDir (Split-Path -Parent $exe) -ConfPath $conf -DataDir $DataDir -Reason $Why -StuckName $State.Name -Log { param($m, $l) Write-DoctorLog $m $(if ($l) { $l } else { 'INFO' }) }
+    if ($r -eq 'done') {
+        Add-DoctorEvent -Kind 'service_restarted' -What 'monitor' -Detail "$($State.Display) was stuck and could not be ended; a fresh monitor runs under 'Zabbix Agent 2' with its own buffer file (side-step, no restart needed)"
+        return (New-DoctorResult 'repaired' "$($State.Display) was stuck and could not be ended: side-step done (a fresh monitor runs; the normal setup comes back after the next restart of Windows)")
+    }
+    return $null
+}
+
 function Invoke-DoctorCheckMonitor {
+    # A side-step is on and Windows has started again since: the normal setup comes back.
+    if ((Read-OrbitSidestep -DataDir $DataDir) -and (Test-OrbitSidestepOver -DataDir $DataDir)) {
+        $rs = Restore-OrbitMonitorSidestep -DataDir $DataDir -Log { param($m, $l) Write-DoctorLog $m $(if ($l) { $l } else { 'INFO' }) }
+        if ($rs -eq 'restored') {
+            Add-DoctorEvent -Kind 'service_restarted' -What 'monitor' -Detail 'Windows was restarted; the side-step is undone and Orbit Monitor runs under its normal name again'
+            return (New-DoctorResult 'repaired' 'the side-step is undone after the restart of Windows; Orbit Monitor runs under its normal name again')
+        }
+        if ($rs -eq 'failed') { return (New-DoctorResult 'failed' 'the side-step could not be undone after the restart; it stays on') }
+    }
     $svcs = @(@((Get-OrbitServiceState -Name $script:OrbitMonitorName), (Get-OrbitServiceState -Name $script:ZabbixLegacyName)) | Where-Object { $_.Exists })
     $mon = $script:DoctorState.monitor
     if (@($svcs | Where-Object { $_.Status -eq 'Running' }).Count) {
@@ -637,6 +669,10 @@ function Invoke-DoctorCheckMonitor {
         if ($r -eq 'started' -or $r -eq 'running') {
             Add-DoctorEvent -Kind 'service_restarted' -What 'monitor' -Detail "$($s.Display) was stopped; started it again"
             return (New-DoctorResult 'repaired' "$($s.Display) was stopped; started it again")
+        }
+        if (Test-OrbitMonitorStuck -State $s) {
+            $sr = Invoke-DoctorMonitorSidestep -State $s -Why "$($s.Display) is $($s.Status) and its process can't be ended"
+            if ($sr) { return $sr }
         }
         Add-DoctorEvent -Kind 'service_down' -What 'monitor' -Detail "$($s.Display) is stopped and does not start"
         return (New-DoctorResult 'failed' "$($s.Display) is stopped and does not start")
