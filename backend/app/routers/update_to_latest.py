@@ -40,11 +40,13 @@ class UpdatePlanOut(BaseModel):
     path: Way | None
     market_hours: bool  # a trading PC while the market is open: the update runs now anyway
     market_hours_note: str | None
+    held: str | None = None  # updates are on hold for this PC: the admin must confirm
     warning_text: str
 
 
 class UpdateIn(BaseModel):
     confirm: str = Field(default="", max_length=32)
+    confirm_hold: bool = False  # the PC's updates are on hold: update it anyway
 
 
 class UpdateOut(BaseModel):
@@ -102,6 +104,7 @@ def update_plan(device_id: int, db: DbDep, settings: SettingsDep, user: UserDep,
             return out
     out.can_update, out.target_version, out.path = True, p.target, p.path  # type: ignore[assignment]
     out.market_hours, out.market_hours_note = p.hold is not None, p.hold
+    out.held = p.update_hold
     return out
 
 
@@ -130,6 +133,8 @@ def update_to_latest(
             utl.check_repair(db, d, now)
     except utl.UpdateRefusedError as exc:
         raise refuse(exc.status, exc.code, exc.detail) from exc
+    if p.update_hold and not body.confirm_hold:
+        raise refuse(409, "update_held", f"Updates are on hold for this PC ({p.update_hold}). Confirm to update it anyway.")
     if request.app.state.agent_limiter.hit(f"update-to-latest:{d.id}", *utl.LIMIT):
         raise refuse(429, "too_many_requests", "Updated a moment ago: give the PC five minutes")
     overridden = p.hold is not None  # the only place the market-hours hold is skipped

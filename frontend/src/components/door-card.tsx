@@ -79,6 +79,8 @@ export function DoorCard({ d }: { d: DeviceDetail }) {
     },
   })
   if (!capable) return null
+  // Switched off (the default since 23 Oct 2026, Settings > Outside door): no card, not even while it loads.
+  if (q.data ? !q.data.enabled : !q.isError) return null
   const door = q.data
   const current = door?.certificates.find((c) => c.state === 'active') ?? null
   return (

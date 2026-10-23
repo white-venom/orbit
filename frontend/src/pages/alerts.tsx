@@ -20,6 +20,7 @@ import {
   type AlertStatus,
 } from '@/lib/alerts'
 import { useAuth } from '@/lib/auth'
+import { SERVER_ERRORS_PATH } from '@/lib/server-errors'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -32,6 +33,8 @@ import { useToast } from '@/components/ui/toast'
 import { ExportButton } from '@/components/export/export-button'
 
 const PAGE_SIZE = 50
+/** Request 149: Orbit's own server errors pile up; the alert opens Admin → Server errors (super admins). */
+const SERVER_ERRORS_RULE = 'health.server_errors'
 const chipTone: Record<string, string> = {
   critical: 'text-crit',
   warning: 'text-warn',
@@ -122,6 +125,7 @@ function Row({ k, v }: { k: string; v: string }) {
 
 function AlertDialog({ a, canManage, onClose }: { a: AlertItem; canManage: boolean; onClose: () => void }) {
   const toast = useToast()
+  const { isSuperAdmin } = useAuth()
   const qc = useQueryClient()
   const navigate = useNavigate()
   const [note, setNote] = useState('')
@@ -157,6 +161,16 @@ function AlertDialog({ a, canManage, onClose }: { a: AlertItem; canManage: boole
               }}
             >
               Open device
+            </Button>
+          ) : null}
+          {a.rule === SERVER_ERRORS_RULE && isSuperAdmin ? (
+            <Button
+              onClick={() => {
+                onClose()
+                navigate(SERVER_ERRORS_PATH)
+              }}
+            >
+              Open server errors
             </Button>
           ) : null}
           {canManage && a.status !== 'resolved' ? (

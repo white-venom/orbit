@@ -44,10 +44,11 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from . import alerts
 from .agent_updates import find_device, sanitize_key
+from .app_settings import get_setting, set_setting
 from .config import Settings
 from .door_ca import BadCsrError, DoorCa, DoorCaError, Issued, load_ca, sign_csr
 from .door_models import DoorAttempt, DoorBlock, DoorCertificate, DoorDevice
-from .models import AgentUpdateStatus, AppSetting, Device, Enrollment
+from .models import AgentUpdateStatus, AppSetting, Device, Enrollment, User
 from .timeutil import as_utc, iso, utcnow
 
 log = logging.getLogger("orbit.door")
@@ -98,6 +99,7 @@ TARGETS = ("web", "zabbix")
 SCOPE_FULL = "full"  # approved PC: Orbit API, MeshCentral agents, Zabbix
 SCOPE_MONITORING = "monitoring"  # before approval: Zabbix only
 
+SETTING_ENABLED = "door.enabled"  # app_settings (default off, 23 Oct 2026): the whole door; Settings > Outside door
 SETTING_NEVER_BLOCK = "door.never_block"  # app_settings: addresses / CIDRs never blocked (the branches' fixed IPs)
 SETTING_GUARD = "door.guard"  # the door guard's last report
 SETTING_LOG_POS = "door.log_pos"
@@ -129,6 +131,10 @@ ALERT_RULES = (
     alerts.Rule("door.blocked", "Outside door: an address was blocked", "warning", "Network"),
     alerts.Rule("door.revoked_use", "Outside door: a revoked PC tried to connect", "critical", "Network"),
 )
+
+
+OFF_DETAIL = "The outside door is switched off."
+OFF_ALERT_REASON = "Outside door switched off"
 
 
 class DoorRefusedError(Exception):
@@ -220,6 +226,15 @@ class DoorRuntime:
                 t.loop.call_soon_threadsafe(t.stop.set)
         return len(hit)
 
+    def close_all_tunnels(self) -> int:
+        """Ends every open tunnel now (the door was switched off). Returns how many."""
+        with self._lock:
+            hit = list(self._tunnels.values())
+        for t in hit:
+            with contextlib.suppress(RuntimeError):
+                t.loop.call_soon_threadsafe(t.stop.set)
+        return len(hit)
+
     def open_tunnels(self) -> list[_Tunnel]:
         with self._lock:
             return list(self._tunnels.values())
@@ -304,6 +319,39 @@ def _in(ip: str, nets: Iterable[ipaddress.IPv4Network | ipaddress.IPv6Network]) 
     except ValueError:
         return False
     return any(a.version == n.version and a in n for n in nets)
+
+
+def enabled(db: Session) -> bool:
+    """The outside door is switched on (Settings > Outside door, super admins). Off by default: the office networks
+    reach Orbit by LAN cable (request 137). Off: no certificates, no tunnels, no log reading, no new attempt counts,
+    blocks or alerts; the code and the data stay, so one switch brings it back."""
+    return bool(get_setting(db, SETTING_ENABLED))
+
+
+def close_alerts(db: Session, reason: str = OFF_ALERT_REASON) -> int:
+    """Closes every open outside door alert (rules door.*). Returns how many."""
+    now = utcnow()
+    n = 0
+    rules = [r.id for r in ALERT_RULES]
+    for a in db.scalars(select(alerts.Alert).where(alerts.Alert.rule.in_(rules), alerts.Alert.status.in_(alerts.OPEN))):
+        a.status, a.resolved_at, a.resolved_by = "resolved", now, "auto"
+        a.resolve_reason = reason[:500]
+        n += 1
+    db.flush()
+    return n
+
+
+def set_enabled(db: Session, rt: DoorRuntime | None, on: bool, user: User | None) -> bool:
+    """Switches the door. Off: open alerts close once with a reason and open tunnels end. Returns the old value."""
+    before = enabled(db)
+    if on == before:
+        return before
+    set_setting(db, SETTING_ENABLED, on, user)
+    if not on:
+        close_alerts(db)
+        if rt is not None:
+            rt.close_all_tunnels()
+    return before
 
 
 def never_block(db: Session) -> list[str]:
@@ -842,7 +890,7 @@ def record_attempt(
     A refusal caused by a known PC (reason in PER_PC_REASONS, `pc` = its device key) is counted per PC and never
     blocks the address: a branch's shared public address must survive a few revoked or reset PCs."""
     ip = clean_ip(ip)
-    if ip is None or n <= 0 or _in(ip, rt.ignore_nets):
+    if ip is None or n <= 0 or _in(ip, rt.ignore_nets) or not enabled(db):
         return None
     at = at or utcnow()
     reason = reason if reason in REASONS else "refused"
@@ -962,6 +1010,8 @@ def note_revoked_use(
     db: Session, device_key: str, hostname: str, device_id: int | None, ip: str, now: datetime
 ) -> None:
     """A revoked PC (lost or stolen?) tried the door: one critical alert per PC per day, bumped on repeats."""
+    if not enabled(db):
+        return
     dd = db.get(DoorDevice, device_key)
     if dd is not None:
         dd.last_refused_at = now
@@ -1252,6 +1302,7 @@ def status(db: Session, rt: DoorRuntime, now: datetime | None = None) -> dict[st
     tunnels = rt.open_tunnels()
     pcs = {c.device_key for c in active}
     return {
+        "enabled": enabled(db),
         "ready": ca is not None,
         "ca": {
             "fingerprint": ca.fingerprint,
@@ -1326,6 +1377,14 @@ def run_once(db: Session, rt: DoorRuntime, now: datetime | None = None, *, sweep
     """One pass: read Caddy's logs, automatic revoke, the daily summary alert, old counts away. Commits."""
     now = now or utcnow()
     out = {"counted": 0, "revoked": 0}
+    if not enabled(db):  # switched off: nothing new; alerts left open (an older version, a restore) close once
+        try:
+            if close_alerts(db):
+                db.commit()
+        except Exception:
+            db.rollback()
+            log.exception("outside door: closing the alerts of the switched-off door failed")
+        return out
     try:
         write_uses(db, rt)
         db.commit()

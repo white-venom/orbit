@@ -26,7 +26,7 @@ export interface Column<T> {
   mono?: boolean
   className?: string
   /** Hide below this breakpoint to keep small screens readable ('2xl' = 1536 px: wide screens only). */
-  hideBelow?: 'sm' | 'md' | 'lg' | 'xl' | '2xl'
+  hideBelow?: 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl'
   /** Stays in view when the table scrolls sideways (use on the first column only). */
   sticky?: boolean
   /** The first click sorts biggest first (e.g. data used). */
@@ -49,7 +49,7 @@ function sortName<T>(c: Column<T>): string {
   return c.key.charAt(0).toUpperCase() + c.key.slice(1).replace(/_/g, ' ')
 }
 
-const hideCls = { sm: 'max-sm:hidden', md: 'max-md:hidden', lg: 'max-lg:hidden', xl: 'max-xl:hidden', '2xl': 'max-2xl:hidden' } as const
+const hideCls = { sm: 'max-sm:hidden', md: 'max-md:hidden', lg: 'max-lg:hidden', xl: 'max-xl:hidden', '2xl': 'max-2xl:hidden', '3xl': 'max-[1919px]:hidden' } as const
 
 /** One look for "no value" in every table: the em dash in the normal font (a mono column made it look like "–"). */
 function emptyCell(v: ReactNode): ReactNode {

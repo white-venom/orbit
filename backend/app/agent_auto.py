@@ -380,8 +380,10 @@ class RunStats:
     stage_updated: int = 0  # ... that run the version (or newer)
     stage_waiting: int = 0  # ... that checked in within RECENT and don't run it yet
     stage_not_checking: int = 0  # ... with no check-in within RECENT
+    stage_online: int = 0  # ... that checked in within RECENT (updated or not)
     run_total: int = 0  # every device a rollout of this run decides for
     run_updated: int = 0
+    run_pending: int = 0  # ... of run_total, PCs still in Pending (updated too, but not in the sidebar's device list)
     failed: list[tuple[int, str]] = field(default_factory=list)  # (device id, hostname), not accepted
     rejected: list[tuple[int, str]] = field(default_factory=list)  # a subset of failed: refused the package
     # Request 142, fair pausing: failures the PC itself caused (an interrupted install, an antivirus or a permission
@@ -458,6 +460,7 @@ def run_stats(db: Session, run: AgentAutoRun, now: datetime) -> RunStats:
         s = status.get(d.id)
         st.run_total += 1
         st.run_updated += on
+        st.run_pending += d.state == "pending"
         if pilot is not None and g.id == pilot.id:
             st.pilot_total += 1
         failed = s is not None and not on and s.target_version == target and s.status in ("failed", "rejected")
@@ -477,6 +480,7 @@ def run_stats(db: Session, run: AgentAutoRun, now: datetime) -> RunStats:
             continue
         st.stage_total += 1
         recent = s is not None and s.last_check_at is not None and now - as_utc(s.last_check_at) <= RECENT
+        st.stage_online += recent
         if on:
             st.stage_updated += 1
         elif recent:
@@ -561,8 +565,17 @@ def pilots_stuck(run: AgentAutoRun, st: RunStats, cfg: AutoConfig, now: datetime
     )
 
 
+NO_PILOT_ONLINE = "No pilot PC is online: turn one on or change the pilot list"
+
+
 def _stuck_text(run: AgentAutoRun, st: RunStats) -> str:
     ver = run.version.version
+    if st.stage_online == 0:  # O68: not one pilot PC has checked in within RECENT
+        return (
+            f"{NO_PILOT_ONLINE} (Admin > Agent updates > Automatic updates). "
+            f"{st.stage_not_checking} of {st.stage_total} pilot device(s) are off or not checking in, "
+            f"so {ver} can't go on to the next stage."
+        )
     return (
         f"{st.stage_not_checking} of {st.stage_total} pilot device(s) are off or not checking in "
         f"({st.stage_updated} run {ver}), so the pilot stage can't finish: pick online PCs that are not trading PCs "
@@ -575,10 +588,15 @@ def _pilot_off_wanted(run: AgentAutoRun, st: RunStats, cfg: AutoConfig, now: dat
     if not pilots_stuck(run, st, cfg, now):
         return {}
     ver = run.version.version
+    title = (
+        f"{NO_PILOT_ONLINE} (automatic update to {ver}, {_platform_word(run.platform)})"
+        if st.stage_online == 0
+        else f"Automatic update to {ver} waits on pilot PCs that are off ({_platform_word(run.platform)})"
+    )
     return {
         f"auto_pilot_off:{run.id}": dict(
             severity="warning",
-            title=f"Automatic update to {ver} waits on pilot PCs that are off ({_platform_word(run.platform)})"[:255],
+            title=title[:255],
             summary=f"Since {ist_text(run.stage_started_at)}: {_stuck_text(run, st)} (Admin > Agent updates.)",
             detail={"platform": run.platform, "version": ver, "pilot_devices": st.stage_total},
             at=now,
@@ -935,6 +953,7 @@ class RunView:
     accepted_failures: int
     history: list[dict[str, Any]]
     needs_look: list[dict[str, str]] = field(default_factory=list)  # {hostname, reason}: the PC's own trouble
+    pending: int = 0  # of `devices`: PCs still waiting in Pending
 
 
 @dataclass
@@ -997,6 +1016,7 @@ def view(db: Session, settings: Settings, now: datetime | None = None) -> tuple[
                 stages=_stages(run, st),
                 devices=st.run_total,
                 updated=st.run_updated,
+                pending=st.run_pending,
                 failed=[h for _, h in st.failed],
                 accepted_failures=len(run.accepted_failures or []),
                 history=list(reversed((run.history or [])[-10:])),

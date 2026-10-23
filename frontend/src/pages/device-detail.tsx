@@ -61,6 +61,8 @@ import { DeviceControls } from '@/components/device-controls'
 import { DeviceCategoryChip } from '@/components/device-category'
 import { PlacementChip } from '@/components/placement-dialog'
 import { RemoteLinkChip } from '@/components/remote-link-chip'
+import { DashboardPcChip } from '@/components/dashboard-pc'
+import { showsDashboardPc } from '@/lib/dashboard-pcs'
 import { DeviceAssignmentCard } from '@/components/device-assignment-card'
 import { AccessHistoryCard } from '@/components/access-history-card'
 import { DiskHealthCard } from '@/components/disk-health-card'
@@ -74,7 +76,9 @@ import { EventsTab } from '@/components/pc-events'
 import { pcHardwareRows, pcSecurityRows } from '@/components/pc-hardware'
 import { HelperTooOld } from '@/components/helper-too-old'
 import { UpdateToLatest } from '@/components/update-to-latest'
+import { UpdateHold } from '@/components/update-hold'
 import { orbitAvRows } from '@/components/orbit-av-rows'
+import { AntivirusNotice } from '@/components/antivirus-notice'
 import { linuxHardwareRows, linuxSecurityRows } from '@/components/linux-security'
 import { hasPcDataTabs, monitorsCountText } from '@/lib/pc-data'
 import { needsAgent } from '@/lib/install-agent'
@@ -386,6 +390,8 @@ function Header({ d, asOf, onRefresh, refreshing }: { d: DeviceDetail; asOf: str
               {d.state === 'approved' ? <PlacementChip deviceId={d.id} /> : null}
               {/* Remote control should work here but doesn't: why, and "Repair remote control" (T7). */}
               {d.state === 'approved' ? <RemoteLinkChip d={d} /> : null}
+              {/* Request 152: Dashboard PC (Ready / Waiting / Failed), only while it is on. */}
+              <DashboardPcChip d={d} />
             </>
           )}
           {/* What the PC is used for (Admin › Categories); a click changes it (devices.manage). */}
@@ -571,6 +577,8 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
     // The Usage card stays in view under the pinned tabs while the right-hand cards scroll.
     <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-3">
       <SharedPcHint d={d} />
+      {/* Request 139: another antivirus on this PC may block PC Helper. */}
+      <AntivirusNotice d={d} />
       <Card className="xl:sticky xl:top-[var(--detail-top,40px)] xl:col-span-2">
         <CardHeader title="Usage" actions={<RangePicker value={range} onChange={setRange} />} />
         <CardBody className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -638,6 +646,7 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
                     <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
                       <span className="font-mono">{d.agent_version}</span>
                       <UpdateToLatest d={d} />
+                      <UpdateHold d={d} />
                     </span>
                   ) : (
                     <Missing>{d.discovered_by && d.discovered_by !== 'agent' ? 'No Orbit agent' : 'Version not reported yet'}</Missing>
@@ -754,6 +763,8 @@ function OverviewTab({ d, onShowUsers }: { d: DeviceDetail; onShowUsers?: () => 
                 // T11: Orbit on Windows Security's allowed list, other antivirus, antivirus actions on Orbit files.
                 ...orbitAvRows(d),
                 ] as [string, React.ReactNode, boolean?][])),
+                // Request 152: Dashboard PC (the Orbit names + the Orbit certificate); a click turns it on or off.
+                ...(showsDashboardPc(d) ? ([['Dashboard PC', <DashboardPcChip key="dpc" d={d} always />]] as [string, React.ReactNode][]) : []),
                 ['Notes', d.notes ?? <Missing>None</Missing>],
               ]}
             />

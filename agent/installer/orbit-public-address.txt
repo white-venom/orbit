@@ -4,4 +4,5 @@
 # Install-Orbit.ps1 try it LAST, after 192.168.5.67 and 192.168.72.67, so a PC in the office never uses it.
 # One line: an IP or a name. Only comments here = office networks only.
 # 115.241.72.138 is where the Orbit host goes out to the internet (6 Oct 2026); to be confirmed as a static IP.
-115.241.72.138
+# Switched off 23 Oct 2026: office networks come by LAN cable (request 137); uncomment to use the outside door again
+# 115.241.72.138

@@ -18,7 +18,11 @@ import {
   readAgentFilter,
   ANTIVIRUS_FILTERS,
   ANTIVIRUS_RANK,
-  antivirusStatus,
+  antivirusListStatus,
+  antivirusListText,
+  AV_RISK_FILTERS,
+  readAvRiskFilter,
+  specsSortKey,
   brandLabel,
   columnChoice,
   COLUMNS_STORAGE_KEY,
@@ -73,6 +77,7 @@ export function DevicesPage() {
   // From the Security page's "not reported" numbers: devices whose agent hasn't sent antivirus / update status.
   const notReported = readNotReported(params.get('not_reported'))
   const antivirus = readAntivirusFilter(params.get('antivirus'))
+  const avRisk = readAvRiskFilter(params.get('av_risk'))
   const activation = readActivationFilter(params.get('activation'))
   // "Remote control broken": it should work on the device but doesn't (GET /devices?remote=broken, lib/remote-link.ts).
   const remote = readRemoteFilter(params.get('remote'))
@@ -96,6 +101,7 @@ export function DevicesPage() {
     q ||
     notReported ||
     antivirus ||
+    avRisk ||
     activation ||
     remote ||
     monitorsFilter ||
@@ -134,6 +140,7 @@ export function DevicesPage() {
     q,
     not_reported: notReported,
     antivirus,
+    av_risk: avRisk,
     activation,
     remote,
     network,
@@ -165,6 +172,7 @@ export function DevicesPage() {
       ],
     },
     { key: 'antivirus', label: 'Antivirus', value: String(antivirus ?? ''), options: [{ value: '', label: 'Any antivirus' }, ...fromList(ANTIVIRUS_FILTERS)] },
+    { key: 'av_risk', label: 'May block Orbit', value: String(avRisk ?? ''), options: [{ value: '', label: 'Any (antivirus)' }, ...fromList(AV_RISK_FILTERS)] },
     {
       key: 'activation',
       label: 'Windows activation',
@@ -631,6 +639,23 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
   },
   // Inventory columns (orbit.inventory / orbit.security).
   {
+    // Request 161: CPU, RAM, main disk and OS in one line; the hover has the details. Default from 1536 px.
+    key: 'specs',
+    header: 'PC specs',
+    label: 'PC specs',
+    defaultVisible: true,
+    sort: (d) => specsSortKey(d),
+    cell: (d) =>
+      d.specs ? (
+        <Clip text={d.specs.details.length ? d.specs.details.join('\n') : d.specs.line} className="max-w-[20rem]">
+          {d.specs.line}
+        </Clip>
+      ) : (
+        <Dash />
+      ),
+    hideBelow: '3xl',
+  },
+  {
     key: 'brand',
     header: 'Brand',
     label: 'Brand',
@@ -700,18 +725,24 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
     cell: (d) => (d.monitors_count != null ? d.monitors_count : <Dash />),
   },
   {
+    // Request 161: the product name and its status (On / Off / Out of date / May block Orbit). Default from 1920 px.
     key: 'antivirus',
     header: 'Antivirus',
     label: 'Antivirus',
+    defaultVisible: true,
     sort: (d) => (d.antivirus ? ANTIVIRUS_RANK[d.antivirus.state] : null),
     cell: (d) =>
       d.antivirus ? (
-        <span className="inline-flex" title={d.antivirus.name ?? undefined}>
-          <StatusText status={antivirusStatus[d.antivirus.state]} />
+        <span className="flex min-w-0 flex-col leading-tight" title={antivirusListText(d.antivirus)}>
+          {d.antivirus.name ? <Clip text={d.antivirus.name} className="max-w-[10rem]" /> : null}
+          <span className="inline-flex">
+            <StatusText status={antivirusListStatus(d.antivirus)} />
+          </span>
         </span>
       ) : (
         <Dash />
       ),
+    hideBelow: '3xl',
   },
   {
     key: 'activation',

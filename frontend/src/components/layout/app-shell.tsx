@@ -7,6 +7,7 @@ import {
   PanelLeftOpen,
   AppWindow,
   Bell,
+  Bug,
   Cable,
   CalendarClock,
   ClipboardList,
@@ -134,6 +135,12 @@ const NAV: { section?: string; items: NavItem[] }[] = [
       { to: '/admin/pc-helper', label: 'Install / update PC Helper', icon: PackagePlus, superOnly: true },
       { to: '/admin/agent-updates', label: 'Agent updates', icon: PackageCheck, superOnly: true },
       { to: '/admin/audit', label: 'Audit log', icon: ScrollText, perm: 'audit.view' },
+      // Request 139: how to add Orbit to each antivirus's trusted list (pages/antivirus-guides.tsx).
+      { to: '/admin/antivirus-guides', label: 'Antivirus guides', icon: ShieldAlert, perm: 'devices.view' },
+      // Request 149: Orbit's own errors, without reading the server's log (pages/server-errors.tsx).
+      // Request 152: PCs whose users open the dashboard (Orbit names + the Orbit certificate).
+      { to: '/admin/dashboard-pcs', label: 'Dashboard PCs', icon: MonitorCheck, superOnly: true },
+      { to: '/admin/server-errors', label: 'Server errors', icon: Bug, superOnly: true },
       { to: '/settings', label: 'Settings', icon: Settings },
     ],
   },

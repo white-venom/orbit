@@ -25,6 +25,8 @@ import {
   type RemoteSession,
   type ShadowInfo,
 } from '@/lib/remote'
+import { SetupThisPc } from '@/components/setup-this-pc'
+import { openedByIp } from '@/lib/setup-this-pc'
 import type { DeviceDetail } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -174,7 +176,15 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
   // No right, a device remote control never applies to, or a server seen only because it serves the user's branch.
   if (options.length === 0 || !remoteApplies(d) || d.view_only) return null
   const blocker = remoteBlocker(d)
-  if (blocker && active.length === 0) return <UnavailableButton reason={blocker} />
+  if (blocker && active.length === 0) {
+    // O78: right after the server restarted Orbit is still reading MeshCentral's list: "checking", not an error.
+    const checking = Boolean(d.remote.mesh?.checking || (d.remote_link?.applies && d.remote_link.checking))
+    return checking ? (
+      <UnavailableButton reason="Orbit just restarted and is reading the remote-control list. Try again in a minute." title="Checking remote control…" />
+    ) : (
+      <UnavailableButton reason={blocker} />
+    )
+  }
 
   const copy = async (s: RemoteSession) => {
     const ok = await copyText(s.url)
@@ -321,7 +331,16 @@ export function RemoteButton({ d }: { d: DeviceDetail }) {
                 </div>
               )
             })}
-            <p className="text-xs text-subtle">{CERTIFICATE_HINT}</p>
+            {openedByIp() ? (
+              <div className="rounded-md border border-warn-dot bg-warn-soft p-2.5">
+                <SetupThisPc lead="This PC opened Orbit by its IP address, so the remote tab may say “mesh.orbit could not be found”. Set up this PC once:" />
+              </div>
+            ) : (
+              <>
+                <p className="text-xs text-subtle">{CERTIFICATE_HINT}</p>
+                <SetupThisPc lead="The remote tab says “mesh.orbit could not be found” or warns about the certificate? This PC isn't set up for Orbit yet." />
+              </>
+            )}
           </div>
         </P.Content>
       </P.Portal>

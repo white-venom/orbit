@@ -1,7 +1,7 @@
 // Phase 3 restrictions (req 27): profiles, assignments, exceptions, unlocks, compliance and blocked activity.
 // Types mirror docs/api-contract.md "Restrictions"; the agent side is docs/policy-contract.md. API calls live here.
 import { useQuery } from '@tanstack/react-query'
-import { apiDelete, apiGet, apiPatch, apiPost } from './api'
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from './api'
 import type { Job } from './jobs'
 import { AGENT_DEVICE_TYPES, isLinux, type StatusView } from './status'
 import type { DeviceDetail, DeviceType, Ts } from './types'
@@ -277,7 +277,27 @@ export interface DeviceSetting {
   checked_at: Ts | null
   unlock_id: number | null
   unlocked_until: Ts | null
+  /** The profile says Enforce, but this PC reports only (not switched to enforce). Older backends: missing. */
+  held?: boolean
 }
+
+/** "Enforce the blocks on this PC" (user, 23 Oct 2026): off = the PC reports only. */
+export interface EnforceState {
+  device_id: number
+  hostname: string
+  on: boolean
+  profile_id: number | null
+  profile: string | null
+  /** The settings it enforces, or would enforce when switched on. */
+  held: string[]
+  reason: string | null
+  until: Ts | null
+  set_by: string | null
+  set_at: Ts | null
+}
+
+/** "Always (until I end it)" (request 159): the server stores it as this far end time. */
+export const isAlways = (t: Ts | null | undefined): boolean => !!t && new Date(t).getUTCFullYear() >= 2100
 
 export interface HistoryRow {
   at: Ts
@@ -325,6 +345,8 @@ export interface DeviceRestrictions {
   /** State "silent": its last report, and what that means in plain English. Older backends: missing. */
   silent_since?: Ts | null
   silent_detail?: string | null
+  enforce?: EnforceState | null
+  can_enforce?: boolean
 }
 
 export interface ComplianceQuery {
@@ -354,7 +376,7 @@ export const restrictionsApi = {
   device: (id: number) => apiGet<DeviceRestrictions>(`${BASE}/devices/${id}`),
   unlocks: (status: 'active' | 'history', deviceId?: number) =>
     apiGet<{ items: Unlock[]; as_of: Ts }>(`${BASE}/unlocks`, { status, device_id: deviceId }),
-  unlock: (deviceId: number, b: { setting: string; minutes: number; reason: string }) =>
+  unlock: (deviceId: number, b: { setting: string; minutes?: number; always?: boolean; reason: string }) =>
     apiPost<Unlock>(`${BASE}/devices/${deviceId}/unlocks`, b),
   endUnlock: (deviceId: number, unlockId: number) => apiPost<Unlock>(`${BASE}/devices/${deviceId}/unlocks/${unlockId}/end`),
   setException: (
@@ -368,12 +390,17 @@ export const restrictionsApi = {
       items?: string[] | null
       custom?: CustomProgram[]
       note: string
-      until: string
+      until?: string
+      always?: boolean
     },
   ) =>
     apiPost<RestrictionException>(`${BASE}/devices/${deviceId}/exceptions`, b),
   deleteException: (deviceId: number, setting: string) => apiDelete<void>(`${BASE}/devices/${deviceId}/exceptions/${setting}`),
   exceptions: () => apiGet<RestrictionException[]>(`${BASE}/exceptions`),
+  enforceList: (profileId?: number) => apiGet<{ items: EnforceState[] }>(`${BASE}/enforce`, { profile_id: profileId }),
+  setEnforce: (deviceId: number, b: { reason: string; until?: string | null }) =>
+    apiPut<EnforceState>(`${BASE}/devices/${deviceId}/enforce`, b),
+  endEnforce: (deviceId: number) => apiDelete<EnforceState>(`${BASE}/devices/${deviceId}/enforce`),
   blocked: (q: { device_id?: number; setting?: string; days?: number } = {}) =>
     apiGet<{ items: Blocked[]; as_of: Ts }>(`${BASE}/blocked`, q),
   apply: (b: { device_ids?: number[]; branch_ids?: number[]; room_ids?: number[] }) => apiPost<Job>(`${BASE}/apply`, b),

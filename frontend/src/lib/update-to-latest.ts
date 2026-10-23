@@ -20,6 +20,8 @@ export interface UpdatePlan {
   /** A trading PC while the market is open: the update runs now anyway. */
   market_hours: boolean
   market_hours_note: string | null
+  /** "held: ..." when PC Helper updates are on hold for this PC: the admin must confirm first. */
+  held?: string | null
   warning_text: string
 }
 
@@ -38,7 +40,8 @@ export interface UpdateResult {
 export const updateToLatestApi = {
   plan: (deviceId: number) => apiGet<UpdatePlan>(`/devices/${deviceId}/agent/update-to-latest`),
   /** devices.manage + remote.control, "confirm it's you" (asked by the api layer), and the typed word. */
-  run: (deviceId: number) => apiPost<UpdateResult>(`/devices/${deviceId}/agent/update-to-latest`, { confirm: UPDATE_CONFIRM_WORD }),
+  run: (deviceId: number, confirmHold = false) =>
+    apiPost<UpdateResult>(`/devices/${deviceId}/agent/update-to-latest`, confirmHold ? { confirm: UPDATE_CONFIRM_WORD, confirm_hold: true } : { confirm: UPDATE_CONFIRM_WORD }),
 }
 
 /** Whether the typed text is the confirmation word (spaces and capitals do not matter, like the server). */

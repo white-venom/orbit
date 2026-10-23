@@ -2445,6 +2445,7 @@ class SyncResult:
     networks_created: int = 0
     revived: int = 0
     conflicts: int = 0  # hosts that claim an existing device's key and were not linked (device_identity.py)
+    leftovers_retired: int = 0  # Pending devices made from a host a PC left behind (device_identity.retire_leftover)
 
 
 # A retired device whose agent was quiet this long and then reports again comes back to Pending.
@@ -2459,6 +2460,49 @@ def _may_follow(device: Device, old_seen: datetime | None, old_listed: bool, now
     if not old_listed or old_seen is None:
         return True
     return now - old_seen >= identity.FOLLOW_AFTER_SILENT
+
+
+def _set_aside_leftover(
+    db: Session, client: ZabbixClient, h: dict[str, Any], owner: Device, seen: datetime | None, now: datetime
+) -> None:
+    """A Zabbix host the device `owner` left behind when its name moved to its unique host (request 122): written down
+    as left behind, and switched off in Zabbix (status 1, never deleted) once it has sent nothing for an hour, with an
+    audit entry. Until then, and if Zabbix refuses, it is only skipped (no device is made from it)."""
+    from ..models import AuditLog
+    from ..timeutil import as_utc
+
+    hid = str(h["hostid"])
+    name = str(h.get("host") or h.get("name") or "")[:128]
+    claim = identity.mark_left_behind(db, owner, hid, name, now)
+    if str(h.get("status") or "0") == "1":
+        return  # already switched off
+    quiet_since = seen or (as_utc(claim.first_seen_at) if claim.first_seen_at else now)
+    if now - quiet_since < identity.LEFTOVER_DISABLE_AFTER:
+        return
+    try:
+        client.call("host.update", {"hostid": hid, "status": 1})
+    except (ZabbixError, httpx.HTTPError) as exc:
+        log.warning("could not switch off the left-behind Zabbix host %s (%s): %s", name, hid, exc)
+        return
+    h["status"] = "1"
+    db.add(
+        AuditLog(
+            user_id=None,
+            username=identity.LEFTOVER_BY,
+            action="zabbix.host_disable",
+            target_type="device",
+            target_id=owner.id,
+            detail={
+                "hostname": owner.hostname,
+                "zabbix_host_id": hid,
+                "host_name": name,
+                "reason": f"left behind by {owner.hostname} after its Zabbix name moved to its own host; "
+                "no data for 1 hour",
+                "last_data_at": seen.isoformat() if seen else None,
+            },
+        )
+    )
+    log.info("switched off the left-behind Zabbix host %s (%s) of %s: no data for 1 hour", name, hid, owner.hostname)
 
 
 def sync_hosts(db: Session, client: ZabbixClient, *, commit: bool = True) -> SyncResult:
@@ -2526,7 +2570,28 @@ def sync_hosts(db: Session, client: ZabbixClient, *, commit: bool = True) -> Syn
                     identity.record_other_hardware(db, device, hid, host_name, inv, _clock(ping) if ping else None)
                     result.conflicts += 1
                     continue
+        if (
+            device is not None
+            and device.state in ("pending", "retired")
+            and device.discovered_by == "agent"
+            and device.device_key.startswith("ZABBIX-")
+            and not inv.get("device_key")
+        ):
+            # Live 23 Oct 2026: a Pending device made from the old plain-named host of a PC whose monitoring moved to
+            # its unique host. It goes by itself (audited), and the host is set aside.
+            owner = identity.leftover_owner(db, hid, host_name, host_names)
+            if owner is not None and owner.id != device.id:
+                if device.state == "pending":
+                    identity.retire_leftover(db, device, owner, host_names.get(str(owner.zabbix_host_id)), now)
+                    result.leftovers_retired += 1
+                _set_aside_leftover(db, client, h, owner, host_seen.get(hid), now)
+                continue
         if device is None:
+            owner = identity.leftover_owner(db, hid, host_name, host_names) if not inv.get("device_key") else None
+            if owner is not None:
+                # The old plain-named host of a PC that moved to its unique host (no data, so no key): no new device.
+                _set_aside_leftover(db, client, h, owner, host_seen.get(hid), now)
+                continue
             if identity.left_behind_host(db, hid):
                 # A host a device moved away from (request 122) or an admin set aside: no new device from it.
                 continue
@@ -2575,7 +2640,11 @@ def sync_hosts(db: Session, client: ZabbixClient, *, commit: bool = True) -> Syn
                 else None
             )
             if unique == "skip":
-                continue  # its old plain-named host: nothing to claim, the device lives on its unique host now
+                # Its old plain-named host: nothing to claim, the device lives on its unique host now. Switched off in
+                # Zabbix once it has been quiet for an hour.
+                if identity.leftover_owner(db, hid, host_name, host_names) is device:
+                    _set_aside_leftover(db, client, h, device, host_seen.get(hid), now)
+                continue
             if unique == "move":
                 identity.record_unique_move(db, device, host_names.get(bound), host_name, old_host_id=bound)
             elif bound and bound != hid and not _may_follow(device, host_seen.get(bound), bound in host_names, now):

@@ -174,6 +174,73 @@ test.describe('Pending lists', () => {
     await watch.expectClean()
   })
 
+  test('a late first report: the wait and the likely reason (a leftover of an approved PC)', async ({ page }) => {
+    // Live 23 Oct 2026: old Zabbix hosts of PCs that moved to their unique name sat here for hours as "Waiting for the
+    // PC's first report". The server now says how long and which approved device it looks like a leftover of; two
+    // such rows are added to the list the page loads (nothing is written to the backend).
+    await apiLogin(page)
+    const watch = watchPage(page)
+    const devices = (await (await page.request.get('/api/devices?limit=500')).json()).items as Record<string, unknown>[]
+    const twin = devices.find((d) => d.state === 'approved' && d.type === 'pc')
+    expect(twin, 'an approved PC in the demo data').toBeTruthy()
+    await page.route('**/api/devices/pending', async (route) => {
+      const res = await route.fetch()
+      const body = (await res.json()) as { items: Record<string, unknown>[]; total: number }
+      const base = body.items.find((d) => d.type !== 'unknown' && d.discovered_by === 'agent') ?? body.items[0]
+      const row = (id: number, hostname: string, extra: Record<string, unknown>) => ({
+        ...base,
+        id,
+        hostname,
+        alias: null,
+        serial: `ZABBIX-${hostname}`,
+        assigned_user: null,
+        department: null,
+        asset_tag: null,
+        consent: null,
+        setup_request: null,
+        suggested_room_id: null,
+        rdp_multi_branch: false,
+        ...extra,
+      })
+      const items = [
+        row(990001, String(twin!.hostname), {
+          placement_note: 'No report from this PC in 3 hours.',
+          first_report_wait_minutes: 190,
+          leftover_of_id: twin!.id,
+          leftover_of_name: twin!.alias ?? twin!.hostname,
+        }),
+        row(990002, 'DESKTOP-QUIET01', {
+          placement_note: 'No report from this PC in 25 minutes.',
+          first_report_wait_minutes: 25,
+          leftover_of_id: null,
+          leftover_of_name: null,
+        }),
+        ...body.items,
+      ]
+      await route.fulfill({ response: res, json: { ...body, items, total: items.length } })
+    })
+    await page.goto('/pending')
+    await settle(page)
+    const leftover = waitingRows(page).filter({ hasText: 'No report from this PC in 3 hours.' })
+    await expect(leftover).toHaveCount(1)
+    await expect(leftover).toContainText('(already approved): remove it.')
+    await expect(leftover.getByRole('link', { name: String(twin!.alias ?? twin!.hostname) })).toHaveAttribute('href', `/devices/${twin!.id}`)
+    const quiet = waitingRows(page).filter({ hasText: 'DESKTOP-QUIET01' })
+    await expect(quiet).toContainText('No report from this PC in 25 minutes.')
+    await expect(quiet).toContainText('Check that Orbit Monitor runs on the PC.')
+    await expect(quiet.getByRole('button', { name: /^Remove / })).toHaveCount(0)
+    // Remove opens the usual "Reject" confirmation (cancelled here, so the demo data stays as it is).
+    await leftover.getByRole('button', { name: `Remove ${String(twin!.hostname)}` }).click()
+    const reject = page.getByRole('dialog', { name: /^Reject / })
+    await expect(reject).toBeVisible()
+    await reject.getByRole('button', { name: 'Cancel' }).click()
+    await expect(reject).toHaveCount(0)
+    await themes(page, 'pending late first report')
+    await expectEnglishOnly(page, 'pending late first report')
+    await expectNoOverflow(page, 'pending late first report at 1440 px')
+    await watch.expectClean()
+  })
+
   test('phone width: the lists, their toolbars and menus fit', async ({ page }) => {
     await apiLogin(page)
     const watch = watchPage(page)

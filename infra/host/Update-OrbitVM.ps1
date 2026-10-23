@@ -120,6 +120,17 @@ Invoke-Native 'scp' ($ScpArgs + @($srcTgz, 'orbit@127.0.0.1:~/orbit-src.tgz'))
 if (-not $SkipUiBuild) { Invoke-Native 'scp' ($ScpArgs + @($distTgz, 'orbit@127.0.0.1:~/orbit-dist.tgz')) }
 
 Step "4. Install in the VM (bootstrap.sh --skip-ui-build)"
+# The PC's own addresses go to ORBIT_HOST_IPS in /opt/orbit/.env before Caddy starts (a new office cable = a new
+# address the dashboard must answer on). If they can't be read, the value in .env stays as it is.
+$hostIpsArg = ''
+try {
+    . (Join-Path $PSScriptRoot 'OrbitHostIps.ps1')
+    $ips = Get-OrbitHostIps $HostIp
+    if ($ips -match '^[0-9., ]+$') {
+        $hostIpsArg = ' --host-ips "' + $ips + '"'
+        Write-Host "   Host addresses for the dashboard (ORBIT_HOST_IPS): $ips"
+    } else { Write-Host "   Host addresses: could not be read, ORBIT_HOST_IPS stays as it is." -ForegroundColor Yellow }
+} catch { Write-Host "   Host addresses: could not be read ($($_.Exception.Message)), ORBIT_HOST_IPS stays as it is." -ForegroundColor Yellow }
 # The steps go to the VM as a script file (LF line endings): passing a multi-line command through
 # ssh on Windows mangles the quotes.
 $remote = @(
@@ -136,7 +147,7 @@ $remote = @(
     # leaves the container pointing at the old, deleted one (404 until Caddy restarts).
     '  printf "%s\n" "$PW" | sudo -S -p "" sh -c "mkdir -p /opt/orbit/src/frontend/dist && find /opt/orbit/src/frontend/dist -mindepth 1 -delete && tar -xzf /home/orbit/orbit-dist.tgz -C /opt/orbit/src/frontend"',
     'fi',
-    'printf "%s\n" "$PW" | sudo -S -p "" bash ~/orbit-src/infra/vm/bootstrap.sh --skip-ui-build',
+    ('printf "%s\n" "$PW" | sudo -S -p "" bash ~/orbit-src/infra/vm/bootstrap.sh --skip-ui-build' + $hostIpsArg),
     # Make sure Caddy serves the current files (also repairs a stale mount from an older update).
     'printf "%s\n" "$PW" | sudo -S -p "" docker restart orbit-caddy-1 >/dev/null',
     # syslog-ng reads its bind-mounted config only at start: restart it, but only when the new config is valid.

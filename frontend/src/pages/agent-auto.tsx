@@ -4,6 +4,7 @@
 // now" ask "confirm it's you"; pausing and turning it off never do.
 import { useMemo, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { AlertTriangle, Check, FastForward, Pause, Play, Search, Settings2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { absoluteTime, relativeTime } from '@/lib/format'
@@ -103,6 +104,16 @@ function PlatformBlock({ p, enabled, onChanged }: { p: AutoPlatform; enabled: bo
           </p>
           <p className="text-xs text-muted">
             {run.updated} of {run.devices} devices it decides for run {run.version}
+            {run.pending ? (
+              <>
+                {' ('}
+                {run.pending}{' '}
+                <Link to="/pending" className="font-medium text-link hover:underline">
+                  waiting in Pending
+                </Link>
+                {')'}
+              </>
+            ) : null}
             {run.next_step_at ? (
               <>
                 {' · '}next step{' '}

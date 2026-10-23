@@ -481,6 +481,16 @@ class AntivirusBriefOut(BaseModel):
     # ok / outdated / off; none = the agent reported no antivirus product; not_reported = no security report yet.
     state: AntivirusState
     name: str | None = None
+    # none = Windows Defender only (or no product); may_block = another product is on and may block PC Helper.
+    # (The device page also has "blocked", which needs the PC's last update result: not loaded for the list.)
+    risk: Literal["none", "may_block"] = "none"
+
+
+class SpecsOut(BaseModel):
+    """The list's "PC specs" column: one short line, and the full details for the hover."""
+
+    line: str
+    details: list[str] = []
 
 
 class WindowsActivationOut(BaseModel):
@@ -589,6 +599,11 @@ class DeviceSummary(BaseModel):
     # RDP clients: uses servers of two or more branches (flag), and why the placement rule left it where it is.
     rdp_multi_branch: bool = False
     placement_note: str | None = None
+    # Pending agent devices whose first report is 15+ minutes late: how long they have waited (minutes), and the
+    # approved device with the same name when this looks like its leftover (views.summaries, live 23 Oct 2026).
+    first_report_wait_minutes: int | None = None
+    leftover_of_id: int | None = None
+    leftover_of_name: str | None = None
     # Pending agent devices that replaced an RDP-connected PC record: the room that record had (the Pending
     # page pre-selects it; approval stays manual). See rdp_clients.carried_rooms.
     suggested_room_id: int | None = None
@@ -605,6 +620,7 @@ class DeviceSummary(BaseModel):
     ram_gb: float | None = None
     storage_total_gb: float | None = None  # sum of the fixed disks
     storage_free_gb: float | None = None
+    specs: SpecsOut | None = None  # request 161: "Core i5-10400 · 8 GB RAM · 256 GB SSD · Windows 10 Pro"
     antivirus: AntivirusBriefOut | None = None
     windows_activation: WindowsActivationOut | None = None
     # Connected monitors: the EDID count from orbit.inventory, else the most screens any signed-in session reports
@@ -1246,7 +1262,19 @@ class IdentityResolveIn(BaseModel):
     claim_id: int | None = None
 
 
+class AvRiskOut(BaseModel):
+    """Request 139: the antivirus on this PC and what it may do to PC Helper."""
+
+    name: str
+    known_product_id: str | None = None
+    third_party: bool = True
+    risk: Literal["none", "may_block", "blocked"] = "may_block"
+    seen_at: Ts | None = None
+    last_error: str | None = None
+
+
 class DeviceDetail(DeviceSummary):
+    av_risk: AvRiskOut | None = None  # null = no antivirus reported
     windows_activation: WindowsActivationDetailOut | None = None  # the list's {status, channel} plus the details
     hardware: HardwareOut
     os: OsOut

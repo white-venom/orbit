@@ -67,6 +67,10 @@ RULES: list[Rule] = [
     # it (also by itself, app/monitoring_autofix.py). And an Orbit Doctor check that reached its 24-hour back-off.
     Rule("health.updater_never", "PC Helper never checked in", "warning", "Orbit health"),
     Rule("health.doctor_backoff", "Orbit Doctor could not repair something for a day", "warning", "Orbit health"),
+    Rule("health.autofix_stuck", "Self-repair can't fix this PC", "warning", "Orbit health"),
+    # Request 148: the Orbit server's CPU, RAM or disk, or a drive of the PC that runs it, is at a red level
+    # (app/orbit_server.py; the Overview's "Orbit server" card).
+    Rule("health.orbit_server", "Orbit server short of CPU, RAM or disk space", "critical", "Orbit health"),
     # T1b: the automatic agent update paused itself (failures, or a PC refused the package); app/agent_auto.py.
     Rule("agent.update_paused", "Automatic agent update paused itself", "warning", "Orbit health"),
     # 22 Oct 2026: a run whose pilot PCs have all been off for 6 hours (it would wait forever without a word).
@@ -75,6 +79,8 @@ RULES: list[Rule] = [
     # the PC Helper (tray) or the session helper ended again and again in one user's session.
     Rule("agent.service_stopped", "Orbit service stopped or disabled on a PC", "warning", "Orbit health"),
     Rule("agent.helper_ended", "PC Helper ended again and again", "warning", "Orbit health"),
+    # Request 149: Orbit's own server errors pile up (app/server_errors.py; Admin > Server errors).
+    Rule("health.server_errors", "Orbit server errors pile up", "warning", "Orbit health"),
 ]
 HEALTH_GROUP = "Orbit health"
 HEALTH_RULES = [r.id for r in RULES if r.group == HEALTH_GROUP]
@@ -302,7 +308,7 @@ def _event_alert(db: Session, ev: Any, d: Any) -> bool:
 
         name = _usb_name(detail, ev.title)
         cls = str(detail.get("class") or "storage")  # an old 0.2.4 row has no class: it was a drive
-        if detail.get("class") and is_hub(detail, ev.title):
+        if is_hub(detail, ev.title if not detail.get("name") and not detail.get("model") else None):
             return False  # O79: a hub or composite parent is part of the PC (Events tab only)
         ident = detail.get("serial") or (
             f"{detail['vid']}:{detail['pid']}" if detail.get("vid") and detail.get("pid") else None
@@ -734,21 +740,20 @@ def _remote_link_alerts_inner(db: Session, devices: list[Any], now: datetime) ->
 
 
 def close_usb_hub_alerts(db: Session, now: datetime) -> int:
-    """O79, once: close the open "USB device plugged in" alerts of hubs and composite parents raised before the rule
-    skipped them. Returns how many were closed (0 after the first run)."""
-    from .usb_events import HUB_CLEANUP_REASON, HUB_CLEANUP_SETTING, is_hub
+    """O79: close the open "USB device plugged in" alerts of hubs and composite parents (raised before the rule skipped
+    them, or by an older agent without a device class). Runs at every evaluation, so none stays open. Judged by the
+    device's own name in the alert detail, never by the alert title (it carries the PC's name). Returns how many were
+    closed."""
+    from .usb_events import HUB_CLEANUP_REASON, is_hub
 
-    if db.get(AppSetting, HUB_CLEANUP_SETTING) is not None:
-        return 0
     n = 0
     rules = ("usb.peripheral", "usb.offline_plug")
     for a in db.scalars(select(Alert).where(Alert.rule.in_(rules), Alert.status.in_(OPEN))):
         detail = a.detail if isinstance(a.detail, dict) else {}
-        if detail.get("class") and is_hub(detail, a.title):
+        if is_hub(detail):
             a.status, a.resolved_at, a.resolved_by = "resolved", now, "auto"
             a.resolve_reason = HUB_CLEANUP_REASON
             n += 1
-    db.add(AppSetting(key=HUB_CLEANUP_SETTING, value={"at": now.isoformat(), "closed": n}, updated_by="alerts"))
     db.flush()
     if n:
         log.info("closed %d open USB hub alerts (O79)", n)

@@ -298,11 +298,11 @@ async function emptyOffice(page: Page) {
     // Placement chip: a PC that was never checked (the chip stays hidden).
     if (path === `/devices/${FRESH_PC.id}/placement/chip`)
       return route.fulfill({ json: { device_id: FRESH_PC.id, status: 'unknown', snoozed: false, headline: '', last_checked_at: null } })
-    // The outside door card: a PC that never used the door.
+    // The outside door card: switched off (the default since 23 Oct 2026), so the device page shows no card.
     if (path === `/devices/${FRESH_PC.id}/door`)
       return route.fulfill({
         json: {
-          state: 'none', blocked: false, blocked_at: null, blocked_by: null, blocked_reason: null, last_used_at: null,
+          enabled: false, state: 'none', blocked: false, blocked_at: null, blocked_by: null, blocked_reason: null, last_used_at: null,
           last_ip: null, tunnels_open: 0, certificates: [], can_revoke: false, can_allow: false,
         },
       })

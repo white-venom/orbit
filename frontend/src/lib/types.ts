@@ -212,6 +212,11 @@ export interface DeviceSummary {
   rdp_multi_branch?: boolean
   /** Why the placement rule left an RDP client where it is (e.g. "Connects to S1 (serves Branch 1) — choose a room"). */
   placement_note?: string | null
+  /** Pending agent PCs whose first report is 15+ minutes late: how long they have waited, in minutes. */
+  first_report_wait_minutes?: number | null
+  /** ...and the approved device with the same name when the row looks like its leftover (an old Zabbix host). */
+  leftover_of_id?: number | null
+  leftover_of_name?: string | null
   /** Pending agent PCs that replaced an RDP-connected PC record: that record's room (Pending pre-selects it). */
   suggested_room_id?: number | null
   /** False when all the device's IPs are in trading networks: "LAN only" is then normal (neutral). */
@@ -228,6 +233,7 @@ export interface DeviceSummary {
   /** Sum of the fixed disks. */
   storage_total_gb?: number | null
   storage_free_gb?: number | null
+  specs?: PcSpecs | null
   antivirus?: AntivirusBrief | null
   windows_activation?: WindowsActivation | null
   /** Connected monitors: the EDID count, else the most screens any session reports; null = not known (older backends: missing). */
@@ -337,6 +343,14 @@ export type AntivirusState = 'ok' | 'outdated' | 'off' | 'none' | 'not_reported'
 export interface AntivirusBrief {
   state: AntivirusState
   name: string | null
+  /** may_block = another product than Windows Defender is on (older backends: missing). */
+  risk?: 'none' | 'may_block'
+}
+
+/** The Devices list's "PC specs" column: a short line, and the full details for the hover. */
+export interface PcSpecs {
+  line: string
+  details: string[]
 }
 
 export type ActivationStatus = 'licensed' | 'unlicensed' | 'grace' | 'notification' | 'unknown'
@@ -674,6 +688,8 @@ export interface DeviceDetail extends DeviceSummary {
   replaced_by?: { id: number; hostname: string; discovered_by: DiscoveredBy } | null
   /** Open identity alerts: another agent says it is this device (security review D1). Empty = nothing to decide. */
   identity_claims?: IdentityClaim[]
+  /** Request 139: the antivirus on this PC and what it may do to PC Helper; null = none reported. */
+  av_risk?: import('./antivirus').AvRisk | null
   /** Phase 2b: what Orbit Setup (or the PC's "Change details") last sent; null = none. */
   enrollment?: DeviceEnrollment | null
   /** Can Orbit wake it again after a Sleep (lib/wake.ts); null / missing = not a PC or server with the agent. */

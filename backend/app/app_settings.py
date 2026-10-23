@@ -99,6 +99,10 @@ DEFAULTS: dict[str, Any] = {
     # Request 101: placement by room IP ranges (Placement page, super admins, "confirm it's you"). Off: the IP-range
     # rule raises no wrong-room alert and moves nothing; the other placement signals keep working.
     "placement.use_ip_ranges": True,
+    # The outside door (request 71, app/door.py). Off since 23 Oct 2026: the firewall team refused the port-forward and
+    # the office networks reach Orbit by LAN cable (request 137). Off: no door certificates or tunnels, no log reading,
+    # no new attempt counts, blocks or alerts, and the panels are hidden. Settings > Outside door (super admins).
+    "door.enabled": False,
 }
 
 

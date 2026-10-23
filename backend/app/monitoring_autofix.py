@@ -34,6 +34,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from . import update_hold
 from .agent_updates import market_hold
 from .alerts import OPEN
 from .linux import is_linux
@@ -119,13 +120,151 @@ def due(tries: list[str], now: datetime) -> bool:
     return not times or now - max(times) >= RETRY_AFTER
 
 
-def next_step(rule: str, mine: dict[str, list[str]], last_repair: datetime | None, now: datetime) -> str | None:
-    """The step this alert takes now (restart | repair), or None (waiting, or every step was tried)."""
+# Stop on repeated identical failures (0.6.18, after WIN-LPVG9A2P1IB retried 11 times, 22-23 Oct): a step that fails
+# twice in a row with the same error stops for that PC, and ONE clear health alert (health.autofix_stuck) says what to
+# do. The record lives in STUCK_SETTING {"<device id>:<step>": {...}} and outlives the alert it was for (alerts
+# close and reopen while the PC stays broken). It ends when the PC changed (restarted, new PC Helper version, someone pressed
+# the same button by hand) or after STUCK_FOR.
+STUCK_SETTING = "alerts.autofix_stuck"
+STUCK_RULE = "health.autofix_stuck"
+STUCK_AFTER = 2  # the same failure this many times in a row
+STUCK_FOR = timedelta(hours=24)
+MANUAL_ACTION = {RESTART: ACTION, REPAIR: "agent.repair_helper"}
+NEXT_STEP_TEXT = {
+    RESTART: (
+        "restart the PC after office hours (a stuck Orbit Monitor only goes away at a restart); Orbit tries again by "
+        "itself after that, or in 24 hours"
+    ),
+    REPAIR: (
+        "press Repair PC Helper on the PC's page and read the job result, or look at the PC; Orbit tries again by "
+        "itself in 24 hours"
+    ),
+}
+
+
+def _short(said: str) -> str:
+    text = " ".join((said or "").split())
+    return (text or "no answer from the PC")[:200]
+
+
+def _error_key(said: str) -> str:
+    from .agent_auto import error_key
+
+    return error_key(said)
+
+
+def note_result(
+    stuck: dict[str, Any], d: Device, step: str, ok: bool, said: str, now: datetime
+) -> dict[str, Any] | None:
+    """Keep the failure record of one step on one PC; returns the entry when this try made it stop (else None)."""
+    key = f"{d.id}:{step}"
+    if ok:
+        stuck.pop(key, None)
+        return None
+    ek = _error_key(said)
+    prev = stuck.get(key)
+    count = int(prev.get("count") or 0) + 1 if prev and prev.get("error") == ek else 1
+    entry = {
+        "device_id": d.id,
+        "step": step,
+        "error": ek,
+        "text": _short(said),
+        "count": count,
+        "at": iso(now),
+        "stopped": count >= STUCK_AFTER,
+        "boot": update_hold.boot_of(d),
+        "agent": d.agent_version,
+    }
+    stuck[key] = entry
+    return entry if entry["stopped"] and not (prev and prev.get("stopped")) else None
+
+
+def _changed_since(db: Session, d: Device, e: dict[str, Any], now: datetime) -> bool:
+    """Whether the PC changed since the failure record was written (so a new try is worth it)."""
+    at = parse_ts(str(e.get("at") or ""))
+    if at is None or now - as_utc(at) >= STUCK_FOR:
+        return True
+    old_boot, new_boot = e.get("boot"), update_hold.boot_of(d)
+    if old_boot and new_boot and not update_hold._same_boot(old_boot, new_boot):
+        return True
+    if e.get("agent") and d.agent_version and e.get("agent") != d.agent_version:
+        return True
+    action = MANUAL_ACTION.get(str(e.get("step")))
+    if action is None:
+        return False
+    by_hand = db.scalar(
+        select(AuditLog.id)
+        .where(
+            AuditLog.action == action,
+            AuditLog.target_id == d.id,
+            AuditLog.username != AUTOFIX_USER,
+            AuditLog.at > as_utc(at),
+        )
+        .limit(1)
+    )
+    return by_hand is not None
+
+
+def release_stuck(db: Session, stuck: dict[str, Any], now: datetime) -> bool:
+    """Drop the records whose PC changed (or that are old enough); True when something was dropped."""
+    gone = False
+    for key in list(stuck):
+        e = stuck[key]
+        d = db.get(Device, int(e.get("device_id") or 0)) if isinstance(e, dict) else None
+        if d is None or d.retired_at is not None or _changed_since(db, d, e, now):
+            del stuck[key]
+            gone = True
+    return gone
+
+
+def stuck_alerts(db: Session, devices: list[Device], now: datetime) -> dict[str, dict[str, Any]]:
+    """The health.autofix_stuck alerts wanted now: one per PC with a stopped step."""
+    row, stuck = _load(db, STUCK_SETTING)
+    by_id = {d.id: d for d in devices}
+    want: dict[str, dict[str, Any]] = {}
+    for e in stuck.values():
+        if not isinstance(e, dict) or not e.get("stopped"):
+            continue
+        d = by_id.get(int(e.get("device_id") or 0))
+        if d is None or _changed_since(db, d, e, now):
+            continue
+        step = str(e.get("step"))
+        word = "restarting its Orbit services" if step == RESTART else "repairing PC Helper"
+        want[f"autofix_stuck:{d.id}"] = dict(
+            severity="warning",
+            title=f"{d.hostname}: self-repair can't fix this"[:255],
+            summary=(
+                f"{d.hostname}: self-repair can't fix this (tried {e.get('count')} times): {e.get('text')}. "
+                f"Next step: {NEXT_STEP_TEXT.get(step, 'a person has to look at the PC')}."
+            )[:1000],
+            detail={
+                "step": step,
+                "tries": e.get("count"),
+                "last_error": e.get("text"),
+                "last_try_at": e.get("at"),
+                "tried": word,
+            },
+            device_id=d.id,
+            room_id=d.room_id,
+            at=now,
+        )
+    return want
+
+
+def next_step(
+    rule: str,
+    mine: dict[str, list[str]],
+    last_repair: datetime | None,
+    now: datetime,
+    skip: frozenset[str] = frozenset(),
+) -> str | None:
+    """The step this alert takes now (restart | repair), or None (waiting, or every step was tried). Steps in `skip`
+    (stopped after repeated identical failures) are left out, so the ladder moves on to the next one."""
     steps = LADDER.get(rule, ())
     restarts = _times(mine.get(RESTART, []))
-    if RESTART in steps and len(restarts) < MAX_RESTARTS:
+    if RESTART in steps and RESTART not in skip and len(restarts) < MAX_RESTARTS:
         return RESTART if due(mine.get(RESTART, []), now) else None
-    if REPAIR in steps and not mine.get(REPAIR):
+    if REPAIR in steps and REPAIR not in skip and not mine.get(REPAIR):
         if restarts and now - max(restarts) < REPAIR_AFTER:
             return None
         if last_repair is not None and now - last_repair < REPAIR_EVERY:
@@ -165,6 +304,7 @@ def _restart(db: Session, mesh: Any, d: Device) -> tuple[bool, str]:
         ok, said = parse(result)
         if not said and not ok:
             said = result.error or "The PC gave no answer"
+        update_hold.note_sidestep(db, d, said, AUTOFIX_USER, utcnow())  # a side-step holds PC Helper updates
     except MeshError as exc:
         ok, said = False, str(exc)[:200]
     except Exception:  # one PC's trouble never stops the others
@@ -206,6 +346,10 @@ def run_once(db: Session, mesh: Any, now: datetime | None = None, settings: Any 
     for k in [k for k, v in repairs.items() if (t := parse_ts(str(v))) is None or now - as_utc(t) >= REPAIR_EVERY]:
         del repairs[k]
         changed = True
+    stuck_row, stuck = _load(db, STUCK_SETTING)
+    if release_stuck(db, stuck, now):
+        changed = True
+    stuck_changed = False
     sent = 0
     busy = updating_ids(db, [a.device_id for a in alerts if a.device_id is not None], now)
     for alert in sorted(alerts, key=lambda a: a.id):
@@ -216,7 +360,8 @@ def run_once(db: Session, mesh: Any, now: datetime | None = None, settings: Any 
             continue
         mine = tries.get(alert.key) or {RESTART: [], REPAIR: []}
         last = parse_ts(str(repairs.get(str(d.id)) or ""))
-        step = next_step(alert.rule, mine, as_utc(last) if last else None, now)
+        stopped = frozenset(s for s in (RESTART, REPAIR) if (stuck.get(f"{d.id}:{s}") or {}).get("stopped"))
+        step = next_step(alert.rule, mine, as_utc(last) if last else None, now, stopped)
         if step is None:
             continue
         link = mesh_link(db, d)
@@ -242,6 +387,18 @@ def run_once(db: Session, mesh: Any, now: datetime | None = None, settings: Any 
                 repairs[str(d.id)] = iso(now)
         mine = {**mine, step: [*mine.get(step, []), iso(now)]}
         tries[alert.key] = mine
+        stopped_now = note_result(stuck, d, step, ok, said, now)
+        stuck_changed = True
+        if stopped_now is not None:
+            db.add(
+                Event(
+                    severity="warning",
+                    kind="monitoring_autofix",
+                    title=(f"{d.hostname}: self-repair stopped after {stopped_now['count']} identical failures")[:255],
+                    device_id=d.id,
+                    room_id=d.room_id,
+                )
+            )
         changed = True
         sent += 1
         n = len(mine[step])
@@ -277,6 +434,8 @@ def run_once(db: Session, mesh: Any, now: datetime | None = None, settings: Any 
     if changed:
         _save(db, row, TRIES_SETTING, tries, now)
         _save(db, rep_row, REPAIRS_SETTING, repairs, now)
+    if changed or stuck_changed:
+        _save(db, stuck_row, STUCK_SETTING, stuck, now)
     db.commit()
     return sent
 
@@ -303,6 +462,15 @@ async def autofix_loop(
             except Exception:
                 db.rollback()
                 log.exception("old MeshCentral node clean-up failed")
+        if settings is not None:
+            with factory() as db:  # request 152: Dashboard PCs still waiting (or failed): one try per PC per 30 minutes
+                try:
+                    from . import dashboard_pcs
+
+                    dashboard_pcs.run_once(db, mesh, settings)
+                except Exception:
+                    db.rollback()
+                    log.exception("Dashboard PCs: the retry round failed")
 
     while not stop.is_set():
         with contextlib.suppress(TimeoutError):  # first pass a few minutes after start-up (Zabbix data settles)

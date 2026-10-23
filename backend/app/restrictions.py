@@ -44,7 +44,7 @@ import logging
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from time import monotonic
 from typing import Any
 
@@ -64,6 +64,7 @@ from .models import (
     RestrictionAssignment,
     RestrictionBlocked,
     RestrictionDeviceStatus,
+    RestrictionEnforce,
     RestrictionException,
     RestrictionProfile,
     RestrictionState,
@@ -848,7 +849,27 @@ class Effective:
     profile_id: int | None
     profile_name: str
     source: str
-    settings: dict[str, dict[str, Any]]  # every applicable setting: {mode, value, ssids?, source}
+    settings: dict[str, dict[str, Any]]  # every applicable setting: {mode, value, ssids?, source, held?}
+    enforce_on: bool = False  # "Enforce the blocks on this PC" is on (else every Enforce setting reports only)
+
+
+# "Always (until I end it)" for unlocks and exceptions (request 159): stored as this far end time, so every check
+# (active now, the PC's own clock, clean-up) works unchanged and the PC gets a real time in its policy.
+ALWAYS = datetime(2100, 1, 1, tzinfo=UTC)
+
+
+def is_always(t: datetime | None) -> bool:
+    return t is not None and as_utc(t) >= ALWAYS
+
+
+def until_text(t: datetime) -> str:
+    """For audit entries: "always" or the ISO time."""
+    return "always" if is_always(t) else as_utc(t).isoformat()
+
+
+def enforce_active(row: RestrictionEnforce | None, now: datetime) -> bool:
+    """The PC is switched to enforce: a row, and its optional end not reached."""
+    return row is not None and (row.until is None or as_utc(row.until) > now)
 
 
 @dataclass
@@ -868,6 +889,8 @@ class PolicyContext:
     # Devices whose agent reports the record-only settings (RECORD_ONLY): only they get them in their policy, so an
     # older engine never logs "unknown setting" for them. A new engine reports every setting it knows, mode off too.
     capable: dict[str, frozenset[int]] = field(default_factory=dict)
+    # Report only by default (user, 23 Oct 2026): the PCs switched to "Enforce the blocks on this PC".
+    enforce: dict[int, RestrictionEnforce] = field(default_factory=dict)
 
     @classmethod
     def load(cls, db: Session, now: datetime | None = None, device_ids: Iterable[int] | None = None) -> PolicyContext:
@@ -881,11 +904,16 @@ class PolicyContext:
         exceptions: dict[int, list[RestrictionException]] = {}
         unlocks: dict[int, list[RestrictionUnlock]] = {}
         capable: dict[str, set[int]] = {k: set() for k in REPORTED_FIRST}
+        enforce: dict[int, RestrictionEnforce] = {}
         chunks = [ids[i : i + 500] for i in range(0, len(ids), 500)] if ids is not None else [None]
         for chunk in chunks:
             eq = exq.where(RestrictionException.device_id.in_(chunk)) if chunk is not None else exq
             uq = unq.where(RestrictionUnlock.device_id.in_(chunk)) if chunk is not None else unq
             cq = capq.where(RestrictionState.device_id.in_(chunk)) if chunk is not None else capq
+            fq = select(RestrictionEnforce)
+            fq = fq.where(RestrictionEnforce.device_id.in_(chunk)) if chunk is not None else fq
+            for f in db.scalars(fq):
+                enforce[f.device_id] = f
             for e in db.scalars(eq):
                 exceptions.setdefault(e.device_id, []).append(e)
             for u in db.scalars(uq.order_by(RestrictionUnlock.until)):
@@ -904,7 +932,12 @@ class PolicyContext:
             market=market_open_now(db, now),
             never_block=never_block_sites(db),
             capable={k: frozenset(v) for k, v in capable.items()},
+            enforce=enforce,
         )
+
+    def enforced(self, d: Device) -> bool:
+        """The PC is switched to "Enforce the blocks on this PC" (and its end, if any, not reached)."""
+        return enforce_active(self.enforce.get(d.id), self.now)
 
     def sends(self, key: str, d: Device) -> bool:
         """The setting goes into this device's policy: every one, except a record-only setting or the hotspot the
@@ -953,7 +986,17 @@ class PolicyContext:
                 "exception_until": e.until,
                 "exception_by": e.created_by,
             }
-        return Effective(profile_id, profile.name if profile is not None else "", source, settings)
+        # Report only by default (user, 23 Oct 2026): an Enforce setting enforces only on a PC switched to "Enforce
+        # the blocks on this PC", whatever gives it (default, branch, room, RDP servers, its own profile or an
+        # exception). Every other PC gets it as Report only with the same value; `held` marks what would enforce.
+        # The policy, its version, the dashboard's "required" state and the compliance view all read this.
+        on = self.enforced(d)
+        if not on:
+            for s in settings.values():
+                if s["mode"] == "enforce":
+                    s["mode"] = "report"
+                    s["held"] = True
+        return Effective(profile_id, profile.name if profile is not None else "", source, settings, on)
 
     def trading(self, d: Device) -> bool:
         return on_trading_network(d, self.index)
@@ -2031,9 +2074,12 @@ def seed_demo(db: Session, now: datetime | None = None) -> None:
                 updated_at=now - timedelta(days=2),
             )
         )
+    devices = [d for d in by_name.values() if applies_to(d)]
+    # The demo pilot: its PCs are switched to "Enforce the blocks on this PC" (a real install starts with none).
+    for d in devices:
+        db.add(RestrictionEnforce(device_id=d.id, reason="Demo pilot", set_by="admin", set_at=now - timedelta(days=3)))
     db.flush()
 
-    devices = [d for d in by_name.values() if applies_to(d)]
     ctx = PolicyContext.load(db, now)
     unlock_host = by_name.get("HO-R2-PC04")
     if unlock_host is not None:

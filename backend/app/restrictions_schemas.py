@@ -285,7 +285,8 @@ class ExceptionIn(BaseModel):
     items: list[str] | None = Field(default=None, max_length=200)  # remote_tools / cloud_drives; None = every program
     custom: list[CustomProgram] = Field(default_factory=list, max_length=60)
     note: str = Field(min_length=1, max_length=255)
-    until: Ts  # required: when the exception ends (at most 30 days from now); then the profile applies again
+    until: Ts | None = None  # when the exception ends (at most 30 days from now); then the profile applies again
+    always: bool = False  # no end (request 159): it stays until someone removes it
 
 
 class ExceptionOut(BaseModel):
@@ -315,6 +316,7 @@ class UnlockIn(BaseModel):
     setting: str = Field(max_length=32)
     minutes: int | None = Field(default=None, ge=1, le=24 * 60)
     until: Ts | None = None  # instead of minutes: an end time
+    always: bool = False  # no end (request 159): unlocked until someone ends it
     reason: str = Field(min_length=1, max_length=500)
 
 
@@ -407,6 +409,7 @@ class DeviceSettingOut(BaseModel):
     checked_at: Ts | None
     unlock_id: int | None
     unlocked_until: Ts | None
+    held: bool = False  # the profile says Enforce; this PC reports only (it is not switched to enforce)
 
 
 class HistoryOut(BaseModel):
@@ -473,6 +476,30 @@ class DeviceRestrictionsOut(BaseModel):
     can_unlock: bool
     silent_since: Ts | None = None  # state "silent": its last report (it went quiet after a drift)
     silent_detail: str | None = None  # what that means and what to do, in plain English
+    enforce: EnforceOut | None = None  # "Enforce the blocks on this PC": on (None: report only)
+    can_enforce: bool = False  # a super admin may switch it
+
+
+class EnforceIn(BaseModel):
+    reason: str = Field(max_length=500)
+    until: Ts | None = None  # optional end: then the PC reports only again
+
+
+class EnforceOut(BaseModel):
+    device_id: int
+    hostname: str
+    on: bool  # switched on and its end not reached
+    profile_id: int | None = None
+    profile: str | None = None
+    held: list[str] = Field(default_factory=list)  # the settings it enforces (or would enforce when switched on)
+    reason: str | None = None
+    until: Ts | None = None
+    set_by: str | None = None
+    set_at: Ts | None = None
+
+
+class EnforceList(BaseModel):
+    items: list[EnforceOut]
 
 
 class ApplyIn(BaseModel):

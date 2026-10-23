@@ -21,7 +21,7 @@ server never sees it in clear text, and deletes even the encrypted copy as soon 
    sign**.
 3. **Confirm it's you**: Orbit asks for your admin password only when your last confirmation (a few minutes) has run
    out. Then the steps tick off live (a few minutes): get the code from main → build Orbit Setup → sign the release →
-   upload and check it → Orbit Setup to the Orbit server → the public page.
+   upload and check it → Orbit Setup to the Orbit server → the public page. The public page is best effort: if Vercel fails (for example the CLI is not logged in) the release still succeeds and the step shows "the public setup page was not updated: <reason>; run infra\tools\Publish-OrbitSetupSite.ps1 by hand". Set `"no_public_page": true` in the signer settings (`orbit-signer.json`) to turn it off. The same applies to `New-OrbitSetupExe.ps1 -Upload` / `-UploadOnly` run by hand (switch `-NoPublicPage`).
 4. **Done**: choose **Upload only** (nothing changes on the PCs) or **Roll out to all PCs** (the new version for new
    installs, then automatic updates take it to every PC, pilot devices first).
 

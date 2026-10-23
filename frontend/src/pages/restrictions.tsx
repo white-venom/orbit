@@ -15,6 +15,7 @@ import {
   countdown,
   DEVICE_STATE_FILTERS,
   deviceStateView,
+  isAlways,
   MODE_HELP,
   MODE_LABEL,
   parseSiteText,
@@ -41,6 +42,7 @@ import {
   type RestrictionsSummary,
   type Unlock,
 } from '@/lib/restrictions'
+import { EnforcedOn } from '@/components/enforce-switch'
 import { PcUserLine } from '@/components/pc-name'
 import { Button } from '@/components/ui/button'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
@@ -460,11 +462,15 @@ function ProfileDialog({ catalog, profile, onClose }: { catalog: CatalogSetting[
                     ) : null}
                   </div>
                 ) : null}
+                {st.mode === 'enforce' ? (
+                  <p className="text-xs text-warn">Enforces only on PCs you switch on; the others report.</p>
+                ) : null}
                 <span className="sr-only">{MODE_HELP[st.mode]}</span>
               </li>
             )
           })}
         </ul>
+        {profile ? <EnforcedOn profileId={profile.id} /> : null}
         {error ? (
           <p role="alert" className="text-sm text-crit">
             {error}
@@ -1000,8 +1006,8 @@ function UnlocksTab() {
       sort: (u) => u.until,
       cell: (u) => (
         <span className="flex flex-col">
-          <span className="text-text">{absoluteTime(u.until)}</span>
-          <span className="text-xs text-subtle">{countdown(u.until, now)}</span>
+          <span className="text-text">{isAlways(u.until) ? 'Always' : absoluteTime(u.until)}</span>
+          <span className="text-xs text-subtle">{isAlways(u.until) ? 'until ended' : countdown(u.until, now)}</span>
         </span>
       ),
     },
@@ -1027,7 +1033,7 @@ function UnlocksTab() {
         <span className="flex flex-col">
           <span className="text-text">{absoluteTime(u.starts_at)}</span>
           <span className="text-xs text-subtle">
-            {u.ended_at ? `ended early ${absoluteTime(u.ended_at)} by ${u.ended_by}` : `until ${absoluteTime(u.until)}`}
+            {u.ended_at ? `ended early ${absoluteTime(u.ended_at)} by ${u.ended_by}` : isAlways(u.until) ? 'always' : `until ${absoluteTime(u.until)}`}
           </span>
         </span>
       ),

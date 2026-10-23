@@ -6,6 +6,8 @@ import { loginBody, REMEMBER_LABEL, rememberHint, signInApi } from '@/lib/sign-i
 import { Button } from '@/components/ui/button'
 import { Checkbox, Field, Input } from '@/components/ui/form'
 import { PasswordInput } from '@/components/ui/password-input'
+import { SetupThisPc } from '@/components/setup-this-pc'
+import { openedByIp } from '@/lib/setup-this-pc'
 
 export function LoginPage() {
   const qc = useQueryClient()
@@ -153,6 +155,11 @@ export function LoginPage() {
           </div>
         </form>
         <p className="mt-4 text-center text-xs text-subtle">Access from the office LAN or VPN only. Every action is logged.</p>
+        {openedByIp() ? (
+          <div className="mt-4 rounded-md border border-border bg-surface p-3">
+            <SetupThisPc lead="Opened by IP address? This PC may not know the Orbit names yet, so https://orbit:8443 and remote view won't open here." />
+          </div>
+        ) : null}
       </div>
     </div>
   )

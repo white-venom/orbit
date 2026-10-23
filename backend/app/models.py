@@ -993,6 +993,21 @@ class RestrictionException(Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
 
+class RestrictionEnforce(Base):
+    """The switch "Enforce the blocks on this PC" (user, 23 Oct 2026): a profile's Enforce settings take effect only
+    on the PCs listed here. Every other PC gets each Enforce setting as Report only (PolicyContext.effective).
+    `until` is optional: after it the PC reports only again."""
+
+    __tablename__ = "restriction_enforce"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id", ondelete="CASCADE"), unique=True)
+    reason: Mapped[str] = mapped_column(String(500), default="")
+    until: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    set_by: Mapped[str] = mapped_column(String(64), default="")
+    set_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
 class RestrictionUnlock(Base):
     """One setting switched off on one device for a time, with a reason. The PC ends it on its own clock at `until`;
     `ended_at` is set when someone ends it early."""
@@ -1292,3 +1307,51 @@ class ReleaseSignJob(Base):
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True, index=True)
     # The upload's answer (version, key id, installer SHA-256, used for new installs) once the release is stored.
     result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
+
+class ServerError(Base):
+    """Request 149: one row per kind of server error (app/server_errors.py), grouped by a fingerprint (the error type,
+    its message without numbers, ids or paths, and the top Orbit code frame). Admin > Server errors. Only the last
+    traceback and the last request's method and path are kept: never a query string, body, header or cookie.
+    status: open | resolved (a resolved error that comes back opens again). recent: {epoch minute: count} for the last
+    hour (the "Orbit health" alert counts it)."""
+
+    __tablename__ = "server_errors"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True)
+    source: Mapped[str] = mapped_column(String(16), default="request")  # request | log
+    exc_type: Mapped[str] = mapped_column(String(200), default="")
+    message: Mapped[str] = mapped_column(String(1000), default="")
+    location: Mapped[str] = mapped_column(String(300), default="")  # the top Orbit code frame: "app/x.py:function"
+    logger: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    method: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    path: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    traceback: Mapped[str] = mapped_column(Text, default="")
+    count: Mapped[int] = mapped_column(Integer, default=0)
+    first_seen: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_seen: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    recent: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class DashboardPc(Base):
+    """Request 152 (0041): a "Dashboard PC": Orbit keeps the hosts line and the Orbit root CA on it (on) or takes the
+    root CA off again (off), through MeshCentral as SYSTEM (app/dashboard_pcs.py). One row per device that was ever set.
+    state: waiting (not done yet: offline, or retried after a failure) | ready | failed | off (the CA taken off
+    again)."""
+
+    __tablename__ = "dashboard_pcs"
+
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id", ondelete="CASCADE"), primary_key=True)
+    on: Mapped[bool] = mapped_column(Boolean, default=True)
+    state: Mapped[str] = mapped_column(String(16), default="waiting", index=True)
+    detail: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    for_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # the staff member it was set for
+    for_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    set_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    set_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    tried_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    done_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
