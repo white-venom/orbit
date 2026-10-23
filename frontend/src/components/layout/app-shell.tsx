@@ -7,6 +7,7 @@ import {
   PanelLeftOpen,
   AppWindow,
   Bell,
+  Bug,
   Cable,
   CalendarClock,
   ClipboardList,
@@ -134,6 +135,8 @@ const NAV: { section?: string; items: NavItem[] }[] = [
       { to: '/admin/pc-helper', label: 'Install / update PC Helper', icon: PackagePlus, superOnly: true },
       { to: '/admin/agent-updates', label: 'Agent updates', icon: PackageCheck, superOnly: true },
       { to: '/admin/audit', label: 'Audit log', icon: ScrollText, perm: 'audit.view' },
+      // Request 149: Orbit's own errors, without reading the server's log (pages/server-errors.tsx).
+      { to: '/admin/server-errors', label: 'Server errors', icon: Bug, superOnly: true },
       { to: '/settings', label: 'Settings', icon: Settings },
     ],
   },

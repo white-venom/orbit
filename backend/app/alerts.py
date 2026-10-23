@@ -75,6 +75,8 @@ RULES: list[Rule] = [
     # the PC Helper (tray) or the session helper ended again and again in one user's session.
     Rule("agent.service_stopped", "Orbit service stopped or disabled on a PC", "warning", "Orbit health"),
     Rule("agent.helper_ended", "PC Helper ended again and again", "warning", "Orbit health"),
+    # Request 149: Orbit's own server errors pile up (app/server_errors.py; Admin > Server errors).
+    Rule("health.server_errors", "Orbit server errors pile up", "warning", "Orbit health"),
 ]
 HEALTH_GROUP = "Orbit health"
 HEALTH_RULES = [r.id for r in RULES if r.group == HEALTH_GROUP]

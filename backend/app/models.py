@@ -1292,3 +1292,31 @@ class ReleaseSignJob(Base):
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True, index=True)
     # The upload's answer (version, key id, installer SHA-256, used for new installs) once the release is stored.
     result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
+
+class ServerError(Base):
+    """Request 149: one row per kind of server error (app/server_errors.py), grouped by a fingerprint (the error type,
+    its message without numbers, ids or paths, and the top Orbit code frame). Admin > Server errors. Only the last
+    traceback and the last request's method and path are kept: never a query string, body, header or cookie.
+    status: open | resolved (a resolved error that comes back opens again). recent: {epoch minute: count} for the last
+    hour (the "Orbit health" alert counts it)."""
+
+    __tablename__ = "server_errors"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True)
+    source: Mapped[str] = mapped_column(String(16), default="request")  # request | log
+    exc_type: Mapped[str] = mapped_column(String(200), default="")
+    message: Mapped[str] = mapped_column(String(1000), default="")
+    location: Mapped[str] = mapped_column(String(300), default="")  # the top Orbit code frame: "app/x.py:function"
+    logger: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    method: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    path: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    traceback: Mapped[str] = mapped_column(Text, default="")
+    count: Mapped[int] = mapped_column(Integer, default=0)
+    first_seen: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_seen: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, index=True)
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    recent: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
