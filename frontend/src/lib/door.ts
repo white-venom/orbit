@@ -2,7 +2,7 @@
 // its own certificate (backend app/door.py, docs/setup/outside-door-safety.md). API calls, types and the small rules
 // the Firewalls page panel and the device page card use.
 import { useQuery } from '@tanstack/react-query'
-import { apiDelete, apiGet, apiPost, apiPut } from './api'
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from './api'
 import type { StatusView } from './status'
 import type { Ts } from './types'
 
@@ -43,6 +43,8 @@ export interface DoorGuard {
 }
 
 export interface DoorStatus {
+  /** Switched on in Settings > Outside door. Off (the default since 23 Oct 2026): the panels hide themselves. */
+  enabled: boolean
   ready: boolean
   ca: { fingerprint: string; not_after: Ts; subject: string } | null
   ca_error: string | null
@@ -86,6 +88,7 @@ export interface DoorCertificate {
 export type DeviceDoorState = 'none' | 'active' | 'expired' | 'revoked' | 'revoked_auto'
 
 export interface DeviceDoor {
+  enabled: boolean
   state: DeviceDoorState
   blocked: boolean
   blocked_at: Ts | null
@@ -101,6 +104,10 @@ export interface DeviceDoor {
 
 export const doorApi = {
   status: () => apiGet<DoorStatus>('/door/status'),
+  /** Super admins: the on / off switch (Settings > Outside door). */
+  settings: () => apiGet<{ enabled: boolean }>('/door/settings'),
+  /** Super admins; needs "Confirm it's you" (asked by lib/api.ts). */
+  setEnabled: (enabled: boolean) => apiPatch<{ enabled: boolean }>('/door/settings', { enabled }),
   device: (id: number) => apiGet<DeviceDoor>(`/devices/${id}/door`),
   /** Cuts the PC off at once (no "Confirm it's you": it only takes access away). */
   revoke: (id: number, reason: string) => apiPost<DeviceDoor>(`/devices/${id}/door/revoke`, { reason }),
@@ -115,7 +122,10 @@ export const doorApi = {
 export const useDoorStatus = (enabled = true) =>
   useQuery({ queryKey: ['door-status'], queryFn: doorApi.status, enabled, refetchInterval: 30_000, staleTime: 15_000 })
 
-export const useDeviceDoor = (id: number, enabled = true) =>
+export const useDoorSettings = (enabled = true) =>
+  useQuery({ queryKey: ['door-settings'], queryFn: doorApi.settings, enabled })
+
+export const useDeviceDoor =(id: number, enabled = true) =>
   useQuery({ queryKey: ['device-door', id], queryFn: () => doorApi.device(id), enabled, refetchInterval: 60_000, staleTime: 30_000 })
 
 /** The door as a whole: open (the guard reports), closed (no guard), or not ready (no CA). */

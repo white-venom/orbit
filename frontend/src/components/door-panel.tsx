@@ -144,6 +144,8 @@ export function DoorPanel() {
   const [unblocking, setUnblocking] = useState<DoorBlock | null>(null)
   const s = q.data
   const view = s ? doorView(s) : null
+  // Switched off (the default since 23 Oct 2026, Settings > Outside door): no panel, not even while it loads.
+  if (s ? !s.enabled : !q.isError) return null
   return (
     <section className="mt-6" aria-label="Outside door">
       <Card>
