@@ -2,10 +2,10 @@
 // Keep it current: when an item moves (built -> testing -> live), change its fields and "updated".
 // Status words: "Yes", "In progress", "Not started", "Not needed".
 window.ORBIT_DAY_LIST = {
-  date: '2026-10-23',
-  title: 'Everything asked on 23 Oct 2026',
+  date: '2026-10-24',
+  title: 'Everything asked on 23-24 Oct 2026',
   goal: 'Finish all of it on 23 and 24 Oct, except the items you placed later: the Restrictions rebuild (before Phase 5), Linux same as Windows and Telegram (Phase 5), the security test (the very end).',
-  updated: '2026-10-23 20:05',
+  updated: '2026-10-24 11:00',
   items: [
     { n: 1, ask: 'No certificate warning when opening Orbit by IP', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
     { n: 2, ask: 'Rollout: if one PC fails, skip it, log it, keep going', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
@@ -62,6 +62,9 @@ window.ORBIT_DAY_LIST = {
     { n: 54, ask: 'Settings page: only headings, click one to open it (too cluttered)', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Live in 0.6.20 (request 162)' },
     { n: 55, ask: 'Turn on uninstall without approval while IT is testing', done: 'Yes', testing: 'Not needed', live: 'Yes', where: 'Switched on by you; must go off before the office rollout (BR-46)' },
     { n: 56, ask: 'Close the security holes in the programs Orbit runs', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'MeshCentral 1.3.0 live 19:56 (all 3 critical gone, 16 PCs reconnected); the remaining high ones close as the vendors ship fixes' },
+    { n: 57, ask: 'Antivirus whitelist guides with real screenshots and videos (all common antivirus)', done: 'In progress', testing: 'Not started', live: 'Not started', where: 'Windows 11 test PC with each antivirus; Orbit-side recordings; server 0.6.21 (request 139)' },
+    { n: 58, ask: 'The automatic rollout must not wait for switched-off test PCs', done: 'In progress', testing: 'Not started', live: 'Not started', where: 'Server 0.6.21' },
+    { n: 59, ask: 'Device identity follow-ups (renamed / reinstalled PCs, silent duplicates, Keep current)', done: 'In progress', testing: 'Not started', live: 'Not started', where: 'Server 0.6.21 (O75)' },
     { n: 47, ask: 'VINAY and PANKAJ approved; the 2 leftover rows removed', done: 'Yes', testing: 'Not needed', live: 'Yes', where: 'Done by you' }
   ],
   waiting_on_you: [
