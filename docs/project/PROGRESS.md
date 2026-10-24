@@ -3,21 +3,21 @@
 *Last updated: 2026-10-22 (evening)*
 
 ## Right now
-- **Live: 0.6.19** (`3755077`, 23 Oct ~18:35): the server half of PC Helper 0.7.4. **PC Helper 0.7.4 is on main for the user's signing.** Before: **0.6.18** (`dd13e64`, 23 Oct ~17:12; migrations 0040-0042): everything on Desktop\Orbit-Today.html marked 0.6.18, incl. restrictions Report only by default. Before: **0.6.17** (`b9e89da`, 23 Oct ~11:55; no migration): "Update to latest" on the PC page (#146), fair automatic rollouts (one PC's failure is skipped and listed; the same error on 2 PCs holds, on 3 pauses), the Repair script's schtasks fix, https://<IP> served with the IP's own certificate (no warning). Before: 0.6.16 (22 Oct), 0.6.15, 0.6.14.
-- **PC Helper 0.7.3** (Orbit Doctor) signed by the user on 23 Oct and sent to 18 PCs (Admin > Install / update PC Helper); Zabbix templates imported. 0.7.2 is the version before.
-- **Built, testing:** server **0.6.19 + PC Helper 0.7.4** (`release/0.7.4`: uninstall protection #147, monitor side-step, swap retry, Setup antivirus page + dashboard tick box, instant policy status; + PC specs columns). Was: server **0.6.18** (`release/0.6.18`: Orbit server card #148, rollout count with Pending #150, Server errors page + alert #149 d/e with migration 0040, USB hub alert fix O79, "no pilot online" wording O68, "Checking remote control…" O78, old images cleaned after a deploy #149c).
-- **On main (tools):** secret check before every commit (gitleaks hook), library and image scan `Test-OrbitDependencies.ps1` (#149 a/b). The scan found fixable holes in the stack's images (O105).
-- **Phase 3:** pilot room UG-103 SISL; real-PC checks left (O82).
-- **Recovery:** `Desktop\Orbit-Recover.cmd`; `infra\host\last-good.txt` = `3755077` (0.6.19).
+- **Live: 0.6.22** (`c9d1cb7`, 24 Oct ~15:05; no migration): trace route from the PC, Repair PC Helper / Install by IP certificate-chain fix (every repair since 23 Oct had failed), PC specs + Antivirus columns from 1024 px. Before: **0.6.21** (`8be1de3`, 24 Oct ~13:05; migration 0043): Ping tab (#164), rollout pilot skip, identity follow-ups (O75). Before: 0.6.20 (Settings as headings, #162), 0.6.19, 0.6.18.
+- **PC Helper 0.7.7** signed by the user and rolling out to all PCs since 24 Oct 12:32 (no trading on Saturday): 6 PCs on 0.7.7; the office PCs that are off update when switched on. SERVER and PRIYANSHU-IT (0.2.6) need "Update to latest" again now that the repair works; WIN-LPVG9A2P1IB needs "Hold updates" (O126, O127).
+- **Built, not live:** real antivirus screenshots for 360, K7, Avast and AVG (`feature/139-av-shots`, #139/#163) → server 0.6.23. Finding: AVG blocks PowerShell commands even with the Orbit folders trusted (O128).
+- **Queued:** #165 one ORBIT_MAIN folder for all Orbit code, builds and installers (after 0.6.22).
+- **Phase 3:** pilot room UG-103 SISL; real-PC checks left (O82). Restrictions rebuild before Phase 5 (#160).
+- **Recovery:** `Desktop\Orbit-Recover.cmd`; `infra\host\last-good.txt` = `c9d1cb7` (0.6.22).
 - **Backups:** nightly task "Orbit backup to GitHub (SUJEET)" at 02:30.
-- **RAM:** the user's cap is 12 GB for our session (23 Oct), up to 3 helpers.
+- **RAM:** cap 15 GB for our session today (24 Oct), up to 3 helpers.
 - **Head panel:** `Desktop\Orbit-Progress.html` and `graphify-out/STATUS.md` update by themselves every 2 minutes. **Every open item: `OPEN-ITEMS.md`.**
 
 ## Next steps
-1. 0.6.18: full suites (backend, vitest, Playwright, one at a time), deploy, live checks (the card's Zabbix DB size needs the bootstrap GRANT; the first image clean-up runs).
-2. Watch 0.7.3 reach every PC; WIN-LPVG9A2P1IB and WIN-4MAVCETH9KR repaired by the autofix / Doctor.
-3. Request 149f (tests and scans on GitHub), then the image updates (O105, MeshCentral after hours).
-4. PC Helper 0.7.4 (#147 uninstall protection + the PC warning before "Update to latest"); the user signs it.
+1. Server 0.6.23: merge `feature/139-av-shots`, full suites, deploy.
+2. Watch 0.7.7 reach every PC; SERVER / PRIYANSHU-IT via "Update to latest" (repair fixed in 0.6.22).
+3. #165 the ORBIT_MAIN folder clean-up; then PC Helper 0.7.8 (O126) and the AVG PowerShell finding (O128).
+4. Restrictions rebuild (#160) before Phase 5; Phase 5 with Linux parity last.
 5. Then request 139 (antivirus), O75, the lab checks, firewall control after the firewall team's login, Phase 5 with Linux parity (#151) last, the final test (#121), then the security test (#149g).
 ## Earlier status notes (14 Oct and before; kept for history)
 - **Live now (14 Oct ~16:00): 0.6.0 (`2a406ce` = `main`, includes 0.5.0).** Migrations up to 0035 ran; MeshCentral pinned to 1.2.6 and restarted once. Checks: health 0.6.0 db ok on both host IPs; 6 pages 200; MeshLink OK (14 of 14 approved linked, 6 online); MeshTls OK; MeshCentral custom.js has the session picker. The outside door is **off** as planned (`Test-OrbitDoor.ps1`: only the 4 "door is on" checks fail; port 8444 drops everything without the door guard). The PC part of 0.6.0 waits for PC Helper 0.6.0 (signed 14 Oct 14:29; the user uploads it).
