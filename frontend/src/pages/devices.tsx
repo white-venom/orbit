@@ -647,7 +647,7 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
     sort: (d) => specsSortKey(d),
     cell: (d) =>
       d.specs ? (
-        <Clip text={d.specs.details.length ? d.specs.details.join('\n') : d.specs.line} className="max-w-[20rem]">
+        <Clip text={d.specs.details.length ? d.specs.details.join('\n') : d.specs.line} className="max-w-[16rem]">
           {d.specs.line}
         </Clip>
       ) : (

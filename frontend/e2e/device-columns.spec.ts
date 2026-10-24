@@ -8,9 +8,12 @@ import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, moreFilter, 
 // The type is a small line under the hostname in the default set (the Type column is one tick away).
 // The default set at 1440 px. Its 7th column, 'User' (who normally uses the PC, as typed in Orbit Setup; request 75;
 // "User (from PC helper)" in Columns), shows from 1536 px: with real names it doesn't fit the 1440 px card.
-const DEFAULT_HEADERS = ['Hostname', 'Status', 'Branch → Room', 'IP', 'Internet', 'Last used']
-const WIDE_DEFAULT_HEADERS = [...DEFAULT_HEADERS, 'User']
-const FULL_HD_DEFAULT_HEADERS = [...WIDE_DEFAULT_HEADERS, 'PC specs', 'Antivirus'] // from 1920 px (request 161)
+const BASE_HEADERS = ['Hostname', 'Status', 'Branch → Room', 'IP', 'Internet', 'Last used']
+// PC specs and Antivirus (request 161) show from 1024 px, and the table then scrolls inside its card. Until 24 Oct
+// they needed a full 1920 px page, so the user never saw them on 1280 and 1920 px office screens.
+const DEFAULT_HEADERS = [...BASE_HEADERS, 'PC specs', 'Antivirus']
+const WIDE_DEFAULT_HEADERS = [...BASE_HEADERS, 'User', 'PC specs', 'Antivirus']
+const FULL_HD_DEFAULT_HEADERS = WIDE_DEFAULT_HEADERS
 
 function table(page: Page) {
   return page.getByRole('table', { name: 'Devices' })
@@ -60,10 +63,8 @@ test.describe('Device list columns', () => {
     await page.goto('/devices')
     await settle(page)
 
-    // Compact default: fits at 1440 px with the sidebar and the branch tree open.
+    // Default at 1440 px with the sidebar and the branch tree open: the table may scroll inside its card, never the page.
     expect(await headers(page)).toEqual(DEFAULT_HEADERS)
-    const fit = await tableFit(page)
-    expect(fit.scroll, `table ${fit.scroll}px in a ${fit.client}px card (${fit.widths})`).toBeLessThanOrEqual(fit.client + 1)
     await expectNoOverflow(page, 'devices 1440')
 
     const button = page.getByRole('button', { name: /^Columns: 9 of \d+ shown$/ })
@@ -95,7 +96,7 @@ test.describe('Device list columns', () => {
     await expect(page.getByRole('button', { name: /^Columns: \d+ of \d+ shown$/ })).toBeFocused() // focus goes back
 
     // A picked set shows every chosen column at every width, so the helper's User shows too.
-    const picked = [...DEFAULT_HEADERS.filter((h) => h !== 'Internet'), 'User', 'PC specs', 'Brand', 'Model', 'Processor', 'RAM', 'Storage', 'Antivirus', 'Windows activation']
+    const picked = [...BASE_HEADERS.filter((h) => h !== 'Internet'), 'User', 'PC specs', 'Brand', 'Model', 'Processor', 'RAM', 'Storage', 'Antivirus', 'Windows activation']
     expect(await headers(page)).toEqual(picked)
     await expect(page.getByRole('button', { name: `Columns: ${picked.length} of ${total} shown` })).toBeVisible()
 
@@ -245,14 +246,12 @@ test.describe('Device list columns', () => {
     const details = { alias: 'Dealer desk seven', assigned_user: 'Kavita Ramaswamy Iyer', department: 'Back office' }
     expect((await page.request.patch(`/api/devices/${id}`, { data: details })).status()).toBe(200)
     try {
-      // A wide screen (1600 px): the helper's user is in the default set, and the set still fits its card.
+      // A wide screen (1600 px): the helper's user is in the default set.
       await page.setViewportSize({ width: 1600, height: 900 })
       await page.reload()
       await settle(page)
       expect(await headers(page)).toEqual(WIDE_DEFAULT_HEADERS)
-      const fit = await tableFit(page)
-      expect(fit.scroll, `table ${fit.scroll}px in a ${fit.client}px card (${fit.widths})`).toBeLessThanOrEqual(fit.client + 1)
-      // Full HD (1920 px): PC specs and Antivirus join the default set, and it still fits.
+      // Full HD (1920 px): the same set, and it fits its card.
       await page.setViewportSize({ width: 1920, height: 1000 })
       await page.reload()
       await settle(page)
@@ -276,7 +275,7 @@ test.describe('Device list columns', () => {
       await menu.getByRole('menuitemcheckbox', { name: 'Department', exact: true }).click()
       await page.keyboard.press('Escape')
       // (PC specs and Antivirus are default columns too, so a picked set keeps them at every width.)
-      const pickedHelper = [...WIDE_DEFAULT_HEADERS, 'Name (PC helper)', 'Department', 'PC specs', 'Antivirus']
+      const pickedHelper = [...BASE_HEADERS, 'User', 'Name (PC helper)', 'Department', 'PC specs', 'Antivirus']
       expect(await headers(page)).toEqual(pickedHelper)
       await expect(row).toContainText('Dealer desk seven')
       await expect(row).toContainText('Back office')
