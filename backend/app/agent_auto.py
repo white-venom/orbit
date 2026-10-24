@@ -392,6 +392,8 @@ class RunStats:
     # Failures with no known PC-side cause: (device id, hostname, error key, error text). _group_failures sorts them:
     # alone -> needs_look (logged, skipped); the same error on SAME_ERROR_HOLD+ PCs -> failed (a bad release).
     unexplained: list[tuple[int, str, str, str]] = field(default_factory=list)
+    pilot_off: list[tuple[int, str]] = field(default_factory=list)  # pilots skipped: off for PILOT_OFF_AFTER or more
+    pilot_own: list[tuple[int, str, str]] = field(default_factory=list)  # pilots skipped: the PC's own trouble
     pilot_total: int = 0
     has_pilot: bool = False  # the run began with a pilot stage (else it started at 25 %)
 
@@ -433,6 +435,49 @@ def pc_side_reason(error: str | None, d: Device) -> str | None:
     if _INTERRUPTED.search(text):
         return "the install was cut off on the PC (switched off or restarted during it); it tries again by itself"
     return None
+
+
+IDENTITY_RESET_REASON = "this PC's update identity needs a reset on the Agent updates page"
+PILOT_OFF_AFTER = timedelta(hours=6)  # a pilot with no check-in for this long is "off" and never holds the stage
+
+
+def _skip_pilot(st: RunStats, d: Device, s: AgentUpdateStatus | None, now: datetime) -> bool:
+    """A pilot that has not updated and must not hold the pilot stage: off (no check-in for PILOT_OFF_AFTER) or stuck
+    for a reason the PC caused (identity mismatch, antivirus block, full disk). Recorded in st.pilot_off /
+    st.pilot_own (and st.needs_look). False: it holds the stage like before."""
+    last = as_utc(s.last_check_at) if s is not None and s.last_check_at is not None else None
+    mismatch = (
+        s is not None
+        and s.identity_mismatch_at is not None
+        and (last is None or as_utc(s.identity_mismatch_at) >= last)
+    )
+    own = pc_side_reason(s.error, d) if s is not None and s.status == "failed" and s.error else None
+    if mismatch:
+        own = IDENTITY_RESET_REASON
+    if own is not None:
+        st.pilot_own.append((d.id, d.hostname, own))
+        if not any(x[0] == d.id for x in st.needs_look):
+            st.needs_look.append((d.id, d.hostname, own))
+        return True
+    if last is None or now - last >= PILOT_OFF_AFTER:
+        st.pilot_off.append((d.id, d.hostname))
+        return True
+    return False
+
+
+def pilot_summary(run: AgentAutoRun, st: RunStats) -> str | None:
+    """'Pilot: 1 updated, 4 off (skipped), 1 needs a look: <reason>' (None outside the pilot stage)."""
+    if run.stage != "pilot" or not st.has_pilot:
+        return None
+    parts = [f"{st.stage_updated} updated"]
+    if st.pilot_off:
+        parts.append(f"{len(st.pilot_off)} off (skipped)")
+    holding = st.stage_total - st.stage_updated - len(st.pilot_off) - len(st.pilot_own)
+    if holding > 0:
+        parts.append(f"{holding} still to update")
+    if st.pilot_own:
+        parts.append(f"{len(st.pilot_own)} needs a look: {st.pilot_own[0][2]}" + (" (and more)" if len(st.pilot_own) > 1 else ""))
+    return "Pilot: " + ", ".join(parts)
 
 
 def run_stats(db: Session, run: AgentAutoRun, now: datetime) -> RunStats:
@@ -483,6 +528,8 @@ def run_stats(db: Session, run: AgentAutoRun, now: datetime) -> RunStats:
         st.stage_online += recent
         if on:
             st.stage_updated += 1
+        elif run.stage == "pilot" and _skip_pilot(st, d, s, now):
+            pass  # skipped: counted in st.pilot_off / st.pilot_own, never holds the stage
         elif recent:
             st.stage_waiting += 1
         else:
@@ -541,6 +588,9 @@ def needed_successes(stage: str, st: RunStats, cfg: AutoConfig) -> int:
     """Devices of the stage that must run the version before it moves on: min_successes (all of them when there are
     fewer); at 25 % also at least half of the stage's devices that check in (PCs that are off don't hold it up)."""
     needed = min(cfg.min_successes, st.stage_total)
+    if stage == "pilot":
+        # Pilots that are off, or stuck for a reason of their own PC, are skipped; one real success is always needed.
+        needed = max(1, min(cfg.min_successes, st.stage_total - len(st.pilot_off) - len(st.pilot_own)))
     if stage == "quarter":
         checking = st.stage_updated + st.stage_waiting
         needed = max(needed, (checking + 1) // 2)
@@ -548,7 +598,6 @@ def needed_successes(stage: str, st: RunStats, cfg: AutoConfig) -> int:
 
 
 PILOT_OFF_RULE = "agent.update_pilot_off"
-PILOT_OFF_AFTER = timedelta(hours=6)  # PCs switched off for the night, or not checked in yet, don't count
 
 
 def pilots_stuck(run: AgentAutoRun, st: RunStats, cfg: AutoConfig, now: datetime) -> bool:
@@ -560,7 +609,7 @@ def pilots_stuck(run: AgentAutoRun, st: RunStats, cfg: AutoConfig, now: datetime
         and st.stage_total > 0
         and st.stage_updated < needed_successes(run.stage, st, cfg)
         and st.stage_waiting == 0
-        and st.stage_not_checking > 0
+        and len(st.pilot_off) > 0
         and now - as_utc(run.stage_started_at) >= PILOT_OFF_AFTER
     )
 
@@ -570,14 +619,14 @@ NO_PILOT_ONLINE = "No pilot PC is online: turn one on or change the pilot list"
 
 def _stuck_text(run: AgentAutoRun, st: RunStats) -> str:
     ver = run.version.version
-    if st.stage_online == 0:  # O68: not one pilot PC has checked in within RECENT
+    if len(st.pilot_off) >= st.stage_total:  # O68: not one pilot PC is online
         return (
             f"{NO_PILOT_ONLINE} (Admin > Agent updates > Automatic updates). "
-            f"{st.stage_not_checking} of {st.stage_total} pilot device(s) are off or not checking in, "
+            f"{len(st.pilot_off)} of {st.stage_total} pilot device(s) are off or not checking in, "
             f"so {ver} can't go on to the next stage."
         )
     return (
-        f"{st.stage_not_checking} of {st.stage_total} pilot device(s) are off or not checking in "
+        f"{len(st.pilot_off)} of {st.stage_total} pilot device(s) are off or not checking in "
         f"({st.stage_updated} run {ver}), so the pilot stage can't finish: pick online PCs that are not trading PCs "
         "as pilot devices under Automatic updates, or 'Next stage now' goes on anyway."
     )
@@ -590,7 +639,7 @@ def _pilot_off_wanted(run: AgentAutoRun, st: RunStats, cfg: AutoConfig, now: dat
     ver = run.version.version
     title = (
         f"{NO_PILOT_ONLINE} (automatic update to {ver}, {_platform_word(run.platform)})"
-        if st.stage_online == 0
+        if len(st.pilot_off) >= st.stage_total
         else f"Automatic update to {ver} waits on pilot PCs that are off ({_platform_word(run.platform)})"
     )
     return {
@@ -644,6 +693,10 @@ def next_step(run: AgentAutoRun, st: RunStats, cfg: AutoConfig, now: datetime) -
     if st.stage_updated < needed:
         return NextStep(
             False, f"Waiting for {needed} {label} to run {ver} ({st.stage_updated} of {st.stage_total} so far)", at
+        )
+    if run.stage == "pilot" and st.stage_waiting > 0:  # an online pilot has not updated yet: every online one must
+        return NextStep(
+            False, f"Waiting for {st.stage_waiting} online pilot device(s) to run {ver} ({st.stage_updated} so far)", at
         )
     if at is not None:
         nxt = STAGE_LABELS["quarter" if run.stage == "pilot" else "all"]
@@ -954,6 +1007,7 @@ class RunView:
     history: list[dict[str, Any]]
     needs_look: list[dict[str, str]] = field(default_factory=list)  # {hostname, reason}: the PC's own trouble
     pending: int = 0  # of `devices`: PCs still waiting in Pending
+    pilot_summary: str | None = None  # "Pilot: 1 updated, 4 off (skipped), 1 needs a look: ..."
 
 
 @dataclass
@@ -1017,6 +1071,7 @@ def view(db: Session, settings: Settings, now: datetime | None = None) -> tuple[
                 devices=st.run_total,
                 updated=st.run_updated,
                 pending=st.run_pending,
+                pilot_summary=pilot_summary(run, st),
                 failed=[h for _, h in st.failed],
                 accepted_failures=len(run.accepted_failures or []),
                 history=list(reversed((run.history or [])[-10:])),

@@ -1,4 +1,4 @@
-"""Automatic agent updates (T1b, app/agent_auto.py): the version new installs get rolls out by itself in stages (pilot
+﻿"""Automatic agent updates (T1b, app/agent_auto.py): the version new installs get rolls out by itself in stages (pilot
 -> 25 % -> all) with soak times, success counts and failure thresholds; it pauses itself (and raises an alert), goes on
 after Resume, lets manual rollouts win, keeps trading PCs waiting during market hours, and its API is super-admin only
 with "confirm it's you"."""
@@ -188,6 +188,7 @@ def test_stages_soak_successes_and_done(app_client: TestClient) -> None:
 
     # One pilot updated: waits for the second one even after the soak time.
     report(c, [p1.id], "0.3.0", at=t0)
+    report(c, [p2.id], "0.2.0", at=t0 + timedelta(hours=29))  # the second pilot is online but not updated
     step(c, t0 + timedelta(hours=30))
     assert run_of(c).stage == "pilot"
     with sm(c)() as db:
@@ -233,46 +234,77 @@ def test_stages_soak_successes_and_done(app_client: TestClient) -> None:
     assert "agent_update.auto_done" in actions
 
 
-def test_pilot_pcs_that_are_off_are_named_and_raise_an_alert_after_6_hours(app_client: TestClient) -> None:
-    """19-22 Oct 2026: the pilot list named lab VMs that were off and the run waited for days without a word."""
+def _view_run(c: TestClient, now: datetime) -> Any:
+    with sm(c)() as db:
+        _cfg, plats = agent_auto.view(db, c.app.state.settings, now)  # type: ignore[attr-defined]
+        return next(p for p in plats if p.platform == "windows").run
+
+
+def test_offline_pilots_are_skipped_after_the_soak_time(app_client: TestClient) -> None:
+    """24 Oct 2026: lab VMs that were off held the pilot stage all night. Off pilots are skipped; one success is needed."""
     c = app_client
     register(c, "0.3.0")
-    p1, p2 = pick_device(c, 0), pick_device(c, 1)
-    configure(c, pilot_device_ids=[p1.id, p2.id], soak_hours=1, min_successes=2)
+    p1, p2, p3 = pick_device(c, 0), pick_device(c, 1), pick_device(c, 2)
+    configure(c, pilot_device_ids=[p1.id, p2.id, p3.id], soak_hours=1, min_successes=2)
     t0 = au.utcnow()
     step(c, t0)
     report(c, [p1.id], "0.3.0", at=t0)  # one pilot updated
-    report(c, [p2.id], "0.2.0", at=t0 - timedelta(days=2))  # the other was last seen 2 days ago (switched off)
-
-    def open_alerts() -> list[Alert]:
-        with sm(c)() as db:
-            return list(
-                db.scalars(select(Alert).where(Alert.rule == agent_auto.PILOT_OFF_RULE, Alert.status == "open"))
-            )
-
-    # Within 6 hours (a PC switched off for the night, or not checked in yet): the usual wait, no alert.
+    report(c, [p2.id, p3.id], "0.2.0", at=t0 - timedelta(days=2))  # two switched off for days
+    step(c, t0 + timedelta(minutes=30))
+    assert run_of(c).stage == "pilot"  # soak time not over
+    rv = _view_run(c, t0 + timedelta(minutes=30))
+    assert rv.pilot_summary == "Pilot: 1 updated, 2 off (skipped)" and rv.next_step_at is not None
     step(c, t0 + timedelta(hours=2))
-    assert open_alerts() == []
-    win = next(p for p in auto_page(c)["platforms"] if p["platform"] == "windows")
-    assert "Waiting for 2 pilot devices" in win["run"]["why"]
-    # After 6 hours: the page names the cause and an Orbit health alert says what to do.
-    step(c, t0 + timedelta(hours=7))
-    assert run_of(c).stage == "pilot"
-    with sm(c)() as db:
-        r = agent_auto.current_run(db, "windows")
-        assert r is not None
-        t7 = t0 + timedelta(hours=7)
-        ns = agent_auto.next_step(r, agent_auto.run_stats(db, r, t7), agent_auto.load_config(db), t7)
-        assert not ns.ready and "1 of 2 pilot device(s) are off or not checking in" in ns.why
-    alerts_now = open_alerts()
-    assert len(alerts_now) == 1 and "0.3.0" in alerts_now[0].title and "pilot devices" in alerts_now[0].summary
-    step(c, t0 + timedelta(hours=8))
-    assert len(open_alerts()) == 1  # one alert, not one per minute
-    # The second pilot checks in again (still on the old version): no longer stuck, the alert closes itself.
-    report(c, [p2.id], "0.2.0", at=t0 + timedelta(hours=8))
-    step(c, t0 + timedelta(hours=8, minutes=1))
-    assert open_alerts() == []
+    assert run_of(c).stage == "quarter"
 
+
+def test_pilot_stage_still_waits_without_a_success_or_with_an_online_pilot_left(app_client: TestClient) -> None:
+    c = app_client
+    register(c, "0.3.0")
+    p1, p2 = pick_device(c, 0), pick_device(c, 1)
+    configure(c, pilot_device_ids=[p1.id, p2.id], soak_hours=1, min_successes=1)
+    t0 = au.utcnow()
+    step(c, t0)
+    # Both off: no real success, so it waits (and the "No pilot PC is online" alert stays as before).
+    report(c, [p1.id, p2.id], "0.2.0", at=t0 - timedelta(days=2))
+    step(c, t0 + timedelta(hours=30))
+    assert run_of(c).stage == "pilot"
+    # One updated, the other online but not updated yet: waits for it.
+    report(c, [p1.id], "0.3.0", at=t0 + timedelta(hours=30))
+    report(c, [p2.id], "0.2.0", at=t0 + timedelta(hours=30))
+    step(c, t0 + timedelta(hours=31))
+    assert run_of(c).stage == "pilot"
+    # It goes off for 6 hours: skipped, the run moves on.
+    step(c, t0 + timedelta(hours=37))
+    assert run_of(c).stage == "quarter"
+
+
+def test_pilots_with_a_pc_side_problem_are_skipped_with_the_reason(app_client: TestClient) -> None:
+    c = app_client
+    register(c, "0.3.0")
+    p1, p2, p3 = pick_device(c, 0), pick_device(c, 1), pick_device(c, 2)
+    configure(c, pilot_device_ids=[p1.id, p2.id, p3.id], soak_hours=1, min_successes=2)
+    t0 = au.utcnow()
+    step(c, t0)
+    report(c, [p1.id], "0.3.0", at=t0)
+    report(c, [p2.id], "0.3.0", status="failed", at=t0)
+    with sm(c)() as db:
+        row = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == p2.id))
+        assert row is not None
+        row.error = "Access is denied: the antivirus blocked a file"
+        db.commit()
+    report(c, [p3.id], "0.2.0", at=t0)
+    with sm(c)() as db:
+        row3 = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == p3.id))
+        assert row3 is not None
+        row3.identity_mismatch_at = t0 + timedelta(minutes=1)
+        db.commit()
+    rv = _view_run(c, t0 + timedelta(minutes=30))
+    assert rv.pilot_summary is not None and rv.pilot_summary.startswith("Pilot: 1 updated, 2 needs a look")
+    reasons = {n["hostname"]: n["reason"] for n in rv.needs_look}
+    assert "update identity needs a reset" in reasons[p3.hostname] and "blocked" in reasons[p2.hostname]
+    step(c, t0 + timedelta(hours=2))
+    assert run_of(c).stage == "quarter"
 
 def test_no_pilot_pc_online_says_so_on_the_page_and_in_an_alert(app_client: TestClient) -> None:
     """O68: not one pilot PC checks in -> the plain sentence on the Agent updates page and in the Orbit health alert."""

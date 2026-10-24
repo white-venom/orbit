@@ -137,6 +137,8 @@ export interface AutoRun {
   /** Request 142: failures the PC itself caused (antivirus, full disk, cut-off install); they never pause the run.
    *  Missing from older backends. */
   needs_look?: { hostname: string; reason: string }[]
+  /** Pilot stage only: "Pilot: 1 updated, 4 off (skipped), 1 needs a look: ..." */
+  pilot_summary?: string | null
 }
 
 export interface AutoPlatform {

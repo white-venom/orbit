@@ -636,6 +636,7 @@ class AutoRunOut(BaseModel):
     # Request 142: failures the PC itself caused (cut-off install, antivirus / permission, full disk); they never
     # pause the run.
     needs_look: list[AutoNeedsLookOut] = Field(default_factory=list)
+    pilot_summary: str | None = None  # pilot stage only: updated / off (skipped) / needs a look
 
 
 class AutoPlatformOut(BaseModel):
@@ -848,6 +849,7 @@ def build_auto(db: DbDep, settings: SettingsDep) -> AutoUpdatesOut:
                 devices=r.devices,
                 updated=r.updated,
                 pending=r.pending,
+                pilot_summary=r.pilot_summary,
                 failed=r.failed,
                 accepted_failures=r.accepted_failures,
                 needs_look=[AutoNeedsLookOut(**x) for x in r.needs_look],
