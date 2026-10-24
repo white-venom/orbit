@@ -2452,10 +2452,16 @@ class SyncResult:
 REVIVE_AFTER_QUIET = timedelta(minutes=5)
 
 
-def _may_follow(device: Device, old_seen: datetime | None, old_listed: bool, now: datetime) -> bool:
+def _may_follow(
+    device: Device, old_seen: datetime | None, old_listed: bool, now: datetime, *, own_name: bool = False
+) -> bool:
     """A pending device follows a new Zabbix host with its key only when the old host has been silent for
-    30+ minutes (a reinstall under a new name). Approved and retired devices never move by themselves."""
-    if device.state != "pending":
+    30+ minutes (a reinstall under a new name). Approved devices never move by themselves. A retired one follows
+    only a host with its own unique name ("<name>-<suffix>", PC Helper 0.7+) under the same rule, and then comes back
+    to Pending like any retired device that reports again (O75 #7: reinstalled with 0.7.x)."""
+    if device.state == "retired" and not own_name:
+        return False
+    if device.state not in ("pending", "retired"):
         return False
     if not old_listed or old_seen is None:
         return True
@@ -2552,7 +2558,21 @@ def sync_hosts(db: Session, client: ZabbixClient, *, commit: bool = True) -> Syn
         history_event: str | None = None  # the access history row this sighting adds (app/access_history.py)
         if device is None:
             device = db.scalar(select(Device).where(Device.zabbix_host_id == hid))
-            if device is not None and device.device_key.startswith("ZABBIX-") and inv.get("device_key"):
+            changed = (
+                identity.changed_key_match(db, inv, exclude_id=device.id)
+                if device is not None
+                and device.state == "pending"
+                and device.device_key.startswith("ZABBIX-")
+                and inv.get("device_key")
+                else None
+            )
+            if device is not None and changed is not None:
+                # O75 #8: the key that arrived shows this placeholder is an approved PC whose key changed: it leaves
+                # Pending (audited) and lets the host go; the approved device gets the claim (below, device is None).
+                identity.retire_changed_key(db, device, changed[0], changed[1], now)
+                device.zabbix_host_id = None
+                device = None
+            elif device is not None and device.device_key.startswith("ZABBIX-") and inv.get("device_key"):
                 device.device_key = device_key  # inventory arrived after the first sync
                 key_arrived = True
                 # Its first request (it had no real key at the first sighting), also when an admin approved it early.
@@ -2602,6 +2622,16 @@ def sync_hosts(db: Session, client: ZabbixClient, *, commit: bool = True) -> Syn
                     # Its details came by push (app/agent_details.py): no second, "ZABBIX-<name>" device for the same
                     # PC. The host is bound to it once the host's own inventory names its key (never by the name alone).
                     continue
+            changed = identity.changed_key_match(db, inv) if inv.get("device_key") else None
+            if changed is not None:
+                # O75 #8: an approved PC whose device key changed (its MAC or real BIOS serial): a claim, not a silent
+                # second device on Pending.
+                ping = host_items.get(KEY_PING)
+                identity.record_changed_key(
+                    db, changed[0], hid, host_name, inv, _clock(ping) if ping else None, changed[1]
+                )
+                result.conflicts += 1
+                continue
             guess = guess_for_host(db, None, host_name, host_items, inv)
             device = Device(
                 device_key=device_key,
@@ -2635,7 +2665,16 @@ def sync_hosts(db: Session, client: ZabbixClient, *, commit: bool = True) -> Syn
             bound = device.zabbix_host_id
             # Request 122: the PC moved to its unique Zabbix name ("<name>-<suffix>") and its updater vouched for it.
             unique = (
-                identity.unique_move(db, device, host_name, host_names.get(bound), now)
+                identity.unique_move(
+                    db,
+                    device,
+                    host_name,
+                    host_names.get(bound),
+                    now,
+                    host_id=hid,
+                    seen=host_seen.get(hid),
+                    bound_seen=host_seen.get(bound),
+                )
                 if bound and bound != hid
                 else None
             )
@@ -2647,7 +2686,17 @@ def sync_hosts(db: Session, client: ZabbixClient, *, commit: bool = True) -> Syn
                 continue
             if unique == "move":
                 identity.record_unique_move(db, device, host_names.get(bound), host_name, old_host_id=bound)
-            elif bound and bound != hid and not _may_follow(device, host_seen.get(bound), bound in host_names, now):
+            elif (
+                bound
+                and bound != hid
+                and not _may_follow(
+                    device,
+                    host_seen.get(bound),
+                    bound in host_names,
+                    now,
+                    own_name=identity.has_suffix(host_name, device.device_key),
+                )
+            ):
                 # Another host claims this device (a copied key, or a real rename / reinstall): link nothing and
                 # copy nothing. Its facts are kept for the admin, with one event per device and host.
                 ping = host_items.get(KEY_PING)
@@ -2767,6 +2816,7 @@ def sync_hosts(db: Session, client: ZabbixClient, *, commit: bool = True) -> Syn
     # Request 122 follow-up: a "two agents" claim about the host the device now uses (raised just before its
     # unique-name move) closes by itself.
     identity.settle_own_host_claims(db, now)
+    identity.settle_own_mesh_claims(db, now)  # O75 #9
     # Every subnet the agents report gets a row on the Networks page (never overwrites admin edits).
     result.networks_created = ensure_agent_networks(db)
     if commit:  # commit=False: a pushed PC's details (app/agent_details.py), committed by the caller

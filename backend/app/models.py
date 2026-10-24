@@ -495,6 +495,9 @@ class AgentUpdateStatus(Base):
     caps: Mapped[str | None] = mapped_column(String(128), nullable=True)
     mesh_node_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     mesh_node_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    # O75 #4 (0043): the "Hostname=" of the PC's Zabbix agent config the updater sent at its last check-in (an updater
+    # that sends it). With the "zbx_unique" vouch the sync moves the device to exactly that host.
+    zbx_host: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
 
 class DeviceIdentityClaim(Base):
