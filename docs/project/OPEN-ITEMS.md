@@ -110,6 +110,8 @@
 | O123 | BR-46: switch "Allow PC Helper uninstall without approval" back off before the office-wide rollout (on for testing since 23 Oct) | user | rollout | BR-46 |
 | O124 | Request 162 (server 0.6.20): the Settings page as headings that open their section | lead | testing | REQ-162 |
 | O125 | Request 164 (server 0.6.21): Ping tab on the PC page (from the server or the PC; ping, port check, trace route; live results) | lead | building | REQ-164 |
+| O126 | PC Helper 0.7.8: the installer recognises a side-step made by hand (service "Zabbix Agent 2" running with the buffer2 / orbit-agent2 / zabbix_agent2b names, OrbitMonitor disabled, no marker): keep it and finish the update instead of retrying the stuck OrbitMonitor (WIN-LPVG9A2P1IB failed 0.7.7 on 24 Oct and rolled back; monitoring stayed fine) | lead | — | REQ-154 |
+| O127 | Rollout 0.7.7 (24 Oct): SERVER (WIN-4MAVCETH9KR) and PRIYANSHU-IT on 0.2.6 need "Update to latest" (Repair PC Helper); WIN-LPVG9A2P1IB needs "Hold updates until its next restart" | user | — | REQ-144 |
 | O96 | Request 149g: security test from the office LAN (ZAP + port scan) with a report; an outside firm before rollout; scope and rules in SECURITY-TEST-PLAN.md | lead, then the user for the firm | after the final end-to-end test (request 121; user, 23 Oct) | REQ-149 |
 | O44 | Idea: when one browser's policy key is refused, still apply the other browsers | lead | user wants it | RESUME "Open, not built" |
 | O45 | Optional: the dashboard's own `/get` page in the new night-sky look | lead | user wants it | REQUESTS "What we had missed" |
