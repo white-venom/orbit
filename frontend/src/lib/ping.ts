@@ -157,6 +157,8 @@ export function statusLabel(r: Pick<PingReply, 'status' | 'detail'>, kind: PingK
 
 export function formatMs(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return '–'
+  // A PC reports whole milliseconds, so a fast reply on the office LAN is 0: show it as under 1 ms.
+  if (ms < 0.5) return '<1'
   return ms < 10 ? ms.toFixed(1) : String(Math.round(ms))
 }
 

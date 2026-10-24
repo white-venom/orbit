@@ -278,10 +278,12 @@ def parse_pc_output(output: str | None) -> list[tuple[str, Probe]]:
     """(target, probe) for every ORBIT-PING line the PC printed, in order. Other lines are ignored."""
     rows: list[tuple[str, Probe]] = []
     for line in (output or "").splitlines():
-        line = line.strip()
-        if not line.startswith(MARK):
+        # The first line can carry a byte-order mark or other noise before the marker (seen 24 Oct 2026 on a real
+        # PC: the first probe of every batch was lost), so look for the marker anywhere in the line.
+        at = line.find(MARK)
+        if at < 0:
             continue
-        parts = line[len(MARK) :].split("|", 4)
+        parts = line[at + len(MARK) :].strip().split("|", 4)
         if len(parts) < 5:
             continue
         target, status, ms, ttl, detail = parts

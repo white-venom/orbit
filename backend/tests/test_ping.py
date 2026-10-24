@@ -270,3 +270,9 @@ def test_pc_gives_no_answer_ends_in_error(admin: TestClient) -> None:
     r = admin.post(f"/api/devices/{device}/ping", json={"source": "pc", "extra": "10.1.1.1", "count": 1})
     body = wait_done(admin, r.json()["id"])
     assert body["state"] == "error" and "failed" in body["error"]
+
+
+def test_pc_output_first_line_with_a_byte_order_mark_is_kept() -> None:
+    out = '\ufeffORBIT-PING|192.168.5.1|ok|0|255|\nORBIT-PING|192.168.5.1|timeout|||No answer\n'
+    rows = pg.parse_pc_output(out)
+    assert [r[1].status for r in rows] == ['ok', 'timeout']
