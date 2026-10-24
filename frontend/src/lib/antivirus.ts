@@ -13,13 +13,30 @@ export interface AvRisk {
   last_error?: string | null
 }
 
+/** One screenshot of a guide step: a file under /av-guides/<product>/ and a one-line caption. */
+export interface AvShot {
+  src: string
+  caption: string
+}
+
 export interface AvGuide {
   id: string
   name: string
   steps: string[]
+  /** Screenshots per step, the same length as steps (an empty list for a step without one). */
+  step_images?: AvShot[][]
+  /** A short screen recording of the whole job (/av-guides/<product>/how-to.webm), when there is one. */
+  video?: string | null
+  /** The vendor's own help page about exclusions. */
+  vendor_help_url?: string | null
+  /** Where the trusted list is, in the product's own words ("Menu › Settings › Trust List"). */
+  menu_path?: string | null
   folders: string[]
   processes: string[]
   steps_checked: boolean
+  /** When the steps were checked in a real install (YYYY-MM-DD), and with which product version. */
+  checked_on?: string | null
+  checked_version?: string | null
   checked_note: string
   tested_note: string
   after_step: string
