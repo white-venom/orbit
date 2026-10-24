@@ -218,6 +218,8 @@ def update_check(
     platform: Platform | None = None,  # the Linux updater sends "linux"; Windows updaters send nothing
     caps: Annotated[str | None, Query(max_length=128, pattern=r"^[a-z0-9_,]*$")] = None,  # T7: e.g. "mesh_repair"
     mesh_node: Annotated[str | None, Query(max_length=128, pattern=r"^node//[A-Za-z0-9@$]{40,100}$")] = None,
+    # O75 #4: the "Hostname=" of the PC's Zabbix agent config (an updater that sends it; older ones don't).
+    zbx_host: Annotated[str | None, Query(max_length=128, pattern=r"^[A-Za-z0-9._-]+$")] = None,
 ) -> UpdateCheckOut:
     secret = _agent_secret(request)
     _limit(request, f"check:{device_key}", au.CHECK_LIMIT)
@@ -232,6 +234,7 @@ def update_check(
     row.reported_version = version
     row.last_check_at = now
     row.checks = (row.checks or 0) + 1
+    row.zbx_host = zbx_host or None  # cleared when an updater stops sending it
     rollout, offer = _offer_for(db, settings, device, version, platform)
     if offer.update:
         row.target_version = offer.version

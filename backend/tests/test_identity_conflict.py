@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from test_zabbix import INVENTORY, item, make_transport
 
+from app import device_identity as identity
 from app.bootstrap import DEV_ADMIN_PASSWORD
 from app.db import Base, make_engine, make_sessionmaker
 from app.main import create_app
@@ -39,8 +40,19 @@ class World:
         age: int = 30,
         mesh: str | None = None,
         version: str = "0.2.1",
+        mac: str = "",
+        extra: dict[str, Any] | None = None,
     ) -> None:
-        self.hosts[hid] = {"name": name, "key": key, "ip": ip, "age": age, "mesh": mesh, "version": version}
+        self.hosts[hid] = {
+            "name": name,
+            "key": key,
+            "ip": ip,
+            "age": age,
+            "mesh": mesh,
+            "version": version,
+            "mac": mac,
+            "extra": extra or {},
+        }
 
     def client(self) -> ZabbixClient:
         now = int(time.time())
@@ -48,9 +60,11 @@ class World:
         items: list[dict[str, Any]] = []
         for hid, v in self.hosts.items():
             inv = {**INVENTORY, "hostname": v["name"], "device_key": v["key"], "agent_version": v["version"]}
+            inv.update(v.get("extra") or {})
             if v["mesh"]:
                 inv["mesh_node_id"] = v["mesh"]
-            ips = [{"interface": "Ethernet", "ip": v["ip"], "prefix": 24, "mac": "", "gateway": "192.168.5.1"}]
+            mac = v.get("mac") or ""
+            ips = [{"interface": "Ethernet", "ip": v["ip"], "prefix": 24, "mac": mac, "gateway": "192.168.5.1"}]
             items += [
                 item(hid, "agent.ping", "1", clock=now - v["age"], value_type=3),
                 item(hid, "orbit.inventory", inv, clock=now - v["age"]),
@@ -207,6 +221,99 @@ def test_mesh_node_id_is_set_once_and_a_change_waits_for_an_admin(db: Session) -
         "open",
         "A",
     )
+
+
+def test_a_mesh_claim_closes_when_the_device_already_uses_that_node(db: Session) -> None:
+    """O75 #9: the device got the reported node some other way (an admin, a repair, MeshCentral's own sync): the claim
+    about that node means nothing any more and closes by itself."""
+    w = World()
+    w.add("A", "PC-A", mesh="node//first")
+    w.sync(db)
+    w.hosts["A"]["mesh"] = "node//second"
+    w.sync(db)
+    d = the_device(db)
+    assert [c.mesh_node_id for c in identity.open_claims(db, d)] == ["node//second"]
+    d.mesh_node_id = "node//second"
+    db.commit()
+    w.sync(db)
+    d = the_device(db)
+    assert identity.open_claims(db, d) == []
+    claim = db.scalar(select(DeviceIdentityClaim).where(DeviceIdentityClaim.kind == "mesh_node"))
+    assert claim is not None and claim.status == "accepted" and claim.resolved_by == "Orbit"
+
+
+MAC = "AA:BB:CC:00:11:22"
+
+
+def _count(db: Session) -> int:
+    from sqlalchemy import func
+
+    return int(db.scalar(select(func.count()).select_from(Device)) or 0)
+
+
+def test_a_changed_device_key_with_the_same_mac_is_a_claim_not_a_silent_duplicate(db: Session) -> None:
+    """O75 #8: the PC's key changed (a new board or a BIOS update): its new agent reports another key with the MAC
+    address of an approved device. No second device; a claim on the approved one ("Use the new agent" / split)."""
+    w = World()
+    w.add("A", "HO-R1-PC05", mac=MAC)
+    w.sync(db)
+    d = the_device(db)
+    approve(db, d)
+    w.hosts["A"]["age"] = 3600
+    w.add("B", "HO-R1-PC05-0a1b2c", key="KEY-NEW", mac=MAC.lower().replace(":", "-"))
+    result = w.sync(db)
+    w.sync(db)
+    assert _count(db) == 1 and result.conflicts == 1
+    claims = identity.open_claims(db, the_device(db))
+    assert [(c.host_id, c.second_pc) for c in claims] == [("B", True)]
+    dup = events(db, "duplicate_device")
+    assert len(dup) == 1 and "same MAC address" in dup[0].title and dup[0].device_id == d.id
+
+    # "These are 2 different PCs": the other PC becomes its own device and binds to its own host B.
+    from types import SimpleNamespace
+
+    claim = db.get(DeviceIdentityClaim, claims[0].id)
+    assert claim is not None
+    new_id = identity._split(db, the_device(db), claim, SimpleNamespace(username="admin"))  # type: ignore[arg-type]
+    claim.status = "ignored"
+    db.commit()
+    w.sync(db)
+    other = db.get(Device, new_id)
+    assert other is not None and other.zabbix_host_id == "B" and other.state == "pending"
+    assert the_device(db).zabbix_host_id == "A"
+
+
+def test_a_changed_key_with_the_same_bios_serial_is_a_claim_after_the_key_arrives(db: Session) -> None:
+    """O75 #8: the placeholder device made before the inventory arrived leaves Pending once the key shows it is the
+    approved PC's hardware (same real BIOS serial)."""
+    real = {"bios_serial": "SN-12345", "bios_serial_is_placeholder": False}
+    w = World()
+    w.add("A", "HO-R1-PC05", extra=real)
+    w.sync(db)
+    d = the_device(db)
+    approve(db, d)
+    w.add("B", "PC-NEW-NAME", key="", extra=real)  # inventory not there yet: a placeholder on Pending
+    w.sync(db)
+    assert _count(db) == 2
+    w.hosts["B"]["key"] = "KEY-NEW"
+    w.sync(db)
+    w.sync(db)
+    placeholder = db.scalar(select(Device).where(Device.device_key.like("ZABBIX-%")))
+    assert placeholder is not None and placeholder.state == "retired" and placeholder.zabbix_host_id is None
+    assert [c.host_id for c in identity.open_claims(db, the_device(db))] == ["B"]
+    assert len(events(db, "duplicate_device")) == 1 and "same BIOS serial" in events(db, "duplicate_device")[0].title
+
+
+def test_the_same_windows_name_alone_still_makes_a_new_pending_device(db: Session) -> None:
+    """Request 122: two PCs may share a Windows name; only the MAC or a real serial points at a changed key."""
+    w = World()
+    w.add("A", "HO-R1-PC05", mac=MAC)
+    w.sync(db)
+    approve(db, the_device(db))
+    w.add("B", "HO-R1-PC05-0a1b2c", key="KEY-OTHER", mac="AA:BB:CC:99:99:99")
+    w.sync(db)
+    assert _count(db) == 2 and the_device(db, "KEY-OTHER").state == "pending"
+    assert events(db, "duplicate_device") == []
 
 
 def test_ip_change_of_an_open_rdp_target_raises_one_info_event(db: Session) -> None:
