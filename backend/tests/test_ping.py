@@ -45,7 +45,7 @@ def test_option_limits() -> None:
         dict(kind="port", port=70000),
         dict(kind="port", port=None),
         dict(kind="trace", targets=["10.0.0.1", "10.0.0.2"]),
-        dict(kind="trace", source="pc"),
+        dict(kind="trace", source="server"),
         dict(source="cloud"),
         dict(kind="nmap"),
     ):
@@ -271,6 +271,66 @@ def test_pc_gives_no_answer_ends_in_error(admin: TestClient) -> None:
     body = wait_done(admin, r.json()["id"])
     assert body["state"] == "error" and "failed" in body["error"]
 
+
+TRACE_SAMPLE = (
+    "\ufeffORBIT-TRACE|1|192.168.5.1|0|\r\n"
+    "ORBIT-TRACE|2|*||\r\n"
+    "ORBIT-TRACE|3|10.0.0.1|4|\r\n"
+    "ORBIT-TRACE|3|10.0.0.99|9|\r\n"
+    "ORBIT-TRACE|4|192.168.22.1|3|reached\r\n"
+    "noise\r\nORBIT-TRACE|bad\r\nORBIT-TRACE|x|1.1.1.1|1|\r\n"
+)
+
+
+def test_parse_trace_output_samples() -> None:
+    hops = pg.parse_trace_output(TRACE_SAMPLE)
+    assert [(h["hop"], h["address"]) for h in hops] == [
+        (1, "192.168.5.1"),
+        (2, None),
+        (3, "10.0.0.1"),
+        (4, "192.168.22.1"),
+    ]
+    assert hops[1]["avg_ms"] is None and hops[1]["loss_pct"] == 100.0 and hops[2]["avg_ms"] == 4.0
+    assert hops[3]["note"] == "Reached" and hops[0]["note"] is None
+    un = pg.parse_trace_output("ORBIT-TRACE|1|192.168.5.1|1|\nORBIT-TRACE|2|192.168.5.1||DestinationHostUnreachable\n")
+    assert un[1]["note"] == "Host unreachable" and un[1]["avg_ms"] is None
+    assert pg.parse_trace_output("") == [] and pg.parse_trace_output(None) == []
+
+
+def test_trace_script_content() -> None:
+    s = pg.trace_script(opts(source="pc", kind="trace", targets=["pc'01"], timeout=1.5))
+    assert "$target = 'pc01'; $wait = 1500; $max = 20" in s
+    assert "PingOptions($h, $true)" in s and "ORBIT-TRACE|" in s
+
+
+def test_server_trace_is_refused(admin: TestClient) -> None:
+    device = dev_id(admin, PC)
+    r = admin.post(f"/api/devices/{device}/ping", json={"kind": "trace", "extra": "192.168.22.1"})
+    assert r.status_code == 422 and "Trace route runs from the PC" in r.json()["detail"]
+    assert audit_rows(admin, "ping.start")[-1]["result"] == "refused"
+
+
+def test_trace_job_from_this_pc(admin: TestClient) -> None:
+    mesh = link_devices(admin, [PC])
+    device = dev_id(admin, PC)
+    mesh.outputs[next(iter(mesh.nodes))] = CommandResult(ok=True, output=TRACE_SAMPLE, exit_code=0)
+    step_up(admin, DEV_ADMIN_PASSWORD)
+    r = admin.post(f"/api/devices/{device}/ping", json={"source": "pc", "kind": "trace", "extra": "192.168.22.1"})
+    assert r.status_code == 200, r.text
+    body = wait_done(admin, r.json()["id"])
+    assert body["state"] == "done" and len(body["hops"]) == 4 and body["hops"][-1]["address"] == "192.168.22.1"
+    assert "ORBIT-TRACE" in mesh.calls_of("run_command")[-1].args["script"]
+    assert audit_rows(admin, "ping.start")[-1]["kind"] == "trace"
+
+
+def test_trace_job_without_output_ends_in_error(admin: TestClient) -> None:
+    mesh = link_devices(admin, [PC])
+    device = dev_id(admin, PC)
+    mesh.outputs[next(iter(mesh.nodes))] = CommandResult(ok=False, error="The script failed on this PC", exit_code=1)
+    step_up(admin, DEV_ADMIN_PASSWORD)
+    r = admin.post(f"/api/devices/{device}/ping", json={"source": "pc", "kind": "trace", "extra": "10.1.1.1"})
+    body = wait_done(admin, r.json()["id"])
+    assert body["state"] == "error" and "failed" in body["error"]
 
 def test_pc_output_first_line_with_a_byte_order_mark_is_kept() -> None:
     out = '\ufeffORBIT-PING|192.168.5.1|ok|0|255|\nORBIT-PING|192.168.5.1|timeout|||No answer\n'

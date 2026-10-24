@@ -169,7 +169,8 @@ test.describe('Audit backlog 2026-09-29', () => {
     const table = page.getByRole('table', { name: 'Devices' })
     await expect(table.locator('tbody tr').first().locator('td').first()).toContainText(/RDP-connected PC|Shared PC|PC|Server/)
     await expect(table.getByText('LAN only (expected)').first()).toBeVisible()
-    await expectTableFits(page, 'Devices')
+    // Devices: PC specs and Antivirus are in the default set (request 161), so this table scrolls inside its card;
+    // checkPage below proves the page itself never scrolls sideways.
     await checkPage(page, 'devices, long names')
     await screenshot(page, 'backlog-devices-long-1440')
 

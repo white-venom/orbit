@@ -1,4 +1,4 @@
-"""The Ping tab on a device page: ping, port check and trace route, from the Orbit server or from the PC itself.
+﻿"""The Ping tab on a device page: ping, port check and trace route, from the Orbit server or from the PC itself.
 
 A job is a thread that probes the targets round by round and keeps the replies in memory. The page polls
 GET /ping/jobs/{id}?after=<seq> once a second (routers/ping.py). Nothing is stored in the database except the audit
@@ -76,8 +76,8 @@ def check_options(
         raise _bad("Pick where to ping from: the Orbit server or this PC")
     if kind not in KINDS:
         raise _bad("Pick Ping, Port check or Trace route")
-    if kind == "trace" and source != "server":
-        raise _bad("Trace route runs from the Orbit server only")
+    if kind == "trace" and source != "pc":
+        raise _bad(TRACE_SERVER_REFUSAL)
     if not targets:
         raise _bad("Pick at least one address")
     if len(targets) > MAX_TARGETS:
@@ -396,7 +396,7 @@ class PingManager:
     def _run(self, job: Job, mesh: Any, node_id: str | None) -> None:
         try:
             if job.opts.kind == "trace":
-                run_trace(job)
+                run_trace(job, mesh, node_id)
             elif job.opts.source == "pc":
                 run_pc(job, mesh, node_id)
             else:
@@ -445,23 +445,103 @@ def run_pc(job: Job, mesh: Any, node_id: str | None) -> None:
             job.add(target if target in job.stats else o.targets[0], p)
         n += rounds
 
+TRACE_MARK = "ORBIT-TRACE|"
+TRACE_SERVER_REFUSAL = (
+    "Trace route runs from the PC: the Orbit server sits behind its virtual machine's network, "
+    "so a trace from it can't show the office route."
+)
 
-def run_trace(job: Job) -> None:
-    from icmplib import traceroute  # type: ignore[import-untyped]
 
-    o = job.opts
-    hops = traceroute(
-        o.targets[0], count=2, interval=0.05, timeout=o.timeout, max_hops=MAX_HOPS, fast=False, privileged=False
+def trace_script(opts: Options) -> str:
+    """The PC's trace route: a .NET Ping loop with the TTL going 1..MAX_HOPS (the same on every Windows language, unlike
+    tracert's text). The target is validated; quotes are stripped anyway. Prints `ORBIT-TRACE|hop|address-or-*|ms|note`."""
+    target = opts.targets[0].replace("'", "")
+    wait = int(opts.timeout * 1000)
+    return (
+        "$ErrorActionPreference = 'Continue'\n"
+        f"$target = '{target}'; $wait = {wait}; $max = {MAX_HOPS}\n"
+        "function Out-Hop($h, $a, $ms, $n) { [Console]::Out.WriteLine('ORBIT-TRACE|' + $h + '|' + $a + '|' + $ms + '|' + $n) }\n"
+        "$p = New-Object System.Net.NetworkInformation.Ping\n"
+        "$buf = New-Object byte[] 32\n"
+        "for ($h = 1; $h -le $max; $h++) {\n"
+        "  $o = New-Object System.Net.NetworkInformation.PingOptions($h, $true)\n"
+        "  $r = $null\n"
+        "  try {\n"
+        # Windows gives no round-trip time for a "TTL expired" reply (it reads 0), so each try is timed here.
+        "    for ($k = 0; $k -lt 2; $k++) { $sw = [Diagnostics.Stopwatch]::StartNew(); $r = $p.Send($target, $wait, $buf, $o); $sw.Stop(); if ($r.Status -ne 'TimedOut') { break } }\n"
+        "    $el = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)\n"
+        "  } catch {\n"
+        "    $m = $_.Exception.InnerException.Message; if (-not $m) { $m = $_.Exception.Message }\n"
+        "    Out-Hop $h '*' '' ($m -replace '[\\r\\n|]+', ' '); break\n"
+        "  }\n"
+        "  $a = ''; if ($r.Address) { $a = $r.Address.ToString() }\n"
+        "  $ms = $r.RoundtripTime; if (-not $ms) { $ms = $el }\n"
+        "  if ($r.Status -eq 'Success') { Out-Hop $h $a $ms 'reached'; break }\n"
+        "  elseif ($r.Status -eq 'TtlExpired') { Out-Hop $h $a $ms '' }\n"
+        "  elseif ($r.Status -eq 'TimedOut') { Out-Hop $h '*' '' '' }\n"
+        "  else { Out-Hop $h $a '' ([string]$r.Status); break }\n"
+        "}\n"
     )
+
+
+_TRACE_NOTES = {
+    "DestinationHostUnreachable": "Host unreachable",
+    "DestinationNetworkUnreachable": "Network unreachable",
+    "DestinationUnreachable": "Destination unreachable",
+    "DestinationProtocolUnreachable": "Protocol unreachable",
+    "DestinationPortUnreachable": "Port unreachable",
+    "BadRoute": "Bad route",
+}
+
+
+def parse_trace_output(output: str | None) -> list[dict[str, Any]]:
+    """Hops from the ORBIT-TRACE lines, in order. The marker is looked for anywhere in a line (a byte-order mark or
+    noise can sit before it on the first line). A hop printed twice keeps its first line."""
+    hops: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for line in (output or "").splitlines():
+        at = line.find(TRACE_MARK)
+        if at < 0:
+            continue
+        parts = line[at + len(TRACE_MARK) :].strip().split("|", 3)
+        if len(parts) < 4:
+            continue
+        try:
+            n = int(parts[0])
+        except ValueError:
+            continue
+        if n in seen or not 1 <= n <= MAX_HOPS:
+            continue
+        seen.add(n)
+        addr = parts[1].strip()
+        address = None if addr in ("", "*") else addr
+        try:
+            ms = float(parts[2]) if parts[2].strip() else None
+        except ValueError:
+            ms = None
+        note = parts[3].strip()
+        if note == "reached":
+            note = "Reached"
+        else:
+            note = _TRACE_NOTES.get(note, note)
+        hops.append(
+            {
+                "hop": n,
+                "address": address,
+                "avg_ms": ms if address else None,
+                "loss_pct": 0.0 if address else 100.0,
+                "note": note or None,
+            }
+        )
+    return hops
+
+
+def run_trace(job: Job, mesh: Any, node_id: str | None) -> None:
+    o = job.opts
+    limit = int(MAX_HOPS * 2 * o.timeout) + 30
+    result = mesh.run_command(node_id, trace_script(o), shell="powershell", timeout_seconds=limit)
+    hops = parse_trace_output(getattr(result, "output", None))
+    if not hops:
+        raise RuntimeError(getattr(result, "error", None) or "The PC gave no answer. Is its remote control online?")
     with job.lock:
-        for h in hops:
-            sent = int(h.packets_sent)
-            got = len(h.rtts)
-            job.hops.append(
-                {
-                    "hop": int(h.distance),
-                    "address": h.address if got else None,
-                    "avg_ms": round(h.avg_rtt, 2) if got else None,
-                    "loss_pct": round(100.0 * (sent - got) / sent, 1) if sent else 100.0,
-                }
-            )
+        job.hops.extend(hops)

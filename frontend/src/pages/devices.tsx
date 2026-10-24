@@ -639,7 +639,7 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
   },
   // Inventory columns (orbit.inventory / orbit.security).
   {
-    // Request 161: CPU, RAM, main disk and OS in one line; the hover has the details. Default from 1536 px.
+    // Request 161: CPU, RAM, main disk and OS in one line; the hover has the details. Shown from 1024 px (24 Oct: hidden on a 1280 px office screen until then).
     key: 'specs',
     header: 'PC specs',
     label: 'PC specs',
@@ -647,13 +647,13 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
     sort: (d) => specsSortKey(d),
     cell: (d) =>
       d.specs ? (
-        <Clip text={d.specs.details.length ? d.specs.details.join('\n') : d.specs.line} className="max-w-[20rem]">
+        <Clip text={d.specs.details.length ? d.specs.details.join('\n') : d.specs.line} className="max-w-[16rem]">
           {d.specs.line}
         </Clip>
       ) : (
         <Dash />
       ),
-    hideBelow: '3xl',
+    hideBelow: 'lg',
   },
   {
     key: 'brand',
@@ -725,7 +725,7 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
     cell: (d) => (d.monitors_count != null ? d.monitors_count : <Dash />),
   },
   {
-    // Request 161: the product name and its status (On / Off / Out of date / May block Orbit). Default from 1920 px.
+    // Request 161: the product name and its status (On / Off / Out of date / May block Orbit). Shown from 1024 px.
     key: 'antivirus',
     header: 'Antivirus',
     label: 'Antivirus',
@@ -742,7 +742,7 @@ const DEVICE_COLUMNS: DeviceColumn[] = [
       ) : (
         <Dash />
       ),
-    hideBelow: '3xl',
+    hideBelow: 'lg',
   },
   {
     key: 'activation',

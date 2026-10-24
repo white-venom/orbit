@@ -26,7 +26,11 @@ export interface PingSummary {
   last_error: string | null
 }
 
+export const TRACE_NOTE =
+  "Trace route runs from the PC: the Orbit server sits behind its virtual machine's network, so a trace from it can't show the office route."
+
 export interface PingHop {
+  note?: string | null
   hop: number
   address: string | null
   avg_ms: number | null
@@ -111,7 +115,7 @@ export function formError(f: PingForm): string | null {
   if (total === 0) return 'Pick at least one address, or type one.'
   if (total > LIMITS.targets) return `At most ${LIMITS.targets} addresses at a time.`
   if (f.kind === 'trace' && total !== 1) return 'Trace route takes one address.'
-  if (f.kind === 'trace' && f.source !== 'server') return 'Trace route runs from the Orbit server only.'
+  if (f.kind === 'trace' && f.source !== 'pc') return TRACE_NOTE
   if (f.kind === 'port' && inRange(f.port, 1, 65535) === null) return 'Port must be a number from 1 to 65535.'
   if (f.kind !== 'trace') {
     if (!f.nonStop && inRange(f.count, ...LIMITS.count) === null)

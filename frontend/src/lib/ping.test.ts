@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_FORM, buildRequest, formError, formatMs, sparkPoints, statusLabel, toCsv, toText, typedAddresses, verdict, type PingReply, type PingSummary } from './ping'
+import { TRACE_NOTE, DEFAULT_FORM, buildRequest, formError, formatMs, sparkPoints, statusLabel, toCsv, toText, typedAddresses, verdict, type PingReply, type PingSummary } from './ping'
 
 const form = (p: Partial<typeof DEFAULT_FORM> = {}) => ({ ...DEFAULT_FORM, ips: ['192.168.1.5'], ...p })
 const sum = (p: Partial<PingSummary> = {}): PingSummary => ({
@@ -23,9 +23,9 @@ describe('ping form', () => {
     expect(formError(form({ ips: Array.from({ length: 11 }, (_, i) => `10.0.0.${i}`) }))).toMatch(/At most 10/)
   })
   it('trace takes one address, from the server', () => {
-    expect(formError(form({ kind: 'trace', extra: '10.0.0.9' }))).toMatch(/one address/)
-    expect(formError(form({ kind: 'trace' }))).toBeNull()
-    expect(formError(form({ kind: 'trace', source: 'pc' }))).toMatch(/server only/)
+    expect(formError(form({ kind: 'trace', source: 'pc', extra: '10.0.0.9' }))).toMatch(/one address/)
+    expect(formError(form({ kind: 'trace', source: 'pc' }))).toBeNull()
+    expect(formError(form({ kind: 'trace', source: 'server' }))).toMatch(/runs from the PC/)
   })
   it('builds the request', () => {
     expect(buildRequest(form({ kind: 'port', port: '445', extra: ' 10.0.0.1 ', nonStop: true }))).toMatchObject({
@@ -77,3 +77,10 @@ describe('plain words and numbers', () => {
     expect(toText(r, 'ping').split('\n')[0]).toBe('#1  10.0.0.1  2.5 ms  TTL 128  Answering')
   })
 })
+
+describe('trace route', () => {
+  it('has a plain note about where it runs', () => {
+    expect(TRACE_NOTE).toMatch(/runs from the PC/)
+  })
+})
+
