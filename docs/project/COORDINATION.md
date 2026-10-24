@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-e0, 24 Oct ~13:05): 0.6.21 deployed (`8be1de3`, merged to main) | 2026-10-24 |
+| orbit-e0 (lead) | Deploying 0.6.22 (`c9d1cb7`): PC-side trace route, Repair / Install by IP certificate chain fix, PC specs + Antivirus columns from 1024 px | 2026-10-24 ~15:00 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
