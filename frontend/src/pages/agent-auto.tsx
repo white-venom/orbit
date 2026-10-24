@@ -126,6 +126,7 @@ function PlatformBlock({ p, enabled, onChanged }: { p: AutoPlatform; enabled: bo
             ) : null}
             {run.accepted_failures ? ` · ${run.accepted_failures} failure(s) accepted` : ''}
           </p>
+          {run.pilot_summary ? <p className="text-xs text-muted">{run.pilot_summary}</p> : null}
           {run.failed.length ? (
             <p className="text-xs text-crit">
               Failed: <span className="font-mono">{run.failed.join(', ')}</span>

@@ -365,3 +365,19 @@ def test_check_in_vouches_for_the_node_and_relinks(repair: TestClient) -> None:
     with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
         assert db.get(Device, d.id).mesh_node_id == NEW  # type: ignore[union-attr]
         assert db.scalar(select(Event.kind).where(Event.kind == "mesh_relinked")) == "mesh_relinked"
+
+
+def test_check_in_keeps_the_zabbix_host_name_the_updater_sends(repair: TestClient) -> None:
+    """O75 #4: an updater that sends its agent config's Hostname: kept for the unique-name move; cleared when absent."""
+    c = repair
+    d = broken_pc(c)
+    check_in(c, d, caps="mesh_repair,zbx_unique", zbx_host="HO-R1-PC01-0a1b2c")
+    with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        row = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == d.id))
+        assert row is not None and row.zbx_host == "HO-R1-PC01-0a1b2c"
+    params = {"device_key": d.device_key, "version": "0.3.3", "zbx_host": "bad name;"}
+    assert c.get("/api/agent/update-check", params=params, headers=AUTH).status_code == 422
+    check_in(c, d, caps="mesh_repair,zbx_unique")
+    with c.app.state.sessionmaker() as db:  # type: ignore[attr-defined]
+        row = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == d.id))
+        assert row is not None and row.zbx_host is None

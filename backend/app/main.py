@@ -91,6 +91,7 @@ from .routers import helper_repair as helper_repair_routes
 from .routers import live as live_routes
 from .routers import logons as logons_routes
 from .routers import placement as placement_routes
+from .routers import ping as ping_routes
 from .routers import restart_services as restart_services_routes
 from .routers import restriction_requests as restriction_request_routes
 from .routers import retention as retention_routes
@@ -306,6 +307,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(update_to_latest_routes.router, prefix="/api")
     app.include_router(update_hold_routes.router, prefix="/api")
     app.include_router(restart_services_routes.router, prefix="/api")
+    app.include_router(ping_routes.router, prefix="/api")
     app.include_router(dashboard_ready_routes.router, prefix="/api")
     # Repair PC Helper (request 142; importing it registers the job handler).
     app.include_router(helper_repair_routes.router, prefix="/api")

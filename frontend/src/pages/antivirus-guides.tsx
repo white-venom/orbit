@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Search } from 'lucide-react'
 import { guideMatches, useAntivirusGuides } from '@/lib/antivirus'
 import { GuideBody } from '@/components/antivirus-notice'
+import { OrbitFlowSection } from '@/components/antivirus-orbit-flow'
 import { Input } from '@/components/ui/form'
 import { EmptyState, ErrorState, PageHeader, Skeleton } from '@/components/ui/feedback'
 
@@ -17,6 +18,7 @@ export function AntivirusGuidesPage() {
         title="Antivirus guides"
         description="Another antivirus can block PC Helper. Add Orbit's folders to its trusted list."
       />
+      <OrbitFlowSection />
       {q.data ? (
         <div className="rounded-lg border border-border bg-surface p-3 text-sm">
           <h2 className="mb-1 font-medium">What an antivirus may affect</h2>

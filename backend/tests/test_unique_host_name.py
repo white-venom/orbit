@@ -17,9 +17,97 @@ from app.timeutil import utcnow
 SUFFIX = hashlib.sha256(KEY.encode()).hexdigest()[:6]
 
 
-def _vouch(s: Session, device_id: int, caps: str = "mesh_repair,zbx_unique", minutes_ago: int = 5) -> None:
-    s.add(AgentUpdateStatus(device_id=device_id, caps=caps, last_check_at=utcnow() - timedelta(minutes=minutes_ago)))
+def _vouch(
+    s: Session, device_id: int, caps: str = "mesh_repair,zbx_unique", minutes_ago: int = 5, host: str | None = None
+) -> None:
+    s.add(
+        AgentUpdateStatus(
+            device_id=device_id, caps=caps, last_check_at=utcnow() - timedelta(minutes=minutes_ago), zbx_host=host
+        )
+    )
     s.commit()
+
+
+def test_a_renamed_pc_moves_once_to_the_fresher_host_and_does_not_bounce(db: Session) -> None:  # noqa: F811
+    """O75 #3: renamed in Windows, then upgraded: two hosts carry its suffix. The one with the fresher data wins."""
+    w = World()
+    w.add("A", f"OLD-NAME-{SUFFIX}")
+    w.sync(db)
+    d = the_device(db)
+    approve(db, d)
+    _vouch(db, d.id)
+    w.hosts["A"]["age"] = 20 * 60  # the old name's host stopped reporting
+    w.add("B", f"NEW-NAME-{SUFFIX}", age=30)
+    w.sync(db)
+    assert the_device(db).zabbix_host_id == "B"
+    for _ in range(3):
+        w.sync(db)
+    assert the_device(db).zabbix_host_id == "B"
+    assert len(events(db, "zabbix_host_renamed")) == 1
+    assert identity.open_claims(db, the_device(db)) == [] and events(db, "duplicate_device") == []
+
+
+def test_a_staler_suffixed_host_never_takes_the_device(db: Session) -> None:  # noqa: F811
+    w = World()
+    w.add("A", f"NEW-NAME-{SUFFIX}", age=30)
+    w.sync(db)
+    d = the_device(db)
+    approve(db, d)
+    _vouch(db, d.id)
+    w.add("B", f"OLD-NAME-{SUFFIX}", age=40 * 60)  # an old host with older data
+    w.sync(db)
+    assert the_device(db).zabbix_host_id == "A" and events(db, "zabbix_host_renamed") == []
+
+
+def test_the_vouch_names_the_exact_host(db: Session) -> None:  # noqa: F811
+    """O75 #4: an updater that sends its conf Hostname: the device moves to that host only."""
+    w = World()
+    w.add("A", "HO-R1-PC05")
+    w.sync(db)
+    d = the_device(db)
+    approve(db, d)
+    _vouch(db, d.id, host=f"HO-R1-PC05-{SUFFIX}".upper())
+    w.add("B", f"SOMEONE-{SUFFIX}", age=5)  # fresher, with the suffix, but not the named host
+    w.add("C", f"HO-R1-PC05-{SUFFIX}", age=30)
+    w.sync(db)
+    w.sync(db)
+    assert the_device(db).zabbix_host_id == "C"
+    assert len(events(db, "zabbix_host_renamed")) == 1
+
+
+def test_the_automatic_move_respects_an_admins_keep_current(db: Session) -> None:  # noqa: F811
+    """O75 #10: the admin chose "Keep current" for the unique host before the updater vouched: the device stays."""
+    from app.models import DeviceIdentityClaim
+
+    w = World()
+    w.add("A", "HO-R1-PC05")
+    w.sync(db)
+    d = the_device(db)
+    approve(db, d)
+    w.add("B", f"HO-R1-PC05-{SUFFIX}")
+    assert w.sync(db).conflicts == 1
+    claim = db.query(DeviceIdentityClaim).filter_by(device_id=d.id, claim_key="B").one()
+    claim.status, claim.resolved_by = "ignored", "admin"
+    db.commit()
+    _vouch(db, d.id)
+    w.sync(db)
+    assert the_device(db).zabbix_host_id == "A" and events(db, "zabbix_host_renamed") == []
+
+
+def test_a_retired_pc_reinstalled_with_a_unique_name_comes_back_to_pending(db: Session) -> None:  # noqa: F811
+    """O75 #7: retired on its old plain host, reinstalled later with PC Helper 0.7.x (a new "<name>-<suffix>" host)."""
+    w = World()
+    w.add("A", "HO-R1-PC05")
+    w.sync(db)
+    d = the_device(db)
+    d.state, d.last_seen_at = "retired", utcnow() - timedelta(hours=2)
+    db.commit()
+    w.hosts["A"]["age"] = 2 * 3600  # uninstalled: the old host is quiet
+    w.add("B", f"HO-R1-PC05-{SUFFIX}", age=30)
+    w.sync(db)
+    d = the_device(db)
+    assert (d.state, d.zabbix_host_id) == ("pending", "B")
+    assert events(db, "duplicate_device") == []
 
 
 def test_name_helpers() -> None:

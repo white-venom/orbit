@@ -110,18 +110,58 @@ def vouched_unique_name(db: Session, device: Device, now: datetime | None = None
     return (now or utcnow()) - as_utc(row.last_check_at) <= VOUCH_FOR
 
 
-def unique_move(db: Session, device: Device, host_name: str, bound_name: str | None, now: datetime) -> str | None:
+def vouched_host(db: Session, device: Device) -> str | None:
+    """O75 #4: the exact Zabbix host name the PC's updater sent with its vouch (its agent config's "Hostname="), when it
+    carries the device's own suffix; None for updaters that don't send it."""
+    row = db.scalar(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id == device.id))
+    name = (row.zbx_host or "").strip() if row is not None else ""
+    return name if name and has_suffix(name, device.device_key) else None
+
+
+# Who closes claims by itself. Any other resolved_by is an admin's own choice (O75 #10).
+AUTOMATIC_BY = ("Orbit", "Orbit (automatic)")
+
+
+def admin_kept(db: Session, device: Device, host_id: str) -> bool:
+    """O75 #10: an admin chose "Keep current" for this host's claim: the automatic move never overrides it."""
+    claim = _claim(db, device, KIND_HOST, host_id)
+    return claim is not None and claim.status == "ignored" and (claim.resolved_by or "") not in AUTOMATIC_BY
+
+
+def unique_move(
+    db: Session,
+    device: Device,
+    host_name: str,
+    bound_name: str | None,
+    now: datetime,
+    *,
+    host_id: str | None = None,
+    seen: datetime | None = None,
+    bound_seen: datetime | None = None,
+) -> str | None:
     """For the Zabbix sync, when a host other than the device's own reports its key:
     "move": the new host has the device's unique name and the PC vouched for it: bind the device to it;
-    "skip": the device already sits on its unique host and this is its old plain-named host: ignore it quietly;
-    None: anything else (a claim for an admin, as before)."""
+    "skip": the device already sits on its unique host and this is its old plain-named host (or another of its
+    suffixed hosts with older data, or not the one the updater named): ignore it quietly;
+    None: anything else (a claim for an admin, as before).
+    O75: when both hosts carry the suffix (a PC renamed in Windows, then upgraded) only fresher data moves it (#3); an
+    updater that names its host moves it to that host only (#4); an admin's "Keep current" for the host holds (#10)."""
     if not vouched_unique_name(db, device, now):
         return None
-    if has_suffix(host_name, device.device_key):
-        return "move"
-    if bound_name and has_suffix(bound_name, device.device_key):
+    key = device.device_key
+    bound_unique = bool(bound_name and has_suffix(bound_name, key))
+    if not has_suffix(host_name, key):
+        return "skip" if bound_unique else None
+    if host_id is not None and admin_kept(db, device, host_id):
+        return None  # stays the admin's ignored claim (quiet)
+    named = vouched_host(db, device)
+    if named is not None:
+        if host_name.lower() == named.lower():
+            return "move"
+        return "skip" if bound_unique else None
+    if bound_unique and (seen is None or (bound_seen is not None and seen <= bound_seen)):
         return "skip"
-    return None
+    return "move"
 
 
 def record_unique_move(
@@ -273,6 +313,132 @@ def settle_own_host_claims(db: Session, now: datetime | None = None) -> int:
                 )
             )
     return len(rows)
+
+
+def settle_own_mesh_claims(db: Session, now: datetime | None = None) -> int:
+    """O75 #9: closes open "remote control link changed" claims about the MeshCentral node the device already uses (it
+    got that node another way: an admin, a repair, a re-link). Returns how many were closed."""
+    now = now or utcnow()
+    rows = list(
+        db.scalars(
+            select(DeviceIdentityClaim)
+            .join(Device, Device.id == DeviceIdentityClaim.device_id)
+            .where(
+                DeviceIdentityClaim.kind == KIND_MESH,
+                DeviceIdentityClaim.status == "open",
+                DeviceIdentityClaim.claim_key == Device.mesh_node_id,
+            )
+        )
+    )
+    for claim in rows:
+        claim.status, claim.resolved_at, claim.resolved_by, claim.updated_at = "accepted", now, "Orbit", now
+    return len(rows)
+
+
+# ---- A changed device key (O75 #8) ----------------------------------------------------------------------------
+# A PC whose key changed (a new mainboard, a BIOS update that fixed a "Default string" serial) reports through a new
+# Zabbix host with a key Orbit doesn't know. It used to become a silent second device on Pending. Now, when its MAC
+# address or its real BIOS serial matches an approved PC Helper device, it is a claim on that device instead
+# ("Use the new agent" takes the new key and host; "These are 2 different PCs" makes it its own device). The Windows
+# name alone is not enough: two PCs may share it (request 122); the Duplicates page still shows those.
+_PLACEHOLDER_SERIALS = ("", "default string", "to be filled by o.e.m.", "none", "n/a", "system serial number", "0")
+
+
+def _real_serial(serial: str | None, key: str | None) -> str:
+    s = (serial or "").strip().lower()
+    return "" if s in _PLACEHOLDER_SERIALS or s == (key or "").strip().lower() else s
+
+
+def changed_key_match(db: Session, inv: dict[str, Any], exclude_id: int | None = None) -> tuple[Device, str] | None:
+    """The approved PC Helper device a new agent (an unknown key) looks like, and why ("same MAC address" / "same BIOS
+    serial"); None when nothing points at one."""
+    from .switches import norm_mac
+
+    key = str(inv.get("device_key") or "")
+    if not key:
+        return None
+    macs = {m for e in inv.get("ips") or [] if isinstance(e, dict) and (m := norm_mac(e.get("mac")))}
+    serial = _real_serial(inv.get("serial"), key)
+    if not macs and not serial:
+        return None
+    rows = db.scalars(
+        select(Device)
+        .where(Device.state == "approved", Device.discovered_by == "agent", Device.device_key != key)
+        .order_by(Device.id)
+    ).all()
+    for d in rows:
+        if d.id == exclude_id or d.device_key.startswith("ZABBIX-"):
+            continue
+        if serial and _real_serial(d.serial, d.device_key) == serial:
+            return d, "same BIOS serial"
+        own = {m for e in d.ips or [] if isinstance(e, dict) and (m := norm_mac(e.get("mac")))}
+        if macs & own:
+            return d, "same MAC address"
+    return None
+
+
+def retire_changed_key(db: Session, device: Device, owner: Device, why: str, now: datetime) -> None:
+    """A Pending placeholder ("ZABBIX-<name>", made before the inventory came) whose key shows it is `owner` with a
+    changed key leaves Pending by itself, with the reason in its access history and the audit log (O75 #8)."""
+    from . import access_history
+
+    reason = f"its new agent has the {why} of {owner.hostname} (a changed device key); see {owner.hostname}'s page"
+    device.state, device.retired_at = "retired", now
+    access_history.record_auto(db, "retired", device, note=f"Retired: {reason}"[:255])
+    db.add(
+        AuditLog(
+            user_id=None,
+            username=LEFTOVER_BY,
+            action="device.retire",
+            target_type="device",
+            target_id=device.id,
+            detail={"hostname": device.hostname, "reason": reason[:255], "changed_key_of": owner.id},
+        )
+    )
+
+
+def record_changed_key(
+    db: Session,
+    device: Device,
+    host_id: str,
+    host_name: str,
+    inv: dict[str, Any],
+    seen: datetime | None,
+    why: str,
+) -> bool:
+    """The new agent kept as a claim on `device` (claim_key "<host id>#key=<its key>", like record_other_hardware), with
+    ONE warning per device and key. Nothing from it is used. True when the claim is new."""
+    other_key = str(inv.get("device_key") or "")[:128]
+    claim_key = f"{host_id}{OTHER_KEY_MARK}{other_key}"[:128]
+    now = utcnow()
+    claim, new = _open_or_reuse(db, device, _claim(db, device, KIND_HOST, claim_key), KIND_HOST, claim_key, now)
+    claim.zabbix_host_id = host_id
+    claim.host_name = host_name[:128]
+    claim.bound_host_id = device.zabbix_host_id
+    claim.bound_host_name = plain_name(host_name, other_key)[:128]  # the name a split device gets
+    if "ips" in inv:
+        claim.ips = _ipv4s(inv["ips"])
+    if inv.get("agent_version"):
+        claim.agent_version = str(inv["agent_version"])[:32]
+    if inv.get("mesh_node_id"):
+        claim.mesh_node_id = str(inv["mesh_node_id"])[:128]
+    if seen is not None and (claim.last_seen_at is None or seen > claim.last_seen_at):
+        claim.last_seen_at = seen
+    claim.updated_at = now
+    if new:
+        db.add(
+            Event(
+                severity="warning",
+                kind="duplicate_device",
+                title=(
+                    f"Possible duplicate of {device.hostname}: a new agent ({host_name}) has the {why} but another "
+                    "device key; nothing changes until an admin decides on its page"
+                )[:255],
+                device_id=device.id,
+            )
+        )
+    db.flush()
+    return new
 
 
 def _ipv4s(ips: list[dict[str, Any]] | None) -> list[str]:
@@ -831,7 +997,14 @@ def _split(db: Session, device: Device, claim: DeviceIdentityClaim, user: User) 
         primary_ip=(claim.ips or [None])[0],
         agent_version=claim.agent_version,
         last_seen_at=claim.last_seen_at,
-        hardware={"discovery": {SPLIT_SHARED_HOST: claim.zabbix_host_id, "split_from": device.id}},
+        # Held off the host only when it shares the device's own host; one on its own host (a changed-key claim, O75 #8)
+        # is bound to it at the next sync.
+        hardware={
+            "discovery": {
+                SPLIT_SHARED_HOST: claim.zabbix_host_id if claim.zabbix_host_id == device.zabbix_host_id else None,
+                "split_from": device.id,
+            }
+        },
     )
     db.add(other)
     db.flush()
