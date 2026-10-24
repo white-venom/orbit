@@ -3,9 +3,9 @@
 // Admin > Antivirus guides page too.
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Copy, ShieldAlert } from 'lucide-react'
+import { Copy, ExternalLink, ShieldAlert } from 'lucide-react'
 import { absoluteTime } from '@/lib/format'
-import { AV_GUIDES_PATH, guideFor, showsAvNotice, useAntivirusGuides, type AvGuide } from '@/lib/antivirus'
+import { AV_GUIDES_PATH, guideFor, showsAvNotice, useAntivirusGuides, type AvGuide, type AvShot } from '@/lib/antivirus'
 import type { DeviceDetail } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -34,15 +34,75 @@ export function CopyPath({ text }: { text: string }) {
   )
 }
 
+/** A step's screenshot: a small lazy-loaded picture; a click opens it full size. */
+function StepShot({ shot, onOpen }: { shot: AvShot; onOpen: (s: AvShot) => void }) {
+  return (
+    <figure className="flex w-56 flex-col gap-1">
+      <button
+        type="button"
+        className="overflow-hidden rounded border border-border hover:border-text focus-visible:outline focus-visible:outline-2"
+        aria-label={`Enlarge: ${shot.caption}`}
+        onClick={() => onOpen(shot)}
+      >
+        <img src={shot.src} alt={shot.caption} loading="lazy" decoding="async" width={1366} height={768} className="h-auto w-full" />
+      </button>
+      <figcaption className="text-xs text-subtle">{shot.caption}</figcaption>
+    </figure>
+  )
+}
+
 export function GuideBody({ g }: { g: AvGuide }) {
+  const [big, setBig] = useState<AvShot | null>(null)
+  const poster = g.step_images?.flat()[0]?.src
   return (
     <div className="flex flex-col gap-3 text-sm">
       <p className="text-subtle">{g.checked_note}</p>
-      <ol className="list-decimal space-y-1 pl-5">
-        {g.steps.map((s) => (
-          <li key={s}>{s}</li>
-        ))}
+      {g.menu_path ? (
+        <p>
+          <span className="font-medium">Where:</span> {g.menu_path}
+        </p>
+      ) : null}
+      {g.vendor_help_url ? (
+        <a
+          className="inline-flex w-fit items-center gap-1 text-text underline"
+          href={g.vendor_help_url}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Vendor's own help <ExternalLink className="size-3.5" aria-hidden />
+        </a>
+      ) : null}
+      {g.video ? (
+        <video
+          data-testid="av-guide-video"
+          className="w-full rounded border border-border bg-surface-2"
+          src={g.video}
+          poster={poster}
+          controls
+          preload="none"
+          aria-label={`Screen recording: adding Orbit to ${g.name}`}
+        />
+      ) : null}
+      <ol className="list-decimal space-y-2 pl-5">
+        {g.steps.map((s, i) => {
+          const shots = g.step_images?.[i] ?? []
+          return (
+            <li key={s}>
+              {s}
+              {shots.length > 0 ? (
+                <div className="mt-1.5 flex flex-wrap gap-2">
+                  {shots.map((x) => (
+                    <StepShot key={x.src} shot={x} onOpen={setBig} />
+                  ))}
+                </div>
+              ) : null}
+            </li>
+          )
+        })}
       </ol>
+      <Dialog open={big !== null} onOpenChange={(v) => !v && setBig(null)} size="wide" stacked title={big?.caption ?? ''}>
+        {big ? <img src={big.src} alt={big.caption} className="h-auto w-full rounded border border-border" /> : null}
+      </Dialog>
       {g.needs_action ? (
         <>
           <div>

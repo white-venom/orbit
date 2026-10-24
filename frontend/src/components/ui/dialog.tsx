@@ -20,7 +20,8 @@ export function Dialog({
   description?: ReactNode
   children?: ReactNode
   footer?: ReactNode
-  size?: 'form' | 'detail'
+  /** form 480 px, detail 640 px, wide 1200 px (a full-size screenshot). */
+  size?: 'form' | 'detail' | 'wide'
   /** Opens on top of another dialog (e.g. "Confirm it's you"): its overlay also dims the dialog below. */
   stacked?: boolean
 }) {
@@ -32,7 +33,7 @@ export function Dialog({
           className={cn(
             'fixed left-1/2 top-1/2 flex max-h-[calc(100vh-32px)] w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-border bg-surface shadow-dialog',
             stacked ? 'z-[70]' : 'z-50',
-            size === 'form' ? 'max-w-[480px]' : 'max-w-[640px]',
+            size === 'form' ? 'max-w-[480px]' : size === 'wide' ? 'max-w-[1200px]' : 'max-w-[640px]',
           )}
         >
           <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
