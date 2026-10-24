@@ -1,0 +1,34 @@
+[
+  {
+    "file": "orbit-step-1.png",
+    "caption": "The Devices list. Open \"More filters\"."
+  },
+  {
+    "file": "orbit-step-2.png",
+    "caption": "Filter \"May block Orbit\": only PCs with an antivirus that can block PC Helper."
+  },
+  {
+    "file": "orbit-step-3.png",
+    "caption": "The PC page shows a notice: 360 Total Security may block PC Helper."
+  },
+  {
+    "file": "orbit-step-4.png",
+    "caption": "\"Show everything\": what it may affect and the steps for 360 Total Security."
+  },
+  {
+    "file": "orbit-step-5.png",
+    "caption": "Copy each folder path with its Copy button, then paste it into the antivirus trusted list."
+  },
+  {
+    "file": "orbit-step-6.png",
+    "caption": "After trusting the folders, use \"Update to latest\" or \"Repair PC Helper\" on the PC page."
+  },
+  {
+    "file": "orbit-step-7.png",
+    "caption": "Admin > Antivirus guides: a guide for each antivirus product."
+  },
+  {
+    "file": "orbit-step-8.png",
+    "caption": "Search a product, open it, and follow the steps (Quick Heal shown)."
+  }
+]
