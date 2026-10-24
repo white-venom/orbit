@@ -86,7 +86,9 @@ describe('AntivirusNotice', () => {
     expect(img.getAttribute('src')).toBe('/av-guides/360/step-1.png')
     expect(img.getAttribute('loading')).toBe('lazy')
     expect(screen.getByTestId('av-guide-video').getAttribute('src')).toBe('/av-guides/360/how-to.webm')
-    expect(screen.getByText(/Menu › Settings › Trust List/)).toBeTruthy()
+    // The menu path is drawn as a trail: one item per menu, in order.
+    const trail = screen.getByRole('navigation', { name: 'Where in 360 Total Security' })
+    expect([...trail.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Menu', 'Settings', 'Trust List', 'Add Directory'])
     const link = screen.getByRole('link', { name: /Vendor's own help/ })
     expect(link.getAttribute('href')).toBe('https://www.360totalsecurity.com/en/help/360-total-security/')
     expect(link.getAttribute('rel')).toContain('noopener')

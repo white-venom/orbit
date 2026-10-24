@@ -62,13 +62,27 @@ test.describe('antivirus notice', () => {
     watch.expectClean()
   })
 
-  test('guides page: search and expand', async ({ page }) => {
+  test('guides page: pick a product, search, the menu trail and Copy all', async ({ page }) => {
     const watch = watchPage(page)
     await apiLogin(page)
     await page.goto('/admin/antivirus-guides')
     await settle(page)
     await expect(page.getByRole('heading', { name: 'Antivirus guides' })).toBeVisible()
     await expect(page.getByRole('button', { name: /Quick Heal/ })).toBeVisible()
+    // Request 168: a product list on the left, the chosen guide on the right; the choice is in the URL.
+    const products = page.getByRole('list', { name: 'Antivirus products' })
+    await products.getByRole('button', { name: /^360 Total Security/ }).click()
+    await expect(page).toHaveURL(/product=360/)
+    await expect(products.getByRole('button', { name: /^360 Total Security/ })).toHaveAttribute('aria-current', 'true')
+    const guide = page.getByRole('article', { name: '360 Total Security' })
+    await expect(guide.getByRole('navigation', { name: 'Where in 360 Total Security' })).toContainText('Trust List')
+    await expect(guide.getByRole('button', { name: 'Copy all' })).toBeVisible()
+    await expect(guide.getByRole('list', { name: 'Steps for 360 Total Security' }).locator('> li')).not.toHaveCount(0)
+    await page.reload()
+    await settle(page)
+    await expect(page.getByRole('article', { name: '360 Total Security' })).toBeVisible()
+    // The Orbit-side walkthrough is closed until opened.
+    await expect(page.getByTestId('av-orbit-flow')).toHaveCount(0)
     await page.getByLabel('Search antivirus guides').fill('kasper')
     await expect(page.getByRole('button', { name: /Kaspersky/ })).toBeVisible()
     await expect(page.getByRole('button', { name: /Quick Heal/ })).toHaveCount(0)

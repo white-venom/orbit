@@ -1,6 +1,7 @@
 // Request 139: antivirus guides (backend app/antivirus_guides.py) and the per-PC risk (device.av_risk).
 import { useQuery } from '@tanstack/react-query'
 import { apiGet } from '@/lib/api'
+import type { StatusView } from '@/lib/status'
 
 export type AvRiskLevel = 'none' | 'may_block' | 'blocked'
 
@@ -64,4 +65,31 @@ export const showsAvNotice = (r: AvRisk | null | undefined): r is AvRisk => !!r 
 export function guideMatches(g: AvGuide, q: string): boolean {
   const s = q.trim().toLowerCase()
   return !s || g.name.toLowerCase().includes(s) || g.steps.some((x) => x.toLowerCase().includes(s))
+}
+
+/** "Menu (three lines) > Settings > Trust List" as the trail of the product's own menus. */
+export function menuTrail(path: string | null | undefined): string[] {
+  return (path ?? '')
+    .split(/\s*[>›»]\s*/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+}
+
+/** "2026-10-24" → "24 Oct 2026". */
+export function shortDate(d: string): string {
+  const t = new Date(`${d}T00:00:00`)
+  return Number.isNaN(t.getTime()) ? d : t.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+}
+
+/** The line under each product in the guides list. */
+export function guideState(g: AvGuide): StatusView {
+  if (!g.needs_action) return { kind: 'unknown', label: 'Nothing to do' }
+  if (g.steps_checked && g.checked_on) return { kind: 'ok', label: `Checked ${shortDate(g.checked_on)}` }
+  return { kind: 'unknown', label: 'Steps not checked yet' }
+}
+
+/** The guide to show: the only match of a search, else the chosen one if it is still listed, else the first. */
+export function pickGuide(list: AvGuide[], chosen: string | null): AvGuide | undefined {
+  if (list.length === 1) return list[0]
+  return list.find((g) => g.id === chosen) ?? list[0]
 }

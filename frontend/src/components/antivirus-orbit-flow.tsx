@@ -15,10 +15,15 @@ export const ORBIT_FLOW_STEPS: { file: string; caption: string }[] = [
   { file: 'orbit-step-8.png', caption: 'Search a product, open it, and follow the steps (Quick Heal shown).' },
 ]
 
-export function OrbitFlowSection() {
+/** `bare`: inside a section that already shows the title (the guides page); the heading stays for screen readers. */
+export function OrbitFlowSection({ bare = false }: { bare?: boolean }) {
   return (
-    <section className="rounded-lg border border-border bg-surface p-3" aria-labelledby="av-orbit-flow-h" data-testid="av-orbit-flow">
-      <h2 id="av-orbit-flow-h" className="mb-2 font-medium">
+    <section
+      className={bare ? '' : 'rounded-lg border border-border bg-surface p-3'}
+      aria-labelledby="av-orbit-flow-h"
+      data-testid="av-orbit-flow"
+    >
+      <h2 id="av-orbit-flow-h" className={bare ? 'sr-only' : 'mb-2 font-medium'}>
         How it looks in Orbit
       </h2>
       <video
