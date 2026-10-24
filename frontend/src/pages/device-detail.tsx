@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Download, Info, Pencil, Search, Trash2 } from 'lucide-react'
@@ -76,6 +76,7 @@ import { ActivityTab } from '@/components/pc-activity'
 import { EventsTab } from '@/components/pc-events'
 import { pcHardwareRows, pcSecurityRows } from '@/components/pc-hardware'
 import { HelperTooOld } from '@/components/helper-too-old'
+const PingTab = lazy(() => import('@/components/ping-tab').then((m) => ({ default: m.PingTab })))
 import { UpdateToLatest } from '@/components/update-to-latest'
 import { UpdateHold } from '@/components/update-hold'
 import { orbitAvRows } from '@/components/orbit-av-rows'
@@ -209,6 +210,7 @@ export function DeviceDetailPage() {
               {/* Agent 0.2.4: work hours / app usage, and USB drives, crashes and admin changes. */}
               {pcTabs ? <TabsTrigger value="activity">Activity</TabsTrigger> : null}
               {pcTabs ? <TabsTrigger value="events">Events</TabsTrigger> : null}
+              <TabsTrigger value="ping">Ping</TabsTrigger>
               {rxTab ? <TabsTrigger value="restrictions">Restrictions</TabsTrigger> : null}
             </TabsList>
           </div>
@@ -257,6 +259,12 @@ export function DeviceDetailPage() {
                 <EventsTab d={d} />
               </TabsContent>
             ) : null}
+            {/* Ping, port check and trace route from the Orbit server or from the PC. Loaded when the tab opens. */}
+            <TabsContent value="ping" className="mt-4">
+              <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+                <PingTab d={d} />
+              </Suspense>
+            </TabsContent>
             {/* Phase 3: required vs actual restrictions, unlocks, exceptions, drift history. */}
             {rxTab ? (
               <TabsContent value="restrictions" className="mt-4">
