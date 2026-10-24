@@ -68,6 +68,8 @@ window.ORBIT_DAY_LIST = {
     'Agent updates > ORBIT-LAB-05 > Reset identity (one click), so I can finish the uninstall > reinstall test with 0.7.6',
     'Try Remote on one PC (screen, terminal, files, Ctrl+Alt+Del): MeshCentral is on 1.3.0 since 19:56',
     'Read Desktop\\Orbit-Restrictions-Sketches.html and answer its 4 questions',
+    'Lines page: switch the NSE Share India Airtel (192.168.22.1) and CNB Finwiz Airtel (192.168.71.1) lines to Check: From the Orbit server (it reaches both, 0% loss)',
+    'Agent updates > Automatic updates > Next stage now (the run waited at its pilot all night: the test PCs are off)',
     'Retry the 22.x PC install with Orbit Setup 0.7.6 (pause 360 first)'
   ]
 }
