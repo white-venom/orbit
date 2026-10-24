@@ -272,6 +272,77 @@ def test_pc_gives_no_answer_ends_in_error(admin: TestClient) -> None:
     assert body["state"] == "error" and "failed" in body["error"]
 
 
+TRACE_REACHED = """\
+ 1?: [LOCALHOST]                      pmtu 1500
+ 1:  192.168.5.1                                           0.512ms
+ 1:  192.168.5.1                                           0.480ms
+ 2:  no reply
+ 2:  no reply
+ 3:  10.0.0.1                                              1.200ms asymm  4
+ 3:  10.0.0.1                                              1.400ms asymm  4
+ 4:  192.168.22.1                                          3.100ms reached
+     Resume: pmtu 1500 hops 4 back 4
+"""
+
+TRACE_UNREACHABLE = """\
+ 1?: [LOCALHOST]                      pmtu 1500
+ 1:  192.168.5.1                                           0.400ms
+ 2:  192.168.5.1                                           0.900ms !H
+     Resume: pmtu 1500
+"""
+
+TRACE_TOO_MANY = (
+    " 1?: [LOCALHOST]  pmtu 1500\n"
+    + "".join(f" {i}:  no reply\n" for i in range(1, 4))
+    + "     Too many hops: pmtu 1500\n     Resume: pmtu 1500\n"
+)
+
+
+def test_parse_tracepath_samples() -> None:
+    hops = pg.parse_tracepath(TRACE_REACHED)
+    assert [(h["hop"], h["address"]) for h in hops] == [
+        (1, "192.168.5.1"),
+        (2, None),
+        (3, "10.0.0.1"),
+        (4, "192.168.22.1"),
+    ]
+    assert hops[0]["avg_ms"] == 0.5 and hops[1]["avg_ms"] is None and hops[1]["loss_pct"] == 100.0
+    assert hops[2]["avg_ms"] == 1.3
+    un = pg.parse_tracepath(TRACE_UNREACHABLE)
+    assert [h["hop"] for h in un] == [1, 2] and un[1]["note"] == "Host unreachable"
+    many = pg.parse_tracepath(TRACE_TOO_MANY)
+    assert len(many) == 3 and all(h["address"] is None for h in many)
+    assert pg.parse_tracepath("") == [] and pg.parse_tracepath(None) == []
+
+
+def test_tracepath_missing_binary(monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with pytest.raises(RuntimeError, match="Trace route isn't available on this server"):
+        pg.run_tracepath("192.168.1.5")
+
+
+def test_trace_job_through_the_api(admin: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pg, "run_tracepath", lambda target, seconds=25.0: TRACE_REACHED)
+    device = dev_id(admin, PC)
+    r = admin.post(f"/api/devices/{device}/ping", json={"kind": "trace", "extra": "192.168.22.1"})
+    assert r.status_code == 200, r.text
+    body = wait_done(admin, r.json()["id"])
+    assert body["state"] == "done" and len(body["hops"]) == 4
+    assert body["hops"][-1]["address"] == "192.168.22.1"
+
+
+def test_trace_job_without_tracepath_ends_in_error(admin: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    device = dev_id(admin, PC)
+    r = admin.post(f"/api/devices/{device}/ping", json={"kind": "trace", "extra": "192.168.22.1"})
+    body = wait_done(admin, r.json()["id"])
+    assert body["state"] == "error" and "isn't available" in body["error"]
+
+
 def test_pc_output_first_line_with_a_byte_order_mark_is_kept() -> None:
     out = '\ufeffORBIT-PING|192.168.5.1|ok|0|255|\nORBIT-PING|192.168.5.1|timeout|||No answer\n'
     rows = pg.parse_pc_output(out)

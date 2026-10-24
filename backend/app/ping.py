@@ -446,22 +446,108 @@ def run_pc(job: Job, mesh: Any, node_id: str | None) -> None:
         n += rounds
 
 
-def run_trace(job: Job) -> None:
-    from icmplib import traceroute  # type: ignore[import-untyped]
+TRACE_SECONDS = 25.0
+TRACE_MISSING = "Trace route isn't available on this server"
+_HOP_LINE = re.compile(r"^\s*(\d+)\??:\s+(.*?)\s*$")
+_HOP_MS = re.compile(r"([0-9]+(?:\.[0-9]+)?)ms")
+_HOP_ADDR = re.compile(r"^(?:\S+\s+\()?([0-9A-Fa-f:.]+)\)?")
+_HOP_FLAG = re.compile(r"\s(![A-Za-z0-9]+)(?:\s|$)")
 
-    o = job.opts
-    hops = traceroute(
-        o.targets[0], count=2, interval=0.05, timeout=o.timeout, max_hops=MAX_HOPS, fast=False, privileged=False
-    )
-    with job.lock:
-        for h in hops:
-            sent = int(h.packets_sent)
-            got = len(h.rtts)
-            job.hops.append(
-                {
-                    "hop": int(h.distance),
-                    "address": h.address if got else None,
-                    "avg_ms": round(h.avg_rtt, 2) if got else None,
-                    "loss_pct": round(100.0 * (sent - got) / sent, 1) if sent else 100.0,
-                }
+
+def parse_tracepath(output: str | None) -> list[dict[str, Any]]:
+    """Hops from `tracepath -n` output. tracepath prints several lines per hop (one per probe), so the lines of a hop
+    are merged: the first address seen, the average of the times, and a note for flags like !H (host unreachable)."""
+    order: list[int] = []
+    seen: dict[int, dict[str, Any]] = {}
+    for line in (output or "").splitlines():
+        m = _HOP_LINE.match(line)
+        if not m:
+            continue
+        hop, rest = int(m.group(1)), m.group(2)
+        if "[LOCALHOST]" in rest or hop < 1 or hop > MAX_HOPS * 2:
+            continue
+        h = seen.get(hop)
+        if h is None:
+            h = seen[hop] = {"hop": hop, "address": None, "times": [], "note": None, "replied": False}
+            order.append(hop)
+        if rest.startswith("no reply"):
+            continue
+        a = _HOP_ADDR.match(rest)
+        ms = _HOP_MS.search(rest)
+        if not a or not ms:
+            continue
+        h["replied"] = True
+        h["address"] = h["address"] or a.group(1)
+        h["times"].append(float(ms.group(1)))
+        flag = _HOP_FLAG.search(rest)
+        if flag and not h["note"]:
+            h["note"] = {"!H": "Host unreachable", "!N": "Network unreachable", "!P": "Protocol unreachable"}.get(
+                flag.group(1), "Unreachable " + flag.group(1)
             )
+    out: list[dict[str, Any]] = []
+    for n in order:
+        h = seen[n]
+        t = h["times"]
+        out.append(
+            {
+                "hop": n,
+                "address": h["address"] if h["replied"] else None,
+                "avg_ms": round(sum(t) / len(t), 2) if t else None,
+                "loss_pct": 0.0 if t else 100.0,
+                "note": h["note"],
+            }
+        )
+    return out
+
+
+async def _tracepath_async(target: str, seconds: float) -> str:
+    import asyncio
+
+    proc = await asyncio.create_subprocess_exec(
+        "tracepath",
+        "-n",
+        "-m",
+        str(MAX_HOPS),
+        target,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    chunks: list[bytes] = []
+
+    async def read() -> None:
+        assert proc.stdout is not None
+        while True:
+            b = await proc.stdout.read(4096)
+            if not b:
+                break
+            chunks.append(b)
+
+    try:
+        await asyncio.wait_for(read(), seconds)
+    except asyncio.TimeoutError:
+        pass  # keep what was printed so far
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+        await proc.wait()
+    return b"".join(chunks).decode("utf-8", "replace")
+
+
+def run_tracepath(target: str, seconds: float = TRACE_SECONDS) -> str:
+    """The raw output of `tracepath -n -m 20 <target>` (iputils; works without root). Killed after `seconds`; the
+    partial output is kept. The target is already validated and is passed without a shell."""
+    import asyncio
+    import shutil
+
+    if shutil.which("tracepath") is None:
+        raise RuntimeError(TRACE_MISSING)
+    return asyncio.run(_tracepath_async(target, seconds))
+
+
+def run_trace(job: Job) -> None:
+    out = run_tracepath(job.opts.targets[0])
+    hops = parse_tracepath(out)
+    if not hops:
+        raise RuntimeError("Trace route gave no answer")
+    with job.lock:
+        job.hops.extend(hops)
