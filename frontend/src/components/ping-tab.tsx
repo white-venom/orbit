@@ -6,6 +6,7 @@ import { apiGet, apiPost } from '@/lib/api'
 import { useAuth } from '@/lib/auth'
 import type { DeviceDetail } from '@/lib/types'
 import {
+  TRACE_NOTE,
   DEFAULT_FORM,
   LIMITS,
   PORT_PRESETS,
@@ -142,6 +143,7 @@ export function PingTab({ d }: { d: DeviceDetail }) {
               if (!problem && !running && !busy) void start()
             }}
           >
+            {form.source === 'server' ? <p className="text-xs text-subtle">{TRACE_NOTE}</p> : null}
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               <Field label="From">
                 {(p) => (
@@ -150,7 +152,7 @@ export function PingTab({ d }: { d: DeviceDetail }) {
                     value={form.source}
                     onChange={(e) => {
                       const source = e.target.value as PingForm['source']
-                      set({ source, kind: source === 'pc' && form.kind === 'trace' ? 'ping' : form.kind })
+                      set({ source, kind: source === 'server' && form.kind === 'trace' ? 'ping' : form.kind })
                     }}
                   >
                     <option value="server">Orbit server</option>
@@ -165,9 +167,7 @@ export function PingTab({ d }: { d: DeviceDetail }) {
                   <NativeSelect {...p} value={form.kind} onChange={(e) => set({ kind: e.target.value as PingForm['kind'] })}>
                     <option value="ping">Ping</option>
                     <option value="port">Port check</option>
-                    <option value="trace" disabled={form.source !== 'server'}>
-                      Trace route
-                    </option>
+                    {form.source === 'pc' ? <option value="trace">Trace route</option> : null}
                   </NativeSelect>
                 )}
               </Field>
@@ -444,20 +444,21 @@ function TargetSummary({ target, s, kind, replies }: { target: string; s: PingSu
 function Trace({ job }: { job: PingJob }) {
   return (
     <Card>
-      <CardHeader title={`Trace route: ${stateText(job)}`} description={`From the Orbit server to ${job.targets[0]}`} />
+      <CardHeader title={`Trace route: ${stateText(job)}`} description={`From this PC to ${job.targets[0]}`} />
       <CardBody>
         {job.error ? <Banner kind="crit" title="Ping stopped">{job.error}</Banner> : null}
         <div role="status" aria-live="polite" className="overflow-x-auto">
           {job.state === 'running' && job.hops.length === 0 ? <p className="text-sm text-subtle">Tracing… this takes up to a minute.</p> : null}
           {job.hops.length ? (
             <table className="w-full text-left text-sm">
-              <caption className="sr-only">Hops from the Orbit server</caption>
+              <caption className="sr-only">Hops from this PC</caption>
               <thead>
                 <tr className="border-b border-border text-xs text-subtle">
                   <th scope="col" className="py-1.5 pr-3 font-medium">Step</th>
                   <th scope="col" className="py-1.5 pr-3 font-medium">Address</th>
                   <th scope="col" className="py-1.5 pr-3 font-medium">Time (ms)</th>
-                  <th scope="col" className="py-1.5 font-medium">Lost</th>
+                  <th scope="col" className="py-1.5 pr-3 font-medium">Lost</th>
+                  <th scope="col" className="py-1.5 font-medium">Note</th>
                 </tr>
               </thead>
               <tbody>
@@ -466,7 +467,8 @@ function Trace({ job }: { job: PingJob }) {
                     <td className="py-1 pr-3 tabular-nums">{h.hop}</td>
                     <td className="py-1 pr-3 tabular-nums">{h.address ?? 'No answer'}</td>
                     <td className="py-1 pr-3 tabular-nums">{formatMs(h.avg_ms)}</td>
-                    <td className="py-1 tabular-nums">{h.loss_pct}%</td>
+                    <td className="py-1 pr-3 tabular-nums">{h.loss_pct}%</td>
+                    <td className="py-1">{h.note ?? ''}</td>
                   </tr>
                 ))}
               </tbody>

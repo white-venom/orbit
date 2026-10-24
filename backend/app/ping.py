@@ -1,4 +1,4 @@
-"""The Ping tab on a device page: ping, port check and trace route, from the Orbit server or from the PC itself.
+﻿"""The Ping tab on a device page: ping, port check and trace route, from the Orbit server or from the PC itself.
 
 A job is a thread that probes the targets round by round and keeps the replies in memory. The page polls
 GET /ping/jobs/{id}?after=<seq> once a second (routers/ping.py). Nothing is stored in the database except the audit
@@ -76,8 +76,8 @@ def check_options(
         raise _bad("Pick where to ping from: the Orbit server or this PC")
     if kind not in KINDS:
         raise _bad("Pick Ping, Port check or Trace route")
-    if kind == "trace" and source != "server":
-        raise _bad("Trace route runs from the Orbit server only")
+    if kind == "trace" and source != "pc":
+        raise _bad(TRACE_SERVER_REFUSAL)
     if not targets:
         raise _bad("Pick at least one address")
     if len(targets) > MAX_TARGETS:
@@ -396,7 +396,7 @@ class PingManager:
     def _run(self, job: Job, mesh: Any, node_id: str | None) -> None:
         try:
             if job.opts.kind == "trace":
-                run_trace(job)
+                run_trace(job, mesh, node_id)
             elif job.opts.source == "pc":
                 run_pc(job, mesh, node_id)
             else:
@@ -445,109 +445,100 @@ def run_pc(job: Job, mesh: Any, node_id: str | None) -> None:
             job.add(target if target in job.stats else o.targets[0], p)
         n += rounds
 
-
-TRACE_SECONDS = 25.0
-TRACE_MISSING = "Trace route isn't available on this server"
-_HOP_LINE = re.compile(r"^\s*(\d+)\??:\s+(.*?)\s*$")
-_HOP_MS = re.compile(r"([0-9]+(?:\.[0-9]+)?)ms")
-_HOP_ADDR = re.compile(r"^(?:\S+\s+\()?([0-9A-Fa-f:.]+)\)?")
-_HOP_FLAG = re.compile(r"\s(![A-Za-z0-9]+)(?:\s|$)")
+TRACE_MARK = "ORBIT-TRACE|"
+TRACE_SERVER_REFUSAL = (
+    "Trace route runs from the PC: the Orbit server sits behind its virtual machine's network, "
+    "so a trace from it can't show the office route."
+)
 
 
-def parse_tracepath(output: str | None) -> list[dict[str, Any]]:
-    """Hops from `tracepath -n` output. tracepath prints several lines per hop (one per probe), so the lines of a hop
-    are merged: the first address seen, the average of the times, and a note for flags like !H (host unreachable)."""
-    order: list[int] = []
-    seen: dict[int, dict[str, Any]] = {}
+def trace_script(opts: Options) -> str:
+    """The PC's trace route: a .NET Ping loop with the TTL going 1..MAX_HOPS (the same on every Windows language, unlike
+    tracert's text). The target is validated; quotes are stripped anyway. Prints `ORBIT-TRACE|hop|address-or-*|ms|note`."""
+    target = opts.targets[0].replace("'", "")
+    wait = int(opts.timeout * 1000)
+    return (
+        "$ErrorActionPreference = 'Continue'\n"
+        f"$target = '{target}'; $wait = {wait}; $max = {MAX_HOPS}\n"
+        "function Out-Hop($h, $a, $ms, $n) { [Console]::Out.WriteLine('ORBIT-TRACE|' + $h + '|' + $a + '|' + $ms + '|' + $n) }\n"
+        "$p = New-Object System.Net.NetworkInformation.Ping\n"
+        "$buf = New-Object byte[] 32\n"
+        "for ($h = 1; $h -le $max; $h++) {\n"
+        "  $o = New-Object System.Net.NetworkInformation.PingOptions($h, $true)\n"
+        "  $r = $null\n"
+        "  try {\n"
+        "    for ($k = 0; $k -lt 2; $k++) { $r = $p.Send($target, $wait, $buf, $o); if ($r.Status -ne 'TimedOut') { break } }\n"
+        "  } catch {\n"
+        "    $m = $_.Exception.InnerException.Message; if (-not $m) { $m = $_.Exception.Message }\n"
+        "    Out-Hop $h '*' '' ($m -replace '[\\r\\n|]+', ' '); break\n"
+        "  }\n"
+        "  $a = ''; if ($r.Address) { $a = $r.Address.ToString() }\n"
+        "  if ($r.Status -eq 'Success') { Out-Hop $h $a $r.RoundtripTime 'reached'; break }\n"
+        "  elseif ($r.Status -eq 'TtlExpired') { Out-Hop $h $a $r.RoundtripTime '' }\n"
+        "  elseif ($r.Status -eq 'TimedOut') { Out-Hop $h '*' '' '' }\n"
+        "  else { Out-Hop $h $a '' ([string]$r.Status); break }\n"
+        "}\n"
+    )
+
+
+_TRACE_NOTES = {
+    "DestinationHostUnreachable": "Host unreachable",
+    "DestinationNetworkUnreachable": "Network unreachable",
+    "DestinationUnreachable": "Destination unreachable",
+    "DestinationProtocolUnreachable": "Protocol unreachable",
+    "DestinationPortUnreachable": "Port unreachable",
+    "BadRoute": "Bad route",
+}
+
+
+def parse_trace_output(output: str | None) -> list[dict[str, Any]]:
+    """Hops from the ORBIT-TRACE lines, in order. The marker is looked for anywhere in a line (a byte-order mark or
+    noise can sit before it on the first line). A hop printed twice keeps its first line."""
+    hops: list[dict[str, Any]] = []
+    seen: set[int] = set()
     for line in (output or "").splitlines():
-        m = _HOP_LINE.match(line)
-        if not m:
+        at = line.find(TRACE_MARK)
+        if at < 0:
             continue
-        hop, rest = int(m.group(1)), m.group(2)
-        if "[LOCALHOST]" in rest or hop < 1 or hop > MAX_HOPS * 2:
+        parts = line[at + len(TRACE_MARK) :].strip().split("|", 3)
+        if len(parts) < 4:
             continue
-        h = seen.get(hop)
-        if h is None:
-            h = seen[hop] = {"hop": hop, "address": None, "times": [], "note": None, "replied": False}
-            order.append(hop)
-        if rest.startswith("no reply"):
+        try:
+            n = int(parts[0])
+        except ValueError:
             continue
-        a = _HOP_ADDR.match(rest)
-        ms = _HOP_MS.search(rest)
-        if not a or not ms:
+        if n in seen or not 1 <= n <= MAX_HOPS:
             continue
-        h["replied"] = True
-        h["address"] = h["address"] or a.group(1)
-        h["times"].append(float(ms.group(1)))
-        flag = _HOP_FLAG.search(rest)
-        if flag and not h["note"]:
-            h["note"] = {"!H": "Host unreachable", "!N": "Network unreachable", "!P": "Protocol unreachable"}.get(
-                flag.group(1), "Unreachable " + flag.group(1)
-            )
-    out: list[dict[str, Any]] = []
-    for n in order:
-        h = seen[n]
-        t = h["times"]
-        out.append(
+        seen.add(n)
+        addr = parts[1].strip()
+        address = None if addr in ("", "*") else addr
+        try:
+            ms = float(parts[2]) if parts[2].strip() else None
+        except ValueError:
+            ms = None
+        note = parts[3].strip()
+        if note == "reached":
+            note = "Reached"
+        else:
+            note = _TRACE_NOTES.get(note, note)
+        hops.append(
             {
                 "hop": n,
-                "address": h["address"] if h["replied"] else None,
-                "avg_ms": round(sum(t) / len(t), 2) if t else None,
-                "loss_pct": 0.0 if t else 100.0,
-                "note": h["note"],
+                "address": address,
+                "avg_ms": ms if address else None,
+                "loss_pct": 0.0 if address else 100.0,
+                "note": note or None,
             }
         )
-    return out
+    return hops
 
 
-async def _tracepath_async(target: str, seconds: float) -> str:
-    import asyncio
-
-    proc = await asyncio.create_subprocess_exec(
-        "tracepath",
-        "-n",
-        "-m",
-        str(MAX_HOPS),
-        target,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-    )
-    chunks: list[bytes] = []
-
-    async def read() -> None:
-        assert proc.stdout is not None
-        while True:
-            b = await proc.stdout.read(4096)
-            if not b:
-                break
-            chunks.append(b)
-
-    try:
-        await asyncio.wait_for(read(), seconds)
-    except asyncio.TimeoutError:
-        pass  # keep what was printed so far
-    finally:
-        if proc.returncode is None:
-            proc.kill()
-        await proc.wait()
-    return b"".join(chunks).decode("utf-8", "replace")
-
-
-def run_tracepath(target: str, seconds: float = TRACE_SECONDS) -> str:
-    """The raw output of `tracepath -n -m 20 <target>` (iputils; works without root). Killed after `seconds`; the
-    partial output is kept. The target is already validated and is passed without a shell."""
-    import asyncio
-    import shutil
-
-    if shutil.which("tracepath") is None:
-        raise RuntimeError(TRACE_MISSING)
-    return asyncio.run(_tracepath_async(target, seconds))
-
-
-def run_trace(job: Job) -> None:
-    out = run_tracepath(job.opts.targets[0])
-    hops = parse_tracepath(out)
+def run_trace(job: Job, mesh: Any, node_id: str | None) -> None:
+    o = job.opts
+    limit = int(MAX_HOPS * 2 * o.timeout) + 30
+    result = mesh.run_command(node_id, trace_script(o), shell="powershell", timeout_seconds=limit)
+    hops = parse_trace_output(getattr(result, "output", None))
     if not hops:
-        raise RuntimeError("Trace route gave no answer")
+        raise RuntimeError(getattr(result, "error", None) or "The PC gave no answer. Is its remote control online?")
     with job.lock:
         job.hops.extend(hops)

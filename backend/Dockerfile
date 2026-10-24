@@ -7,11 +7,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# tracepath (iputils): the Ping tab's trace route; it works without root.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends iputils-tracepath \
-    && rm -rf /var/lib/apt/lists/*
-
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
