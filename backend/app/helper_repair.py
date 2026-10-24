@@ -179,6 +179,9 @@ try {
             $ch.ChainPolicy.RevocationMode = 'NoCheck'
             $ch.ChainPolicy.VerificationFlags = 'AllowUnknownCertificateAuthority'
             [void]$ch.ChainPolicy.ExtraStore.Add($ca)
+            # The middle certificate the server sends: a PC that doesn't trust the Orbit root system-wide can't find
+            # it anywhere else (every repair failed this way until 24 Oct 2026).
+            if ($chain) { foreach ($el in $chain.ChainElements) { [void]$ch.ChainPolicy.ExtraStore.Add($el.Certificate) } }
             [void]$ch.Build($c2)
             $n = $ch.ChainElements.Count
             if ($n -lt 2) { return $false }
