@@ -60,7 +60,9 @@ $Site = Join-Path $Repo 'web\setup-site'
 
 # ---------------------------------------------------------------- the program to publish
 if (-not $SetupExe) {
-    $dl = Join-Path $env:USERPROFILE 'Downloads'
+    # The same folder New-OrbitSetupExe.ps1 builds into (Downloads\ORBIT_MAIN\builds, else Downloads).
+    $dl = Join-Path $env:USERPROFILE 'Downloads\ORBIT_MAIN\builds'
+    if (-not (Test-Path -LiteralPath $dl)) { $dl = Join-Path $env:USERPROFILE 'Downloads' }
     $best = $null; $bestV = $null
     foreach ($f in @(Get-ChildItem -LiteralPath $dl -Filter 'Orbit-Setup-*.exe' -File -ErrorAction SilentlyContinue)) {
         $m = [regex]::Match($f.Name, '^Orbit-Setup-(\d{1,4}\.\d{1,4}\.\d{1,6})\.exe$')

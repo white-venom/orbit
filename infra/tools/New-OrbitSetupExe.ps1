@@ -86,7 +86,11 @@ Set-StrictMode -Version 2.0
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Agent = Join-Path $Repo 'agent'
 $Src = Join-Path $Agent 'setup'
-if (-not $OutDir) { $OutDir = Join-Path $env:USERPROFILE 'Downloads' }
+# Builds go to Downloads\ORBIT_MAIN\builds when that folder exists (request 165: one folder for all Orbit files).
+if (-not $OutDir) {
+    $OutDir = Join-Path $env:USERPROFILE 'Downloads\ORBIT_MAIN\builds'
+    if (-not (Test-Path -LiteralPath $OutDir)) { $OutDir = Join-Path $env:USERPROFILE 'Downloads' }
+}
 if (-not $RootCaPath) { $RootCaPath = Join-Path $Agent 'installer\bin\orbit-root-ca.crt' }
 if (-not $UpdateKeyPath) {
     $UpdateKeyPath = @(Join-Path $Agent 'installer\update-pubkey.txt')
