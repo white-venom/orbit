@@ -138,6 +138,10 @@
 | O50 | The monthly lease line uptime report (requirement 26; the data is collected) | lead | Phase 5 | REQT-26 |
 | O55 | Biometric machine by IP (ZKTeco / eSSL) | lead | last phase | REQ-45i |
 | O56 | Request 121: the full end-to-end test campaign (every button, feature, edge case; load and break-in attempts; **a fresh PC + a new staff account through every main page and Remote**, request 152) | user + lead | everything else (very last) | REQ-121, Q-LAST |
+| O131 | Request 166 (final stretch, step 1): an inventory of everything in Orbit (every page, tab, button, input, filter, dialog, setting, API route, background job, PC Helper action) as one checklist; it drives steps 2-4 | lead | after Phase 5 + Linux parity | REQ-166, Q-LAST |
+| O132 | Request 166 (step 2): full audit as devil's advocate: try to refute every claim (docs vs code vs live), every security rule, every "done" in REQUESTS / OPEN-ITEMS; written report in AUDIT.md | lead (top model) | after O131 | REQ-166, Q-LAST |
+| O133 | Request 166 (step 5): fill every gap that O132, O56 and O96 found, then re-test those parts | lead | after O56 + O96 | REQ-166, Q-LAST |
+| O134 | Request 166 (step 7): a newcomer handbook: what Orbit is, what is inside (architecture, containers, PC Helper, data flow), how each main flow works (install, update, remote, alerts, restrictions), deploy / recovery / backup / signing, where everything lives | lead | very last, after O57 | REQ-166, Q-LAST |
 | O70 | Move Orbit to the Xeon server, only if this PC gets slow (CPU or RAM above ~80% for long, or RDP users complain): export the VM as OVA, import, push the new address to the agents | lead + user | this PC slow | CLAUDE.md "Hosting" |
 | O57 | After O56: remove all test data and lab VMs (`Clear-OrbitLabData.ps1`, lab devices, networks, VMs, `orbit-lab-net`, LAB-07 / LNX2; profile "LAB-05 enforce test", script "Check browser policy keys"); ask about "Show free disk space" | lead | O56 | REQ-44, LIVE-19, HANDOFF-OPS |
 
