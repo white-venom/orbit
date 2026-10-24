@@ -51,26 +51,23 @@ def _guide(
     help_url: str | None = None,
     checked: tuple[str, str] | None = None,
     video: bool = False,
-    helper_ok: bool = False,
     menu_path: str | None = None,
+    checked_note: str | None = None,
+    tested_note: str | None = None,
 ) -> dict[str, Any]:
-    """checked = (date YYYY-MM-DD, product version) when the steps were followed in a real install (lab VM);
-    helper_ok = PC Helper then installed without errors next to the product."""
+    """checked = (date YYYY-MM-DD, product version) when the steps were followed in a real install (lab VM).
+    checked_note / tested_note replace the default notes (e.g. a product that was only partly checked)."""
     texts = [s if isinstance(s, str) else s[0] for s in steps]
     images = [
         [] if isinstance(s, str) else [{"src": f"{SHOTS_BASE}/{pid}/step-{n}.png", "caption": c} for n, c in s[1]]
         for s in steps
     ]
-    if checked:
-        day, version = checked
-        checked_note = f"Steps checked on {day} with {version} on Windows 11. " + NAMES_NOTE
-    else:
-        checked_note = "Steps checked: not yet on a real PC. " + NAMES_NOTE
-    if helper_ok and checked:
-        tested_note = (
-            f"PC Helper installed without errors with {name} once Orbit's folders were trusted (lab PC, {checked[0]})."
-        )
-    else:
+    if checked_note is None:
+        if checked:
+            checked_note = f"Steps checked on {checked[0]} with {checked[1]} on Windows 11. " + NAMES_NOTE
+        else:
+            checked_note = "Steps checked: not yet on a real PC. " + NAMES_NOTE
+    if tested_note is None:
         tested_note = f"Orbit has not been tested with {name} yet: it may still interfere."
     return {
         "id": pid,
@@ -140,6 +137,11 @@ GUIDES: list[dict[str, Any]] = [
             "Click Save.",
         ],
         help_url="https://docs.quickheal.com/?p=1208",
+        checked_note=(
+            "Not checked in the lab yet: the Quick Heal trial asks for an email address and a phone number, "
+            "each confirmed with a code, before it opens. "
+            + NAMES_NOTE
+        ),
     ),
     _guide(
         "seqrite",
@@ -197,6 +199,11 @@ GUIDES: list[dict[str, Any]] = [
             "Click Save.",
         ],
         help_url="https://support.kaspersky.com/kaspersky-for-windows/21.9/227390",
+        checked_note=(
+            "Not checked in the lab yet: Kaspersky Free is no longer offered and the trial needs a "
+            "My Kaspersky account. "
+            + NAMES_NOTE
+        ),
     ),
     _guide(
         "eset",
@@ -210,6 +217,11 @@ GUIDES: list[dict[str, Any]] = [
             "Click OK, then OK again.",
         ],
         help_url="https://support.eset.com/en/kb2769",
+        checked_note=(
+            "Not checked in the lab yet: ESET installs without an account, but its window shows only the "
+            "activation screen (an ESET HOME account, or an email address for the trial) until it is activated. "
+            + NAMES_NOTE
+        ),
     ),
     _guide(
         "avast",
@@ -239,19 +251,44 @@ GUIDES: list[dict[str, Any]] = [
         help_url="https://support.avast.com/en-us/article/antivirus-scan-exclusions/",
         checked=("2026-10-24", "Avast Free Antivirus 26.10"),
         menu_path="Menu > Settings > General > Exceptions > Add exception > File / Folder",
+        tested_note=(
+            "Orbit has not been tested with Avast yet. In the lab, AVG (the same engine) blocked PowerShell commands "
+            "sent to the PC even with the folders trusted, so Orbit jobs that run PowerShell may be blocked."
+        ),
     ),
     _guide(
         "avg",
         "AVG",
         [r"\bavg\b"],
         [
-            "Open AVG and click Menu, then Settings.",
-            "Open General, then Exceptions.",
-            "Click Add exception and add each folder from the list below.",
-            "If it also has Core Shields exceptions, add the same folders there.",
-            "Close the window.",
+            ("Open AVG and click Menu at the top right, then Settings.", [(1, "The AVG menu with Settings")]),
+            (
+                "Settings opens on General. Click Exceptions.",
+                [(2, "AVG Settings, General, with Exceptions on the list")],
+            ),
+            (
+                r"Click Add exception, open the File / Folder tab, type C:\Program Files\Orbit and click Add. "
+                "Do the same for each of the other folders below.",
+                [],
+            ),
+            "When all four folders are in the list, click Close.",
+            (
+                "If AVG already shows 'Threat blocked' for an Orbit file, click More options, then Create exception "
+                "(do not click Move to quarantine).",
+                [(3, "AVG's Threat blocked pop-up: More options, Create exception")],
+            ),
         ],
         help_url="https://support.avg.com/SupportArticleView?l=en&urlname=AVG-Antivirus-scan-exclusions",
+        menu_path="Menu > Settings > General > Exceptions > Add exception > File / Folder",
+        checked_note=(
+            "Partly checked on 2026-10-24 with AVG AntiVirus Free 26.10 on Windows 11: the menu, Settings and the "
+            "Threat blocked pop-up are real screenshots. The Exceptions page stopped responding in the lab, so the "
+            "Add exception steps follow Avast, which has the same settings. " + NAMES_NOTE
+        ),
+        tested_note=(
+            "In the lab AVG also blocked PowerShell commands sent to the PC (it named them IDP.HELU.PSE95, "
+            "command line detection), even with the folders trusted: Orbit jobs that run PowerShell may be blocked."
+        ),
     ),
     _guide(
         "norton",
@@ -291,6 +328,10 @@ GUIDES: list[dict[str, Any]] = [
             "Click Save.",
         ],
         help_url="https://www.bitdefender.com/consumer/support/answer/13427/",
+        checked_note=(
+            "Not checked in the lab yet: Bitdefender Antivirus Free needs a Bitdefender Central account. "
+            + NAMES_NOTE
+        ),
     ),
     _guide(
         "trend",

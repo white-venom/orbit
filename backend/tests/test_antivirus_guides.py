@@ -51,7 +51,7 @@ def test_public_guides_cover_all_with_folders() -> None:
         if g["steps_checked"]:
             assert g["checked_on"] and g["checked_version"] and g["checked_on"] in g["checked_note"]
         else:
-            assert g["checked_on"] is None and "not yet on a real PC" in g["checked_note"]
+            assert g["checked_on"] is None and g["checked_note"]
 
 
 PUBLIC = Path(__file__).resolve().parents[2] / "frontend" / "public"
