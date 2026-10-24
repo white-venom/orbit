@@ -782,7 +782,37 @@ function Get-OrbitCheckInExtras {
             if ($n) { $q += '&mesh_node=' + [uri]::EscapeDataString($n) }
         }
     } catch { }
+    # O75 #4: the Zabbix host name the agent reports under (its "Hostname=" line), so Orbit picks the right host.
+    try {
+        $zh = Get-OrbitConfHostname
+        if ($zh) { $q += '&zbx_host=' + [uri]::EscapeDataString($zh) }
+    } catch { }
     return $q
+}
+
+function Get-OrbitConfHostname {
+    # The "Hostname=" value of the installed zabbix_agent2.conf when it is a valid Zabbix host name (letters, digits,
+    # '.', '-', '_', space; 1-128 characters), else $null (no conf, no such line, or a value Orbit would refuse).
+    if (-not (Get-Command Get-OrbitZabbixConfPath -ErrorAction SilentlyContinue)) { return $null }
+    $path = Get-OrbitZabbixConfPath
+    if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    $m = [regex]::Match([IO.File]::ReadAllText($path), '(?m)^Hostname=([^\r\n]*)')
+    if (-not $m.Success) { return $null }
+    $name = $m.Groups[1].Value.Trim()
+    if ($name.Length -lt 1 -or $name.Length -gt 128 -or $name -notmatch '^[A-Za-z0-9._ -]+$') { return $null }
+    return $name
+}
+
+function Send-OrbitPostInstallCheckIn {
+    # O75 #5b: right after a successful install, tell Orbit the new version at once (one extra update-check call, no
+    # retry, no loop) instead of waiting for the next scheduled check-in. The answer is ignored; a failure never
+    # affects the update.
+    param([Parameter(Mandatory = $true)][string]$Version)
+    try {
+        $q = ('/api/agent/update-check?device_key={0}&version={1}' -f [uri]::EscapeDataString($script:DeviceKey), $Version) + (Get-OrbitCheckInExtras)
+        $r = Invoke-OrbitCall -Method GET -Path $q -TimeoutSec 20
+        if ($r.Error -or $r.Status -ne 200) { Write-UpdLog "check-in after the update not accepted: $($r.Error) HTTP $($r.Status)" 'WARN' }
+    } catch { Write-UpdLog "check-in after the update failed: $($_.Exception.Message)" 'WARN' }
 }
 
 function Write-OrbitMeshAgentExe {
@@ -1091,6 +1121,7 @@ function Invoke-OrbitPendingSettle {
     if ($pv -eq $Current) {
         Write-UpdLog "install of $pv finished: updated"
         Send-OrbitReport -Version $Current -Target $pv -Status 'updated'
+        Send-OrbitPostInstallCheckIn -Version $Current
         foreach ($k in @('failed_version', 'failures', 'next_try_at')) { $State.Remove($k) }
         $State['last_update_at'] = Get-NowIso
         $State.Remove('pending')
@@ -1314,6 +1345,7 @@ function Invoke-OrbitUpdate {
             if ($code -ne 0 -or $now -ne $target) { throw ("Install-Orbit.ps1 -Upgrade exited with {0} (installed now {1}): {2}" -f $code, $now, (Get-InstallError)) }
             Write-UpdLog "updated $current -> $target"
             Send-OrbitReport -Version $target -Target $target -Status 'updated'
+            Send-OrbitPostInstallCheckIn -Version $target
             foreach ($k in @('failed_version', 'failures', 'next_try_at')) { $state.Remove($k) }
             $state['last_update_at'] = Get-NowIso
             Save-UpdState $state
