@@ -332,6 +332,19 @@ $script:TaskRunning = $false
 $p2 = Invoke-OrbitPendingSettle -State $st -Current '1.2.3'
 if ($p1 -eq 'running' -and $p2 -eq 'settled' -and -not $st['pending'] -and ($script:Reports -join ';') -eq 'updated 1.2.3') { 'PASS|install task: while it runs the run is skipped; finished later -> reported as updated by the next run|' } else { "FAIL|pending finished|$p1 $p2 $($script:Reports -join ';')" }
 $script:Reports.Clear()
+# O75 #5b: a successful install is followed by exactly one extra check-in with the NEW version; a failed one is not.
+$script:Calls = New-Object System.Collections.Generic.List[string]
+function Invoke-OrbitCall { param([string]$Method, [string]$Path, [byte[]]$Body, [long]$MaxBytes = 1MB, [int]$TimeoutSec = 30) $script:Calls.Add("$Method $Path"); return [pscustomobject]@{ Error = $null; Status = 200 } }
+function Get-OrbitCheckInExtras { return '&caps=x' }
+function Send-OrbitReport { param([string]$Version, [string]$Target, [string]$Status, [string]$ErrorText) $script:Reports.Add("$Status $Target") }
+$script:DeviceKey = 'KEY-1'
+$st = @{ pending = [pscustomobject]@{ version = '1.2.3'; from = '1.2.2'; started_at = (& $ago 40) } }
+[void](Invoke-OrbitPendingSettle -State $st -Current '1.2.3')
+$st = @{ pending = [pscustomobject]@{ version = '1.2.3'; from = '1.2.2'; started_at = (& $ago 40) } }
+[void](Invoke-OrbitPendingSettle -State $st -Current '1.2.2')
+if ($script:Calls.Count -eq 1 -and $script:Calls[0] -eq 'GET /api/agent/update-check?device_key=KEY-1&version=1.2.3&caps=x') { 'PASS|after a successful install: one extra check-in with the new version (none after a failed one)|' } else { "FAIL|post-install check-in|$($script:Calls -join ' ; ')" }
+Remove-Item function:Invoke-OrbitCall, function:Get-OrbitCheckInExtras
+$script:Reports.Clear()
 New-Item -ItemType Directory -Path (Join-Path $Root 'unit\doctor') -Force | Out-Null
 [IO.File]::WriteAllText((Join-Path $Root 'unit\doctor\Orbit-Doctor.ps1'), '#')
 $st = @{ pending = [pscustomobject]@{ version = '1.2.3'; from = '1.2.2'; started_at = (& $ago 40) } }

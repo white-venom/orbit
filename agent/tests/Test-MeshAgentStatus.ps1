@@ -313,10 +313,22 @@ Set-ReleaseExe $program
 Test-Failed 'repair: the zip is not taken when the release names its agent' 'unexpected address for meshagent.exe'
 
 # The check-in declares the capability and vouches for the registry's node id.
+$zconf = Join-Path $Root 'zbx-checkin.conf'
+function Get-OrbitZabbixConfPath { return $zconf }
 function Get-OrbitMeshNodeId { return ('node//' + ('K' * 43)) }
 Emit 'check-in: capabilities (repair, self-heal) and node id' ((Get-OrbitCheckInExtras) -eq ('&caps=mesh_repair,self_heal&mesh_node=' + [uri]::EscapeDataString('node//' + ('K' * 43))))
 function Get-OrbitMeshNodeId { return $null }
 Emit 'check-in: no node id, only the capabilities' ((Get-OrbitCheckInExtras) -eq '&caps=mesh_repair,self_heal')
+# O75 #4: the Zabbix Hostname= goes along only when it is a valid host name.
+[IO.File]::WriteAllText($zconf, "Server=`r`nHostname=PC 01-a1b2c3`r`nLogFile=x`r`n")
+Emit 'check-in: the conf Hostname= is sent (escaped)' ((Get-OrbitCheckInExtras) -eq ('&caps=mesh_repair,self_heal&zbx_host=' + [uri]::EscapeDataString('PC 01-a1b2c3')))
+[IO.File]::WriteAllText($zconf, "Server=`r`nHostnameItem=system.hostname`r`n")
+Emit 'check-in: a conf without Hostname= sends no zbx_host' ((Get-OrbitCheckInExtras) -eq '&caps=mesh_repair,self_heal')
+[IO.File]::WriteAllText($zconf, "Hostname=bad&name=1`r`n")
+Emit 'check-in: an invalid Hostname= is not sent' ((Get-OrbitCheckInExtras) -eq '&caps=mesh_repair,self_heal')
+[IO.File]::WriteAllText($zconf, ("Hostname=" + ('a' * 129) + "`r`n"))
+Emit 'check-in: a Hostname= over 128 characters is not sent' ((Get-OrbitCheckInExtras) -eq '&caps=mesh_repair,self_heal')
+Remove-Item -LiteralPath $zconf -Force
 $bad = [pscustomobject]@{ id = 'nope'; version = '0.3.3' }
 Emit 'repair: an instruction that is not valid is ignored' ((Invoke-OrbitMeshRepair -Offer $bad -State $state -Key $key) -eq 'skipped')
 '@
