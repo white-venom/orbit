@@ -109,6 +109,7 @@
 | O122 | PC Helper 0.7.5 (on main 6204a9e): the uninstaller's certificate check left out the server's intermediate, so every uninstall call failed (0.7.4, LAB-05, 23 Oct); fixed and checked on LAB-05. The user signs it (Upload only), then the lead checks the full uninstall with a one-time code on LAB-05 and rolls out | user (sign) + lead | — | REQ-147 |
 | O123 | BR-46: switch "Allow PC Helper uninstall without approval" back off before the office-wide rollout (on for testing since 23 Oct) | user | rollout | BR-46 |
 | O124 | Request 162 (server 0.6.20): the Settings page as headings that open their section | lead | testing | REQ-162 |
+| O125 | Request 164 (server 0.6.21): Ping tab on the PC page (from the server or the PC; ping, port check, trace route; live results) | lead | building | REQ-164 |
 | O96 | Request 149g: security test from the office LAN (ZAP + port scan) with a report; an outside firm before rollout; scope and rules in SECURITY-TEST-PLAN.md | lead, then the user for the firm | after the final end-to-end test (request 121; user, 23 Oct) | REQ-149 |
 | O44 | Idea: when one browser's policy key is refused, still apply the other browsers | lead | user wants it | RESUME "Open, not built" |
 | O45 | Optional: the dashboard's own `/get` page in the new night-sky look | lead | user wants it | REQUESTS "What we had missed" |
