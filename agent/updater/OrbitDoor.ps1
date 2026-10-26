@@ -943,7 +943,10 @@ function Test-DoorScanDue {
 function Get-DoorNeighbours {
     # Addresses this PC talked to lately (its neighbour cache), to try before searching the whole network.
     try {
-        return @(Get-NetNeighbor -AddressFamily IPv4 -ErrorAction Stop |
+        # Agent 0.7.8: Get-NetNeighbor reads WMI and has no time limit: through OrbitCommon's Invoke-OrbitWmi when loaded.
+        $nb = { Get-NetNeighbor -AddressFamily IPv4 -ErrorAction Stop }
+        $rows = if (Get-Command Invoke-OrbitWmi -CommandType Function -ErrorAction SilentlyContinue) { @(Invoke-OrbitWmi -What 'Get-NetNeighbor' -Command 'Get-NetNeighbor' -TimeoutSec 8 -Script $nb) } else { @(& $nb) }
+        return @($rows |
             Where-Object { [string]$_.State -in @('Reachable', 'Stale', 'Delay', 'Probe', 'Permanent') } |
             ForEach-Object { [string]$_.IPAddress })
     } catch { return @() }
