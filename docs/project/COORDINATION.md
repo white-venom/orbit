@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-e0, 24 Oct ~15:05): 0.6.22 deployed (`c9d1cb7`, merged to main) | 2026-10-24 |
+| orbit-e0 (lead) | Deploying 0.6.23 (`f99b281`): real antivirus screenshots, guides page redesign (#139, #168) | 2026-10-26 ~08:20 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
