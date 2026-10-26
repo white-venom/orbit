@@ -1209,6 +1209,14 @@ function Install-ZabbixAgent {
     # 23 Oct 2026: a side-step is on (the old monitor process was stuck): after a restart of Windows the normal setup
     # comes back here; before that, the config keeps the side-step's own buffer file, control socket and log file.
     $sidestepOn = $false
+    # Agent 0.7.8 (O126, WIN-LPVG9A2P1IB 24 Oct): a side-step made by hand or by the server's "Restart Orbit services"
+    # has no marker. Adopted first (ServiceGuard Register-OrbitHandSidestep, logged), so the rules below keep it running
+    # (or take it back to OrbitMonitor when the stuck process is gone) instead of stopping the working monitor and
+    # retrying the stuck one until the update fails.
+    if (Get-Command Register-OrbitHandSidestep -ErrorAction SilentlyContinue) {
+        $hand = Register-OrbitHandSidestep -ZabbixDir $zdir -ConfPath $confPath -DataDir $DataDir -Log { param($m, $l) Write-Log $m $(if ($l) { $l } else { 'INFO' }) }
+        if ($hand -eq 'adopted') { $changed = $true }
+    }
     if ((Get-Command Read-OrbitSidestep -ErrorAction SilentlyContinue) -and (Read-OrbitSidestep -DataDir $DataDir)) {
         if (Test-OrbitSidestepOver -DataDir $DataDir) {
             if ((Restore-OrbitMonitorSidestep -DataDir $DataDir -Log { param($m, $l) Write-Log $m $(if ($l) { $l } else { 'INFO' }) }) -eq 'restored') { $changed = $true }

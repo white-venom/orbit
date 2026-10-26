@@ -794,4 +794,109 @@ function Restore-OrbitMonitorSidestep {
         & $Log "Orbit Monitor side-step could not be undone: $($_.Exception.Message)" 'WARN'
         return 'failed'
     }
-}
+}
+
+# ---------------------------------------------------------------- a side-step without a marker (agent 0.7.8, O126)
+# WIN-LPVG9A2P1IB, 24 Oct 2026: the 0.7.7 update failed and rolled back. A side-step had been made by hand (and the
+# server's "Restart Orbit services" makes one the same way): "Zabbix Agent 2" ran with the side-step's own names
+# (zabbix_agent2.buffer2.db, \\.\pipe\orbit-agent2.sock, zabbix_agent2b.log), OrbitMonitor was disabled, and there was no
+# monitor-sidestep.json. The installer then wrote the normal config, stopped the working monitor and kept retrying the
+# stuck OrbitMonitor. Now such a side-step is found and adopted: the marker is written, so the normal side-step rules
+# apply (keep it until Windows has restarted, then go back to OrbitMonitor).
+$script:SidestepNamesRe = '(?i)zabbix_agent2\.buffer2\.db|orbit-agent2|zabbix_agent2b'
+
+function Get-OrbitServiceImageParts {
+    # The exe and the -c config of a service command line: @{ Exe; Conf } (either $null when not readable).
+    param([string]$Image)
+    $exe = $null; $conf = $null
+    $m = [regex]::Match([string]$Image, '^\s*"([^"]+\.exe)"')
+    if (-not $m.Success) { $m = [regex]::Match([string]$Image, '^\s*(\S+\.exe)') }
+    if ($m.Success) { $exe = $m.Groups[1].Value }
+    $c = [regex]::Match([string]$Image, '(?i)-c\s+"?([^"]+?\.conf)"?(\s|$)')
+    if ($c.Success) { $conf = $c.Groups[1].Value }
+    return @{ Exe = $exe; Conf = $conf }
+}
+
+function Find-OrbitHandSidestep {
+    # A side-step that is running without Orbit's marker: "Zabbix Agent 2" exists and is not disabled, OrbitMonitor is
+    # missing, disabled or not running, and the side-step's names are in the config "Zabbix Agent 2" reads (or in its
+    # program name), or its own buffer file is there. Returns @{ Conf; Exe; Signs } or $null. Never throws.
+    param([string]$DataDir, [string]$ConfPath)
+    try {
+        if (Read-OrbitSidestep -DataDir $DataDir) { return $null }
+        $legacy = Get-OrbitServiceState -Name $script:ZabbixLegacyName
+        if (-not $legacy.Exists -or $legacy.StartType -eq 'disabled') { return $null }
+        $mon = Get-OrbitServiceState -Name $script:OrbitMonitorName
+        if ($mon.Exists -and $mon.StartType -ne 'disabled' -and [string]$mon.Status -eq 'Running') { return $null }
+        $parts = Get-OrbitServiceImageParts -Image $legacy.Image
+        $conf = if ($parts.Conf) { $parts.Conf } else { $ConfPath }
+        $signs = @()
+        if ($conf -and (Test-Path -LiteralPath $conf -PathType Leaf)) {
+            $text = [IO.File]::ReadAllText($conf)
+            foreach ($l in ($text -split "`r?`n")) {
+                if ($l -match '^\s*(PersistentBufferFile|ControlSocket|LogFile)\s*=' -and $l -match $script:SidestepNamesRe) { $signs += ('config: ' + $l.Trim()) }
+            }
+        }
+        if ($parts.Exe -and ([IO.Path]::GetFileName($parts.Exe) -match $script:SidestepNamesRe)) { $signs += ('program: ' + $parts.Exe) }
+        if ($DataDir -and (Test-Path -LiteralPath (Join-Path $DataDir $script:SidestepBufferName))) { $signs += ('buffer file: ' + $script:SidestepBufferName) }
+        if ($signs.Count -eq 0) { return $null }
+        return @{ Conf = $conf; Exe = $parts.Exe; Signs = $signs; Legacy = $legacy; Monitor = $mon }
+    } catch { return $null }
+}
+
+function Register-OrbitHandSidestep {
+    # Adopts a side-step made without the marker (Find-OrbitHandSidestep). Returns none | adopted | failed. Never throws.
+    # - The marker is written, so the installer keeps the side-step's names in the config it writes and leaves
+    #   OrbitMonitor alone, and Orbit Doctor / the next install go back to OrbitMonitor after a restart of Windows.
+    # - A stuck monitor process still there (an OrbitMonitor / zabbix_agent2 process that is not "Zabbix Agent 2"'s own):
+    #   it stays on until Windows has restarted. None: the stuck process is already gone, so the marker is dated before
+    #   this boot and the caller's normal rule takes it back to OrbitMonitor now (and keeps the side-step if that fails).
+    # - "Zabbix Agent 2" is pointed at the normal program and -ConfPath when it ran another copy or another config (the
+    #   installer writes that config with the side-step's names); OrbitMonitor is set to disabled if it was not.
+    param([string]$ZabbixDir, [string]$ConfPath, [string]$DataDir, [scriptblock]$Log = { param($m, $l) })
+    try {
+        $f = Find-OrbitHandSidestep -DataDir $DataDir -ConfPath $ConfPath
+        if (-not $f) { return 'none' }
+        & $Log ("Orbit Monitor: found a side-step made without Orbit's marker ('Zabbix Agent 2' runs the monitor; " + ($f.Signs -join '; ') + "); adopting it") 'WARN'
+        $legacyPid = Get-OrbitServicePid -QueryText ((Invoke-OrbitSc @('queryex', $script:ZabbixLegacyName)).Out)
+        $stray = @(Get-OrbitMonitorProcesses | Where-Object { [int]$_.Id -ne $legacyPid })
+        $boot = Get-OrbitBootUtc
+        $bootFor = if ($stray.Count -gt 0) { $boot } else { $boot.AddDays(-1) }
+        # The normal program and config, when it ran something else.
+        $std = Join-Path $ZabbixDir $script:ZabbixExeName
+        $repointed = $false
+        $sameConf = ($f.Conf -and $ConfPath -and ([IO.Path]::GetFullPath($f.Conf) -ieq [IO.Path]::GetFullPath($ConfPath)))
+        $sameExe = ($f.Exe -and ([IO.Path]::GetFullPath($f.Exe) -ieq [IO.Path]::GetFullPath($std)))
+        if ((-not $sameConf -or -not $sameExe) -and (Test-Path -LiteralPath $std -PathType Leaf)) {
+            $r = Invoke-OrbitSc @('config', $script:ZabbixLegacyName, 'binPath=', (Get-OrbitServiceCommand -Exe $std -Conf $ConfPath))
+            if ($r.Code -eq 0) { $repointed = $true; & $Log "Orbit Monitor: 'Zabbix Agent 2' now runs $std with $ConfPath (was: $($f.Legacy.Image))" 'INFO' }
+            else { & $Log "Orbit Monitor: 'Zabbix Agent 2' could not be pointed at the normal config (sc.exe $($r.Code)); it keeps its own" 'WARN' }
+        }
+        $disabledMon = $false
+        if ($f.Monitor.Exists -and $f.Monitor.StartType -ne 'disabled') {
+            [void](Invoke-OrbitSc @('config', $script:OrbitMonitorName, 'start=', 'disabled'))
+            Add-OrbitOwnChange -DataDir $DataDir -Display $f.Monitor.Display
+            $disabledMon = $true
+        }
+        $marker = [ordered]@{
+            at = [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+            boot_utc = $bootFor.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+            reason = ('found without a marker: ' + ($f.Signs -join '; ')).Substring(0, [Math]::Min(300, ('found without a marker: ' + ($f.Signs -join '; ')).Length))
+            dir = $ZabbixDir; conf = $ConfPath; stuck = $script:OrbitMonitorName
+            # The normal setup has OrbitMonitor only: "Zabbix Agent 2" goes once OrbitMonitor runs again.
+            legacy_created = [bool]$f.Monitor.Exists; monitor_disabled = ($disabledMon -or [bool]$f.Monitor.Exists)
+            restore_failed_boot = $null; adopted = $true; stuck_process = ($stray.Count -gt 0); repointed = $repointed
+            hand_image = [string]$f.Legacy.Image
+        }
+        [IO.File]::WriteAllText((Get-OrbitSidestepFile $DataDir), ($marker | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+        if ($stray.Count -gt 0) {
+            & $Log "Orbit Monitor: side-step adopted; the stuck monitor process ($(@($stray | ForEach-Object { $_.Id }) -join ', ')) is still there, so it stays on until Windows restarts" 'WARN'
+        } else {
+            & $Log 'Orbit Monitor: side-step adopted; no stuck monitor process is left, so the normal setup (OrbitMonitor) comes back now' 'INFO'
+        }
+        return 'adopted'
+    } catch {
+        & $Log "Orbit Monitor: a side-step without a marker could not be adopted: $($_.Exception.Message); the running monitor is left as it is" 'WARN'
+        return 'failed'
+    }
+}
