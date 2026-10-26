@@ -35,7 +35,7 @@ function Get-PolUsbDevices {
     # USB devices present now (Win32_PnPEntity, "USB..." device ids): name, class, storage, vid_pid, plus the instance id
     # (kept for the cursor only). Hubs and composite parents are left out; a pendrive's "USB Mass Storage Device" parent is
     # merged into its disk (the disk's name, the parent's VID:PID).
-    $all = @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPDeviceID LIKE 'USB%'" -Property Name, PNPDeviceID, PNPClass, Service -OperationTimeoutSec 8 -ErrorAction Stop)
+    $all = @(Get-OrbitCim -ClassName Win32_PnPEntity -Filter "PNPDeviceID LIKE 'USB%'" -Property Name, PNPDeviceID, PNPClass, Service -TimeoutSec 8)
     $parents = @{}
     foreach ($d in $all) {
         $id = [string]$d.PNPDeviceID

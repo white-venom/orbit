@@ -21,14 +21,16 @@ function Add-Port { param([string]$Proto, [int]$Port, [string]$Address, [int]$Pr
     [void]$rows.Add([ordered]@{ proto = $Proto; port = $Port; address = $Address; process = $name; pid = $ProcId })
 }
 
+# Agent 0.7.8: both cmdlets read WMI (root/StandardCimv2) and have no time limit of their own, so they run through
+# Invoke-OrbitWmi (OrbitCommon): a hung WMI gives an empty list instead of a frozen collector.
 try {
-    foreach ($c in @(Get-NetTCPConnection -State Listen -ErrorAction Stop)) {
+    foreach ($c in @(Invoke-OrbitWmi -What 'Get-NetTCPConnection' -TimeoutSec 10 -Script { Get-NetTCPConnection -State Listen -ErrorAction Stop })) {
         Add-Port 'tcp' ([int]$c.LocalPort) ([string]$c.LocalAddress) ([int]$c.OwningProcess)
     }
 } catch { }
 
 try {
-    foreach ($u in @(Get-NetUDPEndpoint -ErrorAction Stop)) {
+    foreach ($u in @(Invoke-OrbitWmi -What 'Get-NetUDPEndpoint' -TimeoutSec 10 -Script { Get-NetUDPEndpoint -ErrorAction Stop })) {
         if ([int]$u.LocalPort -ge 49152) { continue }
         Add-Port 'udp' ([int]$u.LocalPort) ([string]$u.LocalAddress) ([int]$u.OwningProcess)
     }

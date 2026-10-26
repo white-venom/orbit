@@ -19,6 +19,16 @@
 # Defender ignore exclusions made on the PC the result is always "blocked by policy". The result goes to
 # C:\ProgramData\Orbit\defender.json (SYSTEM + Administrators only), which Orbit Setup and the collector read.
 
+function Invoke-OrbitAvWmi {
+    # Agent 0.7.8 (O139): a WMI read with a hard time limit (OrbitCommon's Invoke-OrbitWmi) when OrbitCommon is loaded
+    # (the collector); in the installer, which doesn't load it, the read runs here as before. Throws when it fails.
+    param([string]$What, [scriptblock]$Script, [int]$TimeoutSec = 8, [string]$Command)
+    if (Get-Command Invoke-OrbitWmi -CommandType Function -ErrorAction SilentlyContinue) {
+        return (Invoke-OrbitWmi -What $What -Script $Script -TimeoutSec $TimeoutSec -Command $Command)
+    }
+    return (& $Script)
+}
+
 $script:OrbitAvStateFile = 'defender.json'
 $script:OrbitAvPolicyKey = 'SOFTWARE\Policies\Microsoft\Windows Defender'
 # Always allowed to write: SYSTEM, Administrators, TrustedInstaller (plus the direct members of the local Administrators
@@ -116,7 +126,7 @@ function Get-OrbitAvUntrustedOwners {
     $bad = @($script:OrbitAvLowSids)
     $admins = @(Get-OrbitAvAdminMembers)
     try {
-        foreach ($u in @(Get-CimInstance -ClassName Win32_UserAccount -Filter 'LocalAccount=True' -OperationTimeoutSec 10 -ErrorAction Stop)) {
+        foreach ($u in @(Invoke-OrbitAvWmi -What 'root/cimv2:Win32_UserAccount' -TimeoutSec 10 -Script { Get-CimInstance -ClassName Win32_UserAccount -Filter 'LocalAccount=True' -OperationTimeoutSec 10 -ErrorAction Stop })) {
             $sid = [string]$u.SID
             if ($sid -and $admins -notcontains $sid) { $bad += $sid }
         }
@@ -302,7 +312,7 @@ function Get-OrbitAvDefenderInfo {
     # real-time protection, Tamper Protection. present $false when Defender is not there or not running.
     $out = [ordered]@{ present = $false; mode = $null; real_time = $null; tamper_protected = $null }
     try {
-        $s = Get-MpComputerStatus -ErrorAction Stop
+        $s = Invoke-OrbitAvWmi -What 'Get-MpComputerStatus' -Command 'Get-MpComputerStatus' -Script { Get-MpComputerStatus -ErrorAction Stop } | Select-Object -First 1
         $out.present = $true
         if ($s.PSObject.Properties['AMRunningMode'] -and $s.AMRunningMode) { $out.mode = ([string]$s.AMRunningMode).Substring(0, [math]::Min(40, ([string]$s.AMRunningMode).Length)) }
         if ($s.PSObject.Properties['RealTimeProtectionEnabled'] -and $null -ne $s.RealTimeProtectionEnabled) { $out.real_time = [bool]$s.RealTimeProtectionEnabled }
@@ -317,7 +327,7 @@ function Get-OrbitAvExclusionList {
     # an administrator to view exclusions", or the policy that hides them from local administrators).
     $out = [ordered]@{ Readable = $false; Paths = @() }
     try {
-        $pref = Get-MpPreference -ErrorAction Stop
+        $pref = Invoke-OrbitAvWmi -What 'Get-MpPreference' -Command 'Get-MpPreference' -Script { Get-MpPreference -ErrorAction Stop } | Select-Object -First 1
         $list = @()
         if ($pref.PSObject.Properties['ExclusionPath'] -and $null -ne $pref.ExclusionPath) { $list = @($pref.ExclusionPath | Where-Object { $_ }) }
         if (@($list | Where-Object { ([string]$_) -match '^\s*N/A' }).Count -gt 0) { return $out }
@@ -403,7 +413,7 @@ function Get-OrbitAvOtherProducts {
     # Server has no Security Center: none). @{ name; enabled; up_to_date } each, enabled ones first.
     $list = @()
     try {
-        foreach ($p in @(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct -OperationTimeoutSec 5 -ErrorAction Stop)) {
+        foreach ($p in @(Invoke-OrbitAvWmi -What 'root/SecurityCenter2:AntiVirusProduct' -TimeoutSec 5 -Script { Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct -OperationTimeoutSec 5 -ErrorAction Stop })) {
             $name = ([string]$p.displayName).Trim()
             if (-not $name -or $name -match '(?i)^(windows|microsoft) defender') { continue }
             $st = [int]$p.productState

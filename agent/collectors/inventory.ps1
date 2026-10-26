@@ -10,10 +10,8 @@
 . (Join-Path $PSScriptRoot 'MeshAgentStatus.ps1')
 
 function Get-Cim1 { param([string]$Class, [string]$Ns = 'root/cimv2', [string]$Filter)
-    try {
-        if ($Filter) { return @(Get-CimInstance -Namespace $Ns -ClassName $Class -Filter $Filter -OperationTimeoutSec 5 -ErrorAction Stop) }
-        return @(Get-CimInstance -Namespace $Ns -ClassName $Class -OperationTimeoutSec 5 -ErrorAction Stop)
-    } catch { return @() }
+    # Agent 0.7.8: with a hard time limit (OrbitCommon Get-OrbitCim); a hung WMI gives @() like any failed read.
+    try { return @(Get-OrbitCim -Namespace $Ns -ClassName $Class -Filter $Filter -TimeoutSec 5) } catch { return @() }
 }
 function Get-Trim { param($s) if ($null -eq $s) { return $null }; $t = ([string]$s).Trim(); if ($t) { return $t } else { return $null } }
 function Get-Gb { param($bytes) if ($null -eq $bytes) { return $null }; return [math]::Round(([double]$bytes) / 1GB, 1) }
@@ -66,7 +64,11 @@ function Get-WindowsActivation {
     if ($null -eq $licPs -or $null -eq $licAsync) { return $out }
     try {
         $left = [math]::Max(0, $licWaitMs - [int]$licClock.ElapsedMilliseconds)
-        if (-not $licAsync.AsyncWaitHandle.WaitOne($left)) { [void]$licPs.BeginStop($null, $null); return $out }
+        if (-not $licAsync.AsyncWaitHandle.WaitOne($left)) {
+            [void]$licPs.BeginStop($null, $null)
+            Add-OrbitWmiHang -What 'root/cimv2:SoftwareLicensingProduct' -Seconds $licClock.Elapsed.TotalSeconds -Kind 'hung'   # agent 0.7.8
+            return $out
+        }
         $rows = @($licPs.EndInvoke($licAsync) | Where-Object { $null -ne $_ })
     } catch { return $out }
     if ($rows.Count -eq 0) { $out.status = 'unlicensed'; return $out }   # no product key installed at all
@@ -147,7 +149,10 @@ $disks = @(foreach ($d in $ldisks) {
 
 $physicalDisks = @(foreach ($p in $pdisks) {
     $rel = $null
-    try { $rel = @(Get-CimAssociatedInstance -InputObject $p -ResultClassName MSFT_StorageReliabilityCounter -OperationTimeoutSec 3 -ErrorAction Stop)[0] } catch { }
+    try {
+        $rel = @(Invoke-OrbitWmi -What 'root/Microsoft/Windows/Storage:MSFT_StorageReliabilityCounter' -TimeoutSec 3 -ArgumentList @(, $p) -Script {
+            param($Disk) Get-CimAssociatedInstance -InputObject $Disk -ResultClassName MSFT_StorageReliabilityCounter -OperationTimeoutSec 3 -ErrorAction Stop })[0]
+    } catch { }
     $disk = [ordered]@{
         model              = Get-Trim $p.FriendlyName
         serial             = Get-Trim $p.SerialNumber

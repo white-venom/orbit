@@ -713,8 +713,9 @@ function Read-UsbFileTimeProp { param($InstKey, [string]$Prop)
 
 function Get-UsbPresentIds {
     # Instance ids of USB / USBSTOR / HID devices present now; $null when it cannot be read (then nothing is concluded from absence).
-    try { return @(Get-PnpDevice -PresentOnly -ErrorAction Stop | Where-Object { $_.InstanceId -match '^(USB|USBSTOR|HID)\\' } | ForEach-Object { [string]$_.InstanceId }) } catch { }
-    try { return @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPDeviceID LIKE 'USB%' OR PNPDeviceID LIKE 'HID%'" -OperationTimeoutSec 8 -ErrorAction Stop | ForEach-Object { [string]$_.PNPDeviceID }) } catch { }
+    # Agent 0.7.8: every WMI read here has a hard time limit (OrbitCommon Invoke-OrbitWmi / Get-OrbitCim).
+    try { return @(Invoke-OrbitWmi -What 'Get-PnpDevice' -Command 'Get-PnpDevice' -TimeoutSec 8 -Script { Get-PnpDevice -PresentOnly -ErrorAction Stop } | Where-Object { $_.InstanceId -match '^(USB|USBSTOR|HID)\\' } | ForEach-Object { [string]$_.InstanceId }) } catch { }
+    try { return @(Get-OrbitCim -ClassName Win32_PnPEntity -Filter "PNPDeviceID LIKE 'USB%' OR PNPDeviceID LIKE 'HID%'" -TimeoutSec 8 | ForEach-Object { [string]$_.PNPDeviceID }) } catch { }
     return $null
 }
 
@@ -758,16 +759,17 @@ function Read-UsbNodeFacts { param([string[]]$PresentIds, [datetime]$GhostSince,
 function Read-UsbDiskFacts {
     $out = @()
     try {
-        foreach ($d in @(Get-Disk -ErrorAction Stop | Where-Object { [string]$_.BusType -eq 'USB' })) {
+        foreach ($d in @(Invoke-OrbitWmi -What 'Get-Disk' -Command 'Get-Disk' -TimeoutSec 10 -Script { Get-Disk -ErrorAction Stop } | Where-Object { [string]$_.BusType -eq 'USB' })) {
             $inst = ([string]$d.Path) -replace '^\\\\\?\\', '' -replace '#\{.*$', '' -replace '#', '\'
             $s = Split-UsbInstanceId $inst
             $mkeys = @($s.mkeys)
             $sn = Get-UsbClip $d.SerialNumber 64; if ($sn) { $mkeys += $sn.ToLowerInvariant() }
             $drive = $null; $label = $null; $fs = $null
             try {
-                foreach ($pt in @(Get-Partition -DiskNumber $d.Number -ErrorAction Stop | Where-Object { $_.DriveLetter -and [int][char]$_.DriveLetter -gt 0 })) {
+                foreach ($pt in @(Invoke-OrbitWmi -What 'Get-Partition' -Command 'Get-Partition' -TimeoutSec 5 -ArgumentList @($d.Number) -Script { param($N) Get-Partition -DiskNumber $N -ErrorAction Stop } | Where-Object { $_.DriveLetter -and [int][char]$_.DriveLetter -gt 0 })) {
                     $drive = ([string]$pt.DriveLetter) + ':'
-                    $v = Get-Volume -DriveLetter $pt.DriveLetter -ErrorAction SilentlyContinue
+                    $v = $null
+                    try { $v = Invoke-OrbitWmi -What 'Get-Volume' -Command 'Get-Volume' -TimeoutSec 5 -ArgumentList @($pt.DriveLetter) -Script { param($L) Get-Volume -DriveLetter $L -ErrorAction SilentlyContinue } | Select-Object -First 1 } catch { }
                     if ($v) { $label = $v.FileSystemLabel; $fs = $v.FileSystem }
                     break
                 }
@@ -782,8 +784,8 @@ function Get-UsbBootTime {
     # The last real boot in UTC. CIM hands a local time: convert it with the PC's zone. WMI's DMTF string carries its own
     # offset (fallback). A boot time in the future is a misreading: $null. Fast Startup / hibernate / sleep do not change it.
     $t = $null
-    try { $t = ConvertTo-UsbUtc (Get-CimInstance -ClassName Win32_OperatingSystem -Property LastBootUpTime -OperationTimeoutSec 8 -ErrorAction Stop).LastBootUpTime } catch { }
-    if ($null -eq $t) { try { $t = ConvertTo-UsbUtc ([string](Get-WmiObject -Class Win32_OperatingSystem -Property LastBootUpTime -ErrorAction Stop).LastBootUpTime) } catch { } }
+    try { $t = ConvertTo-UsbUtc (Get-OrbitCim -ClassName Win32_OperatingSystem -Property LastBootUpTime -TimeoutSec 8 | Select-Object -First 1).LastBootUpTime } catch { }
+    if ($null -eq $t) { try { $t = ConvertTo-UsbUtc ([string](Invoke-OrbitWmi -What 'root/cimv2:Win32_OperatingSystem (Get-WmiObject)' -TimeoutSec 8 -Script { Get-WmiObject -Class Win32_OperatingSystem -Property LastBootUpTime -ErrorAction Stop } | Select-Object -First 1).LastBootUpTime) } catch { } }
     if ($null -eq $t -or $t -gt [datetime]::UtcNow.AddMinutes(1)) { return $null }
     return $t
 }
@@ -840,10 +842,10 @@ function Get-UsbCurrentUser {
     # sessions (an RDP server) = no single user: $null without asking WMI for each owner, which ran past the item timeout on
     # a busy RDP server (SERVER, 15 Oct). Every WMI call has a time limit.
     param([scriptblock]$Explorers = { @(Get-Process -Name explorer -ErrorAction SilentlyContinue | ForEach-Object { @{ id = $_.Id; session = $_.SessionId } }) },
-          [scriptblock]$Console = { (Get-CimInstance -ClassName Win32_ComputerSystem -Property UserName -OperationTimeoutSec 5 -ErrorAction Stop).UserName },
+          [scriptblock]$Console = { (Get-OrbitCim -ClassName Win32_ComputerSystem -Property UserName -TimeoutSec 5 | Select-Object -First 1).UserName },
           [scriptblock]$Owner = { param($procId)
-              $p = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$procId" -OperationTimeoutSec 5 -ErrorAction Stop
-              Invoke-CimMethod -InputObject $p -MethodName GetOwner -OperationTimeoutSec 5 -ErrorAction Stop })
+              $p = Get-OrbitCim -ClassName Win32_Process -Filter "ProcessId=$procId" -TimeoutSec 5 | Select-Object -First 1
+              Invoke-OrbitWmi -What 'root/cimv2:Win32_Process.GetOwner' -TimeoutSec 5 -ArgumentList @(, $p) -Script { param($P) Invoke-CimMethod -InputObject $P -MethodName GetOwner -OperationTimeoutSec 5 -ErrorAction Stop } })
     try { $u = & $Console; if ($u) { return [string]$u } } catch { }
     try {
         $ex = @(& $Explorers | Where-Object { $null -ne $_ })
