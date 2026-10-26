@@ -456,6 +456,58 @@ Write-Host ("orbit.outside (with public IP lookup): {0} ({1} ms)" -f $o.Text, $o
 try { if ($null -eq (ConvertFrom-Json -InputObject $o.Text).targets) { throw 'no targets field' } }
 catch { $failures++; Write-Host "FAIL  orbit.outside with public IP lookup: $($_.Exception.Message)" -ForegroundColor Red }
 
+# ---------- agent 0.7.8 (O139): WMI reads with a hard time limit ----------
+# A forced hang (a read that sleeps far past its limit) in a child powershell.exe: the call gives up at its deadline,
+# later reads in that run are skipped, the hang is recorded in wmi-hangs.jsonl and orbit.doctor reports it, and the
+# process still ends at once (the stuck read is left behind). Healthy reads give the same objects as Get-CimInstance.
+$wmiDir = Join-Path $testData 'wmi'
+New-Item -ItemType Directory -Path $wmiDir -Force | Out-Null
+$wmiScript = Join-Path $wmiDir 'wmi-hang-test.ps1'
+[IO.File]::WriteAllText($wmiScript, @'
+param($Common)
+$env:ORBIT_DATA_DIR = Split-Path -Parent $PSCommandPath
+. $Common
+$r = [ordered]@{}
+$direct = @(Get-CimInstance -ClassName Win32_OperatingSystem -Property Caption, LastBootUpTime -OperationTimeoutSec 10 -ErrorAction Stop)[0]
+$via = @(Get-OrbitCim -ClassName Win32_OperatingSystem -Property Caption, LastBootUpTime -TimeoutSec 10)
+$r.same = ($via.Count -eq 1 -and $via[0].Caption -eq $direct.Caption -and $via[0].LastBootUpTime -eq $direct.LastBootUpTime -and $via[0].PSObject.TypeNames[0] -eq $direct.PSObject.TypeNames[0])
+$r.filter_empty = (@(Get-OrbitCim -ClassName Win32_Service -Filter "Name='no-such-orbit-service'").Count -eq 0)
+try { [void](Get-OrbitCim -ClassName Win32_NoSuchOrbitClass); $r.bad_class = 'no error' } catch { $r.bad_class = $_.Exception.GetType().Name }
+$script:OrbitWmiGraceSec = 0
+$sw = [Diagnostics.Stopwatch]::StartNew()
+try { [void](Invoke-OrbitWmi -What 'test:ForcedHang' -TimeoutSec 1 -Script { Start-Sleep -Seconds 120 }); $r.hang = 'no error' } catch { $r.hang = $_.Exception.Message }
+$r.hang_ms = $sw.ElapsedMilliseconds
+$sw.Restart()
+try { [void](Get-OrbitCim -ClassName Win32_BIOS); $r.after = 'ran' } catch { $r.after = $_.Exception.Message }
+$r.after_ms = $sw.ElapsedMilliseconds
+$h = @(Read-OrbitWmiHangs)
+$r.recorded = ($h.Count -eq 1 -and $h[0].query -eq 'test:ForcedHang' -and $h[0].kind -eq 'hung' -and $h[0].collector -eq 'wmi-hang-test')
+for ($i = 0; $i -lt 400; $i++) { Add-OrbitWmiHang -What ('test:Fill' + $i) -Seconds 1 }
+$r.bounded = ((New-Object IO.FileInfo((Join-Path $env:ORBIT_DATA_DIR 'wmi-hangs.jsonl'))).Length -le ($script:OrbitWmiLogMaxBytes + 1024))
+$r.newest = ([string](@(Read-OrbitWmiHangs)[-1].query) -eq 'test:Fill399')
+ConvertTo-Json -InputObject $r -Compress
+'@)
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$wmiOut = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $wmiScript -Common (Join-Path $colDir 'OrbitCommon.ps1')
+$wmiMs = $sw.ElapsedMilliseconds
+try {
+    $w = ($wmiOut | Select-Object -Last 1) | ConvertFrom-Json
+    $bad = @()
+    if (-not $w.same) { $bad += 'Get-OrbitCim differs from Get-CimInstance' }
+    if (-not $w.filter_empty) { $bad += 'a filter with no match is not empty' }
+    if ($w.bad_class -ne 'CimException') { $bad += "a bad class gave $($w.bad_class), not CimException" }
+    if ($w.hang -notmatch 'timed out' -or $w.hang_ms -gt 4000) { $bad += "forced hang: $($w.hang) after $($w.hang_ms) ms" }
+    if ($w.after -notmatch 'skipped' -or $w.after_ms -gt 500) { $bad += "read after the hang: $($w.after) ($($w.after_ms) ms)" }
+    if (-not $w.recorded) { $bad += 'the hang was not recorded' }
+    if (-not $w.bounded -or -not $w.newest) { $bad += 'wmi-hangs.jsonl is not bounded or lost the newest line' }
+    if ($wmiMs -gt 30000) { $bad += "the process did not end at once with a read left behind ($wmiMs ms)" }
+    $doc = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "`$env:ORBIT_DATA_DIR = '$wmiDir'; & '$(Join-Path $colDir 'doctor.ps1')' -StateFile '$(Join-Path $wmiDir 'none.json')'"
+    $dj = ($doc | Select-Object -Last 1) | ConvertFrom-Json
+    if (@($dj.wmi_hangs).Count -ne 5 -or [string]@($dj.wmi_hangs)[-1].query -ne 'test:Fill399' -or [int]$dj.wmi_hangs_24h -lt 50) { $bad += "orbit.doctor wmi_hangs: $(@($dj.wmi_hangs).Count) items, 24h $($dj.wmi_hangs_24h)" }
+    if ($bad.Count) { throw ($bad -join '; ') }
+    Write-Host ("ok    WMI time limit: forced hang given up after {0} ms, later reads skipped, recorded, bounded, in orbit.doctor; process ended ({1} ms)" -f $w.hang_ms, $wmiMs)
+} catch { $failures++; Write-Host "FAIL  WMI time limit: $($_.Exception.Message) | $wmiOut" -ForegroundColor Red }
+
 try { Remove-Item -LiteralPath $testData -Recurse -Force } catch { }
 Write-Host ("`nResult: {0}" -f $(if ($failures -eq 0) { 'ALL OK' } else { "$failures failure(s)" }))
 exit $failures
