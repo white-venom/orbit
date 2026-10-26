@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-e0, 24 Oct ~15:05): 0.6.22 deployed (`c9d1cb7`, merged to main) | 2026-10-24 |
+| — (free) | Last (orbit-e0, 26 Oct ~08:25): 0.6.23 deployed (`f99b281`, merged to main) | 2026-10-26 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
@@ -84,6 +84,7 @@
 ## Log (newest first; one line per finished item)
 | When | Who | Done |
 |---|---|---|
+| 2026-10-26 ~08:25 | orbit-e0 (lead) | **Live: 0.6.23** (`f99b281`, no migration; backend 1,753 + a load flake that passes alone + a test fix (the Orbit walkthrough folder is not a product guide), vitest 798, Playwright 286): real antivirus screenshots and videos (360, K7, Avast; AVG partly; #139/#163) and the Antivirus guides page redesign (#168). Health OK, MeshTls OK, guide videos served. last-good = f99b281. Live lock released. |
 | 2026-10-24 ~15:05 | orbit-e0 (lead) | **Live: 0.6.22** (`c9d1cb7`, no migration; backend 1,753 + 1 load flake that passes alone, vitest 797, Playwright 282 + the 16 Devices-list tests after their update): trace route from the PC (timed hops), Repair PC Helper / Install by IP now trust the middle certificate the server sends (every repair since 23 Oct failed with 'Could not establish trust relationship' on PCs that don't trust the Orbit root system-wide), PC specs + Antivirus columns shown from 1024 px (were hidden below 1920 px). Health OK, MeshTls OK. last-good = c9d1cb7. Live lock released. |
 | 2026-10-24 ~13:05 | orbit-e0 (lead) | **Live: 0.6.21** (`8be1de3`, migration 0043; backend 1,749, vitest 796, Playwright 283): Ping tab (#164; server ICMP + TCP checked live: 22.1 3/3 0.99 ms; trace route fails without raw sockets → tracepath in 0.6.22), rollout skips pilots that are off / PC-side, identity follow-ups O75, Orbit-side antivirus recordings. PC Helper 0.7.7 on main for signing. last-good = 8be1de3. Live lock released. |
 | 2026-10-23 ~19:56 | orbit-e0 (lead) | **Live: MeshCentral 1.3.0** (digest 1f678b70…d68f; docs/setup/meshcentral-upgrade-1.3.0.md steps 2-5): backup /root/mc-backup/meshcentral-before-1.3.0.tgz (13.9 MB), 31 agent files in agentbuilds/legacy-1.2.6, /orbit-version v1.3.0, agent download 200 (3.45 MB), same certificate hash; MeshLink OK (16 online), MeshTls OK, all 16 agents reconnected. Removes the 3 critical findings. Way back in the doc. |
