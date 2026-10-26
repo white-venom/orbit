@@ -714,6 +714,9 @@ export interface OrbitDoctor {
   /** What it only reported (e.g. a service a person disabled), newest first. */
   reported: { at: Ts | null; check: string; detail: string | null }[]
   remote_stuck: boolean
+  /** PC Helper 0.7.8 (O139): Windows (WMI) reads that did not answer in time, newest first; absent before 0.6.25. */
+  wmi_hangs?: { at: Ts | null; collector: string | null; query: string; seconds: number | null; kind: 'hung' | 'timeout' }[]
+  wmi_hangs_24h?: number
   checked_at: Ts | null
   error: string | null
 }

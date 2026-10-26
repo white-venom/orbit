@@ -46,6 +46,48 @@ def test_clean_keeps_the_shape_and_drops_bad_values() -> None:
     assert od.clean("not json") is None and od.clean({"other": 1}) is None
 
 
+def test_wmi_hangs_from_pc_helper_0_7_8() -> None:
+    """O139: the WMI reads that did not answer in time; a one-item array, bad values and old PC Helpers are fine."""
+    raw = {
+        **RAW,
+        "wmi_hangs": [
+            {
+                "at": "2026-10-26T05:00:00Z",
+                "collector": "inventory",
+                "query": "root/cimv2:Win32_BIOS",
+                "seconds": 8,
+                "kind": "hung",
+            },
+            {
+                "at": "2026-10-26T05:30:00Z",
+                "collector": "Bad Name!",
+                "query": "x" * 500,
+                "seconds": "slow",
+                "kind": "timeout",
+            },
+            {"collector": "security", "seconds": 5},  # no query: dropped
+        ],
+        "wmi_hangs_24h": 14,
+    }
+    doc = od.clean(raw)
+    assert doc is not None
+    first, second = doc["wmi_hangs"]  # newest first
+    assert (first["collector"], len(first["query"]), first["seconds"], first["kind"]) == (None, 200, None, "timeout")
+    assert second == {
+        "at": "2026-10-26T05:00:00Z",
+        "collector": "inventory",
+        "query": "root/cimv2:Win32_BIOS",
+        "seconds": 8.0,
+        "kind": "hung",
+    }
+    assert doc["wmi_hangs_24h"] == 14
+    OrbitDoctorOut.model_validate(doc)
+    one = od.clean({**RAW, "wmi_hangs": {"query": "root/cimv2:Win32_Battery", "kind": "odd"}})
+    assert one is not None and one["wmi_hangs"][0]["kind"] == "hung"
+    old = od.clean(RAW)  # PC Helper before 0.7.8
+    assert old is not None and old["wmi_hangs"] == [] and old["wmi_hangs_24h"] == 0
+
+
 def test_mapped_next_to_the_hardware_and_read_every_refresh() -> None:
     assert KEY_DOCTOR in ORBIT_ITEM_PREFIXES
     inv = {"device_key": "K", "hostname": "PC1"}

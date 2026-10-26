@@ -397,6 +397,54 @@ def retire_changed_key(db: Session, device: Device, owner: Device, why: str, now
     )
 
 
+def drop_host_placeholders(db: Session, holder: Device, host_id: str | None, by: str = LEFTOVER_BY) -> list[str]:
+    """The Pending "ZABBIX-<name>" placeholders made from `host_id` before its inventory came are `holder`, the same PC,
+    once `holder` uses that host (live 24 Oct 2026: after "Use the new agent", PRIYANSHU-IT-da5169 stayed on Pending
+    next to PRIYANSHU-IT). They go like agent_details.drop_placeholders (deleted, so they never come back), with one
+    audit row each. Returns their names."""
+    from .agent_details import PLACEHOLDER_PREFIX
+    from .device_purge import purge_device
+
+    if not host_id or holder.state == "retired" or holder.device_key.startswith(PLACEHOLDER_PREFIX):
+        return []
+    rows = db.scalars(
+        select(Device).where(
+            Device.zabbix_host_id == host_id,
+            Device.id != holder.id,
+            Device.state == "pending",
+            Device.discovered_by == "agent",
+            Device.device_key.startswith(PLACEHOLDER_PREFIX),
+        )
+    ).all()
+    names: list[str] = []
+    for ph in rows:
+        names.append(ph.hostname)
+        db.add(
+            AuditLog(
+                user_id=None,
+                username=by,
+                action="device.placeholder_dropped",
+                target_type="device",
+                target_id=holder.id,
+                detail={
+                    "hostname": ph.hostname,
+                    "placeholder_id": ph.id,
+                    "reason": f"its Zabbix host is {holder.hostname}'s now (the same PC)"[:255],
+                },
+            )
+        )
+        purge_device(db, ph)
+    return names
+
+
+def settle_host_placeholders(db: Session) -> int:
+    """Every approved device's host: its Pending placeholders go (drop_host_placeholders). Returns how many."""
+    holders = db.scalars(
+        select(Device).where(Device.state == "approved", Device.zabbix_host_id.is_not(None)).order_by(Device.id)
+    ).all()
+    return sum(len(drop_host_placeholders(db, d, d.zabbix_host_id)) for d in holders)
+
+
 def record_changed_key(
     db: Session,
     device: Device,
@@ -1094,6 +1142,10 @@ def resolve(
         old_host = device.zabbix_host_id
         detail["from_zabbix_host_id"] = old_host
         device.zabbix_host_id = claim.zabbix_host_id
+        # The Pending placeholder made from the new host before its key arrived is this same PC: it goes now.
+        dropped = drop_host_placeholders(db, device, claim.zabbix_host_id, by=user.username)
+        if dropped:
+            detail["dropped_placeholders"] = dropped
         if claim.ips:
             detail["from_primary_ip"] = device.primary_ip
             device.primary_ip = claim.ips[0]

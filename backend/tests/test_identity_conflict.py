@@ -453,3 +453,61 @@ def test_resolution_needs_manage_scope(app_client: TestClient) -> None:
     other = staff_client(c, "br1mgr", ["devices.view", "devices.manage"], {"all": False, "branch_ids": [br1]})
     assert other.post("/api/auth/step-up", json={"password": "staff-password-2"}).status_code == 200
     assert other.post(f"/api/devices/{dev_id}/identity", json={"action": "keep"}).status_code == 404
+
+
+def test_use_the_new_agent_drops_the_pending_placeholder_of_that_host(app_client: TestClient) -> None:
+    """Live 24 Oct 2026: a repair reinstalled PC Helper under a new Zabbix name; the first sync (no key yet) made a
+    Pending "ZABBIX-<name>" placeholder; "Use the new agent" moved the PC to that host but the placeholder stayed."""
+    c = app_client
+    w = World()
+    dev_id, db = _demo_device(c, "HO-R1-PC02", w, "A3")
+    key = w.hosts["A3"]["key"]
+    w.add("C3", "HO-R1-PC02-da5169", key="", ip="192.168.5.12")  # the new host, before its inventory has the key
+    w.sync(db)
+    ph = db.scalar(select(Device).where(Device.device_key == "ZABBIX-HO-R1-PC02-da5169"))
+    assert ph is not None and ph.state == "pending" and ph.zabbix_host_id == "C3"
+    ph_id = ph.id
+    w.hosts["C3"]["key"] = key  # the key arrives: a claim on the PC, the placeholder still waits on Pending
+    w.sync(db)
+    assert c.post("/api/auth/step-up", json={"password": DEV_ADMIN_PASSWORD}).status_code == 200
+    r = c.post(f"/api/devices/{dev_id}/identity", json={"action": "move"})
+    assert r.status_code == 200 and r.json()["zabbix_host_id"] == "C3"
+    db.expire_all()
+    assert db.get(Device, ph_id) is None
+    move = db.scalar(select(AuditLog).where(AuditLog.action == "device.identity_move"))
+    assert move is not None and move.detail["dropped_placeholders"] == ["HO-R1-PC02-da5169"]
+    drop = db.scalar(select(AuditLog).where(AuditLog.action == "device.placeholder_dropped"))
+    assert drop is not None and drop.target_id == dev_id and drop.detail["placeholder_id"] == ph_id
+    # Later syncs: still one device for the PC, nothing new on Pending.
+    w.sync(db)
+    db.expire_all()
+    assert db.scalars(select(Device).where(Device.zabbix_host_id == "C3")).all() == [db.get(Device, dev_id)]
+    db.close()
+
+
+def test_the_sync_drops_a_placeholder_left_on_an_approved_device_s_host(db: Session) -> None:
+    """The live leftover (moved before this fix): the next sync removes it; a new PC still lands on Pending."""
+    w = World()
+    w.add("A", "HO-R1-PC05")
+    w.sync(db)
+    d = the_device(db)
+    approve(db, d)
+    db.add(
+        Device(
+            hostname="HO-R1-PC05-da5169",
+            device_key="ZABBIX-HO-R1-PC05-da5169",
+            serial="",
+            state="pending",
+            discovered_by="agent",
+            type="pc",
+            zabbix_host_id="A",
+        )
+    )
+    db.commit()
+    w.add("N", "NEW-PC", key="KEY-NEW-0001", ip="192.168.5.30")
+    result = w.sync(db)
+    db.expire_all()
+    assert db.scalar(select(Device).where(Device.device_key == "ZABBIX-HO-R1-PC05-da5169")) is None
+    assert result.leftovers_retired >= 1
+    assert the_device(db).state == "approved" and the_device(db).zabbix_host_id == "A"
+    assert the_device(db, "KEY-NEW-0001").state == "pending"

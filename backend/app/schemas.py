@@ -742,6 +742,16 @@ class DoctorReportedOut(BaseModel):
     detail: str | None = None
 
 
+class DoctorWmiHangOut(BaseModel):
+    """A Windows (WMI) read that did not answer in time on the PC (PC Helper 0.7.8, O139)."""
+
+    at: str | None = None
+    collector: str | None = None
+    query: str
+    seconds: float | None = None
+    kind: Literal["hung", "timeout"] = "hung"
+
+
 class OrbitDoctorOut(BaseModel):
     """What Orbit Doctor (PC Helper 0.7.3+, item orbit.doctor, app/orbit_doctor.py) checked and repaired on the PC.
     null on DeviceDetail = not reported (an older PC Helper)."""
@@ -755,6 +765,8 @@ class OrbitDoctorOut(BaseModel):
     repairs: list[DoctorRepairOut] = Field(default_factory=list)  # newest first
     reported: list[DoctorReportedOut] = Field(default_factory=list)  # newest first
     remote_stuck: bool = False
+    wmi_hangs: list[DoctorWmiHangOut] = Field(default_factory=list)  # newest first
+    wmi_hangs_24h: int = 0
     checked_at: str | None = None
     error: str | None = None
 

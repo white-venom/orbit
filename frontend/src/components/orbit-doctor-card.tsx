@@ -82,6 +82,27 @@ export function OrbitDoctorCard({ d }: { d: DeviceDetail }) {
             </ul>
           </div>
         ) : null}
+        {doc.wmi_hangs && doc.wmi_hangs.length > 0 ? (
+          <div>
+            <p className="text-xs font-medium text-muted">
+              Windows (WMI) queries that did not answer in time
+              {doc.wmi_hangs_24h ? ` · ${doc.wmi_hangs_24h} in the last 24 hours` : ''}
+            </p>
+            <ul className="mt-1 flex flex-col gap-1" aria-label="WMI queries that hung">
+              {doc.wmi_hangs.map((h, i) => (
+                <li key={`${h.query}-${h.at ?? i}`} className="break-words">
+                  <span className="font-mono text-[12.5px] text-text">{h.query}</span>
+                  <span className="text-muted">
+                    {h.collector ? ` in ${h.collector}` : ''}
+                    {h.seconds != null ? `, gave up after ${h.seconds} s` : ''}
+                  </span>{' '}
+                  <When ts={h.at} />
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1 text-xs text-subtle">PC Helper skips these and keeps reporting the rest. Many in a day point to a Windows WMI problem on the PC.</p>
+          </div>
+        ) : null}
         {doc.error ? <p className="text-xs text-subtle">{doc.error}</p> : null}
       </CardBody>
     </Card>
