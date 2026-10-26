@@ -119,6 +119,8 @@
 | O136 | Request 167: "Old PC Helper (N)" button on Devices with a table of PCs on old versions, Update per row and Update all (server 0.6.24) | lead | done (live 0.6.24, 26 Oct) | REQ-167 |
 | O137 | Request 168: Antivirus guides page redesign (product list + chosen guide, menu trail, Copy all, compact steps) in server 0.6.23 | lead | done (live 0.6.23, 26 Oct) | REQ-168 |
 | O138 | Repair PC Helper reports "No answer from the PC in 600 s" when the PC finished the update but the remote-control agent restarted meanwhile (PRIYANSHU-IT, 24 Oct: the job failed, the PC is on 0.7.7); the job should check the reported version before calling it failed | lead | — | REQ-142 |
+| O139 | PC Helper 0.7.8: the collectors' WMI queries get time limits and the PC reports which one hung; the monitoring agent hangs with a stuck WMI helper on DESKTOP-FK0LGJE (22 automatic restarts this week), WIN-LPVG9A2P1IB (20), DESKTOP-I0ICHHL (12) | lead | — | REQ-170 |
+| O140 | Request 169 (server 0.6.25): an approved PC's Pending placeholder (from its new monitoring name after a repair) is dropped by "Use the new agent" and by every sync; clears PRIYANSHU-IT-da5169 on live | lead | testing | REQ-169 |
 | O96 | Request 149g: security test from the office LAN (ZAP + port scan) with a report; an outside firm before rollout; scope and rules in SECURITY-TEST-PLAN.md | lead, then the user for the firm | after the final end-to-end test (request 121; user, 23 Oct) | REQ-149 |
 | O44 | Idea: when one browser's policy key is refused, still apply the other browsers | lead | user wants it | RESUME "Open, not built" |
 | O45 | Optional: the dashboard's own `/get` page in the new night-sky look | lead | user wants it | REQUESTS "What we had missed" |
