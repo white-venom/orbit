@@ -14,7 +14,7 @@
 - **Head panel:** `Desktop\Orbit-Progress.html` and `graphify-out/STATUS.md` update by themselves every 2 minutes. **Every open item: `OPEN-ITEMS.md`.**
 
 ## Next steps
-1. PC Helper 0.7.8 (O126 hand-made side-step, O135 keep the monitoring name on repair, O138 repair timeout) + the AVG finding (O128).
+1. The user signs PC Helper 0.7.8 (on main: WMI deadlines O139, hand-made side-step O126; lab-tested on LAB-05 with frozen WMI), rollout after the close; then O138 (repair timeout) and O142 (refuse approving a duplicate) in server 0.6.26, and the AVG finding (O128).
 2. Watch 0.7.7 reach every PC; SERVER / PRIYANSHU-IT via "Update to latest" (repair fixed in 0.6.22).
 3. #165 the ORBIT_MAIN folder clean-up; then PC Helper 0.7.8 (O126) and the AVG PowerShell finding (O128).
 4. Restrictions rebuild (#160) before Phase 5; Phase 5 with Linux parity last.
