@@ -92,6 +92,12 @@ export async function runUpdateAll(
         report(id, { kind: 'skipped', message: `On hold: ${plan.held.replace(/^held:\s*/i, '')}. Update it from its row.` })
         continue
       }
+      // A bulk run never updates a trading PC while the market is open (the single-PC dialog can, after its warning).
+      // Its own updater brings it up to date after the close.
+      if (plan.market_hours) {
+        report(id, { kind: 'skipped', message: 'Trading PC, market open: it updates after the close' })
+        continue
+      }
       const r = await updateToLatestApi.run(id, false)
       report(id, { kind: 'started', message: r.message })
     } catch (e) {

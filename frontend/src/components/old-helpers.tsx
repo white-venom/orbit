@@ -246,7 +246,7 @@ export function UpdateAllDialog({ rows, offline, onClose }: { rows: OldHelperRow
                   {offline} {offline === 1 ? 'PC is' : 'PCs are'} off or not linked. They update when they are switched on.
                 </li>
               ) : null}
-              <li>Trading PCs are updated now too, even in market hours (as the Update button on a PC does).</li>
+              <li>Trading PCs are skipped while the market is open. They update after the close.</li>
               <li>A PC with updates on hold is skipped. Update it from its own row.</li>
             </ul>
             <Field label="Type update to confirm">

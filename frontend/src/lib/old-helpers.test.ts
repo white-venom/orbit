@@ -68,6 +68,16 @@ describe('runUpdateAll', () => {
     expect(seen[2].kind).toBe('started')
   })
 
+  it('never updates a trading PC in market hours', async () => {
+    vi.spyOn(updateToLatestApi, 'plan').mockImplementation(async (id) => (id === 1 ? plan({ market_hours: true }) : plan()))
+    const run = vi.spyOn(updateToLatestApi, 'run').mockResolvedValue({} as never)
+    const { seen, report } = collect()
+    await runUpdateAll([1, 2], report)
+    expect(seen[1]).toEqual({ kind: 'skipped', message: 'Trading PC, market open: it updates after the close' })
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(run).toHaveBeenCalledWith(2, false)
+  })
+
   it('skips a PC on hold, shows a refusal and goes on', async () => {
     vi.spyOn(updateToLatestApi, 'plan').mockImplementation(async (id) => (id === 1 ? plan({ held: 'held: audit' }) : plan()))
     vi.spyOn(updateToLatestApi, 'run').mockRejectedValue(new ApiError(429, 'Updated a moment ago', 'too_many_requests'))
