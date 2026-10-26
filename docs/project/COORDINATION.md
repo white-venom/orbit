@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-e0, 26 Oct): 0.6.24 deployed (`ab76be7`, merged to main) | 2026-10-26 |
+| orbit-e0 (lead) | Deploying 0.6.25 (`58e11ba`): Pending placeholder of an approved PC dropped (#169), Orbit Doctor WMI hangs line (O141) | 2026-10-26 ~20:30 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
