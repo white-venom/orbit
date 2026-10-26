@@ -1,7 +1,7 @@
 """Update to latest on the device page (request 146, app/update_to_latest.py).
 
 - GET  /devices/{id}/agent/update-to-latest   what the button shows: the versions, the way, the market-hours note
-- GET  /agent/old-helpers                      Devices page (request 167): the approved Windows PCs on an older PC Helper
+- GET  /agent-updates/old-helpers              Devices page (request 167): the approved Windows PCs on an older PC Helper
                                               than the latest, with online state and the last update result
 - POST /devices/{id}/agent/update-to-latest   {confirm: "update"}: warns the PC's users, then updates it
                                               now; devices.manage + remote.control + "confirm
@@ -215,7 +215,7 @@ class OldHelpersOut(BaseModel):
     items: list[OldHelperRow]
 
 
-@router.get("/agent/old-helpers", response_model=OldHelpersOut)
+@router.get("/agent-updates/old-helpers", response_model=OldHelpersOut)
 def old_helpers(db: DbDep, settings: SettingsDep, user: UserDep, scope: ScopeDep) -> OldHelpersOut:
     """Request 167: approved Windows PCs whose PC Helper is older than the version new installs get. Windows only: the
     Linux agent has its own releases and no "update to latest" action yet."""

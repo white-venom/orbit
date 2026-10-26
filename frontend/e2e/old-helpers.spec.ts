@@ -1,4 +1,4 @@
-﻿import { expect, test } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 import { apiLogin, expectA11y, expectEnglishOnly, expectNoOverflow, settle } from './helpers'
 
 // Request 167: "Old PC Helper (N)" on the Devices page: the table, one per-row Update (same dialog as the device page's
@@ -22,7 +22,7 @@ const done = {
 }
 
 async function mock(page: import('@playwright/test').Page, posts: number[]) {
-  await page.route('**/api/agent/old-helpers', (route) => route.fulfill({ json: LIST }))
+  await page.route('**/api/agent-updates/old-helpers', (route) => route.fulfill({ json: LIST }))
   await page.route(/\/api\/devices\/1[123]\/agent\/update-to-latest$/, async (route) => {
     const id = Number(/devices\/(\d+)\//.exec(route.request().url())![1])
     if (route.request().method() === 'POST') {

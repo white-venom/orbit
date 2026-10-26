@@ -1,4 +1,4 @@
-// "Old PC Helper" on the Devices page (request 167; backend GET /agent/old-helpers): which PCs run an older PC Helper
+// "Old PC Helper" on the Devices page (request 167; backend GET /agent-updates/old-helpers): which PCs run an older PC Helper
 // than the one new installs get, and the "Update all" run. Per PC the update is the same call as the device page's
 // "Update to latest" (lib/update-to-latest.ts), so every rule (warning, step-up, holds) stays on the server.
 // Windows only: the Linux agent has its own releases and no update-to-latest action yet.
@@ -23,7 +23,7 @@ export interface OldHelpers {
   items: OldHelperRow[]
 }
 
-export const oldHelpersApi = { list: () => apiGet<OldHelpers>('/agent/old-helpers') }
+export const oldHelpersApi = { list: () => apiGet<OldHelpers>('/agent-updates/old-helpers') }
 
 /** Same rights as the device page button: devices.manage and remote.control. */
 export function canSeeOldHelpers(can: (p: Permission) => boolean): boolean {
