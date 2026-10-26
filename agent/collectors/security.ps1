@@ -49,7 +49,7 @@ if ($WuScan) {
 # ---------- Antivirus ----------
 $av = $null
 try {
-    $products = @(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct -OperationTimeoutSec 5 -ErrorAction Stop)
+    $products = @(Get-OrbitCim -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct -TimeoutSec 5)
     if ($products.Count -gt 0) {
         $list = foreach ($p in $products) {
             # productState: byte 2 (0x..10..) = real-time on; byte 1 (0x....10) = definitions out of date.
@@ -67,7 +67,7 @@ try {
 
 if ($null -eq $av) {
     try {
-        $mp = Get-MpComputerStatus -ErrorAction Stop
+        $mp = Invoke-OrbitWmi -What 'Get-MpComputerStatus' -TimeoutSec 8 -Script { Get-MpComputerStatus -ErrorAction Stop } | Select-Object -First 1
         $age = $null; if ($mp.PSObject.Properties['AntivirusSignatureAge']) { $age = [int]$mp.AntivirusSignatureAge }
         $mode = $null; if ($mp.PSObject.Properties['AMRunningMode']) { $mode = [string]$mp.AMRunningMode }
         $av = [ordered]@{
@@ -109,7 +109,7 @@ if (-not $wu.last_installed_at) {
     # Fallback 2: newest hotfix date from Win32_QuickFixEngineering (InstalledOn is a M/d/yyyy string).
     try {
         $best = $null
-        foreach ($q in @(Get-CimInstance -ClassName Win32_QuickFixEngineering -OperationTimeoutSec 5 -ErrorAction Stop)) {
+        foreach ($q in @(Get-OrbitCim -ClassName Win32_QuickFixEngineering -TimeoutSec 5)) {
             $dt = [datetime]::MinValue
             if ($q.InstalledOn -and [datetime]::TryParse([string]$q.InstalledOn, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$dt)) {
                 if ($null -eq $best -or $dt -gt $best) { $best = $dt }
@@ -136,7 +136,7 @@ $blConversion = @{ 0 = 'Fully decrypted'; 1 = 'Fully encrypted'; 2 = 'Encrypting
 $blMethod = @{ 1 = 'AES 128 with diffuser'; 2 = 'AES 256 with diffuser'; 3 = 'AES 128'; 4 = 'AES 256'; 5 = 'Hardware encryption'; 6 = 'XTS-AES 128'; 7 = 'XTS-AES 256' }
 $bitlocker = [ordered]@{ volumes = @(); system_drive = 'unknown'; reason = $null }
 try {
-    $vols = @(Get-CimInstance -Namespace 'root/cimv2/Security/MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -OperationTimeoutSec 5 -ErrorAction Stop)
+    $vols = @(Get-OrbitCim -Namespace 'root/cimv2/Security/MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -TimeoutSec 5)
     $list = @(foreach ($v in $vols) {
         $letter = [string]$v.DriveLetter
         if (-not $letter) { continue }

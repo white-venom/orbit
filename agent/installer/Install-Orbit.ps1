@@ -174,7 +174,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $BoundParams = $PSBoundParameters
 
-$OrbitVersion   = '0.7.7'   # replaced by ..\VERSION below
+$OrbitVersion   = '0.7.8'   # replaced by ..\VERSION below
 $DefaultServers = @('192.168.5.67', '192.168.72.67')
 # Host ports of the VirtualBox NAT forwards (infra/host/OrbitVM.Common.ps1, $OrbitPortSets).
 $PortSets       = @{
@@ -339,11 +339,11 @@ function Resolve-PackagePath {
 
 # ---------------------------------------------------------------- role
 function Get-DeviceRole {
-    $os = Get-CimInstance -ClassName Win32_OperatingSystem
+    $os = Get-CimInstance -ClassName Win32_OperatingSystem -OperationTimeoutSec 30   # 0.7.8: never wait forever on a hung WMI
     if ([int]$os.ProductType -eq 1) { return 'pc' }
     # Server OS: RD Session Host = rdp_server.
     try {
-        $ts = Get-CimInstance -Namespace 'root/cimv2/TerminalServices' -ClassName Win32_TerminalServiceSetting -ErrorAction Stop
+        $ts = Get-CimInstance -Namespace 'root/cimv2/TerminalServices' -ClassName Win32_TerminalServiceSetting -OperationTimeoutSec 15 -ErrorAction Stop
         if ([int]$ts.TerminalServerMode -eq 1) { return 'rdp_server' }
     } catch { }
     try {
@@ -1078,7 +1078,7 @@ function Get-MsiVersion {
 function Get-ZabbixDir {
     # T12: the service is OrbitMonitor (OrbitMonitor.exe, a copy of zabbix_agent2.exe) after the rename, else the MSI's own.
     foreach ($n in @('OrbitMonitor', $ZabbixService)) {
-        $svc = Get-CimInstance -ClassName Win32_Service -Filter "Name='$n'" -ErrorAction SilentlyContinue
+        $svc = Get-CimInstance -ClassName Win32_Service -Filter "Name='$n'" -OperationTimeoutSec 15 -ErrorAction SilentlyContinue
         if ($svc -and $svc.PathName -match '^"?([^"]+\\)(zabbix_agent2|OrbitMonitor)\.exe') { return $Matches[1].TrimEnd('\') }
     }
     return (Join-Path $env:ProgramFiles 'Zabbix Agent 2')
@@ -1209,6 +1209,14 @@ function Install-ZabbixAgent {
     # 23 Oct 2026: a side-step is on (the old monitor process was stuck): after a restart of Windows the normal setup
     # comes back here; before that, the config keeps the side-step's own buffer file, control socket and log file.
     $sidestepOn = $false
+    # Agent 0.7.8 (O126, WIN-LPVG9A2P1IB 24 Oct): a side-step made by hand or by the server's "Restart Orbit services"
+    # has no marker. Adopted first (ServiceGuard Register-OrbitHandSidestep, logged), so the rules below keep it running
+    # (or take it back to OrbitMonitor when the stuck process is gone) instead of stopping the working monitor and
+    # retrying the stuck one until the update fails.
+    if (Get-Command Register-OrbitHandSidestep -ErrorAction SilentlyContinue) {
+        $hand = Register-OrbitHandSidestep -ZabbixDir $zdir -ConfPath $confPath -DataDir $DataDir -Log { param($m, $l) Write-Log $m $(if ($l) { $l } else { 'INFO' }) }
+        if ($hand -eq 'adopted') { $changed = $true }
+    }
     if ((Get-Command Read-OrbitSidestep -ErrorAction SilentlyContinue) -and (Read-OrbitSidestep -DataDir $DataDir)) {
         if (Test-OrbitSidestepOver -DataDir $DataDir) {
             if ((Restore-OrbitMonitorSidestep -DataDir $DataDir -Log { param($m, $l) Write-Log $m $(if ($l) { $l } else { 'INFO' }) }) -eq 'restored') { $changed = $true }
@@ -1667,7 +1675,7 @@ function Invoke-OrbitPolicyRestore {
         try { Disable-ScheduledTask -TaskPath $TaskPath -TaskName $t -ErrorAction Stop | Out-Null } catch { }
         try { Stop-ScheduledTask -TaskPath $TaskPath -TaskName $t -ErrorAction Stop } catch { }
     }
-    Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+    Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe'" -OperationTimeoutSec 15 -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -like '*Orbit-Policy.ps1*' } |
         ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch { } }
     $beforeFile = Join-Path $DataDir 'policy\before.json'
@@ -1708,7 +1716,7 @@ function Get-OrbitAncestorPids {
     $ids = @($PID)
     try {
         $all = @{}
-        foreach ($p in @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId -ErrorAction Stop)) { $all[[int]$p.ProcessId] = [int]$p.ParentProcessId }
+        foreach ($p in @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId -OperationTimeoutSec 15 -ErrorAction Stop)) { $all[[int]$p.ProcessId] = [int]$p.ParentProcessId }
         $cur = $PID
         for ($i = 0; $i -lt 16 -and $all.ContainsKey($cur); $i++) { $cur = $all[$cur]; if ($cur -le 4 -or $ids -contains $cur) { break }; $ids += $cur }
     } catch { }
@@ -1722,7 +1730,7 @@ function Stop-OrbitTray {
     $dir = [IO.Path]::GetFullPath($TrayDir).TrimEnd('\') + '\'
     $names = @('Orbit.exe'); if ($IncludeSetup) { $names += 'Orbit-Setup.exe' }
     $keep = Get-OrbitAncestorPids
-    foreach ($p in @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object { $names -contains $_.Name })) {
+    foreach ($p in @(Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 15 -ErrorAction SilentlyContinue | Where-Object { $names -contains $_.Name })) {
         $path = [string]$p.ExecutablePath
         if (-not $path -or -not $path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) -or $keep -contains [int]$p.ProcessId) { continue }
         try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop; Write-Log "Tray app: stopped $($p.Name) (process $($p.ProcessId))" } catch { }
@@ -1989,7 +1997,7 @@ function Invoke-Uninstall {
     foreach ($t in @($DoctorTaskName, $InstallTaskName, $HelperTaskName, $WuTaskName, $UpdateTaskName, $TrayTaskName, $PolicyTaskName, $PolicySignInTaskName, $LiveTaskName, $DoorTaskName)) {
         try { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $t -Confirm:$false -ErrorAction Stop; Write-Log "Task removed: $t" } catch { }
     }
-    Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+    Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe'" -OperationTimeoutSec 15 -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -like '*OrbitSessionHelper.ps1*' -or $_.CommandLine -like '*OrbitLive.ps1*' -or $_.CommandLine -like '*OrbitDoor.ps1*' -or $_.CommandLine -like '*Orbit-Doctor.ps1*' } |
         ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch { } }
     Invoke-OrbitDoorUninstall

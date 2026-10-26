@@ -6,7 +6,7 @@ Set-StrictMode -Version 2
 
 # Agent version: version.txt next to the collectors folder (written by the installer), else agent\VERSION
 # in the package. The fallback only matters for a copy without either file.
-$script:OrbitVersion = '0.7.7'
+$script:OrbitVersion = '0.7.8'
 foreach ($vf in @('version.txt', 'VERSION')) {
     try {
         $vp = Join-Path (Split-Path -Parent $PSScriptRoot) $vf
@@ -85,6 +85,160 @@ function Write-OrbitJson {
     param($Object, [int]$Depth = 8)
     $json = ConvertTo-Json -InputObject $Object -Depth $Depth -Compress
     [Console]::Out.Write($json)
+}
+
+# ---- WMI with a hard time limit (agent 0.7.8, O139) ------------------------------------------------------------
+# On some PCs a WMI provider host (WmiPrvSE) hangs every half hour or so. -OperationTimeoutSec is not always kept then
+# (a call into a hung provider can wait for minutes), and cmdlets like Get-MpComputerStatus, Get-NetTCPConnection or
+# Get-Disk have no time limit at all, so a collector froze and the monitoring stalled until the provider was killed.
+# Every WMI read now runs on a background runspace of this process (made once, ~50 ms) and is waited for at most its
+# time limit + a short grace. A read that does not answer by then is left behind (the process ends normally; Windows
+# ends the stuck thread with it), the caller gets an exception (every call site already handles a failed read by
+# returning what it knows), and the rest of this run skips WMI for a while, so one hung provider costs one wait, not
+# one per query. Each timeout is written to C:\ProgramData\Orbit\wmi-hangs.jsonl (newest last, bounded), which
+# orbit.doctor reports (wmi_hangs), so the server can see which query hung on which PC and when.
+$script:OrbitWmiGraceSec = 3          # extra wait after the call's own time limit before it counts as hung
+$script:OrbitWmiSkipSec = 120         # after a hang, later WMI reads in this process are skipped this long
+$script:OrbitWmiHungAt = $null        # when a read last hung in this process (UTC)
+$script:OrbitWmiHungWhat = $null      # which read it was
+# WMI's own time limit hit this many times in a row in one process = WMI is stuck too (lab, 26 Oct 2026: with the
+# provider hosts frozen every read failed at its own 5 s limit, never "hung", and inventory took 104 s instead of
+# skipping); one slow class alone still costs only its own wait.
+$script:OrbitWmiTimeoutsInARow = 0
+$script:OrbitWmiTimeoutsToSkip = 2
+$script:OrbitWmiWorker = $null        # the background runspace the reads run on
+$script:OrbitWmiLogName = 'wmi-hangs.jsonl'
+$script:OrbitWmiLogMaxBytes = 32768   # about 200 lines; trimmed to the newest 60 when bigger
+$script:OrbitCollectorName = ''
+try {
+    $cp = if ($MyInvocation.PSCommandPath) { $MyInvocation.PSCommandPath } else { [string]$MyInvocation.ScriptName }
+    if ($cp) { $script:OrbitCollectorName = [IO.Path]::GetFileNameWithoutExtension($cp) }
+} catch { }
+
+function Add-OrbitWmiHang {
+    # One line in wmi-hangs.jsonl: {at, collector, query, seconds, kind}. kind = hung (no answer by the deadline; the
+    # read was left behind) | timeout (WMI itself gave up at the call's time limit) | skipped is never written.
+    # Never throws; a busy file (another collector writing) is retried briefly, then the line is dropped.
+    param([string]$What, [double]$Seconds, [string]$Kind = 'hung', [string]$Collector = $script:OrbitCollectorName)
+    try {
+        $dir = Get-OrbitDataDir
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        $f = Join-Path $dir $script:OrbitWmiLogName
+        $line = ConvertTo-Json -Compress -InputObject ([ordered]@{
+            at = (Get-OrbitNowIso); collector = [string]$Collector; query = ([string]$What).Substring(0, [Math]::Min(200, ([string]$What).Length))
+            seconds = [math]::Round($Seconds, 1); kind = $Kind })
+        for ($i = 0; $i -lt 5; $i++) {
+            try {
+                if ((Test-Path -LiteralPath $f) -and (New-Object IO.FileInfo($f)).Length -gt $script:OrbitWmiLogMaxBytes) {
+                    $keep = @([IO.File]::ReadAllLines($f) | Where-Object { $_ } | Select-Object -Last 60)
+                    [IO.File]::WriteAllLines($f, [string[]]($keep + $line))
+                } else {
+                    [IO.File]::AppendAllText($f, $line + "`r`n")
+                }
+                return
+            } catch [IO.IOException] { Start-Sleep -Milliseconds 50 }
+        }
+    } catch { }
+}
+
+function Read-OrbitWmiHangs {
+    # The recorded WMI timeouts (wmi-hangs.jsonl), oldest first, as objects; @() when none or unreadable.
+    param([string]$DataDir = (Get-OrbitDataDir))
+    $out = @()
+    try {
+        $f = Join-Path $DataDir $script:OrbitWmiLogName
+        if (-not (Test-Path -LiteralPath $f)) { return @() }
+        foreach ($l in [IO.File]::ReadAllLines($f)) {
+            if (-not $l.Trim()) { continue }
+            try { $out += ($l | ConvertFrom-Json) } catch { }
+        }
+    } catch { }
+    return $out
+}
+
+function Test-OrbitWmiTroubled {
+    # True once a WMI read timed out or hung in this process: a caller then skips optional extra reads (a fallback).
+    return [bool]($script:OrbitWmiTimeoutsInARow -gt 0 -or $script:OrbitWmiHungAt)
+}
+
+function Invoke-OrbitWmi {
+    # Runs -Script (its text, with -ArgumentList; it can't see the caller's variables) on the WMI worker runspace and
+    # waits at most -TimeoutSec + $script:OrbitWmiGraceSec. Returns the script's output (the same objects the cmdlet
+    # gives). Throws the script's own error, or "WMI read timed out" when it did not answer in time (recorded, see
+    # above). -What names the read in the record (e.g. "root/cimv2:Win32_BIOS" or "Get-MpComputerStatus").
+    # -Command: the cmdlet the script calls. When a function of that name exists that no module brought (a test's fake
+    # Get-MpComputerStatus), the script runs here, in the caller's scope, so the fake is used.
+    param([Parameter(Mandatory = $true)][string]$What, [Parameter(Mandatory = $true)][scriptblock]$Script,
+        [object[]]$ArgumentList = @(), [int]$TimeoutSec = 5, [string]$Command)
+    if ($Command) {
+        $fn = Get-Item -LiteralPath ('function:\' + $Command) -ErrorAction SilentlyContinue
+        if ($fn -and -not $fn.ModuleName) { return (& $Script @ArgumentList) }
+    }
+    if ($script:OrbitWmiHungAt -and ([datetime]::UtcNow - $script:OrbitWmiHungAt).TotalSeconds -lt $script:OrbitWmiSkipSec) {
+        throw "WMI read skipped ($What): WMI did not answer earlier in this run ($($script:OrbitWmiHungWhat))"
+    }
+    if ($null -eq $script:OrbitWmiWorker) {
+        $rs = [runspacefactory]::CreateRunspace([Management.Automation.Runspaces.InitialSessionState]::CreateDefault2())
+        $rs.Open()
+        $script:OrbitWmiWorker = $rs
+    }
+    $ps = [powershell]::Create()
+    $ps.Runspace = $script:OrbitWmiWorker
+    [void]$ps.AddScript('$ProgressPreference = ''SilentlyContinue''').AddStatement()
+    [void]$ps.AddScript($Script.ToString())
+    foreach ($a in $ArgumentList) { [void]$ps.AddArgument($a) }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $h = $ps.BeginInvoke()
+    $waitMs = [int](1000 * ([Math]::Max(1, $TimeoutSec) + [Math]::Max(0, $script:OrbitWmiGraceSec)))
+    if (-not $h.AsyncWaitHandle.WaitOne($waitMs)) {
+        # Left behind: never wait for it or dispose it (both can block on the hung call). The next read gets a new
+        # runspace once the skip time is over.
+        try { [void]$ps.BeginStop($null, $null) } catch { }
+        $script:OrbitWmiWorker = $null
+        $script:OrbitWmiHungAt = [datetime]::UtcNow
+        $script:OrbitWmiHungWhat = $What
+        Add-OrbitWmiHang -What $What -Seconds $clock.Elapsed.TotalSeconds -Kind 'hung'
+        throw "WMI read timed out ($What): no answer in $([int]($waitMs / 1000)) s"
+    }
+    try {
+        $res = $ps.EndInvoke($h)
+        $err = @($ps.Streams.Error)
+        if ($err.Count -gt 0 -and $res.Count -eq 0) { throw $err[0].Exception }
+        $script:OrbitWmiTimeoutsInARow = 0
+        foreach ($o in $res) { $o }
+    } catch {
+        # WMI's own time limit ("the operation timed out"): recorded too. One is a slow class; a second one in a row
+        # means WMI is stuck, so the rest of this run skips WMI like after a hang.
+        if ($clock.Elapsed.TotalSeconds -ge ([Math]::Max(1, $TimeoutSec) - 0.5)) {
+            Add-OrbitWmiHang -What $What -Seconds $clock.Elapsed.TotalSeconds -Kind 'timeout'
+            $script:OrbitWmiTimeoutsInARow++
+            if ($script:OrbitWmiTimeoutsInARow -ge $script:OrbitWmiTimeoutsToSkip) {
+                $script:OrbitWmiHungAt = [datetime]::UtcNow
+                $script:OrbitWmiHungWhat = $What
+            }
+        }
+        # The script's own error, unwrapped from EndInvoke's MethodInvocationException and -ErrorAction Stop's wrapper.
+        $e = $_.Exception
+        while ($e -is [Management.Automation.MethodInvocationException] -and $e.InnerException) { $e = $e.InnerException }
+        if ($e -is [Management.Automation.ActionPreferenceStopException] -and $e.ErrorRecord -and $e.ErrorRecord.Exception) { $e = $e.ErrorRecord.Exception }
+        throw $e
+    } finally {
+        $ps.Dispose()
+    }
+}
+
+function Get-OrbitCim {
+    # Get-CimInstance with a hard time limit (Invoke-OrbitWmi): same objects, same -Filter / -Property meaning; the
+    # call's own -OperationTimeoutSec is -TimeoutSec, the hard deadline a few seconds later. Throws when it fails.
+    param([Parameter(Mandatory = $true)][string]$ClassName, [string]$Namespace = 'root/cimv2', [string]$Filter,
+        [string[]]$Property, [int]$TimeoutSec = 5)
+    Invoke-OrbitWmi -What ('{0}:{1}' -f $Namespace, $ClassName) -TimeoutSec $TimeoutSec -ArgumentList @($Namespace, $ClassName, $Filter, $Property, $TimeoutSec) -Script {
+        param($Ns, $Cls, $Flt, $Prop, $T)
+        $p = @{ Namespace = $Ns; ClassName = $Cls; OperationTimeoutSec = $T; ErrorAction = 'Stop' }
+        if ($Flt) { $p.Filter = $Flt }
+        if ($Prop) { $p.Property = [string[]]$Prop }
+        Get-CimInstance @p
+    }
 }
 
 function Get-OrbitIdleDir {
@@ -203,7 +357,7 @@ function Get-OrbitIdentityFacts {
     param($Bios, $Product, $BaseBoard, [string[]]$Macs, [switch]$NoQuery)
     $one = {
         param([string]$Class)
-        try { return (@(Get-CimInstance -ClassName $Class -OperationTimeoutSec 5 -ErrorAction Stop) | Select-Object -First 1) } catch { return $null }
+        try { return (@(Get-OrbitCim -ClassName $Class -TimeoutSec 5) | Select-Object -First 1) } catch { return $null }
     }
     if (-not $NoQuery) {
         if ($null -eq $Bios) { $Bios = & $one 'Win32_BIOS' }

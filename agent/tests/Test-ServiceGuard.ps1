@@ -448,6 +448,66 @@ if ($script:Restarted -eq 'OrbitMonitor') { 'PASS|updater: the stale-data restar
     $inst74 = [IO.File]::ReadAllText($Installer)
     Add-Result 'installer: the monitoring fallback ends a STOP_PENDING process, side-steps when the start fails, and a side-step keeps the update going and is undone after a restart' (
         $inst74 -match 'Invoke-OrbitMonitorSidestepStep -Why' -and $inst74 -match 'Restore-OrbitMonitorSidestep -DataDir' -and $inst74 -match 'not \$sidestepOn' -and $inst74 -match "StopPending'\) \{ \[void\]\(Stop-OrbitService")
+    # ------------------------------------------------------------ 7c. agent 0.7.8 (O126): a side-step made without the marker
+    $sdSide = "Hostname=x`r`nPersistentBufferFile=C:\ProgramData\Orbit\zabbix_agent2.buffer2.db`r`nControlSocket=\\.\pipe\orbit-agent2.sock`r`nLogFile=$sdZ\zabbix_agent2b.log`r`n"
+    function Reset-HandSideStep([string]$ConfText = $sdSide, [string]$Image = ('"{0}\zabbix_agent2.exe" -c "{1}" -f=false' -f $sdZ, $sdConf)) {
+        $script:Svc = @{}; $script:Calls.Clear(); $script:StartWorks = @{}; $script:WontStop = @{}
+        Remove-Item -Path (Join-Path $sdData '*') -Force -ErrorAction SilentlyContinue
+        [IO.File]::WriteAllText($sdConf, $ConfText); [IO.File]::WriteAllText(($sdConf + '.before-sidestep'), $sdOrig)
+        New-Svc 'OrbitMonitor' 'StopPending' 'disabled' 'Orbit Monitor' ('"{0}\OrbitMonitor.exe" -c "{1}" -f=false' -f $sdZ, $sdConf)
+        New-Svc 'Zabbix Agent 2' 'Running' 'auto' 'Zabbix Agent 2' $Image
+        $script:Boot = [datetime]::UtcNow.AddHours(-30)
+    }
+    # (a) the stuck process is still there: adopted and kept until Windows restarts; the running monitor is not touched
+    $script:FakeProcs = @([pscustomobject]@{ Id = 3524; ProcessName = 'OrbitMonitor' })
+    Reset-HandSideStep
+    $found = Find-OrbitHandSidestep -DataDir $sdData -ConfPath $sdConf
+    $ha = Register-OrbitHandSidestep -ZabbixDir $sdZ -ConfPath $sdConf -DataDir $sdData -Log $log
+    $mk = Read-OrbitSidestep -DataDir $sdData
+    Add-Result 'hand-made side-step (no marker, stuck process left): found, adopted with a marker, kept until a restart; "Zabbix Agent 2" keeps running untouched' (
+        $found -and @($found.Signs).Count -ge 3 -and $ha -eq 'adopted' -and $mk -and $mk.adopted -eq $true -and $mk.stuck_process -eq $true -and $mk.legacy_created -eq $true -and
+        -not (Test-OrbitSidestepOver -DataDir $sdData) -and $script:Svc['Zabbix Agent 2'].Status -eq 'Running' -and $script:Svc['OrbitMonitor'].StartType -eq 'disabled' -and
+        -not (@($script:Calls) -match '^(stop|config Zabbix Agent 2)')) ("$ha calls=" + ($script:Calls -join ' / '))
+    Add-Result 'hand-made side-step: adopted once (the marker is there now, nothing found again)' ($null -eq (Find-OrbitHandSidestep -DataDir $sdData -ConfPath $sdConf) -and (Register-OrbitHandSidestep -ZabbixDir $sdZ -ConfPath $sdConf -DataDir $sdData -Log $log) -eq 'none')
+    # after a restart of Windows the normal rule takes it back
+    $script:Boot = [datetime]::UtcNow.AddMinutes(-10); $script:FakeProcs = @()
+    $rr = $null; if (Test-OrbitSidestepOver -DataDir $sdData) { $rr = Restore-OrbitMonitorSidestep -DataDir $sdData -Log $log }
+    Add-Result 'hand-made side-step: after a restart of Windows OrbitMonitor runs again, "Zabbix Agent 2" and the marker are gone, the config is the normal one' (
+        $rr -eq 'restored' -and $script:Svc['OrbitMonitor'].Status -eq 'Running' -and $script:Svc['OrbitMonitor'].StartType -eq 'auto' -and -not $script:Svc.ContainsKey('Zabbix Agent 2') -and
+        -not (Test-Path (Get-OrbitSidestepFile $sdData)) -and ([IO.File]::ReadAllText($sdConf) -eq $sdOrig)) "$rr"
+    # (b) the stuck process is already gone: adopted and dated before this boot, so the normal setup comes back now
+    $script:FakeProcs = @()
+    Reset-HandSideStep
+    $hb = Register-OrbitHandSidestep -ZabbixDir $sdZ -ConfPath $sdConf -DataDir $sdData -Log $log
+    $overB = Test-OrbitSidestepOver -DataDir $sdData
+    $rb = Restore-OrbitMonitorSidestep -DataDir $sdData -Log $log
+    Add-Result 'hand-made side-step with no stuck process left: adopted and converted back to OrbitMonitor at once' (
+        $hb -eq 'adopted' -and $overB -and $rb -eq 'restored' -and $script:Svc['OrbitMonitor'].Status -eq 'Running' -and -not $script:Svc.ContainsKey('Zabbix Agent 2')) "$hb over=$overB $rb"
+    # (b2) ... and if OrbitMonitor still won't start, the side-step stays on and "Zabbix Agent 2" runs again
+    Reset-HandSideStep; $script:StartWorks['OrbitMonitor'] = $false
+    [void](Register-OrbitHandSidestep -ZabbixDir $sdZ -ConfPath $sdConf -DataDir $sdData -Log $log)
+    $rf2 = Restore-OrbitMonitorSidestep -DataDir $sdData -Log $log
+    Add-Result 'hand-made side-step: when OrbitMonitor will not start, the side-step stays on and "Zabbix Agent 2" runs again (monitoring never left off)' (
+        $rf2 -eq 'failed' -and $script:Svc['Zabbix Agent 2'].Status -eq 'Running' -and $script:Svc['Zabbix Agent 2'].StartType -eq 'auto' -and (Test-Path (Get-OrbitSidestepFile $sdData))) "$rf2"
+    # (c) another copy and another config (zabbix_agent2b.exe / zabbix_agent2b.conf): pointed at the normal program and config
+    $script:FakeProcs = @([pscustomobject]@{ Id = 3524; ProcessName = 'OrbitMonitor' })
+    $altConf = Join-Path $sdZ 'zabbix_agent2b.conf'; [IO.File]::WriteAllText($altConf, $sdSide)
+    Reset-HandSideStep -ConfText $sdOrig -Image ('"{0}\zabbix_agent2b.exe" -c "{1}" -f=false' -f $sdZ, $altConf)
+    $hc = Register-OrbitHandSidestep -ZabbixDir $sdZ -ConfPath $sdConf -DataDir $sdData -Log $log
+    $img = [string]$script:Svc['Zabbix Agent 2'].Image
+    Add-Result 'hand-made side-step on its own copy and config: adopted, "Zabbix Agent 2" pointed at zabbix_agent2.exe and the normal config (the installer writes the side-step names into it)' (
+        $hc -eq 'adopted' -and $img -match [regex]::Escape("$sdZ\zabbix_agent2.exe") -and $img -match [regex]::Escape($sdConf) -and (Read-OrbitSidestep -DataDir $sdData).repointed -eq $true) "$hc $img"
+    # (d) not a side-step: a rename that rolled back ("Zabbix Agent 2" with the normal names) is left to the normal setup
+    Reset-HandSideStep -ConfText $sdOrig
+    $hd = Register-OrbitHandSidestep -ZabbixDir $sdZ -ConfPath $sdConf -DataDir $sdData -Log $log
+    Add-Result 'no side-step names (a rename that rolled back): nothing adopted, no marker, nothing changed' ($hd -eq 'none' -and -not (Test-Path (Get-OrbitSidestepFile $sdData)) -and $script:Calls.Count -eq 0) "$hd"
+    # (e) OrbitMonitor itself runs: never a side-step
+    Reset-HandSideStep; $script:Svc['OrbitMonitor'].Status = 'Running'; $script:Svc['OrbitMonitor'].StartType = 'auto'
+    Add-Result 'OrbitMonitor running and set to start: never taken for a side-step' ((Register-OrbitHandSidestep -ZabbixDir $sdZ -ConfPath $sdConf -DataDir $sdData -Log $log) -eq 'none')
+    $inst78 = [IO.File]::ReadAllText($Installer)
+    $iHand = $inst78.IndexOf('Register-OrbitHandSidestep -ZabbixDir'); $iRead = $inst78.IndexOf('(Read-OrbitSidestep -DataDir $DataDir)) {')
+    Add-Result 'installer: a side-step without a marker is adopted before the side-step rules run' ($iHand -gt 0 -and $iRead -gt $iHand) "$iHand $iRead"
+    $script:FakeProcs = @([pscustomobject]@{ Id = 3524; ProcessName = 'OrbitMonitor' })
     # ------------------------------------------------------------ 8. agent 0.7.3: the installer's file swap (.new / .old)
     $swap = @'
 param($Installer, $Root)

@@ -4,6 +4,10 @@
 # JSON: {doctor, version, last_run_at, last_result, engine, checks {name: last status}, backoff [{check, fails, next_at,
 # detail}], repairs [{at, check, ok, detail}] (the newest 10), reported [{at, check, detail}] (the newest 5),
 # remote_stuck, install_run}. doctor=false when Orbit Doctor has not run yet.
+# Agent 0.7.8 (O139) adds wmi_hangs: the WMI reads that did not answer in time on this PC (OrbitCommon's
+# Invoke-OrbitWmi, C:\ProgramData\Orbit\wmi-hangs.jsonl), the newest 5 as [{at, collector, query, seconds, kind}]
+# (kind: hung = no answer by the hard deadline, the read was left behind; timeout = WMI itself gave up at the time
+# limit), and wmi_hangs_24h = how many in the last 24 hours. Both are there even when Orbit Doctor has not run.
 param([string]$StateFile)
 
 . (Join-Path $PSScriptRoot 'OrbitCommon.ps1')
@@ -44,4 +48,18 @@ try {
         $out.install_run = Get-DoctorItemProp $s 'install_run'
     }
 } catch { $out.error = "state.json could not be read: $($_.Exception.Message)" }
+$out.wmi_hangs = @(); $out.wmi_hangs_24h = 0
+try {
+    $hangs = @(Read-OrbitWmiHangs)
+    $since = [datetime]::UtcNow.AddHours(-24)
+    $n = 0
+    foreach ($h in $hangs) {
+        $t = [datetime]::MinValue
+        if ([datetime]::TryParse([string](Get-DoctorItemProp $h 'at'), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AdjustToUniversal,AssumeUniversal', [ref]$t) -and $t -ge $since) { $n++ }
+    }
+    $out.wmi_hangs_24h = $n
+    $out.wmi_hangs = @($hangs | Select-Object -Last 5 | ForEach-Object {
+        [ordered]@{ at = [string](Get-DoctorItemProp $_ 'at'); collector = [string](Get-DoctorItemProp $_ 'collector'); query = [string](Get-DoctorItemProp $_ 'query')
+            seconds = (Get-DoctorItemProp $_ 'seconds'); kind = [string](Get-DoctorItemProp $_ 'kind') } })
+} catch { }
 ConvertTo-Json -InputObject $out -Depth 5 -Compress

@@ -87,12 +87,24 @@ function Test-OrbitUniqueHostname {
     return $m.Groups[1].Value.Trim().ToLowerInvariant().EndsWith('-' + (Get-OrbitNameSuffix -DeviceKey $DeviceKey))
 }
 
+function Get-OrbitGuardService {
+    # Win32_Service row of one service, or $null. Agent 0.7.8: with a hard time limit when OrbitCommon is loaded (the
+    # updater); in the installer (no OrbitCommon) with WMI's own 15 s limit as before. Never throws.
+    param([string]$Name)
+    try {
+        if (Get-Command Get-OrbitCim -CommandType Function -ErrorAction SilentlyContinue) {
+            return (@(Get-OrbitCim -ClassName Win32_Service -Filter "Name='$Name'" -TimeoutSec 15) | Select-Object -First 1)
+        }
+        return (Get-CimInstance -ClassName Win32_Service -Filter "Name='$Name'" -OperationTimeoutSec 15 -ErrorAction SilentlyContinue)
+    } catch { return $null }
+}
+
 function Get-OrbitZabbixConfPath {
     # zabbix_agent2.conf next to the service's zabbix_agent2.exe, else the default install folder.
     # T12: after the rename the service is OrbitMonitor (OrbitMonitor.exe in the same folder).
     foreach ($n in @('OrbitMonitor', $script:OrbitZabbixService)) {
         # Request 123: a hung WMI provider must not stall the updater (15 s limit, then the default folder).
-        $svc = Get-CimInstance -ClassName Win32_Service -Filter "Name='$n'" -OperationTimeoutSec 15 -ErrorAction SilentlyContinue
+        $svc = Get-OrbitGuardService -Name $n
         if ($svc -and $svc.PathName -match '^"?([^"]+\\)(zabbix_agent2|OrbitMonitor)\.exe') { return (Join-Path $Matches[1].TrimEnd('\') 'zabbix_agent2.conf') }
     }
     return (Join-Path $env:ProgramFiles 'Zabbix Agent 2\zabbix_agent2.conf')
@@ -100,7 +112,7 @@ function Get-OrbitZabbixConfPath {
 
 function Get-OrbitMeshAgent {
     # The installed MeshCentral agent: @{ Service; Exe } or $null.
-    $svc = Get-CimInstance -ClassName Win32_Service -Filter "Name='$($script:OrbitMeshService)'" -OperationTimeoutSec 15 -ErrorAction SilentlyContinue
+    $svc = Get-OrbitGuardService -Name $script:OrbitMeshService
     if (-not $svc) { return $null }
     $exe = $null
     if ([string]$svc.PathName -match '^"?([^"]+?\.exe)') { $exe = $Matches[1] }

@@ -65,7 +65,7 @@ function Get-PowerAdapters {
     try {
         $fx = Get-FxPart 'adapters'
         if ($null -ne $fx) { return @($fx) }
-        $rows = @(Get-CimInstance -Namespace 'root\StandardCimv2' -ClassName 'MSFT_NetAdapter' -Filter 'ConnectorPresent=TRUE' -OperationTimeoutSec 5 -ErrorAction Stop)
+        $rows = @(Get-OrbitCim -Namespace 'root\StandardCimv2' -ClassName 'MSFT_NetAdapter' -Filter 'ConnectorPresent=TRUE' -TimeoutSec 5)
         return @(foreach ($a in $rows) {
             $m = [int]$a.NdisPhysicalMedium
             [pscustomobject]@{
@@ -149,7 +149,7 @@ function Get-PowerAdvanced {
     if ($null -ne $fx) { $rows = @($fx) }
     else {
         $filter = (@($WolKeywords | ForEach-Object { "RegistryKeyword='$_'" }) -join ' OR ')
-        $rows = @(Get-CimInstance -Namespace 'root\StandardCimv2' -ClassName 'MSFT_NetAdapterAdvancedPropertySettingData' -Filter $filter -OperationTimeoutSec 5 -ErrorAction Stop)
+        $rows = @(Get-OrbitCim -Namespace 'root\StandardCimv2' -ClassName 'MSFT_NetAdapterAdvancedPropertySettingData' -Filter $filter -TimeoutSec 5)
     }
     foreach ($r in $rows) {
         $name = [string]$r.Name
@@ -195,7 +195,7 @@ function Get-PowerWakeArmed {
     if ($Nic.PnpId) {
         try {
             $want = ([string]$Nic.PnpId + '_0').ToUpperInvariant()
-            foreach ($w in @(Get-CimInstance -Namespace 'root\wmi' -ClassName 'MSPower_DeviceWakeEnable' -OperationTimeoutSec 5 -ErrorAction Stop)) {
+            foreach ($w in @(Get-OrbitCim -Namespace 'root\wmi' -ClassName 'MSPower_DeviceWakeEnable' -TimeoutSec 5)) {
                 if (([string]$w.InstanceName).ToUpperInvariant() -eq $want) { return [bool]$w.Enable }
             }
         } catch { Add-PowerError 'wake armed (WMI)' $_.Exception.Message }
@@ -214,7 +214,7 @@ function Get-PowerMagicOnly {
     try {
         $fx = Get-FxPart 'magic_only'
         if ($null -ne $fx) { return [bool]$fx }
-        foreach ($w in @(Get-CimInstance -Namespace 'root\wmi' -ClassName 'MSNdis_DeviceWakeOnMagicPacketOnly' -OperationTimeoutSec 5 -ErrorAction Stop)) {
+        foreach ($w in @(Get-OrbitCim -Namespace 'root\wmi' -ClassName 'MSNdis_DeviceWakeOnMagicPacketOnly' -TimeoutSec 5)) {
             if ([string]$w.InstanceName -eq $Nic.Description) { return [bool]$w.EnableWakeOnMagicPacketOnly }
         }
     } catch { }   # access denied for a normal user: not reported

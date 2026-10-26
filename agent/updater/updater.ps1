@@ -691,7 +691,9 @@ function Invoke-OrbitHeal {
 function Test-OrbitWmiResponds {
     # One small WMI question with a time limit. Tests override it. $true when WMI answered in time.
     try {
-        [void](Get-CimInstance -ClassName Win32_OperatingSystem -Property Caption -OperationTimeoutSec $script:WmiTimeoutSec -ErrorAction Stop)
+        # Agent 0.7.8: with a hard time limit (OrbitCommon Get-OrbitCim): a hung WMI answers "no" instead of freezing
+        # the updater, and the hang is recorded for orbit.doctor.
+        [void](Get-OrbitCim -ClassName Win32_OperatingSystem -Property Caption -TimeoutSec $script:WmiTimeoutSec)
         return $true
     } catch { return $false }
 }
