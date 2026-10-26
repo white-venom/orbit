@@ -32,8 +32,9 @@ async function confirmItsYou(page: Page) {
 /** The Excel link works with the session and returns a spreadsheet. */
 async function expectExcel(page: Page, name: string, path: RegExp) {
   const link = page.getByRole('link', { name })
+  // Wait for the link to follow the new filter (read too early it still had the old range: 26 Oct 2026).
+  await expect(link).toHaveAttribute('href', path)
   const href = await link.getAttribute('href')
-  expect(href ?? '').toMatch(path)
   const res = await page.request.get(href!)
   expect(res.status()).toBe(200)
   expect(res.headers()['content-type']).toBe(XLSX)
