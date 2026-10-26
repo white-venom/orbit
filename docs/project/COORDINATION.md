@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| orbit-e0 (lead) | Deploying 0.6.24 (`ab76be7`): Old PC Helper button + table (#167) | 2026-10-26 |
+| — (free) | Last (orbit-e0, 26 Oct): 0.6.24 deployed (`ab76be7`, merged to main) | 2026-10-26 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
@@ -84,6 +84,7 @@
 ## Log (newest first; one line per finished item)
 | When | Who | Done |
 |---|---|---|
+| 2026-10-26 | orbit-e0 (lead) | **Live: 0.6.24** (`ab76be7`, no migration; backend 1,755 + the outside-door test after the route move, vitest 806, Playwright 287 + the reports spec after its timing fix): "Old PC Helper (N)" on Devices with a table, Update per PC and Update all (#167; Update all skips trading PCs while the market is open and PCs on hold); the list is `GET /api/agent-updates/old-helpers` (the door test caught it first under /api/agent/, which is the PCs' outside door). Health OK, MeshTls OK, the list answers 401 without sign-in. last-good = ab76be7. Live lock released. |
 | 2026-10-26 ~08:25 | orbit-e0 (lead) | **Live: 0.6.23** (`f99b281`, no migration; backend 1,753 + a load flake that passes alone + a test fix (the Orbit walkthrough folder is not a product guide), vitest 798, Playwright 286): real antivirus screenshots and videos (360, K7, Avast; AVG partly; #139/#163) and the Antivirus guides page redesign (#168). Health OK, MeshTls OK, guide videos served. last-good = f99b281. Live lock released. |
 | 2026-10-24 ~15:05 | orbit-e0 (lead) | **Live: 0.6.22** (`c9d1cb7`, no migration; backend 1,753 + 1 load flake that passes alone, vitest 797, Playwright 282 + the 16 Devices-list tests after their update): trace route from the PC (timed hops), Repair PC Helper / Install by IP now trust the middle certificate the server sends (every repair since 23 Oct failed with 'Could not establish trust relationship' on PCs that don't trust the Orbit root system-wide), PC specs + Antivirus columns shown from 1024 px (were hidden below 1920 px). Health OK, MeshTls OK. last-good = c9d1cb7. Live lock released. |
 | 2026-10-24 ~13:05 | orbit-e0 (lead) | **Live: 0.6.21** (`8be1de3`, migration 0043; backend 1,749, vitest 796, Playwright 283): Ping tab (#164; server ICMP + TCP checked live: 22.1 3/3 0.99 ms; trace route fails without raw sockets → tracepath in 0.6.22), rollout skips pilots that are off / PC-side, identity follow-ups O75, Orbit-side antivirus recordings. PC Helper 0.7.7 on main for signing. last-good = 8be1de3. Live lock released. |
