@@ -83,7 +83,12 @@ def test_screenshots_and_videos_exist_and_links_are_https() -> None:
     named = {x["src"] for g in ag.public_guides() for s in g["step_images"] for x in s} | {
         g["video"] for g in ag.public_guides() if g["video"]
     }
-    on_disk = {"/" + p.relative_to(PUBLIC).as_posix() for p in (PUBLIC / "av-guides").rglob("*") if p.is_file()}
+    # av-guides/orbit/ is the Orbit-side walkthrough (frontend antivirus-orbit-flow.tsx and its own test), not a guide.
+    on_disk = {
+        "/" + p.relative_to(PUBLIC).as_posix()
+        for p in (PUBLIC / "av-guides").rglob("*")
+        if p.is_file() and p.relative_to(PUBLIC / "av-guides").parts[0] != "orbit"
+    }
     assert on_disk == named
 
 
