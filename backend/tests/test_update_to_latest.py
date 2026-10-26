@@ -242,3 +242,15 @@ def test_the_override_lifts_the_hold_for_that_pc_only(
         au.set_hold_override(db, device, None, utcnow())
         db.commit()
         assert _offer_for(db, settings, d, "0.2.6", None)[1].reason == "market_hours"  # type: ignore[arg-type]
+
+def test_old_helpers_lists_old_pcs(c: TestClient) -> None:
+    link_devices(c, [PC])
+    _prepare(c, version="0.2.6")
+    r = c.get("/api/agent/old-helpers")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["target_version"] == VERSION
+    row = next(x for x in body["items"] if x["hostname"] == PC)
+    assert row["current_version"] == "0.2.6" and row["can_update"] is True
+    _prepare(c, version=VERSION)
+    assert not any(x["hostname"] == PC for x in c.get("/api/agent/old-helpers").json()["items"])

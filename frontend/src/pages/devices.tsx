@@ -51,6 +51,7 @@ import { PcUserLine } from '@/components/pc-name'
 import { HierarchyTree } from '@/components/hierarchy-tree'
 import { SplitView } from '@/components/layout/resizable'
 import { ColumnChooser } from '@/components/column-chooser'
+import { OldHelpersButton } from '@/components/old-helpers'
 import { DownUp } from '@/components/data-usage'
 import { DATA_TODAY_HINT, DATA_SORT_LABEL, downUpLabel, readDataSort, totalBytes } from '@/lib/data-usage'
 import { ExportButton } from '@/components/export/export-button'
@@ -355,7 +356,8 @@ export function DevicesPage() {
                 {DATA_SORT_LABEL}
               </Button>
             ) : null}
-            <div className="ml-auto">
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              <OldHelpersButton />
               <ColumnChooser
                 columns={DEVICE_COLUMNS}
                 visible={shownCols}

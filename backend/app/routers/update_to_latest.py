@@ -1,6 +1,8 @@
 """Update to latest on the device page (request 146, app/update_to_latest.py).
 
 - GET  /devices/{id}/agent/update-to-latest   what the button shows: the versions, the way, the market-hours note
+- GET  /agent/old-helpers                      Devices page (request 167): the approved Windows PCs on an older PC Helper
+                                              than the latest, with online state and the last update result
 - POST /devices/{id}/agent/update-to-latest   {confirm: "update"}: warns the PC's users, then updates it
                                               now; devices.manage + remote.control + "confirm
                                               it's you"; audited as agent.update_to_latest
@@ -12,6 +14,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from .. import agent_updates as au
 from .. import helper_repair as hr
@@ -21,8 +24,10 @@ from ..deps import DbDep, ScopeDep, SettingsDep, UserDep
 from ..errors import ApiError, forbidden, not_found
 from ..linux import is_linux
 from ..mesh import MeshError
-from ..models import Device
+from ..models import AgentUpdateStatus, Device
+from ..pc_user import pc_user_name
 from ..permissions import has_permission
+from ..remote import mesh_link
 from ..timeutil import utcnow
 from .update_now import SCRIPT as CHECK_SCRIPT
 from .update_now import parse_result
@@ -192,3 +197,62 @@ def update_to_latest(
         warning_sent=warned,
         warning_note=warn_note,
     )
+
+
+class OldHelperRow(BaseModel):
+    device_id: int
+    hostname: str
+    user_name: str | None
+    current_version: str | None
+    online: bool  # remote control is connected now (the update needs it)
+    can_update: bool  # linked to remote control and the user may control it
+    update_status: str | None  # the PC's updater: started | updated | failed | rejected
+    update_error: str | None
+
+
+class OldHelpersOut(BaseModel):
+    target_version: str | None  # the Windows version new installs get; None = no installer on the server
+    items: list[OldHelperRow]
+
+
+@router.get("/agent/old-helpers", response_model=OldHelpersOut)
+def old_helpers(db: DbDep, settings: SettingsDep, user: UserDep, scope: ScopeDep) -> OldHelpersOut:
+    """Request 167: approved Windows PCs whose PC Helper is older than the version new installs get. Windows only: the
+    Linux agent has its own releases and no "update to latest" action yet."""
+    if not (has_permission(user, "devices.manage") and has_permission(user, "remote.control")):
+        raise forbidden("Missing permission: devices.manage and remote.control")
+    installer = hr.pick_installer(db, settings, None)
+    if installer is None:
+        return OldHelpersOut(target_version=None, items=[])
+    target = installer.version
+    q = select(Device).where(Device.state == "approved", Device.discovered_by == "agent")
+    flt = scope.device_filter()
+    if flt is not None:
+        q = q.where(flt)
+    devices = [d for d in db.scalars(q).all() if not is_linux(d) and scope.sees_device(d)]
+    reported = au.reported_versions(db, [d.id for d in devices])
+    status = {
+        r.device_id: r
+        for r in db.scalars(select(AgentUpdateStatus).where(AgentUpdateStatus.device_id.in_([d.id for d in devices])))
+    }
+    items: list[OldHelperRow] = []
+    for d in devices:
+        current = au.agent_version_of(d, reported.get(d.id))
+        if current is None or au.compare_versions(current, target) >= 0:
+            continue
+        link = mesh_link(db, d)
+        st = status.get(d.id)
+        items.append(
+            OldHelperRow(
+                device_id=d.id,
+                hostname=d.hostname,
+                user_name=pc_user_name(d.assigned_user),
+                current_version=current,
+                online=link.online is True,
+                can_update=bool(link.linked and scope.manages_device(d)),
+                update_status=st.status if st else None,
+                update_error=(st.error or None) if st else None,
+            )
+        )
+    items.sort(key=lambda r: (not r.online, r.hostname.lower()))
+    return OldHelpersOut(target_version=target, items=items)
