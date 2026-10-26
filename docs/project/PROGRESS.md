@@ -3,12 +3,12 @@
 *Last updated: 2026-10-22 (evening)*
 
 ## Right now
-- **Live: 0.6.24** (`ab76be7`, 26 Oct): "Old PC Helper (N)" button and table on Devices with Update per PC and Update all (#167). Before: **0.6.23** (`f99b281`, 26 Oct ~08:25): real antivirus screenshots + the Antivirus guides page redesign (#139, #168). Before: **0.6.22** (`c9d1cb7`, 24 Oct ~15:05; no migration): trace route from the PC, Repair PC Helper / Install by IP certificate-chain fix (every repair since 23 Oct had failed), PC specs + Antivirus columns from 1024 px. Before: **0.6.21** (`8be1de3`, 24 Oct ~13:05; migration 0043): Ping tab (#164), rollout pilot skip, identity follow-ups (O75). Before: 0.6.20 (Settings as headings, #162), 0.6.19, 0.6.18.
+- **Live: 0.6.25** (`58e11ba`, 26 Oct ~20:35): a repaired PC can't sit on Pending twice (#169), Orbit Doctor WMI hangs line. Before: **0.6.24** (`ab76be7`, 26 Oct): "Old PC Helper (N)" button and table on Devices with Update per PC and Update all (#167). Before: **0.6.23** (`f99b281`, 26 Oct ~08:25): real antivirus screenshots + the Antivirus guides page redesign (#139, #168). Before: **0.6.22** (`c9d1cb7`, 24 Oct ~15:05; no migration): trace route from the PC, Repair PC Helper / Install by IP certificate-chain fix (every repair since 23 Oct had failed), PC specs + Antivirus columns from 1024 px. Before: **0.6.21** (`8be1de3`, 24 Oct ~13:05; migration 0043): Ping tab (#164), rollout pilot skip, identity follow-ups (O75). Before: 0.6.20 (Settings as headings, #162), 0.6.19, 0.6.18.
 - **PC Helper 0.7.7** signed by the user and rolling out to all PCs since 24 Oct 12:32 (no trading on Saturday): 6 PCs on 0.7.7; the office PCs that are off update when switched on. SERVER and PRIYANSHU-IT (0.2.6) need "Update to latest" again now that the repair works; WIN-LPVG9A2P1IB needs "Hold updates" (O126, O127).
 - **Finding from #139:** AVG blocks PowerShell commands even with the Orbit folders trusted (O128).
 - **Queued:** #165 one ORBIT_MAIN folder for all Orbit code, builds and installers (after 0.6.22).
 - **Phase 3:** pilot room UG-103 SISL; real-PC checks left (O82). Restrictions rebuild before Phase 5 (#160).
-- **Recovery:** `Desktop\Orbit-Recover.cmd`; `infra\host\last-good.txt` = `ab76be7` (0.6.24).
+- **Recovery:** `Desktop\Orbit-Recover.cmd`; `infra\host\last-good.txt` = `58e11ba` (0.6.25).
 - **Backups:** nightly task "Orbit backup to GitHub (SUJEET)" at 02:30.
 - **RAM:** cap 15 GB for our session today (24 Oct), up to 3 helpers.
 - **Head panel:** `Desktop\Orbit-Progress.html` and `graphify-out/STATUS.md` update by themselves every 2 minutes. **Every open item: `OPEN-ITEMS.md`.**
