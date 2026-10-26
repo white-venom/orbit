@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-e0, 26 Oct ~08:25): 0.6.23 deployed (`f99b281`, merged to main) | 2026-10-26 |
+| orbit-e0 (lead) | Deploying 0.6.24 (`ab76be7`): Old PC Helper button + table (#167) | 2026-10-26 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
