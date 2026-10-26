@@ -1,7 +1,8 @@
-﻿"""Request 139: antivirus guides, product matching and the per-PC risk."""
+"""Request 139: antivirus guides, product matching and the per-PC risk."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -38,15 +39,57 @@ def test_unknown_product_and_empty() -> None:
     assert ag.match(None) is None
 
 
-def test_public_guides_cover_all_with_folders_and_unchecked_flag() -> None:
+def test_public_guides_cover_all_with_folders() -> None:
     gs = ag.public_guides()
     assert len(gs) == 15
     for g in gs:
-        assert g["steps_checked"] is False
         assert "patterns" not in g
         assert r"C:\Program Files\Orbit" in g["folders"]
+        assert len(g["step_images"]) == len(g["steps"])
         if g["needs_action"]:
             assert 4 <= len(g["steps"]) <= 8
+        if g["steps_checked"]:
+            assert g["checked_on"] and g["checked_version"] and g["checked_on"] in g["checked_note"]
+        else:
+            assert g["checked_on"] is None and g["checked_note"]
+
+
+PUBLIC = Path(__file__).resolve().parents[2] / "frontend" / "public"
+
+
+def test_screenshots_and_videos_exist_and_links_are_https() -> None:
+    if not PUBLIC.is_dir():
+        pytest.skip("frontend/ is not next to backend/ here")
+    checked = 0
+    for g in ag.public_guides():
+        files = [x["src"] for shots in g["step_images"] for x in shots]
+        if g["video"]:
+            files.append(g["video"])
+        for src in files:
+            assert src.startswith(f"/av-guides/{g['id']}/"), src
+            f = PUBLIC / src.lstrip("/")
+            assert f.is_file(), f"missing {f}"
+            assert f.stat().st_size <= (3_500_000 if src.endswith(".webm") else 260_000), f"too big: {f}"
+        for shots in g["step_images"]:
+            assert all(x["caption"].strip() for x in shots)
+        if g["vendor_help_url"]:
+            assert g["vendor_help_url"].startswith("https://")
+        if g["steps_checked"]:
+            checked += 1
+            assert files, f"{g['id']} is checked but has no screenshots"
+            assert g["vendor_help_url"]
+    assert checked >= 1
+    # Every file in the folder belongs to a guide (no forgotten leftovers in the build).
+    named = {x["src"] for g in ag.public_guides() for s in g["step_images"] for x in s} | {
+        g["video"] for g in ag.public_guides() if g["video"]
+    }
+    # av-guides/orbit/ is the Orbit-side walkthrough (frontend antivirus-orbit-flow.tsx and its own test), not a guide.
+    on_disk = {
+        "/" + p.relative_to(PUBLIC).as_posix()
+        for p in (PUBLIC / "av-guides").rglob("*")
+        if p.is_file() and p.relative_to(PUBLIC / "av-guides").parts[0] != "orbit"
+    }
+    assert on_disk == named
 
 
 def _pc(name: str | None, other: list[dict] | None = None) -> SimpleNamespace:
