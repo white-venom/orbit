@@ -22,19 +22,43 @@ function Add-Port { param([string]$Proto, [int]$Port, [string]$Address, [int]$Pr
 }
 
 # Agent 0.7.8: both cmdlets read WMI (root/StandardCimv2) and have no time limit of their own, so they run through
-# Invoke-OrbitWmi (OrbitCommon): a hung WMI gives an empty list instead of a frozen collector.
+# Invoke-OrbitWmi (OrbitCommon). When WMI does not answer, netstat (no WMI) gives the same list, so a hung WMI never
+# reports "no open ports" (lab, 26 Oct 2026: the WMI-only version sent an empty list during the hang).
+function Add-NetstatPorts { param([ValidateSet('tcp', 'udp')][string]$Proto)
+    $P = $Proto.ToUpperInvariant()
+    $lines = @(& "$env:SystemRoot\System32\netstat.exe" -ano -p $P 2>$null) + @(& "$env:SystemRoot\System32\netstat.exe" -ano -p "${P}v6" 2>$null)
+    foreach ($l in @($lines)) {
+        $f = @(([string]$l).Trim() -split '\s+')
+        if ($f.Count -lt 4 -or $f[0] -ne $Proto.ToUpperInvariant()) { continue }
+        if ($Proto -eq 'tcp' -and ($f.Count -lt 5 -or $f[3] -ne 'LISTENING')) { continue }
+        $local = $f[1]; $i = $local.LastIndexOf(':')
+        if ($i -lt 1) { continue }
+        $addr = $local.Substring(0, $i).Trim('[', ']'); $port = 0
+        if (-not [int]::TryParse($local.Substring($i + 1), [ref]$port)) { continue }
+        if ($Proto -eq 'udp' -and $port -ge 49152) { continue }
+        $procId = 0; [void][int]::TryParse($f[$f.Count - 1], [ref]$procId)
+        Add-Port $Proto $port $addr $procId
+    }
+}
+
+$tcpOk = $false
 try {
     foreach ($c in @(Invoke-OrbitWmi -What 'Get-NetTCPConnection' -TimeoutSec 10 -Script { Get-NetTCPConnection -State Listen -ErrorAction Stop })) {
         Add-Port 'tcp' ([int]$c.LocalPort) ([string]$c.LocalAddress) ([int]$c.OwningProcess)
     }
+    $tcpOk = $true
 } catch { }
+if (-not $tcpOk) { try { Add-NetstatPorts 'tcp' } catch { } }
 
+$udpOk = $false
 try {
     foreach ($u in @(Invoke-OrbitWmi -What 'Get-NetUDPEndpoint' -TimeoutSec 10 -Script { Get-NetUDPEndpoint -ErrorAction Stop })) {
         if ([int]$u.LocalPort -ge 49152) { continue }
         Add-Port 'udp' ([int]$u.LocalPort) ([string]$u.LocalAddress) ([int]$u.OwningProcess)
     }
+    $udpOk = $true
 } catch { }
+if (-not $udpOk) { try { Add-NetstatPorts 'udp' } catch { } }
 
 $sorted = @($rows | Sort-Object -Property @{ Expression = { $_.proto } }, @{ Expression = { $_.port } }, @{ Expression = { $_.address } })
 Write-OrbitJson $sorted -Depth 3

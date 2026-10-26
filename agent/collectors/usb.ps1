@@ -785,7 +785,10 @@ function Get-UsbBootTime {
     # offset (fallback). A boot time in the future is a misreading: $null. Fast Startup / hibernate / sleep do not change it.
     $t = $null
     try { $t = ConvertTo-UsbUtc (Get-OrbitCim -ClassName Win32_OperatingSystem -Property LastBootUpTime -TimeoutSec 8 | Select-Object -First 1).LastBootUpTime } catch { }
-    if ($null -eq $t) { try { $t = ConvertTo-UsbUtc ([string](Invoke-OrbitWmi -What 'root/cimv2:Win32_OperatingSystem (Get-WmiObject)' -TimeoutSec 8 -Script { Get-WmiObject -Class Win32_OperatingSystem -Property LastBootUpTime -ErrorAction Stop } | Select-Object -First 1).LastBootUpTime) } catch { } }
+    # The older Get-WmiObject only when WMI itself answers (lab, 26 Oct 2026: after a CIM timeout, a hung Get-WmiObject
+    # kept this collector from exiting until WMI came back, 580 s); otherwise the boot time is unknown this run.
+    $troubled = (Get-Command Test-OrbitWmiTroubled -ErrorAction SilentlyContinue) -and (Test-OrbitWmiTroubled)
+    if ($null -eq $t -and -not $troubled) { try { $t = ConvertTo-UsbUtc ([string](Invoke-OrbitWmi -What 'root/cimv2:Win32_OperatingSystem (Get-WmiObject)' -TimeoutSec 8 -Script { Get-WmiObject -Class Win32_OperatingSystem -Property LastBootUpTime -ErrorAction Stop } | Select-Object -First 1).LastBootUpTime) } catch { } }
     if ($null -eq $t -or $t -gt [datetime]::UtcNow.AddMinutes(1)) { return $null }
     return $t
 }

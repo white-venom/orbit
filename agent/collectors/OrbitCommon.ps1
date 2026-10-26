@@ -101,6 +101,11 @@ $script:OrbitWmiGraceSec = 3          # extra wait after the call's own time lim
 $script:OrbitWmiSkipSec = 120         # after a hang, later WMI reads in this process are skipped this long
 $script:OrbitWmiHungAt = $null        # when a read last hung in this process (UTC)
 $script:OrbitWmiHungWhat = $null      # which read it was
+# WMI's own time limit hit this many times in a row in one process = WMI is stuck too (lab, 26 Oct 2026: with the
+# provider hosts frozen every read failed at its own 5 s limit, never "hung", and inventory took 104 s instead of
+# skipping); one slow class alone still costs only its own wait.
+$script:OrbitWmiTimeoutsInARow = 0
+$script:OrbitWmiTimeoutsToSkip = 2
 $script:OrbitWmiWorker = $null        # the background runspace the reads run on
 $script:OrbitWmiLogName = 'wmi-hangs.jsonl'
 $script:OrbitWmiLogMaxBytes = 32768   # about 200 lines; trimmed to the newest 60 when bigger
@@ -151,6 +156,11 @@ function Read-OrbitWmiHangs {
     return $out
 }
 
+function Test-OrbitWmiTroubled {
+    # True once a WMI read timed out or hung in this process: a caller then skips optional extra reads (a fallback).
+    return [bool]($script:OrbitWmiTimeoutsInARow -gt 0 -or $script:OrbitWmiHungAt)
+}
+
 function Invoke-OrbitWmi {
     # Runs -Script (its text, with -ArgumentList; it can't see the caller's variables) on the WMI worker runspace and
     # waits at most -TimeoutSec + $script:OrbitWmiGraceSec. Returns the script's output (the same objects the cmdlet
@@ -194,10 +204,19 @@ function Invoke-OrbitWmi {
         $res = $ps.EndInvoke($h)
         $err = @($ps.Streams.Error)
         if ($err.Count -gt 0 -and $res.Count -eq 0) { throw $err[0].Exception }
+        $script:OrbitWmiTimeoutsInARow = 0
         foreach ($o in $res) { $o }
     } catch {
-        # WMI's own time limit ("the operation timed out"): recorded too, no skip (one slow class is not a hung WMI).
-        if ($clock.Elapsed.TotalSeconds -ge ([Math]::Max(1, $TimeoutSec) - 0.5)) { Add-OrbitWmiHang -What $What -Seconds $clock.Elapsed.TotalSeconds -Kind 'timeout' }
+        # WMI's own time limit ("the operation timed out"): recorded too. One is a slow class; a second one in a row
+        # means WMI is stuck, so the rest of this run skips WMI like after a hang.
+        if ($clock.Elapsed.TotalSeconds -ge ([Math]::Max(1, $TimeoutSec) - 0.5)) {
+            Add-OrbitWmiHang -What $What -Seconds $clock.Elapsed.TotalSeconds -Kind 'timeout'
+            $script:OrbitWmiTimeoutsInARow++
+            if ($script:OrbitWmiTimeoutsInARow -ge $script:OrbitWmiTimeoutsToSkip) {
+                $script:OrbitWmiHungAt = [datetime]::UtcNow
+                $script:OrbitWmiHungWhat = $What
+            }
+        }
         # The script's own error, unwrapped from EndInvoke's MethodInvocationException and -ErrorAction Stop's wrapper.
         $e = $_.Exception
         while ($e -is [Management.Automation.MethodInvocationException] -and $e.InnerException) { $e = $e.InnerException }
