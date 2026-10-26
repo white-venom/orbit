@@ -2817,6 +2817,8 @@ def sync_hosts(db: Session, client: ZabbixClient, *, commit: bool = True) -> Syn
     # unique-name move) closes by itself.
     identity.settle_own_host_claims(db, now)
     identity.settle_own_mesh_claims(db, now)  # O75 #9
+    # A Pending placeholder on the host an approved device now uses ("Use the new agent", 24 Oct 2026) goes.
+    result.leftovers_retired += identity.settle_host_placeholders(db)
     # Every subnet the agents report gets a row on the Networks page (never overwrites admin edits).
     result.networks_created = ensure_agent_networks(db)
     if commit:  # commit=False: a pushed PC's details (app/agent_details.py), committed by the caller
