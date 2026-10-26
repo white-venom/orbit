@@ -31,6 +31,7 @@ MAX_CHECKS = 20
 MAX_BACKOFF = 12
 MAX_REPAIRS = 10
 MAX_REPORTED = 5
+MAX_WMI_HANGS = 5  # PC Helper 0.7.8 (O139) sends its newest 5
 _WORD = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 CHECK_LABELS = {
     "data": "Orbit's data files",
@@ -112,6 +113,23 @@ def clean(raw: Any) -> dict[str, Any] | None:
         check = _word(r.get("check"))
         if check:
             reported.append({"at": _ts(r.get("at")), "check": check, "detail": _text(r.get("detail"), 300)})
+    # PC Helper 0.7.8 (O139): Windows (WMI) reads that did not answer in time ("root/cimv2:Win32_BIOS" in inventory).
+    wmi_hangs = []
+    for h in _list(raw.get("wmi_hangs"))[-MAX_WMI_HANGS:]:
+        query = _text(h.get("query"), 200)
+        if query:
+            sec = h.get("seconds")
+            wmi_hangs.append(
+                {
+                    "at": _ts(h.get("at")),
+                    "collector": _word(h.get("collector")),
+                    "query": query,
+                    "seconds": round(float(sec), 1)
+                    if isinstance(sec, (int, float)) and not isinstance(sec, bool) and 0 <= sec < 3600
+                    else None,
+                    "kind": "timeout" if _word(h.get("kind")) == "timeout" else "hung",
+                }
+            )
     return {
         "doctor": raw.get("doctor") is True,
         "version": _text(raw.get("version"), 32),
@@ -122,6 +140,8 @@ def clean(raw: Any) -> dict[str, Any] | None:
         "repairs": list(reversed(repairs)),  # newest first
         "reported": list(reversed(reported)),
         "remote_stuck": raw.get("remote_stuck") is True,
+        "wmi_hangs": list(reversed(wmi_hangs)),  # newest first
+        "wmi_hangs_24h": _int(raw.get("wmi_hangs_24h")),
         "checked_at": _ts(raw.get("checked_at")),
         "error": _text(raw.get("error"), 200),
     }
