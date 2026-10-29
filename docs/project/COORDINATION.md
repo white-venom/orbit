@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-e0, 26 Oct ~20:35): 0.6.25 deployed (`58e11ba`, merged to main) | 2026-10-26 |
+| orbit-e0 (lead) | Deploying 0.6.26 (`faca5d5`): quick monitor restart (#171), duplicate approval refused (#169) | 2026-10-29 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
