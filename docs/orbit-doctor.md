@@ -20,6 +20,7 @@ checks the PC Helper on each Windows PC and repairs what broke, also when Orbit'
 | hosts | the `orbit` line of the hosts file answers as Orbit (`/api/health`, TLS pinned to the Orbit root CA) | points it at the first address that answers: the installed one, the office ones, the ones the PC found, then the public one. Left alone while the outside door runs |
 | tasks | Update, Live, Door, Policy, Policy Sign-in, Session Helper, Tray, WU Scan exist and are on | re-created from the XML the installer saved (`doctor\tasks\`), or turned on |
 | monitor | OrbitMonitor / "Zabbix Agent 2" | one Orbit left disabled (a cut-off install) is turned on and started; one a person disabled is only reported; both gone: the monitoring part is reinstalled from the local copy and the kept Zabbix MSI |
+| monitor_hung | (0.7.9) the monitor is Running, but no collector ran for 10 minutes (`C:\ProgramData\Orbit\collector-heartbeat`, written by every collector the monitor starts) after it ran some since its own start; not in the first 10 minutes after Windows started, a wake from sleep or the monitor's start, never while an install or the updater runs | the WMI provider hosts and the monitor's own collector processes older than 3 minutes (found in the process tree, no WMI) are stopped, then the service is stopped and started (the side-step when its process can't be ended); at most once per 15 minutes and 24 times a day, then only reported; a monitor that ran no collector since its restart is reported, never restarted again |
 | remote | Orbit Remote (the MeshCentral agent) | a removed agent is put back from the kept copy; one that runs but is not connected for two runs is restarted, twice at most, then reported ("Repair remote control") |
 | install | an update cut off half-way (`update-state.json` "pending") | finished from the local copy (2 tries), else rolled back to the version before, even with no rollout offered |
 | clock | the clock against the Orbit server (5 minutes or more off) | `w32tm /resync` (the clock is never set by Orbit itself) |
@@ -58,8 +59,9 @@ or repaired ends the wait. Each check has its own.
 - `C:\ProgramData\Orbit\doctor\doctor.log`: one line per repair, failure or report, and `run: <result> (<check>
   <status>, ...)` when something happened (512 KB, one old copy `doctor.log.1`). A quiet run writes nothing.
 - The Zabbix item `orbit.doctor` (every 5 minutes, from `doctor\state.json`): last run, result, each check's last
-  status, the checks in back-off, the newest repairs, what was only reported, `remote_stuck`. It arrives through
-  Zabbix even when HTTPS is down.
+  status, the checks in back-off, the newest repairs, what was only reported, `remote_stuck`; since 0.7.9 also
+  `monitor_hung_24h` and `monitor_hung_last_at` (restarts of a hung monitor). It arrives through Zabbix even when HTTPS
+  is down.
 - Repairs of the monitoring service and Orbit Remote also go to the Alerts tab through the watchdog queue (kinds
   `service_restarted` / `service_down`; the server knows only those, so the other repairs are in `orbit.doctor`).
 

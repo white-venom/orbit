@@ -730,8 +730,8 @@ function Invoke-DoctorCheckMonitor {
 #     the limit, and no Orbit install or updater runs.
 # The repair: the WMI provider hosts are stopped (the updater's Stop-OrbitWmiProvider; Windows starts fresh ones), then
 # the monitor's own collector processes older than 3 minutes (powershell.exe below the monitor process in the process
-# tree, read without WMI; never any other PowerShell), then the service is stopped (ServiceGuard Stop-OrbitService,
-# which ends a hung Zabbix process itself) and started again; when it can't be ended, the side-step. Never a restart of
+# tree, read without WMI; never any other PowerShell), then the service is stopped (sc.exe stop, then ServiceGuard's
+# Stop-OrbitHungService, which ends a hung Zabbix process itself) and started again; when it can't be ended, the side-step. Never a restart of
 # Windows, never Orbit Remote.
 
 function Read-DoctorHeartbeat {
@@ -842,6 +842,23 @@ function Stop-DoctorProcess {
     } catch { return $false }
 }
 
+function Stop-DoctorMonitorService {
+    # Stops the monitor without Stop-Service (in Windows PowerShell 5.1 it waits for ever on a service that never reaches
+    # Stopped, and the doctor's run would be cut off at its 10 minutes): sc.exe stop, up to -Seconds for Stopped, then
+    # ServiceGuard's Stop-OrbitHungService (ends the Zabbix process itself, nothing else). $true when it is stopped.
+    # Tests replace it.
+    param([string]$Name, [int]$Seconds = 30)
+    try {
+        if ([string](Get-Service -Name $Name -ErrorAction Stop).Status -eq 'Stopped') { return $true }
+        [void](Invoke-OrbitSc @('stop', $Name))
+        $until = (Get-Date).AddSeconds($Seconds)
+        do {
+            Start-Sleep -Seconds 1
+            if ([string](Get-Service -Name $Name -ErrorAction Stop).Status -eq 'Stopped') { return $true }
+        } while ((Get-Date) -lt $until)
+    } catch { }
+    return [bool](Stop-OrbitHungService -Name $Name)
+}
 function Find-DoctorHungCollectors {
     # The monitor's own collector processes older than -Minutes: powershell.exe up to three levels below the monitor
     # process (agent2 runs a UserParameter through cmd.exe; system.run is denied in its config, so a PowerShell there is
@@ -883,7 +900,7 @@ function Invoke-DoctorMonitorUnhang {
     $ended = 0
     foreach ($c in @(Find-DoctorHungCollectors -MonitorPid $MonitorPid -MonitorStartUtc $MonitorStartUtc)) { if (Stop-DoctorProcess -Id $c.Id -StartUtc $c.StartUtc) { $ended++ } }
     $what = "{0} ({1}); stopped {2} WMI provider process(es) and {3} old collector process(es)" -f $Why, $State.Display, $wmi, $ended
-    $stopped = Stop-OrbitService -Name $State.Name -Seconds 30
+    $stopped = Stop-DoctorMonitorService -Name $State.Name -Seconds 30
     $r = 'failed'
     if ($stopped) { $r = Start-OrbitServiceGuarded -Name $State.Name }
     if ($r -eq 'started' -or $r -eq 'running') {

@@ -268,6 +268,7 @@ if ($script:DoctorTestFolders) {
     function Stop-DoctorProcess { param([int]$Id, [datetime]$StartUtc) return $false }
     function Get-DoctorMonitorPid { param([string]$Name) return 0 }
     function Get-DoctorLastWakeUtc { return $null }
+    function Stop-DoctorMonitorService { param([string]$Name, [int]$Seconds = 30) return $true }
 }
 
 # ---------------------------------------------------------------- main

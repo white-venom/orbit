@@ -508,6 +508,54 @@ try {
     Write-Host ("ok    WMI time limit: forced hang given up after {0} ms, later reads skipped, recorded, bounded, in orbit.doctor; process ended ({1} ms)" -f $w.hang_ms, $wmiMs)
 } catch { $failures++; Write-Host "FAIL  WMI time limit: $($_.Exception.Message) | $wmiOut" -ForegroundColor Red }
 
+# ---------- agent 0.7.9 (request 171): the collector heartbeat ----------
+# A collector run (a script in a "collectors" folder) writes collector-heartbeat in the data folder, at most every 30 s;
+# not with ORBIT_NO_HEARTBEAT (Orbit Live / the policy engine running a collector), not for a script elsewhere that
+# loads OrbitCommon (updater, doctor), and the data folder is never created by it.
+try {
+    $hbRoot = Join-Path $testData 'hb'
+    $hbCol = Join-Path $hbRoot 'collectors'; $hbOther = Join-Path $hbRoot 'updater'; $hbData = Join-Path $hbRoot 'data'
+    New-Item -ItemType Directory -Path $hbCol, $hbOther, $hbData -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $colDir 'OrbitCommon.ps1') -Destination $hbCol
+    $probe = @'
+$sw = [Diagnostics.Stopwatch]::StartNew()
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'collectors\OrbitCommon.ps1')
+$f = Join-Path $env:ORBIT_DATA_DIR 'collector-heartbeat'
+$r = [ordered]@{ load_ms = $sw.Elapsed.TotalMilliseconds; exists = (Test-Path -LiteralPath $f) }
+$sw.Restart(); $r.again = Write-OrbitHeartbeat; $r.skip_ms = $sw.Elapsed.TotalMilliseconds
+$sw.Restart(); $r.forced = Write-OrbitHeartbeat -Force; $r.write_ms = $sw.Elapsed.TotalMilliseconds
+$r.text = if ($r.exists) { [IO.File]::ReadAllText($f) } else { '' }
+$r.nodir = Write-OrbitHeartbeat -DataDir (Join-Path $env:ORBIT_DATA_DIR 'missing') -Force
+$r.dir_made = Test-Path -LiteralPath (Join-Path $env:ORBIT_DATA_DIR 'missing')
+ConvertTo-Json -InputObject $r -Compress
+'@
+    [IO.File]::WriteAllText((Join-Path $hbCol 'probe.ps1'), $probe); [IO.File]::WriteAllText((Join-Path $hbOther 'probe.ps1'), $probe)
+    $hbFile = Join-Path $hbData 'collector-heartbeat'
+    $oldData = $env:ORBIT_DATA_DIR; $env:ORBIT_DATA_DIR = $hbData
+    try {
+        $a = (& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $hbCol 'probe.ps1') | Select-Object -Last 1) | ConvertFrom-Json
+        Remove-Item -LiteralPath $hbFile -Force -ErrorAction SilentlyContinue
+        $b = (& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $hbOther 'probe.ps1') | Select-Object -Last 1) | ConvertFrom-Json
+        Remove-Item -LiteralPath $hbFile -Force -ErrorAction SilentlyContinue
+        $env:ORBIT_NO_HEARTBEAT = '1'
+        try { $c = (& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $hbCol 'probe.ps1') | Select-Object -Last 1) | ConvertFrom-Json } finally { Remove-Item Env:\ORBIT_NO_HEARTBEAT -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath $hbFile -Force -ErrorAction SilentlyContinue
+        [void](Invoke-Collector 'ips.ps1')   # a real collector, the way Zabbix runs it
+        $real = if (Test-Path -LiteralPath $hbFile) { [IO.File]::ReadAllText($hbFile) } else { '' }
+    } finally { $env:ORBIT_DATA_DIR = $oldData }
+    $bad = @()
+    if (-not $a.exists -or $a.text -notmatch '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ \d+(\.\d)? probe$') { $bad += "a collector run wrote no heartbeat ($($a.text))" }
+    if ($a.again -ne $false) { $bad += 'a second write within 30 s was not skipped' }
+    if ($a.forced -ne $true) { $bad += 'a forced write failed' }
+    if ($a.nodir -ne $false -or $a.dir_made) { $bad += 'the heartbeat made a missing data folder' }
+    if ($b.exists) { $bad += 'a script outside the collectors folder wrote the heartbeat' }
+    if ($c.exists) { $bad += 'a run with ORBIT_NO_HEARTBEAT wrote the heartbeat' }
+    if ($real -notmatch ' ips$') { $bad += "the ips collector wrote no heartbeat ($real)" }
+    if ($a.skip_ms -gt 20 -or $a.write_ms -gt 50) { $bad += ("too slow: skip {0:N2} ms, write {1:N2} ms" -f $a.skip_ms, $a.write_ms) }
+    if ($bad.Count) { throw ($bad -join '; ') }
+    Write-Host ("ok    heartbeat: written by collector runs only (not elsewhere, not with ORBIT_NO_HEARTBEAT), every 30 s at most; skip {0:N2} ms, write {1:N2} ms" -f $a.skip_ms, $a.write_ms)
+} catch { $failures++; Write-Host "FAIL  heartbeat: $($_.Exception.Message)" -ForegroundColor Red }
+
 try { Remove-Item -LiteralPath $testData -Recurse -Force } catch { }
 Write-Host ("`nResult: {0}" -f $(if ($failures -eq 0) { 'ALL OK' } else { "$failures failure(s)" }))
 exit $failures

@@ -414,7 +414,7 @@ if ($Inner) {
     function Get-DoctorProcessCommandLine { param([int]$Id) if ($script:CmdLines.ContainsKey($Id)) { return $script:CmdLines[$Id] } return $null }
     function Stop-DoctorProcess { param([int]$Id, [datetime]$StartUtc) $script:Calls.Add("kill $Id"); return $true }
     $script:StopOk = $true
-    function Stop-OrbitService { param([string]$Name, [int]$Seconds = 30)
+    function Stop-DoctorMonitorService { param([string]$Name, [int]$Seconds = 30)
         $script:Calls.Add("stop $Name"); if ($script:StopOk -and $script:Svc.ContainsKey($Name)) { $script:Svc[$Name].Status = 'Stopped' }; return $script:StopOk
     }
     $hbFile = Join-Path $pd 'collector-heartbeat'
