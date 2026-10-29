@@ -3,18 +3,18 @@
 *Last updated: 2026-10-22 (evening)*
 
 ## Right now
-- **Live: 0.6.26** (`faca5d5`, 29 Oct ~11:40): quick monitor restart (#171), duplicate approval refused (#169). **PC Helper 0.7.8 signed 29 Oct** (pilot stage running). Building: 0.6.27 (PC clock offset: the real cause on DESKTOP-FK0LGJE) and PC Helper 0.7.9 (Doctor: frozen-monitor watchdog, lab-tested; clock keep-right). Before: **0.6.25** (`58e11ba`, 26 Oct ~20:35): a repaired PC can't sit on Pending twice (#169), Orbit Doctor WMI hangs line. Before: **0.6.24** (`ab76be7`, 26 Oct): "Old PC Helper (N)" button and table on Devices with Update per PC and Update all (#167). Before: **0.6.23** (`f99b281`, 26 Oct ~08:25): real antivirus screenshots + the Antivirus guides page redesign (#139, #168). Before: **0.6.22** (`c9d1cb7`, 24 Oct ~15:05; no migration): trace route from the PC, Repair PC Helper / Install by IP certificate-chain fix (every repair since 23 Oct had failed), PC specs + Antivirus columns from 1024 px. Before: **0.6.21** (`8be1de3`, 24 Oct ~13:05; migration 0043): Ping tab (#164), rollout pilot skip, identity follow-ups (O75). Before: 0.6.20 (Settings as headings, #162), 0.6.19, 0.6.18.
+- **Live: 0.6.27** (`fea8f38`, 29 Oct ~12:42): PC clock offset learnt per host, so a slow PC clock no longer looks like missing monitoring (#171). **PC Helper 0.7.9 on main for the user's signing** (Doctor keeps the clock right + restarts a frozen monitor). PC Helper 0.7.8 signed 29 Oct (pilot stage). Before: **0.6.26** (`faca5d5`, 29 Oct ~11:40), **0.6.25** (`58e11ba`, 26 Oct ~20:35): a repaired PC can't sit on Pending twice (#169), Orbit Doctor WMI hangs line. Before: **0.6.24** (`ab76be7`, 26 Oct): "Old PC Helper (N)" button and table on Devices with Update per PC and Update all (#167). Before: **0.6.23** (`f99b281`, 26 Oct ~08:25): real antivirus screenshots + the Antivirus guides page redesign (#139, #168). Before: **0.6.22** (`c9d1cb7`, 24 Oct ~15:05; no migration): trace route from the PC, Repair PC Helper / Install by IP certificate-chain fix (every repair since 23 Oct had failed), PC specs + Antivirus columns from 1024 px. Before: **0.6.21** (`8be1de3`, 24 Oct ~13:05; migration 0043): Ping tab (#164), rollout pilot skip, identity follow-ups (O75). Before: 0.6.20 (Settings as headings, #162), 0.6.19, 0.6.18.
 - **PC Helper 0.7.7** signed by the user and rolling out to all PCs since 24 Oct 12:32 (no trading on Saturday): 6 PCs on 0.7.7; the office PCs that are off update when switched on. SERVER and PRIYANSHU-IT (0.2.6) need "Update to latest" again now that the repair works; WIN-LPVG9A2P1IB needs "Hold updates" (O126, O127).
 - **Finding from #139:** AVG blocks PowerShell commands even with the Orbit folders trusted (O128).
 - **Queued:** #165 one ORBIT_MAIN folder for all Orbit code, builds and installers (after 0.6.22).
 - **Phase 3:** pilot room UG-103 SISL; real-PC checks left (O82). Restrictions rebuild before Phase 5 (#160).
-- **Recovery:** `Desktop\Orbit-Recover.cmd`; `infra\host\last-good.txt` = `faca5d5` (0.6.26).
+- **Recovery:** `Desktop\Orbit-Recover.cmd`; `infra\host\last-good.txt` = `fea8f38` (0.6.27).
 - **Backups:** nightly task "Orbit backup to GitHub (SUJEET)" at 02:30.
 - **RAM:** cap 15 GB for our session today (24 Oct), up to 3 helpers.
 - **Head panel:** `Desktop\Orbit-Progress.html` and `graphify-out/STATUS.md` update by themselves every 2 minutes. **Every open item: `OPEN-ITEMS.md`.**
 
 ## Next steps
-1. The user signs PC Helper 0.7.8 (on main: WMI deadlines O139, hand-made side-step O126; lab-tested on LAB-05 with frozen WMI), rollout after the close; then O138 (repair timeout) and O142 (refuse approving a duplicate) in server 0.6.26, and the AVG finding (O128).
+1. The user signs PC Helper 0.7.9 (clock keep-right + frozen-monitor watchdog), rollout after the close; then O143 (one IP certificate for every office address, server 0.6.28) and O128 (AVG PowerShell).
 2. Watch 0.7.7 reach every PC; SERVER / PRIYANSHU-IT via "Update to latest" (repair fixed in 0.6.22).
 3. #165 the ORBIT_MAIN folder clean-up; then PC Helper 0.7.8 (O126) and the AVG PowerShell finding (O128).
 4. Restrictions rebuild (#160) before Phase 5; Phase 5 with Linux parity last.
