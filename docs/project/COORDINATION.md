@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-e0, 29 Oct ~11:40): 0.6.26 deployed (`faca5d5`, merged to main) | 2026-10-29 |
+| orbit-e0 (lead) | Deploying 0.6.27 (`fea8f38`): PC clock offset learnt per host (#171) | 2026-10-29 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
