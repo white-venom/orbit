@@ -23,28 +23,51 @@
 set -Eeuo pipefail
 umask 077
 
-CA_CERT="" CA_KEY="" OUT_DIR="" NAME="" DAYS=730 RENEW_DAYS=60
+CA_CERT="" CA_KEY="" OUT_DIR="" NAME="" IPS="" BASE="mesh" DAYS=730 RENEW_DAYS=60
 die() { printf 'orbit-mesh-cert: ERROR: %s\n' "$*" >&2; exit 1; }
 
+# The IP certificate (O143, 29 Oct 2026): --ips "192.168.5.67, 192.168.22.67" --base ip makes ip.crt / ip.key whose
+# names are exactly those addresses (IP:...), for the dashboard opened by IP. Behind the VM's NAT Caddy can't see which
+# host address a browser dialled, so one certificate with every address is the only one that never shows a warning.
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --ca-cert)    CA_CERT="${2:?}"; shift 2 ;;
         --ca-key)     CA_KEY="${2:?}"; shift 2 ;;
         --out)        OUT_DIR="${2:?}"; shift 2 ;;
         --name)       NAME="${2:?}"; shift 2 ;;
+        --ips)        IPS="${2:?}"; shift 2 ;;
+        --base)       BASE="${2:?}"; shift 2 ;;
         --days)       DAYS="${2:?}"; shift 2 ;;
         --renew-days) RENEW_DAYS="${2:?}"; shift 2 ;;
         *)            die "unknown option: $1" ;;
     esac
 done
-[[ -n "$CA_CERT" && -n "$CA_KEY" && -n "$OUT_DIR" && -n "$NAME" ]] || die "usage: --ca-cert FILE --ca-key FILE --out DIR --name HOST [--days N] [--renew-days N]"
+[[ -n "$CA_CERT" && -n "$CA_KEY" && -n "$OUT_DIR" ]] && [[ -n "$NAME" || -n "$IPS" ]] && [[ -z "$NAME" || -z "$IPS" ]] \
+    || die "usage: --ca-cert FILE --ca-key FILE --out DIR (--name HOST | --ips \"IP, IP\") [--base mesh] [--days N] [--renew-days N]"
 [[ -r "$CA_CERT" && -r "$CA_KEY" ]] || die "CA certificate or key not readable"
-[[ "$NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "invalid host name: $NAME"
+[[ "$BASE" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || die "invalid --base: $BASE"
+if [[ -n "$NAME" ]]; then
+    [[ "$NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "invalid host name: $NAME"
+    WANT_SAN="DNS:$NAME"
+    SUBJECT="/CN=$NAME"
+else
+    ip_list=()
+    IFS=', ' read -r -a parts <<< "$IPS"
+    for ip in "${parts[@]}"; do
+        [[ -z "$ip" ]] && continue
+        [[ "$ip" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || die "invalid IPv4 address: $ip"
+        for o in "${BASH_REMATCH[@]:1}"; do (( o <= 255 )) || die "invalid IPv4 address: $ip"; done
+        [[ " ${ip_list[*]-} " == *" $ip "* ]] || ip_list+=("$ip")
+    done
+    (( ${#ip_list[@]} > 0 && ${#ip_list[@]} <= 32 )) || die "--ips needs 1 to 32 addresses"
+    WANT_SAN="$(printf 'IPAddress:%s,' "${ip_list[@]}")"; WANT_SAN="${WANT_SAN%,}"
+    SUBJECT="/CN=Orbit by IP"
+fi
 [[ "$DAYS" =~ ^[0-9]+$ && "$RENEW_DAYS" =~ ^[0-9]+$ ]] || die "--days and --renew-days must be numbers"
 (( DAYS > RENEW_DAYS && DAYS <= 825 )) || die "--days must be more than --renew-days and at most 825 (browser limit)"
 
-CRT="$OUT_DIR/mesh.crt"
-KEY="$OUT_DIR/mesh.key"
+CRT="$OUT_DIR/$BASE.crt"
+KEY="$OUT_DIR/$BASE.key"
 
 sha384_of() { openssl x509 -in "$1" -noout -fingerprint -sha384 | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f'; }
 
@@ -57,7 +80,7 @@ problem_with() {
         || { echo "key does not match the certificate"; return; }
     [[ "$text" == *"Public Key Algorithm: rsaEncryption"* ]] || { echo "not RSA"; return; }
     san="$(openssl x509 -in "$crt" -noout -ext subjectAltName 2>/dev/null | sed -n '2,$p' | tr -d ' \t' | tr '\n' ',' | sed 's/,$//')"
-    [[ "$san" == "DNS:$NAME" ]] || { echo "names are '${san:-none}', want DNS:$NAME"; return; }
+    [[ "$san" == "$WANT_SAN" ]] || { echo "names are '${san:-none}', want $WANT_SAN"; return; }
     openssl x509 -in "$crt" -noout -checkend $(( RENEW_DAYS * 86400 )) >/dev/null 2>&1 \
         || { echo "expires $(openssl x509 -in "$crt" -noout -enddate | cut -d= -f2) (less than $RENEW_DAYS days left)"; return; }
     openssl verify -CAfile "$CA_CERT" -purpose sslserver "$crt" >/dev/null 2>&1 || { echo "not signed by this CA"; return; }
@@ -73,12 +96,12 @@ fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/mesh.key" 2>/dev/null || die "could not make the RSA key"
-openssl req -new -key "$work/mesh.key" -subj "/CN=$NAME" -out "$work/mesh.csr" || die "could not make the certificate request"
+openssl req -new -key "$work/mesh.key" -subj "$SUBJECT" -out "$work/mesh.csr" || die "could not make the certificate request"
 cat > "$work/ext.cnf" <<EOF
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature, keyEncipherment
 extendedKeyUsage = serverAuth
-subjectAltName = DNS:$NAME
+subjectAltName = $(printf '%s' "$WANT_SAN" | sed -e 's/IPAddress:/IP:/g' -e 's/,/, /g')
 subjectKeyIdentifier = hash
 authorityKeyIdentifier = keyid:always
 EOF

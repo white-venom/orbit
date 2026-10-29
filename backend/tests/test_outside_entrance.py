@@ -193,9 +193,14 @@ def test_caddy_marks_outside_requests_and_strips_the_mark_on_the_office_site() -
         assert re.search(r"^\s*request_header X-Orbit-Entrance outside$", outside, re.M), port
     assert re.search(r"^\s*request_header -X-Orbit-Door-Cert$", _site_block("ORBIT_SITE_NAME", 8445), re.M)
     text = CADDYFILE.read_text(encoding="utf-8")
-    office = re.search(r"^\{\$ORBIT_SITE_NAME\}, \{\$ORBIT_HOST_IPS\} \{\n(.*?)^\}", text, re.S | re.M)
+    # The office dashboard's rules are one snippet (O143: the name site and the by-IP site have their own TLS).
+    office = re.search(r"^\(orbit_dashboard\) \{\n(.*?)^\}", text, re.S | re.M)
     assert office and re.search(r"^\s*request_header -X-Orbit-Entrance$", office.group(1), re.M)
     assert re.search(r"^\s*request_header -X-Orbit-Door-Cert$", office.group(1), re.M)
+    # Both office sites use it, so neither can pass the outside mark on.
+    for site in (r"\{\$ORBIT_SITE_NAME\}", r"\{\$ORBIT_HOST_IPS\}"):
+        block = re.search(r"^" + site + r" \{\n(.*?)^\}", text, re.S | re.M)
+        assert block and re.search(r"^\s*import orbit_dashboard$", block.group(1), re.M), site
 
 
 OUTSIDE = {"X-Orbit-Entrance": "outside"}
