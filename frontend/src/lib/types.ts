@@ -717,6 +717,12 @@ export interface OrbitDoctor {
   /** PC Helper 0.7.8 (O139): Windows (WMI) reads that did not answer in time, newest first; absent before 0.6.25. */
   wmi_hangs?: { at: Ts | null; collector: string | null; query: string; seconds: number | null; kind: 'hung' | 'timeout' }[]
   wmi_hangs_24h?: number
+  /** PC Helper 0.7.9 (request 171): frozen-monitor restarts in 24 hours, and the PC clock against the Orbit server. */
+  monitor_hung_24h?: number
+  monitor_hung_last_at?: Ts | null
+  /** Seconds; + = the PC clock is behind. */
+  clock_skew_seconds?: number | null
+  clock_fixed_at?: Ts | null
   checked_at: Ts | null
   error: string | null
 }

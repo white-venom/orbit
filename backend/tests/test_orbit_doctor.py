@@ -88,6 +88,26 @@ def test_wmi_hangs_from_pc_helper_0_7_8() -> None:
     assert old is not None and old["wmi_hangs"] == [] and old["wmi_hangs_24h"] == 0
 
 
+def test_frozen_monitor_and_clock_fields_from_pc_helper_0_7_9() -> None:
+    raw = {
+        **RAW,
+        "checks": {**RAW["checks"], "monitor_hung": "repaired"},
+        "monitor_hung_24h": 3,
+        "monitor_hung_last_at": "2026-10-29T05:35:08Z",
+        "clock_skew_seconds": 177.4,
+        "clock_fixed_at": "2026-10-29T05:40:00Z",
+    }
+    doc = od.clean(raw)
+    assert doc is not None and doc["checks"]["monitor_hung"] == "repaired"
+    assert (doc["monitor_hung_24h"], doc["clock_skew_seconds"]) == (3, 177.4)
+    assert doc["monitor_hung_last_at"] == "2026-10-29T05:35:08Z" and doc["clock_fixed_at"] == "2026-10-29T05:40:00Z"
+    OrbitDoctorOut.model_validate(doc)
+    assert od.CHECK_LABELS["monitor_hung"] == "a frozen monitoring agent"
+    bad = od.clean({**RAW, "clock_skew_seconds": "slow", "monitor_hung_24h": -1})
+    assert bad is not None and bad["clock_skew_seconds"] is None and bad["monitor_hung_24h"] == 0
+    assert od.clean({**RAW, "clock_skew_seconds": 10**7})["clock_skew_seconds"] is None  # type: ignore[index]
+
+
 def test_mapped_next_to_the_hardware_and_read_every_refresh() -> None:
     assert KEY_DOCTOR in ORBIT_ITEM_PREFIXES
     inv = {"device_key": "K", "hostname": "PC1"}

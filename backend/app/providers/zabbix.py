@@ -163,6 +163,11 @@ ITEM_SEARCH_PREFIXES = [
     "fw.",
 ]
 AGENT_STALE_SECONDS = 180
+# A PC's clock offset (ZabbixProvider._host_now): learnt from this many new ping values, used up to CLOCK_MAX either
+# way, ignored under CLOCK_MIN (normal delivery delay).
+CLOCK_SAMPLES = 10
+CLOCK_MAX = 900.0
+CLOCK_MIN = 20.0
 API_OK_SECONDS = 24 * 3600  # a firewall shows api_connected for a day after a successful API test
 VALUE_TYPE_FLOAT = 0
 VALUE_TYPE_UINT = 3
@@ -1764,6 +1769,36 @@ class ZabbixProvider(Provider):
         self._lock = threading.Lock()
         self._logons_since: int | None = None  # Zabbix clock of the last logon history pull
         self._logons_pulled = 0.0
+        # Request 171 (DESKTOP-FK0LGJE, 29 Oct 2026: its clock was 3 minutes slow, so every fresh value looked 3+ min
+        # old and the PC flipped to "monitoring agent missing" every minute): each host's clock offset, learnt from when
+        # its ping values arrive here. hostid -> (last ping clock seen, recent offsets in seconds; + = the PC is slow).
+        self._clock_offsets: dict[str, tuple[int, list[float]]] = {}
+
+    def _host_now(self, hostid: str, items: dict[str, dict[str, Any]], now: datetime) -> datetime:
+        """`now` on this host's clock, for judging how old its values are (they carry the PC's own time). The offset is
+        the smallest delay between a new ping value's own time and when Orbit first saw it, over the last
+        CLOCK_SAMPLES new values (the smallest, so a late batch never counts as a slow clock), within +-CLOCK_MAX.
+        Offsets under CLOCK_MIN are ignored (normal delivery delay)."""
+        ping = items.get(KEY_PING)
+        clock = _int(ping.get("lastclock")) if ping else None
+        with self._lock:
+            last, samples = self._clock_offsets.get(hostid, (None, []))
+            if clock is not None and clock > 0 and clock != last:
+                # Only a value that changed while Orbit watched says how late it came; the first one seen (after a
+                # start of the backend) may be old for another reason (the PC went off), so it is only remembered.
+                if last is not None:
+                    samples = [*samples, now.timestamp() - clock][-CLOCK_SAMPLES:]
+                self._clock_offsets[hostid] = (clock, samples)
+        if not samples:
+            return now
+        offset = max(-CLOCK_MAX, min(CLOCK_MAX, min(samples)))
+        return now if abs(offset) < CLOCK_MIN else now - timedelta(seconds=offset)
+
+    def clock_offset(self, hostid: str) -> float | None:
+        """The learnt clock offset of a host in seconds (+ = slow), or None before its first new ping value."""
+        with self._lock:
+            _, samples = self._clock_offsets.get(hostid, (None, []))
+        return round(min(samples), 1) if samples else None
 
     def _cached(self, key: str, fn: Any) -> Any:
         with self._lock:
@@ -1840,7 +1875,9 @@ class ZabbixProvider(Provider):
             if not d.zabbix_host_id or d.state == "retired":
                 out[d.id] = DeviceLive()
                 continue
-            out[d.id] = map_device_live(items.get(d.zabbix_host_id, {}), now, problems.get(d.zabbix_host_id, []))
+            host_items = items.get(d.zabbix_host_id, {})
+            host_now = self._host_now(d.zabbix_host_id, host_items, now)
+            out[d.id] = map_device_live(host_items, host_now, problems.get(d.zabbix_host_id, []))
         return out
 
     def sessions(self, servers: list[Device]) -> dict[int, list[LiveSession]]:
@@ -1853,15 +1890,16 @@ class ZabbixProvider(Provider):
         out: dict[int, list[LiveSession]] = {}
         for s in servers:
             host_items = items.get(s.zabbix_host_id or "", {})
+            host_now = self._host_now(s.zabbix_host_id or "", host_items, now)
             # orbit.users (every machine) is preferred; orbit.sessions is the older array-only item.
             users_item = host_items.get(KEY_USERS)
-            if _fresh(users_item, now) and users_item is not None:
+            if _fresh(users_item, host_now) and users_item is not None:
                 lu = map_users(users_item.get("lastvalue"))
                 if lu is not None:
                     out[s.id] = users_to_sessions(lu)
                     continue
             it = host_items.get(KEY_SESSIONS)
-            if it is None or not _fresh(it, now):
+            if it is None or not _fresh(it, host_now):
                 continue
             out[s.id] = map_sessions(it.get("lastvalue"))
         return out
@@ -1875,8 +1913,13 @@ class ZabbixProvider(Provider):
         now = utcnow()
         out: dict[int, LiveUsers] = {}
         for d in devices:
-            it = items.get(d.zabbix_host_id or "", {}).get(KEY_USERS)
-            if d.state == "retired" or it is None or not _fresh(it, now):
+            host_items = items.get(d.zabbix_host_id or "", {})
+            it = host_items.get(KEY_USERS)
+            if (
+                d.state == "retired"
+                or it is None
+                or not _fresh(it, self._host_now(d.zabbix_host_id or "", host_items, now))
+            ):
                 continue
             lu = map_users(it.get("lastvalue"))
             if lu is not None:

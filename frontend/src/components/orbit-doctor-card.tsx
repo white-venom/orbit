@@ -82,6 +82,31 @@ export function OrbitDoctorCard({ d }: { d: DeviceDetail }) {
             </ul>
           </div>
         ) : null}
+        {doc.monitor_hung_24h ? (
+          <p className={doc.monitor_hung_24h > 3 ? 'text-warn' : 'text-muted'}>
+            The monitoring agent froze and Orbit Doctor restarted it {doc.monitor_hung_24h}{' '}
+            {doc.monitor_hung_24h === 1 ? 'time' : 'times'} in the last 24 hours
+            {doc.monitor_hung_last_at ? (
+              <>
+                {' '}
+                (last <When ts={doc.monitor_hung_last_at} />)
+              </>
+            ) : null}
+            .
+          </p>
+        ) : null}
+        {doc.clock_skew_seconds != null && Math.abs(doc.clock_skew_seconds) >= 30 ? (
+          <p className={Math.abs(doc.clock_skew_seconds) > 60 ? 'text-warn' : 'text-muted'}>
+            The PC clock is {Math.round(Math.abs(doc.clock_skew_seconds))} s{' '}
+            {doc.clock_skew_seconds > 0 ? 'behind' : 'ahead of'} the Orbit server
+            {doc.clock_fixed_at ? (
+              <>
+                ; Orbit Doctor set it right <When ts={doc.clock_fixed_at} />
+              </>
+            ) : null}
+            .
+          </p>
+        ) : null}
         {doc.wmi_hangs && doc.wmi_hangs.length > 0 ? (
           <div>
             <p className="text-xs font-medium text-muted">
