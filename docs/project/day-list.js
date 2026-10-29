@@ -5,7 +5,7 @@ window.ORBIT_DAY_LIST = {
   date: '2026-10-24',
   title: 'Everything asked on 23-24 Oct 2026',
   goal: 'Finish all of it on 23 and 24 Oct, except the items you placed later: the Restrictions rebuild (before Phase 5), Linux same as Windows and Telegram (Phase 5), the security test (the very end).',
-  updated: '2026-10-29 12:45',
+  updated: '2026-10-29 16:15',
   items: [
     { n: 1, ask: 'No certificate warning when opening Orbit by IP', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
     { n: 2, ask: 'Rollout: if one PC fails, skip it, log it, keep going', done: 'Yes', testing: 'Yes', live: 'Yes', where: 'Server 0.6.17' },
@@ -73,8 +73,6 @@ window.ORBIT_DAY_LIST = {
     'Try Remote on one PC (screen, terminal, files, Ctrl+Alt+Del): MeshCentral is on 1.3.0 since 19:56',
     'Read Desktop\\Orbit-Restrictions-Sketches.html and answer its 4 questions',
     'Lines page: switch the NSE Share India Airtel (192.168.22.1) and CNB Finwiz Airtel (192.168.71.1) lines to Check: From the Orbit server (it reaches both, 0% loss)',
-    'DESKTOP-FK0LGJE > Update to latest (PC Helper 0.7.9 fixes its clock); after 15:30: Agent updates > Automatic updates > Next stage now (0.7.9 to all PCs)',
-    'Retire PRIYANSHU-IT-da5169 on its page (approved by hand on 26 Oct; the real PRIYANSHU-IT keeps its data)',
     'Close VS Code and Claude, then double-click Downloads\\ORBIT_MAIN\\Move-Orbit-code-here.cmd',
     'Retry the 22.x PC install with Orbit Setup 0.7.7 (pause 360 first)'
   ]
