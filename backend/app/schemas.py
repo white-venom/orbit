@@ -767,6 +767,10 @@ class OrbitDoctorOut(BaseModel):
     remote_stuck: bool = False
     wmi_hangs: list[DoctorWmiHangOut] = Field(default_factory=list)  # newest first
     wmi_hangs_24h: int = 0
+    monitor_hung_24h: int = 0  # PC Helper 0.7.9: frozen-monitor restarts in 24 hours
+    monitor_hung_last_at: str | None = None
+    clock_skew_seconds: float | None = None  # + = the PC clock is behind the Orbit server
+    clock_fixed_at: str | None = None
     checked_at: str | None = None
     error: str | None = None
 

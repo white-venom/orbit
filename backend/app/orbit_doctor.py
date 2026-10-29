@@ -43,6 +43,7 @@ CHECK_LABELS = {
     "install": "an interrupted install",
     "clock": "the clock",
     "wmi": "WMI",
+    "monitor_hung": "a frozen monitoring agent",  # PC Helper 0.7.9 (request 171)
 }
 
 
@@ -66,6 +67,13 @@ def _ts(value: Any) -> str | None:
 
 def _int(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 10_000 else 0
+
+
+def _skew(value: Any) -> float | None:
+    """A clock difference in seconds (+ = the PC is behind), within a day; None otherwise."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or abs(value) > 86_400:
+        return None
+    return round(float(value), 1)
 
 
 def _list(raw: Any) -> list[dict[str, Any]]:
@@ -142,6 +150,11 @@ def clean(raw: Any) -> dict[str, Any] | None:
         "remote_stuck": raw.get("remote_stuck") is True,
         "wmi_hangs": list(reversed(wmi_hangs)),  # newest first
         "wmi_hangs_24h": _int(raw.get("wmi_hangs_24h")),
+        # PC Helper 0.7.9 (request 171): frozen-monitor restarts and the PC clock against the Orbit server.
+        "monitor_hung_24h": _int(raw.get("monitor_hung_24h")),
+        "monitor_hung_last_at": _ts(raw.get("monitor_hung_last_at")),
+        "clock_skew_seconds": _skew(raw.get("clock_skew_seconds")),
+        "clock_fixed_at": _ts(raw.get("clock_fixed_at")),
         "checked_at": _ts(raw.get("checked_at")),
         "error": _text(raw.get("error"), 200),
     }
