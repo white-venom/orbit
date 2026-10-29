@@ -390,6 +390,142 @@ if ($Inner) {
     Write-T 'market hours: an old policy on a Trading PC -> waits weekdays 08:00-23:45 IST, not at night or on Saturday; a normal PC never waits' ($h1.Hold -and -not $h2.Hold -and -not $h3.Hold -and -not $h4.Hold) "$($h1.Hold) $($h2.Hold) $($h3.Hold) $($h4.Hold)"
     Remove-PolicyState
 
+    # ---------------------------------------------------------------- e3. agent 0.7.9: a monitor that is Running but hung
+    # The real process list (read only, no WMI): this test process and its parent are in it.
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Import-OrbitType -Name 'OrbitAgent.ProcTree' -Source $script:DoctorProcTreeSource
+    $rows = @([OrbitAgent.ProcTree]::List())
+    $ms = $sw.ElapsedMilliseconds
+    $mine = @($rows | Where-Object { ($_ -split '\|')[0] -eq [string]$PID })
+    $parent = [string]@(Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$PID" -Property ParentProcessId -OperationTimeoutSec 15)[0].ParentProcessId
+    Write-T 'monitor_hung: the process tree is read without WMI (Toolhelp): this process, its parent, powershell.exe' ($rows.Count -gt 10 -and $mine.Count -eq 1 -and
+        ($mine[0] -split '\|')[1] -eq $parent -and ($mine[0] -split '\|')[2] -ieq 'powershell.exe') "$($rows.Count) processes in $ms ms; $($mine -join ',') parent $parent"
+    $script:UpNow = 7200.0
+    function Get-OrbitUptimeSeconds { return $script:UpNow }
+    $script:Wake = $null
+    function Get-DoctorLastWakeUtc { return $script:Wake }
+    $script:MonPid = 4242
+    function Get-DoctorMonitorPid { param([string]$Name) return $script:MonPid }
+    $script:Starts = @{}
+    function Get-DoctorProcessStartUtc { param([int]$Id) if ($script:Starts.ContainsKey($Id)) { return $script:Starts[$Id] } return $null }
+    $script:Table = @()
+    function Get-DoctorProcessTable { return @($script:Table) }
+    $script:CmdLines = @{}
+    function Get-DoctorProcessCommandLine { param([int]$Id) if ($script:CmdLines.ContainsKey($Id)) { return $script:CmdLines[$Id] } return $null }
+    function Stop-DoctorProcess { param([int]$Id, [datetime]$StartUtc) $script:Calls.Add("kill $Id"); return $true }
+    $script:StopOk = $true
+    function Stop-DoctorMonitorService { param([string]$Name, [int]$Seconds = 30)
+        $script:Calls.Add("stop $Name"); if ($script:StopOk -and $script:Svc.ContainsKey($Name)) { $script:Svc[$Name].Status = 'Stopped' }; return $script:StopOk
+    }
+    $hbFile = Join-Path $pd 'collector-heartbeat'
+    function Set-Heartbeat([double]$AgeMin, [double]$UpAgeMin = -1) {
+        if ($UpAgeMin -lt 0) { $UpAgeMin = $AgeMin }
+        $at = [datetime]::UtcNow.AddMinutes(-$AgeMin)
+        [IO.File]::WriteAllText($hbFile, ('{0} {1} inventory' -f $at.ToString('yyyy-MM-ddTHH:mm:ssZ'), ($script:UpNow - $UpAgeMin * 60).ToString([Globalization.CultureInfo]::InvariantCulture)))
+        [IO.File]::SetLastWriteTimeUtc($hbFile, $at)
+    }
+    function Set-Tree([double]$MonitorAgeMin = 120) {
+        # OrbitMonitor 4242 -> cmd.exe 5000 -> powershell 5001 (inventory, 6 min), 5002 (no command line: tree only, 5 min),
+        # 5003 (idle, 1 min: too young), 5004 (not a collector); powershell 6001 under explorer (someone's own, with a
+        # collectors-like path); powershell 6002 that names 4242 as parent but is older than the monitor (a reused id).
+        $n = [datetime]::UtcNow
+        $script:Starts = @{ 4242 = $n.AddMinutes(-$MonitorAgeMin); 5000 = $n.AddMinutes(-6); 5001 = $n.AddMinutes(-6); 5002 = $n.AddMinutes(-5); 5003 = $n.AddMinutes(-1)
+            5004 = $n.AddMinutes(-7); 700 = $n.AddHours(-5); 6001 = $n.AddMinutes(-30); 6002 = $n.AddMinutes(-$MonitorAgeMin - 60) }
+        $script:Table = @(@{ Id = 4242; ParentId = 600; Name = 'OrbitMonitor.exe' }, @{ Id = 5000; ParentId = 4242; Name = 'cmd.exe' },
+            @{ Id = 5001; ParentId = 5000; Name = 'powershell.exe' }, @{ Id = 5002; ParentId = 5000; Name = 'powershell.exe' }, @{ Id = 5003; ParentId = 5000; Name = 'powershell.exe' },
+            @{ Id = 5004; ParentId = 5000; Name = 'powershell.exe' }, @{ Id = 700; ParentId = 600; Name = 'explorer.exe' }, @{ Id = 6001; ParentId = 700; Name = 'powershell.exe' },
+            @{ Id = 6002; ParentId = 4242; Name = 'powershell.exe' })
+        $script:CmdLines = @{ 5001 = 'powershell.exe -NoProfile -File "C:\Program Files\Orbit\collectors\inventory.ps1"'; 5003 = 'powershell.exe -File "C:\Program Files\Orbit\collectors\idle.ps1"'
+            5004 = 'powershell.exe -Command Get-Date'; 6001 = 'powershell.exe -File "C:\Users\amit\Orbit\collectors\mine.ps1"'; 6002 = 'powershell.exe -File "C:\Program Files\Orbit\collectors\ips.ps1"' }
+    }
+    function Get-Kills { return @($script:Calls | Where-Object { $_ -like 'kill *' } | ForEach-Object { [int]($_ -replace '^kill ', '') } | Sort-Object) }
+    function Get-Count([string]$Like) { return @($script:Calls | Where-Object { $_ -like $Like }).Count }
+
+    $script:Svc = @{}; New-Svc 'OrbitMonitor' 'Running' 'auto' 'Orbit Monitor' $monImage
+    Set-Tree; Set-Heartbeat 12; Clear-Queue; Reset-Doc
+    $r = Invoke-DoctorCheckMonitorHung
+    [void](Invoke-DoctorChecks -Only @('tasks'))
+    $q = @(Get-Queue)
+    $k = Get-Kills
+    Write-T 'monitor_hung: Running but no collector for 12 minutes -> WMI providers stopped, the restart called once (stop + start), recorded' ($r.Status -eq 'repaired' -and
+        (Get-Count 'wmistop') -eq 1 -and (Get-Count 'stop OrbitMonitor') -eq 1 -and (Get-Count 'guardstart OrbitMonitor') -eq 1 -and $script:Svc['OrbitMonitor'].Status -eq 'Running' -and
+        @($script:DoctorState.hung.times).Count -eq 1 -and $r.Detail -match '12 minutes') "$($r.Status) $($r.Detail) | $($script:Calls -join ';')"
+    Write-T 'monitor_hung: only the monitor''s own old collectors are ended (by command line, or by the tree when WMI does not answer); never a young one, another PowerShell, a reused id' (
+        ($k -join ',') -eq '5001,5002') ($k -join ',')
+    Write-T 'monitor_hung: the restart goes to Orbit as a watchdog event (service_restarted, monitor)' ($q.Count -ge 1 -and [string]$q[-1].kind -eq 'service_restarted' -and
+        [string]$q[-1].what -eq 'monitor' -and [string]$q[-1].detail -match 'hung') "$($q.Count)"
+    $script:Calls.Clear()
+    $r2 = Invoke-DoctorCheckMonitorHung   # the same minute: still silent (the fake start time did not move)
+    Write-T 'monitor_hung: hung again within 15 minutes -> waiting, no second restart' ($r2.Status -eq 'waiting' -and (Get-Count 'stop *') -eq 0 -and (Get-Count 'wmistop') -eq 0) "$($r2.Status) $($r2.Detail)"
+    $script:DoctorState.hung.last_restart_at = [datetime]::UtcNow.AddMinutes(-20).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $script:Calls.Clear()
+    $r3 = Invoke-DoctorCheckMonitorHung
+    Write-T 'monitor_hung: hung again after 20 minutes -> restarted again' ($r3.Status -eq 'repaired' -and (Get-Count 'stop OrbitMonitor') -eq 1 -and @($script:DoctorState.hung.times).Count -eq 2) "$($r3.Status)"
+    # The daily cap: 24 restarts in 24 hours -> only reported (one alert), no restart.
+    $script:DoctorState.hung.times = @(1..24 | ForEach-Object { [datetime]::UtcNow.AddMinutes(-30 * $_).ToString('yyyy-MM-ddTHH:mm:ssZ') })
+    $script:DoctorState.hung.last_restart_at = [datetime]::UtcNow.AddMinutes(-30).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $script:Calls.Clear(); Clear-Queue; $script:DoctorCtx.Events.Clear()
+    $r4 = Invoke-DoctorCheckMonitorHung
+    $r5 = Invoke-DoctorCheckMonitorHung
+    [void](Invoke-DoctorChecks -Only @('tasks'))
+    Write-T 'monitor_hung: 24 restarts in 24 hours (the daily cap) -> only reported, one alert, no restart' ($r4.Status -eq 'reported' -and $r5.Status -eq 'reported' -and
+        (Get-Count 'stop *') -eq 0 -and (Get-Count 'wmistop') -eq 0 -and @(Get-Queue).Count -eq 1 -and [string]@(Get-Queue)[0].kind -eq 'service_down') "$($r4.Status) $($r4.Detail) | $(@(Get-Queue).Count)"
+    $script:DoctorState.hung.times = @(1..24 | ForEach-Object { [datetime]::UtcNow.AddHours(-25).ToString('yyyy-MM-ddTHH:mm:ssZ') })
+    $script:Calls.Clear()
+    $r6 = Invoke-DoctorCheckMonitorHung
+    Write-T 'monitor_hung: restarts older than 24 hours no longer count' ($r6.Status -eq 'repaired' -and @($script:DoctorState.hung.times).Count -eq 1) "$($r6.Status)"
+    # Nothing to do.
+    $script:Svc['OrbitMonitor'].Status = 'Running'
+    $none = @()
+    Reset-Doc; Set-Tree; Set-Heartbeat 1
+    $none += , @('fresh heartbeat (1 minute)', (Invoke-DoctorCheckMonitorHung), 'ok')
+    Set-Heartbeat 15 1   # the clock was set forward: 15 minutes on the wall clock, 1 minute since start-up
+    $none += , @('the clock set forward (wall 15 min, counter 1 min)', (Invoke-DoctorCheckMonitorHung), 'ok')
+    Set-Heartbeat 12; $script:UpNow = 300.0; Set-Heartbeat 12
+    $none += , @('Windows started 5 minutes ago', (Invoke-DoctorCheckMonitorHung), 'skipped')
+    $script:UpNow = 7200.0; Set-Heartbeat 12; $script:Wake = [datetime]::UtcNow.AddMinutes(-3)
+    $none += , @('woke from sleep 3 minutes ago', (Invoke-DoctorCheckMonitorHung), 'skipped')
+    $script:Wake = $null; $script:AgentBusy = $true
+    $none += , @('the updater or installer runs', (Invoke-DoctorCheckMonitorHung), 'skipped')
+    $script:AgentBusy = $false; Set-Tree 4
+    $none += , @('the monitor started 4 minutes ago', (Invoke-DoctorCheckMonitorHung), 'skipped')
+    Set-Tree 30; Set-Heartbeat 40
+    $none += , @('no collector since the monitor started (30 min ago; heartbeat 40 min old)', (Invoke-DoctorCheckMonitorHung), 'skipped')
+    $script:MonPid = 0; Set-Tree; Set-Heartbeat 12
+    $none += , @('the monitor''s start time can''t be read', (Invoke-DoctorCheckMonitorHung), 'skipped')
+    $script:MonPid = 4242; $script:Svc['OrbitMonitor'].Status = 'Stopped'
+    $none += , @('the monitor is stopped (the monitor check''s job)', (Invoke-DoctorCheckMonitorHung), 'skipped')
+    $script:Svc['OrbitMonitor'].Status = 'Running'; Remove-Item -LiteralPath $hbFile -Force
+    $none += , @('no heartbeat file (before 0.7.9)', (Invoke-DoctorCheckMonitorHung), 'skipped')
+    $bad = @($none | Where-Object { $_[1].Status -ne $_[2] } | ForEach-Object { "$($_[0]): $($_[1].Status) $($_[1].Detail)" })
+    Write-T ('monitor_hung: no repair when the heartbeat is fresh, the clock jumped, just booted, just woke, an install runs, just started, no collector since start, no start time, stopped, no file ({0} cases)' -f $none.Count) (
+        $bad.Count -eq 0 -and (Get-Count 'stop *') -eq 0 -and (Get-Count 'kill *') -eq 0 -and (Get-Count 'wmistop') -eq 0) ($bad -join ' / ')
+    # A restart of ours after which the monitor ran no collector at all -> reported once (no loop).
+    Reset-Doc; Set-Tree 30; Set-Heartbeat 40
+    $script:DoctorState.hung.last_restart_at = $script:Starts[4242].AddSeconds(-5).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $r = Invoke-DoctorCheckMonitorHung
+    Write-T 'monitor_hung: restarted by the doctor but no collector since -> reported (left to the server), never restarted again' ($r.Status -eq 'reported' -and (Get-Count 'stop *') -eq 0) "$($r.Status) $($r.Detail)"
+    # The restart fails -> failed and the doctor's back-off (the check is then skipped as "backoff").
+    $script:StopOk = $false
+    Reset-Doc; Set-Tree; Set-Heartbeat 12
+    $rs = Invoke-DoctorChecks -Only @('monitor_hung')
+    $rs2 = Invoke-DoctorChecks -Only @('monitor_hung')
+    Write-T 'monitor_hung: the restart fails -> failed with the back-off (15 min), not a loop; the check name maps to its function' ([string]$rs['monitor_hung'] -eq 'failed' -and
+        [string]$rs2['monitor_hung'] -eq 'backoff' -and (Get-Count 'stop OrbitMonitor') -eq 1 -and @($script:DoctorState.repairs | Where-Object { $_.check -eq 'monitor_hung' -and -not $_.ok }).Count -eq 1) "$($rs['monitor_hung']) $($rs2['monitor_hung'])"
+    $script:StopOk = $true
+    # The side-step is used when the service is "Zabbix Agent 2" after a side-step: ServiceGuard picks it.
+    $script:Svc = @{}; New-Svc 'OrbitMonitor' 'Stopped' 'disabled' 'Orbit Monitor' $monImage; New-Svc 'Zabbix Agent 2' 'Running' 'auto' 'Zabbix Agent 2' $legImage
+    Reset-Doc; Set-Tree; Set-Heartbeat 12
+    $r = Invoke-DoctorCheckMonitorHung
+    Write-T 'monitor_hung: after a side-step the running "Zabbix Agent 2" is the one restarted' ($r.Status -eq 'repaired' -and (Get-Count 'stop Zabbix Agent 2') -eq 1 -and (Get-Count 'stop OrbitMonitor') -eq 0) "$($r.Status) $($r.Detail)"
+    # State survives a save and a read (times, last restart).
+    Save-DoctorState
+    $back = Read-DoctorState
+    Write-T 'monitor_hung: its restarts are kept in state.json' (@($back.hung.times).Count -eq 1 -and $back.hung.last_restart_at) "$(@($back.hung.times).Count)"
+    Remove-Item -LiteralPath $hbFile -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $pd 'doctor\state.json') -Force -ErrorAction SilentlyContinue
+    $script:UpNow = 3600.0; $script:Svc = @{}; Clear-Queue
+
     # ---------------------------------------------------------------- f. Orbit Remote
     $meshDir = Join-Path $Root 'mesh'; New-Item -ItemType Directory -Path $meshDir -Force | Out-Null
     [IO.File]::WriteAllText((Join-Path $meshDir 'MeshAgent.msh'), "MeshName=Orbit`r`nMeshServer=wss://mesh.orbit:8443/agent.ashx`r`n")
@@ -491,24 +627,77 @@ if ($Inner) {
     $r = Invoke-DoctorCheckInstall
     Write-T 'install: no local copy of either version -> failed, the marker is dropped (the updater tries again)' ($r.Status -eq 'failed' -and -not (Read-UpdState)['pending']) "$($r.Status) $($r.Detail)"
 
-    # ---------------------------------------------------------------- h. the clock and WMI
-    Reset-Doc
-    $script:DoctorCtx.ServerDate = [datetime]::UtcNow.AddSeconds(20); $script:DoctorCtx.ServerDateAt = [datetime]::UtcNow
+    # ---------------------------------------------------------------- h. the clock (agent 0.7.9) and WMI
+    # The real measure (3 requests through the stand-in): the median of the server's Date against each round trip.
+    Reset-Doc; $script:Answers = @{ '127.0.0.2' = $true }; $script:ServerDate = [datetime]::UtcNow.AddSeconds(177)
+    $mr = Measure-DoctorClockSkew -Ip '127.0.0.2'
+    $script:ServerDate = $null; $script:Answers = @{}
+    Write-T 'clock: the skew is the median of 3 requests to Orbit (Date header against the round trip)' ($mr -and $mr.Samples -eq 3 -and $mr.Skew -ge 176 -and $mr.Skew -le 179 -and
+        $mr.ServerYear -ge 2026 -and $mr.Spread -lt 2) "$($mr.Skew) s, $($mr.Samples) samples, spread $($mr.Spread)"
+    $script:SkewQ = New-Object System.Collections.ArrayList
+    function Measure-DoctorClockSkew { param([string]$Ip, [int]$Port = 0, [int]$Count = 3)
+        $script:Calls.Add('measure'); if ($script:SkewQ.Count -eq 0) { return $null }; $x = $script:SkewQ[0]; $script:SkewQ.RemoveAt(0); return $x
+    }
+    function M([double]$S, [int]$Year = 2026, [double]$Spread = 0.4, [int]$N = 3) { return @{ Skew = $S; Spread = $Spread; Samples = $N; ServerYear = $Year } }
+    function Set-Q { $script:SkewQ.Clear(); foreach ($x in $args) { [void]$script:SkewQ.Add($x) } }
+    $script:SetTo = $null
+    function Set-DoctorSystemClock { param([datetime]$Utc) $script:Calls.Add('setclock'); $script:SetTo = $Utc; return $true }
+    function Reset-Clock([string]$Status = 'Running', [string]$Start = 'manual') {
+        Reset-Doc; $script:DoctorCtx.OrbitIp = '127.0.0.2'; $script:SetTo = $null
+        [void]$script:Svc.Remove('W32Time'); if ($Status) { New-Svc 'W32Time' $Status $Start 'Windows Time' }
+    }
+    function Get-Count([string]$Like) { return @($script:Calls | Where-Object { $_ -like $Like }).Count }
+    Reset-Clock; Set-Q (M 20)
     $r = Invoke-DoctorCheckClock
-    Write-T 'clock: 20 s off the server -> ok, no resync' ($r.Status -eq 'ok' -and $script:Calls -notcontains 'w32tm') "$($r.Status) $($r.Detail)"
-    $script:DoctorCtx.ServerDate = [datetime]::UtcNow.AddSeconds(900)
+    Write-T 'clock: Windows Time runs (Manual, trigger start) and 20 s off -> ok, nothing changed' ($r.Status -eq 'ok' -and (Get-Count 'w32tm') -eq 0 -and (Get-Count 'sc *') -eq 0 -and
+        (Get-Count 'setclock') -eq 0 -and $script:DoctorState.clock.skew -eq 20) "$($r.Status) $($r.Detail)"
+    Reset-Clock 'Stopped' 'manual'; Set-Q (M 20)
     $r = Invoke-DoctorCheckClock
-    Write-T 'clock: 15 minutes off -> w32tm /resync' ($r.Status -eq 'repaired' -and $script:Calls -contains 'w32tm') "$($r.Status) $($r.Detail)"
-    $script:Resync = @{ Code = -2147023834; Out = 'The computer did not resync because no time data was available.' }
+    Write-T 'clock: Windows Time stopped (DESKTOP-FK0LGJE) -> set to Automatic and started' ($r.Status -eq 'repaired' -and $script:Calls -contains 'sc config W32Time start= auto' -and
+        $script:Calls -contains 'start W32Time' -and $script:Svc['W32Time'].Status -eq 'Running' -and $r.Detail -match 'Stopped \(manual\)') "$($r.Status) $($r.Detail)"
+    Reset-Clock 'Stopped' 'disabled'; Set-Q (M 5)
     $r = Invoke-DoctorCheckClock
-    Write-T 'clock: the resync fails -> failed (back-off), the clock is never set by Orbit' ($r.Status -eq 'failed' -and $r.Detail -match 'time source') "$($r.Status)"
+    Write-T 'clock: Windows Time disabled -> set to Automatic and started' ($r.Status -eq 'repaired' -and $script:Svc['W32Time'].StartType -eq 'auto' -and $script:Svc['W32Time'].Status -eq 'Running') "$($r.Status) $($r.Detail)"
+    Reset-Clock $null; Set-Q (M 5)
+    $r = Invoke-DoctorCheckClock
+    Write-T 'clock: no Windows Time service -> failed (reported with back-off)' ($r.Status -eq 'failed' -and $r.Detail -match 'not installed') "$($r.Status) $($r.Detail)"
+    Reset-Clock; Set-Q (M 177) (M 0.4)
+    $r = Invoke-DoctorCheckClock
+    Write-T 'clock: 3 minutes slow -> w32tm /resync, measured again (0.4 s) -> repaired, the clock not set by Orbit' ($r.Status -eq 'repaired' -and (Get-Count 'w32tm') -eq 1 -and
+        (Get-Count 'setclock') -eq 0 -and $script:DoctorState.clock.skew -eq 0.4 -and $script:DoctorState.clock.fixed_at) "$($r.Status) $($r.Detail)"
+    Reset-Clock; Set-Q (M 177) (M 177) (M 0.3)
+    $t0 = [datetime]::UtcNow
+    $r = Invoke-DoctorCheckClock
+    $log = [IO.File]::ReadAllText((Join-Path $pd 'doctor\doctor.log'))
+    Write-T 'clock: the resync does not help (no internet) -> set from the Orbit server''s time (now + 177 s), before/after logged' ($r.Status -eq 'repaired' -and (Get-Count 'setclock') -eq 1 -and
+        $script:SetTo -and [Math]::Abs(($script:SetTo - $t0).TotalSeconds - 177) -lt 5 -and $script:DoctorState.clock.set_at -and $script:DoctorState.clock.skew -eq 0.3 -and
+        $log -match 'setting this PC''s clock from the Orbit server''s time' -and $log -match 'clock: now .* 0\.3 s off') "$($r.Status) $($r.Detail)"
+    $script:Calls.Clear(); Set-Q (M 177) (M 177)
+    $r = Invoke-DoctorCheckClock   # the same state: set less than an hour ago
+    Write-T 'clock: off again within the hour -> failed (back-off), the clock is not set again' ($r.Status -eq 'failed' -and (Get-Count 'setclock') -eq 0 -and $r.Detail -match 'within the hour') "$($r.Status) $($r.Detail)"
+    Reset-Clock; $script:Resync = @{ Code = -2147023834; Out = 'The computer did not resync because no time data was available.' }; Set-Q (M -150) (M 0.2)
+    $r = Invoke-DoctorCheckClock
     $script:Resync = @{ Code = 0; Out = 'ok' }
-    Reset-Doc; Set-PolicyState -Allowed $true -Skew 400
+    Write-T 'clock: the resync fails (2.5 min fast) -> set from the Orbit server''s time, backwards' ($r.Status -eq 'repaired' -and (Get-Count 'setclock') -eq 1 -and $script:SetTo -lt [datetime]::UtcNow.AddSeconds(-140)) "$($r.Status) $($r.Detail)"
+    $insane = @()
+    foreach ($case in @(@('server year 2020', (M 177 -Year 2020)), @('samples 9 s apart', (M 177 -Spread 9)), @('one sample only', (M 177 -N 1)), @('more than 24 hours', (M 90000)))) {
+        Reset-Clock; Set-Q $case[1] $case[1]
+        $rr = Invoke-DoctorCheckClock
+        if ($rr.Status -ne 'failed' -or (Get-Count 'setclock') -ne 0) { $insane += "$($case[0]): $($rr.Status) $($rr.Detail)" }
+    }
+    Write-T 'clock: a server time that does not look right (year < 2026, spread >= 5 s, one sample, > 24 h) -> failed, the clock never touched' ($insane.Count -eq 0) ($insane -join ' / ')
+    Reset-Clock; Set-Q (M 177) (M 177)
+    $script:DoctorState.clock.set_at = [datetime]::UtcNow.AddMinutes(-10).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $rs = Invoke-DoctorChecks -Only @('clock'); $rs2 = Invoke-DoctorChecks -Only @('clock')
+    Write-T 'clock: set 10 minutes ago and off again -> failed, then the check waits (backoff)' ([string]$rs['clock'] -eq 'failed' -and [string]$rs2['clock'] -eq 'backoff' -and (Get-Count 'setclock') -eq 0) "$($rs['clock']) $($rs2['clock'])"
+    Reset-Clock; Set-PolicyState -Allowed $true -Skew 400
     $r = Invoke-DoctorCheckClock
-    Write-T 'clock: the policy engine''s fresh measure (400 s) counts when there was no server answer in this run' ($r.Status -eq 'repaired') "$($r.Status) $($r.Detail)"
-    Remove-PolicyState; Reset-Doc
+    Write-T 'clock: no fresh measure, the policy engine''s (400 s) counts -> w32tm /resync, never a clock set without a fresh server time' ($r.Status -eq 'repaired' -and (Get-Count 'w32tm') -eq 1 -and (Get-Count 'setclock') -eq 0) "$($r.Status) $($r.Detail)"
+    Remove-PolicyState; Reset-Clock
     $r = Invoke-DoctorCheckClock
     Write-T 'clock: nothing to compare with -> skipped' ($r.Status -eq 'skipped') "$($r.Status)"
+    Save-DoctorState
+    Write-T 'clock: the last measure and fix are kept in state.json' ((Read-DoctorState).clock.ContainsKey('skew')) ''
     $script:WmiOk = $false; Reset-Doc
     $r = Invoke-DoctorCheckWmi
     $r2 = Invoke-DoctorCheckWmi
@@ -533,7 +722,7 @@ if ($Inner) {
     $script:Tasks.Remove('Orbit Install')
     Write-T 'safety: an installer or updater process, or the install task running, also count as busy' ($b.Busy -and $b2.Busy) "$($b.Why) / $($b2.Why)"
     [IO.File]::WriteAllText($hostsPath, "127.0.0.2`torbit mesh.orbit zabbix.orbit n8n.orbit`t# orbit-agent (test)`r`n")
-    $script:Answers = @{ '127.0.0.2' = $true }; $script:Svc = @{}; New-Svc 'OrbitMonitor' 'Running' 'auto' 'Orbit Monitor' $monImage
+    $script:Answers = @{ '127.0.0.2' = $true }; $script:Svc = @{}; New-Svc 'OrbitMonitor' 'Running' 'auto' 'Orbit Monitor' $monImage; New-Svc 'W32Time' 'Running' 'manual' 'Windows Time'
     $script:Mesh = [ordered]@{ State = 'running'; StartType = 'auto'; Exe = (Join-Path $meshDir 'MeshAgent.exe') }; $script:Connected = $true
     Remove-Item -LiteralPath (Join-Path $pd 'doctor\state.json') -Force -ErrorAction SilentlyContinue
     $rc = Invoke-OrbitDoctor
@@ -704,15 +893,18 @@ try {
         checks = [ordered]@{ files = [ordered]@{ last = 'repaired'; fails = 0 }; hosts = [ordered]@{ last = 'failed'; fails = 2; next_at = $future; detail = 'Orbit does not answer' } }
         repairs = @(1..12 | ForEach-Object { [ordered]@{ at = '2026-10-22T10:00:00Z'; check = 'files'; ok = $true; detail = "r$_" } })
         reported = @([ordered]@{ at = '2026-10-22T10:00:00Z'; check = 'monitor'; detail = 'disabled by OFFICE\amit' })
-        mesh = [ordered]@{ stuck = $true } })))
+        mesh = [ordered]@{ stuck = $true }
+        clock = [ordered]@{ skew = -12.5; measured_at = '2026-10-22T10:00:00Z'; fixed_at = '2026-10-22T09:30:00Z'; set_at = $null }
+        hung = [ordered]@{ times = @([datetime]::UtcNow.AddHours(-1).ToString('yyyy-MM-ddTHH:mm:ssZ'), [datetime]::UtcNow.AddHours(-30).ToString('yyyy-MM-ddTHH:mm:ssZ')); last_restart_at = '2026-10-22T09:00:00Z' } })))
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try { $j = (& $Ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Agent 'collectors\doctor.ps1') -StateFile $state 2>$null) -join '' } finally { $ErrorActionPreference = $old }
     $o = $j | ConvertFrom-Json
-    Add-Result 'orbit.doctor: last run, checks, the waiting ones (back-off), the newest 10 repairs, what was only reported, remote stuck' ($o.doctor -and $o.last_result -eq 'repaired' -and
+    Add-Result 'orbit.doctor: last run, checks, the waiting ones (back-off), the newest 10 repairs, what was only reported, remote stuck, hung-monitor restarts (24 h, last), clock skew and fix' ($o.doctor -and $o.last_result -eq 'repaired' -and
         $o.checks.hosts -eq 'failed' -and @($o.backoff).Count -eq 1 -and $o.backoff[0].check -eq 'hosts' -and $o.backoff[0].fails -eq 2 -and @($o.repairs).Count -eq 10 -and
-        $o.repairs[-1].detail -eq 'r12' -and @($o.reported).Count -eq 1 -and $o.remote_stuck -eq $true -and $j.Length -lt 8000) $j.Substring(0, [Math]::Min(160, $j.Length))
+        $o.repairs[-1].detail -eq 'r12' -and @($o.reported).Count -eq 1 -and $o.remote_stuck -eq $true -and $j.Length -lt 8000 -and
+        $o.monitor_hung_24h -eq 1 -and $o.monitor_hung_last_at -eq '2026-10-22T09:00:00Z' -and $o.clock_skew_seconds -eq -12.5 -and $o.clock_fixed_at -eq '2026-10-22T09:30:00Z') $j.Substring(0, [Math]::Min(160, $j.Length))
     try { $j2 = (& $Ps -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Agent 'collectors\doctor.ps1') -StateFile (Join-Path $Root 'none.json') 2>$null) -join '' } finally { $ErrorActionPreference = $old }
-    Add-Result 'orbit.doctor: before the first run -> doctor=false' (($j2 | ConvertFrom-Json).doctor -eq $false) $j2
+    Add-Result 'orbit.doctor: before the first run -> doctor=false, no clock values' (($j2 | ConvertFrom-Json).doctor -eq $false -and $null -eq ($j2 | ConvertFrom-Json).clock_skew_seconds) $j2
 
     # ------------------------------------------------------------ 7. wiring: conf, template, installer, updater, Live, package
     $conf = [IO.File]::ReadAllText((Join-Path $Agent 'zabbix\zabbix_agent2.d\orbit.conf'))
@@ -737,7 +929,7 @@ try {
     Add-Result 'the update package and the installer zip carry the doctor folder' ($pkg -match "Add-PkgFolder 'doctor'" -and $zipTool -match "'zabbix', 'doctor'")
     $ver = ([IO.File]::ReadAllText((Join-Path $Agent 'VERSION'))).Trim()
     $common = [IO.File]::ReadAllText((Join-Path $Agent 'collectors\OrbitCommon.ps1'))
-    Add-Result "version $ver in VERSION, OrbitCommon.ps1 and Install-Orbit.ps1" ($ver -eq '0.7.8' -and $common -match "OrbitVersion = '0\.7\.8'" -and $instText -match "OrbitVersion   = '0\.7\.8'") $ver
+    Add-Result "version $ver in VERSION, OrbitCommon.ps1 and Install-Orbit.ps1" ($ver -eq '0.7.9' -and $common -match "OrbitVersion = '0\.7\.9'" -and $instText -match "OrbitVersion   = '0\.7\.9'") $ver
 } catch {
     Add-Result 'test run' $false ("{0} (line {1})" -f $_.Exception.Message, $_.InvocationInfo.ScriptLineNumber)
 } finally {

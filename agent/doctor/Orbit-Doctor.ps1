@@ -7,7 +7,7 @@
 .DESCRIPTION
     Runs as SYSTEM from the scheduled task "\Orbit\Orbit Doctor" (3 minutes after start-up and every 5 minutes, at most
     10 minutes a run; registered through the Task Scheduler's COM object). Windows PowerShell 5.1, no modules.
-    The checks and their order are in OrbitDoctor.Common.ps1 (data, files, hosts, tasks, monitor, remote, install,
+    The checks and their order are in OrbitDoctor.Common.ps1 (data, files, hosts, tasks, monitor, monitor_hung, remote, install,
     clock, wmi); docs/orbit-doctor.md explains them.
 
     Safety:
@@ -261,6 +261,15 @@ if ($script:DoctorTestFolders) {
     function Test-DoctorMeshConnected { param($Msh) return $true }
     function Get-OrbitUptimeSeconds { return 3600 }
     function Get-OrbitMonitorProcesses { return @() }
+    # Agent 0.7.9 (monitor_hung): no real process is ever listed, read or ended from test folders.
+    function Get-DoctorProcessTable { return @() }
+    function Get-DoctorProcessStartUtc { param([int]$Id) return $null }
+    function Get-DoctorProcessCommandLine { param([int]$Id) return $null }
+    function Stop-DoctorProcess { param([int]$Id, [datetime]$StartUtc) return $false }
+    function Get-DoctorMonitorPid { param([string]$Name) return 0 }
+    function Get-DoctorLastWakeUtc { return $null }
+    function Set-DoctorSystemClock { param([datetime]$Utc) return $false }   # the clock of the PC running the tests never changes
+    function Stop-DoctorMonitorService { param([string]$Name, [int]$Seconds = 30) return $true }
 }
 
 # ---------------------------------------------------------------- main

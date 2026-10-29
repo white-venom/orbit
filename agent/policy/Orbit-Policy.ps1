@@ -1121,7 +1121,9 @@ function Send-OrbitPolicyStatus {
             if ($NowUtc) { $cargs += @('-NowUtc', $NowUtc) }
         }
         $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        $text = ((& $psExe @cargs) | Out-String).Trim()
+        # Agent 0.7.9: this run is not the monitor's, so it is not its heartbeat (OrbitCommon Write-OrbitHeartbeat).
+        $env:ORBIT_NO_HEARTBEAT = '1'
+        try { $text = ((& $psExe @cargs) | Out-String).Trim() } finally { Remove-Item Env:\ORBIT_NO_HEARTBEAT -ErrorAction SilentlyContinue }
         if (-not $text.StartsWith('{')) { Write-PolLog ('status report: the collector gave no report (' + (Get-PolClip $text 80) + ')') 'WARN'; return }
         if ($StatusOutFile) { [IO.File]::WriteAllText($StatusOutFile, $text, (New-Object Text.UTF8Encoding($false))); Write-PolLog ("status report written to the test file ($reason)"); return }
         if ($Offline -or $SimulateStatus -gt 0 -or $PolicyFile) { return }
