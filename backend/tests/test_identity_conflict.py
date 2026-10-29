@@ -511,3 +511,31 @@ def test_the_sync_drops_a_placeholder_left_on_an_approved_device_s_host(db: Sess
     assert result.leftovers_retired >= 1
     assert the_device(db).state == "approved" and the_device(db).zabbix_host_id == "A"
     assert the_device(db, "KEY-NEW-0001").state == "pending"
+
+
+def test_a_pending_placeholder_of_an_approved_pc_can_not_be_approved(app_client: TestClient) -> None:
+    """Request 169 (live 26 Oct 2026): PRIYANSHU-IT-da5169 was approved from Pending next to PRIYANSHU-IT."""
+    c = app_client
+    w = World()
+    dev_id, db = _demo_device(c, "HO-R1-PC03", w, "A4")
+    twin = Device(
+        hostname="HO-R1-PC03-da5169",
+        device_key="ZABBIX-HO-R1-PC03-da5169",
+        serial="",
+        state="pending",
+        discovered_by="agent",
+        type="pc",
+        zabbix_host_id="A4",
+    )
+    db.add(twin)
+    db.commit()
+    twin_id = twin.id
+    room = db.get(Device, dev_id).room_id
+    r = c.post(f"/api/devices/{twin_id}/approve", json={"room_id": room})
+    assert r.status_code == 409 and r.json()["code"] == "same_pc"
+    assert "HO-R1-PC03, already in Orbit" in r.json()["detail"]
+    r = c.post("/api/devices/approve-bulk", json={"ids": [twin_id], "room_id": room})
+    assert r.status_code == 200 and r.json()["skipped"] == [{"id": twin_id, "reason": "same_pc"}]
+    db.expire_all()
+    assert db.get(Device, twin_id).state == "pending"
+    db.close()

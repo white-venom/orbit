@@ -546,6 +546,9 @@ def approve_bulk(body: ApproveBulkIn, request: Request, db: DbDep, scope: ScopeD
         if d.state != "pending":
             skipped.append(SkippedOut(id=device_id, reason="not_pending"))
             continue
+        if device_identity.same_pc_as(db, d) is not None:
+            skipped.append(SkippedOut(id=device_id, reason="same_pc"))  # request 169: never the same PC twice
+            continue
         room = None
         if body.use_naming_rule:
             m = NAMING_RULE.match(d.hostname.upper())
@@ -732,6 +735,15 @@ def approve_device(
     d = _get_managed(db, scope, device_id)
     if d.state != "pending":
         raise ApiError(409, "not_pending", "This device is not waiting for approval")
+    twin = device_identity.same_pc_as(db, d)
+    if twin is not None:
+        # Request 169: the PC is already in Orbit under its own name; this entry is its second monitoring name.
+        raise ApiError(
+            409,
+            "same_pc",
+            f"This is {twin.hostname}, already in Orbit (its second monitoring name after a repair). Nothing to "
+            "approve: it leaves Pending by itself.",
+        )
     if body.room_id is not None:
         room = _room_or_404(db, body.room_id)
     else:

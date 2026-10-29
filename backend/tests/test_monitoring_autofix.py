@@ -185,3 +185,69 @@ def test_skips_retired_and_pcs_without_remote_control(world: World) -> None:
     d.mesh_node_id, d.state = "node//abc", "retired"
     s.commit()
     assert af.run_once(s, mesh) == 0 and mesh.calls == []
+
+
+# ---- Request 170: the quick monitor restart ----------------------------------------------------------------------
+
+
+class ScriptMesh(FakeMesh):
+    def __init__(self) -> None:
+        super().__init__()
+        self.scripts: list[str] = []
+
+    def run_command(self, node: str, script: str, **kw: Any) -> Result:
+        self.scripts.append(script)
+        return super().run_command(node, script, **kw)
+
+
+def _silent_since(s: Session, d: Device, when: Any) -> None:
+    from app.models import AppSetting
+    from app.orbit_health import MISSING_SINCE
+    from app.timeutil import iso
+
+    row = s.get(AppSetting, MISSING_SINCE) or AppSetting(key=MISSING_SINCE)
+    row.value = {str(d.id): iso(when)}
+    s.merge(row)
+    s.commit()
+
+
+def test_quick_restart_after_5_silent_minutes_without_touching_remote_control(world: World) -> None:
+    s, d, _ = world
+    mesh = ScriptMesh()
+    t0 = utcnow()
+    _silent_since(s, d, t0)
+    assert af.quick_once(s, mesh, t0 + timedelta(minutes=4)) == 0  # a short blip: nothing
+    assert af.quick_once(s, mesh, t0 + timedelta(minutes=5)) == 1 and mesh.calls == ["node//abc"]
+    script = mesh.scripts[0]
+    assert "Restart-Service -Name $mon" in script and "WmiPrvSE" in script
+    assert "Mesh Agent" not in script and "ORBIT-RESTART|" in script  # Orbit Remote (a remote session) is left alone
+    assert af.quick_once(s, mesh, t0 + timedelta(minutes=10)) == 0  # every 15 minutes at most
+    assert af.quick_once(s, mesh, t0 + timedelta(minutes=21)) == 1
+    audits = list(s.scalars(select(AuditLog).where(AuditLog.action == "agent.restart_services")))
+    assert [a.detail["step"] for a in audits] == ["quick_restart"] * 2 and audits[1].detail["today"] == 2
+    # The ladder doesn't restart again right after a quick restart.
+    assert af.run_once(s, mesh, t0 + timedelta(minutes=22)) == 0
+
+
+def test_quick_restart_cap_per_day_and_the_guards(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    s, d, _ = world
+    mesh = ScriptMesh()
+    t0 = utcnow()
+    _silent_since(s, d, t0 - timedelta(hours=1))
+    for i in range(af.QUICK_PER_DAY + 2):
+        af.quick_once(s, mesh, t0 + timedelta(minutes=16 * i))
+    assert len(mesh.calls) == af.QUICK_PER_DAY  # then the alert and its ladder are left to do the rest
+    assert af.quick_once(s, mesh, t0 + timedelta(hours=25)) == 1  # a new day
+    # A trading PC in market hours waits; a PC that isn't on remote control is left alone.
+    monkeypatch.setattr(af, "market_hold", lambda _db, _d, _now: "market open")
+    assert af.quick_once(s, mesh, t0 + timedelta(hours=26)) == 0
+    monkeypatch.setattr(af, "market_hold", lambda _db, _d, _now: None)
+    monkeypatch.setattr(af, "mesh_link", lambda _db, _d: Link(online=False))
+    assert af.quick_once(s, mesh, t0 + timedelta(hours=27)) == 0
+
+
+def test_monitor_script_is_the_restart_script_without_the_remote_step() -> None:
+    from app.routers.restart_services import MONITOR_SCRIPT, SCRIPT
+
+    assert SCRIPT.startswith(MONITOR_SCRIPT.split("[Console]::Out.WriteLine")[0])
+    assert "Mesh Agent" in SCRIPT and "Mesh Agent" not in MONITOR_SCRIPT

@@ -80,6 +80,18 @@ def _market_open(now: datetime) -> bool:
 REPAIR_EVERY = timedelta(hours=24)  # at most one automatic repair per PC in this time
 AUTOFIX_SECONDS = 300.0
 
+# Request 170 (DESKTOP-FK0LGJE, 26-29 Oct 2026: its monitoring froze every 25-60 minutes and each time stayed dark
+# about 20 minutes: the alert waits 15 minutes, then this ladder): the quick monitor restart. A PC whose monitoring has
+# been silent QUICK_AFTER while remote control is connected gets Orbit Monitor restarted (the WMI helper stopped first,
+# Orbit Remote left alone: routers/restart_services.MONITOR_SCRIPT), at most every QUICK_EVERY and QUICK_PER_DAY times
+# in 24 hours; the alert and the ladder above stay for what this doesn't fix. Same guards: approved Windows PCs, remote
+# control linked and online, never during or just after a PC Helper install, trading PCs after the market close.
+QUICK_AFTER = timedelta(minutes=5)
+QUICK_EVERY = timedelta(minutes=15)
+QUICK_PER_DAY = 12
+QUICK_SETTING = "alerts.monitoring_quick_restarts"  # {device id: [iso times in the last 24 hours]}
+QUICK_SECONDS = 60.0  # how often the quick check runs (the ladder keeps AUTOFIX_SECONDS)
+
 Tries = dict[str, dict[str, list[str]]]
 
 
@@ -123,8 +135,8 @@ def due(tries: list[str], now: datetime) -> bool:
 # Stop on repeated identical failures (0.6.18, after WIN-LPVG9A2P1IB retried 11 times, 22-23 Oct): a step that fails
 # twice in a row with the same error stops for that PC, and ONE clear health alert (health.autofix_stuck) says what to
 # do. The record lives in STUCK_SETTING {"<device id>:<step>": {...}} and outlives the alert it was for (alerts
-# close and reopen while the PC stays broken). It ends when the PC changed (restarted, new PC Helper version, someone pressed
-# the same button by hand) or after STUCK_FOR.
+# close and reopen while the PC stays broken). It ends when the PC changed (restarted, new PC Helper version,
+# someone pressed the same button by hand) or after STUCK_FOR.
 STUCK_SETTING = "alerts.autofix_stuck"
 STUCK_RULE = "health.autofix_stuck"
 STUCK_AFTER = 2  # the same failure this many times in a row
@@ -219,7 +231,7 @@ def release_stuck(db: Session, stuck: dict[str, Any], now: datetime) -> bool:
 
 def stuck_alerts(db: Session, devices: list[Device], now: datetime) -> dict[str, dict[str, Any]]:
     """The health.autofix_stuck alerts wanted now: one per PC with a stopped step."""
-    row, stuck = _load(db, STUCK_SETTING)
+    _, stuck = _load(db, STUCK_SETTING)
     by_id = {d.id: d for d in devices}
     want: dict[str, dict[str, Any]] = {}
     for e in stuck.values():
@@ -346,6 +358,8 @@ def run_once(db: Session, mesh: Any, now: datetime | None = None, settings: Any 
     for k in [k for k, v in repairs.items() if (t := parse_ts(str(v))) is None or now - as_utc(t) >= REPAIR_EVERY]:
         del repairs[k]
         changed = True
+    _, quick_raw = _load(db, QUICK_SETTING)
+    quick = {str(k): [str(x) for x in v] for k, v in quick_raw.items() if isinstance(v, list)}
     stuck_row, stuck = _load(db, STUCK_SETTING)
     if release_stuck(db, stuck, now):
         changed = True
@@ -364,6 +378,8 @@ def run_once(db: Session, mesh: Any, now: datetime | None = None, settings: Any 
         step = next_step(alert.rule, mine, as_utc(last) if last else None, now, stopped)
         if step is None:
             continue
+        if step == RESTART and alert.rule == RULE and not quick_due(quick.get(str(d.id), []), now):
+            continue  # the quick monitor restart (request 170) restarted it a moment ago: give that time to work
         link = mesh_link(db, d)
         if not link.linked or link.online is False:
             continue
@@ -440,6 +456,101 @@ def run_once(db: Session, mesh: Any, now: datetime | None = None, settings: Any 
     return sent
 
 
+def quick_due(times: list[str], now: datetime) -> bool:
+    """Whether a quick monitor restart may run now: under QUICK_PER_DAY in 24 hours, QUICK_EVERY since the last."""
+    recent = [t for t in _times(times) if now - t < timedelta(hours=24)]
+    if len(recent) >= QUICK_PER_DAY:
+        return False
+    return not recent or now - max(recent) >= QUICK_EVERY
+
+
+def quick_once(db: Session, mesh: Any, now: datetime | None = None) -> int:
+    """One quick pass (request 170): restarts Orbit Monitor on PCs whose monitoring has been silent QUICK_AFTER while
+    remote control is on (orbit_health.MISSING_SINCE). Returns how many restarts were sent. Never raises for one PC."""
+    from .orbit_health import MISSING_SINCE
+    from .routers.restart_services import MONITOR_SCRIPT
+
+    now = now or utcnow()
+    since_row = db.get(AppSetting, MISSING_SINCE)
+    since = since_row.value if since_row is not None and isinstance(since_row.value, dict) else {}
+    row, done = _load(db, QUICK_SETTING)
+    # Forget what is older than a day, and PCs that report again.
+    kept = {
+        k: [iso(t) for t in _times([str(x) for x in v]) if now - t < timedelta(hours=24)]
+        for k, v in done.items()
+        if isinstance(v, list)
+    }
+    kept = {k: v for k, v in kept.items() if v}
+    changed = kept != done
+    silent = []
+    for k, first in since.items():
+        t = parse_ts(str(first))
+        if t is not None and now - as_utc(t) >= QUICK_AFTER and str(k).isdigit():
+            silent.append(int(k))
+    busy = updating_ids(db, silent, now) if silent else set()
+    sent = 0
+    for dev_id in sorted(silent):
+        mine = kept.get(str(dev_id), [])
+        if dev_id in busy or not quick_due(mine, now):
+            continue
+        d = db.get(Device, dev_id)
+        if d is None or d.state != "approved" or is_linux(d) or not d.mesh_node_id:
+            continue
+        link = mesh_link(db, d)
+        if not link.linked or link.online is False or market_hold(db, d, now):
+            continue
+        try:
+            result = mesh.run_command(d.mesh_node_id, MONITOR_SCRIPT, shell="powershell", timeout_seconds=60)
+            ok, said = parse(result)
+            if not said and not ok:
+                said = result.error or "The PC gave no answer"
+            update_hold.note_sidestep(db, d, said, AUTOFIX_USER, utcnow())
+        except MeshError as exc:
+            ok, said = False, str(exc)[:200]
+        except Exception:  # one PC's trouble never stops the others
+            log.exception("quick monitor restart failed for %s", d.hostname)
+            ok, said = False, "the restart could not be sent"
+        kept[str(dev_id)] = [*mine, iso(now)]
+        changed = True
+        sent += 1
+        n = len(kept[str(dev_id)])
+        db.add(
+            AuditLog(
+                user_id=None,
+                username=AUTOFIX_USER,
+                action=ACTION,
+                target_type="device",
+                target_id=d.id,
+                detail={
+                    "hostname": d.hostname,
+                    "result": "ok" if ok else "failed",
+                    "output": said[:500] or None,
+                    "why": "monitoring silent for 5 minutes (quick monitor restart)",
+                    "step": "quick_restart",
+                    "today": n,
+                },
+                ip="",
+            )
+        )
+        db.add(
+            Event(
+                severity="info" if ok else "warning",
+                kind="monitoring_autofix",
+                title=(
+                    f"{d.hostname}: monitoring silent for 5 minutes, Orbit restarted Orbit Monitor by itself "
+                    f"({n} today){': ' + said if said else ''}"
+                )[:255],
+                device_id=d.id,
+                room_id=d.room_id,
+            )
+        )
+        log.info("quick monitor restart on %s: %s", d.hostname, said)
+    if changed:
+        _save(db, row, QUICK_SETTING, kept, now)
+    db.commit()
+    return sent
+
+
 async def autofix_loop(
     factory: sessionmaker[Session],
     mesh: Any,
@@ -472,11 +583,32 @@ async def autofix_loop(
                     db.rollback()
                     log.exception("Dashboard PCs: the retry round failed")
 
+    def quick() -> None:
+        with factory() as db:
+            try:
+                quick_once(db, mesh)
+            except Exception:
+                db.rollback()
+                raise
+
+    # The quick monitor restart (request 170) every QUICK_SECONDS; the ladder and the clean-ups every `interval`.
+    tick = max(5.0, min(interval, QUICK_SECONDS))
+    first = True
+    since_full = 0.0
     while not stop.is_set():
         with contextlib.suppress(TimeoutError):  # first pass a few minutes after start-up (Zabbix data settles)
-            await asyncio.wait_for(stop.wait(), timeout=max(5.0, interval))
+            await asyncio.wait_for(stop.wait(), timeout=max(5.0, interval) if first else tick)
         if stop.is_set():
             break
+        since_full += max(5.0, interval) if first else tick
+        first = False
+        try:
+            await asyncio.to_thread(quick)
+        except Exception:
+            log.exception("quick monitor restart pass failed")
+        if since_full < max(5.0, interval):
+            continue
+        since_full = 0.0
         try:
             await asyncio.to_thread(once)
         except Exception:

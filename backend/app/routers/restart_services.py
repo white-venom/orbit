@@ -169,6 +169,14 @@ try {
 """
 
 
+# Request 170 (the quick monitor restart, app/monitoring_autofix.quick_once): the same steps without Orbit Remote's
+# restart, so a remote session open on the PC is never cut while Orbit brings its monitoring back.
+_REMOTE_STEP = "try {\n    $arg = '-NoProfile -NonInteractive -Command \"Restart-Service -Name ''Mesh Agent'' -Force\"'"
+MONITOR_SCRIPT = (
+    SCRIPT[: SCRIPT.index(_REMOTE_STEP)] + "[Console]::Out.WriteLine('ORBIT-RESTART|' + ($done -join '; '))\n"
+)
+
+
 class RestartOut(BaseModel):
     ok: bool
     message: str  # what the PC did, in plain words
