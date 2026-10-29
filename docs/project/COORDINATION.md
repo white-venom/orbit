@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-e0, 29 Oct ~16:10): 0.6.29 deployed (`2fc4bf7`, merged to main) | 2026-10-29 |
+| orbit-e0 (lead) | Deploying 0.6.30 (`d0b5880`, Restrictions → Profiles → Compare) | 2026-10-29 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
