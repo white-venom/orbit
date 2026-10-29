@@ -33,7 +33,7 @@
 ## Live lock (one live action at a time)
 | Held by | What | Since |
 |---|---|---|
-| — (free) | Last (orbit-e0, 29 Oct ~12:42): 0.6.27 deployed (`fea8f38`, merged to main) | 2026-10-29 |
+| orbit-e0 (lead) | Deploying 0.6.29 (`2fc4bf7`): by-IP certificate for every office address (O143), identity taken after Orbit's repair (O145) | 2026-10-29 ~16:00 |
 
 ## Live state (what is true on the live system now)
 | Item | State | Updated |
